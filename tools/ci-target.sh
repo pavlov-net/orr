@@ -27,7 +27,16 @@ while IFS= read -r path; do
   [ -n "$path" ] || continue
   [ ! -e "$path" ] || touch -h "$path"
   case "$path" in
-    crates/*|tests/*) dir=$(cut -d/ -f1-2 <<<"$path") ;;
+    crates/*) dir=$(cut -d/ -f1-2 <<<"$path") ;;
+    # An old suite's package, else the tests package, whose own directories aren't packages.
+    # A deleted suite cleans nothing.
+    tests/*)
+      dir=$(cut -d/ -f1-2 <<<"$path")
+      if [ ! -f "$dir/Cargo.toml" ]; then
+        [ -e "$dir" ] || ! grep -qxF "$dir/Cargo.toml" <<<"$changed" || continue
+        dir=tests
+      fi
+      ;;
     examples/*|xtask/*) dir=${path%%/*} ;;
     *) continue ;;
   esac

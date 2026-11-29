@@ -23,8 +23,9 @@ Builds the tests once, then runs the test executables directly, a few at a time.
 usage: cargo run -p xtask -- test [OPTIONS] [FILTER...] [-- TEST_ARGS...]
 
   FILTER         run only targets whose name contains it, such as lighting_suite.path,
-                 orr_cook. or doc
-  --skip FILTER  leave out targets whose name contains it; repeatable
+                 orr_cook. or doc; the name of an area of the tests package runs only
+                 the targets in that area's directory
+  --skip FILTER  leave out the targets FILTER would run; repeatable
   --fast         leave out the slow targets
   --no-gpu       leave out the targets that need a GPU or a display
   --jobs N       targets to run at once (default 3)
@@ -103,6 +104,9 @@ fn needs_gpu(name: &str) -> bool {
             .is_some_and(|(package, target)| target != "lib" && GPU_PACKAGES.contains(&package))
 }
 
+/// The package whose test targets are grouped into areas, one directory each.
+const AREA_PACKAGE: &str = "tests";
+
 /// What the workspace pass and the doc tests build.
 const WORKSPACE: &[&str] = &[
     "--workspace",
@@ -144,6 +148,8 @@ const DOC: &str = "doc";
 struct Options {
     filters: Vec<String>,
     skips: Vec<String>,
+    /// The area of each [`AREA_PACKAGE`] target, by target name.
+    areas: BTreeMap<String, String>,
     fast: bool,
     no_gpu: bool,
     jobs: usize,
@@ -156,6 +162,7 @@ impl Options {
         let mut options = Self {
             filters: Vec::new(),
             skips: Vec::new(),
+            areas: BTreeMap::new(),
             fast: false,
             no_gpu: false,
             jobs: DEFAULT_JOBS,
@@ -187,9 +194,19 @@ impl Options {
         Ok(Some(options))
     }
 
+    /// Whether `filter` picks the target `name`: an area's name picks that area's targets,
+    /// not every target whose name contains it.
+    fn picks(&self, filter: &str, name: &str) -> bool {
+        if self.areas.values().any(|area| area == filter) {
+            self.areas.get(name).is_some_and(|area| area == filter)
+        } else {
+            name.contains(filter)
+        }
+    }
+
     fn selects(&self, name: &str) -> bool {
-        (self.filters.is_empty() || self.filters.iter().any(|f| name.contains(f.as_str())))
-            && !self.skips.iter().any(|f| name.contains(f.as_str()))
+        (self.filters.is_empty() || self.filters.iter().any(|f| self.picks(f, name)))
+            && !self.skips.iter().any(|f| self.picks(f, name))
             && !(self.fast && SLOW.contains(&name))
             && !(self.no_gpu && needs_gpu(name))
     }
@@ -229,6 +246,8 @@ struct Workspace {
     /// Every feature each package declares.
     features: BTreeMap<String, BTreeSet<String>>,
     targets: Vec<Target>,
+    /// The area of each [`AREA_PACKAGE`] target, by target name.
+    areas: BTreeMap<String, String>,
     /// Library, binary and test targets marked `test = false`.
     untested: Vec<String>,
     /// Examples and benches, which `cargo test` doesn't run.
@@ -264,6 +283,21 @@ fn target_name(package: &str, target: &Value) -> String {
     }
 }
 
+/// The area of an [`AREA_PACKAGE`] test target: the directory under the package that holds
+/// its source, `render` for `render/main.rs`.
+fn area_of(package: &str, dir: &Path, target: &Value) -> Option<String> {
+    if package != AREA_PACKAGE || !matches!(kind_of(target), Kind::Test) {
+        return None;
+    }
+    let source = Path::new(target["src_path"].as_str()?)
+        .strip_prefix(dir)
+        .ok()?;
+    let mut parts = source.components();
+    let area = parts.next()?;
+    parts.next()?;
+    Some(area.as_os_str().to_str()?.to_owned())
+}
+
 fn strings(value: &Value) -> Vec<String> {
     let items = value.as_array().map_or_default(Vec::as_slice);
     items
@@ -293,6 +327,7 @@ fn workspace() -> Result<Workspace, String> {
         packages: BTreeMap::new(),
         features: BTreeMap::new(),
         targets: Vec::new(),
+        areas: BTreeMap::new(),
         untested: Vec::new(),
         not_tests: 0,
     };
@@ -313,8 +348,12 @@ fn workspace() -> Result<Workspace, String> {
         for target in package["targets"].as_array().into_iter().flatten() {
             let kind = kind_of(target);
             if target["test"].as_bool() == Some(true) {
+                let target_name = target_name(name, target);
+                if let Some(area) = area_of(name, dir, target) {
+                    ws.areas.insert(target_name.clone(), area);
+                }
                 ws.targets.push(Target {
-                    name: target_name(name, target),
+                    name: target_name,
                     package: name.to_owned(),
                     kind,
                     cargo_name: target["name"].as_str().unwrap_or_default().to_owned(),
@@ -823,11 +862,12 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
 }
 
 fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
-    let Some(options) = Options::parse(args)? else {
+    let Some(mut options) = Options::parse(args)? else {
         print!("{HELP}");
         return Ok(ExitCode::SUCCESS);
     };
     let mut ws = workspace()?;
+    options.areas = std::mem::take(&mut ws.areas);
     let doc = options.selects(DOC);
     if options.list {
         let names = ws.selected(&options).map(|t| t.name.as_str());
