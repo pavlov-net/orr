@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 
 use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::{
-    Display, DisplayRequest, ExposureTelemetry, FrameDesc, FrameTime, HookPass, Lens, LitView,
-    Projection, ReferenceSettings, Renderer, RendererDesc, ResolvedDisplay, ScreenshotRequest,
-    TextureFilter, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, ExposureTelemetry, FrameDesc,
+    FrameTime, HookPass, Lens, LitView, Projection, ReferenceSettings, Renderer, RendererDesc,
+    ResolvedDisplay, ScreenshotRequest, TextureFilter, ViewHooks, ViewLighting, ViewOutput,
+    ViewTarget,
 };
-use orr_examples::average::Average;
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
@@ -37,7 +37,7 @@ const ORBIT_RATE: f64 = 0.2;
 /// Where a still camera stands on the orbit, radians.
 pub(crate) const STILL_ANGLE: f64 = 1.3;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
-const ACCUMULATE_AFTER: u64 = 30;
+const ACCUMULATE_AFTER: u32 = 30;
 /// The reference's bounces and dielectric vertices.
 const REFERENCE_DEPTH: u32 = 64;
 
@@ -99,7 +99,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let mut overlay = Overlay::new(desc.frames_in_flight);
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
-    let mut average = Average::new(&mut renderer, gpu, desc.frames_in_flight, ACCUMULATE_AFTER);
+    let mut average = Accumulator::new(
+        gpu,
+        desc.frames_in_flight,
+        ACCUMULATE_AFTER,
+        AccumulatedImage::Mean,
+    )
+    .expect("accumulator");
     let lighting = if reference {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
@@ -191,8 +197,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("prepare view");
         f.update_scenes(&mut |c| showcase.sky.record(c, &[]).expect("sky passes"))
             .expect("update scenes");
-        let lit = f.view_lit(&view, &lighting, false).expect("path pipelines");
-        let mut average = average.hook(&f, extent, lit);
+        let mut average = average
+            .hook(f.id(), extent, false)
+            .expect("accumulate hook");
         let mut ui = |pass: &mut orr::UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
             scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),

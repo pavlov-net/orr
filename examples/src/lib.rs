@@ -23,7 +23,6 @@ use orr::{
     FrameDesc, FrameTime, Lens, LoadState, Loading, MountId, PackSource, Renderer, Screenshot,
 };
 
-pub mod average;
 pub mod creature;
 pub mod fetch;
 pub mod field;

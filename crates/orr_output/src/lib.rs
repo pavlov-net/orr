@@ -1,6 +1,7 @@
 //! Display output for orr: exposure, local exposure, white balance, tonemapping, the display
 //! target, frame generation and presentation.
 
+mod accumulate;
 mod display;
 #[cfg(dlss)]
 mod dlss;
@@ -32,6 +33,7 @@ mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 
+pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofGuideImages, DofHoleMask, DofPath};
 pub use exposure::{

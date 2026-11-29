@@ -24,15 +24,14 @@ use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, 
 use orr::orr_pack::layout::CameraSource;
 use orr::orr_pack::{AssetId, Target, names};
 use orr::{
-    CausticSettings, Display, DisplayRequest, FrameDesc, FrameTime, GroupWriter, HookPass,
-    InstanceFlags, InstancesDesc, Lens, LitView, PackSource, Projection, ReferenceSettings,
-    Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter,
-    TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    AccumulatedImage, Accumulator, CausticSettings, Display, DisplayRequest, FrameDesc, FrameTime,
+    GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, LitView, PackSource, Projection,
+    ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest,
+    TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
-use orr_examples::average::Average;
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
@@ -48,7 +47,7 @@ const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
 /// Frames before averaging starts, while exposure settles.
-const ACCUMULATE_AFTER: u64 = 30;
+const ACCUMULATE_AFTER: u32 = 30;
 const DEFAULT_CAMERA: &str = "camera_front";
 /// The keys that pick a camera, in the order of the glTF scene's nodes.
 const CAMERA_KEYS: [KeyCode; 7] = [
@@ -325,7 +324,13 @@ fn run(options: &Options) -> Option<Capture> {
         ..ViewLighting::default()
     };
     let capture = options.headless || options.out.is_some();
-    let mut average = Average::new(&mut renderer, gpu, desc.frames_in_flight, ACCUMULATE_AFTER);
+    let mut average = Accumulator::new(
+        gpu,
+        desc.frames_in_flight,
+        ACCUMULATE_AFTER,
+        AccumulatedImage::Mean,
+    )
+    .expect("accumulator");
     let mut overlay = Overlay::new(desc.frames_in_flight);
     let mut perf = Perf::default();
     let frames = options
@@ -428,8 +433,9 @@ fn run(options: &Options) -> Option<Capture> {
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
         f.update_scenes(&mut |_| {}).expect("update scenes");
-        let lit = f.view_lit(&view, &lighting, false).expect("path pipelines");
-        let mut average = average.hook(&f, extent, lit);
+        let mut average = average
+            .hook(f.id(), extent, false)
+            .expect("accumulate hook");
         let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
             scene_referred: Some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),

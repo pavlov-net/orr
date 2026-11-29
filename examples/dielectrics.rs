@@ -26,16 +26,15 @@ use orr::orr_gpu::{
 use orr::orr_pack::material::{Material, slot};
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    BoundTexture, ClusterTopology, DirectionalLight, DiscProfile, Display, DisplayRequest,
-    FrameDesc, FrameTime, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light,
-    LitView, MaterialGpu, PackSource, ProducerId, Projection, ReferenceSettings, Renderer,
-    RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter,
-    TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    AccumulatedImage, Accumulator, BoundTexture, ClusterTopology, DirectionalLight, DiscProfile,
+    Display, DisplayRequest, FrameDesc, FrameTime, GroupWriter, HookPass, InstanceFlags,
+    InstancesDesc, Lens, Light, LitView, MaterialGpu, PackSource, ProducerId, Projection,
+    ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest,
+    TextureFilter, TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source, TextureSettings, Usage,
 };
-use orr_examples::average::Average;
 use orr_examples::field::{Slab, patch_triangles};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::slab;
@@ -68,7 +67,7 @@ const ORBIT_RATE: f64 = 0.15;
 /// Where a still camera stands on the orbit, radians.
 const STILL_ANGLE: f64 = 0.5;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
-const ACCUMULATE_AFTER: u64 = 30;
+const ACCUMULATE_AFTER: u32 = 30;
 /// The reference's bounces and dielectric vertices.
 const REFERENCE_DEPTH: u32 = 64;
 
@@ -260,7 +259,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
-    let mut average = Average::new(&mut renderer, gpu, desc.frames_in_flight, ACCUMULATE_AFTER);
+    let mut average = Accumulator::new(
+        gpu,
+        desc.frames_in_flight,
+        ACCUMULATE_AFTER,
+        AccumulatedImage::Mean,
+    )
+    .expect("accumulator");
     let frames = options
         .frames
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
@@ -336,8 +341,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("prepare view");
         f.update_scenes(&mut |c| pond.record(c, POND, slab_kernel, t as f32))
             .expect("update scenes");
-        let lit = f.view_lit(&view, &lighting, false).expect("path pipelines");
-        let mut average = average.hook(&f, extent, lit);
+        let mut average = average
+            .hook(f.id(), extent, false)
+            .expect("accumulate hook");
         let mut hooks = ViewHooks {
             scene_referred: average_frames
                 .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
