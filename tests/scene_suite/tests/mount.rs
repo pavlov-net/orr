@@ -6262,7 +6262,8 @@ fn with_neural_textures_off_textures_sample_their_bc_entries() {
 }
 
 /// A dome whose map is a mount's texture goes with the mount, as a decal of its material does,
-/// and the scene holds no dome once its last one is removed.
+/// while one of another mount's texture stays, and the scene holds no dome from the frame its
+/// last one is removed.
 #[test]
 fn a_mount_going_takes_the_domes_of_its_textures() {
     use orr_scene::{Dome, DomeGpu, DomeId, SceneFeatures};
@@ -6271,18 +6272,26 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-    let m = scenes.mount(PackSource::Memory(Arc::clone(pack())));
+    let [m, kept] = [0; 2].map(|_| scenes.mount(PackSource::Memory(Arc::clone(pack()))));
     ready(&mut scenes, m);
-    let albedo = scenes.texture(m, AssetId::from_name(ALBEDO)).unwrap();
+    ready(&mut scenes, kept);
+    let id = AssetId::from_name(ALBEDO);
+    let [going, staying] = [m, kept].map(|m| scenes.texture(m, id).unwrap());
+    assert_ne!(going, staying, "each mount its own texture");
+    let primaries = scenes
+        .texture_primaries(m, id)
+        .unwrap()
+        .map_or(0, orr_cook::Primaries::id);
     let dome = |map| Dome {
         map,
-        primaries: 0,
+        primaries,
         rotation: Quat::IDENTITY,
         color: Vec3::ONE,
     };
     let root = frame_with(&mut scenes, s, |w| {
-        assert_eq!(w.add_dome(&dome(albedo)), DomeId(0));
-        assert_eq!(w.add_dome(&dome(TextureIndex::NONE)), DomeId(1));
+        assert_eq!(w.add_dome(&dome(going)), DomeId(0));
+        assert_eq!(w.add_dome(&dome(staying)), DomeId(1));
+        assert_eq!(w.add_dome(&dome(TextureIndex::NONE)), DomeId(2));
     });
     let gpu = Gpu(device());
     let maps = |gpu: &Gpu<'_>| -> Vec<TextureIndex> {
@@ -6290,34 +6299,40 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
         let domes: Vec<DomeGpu> = gpu.values(r.domes, r.dome_count);
         domes.iter().map(|d| d.map).collect()
     };
-    // Whether the scene may hold a dome, as a frame begun now says.
-    let domes = |scenes: &mut Scenes| {
-        let f = scenes
-            .begin_frame(&FrameDesc {
-                time: FrameTime::default(),
-                scenes: &[],
-                low_latency: None,
-            })
-            .unwrap();
-        let features = f.scene_features(s).unwrap();
-        f.end(&[]).unwrap();
-        features.contains(SceneFeatures::DOMES)
-    };
-    assert_eq!(maps(&gpu), [albedo, TextureIndex::NONE]);
-    assert!(domes(&mut scenes));
+    assert_eq!(maps(&gpu), [going, staying, TextureIndex::NONE]);
 
     scenes.unmount(m);
     frame_with(&mut scenes, s, |_| {});
-    assert_eq!(maps(&gpu), [TextureIndex::NONE], "the mount's dome is gone");
-    assert!(domes(&mut scenes));
+    assert_eq!(
+        maps(&gpu),
+        [staying, TextureIndex::NONE],
+        "the going mount's dome is gone"
+    );
 
-    frame_with(&mut scenes, s, |w| {
-        w.remove_dome(DomeId(1)).unwrap();
+    // The frame that removes the last domes says the scene holds none before it updates.
+    let mut f = scenes
+        .begin_frame(&FrameDesc {
+            time: FrameTime::default(),
+            scenes: &[s],
+            low_latency: None,
+        })
+        .unwrap();
+    let held =
+        |f: &orr_scene::Frame<'_>| f.scene_features(s).unwrap().contains(SceneFeatures::DOMES);
+    assert!(held(&f));
+    {
+        let mut w = f.scene(s).unwrap();
         // The emptied dome's id stays its holder's.
-        w.remove_dome(DomeId(0)).unwrap();
-    });
+        for id in 0..3 {
+            w.remove_dome(DomeId(id)).unwrap();
+        }
+    }
+    assert!(!held(&f), "no dome left");
+    f.update_scenes(&mut |_| {}).unwrap();
+    let point = f.end(&[]).unwrap();
+    let render = device().queue(QueueKind::Render).unwrap();
+    render.wait(point, Duration::from_secs(10)).unwrap();
     assert_eq!(maps(&gpu), []);
-    assert!(!domes(&mut scenes), "no dome left");
     assert_clean();
 }
 
