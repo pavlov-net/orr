@@ -6278,20 +6278,21 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     let id = AssetId::from_name(ALBEDO);
     let [going, staying] = [m, kept].map(|m| scenes.texture(m, id).unwrap());
     assert_ne!(going, staying, "each mount its own texture");
-    let primaries = scenes
-        .texture_primaries(m, id)
-        .unwrap()
-        .map_or(0, orr_cook::Primaries::id);
-    let dome = |map| Dome {
+    let dome = |map, primaries| Dome {
         map,
         primaries,
         rotation: Quat::IDENTITY,
         color: Vec3::ONE,
     };
+    let primaries = |m| {
+        let p = scenes.texture_primaries(m, id).unwrap();
+        p.expect("the albedo holds color").id()
+    };
+    let (going_dome, staying_dome) = (dome(going, primaries(m)), dome(staying, primaries(kept)));
     let root = frame_with(&mut scenes, s, |w| {
-        assert_eq!(w.add_dome(&dome(going)), DomeId(0));
-        assert_eq!(w.add_dome(&dome(staying)), DomeId(1));
-        assert_eq!(w.add_dome(&dome(TextureIndex::NONE)), DomeId(2));
+        assert_eq!(w.add_dome(&going_dome), DomeId(0));
+        assert_eq!(w.add_dome(&staying_dome), DomeId(1));
+        assert_eq!(w.add_dome(&dome(TextureIndex::NONE, 0)), DomeId(2));
     });
     let gpu = Gpu(device());
     let maps = |gpu: &Gpu<'_>| -> Vec<TextureIndex> {
@@ -6302,37 +6303,40 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     assert_eq!(maps(&gpu), [going, staying, TextureIndex::NONE]);
 
     scenes.unmount(m);
-    frame_with(&mut scenes, s, |_| {});
-    assert_eq!(
-        maps(&gpu),
-        [staying, TextureIndex::NONE],
-        "the going mount's dome is gone"
-    );
-
-    // The frame that removes the last domes says the scene holds none before it updates.
-    let mut f = scenes
-        .begin_frame(&FrameDesc {
-            time: FrameTime::default(),
-            scenes: &[s],
-            low_latency: None,
-        })
-        .unwrap();
-    let held =
-        |f: &orr_scene::Frame<'_>| f.scene_features(s).unwrap().contains(SceneFeatures::DOMES);
-    assert!(held(&f));
-    {
-        let mut w = f.scene(s).unwrap();
+    frame_with(&mut scenes, s, |w| {
         // The emptied dome's id stays its holder's.
-        for id in 0..3 {
-            w.remove_dome(DomeId(id)).unwrap();
-        }
+        w.remove_dome(DomeId(0)).unwrap();
+        w.remove_dome(DomeId(2)).unwrap();
+    });
+    assert_eq!(maps(&gpu), [staying], "the going mount's dome is gone");
+
+    // Whether a frame says the scene may hold a dome.
+    let held = |f: &orr_scene::Frame<'_>| {
+        let features = f.scene_features(s).unwrap();
+        features.contains(SceneFeatures::DOMES)
+    };
+    fn begin<'a>(scenes: &'a mut Scenes, listed: &[SceneId]) -> orr_scene::Frame<'a> {
+        let desc = FrameDesc {
+            time: FrameTime::default(),
+            scenes: listed,
+            low_latency: None,
+        };
+        scenes.begin_frame(&desc).unwrap()
     }
+    // The kept mount's dome alone holds the feature, and the frame that removes it says the
+    // scene holds none before it updates.
+    let mut f = begin(&mut scenes, &[s]);
+    assert!(held(&f), "the kept mount's dome");
+    f.scene(s).unwrap().remove_dome(DomeId(1)).unwrap();
     assert!(!held(&f), "no dome left");
     f.update_scenes(&mut |_| {}).unwrap();
     let point = f.end(&[]).unwrap();
     let render = device().queue(QueueKind::Render).unwrap();
     render.wait(point, Duration::from_secs(10)).unwrap();
     assert_eq!(maps(&gpu), []);
+    let f = begin(&mut scenes, &[]);
+    assert!(!held(&f), "no dome a frame on");
+    f.end(&[]).unwrap();
     assert_clean();
 }
 
