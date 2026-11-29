@@ -2419,3 +2419,116 @@ fn a_model_pattern_that_matches_only_hidden_nodes_says_so() {
         "{missing}"
     );
 }
+
+/// glTF cameras cook into the layout's camera records as glTF 2.0's Cameras section defines
+/// them: each looks down its node's −Z axis with +Y up, `yfov` is the vertical field of view
+/// and `znear` the near plane, which the node's scale, uniform or not, leaves as they are (the
+/// view takes only its rotation and translation); the record is that field of view, with the
+/// `aspectRatio` where there is one. A name taken gains the node's index. An
+/// orthographic camera, a mirrored one and one whose `zfar` is not beyond its `znear` are not
+/// cooked, and they and a `zfar` warn.
+#[test]
+fn gltf_cameras_cook_into_layout_records() {
+    use orr_math::{DQuat, DVec3, Quat};
+    use orr_pack::layout::{CameraFrame, CameraSource, LayoutInfo};
+
+    let d = dir("gltf-cameras");
+    let path = d.join("cameras.glb");
+    let mut g = Glb::default();
+    let pa = g.floats(
+        &[[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        "VEC3",
+    );
+    let ia = g.indices(&[0, 1, 2]);
+    let turn = DQuat::from_rotation_y(30f64.to_radians());
+    let [x, y, z, w] = turn.to_array();
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0,1,2,4,5,6,7]}}],
+"nodes":[
+  {{"mesh":0}},
+  {{"name":"Shot","camera":0,"translation":[1,2,3],"rotation":[{x},{y},{z},{w}]}},
+  {{"name":"Rig","scale":[2,3,4],"translation":[0,0,5],"children":[3]}},
+  {{"camera":1}},
+  {{"name":"Top","camera":2}},
+  {{"name":"Mirror","camera":0,"scale":[-1,1,1]}},
+  {{"name":"Shot","camera":3,"translation":[0,1,0]}},
+  {{"name":"Crossed","camera":4}}
+],
+"cameras":[
+  {{"type":"perspective","perspective":{{"yfov":0.8,"znear":0.1,"aspectRatio":2.0}}}},
+  {{"name":"Lens","type":"perspective","perspective":{{"yfov":1.0,"znear":0.05,"zfar":100}}}},
+  {{"type":"orthographic","orthographic":{{"xmag":1,"ymag":1,"znear":0.1,"zfar":10}}}},
+  {{"type":"perspective","perspective":{{"yfov":1.0,"znear":0.1}}}},
+  {{"type":"perspective","perspective":{{"yfov":1.0,"znear":0.1,"zfar":0.05}}}}
+],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa}}},"indices":{ia}}}]}}]"#
+        ),
+    );
+    let (a, report) = cook(&path, GltfSettings::default()).unwrap();
+    let e = a
+        .find(AssetId::from_name(&orr_pack::names::layout("g")))
+        .unwrap();
+    let info = LayoutInfo::parse(&read(&a, &a.blobs(e)[0])).unwrap();
+    let cameras = &info.partitions[0].cameras;
+
+    let want = [
+        CameraSource {
+            name: "Shot".into(),
+            position: DVec3::new(1.0, 2.0, 3.0),
+            rotation: turn.as_quat(),
+            near: 0.1,
+            frame: CameraFrame::Fov {
+                fov_y: 0.8,
+                aspect: Some(2.0),
+            },
+        },
+        // Named after its camera; the view takes no scale of the rig's, uniform or not. With no
+        // `aspectRatio` the aspect is the output's.
+        CameraSource {
+            name: "Lens".into(),
+            position: DVec3::new(0.0, 0.0, 5.0),
+            rotation: Quat::IDENTITY,
+            near: 0.05,
+            frame: CameraFrame::Fov {
+                fov_y: 1.0,
+                aspect: None,
+            },
+        },
+        // A second node of a name taken gains its index.
+        CameraSource {
+            name: "Shot (node 6)".into(),
+            position: DVec3::Y,
+            rotation: Quat::IDENTITY,
+            near: 0.1,
+            frame: CameraFrame::Fov {
+                fov_y: 1.0,
+                aspect: None,
+            },
+        },
+    ];
+    assert_eq!(cameras.len(), want.len(), "{cameras:?}");
+    for (c, w) in cameras.iter().zip(&want) {
+        assert!(
+            c.name == w.name
+                && c.position.abs_diff_eq(w.position, 1e-6)
+                && c.rotation.abs_diff_eq(w.rotation, 1e-6)
+                && c.near == w.near
+                && c.frame == w.frame,
+            "{c:?}\nwant {w:?}"
+        );
+    }
+    let warnings = &report.assets[0].warnings;
+    for node in [
+        "camera Top:",
+        "camera Mirror:",
+        "camera Lens: zfar",
+        "camera Crossed:",
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.starts_with(node)),
+            "no warning {node}: {warnings:?}"
+        );
+    }
+}

@@ -2993,6 +2993,267 @@ fn same_shaping(
     }
 }
 
+/// UsdGeomCamera prims cook into their partitions' layout records as `usdGeom/schema.usda`
+/// (OpenUSD v26.05) defines them: a camera looks down its −Z axis with +Y up whatever the
+/// stage's `upAxis`; `clippingRange` and `focusDistance` are in scene units and `focalLength`
+/// and the apertures in tenths of one (`UsdGeom_CameraUnits`), so the field of view is the same
+/// at any `metersPerUnit` while the lengths follow it. A scale above a camera scales each length
+/// along the camera's axis it lies on, as Hydra's view through the camera's world transform
+/// does: the apertures along X and Y, the focal length, near plane and focus along Z.
+/// Unauthored and blocked properties take the schema's fallbacks, and an `fStop` with no
+/// `focusDistance` is no depth of field. An orthographic camera, one that sees no view and one
+/// whose axes a scale skews or mirrors are not cooked, and they, a far plane other than the
+/// fallback and the unfocused `fStop` warn.
+#[test]
+fn usd_cameras_cook_into_layout_records_as_usdgeom_defines_them() {
+    use orr_pack::layout::{CameraFrame, CameraSource, LayoutInfo};
+    use orr_pack::names;
+
+    let stage = |meters_per_unit: f64, up: &str| {
+        format!(
+            r#"#usda 1.0
+(
+    metersPerUnit = {meters_per_unit}
+    upAxis = "{up}"
+)
+
+def Xform "World"
+{{
+    def Mesh "Floor"
+    {{
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+    }}
+
+    def Camera "Shot"
+    {{
+        double3 xformOp:translate = (10, 20, 30)
+        double3 xformOp:rotateXYZ = (90, 0, 30)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 24
+        float2 clippingRange = (5, 1000000)
+        float fStop = 2.8
+        float focusDistance = 400
+    }}
+
+    def Camera "Default"
+    {{
+        float fStop = None
+    }}
+
+    def Camera "Blind"
+    {{
+        float focalLength = 0
+    }}
+
+    def Xform "Doubled"
+    {{
+        double3 xformOp:scale = (2, 2, 2)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+
+        def Camera "Far"
+        {{
+            float2 clippingRange = (1, 500)
+            float focusDistance = 10
+        }}
+    }}
+
+    def Camera "Plan"
+    {{
+        token projection = "orthographic"
+    }}
+
+    def Xform "Squashed"
+    {{
+        double3 xformOp:scale = (2, 1, 3)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+
+        def Camera "Wide"
+        {{
+            float fStop = 2.8
+            float focusDistance = 10
+        }}
+    }}
+
+    def Xform "Skewed"
+    {{
+        double3 xformOp:scale = (1, 3, 1)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+
+        def Camera "Turned"
+        {{
+            double xformOp:rotateZ = 30
+            uniform token[] xformOpOrder = ["xformOp:rotateZ"]
+        }}
+    }}
+
+    def Xform "Mirrored"
+    {{
+        double3 xformOp:scale = (-1, 1, 1)
+        uniform token[] xformOpOrder = ["xformOp:scale"]
+
+        def Camera "Flip"
+        {{
+        }}
+    }}
+
+    def Camera "Unfocused"
+    {{
+        float fStop = 2.8
+    }}
+}}
+"#
+        )
+    };
+    for (meters_per_unit, up) in [(0.01, "Z"), (1.0, "Y")] {
+        let d = dir(&format!("usd-cameras-{up}"));
+        let path = d.join("stage.usda");
+        std::fs::write(&path, stage(meters_per_unit, up)).unwrap();
+        let (a, report) = usd(&path, UsdSettings::default()).unwrap();
+        let info = LayoutInfo::parse(&blob(&a, &names::layout("u"), 0)).unwrap();
+        let cameras = &info.partitions[0].cameras;
+
+        // Stage space to scene space: meters, Y up.
+        let axes = match up {
+            "Z" => DMat4::from_cols(DVec4::X, DVec4::NEG_Z, DVec4::Y, DVec4::W),
+            _ => DMat4::IDENTITY,
+        };
+        let to_scene = DMat4::from_scale(DVec3::splat(meters_per_unit)) * axes;
+        let shot = to_scene
+            * DMat4::from_translation(DVec3::new(10.0, 20.0, 30.0))
+            * DMat4::from_rotation_z(30f64.to_radians())
+            * DMat4::from_rotation_x(90f64.to_radians());
+        let rotation = |m: DMat4| {
+            let l = DMat3::from_mat4(m);
+            DQuat::from_mat3(&(l * (1.0 / l.x_axis.length()))).as_quat()
+        };
+        // A tenth of a scene unit, in meters.
+        let lens = 0.1 * meters_per_unit;
+        let want = [
+            CameraSource {
+                name: "/World/Shot".into(),
+                position: shot.w_axis.truncate(),
+                rotation: rotation(shot),
+                near: (5.0 * meters_per_unit) as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (35.0 * lens) as f32,
+                    aperture: [(36.0 * lens) as f32, (24.0 * lens) as f32],
+                    f_stop: 2.8,
+                    focus_distance: (400.0 * meters_per_unit) as f32,
+                },
+            },
+            // The fallbacks: 50 for the focal length, the 35 mm projector aperture, a near plane
+            // of 1, and no depth of field.
+            CameraSource {
+                name: "/World/Default".into(),
+                position: DVec3::ZERO,
+                rotation: rotation(to_scene),
+                near: meters_per_unit as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * lens) as f32,
+                    aperture: [(20.955 * lens) as f32, (15.2908 * lens) as f32],
+                    f_stop: 0.0,
+                    focus_distance: 0.0,
+                },
+            },
+            CameraSource {
+                name: "/World/Doubled/Far".into(),
+                position: DVec3::ZERO,
+                rotation: rotation(to_scene),
+                near: (2.0 * meters_per_unit) as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * 2.0 * lens) as f32,
+                    aperture: [(20.955 * 2.0 * lens) as f32, (15.2908 * 2.0 * lens) as f32],
+                    f_stop: 0.0,
+                    focus_distance: (20.0 * meters_per_unit) as f32,
+                },
+            },
+            // Twice as wide a film back, and three times the focal length, near plane and focus:
+            // the view Hydra sees through the squashed transform. The lens opening scales as X
+            // and Y do, by √2 in area, while the focal length triples.
+            CameraSource {
+                name: "/World/Squashed/Wide".into(),
+                position: DVec3::ZERO,
+                rotation: rotation(to_scene),
+                near: (3.0 * meters_per_unit) as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * 3.0 * lens) as f32,
+                    aperture: [(20.955 * 2.0 * lens) as f32, (15.2908 * lens) as f32],
+                    f_stop: (2.8 * 3.0 / 2f64.sqrt()) as f32,
+                    focus_distance: (30.0 * meters_per_unit) as f32,
+                },
+            },
+            // An fStop with no focus plane is no depth of field, as hdPrman takes it.
+            CameraSource {
+                name: "/World/Unfocused".into(),
+                position: DVec3::ZERO,
+                rotation: rotation(to_scene),
+                near: meters_per_unit as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * lens) as f32,
+                    aperture: [(20.955 * lens) as f32, (15.2908 * lens) as f32],
+                    f_stop: 0.0,
+                    focus_distance: 0.0,
+                },
+            },
+        ];
+        assert_eq!(cameras.len(), want.len(), "{cameras:?}");
+        for (c, w) in cameras.iter().zip(&want) {
+            let close = |a: f32, b: f32| (a - b).abs() <= 1e-6 * b.abs().max(1.0);
+            let film = |c: &CameraSource| match c.frame {
+                CameraFrame::Film {
+                    focal_length,
+                    aperture,
+                    f_stop,
+                    focus_distance,
+                } => [
+                    focal_length,
+                    aperture[0],
+                    aperture[1],
+                    f_stop,
+                    focus_distance,
+                ],
+                CameraFrame::Fov { .. } => panic!("{} is no film back", c.name),
+            };
+            assert!(
+                c.name == w.name
+                    && c.position.abs_diff_eq(w.position, 1e-9)
+                    && c.rotation.abs_diff_eq(w.rotation, 1e-6)
+                    && close(c.near, w.near)
+                    && film(c).iter().zip(film(w)).all(|(&a, b)| close(a, b)),
+                "{c:?}\nwant {w:?}"
+            );
+        }
+        // The shot's 24 / 35 film back and focal length see the same angle at any scale.
+        let fov_y = cameras[0].frame.fov_y();
+        assert!(
+            (fov_y - 2.0 * (12f32 / 35.0).atan()).abs() < 1e-6,
+            "{fov_y}"
+        );
+        let warnings = &report.assets[0].warnings;
+        for (prim, says) in [
+            ("/World/Plan", "projection orthographic"),
+            ("/World/Blind", "sees no view"),
+            ("/World/Doubled/Far", "far plane 500"),
+            ("/World/Skewed/Turned", "skews"),
+            ("/World/Mirrored/Flip", "mirrors"),
+            ("/World/Unfocused", "no focus plane"),
+            ("/World/Squashed/Wide", "ellipse"),
+        ] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.starts_with(prim) && w.contains(says)),
+                "no warning for {prim} that says {says}: {warnings:?}"
+            );
+        }
+    }
+}
+
 /// A light input whose samples change over time fails the import by name, as a light's record
 /// holds one value; samples that all hold one value cook.
 #[test]

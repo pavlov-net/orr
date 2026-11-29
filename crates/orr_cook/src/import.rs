@@ -63,12 +63,13 @@ pub(crate) struct Scene {
     pub(crate) warnings: Vec<String>,
 }
 
-/// A partition of a scene source: the groups that hold it, ascending, and its lights in scene
-/// space.
+/// A partition of a scene source: the groups that hold it, ascending, and its lights and
+/// cameras in scene space.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScenePartition {
     pub(crate) groups: Vec<u32>,
     pub(crate) lights: Vec<orr_pack::layout::LightSource>,
+    pub(crate) cameras: Vec<orr_pack::layout::CameraSource>,
 }
 
 impl Scene {
