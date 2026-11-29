@@ -278,7 +278,7 @@ impl Ngx {
     pub(crate) unsafe fn new(vulkan: Vulkan<'_>, project_id: Uuid) -> Result<Self, DlssError> {
         let setup = Setup::new(project_id);
         let common = setup.common_info();
-        // SAFETY: ash's function pointers have the C signatures NGX's typedefs name.
+        // SAFETY: lye's function pointers have the C signatures NGX's typedefs name.
         let (gipa, gdpa): (PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr) = unsafe {
             (
                 std::mem::transmute::<vk::PFN_vkGetInstanceProcAddr, PFN_vkGetInstanceProcAddr>(

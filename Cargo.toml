@@ -35,7 +35,8 @@ lighting_suite = { path = "tests/lighting_suite" }
 gpu_suite = { path = "tests/gpu_suite" }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
-# lye has no crates.io release yet, so it is pinned by git rev.
+# lye, ash's successor, has no crates.io release yet, so it is pinned by git rev. The key stays
+# `ash` so the bindings keep their `ash::` paths.
 ash = { package = "lye", git = "https://tangled.org/lye-rs.tngl.sh/lye", rev = "e36e5ad2ee2bb9aff2ee5a598dd90c2d21b114f6" }
 raw-window-handle = "0.6"
 thiserror = "2"

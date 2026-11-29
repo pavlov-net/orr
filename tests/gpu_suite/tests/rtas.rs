@@ -1,4 +1,4 @@
-//! The `rtas` records: every store writes exactly the Vulkan struct ash packs from the same
+//! The `rtas` records: every store writes exactly the Vulkan struct lye packs from the same
 //! values, and partition translations are exact across a 32 km world.
 
 use ash::vk;
