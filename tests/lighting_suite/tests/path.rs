@@ -1801,10 +1801,10 @@ fn specialized_pipelines_light_and_show_a_dome_as_the_environment_map() {
         ..ViewLighting::default()
     });
     paths.specialize = false;
-    // The map's renders: at the dome's seed, and at another for the noise between seeds.
-    let mut mapped = Bed::new(Analytic::Furnace);
-    let want = render_paths(&mut mapped, &paths, 32, 1);
-    let noise = render_paths(&mut mapped, &paths, 32, 2);
+    // The map's renders on fresh beds: at the dome's seed, and at another for the noise between
+    // seeds.
+    let want = render_paths(&mut Bed::new(Analytic::Furnace), &paths, 32, 1);
+    let noise = render_paths(&mut Bed::new(Analytic::Furnace), &paths, 32, 2);
     let mut render = |specialize| {
         paths.specialize = specialize;
         let spec = Spec {
@@ -1823,8 +1823,9 @@ fn specialized_pipelines_light_and_show_a_dome_as_the_environment_map() {
     };
     let general = render(false);
     let [sky, mapped_sky] = [&general, &want].map(|a| a.around(Vec2::new(4.0, 4.0), 2));
+    // The camera sees the sky without noise.
     assert!(
-        sky[1] > 0.0 && (sky[1] / mapped_sky[1] - 1.0).abs() < 0.02,
+        (0..3).all(|k| sky[k] > 0.0 && (sky[k] / mapped_sky[k] - 1.0).abs() < 1e-3),
         "the sky {sky:?} under the dome, {mapped_sky:?} under the map"
     );
     assert_within_noise("the dome against the map", &general, &want, &noise, 1.25);
