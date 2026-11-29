@@ -4,57 +4,57 @@
 use std::any::Any;
 use std::ffi::{CStr, c_void};
 
-use ash::vk;
+use lye::vk;
 
 use super::diagnostics::Diagnostics;
 use super::interop::{DeviceHooks, Features};
 use crate::Error;
 
 const REQUIRED_EXTENSIONS: &[&CStr] = &[
-    ash::ext::descriptor_heap::NAME,
-    ash::khr::shader_untyped_pointers::NAME,
-    ash::khr::acceleration_structure::NAME,
-    ash::khr::deferred_host_operations::NAME,
-    ash::khr::ray_query::NAME,
-    ash::khr::ray_tracing_position_fetch::NAME,
-    ash::ext::mesh_shader::NAME,
-    ash::nv::cluster_acceleration_structure::NAME,
-    ash::nv::partitioned_acceleration_structure::NAME,
-    ash::ext::memory_budget::NAME,
-    ash::khr::maintenance8::NAME,
-    ash::khr::shader_maximal_reconvergence::NAME,
-    ash::khr::shader_clock::NAME,
-    ash::ext::shader_atomic_float::NAME,
-    ash::ext::shader_image_atomic_int64::NAME,
-    ash::khr::shader_quad_control::NAME,
-    ash::khr::shader_subgroup_uniform_control_flow::NAME,
-    ash::khr::shader_relaxed_extended_instruction::NAME,
+    lye::ext::descriptor_heap::NAME,
+    lye::khr::shader_untyped_pointers::NAME,
+    lye::khr::acceleration_structure::NAME,
+    lye::khr::deferred_host_operations::NAME,
+    lye::khr::ray_query::NAME,
+    lye::khr::ray_tracing_position_fetch::NAME,
+    lye::ext::mesh_shader::NAME,
+    lye::nv::cluster_acceleration_structure::NAME,
+    lye::nv::partitioned_acceleration_structure::NAME,
+    lye::ext::memory_budget::NAME,
+    lye::khr::maintenance8::NAME,
+    lye::khr::shader_maximal_reconvergence::NAME,
+    lye::khr::shader_clock::NAME,
+    lye::ext::shader_atomic_float::NAME,
+    lye::ext::shader_image_atomic_int64::NAME,
+    lye::khr::shader_quad_control::NAME,
+    lye::khr::shader_subgroup_uniform_control_flow::NAME,
+    lye::khr::shader_relaxed_extended_instruction::NAME,
 ];
 
 /// Required on devices that present (`QueueRequest::present`).
 const SURFACE_EXTENSIONS: &[&CStr] = &[
-    ash::khr::swapchain::NAME,
-    ash::khr::swapchain_maintenance1::NAME,
+    lye::khr::swapchain::NAME,
+    lye::khr::swapchain_maintenance1::NAME,
 ];
 
 /// Instance extensions of devices that present.
 pub(super) const SURFACE_INSTANCE_EXTENSIONS: &[&CStr] = &[
-    ash::khr::surface::NAME,
+    lye::khr::surface::NAME,
     #[cfg(windows)]
-    ash::khr::win32_surface::NAME,
-    ash::khr::get_surface_capabilities2::NAME,
-    ash::khr::surface_maintenance1::NAME,
-    ash::ext::swapchain_colorspace::NAME,
+    lye::khr::win32_surface::NAME,
+    lye::khr::get_surface_capabilities2::NAME,
+    lye::khr::surface_maintenance1::NAME,
+    lye::ext::swapchain_colorspace::NAME,
 ];
 
 /// Optional extensions Nsight Graphics captures do not support; [`Diagnostics::Capture`]
 /// leaves them off.
 const CAPTURE_UNSUPPORTED: &[&CStr] = &[
-    ash::khr::device_address_commands::NAME,
-    ash::khr::device_fault::NAME,
-    ash::khr::opacity_micromap::NAME,
-    ash::khr::shader_abort::NAME,
-    ash::khr::shader_constant_data::NAME,
+    lye::khr::device_address_commands::NAME,
+    lye::khr::device_fault::NAME,
+    lye::khr::opacity_micromap::NAME,
+    lye::khr::shader_abort::NAME,
+    lye::khr::shader_constant_data::NAME,
 ];
 
 /// Spec version of `VK_NV_cluster_acceleration_structure` with OMM in clusters.
@@ -370,7 +370,7 @@ fn has(list: &[vk::ExtensionProperties], name: &CStr) -> Option<u32> {
 /// features presenting needs; `diagnostics` the ones its mode uses. The error names the
 /// first missing item.
 pub(super) fn select(
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     physical: vk::PhysicalDevice,
     skip: &[&CStr],
     surface: bool,
@@ -385,7 +385,7 @@ pub(super) fn select(
             return Err(name.to_string_lossy().into_owned());
         }
     }
-    let cluster = has(&list, ash::nv::cluster_acceleration_structure::NAME).unwrap_or(0);
+    let cluster = has(&list, lye::nv::cluster_acceleration_structure::NAME).unwrap_or(0);
     if cluster < CLUSTER_SPEC_VERSION {
         return Err(format!(
             "VK_NV_cluster_acceleration_structure spec version {CLUSTER_SPEC_VERSION} (has {cluster})"
@@ -403,55 +403,55 @@ pub(super) fn select(
             && !skip.contains(&n)
             && !(capture && CAPTURE_UNSUPPORTED.contains(&n))
     };
-    let device_fault = present(ash::khr::device_fault::NAME);
+    let device_fault = present(lye::khr::device_fault::NAME);
     let mut opt = Optional {
-        ray_dispatch: present(ash::khr::ray_tracing_pipeline::NAME)
-            && present(ash::ext::ray_tracing_invocation_reorder::NAME),
-        lss: present(ash::nv::ray_tracing_linear_swept_spheres::NAME)
-            && present(ash::khr::ray_tracing_pipeline::NAME),
-        omm: present(ash::khr::opacity_micromap::NAME),
-        device_address_commands: present(ash::khr::device_address_commands::NAME),
-        indirect_copy: present(ash::khr::copy_memory_indirect::NAME),
-        unified_image_layouts: present(ash::khr::unified_image_layouts::NAME),
-        memory_priority: present(ash::ext::memory_priority::NAME),
-        pageable_memory: present(ash::ext::pageable_device_local_memory::NAME),
+        ray_dispatch: present(lye::khr::ray_tracing_pipeline::NAME)
+            && present(lye::ext::ray_tracing_invocation_reorder::NAME),
+        lss: present(lye::nv::ray_tracing_linear_swept_spheres::NAME)
+            && present(lye::khr::ray_tracing_pipeline::NAME),
+        omm: present(lye::khr::opacity_micromap::NAME),
+        device_address_commands: present(lye::khr::device_address_commands::NAME),
+        indirect_copy: present(lye::khr::copy_memory_indirect::NAME),
+        unified_image_layouts: present(lye::khr::unified_image_layouts::NAME),
+        memory_priority: present(lye::ext::memory_priority::NAME),
+        pageable_memory: present(lye::ext::pageable_device_local_memory::NAME),
         // shader_abort requires device_fault and shader_constant_data enabled with it.
         shader_abort: cfg!(debug_assertions)
-            && present(ash::khr::shader_abort::NAME)
+            && present(lye::khr::shader_abort::NAME)
             && device_fault
-            && present(ash::khr::shader_constant_data::NAME),
-        cooperative_vector: present(ash::nv::cooperative_vector::NAME)
-            && present(ash::ext::shader_replicated_composites::NAME),
-        shader_float8: present(ash::ext::shader_float8::NAME),
-        memory_decompression: present(ash::ext::memory_decompression::NAME),
-        host_memory: present(ash::ext::external_memory_host::NAME),
-        calibrated_timestamps: present(ash::khr::calibrated_timestamps::NAME),
-        frame_boundary: present(ash::ext::frame_boundary::NAME),
-        executable_info: present(ash::khr::pipeline_executable_properties::NAME),
+            && present(lye::khr::shader_constant_data::NAME),
+        cooperative_vector: present(lye::nv::cooperative_vector::NAME)
+            && present(lye::ext::shader_replicated_composites::NAME),
+        shader_float8: present(lye::ext::shader_float8::NAME),
+        memory_decompression: present(lye::ext::memory_decompression::NAME),
+        host_memory: present(lye::ext::external_memory_host::NAME),
+        calibrated_timestamps: present(lye::khr::calibrated_timestamps::NAME),
+        frame_boundary: present(lye::ext::frame_boundary::NAME),
+        executable_info: present(lye::khr::pipeline_executable_properties::NAME),
         host_image_copy: false,
-        conservative_raster: present(ash::ext::conservative_rasterization::NAME),
-        occupancy_priority: present(ash::nv::compute_occupancy_priority::NAME),
-        generated_commands: present(ash::ext::device_generated_commands::NAME),
+        conservative_raster: present(lye::ext::conservative_rasterization::NAME),
+        occupancy_priority: present(lye::nv::compute_occupancy_priority::NAME),
+        generated_commands: present(lye::ext::device_generated_commands::NAME),
         // Aftermath hides the extension.
         ray_tracing_validation: !aftermath && present(RAY_TRACING_VALIDATION),
-        checkpoints: breadcrumbs && present(ash::nv::device_diagnostic_checkpoints::NAME),
+        checkpoints: breadcrumbs && present(lye::nv::device_diagnostic_checkpoints::NAME),
         aftermath: aftermath
-            && present(ash::nv::device_diagnostic_checkpoints::NAME)
-            && present(ash::nv::device_diagnostics_config::NAME),
-        buffer_marker: breadcrumbs && present(ash::amd::buffer_marker::NAME),
+            && present(lye::nv::device_diagnostic_checkpoints::NAME)
+            && present(lye::nv::device_diagnostics_config::NAME),
+        buffer_marker: breadcrumbs && present(lye::amd::buffer_marker::NAME),
         device_fault,
-        device_fault_ext: !device_fault && present(ash::ext::device_fault::NAME),
+        device_fault_ext: !device_fault && present(lye::ext::device_fault::NAME),
         surface,
         present_wait: surface
-            && present(ash::khr::present_id2::NAME)
-            && present(ash::khr::present_wait2::NAME),
-        low_latency: surface && present(ash::nv::low_latency2::NAME),
-        present_metering: surface && present(ash::nv::present_metering::NAME),
+            && present(lye::khr::present_id2::NAME)
+            && present(lye::khr::present_wait2::NAME),
+        low_latency: surface && present(lye::nv::low_latency2::NAME),
+        present_metering: surface && present(lye::nv::present_metering::NAME),
         // Present timing requires calibrated timestamps enabled with it.
         present_timing: surface
-            && present(ash::ext::present_timing::NAME)
-            && present(ash::khr::calibrated_timestamps::NAME),
-        hdr_metadata: surface && present(ash::ext::hdr_metadata::NAME),
+            && present(lye::ext::present_timing::NAME)
+            && present(lye::khr::calibrated_timestamps::NAME),
+        hdr_metadata: surface && present(lye::ext::hdr_metadata::NAME),
     };
 
     let mut q = Box::<FeatureChain>::default();
@@ -882,90 +882,90 @@ pub(super) fn select(
     add(
         opt.ray_dispatch,
         &[
-            ash::khr::ray_tracing_pipeline::NAME,
-            ash::ext::ray_tracing_invocation_reorder::NAME,
+            lye::khr::ray_tracing_pipeline::NAME,
+            lye::ext::ray_tracing_invocation_reorder::NAME,
         ],
     );
-    add(opt.lss, &[ash::nv::ray_tracing_linear_swept_spheres::NAME]);
+    add(opt.lss, &[lye::nv::ray_tracing_linear_swept_spheres::NAME]);
     // The LSS extension needs the pipeline extension enabled; its feature stays off.
     add(
         opt.lss && !opt.ray_dispatch,
-        &[ash::khr::ray_tracing_pipeline::NAME],
+        &[lye::khr::ray_tracing_pipeline::NAME],
     );
-    add(opt.omm, &[ash::khr::opacity_micromap::NAME]);
+    add(opt.omm, &[lye::khr::opacity_micromap::NAME]);
     add(
         opt.device_address_commands,
-        &[ash::khr::device_address_commands::NAME],
+        &[lye::khr::device_address_commands::NAME],
     );
-    add(opt.indirect_copy, &[ash::khr::copy_memory_indirect::NAME]);
+    add(opt.indirect_copy, &[lye::khr::copy_memory_indirect::NAME]);
     add(
         opt.unified_image_layouts,
-        &[ash::khr::unified_image_layouts::NAME],
+        &[lye::khr::unified_image_layouts::NAME],
     );
-    add(opt.memory_priority, &[ash::ext::memory_priority::NAME]);
+    add(opt.memory_priority, &[lye::ext::memory_priority::NAME]);
     add(
         opt.pageable_memory,
-        &[ash::ext::pageable_device_local_memory::NAME],
+        &[lye::ext::pageable_device_local_memory::NAME],
     );
-    add(opt.device_fault, &[ash::khr::device_fault::NAME]);
-    add(opt.device_fault_ext, &[ash::ext::device_fault::NAME]);
+    add(opt.device_fault, &[lye::khr::device_fault::NAME]);
+    add(opt.device_fault_ext, &[lye::ext::device_fault::NAME]);
     add(
         opt.shader_abort,
         &[
-            ash::khr::shader_abort::NAME,
-            ash::khr::shader_constant_data::NAME,
+            lye::khr::shader_abort::NAME,
+            lye::khr::shader_constant_data::NAME,
         ],
     );
     add(
         opt.checkpoints,
-        &[ash::nv::device_diagnostic_checkpoints::NAME],
+        &[lye::nv::device_diagnostic_checkpoints::NAME],
     );
-    add(opt.aftermath, &[ash::nv::device_diagnostics_config::NAME]);
-    add(opt.buffer_marker, &[ash::amd::buffer_marker::NAME]);
+    add(opt.aftermath, &[lye::nv::device_diagnostics_config::NAME]);
+    add(opt.buffer_marker, &[lye::amd::buffer_marker::NAME]);
     add(
         opt.cooperative_vector,
         &[
-            ash::nv::cooperative_vector::NAME,
-            ash::ext::shader_replicated_composites::NAME,
+            lye::nv::cooperative_vector::NAME,
+            lye::ext::shader_replicated_composites::NAME,
         ],
     );
-    add(opt.shader_float8, &[ash::ext::shader_float8::NAME]);
+    add(opt.shader_float8, &[lye::ext::shader_float8::NAME]);
     add(
         opt.memory_decompression,
-        &[ash::ext::memory_decompression::NAME],
+        &[lye::ext::memory_decompression::NAME],
     );
-    add(opt.host_memory, &[ash::ext::external_memory_host::NAME]);
+    add(opt.host_memory, &[lye::ext::external_memory_host::NAME]);
     add(
         opt.calibrated_timestamps,
-        &[ash::khr::calibrated_timestamps::NAME],
+        &[lye::khr::calibrated_timestamps::NAME],
     );
-    add(opt.frame_boundary, &[ash::ext::frame_boundary::NAME]);
+    add(opt.frame_boundary, &[lye::ext::frame_boundary::NAME]);
     add(
         opt.occupancy_priority,
-        &[ash::nv::compute_occupancy_priority::NAME],
+        &[lye::nv::compute_occupancy_priority::NAME],
     );
     add(
         opt.generated_commands,
-        &[ash::ext::device_generated_commands::NAME],
+        &[lye::ext::device_generated_commands::NAME],
     );
     add(
         opt.conservative_raster,
-        &[ash::ext::conservative_rasterization::NAME],
+        &[lye::ext::conservative_rasterization::NAME],
     );
     add(
         opt.executable_info,
-        &[ash::khr::pipeline_executable_properties::NAME],
+        &[lye::khr::pipeline_executable_properties::NAME],
     );
     add(opt.ray_tracing_validation, &[RAY_TRACING_VALIDATION]);
     add(
         opt.present_wait,
-        &[ash::khr::present_id2::NAME, ash::khr::present_wait2::NAME],
+        &[lye::khr::present_id2::NAME, lye::khr::present_wait2::NAME],
     );
-    add(opt.low_latency, &[ash::nv::low_latency2::NAME]);
-    add(opt.present_metering, &[ash::nv::present_metering::NAME]);
-    add(opt.hdr_metadata, &[ash::ext::hdr_metadata::NAME]);
+    add(opt.low_latency, &[lye::nv::low_latency2::NAME]);
+    add(opt.present_metering, &[lye::nv::present_metering::NAME]);
+    add(opt.hdr_metadata, &[lye::ext::hdr_metadata::NAME]);
     // Calibrated timestamps are already in the list when present timing is on.
-    add(opt.present_timing, &[ash::ext::present_timing::NAME]);
+    add(opt.present_timing, &[lye::ext::present_timing::NAME]);
     Ok(Selection {
         extensions,
         offered: list,

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ash::vk;
+use lye::vk;
 
 use super::device::{Device, Shared};
 use super::garbage::{MAX_TIMELINES, RawBuffer};
@@ -65,7 +65,7 @@ pub(super) fn unmarker(token: usize) -> (u32, bool) {
 pub(super) struct Breadcrumbs {
     pub(super) raw: RawBuffer,
     words: NonNull<u32>,
-    marker_fn: ash::amd::buffer_marker::Device,
+    marker_fn: lye::amd::buffer_marker::Device,
 }
 
 // SAFETY: the mapping is plain memory the GPU writes and the CPU only reads.
@@ -76,7 +76,7 @@ unsafe impl Sync for Breadcrumbs {}
 impl Breadcrumbs {
     pub(crate) fn new(
         shared: &Shared,
-        marker_fn: ash::amd::buffer_marker::Device,
+        marker_fn: lye::amd::buffer_marker::Device,
     ) -> Result<Self, Error> {
         let (raw, mapped) = shared.create_buffer(
             MemoryKind::Readback,
@@ -142,8 +142,8 @@ impl Trail {
 
 /// Device fault entry points, KHR where offered.
 pub(super) enum FaultFns {
-    Khr(ash::khr::device_fault::Device),
-    Ext(ash::ext::device_fault::Device),
+    Khr(lye::khr::device_fault::Device),
+    Ext(lye::ext::device_fault::Device),
 }
 
 impl From<vk::DeviceFaultAddressTypeKHR> for FaultAccess {
@@ -486,7 +486,7 @@ impl Shared {
         }
     }
 
-    fn abort_message(&self, f: &ash::khr::device_fault::Device) -> Option<String> {
+    fn abort_message(&self, f: &lye::khr::device_fault::Device) -> Option<String> {
         let get = f.fp().get_device_fault_debug_info;
         let mut message = vk::DeviceFaultShaderAbortMessageInfoKHR::default();
         let mut info = vk::DeviceFaultDebugInfoKHR {

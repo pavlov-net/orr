@@ -2,8 +2,8 @@
 
 use std::ffi::CString;
 
-use ash::vk;
 use bytemuck::Pod;
+use lye::vk;
 
 use super::diagnostics::next_pass_id;
 use super::garbage::Item;
@@ -149,7 +149,7 @@ impl<'q> CommandList<'q> {
         };
     }
 
-    fn device(&self) -> &ash::Device {
+    fn device(&self) -> &lye::Device {
         &self.queue.shared.device
     }
 
@@ -984,7 +984,7 @@ impl<'q> CommandList<'q> {
         unsafe { (f.fp().cmd_copy_memory_to_image_indirect)(self.cmd(), &raw const info) };
     }
 
-    fn indirect_copy_fn(&self) -> &'q ash::khr::copy_memory_indirect::Device {
+    fn indirect_copy_fn(&self) -> &'q lye::khr::copy_memory_indirect::Device {
         let shared = &self.queue.shared;
         let f = shared
             .indirect_copy_fn

@@ -4,7 +4,7 @@
 use std::alloc::Layout;
 use std::sync::Arc;
 
-use ash::vk;
+use lye::vk;
 
 use super::command::CommandList;
 use super::debug::name_object;

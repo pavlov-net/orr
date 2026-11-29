@@ -1,7 +1,7 @@
 //! Deferred destruction: objects freed while the GPU may still use them wait for timeline
 //! points, then `Device::collect_garbage` destroys them.
 
-use ash::vk;
+use lye::vk;
 
 use super::device::Shared;
 use crate::MemoryKind;

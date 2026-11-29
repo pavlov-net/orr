@@ -6,8 +6,8 @@ use std::mem::DropGuard;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::accel::vk_build_flags;
 use super::command::CommandList;

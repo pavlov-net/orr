@@ -4,7 +4,7 @@ use std::mem::DropGuard;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
-use ash::vk;
+use lye::vk;
 
 use super::device::{Device, Shared};
 use super::garbage::{Item, RawBuffer};
@@ -220,7 +220,7 @@ impl Heaps {
         })
     }
 
-    pub(super) fn bind(&self, heap_fn: &ash::ext::descriptor_heap::Device, cmd: vk::CommandBuffer) {
+    pub(super) fn bind(&self, heap_fn: &lye::ext::descriptor_heap::Device, cmd: vk::CommandBuffer) {
         // SAFETY: `cmd` is recording on a graphics or compute queue; both heaps are live.
         unsafe {
             heap_fn.cmd_bind_resource_heap(cmd, &self.resource.bind_info());

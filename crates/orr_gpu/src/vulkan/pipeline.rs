@@ -6,8 +6,8 @@ use std::ffi::CStr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::debug::name_object;
 use super::device::{Device, Shared};

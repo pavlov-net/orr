@@ -1,7 +1,7 @@
 use crate::raw::{FgInputs, Image, RrInputs, SrInputs, Upscaler, Vulkan};
 use crate::sys::*;
 use crate::{DlssError, Mode, Support, Uuid};
-use ash::vk::{self, Handle, TaggedStructure};
+use lye::vk::{self, Handle, TaggedStructure};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::DropGuard;
 use std::path::PathBuf;
@@ -207,7 +207,7 @@ pub(crate) fn instance_extensions(project_id: Uuid) -> Result<Vec<CString>, Dlss
 static DEVICE_EXTENSIONS: Mutex<Vec<([u8; 16], Vec<CString>)>> = Mutex::new(Vec::new());
 
 pub(crate) unsafe fn device_extensions(
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     physical_device: vk::PhysicalDevice,
     project_id: Uuid,
 ) -> Result<Vec<CString>, DlssError> {

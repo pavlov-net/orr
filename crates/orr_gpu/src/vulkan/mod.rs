@@ -39,7 +39,6 @@ fn load_reason(e: &libloading::Error) -> String {
 }
 
 pub use accel::{ClassicAs, Micromap};
-pub use ash;
 pub use command::CommandList;
 pub use device::Device;
 pub use diagnostics::Diagnostics;
@@ -49,6 +48,7 @@ pub use interop::{
     DeviceHooks, Features, ImageHandles, RawCommandBuffer, RawDevice, buffer_handle,
     defer_after_submitted, image_handles, raw_device,
 };
+pub use lye;
 pub use memory::{Allocation, DeviceArenas, HostArenas};
 pub use mesh::{MeshPipeline, VertexPipeline};
 #[cfg(feature = "nsight-perf")]

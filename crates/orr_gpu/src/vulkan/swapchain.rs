@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use super::debug::name_object;
@@ -151,7 +151,7 @@ impl Lock {
             .expect("a presenting device")
     }
 
-    fn latency_fn(&self) -> &ash::nv::low_latency2::Device {
+    fn latency_fn(&self) -> &lye::nv::low_latency2::Device {
         self.fns().latency.as_ref().expect("low latency is on")
     }
 
@@ -1167,7 +1167,7 @@ impl Drop for Swapchain {
     }
 }
 
-fn signaled(d: &ash::Device, fence: vk::Fence) -> bool {
+fn signaled(d: &lye::Device, fence: vk::Fence) -> bool {
     // SAFETY: the caller's fence is live.
     let status = unsafe { d.get_fence_status(fence) };
     status == Ok(true)

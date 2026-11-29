@@ -1,7 +1,7 @@
 use std::ffi::{CStr, CString, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ash::vk;
+use lye::vk;
 
 /// Counts validation warnings and errors and logs each one.
 #[derive(Default)]
@@ -93,7 +93,7 @@ unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
 }
 
 pub(super) fn name_object<H: vk::Handle>(
-    debug: &ash::ext::debug_utils::Device,
+    debug: &lye::ext::debug_utils::Device,
     handle: H,
     name: &str,
 ) {

@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::debug::name_object;
 use super::device::{Device, Shared};

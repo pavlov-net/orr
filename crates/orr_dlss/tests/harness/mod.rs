@@ -3,7 +3,7 @@
 
 #![allow(dead_code, unreachable_pub)]
 
-use ash::vk::{self, TaggedStructure};
+use lye::vk::{self, TaggedStructure};
 use orr_dlss::raw::{self, Image};
 use orr_dlss::{DlssSdk, Uuid};
 use orr_gpu::{Device, DeviceDesc, QueueRequest};
@@ -88,14 +88,14 @@ pub struct Buffer {
 }
 
 pub struct Gpu {
-    pub entry: ash::Entry,
-    pub instance: ash::Instance,
+    pub entry: lye::Entry,
+    pub instance: lye::Instance,
     pub physical_device: vk::PhysicalDevice,
-    pub device: ash::Device,
+    pub device: lye::Device,
     pub queue: vk::Queue,
     pub validation: bool,
     messenger: vk::DebugUtilsMessengerEXT,
-    heap_fn: ash::ext::descriptor_heap::Device,
+    heap_fn: lye::ext::descriptor_heap::Device,
     resource_heap: Buffer,
     sampler_heap: Buffer,
     resource_bind: vk::BindHeapInfoEXT<'static>,
@@ -114,7 +114,7 @@ impl Gpu {
         // SAFETY: test setup; every create call gets valid infos, and the objects are
         // destroyed in `Drop`.
         unsafe {
-            let entry = ash::Entry::load().expect("Vulkan loader");
+            let entry = lye::Entry::load().expect("Vulkan loader");
             let validation =
                 std::env::var("VK_INSTANCE_LAYERS").is_ok_and(|v| v.contains("KHRONOS_validation"));
             let mut inames: Vec<CString> = if ngx {
@@ -123,7 +123,7 @@ impl Gpu {
                 Vec::new()
             };
             if validation {
-                inames.push(ash::ext::debug_utils::NAME.to_owned());
+                inames.push(lye::ext::debug_utils::NAME.to_owned());
             }
             let iptrs: Vec<_> = inames.iter().map(|n| n.as_ptr()).collect();
             let app = vk::ApplicationInfo::default()
@@ -146,7 +146,7 @@ impl Gpu {
             let instance = entry.create_instance(&info, None).expect("instance");
             let mut messenger_handle = vk::DebugUtilsMessengerEXT::null();
             if validation {
-                let du = ash::ext::debug_utils::Instance::load(&entry, &instance);
+                let du = lye::ext::debug_utils::Instance::load(&entry, &instance);
                 messenger_handle = du
                     .create_debug_utils_messenger(&messenger, None)
                     .expect("messenger");
@@ -170,8 +170,8 @@ impl Gpu {
                 .unwrap() as u32;
 
             let mut dnames: Vec<CString> = vec![
-                ash::ext::descriptor_heap::NAME.to_owned(),
-                ash::khr::shader_untyped_pointers::NAME.to_owned(),
+                lye::ext::descriptor_heap::NAME.to_owned(),
+                lye::khr::shader_untyped_pointers::NAME.to_owned(),
             ];
             if ngx {
                 for e in raw::device_extensions(&instance, physical_device, PROJECT_ID).unwrap() {
@@ -211,7 +211,7 @@ impl Gpu {
                 .create_device(physical_device, &info, None)
                 .expect("device");
             let queue = device.get_device_queue(family, 0);
-            let heap_fn = ash::ext::descriptor_heap::Device::load(&instance, &device);
+            let heap_fn = lye::ext::descriptor_heap::Device::load(&instance, &device);
             let pool = device
                 .create_command_pool(
                     &vk::CommandPoolCreateInfo::default()
@@ -644,7 +644,7 @@ impl Drop for Gpu {
             self.device.destroy_command_pool(self.pool, None);
             self.device.destroy_device(None);
             if self.messenger != vk::DebugUtilsMessengerEXT::null() {
-                ash::ext::debug_utils::Instance::load(&self.entry, &self.instance)
+                lye::ext::debug_utils::Instance::load(&self.entry, &self.instance)
                     .destroy_debug_utils_messenger(self.messenger, None);
             }
             self.instance.destroy_instance(None);

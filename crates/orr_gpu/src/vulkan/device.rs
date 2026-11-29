@@ -7,8 +7,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::accel::{EmptyTlas, build_empty_tlas};
 use super::cache::PipelineCache;
@@ -36,41 +36,41 @@ use orr_memory::AllocatorDesc;
 /// State every object of one device shares. Objects hold it through an `Arc`, so it is
 /// destroyed after the last of them.
 pub(crate) struct Shared {
-    pub(super) entry: ash::Entry,
-    pub(super) instance: ash::Instance,
+    pub(super) entry: lye::Entry,
+    pub(super) instance: lye::Instance,
     pub(super) physical: vk::PhysicalDevice,
-    pub(super) device: ash::Device,
-    pub(super) heap_fn: ash::ext::descriptor_heap::Device,
-    pub(super) accel_fn: ash::khr::acceleration_structure::Device,
-    pub(super) cluster_fn: ash::nv::cluster_acceleration_structure::Device,
-    pub(super) ptlas_fn: ash::nv::partitioned_acceleration_structure::Device,
+    pub(super) device: lye::Device,
+    pub(super) heap_fn: lye::ext::descriptor_heap::Device,
+    pub(super) accel_fn: lye::khr::acceleration_structure::Device,
+    pub(super) cluster_fn: lye::nv::cluster_acceleration_structure::Device,
+    pub(super) ptlas_fn: lye::nv::partitioned_acceleration_structure::Device,
     /// With `Caps::device_address_commands`.
-    pub(super) dac_fn: Option<ash::khr::device_address_commands::Device>,
+    pub(super) dac_fn: Option<lye::khr::device_address_commands::Device>,
     /// With `Caps::indirect_copy`.
-    pub(super) indirect_copy_fn: Option<ash::khr::copy_memory_indirect::Device>,
+    pub(super) indirect_copy_fn: Option<lye::khr::copy_memory_indirect::Device>,
     /// With `Caps::memory_decompression`.
-    pub(super) decompress_fn: Option<ash::ext::memory_decompression::Device>,
+    pub(super) decompress_fn: Option<lye::ext::memory_decompression::Device>,
     /// With cooperative vectors (`Caps::cooperative_vector` not empty).
-    pub(super) coop_fn: Option<ash::nv::cooperative_vector::Device>,
+    pub(super) coop_fn: Option<lye::nv::cooperative_vector::Device>,
     /// With `Caps::occupancy_priority`.
-    pub(super) occupancy_fn: Option<ash::nv::compute_occupancy_priority::Device>,
+    pub(super) occupancy_fn: Option<lye::nv::compute_occupancy_priority::Device>,
     /// With `Caps::generated_commands`.
-    pub(super) generated_fn: Option<ash::ext::device_generated_commands::Device>,
+    pub(super) generated_fn: Option<lye::ext::device_generated_commands::Device>,
     /// With `Caps::host_memory_import`.
-    pub(super) host_memory_fn: Option<ash::ext::external_memory_host::Device>,
+    pub(super) host_memory_fn: Option<lye::ext::external_memory_host::Device>,
     /// `nonCoherentAtomSize`.
     pub(super) non_coherent_atom: u64,
     /// `maxMemoryAllocationSize`.
     pub(super) max_allocation: u64,
-    pub(super) mesh_fn: ash::ext::mesh_shader::Device,
-    pub(super) rt_fn: Option<ash::khr::ray_tracing_pipeline::Device>,
-    pub(super) deferred_fn: ash::khr::deferred_host_operations::Device,
-    pub(super) debug_fn: ash::ext::debug_utils::Device,
-    pub(super) calibrated_fn: Option<ash::khr::calibrated_timestamps::Device>,
-    pub(super) exec_fn: Option<ash::khr::pipeline_executable_properties::Device>,
+    pub(super) mesh_fn: lye::ext::mesh_shader::Device,
+    pub(super) rt_fn: Option<lye::khr::ray_tracing_pipeline::Device>,
+    pub(super) deferred_fn: lye::khr::deferred_host_operations::Device,
+    pub(super) debug_fn: lye::ext::debug_utils::Device,
+    pub(super) calibrated_fn: Option<lye::khr::calibrated_timestamps::Device>,
+    pub(super) exec_fn: Option<lye::khr::pipeline_executable_properties::Device>,
     /// On devices with the Present queue.
     pub(super) present_fn: Option<PresentFns>,
-    messenger: (ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT),
+    messenger: (lye::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT),
     messages: Box<MessageCount>,
     pub(super) caps: Caps,
     pub(super) pipeline_cache: PipelineCache,
@@ -115,7 +115,7 @@ pub(crate) struct Shared {
     pub(super) perf: Option<Perf>,
     pub(super) calibration: Mutex<Option<Calibration>>,
     pub(super) gpu_zones: crate::profile::GpuZones,
-    pub(super) checkpoint_fn: Option<ash::nv::device_diagnostic_checkpoints::Device>,
+    pub(super) checkpoint_fn: Option<lye::nv::device_diagnostic_checkpoints::Device>,
     pub(super) fault_fn: Option<FaultFns>,
     /// With `Caps::breadcrumbs`.
     pub(super) breadcrumbs: OnceLock<Breadcrumbs>,
@@ -133,14 +133,14 @@ pub(crate) struct Shared {
 
 /// Surface and swapchain entry points of a device that presents.
 pub(super) struct PresentFns {
-    pub(super) surface: ash::khr::surface::Instance,
-    pub(super) win32: ash::khr::win32_surface::Instance,
-    pub(super) caps2: ash::khr::get_surface_capabilities2::Instance,
-    pub(super) swapchain: ash::khr::swapchain::Device,
-    pub(super) wait2: Option<ash::khr::present_wait2::Device>,
-    pub(super) latency: Option<ash::nv::low_latency2::Device>,
-    pub(super) hdr: Option<ash::ext::hdr_metadata::Device>,
-    pub(super) timing: Option<ash::ext::present_timing::Device>,
+    pub(super) surface: lye::khr::surface::Instance,
+    pub(super) win32: lye::khr::win32_surface::Instance,
+    pub(super) caps2: lye::khr::get_surface_capabilities2::Instance,
+    pub(super) swapchain: lye::khr::swapchain::Device,
+    pub(super) wait2: Option<lye::khr::present_wait2::Device>,
+    pub(super) latency: Option<lye::nv::low_latency2::Device>,
+    pub(super) hdr: Option<lye::ext::hdr_metadata::Device>,
+    pub(super) timing: Option<lye::ext::present_timing::Device>,
 }
 
 impl Shared {
@@ -312,7 +312,7 @@ impl Device {
             super::aftermath::enable(dump_dir, desc.name).map_err(Error::Aftermath)?;
         }
         // SAFETY: loading the system Vulkan loader.
-        let entry = unsafe { ash::Entry::load() }.map_err(|e| Error::Loader(e.to_string()))?;
+        let entry = unsafe { lye::Entry::load() }.map_err(|e| Error::Loader(e.to_string()))?;
         let messages = Box::<MessageCount>::default();
         #[cfg(feature = "nsight-perf")]
         let (perf_library, perf_instance) = desc
@@ -330,7 +330,7 @@ impl Device {
         // locals drop in reverse, so children go before their parents.
         // SAFETY: nothing else uses the instance.
         let instance = DropGuard::new(instance, |i| unsafe { i.destroy_instance(None) });
-        let debug_instance = ash::ext::debug_utils::Instance::load(&entry, &instance);
+        let debug_instance = lye::ext::debug_utils::Instance::load(&entry, &instance);
         // SAFETY: the count outlives the messenger (both live in `Shared`).
         let messenger = unsafe {
             debug_instance.create_debug_utils_messenger(&messenger_info(&messages), None)
@@ -412,7 +412,7 @@ impl Device {
         let device_name = c_string(&props.device_name);
 
         let coop = if optional.cooperative_vector {
-            let f = ash::nv::cooperative_vector::Instance::load(&entry, &instance);
+            let f = lye::nv::cooperative_vector::Instance::load(&entry, &instance);
             // SAFETY: the extension is enabled on this physical device.
             let n = unsafe { f.get_physical_device_cooperative_vector_properties_len(physical) }
                 .unwrap_or(0);
@@ -641,11 +641,11 @@ impl Device {
             families_by_kind[plan.kind.index()] = plan.family;
         }
         let fault_fn = if optional.device_fault {
-            Some(FaultFns::Khr(ash::khr::device_fault::Device::load(
+            Some(FaultFns::Khr(lye::khr::device_fault::Device::load(
                 &instance, &device,
             )))
         } else if optional.device_fault_ext {
-            Some(FaultFns::Ext(ash::ext::device_fault::Device::load(
+            Some(FaultFns::Ext(lye::ext::device_fault::Device::load(
                 &instance, &device,
             )))
         } else {
@@ -659,60 +659,60 @@ impl Device {
         let messenger = DropGuard::dismiss(messenger);
         let instance = DropGuard::dismiss(instance);
         let shared = Arc::new(Shared {
-            heap_fn: ash::ext::descriptor_heap::Device::load(&instance, &device),
-            accel_fn: ash::khr::acceleration_structure::Device::load(&instance, &device),
-            cluster_fn: ash::nv::cluster_acceleration_structure::Device::load(&instance, &device),
-            ptlas_fn: ash::nv::partitioned_acceleration_structure::Device::load(&instance, &device),
+            heap_fn: lye::ext::descriptor_heap::Device::load(&instance, &device),
+            accel_fn: lye::khr::acceleration_structure::Device::load(&instance, &device),
+            cluster_fn: lye::nv::cluster_acceleration_structure::Device::load(&instance, &device),
+            ptlas_fn: lye::nv::partitioned_acceleration_structure::Device::load(&instance, &device),
             dac_fn: optional
                 .device_address_commands
-                .then(|| ash::khr::device_address_commands::Device::load(&instance, &device)),
+                .then(|| lye::khr::device_address_commands::Device::load(&instance, &device)),
             indirect_copy_fn: caps
                 .indirect_copy
-                .then(|| ash::khr::copy_memory_indirect::Device::load(&instance, &device)),
+                .then(|| lye::khr::copy_memory_indirect::Device::load(&instance, &device)),
             decompress_fn: optional
                 .memory_decompression
-                .then(|| ash::ext::memory_decompression::Device::load(&instance, &device)),
+                .then(|| lye::ext::memory_decompression::Device::load(&instance, &device)),
             coop_fn: optional
                 .cooperative_vector
-                .then(|| ash::nv::cooperative_vector::Device::load(&instance, &device)),
+                .then(|| lye::nv::cooperative_vector::Device::load(&instance, &device)),
             occupancy_fn: optional
                 .occupancy_priority
-                .then(|| ash::nv::compute_occupancy_priority::Device::load(&instance, &device)),
+                .then(|| lye::nv::compute_occupancy_priority::Device::load(&instance, &device)),
             generated_fn: generated
-                .then(|| ash::ext::device_generated_commands::Device::load(&instance, &device)),
+                .then(|| lye::ext::device_generated_commands::Device::load(&instance, &device)),
             host_memory_fn: host_memory
-                .then(|| ash::ext::external_memory_host::Device::load(&instance, &device)),
+                .then(|| lye::ext::external_memory_host::Device::load(&instance, &device)),
             non_coherent_atom: props.limits.non_coherent_atom_size,
             max_allocation: v11_props.max_memory_allocation_size,
-            mesh_fn: ash::ext::mesh_shader::Device::load(&instance, &device),
+            mesh_fn: lye::ext::mesh_shader::Device::load(&instance, &device),
             rt_fn: optional
                 .ray_dispatch
-                .then(|| ash::khr::ray_tracing_pipeline::Device::load(&instance, &device)),
-            deferred_fn: ash::khr::deferred_host_operations::Device::load(&instance, &device),
-            debug_fn: ash::ext::debug_utils::Device::load(&instance, &device),
+                .then(|| lye::khr::ray_tracing_pipeline::Device::load(&instance, &device)),
+            deferred_fn: lye::khr::deferred_host_operations::Device::load(&instance, &device),
+            debug_fn: lye::ext::debug_utils::Device::load(&instance, &device),
             calibrated_fn: optional
                 .calibrated_timestamps
-                .then(|| ash::khr::calibrated_timestamps::Device::load(&instance, &device)),
+                .then(|| lye::khr::calibrated_timestamps::Device::load(&instance, &device)),
             exec_fn: optional.executable_info.then(|| {
-                ash::khr::pipeline_executable_properties::Device::load(&instance, &device)
+                lye::khr::pipeline_executable_properties::Device::load(&instance, &device)
             }),
             present_fn: optional.surface.then(|| PresentFns {
-                surface: ash::khr::surface::Instance::load(&entry, &instance),
-                win32: ash::khr::win32_surface::Instance::load(&entry, &instance),
-                caps2: ash::khr::get_surface_capabilities2::Instance::load(&entry, &instance),
-                swapchain: ash::khr::swapchain::Device::load(&instance, &device),
+                surface: lye::khr::surface::Instance::load(&entry, &instance),
+                win32: lye::khr::win32_surface::Instance::load(&entry, &instance),
+                caps2: lye::khr::get_surface_capabilities2::Instance::load(&entry, &instance),
+                swapchain: lye::khr::swapchain::Device::load(&instance, &device),
                 wait2: optional
                     .present_wait
-                    .then(|| ash::khr::present_wait2::Device::load(&instance, &device)),
+                    .then(|| lye::khr::present_wait2::Device::load(&instance, &device)),
                 latency: optional
                     .low_latency
-                    .then(|| ash::nv::low_latency2::Device::load(&instance, &device)),
+                    .then(|| lye::nv::low_latency2::Device::load(&instance, &device)),
                 hdr: optional
                     .hdr_metadata
-                    .then(|| ash::ext::hdr_metadata::Device::load(&instance, &device)),
+                    .then(|| lye::ext::hdr_metadata::Device::load(&instance, &device)),
                 timing: optional
                     .present_timing
-                    .then(|| ash::ext::present_timing::Device::load(&instance, &device)),
+                    .then(|| lye::ext::present_timing::Device::load(&instance, &device)),
             }),
             messenger,
             messages,
@@ -744,7 +744,7 @@ impl Device {
             gpu_zones: crate::profile::GpuZones::default(),
             checkpoint_fn: optional
                 .checkpoints
-                .then(|| ash::nv::device_diagnostic_checkpoints::Device::load(&instance, &device)),
+                .then(|| lye::nv::device_diagnostic_checkpoints::Device::load(&instance, &device)),
             fault_fn,
             breadcrumbs: OnceLock::new(),
             trail: Mutex::default(),
@@ -779,7 +779,7 @@ impl Device {
             queues[plan.kind.index()] = Some(q);
         }
         if optional.buffer_marker {
-            let marker_fn = ash::amd::buffer_marker::Device::load(&shared.instance, &shared.device);
+            let marker_fn = lye::amd::buffer_marker::Device::load(&shared.instance, &shared.device);
             let _ = shared
                 .breadcrumbs
                 .set(Breadcrumbs::new(&shared, marker_fn)?);
@@ -891,24 +891,24 @@ impl Device {
 }
 
 fn create_instance(
-    entry: &ash::Entry,
+    entry: &lye::Entry,
     desc: &DeviceDesc<'_>,
     #[cfg(feature = "nsight-perf")] perf_extensions: &[CString],
     messages: &MessageCount,
-) -> Result<ash::Instance, Error> {
+) -> Result<lye::Instance, Error> {
     // SAFETY: plain query.
     let exts = unsafe { entry.enumerate_instance_extension_properties(None) }
         .map_err(Error::vk("vkEnumerateInstanceExtensionProperties"))?;
     if !exts
         .iter()
-        .any(|e| e.extension_name_as_c_str() == Ok(ash::ext::debug_utils::NAME))
+        .any(|e| e.extension_name_as_c_str() == Ok(lye::ext::debug_utils::NAME))
     {
         return Err(Error::Unsupported {
             device: "instance".into(),
             missing: "VK_EXT_debug_utils".into(),
         });
     }
-    let mut ext_names = vec![ash::ext::debug_utils::NAME.as_ptr()];
+    let mut ext_names = vec![lye::ext::debug_utils::NAME.as_ptr()];
     if desc.queues.present {
         for name in SURFACE_INSTANCE_EXTENSIONS {
             if !exts
@@ -957,7 +957,7 @@ fn create_instance(
 }
 
 fn pick_device(
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     skip: &[&CStr],
     surface: bool,
     diagnostics: Diagnostics<'_>,
@@ -984,14 +984,14 @@ fn pick_device(
 }
 
 fn create_device(
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     physical: vk::PhysicalDevice,
     desc: &DeviceDesc<'_>,
     mut selection: Selection,
     #[cfg(feature = "nsight-perf")] perf_extensions: &[CString],
 ) -> Result<
     (
-        ash::Device,
+        lye::Device,
         Vec<QueuePlan>,
         features::Optional,
         Vec<CString>,
@@ -1057,7 +1057,7 @@ fn create_device(
 /// least `bufferImageGranularity`, so an image placed or a page bound inside a block never
 /// shares a granule with a neighboring buffer.
 fn placement_align(
-    device: &ash::Device,
+    device: &lye::Device,
     families: &[u32],
     usage: vk::BufferUsageFlags,
     granularity: u64,
@@ -1085,7 +1085,7 @@ fn placement_align(
 }
 
 /// Whether buffers of imported host memory's usage take host allocations.
-fn host_buffers_import(instance: &ash::Instance, physical: vk::PhysicalDevice) -> bool {
+fn host_buffers_import(instance: &lye::Instance, physical: vk::PhysicalDevice) -> bool {
     let info = vk::PhysicalDeviceExternalBufferInfo::default()
         .usage(host_memory::usage())
         .handle_type(vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT);
@@ -1099,7 +1099,7 @@ fn host_buffers_import(instance: &ash::Instance, physical: vk::PhysicalDevice) -
 
 /// Memory requirements of the universal buffer and of optimal images decide the types.
 fn select_memory(
-    device: &ash::Device,
+    device: &lye::Device,
     props: vk::PhysicalDeviceMemoryProperties,
     families: &[u32],
     usage: vk::BufferUsageFlags,

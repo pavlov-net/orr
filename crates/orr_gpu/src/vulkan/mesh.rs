@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::device::{Device, Shared};
 use super::driver_cpu::DriverCpu;

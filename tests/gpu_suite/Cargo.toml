@@ -29,7 +29,7 @@ objc2-app-kit.workspace = true
 
 [dev-dependencies]
 orr_color.workspace = true
-ash.workspace = true
+lye.workspace = true
 blake3.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
 

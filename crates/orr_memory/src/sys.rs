@@ -13,7 +13,7 @@ mod vulkan {
     use std::mem::transmute;
     use std::ptr;
 
-    use ash::vk::{self, Handle};
+    use lye::vk::{self, Handle};
 
     use super::*;
 

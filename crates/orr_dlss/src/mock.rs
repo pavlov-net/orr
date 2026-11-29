@@ -4,7 +4,7 @@
 
 use crate::raw::{FgInputs, Image, RrInputs, SrInputs, Upscaler, Vulkan};
 use crate::{DlssError, Mode, Support, Uuid};
-use ash::vk;
+use lye::vk;
 use std::ffi::CString;
 
 pub(crate) fn take_log() -> Vec<String> {
@@ -16,7 +16,7 @@ pub(crate) fn instance_extensions(_project_id: Uuid) -> Result<Vec<CString>, Dls
 }
 
 pub(crate) unsafe fn device_extensions(
-    _instance: &ash::Instance,
+    _instance: &lye::Instance,
     _physical_device: vk::PhysicalDevice,
     _project_id: Uuid,
 ) -> Result<Vec<CString>, DlssError> {
@@ -24,7 +24,7 @@ pub(crate) unsafe fn device_extensions(
 }
 
 pub(crate) struct Ngx {
-    device: ash::Device,
+    device: lye::Device,
 }
 
 impl Ngx {
@@ -58,7 +58,7 @@ impl Ngx {
 }
 
 pub(crate) struct Upscale {
-    device: ash::Device,
+    device: lye::Device,
 }
 
 impl Upscale {

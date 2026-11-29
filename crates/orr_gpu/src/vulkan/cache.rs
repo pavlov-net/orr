@@ -31,7 +31,7 @@ use std::sync::{Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ash::vk;
+use lye::vk;
 
 use super::device::{Device, Shared};
 use super::driver_cpu::DriverCpu;
@@ -40,7 +40,7 @@ use crate::cache_file::{Identity, decode, encode, mark_used, write};
 use crate::{CompileCost, CompileRecord, Error, PipelineCacheReport, PipelineKind, RayShader};
 
 /// The bytes `vkGetPipelineCacheData` would write for `cache`.
-fn data_size(device: &ash::Device, cache: vk::PipelineCache) -> Option<usize> {
+fn data_size(device: &lye::Device, cache: vk::PipelineCache) -> Option<usize> {
     let mut size = 0;
     // SAFETY: the cache is live, and a null data pointer asks only for the size.
     let queried = unsafe {
@@ -69,7 +69,7 @@ fn stored_path(dir: &Path, key: blake3::Hash) -> PathBuf {
 }
 
 /// `data`, empty or from a file `decode` accepted, as a pipeline cache.
-fn create_cache(device: &ash::Device, data: &[u8]) -> Result<vk::PipelineCache, vk::Result> {
+fn create_cache(device: &lye::Device, data: &[u8]) -> Result<vk::PipelineCache, vk::Result> {
     let info = vk::PipelineCacheCreateInfo::default().initial_data(data);
     // SAFETY: data that passed `decode` came from vkGetPipelineCacheData on this device and
     // driver; the driver checks its own header too.
@@ -104,7 +104,7 @@ pub(super) struct PipelineCache {
 
 /// One pipeline's cache from the store, for one creation.
 struct StoredPipeline<'a> {
-    device: &'a ash::Device,
+    device: &'a lye::Device,
     cache: vk::PipelineCache,
     /// Whether the file held data for this device and driver.
     filled: bool,
@@ -208,7 +208,7 @@ impl PipelineCache {
     /// starts the cache empty; so does one the driver refuses, which is removed, or ignores, which
     /// the next save replaces.
     pub(super) fn open(
-        device: &ash::Device,
+        device: &lye::Device,
         props: &vk::PhysicalDeviceProperties,
         path: Option<&Path>,
         store: Option<&Path>,
@@ -330,7 +330,7 @@ impl PipelineCache {
 
     /// Merges every usable file in `dir` into the cache. A file being compiled or written, or
     /// one the driver refuses, stays out: its pipeline misses and the file is rewritten.
-    fn load_store(&mut self, device: &ash::Device, dir: &Path) {
+    fn load_store(&mut self, device: &lye::Device, dir: &Path) {
         let start = Instant::now();
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -393,7 +393,7 @@ impl PipelineCache {
     /// fails its checksum, so either way it misses.
     fn stored<'a>(
         &self,
-        device: &'a ash::Device,
+        device: &'a lye::Device,
         dir: &Path,
         key: blake3::Hash,
         compiles: bool,
@@ -488,7 +488,7 @@ impl PipelineCache {
     /// or the driver's own cache, or this fails.
     fn create_stored(
         &self,
-        device: &ash::Device,
+        device: &lye::Device,
         dir: &Path,
         key: blake3::Hash,
         compiles: bool,
@@ -520,7 +520,7 @@ impl PipelineCache {
         Ok(created)
     }
 
-    pub(super) fn destroy(&mut self, device: &ash::Device) {
+    pub(super) fn destroy(&mut self, device: &lye::Device) {
         // SAFETY: no pipeline creation is running; the device is being destroyed. Null is
         // ignored.
         unsafe { device.destroy_pipeline_cache(self.cache, None) };

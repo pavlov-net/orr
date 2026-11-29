@@ -30,8 +30,7 @@ then `DlssSdk::new` on it. `RayReconstruction::record`, `SuperResolution::record
 traced views; super resolution upscales views that are not path traced, such as raster debug
 views. Frame generation is usually driven by orr_output's `Display`, which presents the
 generated images. The `raw` module offers the same features on lye handles for programs
-without orr_gpu. Its `ash::` types are lye at the git rev the workspace pins, under the `ash`
-dependency key, not crates.io ash.
+without orr_gpu. Its `lye::` types are lye at the git rev the workspace pins.
 
 ## Runtime DLLs
 

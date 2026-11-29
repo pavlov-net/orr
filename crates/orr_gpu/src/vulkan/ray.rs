@@ -7,7 +7,7 @@ use std::mem::DropGuard;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use ash::vk;
+use lye::vk;
 
 use super::device::{Device, Shared};
 use super::driver_cpu::{DriverCpu, timed};

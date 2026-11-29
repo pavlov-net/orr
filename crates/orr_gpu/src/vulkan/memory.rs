@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
 use bytemuck::Pod;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 use orr_memory::{AllocationFlags, Allocator, AllocatorDesc, Arena, Pool, PoolDesc};
 
 use super::debug::name_object;
