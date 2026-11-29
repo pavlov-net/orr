@@ -6303,12 +6303,18 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     assert_eq!(maps(&gpu), [going, staying, TextureIndex::NONE]);
 
     scenes.unmount(m);
+    frame_with(&mut scenes, s, |_| {});
+    assert_eq!(
+        maps(&gpu),
+        [staying, TextureIndex::NONE],
+        "the going mount's dome is gone"
+    );
     frame_with(&mut scenes, s, |w| {
-        // The emptied dome's id stays its holder's.
+        // The emptied dome's id is still its holder's to remove.
         w.remove_dome(DomeId(0)).unwrap();
         w.remove_dome(DomeId(2)).unwrap();
     });
-    assert_eq!(maps(&gpu), [staying], "the going mount's dome is gone");
+    assert_eq!(maps(&gpu), [staying]);
 
     // Whether a frame says the scene may hold a dome.
     let held = |f: &orr_scene::Frame<'_>| {
@@ -6334,9 +6340,11 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     let render = device().queue(QueueKind::Render).unwrap();
     render.wait(point, Duration::from_secs(10)).unwrap();
     assert_eq!(maps(&gpu), []);
-    let f = begin(&mut scenes, &[]);
+    let mut f = begin(&mut scenes, &[s]);
+    f.update_scenes(&mut |_| {}).unwrap();
     assert!(!held(&f), "no dome a frame on");
-    f.end(&[]).unwrap();
+    let point = f.end(&[]).unwrap();
+    render.wait(point, Duration::from_secs(10)).unwrap();
     assert_clean();
 }
 
