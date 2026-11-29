@@ -1814,10 +1814,12 @@ fn dome_furnace() -> Bed {
 /// seeds, and the sky the camera sees, which has none, alike.
 #[test]
 fn a_dome_lights_and_shows_as_the_environment_map() {
-    let paths = paths(ViewLighting {
+    let mut paths = paths(ViewLighting {
         max_bounces: 2,
         ..ViewLighting::default()
     });
+    // One set of pipelines for both scenes; the gate below takes the scene's own.
+    paths.specialize = false;
     // Two beds of the map, at the dome's seed and at another, and the dome's, all from the same
     // scene frame id, so their light tiles draw alike.
     let mut beds = [
