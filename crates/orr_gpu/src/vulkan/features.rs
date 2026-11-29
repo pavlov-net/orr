@@ -377,7 +377,7 @@ pub(super) fn select(
     diagnostics: Diagnostics<'_>,
 ) -> Result<Selection, String> {
     // SAFETY: `physical` came from this instance.
-    let list = unsafe { instance.enumerate_device_extension_properties(physical) }
+    let list = unsafe { instance.enumerate_device_extension_properties(physical, None) }
         .map_err(|e| format!("extension list ({e})"))?;
     let surface_names = if surface { SURFACE_EXTENSIONS } else { &[] };
     for name in REQUIRED_EXTENSIONS.iter().chain(surface_names) {

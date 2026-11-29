@@ -323,8 +323,8 @@ fn creation_flags(flags: RayPipelineFlags) -> vk::PipelineCreateFlags2 {
     out
 }
 
-fn vk_stage(stage: Stage) -> vk::ShaderStageFlags {
-    use vk::ShaderStageFlags as S;
+fn vk_stage(stage: Stage) -> vk::ShaderStageFlagBits {
+    use vk::ShaderStageFlagBits as S;
     match stage {
         Stage::RayGen => S::RAYGEN_KHR,
         Stage::ClosestHit => S::CLOSEST_HIT_KHR,
@@ -595,7 +595,7 @@ impl Device {
                     // `create_deferred` waits for; the SPIR-V was validated by the shader
                     // build.
                     unsafe {
-                        (rt.fp().create_ray_tracing_pipelines_khr)(
+                        (rt.fp().create_ray_tracing_pipelines)(
                             rt.device(),
                             op,
                             cache,

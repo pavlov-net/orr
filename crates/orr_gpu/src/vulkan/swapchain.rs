@@ -162,7 +162,7 @@ impl Lock {
             .low_latency_boost(mode.boost)
             .minimum_interval_us(mode.min_interval_us);
         // SAFETY: `raw` is live and the lock is held.
-        if let Err(e) = unsafe { self.latency_fn().set_latency_sleep_mode(raw, Some(&info)) } {
+        if let Err(e) = unsafe { self.latency_fn().set_latency_sleep_mode(raw, &info) } {
             log::warn!("vkSetLatencySleepModeNV failed: {e}");
         }
     }
@@ -305,7 +305,11 @@ impl LowLatency {
             let Some(raw) = locked.latency_raw() else {
                 return;
             };
-            let mut info = vk::GetLatencyMarkerInfoNV::default().timings(&mut reports);
+            let mut info = vk::GetLatencyMarkerInfoNV {
+                timing_count: reports.len() as u32,
+                p_timings: reports.as_mut_ptr(),
+                ..Default::default()
+            };
             // SAFETY: the swapchain is live, the lock is held and `reports` has room for
             // `timing_count` entries.
             unsafe { self.lock.latency_fn().get_latency_timings(raw, &mut info) };
@@ -607,7 +611,7 @@ impl Swapchain {
         let mut counter = 0u64;
         // SAFETY: the swapchain was created with present timing and the lock is held.
         let r = unsafe {
-            (timing.fp().get_swapchain_timing_properties_ext)(
+            (timing.fp().get_swapchain_timing_properties)(
                 self.shared().device.handle(),
                 locked.raw,
                 &raw mut props,
@@ -930,8 +934,8 @@ impl Swapchain {
             .image_array_layers(1)
             .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
-            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            .pre_transform(vk::SurfaceTransformFlagBitsKHR::IDENTITY)
+            .composite_alpha(vk::CompositeAlphaFlagBitsKHR::OPAQUE)
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old)
@@ -1183,6 +1187,14 @@ mod tests {
         }
     }
 
+    fn keys(
+        v: &[(OutputFormat, vk::SurfaceFormatKHR)],
+    ) -> Vec<(OutputFormat, vk::Format, vk::ColorSpaceKHR)> {
+        v.iter()
+            .map(|(o, s)| (*o, s.format, s.color_space))
+            .collect()
+    }
+
     /// The surface formats of a full-screen window on an RTX 5090 with driver 621.01.
     fn recorded() -> Vec<vk::SurfaceFormatKHR> {
         use vk::{ColorSpaceKHR as C, Format as F};
@@ -1202,8 +1214,8 @@ mod tests {
         use vk::{ColorSpaceKHR as C, Format as F};
         let got = negotiate(&recorded());
         assert_eq!(
-            got,
-            vec![
+            keys(&got),
+            keys(&[
                 (OutputFormat::Sdr, f(F::B8G8R8A8_UNORM, C::SRGB_NONLINEAR)),
                 (
                     OutputFormat::Hdr10Pq,
@@ -1213,7 +1225,7 @@ mod tests {
                     OutputFormat::ScRgb,
                     f(F::R16G16B16A16_SFLOAT, C::EXTENDED_SRGB_LINEAR_EXT)
                 ),
-            ]
+            ])
         );
         // Without BGRA, SDR takes RGBA; a 10-bit sRGB surface is not PQ; sRGB-encoded
         // formats are never picked, since compose encodes.
@@ -1223,8 +1235,8 @@ mod tests {
             f(F::A2B10G10R10_UNORM_PACK32, C::SRGB_NONLINEAR),
         ];
         assert_eq!(
-            negotiate(&sdr_only),
-            vec![(OutputFormat::Sdr, f(F::R8G8B8A8_UNORM, C::SRGB_NONLINEAR))]
+            keys(&negotiate(&sdr_only)),
+            keys(&[(OutputFormat::Sdr, f(F::R8G8B8A8_UNORM, C::SRGB_NONLINEAR))])
         );
         assert!(negotiate(&[f(F::B8G8R8A8_SRGB, C::SRGB_NONLINEAR)]).is_empty());
     }

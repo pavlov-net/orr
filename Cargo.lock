@@ -177,14 +177,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ash"
-version = "0.38.0+1.4.352"
-source = "git+https://github.com/ash-rs/ash?rev=8844f6b4eefb16d08cd73c8f3d340e1ac12deb16#8844f6b4eefb16d08cd73c8f3d340e1ac12deb16"
-dependencies = [
- "libloading 0.8.9",
-]
-
-[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1587,11 +1579,11 @@ dependencies = [
 name = "gpu_suite"
 version = "0.0.1"
 dependencies = [
- "ash",
  "blake3",
  "env_logger",
  "half",
  "log",
+ "lye",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -2521,6 +2513,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fae87c125b03c1d2c0150c90365d7d6bcc53fb73a9acaef207d2d065860f062"
 dependencies = [
  "imgref",
+]
+
+[[package]]
+name = "lye"
+version = "0.1.0+1.4.368"
+source = "git+https://tangled.org/lye-rs.tngl.sh/lye?rev=e36e5ad2ee2bb9aff2ee5a598dd90c2d21b114f6#e36e5ad2ee2bb9aff2ee5a598dd90c2d21b114f6"
+dependencies = [
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -3456,10 +3456,10 @@ dependencies = [
 name = "orr_dlss"
 version = "0.0.1"
 dependencies = [
- "ash",
  "bindgen",
  "half",
  "log",
+ "lye",
  "orr_gpu",
  "orr_math",
  "thiserror 2.0.21",
@@ -3506,7 +3506,6 @@ dependencies = [
 name = "orr_gpu"
 version = "0.0.1"
 dependencies = [
- "ash",
  "bindgen",
  "bitflags 2.13.2",
  "blake3",
@@ -3516,6 +3515,7 @@ dependencies = [
  "libc",
  "libloading 0.9.1",
  "log",
+ "lye",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -3578,9 +3578,9 @@ dependencies = [
 name = "orr_memory"
 version = "0.0.1"
 dependencies = [
- "ash",
  "bitflags 2.13.2",
  "log",
+ "lye",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",

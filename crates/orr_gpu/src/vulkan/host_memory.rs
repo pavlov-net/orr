@@ -142,10 +142,10 @@ unsafe fn pointer_types(
     ptr: NonNull<u8>,
 ) -> Result<vk::MemoryHostPointerPropertiesEXT<'static>, vk::Result> {
     let mut out = vk::MemoryHostPointerPropertiesEXT::default();
-    let handle = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+    let handle = vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT;
     // SAFETY: the caller's contract; `out` is written only during the call.
     unsafe {
-        (f.fp().get_memory_host_pointer_properties_ext)(
+        (f.fp().get_memory_host_pointer_properties)(
             f.device(),
             handle,
             ptr.as_ptr().cast(),
@@ -224,13 +224,14 @@ impl Device {
                 s.max_allocation
             )));
         }
-        let handle = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let handle = vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT;
         // SAFETY: `ptr` is a host allocation the caller keeps, aligned as the device asks.
         let pointer = unsafe { pointer_types(f, ptr) }
             .map_err(refused(name, "vkGetMemoryHostPointerPropertiesEXT"))?;
         let d = &s.device;
         let (sharing_mode, families) = sharing(&s.families);
-        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
+        let mut external =
+            vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle.bitmask());
         let info = vk::BufferCreateInfo::default()
             .size(len)
             .usage(usage())

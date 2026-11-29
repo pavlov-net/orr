@@ -412,7 +412,7 @@ impl<'a> StageParts<'a> {
 impl StageChain<'_> {
     pub(super) fn info(
         &mut self,
-        stage: vk::ShaderStageFlags,
+        stage: vk::ShaderStageFlagBits,
     ) -> vk::PipelineShaderStageCreateInfo<'_> {
         let info = vk::PipelineShaderStageCreateInfo::default()
             .stage(stage)
@@ -518,7 +518,7 @@ impl Shared {
             |cache, next| {
                 let mut stage = parts.chain();
                 let mut info = vk::ComputePipelineCreateInfo::default()
-                    .stage(stage.info(vk::ShaderStageFlags::COMPUTE));
+                    .stage(stage.info(vk::ShaderStageFlagBits::COMPUTE));
                 info.p_next = next;
                 let (created, cpu) = DriverCpu::serial(|| {
                     // SAFETY: valid create info; the SPIR-V was validated by the shader build.

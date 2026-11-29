@@ -408,7 +408,7 @@ impl Allocator {
             sys::vmaGetMemoryProperties(self.raw, &raw mut props);
             (*props).memoryHeapCount as usize
         };
-        let mut budgets: [sys::VmaBudget; vk::MAX_MEMORY_HEAPS] =
+        let mut budgets: [sys::VmaBudget; vk::MAX_MEMORY_HEAPS as usize] =
             std::array::from_fn(|_| sys::VmaBudget::default());
         // SAFETY: room for every heap.
         unsafe { sys::vmaGetHeapBudgets(self.raw, budgets.as_mut_ptr()) };

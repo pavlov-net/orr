@@ -49,20 +49,11 @@ fn vk_clas(c: &ClasBuild) -> vk::ClusterAccelerationStructureBuildTriangleCluste
     vk::ClusterAccelerationStructureBuildTriangleClusterInfoNV {
         cluster_id: c.cluster_id,
         cluster_flags: vk::ClusterAccelerationStructureClusterFlagsNV::from_raw(c.flags),
-        triangle_cluster_info_packed: vk::Packed9_9_6_4_4::new(
-            c.tri_count,
-            c.vertex_count,
-            c.truncate_bits,
-            c.index_format,
-            if omm { c.omm_index_format } else { 1 },
-        ),
+        bitfield0: 0,
         base_geometry_index_and_geometry_flags:
-            vk::ClusterAccelerationStructureGeometryIndexAndGeometryFlagsNV {
-                geometry_index_and_geometry_flags: vk::Packed24_5_3::new(
-                    c.base_geometry_and_flags & 0xff_ffff,
-                    (c.base_geometry_and_flags >> 29) as u8,
-                ),
-            },
+            vk::ClusterAccelerationStructureGeometryIndexAndGeometryFlagsNV::default()
+                .geometry_index(c.base_geometry_and_flags & 0xff_ffff)
+                .geometry_flags(c.base_geometry_and_flags >> 29),
         index_buffer_stride: c.index_format as u16,
         vertex_buffer_stride: 12,
         geometry_index_and_flags_buffer_stride: if c.triangle_flags != 0 { 4 } else { 0 },
@@ -73,6 +64,11 @@ fn vk_clas(c: &ClasBuild) -> vk::ClusterAccelerationStructureBuildTriangleCluste
         opacity_micromap_array: c.omm_array,
         opacity_micromap_index_buffer: c.omm_indices,
     }
+    .triangle_count(c.tri_count)
+    .vertex_count(c.vertex_count)
+    .position_truncate_bit_count(c.truncate_bits)
+    .index_type(c.index_format)
+    .opacity_micromap_index_type(if omm { c.omm_index_format } else { 1 })
 }
 
 fn transform(i: usize) -> [[f32; 4]; 3] {
@@ -84,7 +80,7 @@ fn transform(i: usize) -> [[f32; 4]; 3] {
     ]
 }
 
-fn flat(m: [[f32; 4]; 3]) -> [f32; 12] {
+fn rows(m: [f32; 12]) -> [[f32; 4]; 3] {
     orr_shaders::bytemuck::cast(m)
 }
 
@@ -261,7 +257,7 @@ fn stores_match_vulkan_structs() {
             vk::ClusterAccelerationStructureBuildTriangleClusterTemplateInfoNV {
                 cluster_id: c.cluster_id,
                 cluster_flags: c.cluster_flags,
-                triangle_cluster_info_packed: c.triangle_cluster_info_packed,
+                bitfield0: c.bitfield0,
                 base_geometry_index_and_geometry_flags: c.base_geometry_index_and_geometry_flags,
                 index_buffer_stride: c.index_buffer_stride,
                 vertex_buffer_stride: c.vertex_buffer_stride,
@@ -284,17 +280,18 @@ fn stores_match_vulkan_structs() {
 
     let vk_inst: Vec<_> = instantiate
         .iter()
-        .map(
-            |v| vk::ClusterAccelerationStructureInstantiateClusterInfoNV {
+        .map(|v| {
+            vk::ClusterAccelerationStructureInstantiateClusterInfoNV {
                 cluster_id_offset: v.cluster_id_offset,
-                geometry_index_offset_and_reserved: vk::Packed24_8::new(v.geometry_index_offset, 0),
+                bitfield0: 0,
                 cluster_template_address: v.template_address,
                 vertex_buffer: vk::StridedDeviceAddressNV {
                     start_address: v.vertices,
                     stride_in_bytes: 12,
                 },
-            },
-        )
+            }
+            .geometry_index_offset(v.geometry_index_offset)
+        })
         .collect();
     assert_eq!(o_inst.as_slice().unwrap(), bytes(&vk_inst), "Instantiate");
 
@@ -323,7 +320,7 @@ fn stores_match_vulkan_structs() {
         .map(
             |v| vk::PartitionedAccelerationStructureWriteInstanceDataNV {
                 transform: vk::TransformMatrixKHR {
-                    matrix: flat(v.transform),
+                    matrix: v.transform,
                 },
                 explicit_aabb: [
                     v.aabb_min[0],
@@ -405,21 +402,19 @@ fn stores_match_vulkan_structs() {
 
     let vk_classic: Vec<_> = classic
         .iter()
-        .map(|v| vk::AccelerationStructureInstanceKHR {
-            transform: vk::TransformMatrixKHR {
-                matrix: v.transform,
-            },
-            instance_custom_index_and_mask: vk::Packed24_8::new(
-                v.custom_index_and_mask & 0xff_ffff,
-                (v.custom_index_and_mask >> 24) as u8,
-            ),
-            instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
-                v.sbt_offset_and_flags & 0xff_ffff,
-                (v.sbt_offset_and_flags >> 24) as u8,
-            ),
-            acceleration_structure_reference: vk::AccelerationStructureReferenceKHR {
-                device_handle: v.blas,
-            },
+        .map(|v| {
+            vk::AccelerationStructureInstanceKHR {
+                transform: vk::TransformMatrixKHR {
+                    matrix: rows(v.transform),
+                },
+                bitfield0: 0,
+                bitfield1: 0,
+                acceleration_structure_reference: v.blas,
+            }
+            .instance_custom_index(v.custom_index_and_mask & 0xff_ffff)
+            .mask(v.custom_index_and_mask >> 24)
+            .instance_shader_binding_table_record_offset(v.sbt_offset_and_flags & 0xff_ffff)
+            .flags(v.sbt_offset_and_flags >> 24)
         })
         .collect();
     assert_eq!(

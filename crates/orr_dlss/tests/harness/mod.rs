@@ -39,7 +39,7 @@ pub fn orr_device(name: &str) -> Device {
 }
 
 unsafe extern "system" fn on_message(
-    severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+    severity: vk::DebugUtilsMessageSeverityFlagBitsEXT,
     _types: vk::DebugUtilsMessageTypeFlagsEXT,
     data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     _user: *mut c_void,
@@ -438,7 +438,7 @@ impl Gpu {
                 })
                 .mip_levels(1)
                 .array_layers(1)
-                .samples(vk::SampleCountFlags::TYPE_1)
+                .samples(vk::SampleCountFlagBits::TYPE_1)
                 .usage(usage);
             let image = self.device.create_image(&info, None).unwrap();
             let memory = self.allocate(

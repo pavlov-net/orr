@@ -1088,7 +1088,7 @@ fn placement_align(
 fn host_buffers_import(instance: &ash::Instance, physical: vk::PhysicalDevice) -> bool {
     let info = vk::PhysicalDeviceExternalBufferInfo::default()
         .usage(host_memory::usage())
-        .handle_type(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
+        .handle_type(vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT);
     let mut out = vk::ExternalBufferProperties::default();
     // SAFETY: the physical device belongs to the instance.
     unsafe { instance.get_physical_device_external_buffer_properties(physical, &info, &mut out) };

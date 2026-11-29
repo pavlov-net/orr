@@ -108,17 +108,17 @@ impl Shared {
         let mut parts = Vec::with_capacity(3);
         if let Some(s) = &d.task {
             parts.push((
-                vk::ShaderStageFlags::TASK_EXT,
+                vk::ShaderStageFlagBits::TASK_EXT,
                 StageParts::new(self, s, Stage::Task, name)?,
             ));
         }
         parts.push((
-            vk::ShaderStageFlags::MESH_EXT,
+            vk::ShaderStageFlagBits::MESH_EXT,
             StageParts::new(self, &d.mesh, Stage::Mesh, name)?,
         ));
         if let Some(s) = &d.pixel {
             parts.push((
-                vk::ShaderStageFlags::FRAGMENT,
+                vk::ShaderStageFlagBits::FRAGMENT,
                 StageParts::new(self, s, Stage::Pixel, name)?,
             ));
         }
@@ -134,12 +134,12 @@ impl Shared {
         let targets = d.raster_targets();
         check(self, targets, name)?;
         let mut parts = vec![(
-            vk::ShaderStageFlags::VERTEX,
+            vk::ShaderStageFlagBits::VERTEX,
             StageParts::new(self, &d.vertex, Stage::Vertex, name)?,
         )];
         if let Some(pixel) = &d.pixel {
             parts.push((
-                vk::ShaderStageFlags::FRAGMENT,
+                vk::ShaderStageFlagBits::FRAGMENT,
                 StageParts::new(self, pixel, Stage::Pixel, name)?,
             ));
         }
@@ -149,7 +149,7 @@ impl Shared {
     fn create_graphics(
         &self,
         d: RasterTargets<'_>,
-        parts: &[(vk::ShaderStageFlags, StageParts<'_>)],
+        parts: &[(vk::ShaderStageFlagBits, StageParts<'_>)],
         topology: Option<PrimitiveTopology>,
         extra: vk::PipelineCreateFlags2,
         name: &str,
@@ -220,7 +220,7 @@ impl Shared {
                     raster = raster.push(&mut conservative);
                 }
                 let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                    .rasterization_samples(vk::SampleCountFlags::from_raw(d.samples));
+                    .rasterization_samples(vk::SampleCountFlagBits::from_raw(d.samples));
                 let depth =
                     d.depth
                         .map_or_else(vk::PipelineDepthStencilStateCreateInfo::default, |t| {

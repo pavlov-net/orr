@@ -394,7 +394,7 @@ impl Shared {
         };
         match fns {
             FaultFns::Khr(f) => {
-                let get = f.fp().get_device_fault_reports_khr;
+                let get = f.fp().get_device_fault_reports;
                 let mut count = 0u32;
                 // SAFETY: a count query on a lost device.
                 let _ = unsafe {
@@ -450,7 +450,7 @@ impl Shared {
                 (faults, abort)
             }
             FaultFns::Ext(f) => {
-                let get = f.fp().get_device_fault_info_ext;
+                let get = f.fp().get_device_fault_info;
                 let mut counts = vk::DeviceFaultCountsEXT::default();
                 // SAFETY: a count query on a lost device.
                 let _ = unsafe { get(self.device.handle(), &raw mut counts, std::ptr::null_mut()) };
@@ -487,7 +487,7 @@ impl Shared {
     }
 
     fn abort_message(&self, f: &ash::khr::device_fault::Device) -> Option<String> {
-        let get = f.fp().get_device_fault_debug_info_khr;
+        let get = f.fp().get_device_fault_debug_info;
         let mut message = vk::DeviceFaultShaderAbortMessageInfoKHR::default();
         let mut info = vk::DeviceFaultDebugInfoKHR {
             p_next: std::ptr::from_mut(&mut message).cast(),

@@ -383,7 +383,7 @@ impl CommandList<'_> {
             let ranges: [*const vk::AccelerationStructureBuildRangeInfoKHR; 1] = [std::ptr::null()];
             // SAFETY: recording; inputs, destination and scratch are live device memory.
             unsafe {
-                (shared.accel_fn.fp().cmd_build_acceleration_structures_khr)(
+                (shared.accel_fn.fp().cmd_build_acceleration_structures)(
                     self.cmd(),
                     1,
                     &raw const build,
@@ -485,7 +485,7 @@ impl Device {
                     .shared
                     .accel_fn
                     .fp()
-                    .get_acceleration_structure_build_sizes_khr)(
+                    .get_acceleration_structure_build_sizes)(
                     self.shared.device.handle(),
                     vk::AccelerationStructureBuildTypeKHR::DEVICE,
                     &raw const build,
