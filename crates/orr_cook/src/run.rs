@@ -2497,6 +2497,7 @@ fn plan_scene(
             posed_sources: ids(plain_end..instances.len()),
             posed,
             lights: part.lights,
+            cameras: part.cameras,
             ..layout::Partition::default()
         });
     }

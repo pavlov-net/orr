@@ -2,7 +2,8 @@
 //! one mesh per model, the UsdShade materials they bind, `PointInstancer`s as instance
 //! records, with UsdSkel a skeleton and its clips ([`skel`]), and its UsdLux lights as layout
 //! light records of their partitions ([`lux`]), a prototype's once per still copy, but for mesh
-//! lights, whose faces' materials emit. `Volume` prims are not cooked: each drawn one warns.
+//! lights, whose faces' materials emit, and its cameras outside instancers as layout camera
+//! records ([`camera`]). `Volume` prims are not cooked: each drawn one warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
 //! selections of [`UsdSettings::variants`] in a session layer; any composition error fails
@@ -124,6 +125,7 @@
 //! Meshes that differ in what they hold for a material's primvar readers take a copy each
 //! ([`Variant::Primvars`]). A mesh light with a face bound to no `Material` fails the import.
 
+mod camera;
 mod lux;
 mod mesh;
 mod read;
@@ -146,7 +148,7 @@ use openusd_schemas::shade as usd_shade;
 use openusd_schemas::skel as usd_skel;
 use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4};
 use orr_pack::instance::MotionRow;
-use orr_pack::layout::{Attribute, AttributeValue, Group, LightSource};
+use orr_pack::layout::{Attribute, AttributeValue, CameraSource, Group, LightSource};
 use orr_pack::material::Material;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelBase, ModelName, Variant};
 use orr_pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
@@ -1217,6 +1219,7 @@ impl<'s> Importer<'s> {
 
         meshes.append(&mut instancing.meshes);
         let lights = self.lights(&instancing.lights)?;
+        let cameras = self.cameras()?;
         // What each mesh binds and whether it is a cage, and the models that bake a height into a
         // mesh of theirs.
         let mut bindings = Vec::with_capacity(meshes.len());
@@ -1718,7 +1721,12 @@ impl<'s> Importer<'s> {
             partitions: std::mem::take(&mut self.partitions)
                 .into_iter()
                 .zip(lights)
-                .map(|(groups, lights)| ScenePartition { groups, lights })
+                .zip(cameras)
+                .map(|((groups, lights), cameras)| ScenePartition {
+                    groups,
+                    lights,
+                    cameras,
+                })
                 .collect(),
             files: self.reads.borrow().inputs(),
             warnings: std::mem::take(&mut self.warnings),
@@ -2202,6 +2210,37 @@ impl<'s> Importer<'s> {
             let node = &self.nodes[i];
             out[p].push(lux::light(&self.reader(&node.prim), &node.ty, to_scene)?);
         }
+        Ok(out)
+    }
+
+    /// The camera records of the stage, per partition: of its prims whose type is or derives
+    /// from `Camera` ([`camera`]). A camera is a view, so whether it is drawn says nothing of
+    /// it. One under an instancer, `class` or `over` is a prototype's, which no record holds:
+    /// it warns.
+    fn cameras(&mut self) -> Result<Vec<Vec<CameraSource>>, String> {
+        let mut out = vec![Vec::new(); self.partitions.len()];
+        let mut warnings = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let path = node.prim.path().as_str();
+            if !node
+                .prim
+                .is_a("Camera")
+                .map_err(|e| format!("{path}: {e}"))?
+            {
+                continue;
+            }
+            if node.instanced {
+                warnings.push(format!(
+                    "{path}: a camera of a prototype, class or over is not cooked"
+                ));
+                continue;
+            }
+            let r = self.reader(&node.prim);
+            if let Some(c) = camera::camera(&r, node.world, self.moves(i, None), &mut warnings)? {
+                out[self.partition_of[i]].push(c);
+            }
+        }
+        self.warnings.append(&mut warnings);
         Ok(out)
     }
 
