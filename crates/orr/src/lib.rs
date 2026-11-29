@@ -47,14 +47,15 @@ pub use orr_output::DisplayWatch;
 pub use orr_output::MetalFx;
 pub use orr_output::{self, Error as OutputError};
 pub use orr_output::{
-    AutoExposure, AutoWhiteBalance, CalibrationPattern, CompensationCurve, Display, DisplayFeed,
-    DisplayHeadroom, DisplayInfo, DisplayRequest, Exposure, ExposureTelemetry,
-    FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature, FrameGenerationInputs,
-    FrameGenerationMode, GlareMethod, Grade, Gt7Params, GuideReads, HookPass, InterpolationCheck,
-    LocalExposure, MeterWeights, OutputDebug, Physiological, PostQuality, Presented, Primaries,
-    Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
-    ReconstructionMode, ReconstructionSupport, ResolvedDisplay, Screenshot, ScreenshotRequest,
-    SkyTelemetry, UiPass, UpscaleMode, UpscaleQuality, ViewOutput,
+    Accumulated, AccumulatedImage, Accumulator, AutoExposure, AutoWhiteBalance, CalibrationPattern,
+    CompensationCurve, Display, DisplayFeed, DisplayHeadroom, DisplayInfo, DisplayRequest,
+    Exposure, ExposureTelemetry, FrameGenerationBackend, FrameGenerationCamera,
+    FrameGenerationFeature, FrameGenerationInputs, FrameGenerationMode, GlareMethod, Grade,
+    Gt7Params, GuideReads, HookPass, InterpolationCheck, LocalExposure, MeterWeights, OutputDebug,
+    Physiological, PostQuality, Presented, Primaries, Reconstruction, ReconstructionBackend,
+    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
+    ResolvedDisplay, Screenshot, ScreenshotRequest, SkyTelemetry, UiPass, UpscaleMode,
+    UpscaleQuality, ViewOutput,
 };
 #[cfg(dlss)]
 pub use orr_output::{DlssSdk, DlssSupport};
