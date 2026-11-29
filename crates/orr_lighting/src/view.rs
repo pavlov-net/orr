@@ -120,6 +120,16 @@ pub struct ViewLighting {
     pub traced_primary: bool,
 }
 
+impl ViewLighting {
+    /// Whether the reference traces its camera rays through a lens, each from its own point of
+    /// its pixel: a lens with no aperture is the pinhole the G-buffer was rastered through.
+    pub fn traces_lens(&self) -> bool {
+        self.reference
+            .and_then(|r| r.lens)
+            .is_some_and(|l| l.aperture_radius > 0.0)
+    }
+}
+
 impl Default for ViewLighting {
     fn default() -> Self {
         Self {
@@ -1569,7 +1579,7 @@ fn support_may(
         | MAY_LOCAL
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
-    let lens = traces_lens(lighting);
+    let lens = lighting.traces_lens();
     let froxels = !reference && fogged(linked_medium, features, lighting);
     // The scene decides the whole high word.
     (u64::from(u32::MAX) & !DECIDED)
@@ -1584,15 +1594,6 @@ fn support_may(
         | bit(!reference, MAY_CACHE)
 }
 
-/// Whether `lighting`'s reference traces its camera rays through a lens: one with no aperture
-/// is the pinhole the G-buffer was rastered through.
-fn traces_lens(lighting: &ViewLighting) -> bool {
-    lighting
-        .reference
-        .and_then(|r| r.lens)
-        .is_some_and(|l| l.aperture_radius > 0.0)
-}
-
 /// Which masked support kernels a frame of a scene that may hold `features` runs under
 /// `lighting`, with [`ViewPass::particle_lighting`] as `particle_lighting`: what a view asks for
 /// ahead and what its frame's records take. The layer guides run where a tile can be listed:
@@ -1604,7 +1605,7 @@ fn support_runs(
     particle_lighting: bool,
     lighting: &ViewLighting,
 ) -> Runs {
-    let lens = traces_lens(lighting);
+    let lens = lighting.traces_lens();
     let readers = readers(
         masked.linked_medium(),
         features,
@@ -1652,7 +1653,7 @@ fn predict(
     }
     let features = needs.features;
     let reference = lighting.reference.is_some();
-    let lens = traces_lens(lighting);
+    let lens = lighting.traces_lens();
     let froxels = !reference && fogged(linked_medium, features, lighting);
     let state = state_may(features, lighting);
     let shared = scene_may(features)
@@ -2641,7 +2642,7 @@ impl LightingKernels {
         };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let mut tile_flags = 0;
-        if lighting.camera_medium.is_some() || traces_lens(lighting) {
+        if lighting.camera_medium.is_some() || lighting.traces_lens() {
             tile_flags |= LAYER_TILES_EVERYWHERE;
         }
         let tiles_root = view.layer_tile_roots.write(
