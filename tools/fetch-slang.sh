@@ -72,7 +72,7 @@
 set -euo pipefail
 
 # renovate: datasource=github-releases depName=shader-slang/slang
-slang_version=2026.22.1
+slang_version=2026.23
 # renovate: datasource=git-refs depName=adobe/openpbr-bsdf packageName=https://github.com/adobe/openpbr-bsdf branch=main
 openpbr_commit=c91aad1d1ce1693e803f039d7c92c2965c4eb013
 # renovate: datasource=github-releases depName=g-truc/glm
@@ -114,26 +114,26 @@ case "$(uname -s)" in
     case "${SLANG_ASSET:-default}" in
       default)
         asset=slang-$slang_version-linux-x86_64.tar.gz
-        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.22.1
-        sum=37156099ebaabf62cd92522eba55eb93b8663e65ea3be618ce015d9a8edda6bc ;;
+        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
+        sum=04b9bb43ec35431dac1d2edf3579885cdc2275be10b5d4e5f9581274f9243331 ;;
       glibc-2.28)
         asset=slang-$slang_version-linux-x86_64-glibc-2.28.tar.gz
-        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.22.1
-        sum=0c0e243ac15b7878237e6854313f45c791408227d5bc634f3ad1ac487edbfaf5 ;;
+        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
+        sum=4ae4dd4a045ed65e8cff7ab81dc9d1eee60674e927627b360276f21b155c8a81 ;;
       *) echo "unknown SLANG_ASSET '$SLANG_ASSET' (default or glibc-2.28)" >&2; exit 1 ;;
     esac ;;
   Darwin)
     case "$(uname -m)" in
       arm64)
         asset=slang-$slang_version-macos-aarch64.tar.gz
-        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.22.1
-        sum=1d5370a07be409b94685ea4bd84b7bd191313a6b1fae8795f451009bc0dc3fd7 ;;
+        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
+        sum=74cf600026e89e714540d07e200d59c9496be773b95fc39fe2495e8684216d88 ;;
       *) echo "unsupported macOS architecture $(uname -m) (Apple silicon only)" >&2; exit 1 ;;
     esac ;;
   MINGW*|MSYS*|CYGWIN*)
     asset=slang-$slang_version-windows-x86_64.zip
-    # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.22.1
-    sum=e72344f7b0323cec8b039c534caaf4680e7ba629489fc796ea4c7f7adb7deb68 ;;
+    # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
+    sum=9fce5e31cc458a6e5752843c7b32f2f3c523efffdc65fad2031208fc0495c8b2 ;;
   *) echo "unsupported host $(uname -s)" >&2; exit 1 ;;
 esac
 
