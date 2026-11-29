@@ -42,7 +42,7 @@
       "matchDepNames": ["shader-slang/slang"],
       "groupName": "Slang",
       "prBodyNotes": [
-        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh` on Windows, and update the Slang version that `THIRD_PARTY_LICENSES.md` names for it."
+        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh` on Windows."
       ]
     },
     {
