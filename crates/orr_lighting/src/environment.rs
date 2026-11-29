@@ -28,11 +28,11 @@ const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 
 
 /// Data of the default environment, a cooked equal-area octahedral HDR map: what
 /// `SceneWriter::set_environment` points at when nothing else is linked.
+///
+/// Its vectors, its matrix and each record of an array of them start on a 16-byte boundary, as
+/// Metal lays them out; `environment.slang`'s struct has these offsets.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug, Pod, Zeroable)]
-///
-/// Its vectors and matrix start 16 bytes apart, and so does each record of an array of them, as
-/// Metal lays them out.
 pub struct EnvironmentMapGpu {
     /// [`TextureIndex::NONE`] for `color` from every direction.
     pub map: TextureIndex,
@@ -49,7 +49,14 @@ pub struct EnvironmentMapGpu {
     pub _pad_end: u64,
 }
 
-const _: () = assert!(size_of::<EnvironmentMapGpu>() == 96);
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(EnvironmentMapGpu, from_world) == 16);
+    assert!(offset_of!(EnvironmentMapGpu, color) == 64);
+    assert!(offset_of!(EnvironmentMapGpu, primaries) == 76);
+    assert!(offset_of!(EnvironmentMapGpu, next) == 80);
+    assert!(size_of::<EnvironmentMapGpu>() == 96);
+};
 
 impl EnvironmentMapGpu {
     /// The environment of a layout's partition, its map read through `sampler`, alone.
