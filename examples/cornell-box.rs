@@ -21,7 +21,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::orr_pack::{AssetId, Target};
+use orr::orr_pack::layout::CameraSource;
+use orr::orr_pack::{AssetId, Target, names};
 use orr::{
     CausticSettings, Display, DisplayRequest, FrameDesc, FrameTime, GroupWriter, HookPass,
     InstanceFlags, InstancesDesc, Lens, LitView, PackSource, Projection, ReferenceSettings,
@@ -40,8 +41,7 @@ use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, environment_map,
     fixed_time, init_logging, mount_at,
 };
-use orr_math::{Affine3, DVec3, Mat3, Mat4, Quat, Vec3};
-use serde_json::Value;
+use orr_math::{Affine3, DVec3, Mat3, Vec3};
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 120;
@@ -50,7 +50,7 @@ const FIRST_FRAME: u64 = 500;
 /// Frames before averaging starts, while exposure settles.
 const ACCUMULATE_AFTER: u64 = 30;
 const DEFAULT_CAMERA: &str = "camera_front";
-/// The keys that pick a camera, in the glTF's node order.
+/// The keys that pick a camera, in the order of the glTF scene's nodes.
 const CAMERA_KEYS: [KeyCode; 7] = [
     KeyCode::Digit1,
     KeyCode::Digit2,
@@ -98,59 +98,6 @@ fn asset(dir: &Path, ext: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("no .{ext} in {}", dir.display()))
 }
 
-/// `value` as `N` floats, if it is an array of them.
-fn floats<const N: usize>(value: &Value) -> Option<[f32; N]> {
-    let v: Vec<f32> = value
-        .as_array()?
-        .iter()
-        .map(|x| x.as_f64().map(|x| x as f32))
-        .collect::<Option<_>>()?;
-    v.try_into().ok()
-}
-
-/// The transform of glTF node `node`. The scene's nodes all sit at its root.
-fn pose(node: &Value) -> Affine3 {
-    if let Some(m) = floats(&node["matrix"]) {
-        return Affine3::from_mat4(Mat4::from_cols_array(&m));
-    }
-    let scale = floats(&node["scale"]).map_or(Vec3::ONE, Vec3::from_array);
-    let rotation = floats(&node["rotation"]).map_or(Quat::IDENTITY, Quat::from_array);
-    let translation = floats(&node["translation"]).map_or(Vec3::ZERO, Vec3::from_array);
-    Affine3::from_scale_rotation_translation(scale, rotation, translation)
-}
-
-/// A glTF camera.
-struct Camera {
-    name: String,
-    position: Vec3,
-    rotation: Quat,
-    fov_y: f32,
-    near: f32,
-}
-
-/// The glTF's cameras in node order.
-fn read_gltf(path: &Path) -> Vec<Camera> {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let gltf: Value = serde_json::from_slice(&bytes).expect("glTF JSON");
-    let nodes = gltf["nodes"].as_array().expect("glTF nodes");
-    let name = |n: &Value| n["name"].as_str().expect("node name").to_owned();
-    nodes
-        .iter()
-        .filter_map(|n| {
-            let index = n.get("camera")?.as_u64()? as usize;
-            let perspective = &gltf["cameras"][index]["perspective"];
-            let (_, rotation, position) = pose(n).to_scale_rotation_translation();
-            Some(Camera {
-                name: name(n),
-                position,
-                rotation,
-                fov_y: perspective["yfov"].as_f64().expect("yfov") as f32,
-                near: perspective["znear"].as_f64().expect("znear") as f32,
-            })
-        })
-        .collect()
-}
-
 /// Cooks the scene and the environment into a pack in memory.
 fn cook(gltf: PathBuf, studio: PathBuf) -> Arc<[u8]> {
     let started = Instant::now();
@@ -190,12 +137,13 @@ fn cook(gltf: PathBuf, studio: PathBuf) -> Arc<[u8]> {
             ],
         )],
     };
-    let pack = orr_cook::cook(&manifest, &Default::default())
-        .expect("cook")
-        .memory
-        .remove(0);
+    let mut cooked = orr_cook::cook(&manifest, &Default::default()).expect("cook");
+    // A camera the cook leaves out says why here.
+    for w in cooked.report.assets.iter().flat_map(|a| &a.warnings) {
+        log::warn!("{w}");
+    }
     log::info!("cooked in {:.1} s", started.elapsed().as_secs_f64());
-    pack
+    cooked.memory.remove(0)
 }
 
 /// The caustics the command line asks for.
@@ -238,21 +186,11 @@ fn run(options: &Options) -> Option<Capture> {
             (gltf, studio, Some(dir))
         }
     };
-    let cameras = read_gltf(&gltf);
-    let wanted = options.value("--camera").unwrap_or(DEFAULT_CAMERA);
-    let mut current = cameras
-        .iter()
-        .position(|c| c.name == wanted)
-        .unwrap_or_else(|| {
-            let names: Vec<&str> = cameras.iter().map(|c| c.name.as_str()).collect();
-            panic!("no camera {wanted}; the scene has {names:?}")
-        });
     let reference = options.has("--reference");
-    let title = |camera: &Camera| format!("orr cornell-box: {}", camera.name);
+    let title = |camera: &CameraSource| format!("orr cornell-box: {}", camera.name);
 
     let gpu = device();
-    let mut window =
-        (!options.headless).then(|| Window::new(&title(&cameras[current]), 1920, 1080));
+    let mut window = (!options.headless).then(|| Window::new("orr cornell-box", 1920, 1080));
     let desc = RendererDesc::default();
     let mut display = window.as_ref().map(|w| {
         Display::new(
@@ -278,6 +216,25 @@ fn run(options: &Options) -> Option<Capture> {
         FIRST_FRAME,
     );
     drop(downloaded);
+    // The glTF's cameras, in the order of its scene's nodes.
+    let cameras: Vec<CameraSource> = renderer
+        .layout(mount, AssetId::from_name(&names::layout(BOX)))
+        .expect("the scene's layout")
+        .partitions
+        .into_iter()
+        .flat_map(|p| p.cameras)
+        .collect();
+    let wanted = options.value("--camera").unwrap_or(DEFAULT_CAMERA);
+    let mut current = cameras
+        .iter()
+        .position(|c| c.name == wanted)
+        .unwrap_or_else(|| {
+            let names: Vec<&str> = cameras.iter().map(|c| c.name.as_str()).collect();
+            panic!("no camera {wanted}; the scene has {names:?}")
+        });
+    if let Some(w) = window.as_mut() {
+        w.set_title(&title(&cameras[current]));
+    }
 
     let scene = renderer
         .create_scene(
@@ -448,7 +405,7 @@ fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        let position = camera.position.as_dvec3();
+        let position = camera.position;
         f.scene(scene).expect("scene writer").set_focus(position);
         let view = LitView {
             scene,
@@ -456,7 +413,7 @@ fn run(options: &Options) -> Option<Capture> {
             position,
             rotation: camera.rotation,
             projection: Projection {
-                fov_y: camera.fov_y,
+                fov_y: 2.0 * (camera.aperture[1] / (2.0 * camera.focal_length)).atan(),
                 near: camera.near,
             },
             lens: Lens::default(),
