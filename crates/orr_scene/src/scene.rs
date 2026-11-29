@@ -779,8 +779,8 @@ impl SceneCpu {
         if self.decals_changed || self.decal_globals > 0 || self.decal_bin_slots > 0 {
             out |= crate::SceneFeatures::DECALS;
         }
-        // As the bins, the table is remade once a dome has changed.
-        if self.domes_changed || self.dome_count > 0 {
+        // The table the frame's kernels read is remade from the list whenever it has changed.
+        if self.domes.iter().any(Option::is_some) {
             out |= crate::SceneFeatures::DOMES | crate::SceneFeatures::ENVIRONMENT;
         }
         if self.hung || self.skinned_high_water > 0 {
@@ -1804,21 +1804,29 @@ impl Scene {
     }
 
     /// Empties what names mount `m`, which is about to go: every decal of one of its
-    /// `materials`, and the lights, decals and domes of the partitions placed from its layouts.
-    /// Their holders keep the ids.
-    pub(crate) fn empty_mount(&self, m: MountId, materials: &FxHashSet<u32>, seq: &AtomicU64) {
+    /// `materials`, every dome whose map is one of its `textures`, and the lights, decals and
+    /// domes of the partitions placed from its layouts. Their holders keep the ids.
+    pub(crate) fn empty_mount(
+        &self,
+        m: MountId,
+        materials: &FxHashSet<u32>,
+        textures: &FxHashSet<u32>,
+        seq: &AtomicU64,
+    ) {
         let cpu = &mut *self.cpu.lock().unwrap();
         let mut lights = Vec::new();
         let mut held = FxHashSet::default();
-        let mut domes = Vec::new();
+        let mut placed = FxHashSet::default();
         for p in cpu.partitions.iter().flatten().filter(|p| p.mount == m) {
             lights.extend_from_slice(&p.lights);
             held.extend(p.decals.iter().map(|d| d.0));
-            domes.extend_from_slice(&p.domes);
+            placed.extend(p.domes.iter().map(|d| d.0));
         }
-        for id in domes {
-            cpu.domes[id.0 as usize] = None;
-            cpu.domes_changed = true;
+        for (id, dome) in (0..).zip(&mut cpu.domes) {
+            if dome.is_some_and(|d| placed.contains(&id) || textures.contains(&d.map.0)) {
+                *dome = None;
+                cpu.domes_changed = true;
+            }
         }
         let decals: Vec<DecalId> = (0..cpu.decals.len() as u32)
             .filter(|&id| {

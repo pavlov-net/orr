@@ -784,8 +784,9 @@ impl Scenes {
     /// every frame submitted so far has completed. Copies of its models and their edits in every
     /// scene are gone from the next frame, placed by hand, on pages or as subdivision copies, and
     /// their [`InstanceRange`]s stay the consumer's; a subdivision copy's [`ProducerId`] names
-    /// nothing until it is set again. So are the decals of its materials and the lights and
-    /// decals of partitions placed from its layouts, whose ids stay with their holders.
+    /// nothing until it is set again. So are the decals of its materials, the domes of its
+    /// textures, and the lights, decals and domes of partitions placed from its layouts, whose
+    /// ids stay with their holders.
     pub fn unmount(&mut self, m: MountId) {
         let frame = self.core.next_frame - 1;
         let core = &mut self.core;
@@ -798,9 +799,13 @@ impl Scenes {
             .mounts
             .resident(m)
             .map_or_default(|r| r.materials.values().map(|id| id.0).collect());
+        let textures: FxHashSet<u32> = core
+            .mounts
+            .resident(m)
+            .map_or_default(|r| r.textures.values().map(|t| t.0).collect());
         for scene in core.scenes.iter().flatten() {
             scene.empty_copies(&gone, holds, frame, &core.seq);
-            scene.empty_mount(m, &materials, &core.seq);
+            scene.empty_mount(m, &materials, &textures, &core.seq);
         }
         for page in core.mounts.pages_of(m) {
             core.land_page(page, 0);
