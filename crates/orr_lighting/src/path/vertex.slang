@@ -3659,10 +3659,12 @@ public float3 sky_call(float3 dir, uint seed)
 }
 
 // The sky callable: the linked environment `E`'s reference radiance along the direction in
-// `words.xyz` from the view's eye, drawn from the seed in `words.w`; the radiance in `words.xyz`.
+// `words.xyz` from the view's eye, drawn from the seed in `words.w`, with the scene's domes; the
+// radiance in `words.xyz`.
 public void path_sky<E : IEnvironment>(PathRoot r, inout uint4 words)
 {
-    float3 l = E.reference_radiance(r.set.scene.environment, asfloat(words.xyz), r.view.eye_render.xyz, words.w);
+    float3 dir = asfloat(words.xyz);
+    float3 l = E.reference_radiance(r.set.scene.environment, dir, r.view.eye_render.xyz, words.w) + scene_domes(r.set.scene, dir);
     words = uint4(asuint(l), 0);
 }
 
@@ -3714,7 +3716,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
             pending = uint4(asuint(p.throughput * weight), SKY_PENDING);
         else
         {
-            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz) : environment_map(set.environment, p.dir));
+            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz) + scene_domes(set.scene, p.dir) : environment_map(set.environment, p.dir));
             path_feedback(r, slot, feedback_environment(set), luminance_rec2020(p.throughput * e));
         }
         if (may(MAY_DIRECTIONAL))

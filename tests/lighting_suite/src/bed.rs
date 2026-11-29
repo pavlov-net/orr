@@ -31,13 +31,13 @@ use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
 use orr_scene::{
-    ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime, GroupWriter, HitGroups,
-    HitTableWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId,
-    MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId,
-    ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId,
-    SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu, TextureFilter,
-    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
-    material_flags,
+    AffineRows, ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime, GroupWriter,
+    HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu,
+    MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc,
+    ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc,
+    SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu,
+    TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
+    ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 
@@ -2418,9 +2418,10 @@ impl Bed {
                 &[EnvironmentMapGpu {
                     map: map.index,
                     sampler: linear_clamp(),
-                    intensity: 1.0,
+                    color: [1.0; 3],
                     primaries: orr_color::Primaries::Rec2020.id().into(),
-                    from_world: Affine3::IDENTITY.into(),
+                    from_world: AffineRows::from(Affine3::IDENTITY).rows,
+                    ..Zeroable::zeroed()
                 }],
                 "bed environment data",
             );

@@ -638,8 +638,19 @@ pub(crate) fn cook_file(
     s: &TextureSettings,
     quality: Quality,
 ) -> Result<Built> {
+    cook_file_as(asset, bytes, s, ImageColor::File, quality)
+}
+
+/// [`cook_file`] of an image whose texels are what `color` says.
+pub(crate) fn cook_file_as(
+    asset: &str,
+    bytes: &[u8],
+    s: &TextureSettings,
+    color: ImageColor,
+    quality: Quality,
+) -> Result<Built> {
     load::open(bytes)
-        .and_then(|src| cook_source(src, s, quality))
+        .and_then(|src| cook_source(src, s, color, quality))
         .map(|b| b.with_split(s.bc_split))
         .map_err(|message| Error::Texture {
             asset: asset.into(),
@@ -665,7 +676,12 @@ fn reads_color(usage: Usage) -> bool {
     )
 }
 
-fn cook_source(mut src: Source, s: &TextureSettings, quality: Quality) -> Result<Built, String> {
+fn cook_source(
+    mut src: Source,
+    s: &TextureSettings,
+    rules: ImageColor,
+    quality: Quality,
+) -> Result<Built, String> {
     let color = reads_color(s.usage);
     let negatives = color && (src.negatives || src.color.can_read_below());
     let lowest = if negatives {
@@ -673,7 +689,7 @@ fn cook_source(mut src: Source, s: &TextureSettings, quality: Quality) -> Result
     } else {
         [0.0; 4]
     };
-    let (read, primaries, gamut) = ImageColor::File.color(&src.color, s.primaries, |read| {
+    let (read, primaries, gamut) = rules.color(&src.color, s.primaries, |read| {
         lowest[..3].iter().any(|&v| read.alone(v) < BELOW_ZERO)
     });
     let gamut = gamut.as_ref();

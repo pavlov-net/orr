@@ -69,6 +69,9 @@ public static const uint MAY2_SHAPED_LIGHTS = 1 << 18;
 // glass: a material bounds an interior while the scene holds such a light. Read by orr_lighting's
 // path tracer, whose manifold next-event estimation takes those lights.
 public static const uint MAY2_MANIFOLDS = 1 << 19;
+// The scene may hold a dome (`SceneRoot.domes`), whose light orr_lighting's environment lookups
+// add to the linked environment's.
+public static const uint MAY2_DOMES = 1 << 20;
 
 public bool may2(uint bit)
 {

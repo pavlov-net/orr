@@ -554,14 +554,15 @@ pub fn environment_map(
                 ..SamplerDesc::default()
             })
             .expect("environment sampler"),
-        intensity: 1.0,
+        color: [1.0; 3],
         primaries: renderer
             .texture_primaries(mount, id)
             .expect("environment texture")
             .expect("environment maps hold color")
             .id()
             .into(),
-        from_world: from_world.into(),
+        from_world: orr::AffineRows::from(from_world).rows,
+        ..bytemuck::Zeroable::zeroed()
     };
     environment
 }

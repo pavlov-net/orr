@@ -3,14 +3,14 @@
 //!
 //! A scene source `N` writes its whole-scene model as `N`, with that model's own entries under
 //! it, and everything else under a kind: `N/model/...`, `N/material/...`, `N/texture/...`,
-//! `N/neural/...`, `N/instances...` and `N/layout`. A model's own entries are `<model>/mesh`,
-//! `<model>/subd`, `<model>/skeleton` and `<model>/clip/<clip>`. Every component that comes from
-//! source data (a node or prim name, a prim path, a clip name) is [`escape`]d into exactly one
-//! component; literals and indices are written as they are. So no two structured names meet,
-//! whatever the source names hold: a model named by the source is one component under
-//! `N/model`, one named by an index (`node/<i>`, `mesh/<i>`) has its index where a derived or
-//! own entry has a literal, and the literals of kinds, own entries, derived models and
-//! material variants differ from each other.
+//! `N/neural/...`, `N/instances...`, `N/environment/...` and `N/layout`. A model's own entries
+//! are `<model>/mesh`, `<model>/subd`, `<model>/skeleton` and `<model>/clip/<clip>`. Every
+//! component that comes from source data (a node or prim name, a prim path, a clip name) is
+//! [`escape`]d into exactly one component; literals and indices are written as they are. So no
+//! two structured names meet, whatever the source names hold: a model named by the source is
+//! one component under `N/model`, one named by an index (`node/<i>`, `mesh/<i>`) has its index
+//! where a derived or own entry has a literal, and the literals of kinds, own entries, derived
+//! models and material variants differ from each other.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -302,6 +302,11 @@ pub fn latents(set: &str) -> String {
 /// A scene source's layout ([`crate::layout`]): `N/layout`.
 pub fn layout(asset: &str) -> String {
     format!("{asset}/layout")
+}
+
+/// The `k`th environment map of scene source `asset`: `N/environment/<k>`.
+pub fn environment(asset: &str, k: usize) -> String {
+    format!("{asset}/environment/{k}")
 }
 
 /// The `k`th instance source of scene source `asset`.

@@ -232,7 +232,7 @@ void bake_mean(uint lane: SV_GroupIndex)
     uint n = root.count;
     float3 e = float3(0.0);
     for (uint k = lane; k < n * n; k += 64)
-        e += bake_texel<AtmosphereSky>((uint64_t)root.atmosphere, root.light.xyz, uint2(k % n, k / n), n);
+        e += bake_texel<AtmosphereSky>((uint64_t)root.atmosphere, nullptr, root.light.xyz, uint2(k % n, k / n), n);
     e = group_sum(lane, e);
     if (lane == 0)
     {
