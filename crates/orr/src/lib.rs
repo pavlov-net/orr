@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 pub use orr_lighting::{
     self, CausticSettings, CausticStats, CompilingKernels, Error as LightingError, GuideSettings,
-    LightingDebugView, LightingStats, MediaSettings, ParticleDraw, ParticleLighting,
+    LightingDebugView, LightingStats, MediaSettings, ParticleDraw, ParticleLighting, PathsRan,
     ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting, WorldCacheSettings,
 };
 pub use orr_output::DisplayWatch;
@@ -273,6 +273,9 @@ pub struct RenderedView {
     /// which is everything without [`ViewLighting::specialize`]; false while pipelines that
     /// hold more run them until those have compiled, and while `compiling`.
     pub exact_paths: bool,
+    /// The path pipelines the view's paths ran and what it asked them to hold; `None` while
+    /// `compiling`.
+    pub paths: Option<PathsRan>,
     pub raster: RasterView,
     /// The extent the view rendered at.
     pub render_extent: [u32; 2],
@@ -614,6 +617,25 @@ fn path_features(
     }
     *undeclared = beyond;
     orr_scene::SceneFeatures(now.0 | content.0)
+}
+
+/// The ray reconstruction backend of `reconstruction`, the renderer's, that a view at output
+/// `extent` under `lighting` runs: none for the reference, a debug view or an extent below what
+/// the backend supports.
+fn reconstruction_backend<'r>(
+    reconstruction: &'r Option<(Box<dyn ReconstructionBackend>, ReconstructionSupport)>,
+    lighting: &ViewLighting,
+    extent: [u32; 2],
+) -> Option<&'r dyn ReconstructionBackend> {
+    reconstruction
+        .as_ref()
+        .filter(|(_, support)| {
+            lighting.reference.is_none()
+                && lighting.debug_view == LightingDebugView::None
+                && extent[0] >= support.min_output[0]
+                && extent[1] >= support.min_output[1]
+        })
+        .map(|(backend, _)| &**backend)
 }
 
 /// Whether a view keeps what the frosted-glass term reads: ray reconstruction reads the guide
@@ -1304,6 +1326,77 @@ impl<'a> Frame<'a> {
         self.ask_paths(view, lighting, transparency, false)
     }
 
+    /// The path pipeline mask that [`Frame::render_view`] of `view` with `output` asks for under
+    /// `lighting` with [`ViewLighting::specialize`] set, whatever `lighting` says:
+    /// [`PathsRan::asked`] of that render, with [`orr_lighting::path_may`]'s bits in the low word
+    /// and `path_may2`'s in the high one. `transparency` is whether the render gets a
+    /// [`ViewHooks::transparency`] hook. The mask holds for the frame once
+    /// [`Frame::update_scenes`] has run, for a render that succeeds: one whose ray reconstruction
+    /// request the backend refuses fails instead. It compiles nothing, whether or not the
+    /// kernels have started.
+    pub fn path_mask(
+        &mut self,
+        view: &LitView<'_>,
+        lighting: &ViewLighting,
+        output: &ViewOutput,
+        transparency: bool,
+    ) -> Result<u64> {
+        if !self.output.views.contains_key(&view.history) {
+            return Err(SceneError::UnknownViewHistory(view.history).into());
+        }
+        let extent = self.output_extent(view)?;
+        // The render runs ray reconstruction where its backend takes the view and the output
+        // asks for it.
+        let reconstructed = reconstruction_backend(&self.output.reconstruction, lighting, extent)
+            .is_some()
+            && output.reconstruction != Reconstruction::Off;
+        // A query leaves the report of features beyond the declared content to the render.
+        let needs = self.path_needs(view, reconstructed, transparency, false)?;
+        let scene = self
+            .lighting
+            .scenes
+            .get(&view.scene)
+            .ok_or(SceneError::UnknownScene(view.scene))?;
+        Ok(orr_lighting::path_mask(
+            self.lighting.kernels,
+            scene,
+            needs,
+            lighting,
+        ))
+    }
+
+    /// What decides the path pipelines of `view`'s render, with ray reconstruction where
+    /// `reconstructed` and [`ViewPass::particle_lighting`] as `particle_lighting`. Where
+    /// `report`, it logs features the scene holds beyond the declared content once.
+    fn path_needs(
+        &mut self,
+        view: &LitView<'_>,
+        reconstructed: bool,
+        particle_lighting: bool,
+        report: bool,
+    ) -> Result<PathNeeds> {
+        if !self.lighting.scenes.contains_key(&view.scene) {
+            return Err(SceneError::UnknownScene(view.scene).into());
+        }
+        let mut unreported = self.lighting.undeclared;
+        let undeclared = if report {
+            &mut self.lighting.undeclared
+        } else {
+            &mut unreported
+        };
+        let features = path_features(
+            self.lighting.content,
+            undeclared,
+            self.scenes.scene_features(view.scene)?,
+        );
+        Ok(PathNeeds {
+            features,
+            frosted_glass: frosts(reconstructed, features),
+            dof_background: false,
+            particle_lighting,
+        })
+    }
+
     /// Asks for the path pipelines `view` takes under `lighting` and says whether it renders
     /// lit: they are ready, or the caller waits for them ([`Renderer::wait_paths`]), which
     /// `wait` does here. While the kernels every view runs compile, the view's pipelines are
@@ -1322,27 +1415,17 @@ impl<'a> Frame<'a> {
         ) {
             return Ok(false);
         }
-        let scene = self
-            .lighting
-            .scenes
-            .get(&view.scene)
-            .ok_or(SceneError::UnknownScene(view.scene))?;
-        let features = path_features(
-            self.lighting.content,
-            &mut self.lighting.undeclared,
-            self.scenes.scene_features(view.scene)?,
-        );
         let reconstructed = self
             .output
             .views
             .get(&view.history)
             .is_some_and(|state| state.reconstruction.is_some());
-        let needs = PathNeeds {
-            features,
-            frosted_glass: frosts(reconstructed, features),
-            dof_background: false,
-            particle_lighting,
-        };
+        let needs = self.path_needs(view, reconstructed, particle_lighting, true)?;
+        let scene = self
+            .lighting
+            .scenes
+            .get(&view.scene)
+            .ok_or(SceneError::UnknownScene(view.scene))?;
         let waits = self.lighting.waits;
         let asked = match &self.lighting.paths {
             Paths::Compiling { jobs, .. } => {
@@ -1395,25 +1478,8 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         output: &ViewOutput,
     ) -> Result<([u32; 2], [u32; 2])> {
-        let extent = match view.target {
-            ViewTarget::Display => self.display().ok_or(Error::NoDisplay)?.1,
-            ViewTarget::Texture(t) => {
-                let [w, h, _] = t.desc().extent;
-                [w, h]
-            }
-            ViewTarget::Radiance { extent } => extent,
-        };
-        let backend = self
-            .output
-            .reconstruction
-            .as_ref()
-            .filter(|(_, support)| {
-                lighting.reference.is_none()
-                    && lighting.debug_view == LightingDebugView::None
-                    && extent[0] >= support.min_output[0]
-                    && extent[1] >= support.min_output[1]
-            })
-            .map(|(backend, _)| &**backend);
+        let extent = self.output_extent(view)?;
+        let backend = reconstruction_backend(&self.output.reconstruction, lighting, extent);
         let state = self
             .output
             .views
@@ -1427,6 +1493,18 @@ impl<'a> Frame<'a> {
         let detail = view.projection.pixels_per_radian(render[1]);
         self.scenes.request_detail(view.scene, detail)?;
         Ok((extent, render))
+    }
+
+    /// The output extent of `view`'s render, which its target decides.
+    fn output_extent(&mut self, view: &LitView<'_>) -> Result<[u32; 2]> {
+        Ok(match view.target {
+            ViewTarget::Display => self.display().ok_or(Error::NoDisplay)?.1,
+            ViewTarget::Texture(t) => {
+                let [w, h, _] = t.desc().extent;
+                [w, h]
+            }
+            ViewTarget::Radiance { extent } => extent,
+        })
     }
 
     /// [`Frame::prepare_view`] for a view [`Frame::raster_view`] renders.
@@ -1655,7 +1733,8 @@ impl<'a> Frame<'a> {
         list.barrier(Stages::ALL, traced, Hazards::empty());
         kernels.record_media(list, scene, paths, &pass, lighting, &hits)?;
         kernels.record_paths(list, scene, paths, &pass, lighting, &hits)?;
-        let exact_paths = paths.paths_ran().is_none_or(|ran| ran.exact());
+        let paths_ran = paths.paths_ran();
+        let exact_paths = paths_ran.as_ref().is_none_or(PathsRan::exact);
         state.samples = state.samples.wrapping_add(1);
         list.barrier(traced, Stages::COMPUTE, Hazards::empty());
         kernels.record_media_apply(list, scene, paths, &pass, lighting)?;
@@ -1881,6 +1960,7 @@ impl<'a> Frame<'a> {
                 linear_primaries: resolved.primaries(),
                 compiling: false,
                 exact_paths,
+                paths: paths_ran,
             });
         }
 
@@ -1933,6 +2013,7 @@ impl<'a> Frame<'a> {
             linear_primaries: resolved.primaries(),
             compiling: false,
             exact_paths,
+            paths: paths_ran,
         })
     }
 
@@ -2081,6 +2162,7 @@ impl<'a> Frame<'a> {
         Ok(RenderedView {
             compiling: true,
             exact_paths: false,
+            paths: None,
             raster,
             render_extent: render,
             reconstruction: None,

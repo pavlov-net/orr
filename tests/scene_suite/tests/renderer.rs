@@ -1,7 +1,7 @@
 //! The frame through `orr::Renderer`: frames with no scene and no view, a scene frame with
 //! a view, a consumer pipeline that hot reload replaces, views whose transient targets share
 //! memory, the glare a view's lens asks for, exposure and ray reconstruction's resets across a
-//! camera cut, and views while the path kernels compile.
+//! camera cut, views while the path kernels compile, and the path mask a view asks for.
 
 use std::assert_matches;
 use std::cell::Cell;
@@ -337,6 +337,15 @@ fn pack_with<const N: usize>(
 
 /// A pack of an 8 m floor and a 1 m box.
 fn floor_and_box() -> Arc<[u8]> {
+    floor_and_box_of(Material {
+        base_color: [0.8, 0.2, 0.1],
+        specular_roughness: 0.5,
+        ..Material::default()
+    })
+}
+
+/// A pack of an 8 m diffuse floor and a 1 m box of `material`.
+fn floor_and_box_of(material: Material) -> Arc<[u8]> {
     let mut floor = MeshInput::default();
     let corners = [(-4.0, -4.0), (4.0, -4.0), (4.0, 4.0), (-4.0, 4.0)];
     quad(
@@ -344,15 +353,12 @@ fn floor_and_box() -> Arc<[u8]> {
         corners.map(|(x, z)| Vec3::new(x, 0.0, z)),
         Vec3::Y,
     );
-    let diffuse = |base_color| Material {
-        base_color,
+    let floor_material = Material {
+        base_color: [0.5; 3],
         specular_roughness: 0.5,
         ..Material::default()
     };
-    pack_of([
-        ("floor", floor, diffuse([0.5; 3])),
-        ("box", cube(), diffuse([0.8, 0.2, 0.1])),
-    ])
+    pack_of([("floor", floor, floor_material), ("box", cube(), material)])
 }
 
 /// The EV100 at which [`lamp`] exposes to [`LAMP_EXPOSED`].
@@ -1003,6 +1009,136 @@ fn a_fading_copy_stops_rays_under_the_pipelines_made_for_its_scene() {
         assert!(d < 0.005, "frame {i} differs by {d} of its light");
     }
     assert_clean();
+}
+
+/// The path mask a view's scene and settings give, asked for without specialization before the
+/// view first renders, is what the same view's render with specialization asks its pipelines to
+/// hold: for a box of plain, glass and emissive material under ray reconstruction, which keeps
+/// the glass's frosted-glass term, and for the plain box in the reference, which runs none. Each
+/// material has a renderer of its own, since a scene may hold what any mounted material holds.
+#[test]
+fn the_path_mask_is_what_a_specialized_view_asks_for() {
+    let reference = ViewLighting {
+        reference: Some(Default::default()),
+        ..ViewLighting::default()
+    };
+    let glass = Material {
+        transmission_weight: 1.0,
+        specular_roughness: 0.0,
+        ..Material::default()
+    };
+    let emissive = Material {
+        emission_color: [1.0; 3],
+        emission_luminance: 1000.0,
+        ..Material::default()
+    };
+    let mut masks = specialized_masks(floor_and_box(), &[ViewLighting::default(), reference]);
+    let glass = specialized_masks(floor_and_box_of(glass), &[ViewLighting::default()]);
+    let frost = u64::from(orr::orr_lighting::path_may::MAY_FROST);
+    assert_ne!(glass[0] & frost, 0, "the glass keeps no frosted-glass term");
+    masks.extend(glass);
+    masks.extend(specialized_masks(
+        floor_and_box_of(emissive),
+        &[ViewLighting::default()],
+    ));
+    // Each case asks for a mask of its own, so none passes by matching another's.
+    for (i, mask) in masks.iter().enumerate() {
+        assert!(
+            !masks[..i].contains(mask),
+            "case {i} asks for {mask:#x} as an earlier one does"
+        );
+    }
+}
+
+/// Renders `pack`'s floor and box in one frame, a view under each of `lightings` with
+/// specialization, under ray reconstruction; checks that each render asked its pipelines for
+/// the mask [`orr::Frame::path_mask`] gave for it without specialization before it, and ran
+/// those; returns the masks.
+fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u64> {
+    let d = device();
+    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    assert!(r.set_reconstruction(Passthrough(Arc::default())));
+    let loading = r.loading();
+    let workers: Vec<_> = Vec::from_fn(8, |_| {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    });
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &pack, &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let views: Vec<_> = lightings
+        .iter()
+        .map(|lighting| {
+            let history = r.create_view_history().unwrap();
+            let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+            let image = d
+                .create_texture(
+                    &TextureDesc::d2(Format::Rgba16Float, 64, 64, usage),
+                    TextureMemory::Dedicated,
+                    "view image",
+                )
+                .unwrap();
+            (history, image, *lighting)
+        })
+        .collect();
+    r.wait_paths().unwrap();
+    frame += 1;
+    let listed = [scene];
+    let mut f = r
+        .begin_frame(FrameDesc {
+            time: time(frame),
+            scenes: &listed,
+            display: None,
+        })
+        .unwrap();
+    place_floor_and_box(&f, scene, models);
+    f.update_scenes(&mut |_| {}).unwrap();
+    let mut masks = Vec::new();
+    for (history, image, lighting) in &views {
+        let view = view_of(scene, *history, DVec3::new(0.0, 2.0, 4.0), image);
+        let general = ViewLighting {
+            specialize: false,
+            ..*lighting
+        };
+        let mask = f
+            .path_mask(&view, &general, &ViewOutput::default(), false)
+            .unwrap();
+        let specialized = ViewLighting {
+            specialize: true,
+            ..*lighting
+        };
+        let rendered = f
+            .render_view(
+                &view,
+                &specialized,
+                &ViewOutput::default(),
+                &mut ViewHooks::default(),
+            )
+            .unwrap();
+        let ran = rendered.paths.expect("the view's paths ran");
+        assert_eq!(
+            mask, ran.asked,
+            "the view asked for {:#x}, the query gave {mask:#x}",
+            ran.asked
+        );
+        assert!(
+            ran.exact(),
+            "the paths ran pipelines that hold more: {ran:x?}"
+        );
+        masks.push(mask);
+    }
+    wait(f.end().unwrap());
+    drop(views);
+    drop(r);
+    loading.stop_workers();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_clean();
+    masks
 }
 
 /// A path pipeline that cannot compile: the device has no ray tracing pipelines. The pipelines
