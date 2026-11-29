@@ -96,6 +96,12 @@ pub struct ViewLighting {
     /// Accumulation reference instead of the real-time path. Its view's radiance target is at
     /// [`LightingView::radiance_format`]`(true)`.
     pub reference: Option<ReferenceSettings>,
+    /// The sample set the view's draws come from: renders that differ only in their seed show
+    /// independent noise of the same image, but for the scene's light tiles and other draws its
+    /// views share, which follow the scene's frame. The scene's light feedback and caustic photon weights adapt
+    /// over its frames whatever the seed, so independent runs of one scene call
+    /// [`crate::SceneLighting::reset_history`] between them.
+    pub seed: u32,
     /// Whether the path kernels are compiled for what the scene and these settings may meet,
     /// which changes no result. Each new mix of features compiles its own pipelines, for
     /// seconds on a first run; `false` runs the pipelines that hold every feature, which a run
@@ -131,6 +137,7 @@ impl Default for ViewLighting {
             guides: GuideSettings::default(),
             debug_view: LightingDebugView::None,
             reference: None,
+            seed: 0,
             specialize: true,
             stage_passes: false,
             traced_primary: false,
@@ -383,13 +390,17 @@ fn photon_bounces(features: SceneFeatures) -> u32 {
 /// The reference photon map's cell offset in frame `index` of sample set `seed`, in [0, 1)^3 of
 /// a cell.
 fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
-    let mut h = index.wrapping_mul(0x9E37_79B9) ^ seed.wrapping_mul(0x85EB_CA6B);
-    [0u32; 3].map(|_| {
+    let mix = |mut h: u32| {
         h ^= h >> 16;
         h = h.wrapping_mul(0x7FEB_352D);
         h ^= h >> 15;
         h = h.wrapping_mul(0x846C_A68B);
-        h ^= h >> 16;
+        h ^ (h >> 16)
+    };
+    // Hashed before the seed joins, so nearby frames and seeds do not repeat each other's offsets.
+    let mut h = mix(index) ^ seed.wrapping_mul(0x85EB_CA6B);
+    [0u32; 3].map(|_| {
+        h = mix(h);
         (h >> 8) as f32 / (1u32 << 24) as f32
     })
 }
@@ -2186,9 +2197,13 @@ impl LightingKernels {
                     share: local_share,
                     reset: u32::from(view.history_reset),
                     frame: pass.sample_index,
+                    seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
                     traced: u32::from(lighting.traced_primary),
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
                 },
             );
             let [w, h] = view.local_tiles;

@@ -1,7 +1,8 @@
 //! The frame through `orr::Renderer`: frames with no scene and no view, a scene frame with
 //! a view, a consumer pipeline that hot reload replaces, views whose transient targets share
 //! memory, the glare a view's lens asks for, exposure and ray reconstruction's resets across a
-//! camera cut, views while the path kernels compile, and the path mask a view asks for.
+//! camera cut, views while the path kernels compile, the path mask a view asks for, and the
+//! independence of a view's seeds.
 
 use std::assert_matches;
 use std::cell::Cell;
@@ -20,9 +21,9 @@ use orr::{
     ArenaReport, AutoExposure, DirectionalLight, DiscProfile, Exposure, FrameDesc, FrameTime,
     Glare, GlareMethod, GroupWriter, HookPass, InstanceFlags, InstancePageRef, InstancesDesc, Lens,
     Light, LightId, LitView, LoadState, MountId, OutputDebug, PackSource, PageId, PipelineId,
-    PostQuality, Projection, ReloadReport, Renderer, RendererDesc, SceneDesc, SceneId,
-    TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks, ViewLighting,
-    ViewOutput, ViewTarget,
+    PostQuality, Projection, ReferenceSettings, ReloadReport, Renderer, RendererDesc, SceneDesc,
+    SceneId, TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks,
+    ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, Manifest, MeshInput, MeshSettings, Placement,
@@ -93,6 +94,8 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             camera_cut: false,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
         last = Some(f.end().unwrap());
@@ -1837,4 +1840,150 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
     assert!(far < 0.5 * base, "pixels 12 times coarser: {far} of {base}");
     assert!(near(fft_halo, base, 0.05), "FFT: {fft_halo} of {base}");
     assert_clean();
+}
+
+/// Reference renders of one scene that differ only in their seed have independent noise: the
+/// difference of two seeds' images varies as much as their two errors from a converged render
+/// add up to, Var(a - b) = 2 sigma^2. Seeds that shared samples would make it far smaller.
+#[test]
+fn reference_renders_of_different_seeds_have_independent_noise() {
+    let d = device();
+    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let loading = r.loading();
+    let worker = {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    };
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    // A fresh view history for each run, so runs differ in their seed alone. The first starts
+    // the path kernels, which the wait then sees.
+    let histories = [(); 3].map(|()| r.create_view_history().unwrap());
+    r.wait_paths().unwrap();
+    let [w, h] = [256u32, 192];
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, w, h, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let listed = [scene];
+    frame += 1;
+    let mut f = r
+        .begin_frame(FrameDesc {
+            time: time(frame),
+            scenes: &listed,
+            display: None,
+        })
+        .unwrap();
+    place_floor_and_box(&f, scene, models);
+    f.update_scenes(&mut |_| {}).unwrap();
+    wait(f.end().unwrap());
+
+    // The mean linear green of `frames` reference frames of `seed` after a lighting reset, each
+    // read back as it completes.
+    let mut render = |history, seed: u32, frames: u32| -> Vec<f64> {
+        let lighting = ViewLighting {
+            // The scene holds no caustic caster.
+            reference: Some(ReferenceSettings {
+                photons: 0,
+                ..ReferenceSettings::default()
+            }),
+            seed,
+            ..ViewLighting::default()
+        };
+        let mut sum = vec![0.0; (w * h) as usize];
+        for k in 0..frames {
+            frame += 1;
+            let mut f = r
+                .begin_frame(FrameDesc {
+                    time: time(frame),
+                    scenes: &listed,
+                    display: None,
+                })
+                .unwrap();
+            if k == 0 {
+                f.scene(scene).unwrap().reset_lighting_history();
+            }
+            f.update_scenes(&mut |_| {}).unwrap();
+            let rendered = f
+                .render_view(
+                    &view_of(scene, history, DVec3::new(2.0, 2.5, 4.0), &image),
+                    &lighting,
+                    &ViewOutput {
+                        exposure: Exposure::Manual { ev100: 15.0 },
+                        debug: OutputDebug::Linear,
+                        ..ViewOutput::default()
+                    },
+                    &mut ViewHooks::default(),
+                )
+                .unwrap();
+            assert!(!rendered.compiling);
+            wait(f.end().unwrap());
+            for (s, v) in sum.iter_mut().zip(linear_green(&image)) {
+                *s += v;
+            }
+        }
+        sum.iter().map(|s| s / f64::from(frames)).collect()
+    };
+    let converged = render(histories[0], 1000, 1024);
+    let [a, b] = [1, 2].map(|seed| render(histories[seed as usize], seed, 16));
+    loading.stop_workers();
+    worker.join().unwrap();
+
+    // Pixels below clipping that some light reaches, away from edges: a frame's jitter moves
+    // every pixel by one offset, so the edges' errors come from one draw of it per run, which
+    // no count of pixels averages out.
+    let flat = |i: usize| {
+        let (x, y) = (i % w as usize, i / w as usize);
+        let row = w as usize;
+        let near = [
+            (x > 0).then(|| i - 1),
+            (x + 1 < row).then(|| i + 1),
+            (y > 0).then(|| i - row),
+            (y + 1 < h as usize).then(|| i + row),
+        ];
+        near.iter()
+            .flatten()
+            .all(|&j| (converged[j] - converged[i]).abs() <= 0.1 * converged[i])
+    };
+    let lit: Vec<usize> = (0..converged.len())
+        .filter(|&i| converged[i] > 0.02 && converged[i] < 0.9 && flat(i))
+        .collect();
+    assert!(lit.len() > 16_000, "{} lit pixels", lit.len());
+    // Relative errors, so the noisiest pixels do not stand for the rest. The ratio is about
+    // 1 - rho for errors that correlate by rho; the converged image's own error, in both,
+    // lowers it by about 16 / 1024.
+    let mean = |f: &dyn Fn(usize) -> f64| {
+        lit.iter()
+            .map(|&i| f(i) / converged[i].powi(2))
+            .sum::<f64>()
+            / lit.len() as f64
+    };
+    let (ea, eb) = (
+        mean(&|i| (a[i] - converged[i]).powi(2)),
+        mean(&|i| (b[i] - converged[i]).powi(2)),
+    );
+    assert!(ea > 0.0 && eb > 0.0, "no noise: {ea}, {eb}");
+    let ratio = mean(&|i| (a[i] - b[i]).powi(2)) / (ea + eb);
+    assert!(
+        (0.85..1.15).contains(&ratio),
+        "Var(a - b) is {ratio} of the two errors' variances"
+    );
+    assert_clean();
+}
+
+/// `image`'s linear green, row by row, as an `OutputDebug::Linear` view wrote it.
+fn linear_green(image: &orr_gpu::Texture) -> Vec<f64> {
+    let texels = read_texture(image, &TextureRegion::whole_mip(image.desc(), 0));
+    bytemuck::pod_collect_to_vec::<u8, [u16; 4]>(&texels)
+        .iter()
+        .map(|t| orr_color::srgb_decode(f64::from(half::f16::from_bits(t[1]).to_f32())))
+        .collect()
 }

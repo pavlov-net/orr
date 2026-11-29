@@ -50,11 +50,11 @@ public static const uint LOCAL_LIGHTS = 32;
 // them ready drawn.
 public static const uint LOCAL_SAMPLES = 32;
 
-// The offset in pixels of the local samplers' tile grid in path frame `frame`: the grid moves
-// each frame, so the edges between tiles' samplers fall somewhere new.
-public uint2 local_tile_offset(uint frame)
+// The offset in pixels of the local samplers' tile grid in path frame `frame` of stream `seed`:
+// the grid moves each frame, so the edges between tiles' samplers fall somewhere new.
+public uint2 local_tile_offset(uint frame, uint seed)
 {
-    uint h = pcg(frame ^ 0x6c6f6361u);
+    uint h = hash_combine(seed ^ 0x6c6f6361u, frame);
     return uint2(h, h >> 8) % LOCAL_TILE;
 }
 

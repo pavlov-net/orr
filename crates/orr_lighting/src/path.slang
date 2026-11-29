@@ -569,7 +569,7 @@ public LocalLights* pixel_local_lights(PathRoot r, uint2 pixel)
 {
     if (r.local == nullptr)
         return nullptr;
-    uint2 t = (pixel + local_tile_offset(r.frame)) / LOCAL_TILE;
+    uint2 t = (pixel + local_tile_offset(r.frame, r.seed)) / LOCAL_TILE;
     return r.local + t.y * r.local_columns + t.x;
 }
 

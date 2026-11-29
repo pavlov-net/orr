@@ -935,6 +935,8 @@ fn view_desc(
         camera_cut: frame <= 3,
         mip_bias: 0.0,
         texture_filter: TextureFilter::Hardware,
+        sample_index: frame as u32,
+        seed: 0,
     }
 }
 

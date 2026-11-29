@@ -60,12 +60,16 @@ struct Root
     float share;
     // 1: the view has no usable last frame.
     uint reset;
-    // The path kernels' frame, which moves the tile grid.
+    // The path kernels' frame and seed, which move the tile grid and draw the samplers' points.
     uint frame;
+    uint seed;
     uint fed_lights;
     uint fed_entries;
     // 1: the view's paths trace its camera rays, so the G-buffer holds no surface yet.
     uint traced;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -266,7 +270,7 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     }
     GroupMemoryBarrierWithGroupSync();
 
-    int2 at = int2(group.xy * LOCAL_TILE + thread.xy) - int2(local_tile_offset(root.frame));
+    int2 at = int2(group.xy * LOCAL_TILE + thread.xy) - int2(local_tile_offset(root.frame, root.seed));
     uint2 pixel = uint2(max(at, int2(0)));
     uint id = NO_LIGHT;
     float3 position = float3(0.0);
@@ -598,7 +602,7 @@ void presample(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     LightSample s = LightSample();
     if (local.count > 0)
     {
-        Sampler rng = Sampler(uint2(tile, lane), root.frame, 0x6c6f6361u);
+        Sampler rng = Sampler(uint2(tile, lane), root.frame, root.seed ^ 0x6c6f6361u);
         uint pick = rng.next_bits();
         uint2 bits = uint2(rng.next_bits(), rng.next_bits());
         OwenSobol4 u = rng.next4_parts();

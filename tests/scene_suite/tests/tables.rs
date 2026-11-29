@@ -510,6 +510,8 @@ fn view_constants_project_and_reconstruct_render_positions() {
             camera_cut: true,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
 
@@ -620,6 +622,8 @@ fn exposure_slots_alternate_per_render_of_a_view() {
                     camera_cut: false,
                     mip_bias: 0.0,
                     texture_filter: TextureFilter::Hardware,
+                    sample_index: 0,
+                    seed: 0,
                 })
                 .unwrap();
             wait(f.end(&[]).unwrap());
@@ -699,6 +703,8 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
             camera_cut: false,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
     wait(f.end(&[]).unwrap());

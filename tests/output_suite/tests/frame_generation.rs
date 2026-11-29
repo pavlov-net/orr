@@ -270,6 +270,8 @@ fn frame_generation_presents_generated_images_before_each_frame() {
             camera_cut: i.is_multiple_of(PHASE) || (i as f32 * SPEED) % travel < SPEED,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         };
         f.frame_generation(&view, &t.depth, &t.motion, false);
 

@@ -1871,7 +1871,7 @@ public void view_paths(PathRoot r)
     ViewConstants* v = r.view;
     uint4* at = path_hot(r, slot);
     uint4* record = path_record(r, slot);
-    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, r.frame ^ path_stream(r))).x, 0.0 };
+    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
     store_coherent(record, reinterpret<uint4>(lights));
     float3 radiance = float3(0.0);
     // Where the paths trace the view's camera rays every pixel's is traced: its hit writes the
@@ -1975,7 +1975,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
         return;
     uint4* at = path_hot(r, slot);
     uint4* record = path_record(r, slot);
-    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, r.frame ^ path_stream(r))).x, 0.0 };
+    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
     store_coherent(record, reinterpret<uint4>(lights));
     start_path(r, slot, pixel, at, path_cold(r, slot), 1.0, false, false);
     lens_ray(at, s, rng.dimension, false);
@@ -2212,7 +2212,7 @@ public void update_paths(PathRoot r)
     uint4* record = path_record(r, slot);
     CacheUpdate update = CacheUpdate();
     store_coherent(record + UPDATE_CELL_AT, uint4(0));
-    uint state = pcg3d(uint3(pixel, r.frame ^ path_stream(r))).y;
+    uint state = pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).y;
     start_path(r, slot, pixel, at, path_cold(r, slot), 1.0, false, layered(r, pixel));
     Payload first;
     first.words = uint4(0);

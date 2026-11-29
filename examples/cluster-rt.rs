@@ -223,6 +223,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 camera_cut: false,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: f.id() as u32,
+                seed: 0,
             })
             .expect("raster view");
 
