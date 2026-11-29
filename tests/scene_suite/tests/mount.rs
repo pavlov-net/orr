@@ -6261,6 +6261,66 @@ fn with_neural_textures_off_textures_sample_their_bc_entries() {
     assert_clean();
 }
 
+/// A dome whose map is a mount's texture goes with the mount, as a decal of its material does,
+/// and the scene holds no dome once its last one is removed.
+#[test]
+fn a_mount_going_takes_the_domes_of_its_textures() {
+    use orr_scene::{Dome, DomeGpu, DomeId, SceneFeatures};
+
+    let _serial = serial();
+    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let _workers = Workers::start(&scenes, 2);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let m = scenes.mount(PackSource::Memory(Arc::clone(pack())));
+    ready(&mut scenes, m);
+    let albedo = scenes.texture(m, AssetId::from_name(ALBEDO)).unwrap();
+    let dome = |map| Dome {
+        map,
+        primaries: 0,
+        rotation: Quat::IDENTITY,
+        color: Vec3::ONE,
+    };
+    let root = frame_with(&mut scenes, s, |w| {
+        assert_eq!(w.add_dome(&dome(albedo)), DomeId(0));
+        assert_eq!(w.add_dome(&dome(TextureIndex::NONE)), DomeId(1));
+    });
+    let gpu = Gpu(device());
+    let maps = |gpu: &Gpu<'_>| -> Vec<TextureIndex> {
+        let r: SceneRoot = gpu.value(root);
+        let domes: Vec<DomeGpu> = gpu.values(r.domes, r.dome_count);
+        domes.iter().map(|d| d.map).collect()
+    };
+    // Whether the scene may hold a dome, as a frame begun now says.
+    let domes = |scenes: &mut Scenes| {
+        let f = scenes
+            .begin_frame(&FrameDesc {
+                time: FrameTime::default(),
+                scenes: &[],
+                low_latency: None,
+            })
+            .unwrap();
+        let features = f.scene_features(s).unwrap();
+        f.end(&[]).unwrap();
+        features.contains(SceneFeatures::DOMES)
+    };
+    assert_eq!(maps(&gpu), [albedo, TextureIndex::NONE]);
+    assert!(domes(&mut scenes));
+
+    scenes.unmount(m);
+    frame_with(&mut scenes, s, |_| {});
+    assert_eq!(maps(&gpu), [TextureIndex::NONE], "the mount's dome is gone");
+    assert!(domes(&mut scenes));
+
+    frame_with(&mut scenes, s, |w| {
+        w.remove_dome(DomeId(1)).unwrap();
+        // The emptied dome's id stays its holder's.
+        w.remove_dome(DomeId(0)).unwrap();
+    });
+    assert_eq!(maps(&gpu), []);
+    assert!(!domes(&mut scenes), "no dome left");
+    assert_clean();
+}
+
 /// A cooked layout's partitions place and remove their pages' copies one call each, and a
 /// layout of another mount places its lights, its domes and a decal whose material is the first
 /// mount's under ids the scene hands out after the consumer's. That mount going empties them,
