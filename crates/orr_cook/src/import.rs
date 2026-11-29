@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use orr_math::{DMat3, DMat4, DQuat, DVec3, Mat3, Mat4, Vec3};
+use orr_math::{DMat3, DMat4, DQuat, DVec3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::Aabb;
 use orr_pack::instance::MotionRow;
 use orr_pack::material::{Material, slot};
@@ -19,6 +19,7 @@ use crate::shading_model::ShadingModel;
 use crate::skin::{ClipSettings, ClipSource, Reach, RigSpace, spectral_norm};
 use crate::state::Input;
 use crate::subd::{CageData, SubdSettings};
+use crate::texture::color::ImageColor;
 use crate::texture::material::{ImageFile, MaterialTextures};
 
 /// Selects nodes of a scene (glTF nodes, USD prims) as models.
@@ -63,13 +64,23 @@ pub(crate) struct Scene {
     pub(crate) warnings: Vec<String>,
 }
 
-/// A partition of a scene source: the groups that hold it, ascending, and its lights and
-/// cameras in scene space.
+/// A partition of a scene source: the groups that hold it, ascending, and its lights, cameras
+/// and domes in scene space.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScenePartition {
     pub(crate) groups: Vec<u32>,
     pub(crate) lights: Vec<orr_pack::layout::LightSource>,
     pub(crate) cameras: Vec<orr_pack::layout::CameraSource>,
+    pub(crate) domes: Vec<SceneDome>,
+}
+
+/// Light from a distant environment, as [`orr_pack::layout::EnvironmentSource`] states it, of
+/// an image among the scene's images, read as its rules say, or of `color` alone without one.
+#[derive(Clone, Debug)]
+pub(crate) struct SceneDome {
+    pub(crate) image: Option<(usize, ImageColor)>,
+    pub(crate) rotation: Quat,
+    pub(crate) color: Vec3,
 }
 
 impl Scene {

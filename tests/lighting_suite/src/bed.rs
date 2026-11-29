@@ -2418,9 +2418,10 @@ impl Bed {
                 &[EnvironmentMapGpu {
                     map: map.index,
                     sampler: linear_clamp(),
-                    intensity: 1.0,
+                    color: [1.0; 3],
                     primaries: orr_color::Primaries::Rec2020.id().into(),
                     from_world: Affine3::IDENTITY.into(),
+                    next: GpuPtr::NULL,
                 }],
                 "bed environment data",
             );

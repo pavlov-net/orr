@@ -3,12 +3,13 @@
 //! sampling.
 
 use bytemuck::{Pod, Zeroable};
+use orr_math::Affine3;
 use orr_scene::orr_gpu::{
     Allocation, CommandList, ComputePipeline, DEFAULT_ENVIRONMENT, Device, Format, GpuPtr, Hazards,
     MemoryKind, SamplerIndex, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureUsage, ViewDesc,
 };
-use orr_scene::{AffineRows, EnvironmentData, SceneRoot};
+use orr_scene::{AffineRows, EnvironmentData, LayoutEnvironment, SceneRoot};
 
 use crate::scene::Roots;
 use crate::shaders::environment::{bake, pyramid};
@@ -30,14 +31,43 @@ const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug, Pod, Zeroable)]
 pub struct EnvironmentMapGpu {
+    /// [`TextureIndex::NONE`] for `color` from every direction.
     pub map: TextureIndex,
     pub sampler: SamplerIndex,
-    /// Scales the map's texels to nits.
-    pub intensity: f32,
+    /// Multiplies the map's texels into nits, linear Rec.2020.
+    pub color: [f32; 3],
     /// The cooked map's `TextureHeader::primaries`; texels convert to Rec.2020 at sampling.
     pub primaries: u32,
     /// Rotates world directions into map space, rows `[R | 0]`.
     pub from_world: AffineRows,
+    /// The next environment, whose light adds to this one's, or `NULL` for none.
+    pub next: GpuPtr<EnvironmentMapGpu>,
+}
+
+impl EnvironmentMapGpu {
+    /// The environment of a layout's partition, its map read through `sampler`, alone.
+    pub fn of_layout(e: &LayoutEnvironment, sampler: SamplerIndex) -> Self {
+        Self {
+            map: e.map,
+            sampler,
+            color: e.color.to_array(),
+            primaries: e.primaries.into(),
+            from_world: Affine3::from_quat(e.rotation).into(),
+            next: GpuPtr::NULL,
+        }
+    }
+
+    /// Links `environments`, to be stored in that order from `at`, into one whose light is
+    /// theirs added: `at` is then the environment to set.
+    pub fn link(environments: &mut [Self], at: GpuPtr<Self>) {
+        let n = environments.len() as u64;
+        for (k, e) in (1..).zip(environments) {
+            e.next = match k < n {
+                true => at.offset(k),
+                false => GpuPtr::NULL,
+            };
+        }
+    }
 }
 
 impl EnvironmentData for EnvironmentMapGpu {

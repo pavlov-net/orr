@@ -4,7 +4,7 @@
 //! A layout lists the source's groups, each a name and typed attributes, and its partitions,
 //! each the content that belongs to exactly one set of groups: its instance sources, whose pages
 //! place the models it holds, the models it holds that no page places, and its lights, decals,
-//! cameras and environment in world space. A partition in no group holds what no group holds.
+//! cameras and environments in world space. A partition in no group holds what no group holds.
 //! Groups say nothing of how a consumer combines them, such as whether content in two groups
 //! shows when either is on or only when both are.
 //!
@@ -18,7 +18,7 @@ use orr_math::{DQuat, DVec3, Quat, Vec3};
 use crate::blob::{put_table, read, span, table, text};
 use crate::{AssetId, Error, Result, Span};
 
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 7;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
@@ -63,13 +63,8 @@ pub struct PartitionRecord {
     pub lights: Span,
     pub decals: Span,
     pub cameras: Span,
-    /// Index into the environment table, or [`NONE`].
-    pub environment: u32,
-    pub _pad: u32,
+    pub environments: Span,
 }
-
-/// No environment.
-pub const NONE: u32 = u32::MAX;
 
 /// `AttributeRecord::kind`: the element kind, with [`ATTR_ARRAY`] for an array of them.
 const ATTR_BOOL: u32 = 1;
@@ -181,6 +176,7 @@ pub const CAMERA_FILM: u32 = 2;
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct EnvironmentRecord {
+    /// [`AssetId::NONE`] for none.
     pub texture: AssetId,
     pub rotation: [f32; 4],
     pub color: [f32; 3],
@@ -537,11 +533,12 @@ impl CameraFrame {
     }
 }
 
-/// An environment map: `texture` looked up at `rotation` of a world direction, times `color`,
-/// linear Rec.2020.
+/// Light from a distant environment: `texture`, an environment map, looked up at `rotation` of
+/// a world direction, times `color`, linear Rec.2020; without a texture, `color` from every
+/// direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvironmentSource {
-    pub texture: AssetId,
+    pub texture: Option<AssetId>,
     pub rotation: Quat,
     pub color: Vec3,
 }
@@ -562,7 +559,8 @@ pub struct Partition {
     pub lights: Vec<LightSource>,
     pub decals: Vec<DecalSource>,
     pub cameras: Vec<CameraSource>,
-    pub environment: Option<EnvironmentSource>,
+    /// Its domes: the light of each adds to the others'.
+    pub environments: Vec<EnvironmentSource>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -758,19 +756,14 @@ impl LayoutInfo {
                 {
                     return Err(Error::Malformed("layout partition groups"));
                 }
-                let environment = match p.environment {
-                    NONE => None,
-                    i => {
-                        let e = environments
-                            .get(i as usize)
-                            .ok_or(Error::Malformed("layout environment index"))?;
-                        Some(EnvironmentSource {
-                            texture: e.texture,
-                            rotation: Quat::from_array(e.rotation),
-                            color: Vec3::from_array(e.color),
-                        })
-                    }
-                };
+                let environments = slice(&environments, p.environments)?
+                    .iter()
+                    .map(|e| EnvironmentSource {
+                        texture: (e.texture != AssetId::NONE).then_some(e.texture),
+                        rotation: Quat::from_array(e.rotation),
+                        color: Vec3::from_array(e.color),
+                    })
+                    .collect();
                 Ok(Partition {
                     groups,
                     sources: slice(&sources, p.sources)?.to_vec(),
@@ -824,7 +817,7 @@ impl LayoutInfo {
                             })
                         })
                         .collect::<Result<_>>()?,
-                    environment,
+                    environments,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -901,8 +894,7 @@ impl LayoutInfo {
                 lights: span(lights.len(), p.lights.len()),
                 decals: span(decals.len(), p.decals.len()),
                 cameras: span(cameras.len(), p.cameras.len()),
-                environment: p.environment.map_or(NONE, |_| environments.len() as u32),
-                _pad: 0,
+                environments: span(environments.len(), p.environments.len()),
             });
             memberships.extend_from_slice(&p.groups);
             sources.extend_from_slice(&p.sources);
@@ -953,8 +945,8 @@ impl LayoutInfo {
                     _pad: 0,
                 }
             }));
-            environments.extend(p.environment.iter().map(|e| EnvironmentRecord {
-                texture: e.texture,
+            environments.extend(p.environments.iter().map(|e| EnvironmentRecord {
+                texture: e.texture.unwrap_or(AssetId::NONE),
                 rotation: e.rotation.to_array(),
                 color: e.color.to_array(),
                 _pad: 0,
@@ -1159,16 +1151,28 @@ mod tests {
                             },
                         },
                     ],
-                    environment: Some(EnvironmentSource {
-                        texture: AssetId::from_name("sky"),
-                        rotation: Quat::from_rotation_y(1.0),
-                        color: Vec3::new(1.0, 0.9, 0.8),
-                    }),
+                    environments: vec![
+                        EnvironmentSource {
+                            texture: Some(AssetId::from_name("sky")),
+                            rotation: Quat::from_rotation_y(1.0),
+                            color: Vec3::new(1.0, 0.9, 0.8),
+                        },
+                        EnvironmentSource {
+                            texture: None,
+                            rotation: Quat::IDENTITY,
+                            color: Vec3::splat(0.5),
+                        },
+                    ],
                 },
                 Partition {
                     groups: vec![1],
                     sources: vec![AssetId::from_name("c")],
                     posed_sources: vec![AssetId::from_name("hung"), AssetId::from_name("d")],
+                    environments: vec![EnvironmentSource {
+                        texture: None,
+                        rotation: Quat::IDENTITY,
+                        color: Vec3::splat(2.0),
+                    }],
                     ..Partition::default()
                 },
             ],

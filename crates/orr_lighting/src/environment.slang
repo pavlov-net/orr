@@ -89,36 +89,52 @@ public uint equal_area_texel_of(float3 dir, uint n)
     return t.y * n + t.x;
 }
 
-// Data of the default environment: a cooked equal-area octahedral HDR map.
+// Data of the default environment: a cooked equal-area octahedral HDR map, or none, and the
+// environments whose light adds to it.
 public struct EnvironmentMapGpu
 {
+    // `IMAGE_NONE` for `color` from every direction.
     public TextureIndex map;
     public SamplerIndex sampler;
-    // Scales the map's texels to nits.
-    public float intensity;
+    // Multiplies the map's texels into nits, linear Rec.2020.
+    public float3 color;
     // The map's `TextureHeader` primaries.
     public uint primaries;
     // Rotates world directions into map space.
     public float3x4 from_world;
+    // The next environment, whose light adds to this one's, or 0.
+    public uint64_t next;
+
+    // Radiance along `dir`, linear Rec.2020.
+    float3 radiance(float3 dir)
+    {
+        if (map.index == IMAGE_NONE)
+            return color;
+        float3 map_dir = normalize(mul(from_world, float4(dir, 0.0)));
+        float3 c = map.get<Texture2D<float4>>()
+                       .SampleLevel(sampler.get(), equal_area_from_dir(map_dir), 0.0)
+                       .rgb;
+        if (primaries == PRIMARIES_REC709)
+            c = mul(REC709_TO_REC2020, c);
+        else if (primaries == PRIMARIES_DISPLAY_P3)
+            c = mul(P3_TO_REC2020, c);
+        return c * color;
+    }
 }
 
-// The default environment: radiance from a cooked map, converted to Rec.2020.
+// The default environment: radiance from cooked maps, converted to Rec.2020, added.
 public struct EnvironmentMap : IEnvironment
 {
     public static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
     {
-        if (data == 0)
-            return float3(0.0);
-        EnvironmentMapGpu m = *(EnvironmentMapGpu*)data;
-        float3 map_dir = normalize(mul(m.from_world, float4(dir, 0.0)));
-        float3 c = m.map.get<Texture2D<float4>>()
-                       .SampleLevel(m.sampler.get(), equal_area_from_dir(map_dir), 0.0)
-                       .rgb;
-        if (m.primaries == PRIMARIES_REC709)
-            c = mul(REC709_TO_REC2020, c);
-        else if (m.primaries == PRIMARIES_DISPLAY_P3)
-            c = mul(P3_TO_REC2020, c);
-        return c * m.intensity;
+        float3 sum = float3(0.0);
+        for (uint64_t at = data; at != 0;)
+        {
+            EnvironmentMapGpu m = *(EnvironmentMapGpu*)at;
+            sum += m.radiance(dir);
+            at = m.next;
+        }
+        return sum;
     }
 
     public static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)

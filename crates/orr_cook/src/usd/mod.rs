@@ -156,7 +156,7 @@ use serde::Deserialize;
 
 use crate::import::SceneSubd;
 use crate::import::{
-    NodeSelect, Placed, PlacedModel, Scene, SceneMaterial, SceneModel, ScenePartition,
+    NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneMaterial, SceneModel, ScenePartition,
     SceneSkeleton, collapses, kept_lengths, placements,
 };
 use crate::instances::InstanceMotion;
@@ -1218,7 +1218,8 @@ impl<'s> Importer<'s> {
         }
 
         meshes.append(&mut instancing.meshes);
-        let lights = self.lights(&instancing.lights)?;
+        let (lights, domes) = self.lights(&instancing.lights)?;
+        let domes = self.domes(domes)?;
         let cameras = self.cameras()?;
         // What each mesh binds and whether it is a cage, and the models that bake a height into a
         // mesh of theirs.
@@ -1722,10 +1723,12 @@ impl<'s> Importer<'s> {
                 .into_iter()
                 .zip(lights)
                 .zip(cameras)
-                .map(|((groups, lights), cameras)| ScenePartition {
+                .zip(domes)
+                .map(|(((groups, lights), cameras), domes)| ScenePartition {
                     groups,
                     lights,
                     cameras,
+                    domes,
                 })
                 .collect(),
             files: self.reads.borrow().inputs(),
@@ -2186,13 +2189,20 @@ impl<'s> Importer<'s> {
 
     /// The light records of the stage, per partition: of the lights other than meshes it draws
     /// outside the instancers, and of the copies of those its instancers' prototypes draw,
-    /// `placed`.
-    fn lights(&self, placed: &[(usize, DMat4, usize)]) -> Result<Vec<Vec<LightSource>>, String> {
+    /// `placed`. Its domes stand apart, each node with its space in scene space, for
+    /// [`Self::domes`].
+    #[expect(clippy::type_complexity, reason = "two tables of one walk")]
+    fn lights(
+        &self,
+        placed: &[(usize, DMat4, usize)],
+    ) -> Result<(Vec<Vec<LightSource>>, Vec<Vec<(usize, DMat4)>>), String> {
         let mut out = vec![Vec::new(); self.partitions.len()];
+        let mut domes = vec![Vec::new(); self.partitions.len()];
         let mut found = Vec::new();
         for (i, node) in self.nodes.iter().enumerate() {
-            // A mesh light's faces emit, wherever the mesh goes.
-            if node.ty == "Mesh" || !lux::is_light(&node.prim)? {
+            // A mesh light's faces emit, wherever the mesh goes. A `PortalLight` "guides sampling
+            // of a dome light", which the scene samples as it does without one.
+            if matches!(node.ty.as_str(), "Mesh" | "PortalLight") || !lux::is_light(&node.prim)? {
                 continue;
             }
             if node.instanced || node.shown.hidden() {
@@ -2208,7 +2218,36 @@ impl<'s> Importer<'s> {
         }
         for &(i, to_scene, p) in found.iter().chain(placed) {
             let node = &self.nodes[i];
-            out[p].push(lux::light(&self.reader(&node.prim), &node.ty, to_scene)?);
+            match lux::is_dome(&node.ty) {
+                true => domes[p].push((i, to_scene)),
+                false => out[p].push(lux::light(&self.reader(&node.prim), &node.ty, to_scene)?),
+            }
+        }
+        Ok((out, domes))
+    }
+
+    /// Each partition's domes ([`lux::dome`]) of `placed`, a dome node with its space in scene
+    /// space, their textures among the images.
+    fn domes(&mut self, placed: Vec<Vec<(usize, DMat4)>>) -> Result<Vec<Vec<SceneDome>>, String> {
+        let z_up =
+            geom::stage_up_axis(&self.stage).map_err(|e| format!("upAxis: {e}"))? == UpAxis::Z;
+        let mut out = Vec::with_capacity(placed.len());
+        for part in placed {
+            let mut domes = Vec::with_capacity(part.len());
+            for (i, to_scene) in part {
+                let node = &self.nodes[i];
+                let dome = lux::dome(&self.reader(&node.prim), &node.ty, to_scene, z_up)?;
+                let (images, image_of) = (&mut self.images, &mut self.image_of);
+                let image = dome
+                    .texture
+                    .map(|(a, color)| (load_image(images, image_of, &self.reads, &a), color));
+                domes.push(SceneDome {
+                    image,
+                    rotation: dome.rotation.as_quat(),
+                    color: dome.color.as_vec3(),
+                });
+            }
+            out.push(domes);
         }
         Ok(out)
     }
@@ -2480,7 +2519,10 @@ impl<'s> Importer<'s> {
                 k = at.end;
                 continue;
             }
-            if drawn && at.ty != "Mesh" && lux::is_light(&at.prim)? {
+            if drawn
+                && !matches!(at.ty.as_str(), "Mesh" | "PortalLight")
+                && lux::is_light(&at.prim)?
+            {
                 lights.push(k);
             }
             if drawn && at.ty == "Volume" {
@@ -3387,60 +3429,8 @@ impl<'s> Importer<'s> {
         if let Some(s) = self.networks.get(p.as_str()) {
             return Ok(Rc::clone(s));
         }
-        let images = &mut self.images;
-        let image_of = &mut self.image_of;
-        let reads = Rc::clone(&self.reads);
-        let mut load = |a: &sdf::AssetPath| -> usize {
-            let name = a.asset_path().to_string();
-            let key = a.resolved_path().unwrap_or(&name).to_string();
-            if let Some(&i) = image_of.get(&key) {
-                return i;
-            }
-            // A file of its own is read when the cook needs it, as every importer's is; an entry
-            // of a package is a view of the mapped package.
-            let read = |name: String, resolved: &str| {
-                if !ar::is_package_relative_path(resolved) {
-                    let data = ImageData::File {
-                        path: resolved.into(),
-                        read: None,
-                        layer: Layer::Whole,
-                    };
-                    return ImageFile { name, data };
-                }
-                match Recorder::new(Rc::clone(&reads)).read(resolved) {
-                    Ok(bytes) => ImageFile {
-                        name,
-                        data: ImageData::Shared(bytes),
-                    },
-                    Err(e) => ImageFile::unread(name, e.to_string()),
-                }
-            };
-            let tiles = a
-                .resolved_path()
-                .and_then(|r| Some(reads.borrow().tiles(r)?.to_vec()));
-            let image = match (tiles, a.resolved_path()) {
-                (Some(found), _) => {
-                    let udim = ar::UdimPath::parse(&name).expect("a path with tiles names them");
-                    let mut tiles = Vec::with_capacity(found.len());
-                    for (n, path) in found {
-                        images.push(read(udim.tile(n), &path));
-                        tiles.push(ImageTile {
-                            cell: udim_cell(n),
-                            image: images.len() - 1,
-                        });
-                    }
-                    ImageFile {
-                        name,
-                        data: ImageData::Tiles(tiles),
-                    }
-                }
-                (None, Some(resolved)) => read(name, resolved),
-                (None, None) => ImageFile::unread(name, "it does not resolve".into()),
-            };
-            images.push(image);
-            image_of.insert(key, images.len() - 1);
-            images.len() - 1
-        };
+        let (images, image_of, reads) = (&mut self.images, &mut self.image_of, &self.reads);
+        let mut load = |a: &sdf::AssetPath| load_image(images, image_of, reads, a);
         let material =
             usd_shade::Material::get(&self.stage, p.clone()).map_err(|e| e.to_string())?;
         let material = material.ok_or_else(|| format!("{p} is not a Material"))?;
@@ -3642,4 +3632,63 @@ impl<'s> Importer<'s> {
         self.material_of.insert(key, m);
         Ok(m)
     }
+}
+
+/// The image of asset `a`, added to `images` the first time it is asked for: a file read when
+/// the cook needs it, an entry of a package, or the tiles of a `<UDIM>` path.
+fn load_image(
+    images: &mut Vec<ImageFile>,
+    image_of: &mut HashMap<String, usize>,
+    reads: &Rc<RefCell<Reads>>,
+    a: &sdf::AssetPath,
+) -> usize {
+    let name = a.asset_path().to_string();
+    let key = a.resolved_path().unwrap_or(&name).to_string();
+    if let Some(&i) = image_of.get(&key) {
+        return i;
+    }
+    // A file of its own is read when the cook needs it, as every importer's is; an entry
+    // of a package is a view of the mapped package.
+    let read = |name: String, resolved: &str| {
+        if !ar::is_package_relative_path(resolved) {
+            let data = ImageData::File {
+                path: resolved.into(),
+                read: None,
+                layer: Layer::Whole,
+            };
+            return ImageFile { name, data };
+        }
+        match Recorder::new(Rc::clone(reads)).read(resolved) {
+            Ok(bytes) => ImageFile {
+                name,
+                data: ImageData::Shared(bytes),
+            },
+            Err(e) => ImageFile::unread(name, e.to_string()),
+        }
+    };
+    let tiles = a
+        .resolved_path()
+        .and_then(|r| Some(reads.borrow().tiles(r)?.to_vec()));
+    let image = match (tiles, a.resolved_path()) {
+        (Some(found), _) => {
+            let udim = ar::UdimPath::parse(&name).expect("a path with tiles names them");
+            let mut tiles = Vec::with_capacity(found.len());
+            for (n, path) in found {
+                images.push(read(udim.tile(n), &path));
+                tiles.push(ImageTile {
+                    cell: udim_cell(n),
+                    image: images.len() - 1,
+                });
+            }
+            ImageFile {
+                name,
+                data: ImageData::Tiles(tiles),
+            }
+        }
+        (None, Some(resolved)) => read(name, resolved),
+        (None, None) => ImageFile::unread(name, "it does not resolve".into()),
+    };
+    images.push(image);
+    image_of.insert(key, images.len() - 1);
+    images.len() - 1
 }

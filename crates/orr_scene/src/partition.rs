@@ -47,15 +47,17 @@ pub struct Partition {
     pub lights: Vec<Light>,
     pub decals: Vec<Decal>,
     pub cameras: Vec<CameraSource>,
-    pub environment: Option<LayoutEnvironment>,
+    /// Its domes: the light of each adds to the others' ([`LayoutEnvironment`]).
+    pub environments: Vec<LayoutEnvironment>,
 }
 
-/// An environment map of a layout: `map` looked up at `rotation` of a world direction, times
-/// `color`, linear Rec.2020.
+/// Light from a distant environment of a layout: `map`, an environment map, looked up at
+/// `rotation` of a world direction, times `color`, linear Rec.2020; with `map`
+/// [`TextureIndex::NONE`], `color` from every direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutEnvironment {
     pub map: TextureIndex,
-    /// The texture's `TextureHeader::primaries`.
+    /// The map's `TextureHeader::primaries`, 0 without one.
     pub primaries: u8,
     pub rotation: Quat,
     pub color: Vec3,
@@ -210,13 +212,16 @@ impl Mounts {
                         })
                     })
                     .collect::<Result<_>>()?;
-                let environment = p
-                    .environment
+                let environments = p
+                    .environments
+                    .iter()
                     .map(|e| {
-                        let a = e.texture;
-                        let (map, primaries) = find(&search, m, a, |r| {
-                            Some((*r.textures.get(&a)?, r.texture_primaries[&a]))
-                        })?;
+                        let (map, primaries) = match e.texture {
+                            None => (TextureIndex::NONE, 0),
+                            Some(a) => find(&search, m, a, |r| {
+                                Some((*r.textures.get(&a)?, r.texture_primaries[&a]))
+                            })?,
+                        };
                         Ok::<_, Error>(LayoutEnvironment {
                             map,
                             primaries,
@@ -224,7 +229,7 @@ impl Mounts {
                             color: e.color,
                         })
                     })
-                    .transpose()?;
+                    .collect::<Result<_>>()?;
                 Ok(Partition {
                     groups: p.groups.clone(),
                     pages: pages(&p.sources)?,
@@ -233,7 +238,7 @@ impl Mounts {
                     lights: p.lights.iter().map(light).collect(),
                     decals,
                     cameras: p.cameras.clone(),
-                    environment,
+                    environments,
                 })
             })
             .collect::<Result<_>>()?;

@@ -255,9 +255,10 @@ fn hdr_map_sampling_matches_its_density() {
         &[EnvironmentMapGpu {
             map: map.index,
             sampler: linear_clamp(),
-            intensity: 2.0,
+            color: [2.0; 3],
             primaries: orr_color::Primaries::Rec709.id().into(),
             from_world: Affine3::from_mat3(r).into(),
+            next: GpuPtr::NULL,
         }],
         "hdr map data",
     );
@@ -265,6 +266,68 @@ fn hdr_map_sampling_matches_its_density() {
     let scene = scene_with(&KernelSet::NONE, &[], move |w| w.set_environment(map));
     let mut lighting = scene.lighting();
     sampling_matches_density(&scene, &mut lighting);
+    assert_clean();
+}
+
+/// Linked environments add: the bake holds the sum of a turned, tinted map and a uniform
+/// environment, so its mean is theirs added and its sampling follows the sum.
+#[test]
+fn linked_environments_add_and_sample_as_their_sum() {
+    let n = 128u32;
+    let lobe = DVec3::new(-0.2, 0.5, 0.7).normalize();
+    let texels: Vec<[f32; 4]> = (0..n * n)
+        .map(|i| {
+            let st = [
+                ((i % n) as f32 + 0.5) / n as f32,
+                ((i / n) as f32 + 0.5) / n as f32,
+            ];
+            let d = v3(octahedral::to_dir(st));
+            let c = DVec3::splat(5.0)
+                + DVec3::new(1.0, 0.7, 0.4) * 2000.0 * (-20.0 * (1.0 - d.dot(lobe))).exp();
+            [c.x as f32, c.y as f32, c.z as f32, 1.0]
+        })
+        .collect();
+    let map = texture(n, n, &texels, "linked map");
+    let tint = [0.5f32, 1.0, 2.0];
+    let uniform = [40.0f32, 30.0, 20.0];
+    let mut records = [
+        EnvironmentMapGpu {
+            map: map.index,
+            sampler: linear_clamp(),
+            color: tint,
+            primaries: orr_color::Primaries::Rec2020.id().into(),
+            from_world: Affine3::from_mat3(Mat3::from_rotation_y(0.7)).into(),
+            next: GpuPtr::NULL,
+        },
+        EnvironmentMapGpu {
+            map: TextureIndex::NONE,
+            sampler: linear_clamp(),
+            color: uniform,
+            primaries: 0,
+            from_world: Affine3::IDENTITY.into(),
+            next: GpuPtr::NULL,
+        },
+    ];
+    let mut data = upload(&records, "linked environments");
+    EnvironmentMapGpu::link(&mut records, data.gpu());
+    assert_eq!(records[0].next, data.gpu().offset(1));
+    assert_eq!(records[1].next, GpuPtr::NULL);
+    data.as_mut_slice().unwrap().copy_from_slice(&records);
+    let at = data.gpu();
+    let scene = scene_with(&KernelSet::NONE, &[], move |w| w.set_environment(at));
+    let mut lighting = scene.lighting();
+    sampling_matches_density(&scene, &mut lighting);
+
+    // The equal-area map's mean is its texels' mean, whatever its rotation.
+    let texel_mean = texels
+        .iter()
+        .fold(DVec3::ZERO, |a, t| a + v3([t[0], t[1], t[2]]))
+        / f64::from(n * n);
+    let want = texel_mean * v3(tint) + v3(uniform);
+    let mean: [f32; 4] = bytemuck::cast(read(lighting.environment(), 1)[0].mean);
+    let got = v3([mean[0], mean[1], mean[2]]);
+    assert!(rel(got, want) < 0.01, "baked mean {got} for {want}");
+    drop(map);
     assert_clean();
 }
 
@@ -280,16 +343,16 @@ fn procedural_sky_sampling_matches_its_density() {
 #[test]
 fn sky_stats_match_a_uniform_environment_and_a_slab() {
     let c = [1024.0f32, 512.0, 256.0];
-    let map = texture(2, 2, &[[c[0], c[1], c[2], 1.0]; 4], "uniform map");
     let data = upload(
         &[EnvironmentMapGpu {
-            map: map.index,
+            map: TextureIndex::NONE,
             sampler: linear_clamp(),
-            intensity: 1.0,
-            primaries: orr_color::Primaries::Rec2020.id().into(),
+            color: c,
+            primaries: 0,
             from_world: Affine3::IDENTITY.into(),
+            next: GpuPtr::NULL,
         }],
-        "uniform map data",
+        "uniform environment data",
     );
     let lights = [
         uniform_sun(Vec3::new(0.3, 0.8, 0.2), Vec3::new(1.0e5, 0.9e5, 0.8e5)),
