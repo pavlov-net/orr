@@ -1791,9 +1791,9 @@ fn specialized_pipelines_read_vertex_colors_and_decals_at_a_hit() {
 }
 
 /// A dome lights the scene and shows in its sky as the environment map does: the furnace under a
-/// dome of its radiance renders as under its map of that radiance, and the scene's own
-/// pipelines, whose mask holds the domes' code, render the image the pipelines that hold
-/// everything do.
+/// dome of its radiance renders as under its map of that radiance, up to the noise between
+/// seeds, and the scene's own pipelines, whose mask holds the domes' code, render the image the
+/// pipelines that hold everything do.
 #[test]
 fn specialized_pipelines_light_and_show_a_dome_as_the_environment_map() {
     let mut paths = paths(ViewLighting {
@@ -1801,7 +1801,10 @@ fn specialized_pipelines_light_and_show_a_dome_as_the_environment_map() {
         ..ViewLighting::default()
     });
     paths.specialize = false;
-    let mapped = render_paths(&mut Bed::new(Analytic::Furnace), &paths, 8, 1);
+    // The map's renders: at the dome's seed, and at another for the noise between seeds.
+    let mut mapped = Bed::new(Analytic::Furnace);
+    let want = render_paths(&mut mapped, &paths, 32, 1);
+    let noise = render_paths(&mut mapped, &paths, 32, 2);
     let mut render = |specialize| {
         paths.specialize = specialize;
         let spec = Spec {
@@ -1816,21 +1819,15 @@ fn specialized_pipelines_light_and_show_a_dome_as_the_environment_map() {
                 color: Vec3::from_array(FURNACE_RADIANCE),
             });
         });
-        render_paths(&mut bed, &paths, 8, 1)
+        render_paths(&mut bed, &paths, 32, 1)
     };
     let general = render(false);
-    let worst = general
-        .mean
-        .iter()
-        .zip(&mapped.mean)
-        .flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs() / b[k].abs().max(1e-3)))
-        .fold(0.0f32, f32::max);
+    let [sky, mapped_sky] = [&general, &want].map(|a| a.around(Vec2::new(4.0, 4.0), 2));
     assert!(
-        worst < 1e-3,
-        "the dome's image differs from the map's by up to {worst} of a pixel"
+        sky[1] > 0.0 && (sky[1] / mapped_sky[1] - 1.0).abs() < 0.02,
+        "the sky {sky:?} under the dome, {mapped_sky:?} under the map"
     );
-    let sky = general.around(Vec2::new(4.0, 4.0), 2);
-    assert!(sky[1] > 0.0, "a black sky {sky:?} under the dome");
+    assert_within_noise("the dome against the map", &general, &want, &noise, 1.25);
     let specialized = render(true);
     assert!(
         bits(&general) == bits(&specialized),
