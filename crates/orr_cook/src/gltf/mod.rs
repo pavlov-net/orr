@@ -1,7 +1,8 @@
 //! glTF 2.0 import: the default scene's triangle primitives as one mesh per model, the
 //! materials they use, and what moves as models with skeletons and clips ([`crate::skin`]).
 //! Strips and fans become triangle lists. Points, lines and primitives without positions have no
-//! surface to cook: they are skipped, and each one placed is a warning in the report.
+//! surface to cook: they are skipped, and each one placed is a warning in the report. The
+//! scene's cameras are layout camera records ([`camera`]), in either layout.
 //!
 //! With [`GltfLayout::Scene`] and without `GltfSettings::models` the whole scene is one model.
 //! With models, each node whose name contains a pattern (and has no selected ancestor) is a
@@ -70,6 +71,7 @@
 //! the sampler's wrap modes set the mip filter's edges. Images are recognized by their
 //! bytes, whatever their `mimeType`.
 
+mod camera;
 pub(crate) mod data;
 mod material;
 
@@ -916,9 +918,10 @@ pub(crate) fn import(
         mut models,
         skeletons,
         instances,
-        warnings,
+        mut warnings,
         ..
     } = b;
+    let cameras = camera::cameras(&src.doc, &src.json, &graph, &mut warnings).map_err(fail)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
     // Material slots in glTF index order, the default material last; only those in use.
@@ -936,7 +939,10 @@ pub(crate) fn import(
         clips: settings.clips.clone(),
         instances,
         groups: Vec::new(),
-        partitions: vec![crate::import::ScenePartition::default()],
+        partitions: vec![crate::import::ScenePartition {
+            cameras,
+            ..crate::import::ScenePartition::default()
+        }],
         files,
         warnings,
     })
