@@ -38,7 +38,7 @@
 //! the record's units, where it can round to 0 or overflow.
 
 use orr_math::{DMat3, DMat4, DQuat, DVec3};
-use orr_pack::layout::CameraSource;
+use orr_pack::layout::{CameraFrame, CameraSource};
 
 use super::read::{self, PrimReader};
 
@@ -169,39 +169,30 @@ pub(super) fn camera(
         true => (focus_distance * scale.z) as f32,
         false => 0.0,
     };
-    let record = CameraSource {
-        name: path.to_string(),
-        position: to_scene.w_axis.truncate(),
-        rotation: rotation.as_quat(),
-        focal_length: (focal_length * lens.z) as f32,
-        aperture: [(aperture[0] * lens.x) as f32, (aperture[1] * lens.y) as f32],
-        near: (near * scale.z) as f32,
-        f_stop: record_f_stop,
-        focus_distance: record_focus,
-    };
+    let record_focal = (focal_length * lens.z) as f32;
+    let record_aperture = [(aperture[0] * lens.x) as f32, (aperture[1] * lens.y) as f32];
+    let record_near = (near * scale.z) as f32;
     // Each is checked as authored and as converted, which can round to 0 or overflow.
     let positive = |x: f64, y: f32| x > 0.0 && x.is_finite() && y > 0.0 && y.is_finite();
-    let sees = positive(focal_length, record.focal_length)
-        && positive(aperture[0], record.aperture[0])
-        && positive(aperture[1], record.aperture[1])
-        && positive(near, record.near);
+    let sees = positive(focal_length, record_focal)
+        && positive(aperture[0], record_aperture[0])
+        && positive(aperture[1], record_aperture[1])
+        && positive(near, record_near);
     if !sees {
         warnings.push(format!(
             "{path}: a camera of focalLength {focal_length}, apertures {aperture:?} and near \
              plane {near}, in the record's meters focal length {}, apertures {:?} and near \
              plane {}, sees no view and is not cooked",
-            record.focal_length, record.aperture, record.near,
+            record_focal, record_aperture, record_near,
         ));
         return Ok(None);
     }
-    if focused
-        && !(positive(f_stop, record.f_stop) && positive(focus_distance, record.focus_distance))
-    {
+    if focused && !(positive(f_stop, record_f_stop) && positive(focus_distance, record_focus)) {
         warnings.push(format!(
             "{path}: fStop {f_stop} and focusDistance {focus_distance} are, under its \
              transform's scale {scale}, an f-stop {} and focus distance {} m, which no lens \
              has; the camera is not cooked",
-            record.f_stop, record.focus_distance,
+            record_f_stop, record_focus,
         ));
         return Ok(None);
     }
@@ -251,5 +242,16 @@ pub(super) fn camera(
             warnings.push(format!("{path}: {name} is not cooked"));
         }
     }
-    Ok(Some(record))
+    Ok(Some(CameraSource {
+        name: path.to_string(),
+        position: to_scene.w_axis.truncate(),
+        rotation: rotation.as_quat(),
+        near: record_near,
+        frame: CameraFrame::Film {
+            focal_length: record_focal,
+            aperture: record_aperture,
+            f_stop: record_f_stop,
+            focus_distance: record_focus,
+        },
+    }))
 }

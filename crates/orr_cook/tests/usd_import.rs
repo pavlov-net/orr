@@ -3006,7 +3006,7 @@ fn same_shaping(
 /// fallback and the unfocused `fStop` warn.
 #[test]
 fn usd_cameras_cook_into_layout_records_as_usdgeom_defines_them() {
-    use orr_pack::layout::{CameraSource, LayoutInfo};
+    use orr_pack::layout::{CameraFrame, CameraSource, LayoutInfo};
     use orr_pack::names;
 
     let stage = |meters_per_unit: f64, up: &str| {
@@ -3138,11 +3138,13 @@ def Xform "World"
                 name: "/World/Shot".into(),
                 position: shot.w_axis.truncate(),
                 rotation: rotation(shot),
-                focal_length: (35.0 * lens) as f32,
-                aperture: [(36.0 * lens) as f32, (24.0 * lens) as f32],
                 near: (5.0 * meters_per_unit) as f32,
-                f_stop: 2.8,
-                focus_distance: (400.0 * meters_per_unit) as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (35.0 * lens) as f32,
+                    aperture: [(36.0 * lens) as f32, (24.0 * lens) as f32],
+                    f_stop: 2.8,
+                    focus_distance: (400.0 * meters_per_unit) as f32,
+                },
             },
             // The fallbacks: 50 for the focal length, the 35 mm projector aperture, a near plane
             // of 1, and no depth of field.
@@ -3150,21 +3152,25 @@ def Xform "World"
                 name: "/World/Default".into(),
                 position: DVec3::ZERO,
                 rotation: rotation(to_scene),
-                focal_length: (50.0 * lens) as f32,
-                aperture: [(20.955 * lens) as f32, (15.2908 * lens) as f32],
                 near: meters_per_unit as f32,
-                f_stop: 0.0,
-                focus_distance: 0.0,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * lens) as f32,
+                    aperture: [(20.955 * lens) as f32, (15.2908 * lens) as f32],
+                    f_stop: 0.0,
+                    focus_distance: 0.0,
+                },
             },
             CameraSource {
                 name: "/World/Doubled/Far".into(),
                 position: DVec3::ZERO,
                 rotation: rotation(to_scene),
-                focal_length: (50.0 * 2.0 * lens) as f32,
-                aperture: [(20.955 * 2.0 * lens) as f32, (15.2908 * 2.0 * lens) as f32],
                 near: (2.0 * meters_per_unit) as f32,
-                f_stop: 0.0,
-                focus_distance: (20.0 * meters_per_unit) as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * 2.0 * lens) as f32,
+                    aperture: [(20.955 * 2.0 * lens) as f32, (15.2908 * 2.0 * lens) as f32],
+                    f_stop: 0.0,
+                    focus_distance: (20.0 * meters_per_unit) as f32,
+                },
             },
             // Twice as wide a film back, and three times the focal length, near plane and focus:
             // the view Hydra sees through the squashed transform. The lens opening scales as X
@@ -3173,42 +3179,57 @@ def Xform "World"
                 name: "/World/Squashed/Wide".into(),
                 position: DVec3::ZERO,
                 rotation: rotation(to_scene),
-                focal_length: (50.0 * 3.0 * lens) as f32,
-                aperture: [(20.955 * 2.0 * lens) as f32, (15.2908 * lens) as f32],
                 near: (3.0 * meters_per_unit) as f32,
-                f_stop: (2.8 * 3.0 / 2f64.sqrt()) as f32,
-                focus_distance: (30.0 * meters_per_unit) as f32,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * 3.0 * lens) as f32,
+                    aperture: [(20.955 * 2.0 * lens) as f32, (15.2908 * lens) as f32],
+                    f_stop: (2.8 * 3.0 / 2f64.sqrt()) as f32,
+                    focus_distance: (30.0 * meters_per_unit) as f32,
+                },
             },
             // An fStop with no focus plane is no depth of field, as hdPrman takes it.
             CameraSource {
                 name: "/World/Unfocused".into(),
                 position: DVec3::ZERO,
                 rotation: rotation(to_scene),
-                focal_length: (50.0 * lens) as f32,
-                aperture: [(20.955 * lens) as f32, (15.2908 * lens) as f32],
                 near: meters_per_unit as f32,
-                f_stop: 0.0,
-                focus_distance: 0.0,
+                frame: CameraFrame::Film {
+                    focal_length: (50.0 * lens) as f32,
+                    aperture: [(20.955 * lens) as f32, (15.2908 * lens) as f32],
+                    f_stop: 0.0,
+                    focus_distance: 0.0,
+                },
             },
         ];
         assert_eq!(cameras.len(), want.len(), "{cameras:?}");
         for (c, w) in cameras.iter().zip(&want) {
             let close = |a: f32, b: f32| (a - b).abs() <= 1e-6 * b.abs().max(1.0);
+            let film = |c: &CameraSource| match c.frame {
+                CameraFrame::Film {
+                    focal_length,
+                    aperture,
+                    f_stop,
+                    focus_distance,
+                } => [
+                    focal_length,
+                    aperture[0],
+                    aperture[1],
+                    f_stop,
+                    focus_distance,
+                ],
+                CameraFrame::Fov { .. } => panic!("{} is no film back", c.name),
+            };
             assert!(
                 c.name == w.name
                     && c.position.abs_diff_eq(w.position, 1e-9)
                     && c.rotation.abs_diff_eq(w.rotation, 1e-6)
-                    && close(c.focal_length, w.focal_length)
-                    && close(c.aperture[0], w.aperture[0])
-                    && close(c.aperture[1], w.aperture[1])
                     && close(c.near, w.near)
-                    && close(c.f_stop, w.f_stop)
-                    && close(c.focus_distance, w.focus_distance),
+                    && film(c).iter().zip(film(w)).all(|(&a, b)| close(a, b)),
                 "{c:?}\nwant {w:?}"
             );
         }
         // The shot's 24 / 35 film back and focal length see the same angle at any scale.
-        let fov_y = 2.0 * (cameras[0].aperture[1] / (2.0 * cameras[0].focal_length)).atan();
+        let fov_y = cameras[0].frame.fov_y();
         assert!(
             (fov_y - 2.0 * (12f32 / 35.0).atan()).abs() < 1e-6,
             "{fov_y}"

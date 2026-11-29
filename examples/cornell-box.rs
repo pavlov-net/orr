@@ -413,7 +413,7 @@ fn run(options: &Options) -> Option<Capture> {
             position,
             rotation: camera.rotation,
             projection: Projection {
-                fov_y: 2.0 * (camera.aperture[1] / (2.0 * camera.focal_length)).atan(),
+                fov_y: camera.frame.fov_y(),
                 near: camera.near,
             },
             lens: Lens::default(),

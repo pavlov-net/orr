@@ -7,11 +7,10 @@
 //! record's convention, and a perspective camera's `yfov` is its vertical field of view in
 //! radians and `znear` its near plane. The view takes only the rotation and translation of the
 //! node's global transform (glTF 2.0's View Matrix), so the node's scale, uniform or not,
-//! changes none of the camera's lengths. glTF states no film back or depth of field: the record
-//! takes a film back 24 mm tall, as wide as `aspectRatio` makes it or 36 mm without one (where
-//! glTF has the viewport give the aspect), and the focal length that sees `yfov` through it,
-//! with no depth of field. A camera is a view, so whether its node is visible says nothing of
-//! it.
+//! changes none of the camera's lengths. glTF states no lens, film back or depth of field, so
+//! the record is a field of view ([`CameraFrame::Fov`]): `yfov`, and `aspectRatio` where the
+//! camera has one; without one the aspect is the output's, as glTF has the viewport give it. A
+//! camera is a view, so whether its node is visible says nothing of it.
 //!
 //! What the record has no term for warns, naming the camera, and the camera cooks without it: a
 //! `zfar` is left out (the view has no far plane), and a camera an animation moves cooks where
@@ -19,20 +18,16 @@
 //! one; one whose node transform glTF defines no view for, which has a column of zeros, or
 //! columns that once made unit length are no right-handed rotation (a mirror, or a shear, as a
 //! rotated camera under a non-uniform scale is); and one whose `yfov`, `znear` or `aspectRatio`
-//! is out of the range glTF's schema gives it, which sees no view. A camera whose `type` names a
+//! is out of the range glTF's schema gives it, or whose `zfar` is not beyond `znear` as glTF
+//! requires, which sees no view. A camera whose `type` names a
 //! projection it does not hold fails the import, as glTF requires it to.
 
 use gltf::camera::Projection;
 use orr_math::{DMat3, DQuat};
-use orr_pack::layout::CameraSource;
+use orr_pack::layout::{CameraFrame, CameraSource};
 use serde_json::Value;
 
 use crate::skin::{self, Graph};
-
-/// The film back's height, m.
-const FILM_HEIGHT: f64 = 0.024;
-/// The film back's width without an `aspectRatio`, m: 3:2, as 35 mm still film.
-const FILM_WIDTH: f64 = 0.036;
 
 /// How close to 1 the determinant of the node's transform, its columns made unit length, is to
 /// define a view. glTF says only "close to"; this admits the rounding of f32 rotations, and
@@ -107,17 +102,19 @@ pub(super) fn cameras(
         };
         let (yfov, znear) = (f64::from(p.yfov()), f64::from(p.znear()));
         let aspect = p.aspect_ratio().map(f64::from);
+        let zfar = p.zfar().map(f64::from);
         // glTF's schema: `yfov`, `znear` and `aspectRatio` are above 0, and `yfov` should be
-        // below π. NaN is in no range.
+        // below π; `zfar` must be beyond `znear`. NaN is in no range.
         let positive = |x: f64| x > 0.0 && x.is_finite();
         let sees = positive(yfov)
             && yfov < std::f64::consts::PI
             && positive(znear)
-            && aspect.is_none_or(positive);
+            && aspect.is_none_or(positive)
+            && zfar.is_none_or(|f| f > znear);
         if !sees {
             warnings.push(format!(
-                "camera {name}: a camera of yfov {yfov}, znear {znear} and aspectRatio \
-                 {aspect:?} sees no view and is not cooked"
+                "camera {name}: a camera of yfov {yfov}, znear {znear}, zfar {zfar:?} and \
+                 aspectRatio {aspect:?} sees no view and is not cooked"
             ));
             continue;
         }
@@ -126,22 +123,20 @@ pub(super) fn cameras(
                 "camera {name}: a camera an animation moves cooks where it stands at rest"
             ));
         }
-        if let Some(far) = p.zfar() {
+        if let Some(far) = zfar {
             warnings.push(format!(
                 "camera {name}: zfar {far} is not cooked; the view has no far plane"
             ));
         }
-        let width = aspect.map_or(FILM_WIDTH, |a| FILM_HEIGHT * a);
-        let focal_length = FILM_HEIGHT / (2.0 * (yfov / 2.0).tan());
         out.push(CameraSource {
             name,
             position: world.w_axis.truncate(),
             rotation: rotation.as_quat(),
-            focal_length: focal_length as f32,
-            aperture: [width as f32, FILM_HEIGHT as f32],
             near: znear as f32,
-            f_stop: 0.0,
-            focus_distance: 0.0,
+            frame: CameraFrame::Fov {
+                fov_y: p.yfov(),
+                aspect: p.aspect_ratio(),
+            },
         });
     }
     Ok(out)

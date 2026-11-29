@@ -18,7 +18,7 @@ use orr_math::{DQuat, DVec3, Quat, Vec3};
 use crate::blob::{put_table, read, span, table, text};
 use crate::{AssetId, Error, Result, Span};
 
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 6;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
@@ -159,13 +159,24 @@ pub struct CameraRecord {
     pub position: [f64; 3],
     pub name: Span,
     pub rotation: [f32; 4],
-    pub focal_length: f32,
-    pub aperture: [f32; 2],
+    /// [`CAMERA_FOV`], [`CAMERA_FOV_ASPECT`] or [`CAMERA_FILM`].
+    pub kind: u32,
     pub near: f32,
-    pub f_stop: f32,
+    /// [`CAMERA_FOV`]: the vertical field of view, then 0s. [`CAMERA_FOV_ASPECT`]: the vertical
+    /// field of view and the aspect, then 0s. [`CAMERA_FILM`]: the focal length, the film back's
+    /// width and height, and the f-stop.
+    pub frame: [f32; 4],
+    /// [`CAMERA_FILM`]'s focus distance; 0 for the others.
     pub focus_distance: f32,
-    pub _pad: [u32; 2],
+    pub _pad: u32,
 }
+
+/// [`CameraRecord::kind`] of a [`CameraFrame::Fov`] with no aspect.
+pub const CAMERA_FOV: u32 = 0;
+/// [`CameraRecord::kind`] of a [`CameraFrame::Fov`] with an aspect.
+pub const CAMERA_FOV_ASPECT: u32 = 1;
+/// [`CameraRecord::kind`] of a [`CameraFrame::Film`].
+pub const CAMERA_FILM: u32 = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
@@ -476,16 +487,54 @@ pub struct CameraSource {
     pub name: String,
     pub position: DVec3,
     pub rotation: Quat,
-    /// Meters.
-    pub focal_length: f32,
-    /// Width and height of the film back, meters.
-    pub aperture: [f32; 2],
-    /// Meters.
+    /// Near plane, meters.
     pub near: f32,
-    /// 0 for no depth of field.
-    pub f_stop: f32,
-    /// Meters.
-    pub focus_distance: f32,
+    pub frame: CameraFrame,
+}
+
+/// What frames a camera's view, as its source states it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CameraFrame {
+    /// A field of view with no lens behind it, as glTF states one.
+    Fov {
+        /// Vertical field of view, radians.
+        fov_y: f32,
+        /// Width over height; `None` where the source leaves it to the output's.
+        aspect: Option<f32>,
+    },
+    /// A lens and film back, as USD states one.
+    Film {
+        /// Meters.
+        focal_length: f32,
+        /// Width and height of the film back, meters.
+        aperture: [f32; 2],
+        /// 0 for no depth of field.
+        f_stop: f32,
+        /// Meters.
+        focus_distance: f32,
+    },
+}
+
+impl CameraFrame {
+    /// Vertical field of view, radians.
+    pub fn fov_y(self) -> f32 {
+        match self {
+            Self::Fov { fov_y, .. } => fov_y,
+            Self::Film {
+                focal_length,
+                aperture,
+                ..
+            } => 2.0 * (aperture[1] / (2.0 * focal_length)).atan(),
+        }
+    }
+
+    /// Width over height, or `None` where it is the output's.
+    pub fn aspect(self) -> Option<f32> {
+        match self {
+            Self::Fov { aspect, .. } => aspect,
+            Self::Film { aperture, .. } => Some(aperture[0] / aperture[1]),
+        }
+    }
 }
 
 /// An environment map: `texture` looked up at `rotation` of a world direction, times `color`,
@@ -748,15 +797,30 @@ impl LayoutInfo {
                     cameras: slice(&cameras, p.cameras)?
                         .iter()
                         .map(|c| {
+                            let [a, b, d, e] = c.frame;
+                            let frame = match c.kind {
+                                CAMERA_FOV => CameraFrame::Fov {
+                                    fov_y: a,
+                                    aspect: None,
+                                },
+                                CAMERA_FOV_ASPECT => CameraFrame::Fov {
+                                    fov_y: a,
+                                    aspect: Some(b),
+                                },
+                                CAMERA_FILM => CameraFrame::Film {
+                                    focal_length: a,
+                                    aperture: [b, d],
+                                    f_stop: e,
+                                    focus_distance: c.focus_distance,
+                                },
+                                _ => return Err(Error::Malformed("layout camera kind")),
+                            };
                             Ok(CameraSource {
                                 name: string(&strings, c.name)?,
                                 position: DVec3::from_array(c.position),
                                 rotation: Quat::from_array(c.rotation),
-                                focal_length: c.focal_length,
-                                aperture: c.aperture,
                                 near: c.near,
-                                f_stop: c.f_stop,
-                                focus_distance: c.focus_distance,
+                                frame,
                             })
                         })
                         .collect::<Result<_>>()?,
@@ -857,16 +921,37 @@ impl LayoutInfo {
                 _pad: 0,
                 material: d.material,
             }));
-            cameras.extend(p.cameras.iter().map(|c| CameraRecord {
-                position: c.position.to_array(),
-                name: strings.add(&c.name),
-                rotation: c.rotation.to_array(),
-                focal_length: c.focal_length,
-                aperture: c.aperture,
-                near: c.near,
-                f_stop: c.f_stop,
-                focus_distance: c.focus_distance,
-                _pad: [0; 2],
+            cameras.extend(p.cameras.iter().map(|c| {
+                let (kind, frame, focus_distance) = match c.frame {
+                    CameraFrame::Fov {
+                        fov_y,
+                        aspect: None,
+                    } => (CAMERA_FOV, [fov_y, 0.0, 0.0, 0.0], 0.0),
+                    CameraFrame::Fov {
+                        fov_y,
+                        aspect: Some(aspect),
+                    } => (CAMERA_FOV_ASPECT, [fov_y, aspect, 0.0, 0.0], 0.0),
+                    CameraFrame::Film {
+                        focal_length,
+                        aperture,
+                        f_stop,
+                        focus_distance,
+                    } => (
+                        CAMERA_FILM,
+                        [focal_length, aperture[0], aperture[1], f_stop],
+                        focus_distance,
+                    ),
+                };
+                CameraRecord {
+                    position: c.position.to_array(),
+                    name: strings.add(&c.name),
+                    rotation: c.rotation.to_array(),
+                    kind,
+                    near: c.near,
+                    frame,
+                    focus_distance,
+                    _pad: 0,
+                }
             }));
             environments.extend(p.environment.iter().map(|e| EnvironmentRecord {
                 texture: e.texture,
@@ -1040,16 +1125,40 @@ mod tests {
                         depth_fade: 0.25,
                         order: -2,
                     }],
-                    cameras: vec![CameraSource {
-                        name: "editor".into(),
-                        position: DVec3::new(-1.0, 1.7, 9.0),
-                        rotation: Quat::from_rotation_x(-0.1),
-                        focal_length: 0.035,
-                        aperture: [0.036, 0.024],
-                        near: 0.1,
-                        f_stop: 0.0,
-                        focus_distance: 5.0,
-                    }],
+                    cameras: vec![
+                        CameraSource {
+                            name: "editor".into(),
+                            position: DVec3::new(-1.0, 1.7, 9.0),
+                            rotation: Quat::from_rotation_x(-0.1),
+                            near: 0.1,
+                            frame: CameraFrame::Film {
+                                focal_length: 0.035,
+                                aperture: [0.036, 0.024],
+                                f_stop: 2.8,
+                                focus_distance: 5.0,
+                            },
+                        },
+                        CameraSource {
+                            name: "shot".into(),
+                            position: DVec3::ZERO,
+                            rotation: Quat::IDENTITY,
+                            near: 0.05,
+                            frame: CameraFrame::Fov {
+                                fov_y: 0.8,
+                                aspect: None,
+                            },
+                        },
+                        CameraSource {
+                            name: "wide".into(),
+                            position: DVec3::X,
+                            rotation: Quat::IDENTITY,
+                            near: 0.05,
+                            frame: CameraFrame::Fov {
+                                fov_y: 0.6,
+                                aspect: Some(2.0),
+                            },
+                        },
+                    ],
                     environment: Some(EnvironmentSource {
                         texture: AssetId::from_name("sky"),
                         rotation: Quat::from_rotation_y(1.0),
