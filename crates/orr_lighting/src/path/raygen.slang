@@ -1930,7 +1930,11 @@ public void view_paths(PathRoot r)
         // carries it through an interior.
         if (layers)
             r.layers[index].medium_end = carried ? -1.0 : layer_distance;
-        float4 texel = float4(apply_hdr_ceiling(pre_exposure * radiance), first_distance > 0.0 ? 1.0 : 0.0);
+        // The reference's RGBA32F target takes every sample as it is, so a NaN or one past the
+        // ceiling shows in the image.
+        bool exact = path_reference(r);
+        float3 lit = pre_exposure * radiance;
+        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), first_distance > 0.0 ? 1.0 : 0.0);
         if (may(MAY_DEBUG) && path_mode(r) == PATH_RAYS)
             texel.xyz = float3(float(rays), all(isfinite(radiance)) ? 0.0 : 1.0, 0.0);
         else if (path_layer_view(r))
@@ -1945,7 +1949,7 @@ public void view_paths(PathRoot r)
                 texel = float4(own / max(own.x + own.y, 1e-6), float(layers) / float(max(r.dielectric_depth, 1u)), 1.0);
             }
         }
-        r.radiance.get<RWTexture2D<float4>>()[pixel] = float4(quantize_half(texel.rgb, 0.5), texel.a);
+        r.radiance.get<RWTexture2D<float4>>()[pixel] = exact ? texel : float4(quantize_half(texel.rgb, 0.5), texel.a);
         r.feedback.get<RWTexture2D<uint2>>()[pixel] = uint2(lights.feedback, asuint(first_distance));
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);

@@ -93,7 +93,8 @@ pub struct ViewLighting {
     pub media: MediaSettings,
     pub guides: GuideSettings,
     pub debug_view: LightingDebugView,
-    /// Accumulation reference instead of the real-time path.
+    /// Accumulation reference instead of the real-time path. Its view's radiance target is at
+    /// [`LightingView::radiance_format`]`(true)`.
     pub reference: Option<ReferenceSettings>,
     /// Whether the path kernels are compiled for what the scene and these settings may meet,
     /// which changes no result. Each new mix of features compiles its own pipelines, for
@@ -640,10 +641,12 @@ impl LightingView {
     /// The targets a view's arena holds for its [`LightingView`] at `extent`. With
     /// `reconstructed`, ray reconstruction's output replaces the radiance after it, later
     /// passes read lighting's depth and motion, and the view holds a depth-of-field guide and
-    /// the `extra` guides.
+    /// the `extra` guides. A view whose paths are the accumulation reference
+    /// ([`ViewLighting::reference`]) holds its radiance at [`Self::radiance_format`]`(true)`.
     pub fn requests(
         extent: [u32; 2],
         reconstructed: bool,
+        reference: bool,
         extra: ExtraGuides,
     ) -> Vec<ArenaRequest> {
         let (radiance, surface) = if reconstructed {
@@ -655,7 +658,7 @@ impl LightingView {
         let d2 = |format| TextureDesc::d2(format, extent[0], extent[1], usage);
         let guide = |name, format| ArenaRequest::texture(name, d2(format), TO_RECONSTRUCTION);
         let mut requests = vec![
-            ArenaRequest::texture(RADIANCE, d2(Format::Rgba16Float), radiance),
+            ArenaRequest::texture(RADIANCE, d2(Self::radiance_format(reference)), radiance),
             guide(DIFFUSE_ALBEDO, Format::Rgba16Float),
             guide(SPECULAR_ALBEDO, Format::Rgba16Float),
             guide(NORMAL_ROUGHNESS, Format::Rgba16Float),
@@ -806,7 +809,21 @@ impl LightingView {
         (self.local.gpu(), self.local_tiles)
     }
 
-    /// RGBA16F, pre-exposed noisy radiance; alpha is 1 where the G-buffer holds a surface.
+    /// The radiance's format: RGBA16F, which the HDR ceiling keeps every value under, or for
+    /// the accumulation reference RGBA32F, whose paths write their samples without the ceiling,
+    /// so a sample above it, an infinite one and a NaN reach the image as they are. A pinhole
+    /// reference's first vertex still takes its emission from the G-buffer, which holds it
+    /// under the ceiling.
+    pub fn radiance_format(reference: bool) -> Format {
+        if reference {
+            Format::Rgba32Float
+        } else {
+            Format::Rgba16Float
+        }
+    }
+
+    /// Pre-exposed noisy radiance at [`Self::radiance_format`]; alpha is 1 where the G-buffer
+    /// holds a surface.
     pub fn radiance(&self) -> &Texture {
         self.targets.radiance.texture()
     }
@@ -2137,12 +2154,17 @@ impl LightingKernels {
         if lighting.max_bounces > MAX_BOUNCES {
             return Err(Error::Settings("max_bounces must be at most MAX_BOUNCES"));
         }
+        let reference = lighting.reference.is_some();
+        if view.radiance().desc().format != LightingView::radiance_format(reference) {
+            return Err(Error::Settings(
+                "the view's radiance target is not at the radiance format of its settings",
+            ));
+        }
         let (roulette_depth, lens) = match lighting.reference {
             Some(r) => (REFERENCE_ROULETTE_DEPTH, r.lens),
             None => (ROULETTE_DEPTH, None),
         };
         let mode = path_mode(lighting);
-        let reference = lighting.reference.is_some();
         let first = !reference && scene.first_view(pass.frame);
         let block = scene.world_cache_settings().update_block * if first { 1 } else { 2 };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;

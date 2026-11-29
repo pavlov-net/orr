@@ -160,7 +160,7 @@ public struct PathRoot
     // The view's local light samplers, `local_columns` per row of `LOCAL_TILE` pixel tiles;
     // null for none.
     public LocalLights* local;
-    public StorageImageIndex radiance;  // RGBA16F at the G-buffer's extent
+    public StorageImageIndex radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
     public uint primary_candidates;
     public uint bounce_candidates;
     public uint max_bounces;

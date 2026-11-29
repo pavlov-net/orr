@@ -3208,7 +3208,7 @@ impl<'a> Frame<'a> {
 
     /// Step 5's transparency point for a view `raster_view` rendered this frame: enters
     /// [`ViewStep::Transparency`], clears the view's overlay, runs `hook` to draw into it,
-    /// then composites the overlay over `radiance` (RGBA16F at the render extent,
+    /// then composites the overlay over `radiance` (RGBA16F or RGBA32F at the render extent,
     /// pre-exposed) in place. Returns the overlay and its sampled view, premultiplied with
     /// coverage in alpha, which holds its contents through [`ViewStep::Transparency`].
     pub fn transparency(

@@ -60,7 +60,8 @@ impl Hooks {
     }
 }
 
-/// The two output-resolution RGBA16F images a view's output chain alternates between.
+/// The two output-resolution images a view's output chain alternates between: RGBA16F, or
+/// RGBA32F for an accumulation reference's radiance.
 /// `rr_output` holds the radiance the next pass reads, RR's output at first; `linear` is the
 /// free image tonemap writes as the display-linear target. A camera effect writes `linear`
 /// and swaps the two. Each hook's source is the other image.

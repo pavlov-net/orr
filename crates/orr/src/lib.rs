@@ -281,13 +281,14 @@ pub struct RenderedView {
     pub render_extent: [u32; 2],
     /// What ray reconstruction ran as; `None` when it didn't run.
     pub reconstruction: Option<ReconstructionMode>,
-    /// RGBA16F linear Rec.2020 pre-exposed radiance at the output extent, as ray
+    /// Linear Rec.2020 pre-exposed radiance at the output extent, RGBA16F or for the
+    /// accumulation reference RGBA32F ([`LightingView::radiance_format`]), as ray
     /// reconstruction, or lighting without it, `hooks.scene_referred` and motion blur left it.
     /// With a `display_linear` hook it holds that hook's source instead: tonemap's output, in
     /// `linear_primaries`.
     pub radiance: TextureIndex,
-    /// RGBA16F display-linear color in `linear_primaries`, 1.0 = paper white, at the output
-    /// extent; `NONE` when the view stopped after exposure.
+    /// Display-linear color in `linear_primaries`, 1.0 = paper white, at the output extent, at
+    /// the format of `radiance`; `NONE` when the view stopped after exposure.
     pub linear: TextureIndex,
     /// The primaries of `linear`: the display's ([`orr_output::ResolvedDisplay::primaries`])
     /// for `ViewTarget::Display`, Rec.709 for other targets, which tonemap for SDR.
@@ -652,10 +653,11 @@ const RECONSTRUCTED: &str = "reconstructed radiance";
 /// the display-linear image, from the scene-referred hook on the second image of the chain that
 /// hooks, motion blur and tonemap alternate over. The consumer may read either after the
 /// render.
-/// An RGBA16F image of the view at `extent`, from `first` to the end of the frame, with
+/// An image of the view at `format` and `extent`, from `first` to the end of the frame, with
 /// sampled and storage usage and `usage` besides.
 fn output_image_request(
     name: &'static str,
+    format: Format,
     extent: [u32; 2],
     first: ViewStep,
     usage: TextureUsage,
@@ -663,7 +665,7 @@ fn output_image_request(
     ArenaRequest::texture(
         name,
         TextureDesc::d2(
-            Format::Rgba16Float,
+            format,
             extent[0],
             extent[1],
             TextureUsage::SAMPLED | TextureUsage::STORAGE | usage,
@@ -1622,18 +1624,22 @@ impl<'a> Frame<'a> {
             roughness: reads.roughness,
             specular_hit_distance: reads.specular_hit_distance,
         };
-        let mut requests = LightingView::requests(render, reconstructed, extra);
+        let reference = lighting.reference.is_some();
+        let mut requests = LightingView::requests(render, reconstructed, reference, extra);
         if reconstructed {
             // MetalFX writes its output as a render target.
             requests.push(output_image_request(
                 RECONSTRUCTED,
+                Format::Rgba16Float,
                 extent,
                 ViewStep::Rr,
                 TextureUsage::COLOR,
             ));
         }
+        // The copy a `scene_referred` hook reads holds the reference's radiance as it is.
         requests.push(output_image_request(
             VIEW_LINEAR,
+            LightingView::radiance_format(reference),
             extent,
             ViewStep::SceneReferred,
             TextureUsage::empty(),
@@ -2051,9 +2057,16 @@ impl<'a> Frame<'a> {
             display_linear: tonemapped && hooks.display_linear.is_some(),
         };
         let mut requests = vec![
-            output_image_request(RECONSTRUCTED, extent, ViewStep::Rr, TextureUsage::COLOR),
+            output_image_request(
+                RECONSTRUCTED,
+                Format::Rgba16Float,
+                extent,
+                ViewStep::Rr,
+                TextureUsage::COLOR,
+            ),
             output_image_request(
                 VIEW_LINEAR,
+                Format::Rgba16Float,
                 extent,
                 ViewStep::SceneReferred,
                 TextureUsage::empty(),

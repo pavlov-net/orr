@@ -6,7 +6,7 @@ import orr_shaders.abi;
 public struct CompositeRoot
 {
     public TextureIndex overlay;        // RGBA16F, premultiplied, alpha = coverage
-    public StorageImageIndex radiance;  // RGBA16F
+    public StorageImageIndex radiance;  // RGBA16F or RGBA32F
     public uint width;
     public uint height;
 }
