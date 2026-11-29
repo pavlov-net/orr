@@ -1651,6 +1651,46 @@ fn predict(
     }
 }
 
+/// [`Paths::wanted`] for kernels that link a medium where `linked_medium`.
+fn wanted(
+    linked_medium: bool,
+    scene: &SceneLighting,
+    needs: PathNeeds,
+    lighting: &ViewLighting,
+) -> Vec<u64> {
+    let may = predict(linked_medium, scene, needs, lighting);
+    let mut wanted = may.view | MAY_VIEW;
+    if needs.dof_background {
+        wanted |= may.background | MAY_BACKGROUND;
+    }
+    if lighting.reference.is_none() {
+        wanted |= may.update | MAY_UPDATE;
+    }
+    let mut sets = vec![wanted];
+    if gathers_caustics(scene, needs.features, lighting) {
+        sets.push(may.photons | MAY_PHOTON);
+    }
+    sets
+}
+
+/// What the path pipelines of a frame of `kernels` with `needs` under `lighting` with
+/// [`ViewLighting::specialize`] set, whatever `lighting` says, are asked to hold:
+/// [`PathsRan::asked`] of such a frame. It compiles nothing and needs no compiled kernels.
+pub fn path_mask(
+    kernels: &KernelSet,
+    scene: &SceneLighting,
+    needs: PathNeeds,
+    lighting: &ViewLighting,
+) -> u64 {
+    let lighting = ViewLighting {
+        specialize: true,
+        ..*lighting
+    };
+    wanted(links_medium(kernels), scene, needs, &lighting)
+        .into_iter()
+        .fold(0, |all, may| all | may)
+}
+
 /// The parts beside their hot words the slots of the pipeline's paths that may meet `may` hold:
 /// the interiors they lie in, where they may meet a layer or an interior, and the walk a vertex
 /// starts, where they may walk; the words of manifold next-event estimation, where a directional
@@ -1709,19 +1749,7 @@ impl Paths {
     /// set of hit groups; where the paths gather caustic photons a second runs the photons, whose
     /// stages hold nothing of a view's paths.
     fn wanted(&self, scene: &SceneLighting, needs: PathNeeds, lighting: &ViewLighting) -> Vec<u64> {
-        let may = predict(self.linked_medium, scene, needs, lighting);
-        let mut wanted = may.view | MAY_VIEW;
-        if needs.dof_background {
-            wanted |= may.background | MAY_BACKGROUND;
-        }
-        if lighting.reference.is_none() {
-            wanted |= may.update | MAY_UPDATE;
-        }
-        let mut sets = vec![wanted];
-        if gathers_caustics(scene, needs.features, lighting) {
-            sets.push(may.photons | MAY_PHOTON);
-        }
-        sets
+        wanted(self.linked_medium, scene, needs, lighting)
     }
 
     /// Asks for the pipelines a view's frame with `needs` takes under `lighting`, and says whether
