@@ -6310,7 +6310,11 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
         "the going mount's dome is gone"
     );
     frame_with(&mut scenes, s, |w| {
-        // The emptied dome's id is still its holder's to remove.
+        // The emptied dome's id stays its holder's: the scene hands out the next, and the
+        // holder removes it.
+        let next = w.add_dome(&dome(TextureIndex::NONE, 0));
+        assert_eq!(next, DomeId(3));
+        w.remove_dome(next).unwrap();
         w.remove_dome(DomeId(0)).unwrap();
         w.remove_dome(DomeId(2)).unwrap();
     });
@@ -6341,8 +6345,9 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
     render.wait(point, Duration::from_secs(10)).unwrap();
     assert_eq!(maps(&gpu), []);
     let mut f = begin(&mut scenes, &[s]);
-    f.update_scenes(&mut |_| {}).unwrap();
     assert!(!held(&f), "no dome a frame on");
+    f.update_scenes(&mut |_| {}).unwrap();
+    assert!(!held(&f), "no dome once it has updated");
     let point = f.end(&[]).unwrap();
     render.wait(point, Duration::from_secs(10)).unwrap();
     assert_clean();
