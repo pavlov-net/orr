@@ -1,4 +1,4 @@
-//! VMA's C API and, where Vulkan is used, the conversions between ash and the Vulkan types its
+//! VMA's C API and, where Vulkan is used, the conversions between lye and the Vulkan types its
 //! bindings declare.
 //!
 //! Both sides have the Vulkan C layout. The bindings only build for 64-bit targets, where every
@@ -25,7 +25,7 @@ mod vulkan {
     const _: () = assert!(same_layout::<vk::ImageCreateInfo<'_>, VkImageCreateInfo>());
     const _: () = assert!(same_layout::<vk::MemoryRequirements, VkMemoryRequirements>());
 
-    /// An ash handle and what the matching C handle points to, so one kind of handle can't be passed
+    /// A lye handle and what the matching C handle points to, so one kind of handle can't be passed
     /// as another.
     pub(crate) trait RawHandle: Handle {
         type Target;

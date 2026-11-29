@@ -339,7 +339,9 @@ fn marker_info<'a>(
 ) -> vk::GetLatencyMarkerInfoNV<'a> {
     vk::GetLatencyMarkerInfoNV {
         timing_count: timings.len() as u32,
-        p_timings: timings.as_mut_ptr().cast(),
+        p_timings: timings
+            .as_mut_ptr()
+            .cast::<vk::LatencyTimingsFrameReportNV<'a>>(),
         ..Default::default()
     }
 }

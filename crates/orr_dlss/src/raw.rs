@@ -1,4 +1,4 @@
-//! NGX on ash handles: device requirements, initialization, and ray reconstruction, super
+//! NGX on lye handles: device requirements, initialization, and ray reconstruction, super
 //! resolution and frame generation recorded into the caller's command buffers.
 //!
 //! Images passed to NGX stay in `GENERAL`; NGX needs no layout transitions around its calls.

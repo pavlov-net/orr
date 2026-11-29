@@ -1,4 +1,4 @@
-//! A raw-ash device with descriptor heaps, NGX's extensions and the validation layer when
+//! A raw lye device with descriptor heaps, NGX's extensions and the validation layer when
 //! `VK_INSTANCE_LAYERS` names it; images in GENERAL with upload and readback.
 
 #![allow(dead_code, unreachable_pub)]
