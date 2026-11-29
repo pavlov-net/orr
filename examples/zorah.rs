@@ -247,14 +247,14 @@ fn place_partitions(w: &mut SceneWriter<'_>, layout: &Layout, options: &Options)
             .collect();
         let place = p.groups.iter().all(|&g| states[g as usize] == ACTIVATED);
         log::info!(
-            "partition {i} in groups {groups:?}: {} pages, {} posed pages, {} posed models, {} lights, {} decals, {} cameras, {} environments: {}",
+            "partition {i} in groups {groups:?}: {} pages, {} posed pages, {} posed models, {} lights, {} decals, {} cameras, {} domes: {}",
             p.pages.len(),
             p.posed_pages.len(),
             p.posed.len(),
             p.lights.len(),
             p.decals.len(),
             p.cameras.len(),
-            p.environments.len(),
+            p.domes.len(),
             if place { "placed" } else { "skipped" },
         );
         if !place {

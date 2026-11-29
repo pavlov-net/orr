@@ -447,6 +447,19 @@ public struct ModelGpu
     public uint chain_traced;
 }
 
+// A dome of the scene (`SceneWriter::add_dome`): light from a distant environment, `map` looked
+// up at `from_world` of a world direction, times `color`. Its matrix and vectors start on 16-byte
+// boundaries, as Metal lays them out.
+public struct DomeGpu
+{
+    public TextureIndex map;       // a cooked equal-area octahedral map; IMAGE_NONE for `color` from every direction
+    public SamplerIndex sampler;
+    uint2 _pad;
+    public float3x4 from_world;    // rotates world directions into map space, rows [R | 0]
+    public float3 color;           // multiplies the map's texels into nits, linear Rec.2020
+    public uint primaries;         // the map's TextureHeader primaries; texels convert to Rec.2020 at sampling
+}
+
 // One run of `SceneRoot.runs` (`orr_scene.runs`' ROW_*).
 public struct RunGpu
 {
@@ -514,6 +527,9 @@ public struct SceneRoot
     public uint* emissive_lists;     // per entry of `emissive`: an instance entry's gathered list (`gathered_list`)
     public RunGpu* runs;             // the runs of the scene's hit tables (orr_scene.runs)
     public uint* model_runs;         // by ModelId: the first run of the model's own row in this scene
+    public DomeGpu* domes;           // `dome_count` entries, whose light adds to the linked environment's
+    public uint dome_count;
+    uint _pad;
 }
 
 // The entry of `SceneRoot.emissive` that producer entry `p` holds; false where the producer

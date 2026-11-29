@@ -559,7 +559,8 @@ pub struct Partition {
     pub lights: Vec<LightSource>,
     pub decals: Vec<DecalSource>,
     pub cameras: Vec<CameraSource>,
-    /// Its domes: the light of each adds to the others'.
+    /// Its domes, whose light adds to the others' and to the environment of the scene that
+    /// places the partition.
     pub environments: Vec<EnvironmentSource>,
 }
 

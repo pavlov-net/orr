@@ -7,18 +7,18 @@ use lighting_suite::bed::{
     Accumulated, Analytic, BLACK_SPHERE, BUMPY_FLOOR, Bed, COATED_EMITTER, CONVERGES, EMITTER,
     EMITTER_FIELD, EXTENT, FLOOR, FURNACE_RADIANCE, FloorDecal, FrostGuide, GLASS_SPHERE,
     GLOSSY_FLOOR, GLOSSY_MIRROR, Item, LAYERED_SPHERE, MIRROR, NEAR, Particle, ParticleLook, Paths,
-    QUADRANT_EMITTER, SKINNED_EMITTER, SKY, SMOOTH_FLOOR, SUN, Spec, StrandRow, TILED_FLOOR,
-    TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH, WATER_BOX, WHITE_FLOOR, WHITE_FLOOR_ALBEDO,
-    assert_close, assert_converges, assert_renders_alike, assert_within_noise, glass_scene,
-    image_mean, light_bed, luminance, mean_where, occluded_light_spec, particle_bed, pixel_of,
-    plume_bed, producer_slab_bed, reference, render_paths, slab_spec, surface_mean,
+    QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY, SMOOTH_FLOOR, SUN, Spec, StrandRow,
+    TILED_FLOOR, TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH, WATER_BOX, WHITE_FLOOR,
+    WHITE_FLOOR_ALBEDO, assert_close, assert_converges, assert_renders_alike, assert_within_noise,
+    glass_scene, image_mean, light_bed, luminance, mean_where, occluded_light_spec, particle_bed,
+    pixel_of, plume_bed, producer_slab_bed, reference, render_paths, slab_spec, surface_mean,
 };
 use lighting_suite::shaders::origins;
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use lighting_suite::{
     assert_clean, device, pipeline, read, readback, render, run, texture, upload,
 };
-use orr_gpu::{Hazards, KernelSet, Stages};
+use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::types::LocalLights;
 use orr_lighting::{
     CausticSettings, DirectionalLight, DiscProfile, DofBackgroundPass, Light, LightId, LightSetGpu,
@@ -26,7 +26,9 @@ use orr_lighting::{
     ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
-use orr_scene::{MediumProxy, MediumProxyId, Opacity, Projection, ProxyDensity, RendererDesc};
+use orr_scene::{
+    Dome, MediumProxy, MediumProxyId, Opacity, Projection, ProxyDensity, RendererDesc,
+};
 
 fn paths(settings: ViewLighting) -> Paths {
     Paths::new(&KernelSet::default(), settings)
@@ -1780,6 +1782,55 @@ fn specialized_pipelines_read_vertex_colors_and_decals_at_a_hit() {
         far > 1.2 * near,
         "the tint: red over green {far} at -2.2 m, {near} at -1.4 m"
     );
+    let specialized = render(true);
+    assert!(
+        bits(&general) == bits(&specialized),
+        "the scene's own pipelines changed the image"
+    );
+    assert_clean();
+}
+
+/// A dome lights the scene and shows in its sky as the environment map does: the furnace under a
+/// dome of its radiance renders as under its map of that radiance, and the scene's own
+/// pipelines, whose mask holds the domes' code, render the image the pipelines that hold
+/// everything do.
+#[test]
+fn specialized_pipelines_light_and_show_a_dome_as_the_environment_map() {
+    let mut paths = paths(ViewLighting {
+        max_bounces: 2,
+        ..ViewLighting::default()
+    });
+    paths.specialize = false;
+    let mapped = render_paths(&mut Bed::new(Analytic::Furnace), &paths, 8, 1);
+    let mut render = |specialize| {
+        paths.specialize = specialize;
+        let spec = Spec {
+            environment: None,
+            ..Analytic::Furnace.spec()
+        };
+        let mut bed = Bed::with_linked(spec, &RendererDesc::default(), RT_RANGE, |w| {
+            w.add_dome(&Dome {
+                map: TextureIndex::NONE,
+                primaries: 0,
+                rotation: Quat::IDENTITY,
+                color: Vec3::from_array(FURNACE_RADIANCE),
+            });
+        });
+        render_paths(&mut bed, &paths, 8, 1)
+    };
+    let general = render(false);
+    let worst = general
+        .mean
+        .iter()
+        .zip(&mapped.mean)
+        .flat_map(|(a, b)| (0..3).map(move |k| (a[k] - b[k]).abs() / b[k].abs().max(1e-3)))
+        .fold(0.0f32, f32::max);
+    assert!(
+        worst < 1e-3,
+        "the dome's image differs from the map's by up to {worst} of a pixel"
+    );
+    let sky = general.around(Vec2::new(4.0, 4.0), 2);
+    assert!(sky[1] > 0.0, "a black sky {sky:?} under the dome");
     let specialized = render(true);
     assert!(
         bits(&general) == bits(&specialized),

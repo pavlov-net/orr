@@ -84,8 +84,10 @@ impl SceneFeatures {
     /// meets at most one opaque vertex, the surface it deposits on.
     pub const OPAQUE_CASTERS: Self = Self(1 << 29);
     /// The scene's environment may radiate: the scene's kernels link one that is not the
-    /// default map, or its map is set.
+    /// default map, its map is set, or the scene holds a dome.
     pub const ENVIRONMENT: Self = Self(1 << 27);
+    /// The scene holds a dome, whose light adds to the linked environment's.
+    pub const DOMES: Self = Self(1 << 42);
     /// A record has the caster flag, which on a producer entry that rays trace makes
     /// [`Self::CASTERS`].
     const CASTING: Self = Self(1 << 28);
@@ -143,6 +145,7 @@ impl SceneFeatures {
             (Self::LINKED_TRANSMISSION_FACTORS, 1 << 16),
             (Self::UNSHADOWED_LIGHTS, 1 << 17),
             (Self::SHAPED_LIGHTS, 1 << 18),
+            (Self::DOMES, 1 << 20),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;

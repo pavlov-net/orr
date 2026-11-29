@@ -6262,15 +6262,17 @@ fn with_neural_textures_off_textures_sample_their_bc_entries() {
 }
 
 /// A cooked layout's partitions place and remove their pages' copies one call each, and a
-/// layout of another mount places its lights and a decal whose material is the first mount's
-/// under ids the scene hands out after the consumer's. That mount going empties them, their ids
-/// held until the partition is removed; the first mount going empties the consumer's decal of
-/// its material.
+/// layout of another mount places its lights, its domes and a decal whose material is the first
+/// mount's under ids the scene hands out after the consumer's. That mount going empties them,
+/// their ids held until the partition is removed; the first mount going empties the consumer's
+/// decal of its material.
 #[test]
 fn partitions_place_and_remove_their_content() {
-    use orr_pack::layout::{DecalSource, LayoutInfo, LightSource, Partition};
+    use orr_pack::layout::{DecalSource, EnvironmentSource, LayoutInfo, LightSource, Partition};
     use orr_pack::names::{self, MaterialBase, MaterialName};
-    use orr_scene::{Decal, DecalChannels, DecalGpu, DecalId, LightGpu, PartitionRef};
+    use orr_scene::{
+        Decal, DecalChannels, DecalGpu, DecalId, Dome, DomeGpu, DomeId, LightGpu, PartitionRef,
+    };
 
     let _serial = serial();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("partitions");
@@ -6359,11 +6361,17 @@ def Scope "Night" (
         depth_fade: 0.0,
         order: 0,
     };
+    let sky = |color| EnvironmentSource {
+        texture: None,
+        rotation: Quat::IDENTITY,
+        color,
+    };
     let lit = LayoutInfo {
         groups: Vec::new(),
         partitions: vec![Partition {
             lights: vec![sphere, rect],
             decals: vec![decal],
+            environments: vec![sky(Vec3::new(2.0, 3.0, 4.0)), sky(Vec3::splat(5.0))],
             ..Partition::default()
         }],
     };
@@ -6423,11 +6431,18 @@ def Scope "Night" (
         depth_fade: 0.0,
         order: 0,
     };
+    let dome = Dome {
+        map: TextureIndex::NONE,
+        primaries: 0,
+        rotation: Quat::IDENTITY,
+        color: Vec3::ONE,
+    };
     let mut placed = Vec::new();
     let mut lit_id = None;
     let root = frame_with(&mut scenes, s, |w| {
         assert_eq!(w.add_light(&consumer).unwrap(), LightId(0));
         assert_eq!(w.add_decal(&painted).unwrap(), DecalId(0));
+        assert_eq!(w.add_dome(&dome), DomeId(0));
         for p in 0..layout.partitions.len() {
             placed.push(w.add_partition(&place(&layout, p)).unwrap());
         }
@@ -6446,7 +6461,9 @@ def Scope "Night" (
         let decals: [DecalGpu; 2] = gpu.values(root.decals, 2).try_into().unwrap();
         let copies = instances.iter().filter(|i| i.flags != 0).count();
         let kinds: Vec<u32> = lights.iter().take(3).map(|l| l.kind).collect();
-        (copies, kinds, decals.map(|d| d.material))
+        let domes: Vec<DomeGpu> = gpu.values(root.domes, root.dome_count);
+        let skies: Vec<[f32; 3]> = domes.iter().map(|d| d.color).collect();
+        (copies, kinds, decals.map(|d| d.material), skies)
     };
 
     // Each partition places its part of the stage once: two copies.
@@ -6458,7 +6475,7 @@ def Scope "Night" (
         );
         frame_with(&mut scenes, s, |_| {});
     }
-    let (copies, kinds, decals) = state(&gpu);
+    let (copies, kinds, decals, skies) = state(&gpu);
     assert_eq!(copies, 2);
     assert!(
         kinds.iter().all(|&k| k != 0),
@@ -6467,6 +6484,11 @@ def Scope "Night" (
     assert_eq!(
         decals, [decal_material.0; 2],
         "the consumer's decal, then the partition's, whose material is the other mount's"
+    );
+    assert_eq!(
+        skies,
+        [[1.0; 3], [2.0, 3.0, 4.0], [5.0; 3]],
+        "the consumer's dome, then the partition's two"
     );
 
     // A partition removed takes its copy with it.
@@ -6480,21 +6502,30 @@ def Scope "Night" (
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
     }
-    let (_, kinds, decals) = state(&gpu);
+    let (_, kinds, decals, skies) = state(&gpu);
     assert_eq!(kinds[1..], [0, 0]);
     assert_ne!(kinds[0], 0);
     assert_eq!(decals, [decal_material.0, 0]);
+    assert_eq!(skies, [[1.0; 3]], "the consumer's dome alone");
     frame_with(&mut scenes, s, |w| {
         let next = w.add_light(&consumer).unwrap();
         assert_eq!(next, LightId(3), "the emptied ids stay held");
         w.remove_light(next).unwrap();
+        assert_eq!(
+            w.add_dome(&dome),
+            DomeId(3),
+            "the emptied dome ids stay held"
+        );
+        w.remove_dome(DomeId(3)).unwrap();
         w.remove_partition(lit_id).unwrap();
+        assert_matches!(w.remove_dome(DomeId(1)), Err(Error::UnknownDome(DomeId(1))));
     });
 
     // Removed, the partition frees its ids once its frame has completed, lowest first.
     frame_with(&mut scenes, s, |_| {});
     frame_with(&mut scenes, s, |w| {
         assert_eq!(w.add_light(&consumer).unwrap(), LightId(1));
+        assert_eq!(w.add_dome(&dome), DomeId(1));
     });
 
     // The cooked mount going empties the consumer's decal of its material and the copy of
@@ -6503,7 +6534,7 @@ def Scope "Night" (
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
     }
-    let (copies, kinds, decals) = state(&gpu);
+    let (copies, kinds, decals, _) = state(&gpu);
     assert_eq!(copies, 0);
     assert_eq!(decals, [0, 0]);
     assert!(kinds[0] != 0 && kinds[1] != 0);

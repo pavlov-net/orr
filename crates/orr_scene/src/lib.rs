@@ -48,6 +48,7 @@ mod clas_pool;
 mod clusters;
 mod decals;
 mod detail;
+mod domes;
 mod drawn;
 mod edit;
 mod features;
@@ -97,6 +98,7 @@ pub use orr_shaders::abi;
 
 pub use arena::{ArenaReport, ArenaRequest, ArenaTarget, ArenaTexture, Span, ViewArena, ViewStep};
 pub use decals::{Decal, DecalChannels, DecalId};
+pub use domes::{Dome, DomeId};
 pub use drawn::{OpaqueHook, OpaquePass};
 pub use edit::{EditDesc, EditId, EditRef};
 pub use features::SceneFeatures;
@@ -110,7 +112,7 @@ pub use medium_proxy::{MediumProxy, MediumProxyId, ProxyDensity, VolumeRef};
 pub use memory::{ClasPages, PoolFill, SceneMemory, WindowFill};
 pub use mount::{ClipRef, InstancePage, LoadState, MountId, PackSource, PageId, SkeletonRef};
 pub use neural::NeuralTextures;
-pub use partition::{Layout, LayoutEnvironment, Partition, PartitionId, PartitionRef};
+pub use partition::{Layout, Partition, PartitionId, PartitionRef};
 pub use pipelines::{MeshPipelineId, MeshStages, PipelineId, ReloadReport};
 pub use probe::{
     PixelProbe, PlanOutcome, ProbeSettings, ProbeTap, ProbeTile, ProbeView, UnitState, UnitStatus,
@@ -137,7 +139,7 @@ pub(crate) use shaders::types::{
     RasterRoot, SeenView, SetTablesGpu, SkinMeshGpu, TessStateGpu, TextureFeedbackGpu, TopologyGpu,
 };
 pub use shaders::types::{
-    ClusterRef, ClusterWork, CutGpu, DecalGpu, EditGroupGpu, EmissiveGpu, GBufferGpu,
+    ClusterRef, ClusterWork, CutGpu, DecalGpu, DomeGpu, EditGroupGpu, EmissiveGpu, GBufferGpu,
     GeneratedClusterGpu, InstanceGpu, LightGpu, MaterialGpu, MeshGpu, ModelGpu, ProducerBatch,
     ProducerClusterGpu, ProducerStateGpu, RasterGpu, RtCutGpu, SceneRoot, SkinStateGpu, SkinnedGpu,
     SkyStats, SlotCutGpu, SlotStateGpu, TextureSamplerGpu, TextureStreamGpu, VisibleCluster,
@@ -256,6 +258,8 @@ pub enum Error {
     UnknownLight(LightId),
     #[error("{0:?} does not exist")]
     UnknownDecal(DecalId),
+    #[error("{0:?} does not exist")]
+    UnknownDome(DomeId),
     /// A material's back is of another surface id than its own, and neither linked surface
     /// type has `ISurface.other_side`: hit shaders made for one type shade no triangle of two.
     #[error(

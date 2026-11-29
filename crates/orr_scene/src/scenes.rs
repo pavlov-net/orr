@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use orr_color::Primaries;
 use orr_gpu::{
-    Allocation, ClearColor, ColorAttachment, ColorLoad, CommandList, ComputePipeline,
-    DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, Device, GpuAddress, GpuPtr, Hazards, HitTable, KernelSet,
-    LatencyMarker, LowLatency, MemoryKind, MeshPipeline, PassResult, QueueKind, RayPipeline,
-    Rendering, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages, StorageImageIndex,
-    TextureIndex, TimelinePoint,
+    AddressMode, Allocation, ClearColor, ColorAttachment, ColorLoad, CommandList, ComputePipeline,
+    DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, Device, Filter, GpuAddress, GpuPtr, Hazards, HitTable,
+    KernelSet, LatencyMarker, LowLatency, MemoryKind, MeshPipeline, PassResult, QueueKind,
+    RayPipeline, Rendering, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages,
+    StorageImageIndex, TextureIndex, TimelinePoint,
 };
 use orr_math::{DVec3, Vec3};
 use orr_pack::AssetId;
@@ -23,6 +23,7 @@ use crate::arena::{ArenaReport, ArenaRequest, ViewArena, ViewStep};
 use crate::clusters::ClusterTable;
 use crate::decals::{self, build_bins};
 use crate::detail::{Detail, Sample};
+use crate::domes::dome_gpu;
 use crate::drawn::OpaqueHook;
 use crate::features::SceneFeatures;
 use crate::hits::HitGroups;
@@ -65,8 +66,8 @@ use crate::world::{WorldPos, needs_rebase, origin_for};
 mod probe;
 
 use crate::{
-    BlobId, BlobTarget, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch, Result,
-    SceneRoot, SeenView, TextureStreamGpu,
+    BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
+    Result, SceneRoot, SeenView, TextureStreamGpu,
 };
 
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
@@ -452,6 +453,8 @@ struct InFlight {
 }
 
 struct Core {
+    /// The sampler domes read their maps through: bilinear, clamped to the edge.
+    dome_sampler: SamplerIndex,
     fif: u32,
     cell_log2: u32,
     budgets: Budgets,
@@ -581,6 +584,13 @@ impl Scenes {
             max_anisotropy: 16.0,
             ..SamplerDesc::default()
         })?;
+        let dome_sampler = device.sampler(&SamplerDesc {
+            mag: Filter::Linear,
+            min: Filter::Linear,
+            mip: Filter::Linear,
+            address: [AddressMode::ClampToEdge; 3],
+            ..SamplerDesc::default()
+        })?;
         let mut pipelines = Pipelines::new(device, desc.kernels)?;
         let generated = desc.generated_resolve && device.caps().generated_commands;
         let raster = RasterPipelines::new(device, desc.kernels, &mut pipelines, generated)?;
@@ -618,6 +628,7 @@ impl Scenes {
             #[cfg(feature = "hot-reload")]
             reloader,
             core: Core {
+                dome_sampler,
                 fif: desc.frames_in_flight,
                 cell_log2: desc.cell_log2,
                 budgets: desc.budgets,
@@ -1474,6 +1485,7 @@ impl Scenes {
             }
             cpu.light_ids.retire(completed);
             cpu.decal_ids.retire(completed);
+            cpu.dome_ids.retire(completed);
             cpu.retired.retain(|(frame, _)| *frame > completed);
             cpu.groups_removed.retain(|(frame, _)| *frame > completed);
             let sets = &scene.tables.page_sets;
@@ -2171,6 +2183,29 @@ impl<'a> Frame<'a> {
                 cpu.decal_globals = bins.globals;
                 cpu.decals_changed = false;
             }
+            if cpu.domes_changed {
+                let domes: Vec<DomeGpu> = cpu
+                    .domes
+                    .iter()
+                    .flatten()
+                    .map(|d| dome_gpu(d, core.dome_sampler))
+                    .collect();
+                if !domes.is_empty() {
+                    // As the bins: window room, then the table's.
+                    let (src, out) = window.slice::<DomeGpu>(device, domes.len() as u32)?;
+                    cpu.fit_domes(device, domes.len())?;
+                    out.copy_from_slice(&domes);
+                    let dst = cpu.dome_table.gpu();
+                    records.push(Record::values(
+                        core.next_seq(),
+                        dst,
+                        src,
+                        domes.len() as u32,
+                    ));
+                }
+                cpu.dome_count = domes.len() as u32;
+                cpu.domes_changed = false;
+            }
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2229,6 +2264,9 @@ impl<'a> Frame<'a> {
                 emissive_lists: t.emissive_lists.gpu().cast(),
                 runs: t.runs.gpu(),
                 model_runs: t.model_runs.gpu(),
+                domes: cpu.dome_table.gpu(),
+                dome_count: cpu.dome_count,
+                _pad: 0,
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));

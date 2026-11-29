@@ -9,6 +9,7 @@ import orr_color.luminance;
 import orr_color.primaries;
 import orr_shaders.packing;
 import orr_shaders.sampling;
+import orr_scene.scene_may;
 import orr_scene.tables;
 
 // An environment linked into orr's kernels. `data` is the address the scene was given for
@@ -89,54 +90,41 @@ public uint equal_area_texel_of(float3 dir, uint n)
     return t.y * n + t.x;
 }
 
-// Data of the default environment: a cooked equal-area octahedral HDR map, or none, and the
-// environments whose light adds to it.
-public struct EnvironmentMapGpu
+// Radiance of dome `d` along `dir`, linear Rec.2020.
+public float3 dome_radiance(DomeGpu d, float3 dir)
 {
-    // `IMAGE_NONE` for `color` from every direction.
-    public TextureIndex map;
-    public SamplerIndex sampler;
-    uint2 _pad;
-    // Rotates world directions into map space.
-    public float3x4 from_world;
-    // Multiplies the map's texels into nits, linear Rec.2020.
-    public float3 color;
-    // The map's `TextureHeader` primaries.
-    public uint primaries;
-    // The next environment, whose light adds to this one's, or 0.
-    public uint64_t next;
-    uint64_t _pad_end;
-
-    // Radiance along `dir`, linear Rec.2020.
-    float3 radiance(float3 dir)
-    {
-        if (map.index == IMAGE_NONE)
-            return color;
-        float3 map_dir = normalize(mul(from_world, float4(dir, 0.0)));
-        float3 c = map.get<Texture2D<float4>>()
-                       .SampleLevel(sampler.get(), equal_area_from_dir(map_dir), 0.0)
-                       .rgb;
-        if (primaries == PRIMARIES_REC709)
-            c = mul(REC709_TO_REC2020, c);
-        else if (primaries == PRIMARIES_DISPLAY_P3)
-            c = mul(P3_TO_REC2020, c);
-        return c * color;
-    }
+    if (d.map.index == IMAGE_NONE)
+        return d.color;
+    float3 map_dir = normalize(mul(d.from_world, float4(dir, 0.0)));
+    float3 c = d.map.get<Texture2D<float4>>()
+                   .SampleLevel(d.sampler.get(), equal_area_from_dir(map_dir), 0.0)
+                   .rgb;
+    if (d.primaries == PRIMARIES_REC709)
+        c = mul(REC709_TO_REC2020, c);
+    else if (d.primaries == PRIMARIES_DISPLAY_P3)
+        c = mul(P3_TO_REC2020, c);
+    return c * d.color;
 }
 
-// The default environment: radiance from cooked maps, converted to Rec.2020, added.
+// The light of scene `s`'s domes along `dir`, added: what every environment lookup adds to the
+// linked environment's.
+public float3 scene_domes(SceneRoot* s, float3 dir)
+{
+    float3 sum = float3(0.0);
+    if (may2(MAY2_DOMES))
+        for (uint k = 0; k < s.dome_count; k++)
+            sum += dome_radiance(s.domes[k], dir);
+    return sum;
+}
+
+// The default environment: one dome's record (`DomeGpu`), or none for black.
 public struct EnvironmentMap : IEnvironment
 {
     public static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
     {
-        float3 sum = float3(0.0);
-        for (uint64_t at = data; at != 0;)
-        {
-            EnvironmentMapGpu m = *(EnvironmentMapGpu*)at;
-            sum += m.radiance(dir);
-            at = m.next;
-        }
-        return sum;
+        if (data == 0)
+            return float3(0.0);
+        return dome_radiance(*(DomeGpu*)data, dir);
     }
 
     public static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
@@ -248,14 +236,18 @@ public float3 environment_sample(EnvironmentGpu* e, float3 u, out float pdf)
 }
 
 // The radiance a texel of the baked map holds: the mean of `E.baked_radiance` at 2 x 2 points,
-// non-finite values dropped and the result capped to what RGBA16F holds.
-public float3 bake_texel<E : IEnvironment>(uint64_t data, float3 focus, uint2 texel, uint n)
+// with the domes of `scene` (nullptr for none) added, non-finite values dropped and the result
+// capped to what RGBA16F holds.
+public float3 bake_texel<E : IEnvironment>(uint64_t data, SceneRoot* scene, float3 focus, uint2 texel, uint n)
 {
     float3 sum = float3(0.0);
     for (uint k = 0; k < 4; k++)
     {
         float2 st = (float2(texel) + 0.25 + 0.5 * float2(k & 1, k >> 1)) / float(n);
-        float3 c = E.baked_radiance(data, equal_area_to_dir(st), focus);
+        float3 dir = equal_area_to_dir(st);
+        float3 c = E.baked_radiance(data, dir, focus);
+        if (scene != nullptr)
+            c += scene_domes(scene, dir);
         if (all(isfinite(c)))
             sum += max(c, 0.0);
     }
@@ -283,7 +275,7 @@ static groupshared float3 bake_sums[64];
 // the workgroup's rgb sum.
 public void bake_environment<E : IEnvironment>(BakeRoot r, uint2 texel, uint lane, uint group)
 {
-    float3 c = bake_texel<E>(r.scene.environment, r.focus.xyz, texel, r.size);
+    float3 c = bake_texel<E>(r.scene.environment, r.scene, r.focus.xyz, texel, r.size);
     r.map.get<RWTexture2D<float4>>()[texel] = float4(quantize_half(c, 0.5), 1.0);
     r.luminance[texel.y * r.size + texel.x] = luminance_rec2020(c);
     bake_sums[lane] = c;

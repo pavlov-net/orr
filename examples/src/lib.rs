@@ -12,16 +12,15 @@ use std::time::{Duration, Instant};
 #[cfg(dlss)]
 use orr::DlssSdk;
 use orr::orr_gpu::{
-    AddressMode, Allocation, Device, DeviceDesc, Diagnostics, Filter, GpuPtr, MemoryKind,
-    QueueRequest, SamplerDesc,
+    AddressMode, Allocation, Device, DeviceDesc, Diagnostics, Filter, MemoryKind, QueueRequest,
+    SamplerDesc,
 };
 use orr::orr_lighting::EnvironmentMapGpu;
 #[cfg(dlss)]
 use orr::orr_output::orr_dlss::Uuid;
 use orr::orr_pack::{Archive, AssetId};
 use orr::{
-    FrameDesc, FrameTime, LayoutEnvironment, Lens, LoadState, Loading, MountId, PackSource,
-    Renderer, Screenshot,
+    FrameDesc, FrameTime, Lens, LoadState, Loading, MountId, PackSource, Renderer, Screenshot,
 };
 
 pub mod average;
@@ -562,43 +561,10 @@ pub fn environment_map(
             .expect("environment maps hold color")
             .id()
             .into(),
-        from_world: from_world.into(),
-        next: GpuPtr::NULL,
+        from_world: orr::AffineRows::from(from_world).rows,
         ..bytemuck::Zeroable::zeroed()
     };
     environment
-}
-
-/// The environment of layout environments `environments`, the domes of the partitions a scene
-/// places, their light added, for `SceneWriter::set_environment`; `None` without any.
-pub fn layout_environments(
-    gpu: &Device,
-    environments: &[LayoutEnvironment],
-) -> Option<Allocation<EnvironmentMapGpu>> {
-    if environments.is_empty() {
-        return None;
-    }
-    let sampler = gpu
-        .sampler(&SamplerDesc {
-            mag: Filter::Linear,
-            min: Filter::Linear,
-            mip: Filter::Linear,
-            address: [AddressMode::ClampToEdge; 3],
-            ..SamplerDesc::default()
-        })
-        .expect("environment sampler");
-    let mut records: Vec<_> = environments
-        .iter()
-        .map(|e| EnvironmentMapGpu::of_layout(e, sampler))
-        .collect();
-    let mut out = gpu
-        .gpu_malloc::<EnvironmentMapGpu>(MemoryKind::Upload, records.len() as u64, "domes")
-        .expect("environments");
-    EnvironmentMapGpu::link(&mut records, out.gpu());
-    out.as_mut_slice()
-        .expect("environments")
-        .copy_from_slice(&records);
-    Some(out)
 }
 
 /// Blob 0 of entry `id` in `archive`, decoded: the header a CPU reader parses.
