@@ -96,14 +96,16 @@ public struct EnvironmentMapGpu
     // `IMAGE_NONE` for `color` from every direction.
     public TextureIndex map;
     public SamplerIndex sampler;
+    uint2 _pad;
+    // Rotates world directions into map space.
+    public float3x4 from_world;
     // Multiplies the map's texels into nits, linear Rec.2020.
     public float3 color;
     // The map's `TextureHeader` primaries.
     public uint primaries;
-    // Rotates world directions into map space.
-    public float3x4 from_world;
     // The next environment, whose light adds to this one's, or 0.
     public uint64_t next;
+    uint64_t _pad_end;
 
     // Radiance along `dir`, linear Rec.2020.
     float3 radiance(float3 dir)

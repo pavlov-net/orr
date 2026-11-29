@@ -2422,6 +2422,7 @@ impl Bed {
                     primaries: orr_color::Primaries::Rec2020.id().into(),
                     from_world: Affine3::IDENTITY.into(),
                     next: GpuPtr::NULL,
+                    ..bytemuck::Zeroable::zeroed()
                 }],
                 "bed environment data",
             );

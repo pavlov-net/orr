@@ -30,19 +30,26 @@ const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 
 /// `SceneWriter::set_environment` points at when nothing else is linked.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug, Pod, Zeroable)]
+///
+/// Its vectors and matrix start 16 bytes apart, and so does each record of an array of them, as
+/// Metal lays them out.
 pub struct EnvironmentMapGpu {
     /// [`TextureIndex::NONE`] for `color` from every direction.
     pub map: TextureIndex,
     pub sampler: SamplerIndex,
+    pub _pad: [u32; 2],
+    /// Rotates world directions into map space, rows `[R | 0]`.
+    pub from_world: AffineRows,
     /// Multiplies the map's texels into nits, linear Rec.2020.
     pub color: [f32; 3],
     /// The cooked map's `TextureHeader::primaries`; texels convert to Rec.2020 at sampling.
     pub primaries: u32,
-    /// Rotates world directions into map space, rows `[R | 0]`.
-    pub from_world: AffineRows,
     /// The next environment, whose light adds to this one's, or `NULL` for none.
     pub next: GpuPtr<EnvironmentMapGpu>,
+    pub _pad_end: u64,
 }
+
+const _: () = assert!(size_of::<EnvironmentMapGpu>() == 96);
 
 impl EnvironmentMapGpu {
     /// The environment of a layout's partition, its map read through `sampler`, alone.
@@ -50,10 +57,11 @@ impl EnvironmentMapGpu {
         Self {
             map: e.map,
             sampler,
+            from_world: Affine3::from_quat(e.rotation).into(),
             color: e.color.to_array(),
             primaries: e.primaries.into(),
-            from_world: Affine3::from_quat(e.rotation).into(),
             next: GpuPtr::NULL,
+            ..Self::zeroed()
         }
     }
 

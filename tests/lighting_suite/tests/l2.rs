@@ -259,6 +259,7 @@ fn hdr_map_sampling_matches_its_density() {
             primaries: orr_color::Primaries::Rec709.id().into(),
             from_world: Affine3::from_mat3(r).into(),
             next: GpuPtr::NULL,
+            ..bytemuck::Zeroable::zeroed()
         }],
         "hdr map data",
     );
@@ -298,6 +299,7 @@ fn linked_environments_add_and_sample_as_their_sum() {
             primaries: orr_color::Primaries::Rec2020.id().into(),
             from_world: Affine3::from_mat3(Mat3::from_rotation_y(0.7)).into(),
             next: GpuPtr::NULL,
+            ..bytemuck::Zeroable::zeroed()
         },
         EnvironmentMapGpu {
             map: TextureIndex::NONE,
@@ -306,6 +308,7 @@ fn linked_environments_add_and_sample_as_their_sum() {
             primaries: 0,
             from_world: Affine3::IDENTITY.into(),
             next: GpuPtr::NULL,
+            ..bytemuck::Zeroable::zeroed()
         },
     ];
     let mut data = upload(&records, "linked environments");
@@ -351,6 +354,7 @@ fn sky_stats_match_a_uniform_environment_and_a_slab() {
             primaries: 0,
             from_world: Affine3::IDENTITY.into(),
             next: GpuPtr::NULL,
+            ..bytemuck::Zeroable::zeroed()
         }],
         "uniform environment data",
     );

@@ -564,6 +564,7 @@ pub fn environment_map(
             .into(),
         from_world: from_world.into(),
         next: GpuPtr::NULL,
+        ..bytemuck::Zeroable::zeroed()
     };
     environment
 }
