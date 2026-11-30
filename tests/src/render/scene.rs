@@ -175,13 +175,31 @@ impl Scene {
             if !matches!(r.expect.len(), 1 | 3) {
                 return Err(format!("region {name}'s expect needs one value or three"));
             }
+            if !r.expect.iter().all(|v| v.is_finite()) {
+                return Err(format!(
+                    "region {name}'s expect {:?} isn't finite",
+                    r.expect
+                ));
+            }
         }
-        for o in [&h.gates.reference, &h.gates.real_time]
-            .into_iter()
-            .flatten()
-        {
+        for (mode, o) in [
+            ("reference", &h.gates.reference),
+            ("real_time", &h.gates.real_time),
+        ] {
+            let Some(o) = o else { continue };
             if o.reason.trim().is_empty() {
-                return Err("a gates override needs a reason".into());
+                return Err(format!("the {mode} gates override needs a reason"));
+            }
+            for (field, t) in [
+                ("flip_p99", o.flip_p99),
+                ("region_tolerance", o.region_tolerance),
+            ] {
+                // A NaN threshold would pass every comparison.
+                if let Some(t) = t
+                    && !(t.is_finite() && t > 0.0)
+                {
+                    return Err(format!("{mode} {field} {t} isn't positive"));
+                }
             }
         }
         Ok(())

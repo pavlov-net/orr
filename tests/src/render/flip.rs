@@ -1,4 +1,9 @@
-//! HDR-FLIP between linear RGB images, rows top to bottom.
+//! HDR-FLIP between linear Rec.2020 images, rows top to bottom. FLIP's color model assumes
+//! sRGB primaries, so it sees them in Rec.709, clipped to that gamut.
+
+use orr_color::RgbPrimaries;
+
+use super::image::convert;
 
 /// HDR-FLIP error of an image against its reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,13 +46,19 @@ fn image(size: [u32; 2], rgb: &[[f32; 3]]) -> nv_flip::FlipImageRgbF32 {
         size[0] as usize * size[1] as usize,
         "the pixels don't fill the size"
     );
+    // Colors outside Rec.709 come out with negative channels, which FLIP's ACES curve maps
+    // bright rather than dark, so they're clipped to the gamut.
+    let mut rec709 = convert(rgb, RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709));
     // FLIP scores NaN and infinite pixels as black, and its exposure range restarts its running
     // maximum at a NaN.
     assert!(
-        rgb.as_flattened().iter().all(|v| v.is_finite()),
+        rec709.as_flattened().iter().all(|v| v.is_finite()),
         "HDR-FLIP compares images without NaN or infinite pixels"
     );
-    nv_flip::FlipImageRgbF32::with_data(size[0], size[1], rgb.as_flattened())
+    for v in rec709.as_flattened_mut() {
+        *v = v.max(0.0);
+    }
+    nv_flip::FlipImageRgbF32::with_data(size[0], size[1], rec709.as_flattened())
 }
 
 /// HDR-FLIP of `test` against `reference`, both `size`, at the default viewing distance.

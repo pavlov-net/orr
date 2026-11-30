@@ -47,7 +47,12 @@ fn main() -> ExitCode {
     }
     let args = Args::from_env();
     let tally = Arc::new(Mutex::new(Tally::default()));
-    let (all, broken) = match scenes(args.complete, Files::All) {
+    let files = if args.list {
+        Files::Headers
+    } else {
+        Files::All
+    };
+    let (all, broken) = match scenes(args.complete, files) {
         Ok(Some(s)) => s,
         Ok(None) => return finish(&tally, PLAYLIST, Outcome::Ignored("nothing pinned".into())),
         Err(e) => return finish(&tally, PLAYLIST, Outcome::Failed(e)),
@@ -78,13 +83,28 @@ fn main() -> ExitCode {
             .unwrap()
             .add(&b.path, &Outcome::Failed(b.error.clone()));
     }
+    // The union needs every quick scene's mask, so it's only assessed when they all render.
     let union = union && {
-        let any = all.iter().any(Scene::quick);
-        if !any {
-            let none = Outcome::Ignored("the playlist has no quick scenes".into());
-            tally.lock().unwrap().add(masks::NAME, &none);
+        let quick: Vec<&Scene> = all.iter().filter(|s| s.quick()).collect();
+        let unpicked: Vec<String> = quick
+            .iter()
+            .filter(|q| !picked.iter().any(|p| std::ptr::eq(*p, **q)))
+            .map(|q| q.name())
+            .collect();
+        let why = if quick.is_empty() {
+            Some("the playlist has no quick scenes".to_string())
+        } else if !unpicked.is_empty() {
+            Some(format!("it needs {} picked too", unpicked.join(", ")))
+        } else {
+            None
+        };
+        if let Some(why) = &why {
+            tally
+                .lock()
+                .unwrap()
+                .add(masks::NAME, &Outcome::Ignored(why.clone()));
         }
-        any
+        why.is_none()
     };
     if picked.is_empty() && !union {
         return done(&tally);
