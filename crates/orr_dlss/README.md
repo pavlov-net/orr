@@ -39,14 +39,5 @@ SDK the crate was built against, and every build looks in `$DLSS_SDK` at run tim
 
 ## Shipping
 
-- Copy `lib/Windows_x86_64/rel/nvngx_dlss.dll` (super resolution and DLAA),
-  `nvngx_dlssd.dll` (ray reconstruction) and `nvngx_dlssg.dll` (frame generation) from the SDK
-  beside the executable. Never ship the `dev` DLLs.
-- When code-signing, append your signature; never strip NVIDIA's.
-- Include the copyright and license notices listed in section 9.5 of the DLSS programming
-  guide that comes with the SDK.
-- The SDK's `LICENSE.txt` (section 1c) allows distributing the SDK's files in object code
-  inside an application, except developer tools meant for internal use.
-- The license requires notice to NVIDIA before a commercial release (section 4), and NVIDIA
-  marks on the splash screen, the about box and the credits (section 7.1b).
-- NGX is initialized with your project ID (a UUID you choose) and the custom engine type.
+orr ships no NVIDIA binaries. An application that ships DLSS follows the license and the
+distribution guidance in the DLSS SDK and its programming guide.
