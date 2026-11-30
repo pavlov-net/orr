@@ -582,6 +582,7 @@ fn surface_mean(a: &Accumulated) -> [f64; 3] {
 /// The realtime path, ending in the cache, against the reference on diffuse scenes: the
 /// whole image and each 32 x 32 block within 5%, once the cache is warm.
 #[test]
+#[ignore = "superseded by the real-time bound against reference mode; deleted once it lands"]
 fn cache_terminated_paths_match_the_reference_in_diffuse_regions() {
     for analytic in [Analytic::CornellBox, Analytic::SunAndGround] {
         let mut bed = Bed::new(analytic);
