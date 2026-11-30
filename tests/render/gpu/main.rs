@@ -392,9 +392,10 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
         "reference": mode(Some(reference_runs), reference_thresholds, reference_measured, reference_verdict),
         "real_time": mode(real_time_runs.as_ref(), real_time_thresholds, real_time_measured, real_time_verdict),
     });
-    match write_json(&dir.join("record.json"), &record) {
-        Err(e) if !matches!(outcome, Outcome::Failed(_)) => Outcome::Failed(e),
-        _ => outcome,
+    match (write_json(&dir.join("record.json"), &record), outcome) {
+        (Ok(()), outcome) => outcome,
+        (Err(e), Outcome::Failed(why)) => Outcome::Failed(format!("{why}\n    {e}")),
+        (Err(e), _) => Outcome::Failed(e),
     }
 }
 
@@ -420,11 +421,20 @@ fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
         Verdict::NotAssessed(why) => Some(why),
         _ => None,
     });
+    // One line a mode, under the test's, as the tally indents a reason.
     if !failed.is_empty() {
-        // A mode that couldn't be judged says so beside the one that failed.
-        Outcome::Failed([failed, unassessed].concat().join("; "))
+        let unassessed = unassessed
+            .iter()
+            .map(|u| u.replacen(": ", ": not assessed, ", 1));
+        Outcome::Failed(
+            failed
+                .into_iter()
+                .chain(unassessed)
+                .collect::<Vec<_>>()
+                .join("\n    "),
+        )
     } else if !unassessed.is_empty() {
-        Outcome::Ignored(unassessed.join("; "))
+        Outcome::Ignored(unassessed.join("\n    "))
     } else {
         Outcome::Ok
     }
