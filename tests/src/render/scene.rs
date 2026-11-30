@@ -12,7 +12,7 @@
 //!             dictionary near = { int[] rect = [124, 182, 132, 190]  double[] expect = [0.44] }
 //!         }
 //!         dictionary gates = {
-//!             dictionary real_time = { double flip_p99 = 0.3  string reason = "..." }
+//!             dictionary real_time = { double flip_p99 = 0.2  string reason = "..." }
 //!         }
 //!     }
 //! }
