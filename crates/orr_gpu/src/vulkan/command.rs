@@ -273,8 +273,16 @@ impl<'q> CommandList<'q> {
     }
 
     fn discard_after(&mut self, t: &Texture, src: vk::PipelineStageFlags2) {
+        // The layout transition writes the image, so earlier writes need making available
+        // before it, not only finishing.
+        let src_access = if src == vk::PipelineStageFlags2::NONE {
+            vk::AccessFlags2::NONE
+        } else {
+            vk::AccessFlags2::MEMORY_WRITE
+        };
         let b = [vk::ImageMemoryBarrier2::default()
             .src_stage_mask(src)
+            .src_access_mask(src_access)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
             .old_layout(vk::ImageLayout::UNDEFINED)
