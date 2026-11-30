@@ -72,7 +72,7 @@ fn main() -> ExitCode {
     }
     let out = workspace_root().join("target").join("render");
     for b in &broken {
-        let _ = std::fs::remove_dir_all(out.join(&b.path));
+        let _ = std::fs::remove_dir_all(records(&out, &b.path));
         tally
             .lock()
             .unwrap()
@@ -95,8 +95,8 @@ fn main() -> ExitCode {
     let watch = Watchdog::start(Arc::clone(&tally));
     watch.watch(PLAYLIST, STARTUP_DEADLINE);
     let failed = |e: String| {
-        not_run(&tally, &picked, union, &out, "startup failed");
         watch.done(PLAYLIST, &Outcome::Failed(e));
+        not_run(&tally, &picked, union, &out, "startup failed");
     };
     let started = Instant::now();
     let gpu = match device() {
@@ -138,7 +138,7 @@ fn main() -> ExitCode {
     for (i, scene) in picked.iter().enumerate() {
         watch.watch(&scene.name(), budget.deadline);
         // A scene that fails before its record leaves none, not the last run's.
-        let _ = std::fs::remove_dir_all(out.join(&scene.path));
+        let _ = std::fs::remove_dir_all(records(&out, &scene.path));
         let validation = gpu.validation_messages();
         let rendered = stage.render(scene, budget, &out.join("cook-cache"));
         let mut outcome = match &rendered {
@@ -201,25 +201,38 @@ fn main() -> ExitCode {
         "startup_seconds": startup_seconds,
         "scenes": timings,
     });
-    if let Err(e) = write_json(&out.join("run.json"), &run) {
+    let written = write_json(&out.join("run.json"), &run);
+    watch.watch(TEARDOWN, budget.deadline);
+    if let Err(e) = written {
         tally.lock().unwrap().add(PLAYLIST, &Outcome::Failed(e));
     }
-    watch.watch(TEARDOWN, budget.deadline);
-    if !gpu.is_lost()
-        && let Err(e) = stage.wait(Duration::from_secs(30))
-    {
-        tally.lock().unwrap().add(TEARDOWN, &Outcome::Failed(e));
+    let drained = if gpu.is_lost() {
+        Ok(())
+    } else {
+        stage.wait(Duration::from_secs(30))
+    };
+    if let Err(e) = &drained {
+        // Logged now as well, in case the drop then hangs.
+        log::error!("{e}");
     }
     drop(stage);
     drop(workers);
+    if let Err(e) = drained {
+        watch.done(TEARDOWN, &Outcome::Failed(e));
+    }
     watch.end()
+}
+
+/// Where a scene's record and images go: `<path>.run`, so that no scene's sits inside another's.
+fn records(out: &Path, path: &str) -> PathBuf {
+    out.join(format!("{path}.run"))
 }
 
 /// Counts the scenes a run didn't reach, and the mask union if picked, as not assessed, and
 /// removes their last records.
 fn not_run(tally: &Mutex<Tally>, scenes: &[&Scene], union: bool, out: &Path, why: &str) {
     for scene in scenes {
-        let _ = std::fs::remove_dir_all(out.join(&scene.path));
+        let _ = std::fs::remove_dir_all(records(out, &scene.path));
     }
     let outcome = Outcome::Ignored(why.into());
     let mut t = tally.lock().unwrap();
@@ -276,7 +289,7 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     let real_time_mean = real_time_runs
         .as_ref()
         .map(|r| Image::mean(&[&r.runs[0], &r.runs[1]]));
-    let dir = out.join(&scene.path);
+    let dir = records(out, &scene.path);
     let written = std::fs::create_dir_all(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))
         .and_then(|()| orr_mean.write_exr(&dir.join("reference.exr")))
