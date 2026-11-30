@@ -77,8 +77,12 @@ struct RawRegion {
 impl TryFrom<RawHeader> for Header {
     type Error = String;
 
-    fn try_from(h: RawHeader) -> Result<Self, String> {
-        let oracle = match (h.karma, h.furnace) {
+    fn try_from(raw: RawHeader) -> Result<Self, String> {
+        let [w, h] = raw.extent;
+        if w == 0 || h == 0 {
+            return Err(format!("extent {w}x{h} is empty"));
+        }
+        let oracle = match (raw.karma, raw.furnace) {
             (Some(_), None) => Oracle::Karma,
             (None, Some(f)) if f > f64::from(f32::EPSILON) && f <= f64::from(f32::MAX) => {
                 Oracle::Furnace(f)
@@ -86,31 +90,58 @@ impl TryFrom<RawHeader> for Header {
             (None, Some(f)) => return Err(format!("furnace radiance {f} isn't a positive f32")),
             _ => return Err("the header needs one oracle: karma or furnace".into()),
         };
-        let regions = h
-            .regions
-            .into_iter()
-            .map(|(name, r)| {
-                let expect = match r.expect.as_slice() {
-                    [v] => [*v; 3],
-                    [r, g, b] => [*r, *g, *b],
-                    _ => return Err(format!("region {name}'s expect needs one value or three")),
-                };
-                Ok((
-                    name,
-                    Region {
-                        rect: r.rect,
-                        expect,
-                    },
-                ))
-            })
-            .collect::<Result<_, String>>()?;
+        let mut regions = BTreeMap::new();
+        for (name, r) in raw.regions {
+            let [x0, y0, x1, y1] = r.rect;
+            if x0 >= x1 || y0 >= y1 || x1 > w || y1 > h {
+                return Err(format!(
+                    "region {name} has rect {:?}, which is empty or leaves the {w}x{h} image",
+                    r.rect
+                ));
+            }
+            let expect = match r.expect.as_slice() {
+                [v] => [*v; 3],
+                [red, green, blue] => [*red, *green, *blue],
+                _ => return Err(format!("region {name}'s expect needs one value or three")),
+            };
+            if !expect.iter().all(|v| v.is_finite()) {
+                return Err(format!("region {name}'s expect {expect:?} isn't finite"));
+            }
+            regions.insert(
+                name,
+                Region {
+                    rect: r.rect,
+                    expect,
+                },
+            );
+        }
+        for (mode, o) in [
+            ("reference", &raw.gates.reference),
+            ("real_time", &raw.gates.real_time),
+        ] {
+            let Some(o) = o else { continue };
+            if o.reason.trim().is_empty() {
+                return Err(format!("the {mode} gates override needs a reason"));
+            }
+            for (field, t) in [
+                ("flip_p99", o.flip_p99),
+                ("region_tolerance", o.region_tolerance),
+            ] {
+                // A NaN threshold would pass every comparison.
+                if let Some(t) = t
+                    && !(t.is_finite() && t > 0.0)
+                {
+                    return Err(format!("{mode} {field} {t} isn't positive"));
+                }
+            }
+        }
         Ok(Self {
-            id: h.id,
-            tags: h.tags,
-            extent: h.extent,
+            id: raw.id,
+            tags: raw.tags,
+            extent: raw.extent,
             oracle,
             regions,
-            gates: h.gates,
+            gates: raw.gates,
         })
     }
 }
@@ -207,56 +238,7 @@ impl Scene {
             return Ok(None);
         };
         let header: Header = serde_json::from_value(orr.clone()).map_err(|e| fail(&e))?;
-        let scene = Self { path, file, header };
-        scene
-            .check()
-            .map_err(|e| format!("{}: {e}", scene.file.display()))?;
-        Ok(Some(scene))
-    }
-
-    /// What a header can say wrong that its parse doesn't catch.
-    fn check(&self) -> Result<(), String> {
-        let header = &self.header;
-        let [w, h] = header.extent;
-        if w == 0 || h == 0 {
-            return Err(format!("extent {w}x{h} is empty"));
-        }
-        for (name, r) in &header.regions {
-            let [x0, y0, x1, y1] = r.rect;
-            if x0 >= x1 || y0 >= y1 || x1 > w || y1 > h {
-                return Err(format!(
-                    "region {name} has rect {:?}, which is empty or leaves the {w}x{h} image",
-                    r.rect
-                ));
-            }
-            if !r.expect.iter().all(|v| v.is_finite()) {
-                return Err(format!(
-                    "region {name}'s expect {:?} isn't finite",
-                    r.expect
-                ));
-            }
-        }
-        for (mode, o) in [
-            ("reference", &header.gates.reference),
-            ("real_time", &header.gates.real_time),
-        ] {
-            let Some(o) = o else { continue };
-            if o.reason.trim().is_empty() {
-                return Err(format!("the {mode} gates override needs a reason"));
-            }
-            for (field, t) in [
-                ("flip_p99", o.flip_p99),
-                ("region_tolerance", o.region_tolerance),
-            ] {
-                // A NaN threshold would pass every comparison.
-                if let Some(t) = t
-                    && !(t.is_finite() && t > 0.0)
-                {
-                    return Err(format!("{mode} {field} {t} isn't positive"));
-                }
-            }
-        }
-        Ok(())
+        Ok(Some(Self { path, file, header }))
     }
 }
 

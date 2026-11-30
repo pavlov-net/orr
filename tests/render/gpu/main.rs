@@ -106,42 +106,53 @@ fn main() -> ExitCode {
         unpicked.is_empty()
     };
     let budget = if args.complete { COMPLETE } else { QUICK };
-    let masks = if picked.is_empty() {
-        Some(Vec::new())
+    let union = union.then_some(quick.as_slice());
+    if picked.is_empty() {
+        if let Some(quick) = union {
+            count_union(&watch, quick, Some(&[]));
+        }
     } else {
-        render(&watch, &picked, budget, args.complete, &out)
-    };
-    if union {
-        let outcome = match masks {
-            Some(masks) => masks::check(&quick, &masks),
-            None => Outcome::Ignored("startup failed".into()),
-        };
-        watch.add(masks::NAME, &outcome);
+        render(&watch, &picked, union, budget, args.complete, &out);
     }
     watch.end()
 }
 
-/// Starts the renderer, renders and judges `picked`, writes the run's timings and tears down;
-/// returns each quick scene's path pipeline mask, or `None` if startup failed.
+/// Counts the mask union of `quick`, the quick scenes, from their masks; `None` when startup
+/// failed.
+fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u64)]>) {
+    let outcome = match masks {
+        None if !quick.is_empty() => Outcome::Ignored("startup failed".into()),
+        masks => masks::check(quick, masks.unwrap_or_default()),
+    };
+    watch.add(masks::NAME, &outcome);
+}
+
+/// Starts the renderer, renders and judges `picked`, counts the mask union of `union`'s quick
+/// scenes if picked, writes the run's timings and tears down. Everything is counted before the
+/// teardown, which a failed driver can hang.
 fn render(
     watch: &Watchdog,
     picked: &[&Scene],
+    union: Option<&[&Scene]>,
     budget: Budget,
     complete: bool,
     out: &Path,
-) -> Option<Vec<(String, u64)>> {
+) {
     let _ = std::fs::remove_file(out.join("run.json"));
     watch.watch(PLAYLIST, STARTUP_DEADLINE);
     let failed = |e: String| {
         watch.done(PLAYLIST, &Outcome::Failed(e));
         not_run(watch, picked, "startup failed");
+        if let Some(quick) = union {
+            count_union(watch, quick, None);
+        }
     };
     let started = Instant::now();
     let gpu = match device() {
         Ok(d) => d,
         Err(e) => {
             failed(e);
-            return None;
+            return;
         }
     };
     let device_seconds = started.elapsed().as_secs_f64();
@@ -151,19 +162,17 @@ fn render(
         Ok(r) => r,
         Err(e) => {
             failed(format!("renderer: {e}"));
-            return None;
+            return;
         }
     };
     let workers = Workers::start(&renderer);
     let mut stage = Stage::new(gpu, renderer, desc.frames_in_flight);
     if let Err(e) = paths_ready(&mut stage.renderer) {
-        // Counted before the teardown, which gets its own clock, since a failed driver can
-        // hang it.
         failed(e);
         watch.watch(TEARDOWN, budget.deadline);
         drop(stage);
         drop(workers);
-        return None;
+        return;
     }
     let startup_seconds = started.elapsed().as_secs_f64();
     log::info!(
@@ -214,6 +223,9 @@ fn render(
             break;
         }
     }
+    if let Some(quick) = union {
+        count_union(watch, quick, Some(&masks));
+    }
     watch.watch(PLAYLIST, budget.deadline);
     let run = json!({
         "complete": complete,
@@ -244,7 +256,6 @@ fn render(
     if let Err(e) = drained {
         watch.done(TEARDOWN, &Outcome::Failed(e));
     }
-    Some(masks)
 }
 
 /// Where a scene's record and images go: `<path>.run`, so that no scene's sits inside another's.
@@ -326,7 +337,13 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
     // Reference mode against the oracle, whose own noise adds where it is measured.
     let oracle = match h.oracle {
-        Oracle::Furnace(radiance) => Ok((Image::constant(h.extent, [radiance as f32; 3]), None)),
+        Oracle::Furnace(radiance) => {
+            let truth = Image::constant(h.extent, [radiance as f32; 3]);
+            match unusable(&truth) {
+                Some(why) => Err(Verdict::Fail(format!("the furnace radiance {why}"))),
+                None => Ok((truth, None)),
+            }
+        }
         Oracle::Karma => karma(scene, &regions),
     };
     let (reference_measured, reference_verdict) = match oracle {
@@ -340,9 +357,10 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
 
     // Real time against orr's reference mean, whose noise adds to its own.
     let (real_time_measured, real_time_verdict) = match &rendered.real_time {
-        Ok(_) if let Some(why) = unusable(&orr_mean) => {
-            (None, Verdict::Fail(format!("reference mode's mean {why}")))
-        }
+        Ok(_) if let Some(why) = unusable(&orr_mean) => (
+            None,
+            Verdict::NotAssessed(format!("reference mode's mean {why}")),
+        ),
         Ok(runs) => {
             let plain: Vec<Region> = regions
                 .iter()
