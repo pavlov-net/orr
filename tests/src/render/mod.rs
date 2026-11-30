@@ -11,8 +11,8 @@ pub mod scene;
 
 use std::path::PathBuf;
 
-use playlist::{ASSETS_VAR, Lock};
-use scene::{Loaded, scenes_in};
+use playlist::{Lock, PLAYLISTS_VAR, Playlist};
+use scene::Loaded;
 
 /// Which files of a pinned playlist a run needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,32 +23,31 @@ pub enum Files {
     All,
 }
 
-/// Whether the scenes come from the local checkout [`ASSETS_VAR`] names, which may be work in
-/// progress, rather than a pinned release.
+/// Whether the playlists are the local ones [`PLAYLISTS_VAR`] names, which may be work in
+/// progress, rather than pinned releases.
 pub fn local() -> bool {
-    std::env::var_os(ASSETS_VAR).is_some()
+    std::env::var_os(PLAYLISTS_VAR).is_some()
 }
 
-/// The scenes a run renders: those of the checkout [`ASSETS_VAR`] names, tagged `quick` unless
-/// `complete`, or else those of the pinned quick or complete playlist; with the stages whose
-/// header fails to load. `None` when that playlist has no pin.
+/// The scenes of the quick playlist, or the complete one if `complete`: the local one
+/// [`PLAYLISTS_VAR`] names, or else the pinned one; with those whose header fails to load.
+/// `None` when that playlist has no pin.
 pub fn scenes(complete: bool, files: Files) -> Result<Option<Loaded>, String> {
-    if let Some(dir) = std::env::var_os(ASSETS_VAR) {
-        let (scenes, broken) = scenes_in(&PathBuf::from(dir))?;
-        let scenes = scenes
-            .into_iter()
-            .filter(|s| complete || s.quick())
-            .collect();
-        return Ok(Some((scenes, broken)));
+    let name = if complete { "complete" } else { "quick" };
+    if let Some(dir) = std::env::var_os(PLAYLISTS_VAR) {
+        let file = PathBuf::from(dir).join(format!("{name}.toml"));
+        let playlist = Playlist::read(&file)?;
+        let root = file.parent().expect("a file in a directory");
+        return Ok(Some(scene::load(&playlist, root)));
     }
     let lock = Lock::load()?;
-    let name = if complete { "complete" } else { "quick" };
     let Some(pin) = lock.pin(name) else {
         return Ok(None);
     };
     let playlist = pin.fetch()?;
+    let stages: Vec<&str> = playlist.scenes.iter().map(|e| e.stage.as_str()).collect();
     let root = pin.tree(&playlist, |path| {
-        files == Files::All || path.ends_with(".usda")
+        files == Files::All || stages.contains(&path)
     })?;
-    scenes_in(&root).map(Some)
+    Ok(Some(scene::load(&playlist, &root)))
 }

@@ -1,4 +1,4 @@
-//! A scene's oracle renders: the replicas and sidecar in `<name>.ref/` beside its stage.
+//! A scene's oracle renders: the replicas and sidecar its playlist lists.
 
 use std::collections::BTreeSet;
 
@@ -15,14 +15,14 @@ pub struct Sidecar {
     pub seeds: Vec<u64>,
 }
 
-/// A scene's oracle replicas, `0.exr`, `1.exr` and on, in Rec.2020.
+/// A scene's oracle replicas, in Rec.2020.
 pub struct Reference {
     pub replicas: Vec<Image>,
 }
 
 /// Why a scene's reference can't be used.
 pub enum Missing {
-    /// It has no `.ref` directory.
+    /// Its playlist lists no renders.
     Absent,
     /// It is there but broken.
     Broken(String),
@@ -30,31 +30,33 @@ pub enum Missing {
 
 impl Reference {
     pub fn load(scene: &Scene) -> Result<Self, Missing> {
-        let dir = scene.reference_dir();
-        if !dir.is_dir() {
-            return Err(Missing::Absent);
-        }
+        let (file, paths) = match (&scene.sidecar, scene.replicas.as_slice()) {
+            (None, []) => return Err(Missing::Absent),
+            (Some(file), paths) if !paths.is_empty() => (file, paths),
+            _ => {
+                return Err(Missing::Broken(
+                    "the playlist lists replicas without a sidecar, or a sidecar alone".into(),
+                ));
+            }
+        };
         let broken = Missing::Broken;
-        let file = dir.join("sidecar.json");
-        let text = std::fs::read_to_string(&file)
+        let text = std::fs::read_to_string(file)
             .map_err(|e| broken(format!("{}: {e}", file.display())))?;
         let sidecar: Sidecar =
             serde_json::from_str(&text).map_err(|e| broken(format!("{}: {e}", file.display())))?;
-        let mut replicas = Vec::new();
-        loop {
-            let path = dir.join(format!("{}.exr", replicas.len()));
-            if !path.exists() {
-                break;
-            }
-            replicas.push(Image::read_exr(&path).map_err(broken)?);
-        }
+        let replicas = paths
+            .iter()
+            .map(|p| Image::read_exr(p))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(broken)?;
         let extent = scene.header.extent;
         // The mean's noise comes from two equal halves, the even replicas and the odd.
         if replicas.len() < 2 || replicas.len() % 2 != 0 {
             return Err(broken(format!(
-                "{} has {} replicas; its noise needs an even count, two at least",
-                dir.display(),
-                replicas.len()
+                "the playlist lists {} replicas with {}; the noise needs an even count, two at \
+                 least",
+                replicas.len(),
+                file.display()
             )));
         }
         if sidecar.seeds.len() != replicas.len() {
@@ -72,7 +74,7 @@ impl Reference {
         for (i, r) in replicas.iter().enumerate() {
             if r.size != extent {
                 return Err(broken(format!(
-                    "replica {i} is {:?}, the manifest's extent {extent:?}",
+                    "replica {i} is {:?}, the header's extent {extent:?}",
                     r.size
                 )));
             }
