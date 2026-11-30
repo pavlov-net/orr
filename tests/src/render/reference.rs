@@ -53,9 +53,10 @@ impl Reference {
         // The mean's noise comes from two equal halves, the even replicas and the odd.
         if replicas.len() < 2 || replicas.len() % 2 != 0 {
             return Err(broken(format!(
-                "{} lists {} replicas; the noise needs an even count, two at least",
-                file.display(),
-                replicas.len()
+                "the playlist lists {} replicas with {}; the noise needs an even count, two at \
+                 least",
+                replicas.len(),
+                file.display()
             )));
         }
         if sidecar.seeds.len() != replicas.len() {

@@ -106,7 +106,10 @@ impl Playlist {
         for e in &playlist.scenes {
             // A name is a path under target/render, which the run clears.
             if !inside(&e.name) {
-                return Err(fail(&format_args!("names a scene {:?}", e.name)));
+                return Err(fail(&format_args!(
+                    "names a scene {:?}, which isn't a relative path that stays in its directory",
+                    e.name
+                )));
             }
             if !names.insert(&e.name) {
                 return Err(fail(&format_args!("names scene {} twice", e.name)));
