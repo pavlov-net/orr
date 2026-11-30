@@ -29,7 +29,7 @@ half = { workspace = true, features = ["bytemuck"] }
 rustc-hash.workspace = true
 thiserror.workspace = true
 image = { workspace = true, features = ["png", "exr"], optional = true }
-nv-flip = { version = "0.1.2", optional = true }
+nv-flip = { workspace = true, optional = true }
 log.workspace = true
 
 [build-dependencies]

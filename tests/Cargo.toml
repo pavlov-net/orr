@@ -12,8 +12,15 @@ publish = false
 [lib]
 test = false
 
+[dev-dependencies]
+nv-flip.workspace = true
+
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }
+
+[[test]]
+name = "render_check"
+path = "render/check.rs"
 
 [lints]
 workspace = true
