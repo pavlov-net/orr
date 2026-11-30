@@ -1,6 +1,6 @@
 //! The render area's scenes on the GPU: each rendered by orr twice in reference mode and twice in
 //! real time without reconstruction, then gated against its oracle and, in real time, against
-//! orr's own reference mean. Each scene's record and mean images go to `target/render/<scene>/`,
+//! orr's own reference mean. Each scene's record and mean images go to `target/render/<path>.run/`,
 //! and the run's timings to `target/render/run.json`.
 //!
 //! `cargo run -p xtask -- test render -- [FILTER...] [--complete]`: a filter picks scenes by id,
