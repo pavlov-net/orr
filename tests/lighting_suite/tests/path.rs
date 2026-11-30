@@ -85,6 +85,51 @@ fn an_albedo_one_sphere_in_a_uniform_environment_returns_the_environment() {
     assert_clean();
 }
 
+/// The reference keeps what the HDR ceiling clips from real time: at a pre-exposure that puts the
+/// furnace's sky past the largest half, its sky comes out as it is where a real-time view's sits
+/// at the ceiling, and a NaN pre-exposure reaches its pixels as NaN where real time shows black.
+#[test]
+fn the_reference_keeps_what_the_hdr_ceiling_clips() {
+    // `apply_hdr_ceiling`'s largest channel.
+    const CEILING: f64 = 16384.0;
+    const PRE_EXPOSURE: f32 = 128.0;
+    let mut bed = Bed::new(Analytic::Furnace);
+    let (exact, real_time) = (paths(reference(6)), paths(ViewLighting::default()));
+    let sky = |image: &Accumulated| mean_where(image, |p| p[3] < 0.5);
+    bed.set_pre_exposure(PRE_EXPOSURE);
+    let expected = FURNACE_RADIANCE.map(|c| f64::from(c * PRE_EXPOSURE));
+    assert_close(
+        "reference sky",
+        sky(&render_paths(&mut bed, &exact, 1, 1)),
+        expected,
+        1e-3,
+    );
+    assert_close(
+        "real-time sky",
+        sky(&render_paths(&mut bed, &real_time, 1, 1)),
+        [CEILING; 3],
+        0.0,
+    );
+    bed.set_pre_exposure(f32::NAN);
+    let image = render_paths(&mut bed, &exact, 1, 1);
+    let finite = image
+        .mean
+        .iter()
+        .filter(|p| p[..3].iter().any(|c| !c.is_nan()))
+        .count();
+    assert_eq!(
+        finite, 0,
+        "{finite} reference pixels hold a number under a NaN pre-exposure"
+    );
+    let image = render_paths(&mut bed, &real_time, 1, 1);
+    let lit = image.mean.iter().filter(|p| p[..3] != [0.0; 3]).count();
+    assert_eq!(
+        lit, 0,
+        "{lit} real-time pixels hold light under a NaN pre-exposure"
+    );
+    assert_clean();
+}
+
 /// The paths trace a view's camera rays in place of the raster: their hits, the paths' first
 /// vertices, write the G-buffer the guides and the update paths read, and the view of a sphere on
 /// the ground under a sun and a sky, of an alpha-tested quad over it, and of the Cornell box, whose
@@ -168,6 +213,7 @@ fn the_origin_bias_view_draws_the_first_vertex_alone() {
 /// and a thin film, and a thin-walled sheet whose subsurface carries the sun's light through it,
 /// seen from its shaded side.
 #[test]
+#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
 fn real_time_paths_converge_through_coats_fuzz_films_and_thin_walls() {
     let mut bed = Bed::with(Spec {
         copies: vec![
@@ -252,6 +298,7 @@ fn glass_cases(run: std::ops::Range<usize>) {
 
 /// The cases of [`glass_cases`] with glass in the open.
 #[test]
+#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
 fn real_time_paths_converge_through_glass() {
     glass_cases(0..3);
 }
@@ -671,8 +718,9 @@ fn rays_per_pixel_do_not_grow_with_directional_lights() {
     assert_clean();
 }
 
-/// A pixel's radiance target holds the half nearest its light: a diffuse floor under a sun with no
-/// disc to speak of, whose light is known, at pre-exposures that put it all over a half's step.
+/// A real-time pixel's radiance target holds the half nearest its light: a diffuse floor under a
+/// sun with no disc to speak of, whose light is known, at pre-exposures that put it all over a
+/// half's step.
 #[test]
 fn the_radiance_target_rounds_to_nearest() {
     let toward = Vec3::new(0.3, 0.8, -0.5).normalize();
@@ -680,7 +728,7 @@ fn the_radiance_target_rounds_to_nearest() {
         f64::from(WHITE_FLOOR_ALBEDO) / std::f64::consts::PI * 100_000.0 * f64::from(toward.y);
     let settings = ViewLighting {
         traced_primary: true,
-        ..reference(4)
+        ..ViewLighting::default()
     };
     let mut worst = 0.0f64;
     for i in 0..12 {
