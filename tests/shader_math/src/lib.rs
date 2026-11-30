@@ -68,6 +68,8 @@ mod ffi {
         pub(crate) fn orr_owen_sobol4(index: u32, seed: u32, out: *mut f32);
         pub(crate) fn orr_sampler_next2(px: u32, py: u32, frame: u32, count: u32, out: *mut f32);
 
+        pub(crate) fn orr_upper_bound_float(cdf: *const f32, count: u32, target: f32) -> u32;
+        pub(crate) fn orr_upper_bound_uint(cdf: *const u32, count: u32, target: u32) -> u32;
         pub(crate) fn orr_sample_cosine_hemisphere(u0: f32, u1: f32, out: *mut f32);
         pub(crate) fn orr_cosine_hemisphere_pdf(cos_theta: f32) -> f32;
         pub(crate) fn orr_sample_uniform_hemisphere(u0: f32, u1: f32, out: *mut f32);
@@ -304,6 +306,24 @@ pub fn sampler_next2(pixel: [u32; 2], frame: u32, count: usize) -> Vec<[f32; 2]>
         out.as_mut_ptr().cast()
     ));
     out
+}
+
+pub fn upper_bound_float(cdf: &[f32], target: f32) -> u32 {
+    assert!(!cdf.is_empty());
+    call!(ffi::orr_upper_bound_float(
+        cdf.as_ptr(),
+        cdf.len().try_into().unwrap(),
+        target
+    ))
+}
+
+pub fn upper_bound_uint(cdf: &[u32], target: u32) -> u32 {
+    assert!(!cdf.is_empty());
+    call!(ffi::orr_upper_bound_uint(
+        cdf.as_ptr(),
+        cdf.len().try_into().unwrap(),
+        target
+    ))
 }
 
 pub fn sample_cosine_hemisphere(u: [f32; 2]) -> V3 {
