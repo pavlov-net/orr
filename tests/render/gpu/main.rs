@@ -337,13 +337,7 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
     // Reference mode against the oracle, whose own noise adds where it is measured.
     let oracle = match h.oracle {
-        Oracle::Furnace(radiance) => {
-            let truth = Image::constant(h.extent, [radiance as f32; 3]);
-            match unusable(&truth) {
-                Some(why) => Err(Verdict::Fail(format!("the furnace radiance {why}"))),
-                None => Ok((truth, None)),
-            }
-        }
+        Oracle::Furnace(radiance) => Ok((Image::constant(h.extent, [radiance as f32; 3]), None)),
         Oracle::Karma => karma(scene, &regions),
     };
     let (reference_measured, reference_verdict) = match oracle {
@@ -357,10 +351,9 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
 
     // Real time against orr's reference mean, whose noise adds to its own.
     let (real_time_measured, real_time_verdict) = match &rendered.real_time {
-        Ok(_) if let Some(why) = unusable(&orr_mean) => (
-            None,
-            Verdict::NotAssessed(format!("reference mode's mean {why}")),
-        ),
+        Ok(_) if let Some(why) = unusable(&orr_mean) => {
+            (None, Verdict::Fail(format!("reference mode's mean {why}")))
+        }
         Ok(runs) => {
             let plain: Vec<Region> = regions
                 .iter()
