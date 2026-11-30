@@ -331,13 +331,12 @@ fn a_model_mixing_classes_traces_each_cluster_by_its_class() {
     assert_clean();
 }
 
-/// Opaque geometry that rays trace and no raster draws, between the eye and the tinted slab,
-/// leaves the slab as the camera sees it: the camera ray of a layered tile looks for layers alone,
-/// since the G-buffer holds the opaque surface the camera sees. A black sphere is a model of
-/// opaque geometry alone; the mixed slab's emitter, with its own slab off to the side, is opaque
-/// geometry of a model that mixes classes, which the search goes on past. Real time, whose paths
-/// start on the layers the guides find: the reference traces its own camera rays, which meet what
-/// rays trace.
+/// In real time, opaque geometry that rays trace and no raster draws, between the eye and the
+/// tinted slab, leaves the slab as the camera sees it: the camera ray of a layered tile looks for
+/// layers alone, since the G-buffer holds the opaque surface the camera sees. A black sphere is a
+/// model of opaque geometry alone; the mixed slab's emitter, with its own slab off to the side, is
+/// opaque geometry of a model that mixes classes, which the search goes on past. The reference
+/// runs no such search: it traces its own camera rays, which meet what rays trace.
 #[test]
 fn traced_opaque_geometry_before_the_gbuffer_surface_hides_no_layer() {
     let (f, t) = (fresnel(1.5, 1.0), 0.5);
