@@ -39,16 +39,19 @@ pub struct Thresholds {
     pub region_tolerance: f64,
 }
 
-/// orr's reference mode against the oracle.
+/// orr's reference mode against the oracle: about three times the largest error of the scenes
+/// that render correctly, which keeps a quick run's noise under half of each.
 pub const REFERENCE: Thresholds = Thresholds {
-    flip_p99: 0.1,
-    region_tolerance: 0.02,
+    flip_p99: 0.05,
+    region_tolerance: 0.01,
 };
 
-/// orr in real time against the same run's reference mode.
+/// orr in real time against the same run's reference mode: about five times the largest error
+/// of the scenes that render correctly, since real time approximates in ways those scenes
+/// don't reach, such as its shorter paths ending in the world cache.
 pub const REAL_TIME: Thresholds = Thresholds {
-    flip_p99: 0.3,
-    region_tolerance: 0.1,
+    flip_p99: 0.15,
+    region_tolerance: 0.05,
 };
 
 /// A region the gates compare.
