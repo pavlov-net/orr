@@ -1303,7 +1303,7 @@ fn layer_tiles_trace_what_every_tile_traces() {
         let marks = readback::<u32>(TILES + 1, "layer tiles");
         let mut bed = Bed::with(spec.clone());
         let mut spare = SpareView::new();
-        let (a, b) = (Capture::new(bed.view()), Capture::new(&spare.view));
+        let (mut a, mut b) = (Capture::new(), Capture::new());
         let done = Stages::COMPUTE | Stages::RAY | Stages::TRANSFER;
         bed.accumulate(1, 1, &mut |list, f| {
             list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
@@ -1313,7 +1313,7 @@ fn layer_tiles_trace_what_every_tile_traces() {
                 4 * (TILES + 1),
             );
             tiled.record(list, f);
-            every.record_on(list, f, &mut spare.view);
+            every.record_on(list, f, &mut spare);
             list.barrier(done, Stages::COMPUTE | Stages::TRANSFER, Hazards::empty());
             a.record(list, f.target);
             b.record(list, &spare.view);
@@ -1340,7 +1340,8 @@ fn layer_tiles_trace_what_every_tile_traces() {
             let traced = (-1..=1).any(|dy| (-1..=1).any(|dx| beside(x, y, dx, dy)));
             if traced { 0 } else { BUILD_STEPS }
         };
-        let steps = || a.radiance().iter().zip(b.radiance()).map(apart);
+        let (ra, rb) = (a.radiance(), b.radiance());
+        let steps = || ra.iter().zip(&rb).map(apart);
         let differ = steps()
             .enumerate()
             .filter(|&(pixel, s)| s > allowed(pixel))

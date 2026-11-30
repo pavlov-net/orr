@@ -2,13 +2,11 @@
 //! into an equal-area octahedral map, then reduced to its mean and an importance pyramid for
 //! sampling.
 
-use bytemuck::{Pod, Zeroable};
+use orr_scene::SceneRoot;
 use orr_scene::orr_gpu::{
-    Allocation, CommandList, ComputePipeline, DEFAULT_ENVIRONMENT, Device, Format, GpuPtr, Hazards,
-    MemoryKind, SamplerIndex, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureUsage, ViewDesc,
+    Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, MemoryKind, Stages,
+    StorageImageIndex, Texture, TextureDesc, TextureMemory, TextureUsage, ViewDesc,
 };
-use orr_scene::{AffineRows, EnvironmentData, SceneRoot};
 
 use crate::scene::Roots;
 use crate::shaders::environment::{bake, pyramid};
@@ -25,25 +23,9 @@ const PYRAMID_ROOTS: usize = LEVELS as usize + 1;
 /// Floats in the importance pyramid: every level from `ENVIRONMENT_SIZE`^2 down to 1.
 const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 - 1) / 3;
 
-/// Data of the default environment, a cooked equal-area octahedral HDR map: what
-/// `SceneWriter::set_environment` points at when nothing else is linked.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Debug, Pod, Zeroable)]
-pub struct EnvironmentMapGpu {
-    pub map: TextureIndex,
-    pub sampler: SamplerIndex,
-    /// Scales the map's texels to nits.
-    pub intensity: f32,
-    /// The cooked map's `TextureHeader::primaries`; texels convert to Rec.2020 at sampling.
-    pub primaries: u32,
-    /// Rotates world directions into map space, rows `[R | 0]`.
-    pub from_world: AffineRows,
-}
-
-impl EnvironmentData for EnvironmentMapGpu {
-    const TYPE: &'static str = DEFAULT_ENVIRONMENT;
-    const NULL_SAFE: bool = true;
-}
+/// Data of the default environment, one dome's record: what `SceneWriter::set_environment`
+/// points at when nothing else is linked. The scene's own domes add to it.
+pub type EnvironmentMapGpu = orr_scene::DomeGpu;
 
 pub(crate) struct EnvironmentBake {
     device: Device,

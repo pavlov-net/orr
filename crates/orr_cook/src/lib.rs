@@ -5,14 +5,16 @@
 //!
 //! A scene source `N` names its entries as [`orr_pack::names`] builds them: its whole-scene
 //! model is `N`, and every other entry stands under a kind, `N/model/...`, `N/material/...`,
-//! `N/texture/...`, `N/neural/...` or `N/instances...`. A model `M` (`N`, or `N/model/<name>`)
-//! has its mesh `M/mesh`, cage `M/subd`, skeleton `M/skeleton` and clips `M/clip/<clip>`. A name
-//! from the source (a node or prim name, a prim path, a clip name) is one component, with `%`
-//! written `%25` and `/` written `%2F`, and a model or material derived from another is its
-//! name followed by literals, so no two entries meet whatever the source's names are.
+//! `N/texture/...`, `N/neural/...`, `N/instances...` or `N/environment/<k>`. A model `M` (`N`,
+//! or `N/model/<name>`) has its mesh `M/mesh`, cage `M/subd`, skeleton `M/skeleton` and clips
+//! `M/clip/<clip>`. A name from the source (a node or prim name, a prim path, a clip name) is
+//! one component, with `%` written `%25` and `/` written `%2F`, and a model or material derived
+//! from another is its name followed by literals, so no two entries meet whatever the source's
+//! names are.
 //!
 //! A glTF or USD source also emits its layout `N/layout` ([`orr_pack::layout`]): its groups
-//! and partitions, each partition with its instance sources and, from USD, its UsdLux lights.
+//! and partitions, each partition with its instance sources and, from USD, its UsdLux lights
+//! and its domes as environments, whose textures cook as environment maps `N/environment/<k>`.
 //! The part of a partition's scene no instancer places is a model of its own, `N` for the
 //! partition in no group and `N/model/partition/<p>` for partition `p`, which an identity record
 //! on the partition's instance source places at the origin, or which the layout lists as posed

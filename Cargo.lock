@@ -2885,8 +2885,7 @@ dependencies = [
 [[package]]
 name = "nv-flip"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ec3c68ac226790270de1d9d0eb5853832d82a34b62199ab2a1a4756df1a1974"
+source = "git+https://github.com/gfx-rs/nv-flip-rs?rev=4583d9cb0071849cb57de958f61ed85cd599b73b#4583d9cb0071849cb57de958f61ed85cd599b73b"
 dependencies = [
  "nv-flip-sys",
 ]
@@ -2894,8 +2893,7 @@ dependencies = [
 [[package]]
 name = "nv-flip-sys"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "932e1eed40002ba70fccac6dab3b64be3301607c3ee88bd14989c4d4e1c1c993"
+source = "git+https://github.com/gfx-rs/nv-flip-rs?rev=4583d9cb0071849cb57de958f61ed85cd599b73b#4583d9cb0071849cb57de958f61ed85cd599b73b"
 dependencies = [
  "cc",
 ]
@@ -4987,6 +4985,14 @@ name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
+
+[[package]]
+name = "tests"
+version = "0.0.1"
+dependencies = [
+ "nv-flip",
+ "orr_shaders",
+]
 
 [[package]]
 name = "textwrap"

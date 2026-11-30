@@ -1811,6 +1811,8 @@ fn render(
             camera_cut: reset,
             mip_bias: 0.0,
             texture_filter: w.texture_filter,
+            sample_index: frame,
+            seed: 0,
         })
         .unwrap();
     wait(f.end(&[]).unwrap());
@@ -2218,6 +2220,8 @@ fn a_change_of_aspect_adds_no_motion() {
                 camera_cut,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         wait(f.end(&[]).unwrap());
@@ -2636,6 +2640,8 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
                         camera_cut: true,
                         mip_bias: 0.0,
                         texture_filter: TextureFilter::Hardware,
+                        sample_index: 0,
+                        seed: 0,
                     })
                     .unwrap();
                 wait(f.end(&[]).unwrap());
@@ -2773,6 +2779,8 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
                             camera_cut: true,
                             mip_bias: 0.0,
                             texture_filter: TextureFilter::Hardware,
+                            sample_index: 0,
+                            seed: 0,
                         })
                         .unwrap(),
                     );
@@ -2920,6 +2928,8 @@ fn shoot_probed(
             camera_cut: shot.reset,
             mip_bias: shot.mip_bias,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
     for &pixel in pixels {
@@ -5148,6 +5158,8 @@ fn shoot_rigs_edited(
             camera_cut: shot.reset,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
     wait(f.end(&[]).unwrap());
@@ -6181,6 +6193,8 @@ fn shoot_rigs_later(
             camera_cut: shot.reset,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
     f.end(&[]).unwrap();
@@ -7417,6 +7431,8 @@ fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
             camera_cut: false,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
     f.probe(&view, pixel).unwrap();
@@ -9092,6 +9108,8 @@ fn shoot_later_with(
             camera_cut: shot.reset,
             mip_bias: shot.mip_bias,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
     f.end(&[]).unwrap();
@@ -12131,6 +12149,8 @@ fn shoot_dirty(
             camera_cut: shot.reset,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
     wait(f.end(&[]).unwrap());

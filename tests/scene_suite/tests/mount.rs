@@ -2970,6 +2970,8 @@ fn mirror_feedback(
                 camera_cut: false,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         root.as_mut_slice().unwrap()[0] = trace::Root {
@@ -3164,6 +3166,8 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
             camera_cut: false,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
         orr_scene::testing::wait(f.end(&[]).unwrap());
@@ -3256,6 +3260,8 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
                 camera_cut: false,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         f.probe(&view, [256, 256]).unwrap();
@@ -6084,6 +6090,8 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
                 camera_cut: true,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         orr_scene::testing::wait(f.end(&[]).unwrap());
@@ -6261,16 +6269,110 @@ fn with_neural_textures_off_textures_sample_their_bc_entries() {
     assert_clean();
 }
 
+/// A dome whose map is a mount's texture goes with the mount, as a decal of its material does,
+/// while one of another mount's texture stays, and the scene holds no dome from the frame its
+/// last one is removed.
+#[test]
+fn a_mount_going_takes_the_domes_of_its_textures() {
+    use orr_scene::{Dome, DomeGpu, DomeId, SceneFeatures};
+
+    let _serial = serial();
+    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let _workers = Workers::start(&scenes, 2);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let [m, kept] = [0; 2].map(|_| scenes.mount(PackSource::Memory(Arc::clone(pack()))));
+    ready(&mut scenes, m);
+    ready(&mut scenes, kept);
+    let id = AssetId::from_name(ALBEDO);
+    let [going, staying] = [m, kept].map(|m| scenes.texture(m, id).unwrap());
+    assert_ne!(going, staying, "each mount its own texture");
+    let dome = |map, primaries| Dome {
+        map,
+        primaries,
+        rotation: Quat::IDENTITY,
+        color: Vec3::ONE,
+    };
+    let primaries = |m| {
+        let p = scenes.texture_primaries(m, id).unwrap();
+        p.expect("the albedo holds color").id()
+    };
+    let (going_dome, staying_dome) = (dome(going, primaries(m)), dome(staying, primaries(kept)));
+    let root = frame_with(&mut scenes, s, |w| {
+        assert_eq!(w.add_dome(&going_dome), DomeId(0));
+        assert_eq!(w.add_dome(&staying_dome), DomeId(1));
+        assert_eq!(w.add_dome(&dome(TextureIndex::NONE, 0)), DomeId(2));
+    });
+    let gpu = Gpu(device());
+    let maps = |gpu: &Gpu<'_>| -> Vec<TextureIndex> {
+        let r: SceneRoot = gpu.value(root);
+        let domes: Vec<DomeGpu> = gpu.values(r.domes, r.dome_count);
+        domes.iter().map(|d| d.map).collect()
+    };
+    assert_eq!(maps(&gpu), [going, staying, TextureIndex::NONE]);
+
+    scenes.unmount(m);
+    frame_with(&mut scenes, s, |_| {});
+    assert_eq!(
+        maps(&gpu),
+        [staying, TextureIndex::NONE],
+        "the going mount's dome is gone"
+    );
+    frame_with(&mut scenes, s, |w| {
+        // The emptied dome's id stays its holder's: the scene hands out the next, and the
+        // holder removes it.
+        let next = w.add_dome(&dome(TextureIndex::NONE, 0));
+        assert_eq!(next, DomeId(3));
+        w.remove_dome(next).unwrap();
+        w.remove_dome(DomeId(0)).unwrap();
+        w.remove_dome(DomeId(2)).unwrap();
+    });
+    assert_eq!(maps(&gpu), [staying]);
+
+    // Whether a frame says the scene may hold a dome.
+    let held = |f: &orr_scene::Frame<'_>| {
+        let features = f.scene_features(s).unwrap();
+        features.contains(SceneFeatures::DOMES)
+    };
+    fn begin<'a>(scenes: &'a mut Scenes, listed: &[SceneId]) -> orr_scene::Frame<'a> {
+        let desc = FrameDesc {
+            time: FrameTime::default(),
+            scenes: listed,
+            low_latency: None,
+        };
+        scenes.begin_frame(&desc).unwrap()
+    }
+    // The kept mount's dome alone holds the feature, and the frame that removes it says the
+    // scene holds none before it updates.
+    let mut f = begin(&mut scenes, &[s]);
+    assert!(held(&f), "the kept mount's dome");
+    f.scene(s).unwrap().remove_dome(DomeId(1)).unwrap();
+    assert!(!held(&f), "no dome left");
+    f.update_scenes(&mut |_| {}).unwrap();
+    let point = f.end(&[]).unwrap();
+    let render = device().queue(QueueKind::Render).unwrap();
+    render.wait(point, Duration::from_secs(10)).unwrap();
+    assert_eq!(maps(&gpu), []);
+    let mut f = begin(&mut scenes, &[s]);
+    assert!(!held(&f), "no dome a frame on");
+    f.update_scenes(&mut |_| {}).unwrap();
+    assert!(!held(&f), "no dome once it has updated");
+    let point = f.end(&[]).unwrap();
+    render.wait(point, Duration::from_secs(10)).unwrap();
+    assert_clean();
+}
+
 /// A cooked layout's partitions place and remove their pages' copies one call each, and a
-/// layout of another mount places its lights and a decal whose material is the first mount's
-/// under ids the scene hands out after the consumer's. That mount going empties them, their ids
-/// held until the partition is removed; the first mount going empties the consumer's decal of
-/// its material.
+/// layout of another mount places its lights, its domes and a decal whose material is the first
+/// mount's under ids the scene hands out after the consumer's. That mount going empties them,
+/// their ids held until the partition is removed; the first mount going empties the consumer's
+/// decal of its material.
 #[test]
 fn partitions_place_and_remove_their_content() {
-    use orr_pack::layout::{DecalSource, LayoutInfo, LightSource, Partition};
+    use orr_pack::layout::{DecalSource, EnvironmentSource, LayoutInfo, LightSource, Partition};
     use orr_pack::names::{self, MaterialBase, MaterialName};
-    use orr_scene::{Decal, DecalChannels, DecalGpu, DecalId, LightGpu, PartitionRef};
+    use orr_scene::{
+        Decal, DecalChannels, DecalGpu, DecalId, Dome, DomeGpu, DomeId, LightGpu, PartitionRef,
+    };
 
     let _serial = serial();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("partitions");
@@ -6359,11 +6461,17 @@ def Scope "Night" (
         depth_fade: 0.0,
         order: 0,
     };
+    let sky = |color| EnvironmentSource {
+        texture: None,
+        rotation: Quat::IDENTITY,
+        color,
+    };
     let lit = LayoutInfo {
         groups: Vec::new(),
         partitions: vec![Partition {
             lights: vec![sphere, rect],
             decals: vec![decal],
+            environments: vec![sky(Vec3::new(2.0, 3.0, 4.0)), sky(Vec3::splat(5.0))],
             ..Partition::default()
         }],
     };
@@ -6423,11 +6531,18 @@ def Scope "Night" (
         depth_fade: 0.0,
         order: 0,
     };
+    let dome = Dome {
+        map: TextureIndex::NONE,
+        primaries: 0,
+        rotation: Quat::IDENTITY,
+        color: Vec3::ONE,
+    };
     let mut placed = Vec::new();
     let mut lit_id = None;
     let root = frame_with(&mut scenes, s, |w| {
         assert_eq!(w.add_light(&consumer).unwrap(), LightId(0));
         assert_eq!(w.add_decal(&painted).unwrap(), DecalId(0));
+        assert_eq!(w.add_dome(&dome), DomeId(0));
         for p in 0..layout.partitions.len() {
             placed.push(w.add_partition(&place(&layout, p)).unwrap());
         }
@@ -6446,7 +6561,9 @@ def Scope "Night" (
         let decals: [DecalGpu; 2] = gpu.values(root.decals, 2).try_into().unwrap();
         let copies = instances.iter().filter(|i| i.flags != 0).count();
         let kinds: Vec<u32> = lights.iter().take(3).map(|l| l.kind).collect();
-        (copies, kinds, decals.map(|d| d.material))
+        let domes: Vec<DomeGpu> = gpu.values(root.domes, root.dome_count);
+        let skies: Vec<[f32; 3]> = domes.iter().map(|d| d.color).collect();
+        (copies, kinds, decals.map(|d| d.material), skies)
     };
 
     // Each partition places its part of the stage once: two copies.
@@ -6458,7 +6575,7 @@ def Scope "Night" (
         );
         frame_with(&mut scenes, s, |_| {});
     }
-    let (copies, kinds, decals) = state(&gpu);
+    let (copies, kinds, decals, skies) = state(&gpu);
     assert_eq!(copies, 2);
     assert!(
         kinds.iter().all(|&k| k != 0),
@@ -6467,6 +6584,11 @@ def Scope "Night" (
     assert_eq!(
         decals, [decal_material.0; 2],
         "the consumer's decal, then the partition's, whose material is the other mount's"
+    );
+    assert_eq!(
+        skies,
+        [[1.0; 3], [2.0, 3.0, 4.0], [5.0; 3]],
+        "the consumer's dome, then the partition's two"
     );
 
     // A partition removed takes its copy with it.
@@ -6480,21 +6602,30 @@ def Scope "Night" (
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
     }
-    let (_, kinds, decals) = state(&gpu);
+    let (_, kinds, decals, skies) = state(&gpu);
     assert_eq!(kinds[1..], [0, 0]);
     assert_ne!(kinds[0], 0);
     assert_eq!(decals, [decal_material.0, 0]);
+    assert_eq!(skies, [[1.0; 3]], "the consumer's dome alone");
     frame_with(&mut scenes, s, |w| {
         let next = w.add_light(&consumer).unwrap();
         assert_eq!(next, LightId(3), "the emptied ids stay held");
         w.remove_light(next).unwrap();
+        assert_eq!(
+            w.add_dome(&dome),
+            DomeId(3),
+            "the emptied dome ids stay held"
+        );
+        w.remove_dome(DomeId(3)).unwrap();
         w.remove_partition(lit_id).unwrap();
+        assert_matches!(w.remove_dome(DomeId(1)), Err(Error::UnknownDome(DomeId(1))));
     });
 
     // Removed, the partition frees its ids once its frame has completed, lowest first.
     frame_with(&mut scenes, s, |_| {});
     frame_with(&mut scenes, s, |w| {
         assert_eq!(w.add_light(&consumer).unwrap(), LightId(1));
+        assert_eq!(w.add_dome(&dome), DomeId(1));
     });
 
     // The cooked mount going empties the consumer's decal of its material and the copy of
@@ -6503,7 +6634,7 @@ def Scope "Night" (
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
     }
-    let (copies, kinds, decals) = state(&gpu);
+    let (copies, kinds, decals, _) = state(&gpu);
     assert_eq!(copies, 0);
     assert_eq!(decals, [0, 0]);
     assert!(kinds[0] != 0 && kinds[1] != 0);

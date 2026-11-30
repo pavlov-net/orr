@@ -29,16 +29,15 @@ use std::time::{Duration, Instant};
 use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    AutoExposure, Display, DisplayRequest, Exposure, FrameDesc, FrameTime, GroupWriter, HookPass,
-    InstanceFlags, InstancesDesc, Lens, Light, LitView, LocalExposure, MeterWeights, PackSource,
-    Projection, ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings,
-    ScreenshotRequest, TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting,
-    ViewOutput, ViewTarget,
+    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, FrameDesc,
+    FrameTime, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light, LitView,
+    LocalExposure, MeterWeights, PackSource, Projection, ReferenceSettings, Renderer, RendererDesc,
+    SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, UiPass,
+    ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
-use orr_examples::average::Average;
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
@@ -57,7 +56,7 @@ const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
 /// Frames before averaging starts, while exposure settles.
-const ACCUMULATE_AFTER: u64 = 30;
+const ACCUMULATE_AFTER: u32 = 30;
 const SPONZA: &str = "sponza";
 /// The sample's `glTF` directory at a fixed commit, so the scene does not change under the run.
 const FILES_URL: &str = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/\
@@ -394,7 +393,13 @@ fn run(options: &Options) -> Option<Capture> {
         ViewLighting::default()
     };
     let capture = options.headless || options.out.is_some();
-    let mut average = Average::new(&mut renderer, gpu, desc.frames_in_flight, ACCUMULATE_AFTER);
+    let mut average = Accumulator::new(
+        gpu,
+        desc.frames_in_flight,
+        ACCUMULATE_AFTER,
+        AccumulatedImage::Mean,
+    )
+    .expect("accumulator");
     let mut overlay = Overlay::new(desc.frames_in_flight);
     let mut perf = Perf::default();
     let frames = options
@@ -514,8 +519,9 @@ fn run(options: &Options) -> Option<Capture> {
             .expect("prepare view");
         f.update_scenes(&mut |c| sky.record(c, &[]).expect("sky passes"))
             .expect("update scenes");
-        let lit = f.view_lit(&view, &lighting, false).expect("path pipelines");
-        let mut average = average.hook(&f, extent, lit);
+        let mut average = average
+            .hook(f.id(), extent, false)
+            .expect("accumulate hook");
         let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
             scene_referred: Some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),

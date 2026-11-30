@@ -29,7 +29,7 @@ use super::texture::{image_info, vk_format};
 use crate::{
     Caps, CooperativeVectorCombination, DeviceDesc, DiagnosticsReport, Error, Format, Limits,
     MemoryKind, PassResult, QueueKind, QueueRequest, TextureDesc, TextureUsage, TimelinePoint,
-    Tlas,
+    Tlas, Validation,
 };
 use orr_memory::AllocatorDesc;
 
@@ -303,8 +303,7 @@ fn c_string(chars: &[c_char]) -> String {
 impl Device {
     /// Creates the device: the first Vulkan 1.4 GPU (discrete first) with every required
     /// feature and extension. Fails naming the first missing item. The validation layer
-    /// loads only when the environment enables it (`VK_INSTANCE_LAYERS`, vkconfig), with the
-    /// settings the environment gives it, and its messages are logged and counted
+    /// loads as [`DeviceDesc::validation`] says, and its messages are logged and counted
     /// ([`Device::validation_messages`]).
     pub fn new(desc: &DeviceDesc<'_>) -> Result<Device, Error> {
         let _zone = crate::zone!("create device");
@@ -340,12 +339,7 @@ impl Device {
             // SAFETY: nothing else uses the messenger.
             unsafe { d.destroy_debug_utils_messenger(m, None) }
         });
-        let (physical, selection) = pick_device(
-            &instance,
-            desc.skip_extensions,
-            desc.queues.present,
-            desc.diagnostics,
-        )?;
+        let (physical, selection) = pick_device(&instance, desc)?;
         #[cfg(feature = "nsight-perf")]
         let (perf_library, perf_device) = perf_library
             .and_then(|l| l.device_extensions(&entry, &instance, physical, |e| selection.offers(e)))
@@ -942,25 +936,83 @@ fn create_instance(
             ext_names.push(name.as_ptr());
         }
     }
+    let full = desc.validation == Validation::Full;
+    if full {
+        require_validation_layer(entry)?;
+        ext_names.push(lye::ext::layer_settings::NAME.as_ptr());
+    }
+    let layers = if full {
+        &[VALIDATION_LAYER.as_ptr()][..]
+    } else {
+        &[]
+    };
+    let on = [vk::TRUE];
+    let settings = FULL_VALIDATION.map(|name| {
+        let mut setting = vk::LayerSettingEXT::default()
+            .layer_name(VALIDATION_LAYER)
+            .setting_name(name)
+            .ty(vk::LayerSettingTypeEXT::BOOL32);
+        // lye's `values` setter takes bytes and counts them, but the count is in values of `ty`.
+        setting.value_count = on.len() as u32;
+        setting.p_values = on.as_ptr().cast();
+        setting
+    });
+    let mut layer_settings = vk::LayerSettingsCreateInfoEXT::default().settings(&settings);
     let name = CString::new(desc.name).unwrap_or_default();
     let app = vk::ApplicationInfo::default()
         .application_name(&name)
         .engine_name(c"orr")
         .api_version(vk::API_VERSION_1_4);
     let mut messenger = messenger_info(messages);
-    let info = vk::InstanceCreateInfo::default()
+    let mut info = vk::InstanceCreateInfo::default()
         .application_info(&app)
+        .enabled_layer_names(layers)
         .enabled_extension_names(&ext_names)
         .push(&mut messenger);
+    if full {
+        info = info.push(&mut layer_settings);
+    }
     // SAFETY: valid create info; the messenger's count outlives the instance.
     unsafe { entry.create_instance(&info, None) }.map_err(Error::vk("vkCreateInstance"))
 }
 
+const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
+
+/// The layer's settings [`Validation::Full`] turns on.
+const FULL_VALIDATION: [&CStr; 2] = [c"validate_sync", c"gpuav_enable"];
+
+/// Fails unless the Khronos validation layer is installed and takes `VK_EXT_layer_settings`.
+fn require_validation_layer(entry: &lye::Entry) -> Result<(), Error> {
+    let missing = |what: &str| Error::Unsupported {
+        device: "instance".into(),
+        missing: format!("{what}, which full validation needs"),
+    };
+    // SAFETY: plain query.
+    let layers = unsafe { entry.enumerate_instance_layer_properties() }
+        .map_err(Error::vk("vkEnumerateInstanceLayerProperties"))?;
+    if !layers
+        .iter()
+        .any(|l| l.layer_name_as_c_str() == Ok(VALIDATION_LAYER))
+    {
+        return Err(missing("VK_LAYER_KHRONOS_validation"));
+    }
+    // SAFETY: plain query of a layer the loader lists.
+    let exts = unsafe { entry.enumerate_instance_extension_properties(Some(VALIDATION_LAYER)) }
+        .map_err(Error::vk("vkEnumerateInstanceExtensionProperties"))?;
+    if !exts
+        .iter()
+        .any(|e| e.extension_name_as_c_str() == Ok(lye::ext::layer_settings::NAME))
+    {
+        return Err(missing(
+            "VK_EXT_layer_settings in VK_LAYER_KHRONOS_validation",
+        ));
+    }
+    Ok(())
+}
+
 fn pick_device(
     instance: &lye::Instance,
-    skip: &[&CStr],
-    surface: bool,
-    diagnostics: Diagnostics<'_>,
+    desc: &DeviceDesc<'_>,
 ) -> Result<(vk::PhysicalDevice, Selection), Error> {
     // SAFETY: plain query.
     let mut devices = unsafe { instance.enumerate_physical_devices() }
@@ -971,7 +1023,7 @@ fn pick_device(
     devices.sort_by_key(|&p| props(p).device_type != vk::PhysicalDeviceType::DISCRETE_GPU);
     let mut first_failure = None;
     for p in devices {
-        match features::select(instance, p, skip, surface, diagnostics) {
+        match features::select(instance, p, desc) {
             Ok(selection) => return Ok((p, selection)),
             Err(missing) => {
                 first_failure.get_or_insert_with(|| {

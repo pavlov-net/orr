@@ -93,8 +93,15 @@ pub struct ViewLighting {
     pub media: MediaSettings,
     pub guides: GuideSettings,
     pub debug_view: LightingDebugView,
-    /// Accumulation reference instead of the real-time path.
+    /// Accumulation reference instead of the real-time path. Its view's radiance target is at
+    /// [`LightingView::radiance_format`]`(true)`.
     pub reference: Option<ReferenceSettings>,
+    /// The sample set the view's draws come from: renders that differ only in their seed show
+    /// independent noise of the same image, but for the scene's light tiles and other draws its
+    /// views share, which follow the scene's frame. The scene's light feedback and caustic photon weights adapt
+    /// over its frames whatever the seed, so independent runs of one scene call
+    /// [`crate::SceneLighting::reset_history`] between them.
+    pub seed: u32,
     /// Whether the path kernels are compiled for what the scene and these settings may meet,
     /// which changes no result. Each new mix of features compiles its own pipelines, for
     /// seconds on a first run; `false` runs the pipelines that hold every feature, which a run
@@ -111,6 +118,16 @@ pub struct ViewLighting {
     /// local light samplers run before the paths, so they take the surfaces the last frame's
     /// camera rays met, as far as the camera's motion finds them again, and bound no normals.
     pub traced_primary: bool,
+}
+
+impl ViewLighting {
+    /// Whether the reference traces its camera rays through a lens, each from its own point of
+    /// its pixel: a lens with no aperture is the pinhole the G-buffer was rastered through.
+    pub fn traces_lens(&self) -> bool {
+        self.reference
+            .and_then(|r| r.lens)
+            .is_some_and(|l| l.aperture_radius > 0.0)
+    }
 }
 
 impl Default for ViewLighting {
@@ -130,6 +147,7 @@ impl Default for ViewLighting {
             guides: GuideSettings::default(),
             debug_view: LightingDebugView::None,
             reference: None,
+            seed: 0,
             specialize: true,
             stage_passes: false,
             traced_primary: false,
@@ -382,13 +400,17 @@ fn photon_bounces(features: SceneFeatures) -> u32 {
 /// The reference photon map's cell offset in frame `index` of sample set `seed`, in [0, 1)^3 of
 /// a cell.
 fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
-    let mut h = index.wrapping_mul(0x9E37_79B9) ^ seed.wrapping_mul(0x85EB_CA6B);
-    [0u32; 3].map(|_| {
+    let mix = |mut h: u32| {
         h ^= h >> 16;
         h = h.wrapping_mul(0x7FEB_352D);
         h ^= h >> 15;
         h = h.wrapping_mul(0x846C_A68B);
-        h ^= h >> 16;
+        h ^ (h >> 16)
+    };
+    // Hashed before the seed joins, so nearby frames and seeds do not repeat each other's offsets.
+    let mut h = mix(index) ^ seed.wrapping_mul(0x85EB_CA6B);
+    [0u32; 3].map(|_| {
+        h = mix(h);
         (h >> 8) as f32 / (1u32 << 24) as f32
     })
 }
@@ -640,10 +662,12 @@ impl LightingView {
     /// The targets a view's arena holds for its [`LightingView`] at `extent`. With
     /// `reconstructed`, ray reconstruction's output replaces the radiance after it, later
     /// passes read lighting's depth and motion, and the view holds a depth-of-field guide and
-    /// the `extra` guides.
+    /// the `extra` guides. A view whose paths are the accumulation reference
+    /// ([`ViewLighting::reference`]) holds its radiance at [`Self::radiance_format`]`(true)`.
     pub fn requests(
         extent: [u32; 2],
         reconstructed: bool,
+        reference: bool,
         extra: ExtraGuides,
     ) -> Vec<ArenaRequest> {
         let (radiance, surface) = if reconstructed {
@@ -655,7 +679,7 @@ impl LightingView {
         let d2 = |format| TextureDesc::d2(format, extent[0], extent[1], usage);
         let guide = |name, format| ArenaRequest::texture(name, d2(format), TO_RECONSTRUCTION);
         let mut requests = vec![
-            ArenaRequest::texture(RADIANCE, d2(Format::Rgba16Float), radiance),
+            ArenaRequest::texture(RADIANCE, d2(Self::radiance_format(reference)), radiance),
             guide(DIFFUSE_ALBEDO, Format::Rgba16Float),
             guide(SPECULAR_ALBEDO, Format::Rgba16Float),
             guide(NORMAL_ROUGHNESS, Format::Rgba16Float),
@@ -806,7 +830,21 @@ impl LightingView {
         (self.local.gpu(), self.local_tiles)
     }
 
-    /// RGBA16F, pre-exposed noisy radiance; alpha is 1 where the G-buffer holds a surface.
+    /// The radiance's format: RGBA16F, which the HDR ceiling keeps every value under, or for
+    /// the accumulation reference RGBA32F, whose paths write their samples without the ceiling,
+    /// so a sample above it, an infinite one and a NaN reach the image as they are. A pinhole
+    /// reference's first vertex still takes its emission from the G-buffer, which holds it
+    /// under the ceiling.
+    pub fn radiance_format(reference: bool) -> Format {
+        if reference {
+            Format::Rgba32Float
+        } else {
+            Format::Rgba16Float
+        }
+    }
+
+    /// Pre-exposed noisy radiance at [`Self::radiance_format`]; alpha is 1 where the G-buffer
+    /// holds a surface.
     pub fn radiance(&self) -> &Texture {
         self.targets.radiance.texture()
     }
@@ -1541,7 +1579,7 @@ fn support_may(
         | MAY_LOCAL
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
-    let lens = traces_lens(lighting);
+    let lens = lighting.traces_lens();
     let froxels = !reference && fogged(linked_medium, features, lighting);
     // The scene decides the whole high word.
     (u64::from(u32::MAX) & !DECIDED)
@@ -1556,15 +1594,6 @@ fn support_may(
         | bit(!reference, MAY_CACHE)
 }
 
-/// Whether `lighting`'s reference traces its camera rays through a lens: one with no aperture
-/// is the pinhole the G-buffer was rastered through.
-fn traces_lens(lighting: &ViewLighting) -> bool {
-    lighting
-        .reference
-        .and_then(|r| r.lens)
-        .is_some_and(|l| l.aperture_radius > 0.0)
-}
-
 /// Which masked support kernels a frame of a scene that may hold `features` runs under
 /// `lighting`, with [`ViewPass::particle_lighting`] as `particle_lighting`: what a view asks for
 /// ahead and what its frame's records take. The layer guides run where a tile can be listed:
@@ -1576,7 +1605,7 @@ fn support_runs(
     particle_lighting: bool,
     lighting: &ViewLighting,
 ) -> Runs {
-    let lens = traces_lens(lighting);
+    let lens = lighting.traces_lens();
     let readers = readers(
         masked.linked_medium(),
         features,
@@ -1624,7 +1653,7 @@ fn predict(
     }
     let features = needs.features;
     let reference = lighting.reference.is_some();
-    let lens = traces_lens(lighting);
+    let lens = lighting.traces_lens();
     let froxels = !reference && fogged(linked_medium, features, lighting);
     let state = state_may(features, lighting);
     let shared = scene_may(features)
@@ -1649,6 +1678,46 @@ fn predict(
         update: shared | (state & MAY_INTERIORS) | MAY_CACHE,
         photons: shared | (state & !MAY_WALK) | bit(reference, MAY_REFERENCE),
     }
+}
+
+/// [`Paths::wanted`] for kernels that link a medium where `linked_medium`.
+fn wanted(
+    linked_medium: bool,
+    scene: &SceneLighting,
+    needs: PathNeeds,
+    lighting: &ViewLighting,
+) -> Vec<u64> {
+    let may = predict(linked_medium, scene, needs, lighting);
+    let mut wanted = may.view | MAY_VIEW;
+    if needs.dof_background {
+        wanted |= may.background | MAY_BACKGROUND;
+    }
+    if lighting.reference.is_none() {
+        wanted |= may.update | MAY_UPDATE;
+    }
+    let mut sets = vec![wanted];
+    if gathers_caustics(scene, needs.features, lighting) {
+        sets.push(may.photons | MAY_PHOTON);
+    }
+    sets
+}
+
+/// What the path pipelines of a frame of `kernels` with `needs` under `lighting` with
+/// [`ViewLighting::specialize`] set, whatever `lighting` says, are asked to hold:
+/// [`PathsRan::asked`] of such a frame. It compiles nothing and needs no compiled kernels.
+pub fn path_mask(
+    kernels: &KernelSet,
+    scene: &SceneLighting,
+    needs: PathNeeds,
+    lighting: &ViewLighting,
+) -> u64 {
+    let lighting = ViewLighting {
+        specialize: true,
+        ..*lighting
+    };
+    wanted(links_medium(kernels), scene, needs, &lighting)
+        .into_iter()
+        .fold(0, |all, may| all | may)
 }
 
 /// The parts beside their hot words the slots of the pipeline's paths that may meet `may` hold:
@@ -1709,19 +1778,7 @@ impl Paths {
     /// set of hit groups; where the paths gather caustic photons a second runs the photons, whose
     /// stages hold nothing of a view's paths.
     fn wanted(&self, scene: &SceneLighting, needs: PathNeeds, lighting: &ViewLighting) -> Vec<u64> {
-        let may = predict(self.linked_medium, scene, needs, lighting);
-        let mut wanted = may.view | MAY_VIEW;
-        if needs.dof_background {
-            wanted |= may.background | MAY_BACKGROUND;
-        }
-        if lighting.reference.is_none() {
-            wanted |= may.update | MAY_UPDATE;
-        }
-        let mut sets = vec![wanted];
-        if gathers_caustics(scene, needs.features, lighting) {
-            sets.push(may.photons | MAY_PHOTON);
-        }
-        sets
+        wanted(self.linked_medium, scene, needs, lighting)
     }
 
     /// Asks for the pipelines a view's frame with `needs` takes under `lighting`, and says whether
@@ -2109,12 +2166,17 @@ impl LightingKernels {
         if lighting.max_bounces > MAX_BOUNCES {
             return Err(Error::Settings("max_bounces must be at most MAX_BOUNCES"));
         }
+        let reference = lighting.reference.is_some();
+        if view.radiance().desc().format != LightingView::radiance_format(reference) {
+            return Err(Error::Settings(
+                "the view's radiance target is not at the radiance format of its settings",
+            ));
+        }
         let (roulette_depth, lens) = match lighting.reference {
             Some(r) => (REFERENCE_ROULETTE_DEPTH, r.lens),
             None => (ROULETTE_DEPTH, None),
         };
         let mode = path_mode(lighting);
-        let reference = lighting.reference.is_some();
         let first = !reference && scene.first_view(pass.frame);
         let block = scene.world_cache_settings().update_block * if first { 1 } else { 2 };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
@@ -2136,9 +2198,13 @@ impl LightingKernels {
                     share: local_share,
                     reset: u32::from(view.history_reset),
                     frame: pass.sample_index,
+                    seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
                     traced: u32::from(lighting.traced_primary),
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
                 },
             );
             let [w, h] = view.local_tiles;
@@ -2576,7 +2642,7 @@ impl LightingKernels {
         };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let mut tile_flags = 0;
-        if lighting.camera_medium.is_some() || traces_lens(lighting) {
+        if lighting.camera_medium.is_some() || lighting.traces_lens() {
             tile_flags |= LAYER_TILES_EVERYWHERE;
         }
         let tiles_root = view.layer_tile_roots.write(

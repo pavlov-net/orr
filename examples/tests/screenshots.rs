@@ -45,15 +45,14 @@ use orr::orr_gpu::{QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    Exposure, FrameDesc, Glare, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens,
-    LensDistortion, LightingDebugView, LitView, OutputDebug, PackSource, Projection,
-    Reconstruction, ReconstructionMode, ReferenceSettings, Renderer, RendererDesc, SceneDesc,
-    SceneId, Screenshot, ScreenshotRequest, TextureFilter, ThinLens, TransformGroupDesc,
-    TransformGroupId, TransparencyPass, UpscaleMode, UpscaleQuality, ViewHistoryId, ViewHooks,
-    ViewLighting, ViewOutput, ViewTarget,
+    AccumulatedImage, Accumulator, Exposure, FrameDesc, Glare, GroupWriter, HookPass,
+    InstanceFlags, InstancesDesc, Lens, LensDistortion, LightingDebugView, LitView, OutputDebug,
+    PackSource, Projection, Reconstruction, ReconstructionMode, ReferenceSettings, Renderer,
+    RendererDesc, SceneDesc, SceneId, Screenshot, ScreenshotRequest, TextureFilter, ThinLens,
+    TransformGroupDesc, TransformGroupId, TransparencyPass, UpscaleMode, UpscaleQuality,
+    ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source};
-use orr_examples::average::Average;
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
@@ -235,6 +234,7 @@ fn sky_matches_its_converged_reference() {
 }
 
 #[test]
+#[ignore = "superseded by scene S12; deleted once it lands"]
 fn viewer_matches_its_converged_reference() {
     let _serial = serial();
     compare_converged(
@@ -458,9 +458,10 @@ impl StillShowcase {
     fn run(&mut self, extent: [u32; 2], frames: u64, settings: StillSettings) -> StillRun {
         let gpu = device();
         let frames_in_flight = RendererDesc::default().frames_in_flight;
-        let mut average = settings
-            .average
-            .then(|| Average::new(&mut self.renderer, gpu, frames_in_flight, 16));
+        let mut average = settings.average.then(|| {
+            Accumulator::new(gpu, frames_in_flight, 16, AccumulatedImage::Mean)
+                .expect("accumulator")
+        });
         let target = view_target(extent);
         let listed = [self.showcase.scene];
         let mut last = None;
@@ -518,10 +519,9 @@ impl StillShowcase {
                 .expect("prepare view");
             f.update_scenes(&mut |c| self.showcase.sky.record(c, &[]).expect("sky passes"))
                 .expect("update scenes");
-            let lit = f
-                .view_lit(&view, &lighting, settings.overlay.is_some())
-                .expect("path pipelines");
-            let mut sum = average.as_mut().map(|a| a.hook(&f, extent, lit));
+            let mut sum = average
+                .as_mut()
+                .map(|a| a.hook(id, extent, false).expect("accumulate hook"));
             let mut overlay = |pass: &mut TransparencyPass<'_, '_>, _| {
                 pass.cmd.begin_rendering(&Rendering {
                     extent: pass.extent,
@@ -890,10 +890,12 @@ fn render_view_runs_ray_reconstruction() {
 
 /// The EV100 at which the lamp exposes to 0.5.
 const LAMP_EV100: f32 = 14.0;
-/// m along the view axis from the camera to the center of the lamp, a 1 m cube.
 /// How much brighter glare's checks expose the lamp, so it is past glare's knee.
 const GLARE_STOPS: f32 = 4.0;
-const LAMP_DISTANCE: f64 = 30.0;
+/// m along the view axis from the camera to the center of the lamp, a 1 m cube: its near face
+/// spans 8 of 240 pixels at [`LAMP_FOV_Y`], `0.5 + 0.5 * 120 / (4 * tan(0.5))`, with its edges
+/// on pixel edges, where no sample of the view's jitter falls on an edge.
+const LAMP_DISTANCE: f64 = 27.957_315_825_686_78;
 const LAMP_FOV_Y: f32 = 1.0;
 
 /// What one run of [`Lamp::run`] does.

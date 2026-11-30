@@ -40,7 +40,7 @@ use orr_pack::{
 use crate::assembly::{self, Assembly};
 use crate::cache::Cache;
 use crate::decoded::Decoded;
-use crate::import::{Placed, PlacedModel, Scene};
+use crate::import::{Placed, PlacedModel, Scene, SceneDome};
 use crate::instances::{self, Catalog, ModelFacts, PageFrame};
 use crate::key::{self, Key};
 use crate::mesh::maps::{
@@ -59,6 +59,7 @@ use crate::report::{
 use crate::shading_model;
 use crate::state::{self, Input, Memo, Record, RecordUnit};
 use crate::subd::{self, CageData, CageInput, SubdSettings};
+use crate::texture::color::ImageColor;
 use crate::texture::material::{
     ImageData, ImageFile, ImageReads, ImageRules, Packer, TextureJob, TextureRules, image_facts,
     settle_tiles, stand_in,
@@ -222,6 +223,8 @@ enum Work<'m> {
     Texture(Box<TextureJob>, Arc<Vec<ImageFile>>),
     Neural(NeuralJob, Arc<Vec<ImageFile>>),
     TextureFile(PathBuf, Hash32, TextureSettings),
+    /// A scene's environment map: of its image `.0` among `.2`, read as `.1` says.
+    Environment(usize, ImageColor, Arc<Vec<ImageFile>>, TextureSettings),
     /// The cage, its section materials and its settings.
     Subd(Arc<CageData>, Vec<Material>, SubdSettings),
     /// A model of the mesh and subdivision cage units in `deps`, these materials and this
@@ -2206,7 +2209,28 @@ fn plan_scene(
         }
     };
     let sets = used.clone();
-    let used: Vec<usize> = used.into_iter().flat_map(read_as).collect();
+    let mut used: Vec<usize> = used.into_iter().flat_map(read_as).collect();
+    // Each dome's image cooks once for each way a dome reads it, as an environment map.
+    let mut domes: Vec<(usize, ImageColor)> = Vec::new();
+    for d in src.partitions.iter().flat_map(|p| &p.domes) {
+        if let Some(image) = d.image
+            && !domes.contains(&image)
+        {
+            domes.push(image);
+        }
+    }
+    if let Some(&(i, _)) = domes.iter().find(|d| images[d.0].tiles().is_some()) {
+        return Err(Error::Import {
+            asset: name.into(),
+            message: format!(
+                "dome texture {}: a texture of tiles is not an environment map",
+                images[i].name
+            ),
+        });
+    }
+    used.extend(domes.iter().map(|d| d.0));
+    used.sort_unstable();
+    used.dedup();
     let colors: HashSet<usize> = src
         .materials
         .iter()
@@ -2295,6 +2319,43 @@ fn plan_scene(
             });
         }
     }
+    // A dome's texture holds all its light: no region of it moves into a light of its own.
+    let environment = TextureSettings {
+        usage: crate::Usage::Environment {
+            light_threshold: None,
+            max_lights: 0,
+        },
+        ..TextureSettings::default()
+    };
+    // A material may read a dome's image too, and fall back where it can't be read.
+    if let Some(&(i, _)) = domes.iter().find(|d| !facts.contains_key(&d.0)) {
+        let image = &src.images[i];
+        let why = unread.get(&i).map_or("it does not read", String::as_str);
+        return Err(Error::Import {
+            asset: name.into(),
+            message: format!("dome texture {}: {why}", image.name),
+        });
+    }
+    let dome_units: Vec<(String, Hash32, u64)> = domes
+        .iter()
+        .enumerate()
+        .map(|(k, &(i, color))| {
+            let unit = names::environment(name, k);
+            let f = &facts[&i];
+            let key = Key::new(Class::Texture, &unit)
+                .str(&texture::encoders(quality))
+                .debug(&environment)
+                .debug(&color)
+                .hash(f.hash())
+                .finish();
+            let [w, h] = f.size();
+            let texels = u64::from(w) * u64::from(h);
+            let len = src.images[i].len();
+            let working_set =
+                texture::environment_working_set(len, Some(texels), environment.max_size);
+            (unit, key, working_set)
+        })
+        .collect();
     let mut packer = Packer::new(name, &src.images, &facts, rules, quality);
     // Per material: its id, key and cooked parameters.
     let mut materials = Vec::new();
@@ -2498,6 +2559,7 @@ fn plan_scene(
             posed,
             lights: part.lights,
             cameras: part.cameras,
+            environments: environments_of(name, &part.domes, &domes),
             ..layout::Partition::default()
         });
     }
@@ -2509,6 +2571,11 @@ fn plan_scene(
         units.push(layout_unit(names::layout(name), &info));
     }
     let images = Arc::new(src.images);
+    for ((unit, key, working_set), &(i, color)) in dome_units.into_iter().zip(&domes) {
+        let work = Work::Environment(i, color, Arc::clone(&images), environment.clone());
+        let class = Class::Texture as u16;
+        units.push(NewUnit::leaf(&unit, class, key, working_set, work));
+    }
     for job in jobs {
         let (name, key, working_set) = (job.name.clone(), job.key, job.working_set(&images));
         let work = Work::Texture(Box::new(job), Arc::clone(&images));
@@ -2540,6 +2607,26 @@ fn layout_unit(name: String, info: &LayoutInfo) -> NewUnit<'static> {
         blobs: vec![(bytes, true)],
     };
     NewUnit::leaf(&name, Class::Layout as u16, key, working_set, work)
+}
+
+/// The environments of a partition of scene source `name` whose domes are `part`, the
+/// environment map of image and rules `domes[k]` being `k`th of the source's.
+fn environments_of(
+    name: &str,
+    part: &[SceneDome],
+    domes: &[(usize, ImageColor)],
+) -> Vec<layout::EnvironmentSource> {
+    part.iter()
+        .map(|dome| layout::EnvironmentSource {
+            texture: dome.image.map(|image| {
+                let k = domes.iter().position(|&d| d == image);
+                let k = k.expect("a dome's image cooks");
+                AssetId::from_name(&names::environment(name, k))
+            }),
+            rotation: dome.rotation,
+            color: dome.color,
+        })
+        .collect()
 }
 
 /// The instance sources of a scene's instanced models: one prototype per model, a placement
@@ -3668,6 +3755,20 @@ fn cook_unit(
             drop(images);
             neural::add(&mut w, name, key, &built)?;
             detail.neural = Some(built.report);
+        }
+        Work::Environment(image, color, images, settings) => {
+            let built = {
+                let bytes = images[image].bytes()?;
+                texture::cook_file_as(name, &bytes, &settings, color, shared.quality)?
+            };
+            drop(images);
+            if built.clips {
+                detail.warnings.push(texture::gamut_warning(name));
+            }
+            detail
+                .warnings
+                .extend(texture::extent_warning(name, &built));
+            texture::add(&mut w, name, key, &built)?;
         }
         Work::TextureFile(path, hash, settings) => {
             let bytes = state::read_checked(&path, hash)?;

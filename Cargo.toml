@@ -1,6 +1,43 @@
 [workspace]
-members = ["crates/*", "tests/*", "examples", "xtask"]
-default-members = ["crates/*", "tests/*", "examples"]
+# The suites under tests/ are named one by one: "tests/*" would also match the tests package's
+# own directories, such as src/, which aren't packages.
+members = [
+    "crates/*",
+    "tests",
+    "tests/atmosphere_suite",
+    "tests/gpu_suite",
+    "tests/lighting_math",
+    "tests/lighting_suite",
+    "tests/openpbr_ref",
+    "tests/output_math",
+    "tests/output_suite",
+    "tests/pack_suite",
+    "tests/scene_suite",
+    "tests/shader_abi",
+    "tests/shader_corpus",
+    "tests/shader_link",
+    "tests/shader_math",
+    "examples",
+    "xtask",
+]
+default-members = [
+    "crates/*",
+    "tests",
+    "tests/atmosphere_suite",
+    "tests/gpu_suite",
+    "tests/lighting_math",
+    "tests/lighting_suite",
+    "tests/openpbr_ref",
+    "tests/output_math",
+    "tests/output_suite",
+    "tests/pack_suite",
+    "tests/scene_suite",
+    "tests/shader_abi",
+    "tests/shader_corpus",
+    "tests/shader_link",
+    "tests/shader_math",
+    "examples",
+]
 resolver = "3"
 
 [workspace.package]
@@ -52,6 +89,8 @@ zstd = "0.14"
 half = "2.7"
 num-bigint = "0.5.1"
 image = { version = "0.25", default-features = false }
+# HDR-FLIP is unreleased: https://github.com/gfx-rs/nv-flip-rs/pull/26
+nv-flip = { git = "https://github.com/gfx-rs/nv-flip-rs", rev = "4583d9cb0071849cb57de958f61ed85cd599b73b" }
 serde = "1"
 meshopt = "=0.7.0"
 rustc-hash = "2.1.3"

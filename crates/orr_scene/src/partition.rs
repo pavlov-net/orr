@@ -1,16 +1,17 @@
 //! Cooked layouts ([`orr_pack::layout`]) resolved against the ready mounts, and their
 //! partitions placed in a scene in one call each.
 //!
-//! A placed partition holds its pages' copies and its lights and decals, under ids the scene
-//! hands out as it does any caller's. Unmounting the layout's mount empties its lights and
-//! decals with its copies; the partition holds them until [`SceneWriter::remove_partition`].
+//! A placed partition holds its pages' copies and its lights, decals and domes, under ids the
+//! scene hands out as it does any caller's. Unmounting the layout's mount empties its lights,
+//! decals and domes with its copies; the partition holds them until
+//! [`SceneWriter::remove_partition`].
 
 use orr_gpu::TextureIndex;
-use orr_math::{Quat, Vec3};
 use orr_pack::AssetId;
 use orr_pack::layout::{CameraSource, Group, LightSource, ShapingSource};
 
 use crate::decals::{Decal, DecalChannels, DecalId};
+use crate::domes::{Dome, DomeId};
 use crate::lights::{DirectionalLight, DiscProfile, Light, LightId, Shaping};
 use crate::mount::{MountId, Mounts, Resident};
 use crate::scene::{InstanceFlags, InstancePageRef, InstanceRange, ModelId, SceneWriter};
@@ -27,8 +28,8 @@ pub struct Layout {
 }
 
 /// What a partition of a layout holds. [`SceneWriter::add_partition`] places its `pages`,
-/// lights and decals; the consumer places its `posed_pages` and poses its `posed` models, as it
-/// does any such page or model.
+/// lights, decals and domes; the consumer places its `posed_pages` and poses its `posed`
+/// models, as it does any such page or model.
 #[derive(Clone, Debug)]
 pub struct Partition {
     /// Indices into [`Layout::groups`], ascending; empty for what no group holds.
@@ -47,18 +48,8 @@ pub struct Partition {
     pub lights: Vec<Light>,
     pub decals: Vec<Decal>,
     pub cameras: Vec<CameraSource>,
-    pub environment: Option<LayoutEnvironment>,
-}
-
-/// An environment map of a layout: `map` looked up at `rotation` of a world direction, times
-/// `color`, linear Rec.2020.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LayoutEnvironment {
-    pub map: TextureIndex,
-    /// The texture's `TextureHeader::primaries`.
-    pub primaries: u8,
-    pub rotation: Quat,
-    pub color: Vec3,
+    /// Its environments, UsdLux's domes, whose light adds to the linked environment's.
+    pub domes: Vec<Dome>,
 }
 
 /// A partition of a layout to place, and what its copies take as the copies of a page take
@@ -88,6 +79,7 @@ pub(crate) struct PlacedPartition {
     ranges: Vec<InstanceRange>,
     pub(crate) lights: Vec<LightId>,
     pub(crate) decals: Vec<DecalId>,
+    pub(crate) domes: Vec<DomeId>,
 }
 
 fn shaping(s: &ShapingSource) -> Shaping {
@@ -210,21 +202,24 @@ impl Mounts {
                         })
                     })
                     .collect::<Result<_>>()?;
-                let environment = p
-                    .environment
+                let domes = p
+                    .environments
+                    .iter()
                     .map(|e| {
-                        let a = e.texture;
-                        let (map, primaries) = find(&search, m, a, |r| {
-                            Some((*r.textures.get(&a)?, r.texture_primaries[&a]))
-                        })?;
-                        Ok::<_, Error>(LayoutEnvironment {
+                        let (map, primaries) = match e.texture {
+                            None => (TextureIndex::NONE, 0),
+                            Some(a) => find(&search, m, a, |r| {
+                                Some((*r.textures.get(&a)?, r.texture_primaries[&a]))
+                            })?,
+                        };
+                        Ok::<_, Error>(Dome {
                             map,
                             primaries,
                             rotation: e.rotation,
                             color: e.color,
                         })
                     })
-                    .transpose()?;
+                    .collect::<Result<_>>()?;
                 Ok(Partition {
                     groups: p.groups.clone(),
                     pages: pages(&p.sources)?,
@@ -233,7 +228,7 @@ impl Mounts {
                     lights: p.lights.iter().map(light).collect(),
                     decals,
                     cameras: p.cameras.clone(),
-                    environment,
+                    domes,
                 })
             })
             .collect::<Result<_>>()?;
@@ -247,8 +242,8 @@ impl Mounts {
 
 impl SceneWriter<'_> {
     /// Places partition `r.partition` of `r.layout` in the scene from this frame on: its
-    /// [`Partition::pages`], and its lights and decals under ids the scene hands out. Fails when
-    /// a light, decal or copy finds no room, after removing what it placed, as
+    /// [`Partition::pages`], and its lights, decals and domes under ids the scene hands out.
+    /// Fails when a light, decal or copy finds no room, after removing what it placed, as
     /// [`Self::remove_partition`] does.
     pub fn add_partition(&mut self, r: &PartitionRef<'_>) -> Result<PartitionId> {
         let p = r
@@ -261,6 +256,7 @@ impl SceneWriter<'_> {
             ranges: Vec::new(),
             lights: Vec::new(),
             decals: Vec::new(),
+            domes: Vec::new(),
         };
         if let Err(e) = self.place_partition(r, p, &mut placed) {
             self.unplace(&placed)?;
@@ -294,6 +290,9 @@ impl SceneWriter<'_> {
         for d in &p.decals {
             placed.decals.push(self.add_decal(d)?);
         }
+        for d in &p.domes {
+            placed.domes.push(self.add_dome(d));
+        }
         Ok(())
     }
 
@@ -307,7 +306,9 @@ impl SceneWriter<'_> {
         let lights: Vec<Result<()>> = lights.collect();
         let decals = placed.decals.iter().map(|&id| self.remove_decal(id));
         let decals: Vec<Result<()>> = decals.collect();
-        lights.into_iter().chain(decals).collect()
+        let domes = placed.domes.iter().map(|&id| self.remove_dome(id));
+        let domes: Vec<Result<()>> = domes.collect();
+        lights.into_iter().chain(decals).chain(domes).collect()
     }
 
     /// The ids of placed partition `id`'s lights, in the order of its [`Partition::lights`].
@@ -320,8 +321,8 @@ impl SceneWriter<'_> {
             .clone())
     }
 
-    /// Removes placed partition `id` from this frame on: its copies, lights and decals, whose
-    /// slots and ids are handed out again once this frame has completed.
+    /// Removes placed partition `id` from this frame on: its copies, lights, decals and domes,
+    /// whose slots and ids are handed out again once this frame has completed.
     pub fn remove_partition(&mut self, id: PartitionId) -> Result<()> {
         let placed = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();

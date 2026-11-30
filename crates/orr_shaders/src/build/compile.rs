@@ -1215,6 +1215,33 @@ fn compile_all(
     Ok(out)
 }
 
+/// Runs `tasks` at once, as many as cargo's jobserver allows, and returns their results in
+/// order. Each task holds one of cargo's job tokens, so the [`Build::compile`] calls in them
+/// keep their modules within cargo's `-j` limit together, as one call does alone. Without a
+/// jobserver they run one at a time.
+pub fn concurrently<T: Send>(tasks: Vec<impl FnOnce() -> T + Send>) -> Vec<T> {
+    let Parallelism::Jobserver(client) = parallelism() else {
+        // Each task's compiles take every thread there is, so the tasks run one at a time.
+        return tasks.into_iter().map(|task| task()).collect();
+    };
+    let max = tasks.len();
+    let queue = Mutex::new(tasks.into_iter().enumerate().collect::<Vec<_>>());
+    let results = Mutex::new(Vec::with_capacity(max));
+    let work = || {
+        loop {
+            let Some((i, task)) = queue.lock().expect("queue").pop() else {
+                break;
+            };
+            let result = task();
+            results.lock().expect("results").push((i, result));
+        }
+    };
+    thread::scope(|scope| spawn_with_tokens(scope, client, max, work));
+    let mut results = results.into_inner().expect("results");
+    results.sort_by_key(|(i, _)| *i);
+    results.into_iter().map(|(_, result)| result).collect()
+}
+
 enum Parallelism {
     Threads(usize),
     /// Cargo's jobserver, so the modules of every build script share cargo's `-j` limit.
@@ -1235,8 +1262,9 @@ fn parallelism() -> Parallelism {
     }
 }
 
-/// Runs `work` on up to `max` threads: one on the build script's implicit token and one
-/// more for each token cargo hands out before the jobs run out.
+/// Runs `work` on up to `max` threads: one on the caller's token, the build script's implicit
+/// one or a [`concurrently`] task's, and one more for each token cargo hands out before the
+/// jobs run out.
 fn spawn_with_tokens<'scope>(
     scope: &'scope thread::Scope<'scope, '_>,
     client: Client,

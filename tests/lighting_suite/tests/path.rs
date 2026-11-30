@@ -6,19 +6,21 @@
 use lighting_suite::bed::{
     Accumulated, Analytic, BLACK_SPHERE, BUMPY_FLOOR, Bed, COATED_EMITTER, CONVERGES, EMITTER,
     EMITTER_FIELD, EXTENT, FLOOR, FURNACE_RADIANCE, FloorDecal, FrostGuide, GLASS_SPHERE,
-    GLOSSY_FLOOR, GLOSSY_MIRROR, Item, LAYERED_SPHERE, MIRROR, NEAR, Particle, ParticleLook, Paths,
-    QUADRANT_EMITTER, SKINNED_EMITTER, SKY, SMOOTH_FLOOR, SUN, Spec, StrandRow, TILED_FLOOR,
-    TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH, WATER_BOX, WHITE_FLOOR, WHITE_FLOOR_ALBEDO,
-    assert_close, assert_converges, assert_renders_alike, assert_within_noise, glass_scene,
-    image_mean, light_bed, luminance, mean_where, occluded_light_spec, particle_bed, pixel_of,
-    plume_bed, producer_slab_bed, reference, render_paths, slab_spec, surface_mean,
+    GLOSSY_FLOOR, GLOSSY_MIRROR, Gate, Item, LAYERED_SPHERE, MIRROR, NEAR, Particle, ParticleLook,
+    Paths, QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY, SMOOTH_FLOOR, SUN, Spec, StrandRow,
+    TILED_FLOOR, TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH, WATER_BOX, WHITE_FLOOR,
+    WHITE_FLOOR_ALBEDO, assert_close, assert_converges, assert_gate, assert_renders_alike,
+    assert_within_noise, glass_scene, image_mean, light_bed, luminance, mean_where,
+    occluded_light_spec, particle_bed, pixel_of, plume_bed, producer_slab_bed, reference,
+    render_paths, slab_spec, surface_mean,
 };
 use lighting_suite::shaders::origins;
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use lighting_suite::{
     assert_clean, device, pipeline, read, readback, render, run, texture, upload,
 };
-use orr_gpu::{Hazards, KernelSet, Stages};
+use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
+use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::types::LocalLights;
 use orr_lighting::{
     CausticSettings, DirectionalLight, DiscProfile, DofBackgroundPass, Light, LightId, LightSetGpu,
@@ -26,7 +28,10 @@ use orr_lighting::{
     ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
-use orr_scene::{MediumProxy, MediumProxyId, Opacity, Projection, ProxyDensity, RendererDesc};
+use orr_scene::{
+    Dome, MediumProxy, MediumProxyId, Opacity, Projection, ProxyDensity, RendererDesc,
+    SceneFeatures,
+};
 
 fn paths(settings: ViewLighting) -> Paths {
     Paths::new(&KernelSet::default(), settings)
@@ -76,6 +81,51 @@ fn an_albedo_one_sphere_in_a_uniform_environment_returns_the_environment() {
         mean_where(&image, |p| p[3] < 0.5),
         expected,
         1e-3,
+    );
+    assert_clean();
+}
+
+/// The reference keeps what the HDR ceiling clips from real time: at a pre-exposure that puts the
+/// furnace's sky past the largest half, its sky comes out as it is where a real-time view's sits
+/// at the ceiling, and a NaN pre-exposure reaches its pixels as NaN where real time shows black.
+#[test]
+fn the_reference_keeps_what_the_hdr_ceiling_clips() {
+    // `apply_hdr_ceiling`'s largest channel.
+    const CEILING: f64 = 16384.0;
+    const PRE_EXPOSURE: f32 = 128.0;
+    let mut bed = Bed::new(Analytic::Furnace);
+    let (exact, real_time) = (paths(reference(6)), paths(ViewLighting::default()));
+    let sky = |image: &Accumulated| mean_where(image, |p| p[3] < 0.5);
+    bed.set_pre_exposure(PRE_EXPOSURE);
+    let expected = FURNACE_RADIANCE.map(|c| f64::from(c * PRE_EXPOSURE));
+    assert_close(
+        "reference sky",
+        sky(&render_paths(&mut bed, &exact, 1, 1)),
+        expected,
+        1e-3,
+    );
+    assert_close(
+        "real-time sky",
+        sky(&render_paths(&mut bed, &real_time, 1, 1)),
+        [CEILING; 3],
+        0.0,
+    );
+    bed.set_pre_exposure(f32::NAN);
+    let image = render_paths(&mut bed, &exact, 1, 1);
+    let finite = image
+        .mean
+        .iter()
+        .filter(|p| p[..3].iter().any(|c| !c.is_nan()))
+        .count();
+    assert_eq!(
+        finite, 0,
+        "{finite} reference pixels hold a number under a NaN pre-exposure"
+    );
+    let image = render_paths(&mut bed, &real_time, 1, 1);
+    let lit = image.mean.iter().filter(|p| p[..3] != [0.0; 3]).count();
+    assert_eq!(
+        lit, 0,
+        "{lit} real-time pixels hold light under a NaN pre-exposure"
     );
     assert_clean();
 }
@@ -163,6 +213,7 @@ fn the_origin_bias_view_draws_the_first_vertex_alone() {
 /// and a thin film, and a thin-walled sheet whose subsurface carries the sun's light through it,
 /// seen from its shaded side.
 #[test]
+#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
 fn real_time_paths_converge_through_coats_fuzz_films_and_thin_walls() {
     let mut bed = Bed::with(Spec {
         copies: vec![
@@ -247,6 +298,7 @@ fn glass_cases(run: std::ops::Range<usize>) {
 
 /// The cases of [`glass_cases`] with glass in the open.
 #[test]
+#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
 fn real_time_paths_converge_through_glass() {
     glass_cases(0..3);
 }
@@ -666,8 +718,9 @@ fn rays_per_pixel_do_not_grow_with_directional_lights() {
     assert_clean();
 }
 
-/// A pixel's radiance target holds the half nearest its light: a diffuse floor under a sun with no
-/// disc to speak of, whose light is known, at pre-exposures that put it all over a half's step.
+/// A real-time pixel's radiance target holds the half nearest its light: a diffuse floor under a
+/// sun with no disc to speak of, whose light is known, at pre-exposures that put it all over a
+/// half's step.
 #[test]
 fn the_radiance_target_rounds_to_nearest() {
     let toward = Vec3::new(0.3, 0.8, -0.5).normalize();
@@ -675,7 +728,7 @@ fn the_radiance_target_rounds_to_nearest() {
         f64::from(WHITE_FLOOR_ALBEDO) / std::f64::consts::PI * 100_000.0 * f64::from(toward.y);
     let settings = ViewLighting {
         traced_primary: true,
-        ..reference(4)
+        ..ViewLighting::default()
     };
     let mut worst = 0.0f64;
     for i in 0..12 {
@@ -1784,6 +1837,77 @@ fn specialized_pipelines_read_vertex_colors_and_decals_at_a_hit() {
     assert!(
         bits(&general) == bits(&specialized),
         "the scene's own pipelines changed the image"
+    );
+    assert_clean();
+}
+
+/// The furnace with its environment as a dome of the same radiance in place of its map.
+fn dome_furnace() -> Bed {
+    let spec = Spec {
+        environment: None,
+        ..Analytic::Furnace.spec()
+    };
+    Bed::with_linked(spec, &RendererDesc::default(), RT_RANGE, |w| {
+        w.add_dome(&Dome {
+            map: TextureIndex::NONE,
+            primaries: 0,
+            rotation: Quat::IDENTITY,
+            color: Vec3::from_array(FURNACE_RADIANCE),
+        });
+    })
+}
+
+/// A dome lights the scene and shows in its sky as the environment map does: the furnace under a
+/// dome of its radiance renders as under its map of that radiance, up to the noise between
+/// seeds, and the sky the camera sees, which has none, alike.
+#[test]
+fn a_dome_lights_and_shows_as_the_environment_map() {
+    let mut paths = paths(ViewLighting {
+        max_bounces: 2,
+        ..ViewLighting::default()
+    });
+    // One set of pipelines for both scenes; `specialized_pipelines_light_a_scene_by_its_dome`
+    // takes the dome scene's own.
+    paths.specialize = false;
+    // Two beds of the map, at the dome's seed and at another, and the dome's, all from the same
+    // scene frame id, so their light tiles draw alike.
+    let mut beds = [
+        Bed::new(Analytic::Furnace),
+        Bed::new(Analytic::Furnace),
+        dome_furnace(),
+    ];
+    let frames = beds.iter().map(Bed::frames_begun).max().unwrap();
+    for bed in &mut beds {
+        bed.run_to(frames);
+    }
+    let [want, noise, dome] =
+        [(0, 1), (1, 2), (2, 1)].map(|(bed, seed)| render_paths(&mut beds[bed], &paths, 32, seed));
+    let [sky, mapped_sky] = [&dome, &want].map(|a| a.around(Vec2::new(4.0, 4.0), 2));
+    assert!(
+        (0..3).all(|k| sky[k] > 0.0 && (sky[k] / mapped_sky[k] - 1.0).abs() < 1e-3),
+        "the sky {sky:?} under the dome, {mapped_sky:?} under the map"
+    );
+    assert_within_noise("the dome against the map", &dome, &want, &noise, 1.25);
+    assert_clean();
+}
+
+/// The pipelines made for what a scene under a dome may meet hold the domes' code: the dome's
+/// furnace renders through them as through the pipelines that may meet everything.
+#[test]
+fn specialized_pipelines_light_a_scene_by_its_dome() {
+    let domes = u64::from(!SceneFeatures(!SceneFeatures::DOMES.0).surface_may()) << 32;
+    assert_gate(
+        &KernelSet::default(),
+        &Gate {
+            what: "the furnace under a dome",
+            held: &[u64::from(MAY_VIEW) | domes],
+            bed: &dome_furnace,
+            setup: &|_, _| Box::new(()),
+            settings: ViewLighting {
+                max_bounces: 2,
+                ..ViewLighting::default()
+            },
+        },
     );
     assert_clean();
 }

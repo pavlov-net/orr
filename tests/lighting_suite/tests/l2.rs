@@ -13,12 +13,12 @@ use lighting_suite::{
 use orr_color::RgbPrimaries;
 use orr_gpu::{DEFAULT_ENVIRONMENT, GpuPtr, KernelSet, TextureIndex};
 use orr_lighting::{
-    DirectionalLight, DirectionalState, DiscProfile, EnvironmentMapGpu, Light, LightId,
-    SceneLighting,
+    DirectionalLight, DirectionalState, DiscProfile, ENVIRONMENT_SIZE, EnvironmentMapGpu, Light,
+    LightId, SceneLighting,
 };
-use orr_math::{Affine3, DVec3, Mat3, Vec3};
+use orr_math::{Affine3, DVec3, Mat3, Quat, Vec3};
 use orr_pack::texture::octahedral;
-use orr_scene::{LightGpu, MediumData, SceneDesc, SceneWriter};
+use orr_scene::{AffineRows, Dome, LightGpu, MediumData, SceneDesc, SceneWriter};
 use shader_math::stats::{Rng, chi_square_p};
 
 const DIRECTIONAL: &str = "light_sampling/directional";
@@ -255,9 +255,10 @@ fn hdr_map_sampling_matches_its_density() {
         &[EnvironmentMapGpu {
             map: map.index,
             sampler: linear_clamp(),
-            intensity: 2.0,
+            color: [2.0; 3],
             primaries: orr_color::Primaries::Rec709.id().into(),
-            from_world: Affine3::from_mat3(r).into(),
+            from_world: AffineRows::from(Affine3::from_mat3(r)).rows,
+            ..bytemuck::Zeroable::zeroed()
         }],
         "hdr map data",
     );
@@ -265,6 +266,120 @@ fn hdr_map_sampling_matches_its_density() {
     let scene = scene_with(&KernelSet::NONE, &[], move |w| w.set_environment(map));
     let mut lighting = scene.lighting();
     sampling_matches_density(&scene, &mut lighting);
+    assert_clean();
+}
+
+/// A scene's domes add to the linked environment: a dome bakes as the default map does with the
+/// same map, turn and color; the bake holds the map and every dome added, its mean theirs added
+/// and its sampling following the sum; and the domes removed leave the map alone.
+#[test]
+fn scene_domes_add_to_the_environment_and_sample_as_their_sum() {
+    let n = 128u32;
+    let lobe = DVec3::new(-0.2, 0.5, 0.7).normalize();
+    let texels: Vec<[f32; 4]> = (0..n * n)
+        .map(|i| {
+            let st = [
+                ((i % n) as f32 + 0.5) / n as f32,
+                ((i / n) as f32 + 0.5) / n as f32,
+            ];
+            let d = v3(octahedral::to_dir(st));
+            let c = DVec3::splat(5.0)
+                + DVec3::new(1.0, 0.7, 0.4) * 2000.0 * (-20.0 * (1.0 - d.dot(lobe))).exp();
+            [c.x as f32, c.y as f32, c.z as f32, 1.0]
+        })
+        .collect();
+    let map = texture(n, n, &texels, "dome map");
+    let tint = [0.5f32, 1.0, 2.0];
+    let uniform = [40.0f32, 30.0, 20.0];
+    let turn = Quat::from_rotation_y(0.7);
+    let rec2020 = orr_color::Primaries::Rec2020.id();
+    let data = upload(
+        &[EnvironmentMapGpu {
+            map: map.index,
+            sampler: linear_clamp(),
+            color: tint,
+            primaries: rec2020.into(),
+            from_world: AffineRows::from(Affine3::from_quat(turn)).rows,
+            ..bytemuck::Zeroable::zeroed()
+        }],
+        "turned map",
+    );
+    let textured = Dome {
+        map: map.index,
+        primaries: rec2020,
+        rotation: turn,
+        color: Vec3::from_array(tint),
+    };
+    let flat = Dome {
+        map: TextureIndex::NONE,
+        primaries: 0,
+        rotation: Quat::IDENTITY,
+        color: Vec3::from_array(uniform),
+    };
+    let at = data.gpu();
+    let mut scene = scene_with(&KernelSet::NONE, &[], move |w| w.set_environment(at));
+    let mut lighting = scene.lighting();
+    // The baked mean and the pyramid's finest level.
+    let bake = |scene: &TestScene, lighting: &mut SceneLighting| {
+        let mut list = render().command_list().unwrap();
+        lighting.record(&mut list, &scene.pass([0.0; 3])).unwrap();
+        finish(list);
+        let e = read(lighting.environment(), 1)[0];
+        let mean: [f32; 4] = bytemuck::cast(e.mean);
+        let size = u64::from(ENVIRONMENT_SIZE).pow(2);
+        (v3([mean[0], mean[1], mean[2]]), read(e.pyramid, size))
+    };
+    let (map_mean, map_texels) = bake(&scene, &mut lighting);
+
+    // The dome alone, the map unset.
+    let mut ids = Vec::new();
+    scene.write(|w, _| {
+        w.set_environment(GpuPtr::<EnvironmentMapGpu>::NULL);
+        ids.push(w.add_dome(&textured));
+    });
+    let (dome_mean, dome_texels) = bake(&scene, &mut lighting);
+    assert!(
+        rel(dome_mean, map_mean) < 1e-5,
+        "the dome's mean {dome_mean} against the map's {map_mean}"
+    );
+    let worst = dome_texels
+        .iter()
+        .zip(&map_texels)
+        .map(|(a, b)| (a - b).abs() / b.abs().max(1.0))
+        .fold(0.0f32, f32::max);
+    assert!(
+        worst < 1e-4,
+        "the dome's bake differs from the map's by {worst}"
+    );
+
+    // The map and both domes.
+    scene.write(|w, _| {
+        w.set_environment(at);
+        ids.push(w.add_dome(&flat));
+    });
+    sampling_matches_density(&scene, &mut lighting);
+    // The equal-area map's mean is its texels' mean, whatever its rotation.
+    let texel_mean = texels
+        .iter()
+        .fold(DVec3::ZERO, |a, t| a + v3([t[0], t[1], t[2]]))
+        / f64::from(n * n);
+    let want = 2.0 * texel_mean * v3(tint) + v3(uniform);
+    let (got, _) = bake(&scene, &mut lighting);
+    assert!(rel(got, want) < 0.01, "baked mean {got} for {want}");
+
+    // The domes removed.
+    scene.write(|w, _| {
+        for &id in &ids {
+            w.remove_dome(id).unwrap();
+        }
+        assert!(w.remove_dome(ids[0]).is_err(), "a dome removed twice");
+    });
+    let (got, _) = bake(&scene, &mut lighting);
+    assert!(
+        rel(got, map_mean) < 1e-5,
+        "baked mean {got} with the domes removed, {map_mean} before"
+    );
+    drop(map);
     assert_clean();
 }
 
@@ -280,16 +395,16 @@ fn procedural_sky_sampling_matches_its_density() {
 #[test]
 fn sky_stats_match_a_uniform_environment_and_a_slab() {
     let c = [1024.0f32, 512.0, 256.0];
-    let map = texture(2, 2, &[[c[0], c[1], c[2], 1.0]; 4], "uniform map");
     let data = upload(
         &[EnvironmentMapGpu {
-            map: map.index,
+            map: TextureIndex::NONE,
             sampler: linear_clamp(),
-            intensity: 1.0,
-            primaries: orr_color::Primaries::Rec2020.id().into(),
-            from_world: Affine3::IDENTITY.into(),
+            color: c,
+            primaries: 0,
+            from_world: AffineRows::from(Affine3::IDENTITY).rows,
+            ..bytemuck::Zeroable::zeroed()
         }],
-        "uniform map data",
+        "uniform environment data",
     );
     let lights = [
         uniform_sun(Vec3::new(0.3, 0.8, 0.2), Vec3::new(1.0e5, 0.9e5, 0.8e5)),

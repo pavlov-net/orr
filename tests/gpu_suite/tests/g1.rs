@@ -815,6 +815,65 @@ fn address_commands_match_buffer_commands() {
     assert_clean();
 }
 
+/// A device at full validation reports a texture discarded right after a render pass
+/// wrote it, and nothing when the discard waits for that write. Synchronization validation is
+/// off unless asked for, so this is the check that full validation turns it on. Skipped
+/// without the validation layer, which running the tests doesn't need.
+#[cfg(not(target_vendor = "apple"))]
+#[test]
+fn full_validation_reports_a_missing_barrier() {
+    use orr_gpu::{ClearColor, ColorAttachment, ColorLoad, QueueKind, Rendering, Validation};
+    let d = match Device::new(&DeviceDesc {
+        name: "gpu_suite full validation",
+        validation: Validation::Full,
+        // The driver offers it only when the environment asks; this test is about the layer.
+        skip_extensions: &[c"VK_NV_ray_tracing_validation"],
+        ..DeviceDesc::default()
+    }) {
+        Ok(d) => d,
+        Err(Error::Unsupported { device, missing }) if device == "instance" => {
+            gpu_suite::require(false, &missing);
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let queue = d.queue(QueueKind::Render).unwrap();
+    let desc = TextureDesc::d2(Format::Rgba8Unorm, 16, 16, TextureUsage::COLOR);
+    // The layer reports a hazard within one list as it records, so the count starts before.
+    let render_then_discard = |wait: bool| {
+        let t = d
+            .create_texture(&desc, TextureMemory::Dedicated, "full validation texture")
+            .unwrap();
+        let mut list = queue.command_list().unwrap();
+        let before = d.validation_messages();
+        list.discard(&t);
+        list.begin_rendering(&Rendering {
+            extent: [16, 16],
+            colors: &[ColorAttachment {
+                texture: &t,
+                load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
+                store: true,
+            }],
+            depth: None,
+        });
+        list.end_rendering();
+        if wait {
+            list.discard_after_use(&t);
+        } else {
+            list.discard(&t);
+        }
+        let point = queue.submit(vec![list], &[]).unwrap();
+        queue.wait(point, Duration::from_secs(10)).unwrap();
+        d.validation_messages() - before
+    };
+    assert_eq!(
+        render_then_discard(true),
+        0,
+        "ordered discard (see the log)"
+    );
+    assert!(render_then_discard(false) > 0, "no hazard reported");
+}
+
 #[test]
 fn priorities_allocate_and_the_report_carries_the_pressure() {
     use orr_gpu::{MemoryKind, MemoryPriority};

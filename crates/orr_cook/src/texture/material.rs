@@ -474,7 +474,7 @@ impl ImageFile {
     }
 
     /// The file's bytes; a file must not have changed since its facts were read.
-    fn bytes(&self) -> Result<Cow<'_, [u8]>> {
+    pub(crate) fn bytes(&self) -> Result<Cow<'_, [u8]>> {
         match &self.data {
             ImageData::Bytes(b) => Ok(Cow::Borrowed(b)),
             ImageData::Shared(b) => Ok(Cow::Borrowed(b)),
@@ -499,7 +499,7 @@ impl ImageFile {
         }
     }
 
-    fn len(&self) -> u64 {
+    pub(crate) fn len(&self) -> u64 {
         match &self.data {
             ImageData::Bytes(b) => b.len() as u64,
             ImageData::Shared(b) => b.len() as u64,
@@ -559,6 +559,16 @@ pub(crate) struct ImageFacts {
 }
 
 impl ImageFacts {
+    /// The hash of the bytes the image's texels come from.
+    pub(crate) fn hash(&self) -> Hash32 {
+        self.hash
+    }
+
+    /// Its mip 0's width and height.
+    pub(crate) fn size(&self) -> [u32; 2] {
+        [self.w, self.h]
+    }
+
     /// The facts of a texel of float values.
     fn solid(texel: [f32; 4]) -> Self {
         Self {

@@ -50,11 +50,11 @@ public static const uint LOCAL_LIGHTS = 32;
 // them ready drawn.
 public static const uint LOCAL_SAMPLES = 32;
 
-// The offset in pixels of the local samplers' tile grid in path frame `frame`: the grid moves
-// each frame, so the edges between tiles' samplers fall somewhere new.
-public uint2 local_tile_offset(uint frame)
+// The offset in pixels of the local samplers' tile grid in path frame `frame` of stream `seed`:
+// the grid moves each frame, so the edges between tiles' samplers fall somewhere new.
+public uint2 local_tile_offset(uint frame, uint seed)
 {
-    uint h = pcg(frame ^ 0x6c6f6361u);
+    uint h = hash_combine(seed ^ 0x6c6f6361u, frame);
     return uint2(h, h >> 8) % LOCAL_TILE;
 }
 
@@ -586,12 +586,12 @@ public float directional_pdf(LightGpu l, float3 dir)
 }
 
 // Radiance of a primary sky pixel looking along `dir` from `eye`, beyond the scene's
-// `near_range`: the linked environment `E`, which carries the medium past it, plus every
-// directional disc through the linked medium `M` from it on. Media apply adds the froxels'
-// term over the first `near_range`.
+// `near_range`: the linked environment `E`, which carries the medium past it, and the scene's
+// domes, plus every directional disc through the linked medium `M` from it on. Media apply adds
+// the froxels' term over the first `near_range`.
 public float3 sky_radiance<E : IEnvironment, M : IMedium>(LightSetGpu* set, float3 eye, float3 dir)
 {
-    float3 l = E.radiance(set.scene.environment, dir, eye);
+    float3 l = E.radiance(set.scene.environment, dir, eye) + scene_domes(set.scene, dir);
     float3 from = eye + dir * set.scene.near_range;
     for (uint k = 0; k < set.directional_count; k++)
         l += directional_disc<M>(set, set.directional_ids[k], from, dir);

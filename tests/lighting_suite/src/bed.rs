@@ -31,13 +31,13 @@ use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
 use orr_scene::{
-    ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime, GroupWriter, HitGroups,
-    HitTableWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId,
-    MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId,
-    ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId,
-    SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu, TextureFilter,
-    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
-    material_flags,
+    AffineRows, ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime, GroupWriter,
+    HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu,
+    MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc,
+    ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc,
+    SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu,
+    TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
+    ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 
@@ -2059,6 +2059,8 @@ pub struct BedFrame<'a> {
     pub lighting: &'a SceneLighting,
     /// The radiance target the kernel writes, at [`EXTENT`].
     pub target: &'a mut LightingView,
+    /// Holds `target`'s targets.
+    arena: &'a mut ViewArena,
     /// The scene's hit table for the pipeline [`Bed::set_hit_pipeline`] names.
     pub hits: Option<HitTable>,
     /// What writes the scene's hit tables for the pipelines the frame's paths run through.
@@ -2092,6 +2094,29 @@ impl BedFrame<'_> {
     pub fn put<T: bytemuck::Pod>(&mut self, value: &T) -> GpuPtr<T> {
         self.roots.put(value)
     }
+
+    /// Lays out [`Self::target`] for paths that are the reference where `reference`, before
+    /// anything in `list` reads or writes its targets.
+    pub fn lay_out(&mut self, list: &mut CommandList<'_>, reference: bool) {
+        lay_out(self.arena, self.target, list, reference);
+    }
+}
+
+/// The requests of a bed view's targets, for paths that are the reference where `reference`.
+fn view_requests(reference: bool) -> Vec<orr_scene::ArenaRequest> {
+    LightingView::requests(EXTENT, false, reference, ExtraGuides::default())
+}
+
+/// Lays `arena` out anew where its radiance is not at the format `reference` takes, and binds
+/// `view` to it; the textures it replaces are discarded into `list`.
+fn lay_out(
+    arena: &mut ViewArena,
+    view: &mut LightingView,
+    list: &mut CommandList<'_>,
+    reference: bool,
+) {
+    arena.layout(&view_requests(reference), list).unwrap();
+    view.bind(arena).unwrap();
 }
 
 struct Roots {
@@ -2185,15 +2210,38 @@ pub struct GuideImages {
 
 /// A bed view's radiance and guide targets read at one point of a frame's list.
 pub struct Capture {
+    /// Each recording's image slots and root, held until the capture drops.
     slots: Vec<u32>,
-    root: Allocation<guide_read::Root>,
+    roots: Vec<Allocation<guide_read::Root>>,
     read: ComputePipeline,
     guides: Allocation<[f32; 4]>,
-    radiance: Allocation<[u16; 4]>,
+    /// Room for an RGBA32F radiance; an RGBA16F one fills the first half.
+    radiance: Allocation<[f32; 4]>,
+    radiance_format: Format,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Capture {
-    pub fn new(view: &LightingView) -> Self {
+    pub fn new() -> Self {
+        let guides = crate::readback::<[f32; 4]>(PIXELS * 6, "guide readback");
+        Self {
+            slots: Vec::new(),
+            roots: Vec::new(),
+            read: pipeline(&guide_read::MODULE, "main"),
+            guides,
+            radiance: crate::readback::<[f32; 4]>(PIXELS, "radiance readback"),
+            radiance_format: Format::Rgba16Float,
+        }
+    }
+
+    /// Copies `view`'s targets as the work before it in `list` leaves them; order that work
+    /// before compute and transfer. The view is read as it is laid out when this records.
+    pub fn record(&mut self, list: &mut CommandList<'_>, view: &LightingView) {
         let d = device();
         let textures = [
             view.diffuse_albedo(),
@@ -2203,49 +2251,32 @@ impl Capture {
             view.depth(),
             view.motion(),
         ];
-        let slots: Vec<u32> = textures
-            .iter()
-            .map(|_| d.alloc_image_slot().unwrap())
-            .collect();
+        // A slot is written once while live: each recording takes new ones.
         let index: Vec<_> = textures
             .iter()
-            .zip(&slots)
-            .map(|(t, &slot)| d.write_sampled(slot, t, &orr_gpu::ViewDesc::default()))
+            .map(|t| {
+                let slot = d.alloc_image_slot().unwrap();
+                self.slots.push(slot);
+                d.write_sampled(slot, t, &orr_gpu::ViewDesc::default())
+            })
             .collect();
-        let guides = crate::readback::<[f32; 4]>(PIXELS * 6, "guide readback");
-        let root = upload(
-            &[guide_read::Root {
-                diffuse_albedo: index[0],
-                specular_albedo: index[1],
-                normal_roughness: index[2],
-                specular_motion: index[3],
-                depth: index[4],
-                motion: index[5],
-                out: guides.gpu(),
-                width: EXTENT[0],
-                count: PIXELS as u32,
-                _pad0: 0,
-            }],
-            "guide read root",
-        );
-        Self {
-            slots,
-            root,
-            read: pipeline(&guide_read::MODULE, "main"),
-            guides,
-            radiance: crate::readback::<[u16; 4]>(PIXELS, "radiance readback"),
-        }
-    }
-
-    /// Copies the targets as the work before it in `list` leaves them; order that work
-    /// before compute and transfer.
-    pub fn record(&self, list: &mut CommandList<'_>, view: &LightingView) {
-        list.dispatch(
-            &self.read,
-            self.root.gpu(),
-            [PIXELS.div_ceil(64) as u32, 1, 1],
-        );
+        let root = guide_read::Root {
+            diffuse_albedo: index[0],
+            specular_albedo: index[1],
+            normal_roughness: index[2],
+            specular_motion: index[3],
+            depth: index[4],
+            motion: index[5],
+            out: self.guides.gpu(),
+            width: EXTENT[0],
+            count: PIXELS as u32,
+            _pad0: 0,
+        };
+        let root = upload(&[root], "guide read root");
+        list.dispatch(&self.read, root.gpu(), [PIXELS.div_ceil(64) as u32, 1, 1]);
+        self.roots.push(root);
         let radiance = view.radiance();
+        self.radiance_format = radiance.desc().format;
         list.copy_from_texture(
             self.radiance.gpu().cast(),
             radiance,
@@ -2272,10 +2303,19 @@ impl Capture {
         }
     }
 
-    /// The RGBA16F radiance's bits as the last completed recording read them, in rows of
-    /// [`EXTENT`].
-    pub fn radiance(&self) -> &[[u16; 4]] {
-        self.radiance.as_slice().unwrap()
+    /// The radiance as the last recording read it, once that recording has completed, as the
+    /// bits of the halves nearest its values, in rows of [`EXTENT`]: an RGBA16F target's own
+    /// bits.
+    pub fn radiance(&self) -> Vec<[u16; 4]> {
+        let v = self.radiance.as_slice().unwrap();
+        if self.radiance_format == Format::Rgba32Float {
+            v.iter()
+                .map(|p| p.map(|c| half::f16::from_f32(c).to_bits()))
+                .collect()
+        } else {
+            let bits: &[[u16; 4]] = bytemuck::cast_slice(v);
+            bits[..PIXELS as usize].to_vec()
+        }
     }
 }
 
@@ -2302,7 +2342,7 @@ pub struct Bed {
     _environment: Option<(TestTexture, Allocation<EnvironmentMapGpu>)>,
     target: LightingView,
     /// Holds `target`'s targets.
-    _arena: ViewArena,
+    arena: ViewArena,
     sum: Allocation<[f32; 4]>,
     out: Allocation<[f32; 4]>,
     roots: Roots,
@@ -2418,9 +2458,10 @@ impl Bed {
                 &[EnvironmentMapGpu {
                     map: map.index,
                     sampler: linear_clamp(),
-                    intensity: 1.0,
+                    color: [1.0; 3],
                     primaries: orr_color::Primaries::Rec2020.id().into(),
-                    from_world: Affine3::IDENTITY.into(),
+                    from_world: AffineRows::from(Affine3::IDENTITY).rows,
+                    ..Zeroable::zeroed()
                 }],
                 "bed environment data",
             );
@@ -2539,12 +2580,7 @@ impl Bed {
         let buffer = |kind, name| d.gpu_malloc::<[f32; 4]>(kind, PIXELS, name).unwrap();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
-        arena
-            .layout(
-                &LightingView::requests(EXTENT, false, ExtraGuides::default()),
-                &mut list,
-            )
-            .unwrap();
+        arena.layout(&view_requests(false), &mut list).unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render()
             .wait_while_completing(point, Duration::from_secs(10))
@@ -2558,7 +2594,7 @@ impl Bed {
             mount,
             _environment: environment,
             target: LightingView::new(d, &arena).unwrap(),
-            _arena: arena,
+            arena,
             sum: buffer(MemoryKind::DeviceLocal, "bed sum"),
             out: buffer(MemoryKind::Readback, "bed readback"),
             roots: Roots {
@@ -3209,7 +3245,7 @@ impl Bed {
 
     /// Reads the guide targets of the last frame.
     pub fn guides(&self) -> GuideImages {
-        let capture = Capture::new(&self.target);
+        let mut capture = Capture::new();
         let mut list = render().command_list().unwrap();
         list.barrier(
             Stages::ALL,
@@ -3259,6 +3295,8 @@ impl Bed {
             camera_cut: cut,
             mip_bias: self.mip_bias,
             texture_filter: TextureFilter::Hardware,
+            sample_index: index,
+            seed,
         };
         if !self.light_writes.is_empty() || !self.proxy_writes.is_empty() {
             let mut w = f.scene(self.scene).unwrap();
@@ -3347,6 +3385,7 @@ impl Bed {
                 desc,
                 lighting: &self.lighting,
                 target: &mut self.target,
+                arena: &mut self.arena,
                 hits,
                 scene_hits: &scene_hits,
                 particles: self.particles.is_some(),
@@ -4089,15 +4128,15 @@ impl Paths {
         self.record_into(list, f, &pass, None);
     }
 
-    /// As [`Self::record`], into `target` instead of the frame's view.
+    /// As [`Self::record`], into `spare` instead of the frame's view.
     pub fn record_on(
         &self,
         list: &mut CommandList<'_>,
         f: &mut BedFrame<'_>,
-        target: &mut LightingView,
+        spare: &mut SpareView,
     ) {
         let pass = self.view_pass(f);
-        self.record_into(list, f, &pass, Some(target));
+        self.record_into(list, f, &pass, Some(spare));
     }
 
     fn view_pass(&self, f: &mut BedFrame<'_>) -> ViewPass {
@@ -4120,15 +4159,22 @@ impl Paths {
         list: &mut CommandList<'_>,
         f: &mut BedFrame<'_>,
         pass: &ViewPass,
-        target: Option<&mut LightingView>,
+        spare: Option<&mut SpareView>,
     ) {
-        let target = match target {
-            Some(t) => t,
-            None => &mut *f.target,
-        };
         let settings = &ViewLighting {
             specialize: self.specialize,
             ..self.settings
+        };
+        let reference = settings.reference.is_some();
+        let target = match spare {
+            Some(s) => {
+                lay_out(&mut s.arena, &mut s.view, list, reference);
+                &mut s.view
+            }
+            None => {
+                f.lay_out(list, reference);
+                &mut *f.target
+            }
         };
         let lighting = f.lighting;
         target.begin(lighting, &f.desc, settings);
@@ -4247,7 +4293,7 @@ pub struct OverlayFrontLayer {
 /// set of targets in the same frame.
 pub struct SpareView {
     pub view: LightingView,
-    _arena: ViewArena,
+    arena: ViewArena,
 }
 
 impl SpareView {
@@ -4255,19 +4301,14 @@ impl SpareView {
         let d = device();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
-        arena
-            .layout(
-                &LightingView::requests(EXTENT, false, ExtraGuides::default()),
-                &mut list,
-            )
-            .unwrap();
+        arena.layout(&view_requests(false), &mut list).unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render()
             .wait_while_completing(point, Duration::from_secs(10))
             .unwrap();
         Self {
             view: LightingView::new(d, &arena).unwrap(),
-            _arena: arena,
+            arena,
         }
     }
 }

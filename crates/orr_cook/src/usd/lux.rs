@@ -31,6 +31,19 @@
 //! - `inputs:color` and `inputs:shaping:focusTint` are in the color space `UsdColorSpaceAPI`
 //!   resolves for them ([`PrimReader::color`]) and convert to the linear Rec.2020 layout records
 //!   take; the color temperature's color multiplies in linear Rec.709, the space it is in.
+//! - A `DomeLight` or `DomeLight_1` is light from a distant environment
+//!   ([`orr_pack::layout::EnvironmentSource`]): `inputs:texture:file` times `L`, or `L` from
+//!   every direction without one. `inputs:normalize` leaves it as it is (its `sizeFactor` is 1).
+//!   Its texture is a latlong map as the OpenEXR text the schema quotes lays it out: the left
+//!   column at longitude +π, the top row at latitude +π/2, which is +Y, and latitude 0 looking
+//!   along +Z at longitude 0 and +X at π/2. Storm's `domeLight.glslfx` and hdEmbree's
+//!   `_SampleDomeLight` read it so, x as longitude, where the `texture:format` doc says
+//!   "Latitude as X, longitude as Y". `inputs:texture:format` `automatic` is that map, as both
+//!   read every texture; the other formats fail. `DomeLight_1`'s `poleAxis` turns the dome alone
+//!   before its transform, `scene` to the stage's `upAxis`: with Z, its +Y to +Z and its +Z to
+//!   −Y, as `UsdImagingDomeLight_1Adapter`'s dome offset does. `portals` and `guideRadius`
+//!   guide sampling and viewport guides, and are not cooked; neither are `PortalLight` prims.
+//!   A transform that stretches, mirrors or moves it over time fails.
 //! - A `Mesh` with `LightAPI` (`MeshLightAPI`) is no record: its faces emit as their bound
 //!   materials do, which is the light where its terms leave that glow as it is ([`mesh_light`]).
 //!
@@ -40,20 +53,26 @@
 //! `inputs:diffuse` and `inputs:specular`, an input whose time samples change, and a mesh light
 //! that shows light rays other than the glow of its faces.
 
-use openusd::{usd, vt};
+use openusd::{sdf, usd, vt};
 use orr_color::rec709_to_rec2020;
-use orr_math::{DMat3, DMat4, DVec3, Vec3};
+use orr_math::{DMat3, DMat4, DQuat, DVec3, Vec3};
 use orr_pack::layout::{LightSource, ShapingSource};
 
 use openusd_schemas::lux::{self as usd_lux, blackbody_rgb};
 
 use super::read::{self, PrimReader};
+use crate::texture::color::ImageColor;
 
 /// Whether `prim` is a light: one that has `LightAPI`, which every light type and the API
 /// schemas that make other prims lights include.
 pub(super) fn is_light(prim: &usd::Prim) -> Result<bool, String> {
     let light = prim.has_api_schema(usd_lux::tokens::LIGHT_API);
     light.map_err(|e| format!("{}: {e}", prim.path().as_str()))
+}
+
+/// Whether a light of type `ty` is a dome, light from a distant environment.
+pub(super) fn is_dome(ty: &str) -> bool {
+    matches!(ty, "DomeLight" | "DomeLight_1")
 }
 
 /// The bits of a float a record keeps; two values a record can't tell apart are the same.
@@ -130,7 +149,7 @@ pub(super) fn light(r: &PrimReader<'_>, ty: &str, to_scene: DMat4) -> Result<Lig
     let fail = |what: &str| Err(format!("{path}: {what}"));
     if !matches!(ty, "DistantLight" | "SphereLight" | "RectLight") {
         return fail(&format!(
-            "{ty} lights are not cooked; DistantLight, SphereLight and RectLight are"
+            "{ty} lights are not cooked; DistantLight, SphereLight, RectLight and domes are"
         ));
     }
     unsupported(r)?;
@@ -232,6 +251,106 @@ pub(super) fn light(r: &PrimReader<'_>, ty: &str, to_scene: DMat4) -> Result<Lig
             })
         }
     }
+}
+
+/// A dome: where its texture comes from, and how a scene direction looks it up.
+pub(super) struct Dome {
+    /// `inputs:texture:file` and what its texels are, `None` for a dome of the light's color
+    /// alone.
+    pub(super) texture: Option<(sdf::AssetPath, ImageColor)>,
+    /// Takes a scene direction to the direction of the cooked environment map that looks up the
+    /// dome's texel there.
+    pub(super) rotation: DQuat,
+    /// `intensity · 2^exposure · color`, linear Rec.2020, that the texture multiplies.
+    pub(super) color: DVec3,
+}
+
+/// Dome `r`, a `DomeLight` or `DomeLight_1` prim of type `ty`, whose space `to_scene` takes to
+/// scene space, on a stage whose `upAxis` is Z where `z_up`.
+pub(super) fn dome(
+    r: &PrimReader<'_>,
+    ty: &str,
+    to_scene: DMat4,
+    z_up: bool,
+) -> Result<Dome, String> {
+    let path = r.path();
+    let fail = |what: &str| Err(format!("{path}: {what}"));
+    unsupported(r)?;
+    if bool_input(r, "inputs:shadow:enable")? == Some(false) {
+        return fail("a dome surfaces cast no shadow from is not cooked");
+    }
+    if r.prim
+        .has_api_schema("ShapingAPI")
+        .map_err(|e| e.to_string())?
+    {
+        return fail("ShapingAPI on a dome is not cooked");
+    }
+    let format = r.token("inputs:texture:format")?;
+    let format = format.as_deref().unwrap_or("automatic");
+    if !matches!(format, "automatic" | "latlong") {
+        return fail(&format!(
+            "inputs:texture:format {format} is not cooked; latlong and automatic are"
+        ));
+    }
+    let texture = match input(r, "inputs:texture:file")? {
+        None => None,
+        Some(vt::Value::AssetPath(a)) => (!a.asset_path().is_empty()).then_some(a),
+        Some(_) => return fail("inputs:texture:file: not an asset path"),
+    };
+    // The space `UsdColorSpaceAPI` resolves for the texture, as a material's texture reads it:
+    // without one, what the file states.
+    let texture = match texture {
+        None => None,
+        Some(a) => {
+            let attr = r.prim.attribute("inputs:texture:file");
+            let space = usd::ColorSpaceAPI::compute_attribute_name(&attr, None)
+                .map_err(|e| format!("{path} inputs:texture:file: {e}"))?;
+            let color = match space {
+                None => ImageColor::UsdAuto,
+                Some(space) => ImageColor::named(space.as_str()).ok_or_else(|| {
+                    format!(
+                        "{path} inputs:texture:file: color space {} is not one the cook converts",
+                        space.as_str()
+                    )
+                })?,
+            };
+            Some((a, color))
+        }
+    };
+    // DomeLight_1 `poleAxis`: "scene" takes the stage's up axis. DomeLight's pole is +Y.
+    let pole = match ty {
+        "DomeLight_1" => r.token("poleAxis")?.unwrap_or_else(|| "scene".into()),
+        _ => "Y".into(),
+    };
+    let z_pole = match pole.as_str() {
+        "scene" => z_up,
+        "Y" => false,
+        "Z" => true,
+        _ => return fail(&format!("poleAxis {pole}: not scene, Y or Z")),
+    };
+    let l = DMat3::from_mat4(to_scene);
+    let Some(scale) = uniform_scale(l).filter(|&s| s > 0.0 && s.is_finite()) else {
+        return fail("its transform stretches the dome unevenly or collapses it");
+    };
+    if l.determinant() < 0.0 {
+        return fail("its transform mirrors the dome");
+    }
+    let to_scene = DQuat::from_mat3(&(l * (1.0 / scale))).normalize();
+    // With a Z pole the dome's +Y turns to +Z and its +Z, longitude 0, to -Y.
+    let to_dome = match z_pole {
+        true => DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        false => DQuat::IDENTITY,
+    };
+    // The OpenEXR latlong the schema states looks along (cos φ sin λ, sin φ, cos φ cos λ) at
+    // latitude φ and longitude λ = π − 2π u; the cooked map's column u along
+    // (−cos φ sin λ, sin φ, −cos φ cos λ), the same turned half a turn about +Y.
+    let to_map = DQuat::from_rotation_y(std::f64::consts::PI);
+    Ok(Dome {
+        texture,
+        rotation: (to_map * (to_scene * to_dome).inverse()).normalize(),
+        // `inputs:normalize` leaves a dome as it is: its `sizeFactor` is 1.
+        color: emission(r)?,
+    })
 }
 
 /// `intensity · 2^exposure · color`, `color` multiplied by its temperature's where that is

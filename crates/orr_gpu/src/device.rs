@@ -15,6 +15,7 @@ pub struct DeviceDesc<'a> {
     pub hooks: Option<&'a dyn DeviceHooks>,
     pub queues: QueueRequest,
     pub diagnostics: Diagnostics<'a>,
+    pub validation: Validation,
     /// The file of the pipeline cache every pipeline compiles through (a `VkPipelineCache`,
     /// or Metal pipeline archives): read at creation, written by
     /// [`Device::save_pipeline_cache`](crate::Device::save_pipeline_cache). Loading it sets its
@@ -61,6 +62,7 @@ impl Default for DeviceDesc<'_> {
             hooks: None,
             queues: QueueRequest::default(),
             diagnostics: Diagnostics::Off,
+            validation: Validation::Environment,
             pipeline_cache: None,
             pipeline_store: None,
             compile_records: None,
@@ -73,6 +75,30 @@ impl Default for DeviceDesc<'_> {
             max_partitions: None,
         }
     }
+}
+
+/// The checks a device runs on how it is used. Their messages are logged and counted
+/// ([`Device::validation_messages`](crate::Device::validation_messages)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Validation {
+    /// What the environment enables. On Vulkan the layer loads only when `VK_INSTANCE_LAYERS`
+    /// or vkconfig names it, with the settings they give; on Metal, what `MTL_DEBUG_LAYER` and
+    /// `MTL_SHADER_VALIDATION` ask for.
+    #[default]
+    Environment,
+    /// Every check there is, slow. On Vulkan the Khronos validation layer loads with
+    /// synchronization and GPU-assisted validation, set through `VK_EXT_layer_settings`, and
+    /// `VK_NV_ray_tracing_validation` is enabled, which the driver offers only when
+    /// `NV_ALLOW_RAYTRACING_VALIDATION=1` is in the environment (Aftermath hides it, so with
+    /// [`Diagnostics::Aftermath`] it stays off). On Metal every pipeline compiles with shader
+    /// validation, and API validation needs `MTL_DEBUG_LAYER=1` in the environment, because
+    /// Metal offers no other switch. Creation fails naming whichever of these is missing,
+    /// except ray tracing validation when `skip_extensions` names its extension.
+    /// `VK_EXT_device_generated_commands` stays off, since GPU-assisted validation can't
+    /// instrument its pipelines, so `Caps::generated_commands` is false. Every
+    /// pipeline compiles differently, so a device at this level takes a pipeline cache and
+    /// store of its own: shared with the default level, each would keep replacing the other's.
+    Full,
 }
 
 /// Removes the files of the pipeline store at `dir` used longest ago, by modification time,

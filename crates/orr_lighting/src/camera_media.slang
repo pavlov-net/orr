@@ -47,7 +47,7 @@ public struct MediaApplyRoot
     public FroxelRoot* froxels;                 // this frame's
     public ParticleLighting* lighting;          // this frame's: lights the proxies' steps
     public LayerGuide* layers;                  // the view's layer memory, null for none
-    public StorageImageIndex radiance;          // the view's, RGBA16F
+    public StorageImageIndex radiance;          // the view's: RGBA16F, the reference's RGBA32F
     public StorageImageIndex dof_background;    // the background dispatch's layer, NONE for none
     public uint mode;                           // MEDIA_*
     public uint reference;                      // 1: marches the camera segment
@@ -684,14 +684,15 @@ public void media_apply<S : ISurfaces, M : IMedium>(MediaApplyRoot r, uint2 pixe
             r.dof_background.get<RWTexture2D<float4>>()[pixel] = float4(quantize_half(apply_hdr_ceiling(fog.inscatter + fog.transmittance * b.rgb), 0.5), b.a);
             continue;
         }
-        float4 out = float4(apply_hdr_ceiling(fog.inscatter + fog.transmittance * l.rgb), l.a);
-        if (r.mode == MEDIA_INSCATTER)
-            out.rgb = apply_hdr_ceiling(fog.inscatter);
-        else if (r.mode == MEDIA_FROXELS)
+        // The reference's RGBA32F target takes the pixel as it is, as its paths wrote it.
+        bool exact = may(MAY_REFERENCE) && r.reference != 0;
+        float3 lit = r.mode == MEDIA_INSCATTER ? fog.inscatter : fog.inscatter + fog.transmittance * l.rgb;
+        float4 out = float4(exact ? lit : apply_hdr_ceiling(lit), l.a);
+        if (r.mode == MEDIA_FROXELS)
         {
             uint2 column = uint2(round((float2(pixel) + 0.5) / column_spacing(*f)));
             out.rgb = float3(luminance_rec2020(fog.transmittance), froxel_slice(t, f.slices, f.scene.near_range) / float(f.slices), float((column.x + column.y) & 1));
         }
-        radiance[pixel] = float4(quantize_half(out.rgb, 0.5), out.a);
+        radiance[pixel] = exact ? out : float4(quantize_half(out.rgb, 0.5), out.a);
     }
 }

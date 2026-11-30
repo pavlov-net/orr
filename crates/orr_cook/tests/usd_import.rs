@@ -10,6 +10,9 @@ mod float_ktx2;
 #[allow(dead_code)]
 #[path = "common/glb.rs"]
 mod glb;
+#[allow(dead_code)]
+#[path = "common/texels.rs"]
+mod texels;
 
 use std::path::{Path, PathBuf};
 
@@ -3297,4 +3300,222 @@ def Xform "World"
         error.contains("/World/Lamp inputs:intensity") && error.contains("sampled over time"),
         "{error}"
     );
+}
+
+/// UsdLux `DomeLight` and `DomeLight_1` cook into the layout's environment: their texture as an
+/// environment map that a scene direction finds through the record's rotation, where the
+/// OpenEXR latlong text the schema quotes puts it, times `intensity · 2^exposure · color`.
+/// Latitude 0 looks along +Z at longitude 0 and +X at π/2; the left column is longitude +π and
+/// the top row latitude +π/2, +Y. `DomeLight_1`'s `poleAxis` "scene" turns the dome alone to a
+/// Z-up stage's +Z, its longitude 0 to −Y; a `DomeLight` keeps +Y. A dome without a texture is its
+/// color from every direction.
+#[test]
+fn usd_domes_cook_into_layout_environments_as_usdlux_defines_them() {
+    use orr_pack::layout::LayoutInfo;
+    use orr_pack::names;
+    use orr_pack::texture::{octahedral, vk};
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    // Column quarters red, green, blue, white; the top eighth of rows yellow.
+    let (w, h) = (64u32, 32u32);
+    let texel = |x: u32, y: u32| -> [f32; 3] {
+        if y < h / 8 {
+            return [4.0, 4.0, 0.0];
+        }
+        match 4 * x / w {
+            0 => [4.0, 0.0, 0.0],
+            1 => [0.0, 4.0, 0.0],
+            2 => [0.0, 0.0, 4.0],
+            _ => [1.0, 1.0, 1.0],
+        }
+    };
+    // The dome's own direction at latitude `lat`, longitude `lon`, and the column it reads.
+    let exr =
+        |lat: f64, lon: f64| DVec3::new(lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos());
+    let quarters = [0.125, 0.375, 0.625, 0.875];
+    let stage = |up: &str, dome: &str| {
+        format!(
+            r#"#usda 1.0
+(
+    metersPerUnit = 0.01
+    upAxis = "{up}"
+)
+
+def Xform "World"
+{{
+    def Mesh "Floor"
+    {{
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        uniform token subdivisionScheme = "none"
+    }}
+
+{dome}
+}}
+"#
+        )
+    };
+    let lit = r#"
+        asset inputs:texture:file = @sky.hdr@
+        float inputs:intensity = 2
+        float inputs:exposure = 1
+        color3f inputs:color = (1, 0.5, 1)"#;
+    let turn = r#"
+        double xformOp:rotateY = 90
+        uniform token[] xformOpOrder = ["xformOp:rotateY"]"#;
+    // Stage space to scene space, Y up.
+    let z_up = DMat3::from_cols(DVec3::X, DVec3::NEG_Z, DVec3::Y);
+    let cases = [
+        ("y", "Y", "DomeLight", "", DMat3::IDENTITY),
+        ("z", "Z", "DomeLight", "", z_up),
+        (
+            "z1",
+            "Z",
+            "DomeLight_1",
+            "",
+            z_up * DMat3::from_rotation_x(FRAC_PI_2),
+        ),
+        (
+            "z1y",
+            "Z",
+            "DomeLight_1",
+            "\n        uniform token poleAxis = \"Y\"",
+            z_up,
+        ),
+        (
+            "turned",
+            "Y",
+            "DomeLight",
+            turn,
+            DMat3::from_rotation_y(FRAC_PI_2),
+        ),
+    ];
+    let want_color = orr_color::rec709_to_rec2020(DVec3::new(1.0, 0.5, 1.0)) * 4.0;
+    for (case, up, ty, extra, to_scene) in cases {
+        let d = dir(&format!("usd-dome-{case}"));
+        write_hdr(&d.join("sky.hdr"), w, h, texel);
+        let path = d.join("stage.usda");
+        let dome = format!("    def {ty} \"Sky\"\n    {{{lit}{extra}\n    }}");
+        std::fs::write(&path, stage(up, &dome)).unwrap();
+        let (a, _) = usd(&path, UsdSettings::default()).unwrap();
+        let info = LayoutInfo::parse(&blob(&a, &names::layout("u"), 0)).unwrap();
+        let [e] = info.partitions[0].environments[..] else {
+            panic!("{case}: {:?}", info.partitions[0].environments);
+        };
+        let map_name = names::environment("u", 0);
+        assert_eq!(e.texture, Some(AssetId::from_name(&map_name)), "{case}");
+        assert!(
+            (e.color.as_dvec3() - want_color).abs().max_element() < 1e-5,
+            "{case}: color {} for {want_color}",
+            e.color
+        );
+        let (tex, levels) = texels::mips(&a, &map_name);
+        let n = tex.header.width;
+        let map = texels::decode(vk::BC6H_UFLOAT, n, n, &levels[0][0]);
+        let rotation = e.rotation.as_dquat();
+        let seen = |dome_dir: DVec3| {
+            let scene = (to_scene * dome_dir).normalize();
+            let m = (rotation * scene).as_vec3().to_array();
+            let [s, t] = octahedral::from_dir(m);
+            let at = |c: f32| ((c * n as f32) as u32).min(n - 1);
+            map[(at(t) * n + at(s)) as usize]
+        };
+        for (q, &u) in quarters.iter().enumerate() {
+            let lon = PI - 2.0 * PI * u;
+            let want = texel((u * f64::from(w)) as u32, h / 2);
+            let got = seen(exr(0.0, lon));
+            for c in 0..3 {
+                assert!(
+                    (got[c] - want[c]).abs() <= 0.05 * want[c].max(1.0),
+                    "{case}: quarter {q} reads {got:?} for {want:?}"
+                );
+            }
+        }
+        let got = seen(exr(80f64.to_radians(), 0.3));
+        assert!(
+            got[0] > 3.0 && got[1] > 3.0 && got[2] < 0.5,
+            "{case}: the top pole reads {got:?}"
+        );
+    }
+
+    // Each dome is an environment of its own, whose light adds to the others'; one without a
+    // texture is the light's color from every direction, and a texture two domes read cooks once.
+    let d = dir("usd-dome-several");
+    write_hdr(&d.join("sky.hdr"), w, h, texel);
+    let path = d.join("stage.usda");
+    let domes = "    def DomeLight \"Sky\"\n    {\n        asset inputs:texture:file = @sky.hdr@\n    }\n\
+                 \x20   def DomeLight \"Fill\"\n    {\n        float inputs:intensity = 3\n    }\n\
+                 \x20   def DomeLight_1 \"Again\"\n    {\n        asset inputs:texture:file = @sky.hdr@\n    }";
+    std::fs::write(&path, stage("Y", domes)).unwrap();
+    let (a, _) = usd(&path, UsdSettings::default()).unwrap();
+    let info = LayoutInfo::parse(&blob(&a, &names::layout("u"), 0)).unwrap();
+    let [sky, fill, again] = info.partitions[0].environments[..] else {
+        panic!("{:?}", info.partitions[0].environments);
+    };
+    let map = Some(AssetId::from_name(&names::environment("u", 0)));
+    assert_eq!((sky.texture, fill.texture, again.texture), (map, None, map));
+    assert!(
+        (fill.color - orr_math::Vec3::splat(3.0))
+            .abs()
+            .max_element()
+            < 1e-5,
+        "{}",
+        fill.color
+    );
+    assert!(
+        a.find(AssetId::from_name(&names::environment("u", 1)))
+            .is_none()
+    );
+    let (tex, _) = texels::mips(&a, &names::environment("u", 0));
+    assert_eq!(tex.header.primaries, orr_color::Primaries::Rec709.id());
+
+    // The texture's texels are in the space `UsdColorSpaceAPI` resolves for it.
+    let dome = "    def DomeLight \"Sky\"\n    {\n        asset inputs:texture:file = @sky.hdr@ \
+                (colorSpace = \"lin_rec2020_scene\")\n    }";
+    std::fs::write(&path, stage("Y", dome)).unwrap();
+    let (a, _) = usd(&path, UsdSettings::default()).unwrap();
+    let (tex, _) = texels::mips(&a, &names::environment("u", 0));
+    assert_eq!(tex.header.primaries, orr_color::Primaries::Rec2020.id());
+
+    // What the record has no term for fails, by name.
+    for (dome, says) in [
+        (
+            "    def DomeLight \"Sky\"\n    {\n        token inputs:texture:format = \"angular\"\n    }",
+            "/World/Sky: inputs:texture:format angular",
+        ),
+        (
+            "    def DomeLight \"Sky\"\n    {\n        float inputs:diffuse = 0.5\n    }",
+            "/World/Sky: inputs:diffuse",
+        ),
+        (
+            "    def DomeLight \"Sky\"\n    {\n        double3 xformOp:scale = (-1, 1, 1)\n        \
+             uniform token[] xformOpOrder = [\"xformOp:scale\"]\n    }",
+            "/World/Sky: its transform mirrors",
+        ),
+        (
+            "    def DomeLight \"Sky\"\n    {\n        asset inputs:texture:file = @sky.hdr@ \
+             (colorSpace = \"no_such_space\")\n    }",
+            "color space no_such_space",
+        ),
+        (
+            "    def DomeLight \"Sky\"\n    {\n        asset inputs:texture:file = @gone.hdr@\n    }",
+            "gone.hdr",
+        ),
+    ] {
+        std::fs::write(&path, stage("Y", dome)).unwrap();
+        let Err(error) = usd(&path, UsdSettings::default()) else {
+            panic!("{says}: cooked");
+        };
+        let error = error.to_string();
+        assert!(error.contains(says), "{error}");
+    }
+}
+
+fn write_hdr(path: &Path, w: u32, h: u32, f: impl Fn(u32, u32) -> [f32; 3]) {
+    let px: Vec<image::Rgb<f32>> = (0..w * h).map(|i| image::Rgb(f(i % w, i / w))).collect();
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    image::codecs::hdr::HdrEncoder::new(file)
+        .encode(&px, w as usize, h as usize)
+        .unwrap();
 }

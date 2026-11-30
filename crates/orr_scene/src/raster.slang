@@ -362,7 +362,7 @@ bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center)
     }
     PrimaryHit hit = primary_hit(s, root.view, vc, triangle, pixel_center);
     hit.input.context.feedback = texture_feedback_drawn(uint2(pixel_center), root.view.frame_index);
-    float noise = unit_float(pcg3d(uint3(uint2(pixel_center), s.frame_index)).x);
+    float noise = unit_float(pcg4d(uint4(uint2(pixel_center), root.view.sample_index, root.view.seed)).x);
     return CoverageFeedback<Surface>.coverage(hit.input, false, false) > noise;
 }
 

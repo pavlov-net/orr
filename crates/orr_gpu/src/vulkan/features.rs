@@ -8,7 +8,7 @@ use lye::vk;
 
 use super::diagnostics::Diagnostics;
 use super::interop::{DeviceHooks, Features};
-use crate::Error;
+use crate::{DeviceDesc, Error, Validation};
 
 const REQUIRED_EXTENSIONS: &[&CStr] = &[
     lye::ext::descriptor_heap::NAME,
@@ -365,17 +365,17 @@ fn has(list: &[vk::ExtensionProperties], name: &CStr) -> Option<u32> {
         .map(|e| e.spec_version)
 }
 
-/// Checks `physical` against orr's required set and picks the optional items it offers,
-/// leaving out the optional extensions named in `skip`. `surface` adds the extensions and
-/// features presenting needs; `diagnostics` the ones its mode uses. The error names the
-/// first missing item.
+/// Checks `physical` against orr's required set and what `desc` asks for, and picks the
+/// optional items it offers, leaving out the optional extensions `desc` skips. The error
+/// names the first missing item.
 pub(super) fn select(
     instance: &lye::Instance,
     physical: vk::PhysicalDevice,
-    skip: &[&CStr],
-    surface: bool,
-    diagnostics: Diagnostics<'_>,
+    desc: &DeviceDesc<'_>,
 ) -> Result<Selection, String> {
+    let skip = desc.skip_extensions;
+    let surface = desc.queues.present;
+    let diagnostics = desc.diagnostics;
     // SAFETY: `physical` came from this instance.
     let list = unsafe { instance.enumerate_device_extension_properties(physical, None) }
         .map_err(|e| format!("extension list ({e})"))?;
@@ -431,7 +431,10 @@ pub(super) fn select(
         host_image_copy: false,
         conservative_raster: present(lye::ext::conservative_rasterization::NAME),
         occupancy_priority: present(lye::nv::compute_occupancy_priority::NAME),
-        generated_commands: present(lye::ext::device_generated_commands::NAME),
+        // GPU-assisted validation can't instrument indirect-bindable pipelines, and shuts itself
+        // off at the first one.
+        generated_commands: desc.validation != Validation::Full
+            && present(lye::ext::device_generated_commands::NAME),
         // Aftermath hides the extension.
         ray_tracing_validation: !aftermath && present(RAY_TRACING_VALIDATION),
         checkpoints: breadcrumbs && present(lye::nv::device_diagnostic_checkpoints::NAME),
@@ -662,11 +665,13 @@ pub(super) fn select(
     if surface && q.swapchain_maintenance.swapchain_maintenance1 == vk::FALSE {
         return Err("swapchainMaintenance1".to_owned());
     }
-    // Height maps of every kind are read through the material's linear sampler.
+    // Height maps of every kind are read through the material's linear sampler, and the
+    // output passes filter the accumulation reference's RGBA32F radiance.
     for format in [
         vk::Format::R16_UNORM,
         vk::Format::R16_SNORM,
         vk::Format::R32_SFLOAT,
+        vk::Format::R32G32B32A32_SFLOAT,
     ] {
         // SAFETY: `physical` came from this instance.
         let p = unsafe { instance.get_physical_device_format_properties(physical, format) };
@@ -716,6 +721,16 @@ pub(super) fn select(
     opt.executable_info &= q.executable.pipeline_executable_info != 0;
     opt.host_image_copy = q.v14.host_image_copy != 0;
     opt.ray_tracing_validation &= q.rt_validation.ray_tracing_validation != 0;
+    if desc.validation == Validation::Full
+        && !opt.ray_tracing_validation
+        && !aftermath
+        && !skip.contains(&RAY_TRACING_VALIDATION)
+    {
+        return Err(
+            "VK_NV_ray_tracing_validation, which full validation needs (set NV_ALLOW_RAYTRACING_VALIDATION=1)"
+                .into(),
+        );
+    }
     opt.present_wait &= q.present_id2.present_id2 != 0 && q.present_wait2.present_wait2 != 0;
     // Low latency keys its frames by present id.
     opt.low_latency &= opt.present_wait;

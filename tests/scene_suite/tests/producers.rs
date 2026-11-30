@@ -340,6 +340,8 @@ impl Field {
             camera_cut: self.frame <= 2,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: self.frame,
+            seed: 0,
         }
     }
 
@@ -1301,6 +1303,8 @@ impl Plane {
                 camera_cut: self.frame <= 2,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: self.frame,
+                seed: 0,
             })
             .unwrap();
         self.frame += 1;
@@ -2859,6 +2863,8 @@ impl CageScene {
                 camera_cut: self.frame <= 2,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: self.frame,
+                seed: 0,
             })
             .unwrap();
         self.frame += 1;
@@ -3635,6 +3641,8 @@ impl<'d> Strands<'d> {
                 camera_cut: first,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         finish(self.d, f);

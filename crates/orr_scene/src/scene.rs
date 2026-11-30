@@ -11,6 +11,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::decals::{Bins, Decal, DecalId, Listing, decal_gpu, listing};
+use crate::domes::{Dome, DomeId};
 use crate::lights::{
     EMISSIVE_INSTANCE, EMISSIVE_PRODUCER, GatheredList, Light, LightId, LightTables, NO_EMISSIVE,
     NO_SET, light_gpu,
@@ -39,9 +40,9 @@ use crate::view::ViewHistoryId;
 use crate::work::{CopyWork, DetailTarget, Work};
 use crate::world::WorldPos;
 use crate::{
-    DecalBinGpu, DecalGpu, EmissiveGpu, Error, GroupGpu, InstanceGpu, LightGpu, MediumProxyGpu,
-    ProducerBatch, ProducerGpu, ProducerStateGpu, Result, SceneRoot, SkinStateGpu, SkinnedGpu,
-    SkyStats, SlotStateGpu, TessStateGpu, ViewConstants,
+    DecalBinGpu, DecalGpu, DomeGpu, EmissiveGpu, Error, GroupGpu, InstanceGpu, LightGpu,
+    MediumProxyGpu, ProducerBatch, ProducerGpu, ProducerStateGpu, Result, SceneRoot, SkinStateGpu,
+    SkinnedGpu, SkyStats, SlotStateGpu, TessStateGpu, ViewConstants,
 };
 
 /// `SlotHold::model` of a slot no model placed by hand holds.
@@ -778,6 +779,10 @@ impl SceneCpu {
         if self.decals_changed || self.decal_globals > 0 || self.decal_bin_slots > 0 {
             out |= crate::SceneFeatures::DECALS;
         }
+        // The table the frame's kernels read is remade from the list whenever it has changed.
+        if self.domes.iter().any(Option::is_some) {
+            out |= crate::SceneFeatures::DOMES | crate::SceneFeatures::ENVIRONMENT;
+        }
         if self.hung || self.skinned_high_water > 0 {
             out |= crate::SceneFeatures::SKINNING;
         }
@@ -897,6 +902,15 @@ pub(crate) struct SceneCpu {
     pub(crate) decals_changed: bool,
     pub(crate) decal_bin_slots: u32,
     pub(crate) decal_globals: u32,
+    /// The domes, by `DomeId`; none for an id that holds no dome.
+    pub(crate) domes: Vec<Option<Dome>>,
+    pub(crate) dome_ids: Ids,
+    /// The domes the frame's kernels read, packed and written whole when one has changed, and
+    /// how many it holds.
+    pub(crate) dome_table: Allocation<DomeGpu>,
+    pub(crate) dome_count: u32,
+    /// Set when a dome changed since the table was last written.
+    pub(crate) domes_changed: bool,
     /// The traced producer entries' clusters in blocks for the emissive pass, which sums each
     /// block's power.
     pub(crate) emissive_blocks: ClusterBlocks<EmissiveBlock>,
@@ -942,6 +956,30 @@ pub(crate) struct Ids {
     free: BTreeSet<u32>,
     /// Ids removed in a frame, free once that frame has completed.
     removed: Vec<(u64, u32)>,
+}
+
+/// A table of `name` for `needed` entries where `held` has room for fewer, grown as [`grown`]
+/// says, which a record writes whole.
+fn larger<T>(
+    device: &Device,
+    held: &Allocation<T>,
+    needed: usize,
+    name: &'static str,
+) -> Result<Option<Allocation<T>>> {
+    // The scatter counts the words of the record that writes the table whole in 32 bits.
+    let limit = u32::MAX / words(size_of::<T>());
+    let room = (held.size() / size_of::<T>() as u64) as u32;
+    let more = (needed as u64).saturating_sub(u64::from(room));
+    if more == 0 {
+        return Ok(None);
+    }
+    let more = u32::try_from(more).unwrap_or(u32::MAX);
+    let entries = u64::from(grown(name, room, more, limit)?);
+    Ok(Some(device.gpu_malloc(
+        MemoryKind::DeviceLocal,
+        entries,
+        name,
+    )?))
 }
 
 impl Ids {
@@ -1088,28 +1126,6 @@ impl SceneCpu {
     /// holds too little, before the frame records anything that reads them. Fails past the
     /// words one record writes or without device memory, leaving both as they were.
     pub(crate) fn fit_decal_bins(&mut self, device: &Device, bins: &Bins) -> Result<()> {
-        /// A table of `name` for `needed` entries where `held` has room for fewer.
-        fn larger<T>(
-            device: &Device,
-            held: &Allocation<T>,
-            needed: usize,
-            name: &'static str,
-        ) -> Result<Option<Allocation<T>>> {
-            // The scatter counts the words of the record that writes the table whole in 32 bits.
-            let limit = u32::MAX / words(size_of::<T>());
-            let room = (held.size() / size_of::<T>() as u64) as u32;
-            let more = (needed as u64).saturating_sub(u64::from(room));
-            if more == 0 {
-                return Ok(None);
-            }
-            let more = u32::try_from(more).unwrap_or(u32::MAX);
-            let entries = u64::from(grown(name, room, more, limit)?);
-            Ok(Some(device.gpu_malloc(
-                MemoryKind::DeviceLocal,
-                entries,
-                name,
-            )?))
-        }
         let bin_table = larger(device, &self.decal_bins, bins.slots.len(), "decal bins")?;
         let run_list = larger(device, &self.decal_refs, bins.refs.len(), "decal runs")?;
         if let Some(table) = bin_table {
@@ -1117,6 +1133,15 @@ impl SceneCpu {
         }
         if let Some(list) = run_list {
             self.decal_refs = list;
+        }
+        Ok(())
+    }
+
+    /// Gives the dome table room for `domes` records, as [`Self::fit_decal_bins`] does the
+    /// bins.
+    pub(crate) fn fit_domes(&mut self, device: &Device, domes: usize) -> Result<()> {
+        if let Some(table) = larger(device, &self.dome_table, domes, "domes")? {
+            self.dome_table = table;
         }
         Ok(())
     }
@@ -1779,15 +1804,29 @@ impl Scene {
     }
 
     /// Empties what names mount `m`, which is about to go: every decal of one of its
-    /// `materials`, and the lights and decals of the partitions placed from its layouts. Their
-    /// holders keep the ids.
-    pub(crate) fn empty_mount(&self, m: MountId, materials: &FxHashSet<u32>, seq: &AtomicU64) {
+    /// `materials`, every dome whose map is one of its `textures`, and the lights, decals and
+    /// domes of the partitions placed from its layouts. Their holders keep the ids.
+    pub(crate) fn empty_mount(
+        &self,
+        m: MountId,
+        materials: &FxHashSet<u32>,
+        textures: &FxHashSet<u32>,
+        seq: &AtomicU64,
+    ) {
         let cpu = &mut *self.cpu.lock().unwrap();
         let mut lights = Vec::new();
         let mut held = FxHashSet::default();
+        let mut placed = FxHashSet::default();
         for p in cpu.partitions.iter().flatten().filter(|p| p.mount == m) {
             lights.extend_from_slice(&p.lights);
             held.extend(p.decals.iter().map(|d| d.0));
+            placed.extend(p.domes.iter().map(|d| d.0));
+        }
+        for (id, dome) in (0..).zip(&mut cpu.domes) {
+            if dome.is_some_and(|d| placed.contains(&id) || textures.contains(&d.map.0)) {
+                *dome = None;
+                cpu.domes_changed = true;
+            }
         }
         let decals: Vec<DecalId> = (0..cpu.decals.len() as u32)
             .filter(|&id| {
@@ -2169,6 +2208,11 @@ impl Scene {
                 decals_changed: false,
                 decal_bin_slots: 0,
                 decal_globals: 0,
+                domes: Vec::new(),
+                dome_ids: Ids::default(),
+                dome_table: device.gpu_malloc(dl, 1, "domes")?,
+                dome_count: 0,
+                domes_changed: false,
                 emissive_blocks: ClusterBlocks::new(device, 0, 0, "emissive cluster blocks")?,
                 last_update: 0,
                 pages: Vec::new(),
@@ -3859,6 +3903,34 @@ impl<'f> SceneWriter<'f> {
         let seq = self.next_seq();
         self.scene.empty_decal(cpu, id, seq);
         cpu.decal_ids.remove(id.0, self.frame);
+        Ok(())
+    }
+
+    /// Adds `dome` from this frame on, under the lowest id the scene holds free: its light adds
+    /// to the linked environment's and every other dome's.
+    pub fn add_dome(&mut self, dome: &Dome) -> DomeId {
+        let cpu = &mut *self.scene.cpu.lock().unwrap();
+        let id = cpu.dome_ids.next();
+        cpu.dome_ids.take(id);
+        let at = id as usize;
+        if at >= cpu.domes.len() {
+            cpu.domes.resize(at + 1, None);
+        }
+        cpu.domes[at] = Some(*dome);
+        cpu.domes_changed = true;
+        DomeId(id)
+    }
+
+    /// Removes dome `id` from this frame on; the scene hands its id out again once this frame
+    /// has completed.
+    pub fn remove_dome(&mut self, id: DomeId) -> Result<()> {
+        let cpu = &mut *self.scene.cpu.lock().unwrap();
+        if !cpu.dome_ids.holds(id.0) {
+            return Err(Error::UnknownDome(id));
+        }
+        cpu.domes[id.0 as usize] = None;
+        cpu.domes_changed = true;
+        cpu.dome_ids.remove(id.0, self.frame);
         Ok(())
     }
 

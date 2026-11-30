@@ -1969,7 +1969,7 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
 // context depth `depth`.
 public uint cover_draw(PathRoot r, uint2 pixel, uint depth)
 {
-    return pcg(pcg3d(uint3(pixel, r.frame ^ r.seed ^ LAYER_STREAM)).x ^ depth);
+    return pcg(pcg3d(uint3(pixel, hash_combine(r.seed ^ LAYER_STREAM, r.frame))).x ^ depth);
 }
 
 // Whether a directional job outside every interior, whose ray leaves `origin` along unit `dir`,
@@ -2068,7 +2068,7 @@ void keep_ray(PathRoot r, uint slot, uint4 w0, uint4 w1, uint4 input, float t, u
 // a lane: a hash of the point and `r`'s frame draws them.
 public uint4 job_slopes(PathRoot r, float3 point)
 {
-    uint4 bits = pcg4d(uint4(asuint(point), r.frame ^ r.seed ^ MANIFOLD_STREAM));
+    uint4 bits = pcg4d(uint4(asuint(point), hash_combine(r.seed ^ MANIFOLD_STREAM, r.frame)));
     return uint4(job_slope(bits.x), job_slope(bits.y), job_slope(bits.z), job_slope(bits.w));
 }
 
@@ -3659,10 +3659,12 @@ public float3 sky_call(float3 dir, uint seed)
 }
 
 // The sky callable: the linked environment `E`'s reference radiance along the direction in
-// `words.xyz` from the view's eye, drawn from the seed in `words.w`; the radiance in `words.xyz`.
+// `words.xyz` from the view's eye, drawn from the seed in `words.w`, with the scene's domes; the
+// radiance in `words.xyz`.
 public void path_sky<E : IEnvironment>(PathRoot r, inout uint4 words)
 {
-    float3 l = E.reference_radiance(r.set.scene.environment, asfloat(words.xyz), r.view.eye_render.xyz, words.w);
+    float3 dir = asfloat(words.xyz);
+    float3 l = E.reference_radiance(r.set.scene.environment, dir, r.view.eye_render.xyz, words.w) + scene_domes(r.set.scene, dir);
     words = uint4(asuint(l), 0);
 }
 
@@ -3714,7 +3716,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
             pending = uint4(asuint(p.throughput * weight), SKY_PENDING);
         else
         {
-            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz) : environment_map(set.environment, p.dir));
+            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz) + scene_domes(set.scene, p.dir) : environment_map(set.environment, p.dir));
             path_feedback(r, slot, feedback_environment(set), luminance_rec2020(p.throughput * e));
         }
         if (may(MAY_DIRECTIONAL))
@@ -3961,6 +3963,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
 struct ProxyVolumes : ICandidate
 {
     SceneRoot* scene;
+    ViewConstants* view;
     float3 origin;
     float t_max;
 
@@ -3978,7 +3981,7 @@ struct ProxyVolumes : ICandidate
         float t0, t1;
         if (c.triangle || proxy_unmarched(scene, c, t_max, beer, p, t0, t1))
             return float3(1.0);
-        return proxy_volume(scene, p, c.instance_index, c.primitive_index, origin, c.object_origin, c.object_direction, t0, t1);
+        return proxy_volume(scene, p, c.instance_index, c.primitive_index, origin, c.object_origin, c.object_direction, t0, t1, ray_sample(scene, view));
     }
 }
 
@@ -3996,7 +3999,7 @@ public void path_proxy_march(PathRoot r, inout ProxyMarch m)
 {
     float3 origin = asfloat(m.ray.xyz);
     float t_max = asfloat(m.ray.w);
-    ProxyVolumes v = { r.scene, origin, t_max };
+    ProxyVolumes v = { r.scene, r.view, origin, t_max };
     bool overflow;
     float3 through = trace_transmittance(scene_traced(r.scene), path_ray(origin, asfloat(m.dir.xyz), t_max), MASK_MEDIUM, RAY_FLAG_NONE, v, 0, overflow);
     m.ray.xyz = asuint(through);

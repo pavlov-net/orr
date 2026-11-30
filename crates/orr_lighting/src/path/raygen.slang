@@ -1871,7 +1871,7 @@ public void view_paths(PathRoot r)
     ViewConstants* v = r.view;
     uint4* at = path_hot(r, slot);
     uint4* record = path_record(r, slot);
-    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, r.frame ^ path_stream(r))).x, 0.0 };
+    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
     store_coherent(record, reinterpret<uint4>(lights));
     float3 radiance = float3(0.0);
     // Where the paths trace the view's camera rays every pixel's is traced: its hit writes the
@@ -1930,7 +1930,11 @@ public void view_paths(PathRoot r)
         // carries it through an interior.
         if (layers)
             r.layers[index].medium_end = carried ? -1.0 : layer_distance;
-        float4 texel = float4(apply_hdr_ceiling(pre_exposure * radiance), first_distance > 0.0 ? 1.0 : 0.0);
+        // The reference's RGBA32F target takes every sample as it is, so a NaN or one past the
+        // ceiling shows in the image.
+        bool exact = path_reference(r);
+        float3 lit = pre_exposure * radiance;
+        float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), first_distance > 0.0 ? 1.0 : 0.0);
         if (may(MAY_DEBUG) && path_mode(r) == PATH_RAYS)
             texel.xyz = float3(float(rays), all(isfinite(radiance)) ? 0.0 : 1.0, 0.0);
         else if (path_layer_view(r))
@@ -1945,7 +1949,7 @@ public void view_paths(PathRoot r)
                 texel = float4(own / max(own.x + own.y, 1e-6), float(layers) / float(max(r.dielectric_depth, 1u)), 1.0);
             }
         }
-        r.radiance.get<RWTexture2D<float4>>()[pixel] = float4(quantize_half(texel.rgb, 0.5), texel.a);
+        r.radiance.get<RWTexture2D<float4>>()[pixel] = exact ? texel : float4(quantize_half(texel.rgb, 0.5), texel.a);
         r.feedback.get<RWTexture2D<uint2>>()[pixel] = uint2(lights.feedback, asuint(first_distance));
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);
@@ -1971,7 +1975,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
         return;
     uint4* at = path_hot(r, slot);
     uint4* record = path_record(r, slot);
-    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, r.frame ^ path_stream(r))).x, 0.0 };
+    StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
     store_coherent(record, reinterpret<uint4>(lights));
     start_path(r, slot, pixel, at, path_cold(r, slot), 1.0, false, false);
     lens_ray(at, s, rng.dimension, false);
@@ -2208,7 +2212,7 @@ public void update_paths(PathRoot r)
     uint4* record = path_record(r, slot);
     CacheUpdate update = CacheUpdate();
     store_coherent(record + UPDATE_CELL_AT, uint4(0));
-    uint state = pcg3d(uint3(pixel, r.frame ^ path_stream(r))).y;
+    uint state = pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).y;
     start_path(r, slot, pixel, at, path_cold(r, slot), 1.0, false, layered(r, pixel));
     Payload first;
     first.words = uint4(0);
