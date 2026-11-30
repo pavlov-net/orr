@@ -48,7 +48,7 @@ use orr::{
     AccumulatedImage, Accumulator, Exposure, FrameDesc, Glare, GroupWriter, HookPass,
     InstanceFlags, InstancesDesc, Lens, LensDistortion, LightingDebugView, LitView, OutputDebug,
     PackSource, Projection, Reconstruction, ReconstructionMode, ReferenceSettings, Renderer,
-    RendererDesc, SceneDesc, SceneId, Screenshot, ScreenshotRequest, TextureFilter, ThinLens,
+    RendererDesc, SceneDesc, SceneId, Screenshot, ScreenshotRequest, TextureFilter,
     TransformGroupDesc, TransformGroupId, TransparencyPass, UpscaleMode, UpscaleQuality,
     ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
@@ -490,13 +490,7 @@ impl StillShowcase {
                 ..ViewOutput::default()
             };
             let lighting = ViewLighting {
-                reference: settings.reference.then(|| ReferenceSettings {
-                    lens: Some(ThinLens {
-                        aperture_radius: 1e-4,
-                        focus_distance: eye.distance(TARGET),
-                    }),
-                    ..ReferenceSettings::default()
-                }),
+                reference: settings.reference.then(ReferenceSettings::default),
                 ..ViewLighting::default()
             };
             let view = LitView {

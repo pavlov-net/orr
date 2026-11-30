@@ -169,9 +169,9 @@ public struct PathRoot
     public uint frame;
     public uint seed;
     public uint segment_steps;
-    // Reference thin lens: aperture radius and focus distance in m. With a radius above 0,
-    // x1 is traced from the lens through a jittered point of the pixel instead of read from
-    // the G-buffer.
+    // The reference's lens: aperture radius, 0 for a pinhole, and focus distance in m. Its
+    // view's x1 is traced from the lens through a jittered point of the pixel instead of read
+    // from the G-buffer.
     public float aperture_radius;
     public float focus_distance;
     public uint cache_flags;            // CACHE_*
@@ -1063,11 +1063,14 @@ public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, 
 
 // A thin lens's camera ray of `pixel`: from a point of the aperture disc of radius `aperture` m
 // through a jittered point of the pixel on the focal plane `focus` m along the view axis, starting
-// `from` m along that axis. Draws four sampler dimensions.
+// `from` m along that axis. A pinhole's, of no aperture, passes through the pixel's center, which
+// the view's jittered projection puts on the point the raster samples. Draws four sampler
+// dimensions.
 public PathStart lens_start(PathRoot r, uint2 pixel, float aperture, float focus, float from, uint mask, inout Sampler rng)
 {
     ViewConstants* v = r.view;
-    float2 uv = (float2(pixel) + rng.next2()) / float2(v.extent);
+    float2 in_pixel = rng.next2();
+    float2 uv = (float2(pixel) + (aperture > 0.0 ? in_pixel : float2(0.5))) / float2(v.extent);
     float3 through = view_direction(v, uv);
     float3 at_focus = through * (focus / max(-through.z, 1e-6));
     float3 lens = float3(sample_disk_concentric(rng.next2()) * aperture, 0.0);

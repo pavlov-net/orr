@@ -157,7 +157,8 @@ pub struct ViewHooks<'a> {
     /// In each pass of the view's raster, into its visibility buffer: the draws of the scene's
     /// drawn producer entries (`ProducerDesc::drawn`), through the consumer's task and mesh
     /// pipelines. It runs once, or twice in a frame whose raster culls against the previous
-    /// frame's depth, and also while the path tracing kernels compile.
+    /// frame's depth, and also while the path tracing kernels compile. A view whose paths trace
+    /// its camera rays, a reference's or one with `traced_primary`, takes none.
     pub opaque: Option<&'a mut OpaqueHook<'a>>,
     /// Into the view's transparency overlay after its opaque and dielectric lighting and
     /// media apply, at the render extent, with the view's [`ParticleLighting`] for this
@@ -1579,7 +1580,8 @@ impl<'a> Frame<'a> {
     /// the black image, so a consumer can draw its own message there. The first render after that
     /// starts every history as a view's first render does. A compile that failed returns
     /// [`Error::PathKernels`], from here where it is a path pipeline's, which compile when a view
-    /// first asks for them.
+    /// first asks for them. A reference view with an `opaque` hook, or whose settings fail
+    /// [`ViewLighting::check_reference`], is an error.
     pub fn render_view(
         &mut self,
         view: &LitView<'_>,
@@ -1590,6 +1592,16 @@ impl<'a> Frame<'a> {
         let _zone = orr_gpu::zone!("render_view");
         if let Paths::Failed(e) = &self.lighting.paths {
             return Err(Error::PathKernels(Arc::clone(e)));
+        }
+        // The reference's camera rays, traced through its lens, meet the scene's ray tracing
+        // geometry alone, so drawn entries would sit in its depth but not in its image. These
+        // errors come before any frame, black ones included, runs the view.
+        lighting.check_reference()?;
+        if lighting.reference.is_some() && hooks.opaque.is_some() {
+            return Err(orr_lighting::Error::Settings(
+                "a reference view traces its camera rays and draws no opaque hook",
+            )
+            .into());
         }
         let (extent, render) = self.resolve_view(view, lighting, output)?;
         let ask = orr_gpu::zone!("ask for path pipelines");

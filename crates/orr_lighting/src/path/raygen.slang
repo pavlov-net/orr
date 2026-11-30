@@ -1611,7 +1611,7 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, uint4*
     if (layers)
         store_coherent(at + 2, uint4(w2.xy, 0, w2.w));
     // A traced camera ray is the one the camera sees along: the view's, or a thin lens's.
-    bool lens = VIEW && may_any(MAY_LENS | MAY_BACKGROUND) && camera && lens_paths(r);
+    bool lens = VIEW && may_any(MAY_REFERENCE | MAY_BACKGROUND) && camera && lens_paths(r);
     bool traced_camera = camera && traces_primary(r) || lens;
     bool primary = traced_camera || layers;
     uint mask = layers ? MASK_DIELECTRIC : (traced_camera ? MASK_CAMERA : MASK_OPAQUE) | (may(MAY_LAYERS) ? MASK_DIELECTRIC : 0);
@@ -1648,11 +1648,9 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, uint4*
         ray.TMin = asfloat(asuint(h.t()) + 1);
     }
     invokes = false;
-    // The reference's view rays outside every interior fly through the linked medium, but a
-    // layered camera ray that met no layer, whose flight the G-buffer's surface starts.
+    // The reference's view rays outside every interior fly through the linked medium.
     bool flies = VIEW && !PHOTON && path_flies(r)
-        && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
-        && !(!h.hit() && layers && isfinite(t_max));
+        && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0);
     // A thin lens's camera ray writes what its pixel shows first: for a view, how far from the eye
     // it lies, and for the background layer, how deep along the view's axis.
     if (lens && h.hit())
@@ -1774,17 +1772,6 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next)
         }
         if (next == NEXT_FIRST)
         {
-            // The reference's camera ray flies through the linked medium to the G-buffer's
-            // surface, outside every interior and in front of every layer behind which a path
-            // starts.
-            if (path_flies(r) && (w0.w & HOT_CAMERA) != 0
-                && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0) && load_coherent(at + 2).z == 0
-                && fly(pinhole_start(r.view, r.gbuffer, item_pixel(r, r.slice_base + slot), true).t_max, false))
-            {
-                trail.chain = true;
-                next = NEXT_RAY;
-                continue;
-            }
             p.words = uint4(0);
             call(CALL_FIRST, p);
             trail.chain = false;
@@ -1902,11 +1889,14 @@ public void view_paths(PathRoot r)
         if (runs)
         {
             bool starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second);
-            if (may(MAY_LENS) && lens)
+            if (lens)
             {
                 Sampler rng = path_sampler(r, pixel);
-                PathStart s = lens_start(r, pixel, r.aperture_radius, r.focus_distance, 0.0, MASK_CAMERA | MASK_DIELECTRIC, rng);
+                // A pinhole's ray starts at the near plane, as the G-buffer's surfaces do.
+                float from = r.aperture_radius > 0.0 ? 0.0 : v.clip_from_view[2][3];
+                PathStart s = lens_start(r, pixel, r.aperture_radius, r.focus_distance, from, MASK_CAMERA | MASK_DIELECTRIC, rng);
                 lens_ray(at, s, rng.dimension, true);
+                starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
             }
             rays = run_path(r, slot, at, surface && (second || !layers) ? NEXT_FIRST : NEXT_RAY);
             radiance = path_radiance(r, slot, at);
@@ -1927,9 +1917,12 @@ public void view_paths(PathRoot r)
         float first_distance = traced || layer_distance > 0.0 ? lights.first_distance : surface ? length(view_position(v, uv, depth)) : 0.0;
         // Where the camera segment through the linked medium ends, for the media's apply: at the
         // layer the pixel shows, at its G-buffer surface or the sky (0), or nowhere where the path
-        // carries it through an interior.
+        // carries it through an interior. A lens's camera ray wrote the layer it met first
+        // (`first_layer`).
         if (layers)
             r.layers[index].medium_end = carried ? -1.0 : layer_distance;
+        else if (lens && carried)
+            r.layers[index].medium_end = -1.0;
         // The reference's RGBA32F target takes every sample as it is, so a NaN or one past the
         // ceiling shows in the image.
         bool exact = path_reference(r);

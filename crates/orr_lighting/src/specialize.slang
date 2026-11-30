@@ -41,47 +41,45 @@ static const uint path_may = 0xffffffffu;
 [Host] public static const uint MAY_REFERENCE = 1 << 8;
 // a second pass for the frosted-glass term (DIELECTRIC_FROST);
 [Host] public static const uint MAY_FROST = 1 << 9;
-// a thin lens (`aperture_radius` above 0);
-[Host] public static const uint MAY_LENS = 1 << 10;
 // subsurface walks that an opaque vertex starts;
-[Host] public static const uint MAY_WALK = 1 << 11;
+[Host] public static const uint MAY_WALK = 1 << 10;
 // the view's local light samplers (`local` is set);
-[Host] public static const uint MAY_LOCAL = 1 << 12;
+[Host] public static const uint MAY_LOCAL = 1 << 11;
 // the view's froxels (`froxels` is set);
-[Host] public static const uint MAY_FROXELS = 1 << 13;
+[Host] public static const uint MAY_FROXELS = 1 << 12;
 // paths that end in the world cache (CACHE_TERMINATE).
-[Host] public static const uint MAY_CACHE = 1 << 14;
+[Host] public static const uint MAY_CACHE = 1 << 13;
 // A surface the pipeline shades may have a coat, fuzz, a thin film or a subsurface weight
 // above 0: the BSDF holds the lobe.
-[Host] public static const uint MAY_COAT = 1 << 15;
-[Host] public static const uint MAY_FUZZ = 1 << 16;
-[Host] public static const uint MAY_FILM = 1 << 17;
-[Host] public static const uint MAY_SUBSURFACE = 1 << 18;
+[Host] public static const uint MAY_COAT = 1 << 14;
+[Host] public static const uint MAY_FUZZ = 1 << 15;
+[Host] public static const uint MAY_FILM = 1 << 16;
+[Host] public static const uint MAY_SUBSURFACE = 1 << 17;
 [Host] public static const uint MAY_LOBES = MAY_COAT | MAY_FUZZ | MAY_FILM | MAY_SUBSURFACE;
 
 // A path may lie in an interior: a material bounds one, or the view names the eye's.
-[Host] public static const uint MAY_INTERIORS = 1 << 19;
+[Host] public static const uint MAY_INTERIORS = 1 << 18;
 // A ray may meet a dielectric or a presence layer: geometry of those classes.
-[Host] public static const uint MAY_LAYERS = 1 << 20;
+[Host] public static const uint MAY_LAYERS = 1 << 19;
 // A ray may meet a triangle that is not opaque in traversal, particles apart, so its candidate
 // handler runs.
-[Host] public static const uint MAY_COVERAGE = 1 << 21;
+[Host] public static const uint MAY_COVERAGE = 1 << 20;
 // The light set may hold a particle entry, a sphere or rect light, a directional light; a
 // surface may emit.
-[Host] public static const uint MAY_PARTICLES = 1 << 22;
-[Host] public static const uint MAY_LOCAL_LIGHTS = 1 << 23;
-[Host] public static const uint MAY_DIRECTIONAL = 1 << 24;
-[Host] public static const uint MAY_EMISSIVE = 1 << 25;
+[Host] public static const uint MAY_PARTICLES = 1 << 21;
+[Host] public static const uint MAY_LOCAL_LIGHTS = 1 << 22;
+[Host] public static const uint MAY_DIRECTIONAL = 1 << 23;
+[Host] public static const uint MAY_EMISSIVE = 1 << 24;
 // The view's paths trace their camera rays, whose hits are their first vertices and write the
 // view's G-buffer in place of the raster (`PathRoot.raster`).
-[Host] public static const uint MAY_TRACED = 1 << 26;
+[Host] public static const uint MAY_TRACED = 1 << 25;
 // The surface a stage of a ray tracing pipeline shades may emit: a hit shader made for materials
 // that can, and the first vertex's wherever a surface of the scene can.
-[Host] public static const uint MAY_EMITTER = 1 << 27;
+[Host] public static const uint MAY_EMITTER = 1 << 26;
 // The medium of an interior may scatter (`SceneFeatures::SCATTERING_INTERIORS`).
-[Host] public static const uint MAY_SCATTERING = 1 << 28;
+[Host] public static const uint MAY_SCATTERING = 1 << 27;
 // The kernels link a medium, whose in-scatter a path's ray outside every interior may march.
-[Host] public static const uint MAY_MEDIUM = 1 << 29;
+[Host] public static const uint MAY_MEDIUM = 1 << 28;
 // The scene may hold a medium proxy; a smoke entry.
 [Host] public static const uint MAY_PROXIES = 1u << 30;
 [Host] public static const uint MAY_SMOKE = 1u << 31;
