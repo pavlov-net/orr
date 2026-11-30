@@ -4,6 +4,18 @@ use shader_math::*;
 
 const SAMPLES: usize = 1_000_000;
 
+#[test]
+fn cdf_search_skips_repeated_sums_at_the_target() {
+    let real = [0.0, 0.25, 0.25, 0.75, 1.0];
+    let fixed = [0, 1 << 30, 1 << 30, 3 << 30, u32::MAX];
+    assert_eq!(upper_bound_float(&real, 0.0), 1);
+    assert_eq!(upper_bound_float(&real, 0.25), 3);
+    assert_eq!(upper_bound_float(&real, 0.75), 4);
+    assert_eq!(upper_bound_uint(&fixed, 0), 1);
+    assert_eq!(upper_bound_uint(&fixed, 1 << 30), 3);
+    assert_eq!(upper_bound_uint(&fixed, 3 << 30), 4);
+}
+
 /// Checks a direction sampler against its density over the sphere: the density integrates
 /// to `mass` (1, or less when samples can fall where it is not defined), and the histogram
 /// of samples matches it (chi-square p > 0.01). Samples outside `defined` are counted in

@@ -83,6 +83,15 @@ export __extern_cpp void orr_sampler_next2(uint px, uint py, uint frame, uint co
 
 // sampling
 
+export __extern_cpp uint orr_upper_bound_float(float* cdf, uint count, float target)
+{
+    return upper_bound(cdf, count, target);
+}
+export __extern_cpp uint orr_upper_bound_uint(uint* cdf, uint count, uint target)
+{
+    return upper_bound(cdf, count, target);
+}
+
 export __extern_cpp void orr_sample_cosine_hemisphere(float u0, float u1, float* out) { store3(out, sample_cosine_hemisphere(float2(u0, u1))); }
 export __extern_cpp float orr_cosine_hemisphere_pdf(float cos_theta) { return cosine_hemisphere_pdf(cos_theta); }
 export __extern_cpp void orr_sample_uniform_hemisphere(float u0, float u1, float* out) { store3(out, sample_uniform_hemisphere(float2(u0, u1))); }
