@@ -7,8 +7,9 @@ use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTL4Compiler, MTL4CompilerDescriptor, MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily,
-    MTLLibrary, MTLResidencySet, MTLResidencySetDescriptor, MTLSharedEvent,
+    MTL4Compiler, MTL4CompilerDescriptor, MTL4PipelineDescriptor, MTL4PipelineOptions,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLLibrary, MTLResidencySet,
+    MTLResidencySetDescriptor, MTLShaderValidation, MTLSharedEvent,
 };
 
 use orr_memory::HeapPool;
@@ -22,7 +23,7 @@ use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
 use crate::rtas::{ClusterCaps, ClusterVertexFormat};
 use crate::{
     Caps, DeviceDesc, Error, Limits, MAX_INLINE_ROOT_BYTES, MemoryUsage, PassResult, QueueKind,
-    TimelinePoint, Tlas,
+    TimelinePoint, Tlas, Validation,
 };
 
 /// Additions to device creation. Metal devices take none, so the trait has no methods here.
@@ -81,6 +82,8 @@ pub(super) struct Shared {
     pub(super) libraries: Mutex<HashMap<(u64, bool), Obj<Library>>>,
     pub(super) bindings: Bindings,
     pub(super) caps: Caps,
+    /// Every pipeline compiles with Metal shader validation ([`Validation::Full`]).
+    shader_validation: bool,
 }
 
 type Library = ProtocolObject<dyn MTLLibrary>;
@@ -91,6 +94,15 @@ pub(super) struct Residency {
 }
 
 impl Shared {
+    /// Turns on shader validation in `desc` when the device validates everything.
+    pub(super) fn validate_shaders(&self, desc: &MTL4PipelineDescriptor) {
+        if self.shader_validation {
+            let options = MTL4PipelineOptions::new();
+            options.setShaderValidation(MTLShaderValidation::Enabled);
+            desc.setOptions(Some(&options));
+        }
+    }
+
     /// Runs `release` once everything submitted so far has completed and every command list
     /// open now has resolved: the lists may have recorded uses of what it releases.
     pub(super) fn defer(&self, release: Release) {
@@ -193,6 +205,15 @@ impl Device {
                 missing: "filtering of 32-bit float textures".to_owned(),
             });
         }
+        let full = desc.validation == Validation::Full;
+        // Metal reads it as it loads; no call turns API validation on.
+        if full && std::env::var_os("MTL_DEBUG_LAYER").is_none_or(|v| v != "1") {
+            return Err(Error::Unsupported {
+                device: name,
+                missing: "API validation, which full validation needs (set MTL_DEBUG_LAYER=1)"
+                    .to_owned(),
+            });
+        }
         let serializer = PipelineCache::serializer(&device, desc.pipeline_cache);
         let compiler_desc = MTL4CompilerDescriptor::new();
         compiler_desc.setPipelineDataSetSerializer(serializer.as_deref());
@@ -242,6 +263,7 @@ impl Device {
             libraries: Mutex::default(),
             bindings,
             caps,
+            shader_validation: full,
         });
         bindings_resident(&shared);
         let q = desc.queues;

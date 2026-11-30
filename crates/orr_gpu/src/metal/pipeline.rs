@@ -213,7 +213,7 @@ impl Shared {
         workgroup: [u32; 3],
         name: &str,
     ) -> Result<Obj<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
-        let desc = compute_descriptor(function, workgroup, name);
+        let desc = compute_descriptor(self, function, workgroup, name);
         Ok(Obj(self.compile_compute(&desc, None, name)?))
     }
 
@@ -288,12 +288,14 @@ impl Library<'_> {
 
 /// The descriptor of a compute pipeline over `function` with threadgroups of `workgroup`.
 fn compute_descriptor(
+    shared: &Shared,
     function: &MTL4FunctionDescriptor,
     workgroup: [u32; 3],
     name: &str,
 ) -> Retained<MTL4ComputePipelineDescriptor> {
     let desc = MTL4ComputePipelineDescriptor::new();
     desc.setLabel(Some(&NSString::from_str(name)));
+    shared.validate_shaders(&desc);
     desc.setComputeFunctionDescriptor(Some(function));
     desc.setRequiredThreadsPerThreadgroup(super::command::size(workgroup));
     desc
@@ -340,7 +342,7 @@ impl Device {
             )));
         }
         let function = s.function(&self.shared)?;
-        let desc = compute_descriptor(&function, s.entry.workgroup, name);
+        let desc = compute_descriptor(&self.shared, &function, s.entry.workgroup, name);
         let mut key = blake3::Hasher::new();
         key.update(b"compute");
         s.key(&mut key);

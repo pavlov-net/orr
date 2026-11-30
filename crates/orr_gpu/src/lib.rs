@@ -89,7 +89,7 @@ pub use counters::{
     CounterDesc, CounterFrame, CounterMetric, DEFAULT_COUNTER_METRICS, MAX_COUNTER_PASSES,
     PassCounters,
 };
-pub use device::{DeviceDesc, trim_pipeline_store};
+pub use device::{DeviceDesc, Validation, trim_pipeline_store};
 pub use diagnostics::{
     Checkpoint, DeviceFault, DiagnosticsReport, FaultAccess, FaultAddress, QueueProgress,
 };
