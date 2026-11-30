@@ -95,7 +95,7 @@ impl Pin {
     }
 
     /// The tree of the playlist's files that `wanted` takes, by path, downloaded where missing;
-    /// returns its root, which [`super::manifest::scenes_in`] reads.
+    /// returns its root, which [`super::scene::scenes_in`] reads.
     pub fn tree(
         &self,
         playlist: &Playlist,
@@ -103,6 +103,15 @@ impl Pin {
     ) -> Result<PathBuf, String> {
         let root = tools().join(&self.sha256);
         for (path, sha256) in playlist.files.iter().filter(|(p, _)| wanted(p)) {
+            let inside = Path::new(path)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if !inside {
+                return Err(format!(
+                    "playlist {} names {path}, outside its tree",
+                    self.name
+                ));
+            }
             let to = root.join(path);
             if to.exists() {
                 continue;

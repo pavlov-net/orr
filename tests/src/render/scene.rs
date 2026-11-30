@@ -159,6 +159,11 @@ impl Scene {
         if h.karma.is_some() == h.furnace.is_some() {
             return Err("the header needs one oracle: karma or furnace".into());
         }
+        if let Some(f) = h.furnace
+            && !(f.is_finite() && f > f64::from(f32::EPSILON))
+        {
+            return Err(format!("furnace radiance {f} isn't a positive number"));
+        }
         for (name, r) in &h.regions {
             let [x0, y0, x1, y1] = r.rect;
             if x0 >= x1 || y0 >= y1 || x1 > w || y1 > h_ {

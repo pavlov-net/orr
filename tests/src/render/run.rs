@@ -4,7 +4,14 @@
 use std::time::Instant;
 
 /// libtest options that take a value as the next argument.
-const VALUED: &[&str] = &["--test-threads", "--format", "--color", "--logfile", "-Z"];
+const VALUED: &[&str] = &[
+    "--test-threads",
+    "--format",
+    "--color",
+    "--logfile",
+    "--shuffle-seed",
+    "-Z",
+];
 
 #[derive(Debug, Default)]
 pub struct Args {

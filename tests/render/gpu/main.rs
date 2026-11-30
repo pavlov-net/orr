@@ -82,6 +82,9 @@ fn main() -> ExitCode {
     let budget = if args.complete { COMPLETE } else { QUICK };
     let out = workspace_root().join("target").join("render");
 
+    let watch = Watchdog::start(Arc::clone(&tally), budget.deadline);
+    // Startup counts against the playlist's clock.
+    watch.watch(PLAYLIST);
     let started = Instant::now();
     let gpu = match device() {
         Ok(d) => d,
@@ -104,7 +107,6 @@ fn main() -> ExitCode {
         "device in {device_seconds:.2} s, renderer and path kernels in {startup_seconds:.2} s"
     );
 
-    let watch = Watchdog::start(Arc::clone(&tally), budget.deadline);
     let mut masks = Vec::new();
     let mut timings = Vec::new();
     for scene in &picked {
@@ -114,7 +116,11 @@ fn main() -> ExitCode {
         let validation = gpu.validation_messages();
         let rendered = stage.render(scene, budget, &out.join("cook-cache"));
         let mut outcome = match &rendered {
-            Ok(r) => judge_scene(scene, r, &out),
+            // A panic measuring one scene fails that scene, not the run.
+            Ok(r) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                judge_scene(scene, r, &out)
+            }))
+            .unwrap_or_else(|_| Outcome::Failed("measuring it panicked (see the log)".into())),
             Err(e) => Outcome::Failed(e.clone()),
         };
         let messages = gpu.validation_messages() - validation;
@@ -149,6 +155,8 @@ fn main() -> ExitCode {
             break;
         }
     }
+    // Shutdown counts against the playlist's clock.
+    watch.watch(PLAYLIST);
     if union && !gpu.is_lost() {
         let quick: Vec<&Scene> = all.iter().filter(|s| s.quick()).collect();
         let outcome = masks::check(&quick, &masks);
@@ -254,7 +262,11 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
                 match unusable(&mean) {
                     Some(why) => Err(Verdict::Fail(format!("the reference {why}"))),
                     None => {
-                        let noise = measure(&r.replicas[0], &r.replicas[1], &mean, &regions, None);
+                        // The mean's noise from its halves: the even replicas and the odd.
+                        let half = |k| {
+                            Image::mean(&r.replicas.iter().skip(k).step_by(2).collect::<Vec<_>>())
+                        };
+                        let noise = measure(&half(0), &half(1), &mean, &regions, None);
                         Ok((mean, Some(noise)))
                     }
                 }
