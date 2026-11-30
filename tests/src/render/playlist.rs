@@ -104,12 +104,24 @@ impl Playlist {
         let playlist: Self = toml::from_str(&text).map_err(|e| fail(&e))?;
         let mut names = BTreeSet::new();
         for e in &playlist.scenes {
+            // A name is a path under target/render, which the run clears.
+            if !inside(&e.name) {
+                return Err(fail(&format_args!("names a scene {:?}", e.name)));
+            }
             if !names.insert(&e.name) {
                 return Err(fail(&format_args!("names scene {} twice", e.name)));
             }
         }
         Ok(playlist)
     }
+}
+
+/// Whether `path` is a relative path that stays inside the directory it is relative to.
+fn inside(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// The workspace root, which holds `.tools/`.
@@ -144,11 +156,6 @@ impl Pin {
     pub fn fetch(&self) -> Result<Playlist, String> {
         let playlist = Playlist::read(&blob(&self.tag, &self.sha256)?)
             .map_err(|e| format!("playlist {}: {e}", self.name))?;
-        let inside = |p: &str| {
-            Path::new(p)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-        };
         let listed = playlist.sha256.keys().map(String::as_str);
         let named = playlist
             .scenes

@@ -53,7 +53,8 @@ impl Reference {
         // The mean's noise comes from two equal halves, the even replicas and the odd.
         if replicas.len() < 2 || replicas.len() % 2 != 0 {
             return Err(broken(format!(
-                "{} replicas; the noise needs an even count, two at least",
+                "{} lists {} replicas; the noise needs an even count, two at least",
+                file.display(),
                 replicas.len()
             )));
         }
