@@ -255,8 +255,7 @@ impl Scene {
         let doc = layer
             .data()
             .try_field(&openusd::sdf::Path::abs_root(), "documentation")
-            .ok()
-            .flatten()
+            .map_err(|e| fail(&e))?
             .and_then(|v| serde_json::to_value(&*v).ok())
             .and_then(|v| v.as_str().map(|s| s.trim().to_owned()))
             .filter(|s| !s.is_empty());

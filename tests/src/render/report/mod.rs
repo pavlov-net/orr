@@ -49,11 +49,6 @@ pub fn report_dir() -> PathBuf {
     workspace_root().join("target").join("orr-reports")
 }
 
-/// The directory for this revision's render report (`target/orr-reports/render-<rev>/`).
-pub fn render_report_dir() -> PathBuf {
-    report_dir().join(format!("render-{}", git_rev()))
-}
-
 /// Everything rendered into a render suite HTML report.
 #[derive(Clone, Debug)]
 pub struct RunReport {
@@ -128,13 +123,12 @@ pub struct ModeReport {
 /// One scene card in the report.
 #[derive(Clone, Debug)]
 pub struct SceneReport {
-    pub id: String,
     pub path: String,
     pub name: String,
     /// The stage's root-layer `doc` metadata, if any.
     pub doc: Option<String>,
     pub tags: Vec<String>,
-    pub extent: [u32; 2],
+    pub extent: Option<[u32; 2]>,
     pub outcome: Outcome,
     pub oracle: Option<OracleAgreement>,
     pub cook_seconds: Option<f64>,
@@ -210,50 +204,48 @@ pub struct ShotReport {
 
 /// Gain that puts the median positive Rec.2020 luminance of `image` at 0.25 before ACES
 /// tonemapping, so dark backgrounds and bright emitters do not crush or blow out the scene.
-pub fn display_gain(image: &Image) -> f32 {
-    let mut pos: Vec<f32> = image
+pub fn display_gain(image: &Image) -> f64 {
+    let mut pos: Vec<f64> = image
         .rgb
         .iter()
         .filter_map(|p| {
             if !p.iter().all(|v| v.is_finite()) {
                 return None;
             }
-            let y = luminance(p.map(f64::from)) as f32;
+            let y = luminance(p.map(f64::from));
             (y > 0.0).then_some(y)
         })
         .collect();
     if pos.is_empty() {
         return 1.0;
     }
-    pos.sort_by(f32::total_cmp);
-    let median = pos[pos.len() / 2];
-    if median > 0.0 { 0.25 / median } else { 1.0 }
+    let mid = pos.len() / 2;
+    let (_, &mut median, _) = pos.select_nth_unstable_by(mid, f64::total_cmp);
+    let gain = 0.25 / median;
+    if gain.is_finite() { gain } else { 1.0 }
 }
 
-/// Converts a linear Rec.2020 pixel to display-linear Rec.709 in `[0, 1]` through Narkowicz
-/// ACES filmic tonemapping at `gain`. Returns `None` if any channel isn't finite.
-pub fn tonemap_rec2020(rgb: [f32; 3], gain: f32) -> Option<[f32; 3]> {
-    let to_rec709 = RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709);
-    tonemap_with_matrix(rgb, gain, &to_rec709)
-}
-
-fn tonemap_with_matrix(rgb: [f32; 3], gain: f32, to_rec709: &DMat3) -> Option<[f32; 3]> {
+fn tonemap_with_matrix(rgb: [f32; 3], gain: f64, to_rec709: &DMat3) -> Option<[f32; 3]> {
     if !rgb.iter().all(|v| v.is_finite()) {
         return None;
     }
     let r709 = (*to_rec709 * DVec3::from(rgb.map(f64::from))).to_array();
     let mapped = r709.map(|c| {
-        let x = (c as f32).max(0.0) * gain;
+        let x = c.max(0.0) * gain;
+        // Narkowicz ACES is strictly increasing on [0, inf) and crosses 1.0 near x = 7.242.
+        if x >= 8.0 {
+            return 1.0;
+        }
         let num = x * (2.51 * x + 0.03);
         let den = x * (2.43 * x + 0.59) + 0.14;
-        (num / den).clamp(0.0, 1.0)
+        (num / den).clamp(0.0, 1.0) as f32
     });
     Some(mapped)
 }
 
 /// Tone-maps `image` at `gain` to tightly packed RGB8 sRGB pixels. Non-finite pixels render as
 /// magenta so broken frames remain inspectable.
-pub fn render_display_rgb8(image: &Image, gain: f32) -> Vec<u8> {
+pub fn render_display_rgb8(image: &Image, gain: f64) -> Vec<u8> {
     let to_rec709 = RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709);
     let mut out = Vec::with_capacity(image.rgb.len() * 3);
     for &p in &image.rgb {
@@ -271,7 +263,7 @@ pub fn render_display_rgb8(image: &Image, gain: f32) -> Vec<u8> {
 
 /// 16x amplified per-channel absolute difference between `reference` and `test` in shared
 /// tone-mapped space, encoded as RGB8 sRGB.
-pub fn render_diff_16x_rgb8(reference: &Image, test: &Image, gain: f32) -> Vec<u8> {
+pub fn render_diff_16x_rgb8(reference: &Image, test: &Image, gain: f64) -> Vec<u8> {
     assert_eq!(reference.size, test.size, "diff images share a size");
     let to_rec709 = RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709);
     let mut out = Vec::with_capacity(reference.rgb.len() * 3);
@@ -428,10 +420,6 @@ pub fn render_html(report: &RunReport) -> String {
         .expect("rendering report template")
 }
 
-// ---------------------------------------------------------------------------
-// Template view models
-// ---------------------------------------------------------------------------
-
 #[derive(Serialize)]
 struct PageContext {
     style_css: &'static str,
@@ -473,7 +461,7 @@ struct SceneVm {
     label: &'static str,
     name: String,
     doc: Option<String>,
-    extent: String,
+    extent: Option<String>,
     cook: Option<String>,
     tags: Vec<String>,
     provisional_fail: bool,
@@ -547,10 +535,8 @@ struct OverlayGridVm {
 #[derive(Serialize)]
 struct OverlayTileVm {
     cls: &'static str,
-    coord: String,
     x: usize,
     y: usize,
-    title: String,
 }
 
 #[derive(Serialize)]
@@ -625,7 +611,7 @@ struct StepChartVm {
     plot_w: String,
     plot_h: String,
     plot_bottom: String,
-    event_x: String,
+    event_x: Option<String>,
     max_y: String,
     max_x: String,
     label_y: String,
@@ -705,28 +691,22 @@ impl PageContext {
         sorted_shots.sort_by(|a, b| {
             outcome_rank(&a.outcome)
                 .cmp(&outcome_rank(&b.outcome))
+                .then_with(|| a.id.cmp(&b.id))
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let count_outcomes = |iter: &[&Outcome]| -> (usize, usize, usize) {
-            let mut failed = 0;
-            let mut unassessed = 0;
-            let mut passed = 0;
-            for o in iter {
-                match o {
-                    Outcome::Failed(_) => failed += 1,
-                    Outcome::Ignored(_) => unassessed += 1,
-                    Outcome::Ok => passed += 1,
-                }
-            }
-            (failed, unassessed, passed)
-        };
-        let all_outcomes: Vec<&Outcome> = sorted_scenes
+        let (mut total_failed, mut total_unassessed, mut total_passed) = (0, 0, 0);
+        for o in sorted_scenes
             .iter()
             .map(|s| &s.outcome)
             .chain(sorted_shots.iter().map(|s| &s.outcome))
-            .collect();
-        let (total_failed, total_unassessed, total_passed) = count_outcomes(&all_outcomes);
+        {
+            match o {
+                Outcome::Failed(_) => total_failed += 1,
+                Outcome::Ignored(_) => total_unassessed += 1,
+                Outcome::Ok => total_passed += 1,
+            }
+        }
 
         let startup = match (report.device_seconds, report.startup_seconds) {
             (Some(d), Some(s)) => Some(StartupVm {
@@ -786,7 +766,7 @@ impl SceneVm {
             label: outcome_label(&scene.outcome),
             name: scene.name.clone(),
             doc: scene.doc.clone(),
-            extent: format!("{}×{}", scene.extent[0], scene.extent[1]),
+            extent: scene.extent.map(|[w, h]| format!("{w}×{h}")),
             cook: scene.cook_seconds.map(|c| format!("{c:.3}s")),
             tags: scene.tags.clone(),
             provisional_fail: scene.has_provisional_fail(),
@@ -822,7 +802,7 @@ impl OracleVm {
                     parts.push(format!("replica FLIP noise {f:.4}"));
                 }
                 if let Some(r) = max_region_noise {
-                    parts.push(format!("max replica region noise {r:.4}"));
+                    parts.push(format!("max replica region noise ±{:.2}%", r * 100.0));
                 }
                 Self {
                     text: parts.join(" · "),
@@ -836,8 +816,9 @@ impl OracleVm {
                 ambiguous,
             } => Self {
                 text: format!(
-                    "{} · inter-oracle FLIP p99 {flip_p99:.4}, max region diff {max_region_diff:.4}",
-                    oracles.join(" vs ")
+                    "{} · inter-oracle FLIP p99 {flip_p99:.4}, max region diff {:.2}%",
+                    oracles.join(" vs "),
+                    max_region_diff * 100.0
                 ),
                 ambiguous: *ambiguous,
             },
@@ -979,19 +960,10 @@ fn build_overlay_grid(measured: &Measured, thresholds: Thresholds) -> Option<Ove
         if st == GateState::Pass {
             continue;
         }
-        let signed = g.bias.unwrap_or(g.error);
         flagged.push(OverlayTileVm {
             cls: gate_state_class(st),
-            coord: format!("{x},{y}"),
             x,
             y,
-            title: format!(
-                "{}: {:+.1}% (±{:.2}% noise, {})",
-                g.name,
-                signed * 100.0,
-                g.noise * 100.0,
-                gate_state_label(st)
-            ),
         });
     }
     Some(OverlayGridVm {
@@ -1221,10 +1193,16 @@ fn build_step_chart(sr: &StepResponse) -> Option<StepChartVm> {
     let poly = |pick: fn(&StepSample) -> f64| -> String {
         sr.samples
             .iter()
-            .map(|s| format!("{:.1},{:.1}", x_of(s.frame), y_of(pick(s))))
+            .filter_map(|s| {
+                let v = pick(s);
+                v.is_finite()
+                    .then(|| format!("{:.1},{:.1}", x_of(s.frame), y_of(v)))
+            })
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let event_x = (sr.event_frame >= min_f && sr.event_frame <= max_f)
+        .then(|| format!("{:.1}", x_of(sr.event_frame)));
 
     Some(StepChartVm {
         w: format!("{W:.0}"),
@@ -1234,7 +1212,7 @@ fn build_step_chart(sr: &StepResponse) -> Option<StepChartVm> {
         plot_w: format!("{plot_w:.0}"),
         plot_h: format!("{plot_h:.0}"),
         plot_bottom: format!("{:.1}", PAD_T + plot_h),
-        event_x: format!("{:.1}", x_of(sr.event_frame)),
+        event_x,
         max_y: format!("{:.1}", PAD_T + 8.0),
         max_x: format!("{:.1}", W - PAD_R),
         label_y: format!("{:.1}", H - 6.0),
@@ -1275,9 +1253,14 @@ impl CoverageVm {
                         Cover::Every => {
                             let chips: Vec<SceneChipVm> =
                                 scenes.iter().map(|s| chip_of(s)).collect();
+                            let cls = match scenes.iter().map(|s| outcome_rank(&s.outcome)).min() {
+                                Some(0) => "fail",
+                                Some(1) | None => "unassessed",
+                                Some(_) => "pass",
+                            };
                             let note = chips.is_empty().then(|| "no scenes in run".into());
                             CoverageRowVm {
-                                cls: "pass",
+                                cls,
                                 field: field.to_owned(),
                                 status: "every scene",
                                 chips,
@@ -1409,10 +1392,6 @@ fn chip_of(s: &SceneReport) -> SceneChipVm {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Gate summaries and formatting helpers
-// ---------------------------------------------------------------------------
-
 fn outcome_rank(outcome: &Outcome) -> u8 {
     match outcome {
         Outcome::Failed(_) => 0,
@@ -1539,12 +1518,7 @@ fn summarize_mode_verdict(
         }
     }
     if !fail_colors.is_empty() {
-        let shown = fail_colors
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
+        let shown = fail_colors[..fail_colors.len().min(3)].join(", ");
         if fail_colors.len() > 3 {
             failed_parts.push(format!(
                 "{} color patches ({shown}, +{} more)",

@@ -671,15 +671,15 @@ tr[data-tile] {
   font-weight: 600;
 }
 
-.data tr.fail td:last-child {
+.data tr.fail td.status {
   color: var(--fail);
 }
 
-.data tr.unassessed td:last-child {
+.data tr.unassessed td.status {
   color: var(--warn);
 }
 
-.data tr.pass td:last-child {
+.data tr.pass td.status {
   color: var(--pass);
 }
 

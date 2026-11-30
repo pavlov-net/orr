@@ -56,7 +56,7 @@
         {% if s.provisional_fail %}<span class="badge provisional">check the reference first</span>{% endif %}
       </div>
       <div class="card-meta">
-        <span>{{ s.extent }}</span>
+        {% if s.extent %}<span>{{ s.extent }}</span>{% endif %}
         {% if s.cook %}<span>cook {{ s.cook }}</span>{% endif %}
         {% if s.tags %}
         <span class="tags">{% for t in s.tags %}<span class="tag">{{ t }}</span> {% endfor %}</span>
@@ -116,7 +116,7 @@
               {% if m.flipbook.grid %}
               <svg class="fb-overlay{% if not m.flipbook.grid.show_by_default %} hidden{% endif %}" viewBox="0 0 {{ m.flipbook.grid.cols }} {{ m.flipbook.grid.rows }}" preserveAspectRatio="none" aria-hidden="true">
                 {% for t in m.flipbook.grid.flagged %}
-                <rect class="ov-tile {{ t.cls }}" data-tile="{{ t.coord }}" x="{{ t.x }}" y="{{ t.y }}" width="1" height="1"><title>{{ t.title }}</title></rect>
+                <rect class="ov-tile {{ t.cls }}" x="{{ t.x }}" y="{{ t.y }}" width="1" height="1"/>
                 {% endfor %}
                 <rect class="ov-hover" x="0" y="0" width="1" height="1" visibility="hidden"/>
               </svg>
@@ -151,7 +151,7 @@
               <thead><tr><th>Region</th><th>ΔE76</th><th>Noise</th><th>Status</th></tr></thead>
               <tbody>
               {% for r in m.regions.colors %}
-                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td>{{ r.status }}</td></tr>
+                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td class="status">{{ r.status }}</td></tr>
               {% endfor %}
               </tbody>
             </table>
@@ -165,7 +165,7 @@
               <thead><tr><th>Region</th><th>Bias</th><th>Noise</th><th>Status</th></tr></thead>
               <tbody>
               {% for r in m.regions.authored %}
-                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td>{{ r.status }}</td></tr>
+                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td class="status">{{ r.status }}</td></tr>
               {% endfor %}
               </tbody>
             </table>
@@ -179,7 +179,7 @@
               <thead><tr><th>Tile</th><th>Bias</th><th>Noise</th><th>Status</th></tr></thead>
               <tbody>
               {% for r in m.regions.tiles.notable %}
-                <tr class="{{ r.cls }}"{% if r.coord %} data-tile="{{ r.coord }}"{% endif %}><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td>{{ r.status }}</td></tr>
+                <tr class="{{ r.cls }}"{% if r.coord %} data-tile="{{ r.coord }}"{% endif %}><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td class="status">{{ r.status }}</td></tr>
               {% endfor %}
               </tbody>
             </table>
@@ -238,7 +238,9 @@
       <div class="step-chart">
         <svg viewBox="0 0 {{ sh.chart.w }} {{ sh.chart.h }}" role="img" aria-label="Step response curve">
           <rect x="{{ sh.chart.pad_l }}" y="{{ sh.chart.pad_t }}" width="{{ sh.chart.plot_w }}" height="{{ sh.chart.plot_h }}" fill="#0d1014" stroke="#2b313a"/>
+          {% if sh.chart.event_x %}
           <line x1="{{ sh.chart.event_x }}" y1="{{ sh.chart.pad_t }}" x2="{{ sh.chart.event_x }}" y2="{{ sh.chart.plot_bottom }}" stroke="#8b949e" stroke-dasharray="3 3"/>
+          {% endif %}
           <polyline fill="none" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="2 3" points="{{ sh.chart.reference_pts }}"/>
           <polyline fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="5 3" points="{{ sh.chart.control_pts }}"/>
           <polyline fill="none" stroke="#58a6ff" stroke-width="2" points="{{ sh.chart.shipping_pts }}"/>
@@ -257,7 +259,7 @@
         <thead><tr><th>Metric</th><th>Phase</th><th>To control</th><th>To reference</th><th>Threshold</th><th>Status</th></tr></thead>
         <tbody>
         {% for r in sh.ratios %}
-          <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.phase }}</td><td>{{ r.to_control }}</td><td>{{ r.to_reference }}</td><td>{{ r.threshold }}</td><td>{{ r.status }}</td></tr>
+          <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.phase }}</td><td>{{ r.to_control }}</td><td>{{ r.to_reference }}</td><td>{{ r.threshold }}</td><td class="status">{{ r.status }}</td></tr>
         {% endfor %}
         </tbody>
       </table>
@@ -279,7 +281,7 @@
       <tr class="{{ row.cls }}">
         {% if loop.first %}<td rowspan="{{ group.rows | length }}" class="type-col"><code>{{ group.ty }}</code></td>{% endif %}
         <td><code>{{ row.field }}</code></td>
-        <td>{{ row.status }}</td>
+        <td class="status">{{ row.status }}</td>
         <td>
           {% if row.chips %}
             {% for c in row.chips %}
@@ -302,7 +304,7 @@
     {% for b in coverage.bits %}
       <tr class="{{ b.cls }}">
         <td><code>{{ b.name }}</code></td>
-        <td>{{ b.status }}</td>
+        <td class="status">{{ b.status }}</td>
         <td>
           {% if b.chips %}
             {% for c in b.chips %}

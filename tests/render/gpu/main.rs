@@ -99,12 +99,11 @@ fn main() -> ExitCode {
         let outcome = Outcome::Failed(b.error.clone());
         watch.add(&b.path, &outcome);
         scene_reports.push(SceneReport {
-            id: String::new(),
             path: b.path.clone(),
             name: b.path.clone(),
             doc: None,
             tags: Vec::new(),
-            extent: [0, 0],
+            extent: None,
             outcome,
             oracle: None,
             cook_seconds: None,
@@ -373,12 +372,11 @@ fn bare_scene_report(scene: &Scene, outcome: Outcome, error: Option<String>) -> 
         }),
     };
     SceneReport {
-        id: scene.header.id.clone(),
         path: scene.path.clone(),
         name: scene.name(),
         doc: scene.doc.clone(),
         tags: scene.header.tags.clone(),
-        extent: scene.header.extent,
+        extent: Some(scene.header.extent),
         outcome,
         oracle,
         cook_seconds: None,
@@ -464,49 +462,91 @@ fn judge_scene(
         return (outcome, rep);
     }
     // A run orr renders black or with NaN fails as it is, before anything measures it.
-    let runs = [("reference", ra), ("reference", rb)].into_iter().chain(
-        real_time
-            .iter()
-            .flat_map(|r| [("real time", &r.runs[0]), ("real time", &r.runs[1])]),
-    );
-    for (mode, run) in runs {
+    let oracle_label = match h.oracle {
+        Oracle::Karma => "Karma",
+        Oracle::Furnace(_) => "Closed form",
+    };
+    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
+    let runs = [("reference", ra, &orr_mean), ("reference", rb, &orr_mean)]
+        .into_iter()
+        .chain(real_time.iter().flat_map(|r| {
+            let rt_mean = real_time_mean
+                .as_ref()
+                .expect("real_time_mean exists when real_time is Ok");
+            [
+                ("real time", &r.runs[0], rt_mean),
+                ("real time", &r.runs[1], rt_mean),
+            ]
+        }));
+    for (mode, run, mean) in runs {
         if let Some(why) = unusable(run) {
             let msg = format!("{mode}: a run {why}");
             let mut outcome = Outcome::Failed(msg.clone());
             let mut rep = bare_scene_report(scene, outcome.clone(), Some(msg));
             rep.cook_seconds = Some(rendered.cook_seconds);
-            let oracle_label = match h.oracle {
-                Oracle::Karma => "Karma",
-                Oracle::Furnace(_) => "Closed form",
+            let mode_slug = if mode == "reference" {
+                "reference"
+            } else {
+                "real_time"
             };
-            match write_orr_only_image(report_root, &scene.path, "reference", &orr_mean) {
-                Ok(imgs) => {
-                    rep.reference = Some(ModeReport {
-                        label: format!("orr reference vs {oracle_label}"),
-                        reference_label: oracle_label.into(),
-                        candidate_label: "orr reference".into(),
-                        verdict: Verdict::Fail(why),
-                        provisional: matches!(h.oracle, Oracle::Karma),
-                        thresholds: h.gates.thresholds()[0],
-                        override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
-                        measured: None,
-                        settle_frames: Some(rendered.reference.settle_frames),
-                        ms_per_frame: Some(rendered.reference.ms_per_frame),
-                        path_mask: Some(rendered.reference.mask),
-                        images: Some(imgs),
-                    });
-                }
+            let imgs = match write_orr_only_image(report_root, &scene.path, mode_slug, mean) {
+                Ok(imgs) => Some(imgs),
                 Err(e) => {
                     outcome = failing(outcome, e.clone());
                     append_error(&mut rep.error, &e);
+                    None
                 }
+            };
+            if mode == "reference" {
+                rep.reference = Some(ModeReport {
+                    label: format!("orr reference vs {oracle_label}"),
+                    reference_label: oracle_label.into(),
+                    candidate_label: "orr reference".into(),
+                    verdict: Verdict::Fail(why),
+                    provisional: false,
+                    thresholds: reference_thresholds,
+                    override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
+                    measured: None,
+                    settle_frames: Some(rendered.reference.settle_frames),
+                    ms_per_frame: Some(rendered.reference.ms_per_frame),
+                    path_mask: Some(rendered.reference.mask),
+                    images: imgs,
+                });
+            } else {
+                rep.reference = Some(ModeReport {
+                    label: format!("orr reference vs {oracle_label}"),
+                    reference_label: oracle_label.into(),
+                    candidate_label: "orr reference".into(),
+                    verdict: Verdict::NotAssessed("skipped after unusable real-time run".into()),
+                    provisional: false,
+                    thresholds: reference_thresholds,
+                    override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
+                    measured: None,
+                    settle_frames: Some(rendered.reference.settle_frames),
+                    ms_per_frame: Some(rendered.reference.ms_per_frame),
+                    path_mask: Some(rendered.reference.mask),
+                    images: None,
+                });
+                rep.real_time = Some(ModeReport {
+                    label: "orr real-time vs orr reference".into(),
+                    reference_label: "orr reference".into(),
+                    candidate_label: "orr real-time".into(),
+                    verdict: Verdict::Fail(why),
+                    provisional: false,
+                    thresholds: real_time_thresholds,
+                    override_reason: h.gates.real_time.as_ref().map(|o| o.reason.clone()),
+                    measured: None,
+                    settle_frames: real_time.map(|r| r.settle_frames),
+                    ms_per_frame: real_time.map(|r| r.ms_per_frame),
+                    path_mask: real_time.map(|r| r.mask),
+                    images: imgs,
+                });
             }
             rep.outcome = outcome.clone();
             return (outcome, rep);
         }
     }
     let regions = Region::all(&h.regions, h.extent);
-    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
     // Reference mode against the oracle, whose own noise adds where it is measured.
     let provisional_oracle = matches!(h.oracle, Oracle::Karma);
     let oracle = match h.oracle {
@@ -638,26 +678,24 @@ fn judge_scene(
         "reference": mode_json(Some(&rendered.reference), reference_thresholds, &reference_measured, &reference_verdict),
         "real_time": mode_json(real_time, real_time_thresholds, &real_time_measured, &real_time_verdict),
     });
+    let mut error = None;
     let mut outcome = match write_json(&dir.join("record.json"), &record) {
         Ok(()) => outcome,
-        Err(e) => failing(outcome, e),
+        Err(e) => {
+            append_error(&mut error, &e);
+            failing(outcome, e)
+        }
     };
-    let mut error = None;
     for e in image_errors {
         outcome = failing(outcome, e.clone());
         append_error(&mut error, &e);
     }
-    let oracle_label = match h.oracle {
-        Oracle::Karma => "Karma",
-        Oracle::Furnace(_) => "Closed form",
-    };
     let scene_report = SceneReport {
-        id: h.id.clone(),
         path: scene.path.clone(),
         name: scene.name(),
         doc: scene.doc.clone(),
         tags: h.tags.clone(),
-        extent: h.extent,
+        extent: Some(h.extent),
         outcome: outcome.clone(),
         oracle: Some(oracle_agreement),
         cook_seconds: Some(rendered.cook_seconds),

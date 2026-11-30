@@ -124,12 +124,11 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     let mask_dome = (u64::from(path_may2::MAY2_DOMES)) << 32;
 
     let pass_scene = SceneReport {
-        id: "S04".into(),
         path: "materials/color_chart".into(),
         name: "S04 materials/color_chart".into(),
         doc: Some("S04: ColorChecker chart read as sRGB and Display P3.".into()),
         tags: vec!["quick".into(), "color".into()],
-        extent: [256, 256],
+        extent: Some([256, 256]),
         outcome: Outcome::Ok,
         oracle: Some(OracleAgreement::SingleOracle {
             oracle: "Karma".into(),
@@ -183,12 +182,11 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     };
 
     let unassessed_scene = SceneReport {
-        id: "S05".into(),
         path: "lights/dome".into(),
         name: "S05 lights/dome".into(),
         doc: None,
         tags: vec!["quick".into()],
-        extent: [256, 256],
+        extent: Some([256, 256]),
         outcome: Outcome::Ignored("reference: the playlist lists no reference renders".into()),
         oracle: Some(OracleAgreement::SingleOracle {
             oracle: "Karma".into(),
@@ -219,12 +217,11 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     };
 
     let provisional_fail = SceneReport {
-        id: "S07".into(),
         path: "transport/cornell".into(),
         name: "S07 transport/cornell".into(),
         doc: Some("S07: Cornell Box with published geometry and ceiling light.".into()),
         tags: vec!["quick".into(), "transport".into()],
-        extent: [256, 256],
+        extent: Some([256, 256]),
         outcome: Outcome::Failed("reference: tile 1,5: 0.0375 over 0.01".into()),
         oracle: Some(OracleAgreement::SingleOracle {
             oracle: "Karma".into(),
@@ -294,12 +291,11 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     };
 
     let closed_form_fail = SceneReport {
-        id: "S01".into(),
         path: "furnace/lobes".into(),
         name: "S01 furnace/lobes".into(),
         doc: Some("S01: white furnace across OpenPBR lobes.".into()),
         tags: vec!["quick".into()],
-        extent: [512, 256],
+        extent: Some([512, 256]),
         outcome: Outcome::Failed("reference: Film: 0.0192 over 0.01".into()),
         oracle: Some(OracleAgreement::ClosedForm { radiance: 1.0 }),
         cook_seconds: Some(0.02),
@@ -447,12 +443,12 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             .ok_or_else(|| format!("report HTML is missing {needle:?}"))
     };
     let check = || -> Result<(), String> {
-        // 1. Ordering: failures (S01, S07) before not assessed (S05) before pass (S04).
+        // 1. Ordering: failures (S01, S07 by name) before not assessed (S05) before pass (S04).
         let pos_s01 = find("id=\"scene-furnace_lobes\"")?;
         let pos_s07 = find("id=\"scene-transport_cornell\"")?;
         let pos_s05 = find("id=\"scene-lights_dome\"")?;
         let pos_s04 = find("id=\"scene-materials_color_chart\"")?;
-        if !(pos_s01 < pos_s05 && pos_s07 < pos_s05 && pos_s05 < pos_s04) {
+        if !(pos_s01 < pos_s07 && pos_s07 < pos_s05 && pos_s05 < pos_s04) {
             return Err(format!(
                 "wrong scene order: S01={pos_s01}, S07={pos_s07}, S05={pos_s05}, S04={pos_s04}"
             ));
@@ -590,15 +586,22 @@ fn report_images_encode_and_amplify_differences() -> Outcome {
             return Err("flip heatmap PNG didn't round-trip".into());
         }
 
-        // 2% darker candidate plus one NaN pixel.
+        // 2% darker candidate plus one NaN pixel and one super-bright finite pixel (1e20 -> white).
         let mut darker = Image::constant(size, [0.98, 0.98, 0.98]);
         darker.rgb[0] = [f32::NAN, 1.0, 1.0];
+        darker.rgb[2] = [1.0e20, 1.0e20, 1.0e20];
         let imgs2 = write_mode_images(&dir, "furnace/lobes", "darker", &reference, &darker, None)?;
         let (_, orr_pixels) = read_rgb8(imgs2.orr.as_deref().ok_or("missing orr")?)?;
         if orr_pixels[0..3] != [255, 0, 255] {
             return Err(format!(
                 "NaN pixel wasn't marked magenta: {:?}",
                 &orr_pixels[0..3]
+            ));
+        }
+        if orr_pixels[6..9] != [255, 255, 255] {
+            return Err(format!(
+                "super-bright 1e20 pixel wasn't white (overflowed ACES?): {:?}",
+                &orr_pixels[6..9]
             ));
         }
         let (_, diff2) = read_rgb8(imgs2.diff_16x.as_deref().ok_or("missing diff2")?)?;
@@ -608,6 +611,14 @@ fn report_images_encode_and_amplify_differences() -> Outcome {
                 "2% difference wasn't amplified enough: {:?}",
                 &diff2[3..6]
             ));
+        }
+
+        // All-black image encodes cleanly to black with no gain overflow.
+        let black = Image::constant(size, [0.0, 0.0, 0.0]);
+        let imgs3 = write_mode_images(&dir, "furnace/lobes", "black", &black, &black, None)?;
+        let (_, black_pixels) = read_rgb8(imgs3.orr.as_deref().ok_or("missing black orr")?)?;
+        if !black_pixels.iter().all(|&b| b == 0) {
+            return Err(format!("black image wasn't black: {black_pixels:?}"));
         }
         Ok(())
     };
