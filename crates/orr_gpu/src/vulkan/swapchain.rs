@@ -604,17 +604,9 @@ impl Swapchain {
             return unknown;
         }
         let mut props = vk::SwapchainTimingPropertiesEXT::default();
-        let mut counter = 0u64;
         // SAFETY: the swapchain was created with present timing and the lock is held.
-        let r = unsafe {
-            (timing.fp().get_swapchain_timing_properties)(
-                self.shared().device.handle(),
-                locked.raw,
-                &raw mut props,
-                &raw mut counter,
-            )
-        };
-        if r != vk::Result::SUCCESS {
+        let r = unsafe { timing.get_swapchain_timing_properties(locked.raw, &mut props, None) };
+        if r.is_err() {
             return unknown;
         }
         Refresh {

@@ -450,10 +450,9 @@ impl Shared {
                 (faults, abort)
             }
             FaultFns::Ext(f) => {
-                let get = f.fp().get_device_fault_info;
                 let mut counts = vk::DeviceFaultCountsEXT::default();
                 // SAFETY: a count query on a lost device.
-                let _ = unsafe { get(self.device.handle(), &raw mut counts, std::ptr::null_mut()) };
+                let _ = unsafe { f.get_device_fault_info(&mut counts, None) };
                 let mut addresses = vec![
                     vk::DeviceFaultAddressInfoKHR::default();
                     counts.address_info_count as usize
@@ -469,8 +468,10 @@ impl Shared {
                     ..Default::default()
                 };
                 // SAFETY: the arrays hold the counted entries; no vendor binary is asked for.
-                let r = unsafe { get(self.device.handle(), &raw mut counts, &raw mut info) };
-                if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
+                let r = unsafe { f.get_device_fault_info(&mut counts, Some(&mut info)) };
+                if let Err(e) = r
+                    && e != vk::Result::INCOMPLETE
+                {
                     return (Vec::new(), None);
                 }
                 addresses.truncate(counts.address_info_count as usize);
@@ -487,14 +488,13 @@ impl Shared {
     }
 
     fn abort_message(&self, f: &lye::khr::device_fault::Device) -> Option<String> {
-        let get = f.fp().get_device_fault_debug_info;
         let mut message = vk::DeviceFaultShaderAbortMessageInfoKHR::default();
         let mut info = vk::DeviceFaultDebugInfoKHR {
             p_next: std::ptr::from_mut(&mut message).cast(),
             ..Default::default()
         };
         // SAFETY: a size query on a lost device.
-        let r = unsafe { get(self.device.handle(), &raw mut info) };
+        let r = unsafe { f.get_device_fault_debug_info(&mut info) };
         let size = message.message_data_size as usize;
         if size == 0 {
             log::debug!("vkGetDeviceFaultDebugInfoKHR: {r:?}, no abort message");
@@ -505,8 +505,10 @@ impl Shared {
         info.vendor_binary_size = 0;
         info.p_vendor_binary_data = std::ptr::null_mut();
         // SAFETY: the message buffer holds `size` bytes; no vendor binary is asked for.
-        let r = unsafe { get(self.device.handle(), &raw mut info) };
-        if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
+        let r = unsafe { f.get_device_fault_debug_info(&mut info) };
+        if let Err(e) = r
+            && e != vk::Result::INCOMPLETE
+        {
             return None;
         }
         data.truncate(message.message_data_size as usize);

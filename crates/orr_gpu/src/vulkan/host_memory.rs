@@ -144,15 +144,7 @@ unsafe fn pointer_types(
     let mut out = vk::MemoryHostPointerPropertiesEXT::default();
     let handle = vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT;
     // SAFETY: the caller's contract; `out` is written only during the call.
-    unsafe {
-        (f.fp().get_memory_host_pointer_properties)(
-            f.device(),
-            handle,
-            ptr.as_ptr().cast(),
-            &raw mut out,
-        )
-    }
-    .result()?;
+    unsafe { f.get_memory_host_pointer_properties(handle, ptr.as_ptr().cast(), &mut out) }?;
     Ok(out)
 }
 

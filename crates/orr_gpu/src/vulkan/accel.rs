@@ -379,15 +379,13 @@ impl CommandList<'_> {
                     device_address: scratch.0,
                 },
             );
-            // A micromap build takes a null range-info pointer.
-            let ranges: [*const vk::AccelerationStructureBuildRangeInfoKHR; 1] = [std::ptr::null()];
-            // SAFETY: recording; inputs, destination and scratch are live device memory.
+            // SAFETY: recording; inputs, destination and scratch are live device memory. A
+            // micromap build takes no range infos.
             unsafe {
-                (shared.accel_fn.fp().cmd_build_acceleration_structures)(
+                shared.accel_fn.cmd_build_acceleration_structures(
                     self.cmd(),
-                    1,
-                    &raw const build,
-                    ranges.as_ptr(),
+                    std::slice::from_ref(&build),
+                    &[None],
                 );
             }
         });
@@ -479,18 +477,13 @@ impl Device {
         assert!(self.shared.caps.omm, "micromaps need Caps::omm");
         let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
         with_micromap_build(d, |build| {
-            // SAFETY: valid build info; micromaps take a null max-primitive-count pointer.
+            // SAFETY: valid build info; micromaps take no max primitive counts.
             unsafe {
-                (self
-                    .shared
-                    .accel_fn
-                    .fp()
-                    .get_acceleration_structure_build_sizes)(
-                    self.shared.device.handle(),
+                self.shared.accel_fn.get_acceleration_structure_build_sizes(
                     vk::AccelerationStructureBuildTypeKHR::DEVICE,
-                    &raw const build,
-                    std::ptr::null(),
-                    &raw mut sizes,
+                    &build,
+                    None,
+                    &mut sizes,
                 );
             }
         });

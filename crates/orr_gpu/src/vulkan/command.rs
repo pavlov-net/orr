@@ -913,7 +913,7 @@ impl<'q> CommandList<'q> {
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
         // addresses are the caller's live allocations.
         unsafe {
-            (f.fp().cmd_decompress_memory_indirect_count)(
+            f.cmd_decompress_memory_indirect_count(
                 self.cmd(),
                 vk::MemoryDecompressionMethodFlagsEXT::GDEFLATE_1_0,
                 regions.address().0,
@@ -944,7 +944,7 @@ impl<'q> CommandList<'q> {
             });
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
         // list is the caller's live allocation.
-        unsafe { (f.fp().cmd_copy_memory_indirect)(self.cmd(), &raw const info) };
+        unsafe { f.cmd_copy_memory_indirect(self.cmd(), &info) };
     }
 
     /// Copies the regions listed at `regions` into `dst`, one per entry of `layers`, which
@@ -989,7 +989,7 @@ impl<'q> CommandList<'q> {
             .image_subresources(&subresources);
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
         // texture is in GENERAL and the list is the caller's live allocation.
-        unsafe { (f.fp().cmd_copy_memory_to_image_indirect)(self.cmd(), &raw const info) };
+        unsafe { f.cmd_copy_memory_to_image_indirect(self.cmd(), &info) };
     }
 
     fn indirect_copy_fn(&self) -> &'q lye::khr::copy_memory_indirect::Device {
@@ -1024,7 +1024,7 @@ impl<'q> CommandList<'q> {
             .occupancy_priority(priority)
             .occupancy_throttling(throttling);
         // SAFETY: recording on a compute queue with the extension enabled.
-        unsafe { (f.fp().cmd_set_compute_occupancy_priority)(self.cmd(), &raw const params) };
+        unsafe { f.cmd_set_compute_occupancy_priority(self.cmd(), &params) };
     }
 
     /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader
