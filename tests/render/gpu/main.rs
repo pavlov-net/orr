@@ -403,7 +403,8 @@ fn thresholds(defaults: Thresholds, header: Option<&Override>) -> Thresholds {
     header.map_or(defaults, |o| o.apply(defaults))
 }
 
-/// One outcome from the modes' verdicts: failed if any failed, else not assessed if any was.
+/// One outcome from the modes' verdicts: failed if any failed, with every reason, else not
+/// assessed if any was.
 fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
     let said = |pick: fn(&Verdict) -> Option<&String>| {
         verdicts
@@ -420,7 +421,8 @@ fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
         _ => None,
     });
     if !failed.is_empty() {
-        Outcome::Failed(failed.join("; "))
+        // A mode that couldn't be judged says so beside the one that failed.
+        Outcome::Failed([failed, unassessed].concat().join("; "))
     } else if !unassessed.is_empty() {
         Outcome::Ignored(unassessed.join("; "))
     } else {
