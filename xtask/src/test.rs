@@ -307,7 +307,7 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 

@@ -4,8 +4,8 @@
 //! the axes.
 //!
 //! Made by simulation: 16384 seeded walks per entry, rounded to 5 significant digits.
-//! `tests/subsurface_table.rs` holds the simulator, checks this file against it and rewrites it
-//! with `ORR_BLESS=1`.
+//! `tests/subsurface_table.rs` holds the simulator and checks this file against it, and
+//! `cargo run -p xtask -- regen` rewrites it.
 
 pub(crate) const CAPS: [u32; 9] = [4, 8, 16, 32, 64, 128, 256, 512, 1024];
 pub(crate) const ALBEDOS: u32 = 32;

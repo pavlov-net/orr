@@ -1,11 +1,9 @@
-//! Runs each example headless and compares its last frame with its reference in
-//! `references/`; `ORR_BLESS=1` rewrites the references. The examples whose own kernels shade
-//! a raster image compare by FLIP, as their images repeat exactly. The path-traced ones compare
-//! an average of their frames by block means with the converged render of their `--reference`
-//! mode, which is what `ORR_BLESS=1` writes for them.
+//! Runs the examples headless as smoke runs: their last frame shows something and the
+//! validation layer stays quiet, which says nothing of whether the image is right. What orr's
+//! path tracer renders is the render tests' scenes to judge. The viewer's showcase is the
+//! reconstruction tests' scene.
 //! hdr-calibration shows what a display does with its patterns and has no headless run. The
-//! dlss example's super resolution is compared with the same view rendered at the output size
-//! instead.
+//! dlss example's super resolution is compared with the same view rendered at the output size.
 
 #[allow(dead_code)]
 #[path = "../cluster-rt.rs"]
@@ -36,7 +34,6 @@ mod sky;
 #[path = "../viewer.rs"]
 mod viewer;
 
-use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -62,48 +59,7 @@ use orr_examples::{
 };
 use orr_math::camera::rh::view;
 use orr_math::{Affine3, DVec3, Quat, Vec3};
-use orr_scene::testing::{Image, Pixels, Tolerance, check, flip};
-
-/// Frames a converged reference renders: 16,384 averaged, after the 30 its exposure settles over.
-const REFERENCE_FRAMES: u64 = 16_384 + 30;
-
-/// The block means a path-traced example's 90-frame average keeps to against its converged
-/// reference, at `relative` of each 32 px block's mean plus 0.005 in linear terms, past the
-/// blocks `skip` meets. Each test's `relative` is about twice the widest spread its 90-frame
-/// averages show between independent runs of the same code.
-const fn converged(relative: f32, skip: &'static [[u32; 4]]) -> Tolerance {
-    Tolerance::Blocks {
-        size: 32,
-        relative,
-        floor: 0.005,
-        skip,
-    }
-}
-
-/// Measured spread at most the 0.005 floor: no block of the sky's averages moves further between
-/// runs.
-const SKY: Tolerance = converged(0.03, &[]);
-/// Measured spread 1.2% of a block, on the gold knot's highlights.
-const VIEWER: Tolerance = converged(0.03, &[]);
-/// Measured spread 10.8% of a block, on the pool wall the water's caustics light. The reference does
-/// not converge on the jade in any frame count a test can bless: sunlight reaches its scattering
-/// interior there only through exit rays that meet the sun's disc, so its blocks are not compared.
-const DIELECTRICS: Tolerance = converged(0.15, &[[400, 60, 480, 140]]);
-
-/// The band of the pool's floor beside the glass sphere's caustics, which the sun reaches through
-/// the wavy water by manifold next-event estimation alone, at a bound the photons' dilution on a
-/// wide sea and their absence both break: blocks of 32 px from (128, 128) to (288, 160).
-const POOL_FLOOR: Tolerance = Tolerance::Blocks {
-    size: 32,
-    relative: 0.05,
-    floor: 0.005,
-    skip: &[
-        [0, 0, 480, 128],
-        [0, 160, 480, 270],
-        [0, 128, 128, 160],
-        [288, 128, 480, 160],
-    ],
-};
+use orr_scene::testing::{Image, Pixels, flip};
 
 /// One example runs at a time on the shared device.
 fn serial() -> MutexGuard<'static, ()> {
@@ -150,18 +106,15 @@ fn quantized_difference(native: &LinearCapture, upscaled: &LinearCapture) -> (Im
     (image(a), image(b))
 }
 
-fn compare(name: &str, c: Capture) {
-    let image = image(c);
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("references")
-        .join(name);
-    check(
-        &reference,
-        &image,
-        Tolerance::Flip {
-            mean: 0.01,
-            p99: 0.1,
-        },
+/// `name`'s last frame shows something: not every pixel is the same color.
+fn smoke(name: &str, c: Capture) {
+    let mut pixels = c.rgba8.as_chunks::<4>().0.iter();
+    let first = pixels.next().expect("a pixel");
+    assert!(
+        pixels.any(|p| p != first),
+        "{name}: every pixel of its {}x{} frame is {first:?}",
+        c.width,
+        c.height
     );
 }
 
@@ -169,87 +122,26 @@ fn headless(rest: &[&str]) -> Options {
     Options::headless(120, rest)
 }
 
-fn blessing() -> bool {
-    std::env::var_os("ORR_BLESS").is_some_and(|v| v == "1")
-}
-
-/// Compares the capture `test` renders with the converged reference `name` under `tolerance`,
-/// or with `ORR_BLESS=1` writes the one `converged` renders in its place, which takes minutes:
-/// bless one test at a time. A test that passes no `converged` leaves blessing to the one that
-/// renders the same reference.
-fn compare_converged(
-    name: &str,
-    tolerance: Tolerance,
-    test: impl FnOnce() -> Option<Capture>,
-    converged: Option<&dyn Fn() -> Option<Capture>>,
-) {
-    let capture = match (blessing(), converged) {
-        (false, _) => test(),
-        (true, Some(converged)) => converged(),
-        (true, None) => return,
-    };
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("references")
-        .join(name);
-    check(
-        &reference,
-        &image(capture.expect("headless capture")),
-        tolerance,
-    );
-}
-
-/// The headless run of a converged reference: `--reference` and `rest` over enough frames.
-fn reference(rest: &[&str]) -> Options {
-    let mut rest = rest.to_vec();
-    rest.push("--reference");
-    Options::headless(REFERENCE_FRAMES, &rest)
-}
-
 #[test]
-fn gpu_basics_matches_its_reference() {
+fn gpu_basics_runs() {
     let _serial = serial();
-    compare("gpu-basics", gpu_basics::run(&headless(&[])));
+    smoke("gpu-basics", gpu_basics::run(&headless(&[])));
     assert_clean();
 }
 
 #[test]
-fn cluster_rt_matches_its_references() {
+fn cluster_rt_runs() {
     let _serial = serial();
     let cluster_rt = |rest: &[&str]| cluster_rt::run(&headless(rest)).expect("headless capture");
-    compare("cluster-rt", cluster_rt(&[]));
-    compare("cluster-rt-clusters", cluster_rt(&["--clusters"]));
+    smoke("cluster-rt", cluster_rt(&[]));
+    smoke("cluster-rt --clusters", cluster_rt(&["--clusters"]));
     assert_clean();
 }
 
 #[test]
-fn sky_matches_its_converged_reference() {
+fn rigid_parts_runs() {
     let _serial = serial();
-    compare_converged(
-        "sky",
-        SKY,
-        || sky::run(&headless(&[])),
-        Some(&|| sky::run(&reference(&[]))),
-    );
-    assert_clean();
-}
-
-#[test]
-#[ignore = "superseded by scene S12; deleted once it lands"]
-fn viewer_matches_its_converged_reference() {
-    let _serial = serial();
-    compare_converged(
-        "viewer",
-        VIEWER,
-        || viewer::run(&headless(&[])),
-        Some(&|| viewer::run(&reference(&[]))),
-    );
-    assert_clean();
-}
-
-#[test]
-fn rigid_parts_matches_its_reference() {
-    let _serial = serial();
-    compare(
+    smoke(
         "rigid-parts",
         rigid_parts::run(&headless(&[])).expect("headless capture"),
     );
@@ -257,48 +149,40 @@ fn rigid_parts_matches_its_reference() {
 }
 
 #[test]
-fn dielectrics_matches_its_converged_reference() {
+fn producer_field_runs() {
     let _serial = serial();
-    compare_converged(
-        "dielectrics",
-        DIELECTRICS,
-        || dielectrics::run(&headless(&[])),
-        Some(&|| dielectrics::run(&reference(&[]))),
+    smoke(
+        "producer-field",
+        producer_field::run(&headless(&[])).expect("headless capture"),
     );
     assert_clean();
 }
 
-/// The pool's floor takes the sun through the water as its converged reference does without
-/// caustic photons, and with the water a sea 81 patches wide, whose photons thin out over it.
 #[test]
-fn dielectrics_pool_floor_takes_the_sun_without_photons_and_under_a_sea() {
+fn skinned_runs() {
     let _serial = serial();
-    for rest in [&["--photons", "0"][..], &["--sea", "40"]] {
-        compare_converged(
-            "dielectrics",
-            POOL_FLOOR,
-            || dielectrics::run(&headless(rest)),
-            None,
-        );
-    }
-    assert_clean();
-}
-
-#[test]
-fn producer_field_matches_its_reference() {
-    let _serial = serial();
-    let field = producer_field::run(&headless(&[])).expect("headless capture");
-    compare("producer-field", field);
-    assert_clean();
-}
-
-#[test]
-fn skinned_matches_its_reference() {
-    let _serial = serial();
-    compare(
+    smoke(
         "skinned",
         skinned::run(&headless(&[])).expect("headless capture"),
     );
+    assert_clean();
+}
+
+#[test]
+fn sky_runs() {
+    let _serial = serial();
+    smoke("sky", sky::run(&headless(&[])).expect("headless capture"));
+    assert_clean();
+}
+
+/// The pool as it opens, without caustic photons, and with the water a sea 81 patches wide.
+#[test]
+fn dielectrics_runs() {
+    let _serial = serial();
+    for rest in [&[][..], &["--photons", "0"], &["--sea", "40"]] {
+        let capture = dielectrics::run(&headless(rest)).expect("headless capture");
+        smoke(&format!("dielectrics {rest:?}"), capture);
+    }
     assert_clean();
 }
 

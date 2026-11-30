@@ -195,8 +195,8 @@ fn source() -> String {
 //! the axes.
 //!
 //! Made by simulation: {WALKS} seeded walks per entry, rounded to 5 significant digits.
-//! `tests/subsurface_table.rs` holds the simulator, checks this file against it and rewrites it
-//! with `ORR_BLESS=1`.
+//! `tests/subsurface_table.rs` holds the simulator and checks this file against it, and
+//! `cargo run -p xtask -- regen` rewrites it.
 
 pub(crate) const CAPS: [u32; {}] = [{caps}];
 pub(crate) const ALBEDOS: u32 = {ALBEDOS};
@@ -226,11 +226,12 @@ pub(crate) static VALUES: [f32; {}] = [
 }
 
 #[test]
-#[ignore = "runs the simulation, about a minute; ORR_BLESS=1 rewrites src/subsurface_table.rs"]
+#[ignore = "runs the simulation, about a minute; `xtask regen` rewrites the table"]
 fn the_committed_table_matches_the_simulation() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/subsurface_table.rs");
     let generated = source();
-    if std::env::var_os("ORR_BLESS").is_some_and(|v| v == "1") {
+    // Set by `xtask regen` alone.
+    if std::env::var_os("ORR_REGEN").is_some_and(|v| v == "1") {
         std::fs::write(path, generated).unwrap();
         return;
     }
@@ -242,6 +243,7 @@ fn the_committed_table_matches_the_simulation() {
         .unwrap_or_else(|| generated.lines().count().min(committed.lines().count()));
     assert!(
         generated == committed,
-        "{path} differs from the simulation (first at line {different}); ORR_BLESS=1 rewrites it"
+        "{path} differs from the simulation (first at line {different}); \
+         `cargo run -p xtask -- regen` rewrites it"
     );
 }

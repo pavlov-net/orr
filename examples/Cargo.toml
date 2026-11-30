@@ -1,6 +1,6 @@
 [package]
 name = "orr_examples"
-description = "orr's examples, and the test that runs them headless against blessed frames."
+description = "orr's examples, and the smoke test that runs them headless."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

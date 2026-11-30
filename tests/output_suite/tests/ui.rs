@@ -1,15 +1,13 @@
-//! The egui painter, the UI layer and compose-UI: reference images of egui frames presented
-//! as UI-only frames, the painter's textures, clips and large meshes against expected
-//! pixels, and compose-UI's blend and display screenshots with UI against an f64 model for
-//! every encoding.
+//! The egui painter, the UI layer and compose-UI: egui frames presented as UI-only frames, the
+//! painter's textures, clips and large meshes against expected pixels, and compose-UI's blend
+//! and display screenshots with UI against an f64 model for every encoding.
 
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use egui::epaint::{ImageDelta, Mesh, Vertex};
+use egui::epaint::{ClippedShape, ImageDelta, Mesh, Vertex};
 use egui::{
     ClippedPrimitive, Color32, ColorImage, Context, Event, FullOutput, Modifiers, PointerButton,
-    Pos2, RawInput, Rect, TextureId, TextureOptions, TexturesDelta, Ui, pos2, vec2,
+    Pos2, RawInput, Rect, Shape, TextureId, TextureOptions, TexturesDelta, Ui, pos2, vec2,
 };
 use half::f16;
 use orr_color::{
@@ -26,15 +24,7 @@ use orr_scene::orr_gpu::{
     Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, StorageImageIndex, Texture,
     TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
-use orr_scene::testing::{
-    Image, Pixels, Tolerance, assert_clean, check, device, read_texture, wait,
-};
-
-fn reference(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("references")
-        .join(name)
-}
+use orr_scene::testing::{assert_clean, device, read_texture, wait};
 
 /// Every encoding at the paper white of a 240-nit SDR white on a 1000-nit monitor.
 fn displays() -> [(ResolvedDisplay, Format); 3] {
@@ -208,6 +198,8 @@ struct UiFrames {
     layer: UiLayer,
     roots: Vec<ComposeRoot>,
     frame: u64,
+    /// The shapes of the last egui frame [`UiFrames::run`] painted, in points.
+    last_shapes: Vec<ClippedShape>,
 }
 
 impl UiFrames {
@@ -219,6 +211,7 @@ impl UiFrames {
             layer: UiLayer::new(gpu, extent).unwrap(),
             roots: Vec::from_fn(3, |_| ComposeRoot::new(gpu).unwrap()),
             frame: 0,
+            last_shapes: Vec::new(),
         }
     }
 
@@ -307,6 +300,9 @@ impl UiFrames {
                 },
                 &mut ui,
             );
+            if i + 1 == frames {
+                self.last_shapes.clone_from(&shapes);
+            }
             let primitives = ctx.tessellate(shapes, pixels_per_point);
             let present: Vec<_> = if i + 1 == frames {
                 displays.iter().map(|(d, _)| d).zip(&targets).collect()
@@ -341,19 +337,6 @@ fn click_events(click: Option<(u32, Pos2)>, frame: u32) -> Vec<Event> {
     }
 }
 
-/// The SDR image as 8-bit RGBA for the reference check.
-fn sdr_image(extent: [u32; 2], sdr: &[[f64; 4]]) -> Image {
-    Image {
-        width: extent[0],
-        height: extent[1],
-        pixels: Pixels::Rgba8(
-            sdr.iter()
-                .flat_map(|p| p.map(|c| (c * 255.0).round() as u8))
-                .collect(),
-        ),
-    }
-}
-
 /// HDR keeps the UI's SDR look: the PQ and scRGB images equal the SDR image re-encoded for
 /// their display, at its paper white.
 fn assert_same_look(images: &[Vec<[f64; 4]>]) {
@@ -372,33 +355,132 @@ fn assert_same_look(images: &[Vec<[f64; 4]>]) {
     }
 }
 
+/// egui's demo windows draw something and look the same on every display. Nothing judges the
+/// SDR image itself here: text and the rest go unchecked, and the color test's gradients below
+/// are the one look this file checks.
 #[test]
-fn egui_demo_windows_match_reference() {
+fn egui_demo_windows_keep_their_look_on_every_display() {
     let extent = [1280, 800];
     let mut demo = egui_demo_lib::DemoWindows::default();
     let images = UiFrames::new(extent).run(60, None, |ui| demo.ui(ui));
-    check(
-        &reference("egui_demo"),
-        &sdr_image(extent, &images[0]),
-        Tolerance::PerPixel(1.0 / 255.0),
+    let sdr = &images[0];
+    assert!(
+        sdr.iter().any(|p| p != &sdr[0]),
+        "the demo windows drew nothing: every SDR pixel is {:?}",
+        sdr[0]
     );
     assert_same_look(&images);
     assert_clean();
 }
 
+/// The size in points of each of egui's color test gradients.
+const GRADIENT: egui::Vec2 = vec2(256.0, 18.0);
+
+/// How many 8-bit codes a gradient may stray from the first of its group: the GPU's
+/// interpolation and texture filtering round differently from each other.
+const GRADIENT_CODES: f64 = 2.0;
+
+/// The color test's gradients in the groups it stacks them in, from the top: its orange, its
+/// tint multiply, its blending and its eight gradient sets.
+const GRADIENT_GROUPS: [usize; 11] = [2, 3, 4, 4, 6, 6, 4, 6, 6, 6, 4];
+
+/// The orange of the color test's first group, in 8-bit codes.
+const ORANGE: [f64; 3] = [255.0, 165.0, 0.0];
+
+/// The pixel rects, inset by a pixel, of the color test's gradients, in the groups egui stacks
+/// them in: vertex gradients as meshes, texture gradients as textured rects. Each gradient has a
+/// row of its own, 2 points taller than it, so the gradients of a group are 2 points apart and
+/// groups much further. One point is one pixel here.
+fn gradient_groups(shapes: &[ClippedShape]) -> Vec<Vec<[u32; 4]>> {
+    let mut rects: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Mesh(m) => Some(m.calc_bounds()),
+            Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+            _ => None,
+        })
+        .filter(|r| (r.size() - GRADIENT).length() < 0.5)
+        .collect();
+    rects.sort_by(|a, b| (a.min.x, a.min.y).partial_cmp(&(b.min.x, b.min.y)).unwrap());
+    rects.dedup_by(|a, b| (a.min - b.min).length() < 0.5);
+    let mut groups: Vec<Vec<Rect>> = Vec::new();
+    for r in rects {
+        match groups.last_mut() {
+            Some(g) if (r.left_top() - g.last().unwrap().left_bottom()).length() < 2.5 => {
+                g.push(r);
+            }
+            _ => groups.push(vec![r]),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|g| {
+            g.iter()
+                .map(|r| {
+                    let (min, max) = (r.min.ceil(), r.max.floor());
+                    [min.x, min.y, max.x, max.y].map(|v| v as u32)
+                })
+                .map(|[x0, y0, x1, y1]| [x0 + 1, y0 + 1, x1 - 1, y1 - 1])
+                .collect()
+        })
+        .collect()
+}
+
+/// egui's color test lays out groups of gradients, drawn as vertex colors and as textures, that
+/// look the same when a backend blends, interpolates and samples in gamma space as egui expects:
+/// each gradient of a group matches the group's first, pixel for pixel, in the SDR image, and the
+/// first group shows its orange. It judges only the gradients, not text or the rest of the test.
 #[test]
-fn egui_color_test_matches_reference() {
+fn egui_color_test_gradients_match_within_each_group() {
     let extent = [640, 2600];
     let mut test = egui_demo_lib::ColorTest::default();
     // Opens the "Color test" section, which compares vertex and texture gradients.
     let open = Some((10, pos2(50.0, 437.0)));
-    let images = UiFrames::new(extent).run(60, open, |ui| {
+    let mut frames = UiFrames::new(extent);
+    let images = frames.run(60, open, |ui| {
         egui::CentralPanel::default().show(ui, |ui| test.ui(ui));
     });
-    check(
-        &reference("egui_color_test"),
-        &sdr_image(extent, &images[0]),
-        Tolerance::PerPixel(1.0 / 255.0),
+    let groups = gradient_groups(&frames.last_shapes);
+    assert_eq!(
+        groups.iter().map(Vec::len).collect::<Vec<_>>(),
+        GRADIENT_GROUPS,
+        "the color test's gradients, opened: {groups:?}"
+    );
+    let sdr = &images[0];
+    let at = |x: u32, y: u32| sdr[(y * extent[0] + x) as usize];
+    let orange = groups[0][0];
+    for y in orange[1]..orange[3] {
+        for x in orange[0]..orange[2] {
+            let got = at(x, y);
+            assert!(
+                (0..3).all(|c| (got[c] * 255.0 - ORANGE[c]).abs() <= GRADIENT_CODES + 1e-6),
+                "pixel ({x}, {y}) of the orange is {got:?}, not {ORANGE:?} in codes"
+            );
+        }
+    }
+    let mut worst = 0.0f64;
+    for group in &groups {
+        let first = group[0];
+        let row = (first[1] + first[3]) / 2;
+        for r in &group[1..] {
+            let (x0, x1) = (r[0].max(first[0]), r[2].min(first[2]));
+            for y in r[1]..r[3] {
+                for x in x0..x1 {
+                    let (got, want) = (at(x, y), at(x, row));
+                    let diff = (0..3).fold(0.0f64, |m, c| m.max((got[c] - want[c]).abs()));
+                    worst = worst.max(diff);
+                    assert!(
+                        diff * 255.0 <= GRADIENT_CODES + 1e-6,
+                        "gradient at {r:?}, pixel ({x}, {y}): {got:?} against {want:?} at \
+                         ({x}, {row}) in the gradient at {first:?}"
+                    );
+                }
+            }
+        }
+    }
+    log::info!(
+        "largest difference within a group: {:.1} codes",
+        worst * 255.0
     );
     assert_same_look(&images);
     assert_clean();

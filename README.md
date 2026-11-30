@@ -242,3 +242,6 @@ Run tests with `cargo run -p xtask -- test [FILTER]`. Set
 `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` to run them under the validation layer. Its
 synchronization checks are much slower and stay off unless
 `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` asks for them too.
+
+The glare and subsurface tables are generated and committed. After a change to the glare fit,
+the subsurface simulation or what either reads, `cargo run -p xtask -- regen` rewrites them.
