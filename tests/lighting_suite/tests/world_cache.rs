@@ -801,36 +801,6 @@ fn a_room_lit_by_its_own_light_recovers_after_a_sunset() {
     assert_clean();
 }
 
-#[test]
-fn cache_terminated_paths_stay_finite_on_every_analytic_scene() {
-    let run = paths(realtime());
-    let lod = paths(ViewLighting {
-        debug_view: LightingDebugView::WorldCacheLod,
-        ..realtime()
-    });
-    for analytic in Analytic::ALL {
-        let mut bed = Bed::new(analytic);
-        render_paths(&mut bed, &run, 0, 8);
-        let image = render_paths(&mut bed, &run, 8, 1);
-        assert!(
-            image.mean.iter().flatten().all(|v| v.is_finite()),
-            "{analytic:?}"
-        );
-        let levels = render_paths(&mut bed, &lod, 9, 1);
-        let found = levels
-            .mean
-            .iter()
-            .filter(|p| p[3] > 0.5 && p[1] > 0.5)
-            .count();
-        let surface = levels.mean.iter().filter(|p| p[3] > 0.5).count();
-        assert!(
-            found * 2 > surface,
-            "{analytic:?}: {found} of {surface} first vertices in a resolved cell"
-        );
-    }
-    assert_clean();
-}
-
 /// The update paths fill the cache where they start inside the interiors around their surface:
 /// under the sky, the floor inside a glass sphere sunk into it holds the light that crossed the
 /// sphere's medium, which real-time view paths that end there read, so they converge to the

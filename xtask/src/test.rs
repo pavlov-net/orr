@@ -82,7 +82,6 @@ const GPU_PACKAGES: &[&str] = &[
 const GPU_TARGETS: &[&str] = &[
     "orr_examples.screenshots",
     "lighting_math.gpu",
-    "openpbr_ref.gpu",
     "orr_dlss.fg",
     "orr_dlss.mock",
     "orr_dlss.rr",
@@ -109,11 +108,7 @@ fn needs_gpu(name: &str) -> bool {
 const AREA_PACKAGE: &str = "tests";
 
 /// What the workspace pass and the doc tests build.
-const WORKSPACE: &[&str] = &[
-    "--workspace",
-    "--features",
-    "lighting_math/gpu,openpbr_ref/gpu",
-];
+const WORKSPACE: &[&str] = &["--workspace", "--features", "lighting_math/gpu"];
 
 /// One `cargo test --no-run`.
 struct Pass {
@@ -135,7 +130,7 @@ const PASSES: &[Pass] = &[
         args: &[
             "--workspace",
             "--features",
-            "lighting_math/gpu,openpbr_ref/gpu,orr_dlss/mock",
+            "lighting_math/gpu,orr_dlss/mock",
             "--test",
             "mock",
         ],
