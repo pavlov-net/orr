@@ -193,6 +193,10 @@ opt-level = 3
 [profile.dev.package.lighting_math]
 opt-level = 3
 
+# The render tests measure images in process.
+[profile.dev.package.tests]
+opt-level = 3
+
 # Release with line tables, which give the kernels line tables and their source too
 # (orr_shaders' `DebugInfo`), for profilers.
 [profile.profiling]

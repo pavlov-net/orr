@@ -1,0 +1,6 @@
+# The orr_assets playlists the render area runs: each release's tag and its playlist's sha256.
+#
+# [[playlist]]
+# name = "quick"
+# tag = "scenes-..."
+# sha256 = "..."
