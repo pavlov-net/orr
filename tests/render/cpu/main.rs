@@ -1,22 +1,37 @@
 //! The render area's checks that need no GPU: the pinned playlists' manifests, which scenes
-//! cover what orr cooks, and the color gate's CIELAB.
+//! cover what orr cooks, the color gate's CIELAB, and the HTML report's rendering and images.
 
-mod coverage;
-
+use std::fs::File;
+use std::io::BufReader;
 use std::process::ExitCode;
 
-use tests::render::gates::cielab;
+use orr::orr_lighting::path_may;
+use orr::orr_scene::path_may2;
+use tests::render::gates::{Gate, Measured, REAL_TIME, REFERENCE, Verdict, cielab};
+use tests::render::image::Image;
+use tests::render::report::{
+    ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
+    StepResponse, StepSample, render_html, write_mode_images,
+};
 use tests::render::run::{Args, Outcome, Tally};
-use tests::render::{Files, scenes};
+use tests::render::{Files, coverage, masks, scenes};
 
 type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 3] = [
+    let checks: [(&str, Check); 5] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
         ("cielab_reads_known_colors", cielab_reads_known_colors),
+        (
+            "report_renders_cards_shots_and_coverage",
+            report_renders_cards_shots_and_coverage,
+        ),
+        (
+            "report_images_encode_and_amplify_differences",
+            report_images_encode_and_amplify_differences,
+        ),
     ];
     let mut tally = Tally::default();
     for (name, check) in checks {
@@ -99,4 +114,504 @@ fn cielab_reads_known_colors() -> Outcome {
         }
     }
     Outcome::Ok
+}
+
+/// Verifies card ordering (failures, not assessed, passes), provisional-reference tagging,
+/// flip-book and image strip, predicted mask decoding, shot cards, coverage list, and HTML
+/// escaping.
+fn report_renders_cards_shots_and_coverage() -> Outcome {
+    let mask_cornell = u64::from(path_may::MAY_CACHE) | u64::from(path_may::MAY_LOCAL);
+    let mask_dome = (u64::from(path_may2::MAY2_DOMES)) << 32;
+
+    let pass_scene = SceneReport {
+        id: "S04".into(),
+        path: "materials/color_chart".into(),
+        name: "S04 materials/color_chart".into(),
+        doc: Some("S04: ColorChecker chart read as sRGB and Display P3.".into()),
+        tags: vec!["quick".into(), "color".into()],
+        extent: [256, 256],
+        outcome: Outcome::Ok,
+        oracle: Some(OracleAgreement::SingleOracle {
+            oracle: "Karma".into(),
+            provisional: true,
+            replicas: Some(2),
+            flip_noise: Some(0.004),
+            max_region_noise: Some(0.001),
+        }),
+        cook_seconds: Some(0.02),
+        reference: Some(ModeReport {
+            label: "orr reference vs Karma".into(),
+            reference_label: "Karma".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::Pass,
+            provisional: true,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: Some(Measured {
+                flip_mean: 0.005,
+                flip: Gate {
+                    name: "HDR-FLIP p99".into(),
+                    error: 0.012,
+                    bias: None,
+                    noise: 0.003,
+                },
+                regions: vec![Gate {
+                    name: "tile 0,0".into(),
+                    error: 0.002,
+                    bias: Some(-0.002),
+                    noise: 0.0005,
+                }],
+                colors: vec![Gate {
+                    name: "dark_skin".into(),
+                    error: 0.25,
+                    bias: None,
+                    noise: 0.05,
+                }],
+            }),
+            settle_frames: Some(9),
+            ms_per_frame: Some(1.1),
+            path_mask: Some(mask_dome),
+            images: Some(ModeImages {
+                reference: Some("images/materials_color_chart/reference-reference.png".into()),
+                orr: Some("images/materials_color_chart/reference-orr.png".into()),
+                diff_16x: Some("images/materials_color_chart/reference-diff16x.png".into()),
+                flip_heatmap: Some("images/materials_color_chart/reference-flip.png".into()),
+            }),
+        }),
+        real_time: None,
+        error: None,
+    };
+
+    let unassessed_scene = SceneReport {
+        id: "S05".into(),
+        path: "lights/dome".into(),
+        name: "S05 lights/dome".into(),
+        doc: None,
+        tags: vec!["quick".into()],
+        extent: [256, 256],
+        outcome: Outcome::Ignored("reference: the playlist lists no reference renders".into()),
+        oracle: Some(OracleAgreement::SingleOracle {
+            oracle: "Karma".into(),
+            provisional: true,
+            replicas: None,
+            flip_noise: None,
+            max_region_noise: None,
+        }),
+        cook_seconds: Some(0.01),
+        reference: Some(ModeReport {
+            label: "orr reference vs Karma".into(),
+            reference_label: "Karma".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::NotAssessed(
+                "the playlist lists no reference renders <script>alert(1)</script>".into(),
+            ),
+            provisional: true,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: None,
+            settle_frames: Some(9),
+            ms_per_frame: Some(0.6),
+            path_mask: Some(mask_dome),
+            images: None,
+        }),
+        real_time: None,
+        error: None,
+    };
+
+    let provisional_fail = SceneReport {
+        id: "S07".into(),
+        path: "transport/cornell".into(),
+        name: "S07 transport/cornell".into(),
+        doc: Some("S07: Cornell Box with published geometry and ceiling light.".into()),
+        tags: vec!["quick".into(), "transport".into()],
+        extent: [256, 256],
+        outcome: Outcome::Failed("reference: tile 1,5: 0.0375 over 0.01".into()),
+        oracle: Some(OracleAgreement::SingleOracle {
+            oracle: "Karma".into(),
+            provisional: true,
+            replicas: Some(2),
+            flip_noise: Some(0.01),
+            max_region_noise: Some(0.002),
+        }),
+        cook_seconds: Some(0.01),
+        reference: Some(ModeReport {
+            label: "orr reference vs Karma".into(),
+            reference_label: "Karma".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::Fail("tile 1,5: 0.0375 over 0.01".into()),
+            provisional: true,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: Some(Measured {
+                flip_mean: 0.03,
+                flip: Gate {
+                    name: "HDR-FLIP p99".into(),
+                    error: 0.11,
+                    bias: None,
+                    noise: 0.02,
+                },
+                regions: vec![
+                    Gate {
+                        name: "tile 0,0".into(),
+                        error: 0.02,
+                        bias: Some(0.02),
+                        noise: 0.002,
+                    },
+                    Gate {
+                        name: "tile 1,5".into(),
+                        error: 0.0375,
+                        bias: Some(-0.0375),
+                        noise: 0.002,
+                    },
+                ],
+                colors: Vec::new(),
+            }),
+            settle_frames: Some(9),
+            ms_per_frame: Some(1.4),
+            path_mask: Some(mask_cornell),
+            images: Some(ModeImages {
+                reference: Some("images/transport_cornell/reference-reference.png".into()),
+                orr: Some("images/transport_cornell/reference-orr.png".into()),
+                diff_16x: Some("images/transport_cornell/reference-diff16x.png".into()),
+                flip_heatmap: Some("images/transport_cornell/reference-flip.png".into()),
+            }),
+        }),
+        real_time: Some(ModeReport {
+            label: "orr real-time vs orr reference".into(),
+            reference_label: "orr reference".into(),
+            candidate_label: "orr real-time".into(),
+            verdict: Verdict::Pass,
+            provisional: false,
+            thresholds: REAL_TIME,
+            override_reason: None,
+            measured: None,
+            settle_frames: Some(8),
+            ms_per_frame: Some(0.7),
+            path_mask: Some(mask_cornell),
+            images: None,
+        }),
+        error: None,
+    };
+
+    let closed_form_fail = SceneReport {
+        id: "S01".into(),
+        path: "furnace/lobes".into(),
+        name: "S01 furnace/lobes".into(),
+        doc: Some("S01: white furnace across OpenPBR lobes.".into()),
+        tags: vec!["quick".into()],
+        extent: [512, 256],
+        outcome: Outcome::Failed("reference: Film: 0.0192 over 0.01".into()),
+        oracle: Some(OracleAgreement::ClosedForm { radiance: 1.0 }),
+        cook_seconds: Some(0.02),
+        reference: Some(ModeReport {
+            label: "orr reference vs Closed form".into(),
+            reference_label: "Closed form".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::Fail("Film: 0.0192 over 0.01".into()),
+            provisional: false,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: Some(Measured {
+                flip_mean: 0.01,
+                flip: Gate {
+                    name: "HDR-FLIP p99".into(),
+                    error: 0.02,
+                    bias: None,
+                    noise: 0.001,
+                },
+                regions: vec![Gate {
+                    name: "Film".into(),
+                    error: 0.0192,
+                    bias: Some(-0.0192),
+                    noise: 0.0003,
+                }],
+                colors: Vec::new(),
+            }),
+            settle_frames: Some(9),
+            ms_per_frame: Some(2.3),
+            path_mask: Some(mask_dome),
+            images: None,
+        }),
+        real_time: None,
+        error: None,
+    };
+
+    let pass_shot = ShotReport {
+        id: "D09".into(),
+        name: "cut_and_reset".into(),
+        event: "camera cut".into(),
+        outcome: Outcome::Ok,
+        control_arm: "DLSS RR (history reset)".into(),
+        preset: Some("Preset D".into()),
+        step_response: StepResponse {
+            event_frame: 16,
+            lag_median: Some(1),
+            lag_p90: Some(2),
+            overshoot: Some(0.01),
+            ghosting: Some(0.0),
+            samples: vec![
+                StepSample {
+                    frame: 15,
+                    shipping: 0.2,
+                    control: 0.2,
+                    reference: 0.2,
+                },
+                StepSample {
+                    frame: 16,
+                    shipping: 0.8,
+                    control: 0.8,
+                    reference: 0.8,
+                },
+            ],
+        },
+        ratios: vec![ShotRatio {
+            name: "flicker".into(),
+            phase: "settled".into(),
+            to_control: Some(0.65),
+            to_reference: Some(1.02),
+            threshold: Some(0.9),
+            passed: true,
+        }],
+    };
+
+    let fail_shot = ShotReport {
+        id: "D02".into(),
+        name: "light_step".into(),
+        event: "light on at frame 16".into(),
+        outcome: Outcome::Failed("step lag p90 24 over 12".into()),
+        control_arm: "DLSS RR (history reset)".into(),
+        preset: Some("Preset D".into()),
+        step_response: StepResponse {
+            event_frame: 16,
+            lag_median: Some(14),
+            lag_p90: Some(24),
+            overshoot: Some(0.08),
+            ghosting: Some(0.12),
+            samples: vec![
+                StepSample {
+                    frame: 15,
+                    shipping: 0.1,
+                    control: 0.1,
+                    reference: 0.1,
+                },
+                StepSample {
+                    frame: 16,
+                    shipping: 0.3,
+                    control: 0.9,
+                    reference: 1.0,
+                },
+                StepSample {
+                    frame: 24,
+                    shipping: 0.95,
+                    control: 0.99,
+                    reference: 1.0,
+                },
+            ],
+        },
+        ratios: vec![ShotRatio {
+            name: "error".into(),
+            phase: "just after".into(),
+            to_control: Some(1.85),
+            to_reference: Some(1.42),
+            threshold: Some(1.2),
+            passed: false,
+        }],
+    };
+
+    // Intentionally supply scenes and shots out of order to verify sorting.
+    let report = RunReport {
+        rev: "abc1234".into(),
+        playlist: "quick".into(),
+        local: true,
+        frames: 64,
+        warmup: 64,
+        specialize: false,
+        device_seconds: Some(1.5),
+        startup_seconds: Some(0.5),
+        mask_union: Some(Outcome::Ok),
+        scenes: vec![
+            pass_scene,
+            unassessed_scene,
+            provisional_fail,
+            closed_form_fail,
+        ],
+        shots: vec![pass_shot, fail_shot],
+        coverage: coverage::table(),
+        mask_bits: masks::BITS.to_vec(),
+    };
+
+    let html = render_html(&report);
+
+    let find = |needle: &str| -> Result<usize, String> {
+        html.find(needle)
+            .ok_or_else(|| format!("report HTML is missing {needle:?}"))
+    };
+    let check = || -> Result<(), String> {
+        // 1. Ordering: failures (S01, S07) before not assessed (S05) before pass (S04).
+        let pos_s01 = find("id=\"scene-furnace_lobes\"")?;
+        let pos_s07 = find("id=\"scene-transport_cornell\"")?;
+        let pos_s05 = find("id=\"scene-lights_dome\"")?;
+        let pos_s04 = find("id=\"scene-materials_color_chart\"")?;
+        if !(pos_s01 < pos_s05 && pos_s07 < pos_s05 && pos_s05 < pos_s04) {
+            return Err(format!(
+                "wrong scene order: S01={pos_s01}, S07={pos_s07}, S05={pos_s05}, S04={pos_s04}"
+            ));
+        }
+
+        // 2. Provisional tag on S07 (Karma fail) and NOT on S01 (closed-form Furnace fail).
+        let s01_card = &html[pos_s01..pos_s07];
+        let s07_card = &html[pos_s07..pos_s05];
+        if s01_card.contains("check the reference first") {
+            return Err("closed-form failure S01 was tagged provisional".into());
+        }
+        if !s07_card.contains("check the reference first") {
+            return Err("provisional failure S07 is missing 'check the reference first'".into());
+        }
+
+        // 3. Flip-book, explicit labels, tile overlay, concise summary and 4-up images on S07.
+        for needle in [
+            "S07: Cornell Box with published geometry and ceiling light.",
+            "class=\"flipbook\"",
+            "class=\"fb-overlay\"",
+            "data-tile=\"1,5\"",
+            ">orr reference</button>",
+            ">Karma</button>",
+            "2&#x2f;2 tiles failed; worst tile 1,5: -3.75%",
+            "reference-reference.png",
+            "reference-orr.png",
+            "reference-diff16x.png",
+            "reference-flip.png",
+            "MAY_CACHE",
+            "MAY_LOCAL",
+        ] {
+            if !s07_card.contains(needle) {
+                return Err(format!("S07 card is missing {needle:?}"));
+            }
+        }
+
+        // 4. HTML escaping prevents raw <script> injection.
+        if html.contains("<script>alert(1)</script>") {
+            return Err("unescaped <script> appeared in report HTML".into());
+        }
+        if !html.contains("&lt;script&gt;alert(1)&lt;&#x2f;script&gt;") {
+            return Err("escaped error reason is missing from report HTML".into());
+        }
+
+        // 5. Shot cards ordered fail (D02) before pass (D09), with SVG and ratios.
+        let pos_d02 = find("id=\"shot-D02\"")?;
+        let pos_d09 = find("id=\"shot-D09\"")?;
+        if pos_d02 >= pos_d09 {
+            return Err(format!("wrong shot order: D02={pos_d02}, D09={pos_d09}"));
+        }
+        let shots_html = &html[pos_d02..];
+        for needle in [
+            "<svg ",
+            "1.850×",
+            "1.420×",
+            "Preset D",
+            "DLSS RR (history reset)",
+        ] {
+            if !shots_html.contains(needle) {
+                return Err(format!("shots section is missing {needle:?}"));
+            }
+        }
+
+        // 6. Every coverage field and every mask gate bit appears in the coverage section.
+        let cov_start = find("id=\"coverage\"")?;
+        let cov_html = &html[cov_start..];
+        for (entry, _) in coverage::table() {
+            let field = entry.rsplit_once('.').map_or(entry.as_str(), |(_, f)| f);
+            let needle = format!("<code>{field}</code>");
+            if !cov_html.contains(&needle) {
+                return Err(format!("coverage section is missing field {entry}"));
+            }
+        }
+        for bit in masks::BITS {
+            let needle = format!("<code>{}</code>", bit.name);
+            if !cov_html.contains(&needle) {
+                return Err(format!("coverage section is missing gate bit {}", bit.name));
+            }
+        }
+        Ok(())
+    };
+    match check() {
+        Ok(()) => Outcome::Ok,
+        Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Verifies `write_mode_images` writes valid RGB8 PNGs, maps identical images to a black 16x
+/// diff, amplifies a 2% luminance drop clearly, and handles NaN pixels without panicking.
+fn report_images_encode_and_amplify_differences() -> Outcome {
+    let dir = std::env::temp_dir().join(format!("orr-report-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let read_rgb8 = |rel: &str| -> Result<([u32; 2], Vec<u8>), String> {
+        let path = dir.join(rel);
+        let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let decoder = png::Decoder::new(BufReader::new(file));
+        let mut reader = decoder
+            .read_info()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut buf = vec![0u8; reader.output_buffer_size().ok_or("no output size")?];
+        let info = reader
+            .next_frame(&mut buf)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        buf.truncate(info.buffer_size());
+        Ok(([info.width, info.height], buf))
+    };
+
+    let run = || -> Result<(), String> {
+        let size = [4, 2];
+        let reference = Image::constant(size, [1.0, 1.0, 1.0]);
+        let identical = Image::constant(size, [1.0, 1.0, 1.0]);
+        let heatmap = vec![42u8; 4 * 2 * 3];
+        let imgs = write_mode_images(
+            &dir,
+            "furnace/lobes",
+            "identical",
+            &reference,
+            &identical,
+            Some(&heatmap),
+        )?;
+        let (diff_size, diff_pixels) =
+            read_rgb8(imgs.diff_16x.as_deref().ok_or("missing diff_16x")?)?;
+        if diff_size != size {
+            return Err(format!("diff size {diff_size:?} != {size:?}"));
+        }
+        if !diff_pixels.iter().all(|&b| b == 0) {
+            return Err(format!("identical diff wasn't black: {diff_pixels:?}"));
+        }
+        let (_, flip_pixels) = read_rgb8(imgs.flip_heatmap.as_deref().ok_or("missing flip")?)?;
+        if flip_pixels != heatmap {
+            return Err("flip heatmap PNG didn't round-trip".into());
+        }
+
+        // 2% darker candidate plus one NaN pixel.
+        let mut darker = Image::constant(size, [0.98, 0.98, 0.98]);
+        darker.rgb[0] = [f32::NAN, 1.0, 1.0];
+        let imgs2 = write_mode_images(&dir, "furnace/lobes", "darker", &reference, &darker, None)?;
+        let (_, orr_pixels) = read_rgb8(imgs2.orr.as_deref().ok_or("missing orr")?)?;
+        if orr_pixels[0..3] != [255, 0, 255] {
+            return Err(format!(
+                "NaN pixel wasn't marked magenta: {:?}",
+                &orr_pixels[0..3]
+            ));
+        }
+        let (_, diff2) = read_rgb8(imgs2.diff_16x.as_deref().ok_or("missing diff2")?)?;
+        // Pixel 1 (0.98 vs 1.0) should show a clear amplified difference (> 50/255 in sRGB).
+        if diff2[3] < 50 || diff2[4] < 50 || diff2[5] < 50 {
+            return Err(format!(
+                "2% difference wasn't amplified enough: {:?}",
+                &diff2[3..6]
+            ));
+        }
+        Ok(())
+    };
+    let result = run();
+    let _ = std::fs::remove_dir_all(&dir);
+    match result {
+        Ok(()) => Outcome::Ok,
+        Err(e) => Outcome::Failed(e),
+    }
 }

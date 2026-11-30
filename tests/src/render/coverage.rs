@@ -7,13 +7,14 @@ use orr::orr_pack::layout::{CameraFrame, EnvironmentSource, LightSource, Shaping
 use orr::orr_pack::material::Material;
 
 /// What covers a field.
-pub(crate) enum Cover {
+#[derive(Clone, Copy, Debug)]
+pub enum Cover {
     /// Every scene sets it.
     Every,
     /// The paths of the scenes that set it away from its default.
     By(&'static [&'static str]),
     /// Why no scene does, for whoever reads the table.
-    Uncovered(#[allow(dead_code)] &'static str),
+    Uncovered(&'static str),
 }
 
 use Cover::{By, Every, Uncovered};
@@ -52,7 +53,7 @@ const LIGHTS: &[&str] = &[
 const PLACEMENT: &str = "where a texture or mesh frame applies, which no scene tests yet";
 
 /// Every field, with what covers it.
-pub(crate) fn table() -> Vec<(String, Cover)> {
+pub fn table() -> Vec<(String, Cover)> {
     // A new variant fails to build here.
     let _ = |l: LightSource| match l {
         LightSource::Directional { .. }

@@ -4,20 +4,31 @@
 
 use orr::orr_lighting::path_may;
 use orr::orr_scene::path_may2;
-use tests::render::run::Outcome;
-use tests::render::scene::Scene;
 
-pub(crate) const NAME: &str = "path_masks_cover_the_kernels";
+use super::run::Outcome;
+use super::scene::Scene;
+
+pub const NAME: &str = "path_masks_cover_the_kernels";
+
+/// One kernel gate bit: its constant name, its position in the combined 64-bit mask
+/// (`path_may` in the low word, `path_may2` in the high one), and why the quick scenes need
+/// not set it, if they need not.
+#[derive(Clone, Copy, Debug)]
+pub struct GateBit {
+    pub name: &'static str,
+    pub mask: u64,
+    pub exempt: Option<&'static str>,
+}
 
 /// `path_may`'s bits in the low word and `path_may2`'s in the high one, each with why the quick
 /// scenes need not set it, if they need not.
 macro_rules! bits {
     ($($module:ident :: $bit:ident $(=> $why:literal)?),* $(,)?) => {
-        &[$((
-            stringify!($bit),
-            ($module::$bit as u64) << bits!(@word $module),
-            bits!(@why $($why)?),
-        )),*]
+        &[$(GateBit {
+            name: stringify!($bit),
+            mask: ($module::$bit as u64) << bits!(@word $module),
+            exempt: bits!(@why $($why)?),
+        }),*]
     };
     (@word path_may) => { 0 };
     (@word path_may2) => { 32 };
@@ -25,8 +36,7 @@ macro_rules! bits {
     (@why $why:literal) => { Some($why) };
 }
 
-#[allow(clippy::type_complexity)]
-const BITS: &[(&str, u64, Option<&str>)] = bits![
+pub const BITS: &[GateBit] = bits![
     path_may::MAY_BACKGROUND => "background paths serve real-time depth of field, which has no gate yet",
     path_may::MAY_CACHE,
     path_may::MAY_CAUSTICS,
@@ -79,9 +89,17 @@ const BITS: &[(&str, u64, Option<&str>)] = bits![
     path_may2::MAY2_DOMES,
 ];
 
+/// Names of every bit set in `mask`, in [`BITS`] order.
+pub fn bit_names(mask: u64) -> Vec<&'static str> {
+    BITS.iter()
+        .filter(|b| mask & b.mask != 0)
+        .map(|b| b.name)
+        .collect()
+}
+
 /// Fails when the union of `masks`, each quick scene's, misses a bit that isn't exempt; not
 /// assessed when there are no quick scenes or one has no mask.
-pub(crate) fn check(quick: &[&Scene], masks: &[(String, u64)]) -> Outcome {
+pub fn check(quick: &[&Scene], masks: &[(String, u64)]) -> Outcome {
     if quick.is_empty() {
         return Outcome::Ignored("the playlist has no quick scenes".into());
     }
@@ -96,8 +114,8 @@ pub(crate) fn check(quick: &[&Scene], masks: &[(String, u64)]) -> Outcome {
     let union = masks.iter().fold(0, |u, (_, m)| u | m);
     let uncovered: Vec<&str> = BITS
         .iter()
-        .filter(|(_, bit, why)| why.is_none() && union & bit == 0)
-        .map(|(name, ..)| *name)
+        .filter(|b| b.exempt.is_none() && union & b.mask == 0)
+        .map(|b| b.name)
         .collect();
     if uncovered.is_empty() {
         Outcome::Ok

@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orr render report — {{ rev }}</title>
+<style>{{ style_css | safe }}</style>
+</head>
+<body>
+<header class="top">
+  <div class="title-row">
+    <h1>orr render report <span class="rev">{{ rev }}</span></h1>
+    <nav class="nav">
+      <a href="#scenes">Scenes ({{ scenes | length }})</a>
+      {% if shots %}<a href="#shots">Shots ({{ shots | length }})</a>{% endif %}
+      <a href="#coverage">Coverage</a>
+    </nav>
+  </div>
+  <div class="meta-row">
+    <span>playlist: <strong>{{ playlist }}</strong> ({{ source }})</span>
+    <span>budget: <strong>{{ frames }}</strong> frames, <strong>{{ warmup }}</strong> warmup, specialize=<strong>{{ specialize }}</strong></span>
+    {% if startup %}
+    <span>startup: device <strong>{{ startup.device }}</strong>, kernels <strong>{{ startup.kernels }}</strong></span>
+    {% endif %}
+    {% if mask_union %}
+    <span>mask union: <span class="badge {{ mask_union.cls }}">{{ mask_union.label }}</span>{% if mask_union.detail %} {{ mask_union.detail }}{% endif %}</span>
+    {% endif %}
+  </div>
+  <div class="summary-row">
+    <button class="filter active" data-filter="all">All ({{ total_cards }})</button>
+    <button class="filter fail" data-filter="fail">Failed ({{ total_failed }})</button>
+    <button class="filter unassessed" data-filter="unassessed">Not assessed ({{ total_unassessed }})</button>
+    <button class="filter pass" data-filter="pass">Passed ({{ total_passed }})</button>
+  </div>
+</header>
+
+<main>
+<section id="scenes">
+  <h2>Scenes</h2>
+  {% if not scenes %}
+  <p class="muted">No scenes in this run.</p>
+  {% else %}
+  <div class="scene-index">
+    {% for s in scenes %}
+    <a class="idx-pill {{ s.cls }}" href="#{{ s.anchor }}" data-status="{{ s.cls }}"><span class="idx-dot"></span>{{ s.name }}</a>
+    {% endfor %}
+  </div>
+
+  {% for s in scenes %}
+  <article class="card {{ s.cls }}" id="{{ s.anchor }}" data-status="{{ s.cls }}">
+    <div class="card-head">
+      <div class="card-title">
+        <span class="card-num">{{ loop.index }}/{{ scenes | length }}</span>
+        <span class="badge {{ s.cls }}">{{ s.label }}</span>
+        <h3>{{ s.name }}</h3>
+        {% if s.provisional_fail %}<span class="badge provisional">check the reference first</span>{% endif %}
+      </div>
+      <div class="card-meta">
+        <span>{{ s.extent }}</span>
+        {% if s.cook %}<span>cook {{ s.cook }}</span>{% endif %}
+        {% if s.tags %}
+        <span class="tags">{% for t in s.tags %}<span class="tag">{{ t }}</span> {% endfor %}</span>
+        {% endif %}
+        <button type="button" class="collapse-btn" aria-expanded="true">collapse</button>
+      </div>
+    </div>
+
+    <div class="card-body">
+      {% if s.doc %}<p class="scene-doc">{{ s.doc }}</p>{% endif %}
+      {% if s.oracle %}
+      <div class="oracle-line"><strong>Oracle agreement:</strong> {{ s.oracle.text }}{% if s.oracle.ambiguous %} <span class="badge provisional">spec-ambiguous</span>{% endif %}</div>
+      {% endif %}
+      {% if s.error %}<pre class="reason">{{ s.error }}</pre>{% endif %}
+
+      {% for m in s.modes %}
+      <div class="mode {{ m.cls }}">
+        <div class="mode-head">
+          <span class="badge {{ m.cls }}">{{ m.verdict_label }}</span>
+          <strong>{{ m.label }}</strong>
+          {% if m.provisional_fail %}<span class="badge provisional">check the reference first</span>{% endif %}
+          <span class="mode-stats">{{ m.stats }}</span>
+        </div>
+
+        {% if m.summary %}<div class="mode-reason">{{ m.summary }}</div>{% endif %}
+
+        <div class="metrics-grid">
+          <div><span class="k">Thresholds</span> {{ m.thresholds }}{% if m.override_reason %} <em>({{ m.override_reason }})</em>{% endif %}</div>
+          {% if m.flip %}
+          <div><span class="k">HDR-FLIP</span> p99 <strong>{{ m.flip.p99 }}</strong> ± {{ m.flip.noise }} noise (mean {{ m.flip.mean }})</div>
+          <div><span class="k">Worst region</span> {{ m.worst_region }}</div>
+          {% endif %}
+          {% if m.worst_color %}
+          <div><span class="k">Worst color ΔE76</span> {{ m.worst_color.name }} <strong>{{ m.worst_color.error }}</strong> ± {{ m.worst_color.noise }} noise</div>
+          {% endif %}
+          {% if m.mask %}
+          <div class="mask-row"><span class="k">Predicted mask</span> <code>{{ m.mask.hex }}</code> <span class="mask-bits">{{ m.mask.bits }}</span></div>
+          {% endif %}
+        </div>
+
+        {% if m.flipbook or (m.regions and m.regions.tiles) %}
+        <div class="inspect-row">
+          {% if m.flipbook %}
+          <div class="flipbook" data-ref="{{ m.flipbook.ref_src }}" data-orr="{{ m.flipbook.orr_src }}" data-showing="orr">
+            <div class="fb-bar">
+              <span class="fb-label">Flip-book:</span>
+              <button type="button" class="fb-btn active" data-show="orr">{{ m.cand_label }}</button>
+              <button type="button" class="fb-btn" data-show="ref">{{ m.ref_label }}</button>
+              <button type="button" class="fb-blink">blink</button>
+              {% if m.flipbook.grid %}
+              <button type="button" class="fb-grid-toggle{% if m.flipbook.grid.show_by_default %} active{% endif %}">tiles</button>
+              {% endif %}
+              <span class="fb-hint">click image to toggle</span>
+            </div>
+            <div class="fb-stage">
+              <img class="fb-img" src="{{ m.flipbook.orr_src }}" alt="flip-book: {{ m.cand_label }} / {{ m.ref_label }}">
+              {% if m.flipbook.grid %}
+              <svg class="fb-overlay{% if not m.flipbook.grid.show_by_default %} hidden{% endif %}" viewBox="0 0 {{ m.flipbook.grid.cols }} {{ m.flipbook.grid.rows }}" preserveAspectRatio="none" aria-hidden="true">
+                {% for t in m.flipbook.grid.flagged %}
+                <rect class="ov-tile {{ t.cls }}" data-tile="{{ t.coord }}" x="{{ t.x }}" y="{{ t.y }}" width="1" height="1"><title>{{ t.title }}</title></rect>
+                {% endfor %}
+                <rect class="ov-hover" x="0" y="0" width="1" height="1" visibility="hidden"/>
+              </svg>
+              {% endif %}
+            </div>
+          </div>
+          {% endif %}
+
+          {% if m.regions and m.regions.tiles %}
+          <div class="tile-panel">
+            <h4>Region-mean differences ({{ m.regions.tiles.cols }}×{{ m.regions.tiles.rows }} grid — hover to locate on image; red = brighter, blue = darker)</h4>
+            <div class="tile-grid" style="grid-template-columns: repeat({{ m.regions.tiles.cols }}, minmax(2.8rem, 1fr));">
+              {% for cell in m.regions.tiles.cells %}
+              {% if cell.coord %}
+              <div class="tile {{ cell.cls }}" data-tile="{{ cell.coord }}" style="background:{{ cell.bg }}" title="{{ cell.title }}">{{ cell.text }}</div>
+              {% else %}
+              <div class="tile empty">—</div>
+              {% endif %}
+              {% endfor %}
+            </div>
+          </div>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% if m.regions and (m.regions.colors or m.regions.authored or m.regions.tiles) %}
+        <div class="region-tables">
+          {% if m.regions.colors %}
+          <div class="table-col">
+            <h4>Color regions (CIE76 ΔE, limit {{ m.regions.delta_e_limit }})</h4>
+            <table class="data">
+              <thead><tr><th>Region</th><th>ΔE76</th><th>Noise</th><th>Status</th></tr></thead>
+              <tbody>
+              {% for r in m.regions.colors %}
+                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td>{{ r.status }}</td></tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+
+          {% if m.regions.authored %}
+          <div class="table-col">
+            <h4>Authored regions (tolerance ±{{ m.regions.region_limit }})</h4>
+            <table class="data">
+              <thead><tr><th>Region</th><th>Bias</th><th>Noise</th><th>Status</th></tr></thead>
+              <tbody>
+              {% for r in m.regions.authored %}
+                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td>{{ r.status }}</td></tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+
+          {% if m.regions.tiles %}
+          <div class="table-col">
+            <h4>{{ m.regions.tiles.table_heading }}</h4>
+            <table class="data">
+              <thead><tr><th>Tile</th><th>Bias</th><th>Noise</th><th>Status</th></tr></thead>
+              <tbody>
+              {% for r in m.regions.tiles.notable %}
+                <tr class="{{ r.cls }}"{% if r.coord %} data-tile="{{ r.coord }}"{% endif %}><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td>{{ r.status }}</td></tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        {% if m.strip %}
+        <div class="strip">
+          {% for img in m.strip %}
+          <figure>
+            <img class="zoomable" src="{{ img.src }}" alt="{{ img.caption }}" title="Click to enlarge">
+            <figcaption>{{ img.caption }} <span class="muted">(click to zoom)</span></figcaption>
+          </figure>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </article>
+  {% endfor %}
+  {% endif %}
+</section>
+
+{% if shots %}
+<section id="shots">
+  <h2>Temporal Shots</h2>
+  {% for sh in shots %}
+  <article class="card shot {{ sh.cls }}" id="shot-{{ sh.slug }}" data-status="{{ sh.cls }}">
+    <div class="card-head">
+      <div class="card-title">
+        <span class="badge {{ sh.cls }}">{{ sh.label }}</span>
+        <h3>{{ sh.id }} {{ sh.name }}</h3>
+      </div>
+      <div class="card-meta">
+        <span>event: {{ sh.event }}</span>
+        <span>control: {{ sh.control_arm }}</span>
+        {% if sh.preset %}<span>preset: {{ sh.preset }}</span>{% endif %}
+        <button type="button" class="collapse-btn" aria-expanded="true">collapse</button>
+      </div>
+    </div>
+
+    <div class="card-body">
+      {% if sh.reason %}<div class="mode-reason">{{ sh.reason }}</div>{% endif %}
+
+      <div class="metrics-grid">
+        <div><span class="k">Event frame</span> {{ sh.event_frame }}</div>
+        <div><span class="k">Step lag</span> median {{ sh.lag_median }} · p90 {{ sh.lag_p90 }}</div>
+        {% if sh.overshoot %}<div><span class="k">Overshoot</span> {{ sh.overshoot }}</div>{% endif %}
+        {% if sh.ghosting %}<div><span class="k">Ghosting</span> {{ sh.ghosting }}</div>{% endif %}
+      </div>
+
+      {% if sh.chart %}
+      <div class="step-chart">
+        <svg viewBox="0 0 {{ sh.chart.w }} {{ sh.chart.h }}" role="img" aria-label="Step response curve">
+          <rect x="{{ sh.chart.pad_l }}" y="{{ sh.chart.pad_t }}" width="{{ sh.chart.plot_w }}" height="{{ sh.chart.plot_h }}" fill="#0d1014" stroke="#2b313a"/>
+          <line x1="{{ sh.chart.event_x }}" y1="{{ sh.chart.pad_t }}" x2="{{ sh.chart.event_x }}" y2="{{ sh.chart.plot_bottom }}" stroke="#8b949e" stroke-dasharray="3 3"/>
+          <polyline fill="none" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="2 3" points="{{ sh.chart.reference_pts }}"/>
+          <polyline fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="5 3" points="{{ sh.chart.control_pts }}"/>
+          <polyline fill="none" stroke="#58a6ff" stroke-width="2" points="{{ sh.chart.shipping_pts }}"/>
+          <text x="6" y="{{ sh.chart.max_y }}" fill="#8b949e" font-size="10">{{ sh.chart.max_v }}</text>
+          <text x="6" y="{{ sh.chart.plot_bottom }}" fill="#8b949e" font-size="10">{{ sh.chart.min_v }}</text>
+          <text x="{{ sh.chart.pad_l }}" y="{{ sh.chart.label_y }}" fill="#8b949e" font-size="10">frame {{ sh.chart.min_f }}</text>
+          <text x="{{ sh.chart.max_x }}" y="{{ sh.chart.label_y }}" fill="#8b949e" font-size="10" text-anchor="end">frame {{ sh.chart.max_f }}</text>
+        </svg>
+        <div class="chart-legend"><span class="leg-ship">shipping</span> · <span class="leg-ctrl">control</span> · <span class="leg-ref">reference</span> · event @ frame {{ sh.event_frame }}</div>
+      </div>
+      {% endif %}
+
+      {% if sh.ratios %}
+      <h4>Ratios to control arm and reference</h4>
+      <table class="data">
+        <thead><tr><th>Metric</th><th>Phase</th><th>To control</th><th>To reference</th><th>Threshold</th><th>Status</th></tr></thead>
+        <tbody>
+        {% for r in sh.ratios %}
+          <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.phase }}</td><td>{{ r.to_control }}</td><td>{{ r.to_reference }}</td><td>{{ r.threshold }}</td><td>{{ r.status }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
+
+<section id="coverage">
+  <h2>Coverage</h2>
+  <h3>Scene types and fields <span class="muted">({{ coverage.covered_fields }} covered, {{ coverage.uncovered_fields }} uncovered)</span></h3>
+  <table class="data coverage-table">
+    <thead><tr><th>Type</th><th>Field</th><th>Status</th><th>Scenes &amp; verdicts</th></tr></thead>
+    <tbody>
+    {% for group in coverage.groups %}
+      {% for row in group.rows %}
+      <tr class="{{ row.cls }}">
+        {% if loop.first %}<td rowspan="{{ group.rows | length }}" class="type-col"><code>{{ group.ty }}</code></td>{% endif %}
+        <td><code>{{ row.field }}</code></td>
+        <td>{{ row.status }}</td>
+        <td>
+          {% if row.chips %}
+            {% for c in row.chips %}
+              {% if c.anchor %}<a class="chip {{ c.cls }}" href="#{{ c.anchor }}">{{ c.path }} <span class="chip-v">{{ c.verdict }}</span></a>{% else %}<span class="chip not-run">{{ c.path }} (not run)</span>{% endif %}
+            {% endfor %}
+          {% elif row.note %}
+            <span class="muted">{{ row.note }}</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>Kernel gate bits <span class="muted">({{ coverage.covered_bits }} covered, {{ coverage.exempt_bits }} exempt, {{ coverage.missing_bits }} missing)</span></h3>
+  <table class="data coverage-table">
+    <thead><tr><th>Bit</th><th>Status</th><th>Scenes &amp; verdicts / exemption</th></tr></thead>
+    <tbody>
+    {% for b in coverage.bits %}
+      <tr class="{{ b.cls }}">
+        <td><code>{{ b.name }}</code></td>
+        <td>{{ b.status }}</td>
+        <td>
+          {% if b.chips %}
+            {% for c in b.chips %}
+            <a class="chip {{ c.cls }}" href="#{{ c.anchor }}">{{ c.path }} <span class="chip-v">{{ c.verdict }}</span></a>
+            {% endfor %}
+          {% elif b.note %}
+            <span class="muted">{{ b.note }}</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+</main>
+
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+  <figure>
+    <img id="lb-img" alt="">
+    <figcaption id="lb-cap"></figcaption>
+  </figure>
+</div>
+<script>{{ report_js | safe }}</script>
+</body>
+</html>
