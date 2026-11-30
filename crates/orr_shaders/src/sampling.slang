@@ -207,6 +207,7 @@ public float3 facet(float3 n, float2 slope)
     return normalize(n - slope.x * t - slope.y * b);
 }
 
+// The directional derivative of `facet` at unit `n`, along `dn` perpendicular to `n`.
 public float3 facet_change(float3 n, float2 slope, float3 dn, float2 dslope)
 {
     return fwd_diff(facet)(diffPair(n, dn), diffPair(slope, dslope)).d;

@@ -83,11 +83,6 @@ export __extern_cpp void orr_sampler_next2(uint px, uint py, uint frame, uint co
 
 // sampling
 
-export __extern_cpp void orr_facet_change(float* n, float* slope, float* dn, float* dslope, float* out)
-{
-    store3(out, facet_change(load3(n), float2(slope[0], slope[1]), load3(dn), float2(dslope[0], dslope[1])));
-}
-
 export __extern_cpp void orr_sample_cosine_hemisphere(float u0, float u1, float* out) { store3(out, sample_cosine_hemisphere(float2(u0, u1))); }
 export __extern_cpp float orr_cosine_hemisphere_pdf(float cos_theta) { return cosine_hemisphere_pdf(cos_theta); }
 export __extern_cpp void orr_sample_uniform_hemisphere(float u0, float u1, float* out) { store3(out, sample_uniform_hemisphere(float2(u0, u1))); }
@@ -102,6 +97,11 @@ export __extern_cpp void orr_sample_ggx_vndf_bounded(float* v, float ax, float a
 export __extern_cpp float orr_ggx_vndf_bounded_pdf(float* v, float* l, float ax, float ay)
 {
     return ggx_vndf_bounded_pdf(load3(v), load3(l), float2(ax, ay));
+}
+
+export __extern_cpp void orr_facet_change(float* n, float* slope, float* dn, float* dslope, float* out)
+{
+    store3(out, facet_change(load3(n), float2(slope[0], slope[1]), load3(dn), float2(dslope[0], dslope[1])));
 }
 
 export __extern_cpp float orr_mis_balance(float a, float b) { return mis_balance(a, b); }
