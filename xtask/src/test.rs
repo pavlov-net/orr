@@ -95,6 +95,7 @@ const GPU_TARGETS: &[&str] = &[
     "shader_abi.kernels",
     "shader_link.gpu",
     "shader_math.gpu",
+    "tests.render_gpu",
 ];
 
 fn needs_gpu(name: &str) -> bool {
