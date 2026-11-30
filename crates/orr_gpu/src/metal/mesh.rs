@@ -151,6 +151,7 @@ impl Device {
         name: &str,
     ) -> Result<DrawState, Error> {
         let shared = &self.shared;
+        shared.validate_shaders(&desc);
         let base = &desc;
         key.update(format!("{:?}", (d.colors, d.depth, d.raster, d.samples)).as_bytes());
         let raw = shared.cached_render(
