@@ -1,7 +1,7 @@
 //! Which scenes exercise each field of what orr cooks from a scene: its lights, domes, cameras
-//! and materials, by scene path. Each type is destructured without `..`, so a field added to one fails to
-//! build here until it is placed, with the scenes that set it away from its default or the
-//! reason none does.
+//! and materials, by scene path. Each type is destructured without `..`, so a field added to one
+//! fails to build here until it is placed, with the scenes that set it away from its default or
+//! the reason none does.
 
 use orr::orr_pack::layout::{CameraFrame, EnvironmentSource, LightSource, ShapingSource};
 use orr::orr_pack::material::Material;
@@ -18,7 +18,7 @@ pub(crate) enum Cover {
 
 use Cover::{By, Every, Uncovered};
 
-/// `Type { field: cover, .. }` or `Type::Variant { .. }`, every field named, as
+/// `Type { field: cover }` or `Type::Variant { field: cover }`, every field named, as
 /// `("Type::Variant.field", cover)` pairs.
 macro_rules! fields {
     ($ty:ident $(:: $variant:ident)? { $($field:ident: $cover:expr),* $(,)? }) => {{
@@ -33,6 +33,7 @@ const NO_SCENE: &str = "no scene sets it yet";
 const UNSHAPED: &str = "no scene shapes a light";
 const NO_EMITTER: &str = "scenes light by UsdLux lights alone";
 const NO_MEDIUM: &str = "no scene fills a transmissive interior";
+const SHADOWED: &str = "no scene turns a light's shadows off";
 /// The scenes with a rect light.
 const RECT: &[&str] = &[
     "glass/windows",
@@ -72,14 +73,14 @@ pub(crate) fn table() -> Vec<(String, Cover)> {
             position: By(&["lights/point"]),
             intensity: By(&["lights/point"]),
             shaping: Uncovered(UNSHAPED),
-            shadows: Uncovered("no scene turns a light's shadows off"),
+            shadows: Uncovered(SHADOWED),
         }),
         fields!(LightSource::Sphere {
             position: By(&["lights/sphere"]),
             radius: By(&["lights/sphere"]),
             intensity: By(&["lights/sphere"]),
             shaping: Uncovered(UNSHAPED),
-            shadows: Uncovered("no scene turns a light's shadows off"),
+            shadows: Uncovered(SHADOWED),
         }),
         fields!(LightSource::Rect {
             center: By(RECT),
@@ -87,7 +88,7 @@ pub(crate) fn table() -> Vec<(String, Cover)> {
             edge_y: By(RECT),
             luminance: By(RECT),
             shaping: Uncovered(UNSHAPED),
-            shadows: Uncovered("no scene turns a light's shadows off"),
+            shadows: Uncovered(SHADOWED),
         }),
         fields!(ShapingSource {
             axis: Uncovered(UNSHAPED),

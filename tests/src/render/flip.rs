@@ -3,7 +3,7 @@
 
 use orr_color::RgbPrimaries;
 
-use super::image::convert;
+use super::image::{Image, convert};
 
 /// HDR-FLIP error of an image against its reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,25 +22,21 @@ pub struct Exposures {
 }
 
 impl Exposures {
-    /// The range FLIP derives from `reference`'s luminance. Comparisons that are measured against
-    /// each other, such as a noise floor and the error it scales, share one range.
-    pub fn of(size: [u32; 2], reference: &[[f32; 3]]) -> Exposures {
-        let (start, stop) = image(size, reference)
-            .compute_exposures(nv_flip::Tonemapper::Aces)
-            .expect(
-                "FLIP can't derive exposures from an empty reference or one too dark for its range",
-            );
+    /// The range FLIP derives from `reference`'s luminance, or why it has none. Comparisons that
+    /// are measured against each other, such as a noise floor and the error it scales, share one
+    /// range.
+    pub fn of(reference: &Image) -> Result<Exposures, String> {
+        let range = image(reference).compute_exposures(nv_flip::Tonemapper::Aces);
         // FLIP floors the median luminance at f32::EPSILON but not the maximum.
-        assert!(
-            start <= stop,
-            "HDR-FLIP needs a reference brighter than f32::EPSILON luminance, got exposures \
-             {start} to {stop}"
-        );
-        Exposures { start, stop }
+        match range {
+            Some((start, stop)) if start <= stop => Ok(Exposures { start, stop }),
+            _ => Err("is too dark for HDR-FLIP to expose".into()),
+        }
     }
 }
 
-fn image(size: [u32; 2], rgb: &[[f32; 3]]) -> nv_flip::FlipImageRgbF32 {
+fn image(image: &Image) -> nv_flip::FlipImageRgbF32 {
+    let (size, rgb) = (image.size, &image.rgb);
     assert_eq!(
         rgb.len(),
         size[0] as usize * size[1] as usize,
@@ -61,13 +57,12 @@ fn image(size: [u32; 2], rgb: &[[f32; 3]]) -> nv_flip::FlipImageRgbF32 {
     nv_flip::FlipImageRgbF32::with_data(size[0], size[1], rec709.as_flattened())
 }
 
-/// HDR-FLIP of `test` against `reference`, both `size`, at the default viewing distance.
-pub fn flip_hdr(
-    size: [u32; 2],
-    reference: &[[f32; 3]],
-    test: &[[f32; 3]],
-    exposures: Exposures,
-) -> FlipError {
+/// HDR-FLIP of `test` against `reference`, of one size, at the default viewing distance.
+pub fn flip_hdr(reference: &Image, test: &Image, exposures: Exposures) -> FlipError {
+    assert_eq!(
+        reference.size, test.size,
+        "HDR-FLIP compares images of one size"
+    );
     let parameters = nv_flip::HdrFlipParameters {
         pixels_per_degree: nv_flip::DEFAULT_PIXELS_PER_DEGREE,
         tonemapper: nv_flip::Tonemapper::Aces,
@@ -75,7 +70,7 @@ pub fn flip_hdr(
         stop_exposure: Some(exposures.stop),
         num_exposures: None,
     };
-    let out = nv_flip::flip_hdr(&image(size, reference), &image(size, test), &parameters)
+    let out = nv_flip::flip_hdr(&image(reference), &image(test), &parameters)
         .unwrap_or_else(|e| panic!("HDR-FLIP: {e}"));
     let mut pool = nv_flip::FlipPool::from_image(&out.error_map);
     FlipError {

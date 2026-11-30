@@ -1,6 +1,7 @@
 //! The arguments the render area's mains take, as xtask passes them to every test target, and
 //! the libtest-style lines its summary counts.
 
+use std::process::ExitCode;
 use std::time::Instant;
 
 /// libtest options that take a value as the next argument.
@@ -118,13 +119,9 @@ impl Tally {
         }
     }
 
-    pub fn ok(&self) -> bool {
-        self.failed.is_empty()
-    }
-
-    /// Prints libtest's summary and returns whether everything passed.
+    /// Prints libtest's summary and returns the exit code it calls for.
     #[allow(clippy::print_stdout)]
-    pub fn finish(&self) -> bool {
+    pub fn finish(&self) -> ExitCode {
         if !self.failed.is_empty() {
             println!("\nfailures:");
             for f in &self.failed {
@@ -134,12 +131,20 @@ impl Tally {
         println!(
             "\ntest result: {}. {} passed; {} failed; {} ignored; 0 measured; 0 filtered out; \
              finished in {:.2}s",
-            if self.ok() { "ok" } else { "FAILED" },
+            if self.failed.is_empty() {
+                "ok"
+            } else {
+                "FAILED"
+            },
             self.passed,
             self.failed.len(),
             self.ignored,
             self.started.elapsed().as_secs_f64()
         );
-        self.ok()
+        if self.failed.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
     }
 }

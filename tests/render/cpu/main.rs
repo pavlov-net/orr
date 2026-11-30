@@ -27,10 +27,10 @@ fn main() -> ExitCode {
             tally.add(name, &check());
         }
     }
-    if args.list || tally.finish() {
+    if args.list {
         ExitCode::SUCCESS
     } else {
-        ExitCode::FAILURE
+        tally.finish()
     }
 }
 
@@ -64,13 +64,15 @@ fn coverage_names_real_scenes() -> Outcome {
     };
     let missing: Vec<String> = coverage::table()
         .into_iter()
-        .flat_map(|(field, cover)| match cover {
-            coverage::Cover::By(ids) => ids
+        .filter_map(|(field, cover)| match cover {
+            coverage::Cover::By(paths) => Some((field, paths)),
+            _ => None,
+        })
+        .flat_map(|(field, paths)| {
+            paths
                 .iter()
                 .filter(|path| !scenes.iter().any(|s| s.path == **path))
-                .map(|path| format!("{field}: {path}"))
-                .collect(),
-            _ => Vec::new(),
+                .map(move |path| format!("{field}: {path}"))
         })
         .collect();
     if missing.is_empty() {

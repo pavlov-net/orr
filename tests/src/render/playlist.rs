@@ -24,6 +24,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -36,14 +37,14 @@ pub const ASSETS_VAR: &str = "ORR_ASSETS";
 /// How long one download may take.
 const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lock {
     #[serde(rename = "playlist", default)]
     pub playlists: Vec<Pin>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     /// `quick` or `complete`.
@@ -52,7 +53,7 @@ pub struct Pin {
     pub sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Playlist {
     /// Each file's path in the checkout layout and its sha256.
@@ -88,10 +89,10 @@ impl Lock {
 impl Pin {
     /// The playlist, downloaded once and checked against the pin.
     pub fn fetch(&self) -> Result<Playlist, String> {
-        let bytes = std::fs::read(blob(&self.tag, &self.sha256)?)
-            .map_err(|e| format!("playlist {}: {e}", self.name))?;
-        let text = String::from_utf8(bytes).map_err(|e| format!("playlist {}: {e}", self.name))?;
-        toml::from_str(&text).map_err(|e| format!("playlist {}: {e}", self.name))
+        let fail = |e: &dyn std::fmt::Display| format!("playlist {}: {e}", self.name);
+        let bytes = std::fs::read(blob(&self.tag, &self.sha256)?).map_err(|e| fail(&e))?;
+        let text = String::from_utf8(bytes).map_err(|e| fail(&e))?;
+        toml::from_str(&text).map_err(|e| fail(&e))
     }
 
     /// The tree of the playlist's files that `wanted` takes, by path, downloaded where missing;
@@ -139,8 +140,11 @@ fn blob(tag: &str, sha256: &str) -> Result<PathBuf, String> {
         return Ok(path);
     }
     let url = format!("{RELEASES}/{tag}/{sha256}");
+    // One agent, so that downloads reuse their connections.
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(ureq::Agent::new_with_defaults);
     let mut bytes = Vec::new();
-    ureq::get(&url)
+    AGENT
+        .get(&url)
         .config()
         .timeout_global(Some(DOWNLOAD_TIMEOUT))
         .build()

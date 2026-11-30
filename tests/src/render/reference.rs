@@ -1,5 +1,7 @@
 //! A scene's oracle renders: the replicas and sidecar in `<name>.ref/` beside its stage.
 
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 
 use super::image::Image;
@@ -7,7 +9,7 @@ use super::scene::Scene;
 
 /// What the oracle script records beside its renders. Fields this harness doesn't read are
 /// left to the record.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct Sidecar {
     /// One per replica, in replica order.
     pub seeds: Vec<u64>,
@@ -32,7 +34,7 @@ impl Reference {
         if !dir.is_dir() {
             return Err(Missing::Absent);
         }
-        let broken = |e: String| Missing::Broken(e);
+        let broken = Missing::Broken;
         let file = dir.join("sidecar.json");
         let text = std::fs::read_to_string(&file)
             .map_err(|e| broken(format!("{}: {e}", file.display())))?;
@@ -63,9 +65,7 @@ impl Reference {
                 replicas.len()
             )));
         }
-        let mut seeds = sidecar.seeds.clone();
-        seeds.sort_unstable();
-        seeds.dedup();
+        let seeds: BTreeSet<_> = sidecar.seeds.iter().collect();
         if seeds.len() != sidecar.seeds.len() {
             return Err(broken(format!("{} repeats a seed", file.display())));
         }

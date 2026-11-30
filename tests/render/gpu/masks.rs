@@ -80,12 +80,15 @@ const BITS: &[(&str, u64, Option<&str>)] = bits![
 ];
 
 /// Fails when the union of `masks`, each quick scene's, misses a bit that isn't exempt; not
-/// assessed when a quick scene has no mask.
+/// assessed when there are no quick scenes or one has no mask.
 pub(crate) fn check(quick: &[&Scene], masks: &[(String, u64)]) -> Outcome {
+    if quick.is_empty() {
+        return Outcome::Ignored("the playlist has no quick scenes".into());
+    }
     let missing: Vec<String> = quick
         .iter()
         .map(|s| s.name())
-        .filter(|n| !masks.iter().any(|(m, mask)| m == n && *mask != 0))
+        .filter(|n| !masks.iter().any(|(m, _)| m == n))
         .collect();
     if !missing.is_empty() {
         return Outcome::Ignored(format!("no mask from {}", missing.join(", ")));

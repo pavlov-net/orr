@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::orr_gpu::{Device, QueueKind, TimelinePoint};
+use orr::orr_output::ev100_from_luminance;
 use orr::orr_pack::layout::{CameraFrame, CameraSource};
 use orr::orr_pack::{AssetId, Target, names};
 use orr::{
@@ -14,8 +15,9 @@ use orr::{
     ReferenceSettings, Renderer, ResidencyStats, SceneDesc, SceneId, SceneLightingSettings,
     TextureFilter, ThinLens, ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
+use orr_color::luminance;
 use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, Source, UsdSettings};
-use tests::render::gates::luminance;
+use tests::render::gates::mean_over;
 use tests::render::image::Image;
 use tests::render::scene::Scene;
 
@@ -63,8 +65,6 @@ pub(crate) enum Mode {
 }
 
 impl Mode {
-    pub(crate) const ALL: [Mode; 2] = [Mode::Reference, Mode::RealTime];
-
     /// The two runs' seeds, disjoint across modes so no run repeats another's samples.
     fn seeds(self) -> [u32; 2] {
         match self {
@@ -74,10 +74,12 @@ impl Mode {
     }
 }
 
-/// What a mode rendered: each run's mean, the path pipeline mask it asked for, and its time.
+/// What a mode rendered: each run's mean, the path pipeline mask it asked for, and its times.
 pub(crate) struct ModeRuns {
     pub(crate) runs: [Image; 2],
     pub(crate) mask: u64,
+    /// Frames it took to settle.
+    pub(crate) settle_frames: u32,
     /// Wall time per frame over both runs.
     pub(crate) ms_per_frame: f64,
 }
@@ -85,19 +87,16 @@ pub(crate) struct ModeRuns {
 /// What rendering a scene gave.
 pub(crate) struct Rendered {
     pub(crate) cook_seconds: f64,
-    /// Frames each mode took to settle, by [`Mode::ALL`] order.
-    pub(crate) settle_frames: [u32; 2],
-    /// By [`Mode::ALL`] order; `None` for a mode the scene can't render.
-    pub(crate) modes: [Option<ModeRuns>; 2],
-    /// Why a mode was left out.
-    pub(crate) skipped: Vec<String>,
+    pub(crate) reference: ModeRuns,
+    /// Or why the scene has no real-time run.
+    pub(crate) real_time: Result<ModeRuns, String>,
 }
 
 /// The renderer and what it renders scenes with, for the whole run.
 pub(crate) struct Stage {
-    pub(crate) gpu: &'static Device,
+    gpu: &'static Device,
     pub(crate) renderer: Renderer,
-    pub(crate) frames_in_flight: u32,
+    frames_in_flight: u32,
     /// Frames begun so far, which set each frame's time.
     clock: u64,
     last: Option<TimelinePoint>,
@@ -164,24 +163,23 @@ impl Stage {
         let mut placed = Placed { mount, scene: None };
         let result = self.render_mounted(scene, budget, &baseline, &mut placed);
         let freed = self.free(placed);
-        let (settle_frames, modes, skipped) = result?;
+        let (reference, real_time) = result?;
         freed?;
         Ok(Rendered {
             cook_seconds,
-            settle_frames,
-            modes,
-            skipped,
+            reference,
+            real_time,
         })
     }
 
-    #[allow(clippy::type_complexity)]
+    /// Reference mode's runs and real time's, or why it has none.
     fn render_mounted(
         &mut self,
         scene: &Scene,
         budget: Budget,
         baseline: &ResidencyStats,
         placed: &mut Placed,
-    ) -> Result<([u32; 2], [Option<ModeRuns>; 2], Vec<String>), String> {
+    ) -> Result<(ModeRuns, Result<ModeRuns, String>), String> {
         // Mounting lands within the frames it runs.
         let started = Instant::now();
         loop {
@@ -272,36 +270,28 @@ impl Stage {
             extent,
             output: output(0.0),
         };
-        let mut settle_frames = [0; 2];
-        let mut modes: [Option<ModeRuns>; 2] = [None, None];
-        let mut skipped = Vec::new();
-        for (i, mode) in Mode::ALL.into_iter().enumerate() {
-            if mode == Mode::RealTime {
-                if thin_lens.is_some() {
-                    skipped.push("depth of field has no real-time gate yet".into());
-                    continue;
-                }
-                let reference = modes[0].as_ref().expect("reference mode renders first");
-                let [a, b] = &reference.runs;
-                let y = luminance(tests::render::gates::mean_over(
-                    &Image::mean(&[a, b]),
-                    [0, 0, extent[0], extent[1]],
-                ));
-                // EV100 that maps the mean to mid gray: L S / K, S = 100, K = 12.5.
-                view.output = output(if y > 0.0 {
-                    (y * 8.0).log2() as f32
-                } else {
-                    0.0
-                });
-            }
-            settle_frames[i] = self.settle(&view, mode, budget, thin_lens, baseline)?;
-            modes[i] = Some(self.run_mode(&view, mode, budget, thin_lens, baseline)?);
+        let reference = self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?;
+        if thin_lens.is_some() {
+            let none = "depth of field has no real-time gate yet".to_owned();
+            return Ok((reference, Err(none)));
         }
-        Ok((settle_frames, modes, skipped))
+        let [a, b] = &reference.runs;
+        let y = luminance(mean_over(
+            &Image::mean(&[a, b]),
+            [0, 0, extent[0], extent[1]],
+        )) as f32;
+        view.output = output(if y > 0.0 {
+            ev100_from_luminance(y)
+        } else {
+            0.0
+        });
+        let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
+        Ok((reference, Ok(real_time)))
     }
 
     /// Renders `mode`'s frames until nothing loads for [`SETTLED_FRAMES`] in a row, so its path
-    /// pipelines have compiled and what it streams is in; returns the frames it took.
+    /// pipelines have compiled and what it streams is in; returns the frames it took and the path
+    /// pipeline mask its views ask for.
     fn settle(
         &mut self,
         view: &View<'_>,
@@ -309,7 +299,7 @@ impl Stage {
         budget: Budget,
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
-    ) -> Result<u32, String> {
+    ) -> Result<(u32, u64), String> {
         let history = self
             .renderer
             .create_view_history()
@@ -322,9 +312,11 @@ impl Stage {
                 break Err(format!("still loading after {SETTLE_LIMIT} frames"));
             }
             frames += 1;
-            if let Err(e) = self.frame(view, history, &lighting, None, false, false) {
-                break Err(e);
-            }
+            // The mask of the settled frames, which the runs then render.
+            let mask = match self.frame(view, history, &lighting, None, false, true) {
+                Ok(f) => f.mask,
+                Err(e) => break Err(e),
+            };
             let r = self.renderer.residency();
             if let Err(e) = residency_failed(r, baseline) {
                 break Err(e);
@@ -332,7 +324,7 @@ impl Stage {
             if !busy(r) {
                 quiet += 1;
                 if quiet == SETTLED_FRAMES {
-                    break Ok(frames);
+                    break Ok((frames, mask.expect("each frame here asks for its mask")));
                 }
             } else {
                 quiet = 0;
@@ -342,8 +334,8 @@ impl Stage {
         result
     }
 
-    /// Two runs of `mode`, each on a fresh view history after a reset of the scene's lighting
-    /// history. A run's time is that of the frames in its mean.
+    /// `mode` settled, then two runs of it, each on a fresh view history after a reset of the
+    /// scene's lighting history. A run's time is that of the frames in its mean.
     fn run_mode(
         &mut self,
         view: &View<'_>,
@@ -352,13 +344,12 @@ impl Stage {
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
     ) -> Result<ModeRuns, String> {
+        let (settle_frames, mask) = self.settle(view, mode, budget, lens, baseline)?;
         let skip = match mode {
             Mode::Reference => 0,
             Mode::RealTime => budget.warmup,
         };
-        let total = skip + budget.frames;
         let mut timed = Duration::ZERO;
-        let mut mask = None;
         let mut runs = Vec::new();
         for seed in mode.seeds() {
             let lighting = lighting(mode, seed, budget, lens);
@@ -366,7 +357,7 @@ impl Stage {
                 .renderer
                 .create_view_history()
                 .map_err(fail("view history"))?;
-            let run = self.run(view, history, &lighting, skip, total, &mut mask, baseline);
+            let run = self.run(view, history, &lighting, skip, budget.frames, baseline);
             self.renderer.destroy_view_history(history);
             let (image, took) = run?;
             runs.push(image);
@@ -376,24 +367,24 @@ impl Stage {
         let [a, b] = runs.try_into().map_err(|_| "two runs")?;
         Ok(ModeRuns {
             runs: [a, b],
-            mask: mask.unwrap_or_default(),
+            mask,
+            settle_frames,
             ms_per_frame,
         })
     }
 
-    /// One run: `total` frames, the mean of those after the first `skip`, and how long those
-    /// took. Nothing may load while the mean sums.
-    #[allow(clippy::too_many_arguments)]
+    /// One run: `skip` frames, then the mean of `frames` more, and how long those took. Nothing
+    /// may load while the mean sums.
     fn run(
         &mut self,
         view: &View<'_>,
         history: ViewHistoryId,
         lighting: &ViewLighting,
         skip: u32,
-        total: u32,
-        mask: &mut Option<u64>,
+        frames: u32,
         baseline: &ResidencyStats,
     ) -> Result<(Image, Duration), String> {
+        let total = skip + frames;
         let mut accumulator = Accumulator::new(
             self.gpu,
             self.frames_in_flight,
@@ -408,23 +399,19 @@ impl Stage {
                 summing = Some((Instant::now(), self.renderer.residency().landed));
             }
             let capture = n + 1 == total;
-            let want_mask = mask.is_none();
             let rendered = self.frame(
                 view,
                 history,
                 lighting,
                 Some((&mut accumulator, capture)),
                 n == 0,
-                want_mask,
+                false,
             )?;
             if !rendered.exact_paths {
                 return Err("a frame ran path pipelines that hold more than it asked for".into());
             }
             if rendered.reconstruction {
                 return Err("ray reconstruction ran with reconstruction off".into());
-            }
-            if let Some(m) = rendered.mask {
-                *mask = Some(m);
             }
             let r = self.renderer.residency();
             residency_failed(r, baseline)?;
@@ -443,11 +430,10 @@ impl Stage {
             .take(last)
             .pop()
             .ok_or("the last frame captured nothing")?;
-        if shot.frames != total - skip {
+        if shot.frames != frames {
             return Err(format!(
-                "the mean holds {} frames, not {}",
-                shot.frames,
-                total - skip
+                "the mean holds {} frames, not {frames}",
+                shot.frames
             ));
         }
         Ok((

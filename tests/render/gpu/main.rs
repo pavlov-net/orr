@@ -18,17 +18,15 @@ use std::time::{Duration, Instant};
 use orr::orr_gpu::{Device, DeviceDesc, QueueRequest};
 use orr::{Renderer, RendererDesc};
 use serde_json::json;
-use tests::render::gates::{
-    REAL_TIME, REFERENCE, Region, Thresholds, Verdict, judge, measure, unusable,
-};
+use tests::render::gates::{Noise, Region, Verdict, judge, measure, noise, unusable};
 use tests::render::image::Image;
 use tests::render::playlist::workspace_root;
 use tests::render::reference::{Missing, Reference};
 use tests::render::run::{Args, Outcome, Tally};
-use tests::render::scene::{Override, Scene};
+use tests::render::scene::{Oracle, Scene};
 use tests::render::{Files, local, scenes};
 
-use scene::{COMPLETE, QUICK, Rendered, Stage};
+use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage};
 
 /// The test name of the run as a whole: loading the playlist, starting the renderer and
 /// writing the run's timings.
@@ -46,7 +44,7 @@ fn main() -> ExitCode {
         log::set_max_level(log::LevelFilter::Info);
     }
     let args = Args::from_env();
-    let tally = Arc::new(Mutex::new(Tally::default()));
+    let watch = Watchdog::start();
     let files = if args.list {
         Files::Headers
     } else {
@@ -54,14 +52,21 @@ fn main() -> ExitCode {
     };
     let (all, broken) = match scenes(args.complete, files) {
         Ok(Some(s)) => s,
-        Ok(None) => return finish(&tally, PLAYLIST, Outcome::Ignored("nothing pinned".into())),
-        Err(e) => return finish(&tally, PLAYLIST, Outcome::Failed(e)),
+        Ok(None) => {
+            watch.done(PLAYLIST, &Outcome::Ignored("nothing pinned".into()));
+            return watch.end();
+        }
+        Err(e) => {
+            watch.done(PLAYLIST, &Outcome::Failed(e));
+            return watch.end();
+        }
     };
     let picked: Vec<&Scene> = all
         .iter()
         .filter(|s| args.takes(&s.name(), |f, exact| s.picked_by(f, exact)))
         .collect();
     let broken: Vec<_> = broken.iter().filter(|b| args.takes_name(&b.path)).collect();
+    let quick: Vec<&Scene> = all.iter().filter(|s| s.quick()).collect();
     let union = args.takes_name(masks::NAME);
     if args.list {
         for s in &picked {
@@ -76,54 +81,67 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let out = workspace_root().join("target").join("render");
+    // A test that ends before its record leaves none, not the last run's.
+    let paths = picked
+        .iter()
+        .map(|s| &s.path)
+        .chain(broken.iter().map(|b| &b.path));
+    for path in paths {
+        let _ = std::fs::remove_dir_all(records(&out, path));
+    }
     for b in &broken {
-        let _ = std::fs::remove_dir_all(records(&out, &b.path));
-        tally
-            .lock()
-            .unwrap()
-            .add(&b.path, &Outcome::Failed(b.error.clone()));
+        watch.add(&b.path, &Outcome::Failed(b.error.clone()));
     }
     // The union needs every quick scene's mask, so it's only assessed when they all render.
+    let unpicked: Vec<String> = quick
+        .iter()
+        .filter(|q| !picked.iter().any(|p| std::ptr::eq(*p, **q)))
+        .map(|q| q.name())
+        .collect();
     let union = union && {
-        let quick: Vec<&Scene> = all.iter().filter(|s| s.quick()).collect();
-        let unpicked: Vec<String> = quick
-            .iter()
-            .filter(|q| !picked.iter().any(|p| std::ptr::eq(*p, **q)))
-            .map(|q| q.name())
-            .collect();
-        let why = if quick.is_empty() {
-            Some("the playlist has no quick scenes".to_string())
-        } else if !unpicked.is_empty() {
-            Some(format!("it needs {} picked too", unpicked.join(", ")))
-        } else {
-            None
-        };
-        if let Some(why) = &why {
-            tally
-                .lock()
-                .unwrap()
-                .add(masks::NAME, &Outcome::Ignored(why.clone()));
+        if !unpicked.is_empty() {
+            let why = format!("it needs {} picked too", unpicked.join(", "));
+            watch.add(masks::NAME, &Outcome::Ignored(why));
         }
-        why.is_none()
+        unpicked.is_empty()
     };
-    if picked.is_empty() && !union {
-        return done(&tally);
-    }
     let budget = if args.complete { COMPLETE } else { QUICK };
-    let _ = std::fs::remove_file(out.join("run.json"));
+    let masks = if picked.is_empty() {
+        Some(Vec::new())
+    } else {
+        render(&watch, &picked, budget, args.complete, &out)
+    };
+    if union {
+        let outcome = match masks {
+            Some(masks) => masks::check(&quick, &masks),
+            None => Outcome::Ignored("startup failed".into()),
+        };
+        watch.add(masks::NAME, &outcome);
+    }
+    watch.end()
+}
 
-    let watch = Watchdog::start(Arc::clone(&tally));
+/// Starts the renderer, renders and judges `picked`, writes the run's timings and tears down;
+/// returns each quick scene's path pipeline mask, or `None` if startup failed.
+fn render(
+    watch: &Watchdog,
+    picked: &[&Scene],
+    budget: Budget,
+    complete: bool,
+    out: &Path,
+) -> Option<Vec<(String, u64)>> {
+    let _ = std::fs::remove_file(out.join("run.json"));
     watch.watch(PLAYLIST, STARTUP_DEADLINE);
     let failed = |e: String| {
         watch.done(PLAYLIST, &Outcome::Failed(e));
-        not_run(&tally, &picked, union, &out, "startup failed");
+        not_run(watch, picked, "startup failed");
     };
     let started = Instant::now();
     let gpu = match device() {
         Ok(d) => d,
         Err(e) => {
             failed(e);
-            return watch.end();
+            return None;
         }
     };
     let device_seconds = started.elapsed().as_secs_f64();
@@ -133,7 +151,7 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => {
             failed(format!("renderer: {e}"));
-            return watch.end();
+            return None;
         }
     };
     let workers = Workers::start(&renderer);
@@ -145,7 +163,7 @@ fn main() -> ExitCode {
         watch.watch(TEARDOWN, budget.deadline);
         drop(stage);
         drop(workers);
-        return watch.end();
+        return None;
     }
     let startup_seconds = started.elapsed().as_secs_f64();
     log::info!(
@@ -154,17 +172,14 @@ fn main() -> ExitCode {
 
     let mut masks = Vec::new();
     let mut timings = Vec::new();
-    let mut ran = picked.len();
     for (i, scene) in picked.iter().enumerate() {
         watch.watch(&scene.name(), budget.deadline);
-        // A scene that fails before its record leaves none, not the last run's.
-        let _ = std::fs::remove_dir_all(records(&out, &scene.path));
         let validation = gpu.validation_messages();
         let rendered = stage.render(scene, budget, &out.join("cook-cache"));
         let mut outcome = match &rendered {
             // A panic measuring one scene fails that scene, not the run.
             Ok(r) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                judge_scene(scene, r, &out)
+                judge_scene(scene, r, out)
             }))
             .unwrap_or_else(|_| Outcome::Failed("measuring it panicked (see the log)".into())),
             Err(e) => Outcome::Failed(e.clone()),
@@ -178,41 +193,30 @@ fn main() -> ExitCode {
             outcome = failing(outcome, "the device was lost".into());
         }
         if let Ok(r) = &rendered {
-            let ms = |m: usize| r.modes[m].as_ref().map(|m| m.ms_per_frame);
+            let real_time = r.real_time.as_ref().ok();
             timings.push(json!({
                 "scene": scene.name(),
                 "extent": scene.header.extent,
                 "cook_seconds": r.cook_seconds,
-                "settle_frames": r.settle_frames,
-                "reference_ms_per_frame": ms(0),
-                "real_time_ms_per_frame": ms(1),
+                "settle_frames": [r.reference.settle_frames, real_time.map(|m| m.settle_frames)],
+                "reference_ms_per_frame": r.reference.ms_per_frame,
+                "real_time_ms_per_frame": real_time.map(|m| m.ms_per_frame),
             }));
             if scene.quick() {
-                masks.push((
-                    scene.name(),
-                    r.modes.iter().flatten().fold(0, |u, m| u | m.mask),
-                ));
+                let mask = real_time.map_or(0, |m| m.mask) | r.reference.mask;
+                masks.push((scene.name(), mask));
             }
-        } else if scene.quick() {
-            masks.push((scene.name(), 0));
         }
         watch.done(&scene.name(), &outcome);
         if gpu.is_lost() {
             // What has finished keeps its record; nothing more can render.
-            ran = i + 1;
+            not_run(watch, &picked[i + 1..], "the device was lost");
             break;
         }
     }
     watch.watch(PLAYLIST, budget.deadline);
-    if gpu.is_lost() {
-        not_run(&tally, &picked[ran..], union, &out, "the device was lost");
-    } else if union {
-        let quick: Vec<&Scene> = all.iter().filter(|s| s.quick()).collect();
-        let outcome = masks::check(&quick, &masks);
-        tally.lock().unwrap().add(masks::NAME, &outcome);
-    }
     let run = json!({
-        "complete": args.complete,
+        "complete": complete,
         "budget": {
             "frames": budget.frames,
             "warmup": budget.warmup,
@@ -222,11 +226,10 @@ fn main() -> ExitCode {
         "startup_seconds": startup_seconds,
         "scenes": timings,
     });
-    let written = write_json(&out.join("run.json"), &run);
-    watch.watch(TEARDOWN, budget.deadline);
-    if let Err(e) = written {
-        tally.lock().unwrap().add(PLAYLIST, &Outcome::Failed(e));
+    if let Err(e) = write_json(&out.join("run.json"), &run) {
+        watch.done(PLAYLIST, &Outcome::Failed(e));
     }
+    watch.watch(TEARDOWN, budget.deadline);
     let drained = if gpu.is_lost() {
         Ok(())
     } else {
@@ -241,7 +244,7 @@ fn main() -> ExitCode {
     if let Err(e) = drained {
         watch.done(TEARDOWN, &Outcome::Failed(e));
     }
-    watch.end()
+    Some(masks)
 }
 
 /// Where a scene's record and images go: `<path>.run`, so that no scene's sits inside another's.
@@ -249,19 +252,10 @@ fn records(out: &Path, path: &str) -> PathBuf {
     out.join(format!("{path}.run"))
 }
 
-/// Counts the scenes a run didn't reach, and the mask union if picked, as not assessed, and
-/// removes their last records.
-fn not_run(tally: &Mutex<Tally>, scenes: &[&Scene], union: bool, out: &Path, why: &str) {
+/// Counts the scenes a run didn't reach as not assessed.
+fn not_run(watch: &Watchdog, scenes: &[&Scene], why: &str) {
     for scene in scenes {
-        let _ = std::fs::remove_dir_all(records(out, &scene.path));
-    }
-    let outcome = Outcome::Ignored(why.into());
-    let mut t = tally.lock().unwrap();
-    for scene in scenes {
-        t.add(&scene.name(), &outcome);
-    }
-    if union {
-        t.add(masks::NAME, &outcome);
+        watch.add(&scene.name(), &Outcome::Ignored(why.into()));
     }
 }
 
@@ -302,14 +296,10 @@ fn paths_ready(renderer: &mut Renderer) -> Result<(), String> {
 /// The scene's verdicts from what it rendered; writes its record and mean images first.
 fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     let h = &scene.header;
-    let [Some(reference_runs), real_time_runs] = &rendered.modes else {
-        return Outcome::Failed("reference mode didn't render".into());
-    };
-    let [ra, rb] = &reference_runs.runs;
+    let [ra, rb] = &rendered.reference.runs;
     let orr_mean = Image::mean(&[ra, rb]);
-    let real_time_mean = real_time_runs
-        .as_ref()
-        .map(|r| Image::mean(&[&r.runs[0], &r.runs[1]]));
+    let real_time = rendered.real_time.as_ref().ok();
+    let real_time_mean = real_time.map(|r| Image::mean(&[&r.runs[0], &r.runs[1]]));
     let dir = records(out, &scene.path);
     let written = std::fs::create_dir_all(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))
@@ -323,7 +313,7 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     }
     // A run orr renders black or with NaN fails as it is, before anything measures it.
     let runs = [("reference", ra), ("reference", rb)].into_iter().chain(
-        real_time_runs
+        real_time
             .iter()
             .flat_map(|r| [("real time", &r.runs[0]), ("real time", &r.runs[1])]),
     );
@@ -332,38 +322,13 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
             return Outcome::Failed(format!("{mode}: a run {why}"));
         }
     }
-
     let regions = Region::all(&h.regions, h.extent);
+    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
     // Reference mode against the oracle, whose own noise adds where it is measured.
-    let oracle = match (h.furnace, h.karma.is_some()) {
-        (Some(radiance), _) => Ok((Image::constant(h.extent, [radiance as f32; 3]), None)),
-        (None, true) => match Reference::load(scene) {
-            Ok(r) => {
-                let mean = r.mean();
-                match unusable(&mean) {
-                    Some(why) => Err(Verdict::Fail(format!("the reference {why}"))),
-                    None => {
-                        // The mean's noise from its halves: the even replicas and the odd.
-                        let half = |k| {
-                            Image::mean(&r.replicas.iter().skip(k).step_by(2).collect::<Vec<_>>())
-                        };
-                        let noise = measure(&half(0), &half(1), &mean, &regions, None);
-                        Ok((mean, Some(noise)))
-                    }
-                }
-            }
-            // A checkout may not have rendered its references yet; a release must have.
-            Err(Missing::Absent) if local() => {
-                Err(Verdict::NotAssessed("no reference renders".into()))
-            }
-            Err(Missing::Absent) => {
-                Err(Verdict::Fail("the release has no reference renders".into()))
-            }
-            Err(Missing::Broken(why)) => Err(Verdict::Fail(format!("broken reference: {why}"))),
-        },
-        (None, false) => unreachable!("the header names an oracle"),
+    let oracle = match h.oracle {
+        Oracle::Furnace(radiance) => Ok((Image::constant(h.extent, [radiance as f32; 3]), None)),
+        Oracle::Karma => karma(scene, &regions),
     };
-    let reference_thresholds = thresholds(REFERENCE, h.gates.reference.as_ref());
     let (reference_measured, reference_verdict) = match oracle {
         Ok((truth, noise)) => {
             let measured = measure(ra, rb, &truth, &regions, noise.as_ref());
@@ -374,9 +339,11 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     };
 
     // Real time against orr's reference mean, whose noise adds to its own.
-    let real_time_thresholds = thresholds(REAL_TIME, h.gates.real_time.as_ref());
-    let (real_time_measured, real_time_verdict) = match real_time_runs {
-        Some(runs) => {
+    let (real_time_measured, real_time_verdict) = match &rendered.real_time {
+        Ok(_) if let Some(why) = unusable(&orr_mean) => {
+            (None, Verdict::Fail(format!("reference mode's mean {why}")))
+        }
+        Ok(runs) => {
             let plain: Vec<Region> = regions
                 .iter()
                 .map(|r| Region {
@@ -384,24 +351,25 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
                     ..r.clone()
                 })
                 .collect();
-            let noise = measure(ra, rb, &orr_mean, &plain, None);
+            let reference_noise = noise(ra, rb, &orr_mean, &plain);
             let [ta, tb] = &runs.runs;
-            let measured = measure(ta, tb, &orr_mean, &plain, Some(&noise));
+            let measured = measure(ta, tb, &orr_mean, &plain, Some(&reference_noise));
             let verdict = judge(&measured, &real_time_thresholds);
             (Some(measured), verdict)
         }
-        None => (None, Verdict::NotAssessed(rendered.skipped.join("; "))),
+        Err(why) => (None, Verdict::NotAssessed(why.clone())),
     };
 
     let outcome = combine(&[
         ("reference", &reference_verdict),
         ("real time", &real_time_verdict),
     ]);
-    let mode = |runs: Option<&scene::ModeRuns>, thresholds, measured, verdict| {
+    let mode = |runs: Option<&ModeRuns>, thresholds, measured, verdict| {
         json!({
             "verdict": verdict,
             "thresholds": thresholds,
             "measured": measured,
+            "settle_frames": runs.map(|r| r.settle_frames),
             "ms_per_frame": runs.map(|r| r.ms_per_frame),
             "path_mask": runs.map(|r| format!("{:#018x}", r.mask)),
         })
@@ -409,9 +377,8 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     let record = json!({
         "scene": scene.name(),
         "cook_seconds": rendered.cook_seconds,
-        "settle_frames": rendered.settle_frames,
-        "reference": mode(Some(reference_runs), reference_thresholds, reference_measured, reference_verdict),
-        "real_time": mode(real_time_runs.as_ref(), real_time_thresholds, real_time_measured, real_time_verdict),
+        "reference": mode(Some(&rendered.reference), reference_thresholds, reference_measured, reference_verdict),
+        "real_time": mode(real_time, real_time_thresholds, real_time_measured, real_time_verdict),
     });
     match write_json(&dir.join("record.json"), &record) {
         Ok(()) => outcome,
@@ -419,9 +386,30 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
     }
 }
 
-/// A mode's thresholds: orr's, with the header's override.
-fn thresholds(defaults: Thresholds, header: Option<&Override>) -> Thresholds {
-    header.map_or(defaults, |o| o.apply(defaults))
+/// The mean of the scene's Karma renders and its noise, or the verdict when they can't be used.
+fn karma(scene: &Scene, regions: &[Region]) -> Result<(Image, Option<Noise>), Verdict> {
+    let reference = match Reference::load(scene) {
+        Ok(r) => r,
+        // A checkout may not have rendered its references yet; a release must have.
+        Err(Missing::Absent) if local() => {
+            return Err(Verdict::NotAssessed("no reference renders".into()));
+        }
+        Err(Missing::Absent) => {
+            return Err(Verdict::Fail("the release has no reference renders".into()));
+        }
+        Err(Missing::Broken(why)) => return Err(Verdict::Fail(format!("broken reference: {why}"))),
+    };
+    let mean = reference.mean();
+    if let Some(why) = unusable(&mean) {
+        return Err(Verdict::Fail(format!("the reference {why}")));
+    }
+    // The mean's noise from its halves: the even replicas and the odd.
+    let half = |k| {
+        let replicas: Vec<&Image> = reference.replicas.iter().skip(k).step_by(2).collect();
+        Image::mean(&replicas)
+    };
+    let noise = noise(&half(0), &half(1), &mean, regions);
+    Ok((mean, Some(noise)))
 }
 
 /// One outcome from the modes' verdicts: failed if any failed, with every reason, else not
@@ -450,17 +438,15 @@ fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
 }
 
 /// Reasons one to a line under the test's, as the tally indents a reason.
-fn listed(reasons: impl Iterator<Item = String>) -> String {
-    reasons.collect::<Vec<_>>().join("\n    ")
+fn listed(reasons: impl IntoIterator<Item = String>) -> String {
+    reasons.into_iter().collect::<Vec<_>>().join("\n    ")
 }
 
 /// `outcome` with `failure` added: a failure beside its other reasons.
 fn failing(outcome: Outcome, failure: String) -> Outcome {
     match outcome {
-        Outcome::Failed(why) => Outcome::Failed(listed([why, failure].into_iter())),
-        Outcome::Ignored(why) => Outcome::Failed(listed(
-            [failure, format!("not assessed, {why}")].into_iter(),
-        )),
+        Outcome::Failed(why) => Outcome::Failed(listed([why, failure])),
+        Outcome::Ignored(why) => Outcome::Failed(listed([failure, format!("not assessed, {why}")])),
         Outcome::Ok => Outcome::Failed(failure),
     }
 }
@@ -472,49 +458,39 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Adds `outcome` as the only test and ends a run that has no watchdog yet.
-fn finish(tally: &Mutex<Tally>, name: &str, outcome: Outcome) -> ExitCode {
-    tally.lock().unwrap().add(name, &outcome);
-    done(tally)
-}
-
-fn done(tally: &Mutex<Tally>) -> ExitCode {
-    if tally.lock().unwrap().finish() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
-}
-
-/// Fails a scene that runs past its deadline and ends the run with the summary, since a stuck
-/// GPU or loader can't be taken back.
+/// Fails a test that runs past its deadline and ends the run with the summary, since a stuck
+/// GPU or loader can't be taken back. Counts every outcome, so that a test that ends as its
+/// deadline passes is counted once.
 struct Watchdog {
-    tally: Arc<Mutex<Tally>>,
-    current: Arc<Mutex<Option<(String, Duration, Instant)>>>,
+    state: Arc<Mutex<Watched>>,
+}
+
+#[derive(Default)]
+struct Watched {
+    tally: Tally,
+    /// The test on the clock, its deadline and when that passes.
+    current: Option<(String, Duration, Instant)>,
 }
 
 impl Watchdog {
-    fn start(tally: Arc<Mutex<Tally>>) -> Self {
-        let current: Arc<Mutex<Option<(String, Duration, Instant)>>> = Arc::default();
-        let (watched, summary) = (Arc::clone(&current), Arc::clone(&tally));
+    fn start() -> Self {
+        let state: Arc<Mutex<Watched>> = Arc::default();
+        let watched = Arc::clone(&state);
         std::thread::Builder::new()
             .name("render watchdog".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
-                    // The tally's lock first, as [`Watchdog::done`] takes it, so a scene
-                    // that ends now isn't counted twice.
-                    let mut t = summary.lock().unwrap();
-                    let over = watched
-                        .lock()
-                        .unwrap()
+                    let mut w = watched.lock().unwrap();
+                    let over = w
+                        .current
                         .as_ref()
                         .filter(|(.., by)| Instant::now() > *by)
                         .map(|(name, deadline, _)| (name.clone(), *deadline));
                     if let Some((name, deadline)) = over {
                         let why = format!("still running after {deadline:?}");
-                        t.add(&name, &Outcome::Failed(why));
-                        t.finish();
+                        w.tally.add(&name, &Outcome::Failed(why));
+                        let _ = w.tally.finish();
                         let _ = std::io::Write::flush(&mut std::io::stdout());
                         // Without unwinding or exit handlers, which a stuck driver can hang.
                         std::process::abort();
@@ -522,30 +498,31 @@ impl Watchdog {
                 }
             })
             .expect("spawning the watchdog");
-        Self { tally, current }
+        Self { state }
     }
 
     fn watch(&self, name: &str, deadline: Duration) {
         let by = Instant::now() + deadline;
-        *self.current.lock().unwrap() = Some((name.to_owned(), deadline, by));
+        self.state.lock().unwrap().current = Some((name.to_owned(), deadline, by));
     }
 
-    /// Counts the scene's outcome, which stops its clock.
+    /// Counts an outcome without touching the clock.
+    fn add(&self, name: &str, outcome: &Outcome) {
+        self.state.lock().unwrap().tally.add(name, outcome);
+    }
+
+    /// Counts the outcome of the test on the clock, which stops it.
     fn done(&self, name: &str, outcome: &Outcome) {
-        let mut t = self.tally.lock().unwrap();
-        *self.current.lock().unwrap() = None;
-        t.add(name, outcome);
+        let mut w = self.state.lock().unwrap();
+        w.current = None;
+        w.tally.add(name, outcome);
     }
 
-    /// Stops the clock and prints the summary, under one lock so the summary is the only one.
+    /// Stops the clock and prints the summary.
     fn end(&self) -> ExitCode {
-        let t = self.tally.lock().unwrap();
-        *self.current.lock().unwrap() = None;
-        if t.finish() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        }
+        let mut w = self.state.lock().unwrap();
+        w.current = None;
+        w.tally.finish()
     }
 }
 
