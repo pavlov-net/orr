@@ -7,9 +7,10 @@
 //! the error up while hue shifts still count. Its noise is the standard error of `T`, the mean
 //! of the two runs, from the spread of their pixels, `sqrt(Σ (a - b)²) / 2N / d`, or the spread
 //! of their region means, `|A - B| / 2 / d`, where that is larger, as where pixels correlate.
-//! HDR-FLIP's error is the p99 of the mean against the reference, and its noise the p99 of one
-//! run against the other, both over the reference's exposure range. Where the reference is
-//! itself a measured mean, its noise adds in quadrature, channel by channel.
+//! HDR-FLIP's error is the p99 of the mean against the reference, and its noise half the p99 of
+//! one run against the other, as the mean sits halfway between them, both over the reference's
+//! exposure range. Where the reference is itself a measured mean, its noise adds in quadrature,
+//! channel by channel.
 //!
 //! A gate with error `e`, noise `n` and threshold `t` passes when `e <= t` and `n <= t / 2`,
 //! fails when `e > t + 2n`, and is underpowered otherwise: too noisy to tell.
@@ -143,6 +144,8 @@ fn standard_error(a: &Image, b: &Image, rect: [u32; 4]) -> [f64; 3] {
 pub struct Gate {
     pub name: String,
     pub error: f64,
+    /// The error with its sign: positive where the image is brighter than its reference.
+    pub bias: f64,
     pub noise: f64,
     /// Each channel's noise, which a measure against this one's reference adds to its own.
     #[serde(skip)]
@@ -171,7 +174,8 @@ pub fn measure(
     let mean = Image::mean(&[a, b]);
     let exposures = Exposures::of(size, &reference.rgb);
     let flip = flip_hdr(size, &reference.rgb, &mean.rgb, exposures);
-    let flip_noise = f64::from(flip_hdr(size, &a.rgb, &b.rgb, exposures).p99);
+    // The mean sits halfway between the runs.
+    let flip_noise = f64::from(flip_hdr(size, &a.rgb, &b.rgb, exposures).p99) / 2.0;
     let flip_noise = flip_noise.hypot(reference_noise.map_or(0.0, |m| m.flip.noise));
     let whole = luminance(mean_over(reference, [0, 0, size[0], size[1]]));
     let regions = regions
@@ -196,13 +200,16 @@ pub fn measure(
             let mut worst = Gate {
                 name: r.name.clone(),
                 error: 0.0,
+                bias: 0.0,
                 noise: 0.0,
                 channels,
             };
             for c in 0..3 {
-                let error = (t[c] - truth[c]).abs() / d;
+                let bias = (t[c] - truth[c]) / d;
+                let error = bias.abs();
                 if c == 0 || error > worst.error {
                     worst.error = error;
+                    worst.bias = bias;
                     worst.noise = channels[c];
                 }
             }
@@ -214,6 +221,7 @@ pub fn measure(
         flip: Gate {
             name: "HDR-FLIP p99".into(),
             error: f64::from(flip.p99),
+            bias: f64::from(flip.p99),
             noise: flip_noise,
             channels: [flip_noise; 3],
         },
@@ -249,6 +257,9 @@ pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
         }
     }
     if !fails.is_empty() {
+        if !noisy.is_empty() {
+            fails.push(format!("underpowered: {}", noisy.join("; ")));
+        }
         Verdict::Fail(fails.join("; "))
     } else if !noisy.is_empty() {
         Verdict::NotAssessed(format!("underpowered: {}", noisy.join("; ")))
