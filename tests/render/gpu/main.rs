@@ -4,8 +4,8 @@
 //! and the run's timings to `target/render/run.json`.
 //!
 //! `cargo run -p xtask -- test render -- [FILTER...] [--complete]`: a filter picks scenes by id,
-//! path or tag; `--complete` runs the complete playlist with its budget. `ORR_ASSETS` names a
-//! local orr_assets checkout to run instead of the pinned playlists.
+//! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
+//! directory of local playlists to run instead of the pinned ones.
 
 mod masks;
 mod scene;
@@ -66,7 +66,6 @@ fn main() -> ExitCode {
         .filter(|s| args.takes(&s.name(), |f, exact| s.picked_by(f, exact)))
         .collect();
     let broken: Vec<_> = broken.iter().filter(|b| args.takes_name(&b.path)).collect();
-    let quick: Vec<&Scene> = all.iter().filter(|s| s.quick()).collect();
     let union = args.takes_name(masks::NAME);
     if args.list {
         for s in &picked {
@@ -92,20 +91,25 @@ fn main() -> ExitCode {
     for b in &broken {
         watch.add(&b.path, &Outcome::Failed(b.error.clone()));
     }
-    // The union needs every quick scene's mask, so it's only assessed when they all render.
-    let unpicked: Vec<String> = quick
+    // The union is the quick playlist's: it needs every one of its scenes' masks, so it's only
+    // assessed when they all render.
+    let unpicked: Vec<String> = all
         .iter()
-        .filter(|q| !picked.iter().any(|p| std::ptr::eq(*p, **q)))
-        .map(|q| q.name())
+        .filter(|q| !picked.iter().any(|p| std::ptr::eq(*p, *q)))
+        .map(Scene::name)
         .collect();
     let union = union && {
-        if !unpicked.is_empty() {
+        if args.complete {
+            let why = "the quick playlist's run checks it".to_owned();
+            watch.add(masks::NAME, &Outcome::Ignored(why));
+        } else if !unpicked.is_empty() {
             let why = format!("it needs {} picked too", unpicked.join(", "));
             watch.add(masks::NAME, &Outcome::Ignored(why));
         }
-        unpicked.is_empty()
+        !args.complete && unpicked.is_empty()
     };
     let budget = if args.complete { COMPLETE } else { QUICK };
+    let quick: Vec<&Scene> = all.iter().collect();
     let union = union.then_some(quick.as_slice());
     if picked.is_empty() {
         if let Some(quick) = union {
@@ -211,10 +215,8 @@ fn render(
                 "reference_ms_per_frame": r.reference.ms_per_frame,
                 "real_time_ms_per_frame": real_time.map(|m| m.ms_per_frame),
             }));
-            if scene.quick() {
-                let mask = real_time.map_or(0, |m| m.mask) | r.reference.mask;
-                masks.push((scene.name(), mask));
-            }
+            let mask = real_time.map_or(0, |m| m.mask) | r.reference.mask;
+            masks.push((scene.name(), mask));
         }
         watch.done(&scene.name(), &outcome);
         if gpu.is_lost() {
@@ -403,7 +405,7 @@ fn karma(scene: &Scene, regions: &[Region]) -> Result<(Image, Option<Noise>), Ve
         Ok(r) => r,
         // A checkout may not have rendered its references yet; a release must have.
         Err(Missing::Absent) if local() => {
-            let why = format!("no reference renders in {}", scene.references.display());
+            let why = "the playlist lists no reference renders".to_owned();
             return Err(Verdict::NotAssessed(why));
         }
         Err(Missing::Absent) => {

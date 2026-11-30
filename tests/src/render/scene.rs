@@ -1,4 +1,4 @@
-//! A scene: a `.usda` under `scenes/` whose root layer's header holds an `orr` dictionary in its
+//! A scene: a stage a playlist lists, whose root layer's header holds an `orr` dictionary in its
 //! `customLayerData`, which says how to render and judge it.
 //!
 //! ```usda
@@ -18,7 +18,7 @@
 //! }
 //! ```
 //!
-//! The oracle is `karma`, whose renders are the scene's references, or `furnace`, the radiance
+//! The oracle is `karma`, whose renders the playlist lists with the scene, or `furnace`, the radiance
 //! every pixel reads. `regions` are closed forms: an `expect` of one value for every channel or
 //! three in linear Rec.709. `gates` overrides a mode's thresholds, with the reason. Keys orr
 //! doesn't read are left to orr_assets.
@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::gates::{REAL_TIME, REFERENCE, Thresholds};
+use super::playlist::{Entry, Playlist};
 
 /// The `orr` dictionary of a scene's header.
 #[derive(Clone, Debug, Deserialize)]
@@ -36,7 +37,7 @@ use super::gates::{REAL_TIME, REFERENCE, Thresholds};
 pub struct Header {
     /// The design's scene id, such as `S05`, which several scenes may share.
     pub id: String,
-    /// `quick` puts the scene in the quick run; every scene is in the complete one.
+    /// orr_assets puts a scene in a playlist by its tags; a test filter can name one.
     pub tags: Vec<String>,
     /// Pixels; the camera's film back has the same aspect.
     pub extent: [u32; 2],
@@ -48,7 +49,7 @@ pub struct Header {
 /// What a scene's reference mode is judged against.
 #[derive(Clone, Copy, Debug)]
 pub enum Oracle {
-    /// The Karma renders in [`Scene::references`].
+    /// The Karma renders the playlist lists with it.
     Karma,
     /// The radiance every pixel reads, in cd/m2.
     Furnace(f64),
@@ -187,15 +188,17 @@ impl Gates {
     }
 }
 
-/// A scene: its header and where its stage is.
+/// A scene: its header and where its files are.
 #[derive(Clone, Debug)]
 pub struct Scene {
-    /// Its path under `scenes/`, without the extension, such as `lights/rect`.
+    /// The playlist's name for it, such as `lights/rect`.
     pub path: String,
     /// The stage.
     pub file: PathBuf,
-    /// The directory of its Karma renders: its path under `build/karma/`, with `.ref`.
-    pub references: PathBuf,
+    /// Its Karma renders, in replica order.
+    pub replicas: Vec<PathBuf>,
+    /// The Karma script's record of them.
+    pub sidecar: Option<PathBuf>,
     pub header: Header,
 }
 
@@ -203,10 +206,6 @@ impl Scene {
     /// The test name: the scene's id and path, so a filter can name either.
     pub fn name(&self) -> String {
         format!("{} {}", self.header.id, self.path)
-    }
-
-    pub fn quick(&self) -> bool {
-        self.header.tags.iter().any(|t| t == "quick")
     }
 
     /// Whether test-name filter `f` picks the scene: a substring of its name or one of its
@@ -219,77 +218,52 @@ impl Scene {
         }
     }
 
-    /// The scene at `file`, `path` under `scenes/`; `None` when its header has no `orr`.
-    fn load(path: String, file: PathBuf, references: PathBuf) -> Result<Option<Self>, String> {
+    /// Playlist entry `entry`, its paths relative to `root`.
+    fn load(entry: &Entry, root: &Path) -> Result<Self, String> {
+        let file = root.join(&entry.stage);
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
         let layer = openusd::sdf::Layer::open(file.to_string_lossy()).map_err(|e| fail(&e))?;
         let data = layer
             .data()
             .try_field(&openusd::sdf::Path::abs_root(), "customLayerData")
-            .map_err(|e| fail(&e))?;
-        let Some(data) = data else {
-            return Ok(None);
-        };
+            .map_err(|e| fail(&e))?
+            .ok_or_else(|| fail(&"its header has no customLayerData"))?;
         let json = serde_json::to_value(&*data).map_err(|e| fail(&e))?;
-        let Some(orr) = json.get("orr") else {
-            return Ok(None);
-        };
+        let orr = json
+            .get("orr")
+            .ok_or_else(|| fail(&"its header has no orr dictionary"))?;
         let header: Header = serde_json::from_value(orr.clone()).map_err(|e| fail(&e))?;
-        Ok(Some(Self {
-            path,
+        Ok(Self {
+            path: entry.name.clone(),
+            replicas: entry.replicas.iter().map(|r| root.join(r)).collect(),
+            sidecar: entry.sidecar.as_ref().map(|s| root.join(s)),
             file,
-            references,
             header,
-        }))
+        })
     }
 }
 
-/// A stage under `scenes/` whose header fails to load, by its path there.
+/// A scene whose header fails to load, by its name.
 #[derive(Clone, Debug)]
 pub struct Broken {
     pub path: String,
     pub error: String,
 }
 
-/// Scenes, and the stages whose header fails to load.
+/// Scenes, and those whose header fails to load.
 pub type Loaded = (Vec<Scene>, Vec<Broken>);
 
-/// Every scene under `root/scenes/`: each `.usda` there whose header holds `orr`, named by its
-/// path below `scenes/`, sorted, with the stages whose header fails to load.
-pub fn scenes_in(root: &Path) -> Result<Loaded, String> {
-    let base = root.join("scenes");
-    let mut files = Vec::new();
-    let mut dirs = vec![base.clone()];
-    while let Some(dir) = dirs.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for entry in entries {
-            let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else if path.extension().is_some_and(|e| e == "usda") {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
+/// The scenes of `playlist`, its paths relative to `root`, with those whose header fails to load.
+pub fn load(playlist: &Playlist, root: &Path) -> Loaded {
     let (mut scenes, mut broken) = (Vec::new(), Vec::new());
-    for file in files {
-        let relative = file.strip_prefix(&base).expect("found under the base");
-        let path = relative
-            .with_extension("")
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        let references = root
-            .join("build")
-            .join("karma")
-            .join(relative.with_extension("ref"));
-        match Scene::load(path.clone(), file, references) {
-            Ok(Some(s)) => scenes.push(s),
-            Ok(None) => {}
-            Err(error) => broken.push(Broken { path, error }),
+    for entry in &playlist.scenes {
+        match Scene::load(entry, root) {
+            Ok(s) => scenes.push(s),
+            Err(error) => broken.push(Broken {
+                path: entry.name.clone(),
+                error,
+            }),
         }
     }
-    Ok((scenes, broken))
+    (scenes, broken)
 }
