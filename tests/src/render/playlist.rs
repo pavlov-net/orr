@@ -102,6 +102,9 @@ impl Playlist {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let text = std::fs::read_to_string(path).map_err(|e| fail(&e))?;
         let playlist: Self = toml::from_str(&text).map_err(|e| fail(&e))?;
+        if playlist.scenes.is_empty() {
+            return Err(fail(&"lists no scenes"));
+        }
         let mut names = BTreeSet::new();
         for e in &playlist.scenes {
             // A name is a path under target/render, which the run clears.
