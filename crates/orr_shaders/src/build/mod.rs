@@ -18,7 +18,7 @@ mod spirv;
 mod sys;
 mod toolchain;
 
-pub use compile::{Build, DebugInfo, Output, publish_union};
+pub use compile::{Build, DebugInfo, Output, concurrently, publish_union};
 pub use cpu::CpuLibrary;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};

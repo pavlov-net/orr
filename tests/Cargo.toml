@@ -1,0 +1,19 @@
+[package]
+name = "tests"
+description = "orr's tests that need a GPU, a window, test-only Slang or a built reference, one test target or more per area."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# xtask passes its test arguments to every target it runs, and an area's own arguments would
+# fail libtest's.
+[lib]
+test = false
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true
