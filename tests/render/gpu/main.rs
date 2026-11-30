@@ -357,10 +357,12 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
             (None, Verdict::Fail(format!("reference mode's mean {why}")))
         }
         Ok(runs) => {
+            // A color region keeps its closed form: the real-time path's own quantization is
+            // what it judges.
             let plain: Vec<Region> = regions
                 .iter()
                 .map(|r| Region {
-                    expect: None,
+                    expect: r.expect.filter(|_| r.white.is_some()),
                     ..r.clone()
                 })
                 .collect();

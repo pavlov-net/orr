@@ -10,6 +10,10 @@
 //!         dictionary karma = { int spp = 16384  int replicas = 2 }
 //!         dictionary regions = {
 //!             dictionary near = { int[] rect = [124, 182, 132, 190]  double[] expect = [0.44] }
+//!             dictionary dark_skin = {
+//!                 int[] rect = [52, 32, 68, 48]  double[] expect = [17.1, 8.4, 5.8]
+//!                 double white = 100
+//!             }
 //!         }
 //!         dictionary gates = {
 //!             dictionary real_time = { double flip_p99 = 0.2  string reason = "..." }
@@ -20,7 +24,8 @@
 //!
 //! The oracle is `karma`, whose renders the playlist lists with the scene, or `furnace`, the radiance
 //! every pixel reads. `regions` are closed forms: an `expect` of one value for every channel or
-//! three in linear Rec.709. `gates` overrides a mode's thresholds, with the reason. Keys orr
+//! three in linear Rec.709. A region with a `white`, in cd/m2, is a color judged by CIE76
+//! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason. Keys orr
 //! doesn't read are left to orr_assets.
 
 use std::collections::BTreeMap;
@@ -73,6 +78,7 @@ struct RawHeader {
 struct RawRegion {
     rect: [u32; 4],
     expect: Vec<f64>,
+    white: Option<f64>,
 }
 
 impl TryFrom<RawHeader> for Header {
@@ -108,11 +114,17 @@ impl TryFrom<RawHeader> for Header {
             if !expect.iter().all(|v| v.is_finite()) {
                 return Err(format!("region {name}'s expect {expect:?} isn't finite"));
             }
+            if let Some(w) = r.white
+                && !(w.is_finite() && w > 0.0)
+            {
+                return Err(format!("region {name}'s white {w} isn't positive"));
+            }
             regions.insert(
                 name,
                 Region {
                     rect: r.rect,
                     expect,
+                    white: r.white,
                 },
             );
         }
@@ -127,6 +139,7 @@ impl TryFrom<RawHeader> for Header {
             for (field, t) in [
                 ("flip_p99", o.flip_p99),
                 ("region_tolerance", o.region_tolerance),
+                ("delta_e", o.delta_e),
             ] {
                 // A NaN threshold would pass every comparison.
                 if let Some(t) = t
@@ -154,6 +167,8 @@ pub struct Region {
     /// cd/m2 in linear Rec.709, the rendering space USD assumes; written as one value for every
     /// channel, or three.
     pub expect: [f64; 3],
+    /// A color's white in cd/m2, which makes the region a CIE76 gate.
+    pub white: Option<f64>,
 }
 
 /// Overrides of a mode's thresholds.
@@ -167,6 +182,7 @@ pub struct Gates {
 pub struct Override {
     pub flip_p99: Option<f64>,
     pub region_tolerance: Option<f64>,
+    pub delta_e: Option<f64>,
     /// Why the scene needs it.
     pub reason: String,
 }
@@ -178,6 +194,7 @@ impl Gates {
             Some(o) => Thresholds {
                 flip_p99: o.flip_p99.unwrap_or(defaults.flip_p99),
                 region_tolerance: o.region_tolerance.unwrap_or(defaults.region_tolerance),
+                delta_e: o.delta_e.unwrap_or(defaults.delta_e),
             },
             None => defaults,
         };
