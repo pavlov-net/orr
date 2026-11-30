@@ -91,6 +91,8 @@ zstd = "0.14"
 half = "2.7"
 num-bigint = "0.5.1"
 image = { version = "0.25", default-features = false }
+# HDR-FLIP is unreleased: https://github.com/gfx-rs/nv-flip-rs/pull/26
+nv-flip = { git = "https://github.com/gfx-rs/nv-flip-rs", rev = "4583d9cb0071849cb57de958f61ed85cd599b73b" }
 serde = "1"
 meshopt = "=0.7.0"
 rustc-hash = "2.1.3"

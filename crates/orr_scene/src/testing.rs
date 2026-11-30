@@ -272,8 +272,8 @@ fn flip_map(reference: &Image, test: &Image) -> nv_flip::FlipImageFloat {
         "image sizes differ"
     );
     nv_flip::flip(
-        rgb8(reference),
-        rgb8(test),
+        &rgb8(reference),
+        &rgb8(test),
         nv_flip::DEFAULT_PIXELS_PER_DEGREE,
     )
 }
