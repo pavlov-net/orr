@@ -106,8 +106,10 @@ report those with the GPU and driver beside every number.
   that part's inputs, then recompile and compare. At the ceiling, spill bytes are the measure
   of progress; under it the register count can rise as code is removed, because the driver
   picks it. A stand-in that loads a whole struct makes every field live and can raise spill.
-- **Why a pass is slow.** The README's Profiling section covers exact pass times, per-pass
-  hardware counters and `bench`, which reports both. The counters tell the causes apart (the
+- **Why a pass is slow.** `examples/bench.rs` reports exact pass times (`--exact-frame` /
+  `--exact-frames`) and, built with `--features nsight-perf` (`NVPERF_SDK_PATH`), per-pass
+  hardware counters (`--counter-metrics`, `--stage-passes`; see `orr_gpu`'s `CounterSession`).
+  The counters tell the causes apart (the
   words in parentheses find them in the SDK's metric list):
   - too few threads: few launched for the items handled (`threads_launched`) and cores mostly
     idle, where a dispatch sized from the data gives each item a thread;
