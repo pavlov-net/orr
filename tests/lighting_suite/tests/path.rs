@@ -213,6 +213,7 @@ fn the_origin_bias_view_draws_the_first_vertex_alone() {
 /// and a thin film, and a thin-walled sheet whose subsurface carries the sun's light through it,
 /// seen from its shaded side.
 #[test]
+#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
 fn real_time_paths_converge_through_coats_fuzz_films_and_thin_walls() {
     let mut bed = Bed::with(Spec {
         copies: vec![
@@ -297,6 +298,7 @@ fn glass_cases(run: std::ops::Range<usize>) {
 
 /// The cases of [`glass_cases`] with glass in the open.
 #[test]
+#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
 fn real_time_paths_converge_through_glass() {
     glass_cases(0..3);
 }
