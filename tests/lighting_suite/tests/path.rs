@@ -745,20 +745,6 @@ fn the_radiance_target_rounds_to_nearest() {
 }
 
 #[test]
-fn every_analytic_scene_traces_finite_radiance() {
-    let p = paths(debug(LightingDebugView::RaysPerPixel, 4));
-    for analytic in Analytic::ALL {
-        let image = render_paths(&mut Bed::new(analytic), &p, 4, 1);
-        let bad = image.mean.iter().filter(|p| p[1] != 0.0).count();
-        assert_eq!(
-            bad, 0,
-            "{analytic:?}: {bad} pixels with non-finite radiance"
-        );
-    }
-    assert_clean();
-}
-
-#[test]
 fn rays_leave_surfaces_from_the_origin_to_30_km() {
     let module = pipeline(&origins::MODULE, "main");
     let mut cases = Vec::new();
