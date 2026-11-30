@@ -89,6 +89,13 @@ mod ffi {
             u1: f32,
             out: *mut f32,
         );
+        pub(crate) fn orr_facet_change(
+            n: *const f32,
+            slope: *const f32,
+            dn: *const f32,
+            dslope: *const f32,
+            out: *mut f32,
+        );
         pub(crate) fn orr_ggx_vndf_bounded_pdf(
             v: *const f32,
             l: *const f32,
@@ -386,6 +393,16 @@ pub fn sample_ggx_vndf_bounded(v: V3, alpha: [f32; 2], u: [f32; 2]) -> V3 {
         o.as_mut_ptr()
     ))
 }
+pub fn facet_change(n: V3, slope: [f32; 2], dn: V3, dslope: [f32; 2]) -> V3 {
+    out!(V3, |o| ffi::orr_facet_change(
+        n.as_ptr(),
+        slope.as_ptr(),
+        dn.as_ptr(),
+        dslope.as_ptr(),
+        o.as_mut_ptr()
+    ))
+}
+
 pub fn ggx_vndf_bounded_pdf(v: V3, l: V3, alpha: [f32; 2]) -> f32 {
     call!(ffi::orr_ggx_vndf_bounded_pdf(
         v.as_ptr(),

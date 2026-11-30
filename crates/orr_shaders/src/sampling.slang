@@ -155,8 +155,9 @@ public uint upper_bound<T : IComparable>(T* cdf, uint count, T target)
     return lo;
 }
 
-// The basis that a surface's slopes take about its unit normal `n`: continuous across the surface
-// but where `n` lies along the x axis, which the up axis of a level surface is far from.
+// The slope frame uses the x axis as its reference until `abs(n.x) == 0.9`, where it
+// switches to the y axis. Its local derivative follows the selected frame.
+[ForwardDifferentiable]
 public void facet_basis(float3 n, out float3 t, out float3 b)
 {
     float3 axis = abs(n.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
@@ -165,11 +166,18 @@ public void facet_basis(float3 n, out float3 t, out float3 b)
 }
 
 // The microfacet normal of slope `slope` about unit normal `n` (`facet_basis`).
+[ForwardDifferentiable]
 public float3 facet(float3 n, float2 slope)
 {
     float3 t, b;
     facet_basis(n, t, b);
     return normalize(n - slope.x * t - slope.y * b);
+}
+
+// The directional derivative of `facet` at unit `n`, along `dn` perpendicular to `n`.
+public float3 facet_change(float3 n, float2 slope, float3 dn, float2 dslope)
+{
+    return fwd_diff(facet)(diffPair(n, dn), diffPair(slope, dslope)).d;
 }
 
 // A slope of the GGX distribution of alpha 1, from two uniform numbers: a surface of alpha `a`

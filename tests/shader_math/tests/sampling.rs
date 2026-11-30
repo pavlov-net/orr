@@ -1,4 +1,4 @@
-use orr_math::Vec3;
+use orr_math::{DVec3, Vec3};
 use shader_math::stats::{Rng, SphereGrid, chi_square_p};
 use shader_math::*;
 
@@ -131,4 +131,35 @@ fn balance_heuristic_is_zero_where_its_technique_has_no_density() {
     assert_eq!(mis_balance(0.0, 3.0), 0.0);
     assert_eq!(mis_balance(3.0, 0.0), 1.0);
     assert_eq!(mis_balance(3.0, 1.0), 0.75);
+}
+
+#[test]
+fn facet_derivative_stays_on_its_side_of_the_basis_switch() {
+    let x = 0.8999_f64;
+    let y = (1.0 - x * x).sqrt();
+    let n = DVec3::new(x, y, 0.0);
+    let b = DVec3::new(y, -x, 0.0);
+    let dn = b + 0.25 * DVec3::Z;
+    let (u, v) = (0.21, -0.14);
+    let (du, dv) = (0.15, -0.1);
+    // Below the switch t is Z. Its change is the y component of X cross dn divided by y.
+    let dt = DVec3::new(0.0, -0.25 / y, 0.0);
+    let db = -n - (0.25 * x / y) * DVec3::Z;
+    let raw = n - u * DVec3::Z - v * b;
+    let d_raw = dn - du * DVec3::Z - u * dt - dv * b - v * db;
+    let m = raw.normalize();
+    let expected = (d_raw - m * m.dot(d_raw)) / raw.length();
+    let actual = DVec3::from_array(
+        facet_change(
+            n.as_vec3().to_array(),
+            [u as f32, v as f32],
+            dn.as_vec3().to_array(),
+            [du as f32, dv as f32],
+        )
+        .map(f64::from),
+    );
+    assert!(
+        actual.distance(expected) < 1e-6,
+        "{actual:?} vs {expected:?}"
+    );
 }
