@@ -5218,9 +5218,9 @@ dependencies = [
 
 [[package]]
 name = "tracy-client-sys"
-version = "0.30.1"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08f4b6d2481c5e266e9def4c10e1680dbdfdd69523ed555a83d6675953a2785e"
+checksum = "971f90be8b682a04fb4df866413f0d39bf9ea64876df726e076e8e1450821872"
 dependencies = [
  "cc",
  "windows-targets",
