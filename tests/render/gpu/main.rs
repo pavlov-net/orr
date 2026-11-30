@@ -30,10 +30,11 @@ use tests::render::{Files, local, scenes};
 
 use scene::{COMPLETE, QUICK, Rendered, Stage};
 
-/// The test name of the whole playlist, for a run that can't load it.
+/// The test name of the run as a whole: loading the playlist, starting the renderer and
+/// writing the run's timings.
 const PLAYLIST: &str = "playlist";
 
-/// The test name of a failed startup's teardown, which fails only if it hangs.
+/// The test name of the run's teardown, which fails only if it hangs or the GPU doesn't drain.
 const TEARDOWN: &str = "teardown";
 
 /// How long startup may take. Startup with an empty pipeline store compiles every
@@ -69,7 +70,9 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    let out = workspace_root().join("target").join("render");
     for b in &broken {
+        let _ = std::fs::remove_dir_all(out.join(&b.path));
         tally
             .lock()
             .unwrap()
@@ -87,13 +90,13 @@ fn main() -> ExitCode {
         return done(&tally);
     }
     let budget = if args.complete { COMPLETE } else { QUICK };
-    let out = workspace_root().join("target").join("render");
+    let _ = std::fs::remove_file(out.join("run.json"));
 
     let watch = Watchdog::start(Arc::clone(&tally));
     watch.watch(PLAYLIST, STARTUP_DEADLINE);
     let failed = |e: String| {
-        watch.done(PLAYLIST, &Outcome::Failed(e));
         not_run(&tally, &picked, union, &out, "startup failed");
+        watch.done(PLAYLIST, &Outcome::Failed(e));
     };
     let started = Instant::now();
     let gpu = match device() {
@@ -199,12 +202,13 @@ fn main() -> ExitCode {
         "scenes": timings,
     });
     if let Err(e) = write_json(&out.join("run.json"), &run) {
-        log::error!("{e}");
+        tally.lock().unwrap().add(PLAYLIST, &Outcome::Failed(e));
     }
+    watch.watch(TEARDOWN, budget.deadline);
     if !gpu.is_lost()
         && let Err(e) = stage.wait(Duration::from_secs(30))
     {
-        log::error!("{e}");
+        tally.lock().unwrap().add(TEARDOWN, &Outcome::Failed(e));
     }
     drop(stage);
     drop(workers);
@@ -214,10 +218,12 @@ fn main() -> ExitCode {
 /// Counts the scenes a run didn't reach, and the mask union if picked, as not assessed, and
 /// removes their last records.
 fn not_run(tally: &Mutex<Tally>, scenes: &[&Scene], union: bool, out: &Path, why: &str) {
+    for scene in scenes {
+        let _ = std::fs::remove_dir_all(out.join(&scene.path));
+    }
     let outcome = Outcome::Ignored(why.into());
     let mut t = tally.lock().unwrap();
     for scene in scenes {
-        let _ = std::fs::remove_dir_all(out.join(&scene.path));
         t.add(&scene.name(), &outcome);
     }
     if union {
