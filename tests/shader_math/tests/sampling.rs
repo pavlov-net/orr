@@ -8,9 +8,11 @@ const SAMPLES: usize = 1_000_000;
 fn cdf_search_skips_repeated_sums_at_the_target() {
     let real = [0.0, 0.25, 0.25, 0.75, 1.0];
     let fixed = [0, 1 << 30, 1 << 30, 3 << 30, u32::MAX];
+    assert_eq!(upper_bound_float(&real[1..2], 0.0), 0);
     assert_eq!(upper_bound_float(&real, 0.0), 1);
     assert_eq!(upper_bound_float(&real, 0.25), 3);
     assert_eq!(upper_bound_float(&real, 0.75), 4);
+    assert_eq!(upper_bound_uint(&fixed[1..], 0), 0);
     assert_eq!(upper_bound_uint(&fixed, 0), 1);
     assert_eq!(upper_bound_uint(&fixed, 1 << 30), 3);
     assert_eq!(upper_bound_uint(&fixed, 3 << 30), 4);
