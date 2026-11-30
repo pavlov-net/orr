@@ -144,8 +144,10 @@ fn standard_error(a: &Image, b: &Image, rect: [u32; 4]) -> [f64; 3] {
 pub struct Gate {
     pub name: String,
     pub error: f64,
-    /// The error with its sign: positive where the image is brighter than its reference.
-    pub bias: f64,
+    /// A region's error with its sign: positive where the image is brighter than its
+    /// reference. HDR-FLIP has no sign.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bias: Option<f64>,
     pub noise: f64,
     /// Each channel's noise, which a measure against this one's reference adds to its own.
     #[serde(skip)]
@@ -200,7 +202,7 @@ pub fn measure(
             let mut worst = Gate {
                 name: r.name.clone(),
                 error: 0.0,
-                bias: 0.0,
+                bias: None,
                 noise: 0.0,
                 channels,
             };
@@ -209,7 +211,7 @@ pub fn measure(
                 let error = bias.abs();
                 if c == 0 || error > worst.error {
                     worst.error = error;
-                    worst.bias = bias;
+                    worst.bias = Some(bias);
                     worst.noise = channels[c];
                 }
             }
@@ -221,7 +223,7 @@ pub fn measure(
         flip: Gate {
             name: "HDR-FLIP p99".into(),
             error: f64::from(flip.p99),
-            bias: f64::from(flip.p99),
+            bias: None,
             noise: flip_noise,
             channels: [flip_noise; 3],
         },

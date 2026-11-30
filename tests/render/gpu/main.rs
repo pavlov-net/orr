@@ -33,6 +33,13 @@ use scene::{COMPLETE, QUICK, Rendered, Stage};
 /// The test name of the whole playlist, for a run that can't load it.
 const PLAYLIST: &str = "playlist";
 
+/// The test name of a failed startup's teardown, which fails only if it hangs.
+const TEARDOWN: &str = "teardown";
+
+/// How long startup may take. Startup with an empty pipeline store compiles every
+/// path kernel in the driver, which a scene's deadline doesn't allow for.
+const STARTUP_DEADLINE: Duration = Duration::from_secs(1800);
+
 fn main() -> ExitCode {
     if log::set_logger(&StderrLog).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
@@ -82,25 +89,40 @@ fn main() -> ExitCode {
     let budget = if args.complete { COMPLETE } else { QUICK };
     let out = workspace_root().join("target").join("render");
 
-    let watch = Watchdog::start(Arc::clone(&tally), budget.deadline);
-    // Startup counts against the playlist's clock.
-    watch.watch(PLAYLIST);
+    let watch = Watchdog::start(Arc::clone(&tally));
+    watch.watch(PLAYLIST, STARTUP_DEADLINE);
+    let failed = |e: String| {
+        watch.done(PLAYLIST, &Outcome::Failed(e));
+        not_run(&tally, &picked, union, &out, "startup failed");
+    };
     let started = Instant::now();
     let gpu = match device() {
         Ok(d) => d,
-        Err(e) => return finish(&tally, PLAYLIST, Outcome::Failed(e)),
+        Err(e) => {
+            failed(e);
+            return watch.end();
+        }
     };
     let device_seconds = started.elapsed().as_secs_f64();
     let started = Instant::now();
     let desc = RendererDesc::default();
     let renderer = match Renderer::new(gpu, desc) {
         Ok(r) => r,
-        Err(e) => return finish(&tally, PLAYLIST, Outcome::Failed(format!("renderer: {e}"))),
+        Err(e) => {
+            failed(format!("renderer: {e}"));
+            return watch.end();
+        }
     };
     let workers = Workers::start(&renderer);
     let mut stage = Stage::new(gpu, renderer, desc.frames_in_flight);
     if let Err(e) = paths_ready(&mut stage.renderer) {
-        return finish(&tally, PLAYLIST, Outcome::Failed(e));
+        // Counted before the teardown, which gets its own clock, since a failed driver can
+        // hang it.
+        failed(e);
+        watch.watch(TEARDOWN, budget.deadline);
+        drop(stage);
+        drop(workers);
+        return watch.end();
     }
     let startup_seconds = started.elapsed().as_secs_f64();
     log::info!(
@@ -109,8 +131,9 @@ fn main() -> ExitCode {
 
     let mut masks = Vec::new();
     let mut timings = Vec::new();
-    for scene in &picked {
-        watch.watch(&scene.name());
+    let mut ran = picked.len();
+    for (i, scene) in picked.iter().enumerate() {
+        watch.watch(&scene.name(), budget.deadline);
         // A scene that fails before its record leaves none, not the last run's.
         let _ = std::fs::remove_dir_all(out.join(&scene.path));
         let validation = gpu.validation_messages();
@@ -152,12 +175,14 @@ fn main() -> ExitCode {
         watch.done(&scene.name(), &outcome);
         if gpu.is_lost() {
             // What has finished keeps its record; nothing more can render.
+            ran = i + 1;
             break;
         }
     }
-    // Shutdown counts against the playlist's clock.
-    watch.watch(PLAYLIST);
-    if union && !gpu.is_lost() {
+    watch.watch(PLAYLIST, budget.deadline);
+    if gpu.is_lost() {
+        not_run(&tally, &picked[ran..], union, &out, "the device was lost");
+    } else if union {
         let quick: Vec<&Scene> = all.iter().filter(|s| s.quick()).collect();
         let outcome = masks::check(&quick, &masks);
         tally.lock().unwrap().add(masks::NAME, &outcome);
@@ -176,12 +201,28 @@ fn main() -> ExitCode {
     if let Err(e) = write_json(&out.join("run.json"), &run) {
         log::error!("{e}");
     }
-    if !gpu.is_lost() {
-        let _ = stage.wait(Duration::from_secs(30));
+    if !gpu.is_lost()
+        && let Err(e) = stage.wait(Duration::from_secs(30))
+    {
+        log::error!("{e}");
     }
     drop(stage);
     drop(workers);
-    done(&tally)
+    watch.end()
+}
+
+/// Counts the scenes a run didn't reach, and the mask union if picked, as not assessed, and
+/// removes their last records.
+fn not_run(tally: &Mutex<Tally>, scenes: &[&Scene], union: bool, out: &Path, why: &str) {
+    let outcome = Outcome::Ignored(why.into());
+    let mut t = tally.lock().unwrap();
+    for scene in scenes {
+        let _ = std::fs::remove_dir_all(out.join(&scene.path));
+        t.add(&scene.name(), &outcome);
+    }
+    if union {
+        t.add(masks::NAME, &outcome);
+    }
 }
 
 /// The test device: every queue kind, the pipeline store and compile records the test runner
@@ -375,7 +416,7 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Adds `outcome` as the only test and ends the run.
+/// Adds `outcome` as the only test and ends a run that has no watchdog yet.
 fn finish(tally: &Mutex<Tally>, name: &str, outcome: Outcome) -> ExitCode {
     tally.lock().unwrap().add(name, &outcome);
     done(tally)
@@ -393,13 +434,12 @@ fn done(tally: &Mutex<Tally>) -> ExitCode {
 /// GPU or loader can't be taken back.
 struct Watchdog {
     tally: Arc<Mutex<Tally>>,
-    current: Arc<Mutex<Option<(String, Instant)>>>,
-    deadline: Duration,
+    current: Arc<Mutex<Option<(String, Duration, Instant)>>>,
 }
 
 impl Watchdog {
-    fn start(tally: Arc<Mutex<Tally>>, deadline: Duration) -> Self {
-        let current: Arc<Mutex<Option<(String, Instant)>>> = Arc::default();
+    fn start(tally: Arc<Mutex<Tally>>) -> Self {
+        let current: Arc<Mutex<Option<(String, Duration, Instant)>>> = Arc::default();
         let (watched, summary) = (Arc::clone(&current), Arc::clone(&tally));
         std::thread::Builder::new()
             .name("render watchdog".into())
@@ -413,9 +453,9 @@ impl Watchdog {
                         .lock()
                         .unwrap()
                         .as_ref()
-                        .filter(|(_, by)| Instant::now() > *by)
-                        .map(|(name, _)| name.clone());
-                    if let Some(name) = over {
+                        .filter(|(.., by)| Instant::now() > *by)
+                        .map(|(name, deadline, _)| (name.clone(), *deadline));
+                    if let Some((name, deadline)) = over {
                         let why = format!("still running after {deadline:?}");
                         t.add(&name, &Outcome::Failed(why));
                         t.finish();
@@ -426,15 +466,12 @@ impl Watchdog {
                 }
             })
             .expect("spawning the watchdog");
-        Self {
-            tally,
-            current,
-            deadline,
-        }
+        Self { tally, current }
     }
 
-    fn watch(&self, name: &str) {
-        *self.current.lock().unwrap() = Some((name.to_owned(), Instant::now() + self.deadline));
+    fn watch(&self, name: &str, deadline: Duration) {
+        let by = Instant::now() + deadline;
+        *self.current.lock().unwrap() = Some((name.to_owned(), deadline, by));
     }
 
     /// Counts the scene's outcome, which stops its clock.
@@ -442,6 +479,17 @@ impl Watchdog {
         let mut t = self.tally.lock().unwrap();
         *self.current.lock().unwrap() = None;
         t.add(name, outcome);
+    }
+
+    /// Stops the clock and prints the summary, under one lock so the summary is the only one.
+    fn end(&self) -> ExitCode {
+        let t = self.tally.lock().unwrap();
+        *self.current.lock().unwrap() = None;
+        if t.finish() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
     }
 }
 

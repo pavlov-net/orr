@@ -160,9 +160,9 @@ impl Scene {
             return Err("the header needs one oracle: karma or furnace".into());
         }
         if let Some(f) = h.furnace
-            && !(f.is_finite() && f > f64::from(f32::EPSILON))
+            && !(f > f64::from(f32::EPSILON) && f <= f64::from(f32::MAX))
         {
-            return Err(format!("furnace radiance {f} isn't a positive number"));
+            return Err(format!("furnace radiance {f} isn't a positive f32"));
         }
         for (name, r) in &h.regions {
             let [x0, y0, x1, y1] = r.rect;

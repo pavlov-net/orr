@@ -47,9 +47,10 @@ impl Reference {
             replicas.push(Image::read_exr(&path).map_err(broken)?);
         }
         let extent = scene.header.extent;
-        if replicas.len() < 2 {
+        // The mean's noise comes from two equal halves, the even replicas and the odd.
+        if replicas.len() < 2 || replicas.len() % 2 != 0 {
             return Err(broken(format!(
-                "{} has {} replicas; independent noise needs two at least",
+                "{} has {} replicas; its noise needs an even count, two at least",
                 dir.display(),
                 replicas.len()
             )));
