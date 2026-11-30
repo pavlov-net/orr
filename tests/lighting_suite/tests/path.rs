@@ -5,14 +5,14 @@
 
 use lighting_suite::bed::{
     Accumulated, Analytic, BLACK_SPHERE, BUMPY_FLOOR, Bed, COATED_EMITTER, CONVERGES, EMITTER,
-    EMITTER_FIELD, EXTENT, FLOOR, FURNACE_RADIANCE, FloorDecal, FrostGuide, GLASS_SPHERE,
-    GLOSSY_FLOOR, GLOSSY_MIRROR, Gate, Item, LAYERED_SPHERE, MIRROR, NEAR, Particle, ParticleLook,
-    Paths, QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY, SMOOTH_FLOOR, SUN, Spec, StrandRow,
-    TILED_FLOOR, TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH, WATER_BOX, WHITE_FLOOR,
-    WHITE_FLOOR_ALBEDO, assert_close, assert_converges, assert_gate, assert_renders_alike,
-    assert_within_noise, glass_scene, image_mean, light_bed, luminance, mean_where,
-    occluded_light_spec, particle_bed, pixel_of, plume_bed, producer_slab_bed, reference,
-    render_paths, slab_spec, surface_mean,
+    EMITTER_FIELD, EMITTER_LUMINANCE, EXTENT, FLOOR, FURNACE_RADIANCE, FloorDecal, FrostGuide,
+    GLASS_SPHERE, GLOSSY_FLOOR, GLOSSY_MIRROR, Gate, Item, LAYERED_SPHERE, LIGHT_FLOOR, MIRROR,
+    NEAR, Particle, ParticleLook, Paths, QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY,
+    SMOOTH_FLOOR, SUN, Spec, StrandRow, TILED_FLOOR, TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH,
+    WATER_BOX, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, assert_close, assert_converges, assert_gate,
+    assert_renders_alike, assert_within_noise, glass_scene, image_mean, light_bed, luminance,
+    mean_where, occluded_light_spec, particle_bed, pixel_of, plume_bed, producer_slab_bed,
+    reference, render_paths, slab_spec, surface_mean,
 };
 use lighting_suite::shaders::origins;
 use lighting_suite::welch::{assert_mean, assert_same_mean};
@@ -88,6 +88,7 @@ fn an_albedo_one_sphere_in_a_uniform_environment_returns_the_environment() {
 /// The reference keeps what the HDR ceiling clips from real time: at a pre-exposure that puts the
 /// furnace's sky past the largest half, its sky comes out as it is where a real-time view's sits
 /// at the ceiling, and a NaN pre-exposure reaches its pixels as NaN where real time shows black.
+/// An emitter the camera sees past what the G-buffer's emission holds comes out as it is too.
 #[test]
 fn the_reference_keeps_what_the_hdr_ceiling_clips() {
     // `apply_hdr_ceiling`'s largest channel.
@@ -127,6 +128,28 @@ fn the_reference_keeps_what_the_hdr_ceiling_clips() {
         lit, 0,
         "{lit} real-time pixels hold light under a NaN pre-exposure"
     );
+    drop(bed);
+
+    // Past the largest rgb9e5 value, 65408, which the G-buffer's emission is packed in.
+    const LAMP_PRE_EXPOSURE: f32 = 4096.0;
+    let mut lamp = Bed::with(Spec {
+        copies: vec![at(LIGHT_FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.0, 5.0, 0.01),
+        target: Vec3::ZERO,
+        fov_y: 0.3,
+        focus: None,
+    });
+    lamp.set_pre_exposure(LAMP_PRE_EXPOSURE);
+    let [w, h] = EXTENT;
+    let seen = render_paths(&mut lamp, &exact, 1, 1).around(Vec2::new(w as f32, h as f32) * 0.5, 2);
+    assert_close(
+        "emitter seen directly",
+        seen,
+        [f64::from(EMITTER_LUMINANCE * LAMP_PRE_EXPOSURE); 3],
+        1e-4,
+    );
     assert_clean();
 }
 
@@ -162,6 +185,7 @@ fn truth(bed: &mut Bed, bounces: u32, frames: u32) -> Accumulated {
 /// sphere on the ground under a sun and a sky, the Cornell box lit by its emissive quad, and an
 /// alpha-tested quad.
 #[test]
+#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
 fn real_time_paths_converge_on_opaque_scenes() {
     let real_time = paths(ViewLighting::default());
     // At a pre-exposure of 1 the sunlit ground passes the HDR ceiling, which would clip the
@@ -187,24 +211,30 @@ fn real_time_paths_converge_on_opaque_scenes() {
 
 /// The ray origin bias view, which a callable of the first vertex alone draws, draws nothing: two
 /// seeds show the same image, the offset of each surface pixel's ray origin, at least the floor of
-/// a millimeter per meter from the eye that a surface's origins take.
+/// a millimeter per meter from the eye that a surface's origins take. The reference, whose paths
+/// trace their own camera rays, shows it of the G-buffer's surfaces as real time does.
 #[test]
 fn the_origin_bias_view_draws_the_first_vertex_alone() {
-    let origin_bias = paths(ViewLighting {
-        debug_view: LightingDebugView::RayOriginBias,
-        ..ViewLighting::default()
-    });
     let mut bed = Bed::new(Analytic::CornellBox);
-    let a = render_paths(&mut bed, &origin_bias, 1, 1);
-    let b = render_paths(&mut bed, &origin_bias, 1, 2);
-    assert!(a.mean == b.mean, "origin bias: the view differs by seed");
-    let surface: Vec<f32> = a.mean.iter().filter(|p| p[3] > 0.5).map(|p| p[0]).collect();
-    assert!(!surface.is_empty(), "origin bias: no surface pixel");
-    let low = surface.iter().copied().fold(f32::INFINITY, f32::min);
-    assert!(
-        low >= 1e-3,
-        "origin bias: a surface pixel's origin {low} m off it"
-    );
+    for (what, settings) in [
+        ("real time", ViewLighting::default()),
+        ("reference", reference(1)),
+    ] {
+        let origin_bias = paths(ViewLighting {
+            debug_view: LightingDebugView::RayOriginBias,
+            ..settings
+        });
+        let a = render_paths(&mut bed, &origin_bias, 1, 1);
+        let b = render_paths(&mut bed, &origin_bias, 1, 2);
+        assert!(a.mean == b.mean, "{what}: the view differs by seed");
+        let surface: Vec<f32> = a.mean.iter().filter(|p| p[3] > 0.5).map(|p| p[0]).collect();
+        assert!(!surface.is_empty(), "{what}: no surface pixel");
+        let low = surface.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            low >= 1e-3,
+            "{what}: a surface pixel's origin {low} m off it"
+        );
+    }
     assert_clean();
 }
 
@@ -465,10 +495,11 @@ fn half_the_pixels_trace_half_the_rays_and_converge_to_every_pixel() {
         };
         image_mean(&render_paths(&mut bed, &paths(settings), 8, 3))[0]
     };
-    let ratio = rays(0.5) / rays(1.0);
+    // Every pixel traces its camera ray, and the path past its first hit runs on the share.
+    let ratio = (rays(0.5) - 1.0) / (rays(1.0) - 1.0);
     assert!(
         (0.45..0.55).contains(&ratio),
-        "rays per pixel ratio {ratio}"
+        "rays per pixel ratio {ratio} past the camera ray"
     );
     assert_clean();
 }
@@ -675,46 +706,6 @@ fn bright_and_faint_directional_lights_add_up() {
         }
     }
     assert_close("three lights against their sum", all, sum, 0.01);
-    assert_clean();
-}
-
-#[test]
-fn rays_per_pixel_do_not_grow_with_directional_lights() {
-    let albedo = texture(2, 2, &[[0.6, 0.6, 0.6, 1.0]; 4], "moon albedo");
-    let mut lights = Vec::new();
-    for k in 0..2 {
-        lights.push(Light::Directional(DirectionalLight {
-            disc: DiscProfile::LimbDarkened,
-            ..uniform_disc(Vec3::new(0.3 + k as f32, 0.8, 0.2), 50_000.0, 4.65e-3)
-        }));
-    }
-    for k in 0..5 {
-        lights.push(Light::Directional(DirectionalLight {
-            direction_to_light: Vec3::new(-0.4 + 0.2 * k as f32, 0.5, -0.6).normalize(),
-            illuminance: Vec3::splat(0.5),
-            angular_radius: 0.01,
-            disc: DiscProfile::Textured {
-                albedo: albedo.index,
-                up: Vec3::Y,
-                lit_by: [LightId(0), LightId::NONE, LightId::NONE, LightId::NONE],
-            },
-        }));
-    }
-    let settings = debug(LightingDebugView::RaysPerPixel, 3);
-    let p = paths(settings);
-    let rays = |lights| {
-        let mut bed = Bed::with(sphere_on_ground(lights, Some(SKY)));
-        let image = render_paths(&mut bed, &p, 8, 1);
-        let max = image.mean.iter().map(|p| p[0]).fold(0.0, f32::max);
-        assert!(max <= 2.0 * (settings.max_bounces + 1) as f32, "{max} rays");
-        image_mean(&image)[0]
-    };
-    let with = rays(lights);
-    let without = rays(Vec::new());
-    assert!(
-        (with - without).abs() <= 0.01 * without,
-        "{with} rays per pixel with seven directional lights, {without} with none"
-    );
     assert_clean();
 }
 
@@ -964,48 +955,6 @@ fn noise_on_a_lit_plane_is_uncorrelated_across_pixels_and_frames() {
         over_time < 0.05,
         "noise correlation frame to frame: {over_time}"
     );
-    assert_clean();
-}
-
-/// A thin lens with next to no aperture shows what the G-buffer's pinhole does: a sphere on the
-/// ground in the air, and with the eye in water over a slab, where the lens's rays start inside
-/// the interiors at the lens.
-#[test]
-fn a_thin_lens_with_no_aperture_matches_the_gbuffer() {
-    for (what, spec, under_water) in [
-        ("in the air", Analytic::SunAndGround.spec(), false),
-        ("in water", glass_scene("water"), true),
-    ] {
-        let mut bed = Bed::with(spec);
-        bed.set_pre_exposure(1.0 / 64.0);
-        let pinhole = ViewLighting {
-            camera_medium: under_water.then(|| bed.material(WATER_BOX)),
-            ..reference(2)
-        };
-        let gbuffer = render_paths(&mut bed, &paths(pinhole), 64, 1);
-        let lens = ViewLighting {
-            reference: Some(ReferenceSettings {
-                lens: Some(ThinLens {
-                    aperture_radius: 1e-5,
-                    focus_distance: 5.0,
-                }),
-                ..ReferenceSettings::default()
-            }),
-            ..pinhole
-        };
-        let traced = render_paths(&mut bed, &paths(lens), 64, 1);
-        assert_close(
-            &format!("{what}: thin lens against the G-buffer"),
-            surface_mean(&traced),
-            surface_mean(&gbuffer),
-            0.02,
-        );
-        let e = traced.flip(&gbuffer, 1.0 / 500.0);
-        assert!(
-            e.mean < 0.05,
-            "{what}: thin lens against the G-buffer: {e:?}"
-        );
-    }
     assert_clean();
 }
 

@@ -40,9 +40,9 @@ use crate::shaders::types::{
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
     MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FROST, MAY_FROXELS, MAY_FUZZ,
-    MAY_INTERIORS, MAY_LAYERS, MAY_LENS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES,
-    MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED,
-    MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds,
+    MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON,
+    MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE,
+    MAY_VIEW, MAY_WALK, may_manifolds,
 };
 use crate::subsurface::{SSS_STEPS, SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -94,7 +94,8 @@ pub struct ViewLighting {
     pub guides: GuideSettings,
     pub debug_view: LightingDebugView,
     /// Accumulation reference instead of the real-time path. Its view's radiance target is at
-    /// [`LightingView::radiance_format`]`(true)`.
+    /// [`LightingView::radiance_format`]`(true)`. Its paths trace its camera rays themselves, so
+    /// it takes no [`Self::traced_primary`].
     pub reference: Option<ReferenceSettings>,
     /// The sample set the view's draws come from: renders that differ only in their seed show
     /// independent noise of the same image, but for the scene's light tiles and other draws its
@@ -117,16 +118,42 @@ pub struct ViewLighting {
     /// alone, and the hits see the scene's ray tracing geometry and not its drawn entries. The
     /// local light samplers run before the paths, so they take the surfaces the last frame's
     /// camera rays met, as far as the camera's motion finds them again, and bound no normals.
+    /// The reference traces its own camera rays and does not take it.
     pub traced_primary: bool,
 }
 
 impl ViewLighting {
-    /// Whether the reference traces its camera rays through a lens, each from its own point of
-    /// its pixel: a lens with no aperture is the pinhole the G-buffer was rastered through.
+    /// Whether the reference's camera rays each draw their own point of their pixel, through a
+    /// [`ThinLens`] with an aperture. A pinhole's pass through the point the raster's jitter
+    /// samples, from the near plane, as the G-buffer's do.
     pub fn traces_lens(&self) -> bool {
         self.reference
             .and_then(|r| r.lens)
             .is_some_and(|l| l.aperture_radius > 0.0)
+    }
+
+    /// An error where the reference also asks for [`Self::traced_primary`], or its lens's focus
+    /// distance is not finite and above 0 or its aperture radius not finite and at least 0.
+    pub fn check_reference(&self) -> Result<(), Error> {
+        let Some(reference) = self.reference else {
+            return Ok(());
+        };
+        if self.traced_primary {
+            return Err(Error::Settings(
+                "the reference traces its own camera rays and takes no traced_primary",
+            ));
+        }
+        if reference.lens.is_some_and(|l| {
+            !l.focus_distance.is_finite()
+                || l.focus_distance <= 0.0
+                || !l.aperture_radius.is_finite()
+                || l.aperture_radius < 0.0
+        }) {
+            return Err(Error::Settings(
+                "a thin lens takes a finite focus_distance above 0 and a finite aperture_radius of at least 0",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -287,8 +314,9 @@ pub enum GuideKind {
 
 /// The accumulation reference: no world cache, no Russian roulette before 64 bounces, a walk
 /// at every subsurface vertex of up to the most steps, light leaving a dense interior by its
-/// way out's ray alone, and optionally a thin lens traced from the eye for depth-of-field
-/// references. Its paths fly through the linked medium and scatter in it as often as it
+/// way out's ray alone, and camera rays traced through a pinhole, or a thin lens for
+/// depth-of-field references, in place of the G-buffer's first vertex, whose surface and
+/// emission the raster packs. Its paths fly through the linked medium and scatter in it as often as it
 /// scatters them, to each ray's hit or, where a ray escapes, to the scene's `near_range`, and
 /// take the environment by their rays alone, at its exact radiance
 /// (`IEnvironment::reference_radiance`), which an atmosphere draws by path tracing its own
@@ -297,6 +325,7 @@ pub enum GuideKind {
 /// within a radius that shrinks every frame as progressive photon mapping's.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ReferenceSettings {
+    /// The lens the camera rays are traced through; `None` is a pinhole.
     pub lens: Option<ThinLens>,
     /// Photons each frame, at most [`crate::MAX_PHOTONS`]; 0 leaves caustics to BSDF rays, as
     /// does a scene whose [`crate::CausticSettings::photons`] is 0, since its scene pass weighs
@@ -318,14 +347,22 @@ impl Default for ReferenceSettings {
 
 /// A thin lens at the eye. Each frame traces every pixel's first ray from a point of the
 /// aperture disc through a jittered point of the pixel on the focal plane, which stays
-/// fixed, instead of reading the G-buffer.
+/// fixed. An aperture of 0 is a pinhole, whose rays start at the near plane and pass through
+/// the point of the pixel the raster's jitter samples.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ThinLens {
     /// m.
     pub aperture_radius: f32,
-    /// m along the view axis.
+    /// m along the view axis, above 0.
     pub focus_distance: f32,
 }
+
+/// The lens of a reference with no [`ThinLens`]: a pinhole, whose rays pass any focal plane in
+/// front of the eye alike.
+const PINHOLE: ThinLens = ThinLens {
+    aperture_radius: 0.0,
+    focus_distance: 1.0,
+};
 
 /// Largest [`ViewLighting::local_light_share`]: the scene's selection keeps a share, so every
 /// light stays reachable.
@@ -832,9 +869,7 @@ impl LightingView {
 
     /// The radiance's format: RGBA16F, which the HDR ceiling keeps every value under, or for
     /// the accumulation reference RGBA32F, whose paths write their samples without the ceiling,
-    /// so a sample above it, an infinite one and a NaN reach the image as they are. A pinhole
-    /// reference's first vertex still takes its emission from the G-buffer, which holds it
-    /// under the ceiling.
+    /// so a sample above it, an infinite one and a NaN reach the image as they are.
     pub fn radiance_format(reference: bool) -> Format {
         if reference {
             Format::Rgba32Float
@@ -1486,7 +1521,6 @@ fn root_may(root: &PathRoot) -> u64 {
         | bit(root.mode != 0 || flag(DIELECTRIC_DEBUG_LAYER), MAY_DEBUG)
         | bit(flag(DIELECTRIC_REFERENCE), MAY_REFERENCE)
         | bit(flag(DIELECTRIC_FROST), MAY_FROST)
-        | bit(root.aperture_radius > 0.0, MAY_LENS)
         | bit(root.local != GpuPtr::NULL, MAY_LOCAL)
         | bit(root.light_flags & LIGHT_TRACED_PRIMARY != 0, MAY_TRACED)
         | bit(root.froxels != GpuPtr::NULL, MAY_FROXELS)
@@ -1571,7 +1605,6 @@ fn support_may(
         | MAY_WALK
         | MAY_DISPERSION
         | MAY_INTERIORS
-        | MAY_LENS
         | MAY_FROXELS
         | MAY_DEBUG
         | MAY_REFERENCE
@@ -1579,13 +1612,11 @@ fn support_may(
         | MAY_LOCAL
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
-    let lens = lighting.traces_lens();
     let froxels = !reference && fogged(linked_medium, features, lighting);
     // The scene decides the whole high word.
     (u64::from(u32::MAX) & !DECIDED)
         | scene_may(features)
         | state_may(features, lighting)
-        | bit(lens, MAY_LENS)
         | bit(froxels, MAY_FROXELS)
         | bit(path_debug(lighting.debug_view), MAY_DEBUG)
         | bit(reference, MAY_REFERENCE)
@@ -1597,15 +1628,15 @@ fn support_may(
 /// Which masked support kernels a frame of a scene that may hold `features` runs under
 /// `lighting`, with [`ViewPass::particle_lighting`] as `particle_lighting`: what a view asks for
 /// ahead and what its frame's records take. The layer guides run where a tile can be listed:
-/// the scene may hold a layer, or the view names the eye's interior or traces a lens, which list
-/// every tile.
+/// the scene may hold a layer, or the view names the eye's interior or is the reference, which
+/// list every tile.
 fn support_runs(
     masked: &MaskedSupport,
     features: SceneFeatures,
     particle_lighting: bool,
     lighting: &ViewLighting,
 ) -> Runs {
-    let lens = lighting.traces_lens();
+    let reference = lighting.reference.is_some();
     let readers = readers(
         masked.linked_medium(),
         features,
@@ -1615,7 +1646,7 @@ fn support_runs(
     Runs {
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
-            || lens,
+            || reference,
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
     }
@@ -1653,12 +1684,10 @@ fn predict(
     }
     let features = needs.features;
     let reference = lighting.reference.is_some();
-    let lens = lighting.traces_lens();
     let froxels = !reference && fogged(linked_medium, features, lighting);
     let state = state_may(features, lighting);
     let shared = scene_may(features)
         | bit(gathers_caustics(scene, features, lighting), MAY_CAUSTICS)
-        | bit(lens, MAY_LENS)
         | bit(froxels, MAY_FROXELS)
         | bit(linked_medium, MAY_MEDIUM);
     let layer = lighting.debug_view == LightingDebugView::DielectricLayer;
@@ -2141,7 +2170,7 @@ impl LightingKernels {
     /// scene's first view in a frame traces one update path per `update_block`^2 pixels, its
     /// later views one per four times as many. The reference
     /// traces none, never reads the cache, builds no local samplers and adds nothing to the
-    /// scene's light feedback; its thin lens rays go through the same paths. With
+    /// scene's light feedback; it traces its camera rays through its lens in the same paths. With
     /// [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer, made
     /// at the first such call; without it the layer is freed. [`ViewPass::overlay_front`] clears
     /// the view's front layer the same way, and pixels whose dominant layer lies behind their
@@ -2151,7 +2180,8 @@ impl LightingKernels {
     /// frame's paths run through.
     ///
     /// An error where `lighting` asks for more bounces than a path counts, which is
-    /// [`MAX_BOUNCES`].
+    /// [`MAX_BOUNCES`], fails [`ViewLighting::check_reference`], or asks for a reference with
+    /// [`ViewPass::frosted_glass`].
     #[allow(clippy::too_many_arguments)]
     pub fn record_paths(
         &self,
@@ -2172,8 +2202,14 @@ impl LightingKernels {
                 "the view's radiance target is not at the radiance format of its settings",
             ));
         }
+        lighting.check_reference()?;
+        if reference && pass.frosted_glass {
+            return Err(Error::Settings(
+                "the reference traces rough glass itself and takes no frosted-glass pass",
+            ));
+        }
         let (roulette_depth, lens) = match lighting.reference {
-            Some(r) => (REFERENCE_ROULETTE_DEPTH, r.lens),
+            Some(r) => (REFERENCE_ROULETTE_DEPTH, Some(r.lens.unwrap_or(PINHOLE))),
             None => (ROULETTE_DEPTH, None),
         };
         let mode = path_mode(lighting);
@@ -2642,7 +2678,7 @@ impl LightingKernels {
         };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let mut tile_flags = 0;
-        if lighting.camera_medium.is_some() || lighting.traces_lens() {
+        if lighting.camera_medium.is_some() || lighting.reference.is_some() {
             tile_flags |= LAYER_TILES_EVERYWHERE;
         }
         let tiles_root = view.layer_tile_roots.write(

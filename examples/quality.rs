@@ -14,7 +14,7 @@ use std::time::Duration;
 use orr::orr_gpu::QueueKind;
 use orr::{
     FrameDesc, Lens, Light, LightId, LitView, Projection, Reconstruction, ReferenceSettings,
-    Renderer, RendererDesc, ScreenshotRequest, TextureFilter, ThinLens, ViewHistoryId, ViewHooks,
+    Renderer, RendererDesc, ScreenshotRequest, TextureFilter, ViewHistoryId, ViewHooks,
     ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_examples::linked::KERNELS;
@@ -134,13 +134,7 @@ impl Bench {
             ..ViewOutput::default()
         };
         let lighting = ViewLighting {
-            reference: shot.reference.then(|| ReferenceSettings {
-                lens: Some(ThinLens {
-                    aperture_radius: 1e-4,
-                    focus_distance: eye.distance(TARGET),
-                }),
-                ..ReferenceSettings::default()
-            }),
+            reference: shot.reference.then(ReferenceSettings::default),
             ..ViewLighting::default()
         };
         let view = LitView {

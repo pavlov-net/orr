@@ -941,7 +941,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A photon's first vertex is the caster it starts on, which its first ray reaches as the
     // camera's does a camera ray's vertex.
     bool photon = from_photon(r);
-    bool first = FIRST == 1 || (FIRST == 2 && (may_any(MAY_TRACED | MAY_LAYERS | MAY_LENS | MAY_BACKGROUND) || photon) && (flags & HOT_CAMERA) != 0);
+    bool first = FIRST == 1 || (FIRST == 2 && (may_any(MAY_TRACED | MAY_LAYERS | MAY_REFERENCE | MAY_BACKGROUND) || photon) && (flags & HOT_CAMERA) != 0);
     // Whether light along the ray counts, as the vertex it left had it.
     bool along = (flags & HOT_COUNTED) != 0;
     bool was_diffuse = (flags & HOT_DIFFUSE) != 0;
@@ -957,7 +957,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // G-buffer's surface does, and so does a thin lens's at an opaque surface outside every
     // interior. One that looks for layers in front of the G-buffer's surface runs on the share its
     // raygen gave it.
-    bool lens = may_any(MAY_LENS | MAY_BACKGROUND) && !LAYER && (thin_lens(r) || from_background(r)) && (flags & HOT_INTERIOR) == 0;
+    bool lens = may_any(MAY_REFERENCE | MAY_BACKGROUND) && !LAYER && (thin_lens(r) || from_background(r)) && (flags & HOT_INTERIOR) == 0;
     if (FIRST == 2 && first && (traces_primary(r) || lens))
     {
         if (!runs_path(r, pixel))
@@ -1187,7 +1187,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool estimates = count_nee && counted && candidates > 0 && u_run < run && !split;
     // The path's first scattering vertex draws with its pixel's local sampler: on the G-buffer's
     // surface, or in a hit's stage where a camera ray may reach it.
-    bool local = may(MAY_LOCAL) && scattered == 0 && (FIRST == 1 || may_any(MAY_LAYERS | MAY_TRACED | MAY_LENS | MAY_BACKGROUND));
+    bool local = may(MAY_LOCAL) && scattered == 0 && (FIRST == 1 || may_any(MAY_LAYERS | MAY_TRACED | MAY_REFERENCE | MAY_BACKGROUND));
     float3 unused;
     LightPick k = pick_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, local, evaluates, wi, scatter_f, scatter_pdf, scatter_diffuse, rng, false, float3(0.0), unused);
     // At a chain vertex what a light but the environment gives outside its diffuse lobes is the
@@ -3582,7 +3582,8 @@ uint4 face_step(PathRoot r, uint slot, SurfaceHit sh, SurfaceChange change)
 }
 
 // Writes into the record of `slot`'s view path that its first vertex is a layer `distance` m from
-// the eye.
+// the eye, and for a lens's camera ray, which the layer guides did not trace, that the pixel's
+// camera segment ends there.
 void first_layer(PathRoot r, uint slot, float distance)
 {
     if (!from_view(r))
@@ -3591,6 +3592,11 @@ void first_layer(PathRoot r, uint slot, float distance)
     StoredViewLights lights = reinterpret<StoredViewLights>(load_coherent(record));
     lights.first_distance = distance;
     store_coherent(record, reinterpret<uint4>(lights));
+    if (thin_lens(r))
+    {
+        uint2 pixel = item_pixel(r, r.slice_base + slot);
+        r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].medium_end = distance;
+    }
 }
 
 // The first vertex of `slot`'s path, on the G-buffer's surface of its pixel: the raster's

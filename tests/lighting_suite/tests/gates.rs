@@ -12,7 +12,7 @@ use lighting_suite::{assert_clean, texture, upload};
 use orr_gpu::KernelSet;
 use orr_lighting::path_may::{
     MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COVERAGE, MAY_DEBUG, MAY_DIRECTIONAL,
-    MAY_DISPERSION, MAY_EMISSIVE, MAY_FROST, MAY_INTERIORS, MAY_LAYERS, MAY_LENS, MAY_LOCAL_LIGHTS,
+    MAY_DISPERSION, MAY_EMISSIVE, MAY_FROST, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL_LIGHTS,
     MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SUBSURFACE,
     MAY_UPDATE, MAY_VIEW, MAY_WALK,
 };
@@ -212,7 +212,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "lens in water",
-            &[view | u64::from(MAY_LENS | MAY_REFERENCE | MAY_INTERIORS)],
+            &[view | u64::from(MAY_REFERENCE | MAY_INTERIORS)],
             || Bed::with(glass_scene("water")),
             in_water,
             thin_lens,
