@@ -62,6 +62,13 @@ mod ffi {
         pub(crate) fn orr_owen_sobol4(index: u32, seed: u32, out: *mut f32);
         pub(crate) fn orr_sampler_next2(px: u32, py: u32, frame: u32, count: u32, out: *mut f32);
 
+        pub(crate) fn orr_facet_change(
+            n: *const f32,
+            slope: *const f32,
+            dn: *const f32,
+            dslope: *const f32,
+            out: *mut f32,
+        );
         pub(crate) fn orr_sample_cosine_hemisphere(u0: f32, u1: f32, out: *mut f32);
         pub(crate) fn orr_cosine_hemisphere_pdf(cos_theta: f32) -> f32;
         pub(crate) fn orr_sample_uniform_hemisphere(u0: f32, u1: f32, out: *mut f32);
@@ -287,6 +294,16 @@ pub fn sampler_next2(pixel: [u32; 2], frame: u32, count: usize) -> Vec<[f32; 2]>
         out.as_mut_ptr().cast()
     ));
     out
+}
+
+pub fn facet_change(n: V3, slope: [f32; 2], dn: V3, dslope: [f32; 2]) -> V3 {
+    out!(V3, |o| ffi::orr_facet_change(
+        n.as_ptr(),
+        slope.as_ptr(),
+        dn.as_ptr(),
+        dslope.as_ptr(),
+        o.as_mut_ptr()
+    ))
 }
 
 pub fn sample_cosine_hemisphere(u: [f32; 2]) -> V3 {

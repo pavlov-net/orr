@@ -1,8 +1,36 @@
-use orr_math::Vec3;
+use orr_math::{DVec3, Vec3};
 use shader_math::stats::{Rng, SphereGrid, chi_square_p};
 use shader_math::*;
 
 const SAMPLES: usize = 1_000_000;
+
+#[test]
+fn facet_derivative_stays_on_its_side_of_the_basis_switch() {
+    let x = 0.8999_f64;
+    let y = (1.0 - x * x).sqrt();
+    let n = DVec3::new(x, y, 0.0);
+    let dn = DVec3::new(y, -x, 0.0);
+    let (u, v) = (0.21, -0.14);
+    let (du, dv) = (0.15, -0.1);
+    // In the XY plane below the switch, the facet basis is Z and dn; dn turns toward -n.
+    let raw = n - u * DVec3::Z - v * dn;
+    let d_raw = (1.0 - dv) * dn - du * DVec3::Z + v * n;
+    let m = raw.normalize();
+    let expected = (d_raw - m * m.dot(d_raw)) / raw.length();
+    let actual = DVec3::from_array(
+        facet_change(
+            n.as_vec3().to_array(),
+            [u as f32, v as f32],
+            dn.as_vec3().to_array(),
+            [du as f32, dv as f32],
+        )
+        .map(f64::from),
+    );
+    assert!(
+        actual.distance(expected) < 1e-6,
+        "{actual:?} vs {expected:?}"
+    );
+}
 
 /// Checks a direction sampler against its density over the sphere: the density integrates
 /// to `mass` (1, or less when samples can fall where it is not defined), and the histogram
