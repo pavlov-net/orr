@@ -2518,7 +2518,7 @@ dependencies = [
 [[package]]
 name = "lye"
 version = "0.1.0+1.4.368"
-source = "git+https://tangled.org/lye-rs.tngl.sh/lye?rev=e36e5ad2ee2bb9aff2ee5a598dd90c2d21b114f6#e36e5ad2ee2bb9aff2ee5a598dd90c2d21b114f6"
+source = "git+https://tangled.org/lye-rs.tngl.sh/lye?rev=1ba9a490c8d69f5075724d17d8edac7726cf5979#1ba9a490c8d69f5075724d17d8edac7726cf5979"
 dependencies = [
  "libloading 0.8.9",
 ]

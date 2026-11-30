@@ -948,14 +948,11 @@ fn create_instance(
     };
     let on = [vk::TRUE];
     let settings = FULL_VALIDATION.map(|name| {
-        let mut setting = vk::LayerSettingEXT::default()
+        vk::LayerSettingEXT::default()
             .layer_name(VALIDATION_LAYER)
             .setting_name(name)
-            .ty(vk::LayerSettingTypeEXT::BOOL32);
-        // lye's `values` setter takes bytes and counts them, but the count is in values of `ty`.
-        setting.value_count = on.len() as u32;
-        setting.p_values = on.as_ptr().cast();
-        setting
+            .ty(vk::LayerSettingTypeEXT::BOOL32)
+            .values(&on)
     });
     let mut layer_settings = vk::LayerSettingsCreateInfoEXT::default().settings(&settings);
     let name = CString::new(desc.name).unwrap_or_default();

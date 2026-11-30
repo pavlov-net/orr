@@ -305,7 +305,7 @@ impl LowLatency {
             let Some(raw) = locked.latency_raw() else {
                 return;
             };
-            let mut info = marker_info(&mut reports);
+            let mut info = vk::GetLatencyMarkerInfoNV::default().timings(&mut reports);
             // SAFETY: the swapchain is live, the lock is held and `reports` has room for
             // `timing_count` entries.
             unsafe { self.lock.latency_fn().get_latency_timings(raw, &mut info) };
@@ -329,20 +329,6 @@ impl LowLatency {
             gpu_render_end: r.gpu_render_end_time_us,
         }));
         out[start..].sort_by_key(|t| t.frame_id);
-    }
-}
-
-// lye's `timings` setter gives the elements the slice borrow's own lifetime, which keeps the
-// array borrowed after the call; a separate element lifetime keeps the results readable.
-fn marker_info<'a>(
-    timings: &'a mut [vk::LatencyTimingsFrameReportNV<'_>],
-) -> vk::GetLatencyMarkerInfoNV<'a> {
-    vk::GetLatencyMarkerInfoNV {
-        timing_count: timings.len() as u32,
-        p_timings: timings
-            .as_mut_ptr()
-            .cast::<vk::LatencyTimingsFrameReportNV<'a>>(),
-        ..Default::default()
     }
 }
 
