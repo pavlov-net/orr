@@ -48,7 +48,7 @@ pub fn scenes(complete: bool, files: Files) -> Result<Option<Loaded>, String> {
     };
     let playlist = pin.fetch()?;
     let root = pin.tree(&playlist, |path| {
-        files == Files::All || path.ends_with(".usda")
+        files == Files::All || (path.starts_with("scenes/") && path.ends_with(".usda"))
     })?;
     scenes_in(&root).map(Some)
 }

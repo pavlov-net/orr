@@ -48,7 +48,7 @@ pub struct Header {
 /// What a scene's reference mode is judged against.
 #[derive(Clone, Copy, Debug)]
 pub enum Oracle {
-    /// The Karma renders in `<name>.ref/`.
+    /// The Karma renders in [`Scene::references`].
     Karma,
     /// The radiance every pixel reads, in cd/m2.
     Furnace(f64),
@@ -194,6 +194,8 @@ pub struct Scene {
     pub path: String,
     /// The stage.
     pub file: PathBuf,
+    /// The directory of its Karma renders: its path under `build/karma/`, with `.ref`.
+    pub references: PathBuf,
     pub header: Header,
 }
 
@@ -201,11 +203,6 @@ impl Scene {
     /// The test name: the scene's id and path, so a filter can name either.
     pub fn name(&self) -> String {
         format!("{} {}", self.header.id, self.path)
-    }
-
-    /// The directory of the scene's reference renders: `<name>.ref` beside the stage.
-    pub fn reference_dir(&self) -> PathBuf {
-        self.file.with_extension("ref")
     }
 
     pub fn quick(&self) -> bool {
@@ -223,7 +220,7 @@ impl Scene {
     }
 
     /// The scene at `file`, `path` under `scenes/`; `None` when its header has no `orr`.
-    fn load(path: String, file: PathBuf) -> Result<Option<Self>, String> {
+    fn load(path: String, file: PathBuf, references: PathBuf) -> Result<Option<Self>, String> {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
         let layer = openusd::sdf::Layer::open(file.to_string_lossy()).map_err(|e| fail(&e))?;
         let data = layer
@@ -238,7 +235,12 @@ impl Scene {
             return Ok(None);
         };
         let header: Header = serde_json::from_value(orr.clone()).map_err(|e| fail(&e))?;
-        Ok(Some(Self { path, file, header }))
+        Ok(Some(Self {
+            path,
+            file,
+            references,
+            header,
+        }))
     }
 }
 
@@ -263,10 +265,7 @@ pub fn scenes_in(root: &Path) -> Result<Loaded, String> {
         for entry in entries {
             let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
             if path.is_dir() {
-                // A scene's references are no scenes.
-                if path.extension().is_none_or(|e| e != "ref") {
-                    dirs.push(path);
-                }
+                dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "usda") {
                 files.push(path);
             }
@@ -275,15 +274,18 @@ pub fn scenes_in(root: &Path) -> Result<Loaded, String> {
     files.sort();
     let (mut scenes, mut broken) = (Vec::new(), Vec::new());
     for file in files {
-        let path = file
+        let relative = file.strip_prefix(&base).expect("found under the base");
+        let path = relative
             .with_extension("")
-            .strip_prefix(&base)
-            .expect("found under the base")
             .components()
             .map(|c| c.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        match Scene::load(path.clone(), file) {
+        let references = root
+            .join("build")
+            .join("karma")
+            .join(relative.with_extension("ref"));
+        match Scene::load(path.clone(), file, references) {
             Ok(Some(s)) => scenes.push(s),
             Ok(None) => {}
             Err(error) => broken.push(Broken { path, error }),

@@ -403,7 +403,8 @@ fn karma(scene: &Scene, regions: &[Region]) -> Result<(Image, Option<Noise>), Ve
         Ok(r) => r,
         // A checkout may not have rendered its references yet; a release must have.
         Err(Missing::Absent) if local() => {
-            return Err(Verdict::NotAssessed("no reference renders".into()));
+            let why = format!("no reference renders in {}", scene.references.display());
+            return Err(Verdict::NotAssessed(why));
         }
         Err(Missing::Absent) => {
             return Err(Verdict::Fail("the release has no reference renders".into()));

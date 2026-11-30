@@ -11,9 +11,8 @@
 //!
 //! # quick.toml, an asset of that release
 //! [files]
-//! "scenes/lights/rect.toml" = "<sha256>"
 //! "scenes/lights/rect.usda" = "<sha256>"
-//! "scenes/lights/rect.ref/0.exr" = "<sha256>"
+//! "build/karma/lights/rect.ref/0.exr" = "<sha256>"
 //! ```
 //!
 //! Every asset of a release is named by its sha256. Files download on demand into

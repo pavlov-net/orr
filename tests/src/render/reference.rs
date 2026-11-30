@@ -1,4 +1,4 @@
-//! A scene's oracle renders: the replicas and sidecar in `<name>.ref/` beside its stage.
+//! A scene's oracle renders: the replicas and sidecar in its [`Scene::references`].
 
 use std::collections::BTreeSet;
 
@@ -22,7 +22,7 @@ pub struct Reference {
 
 /// Why a scene's reference can't be used.
 pub enum Missing {
-    /// It has no `.ref` directory.
+    /// It has no reference directory.
     Absent,
     /// It is there but broken.
     Broken(String),
@@ -30,7 +30,7 @@ pub enum Missing {
 
 impl Reference {
     pub fn load(scene: &Scene) -> Result<Self, Missing> {
-        let dir = scene.reference_dir();
+        let dir = &scene.references;
         if !dir.is_dir() {
             return Err(Missing::Absent);
         }
@@ -72,7 +72,7 @@ impl Reference {
         for (i, r) in replicas.iter().enumerate() {
             if r.size != extent {
                 return Err(broken(format!(
-                    "replica {i} is {:?}, the manifest's extent {extent:?}",
+                    "replica {i} is {:?}, the header's extent {extent:?}",
                     r.size
                 )));
             }
