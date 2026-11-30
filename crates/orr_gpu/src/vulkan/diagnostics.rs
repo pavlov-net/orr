@@ -394,29 +394,18 @@ impl Shared {
         };
         match fns {
             FaultFns::Khr(f) => {
-                let get = f.fp().get_device_fault_reports;
-                let mut count = 0u32;
                 // SAFETY: a count query on a lost device.
-                let _ = unsafe {
-                    get(
-                        self.device.handle(),
-                        FAULT_TIMEOUT_NS,
-                        &raw mut count,
-                        std::ptr::null_mut(),
-                    )
-                };
-                let mut infos = vec![vk::DeviceFaultInfoKHR::default(); count as usize];
+                let count =
+                    unsafe { f.get_device_fault_reports_len(FAULT_TIMEOUT_NS) }.unwrap_or(0);
+                let mut infos = vec![vk::DeviceFaultInfoKHR::default(); count];
                 if count > 0 {
                     // SAFETY: room for `count` reports.
-                    let _ = unsafe {
-                        get(
-                            self.device.handle(),
-                            FAULT_TIMEOUT_NS,
-                            &raw mut count,
-                            infos.as_mut_ptr(),
-                        )
-                    };
-                    infos.truncate(count as usize);
+                    let r = unsafe { f.get_device_fault_reports(FAULT_TIMEOUT_NS, &mut infos) };
+                    if let Err(e) = r
+                        && e != vk::Result::INCOMPLETE
+                    {
+                        infos.clear();
+                    }
                 }
                 let faults = infos
                     .iter()
