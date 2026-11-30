@@ -151,10 +151,11 @@ fn main() -> ExitCode {
         };
         let messages = gpu.validation_messages() - validation;
         if messages > 0 {
-            outcome = Outcome::Failed(format!("{messages} validation messages (see the log)"));
+            let why = format!("{messages} validation messages (see the log)");
+            outcome = failing(outcome, why);
         }
         if gpu.is_lost() {
-            outcome = Outcome::Failed("the device was lost".into());
+            outcome = failing(outcome, "the device was lost".into());
         }
         if let Ok(r) = &rendered {
             let ms = |m: usize| r.modes[m].as_ref().map(|m| m.ms_per_frame);
@@ -392,10 +393,9 @@ fn judge_scene(scene: &Scene, rendered: &Rendered, out: &Path) -> Outcome {
         "reference": mode(Some(reference_runs), reference_thresholds, reference_measured, reference_verdict),
         "real_time": mode(real_time_runs.as_ref(), real_time_thresholds, real_time_measured, real_time_verdict),
     });
-    match (write_json(&dir.join("record.json"), &record), outcome) {
-        (Ok(()), outcome) => outcome,
-        (Err(e), Outcome::Failed(why)) => Outcome::Failed(format!("{why}\n    {e}")),
-        (Err(e), _) => Outcome::Failed(e),
+    match write_json(&dir.join("record.json"), &record) {
+        Ok(()) => outcome,
+        Err(e) => failing(outcome, e),
     }
 }
 
@@ -407,36 +407,41 @@ fn thresholds(defaults: Thresholds, header: Option<&Override>) -> Thresholds {
 /// One outcome from the modes' verdicts: failed if any failed, with every reason, else not
 /// assessed if any was.
 fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
-    let said = |pick: fn(&Verdict) -> Option<&String>| {
-        verdicts
-            .iter()
-            .filter_map(|(mode, v)| pick(v).map(|why| format!("{mode}: {why}")))
-            .collect::<Vec<_>>()
-    };
-    let failed = said(|v| match v {
-        Verdict::Fail(why) => Some(why),
-        _ => None,
-    });
-    let unassessed = said(|v| match v {
-        Verdict::NotAssessed(why) => Some(why),
-        _ => None,
-    });
-    // One line a mode, under the test's, as the tally indents a reason.
-    if !failed.is_empty() {
-        let unassessed = unassessed
-            .iter()
-            .map(|u| u.replacen(": ", ": not assessed, ", 1));
-        Outcome::Failed(
-            failed
-                .into_iter()
-                .chain(unassessed)
-                .collect::<Vec<_>>()
-                .join("\n    "),
-        )
-    } else if !unassessed.is_empty() {
-        Outcome::Ignored(unassessed.join("\n    "))
-    } else {
-        Outcome::Ok
+    let mut failed = Vec::new();
+    let mut unassessed = Vec::new();
+    for (mode, v) in verdicts {
+        match v {
+            Verdict::Fail(why) => failed.push(format!("{mode}: {why}")),
+            Verdict::NotAssessed(why) => unassessed.push((*mode, why)),
+            Verdict::Pass => {}
+        }
+    }
+    if failed.is_empty() {
+        if unassessed.is_empty() {
+            return Outcome::Ok;
+        }
+        let unassessed = unassessed.iter().map(|(m, why)| format!("{m}: {why}"));
+        return Outcome::Ignored(listed(unassessed));
+    }
+    let unassessed = unassessed
+        .iter()
+        .map(|(m, why)| format!("{m}: not assessed, {why}"));
+    Outcome::Failed(listed(failed.into_iter().chain(unassessed)))
+}
+
+/// Reasons one to a line under the test's, as the tally indents a reason.
+fn listed(reasons: impl Iterator<Item = String>) -> String {
+    reasons.collect::<Vec<_>>().join("\n    ")
+}
+
+/// `outcome` with `failure` added: a failure beside its other reasons.
+fn failing(outcome: Outcome, failure: String) -> Outcome {
+    match outcome {
+        Outcome::Failed(why) => Outcome::Failed(listed([why, failure].into_iter())),
+        Outcome::Ignored(why) => Outcome::Failed(listed(
+            [failure, format!("not assessed, {why}")].into_iter(),
+        )),
+        Outcome::Ok => Outcome::Failed(failure),
     }
 }
 
