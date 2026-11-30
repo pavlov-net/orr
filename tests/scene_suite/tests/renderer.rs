@@ -1,7 +1,8 @@
 //! The frame through `orr::Renderer`: frames with no scene and no view, a scene frame with
 //! a view, a consumer pipeline that hot reload replaces, views whose transient targets share
 //! memory, the glare a view's lens asks for, exposure and ray reconstruction's resets across a
-//! camera cut, views while the path kernels compile, and the path mask a view asks for.
+//! camera cut, views while the path kernels compile, the path mask a view asks for, the
+//! independence of a view's seeds, and the box filter its jitter gives a converged reference.
 
 use std::assert_matches;
 use std::cell::Cell;
@@ -20,9 +21,9 @@ use orr::{
     ArenaReport, AutoExposure, DirectionalLight, DiscProfile, Exposure, FrameDesc, FrameTime,
     Glare, GlareMethod, GroupWriter, HookPass, InstanceFlags, InstancePageRef, InstancesDesc, Lens,
     Light, LightId, LitView, LoadState, MountId, OutputDebug, PackSource, PageId, PipelineId,
-    PostQuality, Projection, ReloadReport, Renderer, RendererDesc, SceneDesc, SceneId,
-    TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks, ViewLighting,
-    ViewOutput, ViewTarget,
+    PostQuality, Projection, ReferenceSettings, ReloadReport, Renderer, RendererDesc, SceneDesc,
+    SceneId, TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks,
+    ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, Manifest, MeshInput, MeshSettings, Placement,
@@ -93,6 +94,8 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             camera_cut: false,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
         last = Some(f.end().unwrap());
@@ -365,6 +368,13 @@ fn floor_and_box_of(material: Material) -> Arc<[u8]> {
 const LAMP_EV100: f32 = 14.0;
 /// Past the display's white, so glare spreads most of it; the headless image clips it at 1.
 const LAMP_EXPOSED: f32 = 8.0;
+
+/// How far [`view_of`]'s eye sees [`lamp`] from for its near face to span 8 of 240 pixels with its
+/// edges on pixel edges, where no sample of the view's jitter falls on an edge.
+fn lamp_eye_distance() -> f64 {
+    // Half the face over half its pixels, at a focal length of 120 pixels over tan(fov_y / 2).
+    0.5 + 0.5 * 120.0 / (4.0 * 0.5f64.tan())
+}
 
 /// A pack of a 1 m cube that only emits.
 fn lamp() -> Arc<[u8]> {
@@ -1728,7 +1738,7 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
     f.update_scenes(&mut |_| {}).unwrap();
     wait(f.end().unwrap());
 
-    // A 1 m lamp seen from 30 m on a black background, without GT7.
+    // A 1 m lamp, its near face 8 pixels across, on a black background, without GT7.
     let mut render = |lens, post, ev100| {
         frame += 1;
         let mut f = r
@@ -1739,7 +1749,7 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
             })
             .unwrap();
         f.update_scenes(&mut |_| {}).unwrap();
-        let eye = DVec3::new(0.0, 0.0, 30.0);
+        let eye = DVec3::new(0.0, 0.0, lamp_eye_distance());
         f.render_view(
             &LitView {
                 lens,
@@ -1816,13 +1826,13 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
     let near = |a: f64, b: f64, tolerance: f64| (a / b - 1.0).abs() < tolerance;
     let peak = off.iter().copied().fold(0.0, f64::max);
     assert!(near(peak, 1.0, 2e-3), "the lamp clips at {peak}");
-    // The lamp's near face, 29.5 m away, is 7.4 pixels across, centered on a pixel corner.
+    // The lamp's near face is 8 pixels across, centered on a pixel corner.
     let lit = off.iter().filter(|&&v| v > 0.0).count();
     assert_eq!(lit, 8 * 8, "light outside the lamp without glare");
     assert!(off == off_again, "turning glare off leaves it in the image");
 
     // The near face's area in pixels times what it exposes to.
-    let energy = 7.4 * 7.4 * f64::from(LAMP_EXPOSED);
+    let energy = 8.0 * 8.0 * f64::from(LAMP_EXPOSED);
     let base = halo(&glared);
     assert!(base > 0.05 * energy, "halo of {base} from energy {energy}");
     // A stop darker the lamp gives up 2.5 of 4 instead of 6.5 of 8, through a wider F-number; on
@@ -1837,4 +1847,270 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
     assert!(far < 0.5 * base, "pixels 12 times coarser: {far} of {base}");
     assert!(near(fft_halo, base, 0.05), "FFT: {fft_halo} of {base}");
     assert_clean();
+}
+
+/// Reference renders of one scene that differ only in their seed have independent noise: the
+/// difference of two seeds' images varies as much as their two errors from a converged render
+/// add up to, Var(a - b) = 2 sigma^2. Seeds that shared samples would make it far smaller.
+#[test]
+fn reference_renders_of_different_seeds_have_independent_noise() {
+    let d = device();
+    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let loading = r.loading();
+    let worker = {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    };
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    // A fresh view history for each run, so runs differ in their seed alone. The first starts
+    // the path kernels, which the wait then sees.
+    let histories = [(); 3].map(|()| r.create_view_history().unwrap());
+    r.wait_paths().unwrap();
+    let [w, h] = [256u32, 192];
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, w, h, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let listed = [scene];
+    frame += 1;
+    let mut f = r
+        .begin_frame(FrameDesc {
+            time: time(frame),
+            scenes: &listed,
+            display: None,
+        })
+        .unwrap();
+    place_floor_and_box(&f, scene, models);
+    f.update_scenes(&mut |_| {}).unwrap();
+    wait(f.end().unwrap());
+
+    // The mean linear green of `frames` reference frames of `seed` after a lighting reset, each
+    // read back as it completes.
+    let mut render = |history, seed: u32, frames: u32| -> Vec<f64> {
+        let lighting = ViewLighting {
+            // The scene holds no caustic caster.
+            reference: Some(ReferenceSettings {
+                photons: 0,
+                ..ReferenceSettings::default()
+            }),
+            seed,
+            ..ViewLighting::default()
+        };
+        let mut sum = vec![0.0; (w * h) as usize];
+        for k in 0..frames {
+            frame += 1;
+            let mut f = r
+                .begin_frame(FrameDesc {
+                    time: time(frame),
+                    scenes: &listed,
+                    display: None,
+                })
+                .unwrap();
+            if k == 0 {
+                f.scene(scene).unwrap().reset_lighting_history();
+            }
+            f.update_scenes(&mut |_| {}).unwrap();
+            let rendered = f
+                .render_view(
+                    &view_of(scene, history, DVec3::new(2.0, 2.5, 4.0), &image),
+                    &lighting,
+                    &ViewOutput {
+                        exposure: Exposure::Manual { ev100: 15.0 },
+                        debug: OutputDebug::Linear,
+                        ..ViewOutput::default()
+                    },
+                    &mut ViewHooks::default(),
+                )
+                .unwrap();
+            assert!(!rendered.compiling);
+            wait(f.end().unwrap());
+            for (s, v) in sum.iter_mut().zip(linear_green(&image)) {
+                *s += v;
+            }
+        }
+        sum.iter().map(|s| s / f64::from(frames)).collect()
+    };
+    let converged = render(histories[0], 1000, 1024);
+    let [a, b] = [1, 2].map(|seed| render(histories[seed as usize], seed, 16));
+    loading.stop_workers();
+    worker.join().unwrap();
+
+    // Pixels below clipping that some light reaches, away from edges: a frame's jitter moves
+    // every pixel by one offset, so the edges' errors come from one draw of it per run, which
+    // no count of pixels averages out.
+    let flat = |i: usize| {
+        let (x, y) = (i % w as usize, i / w as usize);
+        let row = w as usize;
+        let near = [
+            (x > 0).then(|| i - 1),
+            (x + 1 < row).then(|| i + 1),
+            (y > 0).then(|| i - row),
+            (y + 1 < h as usize).then(|| i + row),
+        ];
+        near.iter()
+            .flatten()
+            .all(|&j| (converged[j] - converged[i]).abs() <= 0.1 * converged[i])
+    };
+    let lit: Vec<usize> = (0..converged.len())
+        .filter(|&i| converged[i] > 0.02 && converged[i] < 0.9 && flat(i))
+        .collect();
+    assert!(lit.len() > 16_000, "{} lit pixels", lit.len());
+    // Relative errors, so the noisiest pixels do not stand for the rest. The ratio is about
+    // 1 - rho for errors that correlate by rho; the converged image's own error, in both,
+    // lowers it by about 16 / 1024.
+    let mean = |f: &dyn Fn(usize) -> f64| {
+        lit.iter()
+            .map(|&i| f(i) / converged[i].powi(2))
+            .sum::<f64>()
+            / lit.len() as f64
+    };
+    let (ea, eb) = (
+        mean(&|i| (a[i] - converged[i]).powi(2)),
+        mean(&|i| (b[i] - converged[i]).powi(2)),
+    );
+    assert!(ea > 0.0 && eb > 0.0, "no noise: {ea}, {eb}");
+    let ratio = mean(&|i| (a[i] - b[i]).powi(2)) / (ea + eb);
+    assert!(
+        (0.85..1.15).contains(&ratio),
+        "Var(a - b) is {ratio} of the two errors' variances"
+    );
+    assert_clean();
+}
+
+/// A converged reference of a hard edge is its 1-pixel box filter: each pixel shows the share
+/// of it the lamp's near face covers, as the view's jitter samples every point of the pixel.
+#[test]
+fn a_converged_reference_shows_the_box_filtered_edge() {
+    let d = device();
+    let mut r = Renderer::new(d, RendererDesc::default()).unwrap();
+    let loading = r.loading();
+    let worker = {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    };
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &lamp(), &mut frame);
+    let lamp = r.model(mount, AssetId::from_name("lamp")).unwrap();
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let history = r.create_view_history().unwrap();
+    r.wait_paths().unwrap();
+    let [w, h] = [320u32, 240];
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, w, h, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let listed = [scene];
+    frame += 1;
+    let mut f = r
+        .begin_frame(FrameDesc {
+            time: time(frame),
+            scenes: &listed,
+            display: None,
+        })
+        .unwrap();
+    place_lamp(&f, scene, lamp);
+    f.update_scenes(&mut |_| {}).unwrap();
+    wait(f.end().unwrap());
+
+    // 30 m away, so the near face's edges cut pixels: 3.72 pixels each side of a pixel corner.
+    let distance = 29.5;
+    let lighting = ViewLighting {
+        reference: Some(ReferenceSettings {
+            photons: 0,
+            ..ReferenceSettings::default()
+        }),
+        ..ViewLighting::default()
+    };
+    let lens = Lens {
+        glare: None,
+        ..Lens::default()
+    };
+    // Each render overwrites the image, so the test averages the frames itself.
+    let frames = 256;
+    let mut green = vec![0.0; (w * h) as usize];
+    for _ in 0..frames {
+        frame += 1;
+        let mut f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        f.update_scenes(&mut |_| {}).unwrap();
+        let eye = DVec3::new(0.0, 0.0, distance + 0.5);
+        f.render_view(
+            &LitView {
+                lens,
+                ..view_of(scene, history, eye, &image)
+            },
+            &lighting,
+            &ViewOutput {
+                // Four stops under the lamp's exposure, which puts it at half of white.
+                exposure: Exposure::Manual {
+                    ev100: LAMP_EV100 + 4.0,
+                },
+                debug: OutputDebug::Linear,
+                ..ViewOutput::default()
+            },
+            &mut ViewHooks::default(),
+        )
+        .unwrap();
+        wait(f.end().unwrap());
+        for (g, v) in green.iter_mut().zip(linear_green(&image)) {
+            *g += v / f64::from(frames);
+        }
+    }
+    loading.stop_workers();
+    worker.join().unwrap();
+
+    // The face's half width in pixels at a focal length of 120 pixels over tan(fov_y / 2), and
+    // the share of the pixel [x, x + 1] from the image's center that it covers.
+    let half = 0.5 / distance * 120.0 / 0.5f64.tan();
+    let cover = |x: f64| ((x + 1.0).min(half) - x.max(-half)).clamp(0.0, 1.0);
+    let peak = green[(h / 2 * w + w / 2) as usize];
+    assert!((0.4..0.6).contains(&peak), "the lamp shows {peak}");
+    let mut worst = (0.0f64, 0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            let want = peak
+                * cover(f64::from(x) - f64::from(w / 2))
+                * cover(f64::from(y) - f64::from(h / 2));
+            let e = (green[(y * w + x) as usize] - want).abs() / peak;
+            if e > worst.0 {
+                worst = (e, x, y);
+            }
+        }
+    }
+    assert!(
+        worst.0 < 0.02,
+        "pixel {:?} is {} of the lamp from its box-filtered share",
+        (worst.1, worst.2),
+        worst.0
+    );
+    assert_clean();
+}
+
+/// `image`'s linear green, row by row, as an `OutputDebug::Linear` view wrote it.
+fn linear_green(image: &orr_gpu::Texture) -> Vec<f64> {
+    let texels = read_texture(image, &TextureRegion::whole_mip(image.desc(), 0));
+    bytemuck::pod_collect_to_vec::<u8, [u16; 4]>(&texels)
+        .iter()
+        .map(|t| orr_color::srgb_decode(f64::from(half::f16::from_bits(t[1]).to_f32())))
+        .collect()
 }

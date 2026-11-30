@@ -46,7 +46,9 @@ public struct ViewConstants
     public float delta_time;
     public float mip_bias;                    // texture level-of-detail bias of the upscaler
     public uint texture_filter;               // TEXTURE_FILTER_*
-    public uint _pad;
+    public uint sample_index;                 // `ViewDesc::sample_index`
+    public uint seed;                         // `ViewDesc::seed`
+    public uint3 _pad;
 }
 
 // `ViewConstants.texture_filter`.

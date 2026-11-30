@@ -780,7 +780,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     i.context.cone_spread = spread;
     // A 2x2 quad shares its tap, so neighbors under magnification read the same texel
     // offset and the resolve's normal variance across the quad sees little filter noise.
-    i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.frame_index, 0, 0);
+    i.context.tap = texture_tap(v, uint2(pixel_center) / 2, v.sample_index, v.seed, 0);
     i.uv[0].tap = i.uv[1].tap = i.context.tap;
     i.instance = vc.instance;
     i.material = side_material(s, vc.material, i);

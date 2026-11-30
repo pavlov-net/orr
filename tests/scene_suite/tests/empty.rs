@@ -179,6 +179,8 @@ fn view(scene: orr::SceneId, history: orr::ViewHistoryId) -> ViewDesc {
         camera_cut: false,
         mip_bias: 0.0,
         texture_filter: TextureFilter::Hardware,
+        sample_index: 0,
+        seed: 0,
     }
 }
 

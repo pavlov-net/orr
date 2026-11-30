@@ -8,7 +8,7 @@ use crate::{Error, Result};
 
 /// How a lit view goes through ray reconstruction when the renderer has it. Without it, or under
 /// a lighting debug view or the accumulation reference, the view renders one noisy path per
-/// pixel at the output extent.
+/// pixel at the output extent, each render through its own point of the pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reconstruction {
     /// No ray reconstruction: the view renders at the output extent.

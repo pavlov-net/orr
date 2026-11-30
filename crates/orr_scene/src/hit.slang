@@ -1303,6 +1303,13 @@ bool fade_present(SceneRoot* s, float3 d, uint instance_index)
     return copy_present(s, copy, fade_draw_ray(d, s.frame_index, copy_slot(copy)));
 }
 
+// The sample a ray's stochastic choices draw by: the view's sample of its seed, or the scene's
+// frame for a ray of no view, such as a scene pass's.
+public uint ray_sample(SceneRoot* s, ViewConstants* v)
+{
+    return v != nullptr ? hash_combine(v.seed, v.sample_index) : s.frame_index;
+}
+
 // `resolve_alpha` as 1 or 0 with `alpha`, else `resolve_coverage`. A candidate handler that
 // takes both calls this once with the choice, so its kernel holds one copy of the hit's
 // reconstruction.
@@ -1332,8 +1339,8 @@ public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants
     float coverage = S.coverage(h.input, !alpha && (flags & MATERIAL_PRESENCE) != 0, false);
     if (!alpha)
         return coverage;
-    uint3 key = uint3(asuint(bary.x) ^ (instance_index * 0x9E3779B9u), asuint(bary.y) ^ (primitive * 0x85EBCA6Bu), s.frame_index ^ cluster_id);
-    return coverage > unit_float(pcg3d(key).x) ? 1.0 : 0.0;
+    uint4 key = uint4(asuint(bary.x) ^ (instance_index * 0x9E3779B9u), asuint(bary.y) ^ (primitive * 0x85EBCA6Bu), cluster_id, ray_sample(s, v));
+    return coverage > unit_float(pcg4d(key).x) ? 1.0 : 0.0;
 }
 
 // `resolve_presence` of a triangle candidate whose hit record names its section material
@@ -1354,8 +1361,8 @@ public float record_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, floa
     float coverage = S.coverage(i, !alpha && (flags & MATERIAL_PRESENCE) != 0, false);
     if (!alpha)
         return coverage;
-    uint3 key = uint3(asuint(bary.x) ^ (instance_index * 0x9E3779B9u), asuint(bary.y) ^ (primitive * 0x85EBCA6Bu), s.frame_index ^ cluster_id);
-    return coverage > unit_float(pcg3d(key).x) ? 1.0 : 0.0;
+    uint4 key = uint4(asuint(bary.x) ^ (instance_index * 0x9E3779B9u), asuint(bary.y) ^ (primitive * 0x85EBCA6Bu), cluster_id, ray_sample(s, v));
+    return coverage > unit_float(pcg4d(key).x) ? 1.0 : 0.0;
 }
 
 // A candidate's ray as its any-hit shader has it: its origin, the distance to the candidate and

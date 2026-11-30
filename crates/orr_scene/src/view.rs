@@ -50,7 +50,11 @@ pub struct ViewConstants {
     pub mip_bias: f32,
     /// [`TextureFilter`] as its `view.slang` constant.
     pub texture_filter: u32,
-    pub _pad: u32,
+    /// [`ViewDesc::sample_index`].
+    pub sample_index: u32,
+    /// [`ViewDesc::seed`].
+    pub seed: u32,
+    pub _pad: [u32; 3],
 }
 
 /// How a view's material textures are filtered.
@@ -205,6 +209,12 @@ pub struct ViewDesc {
     pub mip_bias: f32,
     /// How the view filters material textures.
     pub texture_filter: TextureFilter,
+    /// The sample its alpha tests and stochastic texture taps draw: a new one each render, so
+    /// their noise averages out over renders.
+    pub sample_index: u32,
+    /// The sample set those draws come from: views that differ only in their seed draw
+    /// independent alpha tests and taps.
+    pub seed: u32,
 }
 
 /// What a view's raster half hands to the passes after it. Depth, motion and the HZB stay
@@ -373,6 +383,8 @@ pub(crate) fn view_constants(
             TextureFilter::Hardware => 0,
             TextureFilter::Stochastic => 1,
         },
-        _pad: 0,
+        sample_index: desc.sample_index,
+        seed: desc.seed,
+        _pad: [0; 3],
     }
 }

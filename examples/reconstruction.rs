@@ -553,6 +553,8 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
                 camera_cut: reset,
                 mip_bias,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: f.id() as u32,
+                seed: 0,
             })
             .expect("raster view");
 

@@ -3295,6 +3295,8 @@ impl Bed {
             camera_cut: cut,
             mip_bias: self.mip_bias,
             texture_filter: TextureFilter::Hardware,
+            sample_index: index,
+            seed,
         };
         if !self.light_writes.is_empty() || !self.proxy_writes.is_empty() {
             let mut w = f.scene(self.scene).unwrap();

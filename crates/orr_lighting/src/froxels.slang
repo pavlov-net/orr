@@ -866,7 +866,7 @@ static const uint FROXEL_ROUND_STREAM = 0x68E31DA4;
 // Four numbers froxel `f` rounds its `k`th texel of history by.
 float4 froxel_round(FroxelRoot r, uint3 f, uint k)
 {
-    uint4 h = pcg4d(uint4(f.xy, f.z + r.slices * k, r.frame ^ r.seed ^ FROXEL_ROUND_STREAM));
+    uint4 h = pcg4d(uint4(f.xy, f.z + r.slices * k, hash_combine(r.seed ^ FROXEL_ROUND_STREAM, r.frame)));
     return float4(unit_float(h.x), unit_float(h.y), unit_float(h.z), unit_float(h.w));
 }
 

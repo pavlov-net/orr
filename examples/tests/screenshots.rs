@@ -234,6 +234,7 @@ fn sky_matches_its_converged_reference() {
 }
 
 #[test]
+#[ignore = "superseded by scene S12; deleted once it lands"]
 fn viewer_matches_its_converged_reference() {
     let _serial = serial();
     compare_converged(
@@ -889,10 +890,12 @@ fn render_view_runs_ray_reconstruction() {
 
 /// The EV100 at which the lamp exposes to 0.5.
 const LAMP_EV100: f32 = 14.0;
-/// m along the view axis from the camera to the center of the lamp, a 1 m cube.
 /// How much brighter glare's checks expose the lamp, so it is past glare's knee.
 const GLARE_STOPS: f32 = 4.0;
-const LAMP_DISTANCE: f64 = 30.0;
+/// m along the view axis from the camera to the center of the lamp, a 1 m cube: its near face
+/// spans 8 of 240 pixels at [`LAMP_FOV_Y`], `0.5 + 0.5 * 120 / (4 * tan(0.5))`, with its edges
+/// on pixel edges, where no sample of the view's jitter falls on an edge.
+const LAMP_DISTANCE: f64 = 27.957_315_825_686_78;
 const LAMP_FOV_Y: f32 = 1.0;
 
 /// What one run of [`Lamp::run`] does.

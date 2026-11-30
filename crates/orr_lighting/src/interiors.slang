@@ -289,7 +289,7 @@ static const uint SEED_DRAWS = 4;
 // and the frame's `frame` and `seed`.
 public uint4 seed_bits_of(uint frame, uint seed, float3 from, uint n)
 {
-    return pcg4d(uint4(asuint(from), (frame ^ seed ^ SEED_STREAM) + n * 0x9e3779b9u));
+    return pcg4d(uint4(asuint(from), hash_combine(seed ^ SEED_STREAM, frame) + n * 0x9e3779b9u));
 }
 
 // A seed's start direction `dir` from `bits` for a walk from `from` toward `target`, a point where

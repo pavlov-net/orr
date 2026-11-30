@@ -2970,6 +2970,8 @@ fn mirror_feedback(
                 camera_cut: false,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         root.as_mut_slice().unwrap()[0] = trace::Root {
@@ -3164,6 +3166,8 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
             camera_cut: false,
             mip_bias: 0.0,
             texture_filter: TextureFilter::Hardware,
+            sample_index: 0,
+            seed: 0,
         })
         .unwrap();
         orr_scene::testing::wait(f.end(&[]).unwrap());
@@ -3256,6 +3260,8 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
                 camera_cut: false,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         f.probe(&view, [256, 256]).unwrap();
@@ -6084,6 +6090,8 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
                 camera_cut: true,
                 mip_bias: 0.0,
                 texture_filter: TextureFilter::Hardware,
+                sample_index: 0,
+                seed: 0,
             })
             .unwrap();
         orr_scene::testing::wait(f.end(&[]).unwrap());

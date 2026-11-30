@@ -434,14 +434,33 @@ struct ViewReconstruction {
 }
 
 impl ViewState {
-    /// The description of the view's next raster half at these extents.
-    fn raster_desc(&self, view: &LitView<'_>, extent: [u32; 2], render: [u32; 2]) -> ViewDesc {
-        let (jitter, mip_bias) = self.reconstruction.as_ref().map_or(([0.0; 2], 0.0), |r| {
-            (
-                r.feature.jitter(u64::from(self.samples)),
-                r.feature.mip_bias(),
-            )
-        });
+    /// The description of the view's next raster half at these extents under `lighting`.
+    /// Without an upscaler, its samples jitter over each pixel by its seed, unless its camera
+    /// rays draw their own point of the pixel.
+    fn raster_desc(
+        &self,
+        view: &LitView<'_>,
+        extent: [u32; 2],
+        render: [u32; 2],
+        lighting: &ViewLighting,
+    ) -> ViewDesc {
+        let seed = lighting.seed;
+        let (jitter, mip_bias) = self.reconstruction.as_ref().map_or_else(
+            || {
+                let jitter = if lighting.traces_lens() {
+                    [0.0; 2]
+                } else {
+                    orr_math::jitter::pixel_jitter(seed, self.samples)
+                };
+                (jitter, 0.0)
+            },
+            |r| {
+                (
+                    r.feature.jitter(u64::from(self.samples)),
+                    r.feature.mip_bias(),
+                )
+            },
+        );
         ViewDesc {
             scene: view.scene,
             history: view.history,
@@ -455,6 +474,8 @@ impl ViewState {
             camera_cut: view.camera_cut,
             mip_bias,
             texture_filter: view.texture_filter,
+            sample_index: self.samples,
+            seed,
         }
     }
 
@@ -1539,7 +1560,10 @@ impl<'a> Frame<'a> {
     /// The target decides the output extent. `output.reconstruction` and the output extent
     /// decide the render extent, the jitter and the texture level-of-detail bias while the
     /// renderer has ray reconstruction ([`Renderer::set_reconstruction`]); otherwise the view
-    /// renders at the output extent. A new output extent or request remakes the view's feature,
+    /// renders at the output extent, and each render samples its own point of every pixel from
+    /// the view's seed ([`orr_math::jitter::pixel_jitter`]), so renders averaged together
+    /// converge to a 1-pixel box filter, unless its reference traces a lens, whose rays draw
+    /// their own points. A new output extent or request remakes the view's feature,
     /// which waits for its setup on this thread. The jitter follows the view's renders, so a view
     /// not rendered every frame still covers its pixels. A feature the backend refuses is an
     /// error. Ray reconstruction reads lighting's guides
@@ -1572,10 +1596,10 @@ impl<'a> Frame<'a> {
         let lit = self.ask_paths(view, lighting, hooks.transparency.is_some(), true)?;
         drop(ask);
         let Paths::Ready(kernels) = &self.lighting.paths else {
-            return self.render_view_black(view, output, hooks, extent, render);
+            return self.render_view_black(view, lighting, output, hooks, extent, render);
         };
         if !lit {
-            return self.render_view_black(view, output, hooks, extent, render);
+            return self.render_view_black(view, lighting, output, hooks, extent, render);
         }
         if let Some(started) = self.lighting.started.take() {
             log::info!(
@@ -1599,7 +1623,7 @@ impl<'a> Frame<'a> {
             .ok_or(SceneError::UnknownViewHistory(view.history))?;
         let reconstruction = state.reconstruction.as_ref().map(|r| r.feature.mode());
         let reconstructed = reconstruction.is_some();
-        let mut desc = state.raster_desc(view, extent, render);
+        let mut desc = state.raster_desc(view, extent, render, lighting);
         let jitter = desc.jitter.to_array();
         let scene = self
             .lighting
@@ -1727,7 +1751,7 @@ impl<'a> Frame<'a> {
             raster: raster.raster,
             smoke_args: raster.smoke_args,
             sample_index: state.samples,
-            seed: 0,
+            seed: lighting.seed,
             dof_background: None,
             frosted_glass: frosts(reconstructed, features),
             overlay_front: blurs && view.lens.shutter > 0.0,
@@ -2030,6 +2054,7 @@ impl<'a> Frame<'a> {
     fn render_view_black(
         &mut self,
         view: &LitView<'_>,
+        lighting: &ViewLighting,
         output: &ViewOutput,
         hooks: &mut ViewHooks<'_>,
         extent: [u32; 2],
@@ -2052,7 +2077,10 @@ impl<'a> Frame<'a> {
         state.scene_resets = None;
         // The render size, jitter and bias the first lit render will use, so geometry and
         // streaming settle for it.
-        let desc = state.raster_desc(view, extent, render);
+        let mut desc = state.raster_desc(view, extent, render, lighting);
+        // The view's sample count stays put while it renders black, so its alpha tests and
+        // texture taps take the frame's id and still move over the frames streaming settles in.
+        desc.sample_index = id as u32;
         let set = Hooks {
             scene_referred: false,
             display_linear: tonemapped && hooks.display_linear.is_some(),
