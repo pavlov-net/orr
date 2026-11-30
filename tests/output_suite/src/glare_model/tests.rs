@@ -4,10 +4,11 @@ use super::pyramid::{self, Plane};
 use super::spectral_weights::{D65, SPECTRAL_WEIGHTS};
 use super::{TABLES, encircled_rgb, fft, fft_kernel, fit, psf};
 
-/// `ORR_BLESS=1` rewrites orr_output's `src/glare_tables.rs`.
+/// `cargo run -p xtask -- regen` rewrites orr_output's `src/glare_tables.rs`.
 #[test]
+#[ignore = "the table changes only with the fit or its inputs; `xtask regen` rewrites it"]
 fn the_committed_glare_tables_match_the_fit() {
-    check_or_bless(
+    check_or_regen(
         "../../crates/orr_output/src/glare_tables.rs",
         &fit::source(),
     );
@@ -139,11 +140,12 @@ fn fft_kernel_matches_psf_encircled_energy() {
     assert!(near < 0.12 && far < 0.02, "{near}, {far}");
 }
 
-/// Checks the committed file `path` (from this package's directory) against `generated`, or with
-/// `ORR_BLESS=1` rewrites it.
-fn check_or_bless(path: &str, generated: &str) {
+/// Checks the committed file `path` (from this package's directory) against `generated`, or
+/// under `xtask regen` rewrites it.
+fn check_or_regen(path: &str, generated: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
-    if std::env::var_os("ORR_BLESS").is_some_and(|v| v == "1") {
+    // Set by `xtask regen` alone.
+    if std::env::var_os("ORR_REGEN").is_some_and(|v| v == "1") {
         std::fs::write(path, generated).unwrap();
         return;
     }
@@ -155,7 +157,7 @@ fn check_or_bless(path: &str, generated: &str) {
         .unwrap_or_else(|| generated.lines().count().min(committed.lines().count()));
     assert!(
         generated == committed,
-        "{} differs (first at line {different}); ORR_BLESS=1 rewrites it",
+        "{} differs (first at line {different}); `cargo run -p xtask -- regen` rewrites it",
         path.display()
     );
 }

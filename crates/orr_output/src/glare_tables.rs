@@ -8,8 +8,8 @@
 //! 1931 2-degree color matching functions; `THIRD_PARTY_LICENSES.md` gives their sources and
 //! licenses. Weights are rounded to 10 decimal places. The output suite holds the fit
 //! (`src/glare_model/fit.rs`); its test
-//! `the_committed_glare_tables_match_the_fit` checks this file and rewrites it with
-//! `ORR_BLESS=1`.
+//! `the_committed_glare_tables_match_the_fit` checks this file, and `cargo run -p xtask -- regen`
+//! rewrites it.
 
 pub(crate) const GLARE_F_NUMBERS: usize = 10;
 pub(crate) const GLARE_F_MIN: f64 = 4.0;

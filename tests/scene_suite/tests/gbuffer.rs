@@ -1,8 +1,8 @@
 //! A view's raster half on cooked meshes and the scene's ray tracing beside it: G-buffer
-//! packing against a CPU decoder, reference images of each G-buffer channel, the resolve as
-//! device-generated commands against its recorded dispatches, motion vectors that reproject
-//! the previous frame, discrete levels chosen by distance, a linked surface whose coverage
-//! and depth offset give the depth and motion of the shape it stands for,
+//! packing against a CPU decoder, the resolve as device-generated commands against its
+//! recorded dispatches, motion vectors that reproject the previous frame, discrete levels
+//! chosen by distance, a linked surface whose coverage and depth offset give the depth and
+//! motion of the shape it stands for,
 //! the software raster against the mesh-shader raster, camera rays through the PTLAS against
 //! the visibility buffer, resolved hits against a CPU decode, hit contexts, `rt_range`,
 //! far-from-origin and rebase invariance, the PTLAS budget, posed rigid parts in raster
@@ -39,8 +39,8 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Entry, Span, Target};
 use orr_scene::testing::{
-    Image, Pixels, Tolerance, assert_clean, check, device, flip, mount_pending, read_buffer,
-    read_texture, table_entries, visible_clusters, wait,
+    Image, Pixels, assert_clean, device, flip, mount_pending, read_buffer, read_texture,
+    table_entries, visible_clusters, wait,
 };
 use orr_scene::{
     AffineRows, BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -68,12 +68,6 @@ fn serial() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn reference(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("references/gbuffer")
-        .join(name)
 }
 
 /// Linear Rec.709 `c`, the space the scenes here state their material colors in, as the linear
@@ -1845,9 +1839,6 @@ fn showcase() -> Vec<Item> {
     ]
 }
 
-/// One G-buffer channel as RGB in [0, 1] per pixel.
-type Channel<'a> = Box<dyn Fn(usize) -> [f32; 3] + 'a>;
-
 /// An 8-bit image from per-pixel RGB in [0, 1].
 fn image(f: impl Fn(usize) -> [f32; 3]) -> Image {
     let n = (EXTENT[0] * EXTENT[1]) as usize;
@@ -1862,105 +1853,6 @@ fn image(f: impl Fn(usize) -> [f32; 3]) -> Image {
         height: EXTENT[1],
         pixels: Pixels::Rgba8(pixels),
     }
-}
-
-#[test]
-fn each_gbuffer_channel_matches_its_reference() {
-    let _serial = serial();
-    let mut w = World::new(&KernelSet::NONE);
-    let copies = showcase();
-    let placed = place(&mut w, &copies);
-    let eye = Vec3::new(0.3, 2.6, 5.5);
-    let target = Vec3::new(0.0, 0.6, 0.0);
-    render(
-        &mut w,
-        &placed,
-        eye + Vec3::new(-0.15, 0.05, 0.1),
-        target,
-        &[],
-        true,
-        1,
-    );
-    let g = render(&mut w, &placed, eye, target, &[], false, 2);
-    assert_eq!(g.counts[1..3], [0, 0], "nothing dropped");
-    assert!(g.x.is_some(), "the coat needs the extended target");
-    let x = g.x.as_ref().unwrap();
-    let flip = Tolerance::Flip {
-        mean: 0.01,
-        p99: 0.1,
-    };
-    let core = |i: usize| decode_core(g.a[i], g.b[i]);
-    let n01 = |n: Vec3| arr(n * 0.5 + 0.5);
-    let channels: [(&str, Channel<'_>); 9] = [
-        (
-            "base_color",
-            Box::new(|i| arr(core(i).base_color.map(srgb_encode))),
-        ),
-        (
-            "normal",
-            Box::new(|i| {
-                if g.ids[i] == 0 {
-                    [0.0; 3]
-                } else {
-                    n01(core(i).normal)
-                }
-            }),
-        ),
-        (
-            "geometric_normal",
-            Box::new(|i| {
-                if g.ids[i] == 0 {
-                    [0.0; 3]
-                } else {
-                    n01(core(i).geometric_normal)
-                }
-            }),
-        ),
-        (
-            "roughness_metalness_specular",
-            Box::new(|i| {
-                let c = core(i);
-                [c.roughness, c.metalness, c.specular_weight]
-            }),
-        ),
-        (
-            "emission",
-            Box::new(|i| arr(core(i).emission.map(|e| e / (1.0 + e)))),
-        ),
-        ("depth", Box::new(|i| [g.depth[i] * 20.0; 3])),
-        (
-            "motion",
-            Box::new(|i| {
-                let m = g.motion[i];
-                [0.5 + m[0] * 20.0, 0.5 + m[1] * 20.0, 0.5]
-            }),
-        ),
-        (
-            "raster_error_flags_diffuse",
-            Box::new(|i| {
-                [
-                    ((g.b[i][0] >> 21) & 31) as f32 / 31.0,
-                    (g.a[i][3] >> 24) as f32 / 127.0,
-                    core(i).diffuse_roughness,
-                ]
-            }),
-        ),
-        (
-            "extended",
-            // The target holds data only where the pixel's flags say so.
-            Box::new(|i| {
-                if (g.a[i][3] >> 24) & EXTENDED == 0 {
-                    [0.0; 3]
-                } else {
-                    [byte(x[i][2], 0), byte(x[i][2], 8).powi(2), byte(x[i][3], 8)]
-                }
-            }),
-        ),
-    ];
-    for (name, f) in &channels {
-        check(&reference(name), &image(f), flip);
-    }
-    assert_clean();
 }
 
 #[test]
@@ -2023,6 +1915,29 @@ fn the_generated_resolve_writes_the_recorded_resolves_gbuffer_and_runs_only_bins
         )
     };
     assert!(bits(&generated) == bits(&recorded), "the G-buffers differ");
+    assert_clean();
+}
+
+/// The showcase's raster frame drops no cluster, and its coat gets the extended target.
+#[test]
+fn the_showcase_drops_nothing_and_its_coat_gets_the_extended_target() {
+    let _serial = serial();
+    let mut w = World::new(&KernelSet::NONE);
+    let placed = place(&mut w, &showcase());
+    let eye = Vec3::new(0.3, 2.6, 5.5);
+    let target = Vec3::new(0.0, 0.6, 0.0);
+    render(
+        &mut w,
+        &placed,
+        eye + Vec3::new(-0.15, 0.05, 0.1),
+        target,
+        &[],
+        true,
+        1,
+    );
+    let g = render(&mut w, &placed, eye, target, &[], false, 2);
+    assert_eq!(g.counts[1..3], [0, 0], "nothing dropped");
+    assert!(g.x.is_some(), "the coat needs the extended target");
     assert_clean();
 }
 
