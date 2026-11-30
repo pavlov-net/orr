@@ -553,6 +553,9 @@ fn report_images_encode_and_amplify_differences() -> Outcome {
         let mut reader = decoder
             .read_info()
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        if reader.info().srgb.is_none() {
+            return Err(format!("{}: missing sRGB chunk", path.display()));
+        }
         let mut buf = vec![0u8; reader.output_buffer_size().ok_or("no output size")?];
         let info = reader
             .next_frame(&mut buf)

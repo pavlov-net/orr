@@ -16,7 +16,7 @@ use std::process::Command;
 use minijinja::value::Serde;
 use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use orr_color::{RgbPrimaries, luminance, srgb8_encode};
-use orr_math::DVec3;
+use orr_math::{DMat3, DVec3};
 use serde::Serialize;
 
 use super::coverage::Cover;
@@ -233,11 +233,15 @@ pub fn display_gain(image: &Image) -> f32 {
 /// Converts a linear Rec.2020 pixel to display-linear Rec.709 in `[0, 1]` through Narkowicz
 /// ACES filmic tonemapping at `gain`. Returns `None` if any channel isn't finite.
 pub fn tonemap_rec2020(rgb: [f32; 3], gain: f32) -> Option<[f32; 3]> {
+    let to_rec709 = RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709);
+    tonemap_with_matrix(rgb, gain, &to_rec709)
+}
+
+fn tonemap_with_matrix(rgb: [f32; 3], gain: f32, to_rec709: &DMat3) -> Option<[f32; 3]> {
     if !rgb.iter().all(|v| v.is_finite()) {
         return None;
     }
-    let m = RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709);
-    let r709 = (m * DVec3::from(rgb.map(f64::from))).to_array();
+    let r709 = (*to_rec709 * DVec3::from(rgb.map(f64::from))).to_array();
     let mapped = r709.map(|c| {
         let x = (c as f32).max(0.0) * gain;
         let num = x * (2.51 * x + 0.03);
@@ -250,9 +254,10 @@ pub fn tonemap_rec2020(rgb: [f32; 3], gain: f32) -> Option<[f32; 3]> {
 /// Tone-maps `image` at `gain` to tightly packed RGB8 sRGB pixels. Non-finite pixels render as
 /// magenta so broken frames remain inspectable.
 pub fn render_display_rgb8(image: &Image, gain: f32) -> Vec<u8> {
+    let to_rec709 = RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709);
     let mut out = Vec::with_capacity(image.rgb.len() * 3);
     for &p in &image.rgb {
-        match tonemap_rec2020(p, gain) {
+        match tonemap_with_matrix(p, gain, &to_rec709) {
             Some(rgb) => {
                 for c in rgb {
                     out.push(srgb8_encode(c));
@@ -268,9 +273,13 @@ pub fn render_display_rgb8(image: &Image, gain: f32) -> Vec<u8> {
 /// tone-mapped space, encoded as RGB8 sRGB.
 pub fn render_diff_16x_rgb8(reference: &Image, test: &Image, gain: f32) -> Vec<u8> {
     assert_eq!(reference.size, test.size, "diff images share a size");
+    let to_rec709 = RgbPrimaries::REC2020.matrix_to(RgbPrimaries::REC709);
     let mut out = Vec::with_capacity(reference.rgb.len() * 3);
     for (&r, &t) in reference.rgb.iter().zip(&test.rgb) {
-        match (tonemap_rec2020(r, gain), tonemap_rec2020(t, gain)) {
+        match (
+            tonemap_with_matrix(r, gain, &to_rec709),
+            tonemap_with_matrix(t, gain, &to_rec709),
+        ) {
             (Some(rr), Some(tt)) => {
                 for c in 0..3 {
                     let d = ((tt[c] - rr[c]).abs() * 16.0).clamp(0.0, 1.0);
@@ -283,7 +292,7 @@ pub fn render_diff_16x_rgb8(reference: &Image, test: &Image, gain: f32) -> Vec<u
     out
 }
 
-/// Writes tightly packed RGB8 pixels as a 24-bit PNG.
+/// Writes tightly packed RGB8 sRGB pixels as a 24-bit PNG tagged with an `sRGB` chunk.
 pub fn write_png_rgb8(path: &Path, size: [u32; 2], rgb8: &[u8]) -> Result<(), String> {
     let expected = size[0] as usize * size[1] as usize * 3;
     assert_eq!(rgb8.len(), expected, "RGB8 buffer doesn't match size");
@@ -294,6 +303,7 @@ pub fn write_png_rgb8(path: &Path, size: [u32; 2], rgb8: &[u8]) -> Result<(), St
     let mut encoder = png::Encoder::new(BufWriter::new(file), size[0], size[1]);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     let mut writer = encoder
         .write_header()
         .map_err(|e| format!("{}: {e}", path.display()))?;
