@@ -12,12 +12,18 @@
 //! exposure range. Where the reference is itself a measured mean, its noise adds in quadrature,
 //! channel by channel.
 //!
+//! A color region, one with a white, is judged by CIE76 instead, from its closed form to the
+//! mean, both as CIELAB of that white in D65; its noise is half the difference of the two runs'
+//! means. Relative errors would hold a dark patch to a fraction of a code of its texture and a
+//! bright one to several units of lightness.
+//!
 //! A gate with error `e`, noise `n` and threshold `t` passes when `e <= t` and `n <= t / 2`,
 //! fails when `e > t + 2n`, and is underpowered otherwise: too noisy to tell.
 
 use std::collections::BTreeMap;
 
-use orr_color::{luminance, rec709_to_rec2020};
+use orr_color::{Chromaticity, RgbPrimaries, luminance, rec709_to_rec2020};
+use orr_math::DVec3;
 use serde::Serialize;
 
 use super::flip::{Exposures, flip_hdr};
@@ -37,6 +43,8 @@ pub struct Thresholds {
     pub flip_p99: f64,
     /// A region's error may reach this share of its luminance.
     pub region_tolerance: f64,
+    /// A color region's CIE76 difference may reach this.
+    pub delta_e: f64,
 }
 
 /// orr's reference mode against the oracle: headroom over the error of the scenes that render
@@ -44,6 +52,7 @@ pub struct Thresholds {
 pub const REFERENCE: Thresholds = Thresholds {
     flip_p99: 0.05,
     region_tolerance: 0.01,
+    delta_e: 1.5,
 };
 
 /// orr in real time against the same run's reference mode: more headroom than reference mode's,
@@ -52,6 +61,7 @@ pub const REFERENCE: Thresholds = Thresholds {
 pub const REAL_TIME: Thresholds = Thresholds {
     flip_p99: 0.15,
     region_tolerance: 0.05,
+    delta_e: 1.5,
 };
 
 /// A region the gates compare.
@@ -62,6 +72,8 @@ pub struct Region {
     pub rect: [u32; 4],
     /// Its closed-form mean in Rec.2020, which takes the reference's place.
     pub expect: Option<[f64; 3]>,
+    /// A color region's white in cd/m2: the region is judged by CIE76 against its closed form.
+    pub white: Option<f64>,
 }
 
 impl Region {
@@ -78,6 +90,7 @@ impl Region {
                     (ty + 1) * h / GRID,
                 ],
                 expect: None,
+                white: None,
             })
         });
         authored
@@ -86,6 +99,7 @@ impl Region {
                 name: name.clone(),
                 rect: r.rect,
                 expect: Some(rec709_to_rec2020(r.expect).to_array()),
+                white: r.white,
             })
             .chain(tiles.filter(|t| t.rect[0] < t.rect[2] && t.rect[1] < t.rect[3]))
             .collect()
@@ -131,7 +145,8 @@ fn standard_error(a: &Image, b: &Image, rect: [u32; 4]) -> [f64; 3] {
     s.map(|v| v.sqrt() / (2.0 * n))
 }
 
-/// One gate's figures, both as shares: of the region's luminance, or HDR-FLIP's.
+/// One gate's figures: shares of the region's luminance, or HDR-FLIP's, except a color
+/// region's, which are CIE76 differences.
 #[derive(Clone, Debug, Serialize)]
 pub struct Gate {
     pub name: String,
@@ -143,12 +158,35 @@ pub struct Gate {
     pub noise: f64,
 }
 
-/// What a comparison measured: HDR-FLIP first, then every region's worst channel.
+/// What a comparison measured: HDR-FLIP first, then every region's worst channel, then every
+/// color region's CIE76 difference.
 #[derive(Clone, Debug, Serialize)]
 pub struct Measured {
     pub flip_mean: f64,
     pub flip: Gate,
     pub regions: Vec<Gate>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub colors: Vec<Gate>,
+}
+
+/// Linear Rec.2020 `rgb` as CIELAB, against D65 at luminance `white`.
+pub fn cielab(rgb: [f64; 3], white: f64) -> [f64; 3] {
+    let f = |t: f64| {
+        const D: f64 = 6.0 / 29.0;
+        if t > D * D * D {
+            t.cbrt()
+        } else {
+            t / (3.0 * D * D) + 4.0 / 29.0
+        }
+    };
+    let xyz = RgbPrimaries::REC2020.rgb_to_xyz() * DVec3::from(rgb);
+    let [x, y, z] = (xyz / Chromaticity::D65.to_xyz(white)).to_array().map(f);
+    [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+}
+
+/// The CIE76 difference of linear Rec.2020 `a` and `b`, against D65 at luminance `white`.
+pub fn delta_e(a: [f64; 3], b: [f64; 3], white: f64) -> f64 {
+    DVec3::from(cielab(a, white)).distance(DVec3::from(cielab(b, white)))
 }
 
 /// The noise of the mean of two runs, as shares: HDR-FLIP's, and each region's per channel.
@@ -219,10 +257,28 @@ pub fn measure(
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (flip, own)
     });
+    let colors = regions
+        .iter()
+        .filter_map(|r| {
+            let (white, truth) = (r.white?, r.expect?);
+            let (ma, mb) = (mean_over(a, r.rect), mean_over(b, r.rect));
+            let m = mean_over(&mean, r.rect);
+            // As a plain region's, at least the pixels' standard error, here moved by it.
+            let se = standard_error(a, b, r.rect);
+            let floor = delta_e(m, std::array::from_fn(|c| m[c] + se[c]), white);
+            Some(Gate {
+                name: r.name.clone(),
+                error: delta_e(m, truth, white),
+                bias: None,
+                noise: (delta_e(ma, mb, white) / 2.0).max(floor),
+            })
+        })
+        .collect();
     let regions = regions
         .iter()
         .zip(&truths)
         .enumerate()
+        .filter(|(_, (r, _))| r.white.is_none())
         .map(|(i, (r, (truth, d)))| {
             let t = mean_over(&mean, r.rect);
             let extra = reference_noise
@@ -254,6 +310,7 @@ pub fn measure(
             noise: own.flip.hypot(reference_noise.map_or(0.0, |n| n.flip)),
         },
         regions,
+        colors,
     }
 }
 
@@ -271,8 +328,9 @@ pub enum Verdict {
 pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
     let flip = thresholds.flip_p99;
     let region = thresholds.region_tolerance;
-    let gates =
-        std::iter::once((&measured.flip, flip)).chain(measured.regions.iter().map(|g| (g, region)));
+    let gates = std::iter::once((&measured.flip, flip))
+        .chain(measured.regions.iter().map(|g| (g, region)))
+        .chain(measured.colors.iter().map(|g| (g, thresholds.delta_e)));
     let (mut fails, mut noisy) = (Vec::new(), Vec::new());
     for (g, t) in gates {
         if g.error > t + 2.0 * g.noise {

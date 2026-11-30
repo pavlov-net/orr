@@ -181,7 +181,7 @@ pub(crate) fn table() -> Vec<(String, Cover)> {
             _pad: Uncovered("padding"),
             back: Uncovered(NO_SCENE),
             object_frame: Uncovered(PLACEMENT),
-            textures: Uncovered(NO_SCENE),
+            textures: By(&["materials/color_chart"]),
             uv_transforms: Uncovered(PLACEMENT),
         }),
     ]

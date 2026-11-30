@@ -1,10 +1,11 @@
-//! The render area's checks that need no GPU: the pinned playlists' manifests, and which scenes
-//! cover what orr cooks.
+//! The render area's checks that need no GPU: the pinned playlists' manifests, which scenes
+//! cover what orr cooks, and the color gate's CIELAB.
 
 mod coverage;
 
 use std::process::ExitCode;
 
+use tests::render::gates::cielab;
 use tests::render::run::{Args, Outcome, Tally};
 use tests::render::{Files, scenes};
 
@@ -12,9 +13,10 @@ type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 2] = [
+    let checks: [(&str, Check); 3] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
+        ("cielab_reads_known_colors", cielab_reads_known_colors),
     ];
     let mut tally = Tally::default();
     for (name, check) in checks {
@@ -80,4 +82,21 @@ fn coverage_names_real_scenes() -> Outcome {
     } else {
         Outcome::Failed(format!("no such scene for {}", missing.join(", ")))
     }
+}
+
+/// The color gate's CIELAB: D65 at its white is L* 100 with no hue, and Rec.709's red is the
+/// published (53.24, 80.09, 67.20).
+fn cielab_reads_known_colors() -> Outcome {
+    let red = orr_color::rec709_to_rec2020([20.0, 0.0, 0.0]).to_array();
+    let cases = [
+        ([50.0; 3], 50.0, [100.0, 0.0, 0.0]),
+        (red, 20.0, [53.24, 80.09, 67.20]),
+    ];
+    for (rgb, white, want) in cases {
+        let got = cielab(rgb, white);
+        if (0..3).any(|c| (got[c] - want[c]).abs() > 0.01) {
+            return Outcome::Failed(format!("{rgb:?} at white {white}: {got:?}, not {want:?}"));
+        }
+    }
+    Outcome::Ok
 }
