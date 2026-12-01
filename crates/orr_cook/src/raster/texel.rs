@@ -176,7 +176,7 @@ pub(super) struct Cascade {
     t: Texel,
     r: Reduction,
     /// Whether color channels are sRGB codes that average in fixed-point linear light.
-    linear: bool,
+    srgb_mean: bool,
     /// By level, from the first coarser one: the upper row of the pair being formed.
     pending: Vec<Option<Row>>,
 }
@@ -197,7 +197,7 @@ impl Cascade {
         Self {
             t,
             r,
-            linear: srgb && r == Reduction::Mean && t == Texel::Rgba8,
+            srgb_mean: srgb && r == Reduction::Mean && t == Texel::Rgba8,
             pending: Vec::from_fn(coarser, |_| None),
         }
     }
@@ -212,7 +212,7 @@ impl Cascade {
         let sums = self.t != Texel::R32f && self.r == Reduction::Mean;
         let mut row = if !sums {
             Row::Texels(finest.to_vec())
-        } else if self.linear {
+        } else if self.srgb_mean {
             Row::SrgbSums(
                 finest
                     .as_chunks::<4>()
@@ -256,9 +256,9 @@ impl Cascade {
                     let mut out = vec![0; top.len() / 2];
                     let level = simd::level();
                     let channels = self.channels();
-                    dispatch!(level, s => sum_linear(s, channels, &top, &bottom, &mut out));
+                    dispatch!(level, s => sum_unorm(s, channels, &top, &bottom, &mut out));
                     let shift = 2 * (k as u32 + 1);
-                    let bytes = dispatch!(level, s => linear_mean(s, self.t, &out, shift));
+                    let bytes = dispatch!(level, s => unorm_mean(s, self.t, &out, shift));
                     emit(k + 1, &bytes)?;
                     Row::Sums(out)
                 }
@@ -332,7 +332,7 @@ fn rounded_mean(s: u64, shift: u32) -> u64 {
 }
 
 #[simd]
-fn linear_mean<S: Simd>(_: S, texel: Texel, sums: &[u64], shift: u32) -> Vec<u8> {
+fn unorm_mean<S: Simd>(_: S, texel: Texel, sums: &[u64], shift: u32) -> Vec<u8> {
     if texel == Texel::R16 {
         sums.iter()
             .flat_map(|&v| (rounded_mean(v, shift) as u16).to_le_bytes())
@@ -344,7 +344,7 @@ fn linear_mean<S: Simd>(_: S, texel: Texel, sums: &[u64], shift: u32) -> Vec<u8>
 
 // A raster has at most 23 coarser levels, so even a full 16-bit channel sum fits in 62 bits.
 #[simd]
-fn sum_linear<S: Simd>(_: S, channels: usize, top: &[u64], bottom: &[u64], out: &mut [u64]) {
+fn sum_unorm<S: Simd>(_: S, channels: usize, top: &[u64], bottom: &[u64], out: &mut [u64]) {
     match channels {
         1 => sum_pairs::<1>(top, bottom, out),
         2 => sum_pairs::<2>(top, bottom, out),
