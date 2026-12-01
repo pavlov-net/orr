@@ -30,6 +30,12 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
   over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
   keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances.
+- **Ray tracing pipelines.** They run as a compute form of their stages (`orr_shaders.pipeline`,
+  `build/metal_pipeline.rs`, `ray.rs`): a launch kernel per raygen links the other stages as
+  pipeline-independent binary functions, and hits go through intersection function buffers past
+  the hit table's prefix records (`abi::METAL_HIT_PREFIX`). Launch kernels sort each
+  threadgroup's invokes, so a raygen that reorders keeps its loop in step across the group
+  (`UNIFORM_REORDER`).
 - **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
   others panic saying so. Don't make one silently do nothing.
 
@@ -38,6 +44,9 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - Slang emits MSL, and Apple's compiler builds it into the libraries the modules embed. The
   build's `Metal` lint compares root layouts with the SPIR-V and rejects 64-bit fetch atomics, a
   ray query in a struct, and kernel parameters without a binding.
+- MSL the backend compiles at run time goes through `metal::source_library`, which compiles it
+  as the build compiles the kernels (MSL 4.1, safe math, no contractions); Metal's defaults are
+  the OS's newest version and fast math.
 - Beyond the lint: Metal can't take the address of an array element, and can't emit a struct
   pointing at its own type. See the slang skill.
 
