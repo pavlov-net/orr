@@ -11,8 +11,7 @@ use orr_gpu::{CommandList, Device, Texture};
 
 use crate::{
     Error, Float4x4, Input, Keep, check_usage, enable_interpolator_distortion, encode_after_list,
-    interpolator_has_matrices, interpolators_take_distortion, set_interpolator_distortion,
-    set_interpolator_matrices,
+    set_interpolator_distortion, set_interpolator_matrices,
 };
 
 /// One interpolated image's inputs, with orr's conventions.
@@ -43,7 +42,7 @@ pub struct InterpolatorInputs<'a> {
     /// Width over height of `color`.
     pub aspect: f32,
     /// World from view and clip from view, with world relative to a point that stays put while
-    /// the history lasts; used where the OS takes them (macOS 27).
+    /// the history lasts.
     pub world_to_view: Float4x4,
     pub view_to_clip: Float4x4,
 }
@@ -154,9 +153,7 @@ impl FrameInterpolator {
             f.setShouldResetHistory(reset);
         }
         let base = ProtocolObject::<dyn MTLFXFrameInterpolatorBase>::from_ref(e);
-        if interpolator_has_matrices(base) {
-            set_interpolator_matrices(base, inputs.world_to_view, inputs.view_to_clip);
-        }
+        set_interpolator_matrices(base, inputs.world_to_view, inputs.view_to_clip);
         if key.distortion {
             set_interpolator_distortion(base, inputs.distortion.map(raw));
         }
@@ -192,11 +189,6 @@ impl Made {
             d.setOutputWidth(k.output[0] as usize);
             d.setOutputHeight(k.output[1] as usize);
             if k.distortion {
-                if !interpolators_take_distortion(&d) {
-                    return Err(Error::Unsupported(
-                        "frame interpolator distortion field (macOS 27)",
-                    ));
-                }
                 enable_interpolator_distortion(&d);
             }
             d.newFrameInterpolatorWithDevice_compiler(rd.device, &compiler)
