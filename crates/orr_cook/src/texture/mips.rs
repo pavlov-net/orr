@@ -1172,7 +1172,21 @@ mod tests {
         let px: Vec<[f32; 4]> = Vec::from_fn(v.len().pow(3), |i| {
             [v[i % 10], v[i / 10 % 10], v[i / 100], v[(i * 7) % 10]]
         });
-        let levels = simd::test_levels();
+        let detected = fearless_simd::Level::new();
+        #[allow(unused_mut, reason = "x86 adds the levels below the detected one")]
+        let mut levels = vec![detected];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        levels.extend(
+            [
+                detected.as_sse2().map(Simd::level),
+                detected.as_sse4_2().map(Simd::level),
+                detected.as_avx2().map(Simd::level),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        #[cfg(feature = "simd-fallback")]
+        levels.push(fearless_simd::Level::fallback());
         for len in [0, 1, 3, 5, 6, 7, px.len()] {
             let want: Vec<_> = px[..len]
                 .iter()

@@ -26,29 +26,6 @@ pub(crate) fn level() -> Level {
     *LEVEL.get_or_init(Level::new)
 }
 
-#[cfg(test)]
-pub(crate) fn test_levels() -> Vec<Level> {
-    let detected = Level::new();
-    #[allow(unused_mut, reason = "some targets have only their detected level")]
-    let mut levels = vec![detected];
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    levels.extend(
-        [
-            detected.as_sse2().map(Simd::level),
-            detected.as_sse4_2().map(Simd::level),
-            detected.as_avx2().map(Simd::level),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|level| std::mem::discriminant(level) != std::mem::discriminant(&detected)),
-    );
-    #[cfg(feature = "simd-fallback")]
-    if !detected.is_fallback() {
-        levels.push(Level::fallback());
-    }
-    levels
-}
-
 /// `f(&mut dst[i], &src[i])` over the shorter of the two, in parallel.
 pub(crate) fn zip<T: Send, U: Sync>(dst: &mut [T], src: &[U], f: impl Fn(&mut T, &U) + Sync) {
     dst.par_chunks_mut(PIECE)
