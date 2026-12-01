@@ -16,6 +16,8 @@ ORR_ROOT_INLINE(Root);
 [shader("raygeneration")]
 void raygen_main()
 {
+    if (!launch_inside())
+        return;
     root.out[1] = value + 1;
 }
 
@@ -31,6 +33,8 @@ struct Span
 [shader("raygeneration")]
 void pipeline_main()
 {
+    if (!launch_inside())
+        return;
     Payload p;
     p.words = uint4(value, 0, 0, 0);
     call(0, p);
@@ -65,7 +69,7 @@ void hit_main(inout Payload p, TriangleAttributes a)
 void any_main(inout Payload p, TriangleAttributes a)
 {
     if (p.words.x == value)
-        IgnoreHit();
+        ignore_hit();
 }
 
 [shader("intersection")]
@@ -73,7 +77,7 @@ void span_main()
 {
     Span s;
     s.far = float(value);
-    ReportHit(1.0, 0, s);
+    report_hit(1.0, 0, s);
 }
 
 [shader("closesthit")]

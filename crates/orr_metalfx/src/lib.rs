@@ -24,6 +24,7 @@ pub use interpolator::{FrameInterpolator, InterpolatorInputs};
 pub use objc2_metal_fx;
 pub use temporal::{TemporalInputs, TemporalScaler};
 
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTL4CommandBuffer, MTLTexture, MTLTextureUsage};
@@ -32,7 +33,7 @@ use objc2_metal_fx::{
     MTLFXTemporalScalerDescriptor,
 };
 use orr_gpu::interop::raw_device;
-use orr_gpu::{CommandList, Device};
+use orr_gpu::{CommandList, Device, Texture};
 
 /// The scales an upscaler accepts on a device: output size over input size, per axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,22 +139,35 @@ pub(crate) fn check_usage(
 }
 
 /// Has `encode` encode an effect into `list`'s command buffer, after everything recorded on the
-/// list before. Work recorded on the list afterwards waits for the effect through a barrier, as
-/// for orr's own work.
+/// list before, when the list is encoded at submit. An effect encodes the inputs set on it at
+/// that moment, so `encode` sets them too. Work recorded on the list afterwards waits for the
+/// effect through a barrier, as for orr's own work.
 pub(crate) fn encode_after_list(
     list: &mut CommandList<'_>,
-    encode: impl FnOnce(&ProtocolObject<dyn MTL4CommandBuffer>),
+    encode: impl FnOnce(&ProtocolObject<dyn MTL4CommandBuffer>) + Send + 'static,
 ) {
-    encode(list.metal_raw());
+    list.metal_raw(encode);
 }
 
-/// An effect handed to the release queue: dropped on whichever thread collects garbage, once the
-/// GPU is done with it.
+/// An effect or texture handed to the encode and then the release queue: dropped on whichever
+/// thread collects garbage, once the GPU is done with it.
 pub(crate) struct Keep<T: ?Sized>(pub(crate) Retained<T>);
 
-// SAFETY: effects are only released through this, after their last encode; releasing an
+// SAFETY: effects and textures go through this to the thread that encodes a list, which alone
+// uses them then, and are released through it after their last encode; releasing an
 // Objective-C object is thread-safe.
 unsafe impl<T: ?Sized> Send for Keep<T> {}
+
+impl<T: ?Sized> Keep<T> {
+    pub(crate) fn get(&self) -> &T {
+        &self.0
+    }
+}
+
+/// `t`'s Metal texture, held until the effect that sets it has encoded.
+pub(crate) fn held(t: &Texture) -> Keep<ProtocolObject<dyn MTLTexture>> {
+    Keep(orr_gpu::interop::texture_handle(t).retain())
+}
 
 /// A compiler for one effect's pipelines, apart from orr's, which records what it builds into
 /// orr's pipeline cache.
