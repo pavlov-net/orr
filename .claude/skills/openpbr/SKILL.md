@@ -10,8 +10,8 @@ parameters, and the GPU shades only OpenPBR.
 
 ## Sources
 
-- **OpenPBR spec**, 1.1.x (academysoftwarefoundation.github.io/OpenPBR), for parameter meanings,
-  units and the layer model.
+- **The current OpenPBR spec** (academysoftwarefoundation.github.io/OpenPBR), for parameter
+  meanings, units and the layer model.
 - **adobe/openpbr-bsdf**, fetched into `.tools/openpbr-bsdf`, is the reference BSDF. It is under
   Apache-2.0, and the tables derived from it carry its license. `tests/openpbr_ref` builds it.
 - **MaterialX** spec and its standard library, for nodes, `colorspace`, `unit` and `unittype`.

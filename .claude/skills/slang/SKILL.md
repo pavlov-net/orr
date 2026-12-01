@@ -5,13 +5,13 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 
 # Slang in orr
 
-orr compiles Slang in process with one pinned release, at language version 2026. Each crate's
+orr compiles Slang in process with one pinned release, at its newest language version. Each crate's
 `build.rs` compiles its kernels through `orr_shaders`'s `build` feature, which checks layouts and
 lints and generates Rust for roots, records and modules. `crates/orr_shaders/src/build/lint.rs`
 lists what the build enforces. Fix what a lint reports; `Build::allow` needs a reason the lint
 can't see.
 
-## Language version 2026
+## Language rules
 
 - Zero-initialize with `T()`.
 - Types used across modules, and types a consumer links in, are `public`.

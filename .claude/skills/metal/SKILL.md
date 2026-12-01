@@ -1,16 +1,16 @@
 ---
 name: metal
-description: "Explains orr's Metal 4 backend: how it mirrors the Vulkan backend's API, argument tables, memory by address, residency sets and shared-event timelines, the acceleration structures it emulates, what isn't implemented, MSL limits, and checking Metal code without a Mac. Use when editing crates/orr_gpu/src/metal, orr_memory or orr_metalfx, Apple-only code paths, or orr_gpu's shared API, which the Metal backend must match."
+description: "Explains orr's Metal backend: how it mirrors the Vulkan backend's API, argument tables, memory by address, residency sets and shared-event timelines, the acceleration structures it emulates, what isn't implemented, MSL limits, and checking Metal code without a Mac. Use when editing crates/orr_gpu/src/metal, orr_memory or orr_metalfx, Apple-only code paths, or orr_gpu's shared API, which the Metal backend must match."
 ---
 
 # Metal in orr
 
-`crates/orr_gpu/src/metal` is a Metal 4 backend with the Vulkan backend's public items under the
-same names, so the crates above orr_gpu build unchanged. Read `metal/mod.rs` first.
+`crates/orr_gpu/src/metal` is a backend on Metal's newest API (the `MTL4` types) with the Vulkan
+backend's public items under the same names, so the crates above orr_gpu build unchanged. Read `metal/mod.rs` first.
 
 ## Where the answer comes from
 
-- Apple's Metal 4 documentation and the Metal Shading Language specification, for the OS and
+- Apple's Metal documentation and the Metal Shading Language specification, for the OS and
   feature set the backend targets.
 - The Vulkan backend's behavior, for what an orr_gpu call must do. Metal matches it, or the code
   says why it can't.
@@ -27,8 +27,7 @@ same names, so the crates above orr_gpu build unchanged. Read `metal/mod.rs` fir
 - **Ray tracing.** Cluster (CLAS) and partitioned (PTLAS) acceleration structures are emulated
   over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
   keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
-  instances. Debug builds reject a PTLAS write whose custom index needs more than 24 bits;
-  release builds keep the low 24.
+  instances.
 - **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
   others panic saying so. Don't make one silently do nothing.
 

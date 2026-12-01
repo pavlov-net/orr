@@ -1,20 +1,20 @@
 ---
 name: gltf
-description: "Explains how orr imports glTF 2.0 and how to settle what a glTF value should cook to: the spec and extension texts to cite, the gltf crate's gaps that data.rs fills, and the camera, transform, channel and transmission rules that are easy to get wrong. Use when editing crates/orr_cook/src/gltf or its tests (spec_gltf.rs, gltf_import.rs), or the glTF rows of the material mapping."
+description: "Explains how orr imports glTF and how to settle what a glTF value should cook to: the spec and extension texts to cite, the gltf crate's gaps that data.rs fills, and the camera, transform, channel and transmission rules that are easy to get wrong. Use when editing crates/orr_cook/src/gltf or its tests (spec_gltf.rs, gltf_import.rs), or the glTF rows of the material mapping."
 ---
 
 # glTF in orr
 
-orr_cook reads glTF 2.0 (`.gltf` and `.glb`) with the `gltf` crate and cooks the default scene.
+orr_cook reads glTF (`.gltf` and `.glb`) with the `gltf` crate and cooks the default scene.
 The module docs in `crates/orr_cook/src/gltf/` are the map: `mod.rs` for meshes, models and what
 moves, `data.rs` for buffers, accessors and extensions, `material.rs` for the mapping table to
 OpenPBR, and `camera.rs` for cameras. Read the one you touch and keep it true.
 
 ## Where the answer comes from
 
-1. **The spec**: `specification/2.0/Specification.adoc` on KhronosGroup/glTF's `main` branch, and
+1. **The spec** under `specification/` on KhronosGroup/glTF's `main` branch, and
    each extension's README. The JSON schema gives the valid ranges.
-2. **The extensions `data.rs` lists**, each read from its README, and glTF 2.1's `visible`. A
+2. **The extensions `data.rs` lists**, each read from its README, and the core `visible` property. A
    draft with no README is read only where the module doc names it and says why. A field with no
    ratified source comes from `MaterialPatch`, never from a guess.
 3. **Where the spec is silent**, glTF has no reference renderer to follow, so ask the owner

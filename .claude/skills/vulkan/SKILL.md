@@ -1,12 +1,12 @@
 ---
 name: vulkan
-description: "Explains orr's Vulkan backend: the Vulkan 1.4 requirement and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and what the validation layer misses. Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error."
+description: "Explains orr's Vulkan backend: the required Vulkan features and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and what the validation layer misses. Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error."
 ---
 
 # Vulkan in orr
 
-orr_gpu requires Vulkan 1.4 and picks the first GPU (discrete first) that has every required
-feature. `crates/orr_gpu/src/vulkan/features.rs` lists the required features and extensions and
+orr_gpu requires a recent Vulkan core version and picks the first GPU (discrete first) that has
+every required feature. `crates/orr_gpu/src/vulkan/features.rs` lists the required features and extensions and
 the optional ones that become `Caps` flags. It is the only place a feature is required. Check
 `Caps` before using an optional one.
 
@@ -59,7 +59,7 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
 - Correctness runs use `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Add
   `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for changes to barriers, queues or lifetimes. Leave
   validation off for timings.
-- What validation misses, as of layer 1.4.363 (recheck after an SDK upgrade):
+- What validation misses (recheck after a Vulkan SDK upgrade):
   - GPU-AV can't instrument pipelines created for device-generated commands, so the full
     validation level turns those commands off.
   - Sync validation doesn't track device-address copies, which orr records whenever

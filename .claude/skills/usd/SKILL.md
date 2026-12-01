@@ -12,7 +12,7 @@ before changing it, and keep it true.
 
 ## Where the answer comes from
 
-1. **The spec text.** OpenUSD v26.05, the version the Karma references use. The schemas live in
+1. **The spec text** of the current OpenUSD release. The schemas live in
    `pxr/usd/<lib>/schema.usda`, the rules in each library's headers and `.dox` files:
    - usdGeom: `xformOp.h`, `xformable.h`, `mesh.h`, `primvar.h`, `pointBased.h`,
      `pointInstancer.h`, `overview.dox`
