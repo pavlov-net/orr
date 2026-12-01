@@ -56,17 +56,21 @@ required. Check `Caps` before using an optional one.
 
 ## Validation and faults
 
-- Correctness runs use `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Add
-  `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for changes to barriers, queues or lifetimes. Leave
-  validation off for timings.
+- `DeviceDesc::validation` picks the level. The default, `Validation::Environment`, loads the
+  layer only when the environment asks: correctness runs set
+  `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, plus
+  `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for changes to barriers, queues or lifetimes.
+  `Validation::Full` turns on every check from code (sync, GPU-assisted and ray tracing
+  validation); its doc lists what the environment must still provide. Leave validation off for
+  timings.
 - What validation misses (recheck after a Vulkan SDK upgrade):
-  - GPU-AV can't instrument pipelines created for device-generated commands, so the full
-    validation level turns those commands off.
+  - GPU-AV can't instrument pipelines created for device-generated commands, so
+    `Validation::Full` turns those commands off.
   - Sync validation doesn't track device-address copies, which orr records whenever
     `VK_KHR_device_address_commands` is present.
   - A render pass's load and store write-after-write isn't reported either.
   A clean run is therefore not proof for those paths.
-- The full validation level uses its own pipeline store, because instrumented pipelines would
+- `Validation::Full` uses its own pipeline store, because instrumented pipelines would
   overwrite the normal ones.
 - If a run faults the device, stop. Read the code, use validation and device-fault reports
   (`VK_KHR_device_fault`, falling back to the EXT, diagnostic checkpoints, Aftermath), and
