@@ -1,3 +1,6 @@
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch};
+
 use crate::texture::vk;
 use crate::{Error, Result};
 
@@ -143,11 +146,10 @@ impl BcLayout {
         let n = src.len() / bb;
         dst.clear();
         if let Some(fields) = self.byte_fields() {
-            for &(o, len) in fields {
-                for b in src[..n * bb].chunks_exact(bb) {
-                    dst.extend_from_slice(&b[o..o + len]);
-                }
-            }
+            dst.resize(n * bb, 0);
+            let level = Level::new();
+            let shuffle = byte_shuffle(level);
+            dispatch!(level, s => split_fields(s, &src[..n * bb], dst, bb, fields, shuffle));
         } else {
             let blocks: Vec<u128> = src[..n * 16]
                 .as_chunks::<16>()
@@ -211,13 +213,9 @@ impl BcLayout {
             if src.len() != dst.len() {
                 return Err(bad());
             }
-            let mut at = 0;
-            for &(o, len) in fields {
-                for b in dst[..n * bb].chunks_exact_mut(bb) {
-                    b[o..o + len].copy_from_slice(&src[at..at + len]);
-                    at += len;
-                }
-            }
+            let level = Level::new();
+            let shuffle = byte_shuffle(level);
+            dispatch!(level, s => join_fields(s, &src[..n * bb], &mut dst[..n * bb], bb, fields, shuffle));
         } else {
             let modes = src.get(..n).ok_or_else(bad)?;
             if modes.iter().any(|&c| self.mode(c).is_none()) {
@@ -249,6 +247,148 @@ impl BcLayout {
         }
         dst[n * bb..].copy_from_slice(&src[src.len() - tail..]);
         Ok(())
+    }
+}
+
+fn byte_shuffle(level: Level) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if matches!(level, Level::Sse2(_)) {
+        return false;
+    }
+    !level.is_fallback()
+}
+
+#[inline(always)]
+fn split_fields<S: Simd>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &[(usize, usize)],
+    shuffle: bool,
+) {
+    if S::u8s::LEN == block && shuffle {
+        split_fields_with::<S, fearless_simd::u8x32<S>>(s, src, dst, block, fields, shuffle);
+    } else {
+        split_fields_with::<S, S::u8s>(s, src, dst, block, fields, shuffle);
+    }
+}
+
+#[inline(always)]
+fn split_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &[(usize, usize)],
+    shuffle: bool,
+) {
+    let width = V::LEN;
+    let group = width / block;
+    let blocks = src.len() / block;
+    let groups = if shuffle && group > 1 {
+        blocks / group
+    } else {
+        0
+    };
+    let mut start = 0;
+    for &(offset, field) in fields {
+        let stream = &mut dst[start..][..blocks * field];
+        let bulk = group * field;
+        if groups > 0 {
+            let indices: [u8; 64] =
+                std::array::from_fn(|i| ((i / field) * block + offset + i % field) as u8);
+            let indices = V::from_slice(s, &indices[..width]);
+            for (src, dst) in src[..groups * width]
+                .chunks_exact(width)
+                .zip(stream.chunks_exact_mut(bulk))
+            {
+                let vector = V::from_slice(s, src).swizzle_dyn(indices);
+                dst.copy_from_slice(&vector.as_array().as_ref()[..bulk]);
+            }
+        }
+        for (src, dst) in src[groups * width..]
+            .chunks_exact(block)
+            .zip(stream[groups * bulk..].chunks_exact_mut(field))
+        {
+            dst.copy_from_slice(&src[offset..offset + field]);
+        }
+        start += stream.len();
+    }
+}
+
+#[inline(always)]
+fn join_fields<S: Simd>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &[(usize, usize)],
+    shuffle: bool,
+) {
+    if S::u8s::LEN == block && shuffle {
+        join_fields_with::<S, fearless_simd::u8x32<S>>(s, src, dst, block, fields, shuffle);
+    } else {
+        join_fields_with::<S, S::u8s>(s, src, dst, block, fields, shuffle);
+    }
+}
+
+#[inline(always)]
+fn join_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &[(usize, usize)],
+    shuffle: bool,
+) {
+    let width = V::LEN;
+    let group = width / block;
+    let blocks = dst.len() / block;
+    let mut start = 0;
+    let mut groups = if shuffle && group > 1 {
+        blocks / group
+    } else {
+        0
+    };
+    let planes: [_; 4] = std::array::from_fn(|i| {
+        let &(offset, field) = fields.get(i)?;
+        let plane = start;
+        start += blocks * field;
+        let bulk = group * field;
+        // A load can read into the next field since the shuffle takes only this group's bytes.
+        groups = groups.min(
+            src.len().saturating_sub(plane + width) / bulk
+                + usize::from(src.len() >= plane + width),
+        );
+        let indices: [u8; 64] = std::array::from_fn(|i| {
+            let lane = i % block;
+            if (offset..offset + field).contains(&lane) {
+                (i / block * field + lane - offset) as u8
+            } else {
+                u8::MAX
+            }
+        });
+        Some((plane, bulk, V::from_slice(s, &indices[..width])))
+    });
+    for (i, dst) in dst[..groups * width].chunks_exact_mut(width).enumerate() {
+        let mut vector = V::splat(s, 0);
+        for &(plane, bulk, indices) in planes.iter().flatten() {
+            let part = V::from_slice(s, &src[plane + i * bulk..][..width]);
+            vector |= part.swizzle_dyn_precise(indices);
+        }
+        vector.store_slice(dst);
+    }
+    let mut start = 0;
+    for &(offset, field) in fields {
+        let stream = &src[start + groups * group * field..][..(blocks - groups * group) * field];
+        for (src, dst) in stream
+            .chunks_exact(field)
+            .zip(dst[groups * width..].chunks_exact_mut(block))
+        {
+            dst[offset..offset + field].copy_from_slice(src);
+        }
+        start += blocks * field;
     }
 }
 

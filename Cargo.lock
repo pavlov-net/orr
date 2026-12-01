@@ -3636,6 +3636,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "bytemuck",
+ "fearless_simd 1.3.0",
  "half",
  "meshopt",
  "orr_color",
