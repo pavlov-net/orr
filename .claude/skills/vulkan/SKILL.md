@@ -65,8 +65,8 @@ required. Check `Caps` before using an optional one.
   Leave validation off for timings.
 - `Validation::Full` turns on every check from code: sync, GPU-assisted (GPU-AV) and NVIDIA's
   ray tracing validation. Its doc lists what the environment must still provide, such as
-  `NV_ALLOW_RAYTRACING_VALIDATION=1`. It uses its own pipeline store, because instrumented
-  pipelines would overwrite the normal ones.
+  `NV_ALLOW_RAYTRACING_VALIDATION=1`. Give such a device a pipeline cache and store of its own,
+  or its instrumented pipelines replace the normal ones.
 - What validation misses (recheck after a Vulkan SDK upgrade):
   - GPU-AV can't instrument pipelines created for device-generated commands, so
     `Validation::Full` turns those commands off.
@@ -79,8 +79,9 @@ required. Check `Caps` before using an optional one.
 ### Shader asserts
 
 `orr_assert` and checks such as `Tlas.get()` on address 0 abort the device with a message, which
-the device's report carries. Asserts are built in by default outside release builds and need
-`shaderAbort`; `ORR_SHADER_ASSERTS=0` or `1` overrides that.
+the device's report carries when the device has `VK_KHR_device_fault`. Asserts are built in by
+default outside release builds and need `shaderAbort`. `ORR_SHADER_ASSERTS=1` builds them in
+and `0` leaves them out.
 
 ### When a device is lost
 

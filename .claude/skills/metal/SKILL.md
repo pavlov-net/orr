@@ -43,7 +43,8 @@ backend's public items under the same names, so the crates above orr_gpu build u
 ## Debugging
 
 `Validation::Environment` follows `MTL_DEBUG_LAYER` and `MTL_SHADER_VALIDATION`;
-`Validation::Full` compiles every pipeline with shader validation and needs `MTL_DEBUG_LAYER=1`.
+`Validation::Full` compiles every pipeline with shader validation, needs `MTL_DEBUG_LAYER=1`, and
+takes a pipeline cache and store of its own.
 Metal fills in no diagnostics report: no checkpoints, fault addresses or crash dumps.
 
 ## Checking without a Mac
