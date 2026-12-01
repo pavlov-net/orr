@@ -20,6 +20,7 @@
 module world_cache;
 
 import orr_shaders.abi;
+import orr_shaders.atomic;
 import orr_shaders.math;
 import orr_color.luminance;
 import orr_shaders.packing;
@@ -50,21 +51,25 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 // as rare samples tens of times the mean, so the ratio stays well above that.
 public static const float CACHE_FIREFLY_RATIO = 256.0;
 
-// Samples a cell sums in one frame; later ones are dropped. Which samples arrive first does
-// not depend on their values, so this adds no bias, and it bounds the compare-exchange
-// retries of the float sums when many update paths reach one cell.
-public static const uint CACHE_FRAME_SAMPLES = 64;
-
 // Samples of history a responsive cell keeps, and the least any cell keeps.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
 
-// The luminance delta is a running mean, at this rate, of each frame's change of mean
-// luminance over the resolved luminance, which averages to 0 while the light holds however
-// skewed its samples are; a cell whose delta exceeds `CACHE_RESPONSIVE_DELTA` either way is
-// responsive. The change is clamped to [-1, `CACHE_CHANGE_MAX`].
-public static const float CACHE_DELTA_RATE = 0.25;
-public static const float CACHE_RESPONSIVE_DELTA = 0.3;
-public static const float CACHE_CHANGE_MAX = 64.0;
+// How a cell's light moves, which decides how much history its resolve keeps (`LightChange`):
+// running means of each frame's luminance at `LIGHT_FAST_RATE` and of its squared distance from
+// that mean at `LIGHT_SIGMA_RATE`. The light has changed where the fast mean stands off the
+// resolved luminance by more than `LIGHT_CHANGE_SHARE` of it and by more than its noise, whose
+// variance `LIGHT_CHANGE_NOISE` scales. Decided on earlier frames alone, it rarely fires while a
+// cell's light holds, however skewed its samples, so such a cell keeps its whole history and its
+// mean stays unbiased. A limit that a frame's own estimate sets, or that an estimate's change
+// relative to the mean moves, fires on skewed noise and biases the cell.
+public static const float LIGHT_FAST_RATE = 0.25;
+public static const float LIGHT_SIGMA_RATE = 0.06;
+public static const float LIGHT_CHANGE_SHARE = 0.15;
+public static const float LIGHT_CHANGE_NOISE = 1.25;
+
+// Set in `resolved.y` where the cell's light has changed (`light_changed`) as its last resolve
+// left it.
+public static const uint CACHE_FLAG_RESPONSIVE = 1u << 24;
 
 // A voxel's diagonal in cell edges: a ray longer than this many reaches a voxel other than its
 // start's.
@@ -96,24 +101,23 @@ public struct WorldCacheStatsGpu
     public float light_estimate;
 }
 
-// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]` and
-// `resolved[i]`: 28 B.
+// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
+// `change[i]`: 32 B.
 public struct WorldCacheGpu
 {
     public uint* checks;                // the check of the cell's key; 0 = empty
-    // f32 bits of the frame's summed samples, and how many arrived (the first
-    // CACHE_FRAME_SAMPLES are summed); cleared by the resolve.
+    // f32 bits of the frame's summed samples, and how many arrived; cleared by the resolve.
     public uint4* accumulated;
     // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: frames since the last sample (bits 0-7),
-    // samples of history (8-15), the luminance delta as f16 (16-31).
+    // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE.
     public uint2* resolved;
+    // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
+    public uint* change;
     public uint* counters;              // COUNT_*
     public float3 focus;                // render space
     public float lod_scale;
     public uint capacity_mask;
     public int base_cell_log2;
-    public uint _pad0;
-    public uint _pad1;
 }
 
 // A cell of the cache: its key, level and voxel edge.
@@ -161,12 +165,6 @@ public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucke
     uint high = (y >> (32 - CACHE_AXIS_BITS)) | (z << (2 * CACHE_AXIS_BITS - 32))
         | (level << (CACHE_LEVEL_SHIFT - 32)) | (bucket << (CACHE_BUCKET_SHIFT - 32));
     return uint2(low, high);
-}
-
-// The normal bucket of a cell by its key.
-public uint key_bucket(uint2 key)
-{
-    return key.y >> (CACHE_BUCKET_SHIFT - 32);
 }
 
 // Levels above 0 a scene's cache uses: voxels grow to the cell edge.
@@ -282,14 +280,74 @@ public bool cache_insert(WorldCacheGpu* c, uint2 key, out uint slot)
     return slot_insert(c.checks, c.capacity_mask, key, slot);
 }
 
-public uint cache_history(uint2 r)
+// Samples of history, to 1/256 of one: a share of a sample where a global light drop scaled it
+// down, which the next samples outweigh.
+public float cache_history(uint2 r)
 {
-    return (r.y >> 8) & 0xFF;
+    return float((r.y >> 8) & 0xFFFF) / 256.0;
 }
 
-public float cache_delta(uint2 r)
+// `history` as `cache_history` reads it back, rounded up so a cell with any history keeps some.
+public uint cache_history_bits(float history)
 {
-    return unpack_half(r.y >> 16);
+    return min(uint(ceil(history * 256.0)), 0xFFFFu) << 8;
+}
+
+public bool cache_responsive_flag(uint2 r)
+{
+    return (r.y & CACHE_FLAG_RESPONSIVE) != 0;
+}
+
+// A cell's recent light (`LIGHT_FAST_RATE`): the fast mean of its frames' luminance and the RMS
+// of their distance from it.
+public struct LightChange
+{
+    public float fast;
+    public float sigma;
+}
+
+// `x` >= 0 as a 16-bit code of its log2 in steps of 1/1024 octave from 2^-32 nits, 0 for 0: a
+// step of 0.07% of the value, as fine for the dimmest light a cell holds as for the brightest,
+// which saturates at 2^32 nits. Running means at `LIGHT_SIGMA_RATE` move by less than a half
+// float's or a bfloat16's step near their target and would stall there.
+uint light_code(float x)
+{
+    return x > 0.0 ? uint(clamp(round((log2(x) + 32.0) * 1024.0), 1.0, 65535.0)) : 0;
+}
+
+float from_light_code(uint c)
+{
+    return c == 0 ? 0.0 : exp2(float(c) / 1024.0 - 32.0);
+}
+
+// The change a cell held, as `pack_light_change` packs it.
+public LightChange unpack_light_change(uint w)
+{
+    LightChange c = { from_light_code(w & 0xffff), from_light_code(w >> 16) };
+    return c;
+}
+
+public uint pack_light_change(LightChange c)
+{
+    return light_code(c.fast) | (light_code(c.sigma) << 16);
+}
+
+// Whether the light of a cell whose resolved luminance is `before` has changed.
+public bool light_changed(LightChange c, float before)
+{
+    float d = abs(c.fast - before);
+    return d > LIGHT_CHANGE_SHARE * before && d * d > LIGHT_CHANGE_NOISE * c.sigma * c.sigma;
+}
+
+// `c` after a frame of luminance `now` that moved the resolved estimate by `moved` of the way to
+// it: the fast mean moves at least as far, so a frame that sways the estimate more than the fast
+// mean (many samples against little history) can't trip `light_changed` on its own.
+public LightChange light_change_after(LightChange c, float now, float moved)
+{
+    float e = now - c.fast;
+    c.sigma = sqrt(lerp(c.sigma * c.sigma, e * e, LIGHT_SIGMA_RATE));
+    c.fast = lerp(c.fast, now, max(LIGHT_FAST_RATE, moved));
+    return c;
 }
 
 public float3 cache_radiance(uint2 r)
@@ -303,19 +361,6 @@ public void count_add(uint* p, bool count)
 {
     if (count)
         InterlockedAdd(*p, 1u);
-}
-
-void atomic_add_float(uint* p, float v)
-{
-    uint seen = *p;
-    for (;;)
-    {
-        uint previous;
-        InterlockedCompareExchange(*p, seen, asuint(asfloat(seen) + v), previous);
-        if (previous == seen)
-            break;
-        seen = previous;
-    }
 }
 
 // Adds one sample of E / pi to cell `key`, claiming the cell when it is new. Samples that are
@@ -333,7 +378,7 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample)
         return;
     uint2 r = c.resolved[slot];
     float cap = CACHE_FIREFLY_RATIO * luminance_rec2020(cache_radiance(r));
-    bool settled = float(cache_history(r)) >= CACHE_RESPONSIVE_SAMPLES && abs(cache_delta(r)) <= CACHE_RESPONSIVE_DELTA;
+    bool settled = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES && !cache_responsive_flag(r);
     if (settled && cap > 0.0)
     {
         float y = luminance_rec2020(sample);
@@ -341,13 +386,11 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample)
             sample *= cap / y;
     }
     uint* a = (uint*)(c.accumulated + slot);
-    uint before;
-    InterlockedAdd(a[3], 1u, before);
-    if (before >= CACHE_FRAME_SAMPLES)
-        return;
-    atomic_add_float(a, sample.r);
-    atomic_add_float(a + 1, sample.g);
-    atomic_add_float(a + 2, sample.b);
+    float* f = (float*)a;
+    atomic_add_f32(f, sample.r);
+    atomic_add_f32(f + 1, sample.g);
+    atomic_add_f32(f + 2, sample.b);
+    InterlockedAdd(a[3], 1u);
 }
 
 // The resolved E / pi of `key`'s cell; false when the cell is absent or has no history yet.
@@ -363,7 +406,7 @@ public bool cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
     return found;
 }
 
-// `cache_read` by a path that may end there, counted as a query.
+// `cache_read` by a path that may end there, counted as one query.
 public bool cache_lookup(WorldCacheGpu* c, uint2 key, out float3 radiance)
 {
     bool found = cache_read(c, key, radiance);

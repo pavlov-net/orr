@@ -68,6 +68,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             c.checks[i] = 0;
             c.accumulated[i] = uint4(0);
             c.resolved[i] = uint2(0);
+            c.change[i] = 0;
         }
         else if (c.checks[i] != 0 && c.checks[i] != CACHE_TOMBSTONE)
         {
@@ -75,13 +76,22 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             uint4 a = c.accumulated[i];
             uint2 r = c.resolved[i];
             uint life = r.y & 0xFF;
-            float history = float(cache_history(r));
-            float delta = cache_delta(r);
+            float history = cache_history(r);
+            bool responsive = cache_responsive_flag(r);
             float3 resolved = cache_radiance(r) * rescale;
             // A scaled value is a guess for cells lit by other light: it keeps the share of its
-            // history that the global light kept.
-            if (rescale < 1.0 && history > 0.0)
-                history = max(1.0, floor(history * rescale));
+            // history that the global light kept, however small, which the next samples outweigh.
+            if (rescale < 1.0)
+                history *= rescale;
+            // A cell's light change moves only with its samples and the global light.
+            bool changes = a.w != 0 || rescale != 1.0;
+            LightChange change = LightChange();
+            if (changes)
+            {
+                change = unpack_light_change(c.change[i]);
+                change.fast *= rescale;
+                change.sigma *= rescale;
+            }
             if (a.w == 0)
             {
                 life += 1;
@@ -89,24 +99,27 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             }
             else
             {
-                float n = float(min(a.w, CACHE_FRAME_SAMPLES));
+                float n = float(a.w);
                 float3 sum = asfloat(a.xyz) * rescale;
+                float now = luminance_rec2020(sum) / n;
                 float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
                 if (history == 0.0)
                 {
                     resolved = sum / n;
-                    delta = 0.0;
+                    change.fast = now;
+                    change.sigma = 0.0;
                 }
                 else
                 {
-                    float before = luminance_rec2020(resolved);
-                    float now = luminance_rec2020(sum / n);
-                    float change = clamp((now - before) / max(before, 1e-30), -1.0, CACHE_CHANGE_MAX);
-                    delta = lerp(delta, change, CACHE_DELTA_RATE);
-                    if (abs(delta) > CACHE_RESPONSIVE_DELTA)
+                    // The history a cell keeps follows its light's change before this frame,
+                    // which its last resolve left in its flag (a rescale scales that change with
+                    // the light), so a frame never sets its own weight.
+                    if (responsive)
                         limit = CACHE_RESPONSIVE_SAMPLES;
                     history = min(history, limit);
-                    resolved = (resolved * history + sum) / (history + n);
+                    float moved = n / (history + n);
+                    resolved = lerp(resolved, sum / n, moved);
+                    change = light_change_after(change, now, moved);
                 }
                 history = min(min(history + n, limit), 255.0);
                 life = 0;
@@ -122,8 +135,14 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 {
                     resolved = float3(0.0);
                     history = 0.0;
+                    change = LightChange();
                 }
-                uint state = life | (uint(history) << 8) | (pack_half(delta) << 16);
+                if (changes)
+                {
+                    responsive = light_changed(change, luminance_rec2020(resolved));
+                    c.change[i] = pack_light_change(change);
+                }
+                uint state = life | cache_history_bits(history) | (responsive ? CACHE_FLAG_RESPONSIVE : 0u);
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE), state);
                 occupied = true;
             }
