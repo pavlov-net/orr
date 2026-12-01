@@ -1,10 +1,12 @@
 //! Mip chains to stored texels: BCn through ctt with named encoders, uncompressed formats
 //! directly.
 
+use std::borrow::Cow;
+
 use ctt::encoders::Encoder;
 use ctt::encoders::bc7enc::Bc7encSettings;
 use ctt::{
-    AlphaMode, ColorSpace, Container, ConvertSettings, Format, FormatDesc, ImageRef,
+    AlphaMode, ColorSpace, Container, ConvertSettings, Format, FormatDesc, FormatExt, ImageRef,
     PipelineOutput, Quality, SurfaceRef, TargetFormat, TextureKind,
 };
 use half::f16;
@@ -189,56 +191,61 @@ fn raw(d: DataFormat, m: &Img) -> Vec<u8> {
     }
 }
 
-/// ctt encoder, preset and input layout for each BCn encoding: bc7e for BC7, Compressonator
-/// for BC4 and BC5, the only one with signed forms, Intel ISPC for BC6H. Encoders are always
-/// named, never picked automatically.
+fn bc_input(e: Encoding, width: u32) -> Format {
+    use Encoding as E;
+    use Format as F;
+    match e {
+        // The exact sRGB quantizer supplies the codes before ctt's approximate transfer.
+        E::Bc7Srgb => F::R8G8B8A8_SRGB,
+        E::Bc6h => F::R32G32B32A32_SFLOAT,
+        E::Raw(_) => unreachable!("raw formats skip ctt"),
+        // ctt describes every row of the chain with a u32 byte stride.
+        _ if width <= u32::MAX / size_of::<[f32; 4]>() as u32 => F::R32G32B32A32_SFLOAT,
+        E::Bc4 => F::R8_UNORM,
+        E::Bc5 => F::R8G8_UNORM,
+        E::Bc4Snorm => F::R8_SNORM,
+        E::Bc5Snorm => F::R8G8_SNORM,
+        E::Bc7 => F::R8G8B8A8_UNORM,
+    }
+}
+
 fn bc(e: Encoding, quality: Quality, chains: &[Vec<Img>]) -> Result<Vec<Vec<Vec<u8>>>, String> {
-    let amd = || Encoder::Amd(Default::default());
-    let (target, encoder, input, bpp) = match e {
-        Encoding::Bc7Srgb => (
-            Format::BC7_SRGB_BLOCK,
-            Encoder::Bc7enc(Bc7encSettings::default()),
-            Format::R8G8B8A8_SRGB,
-            4,
-        ),
-        Encoding::Bc7 => (
-            Format::BC7_UNORM_BLOCK,
-            Encoder::Bc7enc(Bc7encSettings {
-                perceptual: false,
-                ..Bc7encSettings::default()
-            }),
-            Format::R8G8B8A8_UNORM,
-            4,
-        ),
-        Encoding::Bc5 => (Format::BC5_UNORM_BLOCK, amd(), Format::R8G8_UNORM, 2),
-        Encoding::Bc5Snorm => (Format::BC5_SNORM_BLOCK, amd(), Format::R8G8_SNORM, 2),
-        Encoding::Bc4 => (Format::BC4_UNORM_BLOCK, amd(), Format::R8_UNORM, 1),
-        Encoding::Bc4Snorm => (Format::BC4_SNORM_BLOCK, amd(), Format::R8_SNORM, 1),
-        Encoding::Bc6h => (
-            Format::BC6H_UFLOAT_BLOCK,
-            Encoder::Intel(Default::default()),
-            Format::R32G32B32A32_SFLOAT,
-            16,
-        ),
-        Encoding::Raw(_) => unreachable!("raw formats skip ctt"),
-    };
-    let srgb = e == Encoding::Bc7Srgb;
-    let (lo, hi) = e.range();
-    let texels = |m: &Img| match e {
-        Encoding::Bc6h => texel_bytes::<16>(m, |p| {
-            let [r, g, b] = [p[0], p[1], p[2]].map(|v| settled(v, lo, hi));
-            bytemuck::cast([r, g, b, 1.0].map(f32::to_le_bytes))
-        }),
-        Encoding::Bc4 => raw(DataFormat::R8, m),
-        Encoding::Bc5 => raw(DataFormat::Rg8, m),
-        Encoding::Bc4Snorm => texel_bytes(m, |p| [snorm8(p[0])]),
-        Encoding::Bc5Snorm => texel_bytes(m, |p| [snorm8(p[0]), snorm8(p[1])]),
-        Encoding::Bc7Srgb => raw(DataFormat::Rgba8Srgb, m),
-        _ => raw(DataFormat::Rgba8, m),
-    };
-    let inputs: Vec<Vec<Vec<u8>>> = chains
+    let width = chains
         .iter()
-        .map(|c| c.iter().map(texels).collect())
+        .flatten()
+        .map(|m| m.w)
+        .max()
+        .unwrap_or_default();
+    let input = bc_input(e, width);
+    let bpp = input.bytes_per_pixel().expect("uncompressed BC input") as u32;
+    width
+        .checked_mul(bpp)
+        .ok_or("BC input row exceeds ctt's byte stride")?;
+    let (lo, hi) = e.range();
+    let inputs: Vec<Vec<Cow<'_, [u8]>>> = chains
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|m| match input {
+                    Format::R32G32B32A32_SFLOAT if e == Encoding::Bc6h => {
+                        Cow::Owned(texel_bytes::<16>(m, |p| {
+                            let [r, g, b] = [p[0], p[1], p[2]].map(|v| settled(v, lo, hi));
+                            bytemuck::cast([r, g, b, 1.0].map(f32::to_le_bytes))
+                        }))
+                    }
+                    Format::R32G32B32A32_SFLOAT => Cow::Borrowed(bytemuck::cast_slice(&m.px)),
+                    Format::R8_UNORM => Cow::Owned(raw(DataFormat::R8, m)),
+                    Format::R8G8_UNORM => Cow::Owned(raw(DataFormat::Rg8, m)),
+                    Format::R8G8B8A8_UNORM => Cow::Owned(raw(DataFormat::Rgba8, m)),
+                    Format::R8G8B8A8_SRGB => Cow::Owned(raw(DataFormat::Rgba8Srgb, m)),
+                    Format::R8_SNORM => Cow::Owned(texel_bytes(m, |p| [snorm8(p[0])])),
+                    Format::R8G8_SNORM => {
+                        Cow::Owned(texel_bytes(m, |p| [snorm8(p[0]), snorm8(p[1])]))
+                    }
+                    _ => unreachable!("bc_input chooses a known format"),
+                })
+                .collect()
+        })
         .collect();
     let image = ImageRef {
         surfaces: chains
@@ -252,7 +259,7 @@ fn bc(e: Encoding, quality: Quality, chains: &[Vec<Img>]) -> Result<Vec<Vec<Vec<
                         width: m.w,
                         height: m.h,
                         depth: 1,
-                        stride: m.w * bpp as u32,
+                        stride: m.w * bpp,
                         slice_stride: 0,
                     })
                     .collect()
@@ -261,7 +268,7 @@ fn bc(e: Encoding, quality: Quality, chains: &[Vec<Img>]) -> Result<Vec<Vec<Vec<
         kind: TextureKind::Texture2D,
         desc: FormatDesc {
             format: input,
-            color_space: if srgb {
+            color_space: if e == Encoding::Bc7Srgb {
                 ColorSpace::Srgb
             } else {
                 ColorSpace::Linear
@@ -269,6 +276,29 @@ fn bc(e: Encoding, quality: Quality, chains: &[Vec<Img>]) -> Result<Vec<Vec<Vec<
             // Straight would premultiply and divide back, losing color where alpha is 0.
             alpha: AlphaMode::Opaque,
         },
+    };
+    let amd = || Encoder::Amd(Default::default());
+    let (target, encoder) = match e {
+        Encoding::Bc7Srgb => (
+            Format::BC7_SRGB_BLOCK,
+            Encoder::Bc7enc(Bc7encSettings::default()),
+        ),
+        Encoding::Bc7 => (
+            Format::BC7_UNORM_BLOCK,
+            Encoder::Bc7enc(Bc7encSettings {
+                perceptual: false,
+                ..Bc7encSettings::default()
+            }),
+        ),
+        Encoding::Bc5 => (Format::BC5_UNORM_BLOCK, amd()),
+        Encoding::Bc5Snorm => (Format::BC5_SNORM_BLOCK, amd()),
+        Encoding::Bc4 => (Format::BC4_UNORM_BLOCK, amd()),
+        Encoding::Bc4Snorm => (Format::BC4_SNORM_BLOCK, amd()),
+        Encoding::Bc6h => (
+            Format::BC6H_UFLOAT_BLOCK,
+            Encoder::Intel(Default::default()),
+        ),
+        Encoding::Raw(_) => unreachable!("raw formats skip ctt"),
     };
     let out = ctt::convert(
         image,
