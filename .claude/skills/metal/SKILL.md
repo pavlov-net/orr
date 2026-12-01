@@ -1,6 +1,6 @@
 ---
 name: metal
-description: Explains orr's Metal 4 backend: how it mirrors the Vulkan backend's API, argument tables, memory by address, residency sets and shared-event timelines, the acceleration structures it emulates, what isn't implemented yet, MSL limits, and checking Metal code without a Mac. Use when editing crates/orr_gpu/src/metal or orr_metalfx, Apple-only code paths, or orr_gpu's shared API, which the Metal backend must match.
+description: "Explains orr's Metal 4 backend: how it mirrors the Vulkan backend's API, argument tables, memory by address, residency sets and shared-event timelines, the acceleration structures it emulates, what isn't implemented, MSL limits, and checking Metal code without a Mac. Use when editing crates/orr_gpu/src/metal, orr_memory or orr_metalfx, Apple-only code paths, or orr_gpu's shared API, which the Metal backend must match."
 ---
 
 # Metal in orr
@@ -29,7 +29,7 @@ same names, so the crates above orr_gpu build unchanged. Read `metal/mod.rs` fir
   keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
   instances. Debug builds reject a PTLAS write whose custom index needs more than 24 bits;
   release builds keep the low 24.
-- **Not implemented yet.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
+- **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
   others panic saying so. Don't make one silently do nothing.
 
 ## Shaders on Metal
@@ -42,8 +42,8 @@ same names, so the crates above orr_gpu build unchanged. Read `metal/mod.rs` fir
 
 ## Checking without a Mac
 
-CI runs clippy on a macOS runner, which builds the Metal backend. It runs no tests there, and no
-GPU code anywhere. From Linux,
+CI runs clippy on a macOS runner, which builds the Metal backend; `.github/workflows/ci.yml` says
+which test steps run there. No GPU code runs in CI. From Linux,
 `cargo clippy -p orr_gpu --all-targets --target aarch64-apple-darwin` type-checks the backend if
 the C++ compiler and `xcrun` are faked to write empty outputs. The shader build caches its
 failures under `target/aarch64-apple-darwin/.../out/orr_shaders/`, so delete that directory after

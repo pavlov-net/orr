@@ -1,6 +1,6 @@
 ---
 name: color
-description: Explains where color is converted in orr and what orr_color provides, so that conversion to linear Rec.2020 happens once and nothing reimplements color math. Use when reading or writing a color anywhere (importers, texture cooking, lights, shaders, orr_output's exposure, white balance, tonemap, compose or screenshots), when touching orr_color, or when comparing colors in tests.
+description: "Explains where color is converted in orr and what orr_color provides, so that conversion to linear Rec.2020 happens once and nothing reimplements color math. Use when reading or writing a color anywhere (importers, texture cooking, lights, shaders, orr_output's exposure, white balance, tonemap, compose or screenshots), when touching orr_color, or when comparing colors in tests."
 ---
 
 # Color in orr
@@ -10,8 +10,8 @@ or carries a primaries tag saying what it is.
 
 ## Where conversion happens
 
-Each conversion has one home. A new conversion anywhere else is a bug: route the color through
-the existing one.
+Each conversion has one home, listed here. A new conversion anywhere else is a bug: route the
+color through the existing one.
 
 - **Into Rec.2020: orr_cook, at import.** Each importer converts values from the space its source
   declares (`UsdColorSpaceAPI`, MaterialX `colorspace`, glTF's linear Rec.709 and sRGB), in
@@ -22,8 +22,15 @@ the existing one.
   texels convert in `material_tint` (`orr_scene/src/material.slang`), environment maps in
   `orr_lighting/src/environment.slang`, and the vertex color stream in
   `orr_scene/src/surface.slang`. A new tagged reader goes through one of these.
-- **Out of Rec.2020: orr_output.** Compose and display convert to the output's primaries:
-  Rec.2020 for PQ, Rec.709 for SDR and scRGB. Hooks are told their image's primaries.
+- **Spectra into Rec.2020** go through the CIE matching functions and orr_color's primaries:
+  `orr_lighting/src/spectrum.slang` for wavelength sampling, and orr_atmosphere's spectral bins.
+- **Display: orr_output.** Compose and display convert to the output's primaries (Rec.2020 for
+  PQ, Rec.709 for SDR and scRGB), and bring hook and UI images in Rec.709 or Display P3 into
+  them (`display_from` in `display.slang`). Hooks are told their image's primaries.
+- **Factors that multiply a tagged color** are applied in that color's primaries, so the cook
+  goes out of Rec.2020 and back with `matrix_to` (`tinted` in `texture/material.rs`).
+- **Callers of the API** hand it Rec.2020 and convert their own colors with orr_color, as the
+  examples do.
 
 A color with no stated space is "data" and isn't converted. Never read a color as if it were in
 another space.
@@ -38,8 +45,9 @@ orr_color is the only copy of color math. In Rust:
   CIE 1931 color matching functions
 
 In Slang, import `orr_color.primaries`, `.luminance`, `.transfer`, `.chromaticity`, `.gamut`,
-`.ictcp`, `.oklab` and `.alpha`. Tests check them against the Rust. A constant matrix or transfer
-curve written out anywhere else is a copy to delete.
+`.ictcp`, `.oklab` and `.alpha`. Tests check them against the Rust. A primaries matrix or transfer
+curve written out anywhere else is a copy to delete. A fitted matrix that isn't a primaries
+change, such as `SPECTRUM_TO_REC2020`, lives beside the code it fits.
 
 ## Units
 

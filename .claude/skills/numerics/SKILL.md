@@ -1,6 +1,6 @@
 ---
 name: numerics
-description: Explains how to size an epsilon, floor, tolerance or ray-origin offset from the error it covers, where orr needs f64, half-float and fixed-point traps, exact encodings, the shared math in orr_math and orr_shaders, and vectorizing CPU loops with fearless_simd so every SIMD level gives the same bytes. Use when adding or changing a margin, tolerance or ray offset; a quantization, packing or fixed-point sum; a transform or matrix composition; a CPU loop over many items in orr_cook or orr_pack; or a numeric test.
+description: "Explains how to size an epsilon, floor, tolerance or ray-origin offset from the error it covers, where orr needs f64, half-float and fixed-point traps, exact encodings, the shared math in orr_math and orr_shaders, and vectorizing CPU loops with fearless_simd so every SIMD level gives the same bytes. Use when adding or changing a margin, tolerance or ray offset; a quantization, packing or fixed-point sum; a transform or matrix composition; a CPU loop over many items in orr_cook or orr_pack; or a numeric test."
 ---
 
 # Numerics in orr
@@ -15,9 +15,10 @@ floor, offset, tolerance) from the error it covers, at every site that uses it:
 3. Check the smallest and largest scales the site sees: orr spans millimeters to tens of
    kilometers.
 
-A fixed margin that is too large hides other errors. A ray-origin floor of 1 mm plus 1 mm per
-meter from the camera leaks light through creases in a small room, pushes origins 30 m at 30 km,
-and covers for clearances that are too small elsewhere.
+A fixed margin that is too large hides other errors. A ray-origin floor of a millimeter plus a
+millimeter per meter from the camera leaks light through creases in a small room, pushes origins
+tens of meters out at tens of kilometers, and covers for clearances that are too small elsewhere.
+Don't take an existing fixed floor as precedent.
 
 ## Ray origins
 

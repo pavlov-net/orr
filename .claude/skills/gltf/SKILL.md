@@ -1,6 +1,6 @@
 ---
 name: gltf
-description: Explains how orr imports glTF 2.0 and how to settle what a glTF value should cook to: the spec and extension texts to cite, the gltf crate's gaps that data.rs fills, and the camera, transform, channel and transmission rules that are easy to get wrong. Use when editing crates/orr_cook/src/gltf or its tests (spec_gltf.rs, gltf_import.rs), or the glTF rows of the material mapping.
+description: "Explains how orr imports glTF 2.0 and how to settle what a glTF value should cook to: the spec and extension texts to cite, the gltf crate's gaps that data.rs fills, and the camera, transform, channel and transmission rules that are easy to get wrong. Use when editing crates/orr_cook/src/gltf or its tests (spec_gltf.rs, gltf_import.rs), or the glTF rows of the material mapping."
 ---
 
 # glTF in orr

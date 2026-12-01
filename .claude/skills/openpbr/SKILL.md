@@ -1,6 +1,6 @@
 ---
 name: openpbr
-description: Explains orr's material model end to end: how open_pbr_surface, UsdPreviewSurface and glTF materials map onto OpenPBR in the cook, how the real-time BSDF follows adobe/openpbr-bsdf, and how a BSDF change is checked (the OpenPBR harness, furnace scenes, Karma). Use when editing shading.rs, materialx.rs or a material mapping table in orr_cook, bsdf.slang or the openpbr modules in orr_lighting, tests/openpbr_ref or tests/lighting_math, or when a material renders differently from Karma.
+description: "Explains orr's material model end to end: how open_pbr_surface, UsdPreviewSurface and glTF materials map onto OpenPBR in the cook, how the real-time BSDF follows adobe/openpbr-bsdf, and how a BSDF change is checked (the OpenPBR harness, furnace scenes, Karma). Use when editing shading.rs, materialx.rs or a material mapping table in orr_cook, bsdf.slang or the openpbr modules in orr_lighting, tests/openpbr_ref or tests/lighting_math, or when a material renders differently from Karma."
 ---
 
 # OpenPBR in orr
@@ -13,8 +13,7 @@ parameters, and the GPU shades only OpenPBR.
 - **OpenPBR spec**, 1.1.x (academysoftwarefoundation.github.io/OpenPBR), for parameter meanings,
   units and the layer model.
 - **adobe/openpbr-bsdf**, fetched into `.tools/openpbr-bsdf`, is the reference BSDF. It is under
-  Apache-2.0, and the tables derived from it carry its license. Read it here; don't run code
-  downloaded into a cloud container.
+  Apache-2.0, and the tables derived from it carry its license. `tests/openpbr_ref` builds it.
 - **MaterialX** spec and its standard library, for nodes, `colorspace`, `unit` and `unittype`.
 
 ## The cook's mapping (`crates/orr_cook/src/shading.rs`, `materialx.rs`)
@@ -55,5 +54,3 @@ A change to the layer code changes what they fit, so refit them with it.
 - The render suite's furnace and material-grid scenes compare with Karma. Karma is a weak oracle
   for very rough surfaces: it loses energy on rough metal and rough glass in the white furnace,
   where orr doesn't. Settle a disagreement there with the harness, not by matching Karma.
-- Known open differences, such as thin film's furnace loss and rough thin walls (the model is
-  exact only at roughness 0), are tracked in Linear, not in the code.

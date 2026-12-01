@@ -1,6 +1,6 @@
 ---
 name: slang
-description: Explains how to write Slang in orr: the pinned compiler and language version, what the shader build checks, the ABI modules that own heap, ray query and pipeline calls, the shared Slang modules to use instead of new helpers, generics and forward-mode autodiff, constructs Metal or NVIDIA's driver get wrong, feature gating, and testing Slang on the CPU. Use when writing or changing any .slang file, a Rust type shared with Slang, a build.rs that compiles kernels, or tests under tests/shader_*. Use kernel-cost alongside it for what a kernel costs.
+description: "Explains how to write Slang in orr: the pinned compiler and language version, what the shader build checks, the ABI modules that own heap, ray query and pipeline calls, the shared Slang modules to use instead of new helpers, generics and forward-mode autodiff, constructs Metal or NVIDIA's driver get wrong, feature gating, and testing Slang on the CPU. Use when writing or changing any .slang file, a Rust type shared with Slang, a build.rs that compiles kernels, or tests under tests/shader_*. Use kernel-cost alongside it for what a kernel costs."
 ---
 
 # Slang in orr
@@ -30,7 +30,8 @@ can't see.
 
 ## Use the shared modules
 
-Before writing a helper, check these. Each compiles for the CPU too and has tests.
+Before writing a helper, check these. The `orr_shaders` and `orr_color` modules compile for the
+CPU too and have tests in `tests/shader_math`.
 
 - `orr_shaders.math`: constants, normalization, bases, quaternions, 3x4 affine transforms
 - `orr_shaders.sampling`: sample warps with their densities, and the CDF search

@@ -46,14 +46,19 @@ setup. It has no users yet.
 - Enable validation with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` for correctness runs, and
   add `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` when a change touches barriers, queues or resource
   lifetimes. Leave it off for timings.
+- A test that deliberately loses or hangs the device is `#[ignore]` and calls
+  `gpu_suite::fault_allowed()` first, so normal runs never fault on purpose.
+- Gate kernel code that not every scene uses with a direct `may()` or `may2()` test, and test
+  it with the bit forced clear.
 
 ## Commits and comments
 
 - Commit titles are one line saying what the change does to the code. No body, no attribution
-  lines, and no plan or milestone ids. History stays linear: rebase, never merge.
+  lines, and no issue, plan or milestone ids. History stays linear: rebase, never merge.
 - `git commit` runs fmt, clippy and typos through a prek hook and can take minutes. If it fails, fix
   the cause; never skip it. `README.md` covers installing it.
-- Don't commit plans, notes or reports. Working documents stay out of the repo.
+- Don't commit plans, notes or reports. Working documents stay out of the repo, and code, tests,
+  commits and PRs don't refer to them or name machines or local paths.
 - Comments are rare: only a reason, constraint or surprise the code can't show, in plain words and
   the present tense, with no history.
 - Don't write into code, tests or comments what another change can make wrong without touching

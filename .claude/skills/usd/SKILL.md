@@ -1,6 +1,6 @@
 ---
 name: usd
-description: Explains how orr imports USD and how to settle what a USD value should cook to: which OpenUSD texts to cite, which renderer to follow where they are silent, the openusd reader's limits, and the units, axes, primvar, binding and transform conventions that are easy to get wrong. Use when editing crates/orr_cook/src/usd or its tests (spec_usd.rs, usd_import.rs), USD-facing parts of shading.rs or materialx.rs, or a .usda test scene.
+description: "Explains how orr imports USD and how to settle what a USD value should cook to: which OpenUSD texts to cite, which renderer to follow where they are silent, the openusd reader's limits, and the units, axes, primvar, binding and transform conventions that are easy to get wrong. Use when editing crates/orr_cook/src/usd or its tests (spec_usd.rs, usd_import.rs), USD-facing parts of shading.rs or materialx.rs, or a .usda test scene."
 ---
 
 # USD in orr
@@ -35,7 +35,7 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 
 ## The reader's limits
 
-- openusd 0.9.0 reads `.usda`, `.usdc` and `.usdz` only, and can't register other file formats.
+- The pinned openusd reads `.usda`, `.usdc` and `.usdz` only, and can't register other file formats.
   A reference to a `.mtlx` file (usdMtlx) does not compose in orr_cook, though Karma reads it.
 - Unauthored attributes take the fallbacks openusd-schemas declares. Don't hard-code a fallback the
   schema already gives.

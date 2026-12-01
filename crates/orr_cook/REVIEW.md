@@ -1,7 +1,8 @@
 # orr_cook review
 
 Judge importer changes against `.claude/skills/usd/SKILL.md` and `.claude/skills/gltf/SKILL.md`,
-material mapping against the openpbr guide, and color reads against the color guide.
+material mapping against `.claude/skills/openpbr/SKILL.md`, and color reads against
+`.claude/skills/color/SKILL.md`.
 
 - **A value with no source is Important.** Every value an importer writes comes from the spec it
   reads, and the module doc cites the section. Flag a value that contradicts its section, and a

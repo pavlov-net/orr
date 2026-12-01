@@ -1,6 +1,6 @@
 ---
 name: vulkan
-description: Explains orr's Vulkan backend: the Vulkan 1.4 requirement and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and what the validation layer misses. Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error.
+description: "Explains orr's Vulkan backend: the Vulkan 1.4 requirement and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and what the validation layer misses. Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error."
 ---
 
 # Vulkan in orr
@@ -64,7 +64,6 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
     validation level turns those commands off.
   - Sync validation doesn't track device-address copies, which orr records whenever
     `VK_KHR_device_address_commands` is present.
-  - Two-pass load and store write-after-write isn't reported either.
   A clean run is therefore not proof for those paths.
 - The full validation level uses its own pipeline store, because instrumented pipelines would
   overwrite the normal ones.
