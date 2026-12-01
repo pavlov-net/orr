@@ -234,10 +234,14 @@ impl VolumeGrid {
     /// Appends the texels of `values` and returns the largest decoded value.
     /// The input and its encoding must have finite values.
     pub fn encode(&self, values: &[f32], out: &mut Vec<u8>) -> f32 {
+        self.encode_at_level(Level::new(), values, out)
+    }
+
+    /// Like [`Self::encode`], using an explicit `fearless_simd` level.
+    pub fn encode_at_level(&self, level: Level, values: &[f32], out: &mut Vec<u8>) -> f32 {
         if values.is_empty() {
             return f32::NEG_INFINITY;
         }
-        let level = Level::new();
         if self.vk_format == vk::R8_UNORM {
             let start = out.len();
             out.resize(start + values.len(), 0);

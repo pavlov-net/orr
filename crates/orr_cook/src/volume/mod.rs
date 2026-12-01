@@ -448,7 +448,7 @@ pub(crate) fn cook(
             .par_iter()
             .map(|&i| {
                 let mut out = Vec::with_capacity(record.brick_bytes());
-                let max = record.encode(&b.texels[i], &mut out);
+                let max = record.encode_at_level(crate::simd::level(), &b.texels[i], &mut out);
                 (out, max)
             })
             .collect();
