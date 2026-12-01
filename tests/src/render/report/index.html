@@ -86,7 +86,7 @@
         <div class="metrics-grid">
           <div><span class="k">Thresholds</span> {{ m.thresholds }}{% if m.override_reason %} <em>({{ m.override_reason }})</em>{% endif %}</div>
           {% if m.flip %}
-          <div><span class="k">HDR-FLIP</span> p99 <strong>{{ m.flip.p99 }}</strong> ± {{ m.flip.noise }} noise (mean {{ m.flip.mean }})</div>
+          <div><span class="k">HDR-FLIP</span> p99 <strong>{{ m.flip.p99 }}</strong>, noise floor {{ m.flip.floor }} (up to {{ m.flip.floor_high }}), mean {{ m.flip.mean }}</div>
           <div><span class="k">Worst region</span> {{ m.worst_region }}</div>
           {% endif %}
           {% if m.worst_color %}
