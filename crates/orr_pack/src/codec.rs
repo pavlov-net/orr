@@ -1,3 +1,6 @@
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch};
+
 use crate::{BcLayout, Codec, DEFAULT_CHUNK, Error, Filter, GDeflate, Result};
 
 impl Codec {
@@ -32,14 +35,14 @@ impl Filter {
     }
 
     /// Writes the filtered form of `src` to `dst`.
-    pub(crate) fn apply(self, src: &[u8], dst: &mut Vec<u8>) {
+    pub(crate) fn apply(self, level: Level, src: &[u8], dst: &mut Vec<u8>) {
         match self {
             Self::None => {
                 dst.clear();
                 dst.extend_from_slice(src);
             }
-            Self::BytePlanes4 => split_planes(src, dst),
-            Self::BcSplit(l) => l.split(src, dst),
+            Self::BytePlanes4 => split_planes(level, src, dst),
+            Self::BcSplit(l) => l.split(level, src, dst),
         }
     }
 
@@ -64,7 +67,7 @@ impl Filter {
     }
 }
 
-fn split_planes(src: &[u8], dst: &mut Vec<u8>) {
+fn split_planes(level: Level, src: &[u8], dst: &mut Vec<u8>) {
     let n = src.len() / 4;
     dst.resize(src.len(), 0);
     let (pixels, tail) = src.split_at(n * 4);
@@ -72,7 +75,7 @@ fn split_planes(src: &[u8], dst: &mut Vec<u8>) {
     let (rg, ba) = planes.split_at_mut(n * 2);
     let (r, g) = rg.split_at_mut(n);
     let (b, a) = ba.split_at_mut(n);
-    dispatch!(Level::new(), s => split(s, pixels, [r, g, b, a]));
+    dispatch!(level, s => split(s, pixels, [r, g, b, a]));
     out_tail.copy_from_slice(tail);
 }
 
@@ -197,5 +200,50 @@ fn decompress(
         }
     }
 }
-use fearless_simd::prelude::*;
-use fearless_simd::{Level, dispatch};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_filters_match_the_stored_field_order() {
+        let level = Level::new();
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let levels = [
+            Some(level),
+            level.as_sse2().map(Simd::level),
+            level.as_sse4_2().map(Simd::level),
+            level.as_avx2().map(Simd::level),
+            level.as_avx512().map(Simd::level),
+        ];
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let levels = [Some(level)];
+
+        use BcLayout::{Bc1, Bc2, Bc3, Bc4, Bc5};
+        let cases: [(Filter, &[(usize, usize)]); 6] = [
+            (Filter::BytePlanes4, &[(0, 1), (1, 1), (2, 1), (3, 1)]),
+            (Filter::BcSplit(Bc1), &[(0, 4), (4, 4)]),
+            (Filter::BcSplit(Bc2), &[(8, 4), (0, 8), (12, 4)]),
+            (Filter::BcSplit(Bc3), &[(0, 2), (8, 4), (2, 6), (12, 4)]),
+            (Filter::BcSplit(Bc4), &[(0, 2), (2, 6)]),
+            (Filter::BcSplit(Bc5), &[(0, 2), (8, 2), (2, 6), (10, 6)]),
+        ];
+        for (filter, fields) in cases {
+            let block: usize = fields.iter().map(|&(_, len)| len).sum();
+            let end = 259 * block;
+            let src: Vec<_> = (0..end + 3).map(|i| (i ^ (i >> 8)) as u8).collect();
+            let mut expected = Vec::new();
+            for &(offset, len) in fields {
+                for bytes in src[..end].chunks_exact(block) {
+                    expected.extend_from_slice(&bytes[offset..offset + len]);
+                }
+            }
+            expected.extend_from_slice(&src[end..]);
+            for level in levels.into_iter().flatten() {
+                let mut split = Vec::new();
+                filter.apply(level, &src, &mut split);
+                assert_eq!(split, expected, "{filter:?} at {level:?}");
+            }
+        }
+    }
+}

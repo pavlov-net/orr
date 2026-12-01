@@ -17,11 +17,24 @@ pub enum BcLayout {
 }
 
 /// Byte fields `(offset, len)` of a block, endpoints before indices.
-const BC1: &[(usize, usize)] = &[(0, 4), (4, 4)];
-const BC2: &[(usize, usize)] = &[(8, 4), (0, 8), (12, 4)];
-const BC3: &[(usize, usize)] = &[(0, 2), (8, 4), (2, 6), (12, 4)];
-const BC4: &[(usize, usize)] = &[(0, 2), (2, 6)];
-const BC5: &[(usize, usize)] = &[(0, 2), (8, 2), (2, 6), (10, 6)];
+type ByteFields = [Option<(usize, usize)>; 4];
+
+const fn fixed_fields<const N: usize>(fields: [(usize, usize); N]) -> ByteFields {
+    let mut fixed = [None; 4];
+    assert!(N <= fixed.len());
+    let mut i = 0;
+    while i < N {
+        fixed[i] = Some(fields[i]);
+        i += 1;
+    }
+    fixed
+}
+
+const BC1: ByteFields = fixed_fields([(0, 4), (4, 4)]);
+const BC2: ByteFields = fixed_fields([(8, 4), (0, 8), (12, 4)]);
+const BC3: ByteFields = fixed_fields([(0, 2), (8, 4), (2, 6), (12, 4)]);
+const BC4: ByteFields = fixed_fields([(0, 2), (2, 6)]);
+const BC5: ByteFields = fixed_fields([(0, 2), (8, 2), (2, 6), (10, 6)]);
 
 /// Mode bytes run 0..MODES.
 const MODES: usize = 32;
@@ -67,13 +80,13 @@ impl BcLayout {
         }
     }
 
-    fn byte_fields(self) -> Option<&'static [(usize, usize)]> {
+    fn byte_fields(self) -> Option<&'static ByteFields> {
         match self {
-            Self::Bc1 => Some(BC1),
-            Self::Bc2 => Some(BC2),
-            Self::Bc3 => Some(BC3),
-            Self::Bc4 => Some(BC4),
-            Self::Bc5 => Some(BC5),
+            Self::Bc1 => Some(&BC1),
+            Self::Bc2 => Some(&BC2),
+            Self::Bc3 => Some(&BC3),
+            Self::Bc4 => Some(&BC4),
+            Self::Bc5 => Some(&BC5),
             Self::Bc6h | Self::Bc7 => None,
         }
     }
@@ -141,13 +154,12 @@ impl BcLayout {
         raw / 16 * (1 + most) + raw % 16
     }
 
-    pub(crate) fn split(self, src: &[u8], dst: &mut Vec<u8>) {
+    pub(crate) fn split(self, level: Level, src: &[u8], dst: &mut Vec<u8>) {
         let bb = self.block_bytes();
         let n = src.len() / bb;
         dst.clear();
         if let Some(fields) = self.byte_fields() {
             dst.resize(n * bb, 0);
-            let level = Level::new();
             let shuffle = byte_shuffle(level);
             dispatch!(level, s => split_fields(s, &src[..n * bb], dst, bb, fields, shuffle));
         } else {
@@ -264,7 +276,7 @@ fn split_fields<S: Simd>(
     src: &[u8],
     dst: &mut [u8],
     block: usize,
-    fields: &[(usize, usize)],
+    fields: &ByteFields,
     shuffle: bool,
 ) {
     if S::u8s::LEN == block && shuffle {
@@ -280,7 +292,7 @@ fn split_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
     src: &[u8],
     dst: &mut [u8],
     block: usize,
-    fields: &[(usize, usize)],
+    fields: &ByteFields,
     shuffle: bool,
 ) {
     let width = V::LEN;
@@ -292,7 +304,7 @@ fn split_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
         0
     };
     let mut start = 0;
-    for &(offset, field) in fields {
+    for &(offset, field) in fields.iter().flatten() {
         let stream = &mut dst[start..][..blocks * field];
         let bulk = group * field;
         if groups > 0 {
@@ -323,7 +335,7 @@ fn join_fields<S: Simd>(
     src: &[u8],
     dst: &mut [u8],
     block: usize,
-    fields: &[(usize, usize)],
+    fields: &ByteFields,
     shuffle: bool,
 ) {
     if S::u8s::LEN == block && shuffle {
@@ -339,7 +351,7 @@ fn join_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
     src: &[u8],
     dst: &mut [u8],
     block: usize,
-    fields: &[(usize, usize)],
+    fields: &ByteFields,
     shuffle: bool,
 ) {
     let width = V::LEN;
@@ -351,10 +363,13 @@ fn join_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
     } else {
         0
     };
-    let planes: [_; 4] = std::array::from_fn(|i| {
-        let &(offset, field) = fields.get(i)?;
+    let planes = fields.map(|field| {
+        let (offset, field) = field?;
         let plane = start;
         start += blocks * field;
+        if groups == 0 {
+            return None;
+        }
         let bulk = group * field;
         // A load can read into the next field since the shuffle takes only this group's bytes.
         groups = groups.min(
@@ -380,7 +395,7 @@ fn join_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
         vector.store_slice(dst);
     }
     let mut start = 0;
-    for &(offset, field) in fields {
+    for &(offset, field) in fields.iter().flatten() {
         let stream = &src[start + groups * group * field..][..(blocks - groups * group) * field];
         for (src, dst) in stream
             .chunks_exact(field)
@@ -432,7 +447,7 @@ mod tests {
             for (n, tail) in [(0, 0), (0, 5), (1, 0), (300, 0), (300, 7)] {
                 let raw = blocks(l, n, tail);
                 let mut split = Vec::new();
-                l.split(&raw, &mut split);
+                l.split(Level::new(), &raw, &mut split);
                 assert!(split.len() <= l.max_split_len(raw.len()), "{l:?}");
                 let mut back = vec![0; raw.len()];
                 l.join(&split, &mut back).unwrap();
@@ -454,17 +469,17 @@ mod tests {
         for l in [BcLayout::Bc5, BcLayout::Bc6h, BcLayout::Bc7] {
             let raw = blocks(l, 20, 3);
             let mut split = Vec::new();
-            l.split(&raw, &mut split);
+            l.split(Level::new(), &raw, &mut split);
             let mut back = vec![0; raw.len()];
             assert!(l.join(&split[..split.len() - 1], &mut back).is_err());
             split.push(0);
             assert!(l.join(&split, &mut back).is_err());
         }
         let mut split = Vec::new();
-        BcLayout::Bc7.split(&blocks(BcLayout::Bc7, 2, 0), &mut split);
+        BcLayout::Bc7.split(Level::new(), &blocks(BcLayout::Bc7, 2, 0), &mut split);
         split[0] = 9;
         assert!(BcLayout::Bc7.join(&split, &mut [0; 32]).is_err());
-        BcLayout::Bc6h.split(&blocks(BcLayout::Bc6h, 2, 0), &mut split);
+        BcLayout::Bc6h.split(Level::new(), &blocks(BcLayout::Bc6h, 2, 0), &mut split);
         split[0] = 4;
         assert!(BcLayout::Bc6h.join(&split, &mut [0; 32]).is_err());
     }

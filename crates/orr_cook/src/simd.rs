@@ -63,8 +63,8 @@ fn update_piece<S: Simd, T>(_: S, v: &mut [T], f: &impl Fn(&mut T)) {
 
 /// Runs the cook's vector loops at the level named `name` (`sse2`, `sse4.2`, `avx2`, `avx512`
 /// or `neon`, as the CPU has them, or `fallback` with the `simd-fallback` feature) in place of
-/// the best one, for the rest of the process. Fails if the CPU lacks the level or a loop
-/// already ran.
+/// the best one, for the rest of the process. Fails if the CPU lacks the level or a cook
+/// has already selected one.
 pub fn force_level(name: &str) -> Result<(), String> {
     let detected = Level::new();
     let forced = match name {
