@@ -243,27 +243,32 @@ fn region_noise_reads_a_known_variance_and_fails_a_biased_tile() -> Outcome {
 /// The HDR-FLIP gate against a reference that is itself the mean of two noisy halves, with a
 /// patch of 2% of the pixels too bright: runs with little noise pass without it and fail with it;
 /// where the noise floor is over the threshold they can't pass, and the patch fails while it
-/// stands above the floor. A reference as noisy as the runs raises the floor with them.
+/// stands above the floor. A reference as noisy as the runs raises the floor with them. A
+/// uniform error within the threshold stays within the fail bound under noise.
 fn flip_gate_passes_noise_and_fails_a_wrong_patch() -> Outcome {
     let truth = smooth();
     let regions = Region::all(&BTreeMap::new(), EXTENT);
     let t = REFERENCE.flip_p99;
+    let patch = [100, 100, 136, 136];
+    let whole = [0, 0, EXTENT[0], EXTENT[1]];
     let cases = [
-        (0.005, 0.01, 1.0, GateState::Pass),
-        (0.005, 0.01, 1.4, GateState::Fail),
-        (0.005, 0.1, 1.0, GateState::Underpowered),
-        (0.005, 0.1, 1.4, GateState::Fail),
+        (0.005, 0.01, patch, 1.0, GateState::Pass),
+        (0.005, 0.01, patch, 1.4, GateState::Fail),
+        (0.005, 0.1, patch, 1.0, GateState::Underpowered),
+        (0.005, 0.1, patch, 1.4, GateState::Fail),
         // Under the floor, the patch doesn't move the p99.
-        (0.005, 0.2, 1.2, GateState::Underpowered),
-        (0.1, 0.1, 1.0, GateState::Underpowered),
+        (0.005, 0.2, patch, 1.2, GateState::Underpowered),
+        (0.1, 0.1, patch, 1.0, GateState::Underpowered),
+        // A uniform 3% reads about 0.045 alone, within the threshold, and noise doesn't push it
+        // past the fail bound.
+        (0.005, 0.02, whole, 1.03, GateState::Underpowered),
     ];
-    for (reference_sigma, sigma, k, want) in cases {
+    for (reference_sigma, sigma, rect, k, want) in cases {
         let (r0, r1) = (
             noisy(&truth, reference_sigma, 3),
             noisy(&truth, reference_sigma, 4),
         );
         let reference = Image::mean(&[&r0, &r1]);
-        let rect = [100, 100, 136, 136];
         let a = scaled(&noisy(&truth, sigma, 5), rect, k);
         let b = scaled(&noisy(&truth, sigma, 6), rect, k);
         let truth = Truth {
@@ -274,8 +279,8 @@ fn flip_gate_passes_noise_and_fails_a_wrong_patch() -> Outcome {
         let state = g.state(t);
         if state != want {
             return Outcome::Failed(format!(
-                "reference noise {reference_sigma}, noise {sigma}, patch at {k}: {state:?}, {g:?} \
-                 against {t}, not {want:?}"
+                "reference noise {reference_sigma}, noise {sigma}, {rect:?} at {k}: {state:?}, \
+                 {g:?} against {t}, not {want:?}"
             ));
         }
     }

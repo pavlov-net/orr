@@ -28,10 +28,12 @@
 //! reference plus, where it is a measured mean, `(r0 - r1) / 2` of its halves. Those differences
 //! carry the noise as it is, correlations and tails included. A per-pixel error under the floor
 //! doesn't move the p99 at all, so the gate passes only when `e <= t`, whatever the floor. It
-//! fails when `e > hypot(t, f_hi)`, `f_hi` the null's own percentile two standard errors above
-//! the 99th: an error within the threshold reaches at most that, whether it composes with the
-//! noise as a maximum, as a local one does, or at most in quadrature, as a uniform one does. In
-//! between, the gate is underpowered: at its noise floor.
+//! fails when `e > hypot(t, f_hi)`, `f_hi` the null's own percentile `SIGMAS` standard errors of
+//! the difference of two percentiles above the 99th: an error within the threshold reaches at
+//! most that, whether it composes with the noise as a maximum, as a local one does, or under
+//! quadrature, as a uniform one does. In between, the gate is underpowered: at its noise floor.
+//! On an image under about 200 by 200 pixels the percentile band runs past the null's largest
+//! sample, so `f_hi` is its worst pixel and the gate rarely fails.
 
 use std::collections::BTreeMap;
 
@@ -58,8 +60,10 @@ pub const SIGMAS: f64 = 3.5;
 /// The percentile of per-pixel error the HDR-FLIP gate reads.
 const FLIP_PERCENTILE: f64 = 0.99;
 
-/// Pixels per independent sample of HDR-FLIP's error: about the area over which its spatial
-/// filters correlate the error of independent pixel noise.
+/// Pixels per independent sample of HDR-FLIP's error. Its spatial filters correlate the error
+/// of independent pixel noise over about 5 pixels, measured from the spread of the p99 over
+/// seeds; this leaves room for noise that correlates over a few pixels, as real time's caches
+/// make it.
 const FLIP_SAMPLE_AREA: f64 = 16.0;
 
 /// How far a mode may stray, unless a scene's header overrides it.
@@ -215,7 +219,8 @@ impl Gate {
 }
 
 /// The HDR-FLIP gate's figures: the p99 of the mean against the reference, and that of a null
-/// pair of the mean's noise and no error, with the null's percentile two standard errors above.
+/// pair of the mean's noise and no error, with the null's percentile `SIGMAS` standard errors
+/// above.
 #[derive(Clone, Debug, Serialize)]
 pub struct FlipGate {
     pub error: f64,
@@ -224,9 +229,14 @@ pub struct FlipGate {
 }
 
 impl FlipGate {
+    /// The error past which the gate fails, against threshold `t`.
+    pub fn bound(&self, t: f64) -> f64 {
+        t.hypot(self.floor_high)
+    }
+
     /// The gate against threshold `t`.
     pub fn state(&self, t: f64) -> GateState {
-        if self.error > t.hypot(self.floor_high) {
+        if self.error > self.bound(t) {
             GateState::Fail
         } else if self.error > t {
             GateState::Underpowered
@@ -324,10 +334,10 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
     let reference = truth.image;
     let exposures = Exposures::of(reference).expect("a usable reference");
     let truths = truths(reference, regions);
-    // Two standard errors of the difference of two percentiles, each over the image's
+    // `SIGMAS` standard errors of the difference of two percentiles, each over the image's
     // independent samples.
     let samples = f64::from(reference.size[0] * reference.size[1]) / FLIP_SAMPLE_AREA;
-    let w = 2.0 * (2.0 * FLIP_PERCENTILE * (1.0 - FLIP_PERCENTILE) / samples).sqrt();
+    let w = SIGMAS * (2.0 * FLIP_PERCENTILE * (1.0 - FLIP_PERCENTILE) / samples).sqrt();
     let band = [FLIP_PERCENTILE, FLIP_PERCENTILE + w].map(|p| p as f32);
     let (((flip, heatmap), [floor, floor_high]), (own, theirs)) = std::thread::scope(|s| {
         let floor = s.spawn(|| {
@@ -425,12 +435,16 @@ pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
     let t = thresholds.flip_p99;
     match f.state(t) {
         GateState::Fail => fails.push(format!(
-            "HDR-FLIP p99: {:.4} over {t}, past its noise floor {:.4}",
-            f.error, f.floor
+            "HDR-FLIP p99: {:.4} over {t}, past {:.4} at noise floor {:.4}",
+            f.error,
+            f.bound(t),
+            f.floor
         )),
         GateState::Underpowered => noisy.push(format!(
-            "HDR-FLIP p99: at the noise floor, {:.4} against floor {:.4}, gate {t}",
-            f.error, f.floor
+            "HDR-FLIP p99: at the noise floor, {:.4} over {t} but within {:.4} at floor {:.4}",
+            f.error,
+            f.bound(t),
+            f.floor
         )),
         GateState::Pass => {}
     }
