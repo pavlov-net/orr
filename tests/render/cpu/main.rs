@@ -261,6 +261,7 @@ fn flip_gate_passes_noise_and_fails_a_wrong_patch() -> Outcome {
         (0.1, 0.1, patch, 1.0, GateState::Underpowered),
         // A uniform 3% reads about 0.045 alone, within the threshold. It composes with the
         // noise under quadrature, so noise doesn't push it past the fail bound.
+        (0.005, 0.001, whole, 1.03, GateState::Pass),
         (0.005, 0.02, whole, 1.03, GateState::Underpowered),
     ];
     for (reference_sigma, sigma, rect, k, want) in cases {
