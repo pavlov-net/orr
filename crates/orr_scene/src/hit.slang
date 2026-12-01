@@ -21,10 +21,22 @@ public struct Placement
     public float3x3 linear;
     public float3 translation;
     public float scale;              // bounds the stretch of a mesh-space length
+    // m: the largest component of the translation from the group anchor's cell, the frame the
+    // PTLAS's cell partitions place a copy in; 0 for producer entries and skinned copies, which
+    // it places in render space.
+    public float frame;
 }
 
+// Clearance per meter of `Placement.frame`, as a coordinate scale: the PTLAS rounds a copy's
+// vertices at about 2^-20 of that translation (`F32_PRECISION`), 1/16 of the 2^-16 per meter of
+// coordinate scale a ray origin clears.
+static const float FRAME_SCALE = 1.0 / 16.0;
+
 // The current or `previous` transform of `index` in `group`, relative to the point at `cell` +
-// `offset`. False when the group hides it.
+// `offset`. False when the group hides it. The translation sums the cells between the anchor and
+// the point, the two offsets and the entry's own translation, which cancel where the entry lies
+// near the point however far the anchor is: summed exactly and rounded once, it rounds at its own
+// magnitude, so frames relative to different points place the entry alike.
 public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 offset, uint cell_log2, out Placement p)
 {
     p = Placement();
@@ -34,8 +46,13 @@ public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 
     if (all(m[0] == 0.0) && all(m[1] == 0.0) && all(m[2] == 0.0))
         return false;
     p.linear = affine_linear(m);
-    p.translation = view_relative(g.anchor_cell, g.anchor_offset, cell, offset, cell_log2) + affine_translation(m);
+    float3 e0, e1, e2;
+    float3 s = two_sum(float3((g.anchor_cell - cell) << cell_log2), affine_translation(m), e0);
+    s = two_sum(s, g.anchor_offset, e1);
+    s = two_sum(s, -offset, e2);
+    p.translation = s + ((e0 + e1) + e2);
     p.scale = largest_scale(p.linear);
+    p.frame = max_component(abs(g.anchor_offset + affine_translation(m)));
     return true;
 }
 
@@ -44,13 +61,25 @@ public float3 place(Placement p, float3 x)
     return mul(p.linear, x) + p.translation;
 }
 
+// The coordinate scale whose rounding a point placed by `pl` from mesh-space coordinates up to
+// `vmax` (componentwise, >= 0) carries, beside its own magnitude: the largest render-space
+// coordinate `pl`'s linear part makes of them, which with the point's magnitude bounds the
+// translation too, and the PTLAS's rounding in the frame it places the copy in.
+public float coordinate_scale(Placement pl, float3 vmax)
+{
+    float3x3 a = float3x3(abs(pl.linear[0]), abs(pl.linear[1]), abs(pl.linear[2]));
+    return max(max_component(mul(a, vmax)), pl.frame * FRAME_SCALE);
+}
+
 // `p` applied after the mesh-space transform `m`.
 public Placement placed_after(Placement p, float3x4 m)
 {
     Placement o;
     o.linear = mul(p.linear, affine_linear(m));
-    o.translation = mul(p.linear, affine_translation(m)) + p.translation;
+    float3 moved = mul(p.linear, affine_translation(m));
+    o.translation = moved + p.translation;
     o.scale = largest_scale(o.linear);
+    o.frame = p.frame + max_component(abs(moved));
     return o;
 }
 
@@ -146,7 +175,9 @@ public SceneTraced scene_traced(SceneRoot* s)
 public bool producer_placement(SceneRoot* s, ProducerGpu p, bool previous, int3 cell, float3 offset, uint cell_log2, out Placement pl)
 {
     GroupGpu* g = s.groups + p.group;
-    return placement(g, previous, p.group_index, cell, offset, cell_log2, pl);
+    bool placed = placement(g, previous, p.group_index, cell, offset, cell_log2, pl);
+    pl.frame = 0.0;
+    return placed;
 }
 
 // Whether a cluster of entry `p` with material `m` takes the alpha test.
@@ -181,16 +212,21 @@ public uint strand_segment(uint cluster_id, uint primitive)
 // batch `b` placed by `pl`: the swept sphere's normal there, the tangent along the strand,
 // the uv along the segment and its steps across a footprint `width` m wide (along the
 // segment only), the segment's and its vertices' words, and in `barycentrics.x` where along
-// the segment the point lies. With `previous` the point moves with the segment's vertices
-// to last frame's, where the batch keeps them. False for a segment that is not drawn or
-// traced.
-public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment, float3 object, Placement pl, bool previous, float width)
+// the segment the point lies. The point moves onto the swept surface along that normal: a ray's
+// hit point rounds with the ray's length, the surface's point with the segment's coordinates,
+// whose componentwise largest magnitude `vmax` gives. With `previous` the point moves with the
+// segment's vertices to last frame's, where the batch keeps them. False for a segment that is
+// not drawn or traced.
+public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment, float3 object, Placement pl, bool previous, float width, out float3 vmax)
 {
+    vmax = float3(0.0);
     Segment g;
     if (!load_segment(b, segment, false, g))
         return false;
     float u;
     float3 n_obj = swept_normal(g.a, g.b, g.ra, g.rb, object, u);
+    object = lerp(g.a, g.b, u) + lerp(g.ra, g.rb, u) * n_obj;
+    vmax = max(abs(g.a) + g.ra, abs(g.b) + g.rb);
     if (previous)
         object += strand_motion(b, segment, u);
     float3 n = unit_direction(mul(normal_matrix(pl.linear), n_obj));
@@ -659,6 +695,7 @@ public struct SurfaceHit
     public uint cluster_user;     // producer words, 0 on cooked clusters
     public uint3 vertex_user;     // per corner
     public float geometric_error; // m: the hit cluster's LOD error times the instance scale
+    public float origin_scale;    // m: `coordinate_scale` of the hit's primitive
     public float depth_offset;    // m, along the ray
     public bool swapped;          // `surface.material` is the section material's back
     public uint section;          // the section's material, which owns the surface's interior
@@ -720,6 +757,7 @@ struct HitInput
     SurfaceInput input;
     Placement placement;
     float error;       // m, mesh space: the cluster's LOD error; 0 for producer clusters
+    float origin_scale;// m: `coordinate_scale` of the hit's primitive
     uint origin;       // a producer entry's origin policy, else ORIGIN_DEFAULT
     uint section;      // the section's material
 }
@@ -835,8 +873,9 @@ public bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance
     Cluster c = load_cluster(r.page, r.local);
     t.corners = load_corners(r.page, c, primitive, mesh);
     SkinnedGpu k;
-    t.deformed = copy_skin(s, inst, k);
-    if (t.deformed)
+    bool skinned = copy_skin(s, inst, k);
+    t.deformed = skinned;
+    if (skinned)
         skinned_corners(k, mesh, r.page, c, r.mesh_cluster, primitive, previous, t.corners);
     else if (previous)
         t.deformed = edited_corners(mesh, r.page, r.local, primitive, t.corners);
@@ -845,6 +884,8 @@ public bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance
     GroupGpu* g = s.groups + inst.group;
     if (!placement(g, previous, inst.group_index, s.origin_cell.xyz, float3(0.0), cell_log2, t.placement))
         return false;
+    if (skinned)
+        t.placement.frame = 0.0;
     // A part instance traces its part posed.
     if (instance_index >= s.part_base && (copy & COPY_FAR) == 0)
     {
@@ -923,8 +964,9 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
     i.user_tag = tri.user_tag;
     i.cluster_user = tri.cluster_user;
     i.vertex_user = tri.vertex_user;
-    hit_triangle(i, d, tri.corners, t, fetched, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
+    float3 vmax = hit_triangle(i, d, tri.corners, t, fetched, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
     h.error = tri.error;
+    h.origin_scale = coordinate_scale(tri.placement, vmax);
     h.origin = tri.origin;
     finish_input(s, v, d, tri.material, tri.placement, sided, context, i, h);
 }
@@ -1050,21 +1092,24 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
     uint segment = strand_segment(cluster_id, primitive);
     float3 object = cluster_id == SWEPT_CLUSTER ? t.position[0]
         : (1.0 - bary.x - bary.y) * t.position[0] + bary.x * t.position[1] + bary.y * t.position[2];
-    if (!strand_geometry(i, b, segment, object, pl, previous, context.cone_width * bias))
+    float3 vmax;
+    if (!strand_geometry(i, b, segment, object, pl, previous, context.cone_width * bias, vmax))
         return false;
     uint material = strand_material(p);
     if (material == MATERIAL_NONE)
         return false;
     i.instance = instance_index;
     i.user_tag = p.user_tag;
+    h.origin_scale = coordinate_scale(pl, vmax);
     h.origin = p.origin;
     finish_input(s, v, d, material, pl, sided, context, i, h);
     return true;
 }
 
 // The triangle geometry of a hit at barycentrics `bary` of triangle `primitive` with
-// `corners`, the fetched positions `t` replacing theirs where they are this frame's.
-void hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, bool fetched, bool deformed, bool previous, uint attributes, SceneRoot* s, uint material, Placement pl, uint primitive, float2 bary, HitContext context, float bias)
+// `corners`, the fetched positions `t` replacing theirs where they are this frame's. Gives the
+// componentwise largest magnitude of the corners it took.
+float3 hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, bool fetched, bool deformed, bool previous, uint attributes, SceneRoot* s, uint material, Placement pl, uint primitive, float2 bary, HitContext context, float bias)
 {
     // A deformed copy's fetched positions are this frame's.
     if (fetched && !(deformed && previous))
@@ -1098,6 +1143,7 @@ void hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, bo
     triangle_geometry(i, corners, attributes, s, material, pl, bary, bx, by, d, bias);
     i.primitive = primitive;
     i.barycentrics = bary;
+    return max(abs(corners.position[0]), max(abs(corners.position[1]), abs(corners.position[2])));
 }
 
 // The surface at hit input `i` through `S`, with its depth offset (m along the view ray, at
@@ -1160,6 +1206,7 @@ public SurfaceHit resolve_hit_traced<S : ISurfaces, M : ISectionMaterial, let TR
     hit.user_tag = h.input.user_tag;
     hit.part = h.input.part;
     hit.geometric_error = h.error * h.placement.scale;
+    hit.origin_scale = h.origin_scale;
     hit.cluster_user = h.input.cluster_user;
     hit.vertex_user = h.input.vertex_user;
     hit.depth_offset = offset;
@@ -1192,6 +1239,7 @@ public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRA
     hit.user_tag = h.input.user_tag;
     hit.part = h.input.part;
     hit.geometric_error = h.error * h.placement.scale;
+    hit.origin_scale = h.origin_scale;
     hit.cluster_user = h.input.cluster_user;
     hit.vertex_user = h.input.vertex_user;
     hit.depth_offset = offset;
@@ -1551,7 +1599,8 @@ public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id,
     opacity = 0.0;
     uint entry;
     SurfaceInput i;
-    if (!hit_producer(s, instance_index, entry) || !particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, i))
+    float scale;
+    if (!hit_producer(s, instance_index, entry) || !particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, scale, i))
         return false;
     MaterialGpu* m = s.materials + material;
     MaterialGpu* shown = (m.flags & MATERIAL_HAS_BACK) != 0 && dot(normal, d) >= 0.0 ? s.materials + m.back : m;
@@ -1560,12 +1609,14 @@ public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id,
     return true;
 }
 
-// The material, unit render-space front-face normal and textures' input of a triangle candidate
-// of producer entry `entry`, from its batch. False unless the entry holds particles or smoke.
-bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitive, float2 bary, out uint material, out float3 normal, out SurfaceInput i)
+// The material, unit render-space front-face normal, `coordinate_scale` and textures' input of a
+// triangle candidate of producer entry `entry`, from its batch. False unless the entry holds
+// particles or smoke.
+bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitive, float2 bary, out uint material, out float3 normal, out float scale, out SurfaceInput i)
 {
     material = MATERIAL_NONE;
     normal = float3(0.0);
+    scale = 0.0;
     i = SurfaceInput();
     ProducerGpu p = s.producers[entry];
     ProducerBatch b = s.batches[entry];
@@ -1584,6 +1635,7 @@ bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitiv
     float3 e2 = mul(unit, t.position[2] - t.position[0]);
     float size = unit_factor(max(abs(e1), abs(e2)));
     normal = unit_direction(cross(e1 * size, e2 * size)) * linear_mirror(pl.linear);
+    scale = coordinate_scale(pl, max(abs(t.position[0]), max(abs(t.position[1]), abs(t.position[2]))));
     float2 uv = (1.0 - bary.x - bary.y) * t.attributes[0].uv[0] + bary.x * t.attributes[1].uv[0] + bary.y * t.attributes[2].uv[0];
     i = particle_input(s, material, uv);
     i.uv[0].inward = (t.attributes[0].uv[0] + t.attributes[1].uv[0] + t.attributes[2].uv[0]) / 3.0 - uv;
@@ -1613,19 +1665,21 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
     opacity = saturate(material_opacity(i));
 }
 
-// The look of a triangle candidate of a smoke entry at its hit; false for any other candidate.
-public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity)
+// The look of a triangle candidate of a smoke entry at its hit, with the triangle's unit
+// render-space normal and `coordinate_scale`; false for any other candidate.
+public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity, out float3 normal, out float scale)
 {
     albedo = float3(0.0);
     emission = float3(0.0);
     opacity = 0.0;
+    normal = float3(0.0);
+    scale = 0.0;
     uint entry;
     if (!hit_producer(s, instance_index, entry) || s.producers[entry].opacity != PRODUCER_SMOKE)
         return false;
     uint material;
-    float3 normal;
     SurfaceInput i;
-    if (!particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, i))
+    if (!particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, scale, i))
         return false;
     smoke_look(i, albedo, emission, opacity);
     return true;

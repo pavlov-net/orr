@@ -237,16 +237,26 @@ Sampler froxel_sampler(FroxelRoot r, uint3 f)
 }
 
 // Whether the point `t` m along the ray through image point `p` of view `v`, in render pixels,
-// lies in front of the opaque surface the G-buffer `g` holds at that pixel.
+// lies in front of the opaque surface the G-buffer `g` holds at that pixel: the plane through the
+// point its depth holds, at the pixel's center, with its geometric normal, which the ray through
+// `p` meets where the surface's slope across the pixel puts it.
 bool in_front_of_surface(GBufferGpu* g, ViewConstants* v, float2 p, float t)
 {
     int2 pixel = clamp(int2(p), int2(0), int2(g.extent) - 1);
     float depth = g.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
     if (!(depth > 0.0))
         return true;
-    // Reverse Z with an infinite far plane: depth = near / view distance along the axis.
-    float surface = v.clip_from_view[2][3] / depth * length(unjittered_ray(v, p));
-    return t < surface - T_MIN_BASE * (1.0 + surface * T_MIN_SCALE);
+    float3 center = view_position(v, (float2(pixel) + 0.5) / float2(g.extent), depth);
+    float3x4 rotation = v.view_from_world_rotation;
+    uint2 b = g.b.get<Texture2D<uint2>>().Load(int3(pixel, 0));
+    float3 n = mul(float3x3(rotation[0].xyz, rotation[1].xyz, rotation[2].xyz), oct_decode_snorm8(b.y & 0xffff));
+    float3 ray = unjittered_ray(v, p);
+    // A ray that never meets the plane ahead of the eye stays in front of it.
+    float s = dot(center, n) / dot(ray, n);
+    if (!(s > 0.0) || isinf(s))
+        return true;
+    float surface = s * length(ray);
+    return t < surface - ray_clearance(surface);
 }
 
 // Lateral draws of `froxel_sample`, its column's ray last.

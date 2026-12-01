@@ -232,6 +232,9 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     // need them: a bit per ray in `traced`.
     float ray_start;
     float ray_spacing;
+    // Where the rays leave from at most: short of an opaque surface the stretch may end at by
+    // its rounding, as froxels stand in front of one.
+    float ray_end;
     uint traced;
     float3 ray_vis[MAX_PROXY_RAYS][MAX_FROXEL_SHADOWED_LIGHTS];
     // The linked medium's in-scatter past `near_range` this march has added: a sky pixel's
@@ -274,6 +277,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
         traced = 0;
         ray_spacing = (x1 - x0) / float(max(root.proxy_rays, 1u));
         ray_start = x0 + jitter * ray_spacing;
+        ray_end = x1 - ray_clearance(x1);
     }
 
     // Light at `p`, `x` m along the ray, scattering toward the eye per unit albedo with a
@@ -303,7 +307,8 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
                     continue;
                 traced |= 1u << i;
                 float3 traced_vis[MAX_FROXEL_SHADOWED_LIGHTS];
-                particle_shadow_rays<S, M>(root.lighting, froxels.view.eye_render.xyz + dir * (ray_start + float(i) * ray_spacing), traced_vis);
+                float along = min(ray_start + float(i) * ray_spacing, ray_end);
+                particle_shadow_rays<S, M>(root.lighting, froxels.view.eye_render.xyz + dir * along, float3(0.0), traced_vis);
                 ray_vis[i] = traced_vis;
             }
             // The rays are unbent, so the lights arrive along their own directions, as
@@ -406,6 +411,8 @@ struct SmokeSheet
     float opacity;
     float3 albedo;
     float3 emission;
+    float3 normal;     // unit, render space
+    float scale;       // m: the triangle's `coordinate_scale`
 }
 
 // `c` as a smoke triangle; false for any other candidate.
@@ -414,7 +421,7 @@ bool smoke_sheet(SceneRoot* scene, Candidate c, out SmokeSheet s)
     s = SmokeSheet();
     s.t = c.t;
     return c.triangle && c.class_id == CLASS_PARTICLE && c.cluster_id >= 0
-        && resolve_smoke(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, s.albedo, s.emission, s.opacity);
+        && resolve_smoke(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, s.albedo, s.emission, s.opacity, s.normal, s.scale);
 }
 
 // Keeps the nearest smoke triangle of a camera ray.
@@ -517,7 +524,10 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
                 sigma_s = sheet.opacity * sheet.albedo;
                 scatter = sigma_s * hg_phase(f.smoke_anisotropy, cos_theta);
                 source = sheet.opacity * sheet.emission;
-                origin += c.dir * T_MIN_BASE * (1.0 + d * T_MIN_SCALE);
+                // Off the sheet along its normal, which the camera ray's point reaches at the
+                // rounding of `d` and the sheet at its own coordinates'.
+                SurfaceOrigin o = { 0.0, 0.0, max(d, sheet.scale) };
+                origin = ray_origin(p, sheet.normal, c.dir, o);
             }
             else
             {
@@ -552,7 +562,9 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
             {
                 inscatter += through * source;
                 through *= 1.0 - sheet.opacity;
-                sheet_after = d + T_MIN_BASE * (1.0 + d * T_MIN_SCALE);
+                // Past the sheet's rounding, so the triangle beside it on a shared edge, which
+                // the ray may meet too a few ulps on, is not met again.
+                sheet_after = d + ray_clearance(max(d, sheet.scale));
                 sheets++;
                 continue;
             }
@@ -573,11 +585,14 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
 struct FarSmoke : ICandidate
 {
     SceneRoot* scene;
+    float3 dir;                       // the camera ray's
     float through = 1.0;
     float weight = 0.0;
     float distance = 0.0;
     float3 albedo = float3(0.0);
     float3 emission = float3(0.0);
+    float3 normal = float3(0.0);      // facing the eye
+    float scale = 0.0;
 
     bool positions(Candidate c)
     {
@@ -596,6 +611,8 @@ struct FarSmoke : ICandidate
             distance += s.opacity * s.t;
             albedo += s.opacity * s.albedo;
             emission += s.opacity * s.emission;
+            normal += s.opacity * (dot(s.normal, dir) > 0.0 ? -s.normal : s.normal);
+            scale = max(scale, s.scale);
         }
         return float3(1.0);
     }
@@ -621,7 +638,7 @@ Fog camera_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint
 Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans)
 {
     float near_range = f.scene.near_range;
-    FarSmoke smoke = { f.scene };
+    FarSmoke smoke = { f.scene, dir };
     if (may(MAY_SMOKE) && r.reference == 0 && f.lights.far_smoke != 0 && t > near_range)
         trace_camera(f, dir, MASK_PARTICLE, near_range, t, smoke);
     bool layer = may(MAY_SMOKE) && smoke.weight > 0.0;
@@ -639,7 +656,10 @@ Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
     ViewConstants* v = f.view;
     Sampler rng = Sampler(pixel, f.frame, f.seed ^ PARTICLE_STREAM);
     float3 p = v.eye_render.xyz + dir * smoke_t;
-    float3 light = particle_light<S, M>(r.lighting, p, -dir, f.smoke_anisotropy, rng) + multiple_scattered<M>(f.set, p, dir);
+    // The point lies on the sheet where one alone makes the layer, so its shadow rays leave by
+    // the sheets' normal.
+    float3 clear = safe_normalize(smoke.normal) * ray_clearance(max(max_component(abs(p)), max(smoke_t, smoke.scale)));
+    float3 light = particle_light<S, M>(r.lighting, p, clear, -dir, f.smoke_anisotropy, rng) + multiple_scattered<M>(f.set, p, dir);
     float3 color = (smoke.albedo * light + smoke.emission) / smoke.weight;
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     fog.inscatter = front.inscatter + front.transmittance * (1.0 - smoke.through) * color * pre_exposure

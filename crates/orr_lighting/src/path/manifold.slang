@@ -553,7 +553,9 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
         store_coherent(at + WALK_POINT, uint4(asuint(x), crossed == 0 ? asuint(length(x - point)) : walk_point.w));
         store_coherent(at + WALK_DIR, uint4(asuint(bent), 0));
         store_differentials(at, pu, pv, du, dv);
-        c.answer = uint4(answer, asuint(ray_origin(x, x, ng, bent, ORIGIN_DEFAULT, c.geometric.w, 0.0)));
+        // `x` rounds at the leg's length as well as at the hit's coordinates.
+        SurfaceOrigin o = { c.geometric.w, c.origin_plane, max(c.normal.w, abs(s)) };
+        c.answer = uint4(answer, asuint(ray_origin(x, ng, bent, o)));
         return;
     }
 }

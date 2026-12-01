@@ -104,12 +104,21 @@ public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, ino
     return incident.rgb;
 }
 
+// How far off a particle's triangle, and along which normal, shadow rays from a fragment of it at
+// `hit` leave: its geometric normal times the rounding of the point, which comes from the pixel's
+// ray, and of the triangle's coordinates.
+public float3 particle_clearance(PrimaryHit hit)
+{
+    float scale = max(max_component(abs(hit.input.position)), max(hit.distance, hit.origin_scale));
+    return hit.input.geometric_normal * ray_clearance(scale);
+}
+
 // One shadow ray from render-space `x` toward each of the froxels' shadowed lights, unbent, so each
-// arrives along its own direction.
-public void particle_shadow_rays<S : ISurfaces, M : IMedium>(ParticleLighting* l, float3 x, out float3 vis[MAX_FROXEL_SHADOWED_LIGHTS])
+// arrives along its own direction, leaving `x` by `clear` on the light's side of it
+// (`particle_clearance`); 0 for a point on no particle.
+public void particle_shadow_rays<S : ISurfaces, M : IMedium>(ParticleLighting* l, float3 x, float3 clear, out float3 vis[MAX_FROXEL_SHADOWED_LIGHTS])
 {
     SceneRoot* s = l.scene;
-    float offset = T_MIN_BASE * (1.0 + length(x - l.view.eye_render.xyz) * T_MIN_SCALE);
     RayCone cone = { 0.0, 0.0 };
     uint count = l.lights.count;
     for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
@@ -119,7 +128,8 @@ public void particle_shadow_rays<S : ISurfaces, M : IMedium>(ParticleLighting* l
             continue;
         float3 to_light = s.lights[l.lights.ids[j]].direction;
         float3 depth;
-        vis[j] = surface_visibility<S, M, SHADOW_UNBENT>(s, l.view, x + to_light * offset, to_light, positive_infinity(), RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, hit_context(HIT_SECONDARY, 1, cone, 0.0), false, Interior(), l.set.shadow_overflows, depth);
+        float3 origin = x + (dot(clear, to_light) < 0.0 ? -clear : clear);
+        vis[j] = surface_visibility<S, M, SHADOW_UNBENT>(s, l.view, origin, to_light, positive_infinity(), RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, hit_context(HIT_SECONDARY, 1, cone, 0.0), false, Interior(), l.set.shadow_overflows, depth);
         vis[j] *= exp(-depth);
     }
 }
@@ -160,15 +170,16 @@ public float3 particle_directional<M : IMedium>(ParticleLighting* l, float3 x, f
 
 // Radiance a particle of unit albedo at render-space `x` scatters toward the eye along unit
 // `to_eye`, unexposed, with a Henyey-Greenstein response of `anisotropy` to directional
-// light; the rest scatters isotropically. Draws two sampler dimensions.
-public float3 particle_light<S : ISurfaces, M : IMedium>(ParticleLighting* l, float3 x, float3 to_eye, float anisotropy, inout Sampler rng)
+// light; the rest scatters isotropically. Its shadow rays leave `x` by `clear`
+// (`particle_shadow_rays`). Draws two sampler dimensions.
+public float3 particle_light<S : ISurfaces, M : IMedium>(ParticleLighting* l, float3 x, float3 clear, float3 to_eye, float anisotropy, inout Sampler rng)
 {
     bool inside;
     float3 vis[MAX_FROXEL_SHADOWED_LIGHTS];
     float3 arrives[MAX_FROXEL_SHADOWED_LIGHTS];
     float3 light = particle_ambient(l, x, to_eye, rng, inside, vis, arrives);
     if (!inside)
-        particle_shadow_rays<S, M>(l, x, vis);
+        particle_shadow_rays<S, M>(l, x, clear, vis);
     return light + particle_directional<M>(l, x, to_eye, anisotropy, inside, vis, arrives);
 }
 
@@ -216,10 +227,11 @@ public float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x,
 // The overlay value, premultiplied and pre-exposed, of a particle fragment at image point `p`
 // (render pixels, `SV_Position.xy`) and render-space `x`, of `albedo`, `emission` (nits,
 // unexposed), `opacity` and directional response `anisotropy`: opacity x (C x T + S), with C
-// its light and emission and T and S its fog. Nothing behind the dielectric or presence layer
-// the pixel shades, which shows what lies behind it through its own rays; no fog where the
+// its light and emission and T and S its fog. Its shadow rays leave `x` by `clear`: a fragment
+// of a traced particle triangle's `particle_clearance`. Nothing behind the dielectric or presence
+// layer the pixel shades, which shows what lies behind it through its own rays; no fog where the
 // dispatch's path carried the camera segment through an interior.
-public float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, float2 p, float3 x, float3 albedo, float3 emission, float opacity, float anisotropy)
+public float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, float2 p, float3 x, float3 clear, float3 albedo, float3 emission, float opacity, float anisotropy)
 {
     ViewConstants* v = l.view;
     float3 to_eye = v.eye_render.xyz - x;
@@ -240,7 +252,7 @@ public float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, fl
     if (!(end < 0.0))
         fog = particle_fog<M>(l, p, x, medium, transmittance);
     Sampler rng = Sampler(uint2(p), l.frame, l.seed ^ PARTICLE_STREAM);
-    float3 c = albedo * particle_light<S, M>(l, x, to_eye, anisotropy, rng) + emission;
+    float3 c = albedo * particle_light<S, M>(l, x, clear, to_eye, anisotropy, rng) + emission;
     float a = saturate(opacity);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     return float4(apply_hdr_ceiling(a * (c * pre_exposure * transmittance + fog)), a);
@@ -276,7 +288,7 @@ public float4 particle_fragment<S : ISurfaces, M : IMedium>(ParticleLighting* l,
     GSurface g = S.surface(i, offset, false);
     bool presence = (l.scene.materials[i.material].flags & MATERIAL_PRESENCE) != 0;
     float opacity = S.coverage(i, presence, false);
-    float4 shaded = particle_shade<S, M>(l, p, i.position, g.bsdf.base_color, g.bsdf.emission, opacity, anisotropy);
+    float4 shaded = particle_shade<S, M>(l, p, i.position, particle_clearance(hit), g.bsdf.base_color, g.bsdf.emission, opacity, anisotropy);
     particle_front(l, vc, hit, primitive, p, shaded.a);
     return shaded;
 }

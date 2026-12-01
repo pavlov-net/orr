@@ -7,10 +7,12 @@ struct OriginCase
 {
     float3 position;
     uint policy;
+    float3 plane_point;
+    uint _pad;
     float3 geometric_normal;
     float error;
     float3 dir;
-    float camera_distance;
+    float scale;
 }
 
 struct Root
@@ -30,5 +32,6 @@ void main(uint3 id: SV_DispatchThreadID)
     if (id.x >= root.count)
         return;
     OriginCase c = root.cases[id.x];
-    root.origins[id.x] = float4(ray_origin(c.position, c.position, c.geometric_normal, c.dir, c.policy, c.error, c.camera_distance), 0.0);
+    SurfaceOrigin o = surface_origin(c.position, c.plane_point, c.geometric_normal, c.policy, c.error, c.scale);
+    root.origins[id.x] = float4(ray_origin(c.position, c.geometric_normal, c.dir, o), 0.0);
 }
