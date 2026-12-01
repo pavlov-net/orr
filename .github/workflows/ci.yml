@@ -63,7 +63,7 @@ jobs:
       matrix:
         include:
           - os: windows
-            runner: blacksmith-8vcpu-windows-2025
+            runner: windows-2025
           - os: macos
             runner: xcode-27
     runs-on: ${{ matrix.runner }}
