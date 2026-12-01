@@ -17,6 +17,7 @@ use super::mips::settled;
 use super::{DataFormat, Img, MipFilter, Usage};
 use crate::simd;
 
+mod float16;
 mod unorm;
 
 /// Stored format of a cooked texture.
@@ -150,13 +151,6 @@ fn snorm16(v: f32) -> [u8; 2] {
     ((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()
 }
 
-/// `v` as a half float, at the largest finite one past them: a Kaiser mip overshoots a step
-/// beside the largest half, which would otherwise store as infinity.
-fn half(v: f32) -> [u8; 2] {
-    let max = f16::MAX.to_f32();
-    f16::from_f32(v.clamp(-max, max)).to_le_bytes()
-}
-
 /// `f` of every texel of `m`, one after another.
 fn texel_bytes<const N: usize>(m: &Img, f: impl Fn(&[f32; 4]) -> [u8; N] + Sync) -> Vec<u8>
 where
@@ -180,9 +174,9 @@ fn raw(d: DataFormat, m: &Img) -> Vec<u8> {
         D::R16Snorm => texel_bytes(m, |p| snorm16(p[0])),
         D::Rg16 => unorm::encode::<2, 2>(m),
         D::Rgba16 => unorm::encode::<4, 2>(m),
-        D::R16f => texel_bytes(m, |p| half(p[0])),
-        D::Rg16f => texel_bytes::<4>(m, |p| bytemuck::cast([half(p[0]), half(p[1])])),
-        D::Rgba16f => texel_bytes::<8>(m, |p| bytemuck::cast(p.map(half))),
+        D::R16f => float16::encode::<1>(m),
+        D::Rg16f => float16::encode::<2>(m),
+        D::Rgba16f => float16::encode::<4>(m),
         D::R32f => texel_bytes(m, |p| le(p[0])),
         D::Rg32f => texel_bytes::<8>(m, |p| bytemuck::cast([le(p[0]), le(p[1])])),
         D::Rgba32f => texel_bytes::<16>(m, |p| bytemuck::cast(p.map(le))),
