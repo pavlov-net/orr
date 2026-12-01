@@ -12,7 +12,10 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 ## Where the answer comes from
 
 - Apple's Metal documentation and the Metal Shading Language specification, for the OS and
-  feature set the backend targets.
+  feature set the backend targets. The current release is Metal 4.1 (MSL 4.1, with the
+  27 OS releases), which may be newer than what you know: read the spec's "New in Metal 4.1"
+  section and Apple's current docs rather than answering from memory. The shader build passes
+  its MSL version to `metal` in `crates/orr_shaders/src/build/metal.rs`.
 - The Vulkan backend's behavior, for what an orr_gpu call must do. Metal matches it, or the code
   says why it can't.
 
