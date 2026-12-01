@@ -1,6 +1,6 @@
 ---
 name: vulkan
-description: orr's Vulkan backend: Vulkan 1.4 with descriptor heaps, device-address commands, unified image layouts, cluster and partitioned acceleration structures, device-generated commands and cooperative vectors; where the spec and extension texts are; orr_gpu's model of roots, heap slots, timelines and deferred destruction; and what the validation layer does and doesn't catch. Use when editing crates/orr_gpu/src/vulkan or orr_gpu's backend-neutral API, orr_memory, orr_dlss, barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error.
+description: Explains orr's Vulkan backend: the Vulkan 1.4 requirement and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and what the validation layer misses. Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error.
 ---
 
 # Vulkan in orr
@@ -41,15 +41,16 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
 - **Optional `Caps`**: opacity micromaps, linear swept spheres for strands, ray tracing pipelines,
   device-generated commands and cooperative vectors, among others. `features.rs` is the list.
 
-## Rules that have gone wrong before
+## Rules that are easy to get wrong
 
 - **Device limits.** Check dispatch sizes against `maxComputeWorkGroupCount`, and PTLAS
   partitions and global partition instances against the device's partition limit.
-  `DeviceDesc::max_partitions` lowers the reported limit so tests can reach it. Check image sizes against the device's limits at mount.
+  `DeviceDesc::max_partitions` lowers the reported limit so tests can reach it. Check image
+  sizes against the device's limits at mount.
 - **Heap slots.** Every slot a resource takes is returned when it drops: atmosphere LUTs, frame
   storage views, mounted textures. A slot leak doesn't fault, so nothing catches it but a review.
-- **Results per submit.** Pass timings and queries belong to the submit that recorded them, until
-  read. Tests on a shared device have lost them.
+- **Results per submit.** Pass timings and queries belong to the submit that recorded them until
+  they're read, or tests sharing a device lose them.
 - **Pointer steps.** NVIDIA's driver treats `p - 1` on a device pointer as an unsigned 32-bit
   offset (see the slang skill).
 
@@ -58,7 +59,7 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
 - Correctness runs use `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`. Add
   `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for changes to barriers, queues or lifetimes. Leave
   validation off for timings.
-- What validation misses (layer 1.4.363):
+- What validation misses, as of layer 1.4.363 (recheck after an SDK upgrade):
   - GPU-AV can't instrument pipelines created for device-generated commands, so the full
     validation level turns those commands off.
   - Sync validation doesn't track device-address copies, which orr records whenever
@@ -68,8 +69,7 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
 - The full validation level uses its own pipeline store, because instrumented pipelines would
   overwrite the normal ones.
 - If a run faults the device, stop. Read the code, use validation and device-fault reports
-  (`VK_KHR_device_fault`, falling back to the EXT, diagnostic checkpoints,
-  Aftermath), and never rerun the same program
-  unchanged: repeated faults can hang the machine.
+  (`VK_KHR_device_fault`, falling back to the EXT, diagnostic checkpoints, Aftermath), and
+  never rerun the same program unchanged: repeated faults can hang the machine.
 - A test that faults on purpose is `#[ignore]` and calls `gpu_suite::fault_allowed()` first.
 - CI has no GPU. Every GPU test runs locally.

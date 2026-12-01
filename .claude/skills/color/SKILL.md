@@ -1,51 +1,54 @@
 ---
 name: color
-description: Color in orr from source to display: the linear Rec.2020 working space, converting each source's declared color space at import, orr_color's f64-derived matrices and exact sRGB tables, luminance units, display primaries and transfer functions (sRGB, PQ, scRGB output; HLG decode), and comparing colors in tests (Karma's space, CIE76 regions, FLIP's sRGB assumption). Use when touching orr_color, color reads in orr_cook importers or texture cooking, orr_output's exposure, white balance, tonemap, compose or screenshots, or color checks in tests.
+description: Explains where color is converted in orr and what orr_color provides, so that conversion to linear Rec.2020 happens once and nothing reimplements color math. Use when reading or writing a color anywhere (importers, texture cooking, lights, shaders, orr_output's exposure, white balance, tonemap, compose or screenshots), when touching orr_color, or when comparing colors in tests.
 ---
 
 # Color in orr
 
-## One working space
+orr renders in linear Rec.2020. Every color in the API and the pack format is linear Rec.2020,
+or carries a primaries tag saying what it is.
 
-orr renders in **linear Rec.2020**. Every color in the API and in the pack format, whether a
-light, a material, the atmosphere or a texture's meaning, is linear Rec.2020. Conversion happens
-once, at the edge:
+## Where conversion happens
 
-- **Import** converts from the space the source declares: glTF factors are linear Rec.709 and
-  its images sRGB or linear Rec.709; USD uses the space `UsdColorSpaceAPI` resolves for each value;
-  MaterialX uses the value's `colorspace`, inherited by scope, "data" where none is named. Colors
-  that clip after conversion (past Rec.2020 or below 0) warn.
-- **Textures** whose primaries have a cooked id keep their texels as stored, tagged in the
-  texture header, and the shader converts on read. Other primaries, and images that read below 0
-  in narrower primaries, convert to Rec.2020 in the cook. Scalar factors live in the material's fields, not
-  baked into 8-bit texels, so a small factor keeps every level of an 8-bit texture.
-- **Display** converts from Rec.2020 to the output's primaries: Rec.2020 for PQ (HDR10), and
-  Rec.709 for SDR and scRGB.
+Each conversion has one home. A new conversion anywhere else is a bug: route the color through
+the existing one.
 
-Never read a color as if it were in another space. An unknown space name warns and reads as
-"data".
+- **Into Rec.2020: orr_cook, at import.** Each importer converts values from the space its source
+  declares (`UsdColorSpaceAPI`, MaterialX `colorspace`, glTF's linear Rec.709 and sRGB), in
+  `texture/color.rs` and the importers' material and light readers. Downstream crates receive
+  Rec.2020 and never convert again.
+- **Stored data with a primaries tag converts on read, in its one reader.** Texels whose
+  primaries have a cooked id stay as stored, so 8-bit textures keep their precision. Material
+  texels convert in `material_tint` (`orr_scene/src/material.slang`), environment maps in
+  `orr_lighting/src/environment.slang`, and the vertex color stream in
+  `orr_scene/src/surface.slang`. A new tagged reader goes through one of these.
+- **Out of Rec.2020: orr_output.** Compose and display convert to the output's primaries:
+  Rec.2020 for PQ, Rec.709 for SDR and scRGB. Hooks are told their image's primaries.
 
-## orr_color
+A color with no stated space is "data" and isn't converted. Never read a color as if it were in
+another space.
 
-- Primary matrices are derived in f64 from chromaticities and act as `m * rgb`. AP0 is pinned to
-  its published matrix. Slang has f32 copies (`orr_color.primaries` and the other modules), which
-  tests check against the Rust. Don't add a third copy anywhere else.
-- 8-bit sRGB encodes and decodes through exact tables (derived and checked in big integers), never
-  through `pow`. The same holds for screenshots.
-- Transfer functions are sRGB, PQ (BT.2100) and HLG. Output encodes SDR, PQ or scRGB; HLG is a
-  decode only. Luminance and chromaticity are here too.
+## Use orr_color, don't reimplement it
+
+orr_color is the only copy of color math. In Rust:
+
+- `RgbPrimaries` / `Primaries` and `matrix_to` for primaries matrices, derived in f64
+- `srgb8_encode` / `srgb8_decode` (and the `_fixed` forms): exact 8-bit sRGB tables, never `pow`
+- the transfer functions (sRGB, PQ, HLG), `luminance`, chromaticity, `cie_xyz`, CAT16, and the
+  CIE 1931 color matching functions
+
+In Slang, import `orr_color.primaries`, `.luminance`, `.transfer`, `.chromaticity`, `.gamut`,
+`.ictcp`, `.oklab` and `.alpha`. Tests check them against the Rust. A constant matrix or transfer
+curve written out anywhere else is a copy to delete.
 
 ## Units
 
-Scene luminance is in cd/m² (nits). An emission or light "intensity" from a source is converted to
-nits as its spec defines (UsdLux's formula, glTF's `emissiveStrength`). Exposure is EV100 with
-K = 12.5, and an exposed value of 1.0 is paper white.
+Luminance is in cd/m² (nits). A source's emission or light intensity converts to nits as its spec
+defines. Exposure is EV100 with K = 12.5, and an exposed value of 1.0 is paper white.
 
-## Comparing colors
+## Comparing colors in tests
 
-- Karma references are rendered in linear Rec.2020, the same space as orr. A reference in another
-  space makes saturated colors disagree by the space difference alone.
-- HDR-FLIP assumes sRGB primaries, so the harness hands it Rec.709 clipped to gamut. FLIP scores
-  on saturated colors measure that clip too.
-- Color regions are judged by CIE76 ΔE against targets computed outside orr from the spec decode
-  of the codes. Don't compute targets with orr's own code.
+- References must be in linear Rec.2020, as Karma's are. Otherwise saturated colors disagree by
+  the space difference alone.
+- HDR-FLIP assumes sRGB primaries, so the harness gives it Rec.709 clipped to gamut.
+- Compute color targets outside orr, from the spec's decode of the codes, not with orr_color.

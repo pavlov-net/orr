@@ -1,6 +1,6 @@
 ---
 name: transport
-description: Light transport correctness in orr: what reference mode promises and how it differs from real time, keeping light sampling, BSDF sampling and MIS on the same densities, counting each light once, radiance scales at refraction, caustic photons, media and subsurface walks, and how to show an estimator change is right (furnace, Karma regions, seeds). Use when editing crates/orr_lighting (path, light sampling, caustics, media, froxels, subsurface, world cache, environment), orr_atmosphere's coupling to lighting, or when a render disagrees with Karma or with reference mode.
+description: Explains light transport correctness in orr: what reference mode promises and how real time may differ, keeping light sampling, BSDF sampling and MIS on the same densities, counting each light once, caustic photons and refraction scales, and how to show an estimator change is right (furnace scenes, Karma regions, seeds). Use when editing crates/orr_lighting paths, light sampling, caustics, media, froxels, subsurface walks, the world cache or the environment, or when a render disagrees with Karma or with reference mode.
 ---
 
 # Light transport in orr
@@ -21,8 +21,7 @@ paths, media apply, guides and frosted glass. `view.rs` defines `ViewLighting` a
   froxels, a share of pixels traced and capped walks. Those shortcuts may bias it, but it agrees
   with reference mode to within what they explain. A larger difference is a bug to find, not a
   tolerance to widen.
-- A change to an estimator applies to both modes, or says why they differ. The two have drifted
-  apart before, for example over the 1/ior² scale on thin segments.
+- A change to an estimator applies to both modes, or says why they differ.
 
 ## Estimators that must agree
 
@@ -36,16 +35,16 @@ paths, media apply, guides and frosted glass. `view.rs` defines `ViewLighting` a
   windows. Light from any light but the environment that reaches diffuse surfaces through them
   arrives as caustic photons, and BSDF rays through such a chain keep only the rest of the
   vertex's light. With no photons (`ReferenceSettings::photons` or `CausticSettings::photons` 0),
-  BSDF rays carry caustics instead. A change to which rays pass glass changes
-  what the photons must carry.
-- **Refraction** scales radiance by 1/eta² on non-adjoint paths, in both modes and on thin segments
-  too.
+  BSDF rays carry caustics instead. A change to which rays pass glass changes what
+  the photons must carry.
+- **Refraction** scales radiance by 1/eta² on non-adjoint paths, in both modes and on thin
+  segments too.
 
 ## Rays
 
-Origins, offsets and self-intersection are a numerics question: use the numerics skill. A clearance
-that is too large shows up as light leaking at creases and contact shadows shifting. One that is
-too small shows up as speckle at grazing angles.
+Origins, offsets and self-intersection are a numerics question: use the numerics skill. A
+clearance that is too large shows as light leaking at creases and shifted contact shadows. One
+that is too small shows as speckle at grazing angles.
 
 ## Showing a change is right
 
@@ -59,7 +58,6 @@ too small shows up as speckle at grazing angles.
 - **Seeds**: independent runs differ only by noise. Compare noise away from edges, since one jitter
   offset per frame shifts every pixel and correlates edge errors.
 - `render_view` doesn't accumulate. A test that wants a converged image uses
-  `orr_output::Accumulator` in a scene-referred hook, as the render suite does, and creates a view
-  history before `Renderer::wait_paths`.
+  `orr_output::Accumulator` in a scene-referred hook, as the render suite does.
 - An image-level bug gets an image-level regression test, such as the region where it showed, not
   a copy of the fixed formula.

@@ -1,6 +1,6 @@
 ---
 name: openpbr
-description: orr's material model end to end: how MaterialX open_pbr_surface, UsdPreviewSurface and glTF map onto OpenPBR in the cook, how the real-time BSDF follows adobe/openpbr-bsdf and where it deliberately differs, and how a BSDF change is checked (harness, furnace, Karma). Use when editing crates/orr_cook/src/shading.rs, materialx.rs or a material mapping table, crates/orr_lighting bsdf.slang, openpbr*.slang or bsdf/openpbr .rs files, tests/openpbr_ref or tests/lighting_math, or when judging a material's render against Karma.
+description: Explains orr's material model end to end: how open_pbr_surface, UsdPreviewSurface and glTF materials map onto OpenPBR in the cook, how the real-time BSDF follows adobe/openpbr-bsdf, and how a BSDF change is checked (the OpenPBR harness, furnace scenes, Karma). Use when editing shading.rs, materialx.rs or a material mapping table in orr_cook, bsdf.slang or the openpbr modules in orr_lighting, tests/openpbr_ref or tests/lighting_math, or when a material renders differently from Karma.
 ---
 
 # OpenPBR in orr
@@ -25,8 +25,8 @@ parameters, and the GPU shades only OpenPBR.
   covers `transmission_depth` and `subsurface_radius`. Displacement from USD is in the stage's
   `metersPerUnit`, and from glTF in the mesh's space. A connected input's `unit`
   states nothing. MaterialX values convert to meters and degrees.
-- **Color.** Values read in their `colorspace` (inherited by scope, "data" where none is named)
-  and end up in linear Rec.2020.
+- **Color.** Values read in their `colorspace`, inherited by scope, "data" where none is named.
+  Convert them where the color skill says.
 - **UsdPreviewSurface and glTF** are converted to OpenPBR once their textures' facts are known.
   `specularColor` is F0. A metal takes OpenPBR's metal, whose edge whitens, and the flat preview
   metal is given up. The module doc's table lists what each conversion gives up. Keep that table
@@ -39,17 +39,9 @@ parameters, and the GPU shades only OpenPBR.
 
 It follows adobe/openpbr-bsdf: EON diffuse, anisotropic GGX with F82 metal, rough and thin-walled
 transmission, thin film, a coat with darkening, Zeltner LTC fuzz, albedo scaling between layers
-and adobe's energy-compensation tables. Its header lists every deliberate difference:
-
-- bounded visible-normal sampling for reflection-only GGX
-- roughness below 0.01 is an ideal mirror and refraction
-- subsurface entry as its own lobe
-- lobes chosen by estimated albedo
-- no dispersion in the BSDF (dispersion splits paths by wavelength)
-- refraction scales radiance by 1/eta² except on adjoint paths
-
-A new difference goes in that list, with its reason. Anything else that differs from the
-reference is a bug.
+and adobe's energy-compensation tables. The file's header lists every deliberate difference from
+the reference. A new difference goes in that list with its reason, and any other difference is a
+bug.
 
 The coat and fuzz fold shares are fitted to the reference with forward-mode autodiff (`BsdfFit`).
 A change to the layer code changes what they fit, so refit them with it.

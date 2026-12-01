@@ -1,6 +1,6 @@
 ---
 name: usd
-description: How orr imports USD and how to settle what a USD attribute means: where the spec text is, which renderer to follow where it is silent, the openusd reader's limits, and the unit, space and time conventions past imports got wrong. Use when editing crates/orr_cook/src/usd, USD-facing parts of shading.rs or materialx.rs, crates/orr_cook/tests/spec_usd.rs or usd_import.rs, when writing or checking a .usda test scene, or when deciding what any USD value should cook to.
+description: Explains how orr imports USD and how to settle what a USD value should cook to: which OpenUSD texts to cite, which renderer to follow where they are silent, the openusd reader's limits, and the units, axes, primvar, binding and transform conventions that are easy to get wrong. Use when editing crates/orr_cook/src/usd or its tests (spec_usd.rs, usd_import.rs), USD-facing parts of shading.rs or materialx.rs, or a .usda test scene.
 ---
 
 # USD in orr
@@ -12,7 +12,7 @@ before changing it, and keep it true.
 
 ## Where the answer comes from
 
-1. **The spec text.** OpenUSD v26.05, the version Houdini 22.0.508 ships. The schemas live in
+1. **The spec text.** OpenUSD v26.05, the version the Karma references use. The schemas live in
    `pxr/usd/<lib>/schema.usda`, the rules in each library's headers and `.dox` files:
    - usdGeom: `xformOp.h`, `xformable.h`, `mesh.h`, `primvar.h`, `pointBased.h`,
      `pointInstancer.h`, `overview.dox`
@@ -20,7 +20,6 @@ before changing it, and keep it true.
    - usdShade: `materialBindingAPI.h`, `connectableAPI.h`
    - usdLux: `schema.usda`, `overview.dox`
    - `spec_usdpreviewsurface.rst` and the AOUSD core spec
-   raw.githubusercontent.com serves `PixarAnimationStudios/OpenUSD` at tag `v26.05` to the cloud.
 2. **Where the text is silent**, follow OpenUSD's own imaging, Hydra Storm. For UsdLux, follow
    `hdEmbree`, which `overview.dox` names as the reference implementation. For what Storm doesn't
    do, such as depth of field, follow hdPrman. Storm is no reference for several dome lights: it
@@ -28,8 +27,8 @@ before changing it, and keep it true.
 3. **Where none of them settles it**, ask the owner before building the choice. Don't pick a value
    because it looks reasonable.
 
-Cite the clause in the module doc. `crates/orr_cook/tests/spec_usd.rs` holds the importer to USD one clause at a
-time, and each row cites its text. A new clause gets a row there.
+Cite the clause in the module doc. `crates/orr_cook/tests/spec_usd.rs` holds the importer to USD
+one clause at a time, each row citing its text. A new clause gets a row there.
 
 Karma (husk) is a second opinion on renders, not the spec. It ignores material bindings on prims
 without `MaterialBindingAPI`, which USD itself still counts, so test scenes apply the API.
@@ -43,7 +42,7 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 - Any composition error fails the import. All payloads load, and variants come from
   `UsdSettings::variants`.
 
-## Conventions that have gone wrong before
+## Conventions that are easy to get wrong
 
 - **Units.** An unauthored `metersPerUnit` is 0.01, as USD's. Camera `focalLength` and apertures are
   in tenths of a scene unit. `open_pbr_surface` lengths with no unit are centimeters (OpenPBR), not
@@ -59,8 +58,7 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 - **Transforms.** Compose in f64 and walk local chains. Don't invert world matrices. Shear, mirrors
   and flat axes are legal in mesh and instance placements, and a flat bind takes the
   pseudo-inverse. A camera whose transform skews, mirrors or collapses isn't cooked, and a dome
-  that stretches or mirrors fails. A root prototype was once
-  transformed twice, so check prototypes when changing placement.
+  that stretches or mirrors fails.
 - **Subdivision.** `subdivisionScheme`'s fallback is `catmullClark`, so a mesh that doesn't author
   `none` is a subdivision surface by spec. Test scenes author `none` so that they test what they
   mean to.
@@ -68,11 +66,10 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
   direct and collection bindings, `bindMaterialAs` and `GeomSubset`s of family `materialBind`.
   A collection binding to a collection that isn't applied binds nothing and warns.
 - **Purpose and visibility** resolve per Imageable prim, inherited down the tree.
-- **Time.** Values are read at `UsdSettings::time`. Rate alignment is judged as USD judges it, on
-  the samples ahead of a time that falls on one. An instancer whose array lengths disagree at a
-  time places nothing then, with a warning.
-- **Color.** Every color, whether a texture, a primvar, a light or a shader input, is in the space
-  `UsdColorSpaceAPI` resolves for it, and the cook converts it to linear Rec.2020.
+- **Time.** Values are read at `UsdSettings::time`, and time samples follow USD's own rules, as
+  `mod.rs` describes.
+- **Color.** Every color is in the space `UsdColorSpaceAPI` resolves for it. Convert it where the
+  color skill says, not in new code.
 - **Unsupported input warns or fails**, as each module doc says, and is never read as something
   else. A drawn `Volume` prim warns. Unsupported light types, light filters and shader nodes fail
   the import. A bad `protoIndex` or a length mismatch empties the instancer at that time, and a
@@ -82,4 +79,4 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 
 - Behavior: add or change the `crates/orr_cook/tests/spec_usd.rs` row that cites the clause.
 - Image: the render test scenes in orr_assets compare orr with Karma references. On a machine with
-  Houdini 22.0.508, `usdrecord` renders Storm and `husk` renders Karma. Neither runs in the cloud.
+  Houdini, `usdrecord` renders Storm and `husk` renders Karma. Neither runs in the cloud.

@@ -1,6 +1,6 @@
 # orr_gpu review
 
-Judge changes against the vulkan and metal guides.
+Judge changes against the vulkan guide and `.claude/skills/metal/SKILL.md`.
 
 - **Important:** a change to the shared API that one backend doesn't follow; a buffer, heap slot
   or pipeline freed before every command list using it resolves, or leaked on an error or panic

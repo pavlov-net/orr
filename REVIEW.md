@@ -44,6 +44,9 @@ Style, naming and refactoring ideas are Nit at most. Report at most three Nits.
 - **Silent fallbacks.** Input the code does not handle fails or warns. It is never read as
   something else without a word, such as uv set 1 read as uv set 0, or an animated image's first
   frame cooked with no warning.
+- **Second copies.** Flag new code that repeats what a shared crate already has: math (orr_math,
+  `orr_shaders.math`, `.sampling`, `.random`, `.packing`), color (orr_color, including a second
+  color conversion; see the color guide below) or another crate's helper. Copies drift apart.
 - **Order.** Output, budgets and lock order never depend on hash-map iteration or thread timing.
 - **Docs.** Module and item docs here describe behavior in detail. A change that makes one wrong
   updates it.
@@ -66,8 +69,8 @@ A REVIEW.md inside a `tests` directory is not applied, so test checks live here.
 
 ## Guides
 
-Judge changes in their areas against these guides. The domain guides for USD, glTF and color are
-in `.claude/skills/usd`, `gltf` and `color`.
+Judge changes in their areas against these guides. The guides for USD, glTF and Metal are in
+`.claude/skills/usd`, `gltf` and `metal`.
 
 @.claude/skills/numerics/SKILL.md
 @.claude/skills/transport/SKILL.md
@@ -75,4 +78,4 @@ in `.claude/skills/usd`, `gltf` and `color`.
 @.claude/skills/slang/SKILL.md
 @.claude/skills/kernel-cost/SKILL.md
 @.claude/skills/vulkan/SKILL.md
-@.claude/skills/metal/SKILL.md
+@.claude/skills/color/SKILL.md
