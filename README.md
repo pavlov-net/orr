@@ -107,6 +107,7 @@ You'll need:
 
 - an NVIDIA RTX card with a current driver (Vulkan 1.4), or a Mac with Apple silicon on macOS 26
   or later with Xcode's Metal toolchain (Metal support is a work in progress)
+- on x86-64, a CPU that supports x86-64-v3
 - Rust, with the version picked by `rust-toolchain.toml`
 - a C++17 compiler
 - optionally, the NVIDIA DLSS SDK (`DLSS_SDK`), Vulkan headers (`VULKAN_SDK`) and clang for DLSS
