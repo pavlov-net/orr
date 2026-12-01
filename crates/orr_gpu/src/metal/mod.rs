@@ -40,7 +40,9 @@ use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBuffer, MTLDevice, MTLResidencySet, MTLResource, MTLResourceOptions, MTLSharedEvent,
+    MTLBuffer, MTLCompileOptions, MTLDevice, MTLLanguageVersion, MTLLibrary,
+    MTLMathFloatingPointFunctions, MTLMathMode, MTLResidencySet, MTLResource, MTLResourceOptions,
+    MTLSharedEvent,
 };
 
 pub use accel::{ClassicAs, Micromap};
@@ -87,6 +89,26 @@ impl<T: Message> Clone for Obj<T> {
 }
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
+
+/// The library of the MSL `source`, compiled as the shader build compiles its kernels: MSL 4.1,
+/// safe math with the default FP32 functions, and no contractions. Without options Metal takes
+/// the OS's newest language version and fast math.
+fn source_library(
+    device: &ProtocolObject<dyn MTLDevice>,
+    source: &str,
+) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, crate::Error> {
+    let options = MTLCompileOptions::new();
+    options.setLanguageVersion(MTLLanguageVersion((4 << 16) + 1));
+    options.setMathMode(MTLMathMode::Safe);
+    options.setMathFloatingPointFunctions(MTLMathFloatingPointFunctions::Fast);
+    let source = format!("#pragma METAL fp contract(off)\n{source}");
+    device
+        .newLibraryWithSource_options_error(
+            &objc2_foundation::NSString::from_str(&source),
+            Some(&options),
+        )
+        .map_err(|e| device::metal_error("newLibraryWithSource", &e))
+}
 
 /// A word that kernels write and the CPU reads: zeroed shared storage outside hazard tracking.
 struct GpuWord(Obj<Buffer>);

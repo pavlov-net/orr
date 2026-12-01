@@ -486,10 +486,7 @@ impl super::device::Shared {
         if let Some(s) = STATE.get() {
             return Ok(s.clone());
         }
-        let library = self
-            .device
-            .newLibraryWithSource_options_error(&NSString::from_str(DRAW_GATE), None)
-            .map_err(|e| metal_error("newLibraryWithSource", &e))?;
+        let library = super::source_library(&self.device, DRAW_GATE)?;
         let f = MTL4LibraryFunctionDescriptor::new();
         f.setName(Some(&NSString::from_str("gate")));
         f.setLibrary(Some(&library));

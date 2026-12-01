@@ -28,7 +28,7 @@ use objc2_metal::{
 
 use super::cluster::{self, HEADER, INSTANCE_BYTES, Kind};
 use super::command::CommandList;
-use super::device::{Device, Shared, metal_error};
+use super::device::{Device, Shared};
 use super::memory::{Allocation, malloc};
 use super::{Obj, lock, not_implemented};
 use crate::{
@@ -464,10 +464,7 @@ impl Shared {
             return Ok(s.clone());
         }
         let source = format!("{}{INSTANCE_CONVERT}", orr_shaders::abi::metal_defines());
-        let library = self
-            .device
-            .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
-            .map_err(|e| metal_error("newLibraryWithSource", &e))?;
+        let library = super::source_library(&self.device, &source)?;
         let f = MTL4LibraryFunctionDescriptor::new();
         f.setName(Some(&NSString::from_str(name)));
         f.setLibrary(Some(&library));

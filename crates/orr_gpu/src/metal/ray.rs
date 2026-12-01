@@ -30,7 +30,7 @@ use objc2_metal::{
     MTL4ArgumentTable, MTL4BinaryFunctionDescriptor, MTL4BinaryFunctionOptions, MTL4CommandEncoder,
     MTL4ComputeCommandEncoder, MTL4FunctionDescriptor, MTL4LibraryFunctionDescriptor,
     MTL4PipelineStageDynamicLinkingDescriptor, MTL4VisibilityOptions, MTLComputePipelineState,
-    MTLDevice, MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages, MTLVisibleFunctionTable,
+    MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages, MTLVisibleFunctionTable,
     MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
@@ -39,7 +39,7 @@ use orr_shaders::abi::{
 
 use super::cache::BinaryFunction;
 use super::command::CommandList;
-use super::device::{Device, Shared, metal_error};
+use super::device::{Device, Shared};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::pipeline::ShaderStage;
@@ -126,10 +126,7 @@ impl RayShared {
         if let Some(r) = shared.ray.get() {
             return Ok(r);
         }
-        let library = shared
-            .device
-            .newLibraryWithSource_options_error(&NSString::from_str(&source()), None)
-            .map_err(|e| metal_error("newLibraryWithSource", &e))?;
+        let library = super::source_library(&shared.device, &source())?;
         let f = MTL4LibraryFunctionDescriptor::new();
         f.setName(Some(&NSString::from_str("launch_groups")));
         f.setLibrary(Some(&library));

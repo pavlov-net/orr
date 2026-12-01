@@ -41,7 +41,7 @@ use objc2_metal::{
 };
 
 use super::command::CommandList;
-use super::device::{Device, Shared, metal_error};
+use super::device::{Device, Shared};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::{GpuWord, Obj, lock};
@@ -244,10 +244,7 @@ impl Kernels {
 
     fn new(shared: &Shared) -> Result<Kernels, Error> {
         let source = format!("{}{SOURCE}", orr_shaders::abi::metal_defines());
-        let library = shared
-            .device
-            .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
-            .map_err(|e| metal_error("newLibraryWithSource", &e))?;
+        let library = super::source_library(&shared.device, &source)?;
         let state = |name: &str| {
             let f = MTL4LibraryFunctionDescriptor::new();
             f.setName(Some(&NSString::from_str(name)));
