@@ -12,7 +12,7 @@ use crate::par::prelude::*;
 use orr_pack::instance::morton;
 use orr_pack::texture::vk;
 use orr_pack::volume::{
-    self, BRICK, BRICK_TEXEL_COUNT, BRICK_TEXELS, MAJORANT_CELL, VolumeBrick, VolumeGrid,
+    self, BRICK, BRICK_TEXEL_COUNT, BRICK_TEXELS, MAJORANT_CELL, VolumeBrick, VolumeGridEncoder,
     VolumeHeader, VolumeInfo,
 };
 use orr_pack::{ArchiveWriter, BlobIn, Class, Hash32, Span};
@@ -316,15 +316,14 @@ fn from_memory<'a>(asset: &str, g: &'a VolumeGrids) -> Result<SourceVolume<'a>> 
     })
 }
 
-/// A grid's stored bricks: lattice block coordinate and its 10^3 texel values.
-struct Bricks {
-    coords: Vec<[i32; 3]>,
-    texels: Vec<Vec<f32>>,
+struct Brick {
+    coord: [i32; 3],
+    texels: Box<[f32; BRICK_TEXEL_COUNT]>,
 }
 
 /// The bricks of `g` with a texel other than its background: candidates are its blocks
 /// and their neighbors, whose aprons may reach them.
-fn gather(g: &SourceGrid) -> Bricks {
+fn gather(g: &SourceGrid) -> Vec<Brick> {
     let mut candidates = HashSet::new();
     for c in g.blocks.keys() {
         for d in 0..27 {
@@ -335,22 +334,20 @@ fn gather(g: &SourceGrid) -> Bricks {
     let mut candidates: Vec<[i32; 3]> = candidates.into_iter().collect();
     candidates.sort_unstable();
     let n = BRICK_TEXELS as usize;
-    let found: Vec<([i32; 3], Vec<f32>)> = candidates
+    candidates
         .par_iter()
         .filter_map(|&c| {
             let first = c.map(|x| i64::from(x) * i64::from(BRICK) - 1);
-            let texels: Vec<f32> = Vec::from_fn(BRICK_TEXEL_COUNT, |i| {
+            let texels = std::array::from_fn(|i| {
                 let t = [i % n, i / n % n, i / (n * n)];
                 g.voxel([0, 1, 2].map(|a| first[a] + t[a] as i64))
             });
-            texels
-                .iter()
-                .any(|&v| v != g.background)
-                .then_some((c, texels))
+            texels.iter().any(|&v| v != g.background).then(|| Brick {
+                coord: c,
+                texels: Box::new(texels),
+            })
         })
-        .collect();
-    let (coords, texels) = found.into_iter().unzip();
-    Bricks { coords, texels }
+        .collect()
 }
 
 /// Cooks a planned volume into `w` as one entry.
@@ -400,14 +397,14 @@ pub(crate) fn cook(
                 .vk_format()
         })
         .collect();
-    let gathered: Vec<Bricks> = src.grids.iter().map(gather).collect();
+    let gathered: Vec<_> = src.grids.iter().map(gather).collect();
 
     let mut lo = [i32::MAX; 3];
     let mut hi = [i32::MIN; 3];
-    for c in gathered.iter().flat_map(|b| &b.coords) {
+    for brick in gathered.iter().flatten() {
         for a in 0..3 {
-            lo[a] = lo[a].min(c[a]);
-            hi[a] = hi[a].max(c[a]);
+            lo[a] = lo[a].min(brick.coord[a]);
+            hi[a] = hi[a].max(brick.coord[a]);
         }
     }
     if lo[0] > hi[0] {
@@ -430,17 +427,17 @@ pub(crate) fn cook(
     let mut majorants = Vec::with_capacity(cell_count * src.grids.len());
     let mut grid_bricks: Vec<Vec<u8>> = Vec::new();
     let mut next_blob = 2;
-    for (gi, (g, b)) in src.grids.iter().zip(&gathered).enumerate() {
+    for (gi, (g, bricks)) in src.grids.iter().zip(&gathered).enumerate() {
         let mut range = [g.background; 2];
-        for v in b.texels.iter().flatten() {
+        for v in bricks.iter().flat_map(|brick| brick.texels.iter()) {
             range = [range[0].min(*v), range[1].max(*v)];
         }
-        let mut record = VolumeGrid::fit(formats[gi], range, g.background)
+        let encoder = VolumeGridEncoder::fit(formats[gi], range, g.background)
             .map_err(|e| volume_error(asset, format!("grid {}: {e}", g.name)))?;
-        let rel: Vec<[u16; 3]> = b
-            .coords
+        let mut record = encoder.record();
+        let rel: Vec<[u16; 3]> = bricks
             .iter()
-            .map(|c| [0, 1, 2].map(|a| (c[a] - lo[a]) as u16))
+            .map(|b| [0, 1, 2].map(|a| (b.coord[a] - lo[a]) as u16))
             .collect();
         let mut order: Vec<usize> = (0..rel.len()).collect();
         order.sort_unstable_by_key(|&i| morton(rel[i]));
@@ -448,7 +445,7 @@ pub(crate) fn cook(
             .par_iter()
             .map(|&i| {
                 let mut out = Vec::with_capacity(record.brick_bytes());
-                let max = record.encode_at_level(crate::simd::level(), &b.texels[i], &mut out);
+                let max = encoder.encode(crate::simd::level(), &bricks[i].texels, &mut out);
                 (out, max)
             })
             .collect();
@@ -513,7 +510,7 @@ pub(crate) fn cook(
             name: g.name.clone(),
             vk_format: record.vk_format,
             blocks: g.blocks.len(),
-            bricks: b.coords.len(),
+            bricks: b.len(),
             pages: record.pages.count as usize,
             raw: 0,
             stored: 0,

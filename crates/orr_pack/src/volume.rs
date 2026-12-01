@@ -184,7 +184,10 @@ impl ResidentLayout {
     }
 }
 
-impl VolumeGrid {
+/// Quantization fitted to the values of one grid.
+pub struct VolumeGridEncoder(VolumeGrid);
+
+impl VolumeGridEncoder {
     /// Quantization of a grid with values in `range` (background included). R8 maps `[min,
     /// max]` onto 0-1. R16F has offset 0 and a power-of-two scale that brings the largest
     /// magnitude into [2^14, 2^15), clear of the half's overflow.
@@ -204,7 +207,7 @@ impl VolumeGrid {
             }
             _ => return Err(Error::Encode(format!("volume format {vk_format}"))),
         };
-        Ok(Self {
+        Ok(Self(VolumeGrid {
             name: Span::default(),
             vk_format,
             scale,
@@ -215,9 +218,45 @@ impl VolumeGrid {
             pages: Span::default(),
             majorant: 0,
             _pad: 0,
-        })
+        }))
     }
 
+    /// The archive record for this quantization.
+    pub fn record(&self) -> VolumeGrid {
+        self.0
+    }
+
+    /// Appends a brick of texels in the fitted range and returns its largest decoded value.
+    pub fn encode(
+        &self,
+        level: Level,
+        values: &[f32; BRICK_TEXEL_COUNT],
+        out: &mut Vec<u8>,
+    ) -> f32 {
+        let grid = &self.0;
+        let code = if grid.vk_format == vk::R8_UNORM {
+            let start = out.len();
+            out.resize(start + BRICK_TEXEL_COUNT, 0);
+            if grid.scale == 0.0 {
+                0
+            } else {
+                let max = dispatch!(level, s => encode_unorm(s, grid, values, &mut out[start..]));
+                u16::from(max)
+            }
+        } else {
+            let mut scaled = [0.0; BRICK_TEXEL_COUNT];
+            let mut encoded = [f16::ZERO; BRICK_TEXEL_COUNT];
+            let max = dispatch!(level, s => scale_for_half(s, values, &mut scaled, grid.scale));
+            encoded.convert_from_f32_slice(&scaled);
+            out.extend_from_slice(bytemuck::cast_slice(&encoded));
+            // Half conversion preserves order, so only the largest scaled value needs decoding.
+            f16::from_f32(max).to_bits()
+        };
+        grid.decode(code)
+    }
+}
+
+impl VolumeGrid {
     fn texel_bytes(&self) -> usize {
         if self.vk_format == vk::R8_UNORM { 1 } else { 2 }
     }
@@ -229,74 +268,6 @@ impl VolumeGrid {
     /// Bricks per page.
     pub fn bricks_per_page(&self) -> usize {
         PAGE_BYTES / self.brick_bytes()
-    }
-
-    /// Appends the texels of `values` and returns the largest decoded value.
-    /// The input and its encoding must have finite values. Returns positive zero for a zero
-    /// maximum and negative infinity for an empty slice.
-    pub fn encode(&self, values: &[f32], out: &mut Vec<u8>) -> f32 {
-        self.encode_at_level(Level::new(), values, out)
-    }
-
-    /// Like [`Self::encode`], using an explicit `fearless_simd` level.
-    pub fn encode_at_level(&self, level: Level, values: &[f32], out: &mut Vec<u8>) -> f32 {
-        if values.is_empty() {
-            return f32::NEG_INFINITY;
-        }
-        let code = if self.vk_format == vk::R8_UNORM {
-            let start = out.len();
-            out.resize(start + values.len(), 0);
-            let texels = &mut out[start..];
-            let code = if self.scale == 0.0 {
-                0
-            } else if self.scale < 0.0 {
-                dispatch!(level, s => encode_unorm::<true, _>(s, self, values, texels))
-            } else {
-                dispatch!(level, s => encode_unorm::<false, _>(s, self, values, texels))
-            };
-            u16::from(code)
-        } else if self.scale < 0.0 {
-            self.encode_half::<true>(level, values, out)
-        } else {
-            self.encode_half::<false>(level, values, out)
-        };
-        self.decode(code) + 0.0
-    }
-
-    fn encode_half<const REVERSED: bool>(
-        &self,
-        level: Level,
-        values: &[f32],
-        out: &mut Vec<u8>,
-    ) -> u16 {
-        const SHORT_BATCH: usize = 16;
-        if values.len() <= SHORT_BATCH {
-            self.encode_half_batches::<REVERSED, SHORT_BATCH>(level, values, out)
-        } else {
-            self.encode_half_batches::<REVERSED, BRICK_TEXEL_COUNT>(level, values, out)
-        }
-    }
-
-    fn encode_half_batches<const REVERSED: bool, const BATCH: usize>(
-        &self,
-        level: Level,
-        values: &[f32],
-        out: &mut Vec<u8>,
-    ) -> u16 {
-        let mut scaled = [0.0; BATCH];
-        let mut encoded = [f16::ZERO; BATCH];
-        let mut max = f32::NEG_INFINITY;
-        for values in values.chunks(BATCH) {
-            let scaled = &mut scaled[..values.len()];
-            let encoded = &mut encoded[..values.len()];
-            let peak =
-                dispatch!(level, s => scale_for_half::<REVERSED, _>(s, values, scaled, self.scale));
-            max = max.max(peak);
-            encoded.convert_from_f32_slice(scaled);
-            out.extend_from_slice(bytemuck::cast_slice(encoded));
-        }
-        // Half conversion preserves order. A negative scale reverses the order of stored texels.
-        f16::from_f32(if REVERSED { -max } else { max }).to_bits()
     }
 
     /// The value of texel bits `code`.
@@ -330,17 +301,11 @@ impl VolumeGrid {
 }
 
 #[inline(always)]
-fn encode_unorm<const REVERSED: bool, S: Simd>(
-    s: S,
-    grid: &VolumeGrid,
-    values: &[f32],
-    out: &mut [u8],
-) -> u8 {
+fn encode_unorm<S: Simd>(s: S, grid: &VolumeGrid, values: &[f32], out: &mut [u8]) -> u8 {
     let step = S::f32s::LEN;
     let mut values = values.chunks_exact(4 * step);
     let mut out = out.chunks_exact_mut(4 * step);
     let mut max = S::u8s::splat(s, 0);
-    let invert = if REVERSED { u8::MAX } else { 0 };
     let zero = S::f32s::splat(s, 0.0);
     for (values, out) in values.by_ref().zip(out.by_ref()) {
         let [a, b, c, d] = std::array::from_fn(|i| {
@@ -354,25 +319,20 @@ fn encode_unorm<const REVERSED: bool, S: Simd>(
         });
         let codes = a.relaxed_narrow(b).relaxed_narrow(c.relaxed_narrow(d));
         codes.store_slice(out);
-        max = max.max(codes ^ invert);
+        max = max.max(codes);
     }
     let mut max = max.reduce_max();
     for (&v, code) in values.remainder().iter().zip(out.into_remainder()) {
         *code = ((v - grid.offset) / grid.scale * 255.0)
             .round()
             .clamp(0.0, 255.0) as u8;
-        max = max.max(*code ^ invert);
+        max = max.max(*code);
     }
-    max ^ invert
+    max
 }
 
 #[inline(always)]
-fn scale_for_half<const REVERSED: bool, S: Simd>(
-    s: S,
-    src: &[f32],
-    dst: &mut [f32],
-    scale: f32,
-) -> f32 {
+fn scale_for_half<S: Simd>(s: S, src: &[f32], dst: &mut [f32], scale: f32) -> f32 {
     let width = S::f32s::LEN;
     let mut src = src.chunks_exact(width);
     let mut dst = dst.chunks_exact_mut(width);
@@ -380,13 +340,12 @@ fn scale_for_half<const REVERSED: bool, S: Simd>(
     for (a, b) in src.by_ref().zip(dst.by_ref()) {
         let v = S::f32s::from_slice(s, a) / scale;
         v.store_slice(b);
-        let v = if REVERSED { -v } else { v };
         max = v.simd_gt(max).select(v, max);
     }
     let mut max = max.reduce_max();
     for (&a, b) in src.remainder().iter().zip(dst.into_remainder()) {
         *b = a / scale;
-        max = max.max(if REVERSED { -*b } else { *b });
+        max = max.max(*b);
     }
     max
 }
