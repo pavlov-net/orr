@@ -27,7 +27,8 @@ same names, so the crates above orr_gpu build unchanged. Read `metal/mod.rs` fir
 - **Ray tracing.** Cluster (CLAS) and partitioned (PTLAS) acceleration structures are emulated
   over Metal's classic acceleration structures (`cluster.rs`, `cluster.msl`). The emulation must
   keep the Vulkan behavior, including the opaque-triangle commit shortcut for forced non-opaque
-  instances.
+  instances. Debug builds reject a PTLAS write whose custom index needs more than 24 bits;
+  release builds keep the low 24.
 - **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
   others panic saying so. Don't make one silently do nothing.
 

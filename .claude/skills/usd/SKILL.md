@@ -57,8 +57,8 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 - **Integers** stay as stored (`read::integers`). An id past 2^53 doesn't survive an f64.
 - **Transforms.** Compose in f64 and walk local chains. Don't invert world matrices. Shear, mirrors
   and flat axes are legal in mesh and instance placements, and a flat bind takes the
-  pseudo-inverse. What a camera or dome transform the cook can't honor does is in `camera.rs` and
-  `lux.rs`.
+  pseudo-inverse. `camera.rs` and `lux.rs` say what happens to a camera or dome transform the
+  cook can't honor: the camera is skipped with a warning, the dome fails the import.
 - **Subdivision.** `subdivisionScheme`'s fallback is `catmullClark`, so a mesh that doesn't author
   `none` is a subdivision surface by spec. Test scenes author `none` so that they test what they
   mean to.

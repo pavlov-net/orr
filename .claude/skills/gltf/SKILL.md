@@ -14,8 +14,8 @@ OpenPBR, and `camera.rs` for cameras. Read the one you touch and keep it true.
 
 1. **The spec**: `specification/2.0/Specification.adoc` on KhronosGroup/glTF's `main` branch, and
    each extension's README. The JSON schema gives the valid ranges.
-2. **The extensions `data.rs` lists**, each read from its README. A draft is read only where the
-   module doc says so and why. A field with no ratified source comes from `MaterialPatch`, never
+2. **The extensions `data.rs` lists**, each read from its README, and glTF 2.1's `visible`. A
+   draft with no README is read only where the module doc names it and says why. A field with no ratified source comes from `MaterialPatch`, never
    from a guess.
 3. **Where the spec is silent**, glTF has no reference renderer to follow, so ask the owner
    before building a choice.

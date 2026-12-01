@@ -29,9 +29,10 @@ paths, media apply, guides and frosted glass. `view.rs` defines `ViewLighting` a
   in froxels and in particle light past them are easy to add twice or not at all. Write down
   which technique owns each light at each vertex type.
 - **Glass and caustics.** `lib.rs` sets out which light reaches a surface through glass as caustic
-  photons and which through BSDF rays. The two split it with nothing left out and nothing counted
-  twice, also with photons off (`ReferenceSettings::photons` or `CausticSettings::photons` 0). A
-  change to which rays pass glass changes what the photons must carry.
+  photons and which through BSDF rays, and the docs of `ReferenceSettings::photons` and
+  `CausticSettings::photons` what changes with photons off. The two split the light with nothing
+  left out and nothing counted twice. A change to which rays pass glass changes what the photons
+  must carry.
 - **Refraction** scales radiance by 1/eta² on non-adjoint paths, in both modes and on thin
   segments too.
 
@@ -48,7 +49,7 @@ that is too small shows as speckle at grazing angles.
 - **Karma regions**: the render suite compares region means with Karma references. Set thresholds
   from noise and from agreement on scenes that render correctly. Never loosen one to pass a
   failing scene. A scene that fails because of a real renderer bug stays failing, and gets a bug
-  filed for the owner. Karma has errors of its own (see the openpbr skill).
+  filed for the owner. Karma is weak on very rough surfaces (see the openpbr skill).
 - **Seeds**: independent runs differ only by noise. Compare noise away from edges, since one jitter
   offset per frame shifts every pixel and correlates edge errors.
 - `render_view` doesn't accumulate. A test that wants a converged image uses
