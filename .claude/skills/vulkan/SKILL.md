@@ -6,9 +6,9 @@ description: "Explains orr's Vulkan backend: the required Vulkan features and op
 # Vulkan in orr
 
 orr_gpu requires a recent Vulkan core version and picks the first GPU (discrete first) that has
-every required feature. `crates/orr_gpu/src/vulkan/features.rs` lists the required features and extensions and
-the optional ones that become `Caps` flags. It is the only place a feature is required. Check
-`Caps` before using an optional one.
+every required feature. `crates/orr_gpu/src/vulkan/features.rs` lists the required features and
+extensions and the optional ones that become `Caps` flags. It is the only place a feature is
+required. Check `Caps` before using an optional one.
 
 ## Where the answer comes from
 

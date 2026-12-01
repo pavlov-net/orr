@@ -6,7 +6,8 @@ description: "Explains orr's Metal backend: how it mirrors the Vulkan backend's 
 # Metal in orr
 
 `crates/orr_gpu/src/metal` is a backend on Metal's newest API (the `MTL4` types) with the Vulkan
-backend's public items under the same names, so the crates above orr_gpu build unchanged. Read `metal/mod.rs` first.
+backend's public items under the same names, so the crates above orr_gpu build unchanged. Read
+`metal/mod.rs` first.
 
 ## Where the answer comes from
 
