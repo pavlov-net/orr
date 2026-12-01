@@ -17,6 +17,8 @@ use super::mips::settled;
 use super::{DataFormat, Img, MipFilter, Usage};
 use crate::simd;
 
+mod unorm;
+
 /// Stored format of a cooked texture.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Encoding {
@@ -140,10 +142,6 @@ fn unorm8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-fn unorm16(v: f32) -> [u8; 2] {
-    ((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()
-}
-
 fn snorm8(v: f32) -> u8 {
     ((v.clamp(-1.0, 1.0) * 127.0).round() as i8).cast_unsigned()
 }
@@ -171,17 +169,17 @@ fn raw(d: DataFormat, m: &Img) -> Vec<u8> {
     use DataFormat as D;
     let le = |v: f32| v.to_le_bytes();
     match d {
-        D::R8 => texel_bytes(m, |p| [unorm8(p[0])]),
-        D::Rg8 => texel_bytes(m, |p| [unorm8(p[0]), unorm8(p[1])]),
-        D::Rgba8 => texel_bytes(m, |p| p.map(unorm8)),
+        D::R8 => unorm::encode::<1, 1>(m),
+        D::Rg8 => unorm::encode::<2, 1>(m),
+        D::Rgba8 => unorm::encode::<4, 1>(m),
         D::Rgba8Srgb => texel_bytes(m, |p| {
             let [r, g, b] = [p[0], p[1], p[2]].map(srgb8_encode);
             [r, g, b, unorm8(p[3])]
         }),
-        D::R16 => texel_bytes(m, |p| unorm16(p[0])),
+        D::R16 => unorm::encode::<1, 2>(m),
         D::R16Snorm => texel_bytes(m, |p| snorm16(p[0])),
-        D::Rg16 => texel_bytes::<4>(m, |p| bytemuck::cast([unorm16(p[0]), unorm16(p[1])])),
-        D::Rgba16 => texel_bytes::<8>(m, |p| bytemuck::cast(p.map(unorm16))),
+        D::Rg16 => unorm::encode::<2, 2>(m),
+        D::Rgba16 => unorm::encode::<4, 2>(m),
         D::R16f => texel_bytes(m, |p| half(p[0])),
         D::Rg16f => texel_bytes::<4>(m, |p| bytemuck::cast([half(p[0]), half(p[1])])),
         D::Rgba16f => texel_bytes::<8>(m, |p| bytemuck::cast(p.map(half))),
