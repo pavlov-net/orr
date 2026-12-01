@@ -1,0 +1,109 @@
+---
+name: vulkan
+description: "Explains orr's Vulkan backend: the required Vulkan features and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and debugging on the GPU (validation levels and their gaps, shader asserts, device-lost reports, Aftermath and captures). Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error."
+---
+
+# Vulkan in orr
+
+orr_gpu requires a recent Vulkan core version and picks the first GPU (discrete first) that has
+every required feature. `crates/orr_gpu/src/vulkan/features.rs` lists the required features and
+extensions and the optional ones that become `Caps` flags. It is the only place a feature is
+required. Check `Caps` before using an optional one.
+
+## Where the answer comes from
+
+- The Vulkan spec and each extension's appendix and proposal on registry.khronos.org, at the
+  header version the bindings pin. Many extensions orr uses are new, so read the extension text,
+  not a tutorial or an older answer from memory.
+- `vk.xml` for valid usage, struct chains and which feature gates which command.
+- NVIDIA's documentation for `VK_NV_*` extensions and driver behavior. Several required
+  extensions are NVIDIA-only, so lavapipe and other drivers can't run orr.
+
+## orr_gpu's model (read `crates/orr_gpu/src/lib.rs` first)
+
+- **One root per dispatch.** Shaders reach everything through a root struct: buffers by device
+  address, textures and samplers as heap slots (`VK_EXT_descriptor_heap` with untyped pointers),
+  and acceleration structures as TLAS addresses. There are no descriptor sets.
+- **Copies and indirect commands by device address** where `Caps::device_address_commands` and
+  `Caps::indirect_copy` are set (`VK_KHR_device_address_commands`, `VK_KHR_copy_memory_indirect`).
+  The buffer-handle forms remain for devices without them, and a test covers that case.
+- **One image layout for life.** `CommandList::discard` starts a texture's contents, and there are
+  no layout transitions to track. `Caps::unified_image_layouts` says whether the device
+  guarantees that layout is optimal.
+- **Queues.** Each `Queue` has one owner thread that submits. Any thread records its own command
+  lists and sends them to the owner. Work is ordered by timeline points.
+- **Lifetimes.** An object freed while the GPU may still use it waits in the garbage list for its
+  timeline point (`vulkan/garbage.rs`, `Device::collect_garbage`). Device, host-import, NGX and
+  pipeline temporaries are held in drop guards, so errors and panics free them too.
+- **Ray tracing.** `VK_NV_cluster_acceleration_structure` (CLAS) and
+  `VK_NV_partitioned_acceleration_structure` (PTLAS), and ray tracing pipelines created through
+  deferred operations that threads join.
+- **Optional `Caps`**: opacity micromaps, linear swept spheres for strands, ray tracing pipelines,
+  device-generated commands and cooperative vectors, among others. `features.rs` is the list.
+
+## Rules that are easy to get wrong
+
+- **Device limits.** Check dispatch sizes against `maxComputeWorkGroupCount`, and PTLAS
+  partitions and global partition instances against the device's partition limit.
+  `DeviceDesc::max_partitions` lowers the reported limit so tests can reach it. Check image
+  sizes against the device's limits at mount.
+- **Heap slots.** Every slot a resource takes is returned when it drops: atmosphere LUTs, frame
+  storage views, mounted textures. A slot leak doesn't fault, so nothing catches it but a review.
+- **Results per submit.** Pass timings and queries belong to the submit that recorded them until
+  they're read, or tests sharing a device lose them.
+- **Pointer steps.** NVIDIA's driver treats `p - 1` on a device pointer as an unsigned 32-bit
+  offset (see the slang skill).
+
+## Debugging on the GPU
+
+### Validation
+
+- `DeviceDesc::validation` picks the level. The default, `Validation::Environment`, loads the
+  layer only when the environment asks: correctness runs set
+  `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, plus
+  `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for changes to barriers, queues or lifetimes.
+  Leave validation off for timings.
+- `Validation::Full` turns on every check from code: sync, GPU-assisted (GPU-AV) and NVIDIA's
+  ray tracing validation. Its doc lists what the environment must still provide, such as
+  `NV_ALLOW_RAYTRACING_VALIDATION=1`. Give such a device a pipeline cache and store of its own,
+  or its instrumented pipelines replace the normal ones.
+- What validation misses (recheck after a Vulkan SDK upgrade):
+  - GPU-AV can't instrument pipelines created for device-generated commands, so
+    `Validation::Full` turns those commands off.
+  - Sync validation doesn't track device-address copies, which orr records whenever
+    `VK_KHR_device_address_commands` is present.
+  - A render pass's load and store write-after-write isn't reported either.
+  A clean run is therefore not proof for those paths.
+- The layer's messages are logged and counted (`Device::validation_messages`).
+
+### Shader asserts
+
+`orr_assert` and checks such as `Tlas.get()` on address 0 abort the device with a message, which
+the device's report carries when the device has `VK_KHR_device_fault`. Asserts are built in by
+default outside release builds and need `shaderAbort`. `ORR_SHADER_ASSERTS=1` builds them in
+and `0` leaves them out.
+
+### When a device is lost
+
+- Stop. Read the report and the code before running anything again, and never rerun the same
+  program unchanged: repeated faults can hang the machine.
+- `Device::diagnostics_report` (also logged) holds what each queue was running and, for a lost
+  device, the fault data (`VK_KHR_device_fault`, falling back to the EXT), the abort message
+  and GPU memory statistics. `DeviceDesc::diagnostics` adds more, at a cost:
+  - `Diagnostics::Checkpoints` names the passes that had begun and not ended. Each pass waits
+    for its work, so passes stop overlapping and a race can hide.
+  - `Diagnostics::Aftermath` also writes Nsight Aftermath crash dumps with shader debug info,
+    which Nsight Graphics opens. Aftermath hides NVIDIA's ray tracing validation.
+  The GPU suite and the examples pick these with `ORR_DIAGNOSTICS=checkpoints` or
+  `ORR_DIAGNOSTICS=aftermath` and `ORR_AFTERMATH_DIR`.
+- A test that faults on purpose is `#[ignore]` and calls `gpu_suite::fault_allowed()` first.
+
+### Captures
+
+`Diagnostics::Capture` leaves off the extensions Nsight Graphics can't capture, and needs shaders
+built with `ORR_SHADER_CAPTURE=1`, which leaves out asserts and micromaps. The GPU suite creates
+its device that way with `ORR_CAPTURE=1`.
+
+### CI
+
+CI has no GPU. Every GPU test runs locally.

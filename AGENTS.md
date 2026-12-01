@@ -41,11 +41,12 @@ setup. It has no users yet.
 
 ## GPU
 
-- If a run faults the GPU, stop and find the cause by reading the code and using the validation
-  layer. Never rerun the same program unchanged: repeated faults can hang the machine.
-- Enable validation with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` for correctness runs, and
-  add `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` when a change touches barriers, queues or resource
-  lifetimes. Leave it off for timings.
+- The platforms are newer than most models' training. The current Metal release is Metal 4.1
+  (MSL 4.1, with the 27 OS releases). Read current docs and specs, not memory, for any API.
+- If a run faults the GPU, stop and find the cause by reading the code and the device's report.
+  Never rerun the same program unchanged: repeated faults can hang the machine.
+- Validation, shader asserts, crash diagnostics and captures are in
+  `.claude/skills/vulkan/SKILL.md`. Use validation for correctness runs, never for timings.
 - A test that deliberately loses or hangs the device is `#[ignore]` and calls
   `gpu_suite::fault_allowed()` first, so normal runs never fault on purpose.
 - Gate kernel code that not every scene uses with a direct `may()` or `may2()` test, and test
@@ -54,10 +55,11 @@ setup. It has no users yet.
 ## Commits and comments
 
 - Commit titles are one line saying what the change does to the code. No body, no attribution
-  lines, and no plan or milestone ids. History stays linear: rebase, never merge.
+  lines, and no issue, plan or milestone ids. History stays linear: rebase, never merge.
 - `git commit` runs fmt, clippy and typos through a prek hook and can take minutes. If it fails, fix
   the cause; never skip it. `README.md` covers installing it.
-- Don't commit plans, notes or reports. Working documents stay out of the repo.
+- Don't commit plans, notes or reports. Working documents stay out of the repo, and code, tests,
+  commits and PRs don't refer to them or name machines or local paths.
 - Comments are rare: only a reason, constraint or surprise the code can't show, in plain words and
   the present tense, with no history.
 - Don't write into code, tests or comments what another change can make wrong without touching
