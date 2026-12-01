@@ -1478,14 +1478,14 @@ fn summarize_mode_verdict(
 
     match m.flip.state(thresholds.flip_p99) {
         GateState::Fail => failed_parts.push(format!(
-            "HDR-FLIP p99 {:.3} (limit {:.3}, fails past {:.3} at noise floor {:.3})",
+            "HDR-FLIP p99 {:.4} (limit {:.3}, fails past {:.4} at noise floor {:.4})",
             m.flip.error,
             thresholds.flip_p99,
             m.flip.bound(thresholds.flip_p99),
             m.flip.floor
         )),
         GateState::Underpowered => noisy_parts.push(format!(
-            "HDR-FLIP p99 {:.3} at its noise floor {:.3} (limit {:.3}, fails past {:.3})",
+            "HDR-FLIP p99 {:.4} at its noise floor {:.4} (limit {:.3}, fails past {:.4})",
             m.flip.error,
             m.flip.floor,
             thresholds.flip_p99,

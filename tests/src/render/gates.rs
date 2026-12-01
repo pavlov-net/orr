@@ -32,7 +32,7 @@
 //! the difference of two percentiles above the 99th: an error within the threshold reaches at
 //! most that, whether it composes with the noise as a maximum, as a local one does, or under
 //! quadrature, as a uniform one does. In between, the gate is underpowered: at its noise floor.
-//! On an image under about 200 by 200 pixels the percentile band runs past the null's largest
+//! On an image under about 120 by 120 pixels the percentile band runs past the null's largest
 //! sample, so `f_hi` is its worst pixel and the gate rarely fails.
 
 use std::collections::BTreeMap;
@@ -51,20 +51,20 @@ const GRID: u32 = 8;
 /// A region's floor on its denominator, as a share of the reference's mean luminance.
 const DARK_FLOOR: f64 = 0.05;
 
-/// Standard errors past its threshold at which a region gate fails: one-sided, a 5% chance of
-/// any false fail among the 200 comparisons a mode makes, the grid's tiles and a few authored
-/// regions with three channels each. The seeds are fixed, so a chance fail would repeat every
-/// run.
+/// Standard errors past its threshold at which a gate fails: one-sided, a 5% chance of any
+/// false fail among the 200 comparisons a mode makes, the grid's tiles and a few authored
+/// regions with three channels each, and HDR-FLIP. The seeds are fixed, so a chance fail would
+/// repeat every run.
 pub const SIGMAS: f64 = 3.5;
 
 /// The percentile of per-pixel error the HDR-FLIP gate reads.
 const FLIP_PERCENTILE: f64 = 0.99;
 
-/// Pixels per independent sample of HDR-FLIP's error. Its spatial filters correlate the error
-/// of independent pixel noise over about 5 pixels, measured from the spread of the p99 over
-/// seeds; this leaves room for noise that correlates over a few pixels, as real time's caches
-/// make it.
-const FLIP_SAMPLE_AREA: f64 = 16.0;
+/// Pixels per independent sample of HDR-FLIP's error, an area: the spread of the p99 of
+/// independent pixel noise over 60 seeds matches a percentile over the image's pixels in groups
+/// of 4.4 to 6.4, rising with the noise. Noise that correlates across pixels, as real time's
+/// caches can make it, spreads the p99 more than this allows for.
+const FLIP_SAMPLE_AREA: f64 = 6.0;
 
 /// How far a mode may stray, unless a scene's header overrides it.
 #[derive(Clone, Copy, Debug, Serialize)]
