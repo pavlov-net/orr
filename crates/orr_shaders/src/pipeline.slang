@@ -927,12 +927,19 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
         h.w1 = 0;
         return h;
     }
-    uint64_t d = instance_descriptor(tlas.address, h.instance_index());
-    h.w0.x = instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15);
     // Metal adds the last instancing level's offset alone: past the prefix by the record index
     // for an instance over a BLAS, the prefix record of the ray type for an instance over an
-    // instance structure, whose offsets are 0.
+    // instance structure, whose offsets are 0, where the record comes from the instance's
+    // contribution. `ASSERTS` builds take every record from the contribution and check the
+    // function ID against it.
     uint prefix = metal_hit_prefix();
+    if (!ASSERTS && function_id >= prefix)
+    {
+        h.w0.x = function_id - prefix;
+        return h;
+    }
+    uint64_t d = instance_descriptor(tlas.address, h.instance_index());
+    h.w0.x = instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15);
     uint metal = function_id < prefix ? ray_type & 15 : h.w0.x + prefix;
     if (ASSERTS && function_id != metal)
         pipeline_check_failed(PIPELINE_CHECK_FUNCTION_ID);
