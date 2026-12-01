@@ -538,6 +538,7 @@ impl ViewLists {
 
 /// Arena names of the raster's transient targets.
 const VISIBILITY: &str = "visibility buffer";
+const ORIGINS: &str = "origin words";
 const LAYER_TILES: &str = "layer tiles";
 const BIN_ARGS: &str = "bin args";
 const BIN_TILES: &str = "bin tiles";
@@ -560,6 +561,7 @@ const OVERLAY_SPAN: Span = Span::new(ViewStep::Transparency, ViewStep::Rr);
 struct Transient {
     generation: u64,
     visibility: ArenaBuffer,
+    origins: ArenaBuffer,
     layer_tiles: ArenaBuffer,
     bin_args: ArenaBuffer,
     bin_tiles: ArenaBuffer,
@@ -579,6 +581,7 @@ impl Transient {
         Self {
             generation: arena.generation(),
             visibility: buffer(VISIBILITY),
+            origins: buffer(ORIGINS),
             layer_tiles: buffer(LAYER_TILES),
             bin_args: buffer(BIN_ARGS),
             bin_tiles: buffer(BIN_TILES),
@@ -643,6 +646,7 @@ impl ViewTargets {
         let d2 = |format| TextureDesc::d2(format, w, h, usage);
         let mut r = vec![
             ArenaRequest::buffer(VISIBILITY, 8 * pixels, GBUFFER),
+            ArenaRequest::buffer(ORIGINS, 4 * pixels, GBUFFER),
             // Then the word marking every tile.
             ArenaRequest::buffer(
                 LAYER_TILES,
@@ -764,6 +768,7 @@ impl ViewTargets {
         GBufferGpu {
             visibility: t.visibility.gpu(),
             clusters: lists.visible.clusters.gpu(),
+            origins: t.origins.gpu(),
             depth: if traced {
                 self.hzb.sampled
             } else {

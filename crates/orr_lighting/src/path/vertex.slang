@@ -522,6 +522,8 @@ struct OnLayer : IVertexKind
         {
             float3 n = l.x.surface.geometric_normal;
             store_coherent(cold + COLD_ENTERED_WORD, l.front ? uint4(asuint(l.x.surface.position), oct_encode_snorm16(n)) : uint4(NO_ENTRY));
+            SurfaceOrigin o = vertex_surface_origin(l.x);
+            store_coherent(cold + COLD_ENTERED_WORD + 1, l.front ? uint4(asuint(o.error), asuint(o.plane), asuint(o.scale), 0) : uint4(0));
         }
         return interior.count > 0;
     }
@@ -603,9 +605,9 @@ public bool traces_primary(PathRoot r)
 
 // Writes the hit `sh` of `slot`'s camera ray along `dir` as `pixel`'s G-buffer surface, as the
 // material resolve writes a rastered one: the visibility word, naming the pixel's own visible
-// cluster, the surface's words, its motion and its depth, into the HZB's mip 0 too, which is
-// the G-buffer's depth until the depth target is drawn from it; and into the path's record the
-// surface's distance from the eye. The motion is that of a point that stood still: a hit holds
+// cluster, the surface's words, its origin word, its motion and its depth, into the HZB's mip 0
+// too, which is the G-buffer's depth until the depth target is drawn from it; and into the path's
+// record the surface's distance from the eye. The motion is that of a point that stood still: a hit holds
 // no positions of the frame before.
 void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
 {
@@ -638,6 +640,7 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
     if ((flags & GBUFFER_LAYERS) != 0)
         raster.y.get<RWTexture2D<uint4>>()[pixel] = words.y;
     raster.motion.get<RWTexture2D<float2>>()[pixel] = still_motion(v, relative);
+    raster.gbuffer.origins[index] = origin_word(sh.origin_scale, sh.depth_offset);
     raster.depth[index] = depth;
     raster.hzb[0].get<RWTexture2D<float>>()[pixel] = depth;
 }
@@ -2548,9 +2551,9 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         Walk e = load_walk(cold, r.frame, medium);
         ior = e.ior;
         anisotropy = e.volume.anisotropy;
-        uint4 entered = load_coherent(cold + COLD_ENTERED_WORD);
-        point = asfloat(entered.xyz);
-        normal = oct_decode_snorm16(entered.w);
+        uint4 entry = load_coherent(cold + COLD_ENTERED_WORD);
+        point = asfloat(entry.xyz);
+        normal = oct_decode_snorm16(entry.w);
         float3 tangent, bitangent;
         orthonormal_basis(normal, tangent, bitangent);
         dir = normalize(from_local(sample_cosine_hemisphere(rng.next2()), tangent, bitangent, normal));
@@ -2641,7 +2644,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     uint job_light = NO_LIGHT;
     if (k.sum > 0.0)
     {
-        float3 origin = capped ? surface_ray_origin(r, point, normal, k.dir) : point;
+        float3 origin = capped ? entered_origin(cold, point, normal, k.dir) : point;
         bool weight_one = mode.one_technique || capped;
         float3 before;
         float3 e = picked_light(r, k, throughput, 1.0, weight_one, before);
@@ -2673,7 +2676,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     bool goes = !cache_ends && (capped || scatter_pdf > 0.0) && (capped || roulette_survives(r, opaque, u_roulette, onward)) && carries(onward);
     // A scatter's next ray leaves from the point itself: no offset for the medium to cover. A way
     // out's leaves the interior, and the medium of an outer one covers its offset too.
-    float3 origin = capped ? surface_ray_origin(r, point, normal, wi) : point;
+    float3 origin = capped ? entered_origin(cold, point, normal, wi) : point;
     uint offset = 0;
     if (capped && inside)
     {
@@ -2695,13 +2698,23 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     store_coherent(at + 2, uint4(as_halves(cone), asuint(job_blue), offset, job_light));
 }
 
+// Where a ray along `dir` leaves the surface at `point` with outward normal `n` that `slot`'s path
+// last entered an interior through, as its cold words `cold` keep its origin.
+float3 entered_origin(uint4* cold, float3 point, float3 n, float3 dir)
+{
+    float3 w = asfloat(load_coherent(cold + COLD_ENTERED_WORD + 1).xyz);
+    SurfaceOrigin o = { w.x, w.y, w.z };
+    return ray_origin(point, n, dir, o);
+}
+
 // What a layer's stage hands the callable of the vertex where an interior's real-time walk meets
 // its surface (`path_walk_meets`): the parameters its BSDF there is prepared from, its shading
 // and geometric normals on the material's front side, the view along which the walk reached it,
 // the IOR outside it and the payload its hit was invoked with; and what the callable hands back:
 // in `next`, which on the way in is 1 for a re-run that weighs the light of the job a manifold walk
-// bent, `PAYLOAD_GOES_ON` where the walk goes on, and the IOR of the medium the vertex's shadow
-// job lies in.
+// bent, `PAYLOAD_GOES_ON` where the walk goes on, and in `job_exterior`, which on the way in is the
+// surface's coordinate scale (`PathVertex.origin_scale`), the IOR of the medium the vertex's shadow job
+// lies in.
 public struct WalkMeetCall
 {
     public BsdfParams p;
@@ -2865,6 +2878,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         bent = c.next != 0;
         walk = path_manifold(r, slot);
     }
+    float scale = c.job_exterior;
     c.next = 0;
     c.job_exterior = 0.0;
     uint4 w0 = load_coherent(at);
@@ -2886,6 +2900,9 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     float3 point = asfloat(w0.xyz) + travel * step.w;
     float3 reached = hot_throughput(w1);
     float3 n = c.geometric_normal;
+    // The walk's ray met the traced triangle at the point, so its rays leave past rounding alone:
+    // at the surface's coordinates and at the step's length.
+    SurfaceOrigin o = { 0.0, 0.0, max(scale, step.w) };
     uint medium;
     Walk e = load_walk(cold, r.frame, medium);
     uint4 last = load_coherent(cold + COLD_INTO_WORD);
@@ -3034,7 +3051,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     uint job_light = NO_LIGHT;
     if (k.sum > 0.0)
     {
-        float3 origin = surface_ray_origin(r, point, n, k.dir);
+        float3 origin = ray_origin(point, n, k.dir, o);
         bool weight_one = mode.one_technique || lobe;
         float3 before;
         float3 light = picked_light(r, k, throughput, 1.0, weight_one, before);
@@ -3079,7 +3096,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         if (drew == 0 && s.pdf > 0.0)
         {
             uint steps = load_coherent(cold + COLD_WALK_WORD + 3).w;
-            store_coherent(cold + COLD_WALK_WORD, uint4(asuint(walk_reflected_origin(r.view, point, n)), medium));
+            store_coherent(cold + COLD_WALK_WORD, uint4(asuint(walk_reflected_origin(point, n, o)), medium));
             store_coherent(cold + COLD_WALK_WORD + 3, uint4(e.rng.seed, oct_encode_snorm16(s.wi), e.rng.dimension, steps));
             store_coherent(at + 1, uint4(w1.xy, as_halves(onward.xy), as_halves(float2(onward.z, halves(w1.w).y))));
             cone.y += s.spread;
@@ -3090,7 +3107,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         return;
     }
     bool goes = alive && carries(onward);
-    float3 origin = surface_ray_origin(r, point, n, s.wi);
+    float3 origin = ray_origin(point, n, s.wi, o);
     // A way out's ray leaves the interior, and the medium of an outer one covers its offset too.
     uint offset = 0;
     if (inside)
@@ -3111,12 +3128,6 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     else
         store_coherent(at, uint4(0, 0, 0, hot_flags(flags, rng.dimension)));
     store_coherent(at + 2, uint4(as_halves(cone), asuint(job_blue), offset, job_light));
-}
-
-// The origin of a ray along `dir` off a surface at `point` with outward normal `n`, past its rounding.
-float3 surface_ray_origin(PathRoot r, float3 point, float3 n, float3 dir)
-{
-    return ray_origin(point, point, n, dir, ORIGIN_DEFAULT, 0.0, length(point - r.view.eye_render.xyz));
 }
 
 // The vertex of `slot`'s path where a subsurface walk leaves through surface `x`, in hot words
@@ -3340,7 +3351,7 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
     float4 at = float4(g.normal, g.bsdf.specular_roughness * g.bsdf.specular_roughness);
     float3 moved[2] = { moved_t - g.position, moved_b - g.position };
     float4 shifted[2] = { shifted_t - at, shifted_b - at };
-    payload = face_step(r, slot, sh, surface_change(r.scene, tri, kind, bary, positions, false, g, moved, shifted));
+    payload = face_step(r, slot, sh, dir, surface_change(r.scene, tri, kind, bary, positions, false, g, moved, shifted));
 }
 
 // `path_hit` of a hit `h` on a layer of the dielectric class: what the hit shader of such a
@@ -3404,7 +3415,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
         x = on.l.x;
         // A camera ray's layer is what its pixel shows first.
         if (c.context.kind == HIT_PRIMARY)
-            first_layer(r, slot, x.camera_distance);
+            first_layer(r, slot, eye_distance(r.view, x));
     }
     else
         x = hit_vertex(r.view, sh, dir);
@@ -3467,7 +3478,7 @@ uint2 walk_meets(PathRoot r, uint slot, OnLayer on, PathVertex x, uint4 input, b
     c.geometric_normal = x.surface.geometric_normal;
     c.view = x.view;
     c.next = bent ? 1 : 0;
-    c.job_exterior = 0.0;
+    c.job_exterior = x.origin_scale;
     c.input = input;
     call(CALL_WALK_MEETS, c);
     return uint2(c.next, asuint(c.job_exterior));
@@ -3479,12 +3490,11 @@ void store_exit(uint4* cold, PathVertex x)
 {
     GBufferWords w = encode_gsurface(x.surface, true);
     uint4* at = cold + COLD_EXIT_WORD;
-    store_coherent(at, asuint(float4(x.surface.position, x.origin_error)));
-    store_coherent(at + 1, asuint(float4(x.plane_point, x.camera_distance)));
-    store_coherent(at + 2, w.a);
-    store_coherent(at + 3, uint4(w.b, 0, 0));
-    store_coherent(at + 4, w.x);
-    store_coherent(at + 5, w.y);
+    store_coherent(at, asuint(float4(x.surface.position, x.origin_margin)));
+    store_coherent(at + 1, w.a);
+    store_coherent(at + 2, uint4(w.b, asuint(x.origin_scale), 0));
+    store_coherent(at + 3, w.x);
+    store_coherent(at + 4, w.y);
 }
 
 // The vertex where a subsurface walk of `slot`'s path leaves: what the callable of that vertex
@@ -3499,18 +3509,17 @@ public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, uint4 input)
     {
         uint4* from = path_cold(r, slot) + COLD_EXIT_WORD;
         float4 a = asfloat(load_coherent(from));
-        float4 b = asfloat(load_coherent(from + 1));
+        uint4 b = load_coherent(from + 2);
         GBufferWords w;
-        w.a = load_coherent(from + 2);
-        w.b = load_coherent(from + 3).xy;
-        w.x = load_coherent(from + 4);
-        w.y = load_coherent(from + 5);
+        w.a = load_coherent(from + 1);
+        w.b = b.xy;
+        w.x = load_coherent(from + 3);
+        w.y = load_coherent(from + 4);
         x = PathVertex();
         x.surface = decode_gsurface(w);
         x.surface.position = a.xyz;
-        x.origin_error = a.w;
-        x.plane_point = b.xyz;
-        x.camera_distance = b.w;
+        x.origin_margin = a.w;
+        x.origin_scale = asfloat(b.z);
         x.view = x.surface.normal;
     }
     path_exit_vertex<M>(r, slot, at, x, halves(load_coherent(at + 2).x), input);
@@ -3522,8 +3531,9 @@ public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, uint4 input)
 PathVertex exit_vertex_of(PathVertex x, float3 dir, bool capped)
 {
     float3 out = capped ? -dir : dir;
-    float3 ng = dot(x.surface.geometric_normal, out) < 0.0 ? -x.surface.geometric_normal : x.surface.geometric_normal;
-    x.surface.geometric_normal = ng;
+    if (dot(x.surface.geometric_normal, out) < 0.0)
+        flip_geometric_normal(x);
+    float3 ng = x.surface.geometric_normal;
     x.surface.normal = dot(x.surface.normal, ng) < 0.0 ? -x.surface.normal : x.surface.normal;
     x.view = x.surface.normal;
     return x;
@@ -3558,18 +3568,20 @@ public bool walk_crosses(PathRoot r, SurfaceHit sh)
         && !(path_disperses(r) && disperses(r.scene, sh.section));
 }
 
-// The face step of a face question's hit on surface `sh` of `slot`'s path, a surface a walk
-// crosses (`walk_crosses`), which changes about the hit as `change` says: what the manifold
+// The face step of a face question's hit on surface `sh` of `slot`'s path along `dir`, a surface a
+// walk crosses (`walk_crosses`), which changes about the hit as `change` says: what the manifold
 // callable answers.
-uint4 face_step(PathRoot r, uint slot, SurfaceHit sh, SurfaceChange change)
+uint4 face_step(PathRoot r, uint slot, SurfaceHit sh, float3 dir, SurfaceChange change)
 {
     GSurface g = sh.surface;
     ManifoldStep c;
     c.answer = uint4(STEP_DARK, 0, 0, 0);
     c.bary = change.bary;
     c.bary_change = change.bary_change;
-    c.normal = float4(change.normal, 0.0);
-    c.geometric = float4(g.geometric_normal, sh.geometric_error);
+    SurfaceOrigin o = surface_origin(g.position, g.position - dir * sh.depth_offset, g.geometric_normal, gsurface_origin(g), sh.geometric_error, sh.origin_scale);
+    c.normal = float4(change.normal, o.scale);
+    c.geometric = float4(g.geometric_normal, o.error);
+    c.origin_plane = o.plane;
     c.gradient_t = float4(change.normal_t, change.alpha_t);
     c.gradient_b = float4(change.normal_b, change.alpha_b);
     c.at = float4(g.position, asfloat(sh.section));
@@ -3614,7 +3626,8 @@ public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
         return;
     }
     RayCone cone = camera_cone(r.view);
-    float2 footprint = float2(cone_width(cone, x.camera_distance), cone.spread);
+    float distance = eye_distance(r.view, x);
+    float2 footprint = float2(cone_width(cone, distance), cone.spread);
     // A path behind layers marks its offset word: the camera ray's media are the layer chain's.
     // A re-run of the vertex for its bent job's light reads none of them.
     uint4 w2 = load_coherent(at + 2);
@@ -3622,7 +3635,7 @@ public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
     if (!(may2(MAY2_MANIFOLDS) && payload.y == PAYLOAD_BENT))
         store_coherent(at + 2, uint4(w2.xy, 0, w2.w));
     float exterior;
-    payload.y = path_vertex<M, 1, GBufferLight, OnOpaque, false>(r, slot, at, x, -x.view, behind ? 0.0 : x.camera_distance, footprint, GBufferLight(), OnOpaque(), payload, exterior);
+    payload.y = path_vertex<M, 1, GBufferLight, OnOpaque, false>(r, slot, at, x, -x.view, behind ? 0.0 : distance, footprint, GBufferLight(), OnOpaque(), payload, exterior);
     // Where the walk the vertex starts stops at its cap it leaves here.
     if (path_walks(false) && payload.y == PAYLOAD_WALKS)
         store_exit(path_cold(r, slot), exit_vertex_of(x, -x.view, true));

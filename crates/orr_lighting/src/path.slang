@@ -330,15 +330,46 @@ public struct PathVertex
 {
     public GSurface surface;
     public float3 view;                 // unit, toward where the path came from
-    public float origin_error;          // m: what the ray origin offset must cover
-    public float3 plane_point;          // a point on the visible triangle's plane
-    public float camera_distance;
+    // How its rays leave, under its surface's origin policy (`vertex_surface_origin`): the
+    // geometric error they clear under ORIGIN_DEFAULT, or under ORIGIN_TRIANGLE how far back
+    // along the geometric normal the visible triangle's plane lies, m; and the coordinate scale
+    // whose rounding they clear.
+    public float origin_margin;
+    public float origin_scale;
+}
+
+// How rays leave `x`, relative to its geometric normal.
+public SurfaceOrigin vertex_surface_origin(PathVertex x)
+{
+    uint policy = gsurface_origin(x.surface);
+    SurfaceOrigin o = { policy == ORIGIN_DEFAULT ? x.origin_margin : 0.0, policy == ORIGIN_TRIANGLE ? x.origin_margin : 0.0, x.origin_scale };
+    return o;
+}
+
+// Sets `x`'s origin from `o`, which holds no more than its surface's policy keeps.
+void set_vertex_origin(inout PathVertex x, SurfaceOrigin o)
+{
+    x.origin_margin = o.error + o.plane;
+    x.origin_scale = o.scale;
+}
+
+// Turns `x`'s geometric normal around, with its origin's plane relative to it.
+public void flip_geometric_normal(inout PathVertex x)
+{
+    x.surface.geometric_normal = -x.surface.geometric_normal;
+    if (gsurface_origin(x.surface) == ORIGIN_TRIANGLE)
+        x.origin_margin = -x.origin_margin;
+}
+
+// How far `x` lies from the eye of view `v`.
+public float eye_distance(ViewConstants* v, PathVertex x)
+{
+    return length(x.surface.position - v.eye_render.xyz);
 }
 
 public float3 vertex_origin(PathVertex x, float3 dir)
 {
-    GSurface s = x.surface;
-    return ray_origin(s.position, x.plane_point, s.geometric_normal, dir, gsurface_origin(s), x.origin_error, x.camera_distance);
+    return ray_origin(x.surface.position, x.surface.geometric_normal, dir, vertex_surface_origin(x));
 }
 
 // Whether a surface carries light along `wi`, with shading normal `n` and geometric normal `ng`
@@ -353,14 +384,12 @@ public bool sides_agree(float3 n, float3 ng, float3 wi)
 // The vertex of surface `g` reached along `dir`, its normals as `g` has them: `origin_error` is
 // what its ray origin offset must cover, and its visible triangle's plane lies `depth_offset` m
 // back along `dir`.
-PathVertex vertex_on(ViewConstants* v, GSurface g, float origin_error, float depth_offset, float3 dir)
+PathVertex vertex_on(ViewConstants* v, GSurface g, float origin_error, float origin_scale, float depth_offset, float3 dir)
 {
     PathVertex x;
     x.surface = g;
     x.view = -dir;
-    x.origin_error = origin_error;
-    x.plane_point = g.position - dir * depth_offset;
-    x.camera_distance = length(g.position - v.eye_render.xyz);
+    set_vertex_origin(x, surface_origin(g.position, g.position - dir * depth_offset, g.geometric_normal, gsurface_origin(g), origin_error, origin_scale));
     return x;
 }
 
@@ -369,10 +398,10 @@ PathVertex vertex_on(ViewConstants* v, GSurface g, float origin_error, float dep
 // away, and the geometric normal facing it.
 public PathVertex hit_vertex(ViewConstants* v, SurfaceHit sh, float3 dir)
 {
-    PathVertex x = vertex_on(v, sh.surface, sh.geometric_error, sh.depth_offset, dir);
+    PathVertex x = vertex_on(v, sh.surface, sh.geometric_error, sh.origin_scale, sh.depth_offset, dir);
     x.surface.normal = lean_normal(x.surface.normal, x.view);
     if (dot(x.surface.geometric_normal, x.view) < 0.0)
-        x.surface.geometric_normal = -x.surface.geometric_normal;
+        flip_geometric_normal(x);
     return x;
 }
 
@@ -667,15 +696,12 @@ public struct WalkExitScatter : IScatter
 }
 
 // The subsurface walk of vertex `x` (parameters `p`) entered along `wi`. It starts inside the
-// traced surface, past the raster's error and the rounding of `x`'s position, which grows with
-// its magnitude and its distance from the eye, and draws from a sampler of its own, keyed on one
-// dimension of `rng`.
+// traced surface, past the raster's error and float32 rounding at `x`'s magnitude and coordinate
+// scale, and draws from a sampler of its own, keyed on one dimension of `rng`.
 public Walk walk_from(PathVertex x, BsdfParams p, float3 wi, inout Sampler rng)
 {
     GSurface g = x.surface;
-    float magnitude = max(x.camera_distance, max(abs(g.position.x), max(abs(g.position.y), abs(g.position.z))));
-    float error = gsurface_origin(g) == ORIGIN_DEFAULT ? x.origin_error : 0.0;
-    float3 origin = g.position - g.geometric_normal * max(error, magnitude * F32_PRECISION);
+    float3 origin = vertex_origin(x, -g.geometric_normal);
     return walk_start(origin, wi, bsdf_subsurface_volume(p), 1.0, walk_sampler(rng));
 }
 
@@ -764,14 +790,14 @@ public struct LayerVertex
 // from its front side where `front` holds: the shading normal leaned toward the ray's origin on
 // that side, both normals kept on the material's front side so the BSDF sees which side the path
 // is on.
-LayerVertex layer_on(ViewConstants* v, GSurface g, float origin_error, float depth_offset, float3 dir, uint section, bool front)
+LayerVertex layer_on(ViewConstants* v, GSurface g, float origin_error, float origin_scale, float depth_offset, float3 dir, uint section, bool front)
 {
     LayerVertex l;
     l.kind = VERTEX_LAYER;
     l.section = section;
     l.front = front;
     l.anisotropy = 0.0;
-    l.x = vertex_on(v, g, origin_error, depth_offset, dir);
+    l.x = vertex_on(v, g, origin_error, origin_scale, depth_offset, dir);
     float side = front ? 1.0 : -1.0;
     l.x.surface.normal = side * lean_normal(side * g.normal, l.x.view);
     return l;
@@ -780,7 +806,7 @@ LayerVertex layer_on(ViewConstants* v, GSurface g, float origin_error, float dep
 // The vertex of a layer hit by a ray along `dir`, as `layer_on` makes it.
 public LayerVertex layer_vertex(ViewConstants* v, SurfaceHit sh, float3 dir)
 {
-    return layer_on(v, sh.surface, sh.geometric_error, sh.depth_offset, dir, sh.section, dot(sh.surface.geometric_normal, dir) < 0.0);
+    return layer_on(v, sh.surface, sh.geometric_error, sh.origin_scale, sh.depth_offset, dir, sh.section, dot(sh.surface.geometric_normal, dir) < 0.0);
 }
 
 public LayerVertex opaque_vertex(PathVertex x)
@@ -953,14 +979,13 @@ public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler r
 // paths.
 public static const float INTERIOR_EXACT_ROUGHNESS = 0.6;
 
-// Where a walk that a surface at `p` of outward geometric normal `normal` reflected back inside
-// goes on from: off the surface by the rounding of the point's magnitude and its distance from the
-// eye alone, as `walk_from` starts one, so its next step traces the geometry the surface came
-// from, and its medium reaches the surface.
-public float3 walk_reflected_origin(ViewConstants* view, float3 p, float3 normal)
+// Where a walk that a surface at `p` of outward geometric normal `normal` and origin `o` reflected
+// back inside goes on from: past the rounding alone, from the visible triangle's plane, so its next
+// step traces the geometry the surface came from, and its medium reaches the surface.
+public float3 walk_reflected_origin(float3 p, float3 normal, SurfaceOrigin o)
 {
-    float magnitude = max(length(p - view.eye_render.xyz), max(abs(p.x), max(abs(p.y), abs(p.z))));
-    return p - normal * (magnitude * F32_PRECISION);
+    o.error = 0.0;
+    return ray_origin(p, normal, -normal, o);
 }
 
 // The walk of interior medium `im` from a scatter at `from` reached along `dir`, its surface
@@ -1054,10 +1079,13 @@ public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, 
         return false;
     x.surface = g;
     float3 to_eye = v.eye_render.xyz - g.position;
-    x.camera_distance = length(to_eye);
-    x.view = to_eye / max(x.camera_distance, 1e-30);
-    x.origin_error = max(g.raster_error, traced_error(s, g.instance));
-    x.plane_point = g.position;
+    float distance = length(to_eye);
+    x.view = to_eye / max(distance, 1e-30);
+    float error = max(g.raster_error, traced_error(s, g.instance));
+    // The position comes from the depth target, so it rounds at the eye's distance too.
+    uint word = gbuffer.origins[pixel.y * gbuffer.extent.x + pixel.x];
+    float scale = max(distance, origin_word_scale(word));
+    set_vertex_origin(x, surface_origin(g.position, g.position + x.view * origin_word_offset(word), g.geometric_normal, gsurface_origin(g), error, scale));
     return true;
 }
 
@@ -1156,7 +1184,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         LayerVertex l = opaque_vertex(x1);
         Bsdf b = bsdf_prepare(x1.surface.bsdf, x1.surface.normal, x1.view);
         RayCone cone = camera_cone(v);
-        float width = cone_width(cone, x1.camera_distance);
+        float width = cone_width(cone, eye_distance(v, x1));
         if (r.caustics != nullptr)
             radiance = pre_exposure * caustic_gather<S>(r, l, b, false, WalkExitScatter(), width, rng);
     }
@@ -1174,7 +1202,7 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
     if (r.mode == PATH_ORIGIN_BIAS)
         out = float4(surface ? length(vertex_origin(x1, x1.surface.normal) - x1.surface.position) : 0.0, 0.0, 0.0, out.a);
     r.radiance.get<RWTexture2D<float4>>()[pixel] = float4(quantize_half(out.rgb, 0.5), out.a);
-    r.feedback.get<RWTexture2D<uint2>>()[pixel] = uint2(NO_LIGHT, asuint(surface ? x1.camera_distance : 0.0));
+    r.feedback.get<RWTexture2D<uint2>>()[pixel] = uint2(NO_LIGHT, asuint(surface ? eye_distance(v, x1) : 0.0));
 }
 
 // Whether light leaves surface `g` as a caustic: smoother than CHAIN_ROUGHNESS here, of a
@@ -1302,6 +1330,7 @@ public struct PhotonCaster
     public float3 point;
     public float3 normal;           // the triangle's geometric normal
     public float density;
+    public float origin_scale;      // m: coordinate scale for ray origins
     public uint material;           // the triangle's section material
     public float3 positions[3];
 }
@@ -1343,6 +1372,8 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     k.barycentrics = float2(u.y * su, su - u.y * su);
     k.point = traced_point(t, k.barycentrics);
     k.density = chosen / source.total * list_step(e, pos) / float(triangles) / area;
+    float3 vmax = max(abs(t.corners.position[0]), max(abs(t.corners.position[1]), abs(t.corners.position[2])));
+    k.origin_scale = coordinate_scale(t.placement, vmax);
     k.material = t.material;
     k.positions = t.corners.position;
     return true;
@@ -1389,7 +1420,8 @@ public bool photon_lit(PathRoot r, PhotonCaster k, ResolvedLightSample c, out Ph
     p.positions = k.positions;
 
     float3 y = k.point;
-    float3 origin = ray_origin(y, y, k.normal, c.dir, ORIGIN_DEFAULT, 0.0, length(y - r.view.eye_render.xyz));
+    SurfaceOrigin o = { 0.0, 0.0, k.origin_scale };
+    float3 origin = ray_origin(y, k.normal, c.dir, o);
     float t_max = c.distance;
     float3 toward = c.dir;
     if (isfinite(t_max))

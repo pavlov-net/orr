@@ -17,6 +17,17 @@ public static const float F32_MIN_NORMAL = 1.17549435e-38;
 // The offset per meter of render-space magnitude that clears f32 rounding: 4 to 8 ulps.
 public static const float F32_PRECISION = 1.0 / 1048576.0;
 
+// `a + b` as its rounded sum, with what the rounding dropped in `e` (Knuth's two-sum), so the
+// pair holds the sum exactly; `precise` keeps the compiler from reassociating the steps.
+public float3 two_sum(float3 a, float3 b, out float3 e)
+{
+    precise float3 s = a + b;
+    precise float3 v = s - a;
+    precise float3 d = (a - (s - v)) + (b - v);
+    e = d;
+    return s;
+}
+
 // Standard normal CDF approximation from Abramowitz and Stegun 26.2.17.
 public float standard_normal_cdf(float x)
 {

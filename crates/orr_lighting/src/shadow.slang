@@ -40,22 +40,46 @@ public static const uint PROXY_STEPS = 64;
 // The IOR outside every interior.
 public static const float AMBIENT_IOR = 1.0;
 
-// The ray origin floor: `T_MIN_BASE` x (1 + meters from the camera x `T_MIN_SCALE`).
-public static const float T_MIN_BASE = 1e-3;
-public static const float T_MIN_SCALE = 1.0;
+// Clearance per meter of coordinate scale: 2^-16, 128 to 256 float32 ulps of that scale, the
+// margin Wächter and Binder (2019) give the hit point's rounding.
+public static const float ORIGIN_SCALE = 1.0 / 65536.0;
 
-// Rays leaving `p` along `dir`: offset toward `dir`'s side of the geometric normal `ng` by
-// `error` (ORIGIN_DEFAULT only) or the distance floor, whichever is larger, plus the f32
-// precision at `p`'s magnitude. ORIGIN_TRIANGLE offsets from the visible triangle's plane
-// through `plane_point`.
-public float3 ray_origin(float3 p, float3 plane_point, float3 ng, float3 dir, uint policy, float error, float camera_distance)
+// The offset that clears float32 rounding of a point whose coordinates came from values up to
+// `scale` m.
+public float ray_clearance(float scale)
+{
+    return ORIGIN_SCALE * scale;
+}
+
+// How rays leave a surface point, relative to its geometric normal `ng`: `plane` m back along
+// `ng` to the visible triangle's plane, then past `error` m of geometric error and the rounding
+// of the point's magnitude and of coordinates up to `scale` m.
+public struct SurfaceOrigin
+{
+    public float error;
+    public float plane;
+    public float scale;
+}
+
+// The `SurfaceOrigin` of point `p` with geometric normal `ng` under origin policy `policy`:
+// ORIGIN_DEFAULT clears the geometric `error`, ORIGIN_TRIANGLE leaves from the plane of the
+// visible triangle through `plane_point`, and every policy clears rounding at `scale`.
+public SurfaceOrigin surface_origin(float3 p, float3 plane_point, float3 ng, uint policy, float error, float scale)
+{
+    SurfaceOrigin o;
+    o.error = policy == ORIGIN_DEFAULT ? error : 0.0;
+    o.plane = policy == ORIGIN_TRIANGLE ? dot(p - plane_point, ng) : 0.0;
+    o.scale = scale;
+    return o;
+}
+
+// Where a ray along `dir` leaves surface point `p` of geometric normal `ng`, as `o` says, on
+// `dir`'s side of the surface.
+public float3 ray_origin(float3 p, float3 ng, float3 dir, SurfaceOrigin o)
 {
     float3 n = dot(ng, dir) < 0.0 ? -ng : ng;
-    float floor = T_MIN_BASE * (1.0 + camera_distance * T_MIN_SCALE);
-    float d = policy == ORIGIN_DEFAULT ? max(error, floor) : floor;
-    float3 base = policy == ORIGIN_TRIANGLE ? p - n * dot(p - plane_point, n) : p;
-    float magnitude = max(abs(base.x), max(abs(base.y), abs(base.z)));
-    return base + n * (d + magnitude * F32_PRECISION);
+    float d = o.error + ray_clearance(max(max_component(abs(p)), o.scale));
+    return p - ng * o.plane + n * d;
 }
 
 // The length of the segment from surface point `start` to where the ray from `origin`, offset

@@ -372,14 +372,14 @@ public Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVert
     out.guides.diffuse += g1.emission;
     out.guides.emission = float3(0.0);
     float3 camera_dir = -x1.view;
-    float traveled = x1.camera_distance;
+    float traveled = eye_distance(v, x1);
     float3 throughput = float3(1.0);
     // The chain's reflections as one quaternion (`quat_mul`).
     float4 mirrors = float4(0.0, 0.0, 0.0, 1.0);
     PathVertex x = x1;
     Guides g = g1;
     RayCone cone = camera_cone(v);
-    cone.width = cone_width(cone, x1.camera_distance);
+    cone.width = cone_width(cone, traveled);
     cone.spread += spread;
     for (uint i = 0; i < MIRROR_CHAIN; i++)
     {
@@ -477,7 +477,7 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             Reflection m = mirror_chain<S>(r, pixel, x1, g, b.mirror_spread(), chain);
             g = m.guides;
             specular_motion = reprojected_motion(v, m.virtual_point, m.w);
-            specular_distance = m.w > 0.0 ? length(m.virtual_point) - x1.camera_distance : positive_infinity();
+            specular_distance = m.w > 0.0 ? length(m.virtual_point) - eye_distance(v, x1) : positive_infinity();
         }
     }
     // Layer guides hold their emission in their diffuse albedo.
