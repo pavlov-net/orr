@@ -1,6 +1,6 @@
 # Review instructions
 
-orr is a path tracer with no users yet. These are its project rules, and a change that breaks one
+orr is a path tracer with no users yet. Its project rules are below, and a change that breaks one
 is a finding:
 
 @AGENTS.md
@@ -9,7 +9,8 @@ is a finding:
 
 Important is for a change that gives wrong output or breaks the device:
 
-- wrong pixels in real time or reference mode, or bias in reference mode
+- wrong pixels in real time or reference mode, or anything that keeps reference mode from
+  converging to the right image
 - wrong cooked bytes, or a cook change that old cached entries would hide
 - a GPU fault, hang, race or leak, or a resource freed while the GPU can still use it
 - an error, refusal or panic path that leaves state half changed
@@ -22,8 +23,8 @@ Style, naming and refactoring ideas are Nit at most. Report at most three Nits.
 
 - A claim about behavior cites `file:line`, not a guess from a name.
 - A claim that a value is wrong cites the spec section, or the code that produces or reads it.
-- A performance finding about a kernel names the kernel and what grew in it: call sites of a heavy
-  body, values live across a trace, per-path state or payload. Leave it out otherwise.
+- A performance finding about a kernel names the kernel and what grew in it, as the kernel-cost
+  guide below describes. Leave it out otherwise.
 
 ## Do not report
 
@@ -35,19 +36,15 @@ Style, naming and refactoring ideas are Nit at most. Report at most three Nits.
 
 ## Always check
 
-- **Guards that hide errors.** A new epsilon, floor, clamp, `abs` or fallback names the error it
-  covers and is at least that error at every site it serves. A fixed floor can cover the wrong
-  error: the old 1 mm ray-origin floor hid clearances that were too small at several call sites.
-- **Paths that must agree.** Many results come from two paths that must match: raster and traced
-  hits, real time and reference mode, light sampling and BSDF rays, the Rust and Slang readers of
-  one layout, the Vulkan and Metal backends, CPU and GPU decoders. A change to one side changes
-  the other, or says why they differ.
-- **Silent fallbacks.** Input the code does not handle fails or warns. It is not read as something
-  else, such as uv set 1 read as uv set 0, only the first frame of an animated image, or a
-  subdivision surface cooked as its control hull.
+- **Margins.** A new epsilon, floor, clamp, tolerance or ray offset is sized from the error it
+  covers, at every site it serves, as the numerics guide below describes.
+- **Paths that must agree.** Raster and traced hits, real time and reference mode, light sampling
+  and BSDF rays, the Rust and Slang readers of one layout, the Vulkan and Metal backends, CPU and
+  GPU decoders. A change to one side changes the other, or says why they differ.
+- **Silent fallbacks.** Input the code does not handle fails or warns. It is never read as
+  something else, such as uv set 1 read as uv set 0, only the first frame of an animated image, or
+  a subdivision surface cooked as its control hull.
 - **Order.** Output, budgets and lock order never depend on hash-map iteration or thread timing.
-- **Sizes and limits.** Look for u32 sums that can wrap, offsets that truncate near 4 GiB, dispatches
-  past `maxComputeWorkGroupCount` or other device limits, and values clipped at a format's maximum.
 - **Docs.** Module and item docs here describe behavior in detail. A change that makes one wrong
   updates it.
 - **What code and commits never hold:** issue ids such as ORR-123, plan ids, machine names, local
@@ -61,17 +58,21 @@ A REVIEW.md inside a `tests` directory is not applied, so test checks live here.
 - A test can catch a real bug. Flag a test that copies the function's formula, checks trivial
   behavior, or asserts bounds copied from today's output.
 - Flag a test case for an input nothing produces, above all when it is the only reason for a guard.
-- A fix for a wrong image comes with a test at the level the bug showed, such as an image region,
-  not a copy of the fixed formula.
+- A fix for a wrong image comes with a test at the level the bug showed, such as an image region.
 - Render scene thresholds and budgets come from noise and from agreement with Karma on scenes that
   render correctly. Flag any loosening that makes a failing scene pass.
 - A test that loses or hangs the device on purpose is `#[ignore]` and calls
   `gpu_suite::fault_allowed()` first.
-- Kernel code that not every scene uses is gated by a direct `may()` or `may2()` test, and a test
-  runs it with the bit forced clear.
 
-## Slang kernels
+## Guides
 
-Judge what a `.slang` change costs with this guide:
+Judge changes in their areas against these guides. The domain guides for USD, glTF and color are
+in `.claude/skills/usd`, `gltf` and `color`.
 
+@.claude/skills/numerics/SKILL.md
+@.claude/skills/transport/SKILL.md
+@.claude/skills/openpbr/SKILL.md
+@.claude/skills/slang/SKILL.md
 @.claude/skills/kernel-cost/SKILL.md
+@.claude/skills/vulkan/SKILL.md
+@.claude/skills/metal/SKILL.md
