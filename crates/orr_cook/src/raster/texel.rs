@@ -1,11 +1,13 @@
 //! Texel formats of raster layers, the 2x2 reductions and value ranges.
 
+use fearless_simd::prelude::*;
 use orr_color::{srgb8_decode, srgb8_decode_fixed, srgb8_encode_fixed};
 use orr_pack::raster::RasterLayer;
 use orr_pack::texture::vk;
 use serde::Deserialize;
 
 use crate::Result;
+use crate::simd::{self, dispatch, simd};
 use crate::texture::Img;
 
 /// Texel format of a raster input. RGB8 is stored as RGBA8 with alpha 255.
@@ -44,10 +46,9 @@ impl RasterFormat {
     /// Input texels to stored texels, appended to `out`.
     pub(super) fn expand(self, src: &[u8], out: &mut Vec<u8>) {
         if self == Self::Rgb8 {
-            out.reserve(src.len() / 3 * 4);
-            for p in src.as_chunks::<3>().0 {
-                out.extend_from_slice(&[p[0], p[1], p[2], 255]);
-            }
+            let start = out.len();
+            out.resize(start + src.len() / 3 * 4, 0);
+            dispatch!(simd::level(), s => expand_rgb(s, src, &mut out[start..]));
         } else {
             out.extend_from_slice(src);
         }
@@ -182,7 +183,8 @@ pub(super) struct Cascade {
 /// each of its texels' channels.
 enum Row {
     Texels(Vec<u8>),
-    Sums(Vec<u128>),
+    Sums(Vec<u64>),
+    SrgbSums(Vec<u128>),
 }
 
 /// Bits below the point of the fixed-point linear light that sRGB means sum.
@@ -206,10 +208,35 @@ impl Cascade {
         mut emit: impl FnMut(usize, &[u8]) -> Result<()>,
     ) -> Result<()> {
         let sums = self.t != Texel::R32f && self.r == Reduction::Mean;
-        let mut row = if sums {
-            Row::Sums(self.values(finest))
-        } else {
+        let mut row = if !sums {
             Row::Texels(finest.to_vec())
+        } else if self.linear {
+            Row::SrgbSums(
+                finest
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[r, g, b, a]| {
+                        [
+                            srgb8_decode_fixed(r, LINEAR_BITS),
+                            srgb8_decode_fixed(g, LINEAR_BITS),
+                            srgb8_decode_fixed(b, LINEAR_BITS),
+                            u128::from(a),
+                        ]
+                    })
+                    .collect(),
+            )
+        } else if self.t == Texel::R16 {
+            Row::Sums(
+                finest
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u64::from(u16::from_le_bytes(*b)))
+                    .collect(),
+            )
+        } else {
+            Row::Sums(finest.iter().map(|&b| u64::from(b)).collect())
         };
         for k in 0..self.pending.len() {
             let Some(top) = self.pending[k].take() else {
@@ -224,9 +251,33 @@ impl Cascade {
                     Row::Texels(out)
                 }
                 (Row::Sums(top), Row::Sums(bottom)) => {
-                    let out = sum_rows(self.channels(), &top, &bottom);
-                    emit(k + 1, &self.means(&out, k as u32 + 1))?;
+                    let mut out = vec![0; top.len() / 2];
+                    let level = simd::level();
+                    let channels = self.channels();
+                    dispatch!(level, s => sum_linear(s, channels, &top, &bottom, &mut out));
+                    let shift = 2 * (k as u32 + 1);
+                    let bytes = dispatch!(level, s => linear_mean(s, self.t, &out, shift));
+                    emit(k + 1, &bytes)?;
                     Row::Sums(out)
+                }
+                (Row::SrgbSums(top), Row::SrgbSums(bottom)) => {
+                    let out = sum_srgb(&top, &bottom);
+                    let shift = 2 * (k as u32 + 1);
+                    let bytes: Vec<_> = out
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|&[r, g, b, a]| {
+                            [
+                                srgb8_encode_fixed(r, LINEAR_BITS + shift),
+                                srgb8_encode_fixed(g, LINEAR_BITS + shift),
+                                srgb8_encode_fixed(b, LINEAR_BITS + shift),
+                                rounded_mean(a as u64, shift) as u8,
+                            ]
+                        })
+                        .collect();
+                    emit(k + 1, &bytes)?;
+                    Row::SrgbSums(out)
                 }
                 _ => unreachable!("a cascade's rows are all texels or all sums"),
             };
@@ -240,122 +291,218 @@ impl Cascade {
             t => t.bytes(),
         }
     }
+}
 
-    /// The channel values of a row of stored texels, in linear light for sRGB color.
-    fn values(&self, texels: &[u8]) -> Vec<u128> {
-        match self.t {
-            Texel::R16 => texels
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| u128::from(u16::from_le_bytes(*b)))
-                .collect(),
-            _ => texels
-                .iter()
-                .enumerate()
-                .map(|(i, &b)| {
-                    if self.linear && i % 4 < 3 {
-                        srgb8_decode_fixed(b, LINEAR_BITS)
-                    } else {
-                        u128::from(b)
-                    }
-                })
-                .collect(),
+#[simd]
+fn expand_rgb<S: Simd>(s: S, src: &[u8], dst: &mut [u8]) {
+    let width = S::u8s::LEN;
+    let step = width / 4 * 3;
+    let mut indices = [0; 64];
+    let mut alpha = [0; 64];
+    for i in 0..width {
+        indices[i] = (i / 4 * 3 + i % 4) as u8;
+        if i % 4 == 3 {
+            alpha[i] = 255;
         }
     }
-
-    /// Stored texels of level `k` from its sums over `4^k` finest texels each.
-    fn means(&self, sums: &[u128], k: u32) -> Vec<u8> {
-        let shift = 2 * k;
-        let int = |s: u128| {
-            let (q, rest, half) = (s >> shift, s & ((1 << shift) - 1), 1 << (shift - 1));
-            q + u128::from(rest > half || (rest == half && q & 1 == 1))
-        };
-        match self.t {
-            Texel::R16 => sums
-                .iter()
-                .flat_map(|&s| (int(s) as u16).to_le_bytes())
-                .collect(),
-            _ => sums
-                .iter()
-                .enumerate()
-                .map(|(i, &s)| {
-                    if self.linear && i % 4 < 3 {
-                        srgb8_encode_fixed(s, LINEAR_BITS + shift)
-                    } else {
-                        int(s) as u8
-                    }
-                })
-                .collect(),
-        }
+    let indices = S::u8s::from_slice(s, &indices[..width]);
+    let alpha = S::u8s::from_slice(s, &alpha[..width]);
+    let groups = src.len().saturating_sub(width - step) / step;
+    let (dst, tail) = dst.split_at_mut(groups * width);
+    for (i, out) in dst.chunks_exact_mut(width).enumerate() {
+        let v = S::u8s::from_slice(s, &src[i * step..][..width]);
+        (v.swizzle_dyn(indices) | alpha).store_slice(out);
+    }
+    for (out, &rgb) in tail
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src[groups * step..].as_chunks::<3>().0)
+    {
+        let [r, g, b] = rgb;
+        *out = [r, g, b, 255];
     }
 }
 
-/// The 2x2 sums of two rows of `channels`-channel sums: a row of half the width.
-fn sum_rows(channels: usize, top: &[u128], bottom: &[u128]) -> Vec<u128> {
-    let n = channels;
-    Vec::from_fn(top.len() / 2, |i| {
-        let (px, ch) = (i / n, i % n);
-        let at = 2 * px * n + ch;
-        top[at] + top[at + n] + bottom[at] + bottom[at + n]
-    })
+fn rounded_mean(s: u64, shift: u32) -> u64 {
+    let (q, rest, half) = (s >> shift, s & ((1 << shift) - 1), 1 << (shift - 1));
+    q + u64::from(rest > half || (rest == half && q & 1 == 1))
 }
 
-/// Reduces two rows of finer stored texels into one row of half the width, for every
-/// reduction but the integer mean.
+#[simd]
+fn linear_mean<S: Simd>(_: S, texel: Texel, sums: &[u64], shift: u32) -> Vec<u8> {
+    if texel == Texel::R16 {
+        sums.iter()
+            .flat_map(|&v| (rounded_mean(v, shift) as u16).to_le_bytes())
+            .collect()
+    } else {
+        sums.iter().map(|&v| rounded_mean(v, shift) as u8).collect()
+    }
+}
+
+// A raster has at most 23 coarser levels, so even a full 16-bit channel sum fits in 62 bits.
+#[simd]
+fn sum_linear<S: Simd>(_: S, channels: usize, top: &[u64], bottom: &[u64], out: &mut [u64]) {
+    match channels {
+        1 => sum_pairs::<1>(top, bottom, out),
+        2 => sum_pairs::<2>(top, bottom, out),
+        4 => sum_pairs::<4>(top, bottom, out),
+        _ => unreachable!("stored channel count"),
+    }
+}
+
+#[inline(always)]
+fn sum_pairs<const C: usize>(top: &[u64], bottom: &[u64], out: &mut [u64]) {
+    let top = top.as_chunks::<C>().0.as_chunks::<2>().0;
+    let bottom = bottom.as_chunks::<C>().0.as_chunks::<2>().0;
+    for ((&[a, b], &[c, d]), out) in top.iter().zip(bottom).zip(out.as_chunks_mut::<C>().0) {
+        *out = std::array::from_fn(|i| a[i] + b[i] + c[i] + d[i]);
+    }
+}
+
+fn sum_srgb(top: &[u128], bottom: &[u128]) -> Vec<u128> {
+    let top = top.as_chunks::<8>().0;
+    let bottom = bottom.as_chunks::<8>().0;
+    top.iter()
+        .zip(bottom)
+        .flat_map(|(t, b)| std::array::from_fn::<_, 4, _>(|c| t[c] + t[c + 4] + b[c] + b[c + 4]))
+        .collect()
+}
+
 fn reduce_rows(t: Texel, r: Reduction, top: &[u8], bottom: &[u8], out: &mut [u8]) {
-    let n = t.bytes();
-    debug_assert_eq!(top.len(), out.len() * 2);
-    if r == Reduction::Nearest {
-        for (o, src) in out.chunks_exact_mut(n).zip(top.chunks_exact(2 * n)) {
-            o.copy_from_slice(&src[..n]);
-        }
-        return;
-    }
-    match t {
-        Texel::R32f => {
-            let f = |b: &[u8], i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-            for (i, o) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (a, b) = (f(top, 8 * i), f(top, 8 * i + 4));
-                let (c, d) = (f(bottom, 8 * i), f(bottom, 8 * i + 4));
-                let v = match r {
-                    Reduction::Mean => (a + b + c + d) * 0.25,
-                    Reduction::Min => a.min(b).min(c).min(d),
-                    Reduction::Max => a.max(b).max(c).max(d),
-                    Reduction::Nearest => unreachable!("handled above"),
-                };
-                o.copy_from_slice(&v.to_le_bytes());
-            }
-        }
-        Texel::R16 => {
-            let u = |b: &[u8], i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]]));
-            for (i, o) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                let v = [
-                    u(top, 4 * i),
-                    u(top, 4 * i + 2),
-                    u(bottom, 4 * i),
-                    u(bottom, 4 * i + 2),
-                ];
-                o.copy_from_slice(&(reduce_int(r, v) as u16).to_le_bytes());
-            }
-        }
-        Texel::R8 | Texel::Rg8 | Texel::Rgba8 => {
-            for (i, o) in out.iter_mut().enumerate() {
-                let (px, ch) = (i / n, i % n);
-                let at = 2 * px * n + ch;
-                let v = [top[at], top[at + n], bottom[at], bottom[at + n]];
-                *o = reduce_int(r, v.map(u32::from)) as u8;
-            }
-        }
+    let level = simd::level();
+    if t == Texel::R32f && r != Reduction::Nearest {
+        dispatch!(level, s => reduce_float(s, r, top, bottom, out));
+    } else if t == Texel::R16 && r != Reduction::Nearest {
+        dispatch!(level, s => reduce_unorm16(s, r, top, bottom, out));
+    } else {
+        let bytes = t.bytes();
+        dispatch!(level, s => reduce_bytes(s, r, bytes, top, bottom, out));
     }
 }
 
-fn reduce_int(r: Reduction, v: [u32; 4]) -> u32 {
-    match r {
-        Reduction::Mean => unreachable!("integer means reduce from sums"),
-        Reduction::Min => v.into_iter().min().expect("four values"),
-        Reduction::Max => v.into_iter().max().expect("four values"),
-        Reduction::Nearest => v[0],
+#[simd]
+fn reduce_float<S: Simd>(_: S, r: Reduction, top: &[u8], bottom: &[u8], out: &mut [u8]) {
+    for ((&[a, b], &[c, d]), out) in top
+        .as_chunks::<4>()
+        .0
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(bottom.as_chunks::<4>().0.as_chunks::<2>().0)
+        .zip(out.as_chunks_mut::<4>().0)
+    {
+        let [a, b, c, d] = [a, b, c, d].map(f32::from_le_bytes);
+        let v = match r {
+            Reduction::Mean => (a + b + c + d) * 0.25,
+            Reduction::Min => a.min(b).min(c).min(d),
+            Reduction::Max => a.max(b).max(c).max(d),
+            Reduction::Nearest => unreachable!("nearest copies the top-left texel"),
+        };
+        *out = v.to_le_bytes();
+    }
+}
+
+#[inline(always)]
+fn split_pixels<S: Simd>(bytes: usize, a: S::u8s, b: S::u8s) -> (S::u8s, S::u8s) {
+    match bytes {
+        1 => a.deinterleave(b),
+        2 => {
+            let (l, r) = S::u16s::from_bytes(a).deinterleave(S::u16s::from_bytes(b));
+            (l.to_bytes(), r.to_bytes())
+        }
+        4 => {
+            let (l, r) = S::u32s::from_bytes(a).deinterleave(S::u32s::from_bytes(b));
+            (l.to_bytes(), r.to_bytes())
+        }
+        _ => unreachable!("stored texel size"),
+    }
+}
+
+#[simd]
+fn reduce_bytes<S: Simd>(
+    s: S,
+    r: Reduction,
+    bytes: usize,
+    top: &[u8],
+    bottom: &[u8],
+    out: &mut [u8],
+) {
+    let width = S::u8s::LEN;
+    let mut chunks = out.chunks_exact_mut(width);
+    let load = |row: &[u8], at: usize| {
+        let a = S::u8s::from_slice(s, &row[at..][..width]);
+        let b = S::u8s::from_slice(s, &row[at + width..][..width]);
+        split_pixels::<S>(bytes, a, b)
+    };
+    for (i, dst) in chunks.by_ref().enumerate() {
+        let at = 2 * i * width;
+        let (a, b) = load(top, at);
+        let merged = match r {
+            Reduction::Nearest => a,
+            Reduction::Min => {
+                let (c, d) = load(bottom, at);
+                a.min(b).min(c).min(d)
+            }
+            Reduction::Max => {
+                let (c, d) = load(bottom, at);
+                a.max(b).max(c).max(d)
+            }
+            Reduction::Mean => unreachable!("integer means reduce from sums"),
+        };
+        merged.store_slice(dst);
+    }
+    let tail = chunks.into_remainder();
+    let start = top.len() - 2 * tail.len();
+    for (i, v) in tail.iter_mut().enumerate() {
+        let at = start + 2 * (i / bytes) * bytes + i % bytes;
+        *v = match r {
+            Reduction::Nearest => top[at],
+            Reduction::Min => top[at]
+                .min(top[at + bytes])
+                .min(bottom[at])
+                .min(bottom[at + bytes]),
+            Reduction::Max => top[at]
+                .max(top[at + bytes])
+                .max(bottom[at])
+                .max(bottom[at + bytes]),
+            Reduction::Mean => unreachable!("integer means reduce from sums"),
+        };
+    }
+}
+
+#[simd]
+fn reduce_unorm16<S: Simd>(s: S, r: Reduction, top: &[u8], bottom: &[u8], out: &mut [u8]) {
+    let width = S::u8s::LEN;
+    let mut chunks = out.chunks_exact_mut(width);
+    let load = |row: &[u8], at: usize| {
+        let a = S::u16s::from_bytes(S::u8s::from_slice(s, &row[at..][..width]));
+        let b = S::u16s::from_bytes(S::u8s::from_slice(s, &row[at + width..][..width]));
+        a.deinterleave(b)
+    };
+    for (i, dst) in chunks.by_ref().enumerate() {
+        let at = 2 * i * width;
+        let (a, b) = load(top, at);
+        let (c, d) = load(bottom, at);
+        let merged = match r {
+            Reduction::Min => a.min(b).min(c).min(d),
+            Reduction::Max => a.max(b).max(c).max(d),
+            _ => unreachable!("only minimum and maximum reduce UNORM16"),
+        };
+        merged.to_bytes().store_slice(dst);
+    }
+    let tail = chunks.into_remainder();
+    let start = top.len() - 2 * tail.len();
+    let top = top[start..].as_chunks::<2>().0.as_chunks::<2>().0;
+    let bottom = bottom[start..].as_chunks::<2>().0.as_chunks::<2>().0;
+    for ((&[a, b], &[c, d]), o) in top.iter().zip(bottom).zip(tail.as_chunks_mut::<2>().0) {
+        let [a, b, c, d] = [a, b, c, d].map(u16::from_le_bytes);
+        let v = match r {
+            Reduction::Min => a.min(b).min(c).min(d),
+            Reduction::Max => a.max(b).max(c).max(d),
+            _ => unreachable!("only minimum and maximum reduce UNORM16"),
+        };
+        *o = v.to_le_bytes();
     }
 }
 
