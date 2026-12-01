@@ -393,7 +393,7 @@ pub(super) fn compile_library(metal: &Path, out: &Path, sdk: &str) -> Result<(),
             "-sdk",
             sdk,
             "metal",
-            "-std=metal4.0",
+            "-std=metal4.1",
             "-fmetal-math-mode=safe",
             "-ffp-contract=off",
             "-o",
@@ -402,7 +402,9 @@ pub(super) fn compile_library(metal: &Path, out: &Path, sdk: &str) -> Result<(),
         .arg(metal)
         .output()
         .map_err(|e| {
-            format!("cannot run `xcrun metal` ({e}): install Xcode and its Metal toolchain")
+            format!(
+                "cannot run `xcrun metal` ({e}): install Xcode 27 or later and its Metal toolchain"
+            )
         })?;
     if output.status.success() {
         return Ok(());
