@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use objc2::available;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
@@ -187,7 +188,8 @@ impl PartialEq for Device {
 impl Eq for Device {}
 
 impl Device {
-    /// The system's default GPU, which must support Metal 4 and filter 32-bit floats.
+    /// The system's default GPU, which must support Metal 4 and filter 32-bit floats, on an
+    /// OS that loads Metal 4.1 libraries.
     pub fn new(desc: &DeviceDesc<'_>) -> Result<Device, Error> {
         let _zone = crate::zone!("create device");
         let device = MTLCreateSystemDefaultDevice().ok_or(Error::NoDevice)?;
@@ -196,6 +198,13 @@ impl Device {
             return Err(Error::Unsupported {
                 device: name,
                 missing: "Metal 4".to_owned(),
+            });
+        }
+        // The kernels are MSL 4.1 libraries, which OS releases before 27 do not load.
+        if !available!(ios = 27.0, macos = 27.0, tvos = 27.0, visionos = 27.0) {
+            return Err(Error::Unsupported {
+                device: name,
+                missing: "an OS release 27 or later, to load Metal 4.1 libraries".to_owned(),
             });
         }
         // Float height maps are R32Float, read through the material's linear sampler.

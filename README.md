@@ -87,7 +87,7 @@ world.
 - DLSS ray reconstruction, super resolution, DLAA and frame generation, with Reflex for low
   latency (`dlss` feature, on by default on Vulkan)
 - MetalFX ray reconstruction, temporal upscaling and antialiasing, and frame interpolation
-  (`metalfx` feature, on by default on Apple silicon with macOS 26+)
+  (`metalfx` feature, on by default on Apple silicon)
 - Auto exposure, auto white balance, local exposure, depth of field, motion blur and glare, plus
   hooks before exposure and after tone mapping
 - A transparent UI layer composited over presented (including generated) frames, with `orr_egui`
@@ -105,8 +105,8 @@ world.
 
 You'll need:
 
-- an NVIDIA RTX card with a current driver (Vulkan 1.4), or a Mac with Apple silicon on macOS 26
-  or later with Xcode's Metal toolchain (Metal support is a work in progress)
+- an NVIDIA RTX card with a current driver (Vulkan 1.4), or a Mac with Apple silicon on macOS 27
+  or later with Xcode 27 or later and its Metal toolchain (Metal support is a work in progress)
 - on x86-64, a CPU that supports x86-64-v3
 - Rust, with the version picked by `rust-toolchain.toml`
 - a C++17 compiler
