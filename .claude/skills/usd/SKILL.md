@@ -76,5 +76,6 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 ## Checking a change
 
 - Behavior: add or change the `crates/orr_cook/tests/spec_usd.rs` row that cites the clause.
-- Image: the render test scenes in orr_assets compare orr with Karma references. On a machine with
-  Houdini, `usdrecord` renders Storm and `husk` renders Karma. Neither runs in the cloud.
+- Image: the render test scenes in orr_assets compare with the reference each one names. On a
+  machine with Houdini, `usdrecord` renders Storm and `husk` renders Karma. Neither runs in the
+  cloud.

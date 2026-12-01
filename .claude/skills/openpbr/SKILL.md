@@ -1,6 +1,6 @@
 ---
 name: openpbr
-description: "Explains orr's material model end to end: how open_pbr_surface, UsdPreviewSurface and glTF materials map onto OpenPBR in the cook, how the real-time BSDF follows adobe/openpbr-bsdf, and how a BSDF change is checked (the OpenPBR harness, furnace scenes, Karma). Use when editing shading.rs, materialx.rs or a material mapping table in orr_cook, bsdf.slang or the openpbr modules in orr_lighting, tests/openpbr_ref or tests/lighting_math, or when a material renders differently from Karma."
+description: "Explains orr's material model end to end: how open_pbr_surface, UsdPreviewSurface and glTF materials map onto OpenPBR in the cook, how the real-time BSDF follows adobe/openpbr-bsdf, and how a BSDF change is checked (the OpenPBR harness and render test scenes). Use when editing shading.rs, materialx.rs or a material mapping table in orr_cook, bsdf.slang or the openpbr modules in orr_lighting, tests/openpbr_ref or tests/lighting_math, or when a material renders differently from its reference."
 ---
 
 # OpenPBR in orr
@@ -50,7 +50,7 @@ A change to the layer code changes what they fit, so refit them with it.
   (`orr_lighting.openpbr`) on the CPU and, with `gpu`, on the GPU. It checks energy, sampling
   against the density and reciprocity over a material grid, and compares two BSDFs.
   `tests/lighting_math` runs the real-time `bsdf` through the same harness.
-- The render suite's material-grid scenes compare with Karma, and its furnace scenes with the
-  furnace's closed-form radiance. Karma is a weak oracle for very rough surfaces: it loses energy
-  on rough metal and rough glass in the white furnace. Settle a disagreement there with the
-  harness, not by matching Karma.
+- Render test scenes compare with what their metadata names: a closed form or a third-party
+  renderer. Karma is a weak reference for very rough surfaces: it loses energy on rough metal and
+  rough glass in the white furnace. Settle a disagreement there with the harness, not by
+  matching Karma.

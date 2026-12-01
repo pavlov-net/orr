@@ -61,7 +61,7 @@ defines. Exposure is EV100 with K = 12.5, and an exposed value of 1.0 is paper w
 
 ## Comparing colors in tests
 
-- References must be in linear Rec.2020, as Karma's are. Otherwise saturated colors disagree by
+- Reference images must be in linear Rec.2020. Otherwise saturated colors disagree by
   the space difference alone.
 - HDR-FLIP assumes sRGB primaries, so the harness gives it Rec.709 clipped to gamut.
 - Compute color targets outside orr, from the spec's decode of the codes, not with orr_color.

@@ -1,6 +1,6 @@
 ---
 name: transport
-description: "Explains light transport correctness in orr: what reference mode promises and how real time may differ, keeping light sampling, BSDF sampling and MIS on the same densities, counting each light once, caustic photons and refraction scales, and how to show an estimator change is right (furnace scenes, Karma regions, seeds). Use when editing crates/orr_lighting paths, light sampling, caustics, media, froxels, subsurface walks, the world cache or the environment, or when a render disagrees with Karma or with reference mode."
+description: "Explains light transport correctness in orr: what reference mode promises and how real time may differ, keeping light sampling, BSDF sampling and MIS on the same densities, counting each light once, caustic photons and refraction scales, and how to show an estimator change is right (render test scenes and seeds). Use when editing crates/orr_lighting paths, light sampling, caustics, media, froxels, subsurface walks, the world cache or the environment, or when a render disagrees with its reference or with reference mode."
 ---
 
 # Light transport in orr
@@ -44,12 +44,11 @@ that is too small shows as speckle at grazing angles.
 
 ## Showing a change is right
 
-- **Furnace scenes**: a closed white furnace returns its radiance exactly. The render suite's
-  furnace regions and openpbr_ref's harness check energy.
-- **Karma regions**: the render suite compares region means with Karma references. Set thresholds
+- **Render test scenes** compare with what their metadata names: a closed form, such as the
+  radiance of a white furnace, or a third-party renderer, such as Houdini's Karma. Set thresholds
   from noise and from agreement on scenes that render correctly. Never loosen one to pass a
   failing scene. A scene that fails because of a real renderer bug stays failing, and gets a bug
-  filed for the owner. Karma is weak on very rough surfaces (see the openpbr skill).
+  filed for the owner. A third-party renderer has errors of its own (see the openpbr skill).
 - **Seeds**: independent runs differ only by noise. Compare noise away from edges, since one jitter
   offset per frame shifts every pixel and correlates edge errors.
 - `render_view` doesn't accumulate. A test that wants a converged image uses

@@ -62,8 +62,8 @@ A REVIEW.md inside a `tests` directory is not applied, so test checks live here.
   behavior, or asserts bounds copied from today's output.
 - Flag a test case for an input nothing produces, above all when it is the only reason for a guard.
 - A fix for a wrong image comes with a test at the level the bug showed, such as an image region.
-- Render scene thresholds and budgets come from noise and from agreement with Karma on scenes that
-  render correctly. Flag any loosening that makes a failing scene pass.
+- Render scene thresholds and budgets come from noise and from agreement with each scene's
+  reference on scenes that render correctly. Flag any loosening that makes a failing scene pass.
 - A test that loses or hangs the device on purpose is `#[ignore]` and calls
   `gpu_suite::fault_allowed()` first.
 
