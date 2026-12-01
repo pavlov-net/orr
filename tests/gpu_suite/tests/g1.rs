@@ -4,7 +4,8 @@ use std::assert_matches;
 use std::time::{Duration, Instant};
 
 use gpu_suite::shaders::{
-    atomic_max, bins, classify_bins, coopvec, fold, heap_views, pattern, rays, root_layout,
+    atomic_add, atomic_max, bins, classify_bins, coopvec, fold, heap_views, pattern, rays,
+    root_layout,
 };
 use gpu_suite::{
     CUSTOM_INDEX, assert_clean, device, noise, pipeline, readback, render, run, triangle_scene,
@@ -12,9 +13,10 @@ use gpu_suite::{
 };
 use orr_gpu::{
     Device, DeviceDesc, Error, Filter, Format, Generated, GpuPtr, Hazards, MemoryKind, SamplerDesc,
-    SamplerIndex, Sequence, ShaderStage, SpecData, Stages, TextureDesc, TextureMemory,
-    TextureRegion, TextureUsage, Tlas, ViewDesc,
+    SamplerIndex, Sequence, ShaderModule, ShaderStage, SpecData, Stages, TextureDesc,
+    TextureMemory, TextureRegion, TextureUsage, Tlas, ViewDesc,
 };
+use orr_shaders::bytemuck::Pod;
 
 #[test]
 fn root_layout_reads_back_exact() {
@@ -175,12 +177,37 @@ fn sampled_and_storage_views_in_adjacent_slots() {
     assert_clean();
 }
 
+/// The slots after `module`'s `main` runs one thread per value over `values`, with the root `root`
+/// makes of the zeroed slots, the values and their counts.
+fn atomic_slots<T: Pod, R: Pod>(
+    module: &'static ShaderModule,
+    values: &[T],
+    slots: u64,
+    root: impl FnOnce(GpuPtr<T>, GpuPtr<T>, u32, u32) -> R,
+) -> Vec<T> {
+    let count = values.len() as u32;
+    let values = upload(values, "atomic values");
+    let out = readback::<T>(slots, "atomic slots");
+    let zero = upload(&vec![T::zeroed(); slots as usize], "atomic zero");
+    let root = upload(
+        &[root(out.gpu(), values.gpu(), count, slots as u32)],
+        "atomic root",
+    );
+    let p = pipeline(module, "main");
+    let mut list = render().command_list().unwrap();
+    list.copy(out.gpu().cast(), zero.gpu().cast(), out.size());
+    list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
+    list.dispatch(&p, root.gpu(), [count.div_ceil(64), 1, 1]);
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    run(list);
+    out.as_slice().unwrap().to_vec()
+}
+
 #[test]
 fn atomic_max_u64_matches_cpu() {
-    let count = 1 << 20;
     let slots = 1000u64;
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let values: Vec<u64> = Vec::from_fn(count, |_| {
+    let values: Vec<u64> = Vec::from_fn(1 << 20, |_| {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
@@ -191,28 +218,48 @@ fn atomic_max_u64_matches_cpu() {
         let s = &mut expected[i % slots as usize];
         *s = (*s).max(v);
     }
-    let values = upload(&values, "atomic values");
-    let out = readback::<u64>(slots, "atomic slots");
-    let zero = upload(&vec![0u64; slots as usize], "atomic zero");
-    let root = upload(
-        &[atomic_max::Root {
-            slots: out.gpu(),
-            values: values.gpu(),
-            count: count as u32,
-            slot_count: slots as u32,
+    let out = atomic_slots(
+        &atomic_max::MODULE,
+        &values,
+        slots,
+        |slots, values, count, slot_count| atomic_max::Root {
+            slots,
+            values,
+            count,
+            slot_count,
             pad0: 0,
             pad1: 0,
-        }],
-        "atomic root",
+        },
     );
-    let p = pipeline(&atomic_max::MODULE, "main");
-    let mut list = render().command_list().unwrap();
-    list.copy(out.gpu().cast(), zero.gpu().cast(), out.size());
-    list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-    list.dispatch(&p, root.gpu(), [(count as u32).div_ceil(64), 1, 1]);
-    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    run(list);
-    assert_eq!(out.as_slice().unwrap(), &expected[..]);
+    assert_eq!(out, expected);
+    assert_clean();
+}
+
+/// Many threads adding to few slots lose no add: whole numbers whose sums f32 holds exactly come
+/// out as the CPU's sums.
+#[test]
+fn atomic_add_f32_matches_cpu() {
+    let slots = 16u64;
+    let mut rnd = noise(0x9e37_79b9);
+    let values: Vec<f32> = Vec::from_fn(1 << 20, |_| (rnd() * 16.0).floor());
+    let mut expected = vec![0.0f32; slots as usize];
+    for (i, &v) in values.iter().enumerate() {
+        expected[i % slots as usize] += v;
+    }
+    let out = atomic_slots(
+        &atomic_add::MODULE,
+        &values,
+        slots,
+        |slots, values, count, slot_count| atomic_add::Root {
+            slots,
+            values,
+            count,
+            slot_count,
+            pad0: 0,
+            pad1: 0,
+        },
+    );
+    assert_eq!(out, expected);
     assert_clean();
 }
 

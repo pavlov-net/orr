@@ -53,7 +53,7 @@ impl Default for SceneLightingSettings {
     }
 }
 
-/// The scene's world-space radiance cache: a hash grid of 2^`capacity_log2` cells of 28 B
+/// The scene's world-space radiance cache: a hash grid of 2^`capacity_log2` cells of 32 B
 /// on voxels whose edge doubles with each level, from 2^`base_cell_log2` m within
 /// `lod_scale` m of the scene focus. A scene holds it from its first scene pass on.
 #[derive(Clone, Copy, PartialEq, Debug)]

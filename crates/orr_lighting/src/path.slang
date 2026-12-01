@@ -1001,9 +1001,9 @@ public Walk walk_interior(float3 from, float3 dir, InteriorMedium im, float ior,
     return walk_start(from, sample_hg(im.anisotropy, dir, u), volume, ior, walk);
 }
 
-// An update path: it resamples the cache from its second opaque vertex on, and adds to the
-// cell of each of its first `UPDATE_VERTICES` opaque vertices the light that vertex scattered,
-// over its albedo.
+// An update path: it resamples the cache from its second opaque vertex on, where its ray reached
+// past a voxel's diagonal as a view path's must, and adds to the cell of each of its first
+// `UPDATE_VERTICES` opaque vertices the light that vertex scattered, over its albedo.
 public struct CacheUpdate
 {
     uint count;
