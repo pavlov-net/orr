@@ -20,7 +20,7 @@ use orr_math::{DMat3, DVec3};
 use serde::Serialize;
 
 use super::coverage::Cover;
-use super::gates::{Gate, Measured, Thresholds, Verdict};
+use super::gates::{Gate, GateState, Measured, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::playlist::workspace_root;
@@ -77,7 +77,6 @@ pub enum OracleAgreement {
         oracle: String,
         provisional: bool,
         replicas: Option<usize>,
-        flip_noise: Option<f64>,
         max_region_noise: Option<f64>,
     },
     /// Two or more external oracles compared against each other.
@@ -500,7 +499,8 @@ struct ModeVm {
 #[derive(Serialize)]
 struct FlipVm {
     p99: String,
-    noise: String,
+    floor: String,
+    floor_high: String,
     mean: String,
 }
 
@@ -788,7 +788,6 @@ impl OracleVm {
                 oracle,
                 provisional,
                 replicas,
-                flip_noise,
                 max_region_noise,
             } => {
                 let mut parts = vec![oracle.clone()];
@@ -797,9 +796,6 @@ impl OracleVm {
                 }
                 if let Some(n) = replicas {
                     parts.push(format!("{n} replicas"));
-                }
-                if let Some(f) = flip_noise {
-                    parts.push(format!("replica FLIP noise {f:.4}"));
                 }
                 if let Some(r) = max_region_noise {
                     parts.push(format!("max replica region noise ±{:.2}%", r * 100.0));
@@ -845,7 +841,8 @@ impl ModeVm {
 
         let flip = mode.measured.as_ref().map(|m| FlipVm {
             p99: format!("{:.4}", m.flip.error),
-            noise: format!("{:.4}", m.flip.noise),
+            floor: format!("{:.4}", m.flip.floor),
+            floor_high: format!("{:.4}", m.flip.floor_high),
             mean: format!("{:.4}", m.flip_mean),
         });
         let worst_region = mode.measured.as_ref().map_or_else(String::new, |m| {
@@ -956,7 +953,7 @@ fn build_overlay_grid(measured: &Measured, thresholds: Thresholds) -> Option<Ove
     let rows = tiles.iter().map(|((_, y), _)| *y).max().unwrap_or(0) + 1;
     let mut flagged = Vec::new();
     for ((x, y), g) in tiles {
-        let st = gate_state(g, thresholds.region_tolerance);
+        let st = g.state(thresholds.region_tolerance);
         if st == GateState::Pass {
             continue;
         }
@@ -981,7 +978,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
         if let Some(coord) = parse_tile_coord(&g.name) {
             raw_tiles.push((coord, g));
         } else {
-            let st = gate_state(g, thresholds.region_tolerance);
+            let st = g.state(thresholds.region_tolerance);
             authored.push(GateRowVm {
                 cls: gate_state_class(st),
                 coord: None,
@@ -997,7 +994,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
         .colors
         .iter()
         .map(|g| {
-            let st = gate_state(g, thresholds.delta_e);
+            let st = g.state(thresholds.delta_e);
             GateRowVm {
                 cls: gate_state_class(st),
                 coord: None,
@@ -1019,7 +1016,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
         for y in 0..rows {
             for x in 0..cols {
                 if let Some(g) = by_coord.get(&(x, y)) {
-                    let st = gate_state(g, thresholds.region_tolerance);
+                    let st = g.state(thresholds.region_tolerance);
                     let signed = g.bias.unwrap_or(g.error);
                     let alpha = ((g.error / (thresholds.region_tolerance * 4.0)).clamp(0.0, 1.0)
                         * 0.78) as f32;
@@ -1058,7 +1055,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
         let flagged: Vec<&Gate> = ranked
             .iter()
             .copied()
-            .filter(|g| gate_state(g, thresholds.region_tolerance) != GateState::Pass)
+            .filter(|g| g.state(thresholds.region_tolerance) != GateState::Pass)
             .collect();
         let (table_heading, shown) = if flagged.is_empty() {
             ("Largest tile differences", &ranked[..ranked.len().min(6)])
@@ -1071,7 +1068,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
         let notable = shown
             .iter()
             .map(|g| {
-                let st = gate_state(g, thresholds.region_tolerance);
+                let st = g.state(thresholds.region_tolerance);
                 GateRowVm {
                     cls: gate_state_class(st),
                     coord: parse_tile_coord(&g.name).map(|(x, y)| format!("{x},{y}")),
@@ -1432,23 +1429,6 @@ fn verdict_label(verdict: &Verdict) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum GateState {
-    Fail,
-    Underpowered,
-    Pass,
-}
-
-fn gate_state(g: &Gate, threshold: f64) -> GateState {
-    if g.error > threshold + 2.0 * g.noise {
-        GateState::Fail
-    } else if g.error > threshold || g.noise > threshold / 2.0 {
-        GateState::Underpowered
-    } else {
-        GateState::Pass
-    }
-}
-
 fn gate_state_class(s: GateState) -> &'static str {
     match s {
         GateState::Fail => "fail",
@@ -1496,14 +1476,20 @@ fn summarize_mode_verdict(
     let mut failed_parts = Vec::new();
     let mut noisy_parts = Vec::new();
 
-    match gate_state(&m.flip, thresholds.flip_p99) {
+    match m.flip.state(thresholds.flip_p99) {
         GateState::Fail => failed_parts.push(format!(
-            "HDR-FLIP p99 {:.3} (limit {:.3})",
-            m.flip.error, thresholds.flip_p99
+            "HDR-FLIP p99 {:.4} (limit {}, fails past {:.4} at noise floor {:.4})",
+            m.flip.error,
+            thresholds.flip_p99,
+            m.flip.bound(thresholds.flip_p99),
+            m.flip.floor
         )),
         GateState::Underpowered => noisy_parts.push(format!(
-            "HDR-FLIP p99 {:.3} ± {:.3} (limit {:.3})",
-            m.flip.error, m.flip.noise, thresholds.flip_p99
+            "HDR-FLIP p99 {:.4} over limit {} but within {:.4} (noise floor {:.4})",
+            m.flip.error,
+            thresholds.flip_p99,
+            m.flip.bound(thresholds.flip_p99),
+            m.flip.floor
         )),
         GateState::Pass => {}
     }
@@ -1511,7 +1497,7 @@ fn summarize_mode_verdict(
     let mut fail_colors = Vec::new();
     let mut noisy_colors = 0usize;
     for g in &m.colors {
-        match gate_state(g, thresholds.delta_e) {
+        match g.state(thresholds.delta_e) {
             GateState::Fail => fail_colors.push(format!("{} (ΔE {:.2})", g.name, g.error)),
             GateState::Underpowered => noisy_colors += 1,
             GateState::Pass => {}
@@ -1547,7 +1533,7 @@ fn summarize_mode_verdict(
     let mut noisy_tiles = 0usize;
     let mut worst_fail_tile: Option<&Gate> = None;
     for g in &m.regions {
-        let st = gate_state(g, thresholds.region_tolerance);
+        let st = g.state(thresholds.region_tolerance);
         if parse_tile_coord(&g.name).is_some() {
             total_tiles += 1;
             match st {
