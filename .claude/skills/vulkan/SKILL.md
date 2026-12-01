@@ -1,6 +1,6 @@
 ---
 name: vulkan
-description: "Explains orr's Vulkan backend: the required Vulkan features and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and what the validation layer misses. Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error."
+description: "Explains orr's Vulkan backend: the required Vulkan features and optional Caps, orr_gpu's model of roots, heap slots, queues, timelines and deferred destruction, cluster and partitioned acceleration structures, device limits, and debugging on the GPU (validation levels and their gaps, shader asserts, device-lost reports, Aftermath and captures). Use when editing crates/orr_gpu (the Vulkan backend or the shared API), orr_memory or orr_dlss, when changing barriers, queues or resource lifetimes anywhere, or when a GPU run faults or validation reports an error."
 ---
 
 # Vulkan in orr
@@ -54,15 +54,19 @@ required. Check `Caps` before using an optional one.
 - **Pointer steps.** NVIDIA's driver treats `p - 1` on a device pointer as an unsigned 32-bit
   offset (see the slang skill).
 
-## Validation and faults
+## Debugging on the GPU
+
+### Validation
 
 - `DeviceDesc::validation` picks the level. The default, `Validation::Environment`, loads the
   layer only when the environment asks: correctness runs set
   `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, plus
   `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true` for changes to barriers, queues or lifetimes.
-  `Validation::Full` turns on every check from code (sync, GPU-assisted and ray tracing
-  validation); its doc lists what the environment must still provide. Leave validation off for
-  timings.
+  Leave validation off for timings.
+- `Validation::Full` turns on every check from code: sync, GPU-assisted (GPU-AV) and NVIDIA's
+  ray tracing validation. Its doc lists what the environment must still provide, such as
+  `NV_ALLOW_RAYTRACING_VALIDATION=1`. It uses its own pipeline store, because instrumented
+  pipelines would overwrite the normal ones.
 - What validation misses (recheck after a Vulkan SDK upgrade):
   - GPU-AV can't instrument pipelines created for device-generated commands, so
     `Validation::Full` turns those commands off.
@@ -70,10 +74,35 @@ required. Check `Caps` before using an optional one.
     `VK_KHR_device_address_commands` is present.
   - A render pass's load and store write-after-write isn't reported either.
   A clean run is therefore not proof for those paths.
-- `Validation::Full` uses its own pipeline store, because instrumented pipelines would
-  overwrite the normal ones.
-- If a run faults the device, stop. Read the code, use validation and device-fault reports
-  (`VK_KHR_device_fault`, falling back to the EXT, diagnostic checkpoints, Aftermath), and
-  never rerun the same program unchanged: repeated faults can hang the machine.
+- The layer's messages are logged and counted (`Device::validation_messages`).
+
+### Shader asserts
+
+`orr_assert` and checks such as `Tlas.get()` on address 0 abort the device with a message, which
+the device's report carries. Asserts are built in by default outside release builds and need
+`shaderAbort`; `ORR_SHADER_ASSERTS=0` or `1` overrides that.
+
+### When a device is lost
+
+- Stop. Read the report and the code before running anything again, and never rerun the same
+  program unchanged: repeated faults can hang the machine.
+- `Device::diagnostics_report` (also logged) holds what each queue was running and, for a lost
+  device, the fault data (`VK_KHR_device_fault`, falling back to the EXT), the abort message
+  and GPU memory statistics. `DeviceDesc::diagnostics` adds more, at a cost:
+  - `Diagnostics::Checkpoints` names the passes that had begun and not ended. Each pass waits
+    for its work, so passes stop overlapping and a race can hide.
+  - `Diagnostics::Aftermath` also writes Nsight Aftermath crash dumps with shader debug info,
+    which Nsight Graphics opens. Aftermath hides NVIDIA's ray tracing validation.
+  The GPU suite and the examples pick these with `ORR_DIAGNOSTICS=checkpoints` or
+  `ORR_DIAGNOSTICS=aftermath` and `ORR_AFTERMATH_DIR`.
 - A test that faults on purpose is `#[ignore]` and calls `gpu_suite::fault_allowed()` first.
-- CI has no GPU. Every GPU test runs locally.
+
+### Captures
+
+`Diagnostics::Capture` leaves off the extensions Nsight Graphics can't capture, and needs shaders
+built with `ORR_SHADER_CAPTURE=1`, which leaves out asserts and micromaps. The GPU suite creates
+its device that way with `ORR_CAPTURE=1`.
+
+### CI
+
+CI has no GPU. Every GPU test runs locally.

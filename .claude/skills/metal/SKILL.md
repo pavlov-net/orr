@@ -40,6 +40,12 @@ backend's public items under the same names, so the crates above orr_gpu build u
 - Beyond the lint: Metal can't take the address of an array element, and can't emit a struct
   pointing at its own type. See the slang skill.
 
+## Debugging
+
+`Validation::Environment` follows `MTL_DEBUG_LAYER` and `MTL_SHADER_VALIDATION`;
+`Validation::Full` compiles every pipeline with shader validation and needs `MTL_DEBUG_LAYER=1`.
+Metal fills in no diagnostics report: no checkpoints, fault addresses or crash dumps.
+
 ## Checking without a Mac
 
 CI runs clippy on a macOS runner, which builds the Metal backend; `.github/workflows/ci.yml` says
