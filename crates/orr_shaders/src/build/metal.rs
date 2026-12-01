@@ -155,6 +155,8 @@ impl Walk<'_> {
     }
 }
 
+const ADDRESS_SPACES: [&str; 4] = ["device", "constant", "threadgroup", "thread"];
+
 /// Constructs in emitted MSL that Metal rejects.
 pub(super) fn msl_issues(msl: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -181,6 +183,18 @@ pub(super) fn msl_issues(msl: &str) -> Vec<String> {
             if t.contains('{') && depth <= 0 {
                 in_struct = None;
             }
+        }
+        if let [space, _, pointer, ..] = t.split_whitespace().collect::<Vec<_>>()[..]
+            && ADDRESS_SPACES.contains(&space)
+            && pointer
+                .strip_suffix('*')
+                .is_some_and(|s| ADDRESS_SPACES.contains(&s))
+        {
+            out.push(format!(
+                "MSL line {line_no}: a pointer variable with two address spaces, which Metal \
+                 rejects; Slang writes them for a local pointer whose address is taken, as by \
+                 an `out` parameter (return the pointer instead)"
+            ));
         }
         if t.contains("atomic_fetch_")
             && ["atomic_ulong", "atomic_long", "vec<ulong", "vec<long"]
@@ -492,15 +506,18 @@ struct Fwd_0;
     ulong _S6 = atomic_fetch_max_explicit(((atomic_ulong device*)(p)), v_0, memory_order_relaxed);
     uint _S10 = atomic_fetch_add_explicit(((atomic_uint device*)(c + ulong(i))), s_0, memory_order_relaxed);
     atomic_max_explicit((device atomic_ulong*)(p), v, memory_order_relaxed);
+    thread Node_natural_0 device* at_4;
+    Node_natural_0 device* children_0 = nullptr;
 [[kernel]] void main_0(uint3 tid_0 [[thread_position_in_grid]], Root_0 constant* root_1 [[buffer(0)]], metal::raytracing::acceleration_structure<metal::raytracing::instancing> device* root_scene_tlas_1)
 [[kernel]] void ok_0(uint3 tid_0 [[thread_position_in_grid]], Root_0 constant* root_1 [[buffer(0)]])
 [[mesh]] void mesh_0(metal::mesh<Vertex_0, void, int(96), int(32), metal::topology::triangle> _slang_mesh, uint t_0 [[thread_index_in_threadgroup]])
 ";
         let issues = msl_issues(msl);
-        assert_eq!(issues.len(), 3, "{issues:#?}");
+        assert_eq!(issues.len(), 4, "{issues:#?}");
         assert!(issues[0].contains("line 7") && issues[0].contains("Tracer_0"));
         assert!(issues[1].contains("line 11") && issues[1].contains("64-bit"));
-        assert!(issues[2].contains("line 14") && issues[2].contains("root_scene_tlas_1"));
+        assert!(issues[2].contains("line 14") && issues[2].contains("two address spaces"));
+        assert!(issues[3].contains("line 16") && issues[3].contains("root_scene_tlas_1"));
     }
 
     #[test]
