@@ -232,7 +232,8 @@ impl VolumeGrid {
     }
 
     /// Appends the texels of `values` and returns the largest decoded value.
-    /// The input and its encoding must have finite values.
+    /// The input and its encoding must have finite values. Returns positive zero for a zero
+    /// maximum and negative infinity for an empty slice.
     pub fn encode(&self, values: &[f32], out: &mut Vec<u8>) -> f32 {
         self.encode_at_level(Level::new(), values, out)
     }
@@ -242,7 +243,7 @@ impl VolumeGrid {
         if values.is_empty() {
             return f32::NEG_INFINITY;
         }
-        if self.vk_format == vk::R8_UNORM {
+        let code = if self.vk_format == vk::R8_UNORM {
             let start = out.len();
             out.resize(start + values.len(), 0);
             let texels = &mut out[start..];
@@ -253,15 +254,13 @@ impl VolumeGrid {
             } else {
                 dispatch!(level, s => encode_unorm::<false, _>(s, self, values, texels))
             };
-            return self.decode(u16::from(code));
-        }
-
-        let code = if self.scale < 0.0 {
+            u16::from(code)
+        } else if self.scale < 0.0 {
             self.encode_half::<true>(level, values, out)
         } else {
             self.encode_half::<false>(level, values, out)
         };
-        self.decode(code)
+        self.decode(code) + 0.0
     }
 
     fn encode_half<const REVERSED: bool>(
@@ -270,10 +269,24 @@ impl VolumeGrid {
         values: &[f32],
         out: &mut Vec<u8>,
     ) -> u16 {
-        let mut scaled = [0.0; BRICK_TEXEL_COUNT];
-        let mut encoded = [f16::ZERO; BRICK_TEXEL_COUNT];
+        const SHORT_BATCH: usize = 16;
+        if values.len() <= SHORT_BATCH {
+            self.encode_half_batches::<REVERSED, SHORT_BATCH>(level, values, out)
+        } else {
+            self.encode_half_batches::<REVERSED, BRICK_TEXEL_COUNT>(level, values, out)
+        }
+    }
+
+    fn encode_half_batches<const REVERSED: bool, const BATCH: usize>(
+        &self,
+        level: Level,
+        values: &[f32],
+        out: &mut Vec<u8>,
+    ) -> u16 {
+        let mut scaled = [0.0; BATCH];
+        let mut encoded = [f16::ZERO; BATCH];
         let mut max = f32::NEG_INFINITY;
-        for values in values.chunks(BRICK_TEXEL_COUNT) {
+        for values in values.chunks(BATCH) {
             let scaled = &mut scaled[..values.len()];
             let encoded = &mut encoded[..values.len()];
             let peak =
