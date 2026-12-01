@@ -6,6 +6,8 @@ use std::io::{self, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fearless_simd::Level;
+
 use crate::format::{
     FORMAT_VERSION, HEADER_LEN, Layout, MAGIC, MOUNT_ALIGN, PAGE, codec_byte, hash_blob,
 };
@@ -47,8 +49,18 @@ impl<'a> BlobIn<'a> {
         zstd_level: i32,
         gdeflate: Option<&dyn GDeflate>,
     ) -> Result<EncodedBlob<'a>> {
+        self.encode_with_simd(zstd_level, gdeflate, Level::new())
+    }
+
+    /// Like [`Self::encode`], with an explicit SIMD level for the archive filters.
+    pub fn encode_with_simd(
+        &self,
+        zstd_level: i32,
+        gdeflate: Option<&dyn GDeflate>,
+        filter_simd: Level,
+    ) -> Result<EncodedBlob<'a>> {
         let plan = Plan::new(self, gdeflate.is_some())?;
-        self.encode_planned(&plan, zstd_level, gdeflate)
+        self.encode_planned(&plan, zstd_level, gdeflate, filter_simd)
     }
 
     fn encode_planned(
@@ -56,6 +68,7 @@ impl<'a> BlobIn<'a> {
         plan: &Plan,
         zstd_level: i32,
         gdeflate: Option<&dyn GDeflate>,
+        filter_simd: Level,
     ) -> Result<EncodedBlob<'a>> {
         let mut stored = Vec::new();
         let mut lens = Vec::new();
@@ -70,7 +83,7 @@ impl<'a> BlobIn<'a> {
             let src = if filter == Filter::None {
                 c
             } else {
-                filter.apply(c, &mut filtered);
+                filter.apply(filter_simd, c, &mut filtered);
                 &filtered[..]
             };
             let n = stored.len();
@@ -291,6 +304,7 @@ pub struct ArchiveWriter {
     seen: HashMap<Hash32, Blob>,
     zstd_level: i32,
     gdeflate: Option<Arc<dyn GDeflate>>,
+    filter_simd: Level,
 }
 
 impl ArchiveWriter {
@@ -328,12 +342,18 @@ impl ArchiveWriter {
             seen: HashMap::new(),
             zstd_level: 19,
             gdeflate: None,
+            filter_simd: Level::new(),
         })
     }
 
     /// zstd compression level for blobs added from now on (default 19).
     pub fn set_zstd_level(&mut self, level: i32) {
         self.zstd_level = level;
+    }
+
+    /// SIMD level used by the writer's archive filters, auto-detected by default.
+    pub fn set_filter_simd(&mut self, level: Level) {
+        self.filter_simd = level;
     }
 
     /// The zstd level set by [`Self::set_zstd_level`], for [`BlobIn::encode`].
@@ -461,7 +481,12 @@ impl ArchiveWriter {
         if let Some(rec) = self.seen.get(&plan.key(b)) {
             return Ok(*rec);
         }
-        let e = b.encode_planned(&plan, self.zstd_level, self.gdeflate.as_deref())?;
+        let e = b.encode_planned(
+            &plan,
+            self.zstd_level,
+            self.gdeflate.as_deref(),
+            self.filter_simd,
+        )?;
         self.place(e.rec, &e.stored, &e.chunks, Some(e.key))
     }
 

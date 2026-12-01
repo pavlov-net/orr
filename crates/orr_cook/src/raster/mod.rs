@@ -595,7 +595,7 @@ fn encode<'a>(
         filter: Filter::BytePlanes4,
         ..BlobIn::new(raw)
     }
-    .encode(level, None)?;
+    .encode_with_simd(level, None, crate::simd::level())?;
     let p = planes.stored_len();
     Ok(Encoded {
         best: if p < zstd { planes } else { plain },
