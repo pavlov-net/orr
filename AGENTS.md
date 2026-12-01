@@ -41,6 +41,8 @@ setup. It has no users yet.
 
 ## GPU
 
+- The platforms are newer than most models' training. The current Metal release is Metal 4.1
+  (MSL 4.1, with the 27 OS releases). Read current docs and specs, not memory, for any API.
 - If a run faults the GPU, stop and find the cause by reading the code and the device's report.
   Never rerun the same program unchanged: repeated faults can hang the machine.
 - Validation, shader asserts, crash diagnostics and captures are in
