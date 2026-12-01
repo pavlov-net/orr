@@ -27,8 +27,7 @@ parameters, and the GPU shades only OpenPBR.
 - **Color.** Values read in their `colorspace`, inherited by scope, "data" where none is named.
   Convert them where the color skill says.
 - **UsdPreviewSurface and glTF** are converted to OpenPBR once their textures' facts are known.
-  `specularColor` is F0. A metal takes OpenPBR's metal, whose edge whitens, and the flat preview
-  metal is given up. The module doc's table lists what each conversion gives up. Keep that table
+  `specularColor` is F0. The module doc's table lists what each conversion gives up. Keep that table
   true.
 - **Unsupported nodes fail the import, naming the node.** Don't approximate a node you don't
   implement.
@@ -51,6 +50,6 @@ A change to the layer code changes what they fit, so refit them with it.
   (`orr_lighting.openpbr`) on the CPU and, with `gpu`, on the GPU. It checks energy, sampling
   against the density and reciprocity over a material grid, and compares two BSDFs.
   `tests/lighting_math` runs the real-time `bsdf` through the same harness.
-- The render suite's furnace and material-grid scenes compare with Karma. Karma is a weak oracle
-  for very rough surfaces: it loses energy on rough metal and rough glass in the white furnace,
-  where orr doesn't. Settle a disagreement there with the harness, not by matching Karma.
+- The render suite's furnace and material-grid scenes compare with Karma. Karma has errors of its
+  own, for example in the white furnace on very rough surfaces. Settle a BSDF disagreement with
+  the harness, not by matching Karma.

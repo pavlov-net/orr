@@ -14,11 +14,9 @@ OpenPBR, and `camera.rs` for cameras. Read the one you touch and keep it true.
 
 1. **The spec**: `specification/2.0/Specification.adoc` on KhronosGroup/glTF's `main` branch, and
    each extension's README. The JSON schema gives the valid ranges.
-2. **The extensions `data.rs` lists**: Khronos KHR extensions, a few EXT ones
-   (`EXT_meshopt_compression`, `EXT_mesh_gpu_instancing`, `EXT_texture_webp`) and glTF 2.1's
-   `visible`. The one draft read is `KHR_materials_displacement` (glTF issue 948), and the module
-   doc says so. Fields with no ratified source, such as subsurface radius and transmission
-   scatter, come from `MaterialPatch`, never from a guess.
+2. **The extensions `data.rs` lists**, each read from its README. A draft is read only where the
+   module doc says so and why. A field with no ratified source comes from `MaterialPatch`, never
+   from a guess.
 3. **Where the spec is silent**, glTF has no reference renderer to follow, so ask the owner
    before building a choice.
 
@@ -27,16 +25,8 @@ rule gets one.
 
 ## The gltf crate's gaps
 
-`data.rs` parses the JSON first and fills what the crate refuses or doesn't model. Keep the
-handling there, not spread through the importer:
-
-- The cook removes the extensions it implements from `extensionsRequired` before the crate
-  validates the rest.
-- An accessor with no buffer view reads as zeros, as glTF allows.
-- Morph targets are read from the raw JSON, since they can name any attribute and the crate models
-  only three.
-- Meshopt-compressed views are decoded on read, so every view reads as plain bytes.
-  `KHR_mesh_quantization` integer forms and sparse accessors are read here too.
+`data.rs` parses the JSON first and fills what the crate refuses or doesn't model, as its module
+doc lists. Keep that handling there, not spread through the importer, and keep the list true.
 
 ## Rules that are easy to get wrong
 

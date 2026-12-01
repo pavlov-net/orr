@@ -11,12 +11,9 @@ paths, media apply, guides and frosted glass. `view.rs` defines `ViewLighting` a
 
 ## Two modes, one answer
 
-- **Reference mode** is an accumulation reference. It has no world cache, no early Russian
-  roulette, a full subsurface walk at every subsurface vertex, its own camera rays through a
-  pinhole or thin lens, the environment at its exact radiance, and caustic photons
-  gathered with a radius that shrinks every frame as in progressive photon mapping. It is
-  consistent: it converges to the right image as frames accumulate. Anything that keeps it off the
-  right image in the limit is a bug.
+- **Reference mode** is an accumulation reference; `ReferenceSettings` lists how it differs from
+  real time. It is consistent: it converges to the right image as frames accumulate. Anything
+  that keeps it off the right image in the limit is a bug.
 - **Real time** takes shortcuts such as the world cache, light tiles, feedback-driven selection,
   froxels, a share of pixels traced and capped walks. Those shortcuts may bias it, but it agrees
   with reference mode to within what they explain. A larger difference is a bug to find, not a
@@ -31,12 +28,10 @@ paths, media apply, guides and frosted glass. `view.rs` defines `ViewLighting` a
 - **Count each light once.** The environment, domes, the sky through an atmosphere, and the sky
   in froxels and in particle light past them are easy to add twice or not at all. Write down
   which technique owns each light at each vertex type.
-- **Glass and caustics.** Shadow rays end at solid glass and at thin walls other than ideal
-  windows. Light from any light but the environment that reaches diffuse lobes through smooth
-  glass or mirrors arrives as caustic photons, and BSDF rays through such a chain keep only the
-  rest of the vertex's light. With no photons (`ReferenceSettings::photons` or
-  `CausticSettings::photons` 0), BSDF rays carry caustics instead. A change to which rays pass
-  glass changes what the photons must carry.
+- **Glass and caustics.** `lib.rs` sets out which light reaches a surface through glass as caustic
+  photons and which through BSDF rays. The two split it with nothing left out and nothing counted
+  twice, also with photons off (`ReferenceSettings::photons` or `CausticSettings::photons` 0). A
+  change to which rays pass glass changes what the photons must carry.
 - **Refraction** scales radiance by 1/eta² on non-adjoint paths, in both modes and on thin
   segments too.
 
@@ -53,8 +48,7 @@ that is too small shows as speckle at grazing angles.
 - **Karma regions**: the render suite compares region means with Karma references. Set thresholds
   from noise and from agreement on scenes that render correctly. Never loosen one to pass a
   failing scene. A scene that fails because of a real renderer bug stays failing, and gets a bug
-  filed for the owner. Karma itself loses energy on very rough surfaces (see the
-  openpbr skill).
+  filed for the owner. Karma has errors of its own (see the openpbr skill).
 - **Seeds**: independent runs differ only by noise. Compare noise away from edges, since one jitter
   offset per frame shifts every pixel and correlates edge errors.
 - `render_view` doesn't accumulate. A test that wants a converged image uses

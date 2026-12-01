@@ -57,8 +57,8 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 - **Integers** stay as stored (`read::integers`). An id past 2^53 doesn't survive an f64.
 - **Transforms.** Compose in f64 and walk local chains. Don't invert world matrices. Shear, mirrors
   and flat axes are legal in mesh and instance placements, and a flat bind takes the
-  pseudo-inverse. A camera whose transform skews, mirrors or collapses isn't cooked, and a dome
-  that stretches or mirrors fails.
+  pseudo-inverse. What a camera or dome transform the cook can't honor does is in `camera.rs` and
+  `lux.rs`.
 - **Subdivision.** `subdivisionScheme`'s fallback is `catmullClark`, so a mesh that doesn't author
   `none` is a subdivision surface by spec. Test scenes author `none` so that they test what they
   mean to.
@@ -70,10 +70,8 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
   `mod.rs` describes.
 - **Color.** Every color is in the space `UsdColorSpaceAPI` resolves for it. Convert it where the
   color skill says, not in new code.
-- **Unsupported input warns or fails**, as each module doc says, and is never read as something
-  else. A drawn `Volume` prim warns. Unsupported light types, light filters and shader nodes fail
-  the import. A bad `protoIndex` or a length mismatch empties the instancer at that time, and a
-  non-finite value skips that instance, with warnings.
+- **Unsupported input warns or fails** and is never read as something else. Each module doc
+  lists what it warns about and what fails the import; keep that list true.
 
 ## Checking a change
 
