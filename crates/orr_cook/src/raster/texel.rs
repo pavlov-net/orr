@@ -142,6 +142,7 @@ impl Texel {
 }
 
 /// How a coarser LOD texel comes from its 2x2 block of finer texels.
+/// Arithmetic reductions write a NaN result as `0x7fc0_0000`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reduction {
@@ -150,8 +151,9 @@ pub enum Reduction {
     /// once to the nearest value with ties to even; sRGB color is averaged in linear light.
     #[default]
     Mean,
-    /// Per channel; f32 NaN loses to any number.
+    /// Per channel, with negative zero below positive zero and NaN losing to any number.
     Min,
+    /// Per channel, with the same treatment of zeros and NaNs as [`Self::Min`].
     Max,
     /// The top-left texel.
     Nearest,
@@ -399,7 +401,20 @@ fn reduce_float<S: Simd>(_: S, r: Reduction, top: &[u8], bottom: &[u8], out: &mu
             Reduction::Max => a.max(b).max(c).max(d),
             Reduction::Nearest => unreachable!("nearest copies the top-left texel"),
         };
-        *out = v.to_le_bytes();
+        let bits = if v.is_nan() {
+            0x7fc0_0000
+        } else if v == 0.0 {
+            // The floating-point min and max can return either sign when zeros tie.
+            let inputs = [a, b, c, d].map(f32::to_bits);
+            match r {
+                Reduction::Min if inputs.contains(&(-0.0f32).to_bits()) => (-0.0f32).to_bits(),
+                Reduction::Max if inputs.contains(&0.0f32.to_bits()) => 0.0f32.to_bits(),
+                _ => v.to_bits(),
+            }
+        } else {
+            v.to_bits()
+        };
+        *out = bits.to_le_bytes();
     }
 }
 
