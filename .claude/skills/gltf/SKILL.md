@@ -1,6 +1,6 @@
 ---
 name: gltf
-description: How orr imports glTF 2.0 and how to settle what a glTF value means: the spec and extension texts to cite, the gltf crate's gaps the importer fills, and the transform, camera, color and material rules past imports got wrong. Use when editing crates/orr_cook/src/gltf, tests/spec_gltf.rs or gltf_import.rs, the glTF rows of the material mapping, or when deciding what any glTF value should cook to.
+description: How orr imports glTF 2.0 and how to settle what a glTF value means: the spec and extension texts to cite, the gltf crate's gaps the importer fills, and the transform, camera, color and material rules past imports got wrong. Use when editing crates/orr_cook/src/gltf, crates/orr_cook/tests/spec_gltf.rs or gltf_import.rs, the glTF rows of the material mapping, or when deciding what any glTF value should cook to.
 ---
 
 # glTF in orr
@@ -13,16 +13,18 @@ OpenPBR, and `camera.rs` for cameras. Read the one you touch and keep it true.
 ## Where the answer comes from
 
 1. **The spec**: `specification/2.0/Specification.adoc` on KhronosGroup/glTF's `main` branch,
-   which `tests/spec_gltf.rs` cites by line (`L…`), and each extension's README. The JSON schema
+   which `crates/orr_cook/tests/spec_gltf.rs` cites by line (`L…`), and each extension's README. The JSON schema
    gives the valid ranges.
-2. **Ratified extensions only**, plus the documented exceptions: `KHR_materials_displacement` is
-   read in its draft form (glTF issue 948), and the module doc says so. Fields with no ratified
-   source, such as subsurface radius and transmission scatter, come from `MaterialPatch`, never
-   from a guess.
-3. **Where the spec is silent**, ask the owner. Don't copy another viewer's choice without
-   saying whose it is.
+2. **The extensions `data.rs` lists**: Khronos KHR extensions, a few EXT ones
+   (`EXT_meshopt_compression`, `EXT_mesh_gpu_instancing`, `EXT_texture_webp`) and glTF 2.1's
+   `visible`. The one draft read is `KHR_materials_displacement` (glTF issue 948), and the module
+   doc says so. Fields with no ratified source, such as subsurface radius and transmission
+   scatter, come from `MaterialPatch`, never from a guess.
+3. **Where the spec is silent**, glTF has no reference renderer to follow, so ask the owner
+   before building a choice.
 
-Each rule has a row or test in `tests/spec_gltf.rs` citing its clause. A new rule gets one.
+Each rule has a row or test in `crates/orr_cook/tests/spec_gltf.rs` citing its clause. A new
+rule gets one.
 
 ## The gltf crate's gaps
 
@@ -40,8 +42,9 @@ handling there, not spread through the importer:
 ## Rules that have gone wrong before
 
 - **Camera transforms.** The view uses only the rotation and translation of the node's global
-  transform (the View Matrix section). Scale changes none of a camera's lengths. An import once
-  scaled `znear` by the node's scale and refused non-uniform scale, which the spec doesn't allow.
+  transform (the View Matrix section). Scale changes none of a camera's lengths. An early version
+  of the import scaled `znear` by the node's scale and refused non-uniform scale, which the spec
+  doesn't allow.
 - **Skinned vertices** stay as stored. glTF ignores a skinned mesh's node transform.
 - **Transforms** compose in f64 and are rounded to f32 last. Texture-transform rotations take
   their sine and cosine in f64 too.
@@ -56,10 +59,10 @@ handling there, not spread through the importer:
   distance instead.
 - **Points, lines and primitives without positions** are skipped with a warning, not cooked as
   something else.
-- **Version.** An asset whose `minVersion` isn't 2.0 or 2.1, or whose `version` major isn't 2, is
-  refused unless `GltfSettings::ignore_version` is set.
+- **Version.** An asset whose `minVersion` isn't 2.0 or 2.1, or that has no `minVersion` and a
+  `version` major other than 2, is refused unless `GltfSettings::ignore_version` is set.
 
 ## Checking a change
 
-Add or change the `spec_gltf.rs` row that cites the clause. A material change is also an OpenPBR
-question: use the openpbr skill.
+Add or change the `crates/orr_cook/tests/spec_gltf.rs` row that cites the clause. A material
+change is also an OpenPBR question: use the openpbr skill.

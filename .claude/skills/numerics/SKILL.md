@@ -19,10 +19,10 @@ error at every site that uses it. To write one:
 3. Check the largest and smallest scales the site sees. orr covers millimeters to tens of
    kilometers.
 
-A fixed margin that is too large hides other errors. The old ray-origin floor of 1 mm plus 1 mm
-per meter from the camera leaked light through creases in a 0.55 m Cornell box, pushed origins
-30 m at 30 km, and covered for clearances elsewhere that were too small. Replacing it exposed
-every site that leaned on it.
+A fixed margin that is too large hides other errors. A ray-origin floor of 1 mm plus 1 mm per
+meter from the camera leaks light through creases in a small scene, pushes origins 30 m off
+surfaces at 30 km, and covers for clearances elsewhere that are too small, so that taking it away
+exposes every site that leaned on it.
 
 ## Ray origins
 
@@ -43,7 +43,7 @@ Offset along the geometric normal toward the ray's side, not along the ray or th
 direction. At grazing angles the distance along the light direction is the offset times cos θ,
 which can fall below one ulp. Carry the vertex's origin policy through every later ray that
 leaves it, including walk and interior exits. Wächter and Binder 2019 (Ray Tracing Gems ch. 6)
-cover intersection rounding only, and their constant applies only near the origin.
+analyze intersection rounding only. They don't cover transform rounding or geometric error.
 
 ## Precision
 
@@ -60,7 +60,8 @@ cover intersection rounding only, and their constant applies only near the origi
 ## Integers and sizes
 
 - Fixed-point sums in u32 wrap. Bound the sum by the inputs' maxima, or widen it.
-- Byte offsets and lengths are u64. Rounding a size up to a page near 4 GiB truncates in u32.
+- File offsets are u64. The pack format's per-range lengths are u32 by design, so flag u32 math
+  on offsets or on sums of lengths, and rounding that can pass 4 GiB.
 - Dispatch counts and indices are checked against device limits, not assumed to fit.
 
 ## Exact encodings

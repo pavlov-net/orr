@@ -9,6 +9,7 @@ paths:
   the openpbr skill for `shading.rs`, `materialx.rs` and material mapping, and the color skill
   wherever a color is read.
 - Every value an importer writes comes from the spec it reads, cited in the module doc. Where the
-  spec is silent, ask the owner before building a choice.
+  spec is silent, follow the reference renderer the format's skill names; where none settles it,
+  ask the owner before building a choice.
 - When what a class's entries hold changes, raise that class in `VERSIONS` in `src/key.rs`. A
   record layout change raises the class's `SCHEMA` in orr_pack instead.

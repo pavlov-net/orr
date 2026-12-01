@@ -24,25 +24,28 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
 - **One root per dispatch.** Shaders reach everything through a root struct: buffers by device
   address, textures and samplers as heap slots (`VK_EXT_descriptor_heap` with untyped pointers),
   and acceleration structures as TLAS addresses. There are no descriptor sets.
-- **Copies and indirect commands by device address** (`VK_KHR_device_address_commands`,
-  `VK_KHR_copy_memory_indirect`).
-- **One image layout for life** (`VK_KHR_unified_image_layouts`). `CommandList::discard` starts a
-  texture's contents. There are no layout transitions to track.
+- **Copies and indirect commands by device address** where `Caps::device_address_commands` and
+  `Caps::indirect_copy` are set (`VK_KHR_device_address_commands`, `VK_KHR_copy_memory_indirect`).
+  The buffer-handle forms remain for devices without them, and a test covers that case.
+- **One image layout for life.** `CommandList::discard` starts a texture's contents, and there are
+  no layout transitions to track. `Caps::unified_image_layouts` says whether the device
+  guarantees that layout is optimal.
 - **Queues.** Each `Queue` has one owner thread that submits. Any thread records its own command
   lists and sends them to the owner. Work is ordered by timeline points.
 - **Lifetimes.** An object freed while the GPU may still use it waits in the garbage list for its
   timeline point (`vulkan/garbage.rs`, `Device::collect_garbage`). Device, host-import, NGX and
   pipeline temporaries are held in drop guards, so errors and panics free them too.
 - **Ray tracing.** `VK_NV_cluster_acceleration_structure` (CLAS) and
-  `VK_NV_partitioned_acceleration_structure` (PTLAS), opacity micromaps, linear swept spheres
-  for strands, and ray tracing pipelines created through deferred operations that threads join.
-- **Device-generated commands** and **cooperative vectors** are optional `Caps`.
+  `VK_NV_partitioned_acceleration_structure` (PTLAS), and ray tracing pipelines created through
+  deferred operations that threads join.
+- **Optional `Caps`**: opacity micromaps, linear swept spheres for strands, ray tracing pipelines,
+  device-generated commands and cooperative vectors, among others. `features.rs` is the list.
 
 ## Rules that have gone wrong before
 
 - **Device limits.** Check dispatch sizes against `maxComputeWorkGroupCount`, and PTLAS
-  partitions and global partition instances against the device's partition limit. A device may
-  report fewer partitions than it has. Check image sizes against the device's limits at mount.
+  partitions and global partition instances against the device's partition limit.
+  `DeviceDesc::max_partitions` lowers the reported limit so tests can reach it. Check image sizes against the device's limits at mount.
 - **Heap slots.** Every slot a resource takes is returned when it drops: atmosphere LUTs, frame
   storage views, mounted textures. A slot leak doesn't fault, so nothing catches it but a review.
 - **Results per submit.** Pass timings and queries belong to the submit that recorded them, until
@@ -65,7 +68,8 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
 - The full validation level uses its own pipeline store, because instrumented pipelines would
   overwrite the normal ones.
 - If a run faults the device, stop. Read the code, use validation and device-fault reports
-  (`VK_EXT_device_fault`, diagnostic checkpoints, Aftermath), and never rerun the same program
+  (`VK_KHR_device_fault`, falling back to the EXT, diagnostic checkpoints,
+  Aftermath), and never rerun the same program
   unchanged: repeated faults can hang the machine.
 - A test that faults on purpose is `#[ignore]` and calls `gpu_suite::fault_allowed()` first.
 - CI has no GPU. Every GPU test runs locally.

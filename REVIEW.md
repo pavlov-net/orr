@@ -42,8 +42,8 @@ Style, naming and refactoring ideas are Nit at most. Report at most three Nits.
   and BSDF rays, the Rust and Slang readers of one layout, the Vulkan and Metal backends, CPU and
   GPU decoders. A change to one side changes the other, or says why they differ.
 - **Silent fallbacks.** Input the code does not handle fails or warns. It is never read as
-  something else, such as uv set 1 read as uv set 0, only the first frame of an animated image, or
-  a subdivision surface cooked as its control hull.
+  something else without a word, such as uv set 1 read as uv set 0, or an animated image's first
+  frame cooked with no warning.
 - **Order.** Output, budgets and lock order never depend on hash-map iteration or thread timing.
 - **Docs.** Module and item docs here describe behavior in detail. A change that makes one wrong
   updates it.

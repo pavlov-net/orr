@@ -1,6 +1,6 @@
 ---
 name: usd
-description: How orr imports USD and how to settle what a USD attribute means: where the spec text is, which renderer to follow where it is silent, the openusd reader's limits, and the unit, space and time conventions past imports got wrong. Use when editing crates/orr_cook/src/usd, USD-facing parts of shading.rs or materialx.rs, tests/spec_usd.rs or usd_import.rs, when writing or checking a .usda test scene, or when deciding what any USD value should cook to.
+description: How orr imports USD and how to settle what a USD attribute means: where the spec text is, which renderer to follow where it is silent, the openusd reader's limits, and the unit, space and time conventions past imports got wrong. Use when editing crates/orr_cook/src/usd, USD-facing parts of shading.rs or materialx.rs, crates/orr_cook/tests/spec_usd.rs or usd_import.rs, when writing or checking a .usda test scene, or when deciding what any USD value should cook to.
 ---
 
 # USD in orr
@@ -28,7 +28,7 @@ before changing it, and keep it true.
 3. **Where none of them settles it**, ask the owner before building the choice. Don't pick a value
    because it looks reasonable.
 
-Cite the clause in the module doc. `tests/spec_usd.rs` holds the importer to USD one clause at a
+Cite the clause in the module doc. `crates/orr_cook/tests/spec_usd.rs` holds the importer to USD one clause at a
 time, and each row cites its text. A new clause gets a row there.
 
 Karma (husk) is a second opinion on renders, not the spec. It ignores material bindings on prims
@@ -57,7 +57,9 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
   missing element reads the reader's fallback. Read varying primvars at their own stride.
 - **Integers** stay as stored (`read::integers`). An id past 2^53 doesn't survive an f64.
 - **Transforms.** Compose in f64 and walk local chains. Don't invert world matrices. Shear, mirrors
-  and flat axes are legal. A flat bind takes the pseudo-inverse. A root prototype was once
+  and flat axes are legal in mesh and instance placements, and a flat bind takes the
+  pseudo-inverse. A camera whose transform skews, mirrors or collapses isn't cooked, and a dome
+  that stretches or mirrors fails. A root prototype was once
   transformed twice, so check prototypes when changing placement.
 - **Subdivision.** `subdivisionScheme`'s fallback is `catmullClark`, so a mesh that doesn't author
   `none` is a subdivision surface by spec. Test scenes author `none` so that they test what they
@@ -71,11 +73,13 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
   time places nothing then, with a warning.
 - **Color.** Every color, whether a texture, a primvar, a light or a shader input, is in the space
   `UsdColorSpaceAPI` resolves for it, and the cook converts it to linear Rec.2020.
-- **Unsupported input warns.** `Volume` prims, bad `protoIndex` values and non-finite instance
-  values each warn and drop only what they spoil. Never read unsupported input as something else.
+- **Unsupported input warns or fails**, as each module doc says, and is never read as something
+  else. A drawn `Volume` prim warns. Unsupported light types, light filters and shader nodes fail
+  the import. A bad `protoIndex` or a length mismatch empties the instancer at that time, and a
+  non-finite value skips that instance, with warnings.
 
 ## Checking a change
 
-- Behavior: add or change the `spec_usd.rs` row that cites the clause.
+- Behavior: add or change the `crates/orr_cook/tests/spec_usd.rs` row that cites the clause.
 - Image: the render test scenes in orr_assets compare orr with Karma references. On a machine with
   Houdini 22.0.508, `usdrecord` renders Storm and `husk` renders Karma. Neither runs in the cloud.

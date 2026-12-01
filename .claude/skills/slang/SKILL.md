@@ -71,7 +71,7 @@ can't see.
 
 Code that not every scene runs sits behind a direct `may()` or `may2()` test. The specialization
 fold (`orr_gpu/src/specialize.rs`) deletes what a scene's mask rules out before the driver sees
-it. A test runs the gated code with the bit forced clear.
+it. Add a rendered test that fails with the bit forced clear (see kernel-cost).
 
 ## Testing Slang
 
@@ -83,6 +83,7 @@ it. A test runs the gated code with the bit forced clear.
 
 ## Upgrading Slang
 
-Renovate bumps the pin (`slang_version` in `tools/fetch-slang.sh`). Regenerate the bindings with
-`tools/gen-slang-bindings.sh`, and read the release notes for changes to the language version,
+Renovate bumps the pin (`slang_version` in `tools/fetch-slang.sh`); `SLANG_VERSION` in
+`crates/orr_shaders/src/build/locate.rs` must match it. Regenerate the bindings with
+`tools/gen-slang-bindings.sh`, which runs only on Windows, and read the release notes for changes to the language version,
 autodiff, generics and SPIR-V or MSL emission.

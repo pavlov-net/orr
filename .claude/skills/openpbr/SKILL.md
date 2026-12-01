@@ -56,12 +56,12 @@ A change to the layer code changes what they fit, so refit them with it.
 
 ## Checking a BSDF change
 
-- `tests/openpbr_ref`'s harness runs the reference on the CPU, orr's module through Slang's C++
-  target and, with `gpu`, the same module on the GPU. It checks energy, sampling against the
-  density and reciprocity over a material grid, and compares two BSDFs. `tests/lighting_math`
-  runs the real-time BSDF through the same harness.
+- `tests/openpbr_ref`'s harness runs the reference three ways: adobe's C++, and its Slang wrapper
+  (`orr_lighting.openpbr`) on the CPU and, with `gpu`, on the GPU. It checks energy, sampling
+  against the density and reciprocity over a material grid, and compares two BSDFs.
+  `tests/lighting_math` runs the real-time `bsdf` through the same harness.
 - The render suite's furnace and material-grid scenes compare with Karma. Karma is a weak oracle
-  for very rough surfaces: it loses about 2.5% on roughness-1 metal and 0.8% on rough glass, where
-  orr stays within 0.1%. Settle a disagreement there with the harness, not by matching Karma.
-- Known open differences belong in Linear, not in the code: thin film losing about 2% in the white
-  furnace, and rough thin walls, where the model itself is exact only at roughness 0.
+  for very rough surfaces: it loses energy on rough metal and rough glass in the white furnace,
+  where orr doesn't. Settle a disagreement there with the harness, not by matching Karma.
+- Known open differences, such as thin film's furnace loss and rough thin walls (the model is
+  exact only at roughness 0), are tracked in Linear, not in the code.
