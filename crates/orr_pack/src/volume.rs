@@ -23,7 +23,9 @@
 //! `orr_pack.volume` samples it as [`GridSampler`] does.
 
 use bytemuck::{Pod, Zeroable};
-use half::f16;
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch};
+use half::{f16, slice::HalfFloatSliceExt};
 
 use crate::blob::{put_table, read, table, text};
 use crate::instance::morton;
@@ -229,30 +231,34 @@ impl VolumeGrid {
         PAGE_BYTES / self.brick_bytes()
     }
 
-    /// The texel bits of `v`: the unorm byte, or the half's bits.
-    fn code(&self, v: f32) -> u16 {
+    /// Appends the texels of `values` and returns the largest stored value after decoding.
+    pub fn encode(&self, values: &[f32], out: &mut Vec<u8>) -> f32 {
+        if values.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        let level = Level::new();
         if self.vk_format == vk::R8_UNORM {
+            let start = out.len();
+            out.resize(start + values.len(), 0);
             if self.scale == 0.0 {
-                return 0;
+                return self.decode(0);
             }
-            ((v - self.offset) / self.scale * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u16
-        } else {
-            f16::from_f32(v / self.scale).to_bits()
+            let max = dispatch!(level, s => encode_unorm(s, self, values, &mut out[start..]));
+            return f32::NEG_INFINITY.max(self.decode(u16::from(max)));
         }
-    }
 
-    /// Appends the texels of `values`.
-    pub fn encode(&self, values: &[f32], out: &mut Vec<u8>) {
-        for &v in values {
-            let c = self.code(v);
-            if self.vk_format == vk::R8_UNORM {
-                out.push(c as u8);
-            } else {
-                out.extend_from_slice(&c.to_le_bytes());
-            }
+        let mut scaled = [0.0; BRICK_TEXEL_COUNT];
+        let mut encoded = [f16::ZERO; BRICK_TEXEL_COUNT];
+        let mut max = f32::NEG_INFINITY;
+        for values in values.chunks(BRICK_TEXEL_COUNT) {
+            let scaled = &mut scaled[..values.len()];
+            let encoded = &mut encoded[..values.len()];
+            max = max.max(dispatch!(level, s => scale_for_half(s, values, scaled, self.scale)));
+            encoded.convert_from_f32_slice(scaled);
+            out.extend_from_slice(bytemuck::cast_slice(encoded));
         }
+        // Half conversion is monotonic, so only the largest scaled value needs decoding.
+        self.decode(f16::from_f32(max).to_bits())
     }
 
     /// The value of texel bits `code`.
@@ -283,6 +289,56 @@ impl VolumeGrid {
             u16::from_le_bytes([brick[2 * index], brick[2 * index + 1]])
         }
     }
+}
+
+#[inline(always)]
+fn encode_unorm<S: Simd>(s: S, grid: &VolumeGrid, values: &[f32], out: &mut [u8]) -> u8 {
+    let step = S::f32s::LEN;
+    let mut values = values.chunks_exact(4 * step);
+    let mut out = out.chunks_exact_mut(4 * step);
+    let mut max = S::u8s::splat(s, 0);
+    let zero = S::f32s::splat(s, 0.0);
+    for (values, out) in values.by_ref().zip(out.by_ref()) {
+        let [a, b, c, d] = std::array::from_fn(|i| {
+            let v = S::f32s::from_slice(s, &values[i * step..][..step]);
+            let code = (((v - grid.offset) / grid.scale) * 255.0).round();
+            code.simd_gt(0.0)
+                .select(code, zero)
+                .min(255.0)
+                .to_int::<S::i32s>()
+                .cast_unsigned()
+        });
+        let codes = a.relaxed_narrow(b).relaxed_narrow(c.relaxed_narrow(d));
+        codes.store_slice(out);
+        max = max.max(codes);
+    }
+    let mut max = max.reduce_max();
+    for (&v, code) in values.remainder().iter().zip(out.into_remainder()) {
+        *code = ((v - grid.offset) / grid.scale * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        max = max.max(*code);
+    }
+    max
+}
+
+#[inline(always)]
+fn scale_for_half<S: Simd>(s: S, src: &[f32], dst: &mut [f32], scale: f32) -> f32 {
+    let width = S::f32s::LEN;
+    let mut src = src.chunks_exact(width);
+    let mut dst = dst.chunks_exact_mut(width);
+    let mut max = S::f32s::splat(s, f32::NEG_INFINITY);
+    for (a, b) in src.by_ref().zip(dst.by_ref()) {
+        let v = S::f32s::from_slice(s, a) / scale;
+        v.store_slice(b);
+        max = v.simd_gt(max).select(v, max);
+    }
+    let mut max = max.reduce_max();
+    for (&a, b) in src.remainder().iter().zip(dst.into_remainder()) {
+        *b = a / scale;
+        max = max.max(*b);
+    }
+    max
 }
 
 /// Exponent of the binade holding the positive finite `m`: `floor(log2 m)`.

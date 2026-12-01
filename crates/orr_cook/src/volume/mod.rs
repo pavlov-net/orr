@@ -448,10 +448,7 @@ pub(crate) fn cook(
             .par_iter()
             .map(|&i| {
                 let mut out = Vec::with_capacity(record.brick_bytes());
-                record.encode(&b.texels[i], &mut out);
-                let max = (0..BRICK_TEXEL_COUNT)
-                    .map(|t| record.decode(record.texel(&out, t)))
-                    .fold(f32::NEG_INFINITY, f32::max);
+                let max = record.encode(&b.texels[i], &mut out);
                 (out, max)
             })
             .collect();
