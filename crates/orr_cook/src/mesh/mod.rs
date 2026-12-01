@@ -42,11 +42,12 @@ use serde::Deserialize;
 
 use crate::assembly::AssemblySettings;
 use crate::shading::stream_holds;
-use crate::simd;
+use crate::simd::{self, dispatch, simd};
 use crate::state::Memo;
 use crate::texture::Wrap;
 use crate::texture::tiles::Cell;
 use crate::{Error, Result};
+use fearless_simd::prelude::*;
 use maps::{Displacement, Emission, Map, Opacity, Raster};
 pub use omm::OmmSettings;
 use omm::{ClusterOmm, OmmAlpha, OmmRead};
@@ -1733,13 +1734,36 @@ struct Grid {
     reps: Vec<u32>,
 }
 
+#[simd]
+fn snap_cells<S: Simd>(s: S, snap: Snap, positions: &[[f32; 3]], cells: &mut [[i32; 3]]) {
+    let positions = positions.as_flattened();
+    let cells = cells.as_flattened_mut();
+    let width = S::f32s::LEN;
+    let mut px = positions.chunks_exact(width);
+    let mut out = cells.chunks_exact_mut(width);
+    for (p, cell) in px.by_ref().zip(out.by_ref()) {
+        let (lo, hi) = S::f32s::from_slice(s, p).widen();
+        let convert = |v: S::f64s| (v * snap.inverse + 0.5).floor().to_int_precise::<S::i64s>();
+        convert(lo).saturating_narrow(convert(hi)).store_slice(cell);
+    }
+    for (&p, cell) in px.remainder().iter().zip(out.into_remainder()) {
+        *cell = snap.cell(p);
+    }
+}
+
 impl Grid {
     fn new(positions: &[[f32; 3]], step_log2: i8, min: Option<i8>) -> Self {
         let _z = crate::profile::zone!("mesh.grid");
         let b = position_bounds(positions);
         let k = mesh_exponent(&b, step_log2, min);
         let snap = Snap::new(k);
-        let cells = simd::mapped(positions, |p| p.map(|x| snap.cell(x)));
+        let mut cells = vec![[0; 3]; positions.len()];
+        cells
+            .par_chunks_mut(simd::PIECE)
+            .zip(positions.par_chunks(simd::PIECE))
+            .for_each(|(cells, positions)| {
+                dispatch!(simd::level(), s => snap_cells(s, snap, positions, cells));
+            });
         // The box's corners hold the extreme cells, which `k` keeps within 2^23.
         let (lo, hi) = if positions.is_empty() {
             ([0; 3], [0; 3])
