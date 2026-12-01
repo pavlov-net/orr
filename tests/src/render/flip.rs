@@ -57,12 +57,8 @@ fn image(image: &Image) -> nv_flip::FlipImageRgbF32 {
     nv_flip::FlipImageRgbF32::with_data(size[0], size[1], rec709.as_flattened())
 }
 
-/// HDR-FLIP of `test` against `reference`, of one size, at the default viewing distance.
-pub fn flip_hdr(reference: &Image, test: &Image, exposures: Exposures) -> FlipError {
-    flip_hdr_raw(reference, test, exposures).0
-}
-
-/// [`flip_hdr`], together with its Magma-mapped RGB8 heatmap (rows top to bottom).
+/// HDR-FLIP of `test` against `reference`, of one size, at the default viewing distance, with
+/// its Magma-mapped RGB8 heatmap (rows top to bottom).
 pub fn flip_hdr_heatmap(
     reference: &Image,
     test: &Image,
@@ -71,6 +67,18 @@ pub fn flip_hdr_heatmap(
     let (error, map) = flip_hdr_raw(reference, test, exposures);
     let heatmap = map.apply_color_lut(&nv_flip::magma_lut()).to_vec();
     (error, heatmap)
+}
+
+/// The `percentiles` of the per-pixel HDR-FLIP error of `test` against `reference`.
+pub fn flip_hdr_percentiles<const N: usize>(
+    reference: &Image,
+    test: &Image,
+    exposures: Exposures,
+    percentiles: [f32; N],
+) -> [f32; N] {
+    let map = flip_hdr_raw(reference, test, exposures).1;
+    let mut pool = nv_flip::FlipPool::from_image(&map);
+    percentiles.map(|p| pool.get_percentile(p, false))
 }
 
 fn flip_hdr_raw(

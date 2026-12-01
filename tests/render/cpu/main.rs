@@ -1,13 +1,19 @@
 //! The render area's checks that need no GPU: the pinned playlists' manifests, which scenes
-//! cover what orr cooks, the color gate's CIELAB, and the HTML report's rendering and images.
+//! cover what orr cooks, the gates' noise and CIELAB, and the HTML report's rendering and
+//! images.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::process::ExitCode;
 
 use orr::orr_lighting::path_may;
 use orr::orr_scene::path_may2;
-use tests::render::gates::{Gate, Measured, REAL_TIME, REFERENCE, Verdict, cielab};
+use orr_color::luminance;
+use tests::render::gates::{
+    FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict, cielab,
+    mean_over, measure, noise,
+};
 use tests::render::image::Image;
 use tests::render::report::{
     ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
@@ -20,9 +26,17 @@ type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 5] = [
+    let checks: [(&str, Check); 7] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
+        (
+            "region_noise_reads_a_known_variance_and_fails_a_biased_tile",
+            region_noise_reads_a_known_variance_and_fails_a_biased_tile,
+        ),
+        (
+            "flip_gate_passes_noise_and_fails_a_wrong_patch",
+            flip_gate_passes_noise_and_fails_a_wrong_patch,
+        ),
         ("cielab_reads_known_colors", cielab_reads_known_colors),
         (
             "report_renders_cards_shots_and_coverage",
@@ -99,6 +113,175 @@ fn coverage_names_real_scenes() -> Outcome {
     }
 }
 
+/// The extent of the gates' synthetic images.
+const EXTENT: [u32; 2] = [256, 256];
+
+fn hash(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
+}
+
+/// Draw `i` of stream `stream` from the standard normal distribution, by Box–Muller.
+fn normal(stream: u32, i: u32) -> f64 {
+    let s = hash(stream);
+    let u = |k: u32| (f64::from(hash(s ^ hash(2 * i + k))) + 0.5) / 4_294_967_296.0;
+    (-2.0 * u(0).ln()).sqrt() * (std::f64::consts::TAU * u(1)).cos()
+}
+
+/// A smooth image of a gray ramp across and a warm one down, about 1 cd/m2.
+fn smooth() -> Image {
+    let [w, h] = EXTENT;
+    let rgb = (0..h)
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+                [
+                    0.6 + 0.6 * u + 0.3 * v,
+                    0.6 + 0.6 * u,
+                    0.6 + 0.6 * u - 0.3 * v,
+                ]
+            })
+        })
+        .collect();
+    Image { size: EXTENT, rgb }
+}
+
+/// `image` with independent normal noise of deviation `sigma` added to every channel.
+fn noisy(image: &Image, sigma: f64, stream: u32) -> Image {
+    let rgb = image
+        .rgb
+        .iter()
+        .enumerate()
+        .map(|(p, px)| {
+            std::array::from_fn(|c| {
+                (f64::from(px[c]) + sigma * normal(stream, 3 * p as u32 + c as u32)) as f32
+            })
+        })
+        .collect();
+    Image {
+        size: image.size,
+        rgb,
+    }
+}
+
+/// `image` with the pixels of `rect` scaled by `k`.
+fn scaled(image: &Image, rect: [u32; 4], k: f32) -> Image {
+    let mut out = image.clone();
+    for y in rect[1]..rect[3] {
+        for x in rect[0]..rect[2] {
+            let p = (y * image.size[0] + x) as usize;
+            out.rgb[p] = out.rgb[p].map(|v| v * k);
+        }
+    }
+    out
+}
+
+/// Region noise against a known variance: two runs' per-pixel spread gives the standard error
+/// of their mean, as a median over the tiles. At that noise every tile passes, and a 5% bias in
+/// one tile fails that tile alone.
+fn region_noise_reads_a_known_variance_and_fails_a_biased_tile() -> Outcome {
+    // Each run's per-pixel deviation.
+    const SIGMA: f64 = 0.05;
+    let truth = smooth();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let pixels = |r: &Region| f64::from((r.rect[2] - r.rect[0]) * (r.rect[3] - r.rect[1]));
+    let expected: Vec<f64> = regions
+        .iter()
+        .map(|r| SIGMA / (2.0 * pixels(r)).sqrt() / luminance(mean_over(&truth, r.rect)))
+        .collect();
+    let a = noisy(&truth, SIGMA, 1);
+    let b = noisy(&truth, SIGMA, 2);
+    let mut ratios: Vec<f64> = noise([&a, &b], &truth, &regions)
+        .iter()
+        .zip(&expected)
+        .flat_map(|(n, e)| n.map(|n| n / e))
+        .collect();
+    ratios.sort_by(f64::total_cmp);
+    let median = ratios[ratios.len() / 2];
+    if (median - 1.0).abs() > 0.1 {
+        return Outcome::Failed(format!("runs' noise reads {median} of the standard error"));
+    }
+
+    let truth_only = Truth {
+        image: &truth,
+        halves: None,
+    };
+    let t = REFERENCE.region_tolerance;
+    let states = |a: &Image, b: &Image| -> Vec<(String, GateState)> {
+        let (m, _) = measure([a, b], &truth_only, &regions);
+        m.regions
+            .iter()
+            .map(|g| (g.name.clone(), g.state(t)))
+            .collect()
+    };
+    let unclean: Vec<_> = states(&a, &b)
+        .into_iter()
+        .filter(|(_, s)| *s != GateState::Pass)
+        .collect();
+    if !unclean.is_empty() {
+        return Outcome::Failed(format!("unbiased runs don't pass {unclean:?}"));
+    }
+    let rect = regions
+        .iter()
+        .find(|r| r.name == "tile 3,4")
+        .expect("the grid's tile")
+        .rect;
+    let failed: Vec<String> = states(&scaled(&a, rect, 1.05), &scaled(&b, rect, 1.05))
+        .into_iter()
+        .filter(|(_, s)| *s == GateState::Fail)
+        .map(|(name, _)| name)
+        .collect();
+    if failed != ["tile 3,4"] {
+        return Outcome::Failed(format!("a 5% bias in tile 3,4 fails {failed:?}"));
+    }
+    Outcome::Ok
+}
+
+/// The HDR-FLIP gate against a reference that is itself the mean of two noisy halves, with a
+/// patch of 2% of the pixels too bright: runs with little noise pass without it and fail with it;
+/// where the noise floor is over the threshold they can't pass, and the patch fails while it
+/// stands above the floor. A reference as noisy as the runs raises the floor with them.
+fn flip_gate_passes_noise_and_fails_a_wrong_patch() -> Outcome {
+    let truth = smooth();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let t = REFERENCE.flip_p99;
+    let cases = [
+        (0.005, 0.01, 1.0, GateState::Pass),
+        (0.005, 0.01, 1.4, GateState::Fail),
+        (0.005, 0.1, 1.0, GateState::Underpowered),
+        (0.005, 0.1, 1.4, GateState::Fail),
+        // Under the floor, the patch doesn't move the p99.
+        (0.005, 0.2, 1.2, GateState::Underpowered),
+        (0.1, 0.1, 1.0, GateState::Underpowered),
+    ];
+    for (reference_sigma, sigma, k, want) in cases {
+        let (r0, r1) = (
+            noisy(&truth, reference_sigma, 3),
+            noisy(&truth, reference_sigma, 4),
+        );
+        let reference = Image::mean(&[&r0, &r1]);
+        let rect = [100, 100, 136, 136];
+        let a = scaled(&noisy(&truth, sigma, 5), rect, k);
+        let b = scaled(&noisy(&truth, sigma, 6), rect, k);
+        let truth = Truth {
+            image: &reference,
+            halves: Some([&r0, &r1]),
+        };
+        let g = measure([&a, &b], &truth, &regions).0.flip;
+        let state = g.state(t);
+        if state != want {
+            return Outcome::Failed(format!(
+                "reference noise {reference_sigma}, noise {sigma}, patch at {k}: {state:?}, {g:?} \
+                 against {t}, not {want:?}"
+            ));
+        }
+    }
+    Outcome::Ok
+}
+
 /// The color gate's CIELAB: D65 at its white is L* 100 with no hue, and Rec.709's red is the
 /// published (53.24, 80.09, 67.20).
 fn cielab_reads_known_colors() -> Outcome {
@@ -134,7 +317,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             oracle: "Karma".into(),
             provisional: true,
             replicas: Some(2),
-            flip_noise: Some(0.004),
             max_region_noise: Some(0.001),
         }),
         cook_seconds: Some(0.02),
@@ -148,11 +330,10 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             override_reason: None,
             measured: Some(Measured {
                 flip_mean: 0.005,
-                flip: Gate {
-                    name: "HDR-FLIP p99".into(),
+                flip: FlipGate {
                     error: 0.012,
-                    bias: None,
-                    noise: 0.003,
+                    floor: 0.003,
+                    floor_high: 0.0033,
                 },
                 regions: vec![Gate {
                     name: "tile 0,0".into(),
@@ -192,7 +373,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             oracle: "Karma".into(),
             provisional: true,
             replicas: None,
-            flip_noise: None,
             max_region_noise: None,
         }),
         cook_seconds: Some(0.01),
@@ -227,7 +407,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             oracle: "Karma".into(),
             provisional: true,
             replicas: Some(2),
-            flip_noise: Some(0.01),
             max_region_noise: Some(0.002),
         }),
         cook_seconds: Some(0.01),
@@ -241,11 +420,10 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             override_reason: None,
             measured: Some(Measured {
                 flip_mean: 0.03,
-                flip: Gate {
-                    name: "HDR-FLIP p99".into(),
+                flip: FlipGate {
                     error: 0.11,
-                    bias: None,
-                    noise: 0.02,
+                    floor: 0.02,
+                    floor_high: 0.022,
                 },
                 regions: vec![
                     Gate {
@@ -309,11 +487,10 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             override_reason: None,
             measured: Some(Measured {
                 flip_mean: 0.01,
-                flip: Gate {
-                    name: "HDR-FLIP p99".into(),
+                flip: FlipGate {
                     error: 0.02,
-                    bias: None,
-                    noise: 0.001,
+                    floor: 0.001,
+                    floor_high: 0.0011,
                 },
                 regions: vec![Gate {
                     name: "Film".into(),

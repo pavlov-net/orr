@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use orr::orr_gpu::{Device, DeviceDesc, QueueRequest};
 use orr::{Renderer, RendererDesc};
 use serde_json::json;
-use tests::render::gates::{Noise, Region, Verdict, judge, measure_with_heatmap, noise, unusable};
+use tests::render::gates::{Region, Truth, Verdict, judge, measure, noise, unusable};
 use tests::render::image::Image;
 use tests::render::playlist::workspace_root;
 use tests::render::reference::{Missing, Reference};
@@ -367,7 +367,6 @@ fn bare_scene_report(scene: &Scene, outcome: Outcome, error: Option<String>) -> 
             oracle: "Karma".into(),
             provisional: true,
             replicas: None,
-            flip_noise: None,
             max_region_noise: None,
         }),
     };
@@ -555,27 +554,33 @@ fn judge_scene(
             None,
             OracleAgreement::ClosedForm { radiance },
         )),
-        Oracle::Karma => karma(scene, &regions).map(|(img, n, replicas)| {
-            let max_region_noise = n
-                .regions
+        Oracle::Karma => karma(scene).map(|(mean, halves, replicas)| {
+            let [h0, h1] = &halves;
+            let max_region_noise = noise([h0, h1], &mean, &regions)
                 .iter()
-                .flat_map(|r| r.iter().copied())
+                .flatten()
+                .copied()
                 .fold(0.0_f64, f64::max);
             let agreement = OracleAgreement::SingleOracle {
                 oracle: "Karma".into(),
                 provisional: true,
                 replicas: Some(replicas),
-                flip_noise: Some(n.flip),
                 max_region_noise: Some(max_region_noise),
             };
-            (img, Some(n), agreement)
+            (mean, Some(halves), agreement)
         }),
     };
     let mut image_errors = Vec::new();
     let (oracle_agreement, reference_measured, reference_verdict, reference_images) = match oracle {
-        Ok((truth, noise, agreement)) => {
-            let (measured, heatmap) =
-                measure_with_heatmap(ra, rb, &truth, &regions, noise.as_ref());
+        Ok((truth, halves, agreement)) => {
+            let (measured, heatmap) = measure(
+                [ra, rb],
+                &Truth {
+                    image: &truth,
+                    halves: halves.as_ref().map(|[h0, h1]| [h0, h1]),
+                },
+                &regions,
+            );
             let verdict = judge(&measured, &reference_thresholds);
             let images = match write_mode_images(
                 report_root,
@@ -598,7 +603,6 @@ fn judge_scene(
                 oracle: "Karma".into(),
                 provisional: true,
                 replicas: None,
-                flip_noise: None,
                 max_region_noise: None,
             };
             let images =
@@ -630,10 +634,15 @@ fn judge_scene(
                     ..r.clone()
                 })
                 .collect();
-            let reference_noise = noise(ra, rb, &orr_mean, &plain);
             let [ta, tb] = &runs.runs;
-            let (measured, heatmap) =
-                measure_with_heatmap(ta, tb, &orr_mean, &plain, Some(&reference_noise));
+            let (measured, heatmap) = measure(
+                [ta, tb],
+                &Truth {
+                    image: &orr_mean,
+                    halves: Some([ra, rb]),
+                },
+                &plain,
+            );
             let verdict = judge(&measured, &real_time_thresholds);
             let rt_mean = real_time_mean
                 .as_ref()
@@ -732,9 +741,9 @@ fn judge_scene(
     (outcome, scene_report)
 }
 
-/// The mean of the scene's Karma renders, its noise, and its replica count, or the verdict when
-/// they can't be used.
-fn karma(scene: &Scene, regions: &[Region]) -> Result<(Image, Noise, usize), Verdict> {
+/// The mean of the scene's Karma renders, the means of its two halves (the even replicas and
+/// the odd), and its replica count, or the verdict when they can't be used.
+fn karma(scene: &Scene) -> Result<(Image, [Image; 2], usize), Verdict> {
     let reference = match Reference::load(scene) {
         Ok(r) => r,
         // A checkout may not have rendered its references yet; a release must have.
@@ -751,13 +760,11 @@ fn karma(scene: &Scene, regions: &[Region]) -> Result<(Image, Noise, usize), Ver
     if let Some(why) = unusable(&mean) {
         return Err(Verdict::Fail(format!("the reference {why}")));
     }
-    // The mean's noise from its halves: the even replicas and the odd.
     let half = |k| {
         let replicas: Vec<&Image> = reference.replicas.iter().skip(k).step_by(2).collect();
         Image::mean(&replicas)
     };
-    let noise = noise(&half(0), &half(1), &mean, regions);
-    Ok((mean, noise, reference.replicas.len()))
+    Ok((mean, [half(0), half(1)], reference.replicas.len()))
 }
 
 /// One outcome from the modes' verdicts: failed if any failed, with every reason, else not
