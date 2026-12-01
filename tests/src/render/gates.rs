@@ -26,7 +26,7 @@ use orr_color::{Chromaticity, RgbPrimaries, luminance, rec709_to_rec2020};
 use orr_math::DVec3;
 use serde::Serialize;
 
-use super::flip::{Exposures, flip_hdr};
+use super::flip::{Exposures, flip_hdr, flip_hdr_heatmap};
 use super::image::Image;
 use super::scene::Region as AuthoredRegion;
 
@@ -246,12 +246,24 @@ pub fn measure(
     regions: &[Region],
     reference_noise: Option<&Noise>,
 ) -> Measured {
+    measure_with_heatmap(a, b, reference, regions, reference_noise).0
+}
+
+/// [`measure`], together with the Magma-mapped RGB8 HDR-FLIP heatmap of the runs' mean against
+/// `reference`.
+pub fn measure_with_heatmap(
+    a: &Image,
+    b: &Image,
+    reference: &Image,
+    regions: &[Region],
+    reference_noise: Option<&Noise>,
+) -> (Measured, Vec<u8>) {
     let mean = Image::mean(&[a, b]);
     let exposures = Exposures::of(reference).expect("a usable reference");
     let truths = truths(reference, regions);
-    let (flip, own) = std::thread::scope(|s| {
+    let ((flip, heatmap), own) = std::thread::scope(|s| {
         let own = s.spawn(|| noise_with(a, b, regions, &truths, exposures));
-        let flip = flip_hdr(reference, &mean, exposures);
+        let flip = flip_hdr_heatmap(reference, &mean, exposures);
         let own = own
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -301,7 +313,7 @@ pub fn measure(
             worst
         })
         .collect();
-    Measured {
+    let measured = Measured {
         flip_mean: f64::from(flip.mean),
         flip: Gate {
             name: "HDR-FLIP p99".into(),
@@ -311,7 +323,8 @@ pub fn measure(
         },
         regions,
         colors,
-    }
+    };
+    (measured, heatmap)
 }
 
 /// The outcome of a scene's gates in one mode.

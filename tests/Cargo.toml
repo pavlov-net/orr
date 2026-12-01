@@ -15,21 +15,23 @@ test = false
 # The render area's code is the library's, which its two targets share.
 [dependencies]
 exr = { version = "1.74", default-features = false }
+minijinja = { version = "3.1.0", features = ["serde"] }
 nv-flip.workspace = true
 # orr_cook's, to read a scene's header.
 openusd = { version = "=0.9.0", features = ["serde"] }
+orr.workspace = true
 orr_color.workspace = true
 orr_math.workspace = true
+png.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11.2"
 toml = "1.2"
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
-# The targets' own: the GPU and the cook.
+# The targets' own: logging and the cook.
 [dev-dependencies]
 log.workspace = true
-orr.workspace = true
 orr_cook.workspace = true
 
 [build-dependencies]

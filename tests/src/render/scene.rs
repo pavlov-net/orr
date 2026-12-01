@@ -216,6 +216,8 @@ pub struct Scene {
     pub replicas: Vec<PathBuf>,
     /// The Karma script's record of them.
     pub sidecar: Option<PathBuf>,
+    /// The root layer's `doc` metadata, if any.
+    pub doc: Option<String>,
     pub header: Header,
 }
 
@@ -250,11 +252,19 @@ impl Scene {
             .get("orr")
             .ok_or_else(|| fail(&"its header has no orr dictionary"))?;
         let header: Header = serde_json::from_value(orr.clone()).map_err(|e| fail(&e))?;
+        let doc = layer
+            .data()
+            .try_field(&openusd::sdf::Path::abs_root(), "documentation")
+            .map_err(|e| fail(&e))?
+            .and_then(|v| serde_json::to_value(&*v).ok())
+            .and_then(|v| v.as_str().map(|s| s.trim().to_owned()))
+            .filter(|s| !s.is_empty());
         Ok(Self {
             path: entry.name.clone(),
             replicas: entry.replicas.iter().map(|r| root.join(r)).collect(),
             sidecar: entry.sidecar.as_ref().map(|s| root.join(s)),
             file,
+            doc,
             header,
         })
     }

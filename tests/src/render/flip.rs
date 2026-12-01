@@ -59,6 +59,25 @@ fn image(image: &Image) -> nv_flip::FlipImageRgbF32 {
 
 /// HDR-FLIP of `test` against `reference`, of one size, at the default viewing distance.
 pub fn flip_hdr(reference: &Image, test: &Image, exposures: Exposures) -> FlipError {
+    flip_hdr_raw(reference, test, exposures).0
+}
+
+/// [`flip_hdr`], together with its Magma-mapped RGB8 heatmap (rows top to bottom).
+pub fn flip_hdr_heatmap(
+    reference: &Image,
+    test: &Image,
+    exposures: Exposures,
+) -> (FlipError, Vec<u8>) {
+    let (error, map) = flip_hdr_raw(reference, test, exposures);
+    let heatmap = map.apply_color_lut(&nv_flip::magma_lut()).to_vec();
+    (error, heatmap)
+}
+
+fn flip_hdr_raw(
+    reference: &Image,
+    test: &Image,
+    exposures: Exposures,
+) -> (FlipError, nv_flip::FlipImageFloat) {
     assert_eq!(
         reference.size, test.size,
         "HDR-FLIP compares images of one size"
@@ -73,8 +92,9 @@ pub fn flip_hdr(reference: &Image, test: &Image, exposures: Exposures) -> FlipEr
     let out = nv_flip::flip_hdr(&image(reference), &image(test), &parameters)
         .unwrap_or_else(|e| panic!("HDR-FLIP: {e}"));
     let mut pool = nv_flip::FlipPool::from_image(&out.error_map);
-    FlipError {
+    let error = FlipError {
         mean: pool.mean(),
         p99: pool.get_percentile(0.99, false),
-    }
+    };
+    (error, out.error_map)
 }
