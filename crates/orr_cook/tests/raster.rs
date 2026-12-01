@@ -380,12 +380,17 @@ fn rgb_tiles_store_rgba_with_opaque_alpha() {
 #[test]
 fn each_reduction_on_a_4x4_raster() {
     let d = dir("raster-reduce");
+    let quiet = f32::from_bits(0x7fc0_1111);
+    let other = f32::from_bits(0x7fc0_2222);
+    let signaling = f32::from_bits(0x7f80_0001);
+    let negative = f32::from_bits(0xffc0_0042);
+    let canonical = f32::from_bits(0x7fc0_0000);
     #[rustfmt::skip]
     let v: [f32; 16] = [
-        1.0, 2.0,   5.0, -0.0,
-        3.0, 10.0,  f32::NAN, 2.0,
-        -4.0, 8.0,  0.5, 0.25,
-        6.0, 2.0,   0.75, 1.5,
+        1.0, 2.0,    5.0, -0.0,
+        3.0, 10.0,   quiet, other,
+        0.0, -0.0,   quiet, signaling,
+        -0.0, 0.0,   negative, other,
     ];
     let raw = d.join("f.r32");
     write_raw(&raw, 4, "r32f", bytemuck::cast_slice(&v));
@@ -393,10 +398,14 @@ fn each_reduction_on_a_4x4_raster() {
     let uraw = d.join("u.r8");
     write_raw(&uraw, 4, "r8", &u);
     let cases: [(Reduction, [f32; 4], [u8; 4]); 4] = [
-        (Reduction::Mean, [4.0, f32::NAN, 3.0, 0.75], [4, 178, 0, 6]),
-        (Reduction::Min, [1.0, -0.0, -4.0, 0.25], [1, 0, 0, 3]),
-        (Reduction::Max, [10.0, 5.0, 8.0, 1.5], [10, 255, 1, 9]),
-        (Reduction::Nearest, [1.0, 5.0, -4.0, 0.5], [1, 200, 0, 7]),
+        (
+            Reduction::Mean,
+            [4.0, canonical, 0.0, canonical],
+            [4, 178, 0, 6],
+        ),
+        (Reduction::Min, [1.0, -0.0, -0.0, canonical], [1, 0, 0, 3]),
+        (Reduction::Max, [10.0, 5.0, 0.0, canonical], [10, 255, 1, 9]),
+        (Reduction::Nearest, [1.0, 5.0, 0.0, quiet], [1, 200, 0, 7]),
     ];
     for (r, want_f, want_u) in cases {
         let s = Set::new(cook(set(vec![
@@ -411,14 +420,7 @@ fn each_reduction_on_a_4x4_raster() {
                 ..layer("u", whole(&uraw, 2))
             },
         ])));
-        let got: Vec<u32> = s.tile_f32(0, 0, 0, 0);
-        for (g, w) in got.iter().zip(want_f) {
-            let g = f32::from_bits(*g);
-            assert!(
-                g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan()),
-                "{r:?}: {g} vs {w}"
-            );
-        }
+        assert_eq!(s.tile_f32(0, 0, 0, 0), want_f.map(f32::to_bits), "{r:?}");
         assert_eq!(s.tile(1, 0, 0, 0), want_u, "{r:?}");
     }
 }
