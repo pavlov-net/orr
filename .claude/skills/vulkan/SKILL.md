@@ -64,6 +64,7 @@ the optional ones that become `Caps` flags. It is the only place a feature is re
     validation level turns those commands off.
   - Sync validation doesn't track device-address copies, which orr records whenever
     `VK_KHR_device_address_commands` is present.
+  - A render pass's load and store write-after-write isn't reported either.
   A clean run is therefore not proof for those paths.
 - The full validation level uses its own pipeline store, because instrumented pipelines would
   overwrite the normal ones.

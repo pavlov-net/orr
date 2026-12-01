@@ -29,6 +29,10 @@ color through the existing one.
   them (`display_from` in `display.slang`). Hooks are told their image's primaries.
 - **Factors that multiply a tagged color** are applied in that color's primaries, so the cook
   goes out of Rec.2020 and back with `matrix_to` (`tinted` in `texture/material.rs`).
+- **Spec arithmetic in Rec.709.** Where a format's spec computes on linear Rec.709 colors (glTF
+  and UsdPreviewSurface maxima and products in `shading_model.rs`, shading-network colors through
+  `TextureColor::to_rec709`), the cook does that arithmetic in Rec.709 and converts the result
+  with orr_color.
 - **Callers of the API** hand it Rec.2020 and convert their own colors with orr_color, as the
   examples do.
 
@@ -46,8 +50,9 @@ orr_color is the only copy of color math. In Rust:
 
 In Slang, import `orr_color.primaries`, `.luminance`, `.transfer`, `.chromaticity`, `.gamut`,
 `.ictcp`, `.oklab` and `.alpha`. Tests check them against the Rust. A primaries matrix or transfer
-curve written out anywhere else is a copy to delete. A fitted matrix that isn't a primaries
-change, such as `SPECTRUM_TO_REC2020`, lives beside the code it fits.
+curve written out anywhere else is a copy to delete. A matrix derived from orr_color's data for
+one integral, such as `SPECTRUM_TO_REC2020`, lives beside the code it serves and is rederived
+when that data changes.
 
 ## Units
 
