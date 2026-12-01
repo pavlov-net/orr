@@ -24,6 +24,7 @@ pub use interpolator::{FrameInterpolator, InterpolatorInputs};
 pub use objc2_metal_fx;
 pub use temporal::{TemporalInputs, TemporalScaler};
 
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTL4CommandBuffer, MTLTexture, MTLTextureUsage};
@@ -32,7 +33,7 @@ use objc2_metal_fx::{
     MTLFXTemporalScalerDescriptor,
 };
 use orr_gpu::interop::raw_device;
-use orr_gpu::{CommandList, Device};
+use orr_gpu::{CommandList, Device, Texture};
 
 /// The scales an upscaler accepts on a device: output size over input size, per axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,8 +149,8 @@ pub(crate) fn encode_after_list(
     list.metal_raw(encode);
 }
 
-/// An effect handed to the release queue: dropped on whichever thread collects garbage, once the
-/// GPU is done with it.
+/// An effect or texture handed to the encode and then the release queue: dropped on whichever
+/// thread collects garbage, once the GPU is done with it.
 pub(crate) struct Keep<T: ?Sized>(pub(crate) Retained<T>);
 
 // SAFETY: effects and textures go through this to the thread that encodes a list, which alone
@@ -161,6 +162,11 @@ impl<T: ?Sized> Keep<T> {
     pub(crate) fn get(&self) -> &T {
         &self.0
     }
+}
+
+/// `t`'s Metal texture, held until the effect that sets it has encoded.
+pub(crate) fn held(t: &Texture) -> Keep<ProtocolObject<dyn MTLTexture>> {
+    Keep(orr_gpu::interop::texture_handle(t).retain())
 }
 
 /// A compiler for one effect's pipelines, apart from orr's, which records what it builds into

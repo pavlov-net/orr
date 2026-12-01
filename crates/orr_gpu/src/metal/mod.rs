@@ -39,7 +39,9 @@ use std::sync::Mutex;
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLSharedEvent};
+use objc2_metal::{
+    MTLBuffer, MTLDevice, MTLResidencySet, MTLResource, MTLResourceOptions, MTLSharedEvent,
+};
 
 pub use accel::{ClassicAs, Micromap};
 pub use command::CommandList;
@@ -85,6 +87,37 @@ impl<T: Message> Clone for Obj<T> {
 }
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
+
+/// A word that kernels write and the CPU reads: zeroed shared storage outside hazard tracking.
+struct GpuWord(Obj<Buffer>);
+
+impl GpuWord {
+    fn new(device: &ProtocolObject<dyn MTLDevice>, label: &str) -> Option<GpuWord> {
+        let options =
+            MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeUntracked;
+        let word = device.newBufferWithLength_options(4, options)?;
+        word.setLabel(Some(&objc2_foundation::NSString::from_str(label)));
+        // SAFETY: shared storage is mapped; nothing else uses it yet.
+        unsafe { word.contents().cast::<u32>().as_ptr().write(0) };
+        Some(GpuWord(Obj(word)))
+    }
+
+    fn address(&self) -> u64 {
+        self.0.gpuAddress()
+    }
+
+    /// What completed work wrote.
+    fn read(&self) -> u32 {
+        // SAFETY: the word stays mapped while the buffer lives.
+        unsafe { self.0.contents().cast::<u32>().as_ptr().read_volatile() }
+    }
+
+    fn make_resident(&self, shared: &device::Shared) {
+        let mut r = lock(&shared.residency);
+        r.set.addAllocation(ProtocolObject::from_ref(&*self.0));
+        r.dirty = true;
+    }
+}
 
 /// One queue's timeline: values up to `submitted` have been submitted, those up to `issued`
 /// have had their signals handed to Metal, and the event reaches each as its work completes.

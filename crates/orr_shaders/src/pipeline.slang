@@ -21,6 +21,7 @@ module pipeline;
 
 import orr_shaders.abi;
 import orr_shaders.debug;
+import orr_shaders.math;
 import orr_shaders.trace;
 __exported import orr_shaders.hits;
 
@@ -709,13 +710,13 @@ public struct Traced
     public float3 object_origin()
     {
         uint64_t d = instance_descriptor(tlas(), instance_index());
-        return mul(inverse_linear(instance_linear(d)), world_origin() - instance_column(d, 3));
+        return mul(linear_inverse(instance_linear(d)), world_origin() - instance_column(d, 3));
     }
 
     public float3 object_direction()
     {
         uint64_t d = instance_descriptor(tlas(), instance_index());
-        return mul(inverse_linear(instance_linear(d)), world_direction());
+        return mul(linear_inverse(instance_linear(d)), world_direction());
     }
 
     // The index of the hit or miss record `invoke` runs.
@@ -792,14 +793,6 @@ float3 instance_column(uint64_t descriptor, uint c)
 float3x3 instance_linear(uint64_t descriptor)
 {
     return transpose(float3x3(instance_column(descriptor, 0), instance_column(descriptor, 1), instance_column(descriptor, 2)));
-}
-
-float3x3 inverse_linear(float3x3 m)
-{
-    float3 c0 = cross(m[1], m[2]);
-    float3 c1 = cross(m[2], m[0]);
-    float3 c2 = cross(m[0], m[1]);
-    return transpose(float3x3(c0, c1, c2)) / dot(m[0], c0);
 }
 
 // The records a hit table holds before its record 0 (`abi::METAL_HIT_PREFIX`), which the build

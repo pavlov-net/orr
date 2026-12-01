@@ -259,13 +259,7 @@ impl Shared {
     ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
         self.compiler
             .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(desc, options)
-            .map_err(|e| {
-                let mut e = metal_error("newComputePipelineState", &e);
-                if let Error::Metal { message, .. } = &mut e {
-                    *message = format!("{name}: {message}");
-                }
-                e
-            })
+            .map_err(|e| super::cache::named(metal_error("newComputePipelineState", &e), name))
     }
 
     /// The Metal library `library` of kind `kind` of the module `module`. Loaded once per

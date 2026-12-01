@@ -364,23 +364,29 @@ impl<'q> CommandList<'q> {
 
     fn dispatch_at(&mut self, p: &ComputePipeline, root: u64, groups: [u32; 3]) {
         let workgroup = p.workgroup();
-        self.bind_compute(p, root);
-        self.compute(move |e, _| {
+        let bind = self.bind_compute(p, root);
+        self.compute(move |e, table| {
+            bind(e, table);
             e.dispatchThreadgroups_threadsPerThreadgroup(size(groups), size(workgroup));
         });
     }
 
-    /// Binds `p` and the root at `root` in the compute encoder.
-    fn bind_compute(&mut self, p: &ComputePipeline, root: u64) {
+    /// What binds `p` and the root at `root` in the compute encoder, for a dispatch's command
+    /// to run first.
+    fn bind_compute(
+        &mut self,
+        p: &ComputePipeline,
+        root: u64,
+    ) -> impl FnOnce(&ComputeEncoder, &ProtocolObject<dyn MTL4ArgumentTable>) + 'static {
         let state = p.raw.clone();
         self.keep.push(Box::new(p.raw.clone()));
-        self.compute(move |e, table| {
+        move |e, table| {
             e.setComputePipelineState(&state);
             // SAFETY: the root's address is the caller's to keep valid until the submit
             // completes, as on every backend.
             unsafe { table.setAddress_atIndex(root, 0) };
             e.setArgumentTable(Some(table));
-        });
+        }
     }
 
     /// Runs one of orr_gpu's own pipeline states over `groups` workgroups of `workgroup`
@@ -430,8 +436,9 @@ impl<'q> CommandList<'q> {
 
     fn dispatch_indirect_at(&mut self, p: &ComputePipeline, root: u64, args: GpuPtr<DispatchArgs>) {
         let (workgroup, args) = (p.workgroup(), args.address().0);
-        self.bind_compute(p, root);
-        self.compute(move |e, _| {
+        let bind = self.bind_compute(p, root);
+        self.compute(move |e, table| {
+            bind(e, table);
             // SAFETY: `args` is the caller's live memory, as on every backend.
             unsafe {
                 e.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(

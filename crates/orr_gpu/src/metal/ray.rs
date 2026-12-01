@@ -29,9 +29,9 @@ use objc2_foundation::NSString;
 use objc2_metal::{
     MTL4ArgumentTable, MTL4BinaryFunctionDescriptor, MTL4BinaryFunctionOptions, MTL4CommandEncoder,
     MTL4ComputeCommandEncoder, MTL4FunctionDescriptor, MTL4LibraryFunctionDescriptor,
-    MTL4PipelineStageDynamicLinkingDescriptor, MTL4VisibilityOptions, MTLBuffer,
-    MTLComputePipelineState, MTLDevice, MTLFunctionHandle, MTLResidencySet, MTLResource,
-    MTLResourceOptions, MTLStages, MTLVisibleFunctionTable, MTLVisibleFunctionTableDescriptor,
+    MTL4PipelineStageDynamicLinkingDescriptor, MTL4VisibilityOptions, MTLComputePipelineState,
+    MTLDevice, MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages, MTLVisibleFunctionTable,
+    MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
     METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_INTERSECTION_TAGS, METAL_TRIANGLE_DISPATCHER,
@@ -43,7 +43,8 @@ use super::device::{Device, Shared, metal_error};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::pipeline::ShaderStage;
-use super::{Obj, lock};
+use super::{GpuWord, Obj, lock};
+use crate::ray::CheckedRayPipeline;
 use crate::{
     DispatchArgs, Error, GpuPtr, HitGroup, HitTable, MemoryKind, RayPipelineDesc, RayPipelineFlags,
     ShaderRecord, Stage,
@@ -116,7 +117,7 @@ struct PipelineLaunch {
 pub(super) struct RayShared {
     library: Obj<ProtocolObject<dyn objc2_metal::MTLLibrary>>,
     groups: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
-    checks: Obj<super::Buffer>,
+    checks: GpuWord,
     reported: std::sync::atomic::AtomicU32,
 }
 
@@ -133,30 +134,22 @@ impl RayShared {
         f.setName(Some(&NSString::from_str("launch_groups")));
         f.setLibrary(Some(&library));
         let groups = shared.compute_state(&f, [1, 1, 1], "launch groups")?;
-        let options =
-            MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeUntracked;
-        let checks = shared
-            .device
-            .newBufferWithLength_options(4, options)
-            .ok_or_else(|| Error::Metal {
+        let checks = GpuWord::new(&shared.device, "orr ray pipeline checks").ok_or_else(|| {
+            Error::Metal {
                 call: "newBufferWithLength",
                 message: "ray pipeline checks".to_owned(),
-            })?;
-        checks.setLabel(Some(&NSString::from_str("orr ray pipeline checks")));
-        // SAFETY: shared storage is mapped; nothing else uses it yet.
-        unsafe { checks.contents().cast::<u32>().as_ptr().write(0) };
+            }
+        })?;
         let made = RayShared {
             library: Obj(library),
             groups,
-            checks: Obj(checks),
+            checks,
             reported: Default::default(),
         };
         // Of threads that race here, one's joins the residency set and serves; the others' are
         // dropped unused.
         Ok(shared.ray.get_or_init(|| {
-            let mut r = lock(&shared.residency);
-            r.set.addAllocation(ProtocolObject::from_ref(&*made.checks));
-            r.dirty = true;
+            made.checks.make_resident(shared);
             made
         }))
     }
@@ -164,14 +157,8 @@ impl RayShared {
     /// The checks `ASSERTS` builds' launches found failing (`orr_shaders.pipeline`'s
     /// `PIPELINE_CHECK_*` bits) among completed work, logged once each.
     pub(super) fn failures(&self) -> u32 {
-        // SAFETY: the word stays mapped while the buffer lives; the GPU only ORs into it.
-        let bits = unsafe {
-            self.checks
-                .contents()
-                .cast::<u32>()
-                .as_ptr()
-                .read_volatile()
-        };
+        // The GPU only ORs into the word.
+        let bits = self.checks.read();
         let before = self
             .reported
             .fetch_or(bits, std::sync::atomic::Ordering::Relaxed);
@@ -261,11 +248,6 @@ impl RayPipeline {
         &self.handles
     }
 
-    /// The handle of each of the records a [`crate::HitTable`] holds before its record 0.
-    pub fn hit_prefix_handle(&self) -> &[u8] {
-        &self.prefix
-    }
-
     /// The records a [`crate::HitTable`] holds before its record 0.
     pub fn hit_prefix_records(&self) -> u32 {
         METAL_HIT_PREFIX
@@ -336,16 +318,6 @@ impl Device {
             });
         }
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
-        let limits = &caps.limits;
-        if desc.raygens.is_empty() {
-            return Err(invalid("no raygen".into()));
-        }
-        if desc.max_recursion > limits.max_ray_recursion {
-            return Err(invalid(format!(
-                "recursion {} is over the device's {}",
-                desc.max_recursion, limits.max_ray_recursion
-            )));
-        }
         if desc.call_depth < desc.max_recursion {
             return Err(invalid(format!(
                 "call depth {} is below the recursion {}: each nested trace runs a stage",
@@ -360,61 +332,10 @@ impl Device {
                 return Err(invalid(format!("{what}, which Metal has none of")));
             }
         }
-        if let Some(s) = desc.stages.iter().find(|s| !s.entry.stage.ray_tracing()) {
-            return Err(invalid(format!(
-                "{:?} is a {:?} entry",
-                s.entry.name, s.entry.stage
-            )));
-        }
-        let mut root = 0;
-        for s in desc.stages {
-            match (root, s.inline_root_bytes) {
-                (_, 0) => {}
-                (0, bytes) => root = bytes,
-                (a, b) if a != b => {
-                    return Err(invalid(format!(
-                        "stages hold roots of {a} and {b} bytes; every stage declares one root"
-                    )));
-                }
-                _ => {}
-            }
-        }
-        let stage = |index: u32, want: Stage| {
-            let s = desc.stages.get(index as usize).ok_or_else(|| {
-                invalid(format!(
-                    "stage {index} is past the {} stages",
-                    desc.stages.len()
-                ))
-            })?;
-            if s.entry.stage != want {
-                return Err(invalid(format!(
-                    "stage {index} ({:?}) is a {:?} entry, not {want:?}",
-                    s.entry.name, s.entry.stage
-                )));
-            }
-            Ok(s)
-        };
-        let record = |r: &ShaderRecord<'_>, want: Stage| {
-            let s = stage(r.stage, want)?;
-            if r.data.len() < s.entry.record_bytes as usize {
-                return Err(invalid(format!(
-                    "{:?} reads {} bytes of record data; {} given",
-                    s.entry.name,
-                    s.entry.record_bytes,
-                    r.data.len()
-                )));
-            }
-            Ok(())
-        };
-        for r in desc.raygens {
-            record(r, Stage::RayGen)?;
-        }
-        for r in desc.misses {
-            record(r, Stage::Miss)?;
-        }
-        for r in desc.callables.iter().flatten() {
-            record(r, Stage::Callable)?;
-        }
+        let CheckedRayPipeline {
+            inline_root_bytes: root,
+            hit_records,
+        } = desc.check(&caps.limits, name)?;
 
         // The binary functions: each closest-hit, miss and callable stage's visible function,
         // and each hit group's intersection function, shared between groups alike.
@@ -446,15 +367,6 @@ impl Device {
         let mut made = std::collections::HashMap::new();
         let mut groups = Vec::with_capacity(desc.hit_groups.len());
         for g in desc.hit_groups {
-            if let Some(i) = g.closest_hit {
-                stage(i, Stage::ClosestHit)?;
-            }
-            if let Some(i) = g.any_hit {
-                stage(i, Stage::AnyHit)?;
-            }
-            if let Some(i) = g.intersection {
-                stage(i, Stage::Intersection)?;
-            }
             let key = match (g.intersection, g.any_hit) {
                 (Some(isect), Some(any)) => Isect::Pair(isect, any),
                 (Some(i), None) | (None, Some(i)) => Isect::Own(i),
@@ -574,7 +486,6 @@ impl Device {
         let mut prefix = [0u8; HANDLE_BYTES as usize];
         prefix[0..8].copy_from_slice(&ids[prefix_function].to_le_bytes());
         let mut handles = vec![0u8; desc.hit_groups.len() * HANDLE_BYTES as usize];
-        let mut hit_records = Vec::with_capacity(desc.hit_groups.len());
         for ((g, f), h) in desc
             .hit_groups
             .iter()
@@ -590,14 +501,6 @@ impl Device {
             for (at, s) in [(8, closest_hit), (12, any_hit), (16, intersection)] {
                 h[at..at + 4].copy_from_slice(&s.map_or(0, |s| s + 1).to_le_bytes());
             }
-            hit_records.push(
-                [closest_hit, any_hit, intersection]
-                    .into_iter()
-                    .flatten()
-                    .map(|i| desc.stages[i as usize].entry.record_bytes)
-                    .max()
-                    .unwrap_or(0),
-            );
         }
         let stride = |data: usize| {
             (u64::from(HANDLE_BYTES) + data as u64).next_multiple_of(u64::from(HANDLE_ALIGN))
@@ -693,7 +596,7 @@ impl Device {
             callables: region(callable_start, callable_stride, desc.callables.len()),
             call_depth: desc.call_depth,
             launch_groups: ray.groups.clone(),
-            checks: ray.checks.gpuAddress(),
+            checks: ray.checks.address(),
             records: Arc::new(records),
             functions: Arc::new(functions.into_iter().map(|(f, ..)| f).collect()),
             shared: Arc::clone(shared),
@@ -763,8 +666,9 @@ impl CommandList<'_> {
         if groups.contains(&0) {
             return;
         }
-        self.bind_rays(p, raygen, hits, root, extent, 0);
-        self.compute(move |e, _| {
+        let bind = self.bind_rays(p, raygen, hits, root, extent, 0);
+        self.compute(move |e, table| {
+            bind(e, table);
             e.dispatchThreadgroups_threadsPerThreadgroup(
                 super::command::size(groups),
                 super::command::size([GROUP, 1, 1]),
@@ -802,8 +706,9 @@ impl CommandList<'_> {
                 MTL4VisibilityOptions::Device,
             );
         });
-        self.bind_rays(p, raygen, hits, root, [0; 3], args.address().0);
-        self.compute(move |e, _| {
+        let bind = self.bind_rays(p, raygen, hits, root, [0; 3], args.address().0);
+        self.compute(move |e, table| {
+            bind(e, table);
             // SAFETY: the counts are in the list's inline memory, written above.
             unsafe {
                 e.dispatchThreadgroupsWithIndirectBuffer_threadsPerThreadgroup(
@@ -814,8 +719,9 @@ impl CommandList<'_> {
         });
     }
 
-    /// Binds raygen `raygen`'s kernel with `root` at buffers 0 and 4 and its launch block at 3:
-    /// the extent `extent`, or the one at `extent_address` when that is not 0.
+    /// What binds raygen `raygen`'s kernel with `root` at buffers 0 and 4 and its launch block
+    /// at 3, for the launch's command to run first: the extent `extent`, or the one at
+    /// `extent_address` when that is not 0.
     fn bind_rays<R: Pod>(
         &mut self,
         p: &RayPipeline,
@@ -824,7 +730,10 @@ impl CommandList<'_> {
         root: &R,
         extent: [u32; 3],
         extent_address: u64,
-    ) {
+    ) -> impl FnOnce(
+        &ProtocolObject<dyn MTL4ComputeCommandEncoder>,
+        &ProtocolObject<dyn MTL4ArgumentTable>,
+    ) + 'static {
         assert_eq!(
             size_of::<R>(),
             p.inline_root_bytes as usize,
@@ -864,7 +773,13 @@ impl CommandList<'_> {
         let launch = self.inline_bytes(bytemuck::bytes_of(&launch));
         let root = self.inline_bytes(bytemuck::bytes_of(root));
         let state = r.state.clone();
-        self.compute(move |e, table| {
+        self.keep.push(Box::new((
+            r.state.clone(),
+            r.table.clone(),
+            Arc::clone(&p.records),
+            Arc::clone(&p.functions),
+        )));
+        move |e, table| {
             e.setComputePipelineState(&state);
             // SAFETY: the copies live in the list's inline blocks until the submit completes.
             unsafe {
@@ -873,10 +788,6 @@ impl CommandList<'_> {
                 table.setAddress_atIndex(root, 4);
             }
             e.setArgumentTable(Some(table));
-        });
-        self.keep.push(Box::new(r.state.clone()));
-        self.keep.push(Box::new(r.table.clone()));
-        self.keep.push(Box::new(Arc::clone(&p.records)));
-        self.keep.push(Box::new(Arc::clone(&p.functions)));
+        }
     }
 }

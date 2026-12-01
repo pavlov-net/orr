@@ -36,7 +36,7 @@ ulong resolve(ulong a, thread bool& cluster) {
 // --- CLAS, templates and instantiations -------------------------------------------------
 
 // `keys`, when not 0, takes each triangle's geometry word in the object's order.
-struct PackJob { ulong dst; ulong id; ulong record; ulong keys; uint kind; uint pad; };
+struct PackJob { ulong dst; ulong record; ulong keys; uint kind; uint pad; };
 struct PackArgs { device const PackJob* jobs; };
 
 uint load_index(ulong base, uint i, uint bytes) {
@@ -102,8 +102,8 @@ kernel void pack(constant PackArgs& a [[buffer(0)]], uint g [[threadgroup_positi
     if (tid == 0) {
         h[0] = clas ? KIND_CLAS : KIND_TEMPLATE;
         h[1] = (HEADER + vbytes + tris * (12 + DATA_WORDS * 4) + 15) & ~15u;
-        h[2] = uint(job.id);
-        h[3] = uint(job.id >> 32);
+        h[2] = 0;
+        h[3] = 0;
         h[4] = tris;
         h[5] = verts;
         h[6] = cluster;

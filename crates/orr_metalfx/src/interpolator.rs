@@ -1,6 +1,5 @@
 //! Frame interpolation between two displayed frames: `MTL4FXFrameInterpolator` on orr textures.
 
-use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLPixelFormat, MTLTexture};
@@ -12,7 +11,7 @@ use orr_gpu::{CommandList, Device, Texture};
 
 use crate::{
     Error, Float4x4, Input, Keep, check_usage, enable_interpolator_distortion, encode_after_list,
-    set_interpolator_distortion, set_interpolator_matrices,
+    held, set_interpolator_distortion, set_interpolator_matrices,
 };
 
 /// One interpolated image's inputs, with orr's conventions.
@@ -131,7 +130,6 @@ impl FrameInterpolator {
         check_usage(Input::Motion, raw(inputs.motion), need[2])?;
         check_usage(Input::Output, raw(inputs.output), need[3])?;
         let effect = Keep(f.clone());
-        let held = |t: &Texture| Keep(raw(t).retain());
         let (color, previous) = (held(inputs.color), held(inputs.previous_color));
         let (depth, motion) = (held(inputs.depth), held(inputs.motion));
         let output = held(inputs.output);

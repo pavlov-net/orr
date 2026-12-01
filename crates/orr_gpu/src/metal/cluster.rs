@@ -36,15 +36,15 @@ use objc2_metal::{
     MTL4InstanceAccelerationStructureDescriptor, MTL4LibraryFunctionDescriptor,
     MTL4PrimitiveAccelerationStructureDescriptor, MTLAccelerationStructure,
     MTLAccelerationStructureDescriptor, MTLAccelerationStructureInstanceDescriptorType,
-    MTLAccelerationStructureUsage, MTLAttributeFormat, MTLBuffer, MTLComputePipelineState,
-    MTLDevice, MTLIndexType, MTLResidencySet, MTLResource, MTLResourceOptions,
+    MTLAccelerationStructureUsage, MTLAttributeFormat, MTLComputePipelineState, MTLDevice,
+    MTLIndexType, MTLResidencySet,
 };
 
 use super::command::CommandList;
 use super::device::{Device, Shared, metal_error};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
-use super::{Obj, lock};
+use super::{GpuWord, Obj, lock};
 use crate::rtas::{PtlasArgs, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes};
 use crate::{Error, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, Stages};
 
@@ -69,7 +69,7 @@ struct RemainingBuilds(Vec<Build>);
 unsafe impl Send for RemainingBuilds {}
 
 const SOURCE: &str = include_str!("cluster.msl");
-const HEADER: u64 = 64;
+pub(super) const HEADER: u64 = 64;
 /// Bytes of a triangle's data: cluster ID, geometry index and flags, triangle in the
 /// cluster, and its three corners, which hits fetch since Metal cannot.
 const DATA_BYTES: u64 = 48;
@@ -80,7 +80,7 @@ const PTLAS_ALIGN: u64 = 256;
 const PTLAS_HEADER: u64 = 256;
 /// Bytes of a stored PTLAS write and of a Metal indirect instance descriptor.
 const WRITE_BYTES: u64 = 104;
-const INSTANCE_BYTES: u64 = 72;
+pub(super) const INSTANCE_BYTES: u64 = 72;
 /// Threads per group of every kernel here.
 const GROUP: u32 = 64;
 
@@ -103,6 +103,8 @@ pub(super) enum Kind {
     BlasInstanced = 3,
     BlasFlat = 4,
     Ptlas = 5,
+    /// A classic TLAS's header (`accel.rs`).
+    Tlas = 6,
 }
 
 /// What the CPU knows of an object at an address.
@@ -111,8 +113,6 @@ pub(super) struct Object {
     kind: Kind,
     tris: u32,
     verts: u32,
-    /// Every triangle opaque, so its geometry is.
-    opaque: bool,
     /// A CLAS's triangles in runs, as `pack` sorts them.
     runs: Vec<Run>,
     raw: Option<Obj<Structure>>,
@@ -243,10 +243,7 @@ impl Kernels {
     }
 
     fn new(shared: &Shared) -> Result<Kernels, Error> {
-        let source = format!(
-            "#define ORR_HIT_PREFIX {}\n{SOURCE}",
-            orr_shaders::abi::METAL_HIT_PREFIX
-        );
+        let source = format!("{}{SOURCE}", orr_shaders::abi::metal_defines());
         let library = shared
             .device
             .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
@@ -273,27 +270,18 @@ impl Kernels {
 
 /// The debug PTLAS check's count of rejected builds, which the GPU adds to.
 pub(super) struct PtlasCheck {
-    failures: Obj<super::Buffer>,
+    failures: GpuWord,
     reported: std::sync::atomic::AtomicU32,
 }
 
 impl PtlasCheck {
     fn get(shared: &Shared) -> &PtlasCheck {
         shared.ptlas_check.get_or_init(|| {
-            let options = MTLResourceOptions::StorageModeShared
-                | MTLResourceOptions::HazardTrackingModeUntracked;
-            let failures = shared
-                .device
-                .newBufferWithLength_options(4, options)
+            let failures = GpuWord::new(&shared.device, "orr PTLAS check failures")
                 .expect("the PTLAS check's failure count");
-            failures.setLabel(Some(&NSString::from_str("orr PTLAS check failures")));
-            // SAFETY: shared storage is mapped and zeroed; nothing else uses it yet.
-            unsafe { failures.contents().cast::<u32>().as_ptr().write(0) };
-            let mut r = lock(&shared.residency);
-            r.set.addAllocation(ProtocolObject::from_ref(&*failures));
-            r.dirty = true;
+            failures.make_resident(shared);
             PtlasCheck {
-                failures: Obj(failures),
+                failures,
                 reported: Default::default(),
             }
         })
@@ -301,14 +289,8 @@ impl PtlasCheck {
 
     /// Rejected builds among completed work; logs the ones not reported before.
     pub(super) fn failures(&self) -> u32 {
-        // SAFETY: the word stays mapped while the buffer lives; the GPU only adds to it.
-        let n = unsafe {
-            self.failures
-                .contents()
-                .cast::<u32>()
-                .as_ptr()
-                .read_volatile()
-        };
+        // The GPU only adds to the count.
+        let n = self.failures.read();
         let before = self.reported.swap(n, Ordering::Relaxed);
         if n > before {
             log::error!(
@@ -462,7 +444,7 @@ fn ptlas_descriptor(
 }
 
 /// A header: kind, size, resource ID, then `extra` words.
-fn header(kind: Kind, size: u64, id: u64, extra: &[u32]) -> [u32; 16] {
+pub(super) fn header(kind: Kind, size: u64, id: u64, extra: &[u32]) -> [u32; 16] {
     let mut h = [0u32; 16];
     h[0] = kind as u32;
     h[1] = size as u32;
@@ -780,8 +762,8 @@ impl CommandList<'_> {
         let shared = Arc::clone(&self.queue.shared);
         let clas = d.op != RtasOp::BuildTemplates;
         let structures = clas && !d.flags.contains(RtasFlags::FLAT_ONLY);
-        // Triangles, vertices and opacity of each record.
-        let shapes: Vec<(u32, u32, bool)> = Vec::from_fn(count, |i| {
+        // Triangles and vertices of each record.
+        let shapes: Vec<(u32, u32)> = Vec::from_fn(count, |i| {
             let r = rb.record(i);
             if d.op == RtasOp::InstantiateTemplates {
                 let template = word64(r, 2);
@@ -789,33 +771,27 @@ impl CommandList<'_> {
                 let t = objects.by_start.get(&template).unwrap_or_else(|| {
                     panic!("instantiating {template:#x}, which holds no template")
                 });
-                (t.tris, t.verts, t.opaque)
+                (t.tris, t.verts)
             } else {
                 let bits = word(r, 2);
-                let base = word(r, 3);
-                let flags = word64(r, 10);
-                (
-                    bits & 0x1ff,
-                    (bits >> 9) & 0x1ff,
-                    base >> 31 != 0 && flags == 0,
-                )
+                (bits & 0x1ff, (bits >> 9) & 0x1ff)
             }
         });
         let sizes: Vec<u64> = shapes
             .iter()
-            .map(|&(t, v, _)| object_bytes(clas, t, v))
+            .map(|&(t, v)| object_bytes(clas, t, v))
             .collect();
         if d.mode == RtasMode::GetSizes {
             self.write_results(io, &[], &sizes);
             return;
         }
         let addresses = Self::destinations(d, io, rb, &sizes);
-        let total: u64 = shapes.iter().map(|&(t, _, _)| 4 * u64::from(t)).sum();
+        let total: u64 = shapes.iter().map(|&(t, _)| 4 * u64::from(t)).sum();
         let keys = clas
             .then(|| self.scratch_memory(MemoryKind::Readback, total, "cluster triangle words"));
         let mut key_at = keys.as_ref().map_or(0, |k| k.gpu().address().0);
         let mut jobs = Vec::with_capacity(count);
-        for (i, (&(tris, verts, opaque), &at)) in shapes.iter().zip(&addresses).enumerate() {
+        for (i, (&(tris, verts), &at)) in shapes.iter().zip(&addresses).enumerate() {
             shared.place(
                 at,
                 Object {
@@ -823,14 +799,12 @@ impl CommandList<'_> {
                     kind: if clas { Kind::Clas } else { Kind::Template },
                     tris,
                     verts,
-                    opaque,
                     runs: Vec::new(),
                     raw: None,
                 },
             );
             jobs.push(PackJob {
                 dst: at,
-                id: 0,
                 record: io.args.0 + i as u64 * u64::from(args_stride(d.op)),
                 keys: key_at,
                 kind: match d.op {
@@ -859,7 +833,7 @@ impl CommandList<'_> {
     fn place_runs(
         &mut self,
         keys: &Allocation<u8>,
-        shapes: &[(u32, u32, bool)],
+        shapes: &[(u32, u32)],
         addresses: &[u64],
         structures: bool,
     ) {
@@ -868,13 +842,11 @@ impl CommandList<'_> {
         let mut first = 0;
         let mut builds = Vec::new();
         let mut ids = Vec::new();
-        for (&(tris, verts, _), &at) in shapes.iter().zip(addresses) {
+        let mut placed = Vec::with_capacity(shapes.len());
+        for (&(tris, verts), &at) in shapes.iter().zip(addresses) {
             let runs = runs(&words[first..first + tris as usize]);
             first += tris as usize;
-            let mut object = lock(&shared.objects)
-                .by_start
-                .remove(&at)
-                .unwrap_or_else(|| panic!("the CLAS at {at:#x} is gone before its build"));
+            let mut raw = None;
             if structures {
                 let vertices = at + HEADER;
                 let indices = vertices + 12 * u64::from(verts);
@@ -910,10 +882,27 @@ impl CommandList<'_> {
                 let (s, scratch) = shared.structure(&desc);
                 ids.push((at, id_bits(s.gpuResourceID())));
                 builds.push((s.clone(), desc, scratch));
-                object.raw = Some(s);
+                raw = Some(s);
             }
-            object.runs = runs;
-            shared.place(at, object);
+            placed.push((at, runs, raw));
+        }
+        {
+            let mut r = lock(&shared.residency);
+            for raw in placed.iter().filter_map(|(.., raw)| raw.as_ref()) {
+                r.set.addAllocation(ProtocolObject::from_ref(&**raw));
+                r.dirty = true;
+            }
+        }
+        {
+            let mut objects = lock(&shared.objects);
+            for (at, runs, raw) in placed {
+                let object = objects
+                    .by_start
+                    .get_mut(&at)
+                    .unwrap_or_else(|| panic!("the CLAS at {at:#x} is gone before its build"));
+                object.runs = runs;
+                object.raw = raw;
+            }
         }
         if ids.is_empty() {
             return;
@@ -1030,7 +1019,6 @@ impl CommandList<'_> {
                     kind: Kind::BlasInstanced,
                     tris: 0,
                     verts: 0,
-                    opaque: false,
                     runs: Vec::new(),
                     raw: Some(s),
                 },
@@ -1048,7 +1036,6 @@ impl CommandList<'_> {
     /// Flat BLAS over the triangles of each list of CLAS addresses.
     fn build_flat(&mut self, clas: &[Vec<u64>], addresses: &[u64]) {
         let shared = Arc::clone(&self.queue.shared);
-        // Each BLAS's opaque and other triangles, gathered unindexed.
         // Each BLAS's CLAS runs by (geometry index, opacity), each gathered unindexed into one
         // geometry.
         type Groups = BTreeMap<(u32, bool), Vec<(u64, Run)>>;
@@ -1130,7 +1117,6 @@ impl CommandList<'_> {
                     kind,
                     tris: 0,
                     verts: 0,
-                    opaque: false,
                     runs: Vec::new(),
                     raw: Some(raw),
                 },
@@ -1251,7 +1237,6 @@ impl CommandList<'_> {
                         kind: Kind::Ptlas,
                         tris: 0,
                         verts: 0,
-                        opaque: false,
                         runs: Vec::new(),
                         raw: Some(raw.clone()),
                     },
@@ -1282,7 +1267,7 @@ impl CommandList<'_> {
             let args = PtlasCheckArgs {
                 commands: io.args.0,
                 count: io.count.address().0,
-                failures: check.failures.gpuAddress(),
+                failures: check.failures.address(),
                 max_ops: l.max_ops,
                 pad: 0,
             };
@@ -1355,7 +1340,6 @@ impl CommandList<'_> {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PackJob {
     dst: u64,
-    id: u64,
     record: u64,
     keys: u64,
     kind: u32,

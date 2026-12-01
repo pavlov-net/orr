@@ -26,6 +26,7 @@ use objc2_metal::{
     MTLAttributeFormat, MTLComputePipelineState, MTLDevice, MTLHeap, MTLIndexType, MTLResource,
 };
 
+use super::cluster::{self, HEADER, INSTANCE_BYTES, Kind};
 use super::command::CommandList;
 use super::device::{Device, Shared, metal_error};
 use super::memory::{Allocation, malloc};
@@ -34,9 +35,6 @@ use crate::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error, GpuAddress,
     GpuPtr, Hazards, MemoryKind, MicromapDesc, RtasFlags, RtasSizes, Stages, Tlas,
 };
-
-/// Bytes of Metal's `MTLIndirectAccelerationStructureInstanceDescriptor`.
-const METAL_INSTANCE_BYTES: u64 = 72;
 
 /// Rewrites [`ClassicInstance`] records into Metal's indirect instance descriptors. The flag
 /// bits mean the same in both: culling off, counter-clockwise front, opaque, non-opaque.
@@ -87,12 +85,6 @@ kernel void classic_data(constant DataArgs& a [[buffer(0)]], uint t [[thread_pos
 
 /// Bytes of a triangle's primitive data, as `cluster.rs` lays it out.
 const TRIANGLE_DATA_BYTES: u64 = 48;
-
-/// Bytes of a classic TLAS's header: the words `cluster.rs`'s headers start with (kind, size,
-/// resource ID), then at byte 48 the address of its instance descriptors and at 56 their stride.
-const TLAS_HEADER: u64 = 64;
-/// A classic TLAS's kind in its header's word 0, past `cluster.rs`'s kinds.
-const TLAS_KIND: u32 = 6;
 
 /// The arguments of `classic_data`.
 #[repr(C)]
@@ -244,7 +236,7 @@ impl Device {
                 let header = malloc::<u8>(
                     &self.shared,
                     MemoryKind::DeviceLocal,
-                    TLAS_HEADER,
+                    HEADER,
                     "tlas header",
                     false,
                 )?;
@@ -360,7 +352,7 @@ impl CommandList<'_> {
         let shared = Arc::clone(&self.queue.shared);
         let TlasMemory { header, instances } =
             tlas.tlas.as_ref().expect("an instance build of a TLAS");
-        let bytes = METAL_INSTANCE_BYTES * u64::from(capacity.max(1));
+        let bytes = INSTANCE_BYTES * u64::from(capacity.max(1));
         let address = {
             let mut kept = lock(instances);
             // A larger build replaces the memory; what traced the old descriptors keeps them
@@ -378,23 +370,17 @@ impl CommandList<'_> {
             }
             kept.as_ref().unwrap().gpu().address().0
         };
-        let mut words = [0u32; (TLAS_HEADER / 4) as usize];
-        words[0] = TLAS_KIND;
-        words[1] = TLAS_HEADER as u32;
-        words[2] = tlas.id as u32;
-        words[3] = (tlas.id >> 32) as u32;
+        // `cluster.rs`'s header words, then at byte 48 the address of the instance descriptors
+        // and at 56 their stride.
+        let mut words = cluster::header(Kind::Tlas, HEADER, tlas.id, &[]);
         words[12] = address as u32;
         words[13] = (address >> 32) as u32;
-        words[14] = METAL_INSTANCE_BYTES as u32;
+        words[14] = INSTANCE_BYTES as u32;
         let src = self.inline_bytes(bytemuck::cast_slice(&words));
         self.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
         // SAFETY: the header is the TLAS's own; the words are in the list's inline memory.
         unsafe {
-            self.copy(
-                header.gpu(),
-                GpuPtr::from_address(GpuAddress(src)),
-                TLAS_HEADER,
-            );
+            self.copy(header.gpu(), GpuPtr::from_address(GpuAddress(src)), HEADER);
         }
         let state = shared
             .instance_convert()
@@ -477,10 +463,7 @@ impl Shared {
         if let Some((_, s)) = lock(states).iter().find(|(n, _)| *n == name) {
             return Ok(s.clone());
         }
-        let source = format!(
-            "#define ORR_HIT_PREFIX {}\n{INSTANCE_CONVERT}",
-            orr_shaders::abi::METAL_HIT_PREFIX
-        );
+        let source = format!("{}{INSTANCE_CONVERT}", orr_shaders::abi::metal_defines());
         let library = self
             .device
             .newLibraryWithSource_options_error(&NSString::from_str(&source), None)
@@ -564,9 +547,9 @@ fn descriptor(
             unsafe {
                 t.setInstanceDescriptorBuffer(range(
                     instances.unwrap_or(0),
-                    METAL_INSTANCE_BYTES * u64::from(capacity),
+                    INSTANCE_BYTES * u64::from(capacity),
                 ));
-                t.setInstanceDescriptorStride(METAL_INSTANCE_BYTES as usize);
+                t.setInstanceDescriptorStride(INSTANCE_BYTES as usize);
                 t.setInstanceCount(capacity as usize);
             }
             t.setInstanceDescriptorType(MTLAccelerationStructureInstanceDescriptorType::Indirect);

@@ -1618,11 +1618,7 @@ pub(super) fn metal_issues(
         } else {
             msl
         };
-        let msl = format!(
-            "#define ORR_INTERSECTION_TAGS {}\n#define ORR_HIT_PREFIX {}\n{msl}",
-            crate::abi::METAL_INTERSECTION_TAGS,
-            crate::abi::METAL_HIT_PREFIX
-        );
+        let msl = format!("{}{msl}", crate::abi::metal_defines());
         write(&spv.with_extension(extension), msl.as_bytes())?;
         issues.extend(metal::msl_issues(&msl));
         declared.extend(metal::entry_names(&msl));

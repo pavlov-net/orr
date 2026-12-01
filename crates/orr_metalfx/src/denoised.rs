@@ -1,7 +1,6 @@
 //! Denoising and upscaling of path-traced radiance: `MTL4FXTemporalDenoisedScaler` on orr
 //! textures.
 
-use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLPixelFormat, MTLTexture};
@@ -12,7 +11,9 @@ use objc2_metal_fx::{
 use orr_gpu::interop::{defer_after_submitted, raw_device, texture_handle};
 use orr_gpu::{CommandList, Device, Texture};
 
-use crate::{Error, Float4x4, Input, Keep, ScaleRange, check_usage, encode_after_list, support};
+use crate::{
+    Error, Float4x4, Input, Keep, ScaleRange, check_usage, encode_after_list, held, support,
+};
 
 /// Ray reconstruction's inputs at render resolution and its output at output resolution, with
 /// orr's conventions.
@@ -156,7 +157,6 @@ impl DenoisedScaler {
         check_usage(Input::Motion, raw(inputs.motion), need[2])?;
         check_usage(Input::Output, raw(inputs.output), need[3])?;
         let effect = Keep(s.clone());
-        let held = |t: &Texture| Keep(raw(t).retain());
         let (color, depth) = (held(inputs.color), held(inputs.depth));
         let (motion, output) = (held(inputs.motion), held(inputs.output));
         let (diffuse, specular) = (held(inputs.diffuse_albedo), held(inputs.specular_albedo));

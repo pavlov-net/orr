@@ -106,17 +106,6 @@ pub(super) enum Record {
     Binary(Obj<MTL4BinaryFunctionDescriptor>),
 }
 
-/// What [`PipelineCache::get`] is asked for: the pipeline of `key`, refused with `cached_only`
-/// when neither this session nor the archive holds it. A `part` of a pipeline, as a ray tracing
-/// pipeline's binary functions and launch kernels are, isn't counted: the caller counts the
-/// pipeline once with [`PipelineCache::count`], from whether each part was a hit.
-#[derive(Clone, Copy)]
-struct Ask {
-    key: blake3::Hash,
-    cached_only: bool,
-    part: bool,
-}
-
 /// A record and its cache key; `held` while the serializer holds what it describes, which a
 /// save then writes.
 struct Entry {
@@ -315,29 +304,24 @@ impl PipelineCache {
         CompileGuard { cache: self, key }
     }
 
-    /// The pipeline `ask` names: this session's, else compiled, with the archive to look its
-    /// binary up in when the archive holds it (a hit). `from_archive` asks the archive alone;
-    /// `compile` compiles with the given options. `record` describes it for later saves. The
-    /// second value says whether it was a hit.
+    /// The pipeline of `key`: this session's, else compiled, with the archive to look its
+    /// binary up in when the archive holds it (a hit), refused with `cached_only` when neither
+    /// holds it. `from_archive` asks the archive alone; `compile` compiles with the given
+    /// options. `record` describes it for later saves. The second value says whether it was a
+    /// hit, which the caller counts ([`PipelineCache::count`]) once it holds the whole pipeline:
+    /// a ray tracing pipeline is one entry over its binary functions and launch kernels.
     fn get<T: Message>(
         &self,
-        ask: Ask,
+        key: blake3::Hash,
+        cached_only: bool,
         record: impl FnOnce() -> Record,
         session: &Mutex<HashMap<blake3::Hash, Obj<T>>>,
         from_archive: impl FnOnce(&Archive) -> Option<Retained<T>>,
         compile: impl FnOnce(Option<&MTL4CompilerTaskOptions>) -> Result<Retained<T>, Error>,
     ) -> Result<(Obj<T>, bool), Error> {
-        let Ask {
-            key,
-            cached_only,
-            part,
-        } = ask;
         let counted = self.path.is_some();
         let _guard = self.begin_compile(key);
         if let Some(p) = lock(session).get(&key) {
-            if !part {
-                self.count(true);
-            }
             return Ok((p.clone(), true));
         }
         let _saving = self
@@ -366,17 +350,12 @@ impl PipelineCache {
             None if cached_only => return Err(Error::CompileRequired),
             None => (compile(None)?, true),
         };
-        // Counted once the serializer holds the pipeline, so a save that sees the count
-        // writes it.
         if counted {
             lock(&self.records).push(Entry {
                 key,
                 record: record(),
                 held,
             });
-        }
-        if !part {
-            self.count(hit);
         }
         let raw = Obj(raw);
         lock(session).insert(key, raw.clone());
@@ -415,13 +394,9 @@ impl Shared {
     ) -> Result<Obj<ComputeState>, Error> {
         let c = &self.pipeline_cache;
         let record = || Record::Compute(Obj(desc.clone()));
-        let ask = Ask {
-            key,
-            cached_only,
-            part: false,
-        };
-        c.get(ask, record, &c.computes, from_archive, compile)
-            .map(|(p, _)| p)
+        let (p, hit) = c.get(key, cached_only, record, &c.computes, from_archive, compile)?;
+        c.count(hit);
+        Ok(p)
     }
 
     /// The compute pipeline of `key`, which links binary functions as `linking` says, through
@@ -437,13 +412,9 @@ impl Shared {
     ) -> Result<(Obj<ComputeState>, bool), Error> {
         let c = &self.pipeline_cache;
         let record = || Record::Linked(Obj(desc.clone()), Obj(linking.clone()));
-        let ask = Ask {
+        c.get(
             key,
             cached_only,
-            part: true,
-        };
-        c.get(
-            ask,
             record,
             &c.computes,
             |archive| {
@@ -477,13 +448,9 @@ impl Shared {
     ) -> Result<(Obj<BinaryFunction>, bool), Error> {
         let c = &self.pipeline_cache;
         let record = || Record::Binary(Obj(desc.clone()));
-        let ask = Ask {
+        c.get(
             key,
             cached_only,
-            part: true,
-        };
-        c.get(
-            ask,
             record,
             &c.binaries,
             |archive| archive.newBinaryFunctionWithDescriptor_error(desc).ok(),
@@ -506,18 +473,14 @@ impl Shared {
     ) -> Result<Obj<RenderState>, Error> {
         let c = &self.pipeline_cache;
         let record = || Record::Render(Obj(desc));
-        let ask = Ask {
-            key,
-            cached_only,
-            part: false,
-        };
-        c.get(ask, record, &c.renders, from_archive, compile)
-            .map(|(p, _)| p)
+        let (p, hit) = c.get(key, cached_only, record, &c.renders, from_archive, compile)?;
+        c.count(hit);
+        Ok(p)
     }
 }
 
 /// `e` with `name` before its message.
-fn named(mut e: Error, name: &str) -> Error {
+pub(super) fn named(mut e: Error, name: &str) -> Error {
     if let Error::Metal { message, .. } = &mut e {
         *message = format!("{name}: {message}");
     }

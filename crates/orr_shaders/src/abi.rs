@@ -121,6 +121,14 @@ pub const METAL_INTERSECTION_TAGS: &str = "metal::raytracing::triangle_data, met
 /// `ORR_HIT_PREFIX` atop the MSL it writes.
 pub const METAL_HIT_PREFIX: u32 = 16;
 
+/// The lines that define `ORR_INTERSECTION_TAGS` ([`METAL_INTERSECTION_TAGS`]) and
+/// `ORR_HIT_PREFIX` ([`METAL_HIT_PREFIX`]) atop MSL.
+pub fn metal_defines() -> String {
+    format!(
+        "#define ORR_INTERSECTION_TAGS {METAL_INTERSECTION_TAGS}\n#define ORR_HIT_PREFIX {METAL_HIT_PREFIX}\n"
+    )
+}
+
 /// The triangle intersection function the Metal stage program of a module with an any-hit
 /// defines, which a hit table's prefix records name: it finds the hit's record from its instance's
 /// contribution, its geometry index and the ray type, and runs that record's any-hit through the

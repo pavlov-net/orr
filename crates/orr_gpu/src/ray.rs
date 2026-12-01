@@ -4,7 +4,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::{Caps, GpuAddress, ShaderStage};
+use crate::{Caps, Error, GpuAddress, Limits, ShaderStage, Stage};
 
 bitflags::bitflags! {
     /// What a [`RayPipelineDesc`]'s traces may meet, and what its binding table never holds.
@@ -257,11 +257,116 @@ pub struct RayPipelineDesc<'a> {
     pub threads: CompileThreads<'a>,
 }
 
+/// What [`RayPipelineDesc::check`] finds of a valid description.
+pub(crate) struct CheckedRayPipeline {
+    /// The size of the root the stages hold inline; 0 when none declares one.
+    pub(crate) inline_root_bytes: u32,
+    /// Each hit group's most record data any of its stages reads.
+    pub(crate) hit_records: Vec<u32>,
+}
+
+impl RayPipelineDesc<'_> {
+    /// What every backend checks of the description against `limits`: a raygen, the recursion,
+    /// every stage a ray tracing entry of one root size, and every record's and hit group
+    /// member's stage of its kind with the record data it reads. Backends check their flags.
+    pub(crate) fn check(&self, limits: &Limits, name: &str) -> Result<CheckedRayPipeline, Error> {
+        let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
+        if self.raygens.is_empty() {
+            return Err(invalid("no raygen".into()));
+        }
+        if self.max_recursion > limits.max_ray_recursion {
+            return Err(invalid(format!(
+                "recursion {} is over the device's {}",
+                self.max_recursion, limits.max_ray_recursion
+            )));
+        }
+        if let Some(s) = self.stages.iter().find(|s| !s.entry.stage.ray_tracing()) {
+            return Err(invalid(format!(
+                "{:?} is a {:?} entry",
+                s.entry.name, s.entry.stage
+            )));
+        }
+        let mut root = 0;
+        for bytes in self.stages.iter().map(|s| s.inline_root_bytes) {
+            if bytes == 0 {
+                continue;
+            }
+            if root != 0 && root != bytes {
+                return Err(invalid(format!(
+                    "stages hold roots of {root} and {bytes} bytes; every stage declares one root"
+                )));
+            }
+            root = bytes;
+        }
+        let record = |r: &ShaderRecord<'_>, want: Stage| {
+            let s = self.stage(r.stage, want, name)?;
+            if r.data.len() < s.entry.record_bytes as usize {
+                return Err(invalid(format!(
+                    "{:?} reads {} bytes of record data; {} given",
+                    s.entry.name,
+                    s.entry.record_bytes,
+                    r.data.len()
+                )));
+            }
+            Ok(())
+        };
+        for r in self.raygens {
+            record(r, Stage::RayGen)?;
+        }
+        for r in self.misses {
+            record(r, Stage::Miss)?;
+        }
+        for r in self.callables.iter().flatten() {
+            record(r, Stage::Callable)?;
+        }
+        let mut hit_records = Vec::with_capacity(self.hit_groups.len());
+        for g in self.hit_groups {
+            let mut bytes = 0;
+            for (index, want) in [
+                (g.closest_hit, Stage::ClosestHit),
+                (g.any_hit, Stage::AnyHit),
+                (g.intersection, Stage::Intersection),
+            ] {
+                if let Some(i) = index {
+                    bytes = bytes.max(self.stage(i, want, name)?.entry.record_bytes);
+                }
+            }
+            hit_records.push(bytes);
+        }
+        Ok(CheckedRayPipeline {
+            inline_root_bytes: root,
+            hit_records,
+        })
+    }
+
+    /// Stage `index`, which must be a `want` entry.
+    pub(crate) fn stage(
+        &self,
+        index: u32,
+        want: Stage,
+        name: &str,
+    ) -> Result<&ShaderStage<'_>, Error> {
+        let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
+        let s = self.stages.get(index as usize).ok_or_else(|| {
+            invalid(format!(
+                "stage {index} is past the {} stages",
+                self.stages.len()
+            ))
+        })?;
+        if s.entry.stage != want {
+            return Err(invalid(format!(
+                "stage {index} ({:?}) is a {:?} entry, not {want:?}",
+                s.entry.name, s.entry.stage
+            )));
+        }
+        Ok(s)
+    }
+}
+
 /// The hit region of a binding table: `count` records `stride` bytes apart from `address`,
 /// each a hit group's handle ([`crate::RayPipeline::hit_handle`]) followed by its record data,
-/// after the pipeline's [`crate::RayPipeline::hit_prefix_records`] records of
-/// [`crate::RayPipeline::hit_prefix_handle`] just before `address`
-/// ([`crate::RayPipeline::write_hit_prefix`]), which the backend's traces read.
+/// after the pipeline's [`crate::RayPipeline::hit_prefix_records`] records just before
+/// `address` ([`crate::RayPipeline::write_hit_prefix`]), which the backend's traces read.
 /// A trace's hit record is `instance contribution + geometry index * ray_types + ray_type`.
 /// `address` is a multiple of `Limits::ray_table_align`, `stride` of
 /// `Limits::ray_handle_align`, at most `Limits::max_ray_record_stride` and at least the
