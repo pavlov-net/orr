@@ -5,3 +5,13 @@
 # name = "quick"
 # tag = "render-YYYY.MM.DD"
 # sha256 = "..."
+
+[[playlist]]
+name = "quick"
+tag = "render-2026.12.01"
+sha256 = "345aef4d1b68e72cb4e0adb599a738d18223e7865610452456a11eb24701b90c"
+
+[[playlist]]
+name = "complete"
+tag = "render-2026.12.01"
+sha256 = "b7340d1b59996192369a04d12b1a3aadc7e6f840420a5c654024c1a23f01f060"
