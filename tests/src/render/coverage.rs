@@ -36,23 +36,31 @@ const NO_EMITTER: &str = "scenes light by UsdLux lights alone";
 const SHADOWED: &str = "no scene turns a light's shadows off";
 /// The scenes with a rect light.
 const RECT: &[&str] = &[
+    "calibration/rect",
     "glass/windows",
     "lights/rect",
     "materials/coat",
     "materials/film",
     "materials/fuzz",
     "materials/specular",
+    "temporal/cut_and_reset",
+    "temporal/light_step",
     "transport/cornell",
 ];
 /// The scenes with a distant light.
 const SUN: &[&str] = &[
+    "calibration/dome",
+    "calibration/sun",
     "geometry/alpha",
     "glass/interiors",
     "glass/nested",
     "glass/thin_wall",
     "glass/window_texture",
     "lights/distant",
+    "materials/color_chart",
     "materials/thin_walled",
+    "temporal/moving_shadow",
+    "temporal/occluder_reveal",
 ];
 /// The light scenes, whose black sphere has no base.
 const LIGHTS: &[&str] = &[
@@ -111,9 +119,10 @@ pub fn table() -> Vec<(String, Cover)> {
             focus_tint: Uncovered(UNSHAPED),
         }),
         fields!(EnvironmentSource {
-            texture: Uncovered("domes are untextured"),
-            rotation: Uncovered("an untextured dome looks the same turned"),
+            texture: By(&["calibration/dome"]),
+            rotation: Uncovered("no scene turns a dome"),
             color: By(&[
+                "calibration/dome",
                 "furnace/lobes",
                 "geometry/alpha",
                 "glass/interiors",
@@ -140,6 +149,9 @@ pub fn table() -> Vec<(String, Cover)> {
         }),
         fields!(Material {
             base_color: By(&[
+                "calibration/dome",
+                "calibration/rect",
+                "calibration/sun",
                 "furnace/lobes",
                 "geometry/alpha",
                 "glass/interiors",
@@ -147,10 +159,15 @@ pub fn table() -> Vec<(String, Cover)> {
                 "glass/window_texture",
                 "glass/windows",
                 "materials/coat",
+                "materials/color_chart",
                 "materials/film",
                 "materials/fuzz",
                 "materials/specular",
                 "materials/thin_walled",
+                "temporal/cut_and_reset",
+                "temporal/light_step",
+                "temporal/moving_shadow",
+                "temporal/occluder_reveal",
                 "transport/cornell",
             ]),
             base_weight: By(LIGHTS),
@@ -162,6 +179,9 @@ pub fn table() -> Vec<(String, Cover)> {
                 "materials/specular",
             ]),
             specular_weight: By(&[
+                "calibration/dome",
+                "calibration/rect",
+                "calibration/sun",
                 "furnace/lobes",
                 "geometry/alpha",
                 "glass/interiors",
@@ -175,10 +195,15 @@ pub fn table() -> Vec<(String, Cover)> {
                 "lights/rect",
                 "lights/sphere",
                 "materials/coat",
+                "materials/color_chart",
                 "materials/film",
                 "materials/fuzz",
                 "materials/specular",
                 "materials/thin_walled",
+                "temporal/cut_and_reset",
+                "temporal/light_step",
+                "temporal/moving_shadow",
+                "temporal/occluder_reveal",
             ]),
             emission_color: Uncovered(NO_EMITTER),
             emission_luminance: Uncovered(NO_EMITTER),
@@ -211,6 +236,7 @@ pub fn table() -> Vec<(String, Cover)> {
                 "materials/fuzz",
                 "materials/specular",
                 "materials/thin_walled",
+                "temporal/occluder_reveal",
             ]),
             specular_ior: By(&[
                 "glass/interiors",
@@ -256,7 +282,7 @@ pub fn table() -> Vec<(String, Cover)> {
             displacement_min: Uncovered(NO_SCENE),
             displacement_max: Uncovered(NO_SCENE),
             displacement_tangent: Uncovered(NO_SCENE),
-            alpha_mode: By(&["geometry/alpha"]),
+            alpha_mode: By(&["geometry/alpha", "glass/windows"]),
             double_sided: By(&[
                 "geometry/alpha",
                 "glass/thin_wall",
