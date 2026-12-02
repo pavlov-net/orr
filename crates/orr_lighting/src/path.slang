@@ -218,6 +218,14 @@ public struct PathRoot
     public FroxelRoot* froxel;
     // The launch's slots and records.
     public LaunchHeader* launch;
+    // The G-buffer's width, 2^`width_shift` / width rounded up, and 30 plus the width's bit
+    // length: with them a multiply and a shift divide an index below 2^30 by the width
+    // (`item_pixel`), as a divide by a value known only at run time is a long instruction
+    // sequence on GPUs (Granlund and Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
+    public uint width;
+    public uint width_multiplier;
+    public uint width_shift;
+    public uint _pad;
 }
 
 // A pixel's front layer over the G-buffer: the top 24 bits of the reverse-Z device depth, so
