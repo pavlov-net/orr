@@ -23,6 +23,7 @@ use tests::render::gates::mean_over;
 use tests::render::image::Image;
 use tests::render::playlist::sha256_hex;
 use tests::render::scene::Scene;
+use tests::render::shot::RATE;
 use tests::render::single_frame;
 
 /// How long a run renders.
@@ -53,7 +54,7 @@ pub(crate) const COMPLETE: Budget = Budget {
     deadline: Duration::from_secs(1800),
 };
 
-/// The ray depth of reference mode, as orr_assets renders its references with.
+/// The ray depth of reference mode.
 const REFERENCE_DEPTH: u32 = 64;
 /// Consecutive frames with nothing loading before a mode counts as settled.
 const SETTLED_FRAMES: u32 = 8;
@@ -109,7 +110,7 @@ pub(crate) struct Stage {
     pub(crate) frames_in_flight: u32,
     /// Frames begun so far, which set each frame's time.
     clock: u64,
-    pub(crate) last: Option<TimelinePoint>,
+    last: Option<TimelinePoint>,
 }
 
 impl Stage {
@@ -123,16 +124,16 @@ impl Stage {
         }
     }
 
-    pub(crate) fn tick(&mut self) -> FrameTime {
+    fn tick(&mut self) -> FrameTime {
         self.clock += 1;
         FrameTime {
-            absolute: self.clock as f64 / 60.0,
-            delta: 1.0 / 60.0,
+            absolute: self.clock as f64 / RATE,
+            delta: (1.0 / RATE) as f32,
         }
     }
 
     /// Runs a frame that renders no view.
-    pub(crate) fn empty_frame(&mut self, scenes: &[SceneId]) -> Result<(), String> {
+    fn empty_frame(&mut self, scenes: &[SceneId]) -> Result<(), String> {
         let time = self.tick();
         let f = self
             .renderer
@@ -165,10 +166,29 @@ impl Stage {
         budget: Budget,
         cache: &Path,
     ) -> Result<Rendered, String> {
+        let (cook_seconds, inputs, (reference, real_time)) =
+            self.mounted(scene, cache, |stage, baseline, placed| {
+                stage.render_mounted(scene, budget, baseline, placed)
+            })?;
+        Ok(Rendered {
+            cook_seconds,
+            content: content(scene, &inputs),
+            reference,
+            real_time,
+        })
+    }
+
+    /// Cooks `scene` and mounts it, then runs `body` on it with the residency from before the
+    /// mount, and frees it whatever `body` gives; with the cook's seconds and the files it read.
+    pub(crate) fn mounted<T>(
+        &mut self,
+        scene: &Scene,
+        cache: &Path,
+        body: impl FnOnce(&mut Self, &ResidencyStats, &mut Placed) -> Result<T, String>,
+    ) -> Result<(f64, Vec<PathBuf>, T), String> {
         let started = Instant::now();
         let (pack, inputs) = cook(scene, cache)?;
         let cook_seconds = started.elapsed().as_secs_f64();
-        let content = content(scene, &inputs);
         let baseline = *self.renderer.residency();
         let mount = self.renderer.mount(PackSource::Memory(pack));
         let mut placed = Placed {
@@ -176,16 +196,11 @@ impl Stage {
             scene: None,
             partitions: Vec::new(),
         };
-        let result = self.render_mounted(scene, budget, &baseline, &mut placed);
+        let result = body(self, &baseline, &mut placed);
         let freed = self.free(placed);
-        let (reference, real_time) = result?;
+        let out = result?;
         freed?;
-        Ok(Rendered {
-            cook_seconds,
-            content,
-            reference,
-            real_time,
-        })
+        Ok((cook_seconds, inputs, out))
     }
 
     /// Reference mode's runs and real time's, or why it has none.
@@ -223,7 +238,6 @@ impl Stage {
             extent,
             output: output(0.0),
             cut: false,
-            reconstruction_reset: false,
             capture: false,
             shutter: Lens::default().shutter,
         };
@@ -362,7 +376,7 @@ impl Stage {
 
     /// `mode` settled, then two runs of it, each on a fresh view history after a reset of the
     /// scene's lighting history. A run's time is that of the frames in its mean.
-    pub(crate) fn run_mode(
+    fn run_mode(
         &mut self,
         view: &View<'_>,
         mode: Mode,
@@ -643,7 +657,7 @@ impl Stage {
     }
 
     /// Destroys the scene and unmounts its pack, then runs frames until their memory is freed.
-    pub(crate) fn free(&mut self, placed: Placed) -> Result<(), String> {
+    fn free(&mut self, placed: Placed) -> Result<(), String> {
         if let Some(s) = placed.scene {
             self.renderer.destroy_scene(s);
         }
@@ -676,7 +690,7 @@ pub(crate) struct FrameOut {
     pub(crate) id: u64,
     pub(crate) exact_paths: bool,
     pub(crate) reconstruction: bool,
-    pub(crate) mask: Option<u64>,
+    mask: Option<u64>,
 }
 
 /// The scene's view: its camera at the header's extent, and what a temporal shot sets per
@@ -688,8 +702,6 @@ pub(crate) struct View<'a> {
     pub(crate) output: ViewOutput,
     /// The frame starts the view anew: [`LitView::camera_cut`].
     pub(crate) cut: bool,
-    /// [`LitView::reconstruction_reset`].
-    pub(crate) reconstruction_reset: bool,
     /// The frame takes a scene-referred Rec.2020 screenshot.
     pub(crate) capture: bool,
     /// [`Lens::shutter`].
@@ -697,7 +709,7 @@ pub(crate) struct View<'a> {
 }
 
 impl View<'_> {
-    pub(crate) fn lit(&self, history: ViewHistoryId) -> LitView<'static> {
+    fn lit(&self, history: ViewHistoryId) -> LitView<'static> {
         LitView {
             scene: self.scene,
             history,
@@ -714,7 +726,6 @@ impl View<'_> {
                 ..Lens::default()
             },
             camera_cut: self.cut,
-            reconstruction_reset: self.reconstruction_reset,
             not_rendering_scene: false,
             screenshot: self
                 .capture
@@ -779,7 +790,7 @@ pub(crate) fn residency_failed(
 }
 
 /// The stage's camera, which must be its only one.
-fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
+pub(crate) fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
     let cameras: Vec<&CameraSource> = layout.partitions.iter().flat_map(|p| &p.cameras).collect();
     match cameras.as_slice() {
         [c] => Ok((*c).clone()),
@@ -806,8 +817,13 @@ pub(crate) fn check_aspect(camera: &CameraSource, extent: [u32; 2]) -> Result<()
 
 /// The EV100 that exposes `image`'s mean luminance as the meter's middle gray, so that real
 /// time's half floats keep their precision.
-pub(crate) fn exposure(image: &Image, extent: [u32; 2]) -> f32 {
-    let y = luminance(mean_over(image, [0, 0, extent[0], extent[1]])) as f32;
+fn exposure(image: &Image, extent: [u32; 2]) -> f32 {
+    ev100_of(luminance(mean_over(image, [0, 0, extent[0], extent[1]])))
+}
+
+/// The EV100 that exposes mean luminance `y` as the meter's middle gray; 0 for a black image.
+pub(crate) fn ev100_of(y: f64) -> f32 {
+    let y = y as f32;
     if y > 0.0 {
         ev100_from_luminance(y)
     } else {
@@ -827,7 +843,7 @@ pub(crate) fn output(ev100: f32) -> ViewOutput {
 /// Cooks the scene's stage to a pack in memory, with the files the cook read or looked for. A
 /// cook warning fails the scene, since the scene then renders something other than what its
 /// oracle did.
-pub(crate) fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String> {
+fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String> {
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,

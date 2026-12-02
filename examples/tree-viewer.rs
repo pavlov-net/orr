@@ -638,7 +638,6 @@ fn run(options: &Options) -> Option<Capture> {
             },
             lens: switches.lens(),
             camera_cut: false,
-            reconstruction_reset: false,
             not_rendering_scene: false,
             screenshot: (capture && final_frame)
                 .then_some(ScreenshotRequest::Display { include_ui: false }),

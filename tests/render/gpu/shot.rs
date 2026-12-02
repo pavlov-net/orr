@@ -4,26 +4,25 @@
 //!
 //! Every run renders frame `f` with the stage at time code `f` and the lights its events have
 //! scaled by then, and starts after a reset of the scene's lighting history on a fresh view
-//! history, so no run inherits another's. The real-time runs render their warm-up frames at
-//! frame 0's state first, as a scene's real-time runs do.
+//! history, so no run inherits another's. The real-time runs over the whole shot render their
+//! warm-up frames at frame 0's state first, as a scene's real-time runs do.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orr::orr_pack::layout::{CameraFrame, CameraSource};
 use orr::{
-    Light, LightId, PackSource, PartitionId, Reconstruction, Renderer, ResidencyStats, SceneWriter,
+    Light, LightId, PartitionId, Reconstruction, Renderer, ResidencyStats, SceneWriter,
     UpscaleMode, UpscaleQuality, ViewHistoryId,
 };
-use orr_color::luminance;
-use tests::render::image::Image;
 use tests::render::scene::Scene;
-use tests::render::shot::{Frozen, Shot, State, Trace, WINDOW};
+use tests::render::shot::{Frozen, RATE, Shot, State, Trace, WINDOW, luminances};
 
 use crate::scene::{
-    Budget, Mode, Placed, Stage, View, busy, check_aspect, cook, exposure, fail, lighting, output,
-    residency_failed,
+    Budget, Mode, Placed, Stage, View, busy, check_aspect, ev100_of, fail, lighting, only_camera,
+    output, residency_failed,
 };
 
 /// What ray reconstruction runs as in the shipping stack and the control arm.
@@ -33,7 +32,6 @@ const DRAIN: usize = 16;
 
 /// What rendering a shot gave.
 pub(crate) struct ShotRuns {
-    pub(crate) cook_seconds: f64,
     pub(crate) shipping: [Trace; 2],
     pub(crate) control: [Trace; 2],
     /// By event, two cold starts' runs over its first [`WINDOW`] frames.
@@ -42,47 +40,50 @@ pub(crate) struct ShotRuns {
     pub(crate) reference_means: Vec<f64>,
 }
 
-/// A light an event scales, as placed and as authored.
+/// A light an event scales, as placed and as authored, and the scale it stands at.
 struct Scaled {
     name: String,
     id: LightId,
     light: Light,
+    scale: f32,
 }
 
-/// The scene a shot renders, and what it has set.
+/// The scene a shot renders, what it has set, and what its frames are judged against.
 struct Placement<'a> {
     shot: &'a Shot,
     extent: [u32; 2],
     budget: Budget,
     baseline: ResidencyStats,
     scene: orr::SceneId,
-    partitions: Vec<PartitionId>,
+    partitions: &'a [PartitionId],
     /// The first camera, under `None`, and the ones events cut to.
     cameras: BTreeMap<Option<String>, CameraSource>,
     lights: Vec<Scaled>,
-    /// The scales the scene's lights stand at, and the time code its pages are at.
-    scales: BTreeMap<String, f32>,
+    /// The time code the scene's pages are at.
     time: Option<u32>,
+    /// The references of the shot's states, and per frame the one it is judged against.
+    refs: Vec<Frozen>,
+    of: Vec<usize>,
+    /// Real time is exposed by frame 0's reference through every event, as an application
+    /// with a fixed exposure would be.
+    ev100: f32,
+    rr: &'a Rr,
 }
 
 impl Placement<'_> {
     /// Sets the scene to `state`, writing only what differs from what it holds.
     fn apply(&mut self, w: &mut SceneWriter<'_>, state: &State) -> Result<(), String> {
-        for l in &self.lights {
+        for l in &mut self.lights {
             let scale = state.lights.get(&l.name).copied().unwrap_or(1.0);
-            if self.scales.get(&l.name).copied().unwrap_or(1.0) != scale {
+            if l.scale != scale {
                 w.set_light(l.id, &scaled(&l.light, scale))
                     .map_err(fail("scaling a light"))?;
+                l.scale = scale;
             }
         }
-        // The copies of one light share its name and scale; set it once they all have.
-        for l in &self.lights {
-            let scale = state.lights.get(&l.name).copied().unwrap_or(1.0);
-            self.scales.insert(l.name.clone(), scale);
-        }
         if self.time != Some(state.time) {
-            for &p in &self.partitions {
-                w.set_partition_time(p, f64::from(state.time) / 60.0)
+            for &p in self.partitions {
+                w.set_partition_time(p, f64::from(state.time) / RATE)
                     .map_err(fail("setting the time"))?;
             }
             self.time = Some(state.time);
@@ -92,6 +93,10 @@ impl Placement<'_> {
 
     fn camera(&self, state: &State) -> &CameraSource {
         &self.cameras[&state.camera]
+    }
+
+    fn reference(&self, f: u32) -> &Frozen {
+        &self.refs[self.of[f as usize]]
     }
 }
 
@@ -116,42 +121,30 @@ enum Arm {
 }
 
 impl Stage {
-    /// Renders `shot`, the header of `scene`, with `budget`, judged against `states`, the halves
-    /// of the render of each frame the shot lists.
+    /// Renders `shot`, the header of `scene`, with `budget` and `rr`, judged against `refs`, the
+    /// references of the frames the shot lists; with the cook's seconds.
     pub(crate) fn render_shot(
         &mut self,
-        scene: &Scene,
-        shot: &Shot,
-        states: &[[Image; 2]],
+        (scene, shot): (&Scene, &Shot),
+        refs: Vec<Frozen>,
         budget: Budget,
+        rr: &Rr,
         cache: &std::path::Path,
-    ) -> Result<ShotRuns, String> {
-        let started = std::time::Instant::now();
-        let (pack, _) = cook(scene, cache)?;
-        let cook_seconds = started.elapsed().as_secs_f64();
-        let baseline = *self.renderer.residency();
-        let mount = self.renderer.mount(PackSource::Memory(pack));
-        let mut placed = Placed {
-            mount,
-            scene: None,
-            partitions: Vec::new(),
-        };
-        let result = self.render_shot_mounted(scene, shot, states, budget, baseline, &mut placed);
-        let freed = self.free(placed);
-        let runs = result?;
-        freed?;
-        Ok(ShotRuns {
-            cook_seconds,
-            ..runs
-        })
+    ) -> Result<(f64, ShotRuns), String> {
+        let (cook_seconds, _, runs) = self.mounted(scene, cache, |stage, baseline, placed| {
+            stage.render_shot_mounted(scene, shot, refs, budget, rr, *baseline, placed)
+        })?;
+        Ok((cook_seconds, runs))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_shot_mounted(
         &mut self,
         scene: &Scene,
         shot: &Shot,
-        states: &[[Image; 2]],
+        refs: Vec<Frozen>,
         budget: Budget,
+        rr: &Rr,
         baseline: ResidencyStats,
         placed: &mut Placed,
     ) -> Result<ShotRuns, String> {
@@ -165,16 +158,11 @@ impl Stage {
                 .ok_or_else(|| format!("the stage has no camera {name}"))
         };
         let mut cameras = BTreeMap::new();
-        cameras.insert(
-            None,
-            match &shot.camera {
-                Some(name) => find(name)?,
-                None => match all.as_slice() {
-                    [c] => (*c).clone(),
-                    _ => return Err("a stage of several cameras needs the shot's camera".into()),
-                },
-            },
-        );
+        let first = match &shot.camera {
+            Some(name) => find(name)?,
+            None => only_camera(&layout)?,
+        };
+        cameras.insert(None, first);
         for name in shot.events.iter().filter_map(|e| e.camera.as_ref()) {
             cameras.insert(Some(name.clone()), find(name)?);
         }
@@ -204,6 +192,7 @@ impl Stage {
                             name: l.name.clone(),
                             id,
                             light: l.light,
+                            scale: 1.0,
                         });
                     }
                 }
@@ -213,110 +202,84 @@ impl Stage {
         if let Some(missing) = named.iter().find(|n| !lights.iter().any(|l| l.name == **n)) {
             return Err(format!("the stage has no light {missing}"));
         }
+        let of = shot.reference_of()?;
+        let ev100 = ev100_of(refs[of[0]].mean);
         let mut at = Placement {
             shot,
             extent,
             budget,
             baseline,
             scene: placed.scene.expect("placed"),
-            partitions: placed.partitions.clone(),
+            partitions: &placed.partitions,
             cameras,
             lights,
-            scales: BTreeMap::new(),
             time: None,
+            refs,
+            of,
+            ev100,
+            rr,
         };
-
-        let of = shot.reference_of()?;
-        let refs: Vec<Frozen> = states.iter().map(|[a, b]| Frozen::new([a, b])).collect();
-        let reference_means = of.iter().map(|&r| refs[r].mean).collect();
-        // Real time is exposed by frame 0's reference through every event, as an application
-        // with a fixed exposure would be.
-        let [a, b] = &states[of[0]];
-        let ev100 = exposure(&Image::mean(&[a, b]), extent);
-        let lookup = |f: u32| &refs[of[f as usize]];
 
         // The real-time path pipelines compile, and what frame 0 streams lands, before any run.
         let state = shot.state(0);
         let first = at.camera(&state).clone();
-        let view = shot_view(&at, &first, rr(ev100), false);
-        let baseline = at.baseline;
+        let view = shot_view(&at, &first, false);
         self.settle(&view, Mode::RealTime, budget, None, &baseline, &mut |w| {
             at.apply(w, &state)
         })?;
 
-        let both = |stage: &mut Self, arm, at: &mut Placement<'_>| -> Result<[Trace; 2], String> {
+        let both = |stage: &mut Self, at: &mut Placement<'_>, arm, span| {
             let [a, b] = Mode::RealTime.seeds();
-            Ok([
-                stage.real_time(at, arm, a, ev100, (0, shot.frames), true, &lookup)?,
-                stage.real_time(at, arm, b, ev100, (0, shot.frames), true, &lookup)?,
+            Ok::<_, String>([
+                stage.real_time(at, arm, a, span)?,
+                stage.real_time(at, arm, b, span)?,
             ])
         };
-        let shipping = both(self, Arm::Shipping, &mut at)?;
-        let control = both(self, Arm::Control, &mut at)?;
+        let whole = (0, shot.frames);
+        let shipping = both(self, &mut at, Arm::Shipping, whole)?;
+        let control = both(self, &mut at, Arm::Control, whole)?;
         let mut cold = BTreeMap::new();
         for (i, e) in shot.events.iter().enumerate().filter(|(_, e)| e.cold()) {
             let span = (e.frame, e.frame + WINDOW);
-            let mut runs = Vec::new();
-            for seed in Mode::RealTime.seeds() {
-                runs.push(self.real_time(
-                    &mut at,
-                    Arm::Shipping,
-                    seed,
-                    ev100,
-                    span,
-                    false,
-                    &lookup,
-                )?);
-            }
-            let [a, b] = runs.try_into().map_err(|_| "two cold starts")?;
-            cold.insert(i, [a, b]);
+            cold.insert(i, both(self, &mut at, Arm::Shipping, span)?);
         }
         Ok(ShotRuns {
-            cook_seconds: 0.0,
             shipping,
             control,
             cold,
-            reference_means,
+            reference_means: (0..shot.frames).map(|f| at.reference(f).mean).collect(),
         })
     }
 
-    /// A real-time run of `arm` on seed `seed` over frames `span`, after the budget's warm-up
-    /// at the first frame's state where `warm`.
-    #[allow(clippy::too_many_arguments)]
-    fn real_time<'r>(
+    /// A real-time run of `arm` on seed `seed` over frames `span`; a run from frame 0 renders
+    /// the budget's warm-up at its state first, and a later one starts cold.
+    fn real_time(
         &mut self,
         at: &mut Placement<'_>,
         arm: Arm,
         seed: u32,
-        ev100: f32,
         span: (u32, u32),
-        warm: bool,
-        reference: &dyn Fn(u32) -> &'r Frozen,
     ) -> Result<Trace, String> {
         let history = self
             .renderer
             .create_view_history()
             .map_err(fail("view history"))?;
-        let result = self.real_time_on(at, history, arm, seed, ev100, span, warm, reference);
+        at.rr.reset.store(arm == Arm::Control, Ordering::Relaxed);
+        let result = self.real_time_on(at, history, seed, span);
+        at.rr.reset.store(false, Ordering::Relaxed);
         self.renderer.destroy_view_history(history);
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn real_time_on<'r>(
+    fn real_time_on(
         &mut self,
         at: &mut Placement<'_>,
         history: ViewHistoryId,
-        arm: Arm,
         seed: u32,
-        ev100: f32,
         (from, to): (u32, u32),
-        warm: bool,
-        reference: &dyn Fn(u32) -> &'r Frozen,
     ) -> Result<Trace, String> {
         let lighting = lighting(Mode::RealTime, seed, at.budget, None);
-        let out = rr(ev100);
-        let warmup = if warm { at.budget.warmup } else { 0 };
+        let warmup = if from == 0 { at.budget.warmup } else { 0 };
         let mut trace = Trace::new(from, at.extent[0]);
         let mut pending: Vec<(u32, u64)> = Vec::new();
         for n in 0..warmup + (to - from) {
@@ -326,9 +289,8 @@ impl Stage {
             let event = at.shot.events.iter().find(|e| e.frame == f && measured);
             let first = n == 0;
             let camera = at.camera(&state).clone();
-            let mut view = shot_view(at, &camera, out.clone(), measured);
+            let mut view = shot_view(at, &camera, measured);
             view.cut = first || event.is_some_and(|e| e.camera.is_some());
-            view.reconstruction_reset = arm == Arm::Control;
             let reset = first || event.is_some_and(|e| e.reset);
             let rendered = self.frame(
                 &view,
@@ -371,14 +333,8 @@ impl Stage {
                             "frame {f}'s screenshot is of another frame or size"
                         ));
                     }
-                    let y = s
-                        .rgba
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|p| luminance([p[0], p[1], p[2]].map(f64::from)) as f32)
-                        .collect();
-                    trace.add(y, reference(f))?;
+                    let rgb = s.rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]);
+                    trace.add(luminances(rgb), at.reference(f))?;
                 }
                 pending.clear();
             }
@@ -387,37 +343,34 @@ impl Stage {
     }
 }
 
-/// The output of the real-time runs: exposed at `ev100`, through ray reconstruction.
-fn rr(ev100: f32) -> orr::ViewOutput {
-    orr::ViewOutput {
-        reconstruction: Reconstruction::Upscale(QUALITY),
-        ..output(ev100)
-    }
-}
-
-/// The view of a shot's frame from `camera`, taking a screenshot where `capture`. Moving
-/// objects render without motion blur, which no frozen reference has.
-fn shot_view<'c>(
-    at: &Placement<'_>,
-    camera: &'c CameraSource,
-    output: orr::ViewOutput,
-    capture: bool,
-) -> View<'c> {
+/// The view of a shot's frame from `camera`, exposed at the shot's exposure through ray
+/// reconstruction, taking a screenshot where `capture`. Moving objects render without motion
+/// blur, which no frozen reference has.
+fn shot_view<'c>(at: &Placement<'_>, camera: &'c CameraSource, capture: bool) -> View<'c> {
     View {
         scene: at.scene,
         camera,
         extent: at.extent,
-        output,
+        output: orr::ViewOutput {
+            reconstruction: Reconstruction::Upscale(QUALITY),
+            ..output(at.ev100)
+        },
         cut: false,
-        reconstruction_reset: false,
         capture,
         shutter: 0.0,
     }
 }
 
-/// The DLSS preset NGX applied to the shots' latest ray reconstruction feature; `None` on a
-/// backend without presets.
-pub(crate) type Preset = Arc<Mutex<Option<char>>>;
+/// The ray reconstruction the shots run: the platform's backend, wrapped so that the control arm
+/// can drop its history every frame.
+#[derive(Default)]
+pub(crate) struct Rr {
+    /// The DLSS preset NGX applied to the latest feature; `None` on a backend without presets.
+    pub(crate) preset: Mutex<Option<char>>,
+    /// Ray reconstruction drops its history on every frame while this is set, and nothing else
+    /// does: the control arm.
+    reset: AtomicBool,
+}
 
 /// NGX's id of the render tests.
 #[cfg(dlss)]
@@ -426,32 +379,132 @@ pub(crate) const PROJECT_ID: orr_output::orr_dlss::Uuid =
 
 /// Gives `renderer` the platform's ray reconstruction, DLSS recording the preset of each feature
 /// it makes, or MetalFX on Apple; or says why it has none.
-pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Preset, String> {
+pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
+    let rr = Arc::new(Rr::default());
     let none = || "this device runs no ray reconstruction".to_owned();
     cfg_select! {
         dlss => {{
-            let preset = Preset::default();
             let sdk = orr::DlssSdk::new(renderer.device(), PROJECT_ID)
                 .map_err(|e| format!("no DLSS: {e}"))?;
-            let on = renderer.set_reconstruction(dlss::Recording {
-                sdk,
-                preset: Arc::clone(&preset),
-            });
-            on.then_some(preset).ok_or_else(none)
+            let inner = dlss::Recording { sdk, rr: Arc::clone(&rr) };
+            let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
+            on.then_some(rr).ok_or_else(none)
         }}
         metalfx => {{
-            let on = renderer.set_reconstruction(orr::MetalFx::new(renderer.device()));
-            on.then_some(Preset::default()).ok_or_else(none)
+            let inner = orr::MetalFx::new(renderer.device());
+            let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
+            on.then_some(rr).ok_or_else(none)
         }}
         _ => {{
-            let _ = (renderer, none);
+            let _ = (renderer, rr, none);
             Err("orr is built without ray reconstruction".into())
         }}
     }
 }
 
+/// A backend whose features drop their history on every frame while [`Rr`]'s `reset` is set.
+#[cfg(any(dlss, metalfx))]
+mod controlled {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use orr::{
+        GuideReads, OutputError, ReconstructionBackend, ReconstructionFeature,
+        ReconstructionInputs, ReconstructionMode, ReconstructionSupport, UpscaleQuality,
+    };
+    use orr_gpu::CommandList;
+
+    use super::Rr;
+
+    pub(super) struct Controlled<B> {
+        pub(super) inner: B,
+        pub(super) rr: Arc<Rr>,
+    }
+
+    impl<B: ReconstructionBackend> Controlled<B> {
+        fn wrap(
+            &self,
+            inner: Result<Box<dyn ReconstructionFeature>, OutputError>,
+        ) -> Result<Box<dyn ReconstructionFeature>, OutputError> {
+            Ok(Box::new(ControlledFeature {
+                inner: inner?,
+                rr: Arc::clone(&self.rr),
+            }))
+        }
+    }
+
+    impl<B: ReconstructionBackend> ReconstructionBackend for Controlled<B> {
+        fn support(&self) -> ReconstructionSupport {
+            self.inner.support()
+        }
+
+        fn reads(&self) -> GuideReads {
+            self.inner.reads()
+        }
+
+        fn feature(
+            &self,
+            output: [u32; 2],
+            quality: UpscaleQuality,
+        ) -> Result<Box<dyn ReconstructionFeature>, OutputError> {
+            self.wrap(self.inner.feature(output, quality))
+        }
+
+        fn feature_at(
+            &self,
+            render: [u32; 2],
+            output: [u32; 2],
+        ) -> Result<Box<dyn ReconstructionFeature>, OutputError> {
+            self.wrap(self.inner.feature_at(render, output))
+        }
+
+        fn dlaa(&self, output: [u32; 2]) -> Result<Box<dyn ReconstructionFeature>, OutputError> {
+            self.wrap(self.inner.dlaa(output))
+        }
+    }
+
+    struct ControlledFeature {
+        inner: Box<dyn ReconstructionFeature>,
+        rr: Arc<Rr>,
+    }
+
+    impl ReconstructionFeature for ControlledFeature {
+        fn mode(&self) -> ReconstructionMode {
+            self.inner.mode()
+        }
+
+        fn render_size(&self) -> [u32; 2] {
+            self.inner.render_size()
+        }
+
+        fn output_size(&self) -> [u32; 2] {
+            self.inner.output_size()
+        }
+
+        fn jitter(&self, frame: u64) -> [f32; 2] {
+            self.inner.jitter(frame)
+        }
+
+        fn mip_bias(&self) -> f32 {
+            self.inner.mip_bias()
+        }
+
+        fn record(
+            &mut self,
+            list: &mut CommandList<'_>,
+            inputs: &ReconstructionInputs<'_>,
+        ) -> Result<(), OutputError> {
+            let reset = inputs.reset || self.rr.reset.load(Ordering::Relaxed);
+            self.inner
+                .record(list, &ReconstructionInputs { reset, ..*inputs })
+        }
+    }
+}
+
 #[cfg(dlss)]
 mod dlss {
+    use std::sync::Arc;
+
     use orr::orr_output::orr_dlss::raw::Ngx;
     use orr::orr_output::orr_dlss::{Mode, Quality, RayReconstruction};
     use orr::{
@@ -459,12 +512,12 @@ mod dlss {
         ReconstructionSupport, UpscaleMode, UpscaleQuality,
     };
 
-    use super::Preset;
+    use super::Rr;
 
     /// DLSS as the backend, recording the preset NGX applies to each feature it makes.
     pub(super) struct Recording {
         pub(super) sdk: DlssSdk,
-        pub(super) preset: Preset,
+        pub(super) rr: Arc<Rr>,
     }
 
     impl ReconstructionBackend for Recording {
@@ -492,7 +545,7 @@ mod dlss {
             };
             Ngx::take_log();
             let made = RayReconstruction::new(&self.sdk, output, quality, None)?;
-            *self.preset.lock().unwrap() = made.applied_preset(&Ngx::take_log());
+            *self.rr.preset.lock().unwrap() = made.applied_preset(&Ngx::take_log());
             Ok(Box::new(made))
         }
 

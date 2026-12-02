@@ -16,7 +16,7 @@
 //! }
 //! ```
 //!
-//! Frame `f` of a shot is the stage at time code `f`, at 60 time codes a second. An event happens
+//! Frame `f` of a shot is the stage at time code `f`, at [`RATE`] time codes a second. An event happens
 //! before its `frame` renders: `light` and `scale` set that light to `scale` times its authored
 //! emission, `camera` cuts to that camera, `reset` resets the scene's lighting history, as an
 //! application does when its world changes at once, and `until` says the stage's motion runs from
@@ -52,6 +52,8 @@ use serde::Deserialize;
 use super::gates::{Gate, GateState};
 use super::image::Image;
 
+/// The frames a second the harness renders at, and so the time codes a second of a shot's stage.
+pub const RATE: f64 = 60.0;
 /// Frames of each window an event is judged over.
 pub const WINDOW: u32 = 16;
 /// Frames a shot may run.
@@ -61,7 +63,7 @@ const FLOOR: f64 = 0.01;
 /// Pixels on a side of the tiles the step lag is measured over.
 const TILE: u32 = 16;
 /// Frames whose mean decides when a tile has settled, so noise does not.
-const LAG_SPAN: u32 = 8;
+pub const LAG_SPAN: u32 = 8;
 
 /// A shot's `shot` dictionary.
 #[derive(Clone, Debug, Deserialize)]
@@ -384,7 +386,7 @@ pub struct Frozen {
 impl Frozen {
     /// From the means of the even replicas and the odd.
     pub fn new(runs: [&Image; 2]) -> Self {
-        let [a, b] = runs.map(luminances);
+        let [a, b] = runs.map(|r| luminances(r.rgb.iter().copied()));
         let mean = a
             .iter()
             .zip(&b)
@@ -417,10 +419,8 @@ impl Frozen {
 }
 
 /// Each pixel's Rec.2020 luminance.
-pub fn luminances(image: &Image) -> Vec<f32> {
-    image
-        .rgb
-        .iter()
+pub fn luminances(rgb: impl IntoIterator<Item = [f32; 3]>) -> Vec<f32> {
+    rgb.into_iter()
         .map(|p| luminance(p.map(f64::from)) as f32)
         .collect()
 }
@@ -528,10 +528,9 @@ fn tile_means(width: u32, frame: &[f32]) -> Vec<f64> {
 /// One judged ratio.
 #[derive(Clone, Debug)]
 pub struct Ratio {
-    /// `error`, `flicker` or `cold start`.
-    pub name: String,
     /// The event and window, such as `up: recovery`.
     pub phase: String,
+    /// Named `error`, `flicker` or `cold start`.
     pub gate: Gate,
     pub threshold: f64,
     /// The shipping stack's mean relMSE over the window, for an error.
@@ -596,7 +595,6 @@ pub fn judge(
             let ship = sums(shipping, |r| r.error_sum(window))?;
             let ctrl = sums(control, |r| r.error_sum(window))?;
             ratios.push(Ratio {
-                name: "error".into(),
                 phase: format!("{}: {phase}", e.name),
                 gate: ratio("error", ship, ctrl)?,
                 threshold,
@@ -605,7 +603,6 @@ pub fn judge(
         }
         for (phase, window) in [("before", w.before), ("settled", w.settled)] {
             ratios.push(Ratio {
-                name: "flicker".into(),
                 phase: format!("{}: {phase}", e.name),
                 gate: ratio(
                     "flicker",
@@ -622,7 +619,6 @@ pub fn judge(
                 .ok_or_else(|| format!("event {} has no cold start", e.name))?;
             let window = (e.frame, e.frame + WINDOW);
             ratios.push(Ratio {
-                name: "cold start".into(),
                 phase: format!("{}: recovery", e.name),
                 gate: ratio(
                     "cold start",

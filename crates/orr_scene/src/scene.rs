@@ -421,6 +421,14 @@ pub(crate) struct PageMotion {
 }
 
 impl PageMotion {
+    /// Sets its clock to `seconds` ([`SceneWriter::set_page_time`]).
+    pub(crate) fn set_time(&mut self, seconds: f64) {
+        if seconds != self.time {
+            self.forward = seconds > self.time;
+        }
+        self.time = seconds;
+    }
+
     /// The windows of rows wanted now, with their rank: the clock's, then the one copies hold in
     /// while that is on its way, then those [`MOTION_AHEAD`] seconds on along the clock. A pool
     /// with room for one window gives it to the clock's, or copies would hold for good.
@@ -2948,10 +2956,7 @@ impl<'f> SceneWriter<'f> {
     pub fn set_page_time(&mut self, range: InstanceRange, seconds: f64) {
         let cpu = &mut *self.scene.cpu.lock().unwrap();
         if let Some(m) = cpu.page_motions.iter_mut().find(|m| m.range == range) {
-            if seconds != m.time {
-                m.forward = seconds > m.time;
-            }
-            m.time = seconds;
+            m.set_time(seconds);
         }
     }
 

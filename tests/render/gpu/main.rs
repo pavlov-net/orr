@@ -34,12 +34,12 @@ use tests::render::report::{
 };
 use tests::render::run::{Args, Outcome, Tally};
 use tests::render::scene::{Oracle, Scene};
-use tests::render::shot::{self as shots, Shot};
+use tests::render::shot::{self as shots, Frozen, Shot};
 use tests::render::single_frame;
 use tests::render::{Files, coverage, local, masks, scenes};
 
 use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage};
-use shot::{Preset, ShotRuns};
+use shot::{Rr, ShotRuns};
 
 /// The test name of the run as a whole: loading the playlist, starting the renderer and
 /// writing the run's timings.
@@ -269,10 +269,15 @@ fn render(
 ) -> RenderStats {
     let _ = std::fs::remove_file(out.join("run.json"));
     watch.watch(PLAYLIST, STARTUP_DEADLINE);
-    let (shot_scenes, picked): (Vec<&Scene>, Vec<&Scene>) = picked
+    let shot_scenes: Vec<(&Scene, &Shot)> = picked
+        .iter()
+        .filter_map(|s| Some((*s, s.header.shot.as_ref()?)))
+        .collect();
+    let picked: Vec<&Scene> = picked
         .iter()
         .copied()
-        .partition(|s| s.header.shot.is_some());
+        .filter(|s| s.header.shot.is_none())
+        .collect();
     let picked = picked.as_slice();
     let failed = |e: String,
                   scene_reports: &mut Vec<SceneReport>,
@@ -397,13 +402,13 @@ fn render(
             shots_not_run(watch, &shot_scenes, "the device was lost", shot_reports);
         } else {
             match shot::reconstruct(&mut stage.renderer) {
-                Ok(preset) => render_shots(
+                Ok(rr) => render_shots(
                     watch,
                     &mut stage,
                     &shot_scenes,
                     budget,
                     out,
-                    &preset,
+                    &rr,
                     &mut timings,
                     shot_reports,
                 ),
@@ -486,30 +491,25 @@ fn bare_scene_report(scene: &Scene, outcome: Outcome, error: Option<String>) -> 
 fn render_shots(
     watch: &Watchdog,
     stage: &mut Stage,
-    shots: &[&Scene],
+    shots: &[(&Scene, &Shot)],
     budget: Budget,
     out: &Path,
-    preset: &Preset,
+    rr: &Rr,
     timings: &mut Vec<serde_json::Value>,
     shot_reports: &mut Vec<ShotReport>,
 ) {
     let gpu = stage.gpu;
-    for (i, scene) in shots.iter().enumerate() {
-        let shot = scene.header.shot.as_ref().expect("a shot");
+    for (i, &(scene, shot)) in shots.iter().enumerate() {
         watch.watch(&scene.name(), budget.deadline);
         let validation = gpu.validation_messages();
-        let outcome = match shot_states(scene) {
-            Err(outcome) => {
-                let report = bare_shot_report(scene, shot, outcome.clone());
-                shot_reports.push(report);
-                outcome
-            }
-            Ok(states) => {
-                let rendered =
-                    stage.render_shot(scene, shot, &states, budget, &out.join("cook-cache"));
+        let report = match shot_references(scene) {
+            Err(outcome) => bare_shot_report(scene, shot, outcome),
+            Ok(refs) => {
+                let cache = out.join("cook-cache");
+                let rendered = stage.render_shot((scene, shot), refs, budget, rr, &cache);
                 let mut report = match &rendered {
-                    Ok(runs) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        judge_shot(scene, shot, runs, *preset.lock().unwrap(), out)
+                    Ok((_, runs)) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        judge_shot(scene, shot, runs, *rr.preset.lock().unwrap(), out)
                     }))
                     .unwrap_or_else(|_| {
                         let why = "measuring it panicked (see the log)".to_owned();
@@ -525,19 +525,18 @@ fn render_shots(
                 if gpu.is_lost() {
                     report.outcome = failing(report.outcome, "the device was lost".into());
                 }
-                if let Ok(runs) = &rendered {
+                if let Ok((cook_seconds, _)) = &rendered {
                     timings.push(json!({
                         "scene": scene.name(),
                         "extent": scene.header.extent,
-                        "cook_seconds": runs.cook_seconds,
+                        "cook_seconds": cook_seconds,
                     }));
                 }
-                let outcome = report.outcome.clone();
-                shot_reports.push(report);
-                outcome
+                report
             }
         };
-        watch.done(&scene.name(), &outcome);
+        watch.done(&scene.name(), &report.outcome);
+        shot_reports.push(report);
         if gpu.is_lost() {
             shots_not_run(watch, &shots[i + 1..], "the device was lost", shot_reports);
             break;
@@ -545,18 +544,15 @@ fn render_shots(
     }
 }
 
-/// The halves of each state of the shot's reference, or why it has none.
-fn shot_states(scene: &Scene) -> Result<Vec<[Image; 2]>, Outcome> {
-    match Reference::load(scene) {
-        Ok(r) => Ok(r.state_halves()),
-        Err(Missing::Absent) if local() => Err(Outcome::Ignored(
-            "the playlist lists no reference renders".into(),
-        )),
-        Err(Missing::Absent) => Err(Outcome::Failed(
-            "the release has no reference renders".into(),
-        )),
-        Err(Missing::Broken(why)) => Err(Outcome::Failed(format!("broken reference: {why}"))),
-    }
+/// The references of the shot's states, or why it has none.
+fn shot_references(scene: &Scene) -> Result<Vec<Frozen>, Outcome> {
+    let reference = load_reference(scene).map_err(|v| match v {
+        Verdict::NotAssessed(why) => Outcome::Ignored(why),
+        Verdict::Fail(why) => Outcome::Failed(why),
+        Verdict::Pass => unreachable!("a reference that can't load passes nothing"),
+    })?;
+    let refs = reference.state_halves();
+    Ok(refs.iter().map(|[a, b]| Frozen::new([a, b])).collect())
 }
 
 /// The shot's verdict and report from its runs; writes its record first.
@@ -580,7 +576,7 @@ fn judge_shot(
     for r in &ratios {
         let what = format!(
             "{} {}: {:.3} ± {:.3} against {}",
-            r.name, r.phase, r.gate.error, r.gate.noise, r.threshold
+            r.gate.name, r.phase, r.gate.error, r.gate.noise, r.threshold
         );
         match r.state() {
             GateState::Fail => fails.push(what),
@@ -598,7 +594,7 @@ fn judge_shot(
     report.ratios = ratios
         .iter()
         .map(|r| ShotRatio {
-            name: r.name.clone(),
+            name: r.gate.name.clone(),
             phase: r.phase.clone(),
             to_control: Some(r.gate.error),
             to_reference: r.shipping_error,
@@ -632,7 +628,7 @@ fn judge_shot(
         "shot": scene.name(),
         "preset": preset.map(String::from),
         "ratios": ratios.iter().map(|r| json!({
-            "name": r.name,
+            "name": r.gate.name,
             "phase": r.phase,
             "ratio": r.gate.error,
             "noise": r.gate.noise,
@@ -644,11 +640,7 @@ fn judge_shot(
         "cold": runs.cold.iter().map(|(i, t)| (shot.events[*i].name.clone(), t.each_ref().map(trace))).collect::<std::collections::BTreeMap<_, _>>(),
         "reference_means": runs.reference_means,
     });
-    let dir = records(out, &scene.path);
-    let written = std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))
-        .and_then(|()| write_json(&dir.join("shot.json"), &record));
-    if let Err(e) = written {
+    if let Err(e) = write_json(&records(out, &scene.path).join("shot.json"), &record) {
         report.outcome = failing(report.outcome, e);
     }
     report
@@ -680,11 +672,15 @@ fn bare_shot_report(scene: &Scene, shot: &Shot, outcome: Outcome) -> ShotReport 
 }
 
 /// Counts the shots a run didn't reach as not assessed.
-fn shots_not_run(watch: &Watchdog, shots: &[&Scene], why: &str, reports: &mut Vec<ShotReport>) {
-    for scene in shots {
+fn shots_not_run(
+    watch: &Watchdog,
+    shots: &[(&Scene, &Shot)],
+    why: &str,
+    reports: &mut Vec<ShotReport>,
+) {
+    for &(scene, shot) in shots {
         let outcome = Outcome::Ignored(why.into());
         watch.add(&scene.name(), &outcome);
-        let shot = scene.header.shot.as_ref().expect("a shot");
         reports.push(bare_shot_report(scene, shot, outcome));
     }
 }
@@ -1088,35 +1084,33 @@ struct Renders {
 }
 
 /// The scene's reference renders, or the verdict when they can't be used.
-fn rendered_reference(scene: &Scene) -> Result<Renders, Verdict> {
-    let reference = match Reference::load(scene) {
-        Ok(r) => r,
+fn load_reference(scene: &Scene) -> Result<Reference, Verdict> {
+    Reference::load(scene).map_err(|missing| match missing {
         // A checkout may not have rendered its references yet; a release must have.
-        Err(Missing::Absent) if local() => {
-            let why = "the playlist lists no reference renders".to_owned();
-            return Err(Verdict::NotAssessed(why));
+        Missing::Absent if local() => {
+            Verdict::NotAssessed("the playlist lists no reference renders".into())
         }
-        Err(Missing::Absent) => {
-            return Err(Verdict::Fail("the release has no reference renders".into()));
-        }
-        Err(Missing::Broken(why)) => return Err(Verdict::Fail(format!("broken reference: {why}"))),
-    };
+        Missing::Absent => Verdict::Fail("the release has no reference renders".into()),
+        Missing::Broken(why) => Verdict::Fail(format!("broken reference: {why}")),
+    })
+}
+
+/// The still scene's reference renders, or the verdict when they can't be used.
+fn rendered_reference(scene: &Scene) -> Result<Renders, Verdict> {
+    let reference = load_reference(scene)?;
     let mean = reference.mean();
     if let Some(why) = unusable(&mean) {
         return Err(Verdict::Fail(format!("the reference {why}")));
     }
-    let half = |k| {
-        let replicas: Vec<&Image> = reference.replicas.iter().skip(k).step_by(2).collect();
-        Image::mean(&replicas)
-    };
+    let halves = reference
+        .state_halves()
+        .pop()
+        .expect("a still scene is one state");
     Ok(Renders {
         mean,
-        halves: [half(0), half(1)],
+        halves,
         replicas: reference.replicas.len(),
-        renderer: reference
-            .renderer
-            .clone()
-            .unwrap_or_else(|| RENDERED.into()),
+        renderer: reference.renderer.unwrap_or_else(|| RENDERED.into()),
     })
 }
 

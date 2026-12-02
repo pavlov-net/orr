@@ -338,16 +338,15 @@ impl SceneWriter<'_> {
     /// Sets the clock of placed partition `id`'s animated pages, as [`Self::set_page_time`]
     /// sets one page's.
     pub fn set_partition_time(&mut self, id: PartitionId, seconds: f64) -> Result<()> {
-        let ranges = {
-            let cpu = self.scene.cpu.lock().unwrap();
-            let placed = cpu.partitions.get(id.0 as usize).and_then(Option::as_ref);
-            placed
-                .ok_or(Error::UnknownPlacedPartition(id))?
-                .ranges
-                .clone()
-        };
-        for range in ranges {
-            self.set_page_time(range, seconds);
+        let cpu = &mut *self.scene.cpu.lock().unwrap();
+        let placed = cpu.partitions.get(id.0 as usize).and_then(Option::as_ref);
+        let ranges = &placed.ok_or(Error::UnknownPlacedPartition(id))?.ranges;
+        for m in cpu
+            .page_motions
+            .iter_mut()
+            .filter(|m| ranges.contains(&m.range))
+        {
+            m.set_time(seconds);
         }
         Ok(())
     }

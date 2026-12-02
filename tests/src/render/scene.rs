@@ -271,21 +271,12 @@ impl Scene {
             .get("orr")
             .ok_or_else(|| fail(&"its header has no orr dictionary"))?;
         let header: Header = serde_json::from_value(orr.clone()).map_err(|e| fail(&e))?;
-        if header.shot.is_some() {
-            // Frame f is time code f, at 60 a second, as the harness poses it; USD's fallback
-            // rate is 24.
-            let rate = layer
-                .data()
-                .try_field(&openusd::sdf::Path::abs_root(), "timeCodesPerSecond")
-                .map_err(|e| fail(&e))?
-                .and_then(|v| serde_json::to_value(&*v).ok())
-                .and_then(|v| v.as_f64())
-                .unwrap_or(24.0);
-            if rate != 60.0 {
-                return Err(fail(&format!(
-                    "a shot runs at 60 time codes a second, and its stage at {rate}"
-                )));
-            }
+        let rate = layer.time_codes_per_second();
+        if header.shot.is_some() && rate != super::shot::RATE {
+            return Err(fail(&format!(
+                "a shot's stage runs at {} time codes a second, and this one at {rate}",
+                super::shot::RATE
+            )));
         }
         let doc = layer
             .data()

@@ -152,7 +152,6 @@ impl Bench {
                 ..Lens::default()
             },
             camera_cut: shot.camera_cut,
-            reconstruction_reset: false,
             not_rendering_scene: false,
             screenshot: shot
                 .capture

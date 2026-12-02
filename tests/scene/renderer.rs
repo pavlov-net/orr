@@ -483,7 +483,6 @@ fn view_of<'a>(
         },
         lens: Lens::default(),
         camera_cut: false,
-        reconstruction_reset: false,
         not_rendering_scene: false,
         screenshot: None,
         texture_filter: TextureFilter::Hardware,

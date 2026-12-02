@@ -230,7 +230,7 @@ fn gray(level: f64, sigma: f64, stream: u32) -> Image {
 /// noise, which the squared error against their mean would add, is taken out.
 fn shot_error_takes_out_the_reference_noise() -> Outcome {
     let reference = Frozen::new([&gray(1.0, 0.1, 1), &gray(1.0, 0.1, 2)]);
-    let frame = tests::render::shot::luminances(&gray(1.0, 0.05, 3));
+    let frame = tests::render::shot::luminances(gray(1.0, 0.05, 3).rgb);
     let mut trace = Trace::new(0, EXTENT[0]);
     if let Err(e) = trace.add(frame, &reference) {
         return Outcome::Failed(e);

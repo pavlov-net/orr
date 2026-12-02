@@ -237,7 +237,6 @@ fn an_empty_scene_holds_no_memory_for_content() {
                     projection: v.projection,
                     lens: v.lens,
                     camera_cut: false,
-                    reconstruction_reset: false,
                     not_rendering_scene: false,
                     screenshot: None,
                     texture_filter: v.texture_filter,

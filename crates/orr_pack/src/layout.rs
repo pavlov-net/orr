@@ -709,18 +709,23 @@ fn light_record(l: &NamedLight, strings: &mut Strings) -> LightRecord {
     r
 }
 
-/// The string table being written.
+/// The string table being written, and the span of the string it added last.
 #[derive(Default)]
-struct Strings(Vec<u8>);
+struct Strings(Vec<u8>, Span);
 
 impl Strings {
+    /// A string added twice in a row is written once, as the copies of one light name it.
     fn add(&mut self, s: &str) -> Span {
+        if self.1.count as usize == s.len() && self.0.ends_with(s.as_bytes()) {
+            return self.1;
+        }
         let first = self.0.len() as u32;
         self.0.extend_from_slice(s.as_bytes());
-        Span {
+        self.1 = Span {
             first,
             count: s.len() as u32,
-        }
+        };
+        self.1
     }
 }
 
