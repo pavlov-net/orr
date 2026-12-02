@@ -15,7 +15,8 @@ test = false
 
 [features]
 default = ["dlss", "metalfx"]
-# Frame generation's tests.
+# Frame generation's tests, and ray reconstruction in the render area's temporal shots, which
+# without `dlss` or `metalfx` are not assessed.
 dlss = ["orr_output/dlss", "orr/dlss"]
 metalfx = ["orr_output/metalfx", "orr/metalfx"]
 # Runs the gpu_counters target, which reads orr_gpu's per-pass hardware counters.

@@ -286,7 +286,7 @@
       {% if sh.ratios %}
       <h4>Ratios to control arm and reference</h4>
       <table class="data">
-        <thead><tr><th>Metric</th><th>Phase</th><th>To control</th><th>To reference</th><th>Threshold</th><th>Status</th></tr></thead>
+        <thead><tr><th>Metric</th><th>Phase</th><th>To control</th><th>relMSE to reference</th><th>Threshold</th><th>Status</th></tr></thead>
         <tbody>
         {% for r in sh.ratios %}
           <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.phase }}</td><td>{{ r.to_control }}</td><td>{{ r.to_reference }}</td><td>{{ r.threshold }}</td><td class="status">{{ r.status }}</td></tr>

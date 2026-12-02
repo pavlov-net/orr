@@ -1,5 +1,6 @@
 //! Builds the Slang of every test area. The areas build at once, each on one of cargo's job
-//! tokens, so their kernel compiles overlap within cargo's `-j` limit.
+//! tokens, so their kernel compiles overlap within cargo's `-j` limit. Sets `cfg(metalfx)` when
+//! orr has MetalFX; the output area sets `cfg(dlss)`.
 
 // Clippy allows printing in a script named `build.rs` alone.
 #![allow(clippy::print_stdout, reason = "cargo reads a build script's stdout")]
@@ -53,6 +54,13 @@ const AREAS: &[Area] = &[
 
 fn main() {
     println!("cargo::rerun-if-changed=build");
+    println!("cargo::rustc-check-cfg=cfg(metalfx)");
+    // MetalFX needs no SDK at build time: the feature on an Apple target is enough.
+    if env::var_os("CARGO_FEATURE_METALFX").is_some()
+        && env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")
+    {
+        println!("cargo::rustc-cfg=metalfx");
+    }
     let dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let builds = AREAS

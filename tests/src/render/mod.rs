@@ -12,6 +12,7 @@ pub mod reference;
 pub mod report;
 pub mod run;
 pub mod scene;
+pub mod shot;
 pub mod single_frame;
 
 use std::path::PathBuf;

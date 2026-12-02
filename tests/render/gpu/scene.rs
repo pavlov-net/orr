@@ -11,9 +11,10 @@ use orr::orr_pack::layout::{CameraFrame, CameraSource};
 use orr::orr_pack::{AssetId, Target, names};
 use orr::{
     AccumulatedImage, Accumulator, Exposure, FrameDesc, FrameTime, HookPass, InstanceFlags, Lens,
-    LitView, LoadState, MountId, PackSource, PartitionRef, Projection, Reconstruction,
+    LitView, LoadState, MountId, PackSource, PartitionId, PartitionRef, Projection, Reconstruction,
     ReferenceSettings, Renderer, ResidencyStats, SceneDesc, SceneId, SceneLightingSettings,
-    TextureFilter, ThinLens, ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    SceneWriter, ScreenshotRequest, TextureFilter, ThinLens, ViewHistoryId, ViewHooks,
+    ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_color::luminance;
 use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, Source, UsdSettings};
@@ -22,6 +23,7 @@ use tests::render::gates::mean_over;
 use tests::render::image::Image;
 use tests::render::playlist::sha256_hex;
 use tests::render::scene::Scene;
+use tests::render::shot::RATE;
 use tests::render::single_frame;
 
 /// How long a run renders.
@@ -52,7 +54,7 @@ pub(crate) const COMPLETE: Budget = Budget {
     deadline: Duration::from_secs(1800),
 };
 
-/// The ray depth of reference mode, as the Karma oracle's.
+/// The ray depth of reference mode.
 const REFERENCE_DEPTH: u32 = 64;
 /// Consecutive frames with nothing loading before a mode counts as settled.
 const SETTLED_FRAMES: u32 = 8;
@@ -69,7 +71,7 @@ pub(crate) enum Mode {
 
 impl Mode {
     /// The two runs' seeds, disjoint across modes so no run repeats another's samples.
-    fn seeds(self) -> [u32; 2] {
+    pub(crate) fn seeds(self) -> [u32; 2] {
         match self {
             Mode::Reference => [0, 1],
             Mode::RealTime => [2, 3],
@@ -103,9 +105,9 @@ pub(crate) struct Rendered {
 
 /// The renderer and what it renders scenes with, for the whole run.
 pub(crate) struct Stage {
-    gpu: &'static Device,
+    pub(crate) gpu: &'static Device,
     pub(crate) renderer: Renderer,
-    frames_in_flight: u32,
+    pub(crate) frames_in_flight: u32,
     /// Frames begun so far, which set each frame's time.
     clock: u64,
     last: Option<TimelinePoint>,
@@ -125,8 +127,8 @@ impl Stage {
     fn tick(&mut self) -> FrameTime {
         self.clock += 1;
         FrameTime {
-            absolute: self.clock as f64 / 60.0,
-            delta: 1.0 / 60.0,
+            absolute: self.clock as f64 / RATE,
+            delta: (1.0 / RATE) as f32,
         }
     }
 
@@ -164,23 +166,41 @@ impl Stage {
         budget: Budget,
         cache: &Path,
     ) -> Result<Rendered, String> {
-        let started = Instant::now();
-        let (pack, inputs) = cook(scene, cache)?;
-        let cook_seconds = started.elapsed().as_secs_f64();
-        let content = content(scene, &inputs);
-        let baseline = *self.renderer.residency();
-        let mount = self.renderer.mount(PackSource::Memory(pack));
-        let mut placed = Placed { mount, scene: None };
-        let result = self.render_mounted(scene, budget, &baseline, &mut placed);
-        let freed = self.free(placed);
-        let (reference, real_time) = result?;
-        freed?;
+        let (cook_seconds, inputs, (reference, real_time)) =
+            self.mounted(scene, cache, |stage, baseline, placed| {
+                stage.render_mounted(scene, budget, baseline, placed)
+            })?;
         Ok(Rendered {
             cook_seconds,
-            content,
+            content: content(scene, &inputs),
             reference,
             real_time,
         })
+    }
+
+    /// Cooks `scene` and mounts it, then runs `body` on it with the residency from before the
+    /// mount, and frees it whatever `body` gives; with the cook's seconds and the files it read.
+    pub(crate) fn mounted<T>(
+        &mut self,
+        scene: &Scene,
+        cache: &Path,
+        body: impl FnOnce(&mut Self, &ResidencyStats, &mut Placed) -> Result<T, String>,
+    ) -> Result<(f64, Vec<PathBuf>, T), String> {
+        let started = Instant::now();
+        let (pack, inputs) = cook(scene, cache)?;
+        let cook_seconds = started.elapsed().as_secs_f64();
+        let baseline = *self.renderer.residency();
+        let mount = self.renderer.mount(PackSource::Memory(pack));
+        let mut placed = Placed {
+            mount,
+            scene: None,
+            partitions: Vec::new(),
+        };
+        let result = body(self, &baseline, &mut placed);
+        let freed = self.free(placed);
+        let out = result?;
+        freed?;
+        Ok((cook_seconds, inputs, out))
     }
 
     /// Reference mode's runs and real time's, or why it has none.
@@ -191,7 +211,50 @@ impl Stage {
         baseline: &ResidencyStats,
         placed: &mut Placed,
     ) -> Result<(ModeRuns, Result<ModeRuns, String>), String> {
-        // Mounting lands within the frames it runs.
+        let layout = self.layout(placed)?;
+        let camera = only_camera(&layout)?;
+        let extent = scene.header.extent;
+        check_aspect(&camera, extent)?;
+        let thin_lens = match camera.frame {
+            CameraFrame::Film {
+                focal_length,
+                f_stop,
+                focus_distance,
+                ..
+            } if f_stop > 0.0 => Some(ThinLens {
+                aperture_radius: focal_length / (2.0 * f_stop),
+                focus_distance,
+            }),
+            _ => None,
+        };
+        self.place(&layout, placed, |_, _| Ok(()))?;
+        let id = placed.scene.expect("placed");
+
+        // Reference mode writes f32 radiance, so its exposure changes nothing. Real time writes
+        // half floats, exposed by the reference mean so that they keep their precision.
+        let mut view = View {
+            scene: id,
+            camera: &camera,
+            extent,
+            output: output(0.0),
+            cut: false,
+            capture: false,
+            shutter: Lens::default().shutter,
+        };
+        let reference = self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?;
+        if thin_lens.is_some() {
+            let none = "depth of field has no real-time gate yet".to_owned();
+            return Ok((reference, Err(none)));
+        }
+        let [a, b] = &reference.runs;
+        view.output = output(exposure(&Image::mean(&[a, b]), extent));
+        let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
+        Ok((reference, Ok(real_time)))
+    }
+
+    /// The mounted pack's layout, once mounting has landed, which it does within the frames it
+    /// runs.
+    pub(crate) fn layout(&mut self, placed: &Placed) -> Result<orr::Layout, String> {
         let started = Instant::now();
         loop {
             match self.renderer.mount_state(placed.mount) {
@@ -208,7 +271,7 @@ impl Stage {
             .renderer
             .layout(placed.mount, AssetId::from_name(&names::layout(ASSET)))
             .map_err(fail("the scene's layout"))?;
-        // Posed models and pages need poses the harness has none of; Karma renders them.
+        // Posed models and pages need poses the harness has none of; the oracle renders them.
         if layout
             .partitions
             .iter()
@@ -218,30 +281,17 @@ impl Stage {
                 "the stage has skinned or skeletal content, which the harness can't pose".into(),
             );
         }
-        let camera = only_camera(&layout)?;
-        let extent = scene.header.extent;
-        if let Some(aspect) = camera.frame.aspect() {
-            let wanted = extent[0] as f32 / extent[1] as f32;
-            if (aspect / wanted - 1.0).abs() > 1e-3 {
-                return Err(format!(
-                    "camera {} has aspect {aspect}, the extent {extent:?} {wanted}",
-                    camera.name
-                ));
-            }
-        }
-        let thin_lens = match camera.frame {
-            CameraFrame::Film {
-                focal_length,
-                f_stop,
-                focus_distance,
-                ..
-            } if f_stop > 0.0 => Some(ThinLens {
-                aperture_radius: focal_length / (2.0 * f_stop),
-                focus_distance,
-            }),
-            _ => None,
-        };
+        Ok(layout)
+    }
 
+    /// Creates a scene holding every partition of `layout`, in a frame in which `write` then
+    /// writes it too.
+    pub(crate) fn place(
+        &mut self,
+        layout: &orr::Layout,
+        placed: &mut Placed,
+        write: impl FnOnce(&mut SceneWriter<'_>, &[PartitionId]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let id = self
             .renderer
             .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
@@ -257,59 +307,38 @@ impl Stage {
                 display: None,
             })
             .map_err(fail("begin frame"))?;
-        {
+        let written = (|| {
             let mut w = f.scene(id).map_err(fail("scene writer"))?;
             for partition in 0..layout.partitions.len() {
-                w.add_partition(&PartitionRef {
-                    layout: &layout,
-                    partition,
-                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                    rt_range: 1.0e6,
-                    animation_range: 0.0,
-                    user_tag: 0,
-                })
-                .map_err(fail("placing a partition"))?;
+                let placed_id = w
+                    .add_partition(&PartitionRef {
+                        layout,
+                        partition,
+                        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                        rt_range: 1.0e6,
+                        animation_range: 0.0,
+                        user_tag: 0,
+                    })
+                    .map_err(fail("placing a partition"))?;
+                placed.partitions.push(placed_id);
             }
-        }
+            write(&mut w, &placed.partitions)
+        })();
         self.last = Some(f.end().map_err(fail("end frame"))?);
-
-        // Reference mode writes f32 radiance, so its exposure changes nothing. Real time writes
-        // half floats, exposed by the reference mean so that they keep their precision.
-        let mut view = View {
-            scene: id,
-            camera: &camera,
-            extent,
-            output: output(0.0),
-        };
-        let reference = self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?;
-        if thin_lens.is_some() {
-            let none = "depth of field has no real-time gate yet".to_owned();
-            return Ok((reference, Err(none)));
-        }
-        let [a, b] = &reference.runs;
-        let y = luminance(mean_over(
-            &Image::mean(&[a, b]),
-            [0, 0, extent[0], extent[1]],
-        )) as f32;
-        view.output = output(if y > 0.0 {
-            ev100_from_luminance(y)
-        } else {
-            0.0
-        });
-        let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
-        Ok((reference, Ok(real_time)))
+        written
     }
 
     /// Renders `mode`'s frames until nothing loads for [`SETTLED_FRAMES`] in a row, so its path
     /// pipelines have compiled and what it streams is in; returns the frames it took and the path
-    /// pipeline mask its views ask for.
-    fn settle(
+    /// pipeline mask its views ask for. `write` writes the scene in each frame first.
+    pub(crate) fn settle(
         &mut self,
         view: &View<'_>,
         mode: Mode,
         budget: Budget,
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
+        write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
     ) -> Result<(u32, u64), String> {
         let history = self
             .renderer
@@ -324,7 +353,7 @@ impl Stage {
             }
             frames += 1;
             // The mask of the settled frames, which the runs then render.
-            let mask = match self.frame(view, history, &lighting, None, None, false, true) {
+            let mask = match self.frame(view, history, &lighting, None, None, false, true, write) {
                 Ok(f) => f.mask,
                 Err(e) => break Err(e),
             };
@@ -355,7 +384,8 @@ impl Stage {
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
     ) -> Result<ModeRuns, String> {
-        let (settle_frames, mask) = self.settle(view, mode, budget, lens, baseline)?;
+        let (settle_frames, mask) =
+            self.settle(view, mode, budget, lens, baseline, &mut |_| Ok(()))?;
         let (skip, singles_wanted) = match mode {
             Mode::Reference => (0, 0),
             Mode::RealTime => (budget.warmup, single_frame::FRAMES),
@@ -453,6 +483,7 @@ impl Stage {
                     .filter(|_| picked),
                 n == 0,
                 false,
+                &mut |_| Ok(()),
             )?;
             if !rendered.exact_paths {
                 return Err("a frame ran path pipelines that hold more than it asked for".into());
@@ -537,9 +568,10 @@ impl Stage {
         })
     }
 
-    /// One frame rendering `view`, which `single` reads back alone.
+    /// One frame rendering `view`, which `single` reads back alone, and in which `write` writes
+    /// its scene first.
     #[allow(clippy::too_many_arguments)]
-    fn frame(
+    pub(crate) fn frame(
         &mut self,
         view: &View<'_>,
         history: ViewHistoryId,
@@ -548,6 +580,7 @@ impl Stage {
         single: Option<&mut Accumulator>,
         reset: bool,
         want_mask: bool,
+        write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
     ) -> Result<FrameOut, String> {
         let time = self.tick();
         let scenes = [view.scene];
@@ -566,6 +599,7 @@ impl Stage {
             if reset {
                 w.reset_lighting_history();
             }
+            write(&mut w)?;
         }
         let lit = view.lit(history);
         f.prepare_view(&lit, lighting, &view.output)
@@ -638,9 +672,11 @@ impl Stage {
 }
 
 /// What a scene has placed, to free whatever happens.
-struct Placed {
-    mount: MountId,
-    scene: Option<SceneId>,
+pub(crate) struct Placed {
+    pub(crate) mount: MountId,
+    pub(crate) scene: Option<SceneId>,
+    /// Its layout's partitions as placed, in layout order.
+    pub(crate) partitions: Vec<PartitionId>,
 }
 
 /// A run's mean, its single frames or why there are none, and how long the mean's frames took.
@@ -650,19 +686,26 @@ struct RunOut {
     took: Duration,
 }
 
-struct FrameOut {
-    id: u64,
-    exact_paths: bool,
-    reconstruction: bool,
+pub(crate) struct FrameOut {
+    pub(crate) id: u64,
+    pub(crate) exact_paths: bool,
+    pub(crate) reconstruction: bool,
     mask: Option<u64>,
 }
 
-/// The scene's view: its camera at the header's extent.
-struct View<'a> {
-    scene: SceneId,
-    camera: &'a CameraSource,
-    extent: [u32; 2],
-    output: ViewOutput,
+/// The scene's view: its camera at the header's extent, and what a temporal shot sets per
+/// frame.
+pub(crate) struct View<'a> {
+    pub(crate) scene: SceneId,
+    pub(crate) camera: &'a CameraSource,
+    pub(crate) extent: [u32; 2],
+    pub(crate) output: ViewOutput,
+    /// The frame starts the view anew: [`LitView::camera_cut`].
+    pub(crate) cut: bool,
+    /// The frame takes a scene-referred Rec.2020 screenshot.
+    pub(crate) capture: bool,
+    /// [`Lens::shutter`].
+    pub(crate) shutter: f32,
 }
 
 impl View<'_> {
@@ -679,11 +722,14 @@ impl View<'_> {
             // Glare runs after the hook that takes the mean; nothing else in the lens is on.
             lens: Lens {
                 glare: None,
+                shutter: self.shutter,
                 ..Lens::default()
             },
-            camera_cut: false,
+            camera_cut: self.cut,
             not_rendering_scene: false,
-            screenshot: None,
+            screenshot: self
+                .capture
+                .then_some(ScreenshotRequest::SceneReferred { rec709: false }),
             texture_filter: TextureFilter::Hardware,
             target: ViewTarget::Radiance {
                 extent: self.extent,
@@ -692,7 +738,12 @@ impl View<'_> {
     }
 }
 
-fn lighting(mode: Mode, seed: u32, budget: Budget, lens: Option<ThinLens>) -> ViewLighting {
+pub(crate) fn lighting(
+    mode: Mode,
+    seed: u32,
+    budget: Budget,
+    lens: Option<ThinLens>,
+) -> ViewLighting {
     let base = ViewLighting {
         seed,
         specialize: budget.specialize,
@@ -714,13 +765,16 @@ fn lighting(mode: Mode, seed: u32, budget: Budget, lens: Option<ThinLens>) -> Vi
 
 /// Whether anything is loading or waits to: loads sent, units in flight, requests dropped or
 /// held back, texture feedback lost.
-fn busy(r: &ResidencyStats) -> bool {
+pub(crate) fn busy(r: &ResidencyStats) -> bool {
     r.loads + r.unserved() + r.texture_feedback_lost > 0
         || r.classes.iter().any(|c| c.loading_bytes > 0)
 }
 
 /// Whether anything failed to load since the scene's mount, whose counts `baseline` held.
-fn residency_failed(r: &ResidencyStats, baseline: &ResidencyStats) -> Result<(), String> {
+pub(crate) fn residency_failed(
+    r: &ResidencyStats,
+    baseline: &ResidencyStats,
+) -> Result<(), String> {
     let grew = |now: u32, then: u32| now.saturating_sub(then);
     let failed = grew(r.failed, baseline.failed);
     let cuts = grew(r.failed_cuts, baseline.failed_cuts);
@@ -736,7 +790,7 @@ fn residency_failed(r: &ResidencyStats, baseline: &ResidencyStats) -> Result<(),
 }
 
 /// The stage's camera, which must be its only one.
-fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
+pub(crate) fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
     let cameras: Vec<&CameraSource> = layout.partitions.iter().flat_map(|p| &p.cameras).collect();
     match cameras.as_slice() {
         [c] => Ok((*c).clone()),
@@ -747,8 +801,38 @@ fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
     }
 }
 
+/// Whether `camera`'s film back, where it has one, has `extent`'s aspect.
+pub(crate) fn check_aspect(camera: &CameraSource, extent: [u32; 2]) -> Result<(), String> {
+    if let Some(aspect) = camera.frame.aspect() {
+        let wanted = extent[0] as f32 / extent[1] as f32;
+        if (aspect / wanted - 1.0).abs() > 1e-3 {
+            return Err(format!(
+                "camera {} has aspect {aspect}, the extent {extent:?} {wanted}",
+                camera.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The EV100 that exposes `image`'s mean luminance as the meter's middle gray, so that real
+/// time's half floats keep their precision.
+fn exposure(image: &Image, extent: [u32; 2]) -> f32 {
+    ev100_of(luminance(mean_over(image, [0, 0, extent[0], extent[1]])))
+}
+
+/// The EV100 that exposes mean luminance `y` as the meter's middle gray; 0 for a black image.
+pub(crate) fn ev100_of(y: f64) -> f32 {
+    let y = y as f32;
+    if y > 0.0 {
+        ev100_from_luminance(y)
+    } else {
+        0.0
+    }
+}
+
 /// The output of a view exposed at `ev100`, without reconstruction.
-fn output(ev100: f32) -> ViewOutput {
+pub(crate) fn output(ev100: f32) -> ViewOutput {
     ViewOutput {
         exposure: Exposure::Manual { ev100 },
         reconstruction: Reconstruction::Off,
@@ -871,6 +955,6 @@ fn relative(dir: &Path, path: &Path) -> String {
         .join("/")
 }
 
-fn fail<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
+pub(crate) fn fail<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
     move |e| format!("{what}: {e}")
 }

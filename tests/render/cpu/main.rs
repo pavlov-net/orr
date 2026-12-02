@@ -1,6 +1,6 @@
 //! The render area's checks that need no GPU: the pinned playlists' manifests, which scenes
-//! cover what orr cooks, the gates' noise and CIELAB, and the HTML report's rendering and
-//! images.
+//! cover what orr cooks, the gates' noise and CIELAB, the temporal shots' error and windows, and
+//! the HTML report's rendering and images.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -21,6 +21,7 @@ use tests::render::report::{
     StepResponse, StepSample, render_html, write_mode_images,
 };
 use tests::render::run::{Args, Outcome, Tally};
+use tests::render::shot::{Frozen, Shot, Trace, Windows, judge as judge_shot};
 use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
 use tests::render::{Files, coverage, masks, scenes};
 
@@ -28,7 +29,7 @@ type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 9] = [
+    let checks: [(&str, Check); 11] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
         (
@@ -40,6 +41,14 @@ fn main() -> ExitCode {
             flip_gate_passes_noise_and_fails_a_wrong_patch,
         ),
         ("cielab_reads_known_colors", cielab_reads_known_colors),
+        (
+            "shot_error_takes_out_the_reference_noise",
+            shot_error_takes_out_the_reference_noise,
+        ),
+        (
+            "shot_frames_map_to_their_states_and_windows",
+            shot_frames_map_to_their_states_and_windows,
+        ),
         (
             "single_frame_error_reads_the_frames_noise_without_the_references",
             single_frame_error_reads_the_frames_noise_without_the_references,
@@ -205,6 +214,97 @@ fn scaled(image: &Image, rect: [u32; 4], k: f32) -> Image {
         }
     }
     out
+}
+
+/// A gray image of luminance `level` with independent normal noise of deviation `sigma`, the
+/// same in every channel so that its luminance holds all of it.
+fn gray(level: f64, sigma: f64, stream: u32) -> Image {
+    let [w, h] = EXTENT;
+    let rgb = (0..w * h)
+        .map(|p| [(level + sigma * normal(stream, p)) as f32; 3])
+        .collect();
+    Image { size: EXTENT, rgb }
+}
+
+/// A frame's error against two noisy reference halves reads the frame's own noise alone: their
+/// noise, which the squared error against their mean would add, is taken out.
+fn shot_error_takes_out_the_reference_noise() -> Outcome {
+    let reference = Frozen::new([&gray(1.0, 0.1, 1), &gray(1.0, 0.1, 2)]);
+    let frame = tests::render::shot::luminances(gray(1.0, 0.05, 3).rgb);
+    let mut trace = Trace::new(0, EXTENT[0]);
+    if let Err(e) = trace.add(frame, &reference) {
+        return Outcome::Failed(e);
+    }
+    // The frame's variance over the reference plus the floor of 1% of its mean, squared; the
+    // sum over 65536 pixels holds it to about 1e-4.
+    let expected = 0.05f64.powi(2) / 1.01f64.powi(2);
+    match trace.error[0] {
+        e if (e - expected).abs() < 3e-4 => Outcome::Ok,
+        e => Outcome::Failed(format!("error {e}, not {expected:.5}")),
+    }
+}
+
+/// A shot's frames take the reference of their state, a light back at its authored scale
+/// sharing frame 0's; its windows sit around each event; events too close together are refused;
+/// and its ratios pool each window's frames.
+fn shot_frames_map_to_their_states_and_windows() -> Outcome {
+    let shot = |down: u32| -> Result<Shot, String> {
+        serde_json::from_value(serde_json::json!({
+            "frames": 112,
+            "references": [0, 32],
+            "events": {
+                "up": { "frame": 32, "light": "/L", "scale": 10.0 },
+                "down": { "frame": down, "light": "/L", "scale": 1.0 },
+            },
+        }))
+        .map_err(|e| e.to_string())
+    };
+    if shot(64).is_ok() {
+        return Outcome::Failed("an event 32 frames after another is accepted".into());
+    }
+    let shot = match shot(72) {
+        Ok(s) => s,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let of = match shot.reference_of() {
+        Ok(of) => of,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let want = |f: u32| usize::from((32..72).contains(&f));
+    if let Some(f) = (0..112).find(|&f| of[f as usize] != want(f)) {
+        return Outcome::Failed(format!("frame {f} takes reference {:?}", of[f as usize]));
+    }
+    let windows = Windows {
+        before: (16, 32),
+        recovery: (32, 49),
+        settled: (56, 72),
+    };
+    if shot.windows(0) != windows {
+        return Outcome::Failed(format!("the up event's windows are {:?}", shot.windows(0)));
+    }
+    let trace = |error: f64| {
+        let mut t = Trace::new(0, EXTENT[0]);
+        t.error = vec![error; 112];
+        t.flicker = vec![Some(error); 112];
+        t
+    };
+    let ratios = match judge_shot(
+        &shot,
+        &[trace(1.0), trace(1.0)],
+        &[trace(2.0), trace(2.0)],
+        &BTreeMap::new(),
+    ) {
+        Ok(r) => r,
+        Err(e) => return Outcome::Failed(e),
+    };
+    match ratios
+        .iter()
+        .find(|r| (r.gate.error - 0.5).abs() > 1e-12 || r.gate.noise != 0.0)
+    {
+        Some(r) if ratios.len() == 8 => Outcome::Failed(format!("{r:?}")),
+        None if ratios.len() == 8 => Outcome::Ok,
+        _ => Outcome::Failed(format!("{} ratios, not 8", ratios.len())),
+    }
 }
 
 /// Region noise against a known variance: two runs' per-pixel spread gives the standard error
@@ -877,7 +977,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
         for needle in [
             "<svg ",
             "1.850×",
-            "1.420×",
+            "1.4200",
             "Preset D",
             "DLSS RR (history reset)",
         ] {

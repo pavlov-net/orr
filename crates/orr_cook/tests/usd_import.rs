@@ -2851,7 +2851,23 @@ def Scope "Night" (
             shadows: true,
         },
     ];
-    let lights = &info.partitions[0].lights;
+    // Each light is named by its prim path; the copies a point instancer places of a
+    // prototype's light share the prototype light's.
+    let names: Vec<&str> = info.partitions[0]
+        .lights
+        .iter()
+        .map(|l| l.name.as_str())
+        .collect();
+    let rig_lights = [
+        "Sun", "Moon", "Spot", "Bulb", "Pin", "Dot", "Spark", "Panel",
+    ];
+    let want_names: Vec<String> = rig_lights
+        .iter()
+        .map(|n| format!("/World/Rig/{n}"))
+        .chain(std::iter::repeat_n("/Protos/Lantern/Flame".to_owned(), 2))
+        .collect();
+    assert_eq!(names, want_names);
+    let lights: Vec<LightSource> = info.partitions[0].lights.iter().map(|l| l.light).collect();
     assert_eq!(lights.len(), want.len() + 3, "{lights:#?}");
     let close = |a: Vec3, b: Vec3| close(a, b);
     for (got, want) in lights.iter().zip(&want) {
@@ -2892,6 +2908,13 @@ want {want:#?}"
     // The lamp is in the group's partition, at its fallback intensity of 1 nit over a radius of
     // 0.5 cm.
     let night = info.partitions.iter().find(|p| p.groups == [0]).unwrap();
+    assert_eq!(
+        night.lights.len(),
+        1,
+        "one lamp in the group: {:?}",
+        night.lights
+    );
+    assert_eq!(night.lights[0].name, "/World/Rig/Lamp");
     let [
         LightSource::Sphere {
             position,
@@ -2900,7 +2923,7 @@ want {want:#?}"
             shaping: None,
             shadows: true,
         },
-    ] = night.lights[..]
+    ] = [night.lights[0].light]
     else {
         panic!("one lamp in the group: {:?}", night.lights);
     };

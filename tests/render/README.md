@@ -1,0 +1,29 @@
+# Render area
+
+`render_gpu` renders orr_assets' scenes and compares them with their oracles, and `render_cpu`
+checks what needs no GPU. The module docs under `tests/src/render/` describe the scene header,
+the gates and temporal shots.
+
+## Checking DLSS's inputs by eye
+
+The temporal shots judge ray reconstruction against its own control arm, so wrong inputs (motion
+vectors with the wrong sign or scale, depth in the wrong convention, jitter that isn't centered)
+would weaken both arms alike and could still pass. Before recording DLSS baselines for the shots,
+and after changing what orr passes NGX, look at the inputs once in NGX's debug overlay. The shots
+render through the same `Renderer` as the examples, so a windowed example shows what the shots
+pass.
+
+1. Run a windowed example with NGX's development DLLs on Windows:
+   `cargo run --release -p orr_examples --example viewer --features orr/dlss-debug-overlay`.
+2. Press Ctrl+Alt+F12 to step the overlay through the inputs as NGX read them, and F11 to show
+   one full screen. Check each against the scene while the camera orbits:
+   - color: lit and unclamped, without the output's exposure or tonemap;
+   - motion vectors: following the orbit, the ground's changing smoothly with distance, and
+     nothing with `--still`;
+   - depth: smooth over the ground and stepping at object edges, with no band at the far plane;
+   - jitter: a scatter centered on the pixel that covers it evenly;
+   - normals, roughness, diffuse and specular albedo: matching the surfaces, with no channel
+     swapped and no NaN;
+   - specular hit distance: short where the mirror sphere meets the ground, long where it
+     reflects the sky.
+A wrong input is orr's bug: fix it in orr rather than working around it in the tests.

@@ -54,9 +54,9 @@ impl Image {
         self.rgb.as_flattened().iter().all(|v| v.is_finite())
     }
 
-    /// Reads the first RGB layer of an OpenEXR, converting from the primaries its
-    /// `chromaticities` attribute states, which it must carry.
-    pub fn read_exr(path: &Path) -> Result<Self, String> {
+    /// Reads each part of an OpenEXR, which must hold RGB, with its name, converting from the
+    /// primaries its `chromaticities` attribute states, which it must carry.
+    pub fn read_exr_parts(path: &Path) -> Result<Vec<(String, Self)>, String> {
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let image = exr::prelude::read()
             .no_deep_data()
@@ -69,7 +69,7 @@ impl Image {
                     rgb[y * size.0 + x] = [r, g, b];
                 },
             )
-            .first_valid_layer()
+            .all_layers()
             .all_attributes()
             .from_file(path)
             .map_err(|e| fail(&e))?;
@@ -87,12 +87,26 @@ impl Image {
             blue: xy(c.blue),
             white: xy(c.white),
         };
-        let (size, rgb) = image.layer_data.channel_data.pixels;
-        let size = [size.0 as u32, size.1 as u32];
-        Ok(Self {
-            size,
-            rgb: convert(&rgb, primaries.matrix_to(RgbPrimaries::REC2020)),
-        })
+        let m = primaries.matrix_to(RgbPrimaries::REC2020);
+        if image.layer_data.is_empty() {
+            return Err(fail(&"no RGB part"));
+        }
+        Ok(image
+            .layer_data
+            .into_iter()
+            .map(|layer| {
+                let name = layer
+                    .attributes
+                    .layer_name
+                    .map_or_else(String::new, |n| n.to_string());
+                let (size, rgb) = layer.channel_data.pixels;
+                let image = Self {
+                    size: [size.0 as u32, size.1 as u32],
+                    rgb: convert(&rgb, m),
+                };
+                (name, image)
+            })
+            .collect())
     }
 
     /// Writes a float RGB OpenEXR with the Rec.2020 `chromaticities`.

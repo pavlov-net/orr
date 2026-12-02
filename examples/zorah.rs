@@ -272,7 +272,7 @@ fn place_partitions(w: &mut SceneWriter<'_>, layout: &Layout, options: &Options)
             .expect("partition");
         let ids = w.partition_lights(id).expect("the partition's lights");
         for (light, id) in p.lights.iter().zip(ids) {
-            if let Light::Directional(d) = light {
+            if let Light::Directional(d) = &light.light {
                 let t = d.direction_to_light;
                 log::info!(
                     "distant light {}: toward ({:.4}, {:.4}, {:.4}), yaw {:.2}, pitch {:.2} deg, {:.1} lux",
