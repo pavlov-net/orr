@@ -168,8 +168,8 @@ pub(super) type PreciseBlocks = HashMap<String, Vec<(u32, u32)>>;
 /// contracts. Slang's `#line` directives say which source line each MSL line comes from, so code
 /// of such a function is found where Slang inlined it too; the whole MSL function then keeps its
 /// arithmetic as written. `source` gives the text of a file a directive names; it may lack one
-/// that isn't an absolute path (Slang's own modules). A `#line` after the pragmas keeps the
-/// lines that follow mapped.
+/// whose name has no directory (Slang's own modules, such as `core.meta.slang`). A `#line` after
+/// the pragmas keeps the lines that follow mapped.
 ///
 /// Contraction is a file-scope pragma, not `-ffp-contract=fast`: Clang's `fast` ignores pragmas.
 pub(super) fn precise_scopes(
@@ -219,7 +219,7 @@ pub(super) fn precise_scopes(
         {
             if !blocks.contains_key(path) {
                 let text = source(path);
-                if text.is_none() && Path::new(path).is_absolute() {
+                if text.is_none() && path.contains(['/', '\\']) {
                     return Err(format!(
                         "MSL line {}: cannot read {path}, which may hold `precise` code",
                         i + 1
