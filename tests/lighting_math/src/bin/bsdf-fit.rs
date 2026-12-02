@@ -1,21 +1,16 @@
 //! Fits the coefficients of orr_lighting's real-time BSDF (`FOLD_*` in `bsdf.slang`) to
-//! adobe/openpbr-bsdf's eval over the harness grid from [`START`], and writes the
+//! adobe/openpbr-bsdf's eval where it follows the OpenPBR spec (`openpbr_ref::spec`) over the harness grid from [`START`], and writes the
 //! coefficients and the error report to the path given, or to stdout. Exits 1 if the fit is
 //! worse than the start at any material and view.
 
 use lighting_math::{COEFFICIENT_NAMES, Fitting, START, fitted_constants};
-use openpbr_ref::Reference;
 use openpbr_ref::fit::{Settings, fit};
+use openpbr_ref::spec::Spec;
 
 fn main() {
-    let fitted = fit(
-        Fitting::collapsed,
-        Reference::new,
-        &START,
-        &Settings::default(),
-    );
+    let fitted = fit(Fitting::collapsed, Spec::new, &START, &Settings::default());
     let mut markdown = fitted.markdown(
-        "orr_lighting bsdf, collapsed, against adobe/openpbr-bsdf",
+        "orr_lighting bsdf, collapsed, against adobe/openpbr-bsdf as the spec layers it",
         &COEFFICIENT_NAMES,
     );
     markdown.push_str("\nFor `bsdf.slang`:\n\n```slang\n");

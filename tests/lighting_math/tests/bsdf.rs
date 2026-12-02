@@ -1,5 +1,5 @@
-//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf, with a thin film over a diffuse base
-//! layered as the OpenPBR spec says (`openpbr_ref::film`): the harness gates, directional albedo
+//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf where it follows the OpenPBR spec
+//! (`openpbr_ref::spec`): the harness gates, directional albedo
 //! by kind within 2% over a parameter grid, sampling consistent with eval, the white furnace,
 //! collapse, the mirror threshold, the subsurface entry, and finite results everywhere.
 
@@ -10,10 +10,10 @@ use lighting_math::{
     RealTime, camera_weight, dispersed_ior, edge_case, edge_direction, evaluate_against_spec,
     finite_non_negative, spectral_transfer, straight_transmission, subsurface_volume,
 };
-use openpbr_ref::film::FilmLayered;
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
 use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
+use openpbr_ref::spec::Spec;
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
 use orr_math::Vec3;
@@ -173,7 +173,7 @@ fn albedo_by_kind_matches_the_reference_over_the_parameter_grid() {
             .enumerate()
             .map(|(t, chunk)| {
                 scope.spawn(move || {
-                    let (mut c, mut r) = (RealTime::new(), FilmLayered::new());
+                    let (mut c, mut r) = (RealTime::new(), Spec::new());
                     let mut out = Vec::new();
                     for (i, (name, inputs, mu)) in chunk.iter().enumerate() {
                         let seed = ((t as u64) << 32) | i as u64;
@@ -462,7 +462,7 @@ fn a_coat_keeps_its_own_frame() {
         (mirror + Vec3::new(0.0, 0.25, 0.0)).normalize(),
         (mirror + Vec3::new(-0.3, -0.1, 0.0)).normalize(),
     ];
-    let (mut ours, mut reference) = (RealTime::new(), Reference::new());
+    let (mut ours, mut reference) = (RealTime::new(), Spec::new());
     for (i, inputs) in cases.iter().enumerate() {
         ours.prepare(inputs, view.to_array());
         reference.prepare(inputs, view.to_array());
