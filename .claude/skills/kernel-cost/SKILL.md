@@ -1,6 +1,6 @@
 ---
 name: kernel-cost
-description: "Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may or path_may2 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; or looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site."
+description: "Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may or path_may2 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy; or hunting for costly arithmetic (divides, powers, trigonometry) in kernels. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site."
 ---
 
 # Kernel cost
@@ -101,6 +101,9 @@ report those with the GPU and driver beside every number.
   on a build with line tables (dev, or the `profiling` profile), lists a path kernel's
   instructions by source file and the lines with the most copies: a heavy body inlined at many
   sites.
+- **Costly arithmetic.** `scripts/spv_ops.py` lists a path kernel's divides, powers,
+  trigonometry and square roots by source line, and says which divisors the host could replace;
+  `references/costly-arithmetic.md` says how to run it and read its counts.
 - **What holds registers or spill.** The driver reports no liveness per line, so find the
   holder by removal: clear one mask bit, or replace one part with a load from memory keyed on
   that part's inputs, then recompile and compare. At the ceiling, spill bytes are the measure
