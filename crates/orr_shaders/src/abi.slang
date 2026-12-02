@@ -140,7 +140,11 @@ public struct PipelineLaunch
     public uint64_t extent_address;
     // A word whose bits `ASSERTS` builds set where a check fails; 0 for none.
     public uint64_t checks;
-    public uint64_t reserved0;
+    // The addresses of the launch's root, texture pool base and samplers, for intersection
+    // functions, which take them from here instead of every ray's data.
+    public uint64_t root;
+    public uint64_t pool;
+    public uint64_t samplers;
     public uint hit_stride;
     public uint hit_count;
     public uint miss_stride;
