@@ -1,17 +1,15 @@
 //! Runs the OpenPBR harness on orr_lighting's real-time BSDF (Slang, CPU) against
-//! adobe/openpbr-bsdf's C++ and writes the Markdown report to the path given, or to stdout.
+//! adobe/openpbr-bsdf's C++, with a thin film over a diffuse base layered as the OpenPBR spec says
+//! (`openpbr_ref::film`), and writes the Markdown report to the path given, or to stdout.
 //! Exits 1 if a gate fails.
 
-use lighting_math::RealTime;
-use openpbr_ref::Reference;
-use openpbr_ref::report::{Counts, evaluate};
+use lighting_math::{RealTime, evaluate_against_spec};
+use openpbr_ref::report::Counts;
 
 fn main() {
-    let results = evaluate(
+    let results = evaluate_against_spec(
         "orr_lighting bsdf (Slang C++ target, array LUTs)",
         RealTime::new,
-        Reference::new,
-        false,
         Counts::default(),
     );
     let markdown = results.markdown();

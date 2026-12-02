@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+pub mod film;
 pub mod fit;
 pub mod harness;
 pub mod materials;

@@ -18,8 +18,11 @@
 // roughness below 0.01 is an ideal mirror and refraction; subsurface transmission is its own
 // lobe (`LOBE_VOLUME`), which `Bsdf.subsurface_entry` samples alone for a random walk; lobes
 // are chosen by their estimated albedo, glossy ones favored by up to `SPECULAR_BIAS`; no
-// dispersion; and refraction scales radiance, unless `bsdf_prepare` is told the path is adjoint,
-// which is the reference's form.
+// dispersion; refraction scales radiance, unless `bsdf_prepare` is told the path is adjoint,
+// which is the reference's form; and under a thin film the diffuse lobes take the complement of
+// the film's specular albedo at the view, not the plain dielectric's from the tables, because
+// OpenPBR's white furnace holds with a film and the reference's does not (`openpbr_ref::film`);
+// that weight depends on the view alone, so a film over a diffuse base is not reciprocal.
 //
 // `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*`
 // constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
@@ -70,6 +73,10 @@ public static const float MIRROR_ROUGHNESS = 0.01;
 // The largest factor by which lobe selection favors a smooth glossy lobe over its albedo
 // share; it falls to 1 at roughness 1.
 public static const float SPECULAR_BIAS = 2.0;
+// The visible normals over which `bsdf_prepare` integrates how much a thin film changes the
+// specular albedo. Fewer miss the film's swings with angle and leave the white furnace further
+// off.
+static const uint FILM_POINTS = 16;
 
 // `bsdf_collapse` moves the coat's and fuzz's albedo onto the base: a share goes on the
 // specular lobe's shape and the rest on a cosine lobe. The coat's share is `FOLD_COAT` plus
@@ -221,7 +228,7 @@ public struct Bsdf : IDifferentiable
     no_diff float3 diffuse;
     no_diff float3 thin_diffuse;
     no_diff float diffuse_roughness;
-    no_diff float diffuse_comp;
+    no_diff float3 diffuse_comp;
     no_diff float3 thin_specular;
 
     no_diff float coat_presence;        // of the coat lobe, under the fuzz
@@ -1660,7 +1667,51 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float diffuse_ec = 1.0;
     if (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0))
         diffuse_ec = openpbr_look_up_opaque_dielectric_energy_complement(eta_o, s.alpha_iso, mu);
-    s.diffuse_comp = diffuse_ec
+    // The table's complement is the plain dielectric's, but a film changes how much the specular
+    // layer reflects, and OpenPBR's white furnace holds with a film: the film only moves energy
+    // between the specular layer and the base. So the diffuse lobes get back what the film takes
+    // from the specular albedo at the view, or give up what it adds, integrated over the visible
+    // normals with the plain dielectric's on the same points so that their errors cancel. Single
+    // scattering's albedo is F G1(l) over the visible normals, as G2 = G1(v) G1(l). The factor
+    // stays beside the albedo rather than in it, as EON is not linear in its albedo.
+    float3 complement = float3(diffuse_ec);
+    if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0
+        && (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0)))
+    {
+        float plain = 0.0;
+        float3 filmed = float3(0.0);
+        // The points start at the azimuth of the view stretched by the roughness. Isotropic visible
+        // normals are symmetric about the plane through it and the normal, so there they cover the
+        // half circle on one side; anisotropic ones are not, and take twice the points over the
+        // whole circle.
+        float2 stretched = s.alpha * v.xy;
+        float start = any(stretched != 0.0) ? atan2(stretched.y, stretched.x) * (0.5 * INV_PI) : 0.0;
+        uint points = s.mirror ? 1 : s.alpha.x == s.alpha.y ? FILM_POINTS : 2 * FILM_POINTS;
+        for (uint i = 0; i < points; i++)
+        {
+            float3 h = float3(0.0, 0.0, 1.0);
+            if (!s.mirror)
+            {
+                // Hammersley points, centered in their strata.
+                float2 u = float2(start + (float(i) + 0.5) / float(2 * FILM_POINTS),
+                    float(reversebits(i)) * 0x1p-32 + 0.5 / float(points));
+                h = openpbr_sample_aniso_ggx_smith_vndf(s.alpha, v, u);
+            }
+            float c = saturate(dot(v, h));
+            float3 l = 2.0 * c * h - v;
+            float w = l.z > 0.0 ? (s.mirror ? 1.0 : openpbr_eval_aniso_smith_g1(l, s.alpha)) : 0.0;
+            if (w > 0.0)
+            {
+                plain += w * openpbr_fresnel(eta_o, c);
+                filmed += w * openpbr_thin_film_and_base_reflectance(
+                    c, s.film_exterior, s.film_ior, s.film_interior, false, s.f0, s.f82, true, false,
+                    s.film_thickness, OpenPBR_BaseRgbWavelengths_nm).reflectance_dielectric;
+            }
+        }
+        // A share of the light, which the quadrature's error can carry past 0 or 1.
+        complement = saturate(diffuse_ec - s.film * (filmed - plain) / float(points));
+    }
+    s.diffuse_comp = complement
         / openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_opaque_dielectric_average_energy_complement(eta_o, s.alpha_iso));
 
     // Directional albedo estimates without the coat and fuzz: `finish` adds them, folded or
