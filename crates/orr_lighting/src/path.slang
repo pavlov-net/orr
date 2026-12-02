@@ -175,7 +175,7 @@ public struct PathRoot
     public float aperture_radius;
     public float focus_distance;
     public uint cache_flags;            // CACHE_*
-    public uint update_block;           // pixels per side of an update path's block
+    public uint update_block;           // pixels per side of an update path's block, a power of two
     // RG32_UINT at the G-buffer's extent: per pixel, its light feedback (a feedback id or
     // NO_LIGHT) and x1's camera distance in m as float bits, 0 without x1.
     public StorageImageIndex feedback;

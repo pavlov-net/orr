@@ -40,8 +40,8 @@ public float3 oct_unwrap(float2 e)
         y = (1.0 - abs(x)) * oct_sign(y);
         x = fx;
     }
-    float l = sqrt(x * x + y * y + z * z);
-    return float3(x / l, y / l, z / l);
+    float inv = 1.0 / sqrt(x * x + y * y + z * z);
+    return float3(x * inv, y * inv, z * inv);
 }
 
 // 2x16 snorm, x in the low half. Bit for bit `orr_pack::mesh::oct_encode` on the CPU.

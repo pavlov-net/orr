@@ -373,8 +373,10 @@ public Corners load_corners(uint8_t* page, Cluster c, uint triangle, MeshGpu* me
 public void uv_directions(float3 e1, float3 e2, float2 uv1, float2 uv2, out float3 along, out float3 across)
 {
     float r = uv1.x * uv2.y - uv2.x * uv1.y;
-    along = r != 0.0 ? (e1 * uv2.y - e2 * uv1.y) / r : float3(0.0);
-    across = r != 0.0 ? (e1 * uv2.x - e2 * uv1.x) / r : float3(0.0);
+    // A normal r keeps 1 / r finite, so a zero numerator stays 0.
+    float inv = abs(r) >= F32_MIN_NORMAL ? 1.0 / r : 0.0;
+    along = (e1 * uv2.y - e2 * uv1.y) * inv;
+    across = (e1 * uv2.x - e2 * uv1.x) * inv;
 }
 
 // The tangent that follows `set` on triangle `t`, at weights `w`: the mesh's where its tangents
@@ -1137,8 +1139,10 @@ float3 hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, 
     dn = abs(dn) < 1e-6 * sqrt(nn) ? (dn < 0.0 ? -1e-6 : 1e-6) * sqrt(nn) : dn;
     float3 yp = y - d * (dot(y, n) / dn);
     float w = context.cone_width;
-    float2 bx = float2(dot(cross(x * w, e2), n), dot(cross(e1, x * w), n)) / nn * size;
-    float2 by = float2(dot(cross(yp * w, e2), n), dot(cross(e1, yp * w), n)) / nn * size;
+    // 1 / nn stays finite at nn's floor, so a zero cross term stays 0 even where size is huge.
+    float inv_nn = 1.0 / nn;
+    float2 bx = float2(dot(cross(x * w, e2), n), dot(cross(e1, x * w), n)) * inv_nn * size;
+    float2 by = float2(dot(cross(yp * w, e2), n), dot(cross(e1, yp * w), n)) * inv_nn * size;
 
     triangle_geometry(i, corners, attributes, s, material, pl, bary, bx, by, d, bias);
     i.primitive = primitive;
@@ -1325,10 +1329,12 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
     float a2 = dot(d2, tx);
     float b2 = dot(d2, bx);
     float det = a1 * b2 - a2 * b1;
-    if (det != 0.0)
+    // A normal det keeps 1 / det finite, so a zero numerator stays 0.
+    if (abs(det) >= F32_MIN_NORMAL)
     {
-        float4 ct = (e1 * b2 - e2 * b1) / det;
-        float4 cb = (e2 * a1 - e1 * a2) / det;
+        float inv = 1.0 / det;
+        float4 ct = (e1 * b2 - e2 * b1) * inv;
+        float4 cb = (e2 * a1 - e1 * a2) * inv;
         change.normal_t = ct.xyz;
         change.normal_b = cb.xyz;
         change.alpha_t = ct.w;
@@ -1336,7 +1342,7 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
         if (plain)
         {
             change.bary = bary;
-            change.bary_change = float4(b2, -a2, -b1, a1) / det;
+            change.bary_change = float4(b2, -a2, -b1, a1) * inv;
         }
     }
     return change;

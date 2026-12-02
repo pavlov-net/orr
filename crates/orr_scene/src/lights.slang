@@ -44,9 +44,9 @@ public struct LightGpu
     public float3 direction;      // directional: towards the light; others: the shaping axis
     public uint flags;            // LIGHT_UNSHADOWED
     public float3 color;
-    public uint _pad2;
+    public float cone_cos;        // cos(cone_angle)
     public float3 edge_x;         // rect: full edges, perpendicular
-    public uint _pad3;
+    public float cone_start_cos;  // cos(cone_start)
     public float3 edge_y;
     public uint _pad4;
     public float3 up;             // DISC_TEXTURED: the albedo's up on the disc
@@ -74,15 +74,16 @@ public float3 light_shaping(LightGpu* l, float3 dir)
 {
     if (!may2(MAY2_SHAPED_LIGHTS))
         return float3(1.0);
+    // The cone's tests compare cosines; the angle itself is taken only within the smooth span.
+    // Written so that a NaN `dir` (a degenerate segment) is cut off.
     float c = dot(l.direction, dir);
-    float theta = acos(clamp(c, -1.0, 1.0));
-    if (theta > l.cone_angle)
+    if (!(c >= l.cone_cos))
         return float3(0.0);
     float3 s = float3(1.0);
     if (l.focus > 0.0)
         s = lerp(l.focus_tint, float3(1.0), pow(abs(c), l.focus));
-    if (l.cone_angle > l.cone_start)
-        s *= 1.0 - smoothstep(l.cone_start, l.cone_angle, theta);
+    if (l.cone_angle > l.cone_start && c < l.cone_start_cos)
+        s *= 1.0 - smoothstep(l.cone_start, l.cone_angle, acos(clamp(c, -1.0, 1.0)));
     return s;
 }
 

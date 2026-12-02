@@ -237,8 +237,8 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
     {
         // The ray stops short of the point drawn on its light by the point's rounding.
         float3 to = target - origin;
-        float reach = length(to);
-        dir = to / reach;
+        float reach;
+        dir = unit_and_length(to, reach);
         float magnitude = max(abs(target.x), max(abs(target.y), abs(target.z)));
         t_max = max(0.0, reach - max(1e-4 * reach, magnitude * F32_PRECISION));
     }
@@ -402,12 +402,13 @@ bool gather_owns(PathRoot r, uint slot, uint4* at, uint flags, float3 from, floa
     {
         float3 origin = asfloat(load_coherent(at + 4).xyz);
         float3 to = from - origin;
-        float reach = length(to);
+        float reach;
+        float3 toward = unit_and_length(to, reach);
         if (!(reach > 0.0))
             return true;
         Payload p;
         p.words = shadow_cover(SHADOW_PATH, SHADOW_MASK, word >> 21, false, SHADOW_NEAREST).words();
-        Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(origin, to / reach, reach), p);
+        Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(origin, toward, reach), p);
         if (!h.hit() || h.record<HitData>().class_id() != CLASS_DIELECTRIC || h.hit_kind() == HIT_KIND_TRIANGLE_FRONT_FACE || load_interior(path_cold(r, slot)).count != 1)
             return true;
     }
@@ -418,8 +419,8 @@ bool gather_owns(PathRoot r, uint slot, uint4* at, uint flags, float3 from, floa
     if (!far)
     {
         float3 to = target - from;
-        float reach = length(to);
-        dir = to / reach;
+        float reach;
+        dir = unit_and_length(to, reach);
         t_max = short_of(from, dir, reach);
     }
     Payload p;
@@ -615,8 +616,8 @@ RayDesc inner_leg(PathRoot r, uint slot, out float ior)
     uint4* words = path_manifold(r, slot);
     float3 start = asfloat(load_coherent(words + WALK_START).xyz);
     float3 to = asfloat(load_coherent(words + WALK_MODEL).xyz) - start;
-    float reach = length(to);
-    float3 dir = to / reach;
+    float reach;
+    float3 dir = unit_and_length(to, reach);
     ior = asfloat(load_coherent(words + MANIFOLD_START_IOR).w);
     return path_ray(start, dir, short_of(start, dir, reach));
 }
@@ -1208,8 +1209,8 @@ bool check_starts(PathRoot r, uint slot, uint depth)
     if (point)
     {
         float3 to = target - origin;
-        float reach = length(to);
-        dir = to / reach;
+        float reach;
+        dir = unit_and_length(to, reach);
         t_max = short_of(origin, dir, reach);
     }
     ShadowCover cover = shadow_cover(SHADOW_PATH, SHADOW_MASK, depth, false, SHADOW_NEAREST);

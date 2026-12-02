@@ -90,11 +90,13 @@ public uint2 item_pixel(PathRoot r, uint index)
 // through it over frames.
 public uint2 update_pixel(PathRoot r, uint index)
 {
+    // The block's side is a power of two, so only the block row takes a divide.
     uint n = r.update_block;
-    uint2 blocks = (r.gbuffer.extent + n - 1) / n;
-    uint2 block = uint2(index % blocks.x, index / blocks.x);
-    uint offset = (r.frame + pcg3d(uint3(block, r.seed)).x) % (n * n);
-    return block * n + uint2(offset % n, offset / n);
+    uint shift = firstbitlow(n);
+    uint columns = (r.gbuffer.extent.x + n - 1) >> shift;
+    uint2 block = uint2(index % columns, index / columns);
+    uint offset = (r.frame + pcg3d(uint3(block, r.seed)).x) & (n * n - 1);
+    return block * n + uint2(offset & (n - 1), offset >> shift);
 }
 
 // The stream of the sampler a path of the root's source draws from.
