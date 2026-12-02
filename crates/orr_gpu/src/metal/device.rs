@@ -41,8 +41,10 @@ pub(super) struct Shared {
     pub(super) device: Obj<ProtocolObject<dyn MTLDevice>>,
     pub(super) compiler: Obj<ProtocolObject<dyn MTL4Compiler>>,
     pub(super) pipeline_cache: PipelineCache,
-    /// Metal's capture layer is loaded ([`super::cache::capture_layer`]).
-    pub(super) capture_layer: bool,
+    /// Ray pipelines link their stages statically: under Metal's capture layer
+    /// ([`super::cache::capture_layer`]), or when
+    /// [`DeviceDesc::static_ray_linking`] asks.
+    pub(super) static_ray_linking: bool,
     /// Every allocation; committed before a submit when `dirty`.
     pub(super) residency: Mutex<Residency>,
     /// Indexed by [`QueueKind`].
@@ -252,7 +254,7 @@ impl Device {
             device,
             compiler: Obj(compiler),
             pipeline_cache,
-            capture_layer,
+            static_ray_linking: capture_layer || desc.static_ray_linking,
             residency: Mutex::new(Residency {
                 set: Obj(set),
                 dirty: true,

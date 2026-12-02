@@ -78,7 +78,8 @@ pub fn run_on_main_thread(tests: &[(&str, fn())]) {
     }
 }
 
-static DEVICE: OnceLock<Device> = OnceLock::new();
+/// The suite's device, and whether it links ray pipelines statically.
+static DEVICE: OnceLock<(Device, bool)> = OnceLock::new();
 
 /// The suite's device: every queue kind. `ORR_CAPTURE=1` creates it for an
 /// Nsight Graphics capture ([`Diagnostics::Capture`]). `ORR_DIAGNOSTICS=checkpoints` creates
@@ -86,48 +87,67 @@ static DEVICE: OnceLock<Device> = OnceLock::new();
 /// running, and `ORR_DIAGNOSTICS=aftermath` with [`Diagnostics::Aftermath`], writing crash
 /// dumps to the directory `ORR_AFTERMATH_DIR` names.
 pub fn device() -> &'static Device {
-    let diagnostics = if std::env::var_os("ORR_CAPTURE").is_some_and(|v| v == "1") {
-        Diagnostics::Capture
-    } else {
-        match std::env::var("ORR_DIAGNOSTICS").as_deref() {
-            Ok("checkpoints") => Diagnostics::Checkpoints,
-            Ok("aftermath") => {
-                let dir = std::env::var_os("ORR_AFTERMATH_DIR")
-                    .expect("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR");
-                let dir: &'static std::path::Path = Box::leak(std::path::PathBuf::from(dir).into());
-                Diagnostics::Aftermath { dump_dir: dir }
-            }
-            Ok(other) => panic!("ORR_DIAGNOSTICS={other}: expected checkpoints or aftermath"),
-            Err(_) => Diagnostics::Off,
+    device_with(env_diagnostics())
+}
+
+fn env_diagnostics() -> Diagnostics<'static> {
+    if std::env::var_os("ORR_CAPTURE").is_some_and(|v| v == "1") {
+        return Diagnostics::Capture;
+    }
+    match std::env::var("ORR_DIAGNOSTICS").as_deref() {
+        Ok("checkpoints") => Diagnostics::Checkpoints,
+        Ok("aftermath") => {
+            let dir = std::env::var_os("ORR_AFTERMATH_DIR")
+                .expect("ORR_DIAGNOSTICS=aftermath needs ORR_AFTERMATH_DIR");
+            let dir: &'static std::path::Path = Box::leak(std::path::PathBuf::from(dir).into());
+            Diagnostics::Aftermath { dump_dir: dir }
         }
-    };
-    device_with(diagnostics)
+        Ok(other) => panic!("ORR_DIAGNOSTICS={other}: expected checkpoints or aftermath"),
+        Err(_) => Diagnostics::Off,
+    }
 }
 
 /// The suite's device created with `diagnostics`, for test binaries that need them; the
 /// first call in a process decides.
 pub fn device_with(diagnostics: Diagnostics<'static>) -> &'static Device {
-    DEVICE.get_or_init(|| {
-        log_to_stderr();
-        // The test runner sets them, so test executables share compiled pipelines and it can
-        // report what each one compiled.
-        let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
-        let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(std::path::PathBuf::from);
-        let desc = DeviceDesc {
-            name: "gpu_suite",
-            diagnostics,
-            pipeline_store: store.as_deref(),
-            compile_records: records.as_deref(),
-            queues: QueueRequest {
-                render_compute: true,
-                async_compute: true,
-                copy: true,
-                present: true,
-            },
-            ..DeviceDesc::default()
-        };
-        Device::new(&desc).expect("device")
-    })
+    &DEVICE
+        .get_or_init(|| (create_device(diagnostics, false), false))
+        .0
+}
+
+/// [`device`] with [`DeviceDesc::static_ray_linking`] set, for a test binary that runs the
+/// ray pipeline tests that way. Panics if the process created its device without it.
+pub fn device_static_ray_linking() -> &'static Device {
+    let (device, linked) =
+        DEVICE.get_or_init(|| (create_device(env_diagnostics(), true), true));
+    assert!(
+        *linked,
+        "the suite's device was created before the first call to device_static_ray_linking"
+    );
+    device
+}
+
+fn create_device(diagnostics: Diagnostics<'static>, static_ray_linking: bool) -> Device {
+    log_to_stderr();
+    // The test runner sets them, so test executables share compiled pipelines and it can
+    // report what each one compiled.
+    let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(std::path::PathBuf::from);
+    let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(std::path::PathBuf::from);
+    let desc = DeviceDesc {
+        name: "gpu_suite",
+        diagnostics,
+        pipeline_store: store.as_deref(),
+        compile_records: records.as_deref(),
+        queues: QueueRequest {
+            render_compute: true,
+            async_compute: true,
+            copy: true,
+            present: true,
+        },
+        static_ray_linking,
+        ..DeviceDesc::default()
+    };
+    Device::new(&desc).expect("device")
 }
 
 /// Submits `list` on the render queue and waits for it.

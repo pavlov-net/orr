@@ -72,7 +72,8 @@ capture-layer bugs:
   (specializations get a `specializedName` of the label and key hash, which must start with a
   letter). Statically linked functions get different resource ids in each launch kernel, so
   every launch but the first binds a copy of the hit table whose handles the `remap_handles`
-  kernel rewrites to its own ids.
+  kernel rewrites to its own ids. `DeviceDesc::static_ray_linking` turns this on without a
+  capture; the `ray_pipeline_static` tests in gpu_suite run the ray pipeline tests that way.
 
 Statically linked kernels compile differently, so a captured frame's shaders and image differ
 slightly from an uncaptured run's: per-pass and per-line costs read from a capture describe the

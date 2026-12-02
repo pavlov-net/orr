@@ -472,9 +472,9 @@ impl Device {
         let ray = RayShared::get(shared)?;
         // Metal's capture layer hands out the compiler's binary functions without its wrapper,
         // then throws when a pipeline links one ("unrecognized selector baseObject", macOS
-        // 27.2), so under it each launch kernel links the functions statically and finds them
-        // by name.
-        let statically = shared.capture_layer;
+        // 27.2), so under it, or when the device asks, each launch kernel links the functions
+        // statically and finds them by name.
+        let statically = shared.static_ray_linking;
         let (functions, named) = if statically {
             let mut named: Vec<((Obj<MTL4FunctionDescriptor>, String), blake3::Hash)> =
                 Vec::with_capacity(sources.len());
