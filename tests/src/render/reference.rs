@@ -11,13 +11,24 @@ use super::scene::Scene;
 /// left to the record.
 #[derive(Debug, Deserialize)]
 pub struct Sidecar {
-    /// One per replica, in replica order.
+    /// One per replica, in replica order; a shot's states each take them all.
     pub seeds: Vec<u64>,
+    /// A shot's states, in the order of their replicas.
+    #[serde(default)]
+    pub states: Vec<SidecarState>,
 }
 
-/// A scene's oracle replicas, in Rec.2020.
+#[derive(Debug, Deserialize)]
+pub struct SidecarState {
+    /// The shot's frame it renders.
+    pub frame: u32,
+}
+
+/// A scene's oracle replicas, in Rec.2020: a shot's state after state.
 pub struct Reference {
     pub replicas: Vec<Image>,
+    /// A shot's states' frames, each holding as many of the replicas as there are seeds.
+    pub states: Vec<u32>,
 }
 
 /// Why a scene's reference can't be used.
@@ -44,27 +55,54 @@ impl Reference {
             .map_err(|e| broken(format!("{}: {e}", file.display())))?;
         let sidecar: Sidecar =
             serde_json::from_str(&text).map_err(|e| broken(format!("{}: {e}", file.display())))?;
-        let replicas = paths
-            .iter()
-            .map(|p| Image::read_exr(p))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(broken)?;
+        // A still scene's replicas are a file each; a shot's are the parts of one, in state
+        // order, named `f<frame>.<k>`.
+        let mut parts = Vec::new();
+        for p in paths {
+            let read = Image::read_exr_parts(p).map_err(broken)?;
+            if scene.header.shot.is_none() && read.len() != 1 {
+                return Err(broken(format!(
+                    "{} has {} parts, not 1",
+                    p.display(),
+                    read.len()
+                )));
+            }
+            parts.extend(read);
+        }
         let extent = scene.header.extent;
         // The mean's noise comes from two equal halves, the even replicas and the odd.
-        if replicas.len() < 2 || replicas.len() % 2 != 0 {
+        let (seeds, states) = (sidecar.seeds.len(), sidecar.states.len().max(1));
+        if seeds < 2 || !seeds.is_multiple_of(2) || seeds * states != parts.len() {
             return Err(broken(format!(
-                "the playlist lists {} replicas with {}; the noise needs an even count, two at \
-                 least",
-                replicas.len(),
-                file.display()
+                "{} lists {seeds} seeds for {states} states and {} replicas; the noise needs \
+                 an even count of seeds, two at least, for each state",
+                file.display(),
+                parts.len()
             )));
         }
-        if sidecar.seeds.len() != replicas.len() {
+        let frames: Vec<u32> = sidecar.states.iter().map(|s| s.frame).collect();
+        if scene.header.shot.is_some() {
+            let want = frames
+                .iter()
+                .flat_map(|f| (0..seeds).map(move |k| format!("f{f}.{k}")));
+            if let Some((i, (name, want))) = parts
+                .iter()
+                .map(|(name, _)| name)
+                .zip(want)
+                .enumerate()
+                .find(|(_, (name, want))| **name != *want)
+            {
+                return Err(broken(format!(
+                    "replica {i} is part {name:?}, not {want:?}"
+                )));
+            }
+        }
+        let replicas: Vec<Image> = parts.into_iter().map(|(_, image)| image).collect();
+        let listed = scene.header.shot.as_ref().map(|s| &s.references);
+        if listed.is_some_and(|l| *l != frames) || (listed.is_none() && !frames.is_empty()) {
             return Err(broken(format!(
-                "{} lists {} seeds for {} replicas",
-                file.display(),
-                sidecar.seeds.len(),
-                replicas.len()
+                "{} has states at frames {frames:?}, the header {listed:?}",
+                file.display()
             )));
         }
         let seeds: BTreeSet<_> = sidecar.seeds.iter().collect();
@@ -82,11 +120,29 @@ impl Reference {
                 return Err(broken(format!("replica {i} has a pixel that isn't finite")));
             }
         }
-        Ok(Self { replicas })
+        Ok(Self {
+            replicas,
+            states: frames,
+        })
     }
 
     /// The replicas' mean.
     pub fn mean(&self) -> Image {
         Image::mean(&self.replicas.iter().collect::<Vec<_>>())
+    }
+
+    /// Each state's halves: the means of its even replicas and its odd.
+    pub fn state_halves(&self) -> Vec<[Image; 2]> {
+        let n = self.replicas.len() / self.states.len().max(1);
+        self.replicas
+            .chunks_exact(n)
+            .map(|state| {
+                let half = |k| {
+                    let r: Vec<&Image> = state.iter().skip(k).step_by(2).collect();
+                    Image::mean(&r)
+                };
+                [half(0), half(1)]
+            })
+            .collect()
     }
 }

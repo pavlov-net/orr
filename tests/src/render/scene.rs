@@ -23,7 +23,8 @@
 //! ```
 //!
 //! The oracle is `karma`, whose renders the playlist lists with the scene, or `furnace`, the radiance
-//! every pixel reads. `regions` are closed forms: an `expect` of one value for every channel or
+//! every pixel reads. A Karma scene may be a temporal `shot` ([`super::shot`]), which Karma renders
+//! at each state it lists. `regions` are closed forms: an `expect` of one value for every channel or
 //! three in linear Rec.709. A region with a `white`, in cd/m2, is a color judged by CIE76
 //! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason. Keys orr
 //! doesn't read are left to orr_assets.
@@ -35,6 +36,7 @@ use serde::Deserialize;
 
 use super::gates::{REAL_TIME, REFERENCE, Thresholds};
 use super::playlist::{Entry, Playlist};
+use super::shot::Shot;
 
 /// The `orr` dictionary of a scene's header.
 #[derive(Clone, Debug, Deserialize)]
@@ -49,6 +51,7 @@ pub struct Header {
     pub oracle: Oracle,
     pub regions: BTreeMap<String, Region>,
     pub gates: Gates,
+    pub shot: Option<Shot>,
 }
 
 /// What a scene's reference mode is judged against.
@@ -68,6 +71,7 @@ struct RawHeader {
     extent: [u32; 2],
     karma: Option<serde::de::IgnoredAny>,
     furnace: Option<f64>,
+    shot: Option<Shot>,
     #[serde(default)]
     regions: BTreeMap<String, RawRegion>,
     #[serde(default)]
@@ -97,6 +101,20 @@ impl TryFrom<RawHeader> for Header {
             (None, Some(f)) => return Err(format!("furnace radiance {f} isn't a positive f32")),
             _ => return Err("the header needs one oracle: karma or furnace".into()),
         };
+        if raw.shot.is_some() {
+            if !matches!(oracle, Oracle::Karma) {
+                return Err("a shot's oracle is Karma at each of its states".into());
+            }
+            if !raw.regions.is_empty()
+                || raw.gates.reference.is_some()
+                || raw.gates.real_time.is_some()
+            {
+                return Err(
+                    "a shot is judged by its shot dictionary's gates, not regions or mode gates"
+                        .into(),
+                );
+            }
+        }
         let mut regions = BTreeMap::new();
         for (name, r) in raw.regions {
             let [x0, y0, x1, y1] = r.rect;
@@ -156,6 +174,7 @@ impl TryFrom<RawHeader> for Header {
             oracle,
             regions,
             gates: raw.gates,
+            shot: raw.shot,
         })
     }
 }

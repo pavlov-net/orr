@@ -69,7 +69,7 @@ pub(crate) struct Scene {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScenePartition {
     pub(crate) groups: Vec<u32>,
-    pub(crate) lights: Vec<orr_pack::layout::LightSource>,
+    pub(crate) lights: Vec<orr_pack::layout::NamedLight>,
     pub(crate) cameras: Vec<orr_pack::layout::CameraSource>,
     pub(crate) domes: Vec<SceneDome>,
 }

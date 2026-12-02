@@ -423,6 +423,7 @@ fn run(options: &Options) -> Option<Capture> {
             },
             lens: Lens::default(),
             camera_cut,
+            reconstruction_reset: false,
             not_rendering_scene: false,
             screenshot: (capture && final_frame)
                 .then_some(ScreenshotRequest::Display { include_ui: false }),

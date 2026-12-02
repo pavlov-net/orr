@@ -70,8 +70,8 @@ pub use orr_scene::{
     Lens, LensDistortion, Light, LightId, LoadState, Loading, MaterialGpu, MaterialId,
     MaterialWriter, MediumData, MeshPipelineId, MeshStages, ModelId, MountId, NeuralTextures,
     Opacity, OpaqueHook, OpaquePass, OriginPolicy, PackSource, PageId, Partition, PartitionId,
-    PartitionRef, PipelineId, PoolSize, Pose, ProducerBatch, ProducerDesc, ProducerId,
-    ProducerStats, ProducerUpdate, Projection, RasterGpu, ReloadReport, RendererDesc,
+    PartitionLight, PartitionRef, PipelineId, PoolSize, Pose, ProducerBatch, ProducerDesc,
+    ProducerId, ProducerStats, ProducerUpdate, Projection, RasterGpu, ReloadReport, RendererDesc,
     RequestSource, ResidencyClass, ResidencyStats, RtStats, SceneCompute, SceneDesc, SceneId,
     SceneMemory, SceneRoot, Shaping, SkeletonRef, SkinStats, SkinnedDesc, SkinnedPageRef, SkyStats,
     Span, TextureFilter, TextureSamplerGpu, TextureStreamGpu, TransformGroupDesc, TransformGroupId,
@@ -237,6 +237,10 @@ pub struct LitView<'a> {
     /// first render, its first on another scene and its first after
     /// [`SceneWriter::reset_lighting_history`] are cuts without it.
     pub camera_cut: bool,
+    /// Ray reconstruction drops its history this frame, and nothing else does: lighting,
+    /// exposure and the other histories go on as without it. A view that sets it on every
+    /// render shows what ray reconstruction makes of each frame alone.
+    pub reconstruction_reset: bool,
     /// Menus and loading screens: frame generation is told the frame shows no scene.
     pub not_rendering_scene: bool,
     /// A capture of this render, read back through [`Renderer::screenshots`], which holds its
@@ -1861,7 +1865,10 @@ impl<'a> Frame<'a> {
                         transparency: overlay.as_ref().map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || paths.history_reset() || stepped,
+                        reset: std::mem::take(&mut r.fresh)
+                            || paths.history_reset()
+                            || stepped
+                            || view.reconstruction_reset,
                         view: &desc,
                     },
                 );

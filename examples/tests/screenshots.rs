@@ -299,6 +299,7 @@ fn still_view<'a>(
         },
         lens: Lens::default(),
         camera_cut,
+        reconstruction_reset: false,
         not_rendering_scene: false,
         screenshot: None,
         texture_filter: TextureFilter::Hardware,
@@ -1023,6 +1024,7 @@ impl Lamp {
                             ..Lens::default()
                         },
                         camera_cut: i == 0 || (settings.cut && final_frame),
+                        reconstruction_reset: false,
                         not_rendering_scene: false,
                         screenshot: final_frame
                             .then_some(ScreenshotRequest::Display { include_ui: false }),

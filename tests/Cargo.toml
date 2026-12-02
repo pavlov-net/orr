@@ -7,6 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = ["dlss", "metalfx"]
+# orr's `dlss`: the render area's temporal shots run DLSS ray reconstruction. Without it or
+# `metalfx` they are not assessed.
+dlss = ["orr/dlss"]
+# orr's `metalfx`: the temporal shots run MetalFX ray reconstruction on Apple.
+metalfx = ["orr/metalfx"]
+
 # xtask passes its test arguments to every target it runs, and an area's own arguments would
 # fail libtest's.
 [lib]

@@ -1878,6 +1878,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     projection,
                     lens: Lens::default(),
                     camera_cut: i == 0,
+                    reconstruction_reset: false,
                     not_rendering_scene: false,
                     screenshot: (options.headless && final_frame)
                         .then_some(ScreenshotRequest::Display { include_ui: false }),

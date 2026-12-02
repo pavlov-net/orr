@@ -8,7 +8,7 @@
 
 use orr_gpu::TextureIndex;
 use orr_pack::AssetId;
-use orr_pack::layout::{CameraSource, Group, LightSource, ShapingSource};
+use orr_pack::layout::{CameraSource, Group, LightSource, NamedLight, ShapingSource};
 
 use crate::decals::{Decal, DecalChannels, DecalId};
 use crate::domes::{Dome, DomeId};
@@ -45,11 +45,18 @@ pub struct Partition {
     /// The models it holds that no page places, in scene space, which the consumer poses by
     /// their skeletons.
     pub posed: Vec<ModelId>,
-    pub lights: Vec<Light>,
+    pub lights: Vec<PartitionLight>,
     pub decals: Vec<Decal>,
     pub cameras: Vec<CameraSource>,
     /// Its environments, UsdLux's domes, whose light adds to the linked environment's.
     pub domes: Vec<Dome>,
+}
+
+/// A light of a partition, under its name in the layout ([`NamedLight`]).
+#[derive(Clone, Debug)]
+pub struct PartitionLight {
+    pub name: String,
+    pub light: Light,
 }
 
 /// A partition of a layout to place, and what its copies take as the copies of a page take
@@ -89,6 +96,13 @@ fn shaping(s: &ShapingSource) -> Shaping {
         cone_softness: s.cone_softness,
         focus: s.focus,
         focus_tint: s.focus_tint,
+    }
+}
+
+fn partition_light(l: &NamedLight) -> PartitionLight {
+    PartitionLight {
+        name: l.name.clone(),
+        light: light(&l.light),
     }
 }
 
@@ -225,7 +239,7 @@ impl Mounts {
                     pages: pages(&p.sources)?,
                     posed_pages: pages(&p.posed_sources)?,
                     posed,
-                    lights: p.lights.iter().map(light).collect(),
+                    lights: p.lights.iter().map(partition_light).collect(),
                     decals,
                     cameras: p.cameras.clone(),
                     domes,
@@ -285,7 +299,7 @@ impl SceneWriter<'_> {
             })?);
         }
         for l in &p.lights {
-            placed.lights.push(self.add_light(l)?);
+            placed.lights.push(self.add_light(&l.light)?);
         }
         for d in &p.decals {
             placed.decals.push(self.add_decal(d)?);
@@ -319,6 +333,23 @@ impl SceneWriter<'_> {
             .ok_or(Error::UnknownPlacedPartition(id))?
             .lights
             .clone())
+    }
+
+    /// Sets the clock of placed partition `id`'s animated pages, as [`Self::set_page_time`]
+    /// sets one page's.
+    pub fn set_partition_time(&mut self, id: PartitionId, seconds: f64) -> Result<()> {
+        let ranges = {
+            let cpu = self.scene.cpu.lock().unwrap();
+            let placed = cpu.partitions.get(id.0 as usize).and_then(Option::as_ref);
+            placed
+                .ok_or(Error::UnknownPlacedPartition(id))?
+                .ranges
+                .clone()
+        };
+        for range in ranges {
+            self.set_page_time(range, seconds);
+        }
+        Ok(())
     }
 
     /// Removes placed partition `id` from this frame on: its copies, lights, decals and domes,

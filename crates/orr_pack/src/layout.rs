@@ -18,7 +18,7 @@ use orr_math::{DQuat, DVec3, Quat, Vec3};
 use crate::blob::{put_table, read, span, table, text};
 use crate::{AssetId, Error, Result, Span};
 
-pub const SCHEMA: u16 = 7;
+pub const SCHEMA: u16 = 8;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
@@ -116,6 +116,7 @@ const LIGHT_UNSHADOWED: u32 = 2;
 pub struct LightRecord {
     /// Point, sphere and rect: the center.
     pub position: [f64; 3],
+    pub name: Span,
     pub kind: u32,
     /// Sphere: the radius; directional: the angular radius.
     pub radius: f32,
@@ -410,6 +411,14 @@ pub struct Group {
     pub attributes: Vec<Attribute>,
 }
 
+/// A light of a partition, under the name of what states it in the source, such as its USD prim
+/// path; the copies an instancer places of one light share its name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedLight {
+    pub name: String,
+    pub light: LightSource,
+}
+
 /// A light, in world space (meters, Y up), colors linear Rec.2020, as `orr_scene`'s `Light`
 /// takes it. Surfaces cast no shadow from a point, sphere or rect light without `shadows`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -556,7 +565,7 @@ pub struct Partition {
     /// The models it holds that no page places, in scene space: the consumer poses them by
     /// their skeletons.
     pub posed: Vec<AssetId>,
-    pub lights: Vec<LightSource>,
+    pub lights: Vec<NamedLight>,
     pub decals: Vec<DecalSource>,
     pub cameras: Vec<CameraSource>,
     /// Its domes, whose light adds to the others' and to the environment of the scene that
@@ -582,7 +591,14 @@ fn string(strings: &[u8], s: Span) -> Result<String> {
         .ok_or(Error::Malformed("layout string"))
 }
 
-fn light(r: &LightRecord) -> Result<LightSource> {
+fn light(r: &LightRecord, strings: &[u8]) -> Result<NamedLight> {
+    Ok(NamedLight {
+        name: string(strings, r.name)?,
+        light: light_source(r)?,
+    })
+}
+
+fn light_source(r: &LightRecord) -> Result<LightSource> {
     let position = DVec3::from_array(r.position);
     let color = Vec3::from_array(r.color);
     let shaping = (r.flags & LIGHT_SHAPED != 0).then(|| ShapingSource {
@@ -624,9 +640,10 @@ fn light(r: &LightRecord) -> Result<LightSource> {
     })
 }
 
-fn light_record(l: &LightSource) -> LightRecord {
+fn light_record(l: &NamedLight, strings: &mut Strings) -> LightRecord {
     let mut r = LightRecord::zeroed();
-    let shaping = match *l {
+    r.name = strings.add(&l.name);
+    let shaping = match l.light {
         LightSource::Directional {
             direction_to_light,
             illuminance,
@@ -772,7 +789,7 @@ impl LayoutInfo {
                     posed: slice(&posed, p.posed)?.to_vec(),
                     lights: slice(&lights, p.lights)?
                         .iter()
-                        .map(light)
+                        .map(|l| light(l, &strings))
                         .collect::<Result<_>>()?,
                     decals: slice(&decals, p.decals)?
                         .iter()
@@ -901,7 +918,7 @@ impl LayoutInfo {
             sources.extend_from_slice(&p.sources);
             sources.extend_from_slice(&p.posed_sources);
             posed.extend_from_slice(&p.posed);
-            lights.extend(p.lights.iter().map(light_record));
+            lights.extend(p.lights.iter().map(|l| light_record(l, &mut strings)));
             decals.extend(p.decals.iter().map(|d| DecalRecord {
                 center: d.center.to_array(),
                 channels: d.channels,
@@ -1073,7 +1090,7 @@ mod tests {
                     sources: vec![AssetId::from_name("a"), AssetId::from_name("b")],
                     posed_sources: vec![AssetId::from_name("skinned")],
                     posed: vec![AssetId::from_name("rig")],
-                    lights: vec![
+                    lights: [
                         LightSource::Directional {
                             direction_to_light: Vec3::Y,
                             illuminance: Vec3::splat(1e5),
@@ -1106,7 +1123,14 @@ mod tests {
                             shaping: None,
                             shadows: true,
                         },
-                    ],
+                    ]
+                    .into_iter()
+                    .zip(["/World/Sun", "/World/Lamp", "/World/Lamp", "/World/Panel"])
+                    .map(|(light, name)| NamedLight {
+                        name: name.into(),
+                        light,
+                    })
+                    .collect(),
                     decals: vec![DecalSource {
                         center: DVec3::new(4.0, 0.0, 1e7),
                         rotation: Quat::from_rotation_y(0.3),

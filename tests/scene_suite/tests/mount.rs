@@ -6368,7 +6368,9 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
 /// decal of its material.
 #[test]
 fn partitions_place_and_remove_their_content() {
-    use orr_pack::layout::{DecalSource, EnvironmentSource, LayoutInfo, LightSource, Partition};
+    use orr_pack::layout::{
+        DecalSource, EnvironmentSource, LayoutInfo, LightSource, NamedLight, Partition,
+    };
     use orr_pack::names::{self, MaterialBase, MaterialName};
     use orr_scene::{
         Decal, DecalChannels, DecalGpu, DecalId, Dome, DomeGpu, DomeId, LightGpu, PartitionRef,
@@ -6469,7 +6471,12 @@ def Scope "Night" (
     let lit = LayoutInfo {
         groups: Vec::new(),
         partitions: vec![Partition {
-            lights: vec![sphere, rect],
+            lights: [("/World/Sphere", sphere), ("/World/Rect", rect)]
+                .map(|(name, light)| NamedLight {
+                    name: name.into(),
+                    light,
+                })
+                .to_vec(),
             decals: vec![decal],
             environments: vec![sky(Vec3::new(2.0, 3.0, 4.0)), sky(Vec3::splat(5.0))],
             ..Partition::default()

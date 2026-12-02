@@ -177,12 +177,14 @@ pub struct StepResponse {
     pub samples: Vec<StepSample>,
 }
 
-/// One gated ratio of the shipping temporal stack to the control arm and reference.
+/// One gated ratio of the shipping temporal stack to the control arm, with the shipping stack's
+/// own error against the reference where the ratio is of errors.
 #[derive(Clone, Debug)]
 pub struct ShotRatio {
     pub name: String,
     pub phase: String,
     pub to_control: Option<f64>,
+    /// The shipping stack's mean relMSE against the reference over the window.
     pub to_reference: Option<f64>,
     pub threshold: Option<f64>,
     pub passed: bool,
@@ -1135,7 +1137,7 @@ impl ShotVm {
                         .map_or_else(|| "—".into(), |v| format!("{v:.3}×")),
                     to_reference: r
                         .to_reference
-                        .map_or_else(|| "—".into(), |v| format!("{v:.3}×")),
+                        .map_or_else(|| "—".into(), |v| format!("{v:.4}")),
                     threshold: r
                         .threshold
                         .map_or_else(|| "—".into(), |v| format!("≤ {v:.3}")),

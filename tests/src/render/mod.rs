@@ -11,6 +11,7 @@ pub mod reference;
 pub mod report;
 pub mod run;
 pub mod scene;
+pub mod shot;
 
 use std::path::PathBuf;
 
