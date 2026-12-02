@@ -28,10 +28,11 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTL4ArgumentTable, MTL4BinaryFunctionDescriptor, MTL4BinaryFunctionOptions, MTL4CommandEncoder,
-    MTL4ComputeCommandEncoder, MTL4FunctionDescriptor, MTL4LibraryFunctionDescriptor,
-    MTL4PipelineStageDynamicLinkingDescriptor, MTL4VisibilityOptions, MTLComputePipelineState,
-    MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages, MTLVisibleFunctionTable,
-    MTLVisibleFunctionTableDescriptor,
+    MTL4Compiler, MTL4CompilerTaskOptions, MTL4ComputeCommandEncoder, MTL4FunctionDescriptor,
+    MTL4LibraryFunctionDescriptor, MTL4PipelineStageDynamicLinkingDescriptor,
+    MTL4SpecializedFunctionDescriptor, MTL4StaticLinkingDescriptor, MTL4VisibilityOptions,
+    MTLComputePipelineState, MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages,
+    MTLVisibleFunctionTable, MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
     METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_INTERSECTION_TAGS, METAL_TRIANGLE_DISPATCHER,
@@ -39,7 +40,7 @@ use orr_shaders::abi::{
 
 use super::cache::BinaryFunction;
 use super::command::CommandList;
-use super::device::{Device, Shared};
+use super::device::{Device, Shared, metal_error};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::pipeline::ShaderStage;
@@ -76,6 +77,30 @@ kernel void launch_groups(constant GroupArgs& a [[buffer(0)]]) {{
     a.groups[1] = a.extent[1];
     a.groups[2] = a.extent[2];
 }}
+struct RemapArgs {{
+    device const ulong* src;
+    device ulong* dst;
+    device const ulong* pairs;
+    uint pair_count;
+    uint records;
+    uint stride_words;
+}};
+kernel void remap_handles(constant RemapArgs& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+    if (i >= a.records)
+        return;
+    device const ulong* s = a.src + ulong(i) * a.stride_words;
+    device ulong* d = a.dst + ulong(i) * a.stride_words;
+    ulong h = s[0];
+    for (uint k = 0; k < a.pair_count; k++) {{
+        if (a.pairs[2 * k] == h) {{
+            h = a.pairs[2 * k + 1];
+            break;
+        }}
+    }}
+    d[0] = h;
+    for (uint w = 1; w < a.stride_words; w++)
+        d[w] = s[w];
+}}
 "#
     )
 }
@@ -86,6 +111,19 @@ kernel void launch_groups(constant GroupArgs& a [[buffer(0)]]) {{
 struct GroupArgs {
     extent: u64,
     groups: u64,
+}
+
+/// The arguments of `remap_handles`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct RemapArgs {
+    src: u64,
+    dst: u64,
+    pairs: u64,
+    pair_count: u32,
+    records: u32,
+    stride_words: u32,
+    pad: u32,
 }
 
 /// `abi.slang`'s `PipelineLaunch`: what a launch kernel and its stages read at argument-table
@@ -117,6 +155,9 @@ struct PipelineLaunch {
 pub(super) struct RayShared {
     library: Obj<ProtocolObject<dyn objc2_metal::MTLLibrary>>,
     groups: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
+    /// Copies a hit table with its handles' function IDs swapped, for statically linked
+    /// kernels ([`Raygen::remap`]).
+    remap: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     checks: GpuWord,
     reported: std::sync::atomic::AtomicU32,
 }
@@ -131,6 +172,10 @@ impl RayShared {
         f.setName(Some(&NSString::from_str("launch_groups")));
         f.setLibrary(Some(&library));
         let groups = shared.compute_state(&f, [1, 1, 1], "launch groups")?;
+        let f = MTL4LibraryFunctionDescriptor::new();
+        f.setName(Some(&NSString::from_str("remap_handles")));
+        f.setLibrary(Some(&library));
+        let remap = shared.compute_state(&f, [GROUP, 1, 1], "remap handles")?;
         let checks = GpuWord::new(&shared.device, "orr ray pipeline checks").ok_or_else(|| {
             Error::Metal {
                 call: "newBufferWithLength",
@@ -140,6 +185,7 @@ impl RayShared {
         let made = RayShared {
             library: Obj(library),
             groups,
+            remap,
             checks,
             reported: Default::default(),
         };
@@ -178,6 +224,10 @@ struct Raygen {
     table: Obj<ProtocolObject<dyn MTLVisibleFunctionTable>>,
     /// The address of its record.
     record: u64,
+    /// With statically linked functions, each kernel has its own ID for a function, and hit
+    /// records hold the first kernel's: pairs of the first kernel's ID and this one's, which a
+    /// launch swaps in a copy of the hit table.
+    remap: Option<Arc<Allocation<u64>>>,
 }
 
 /// A region of the pipeline's own records.
@@ -420,34 +470,92 @@ impl Device {
         let prefix_function = sources.len() - 1;
         let started = std::time::Instant::now();
         let ray = RayShared::get(shared)?;
-        let compiled = desc.threads.map(sources.len(), |i| {
-            self.binary_function(ray, &sources[i], name)
-        });
-        let functions = compiled.into_iter().collect::<Result<Vec<_>, _>>()?;
+        // Metal's capture layer hands out the compiler's binary functions without its wrapper,
+        // then throws when a pipeline links one ("unrecognized selector baseObject", macOS
+        // 27.2), so under it each launch kernel links the functions statically and finds them
+        // by name.
+        let statically = shared.capture_layer;
+        let (functions, named) = if statically {
+            let mut named: Vec<((Obj<MTL4FunctionDescriptor>, String), blake3::Hash)> =
+                Vec::with_capacity(sources.len());
+            for source in &sources {
+                let (function, key, label) = self.function_source(ray, source)?;
+                // A kernel finds a statically linked function by name: a specialization by the
+                // name it is given, unique per key, and a plain function by its library name.
+                let named_as = match function.downcast::<MTL4SpecializedFunctionDescriptor>() {
+                    Ok(specialized) => {
+                        let unique = format!("{label}_{}", &key.to_hex()[..16]);
+                        specialized.setSpecializedName(Some(&NSString::from_str(&unique)));
+                        (Retained::into_super(specialized), unique)
+                    }
+                    Err(plain) => (plain, label.to_owned()),
+                };
+                named.push(((Obj(named_as.0), named_as.1), key));
+            }
+            (Vec::new(), named)
+        } else {
+            let compiled = desc.threads.map(sources.len(), |i| {
+                self.binary_function(ray, &sources[i], name)
+            });
+            let functions = compiled.into_iter().collect::<Result<Vec<_>, _>>()?;
+            (functions, Vec::new())
+        };
         let mut linked_key = blake3::Hasher::new();
-        for (_, key, _) in &functions {
+        for key in functions
+            .iter()
+            .map(|(_, k, _)| k)
+            .chain(named.iter().map(|(_, k)| k))
+        {
             linked_key.update(key.as_bytes());
         }
         linked_key.update(&desc.call_depth.to_le_bytes());
+        linked_key.update(&[u8::from(statically)]);
         let states = desc.threads.map(desc.raygens.len(), |i| {
             let s = &desc.stages[desc.raygens[i].stage as usize];
             let function = s.function(shared)?;
             let d = super::pipeline::compute_descriptor(shared, &function, [GROUP, 1, 1], name);
+            let mut key = blake3::Hasher::new();
+            key.update(b"launch");
+            s.key(&mut key);
+            key.update(linked_key.finalize().as_bytes());
+            if statically {
+                let linking = MTL4StaticLinkingDescriptor::new();
+                let refs: Vec<&MTL4FunctionDescriptor> =
+                    named.iter().map(|((f, _), _)| &*f.0).collect();
+                linking.setFunctionDescriptors(Some(&objc2_foundation::NSArray::from_slice(&refs)));
+                d.setStaticLinkingDescriptor(Some(&linking));
+                let compile = |options: Option<&MTL4CompilerTaskOptions>| {
+                    shared
+                        .compiler
+                        .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(
+                            &d, options,
+                        )
+                        .map_err(|e| {
+                            super::cache::named(metal_error("newComputePipelineState", &e), name)
+                        })
+                };
+                let state = shared.cached_compute(
+                    key.finalize(),
+                    self.cached_only,
+                    |_| None,
+                    compile,
+                    &d,
+                )?;
+                return Ok((state, false));
+            }
             d.setSupportBinaryLinking(true);
             let linking = MTL4PipelineStageDynamicLinkingDescriptor::new();
             let refs: Vec<&BinaryFunction> = functions.iter().map(|(f, ..)| &**f).collect();
             linking.setBinaryLinkedFunctions(Some(&objc2_foundation::NSArray::from_slice(&refs)));
             linking.setMaxCallStackDepth(desc.call_depth as usize);
-            let mut key = blake3::Hasher::new();
-            key.update(b"launch");
-            s.key(&mut key);
-            key.update(linked_key.finalize().as_bytes());
             shared.cached_linked_compute(key.finalize(), self.cached_only, &d, &linking, name)
         });
         let states = states.into_iter().collect::<Result<Vec<_>, _>>()?;
         // The pipeline is one entry of the cache's report, a hit when the cache held every
         // part of it.
-        let hit = functions.iter().all(|(.., hit)| *hit) && states.iter().all(|(_, hit)| *hit);
+        let hit = !statically
+            && functions.iter().all(|(.., hit)| *hit)
+            && states.iter().all(|(_, hit)| *hit);
         shared.pipeline_cache.count(hit);
         let states: Vec<_> = states.into_iter().map(|(s, _)| s).collect();
         log::debug!(
@@ -460,23 +568,34 @@ impl Device {
 
         // Intersection function handles, which every kernel that links the functions shares.
         let handle = |state: &ProtocolObject<dyn MTLComputePipelineState>, f: usize| {
-            state
-                .functionHandleWithBinaryFunction(&functions[f].0)
-                .ok_or_else(|| invalid(format!("no handle of binary function {f}")))
+            match named.get(f) {
+                Some(((_, n), _)) => state.functionHandleWithName(&NSString::from_str(n)),
+                None => state.functionHandleWithBinaryFunction(&functions[f].0),
+            }
+            .ok_or_else(|| {
+                let n = named.get(f).map_or("", |((_, n), _)| n.as_str());
+                invalid(format!("no handle of binary function {f} {n:?}"))
+            })
         };
-        let mut ids = vec![0u64; functions.len()];
+        let mut ids = vec![0u64; sources.len()];
+        let mut pairs: Vec<Vec<u64>> = vec![Vec::new(); states.len()];
         for &f in groups.iter().chain([&prefix_function]) {
             if ids[f] != 0 {
                 continue;
             }
             let id = id_bits(handle(&states[0], f)?.gpuResourceID());
-            for s in &states[1..] {
-                if id_bits(handle(s, f)?.gpuResourceID()) != id {
+            for (s, pairs) in states.iter().zip(&mut pairs).skip(1) {
+                let own = id_bits(handle(s, f)?.gpuResourceID());
+                if own == id {
+                    continue;
+                }
+                if !statically {
                     return Err(invalid(format!(
                         "binary function {f} has another resource ID in another launch kernel, \
                          though compiled pipeline-independent"
                     )));
                 }
+                pairs.extend([id, own]);
             }
             ids[f] = id;
         }
@@ -552,7 +671,17 @@ impl Device {
 
         // Each kernel's table of the visible stages, by stage index.
         let mut raygens = Vec::with_capacity(states.len());
-        for (i, state) in states.into_iter().enumerate() {
+        for (i, (state, pairs)) in states.into_iter().zip(pairs).enumerate() {
+            let remap = if pairs.is_empty() {
+                None
+            } else {
+                let mut a =
+                    malloc::<u64>(shared, MemoryKind::Upload, pairs.len() as u64, name, false)?;
+                a.as_mut_slice()
+                    .expect("upload is mapped")
+                    .copy_from_slice(&pairs);
+                Some(Arc::new(a))
+            };
             let td = MTLVisibleFunctionTableDescriptor::new();
             // SAFETY: a count, which Metal sizes the table by.
             unsafe { td.setFunctionCount(desc.stages.len()) };
@@ -575,6 +704,7 @@ impl Device {
                 state,
                 table: Obj(table),
                 record: base + starts[0] + raygen_stride * i as u64,
+                remap,
             });
         }
         let region = |start: u64, stride: u64, count: usize| Region {
@@ -608,6 +738,23 @@ impl Device {
         source: &Source<'_>,
         name: &str,
     ) -> Result<(Obj<BinaryFunction>, blake3::Hash, bool), Error> {
+        let (function, key, label) = self.function_source(ray, source)?;
+        let d = MTL4BinaryFunctionDescriptor::new();
+        d.setName(&NSString::from_str(&key.to_hex()));
+        d.setFunctionDescriptor(&function);
+        d.setOptions(MTL4BinaryFunctionOptions::PipelineIndependent);
+        let (f, hit) =
+            self.shared
+                .cached_binary(key, self.cached_only, &d, &format!("{name}: {label}"))?;
+        Ok((f, key, hit))
+    }
+
+    /// The function `source` describes, its cache key and its label.
+    fn function_source<'s>(
+        &self,
+        ray: &RayShared,
+        source: &'s Source<'s>,
+    ) -> Result<(Retained<MTL4FunctionDescriptor>, blake3::Hash, &'s str), Error> {
         let shared = &self.shared;
         let mut key = blake3::Hasher::new();
         key.update(b"binary");
@@ -631,14 +778,7 @@ impl Device {
                 (Retained::into_super(d), f)
             }
         };
-        let key = key.finalize();
-        let d = MTL4BinaryFunctionDescriptor::new();
-        d.setName(&NSString::from_str(&key.to_hex()));
-        d.setFunctionDescriptor(&function);
-        d.setOptions(MTL4BinaryFunctionOptions::PipelineIndependent);
-        let (f, hit) =
-            shared.cached_binary(key, self.cached_only, &d, &format!("{name}: {label}"))?;
-        Ok((f, key, hit))
+        Ok((function, key.finalize(), label))
     }
 }
 
@@ -748,10 +888,50 @@ impl CommandList<'_> {
             );
         }
         let r = &p.raygens[raygen as usize];
+        let mut hits_address = hits.address.0;
+        if let Some(pairs) = r.remap.as_ref().filter(|_| hits.count > 0) {
+            let prefix = u64::from(METAL_HIT_PREFIX) * hits.stride;
+            let records = hits.count + u64::from(METAL_HIT_PREFIX);
+            let bytes = records * hits.stride;
+            let copy = malloc::<u8>(
+                &p.shared,
+                MemoryKind::DeviceLocal,
+                bytes,
+                "remapped hits",
+                false,
+            )
+            .expect("remapped hit table");
+            let args = RemapArgs {
+                src: hits.address.0 - prefix,
+                dst: copy.gpu().address().0,
+                pairs: pairs.gpu().address().0,
+                pair_count: (pairs.len() / 2) as u32,
+                records: records as u32,
+                stride_words: (hits.stride / 8) as u32,
+                pad: 0,
+            };
+            hits_address = args.dst + prefix;
+            let state = RayShared::get(&p.shared)
+                .expect("ray pipelines' kernels")
+                .remap
+                .clone();
+            self.dispatch_state(
+                &state,
+                bytemuck::bytes_of(&args),
+                [(records as u32).div_ceil(GROUP), 1, 1],
+                [GROUP, 1, 1],
+            );
+            self.barrier(
+                crate::Stages::COMPUTE,
+                crate::Stages::COMPUTE,
+                crate::Hazards::empty(),
+            );
+            self.keep.push(Box::new((copy, Arc::clone(pairs))));
+        }
         let launch = PipelineLaunch {
             table: id_bits(r.table.gpuResourceID()),
             raygen: r.record,
-            hits: hits.address.0,
+            hits: hits_address,
             misses: p.misses.address,
             callables: p.callables.address,
             extent_address,
