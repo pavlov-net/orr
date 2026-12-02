@@ -44,9 +44,13 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 - Slang emits MSL, and Apple's compiler builds it into the libraries the modules embed. The
   build's `Metal` lint compares root layouts with the SPIR-V and rejects 64-bit fetch atomics, a
   ray query in a struct, and kernel parameters without a binding.
-- MSL the backend compiles at run time goes through `metal::source_library`, which compiles it
-  as the build compiles the kernels (MSL 4.1, safe math, no contractions); Metal's defaults are
-  the OS's newest version and fast math.
+- Kernels build with safe math and contract across statements, as Vulkan drivers do. Slang drops
+  `precise` from MSL, so the build opens each MSL function holding code of a Slang function with
+  a `precise` value with `#pragma METAL fp` pragmas for safe math and no contractions
+  (`metal::precise_scopes`, found through Slang's `#line` directives). Contraction is a
+  file-scope pragma: Clang's `-ffp-contract=fast` ignores pragmas.
+- MSL the backend compiles at run time goes through `metal::source_library`: MSL 4.1, safe math,
+  no contractions. Metal's defaults are the OS's newest version and fast math.
 - Beyond the lint: Metal can't take the address of an array element, and can't emit a struct
   pointing at its own type. See the slang skill.
 
