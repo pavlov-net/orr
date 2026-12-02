@@ -517,7 +517,7 @@ mod lens_distortion {
         /// compose into `target`.
         fn record(
             &mut self,
-            list: &mut orr_scene::orr_gpu::CommandList<'_>,
+            list: &mut orr_gpu::CommandList<'_>,
             time: f32,
             lens: Option<LensDistortion>,
             field: Option<&mut DistortionField>,
@@ -525,7 +525,7 @@ mod lens_distortion {
         ) {
             self.frame += 1;
             self.scene_root.as_mut_slice().unwrap()[0] = blur_scene::Root {
-                reference: orr_scene::orr_gpu::GpuPtr::NULL,
+                reference: orr_gpu::GpuPtr::NULL,
                 radiance: self.radiance.storage,
                 depth: self.depth.storage,
                 motion: self.motion.storage,
