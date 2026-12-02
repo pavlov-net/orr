@@ -20,6 +20,18 @@
     },
     {
       "customType": "regex",
+      "description": "The orr_assets playlists the render tests run, each pinned by its release's tag and its sha256",
+      "managerFilePatterns": ["/^tests/render/playlists\\.lock$/"],
+      "matchStrings": [
+        "\\[\\[playlist\\]\\]\\nname = \"(?<playlist>[^\"]+)\"\\ntag = \"(?<currentValue>[^\"]+)\"\\nsha256 = \"(?<currentDigest>[0-9a-f]{64})\""
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "packageNameTemplate": "pavlov-net/orr_assets",
+      "depNameTemplate": "orr_assets {{{playlist}}}.toml",
+      "versioningTemplate": "regex:^render-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:\\.(?<build>\\d+))?$"
+    },
+    {
+      "customType": "regex",
       "description": "Pins in build code, each under a `// renovate:` comment",
       "managerFilePatterns": ["/^crates/orr_shaders/src/build/locate\\.rs$/", "/^crates/orr_cook/build\\.rs$/"],
       "matchStrings": [
@@ -36,6 +48,12 @@
     {
       "matchDatasources": ["git-refs"],
       "schedule": ["* 0-8 * * 1"]
+    },
+    {
+      "description": "orr_assets is ours: its playlists bump together, as soon as a release is out",
+      "matchPackageNames": ["pavlov-net/orr_assets"],
+      "groupName": "orr_assets scenes",
+      "minimumReleaseAge": null
     },
     {
       "description": "Slang's version, its asset sums and the build's version check land together",

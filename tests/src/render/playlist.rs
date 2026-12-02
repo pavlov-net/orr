@@ -16,8 +16,11 @@
 //! "lights/rect/rect.usda" = "<sha256>"
 //! ```
 //!
-//! `tests/render/playlists.lock` pins the quick and complete playlists, each a release asset
-//! of orr_assets, by tag and sha256:
+//! `tests/render/playlists.lock` pins the quick and complete playlists of an orr_assets release
+//! by its tag and their sha256. A release's assets are its playlists, `quick.toml` and
+//! `complete.toml`; `SHA256SUMS`, their sha256s; and every other file once, named by its
+//! sha256. Renovate finds a pinned sha256 in `SHA256SUMS` and bumps it to the same playlist's
+//! in each new release:
 //!
 //! ```toml
 //! [[playlist]]
@@ -26,9 +29,10 @@
 //! sha256 = "<the sha256 of quick.toml>"
 //! ```
 //!
-//! A released playlist's files download on demand into `.tools/render/blobs/`, checked against
-//! their hashes, and its tree is made of links to them under `.tools/render/<playlist sha256>/`,
-//! at their paths, so a stage's relative references resolve as they do in the release.
+//! A released playlist and its files download on demand into `.tools/render/blobs/`, each
+//! checked against its sha256, and its tree is made of links to them under
+//! `.tools/render/<playlist sha256>/`, at their paths, so a stage's relative references resolve
+//! as they do in the release.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -130,6 +134,11 @@ fn inside(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// Whether `text` is a sha256 in lowercase hex.
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The workspace root, which holds `.tools/`.
 pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -160,7 +169,14 @@ impl Pin {
     /// The playlist, downloaded once and checked against the pin, with every path it lists
     /// inside its tree and hashed.
     pub fn fetch(&self) -> Result<Playlist, String> {
-        let playlist = Playlist::read(&blob(&self.tag, &self.sha256)?)
+        if !is_sha256(&self.sha256) {
+            return Err(format!(
+                "playlist {} is pinned to sha256 {:?}",
+                self.name, self.sha256
+            ));
+        }
+        let asset = format!("{}.toml", self.name);
+        let playlist = Playlist::read(&blob(&self.tag, &asset, &self.sha256)?)
             .map_err(|e| format!("playlist {}: {e}", self.name))?;
         let listed = playlist.sha256.keys().map(String::as_str);
         let named = playlist
@@ -174,8 +190,16 @@ impl Pin {
                     self.name
                 ));
             }
-            if !playlist.sha256.contains_key(path) {
-                return Err(format!("playlist {} has no sha256 for {path}", self.name));
+            match playlist.sha256.get(path) {
+                None => return Err(format!("playlist {} has no sha256 for {path}", self.name)),
+                // It names a file under .tools/render/blobs/ and a release asset.
+                Some(sha256) if !is_sha256(sha256) => {
+                    return Err(format!(
+                        "playlist {} has sha256 {sha256:?} for {path}",
+                        self.name
+                    ));
+                }
+                Some(_) => {}
             }
         }
         Ok(playlist)
@@ -194,7 +218,7 @@ impl Pin {
             if to.exists() {
                 continue;
             }
-            let from = blob(&self.tag, sha256)?;
+            let from = blob(&self.tag, sha256, sha256)?;
             if let Some(dir) = to.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             }
@@ -210,13 +234,14 @@ impl Pin {
     }
 }
 
-/// The file of release asset `sha256` of release `tag`, downloaded and checked if it isn't yet.
-fn blob(tag: &str, sha256: &str) -> Result<PathBuf, String> {
+/// The file of release `tag`'s asset `asset`, whose sha256 is `sha256`, downloaded and checked
+/// if it isn't yet.
+fn blob(tag: &str, asset: &str, sha256: &str) -> Result<PathBuf, String> {
     let path = tools().join("blobs").join(sha256);
     if path.exists() {
         return Ok(path);
     }
-    let url = format!("{RELEASES}/{tag}/{sha256}");
+    let url = format!("{RELEASES}/{tag}/{asset}");
     // One agent, so that downloads reuse their connections.
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(ureq::Agent::new_with_defaults);
     let mut bytes = Vec::new();

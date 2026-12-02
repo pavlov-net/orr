@@ -1,6 +1,12 @@
-# The orr_assets playlists the render area runs: each release's tag and its playlist's sha256.
-#
-# [[playlist]]
-# name = "quick"
-# tag = "scenes-..."
-# sha256 = "..."
+# The orr_assets playlists the render area runs: each one's release tag and sha256. orr_assets'
+# tools/release.py publishes a release, and Renovate bumps both pins to it.
+
+[[playlist]]
+name = "quick"
+tag = "render-2026.12.01"
+sha256 = "345aef4d1b68e72cb4e0adb599a738d18223e7865610452456a11eb24701b90c"
+
+[[playlist]]
+name = "complete"
+tag = "render-2026.12.01"
+sha256 = "b7340d1b59996192369a04d12b1a3aadc7e6f840420a5c654024c1a23f01f060"
