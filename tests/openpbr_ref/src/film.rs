@@ -39,11 +39,6 @@ impl FilmLayered {
             scale: [1.0; 3],
         }
     }
-
-    /// The factor on adobe's diffuse for the last view prepared.
-    pub fn scale(&self) -> V3 {
-        self.scale
-    }
 }
 
 impl Default for FilmLayered {
