@@ -642,6 +642,14 @@ tr[data-tile] {
   border-color: var(--warn);
 }
 
+.change.better {
+  color: var(--pass);
+}
+
+.change.worse {
+  color: var(--fail);
+}
+
 .tile.empty {
   color: var(--muted);
 }

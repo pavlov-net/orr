@@ -181,31 +181,23 @@ fn truth(bed: &mut Bed, bounces: u32, frames: u32) -> Accumulated {
     render_paths(bed, &paths(reference(bounces)), frames, 7)
 }
 
-/// Real-time paths converge to the reference on opaque scenes, up to the world cache's bias: a
-/// sphere on the ground under a sun and a sky, the Cornell box lit by its emissive quad, and an
-/// alpha-tested quad.
+/// Real-time paths converge to the reference on an alpha-tested quad, up to the world cache's
+/// bias.
 #[test]
-#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
-fn real_time_paths_converge_on_opaque_scenes() {
-    let real_time = paths(ViewLighting::default());
+#[ignore = "superseded by scene S19; deleted once it lands"]
+fn real_time_paths_converge_on_an_alpha_tested_quad() {
+    let mut bed = Bed::new(Analytic::AlphaQuad);
     // At a pre-exposure of 1 the sunlit ground passes the HDR ceiling, which would clip the
     // samples that draw the sun.
-    for (scene, pre_exposure) in [
-        (Analytic::SunAndGround, 1.0 / 64.0),
-        (Analytic::CornellBox, 1.0),
-        (Analytic::AlphaQuad, 1.0 / 64.0),
-    ] {
-        let mut bed = Bed::new(scene);
-        bed.set_pre_exposure(pre_exposure);
-        let truth = truth(&mut bed, 12, 1024);
-        assert_converges(
-            &format!("{scene:?}"),
-            &mut bed,
-            &real_time,
-            &truth,
-            CONVERGES,
-        );
-    }
+    bed.set_pre_exposure(1.0 / 64.0);
+    let truth = truth(&mut bed, 12, 1024);
+    assert_converges(
+        "alpha quad",
+        &mut bed,
+        &paths(ViewLighting::default()),
+        &truth,
+        CONVERGES,
+    );
     assert_clean();
 }
 

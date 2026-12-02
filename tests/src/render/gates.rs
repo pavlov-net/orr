@@ -145,7 +145,7 @@ pub fn unusable(image: &Image) -> Option<String> {
 }
 
 /// The sum of `f` over `rect`'s pixels, and their count.
-fn sum_over(rect: [u32; 4], f: impl Fn(u32, u32) -> [f64; 3]) -> ([f64; 3], f64) {
+pub(crate) fn sum_over(rect: [u32; 4], f: impl Fn(u32, u32) -> [f64; 3]) -> ([f64; 3], f64) {
     let [x0, y0, x1, y1] = rect;
     let mut s = [0.0f64; 3];
     for y in y0..y1 {
@@ -278,7 +278,7 @@ pub fn delta_e(a: [f64; 3], b: [f64; 3], white: f64) -> f64 {
 }
 
 /// Each region's mean in `reference`, or its closed form, and the denominator of its error.
-fn truths(reference: &Image, regions: &[Region]) -> Vec<([f64; 3], f64)> {
+pub(crate) fn truths(reference: &Image, regions: &[Region]) -> Vec<([f64; 3], f64)> {
     let [w, h] = reference.size;
     let whole = luminance(mean_over(reference, [0, 0, w, h]));
     regions

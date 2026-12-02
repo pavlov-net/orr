@@ -3,8 +3,9 @@
 //! Failures come first, then not assessed, then passes. Each scene card shows its oracle,
 //! orr mean, 16x amplified difference, HDR-FLIP heatmap, region-mean differences and a
 //! flip-book toggling the two images, with verdicts, thresholds, run-to-run noise, predicted
-//! mask and oracle agreement. Shot cards show step response and ratios to the control arm and
-//! reference. The coverage list covers every cooked scene type, field and kernel gate bit with
+//! mask and oracle agreement. Real time adds its single-frame error per tile, and its change from
+//! an earlier run where one is given. Shot cards show step response and ratios to the control arm
+//! and reference. The coverage list covers every cooked scene type, field and kernel gate bit with
 //! its scenes and verdicts.
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,12 +20,14 @@ use orr_color::{RgbPrimaries, luminance, srgb8_encode};
 use orr_math::{DMat3, DVec3};
 use serde::Serialize;
 
+use super::compare::Then;
 use super::coverage::Cover;
 use super::gates::{Gate, GateState, Measured, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::playlist::workspace_root;
 use super::run::Outcome;
+use super::single_frame::{Figure, SingleFrame};
 
 const INDEX_HTML: &str = include_str!("index.html");
 const STYLE_CSS: &str = include_str!("style.css");
@@ -61,6 +64,9 @@ pub struct RunReport {
     pub device_seconds: Option<f64>,
     pub startup_seconds: Option<f64>,
     pub mask_union: Option<Outcome>,
+    /// Whether the single-frame figures are set against an earlier run's, or why they can't
+    /// be.
+    pub compared_with: Option<Result<(), String>>,
     pub scenes: Vec<SceneReport>,
     pub shots: Vec<ShotReport>,
     pub coverage: Vec<(String, Cover)>,
@@ -117,6 +123,10 @@ pub struct ModeReport {
     pub ms_per_frame: Option<f64>,
     pub path_mask: Option<u64>,
     pub images: Option<ModeImages>,
+    /// Real time's single-frame figures, or why they couldn't be measured.
+    pub single_frame: Option<Result<SingleFrame, String>>,
+    /// An earlier run's single-frame figures, or why they don't compare.
+    pub earlier: Option<Result<Then, String>>,
 }
 
 /// One scene card in the report.
@@ -433,6 +443,7 @@ struct PageContext {
     specialize: bool,
     startup: Option<StartupVm>,
     mask_union: Option<MaskUnionVm>,
+    compared_with: Option<ComparedVm>,
     total_cards: usize,
     total_failed: usize,
     total_unassessed: usize,
@@ -446,6 +457,15 @@ struct PageContext {
 struct StartupVm {
     device: String,
     kernels: String,
+}
+
+#[derive(Serialize)]
+struct ComparedVm {
+    /// Why there's no earlier run to compare with.
+    error: Option<String>,
+    /// The scenes with single-frame figures, and how many of them compared.
+    measured: usize,
+    compared: usize,
 }
 
 #[derive(Serialize)]
@@ -495,7 +515,30 @@ struct ModeVm {
     mask: Option<MaskVm>,
     flipbook: Option<FlipbookVm>,
     regions: Option<RegionsVm>,
+    single_frame: Option<SingleFrameVm>,
+    /// Why real time's single frames couldn't be measured.
+    single_frame_error: Option<String>,
     strip: Vec<StripImageVm>,
+}
+
+#[derive(Serialize)]
+struct SingleFrameVm {
+    frames: u32,
+    /// The whole image's figures.
+    whole: String,
+    /// Against the earlier run, with a class saying which way it went.
+    change: Option<ChangeVm>,
+    /// Why the earlier run's figures don't compare.
+    not_compared: Option<String>,
+    cols: usize,
+    rows: usize,
+    cells: Vec<TileCellVm>,
+}
+
+#[derive(Serialize)]
+struct ChangeVm {
+    cls: &'static str,
+    text: String,
 }
 
 #[derive(Serialize)]
@@ -744,6 +787,16 @@ impl PageContext {
             specialize: report.specialize,
             startup,
             mask_union,
+            compared_with: report.compared_with.as_ref().map(|c| {
+                let modes = || report.scenes.iter().filter_map(|s| s.real_time.as_ref());
+                ComparedVm {
+                    error: c.as_ref().err().cloned(),
+                    measured: modes()
+                        .filter(|m| matches!(m.single_frame, Some(Ok(_))))
+                        .count(),
+                    compared: modes().filter(|m| matches!(m.earlier, Some(Ok(_)))).count(),
+                }
+            }),
             total_cards: sorted_scenes.len() + sorted_shots.len(),
             total_failed,
             total_unassessed,
@@ -902,6 +955,14 @@ impl ModeVm {
             .measured
             .as_ref()
             .map(|m| build_regions(m, mode.thresholds));
+        let single_frame = match &mode.single_frame {
+            Some(Ok(now)) => Some(build_single_frame(now, mode.earlier.as_ref())),
+            _ => None,
+        };
+        let single_frame_error = match &mode.single_frame {
+            Some(Err(why)) => Some(why.clone()),
+            _ => None,
+        };
 
         let strip = mode.images.as_ref().map_or_else(Vec::new, |imgs| {
             [
@@ -937,8 +998,184 @@ impl ModeVm {
             mask,
             flipbook,
             regions,
+            single_frame,
+            single_frame_error,
             strip,
         }
+    }
+}
+
+/// Which way a figure moved from `then` to `now`, lower being better: `same` within
+/// [`CHANGE_SIGMAS`] of `noise`, the standard error of the difference, and a further `allowed`.
+fn moved(now: f64, then: f64, noise: f64, allowed: f64) -> &'static str {
+    if (now - then).abs() <= CHANGE_SIGMAS * noise + allowed {
+        "same"
+    } else if now < then {
+        "better"
+    } else {
+        "worse"
+    }
+}
+
+/// Standard errors a single-frame figure must move to count as changed: one unchanged tile in
+/// about 370 does by chance.
+const CHANGE_SIGMAS: f64 = 3.0;
+
+/// The change from `then` to `now` as a signed percentage of `then`. A tile can be black in both
+/// modes, which leaves nothing to take a percentage of.
+fn percent_change(now: f64, then: f64) -> String {
+    if then == 0.0 {
+        return if now == 0.0 { "±0%" } else { "from 0" }.into();
+    }
+    format!("{:+.1}%", (now / then - 1.0) * 100.0)
+}
+
+/// The class of a change between two figures, judged on their mean squares, which noise can
+/// leave under zero where their RMS can't follow. A change within real time's rounding to half
+/// floats, which a slightly different exposure moves, isn't one.
+fn moved_figure(now: &Figure, then: &Figure) -> &'static str {
+    let noise = now.noise.hypot(then.noise);
+    moved(
+        now.mean_square,
+        then.mean_square,
+        noise,
+        now.rounding.max(then.rounding),
+    )
+}
+
+fn build_single_frame(now: &SingleFrame, earlier: Option<&Result<Then, String>>) -> SingleFrameVm {
+    let w = &now.whole;
+    let whole = format!(
+        "RMS {:.2}% (reference mean's own {:.2}%) · {:.2} ms/frame · efficiency {:.4}",
+        w.rms * 100.0,
+        w.reference_rms * 100.0,
+        now.ms_per_frame,
+        w.efficiency
+    );
+    let then = earlier.and_then(|e| e.as_ref().ok());
+    let change = then.map(|then| {
+        let (t, ms) = (&then.figures.whole, then.figures.ms_per_frame);
+        let time = if then.same_gpu {
+            format!(
+                "{ms:.2} → {:.2} ms/frame ({}) · efficiency {:.4} → {:.4} ({})",
+                now.ms_per_frame,
+                percent_change(now.ms_per_frame, ms),
+                t.efficiency,
+                w.efficiency,
+                percent_change(w.efficiency, t.efficiency)
+            )
+        } else {
+            "frame time from another GPU or driver".into()
+        };
+        ChangeVm {
+            cls: moved_figure(w, t),
+            text: format!(
+                "{}: RMS {:.2}% → {:.2}% ({}) · {time}",
+                then.rev,
+                t.rms * 100.0,
+                w.rms * 100.0,
+                percent_change(w.rms, t.rms),
+            ),
+        }
+    });
+    let coords: Vec<Option<(usize, usize)>> = now
+        .tiles
+        .iter()
+        .map(|t| parse_tile_coord(&t.name))
+        .collect();
+    let cols = coords
+        .iter()
+        .flatten()
+        .map(|c| c.0)
+        .max()
+        .map_or(0, |x| x + 1);
+    let rows = coords
+        .iter()
+        .flatten()
+        .map(|c| c.1)
+        .max()
+        .map_or(0, |y| y + 1);
+    let largest = now.tiles.iter().map(|t| t.figure.rms).fold(0.0, f64::max);
+    let figures = |f: &Figure| {
+        format!(
+            "RMS {:.2}%, mean square {:.3e} ± {:.1e} with half-float rounding up to {:.1e}, \
+             reference mean's own RMS {:.2}%",
+            f.rms * 100.0,
+            f.mean_square,
+            f.noise,
+            f.rounding,
+            f.reference_rms * 100.0
+        )
+    };
+    let mut by_coord: HashMap<(usize, usize), TileCellVm> = now
+        .tiles
+        .iter()
+        .zip(coords)
+        .enumerate()
+        .filter_map(|(i, (tile, at))| Some((i, tile, at?)))
+        .map(|(i, tile, at)| {
+            let f = &tile.figure;
+            let coord = Some(format!("{},{}", at.0, at.1));
+            // The earlier run measured the same tiles in the same order.
+            let cell = match then.map(|t| &t.figures.tiles[i].figure) {
+                Some(t) => {
+                    let cls = moved_figure(f, t);
+                    // Halving or doubling the error saturates the color; a change from 0 does.
+                    let ratio = if t.rms > 0.0 { f.rms / t.rms } else { 2.0 };
+                    // At least a tint, so that a change outside the noise never reads as plain.
+                    let alpha = (ratio.log2().abs().min(1.0) * 0.78).max(0.2) as f32;
+                    let bg = match cls {
+                        "better" => format!("rgba(63, 185, 80, {alpha:.2})"),
+                        "worse" => format!("rgba(220, 68, 55, {alpha:.2})"),
+                        _ => String::new(),
+                    };
+                    TileCellVm {
+                        cls,
+                        coord,
+                        bg,
+                        title: format!("{}: now {}; then {}", tile.name, figures(f), figures(t)),
+                        text: percent_change(f.rms, t.rms),
+                    }
+                }
+                None => {
+                    let alpha = if largest > 0.0 {
+                        (f.rms / largest * 0.78) as f32
+                    } else {
+                        0.0
+                    };
+                    TileCellVm {
+                        cls: "",
+                        coord,
+                        bg: format!("rgba(140, 120, 220, {alpha:.2})"),
+                        title: format!("{}: {}", tile.name, figures(f)),
+                        text: format!("{:.1}%", f.rms * 100.0),
+                    }
+                }
+            };
+            (at, cell)
+        })
+        .collect();
+    // Row by row, with a blank where the grid has no tile.
+    let cells = (0..rows)
+        .flat_map(|y| (0..cols).map(move |x| (x, y)))
+        .map(|at| {
+            by_coord.remove(&at).unwrap_or_else(|| TileCellVm {
+                cls: "empty",
+                coord: None,
+                bg: String::new(),
+                title: String::new(),
+                text: "—".into(),
+            })
+        })
+        .collect();
+    SingleFrameVm {
+        frames: now.frames,
+        whole,
+        change,
+        not_compared: earlier.and_then(|e| e.as_ref().err().cloned()),
+        cols,
+        rows,
+        cells,
     }
 }
 

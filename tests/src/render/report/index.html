@@ -22,6 +22,13 @@
     {% if startup %}
     <span>startup: device <strong>{{ startup.device }}</strong>, kernels <strong>{{ startup.kernels }}</strong></span>
     {% endif %}
+    {% if compared_with %}
+    {% if compared_with.error %}
+    <span>single frames not compared: {{ compared_with.error }}</span>
+    {% else %}
+    <span>single frames of {{ compared_with.compared }} of {{ compared_with.measured }} scenes compared with an earlier run (frame times only where the GPU and driver match, which says nothing of the rest of the machine)</span>
+    {% endif %}
+    {% endif %}
     {% if mask_union %}
     <span>mask union: <span class="badge {{ mask_union.cls }}">{{ mask_union.label }}</span>{% if mask_union.detail %} {{ mask_union.detail }}{% endif %}</span>
     {% endif %}
@@ -92,12 +99,24 @@
           {% if m.worst_color %}
           <div><span class="k">Worst color ΔE76</span> {{ m.worst_color.name }} <strong>{{ m.worst_color.error }}</strong> ± {{ m.worst_color.noise }} noise</div>
           {% endif %}
+          {% if m.single_frame %}
+          <div><span class="k">Single frame</span> {{ m.single_frame.whole }}</div>
+          {% if m.single_frame.change %}
+          <div class="change {{ m.single_frame.change.cls }}"><span class="k">Then → now</span> {{ m.single_frame.change.text }}</div>
+          {% endif %}
+          {% if m.single_frame.not_compared %}
+          <div><span class="k">Then → now</span> <span class="muted">{{ m.single_frame.not_compared }}</span></div>
+          {% endif %}
+          {% endif %}
+          {% if m.single_frame_error %}
+          <div><span class="k">Single frame</span> <span class="muted">not measured: {{ m.single_frame_error }}</span></div>
+          {% endif %}
           {% if m.mask %}
           <div class="mask-row"><span class="k">Predicted mask</span> <code>{{ m.mask.hex }}</code> <span class="mask-bits">{{ m.mask.bits }}</span></div>
           {% endif %}
         </div>
 
-        {% if m.flipbook or (m.regions and m.regions.tiles) %}
+        {% if m.flipbook or (m.regions and m.regions.tiles) or m.single_frame %}
         <div class="inspect-row">
           {% if m.flipbook %}
           <div class="flipbook" data-ref="{{ m.flipbook.ref_src }}" data-orr="{{ m.flipbook.orr_src }}" data-showing="orr">
@@ -135,6 +154,17 @@
               {% else %}
               <div class="tile empty">—</div>
               {% endif %}
+              {% endfor %}
+            </div>
+          </div>
+          {% endif %}
+
+          {% if m.single_frame %}
+          <div class="tile-panel">
+            <h4>Single-frame RMS error over {{ m.single_frame.frames }} frames a run ({{ m.single_frame.cols }}×{{ m.single_frame.rows }} grid{% if m.single_frame.change %} — change from the earlier run; green = lower, red = higher, plain = within noise{% endif %})</h4>
+            <div class="tile-grid" style="grid-template-columns: repeat({{ m.single_frame.cols }}, minmax(2.8rem, 1fr));">
+              {% for cell in m.single_frame.cells %}
+              <div class="tile {{ cell.cls }}"{% if cell.coord %} data-tile="{{ cell.coord }}"{% endif %} style="background:{{ cell.bg }}" title="{{ cell.title }}">{{ cell.text }}</div>
               {% endfor %}
             </div>
           </div>

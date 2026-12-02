@@ -7,7 +7,9 @@
 
 use std::ffi::c_void;
 
+use openpbr_ref::film::FilmLayered;
 use openpbr_ref::fit::Fit;
+use openpbr_ref::report::{Counts, Results, evaluate};
 use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume};
 use orr_math::Vec3;
 use shader_math::stats::Rng;
@@ -32,6 +34,28 @@ pub struct LobeAlbedo {
     pub specular: V3,
     pub transmission: V3,
     pub subsurface: V3,
+}
+
+/// The OpenPBR harness's gates on `candidate` against adobe's reference with a thin film over a
+/// diffuse base layered as the spec says ([`FilmLayered`]). That layering weights the base by the
+/// view alone, so materials with it are not held to reciprocity.
+pub fn evaluate_against_spec<C: Bsdf>(
+    name: &str,
+    candidate: impl Fn() -> C + Sync,
+    counts: Counts,
+) -> Results {
+    let mut results = evaluate(name, candidate, FilmLayered::new, false, counts);
+    for m in &mut results.materials {
+        let i = &m.material.inputs;
+        if i.thin_film_weight > 0.0
+            && i.base_metalness < 1.0
+            && i.base_weight > 0.0
+            && i.base_color != [0.0; 3]
+        {
+            m.material.reciprocal = false;
+        }
+    }
+    results
 }
 
 /// The real-time BSDF, prepared once per material and view.

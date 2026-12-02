@@ -127,7 +127,7 @@ impl Stage {
         cache: &std::path::Path,
     ) -> Result<ShotRuns, String> {
         let started = std::time::Instant::now();
-        let pack = cook(scene, cache)?;
+        let (pack, _) = cook(scene, cache)?;
         let cook_seconds = started.elapsed().as_secs_f64();
         let baseline = *self.renderer.residency();
         let mount = self.renderer.mount(PackSource::Memory(pack));
@@ -330,9 +330,16 @@ impl Stage {
             view.cut = first || event.is_some_and(|e| e.camera.is_some());
             view.reconstruction_reset = arm == Arm::Control;
             let reset = first || event.is_some_and(|e| e.reset);
-            let rendered = self.frame(&view, history, &lighting, None, reset, false, &mut |w| {
-                at.apply(w, &state)
-            })?;
+            let rendered = self.frame(
+                &view,
+                history,
+                &lighting,
+                None,
+                None,
+                reset,
+                false,
+                &mut |w| at.apply(w, &state),
+            )?;
             if !rendered.exact_paths {
                 return Err("a frame ran path pipelines that hold more than it asked for".into());
             }

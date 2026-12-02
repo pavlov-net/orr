@@ -1,18 +1,19 @@
-//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf: the harness
-//! gates, directional albedo by kind within 2% over a parameter grid, sampling consistent
-//! with eval, the white furnace, collapse, the mirror threshold, the subsurface entry, and
-//! finite results everywhere.
+//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf, with a thin film over a diffuse base
+//! layered as the OpenPBR spec says (`openpbr_ref::film`): the harness gates, directional albedo
+//! by kind within 2% over a parameter grid, sampling consistent with eval, the white furnace,
+//! collapse, the mirror threshold, the subsurface entry, and finite results everywhere.
 
 use std::f64::consts::TAU;
 use std::thread;
 
 use lighting_math::{
-    RealTime, camera_weight, dispersed_ior, edge_case, edge_direction, finite_non_negative,
-    spectral_transfer, straight_transmission, subsurface_volume,
+    RealTime, camera_weight, dispersed_ior, edge_case, edge_direction, evaluate_against_spec,
+    finite_non_negative, spectral_transfer, straight_transmission, subsurface_volume,
 };
+use openpbr_ref::film::FilmLayered;
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
-use openpbr_ref::report::{Counts, TABLE_TOLERANCE, evaluate};
+use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
 use orr_math::Vec3;
@@ -75,13 +76,7 @@ fn albedo_by_kind(
 
 #[test]
 fn passes_the_harness_gates_with_the_reference_albedo() {
-    let results = evaluate(
-        "orr_lighting bsdf",
-        RealTime::new,
-        Reference::new,
-        false,
-        Counts::default(),
-    );
+    let results = evaluate_against_spec("orr_lighting bsdf", RealTime::new, Counts::default());
     let mut failures = results.failures();
     for m in &results.materials {
         for ((a, r), mu) in m.albedo.iter().zip(&m.reference_albedo).zip(VIEW_COSINES) {
@@ -178,7 +173,7 @@ fn albedo_by_kind_matches_the_reference_over_the_parameter_grid() {
             .enumerate()
             .map(|(t, chunk)| {
                 scope.spawn(move || {
-                    let (mut c, mut r) = (RealTime::new(), Reference::new());
+                    let (mut c, mut r) = (RealTime::new(), FilmLayered::new());
                     let mut out = Vec::new();
                     for (i, (name, inputs, mu)) in chunk.iter().enumerate() {
                         let seed = ((t as u64) << 32) | i as u64;
@@ -254,6 +249,98 @@ fn sampled_albedo_equals_integrated_eval() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A thin film is non-absorbing, so it only moves energy between the specular layer and the base
+/// (OpenPBR's thin-film section and its white furnace): a white dielectric under a film reflects
+/// what the same dielectric without one does, over films of IOR 1.2 to 2.4 and up to 1 um, the
+/// spec's soft range, on bases of IOR 1 to 2 at full and half specular weight, every roughness,
+/// smooth and rough diffuse, with and without anisotropy, and views at every azimuth to the
+/// tangent.
+#[test]
+fn thin_film_keeps_the_white_furnace() {
+    let mut cases = Vec::new();
+    for ior in [1.0, 1.3, 1.5, 2.0] {
+        for weight in [0.5, 1.0] {
+            for film_ior in [1.2, 1.4, 1.8, 2.4] {
+                for thickness in [0.1, 0.3, 0.5, 1.0] {
+                    for roughness in [0.0, 0.05, 0.3, 0.6, 1.0] {
+                        for anisotropy in [0.0, 0.8] {
+                            let k = cases.len();
+                            cases.push(Inputs {
+                                base_color: [1.0; 3],
+                                base_diffuse_roughness: [0.0, 0.5, 1.0][k % 3],
+                                specular_ior: ior,
+                                specular_weight: weight,
+                                specular_roughness: roughness,
+                                specular_roughness_anisotropy: anisotropy,
+                                thin_film_weight: 1.0,
+                                thin_film_ior: film_ior,
+                                thin_film_thickness: thickness,
+                                ..Inputs::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let threads = thread::available_parallelism().map_or(4, usize::from);
+    let size = cases.len().div_ceil(threads);
+    let failures: Vec<String> = thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(size)
+            .enumerate()
+            .map(|(t, chunk)| {
+                scope.spawn(move || {
+                    let (mut film, mut plain) = (RealTime::new(), Reference::new());
+                    let mut out = Vec::new();
+                    for (i, inputs) in chunk.iter().enumerate() {
+                        let without = Inputs {
+                            thin_film_weight: 0.0,
+                            ..*inputs
+                        };
+                        for (j, mu) in VIEW_COSINES.into_iter().enumerate() {
+                            // Each run its own sequence and each view its own azimuth, spread by
+                            // the golden angle.
+                            let n = ((t * size + i) * VIEW_COSINES.len() + j) as u64;
+                            let phi = (n as f64 * 2.399_963_229_728_653) as f32;
+                            let [x, _, z] = view(mu);
+                            let v = [x * phi.cos(), x * phi.sin(), z];
+                            let a = harness::albedo(&mut film, inputs, v, 20_000, 2 * n);
+                            let b = harness::albedo(&mut plain, &without, v, 20_000, 2 * n + 1);
+                            if !agree(&a.total, &b.total, ALBEDO) {
+                                out.push(format!(
+                                    "ior {}, weight {}, film {} of {} um, roughness {}, anisotropy {}, diffuse roughness {}, view {v:?}: {:?} against {:?}",
+                                    inputs.specular_ior,
+                                    inputs.specular_weight,
+                                    inputs.thin_film_ior,
+                                    inputs.thin_film_thickness,
+                                    inputs.specular_roughness,
+                                    inputs.specular_roughness_anisotropy,
+                                    inputs.base_diffuse_roughness,
+                                    a.total.mean,
+                                    b.total.mean
+                                ));
+                            }
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("thread panicked"))
+            .collect()
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases:\n{}",
+        failures.len(),
+        cases.len() * VIEW_COSINES.len(),
+        failures.join("\n")
+    );
 }
 
 /// White non-absorbing configurations, metal with F0 = F82 = 1 and a dielectric of IOR 1.5
