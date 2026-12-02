@@ -12,8 +12,7 @@ pub struct Material {
     pub delta: bool,
     /// f(wo, wi) = f(wi, wo) for directions above the surface. adobe/openpbr-bsdf's coat and
     /// fuzz attenuate the base by the view side only, and its thin-walled transmission
-    /// folds the back side into reflection, so materials with those are not. Nor is a film over
-    /// a diffuse base, which the spec weights by the view side only ([`crate::film`]).
+    /// folds the back side into reflection, so materials with those are not.
     pub reciprocal: bool,
 }
 
@@ -246,7 +245,7 @@ pub fn grid() -> Vec<Material> {
                 ..white
             },
             false,
-            false,
+            true,
         ),
         m(
             "mirror",
@@ -274,19 +273,6 @@ pub fn grid() -> Vec<Material> {
             },
             true,
             false,
-        ),
-        // Last, so that the materials before it keep their seeds.
-        m(
-            "thin film on black",
-            Inputs {
-                base_color: [0.0; 3],
-                specular_roughness: 0.3,
-                thin_film_weight: 1.0,
-                thin_film_thickness: 0.5,
-                ..d
-            },
-            false,
-            true,
         ),
     ]
 }

@@ -56,7 +56,7 @@ impl Default for FilmLayered {
 /// `samples` draws of Roberts' R3 sequence, whose even spread keeps lobe selection from adding
 /// the noise random numbers would.
 fn albedo_by_kind(bsdf: &dyn Bsdf, samples: usize) -> [[f64; 3]; 2] {
-    // The plastic number's cube root's powers: 1 / phi3, 1 / phi3^2, 1 / phi3^3.
+    // Roberts' constant for three dimensions, the real root of x^4 = x + 1, and its powers.
     const PHI3: f64 = 1.220_744_084_605_759_5;
     let step = [1.0 / PHI3, 1.0 / (PHI3 * PHI3), 1.0 / (PHI3 * PHI3 * PHI3)];
     let mut sum = [[0.0f64; 3]; 2];
