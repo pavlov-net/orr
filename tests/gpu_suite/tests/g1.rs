@@ -4,8 +4,8 @@ use std::assert_matches;
 use std::time::{Duration, Instant};
 
 use gpu_suite::shaders::{
-    atomic_add, atomic_max, bins, classify_bins, coopvec, fold, heap_views, pattern, rays,
-    root_layout,
+    atomic_add, atomic_max, bins, classify_bins, coopvec, counters, fold, heap_views, pattern,
+    rays, root_layout,
 };
 use gpu_suite::{
     CUSTOM_INDEX, assert_clean, device, noise, pipeline, readback, render, run, triangle_scene,
@@ -510,6 +510,67 @@ fn many_passes_keep_their_own_results() {
         let stats = r.stats.expect("statistics were asked for");
         assert_eq!(stats.compute, u64::from(groups(i)) * 64, "pass {i}");
     }
+    assert_clean();
+}
+
+/// An exactly timed pass reads its own work's time, not the long pass's ahead of it on the
+/// queue: in the same list, in an earlier list of the same submit, and in an earlier submit.
+#[test]
+fn exact_passes_time_their_own_work() {
+    let data = readback::<f32>(1, "data");
+    let root = |iterations| counters::Root {
+        data: data.gpu(),
+        n: 0,
+        iterations,
+        pad0: 0,
+        pad1: 0,
+        pad2: 0,
+        pad3: 0,
+    };
+    let roots = upload(&[root(1 << 16), root(16)], "roots");
+    let alu = pipeline(&counters::MODULE, "alu");
+    let queue = render();
+    let pass = |list: &mut orr_gpu::CommandList<'_>, name, root: u64| {
+        list.set_exact_timing(true);
+        list.begin_pass(name, false);
+        list.dispatch(&alu, roots.gpu().offset(root), [4096, 1, 1]);
+        list.end_pass();
+    };
+    let check = |results: &[orr_gpu::PassResult], how: &str| {
+        let ms = |name| results.iter().find(|r| r.name == name).unwrap().gpu_ms;
+        let (long, short) = (ms("long"), ms("short"));
+        assert!(results.iter().all(|r| r.exact), "{how}: {results:?}");
+        assert!(
+            short * 20.0 < long,
+            "{how}: long {long} ms, short {short} ms"
+        );
+    };
+
+    let mut list = queue.command_list().unwrap();
+    pass(&mut list, "long", 0);
+    pass(&mut list, "short", 1);
+    let point = queue.submit(vec![list], &[]).unwrap();
+    queue.wait(point, Duration::from_secs(10)).unwrap();
+    check(&device().pass_results(point).unwrap(), "one list");
+
+    let mut first = queue.command_list().unwrap();
+    pass(&mut first, "long", 0);
+    let mut second = queue.command_list().unwrap();
+    pass(&mut second, "short", 1);
+    let point = queue.submit(vec![first, second], &[]).unwrap();
+    queue.wait(point, Duration::from_secs(10)).unwrap();
+    check(&device().pass_results(point).unwrap(), "two lists");
+
+    let mut first = queue.command_list().unwrap();
+    pass(&mut first, "long", 0);
+    let a = queue.submit(vec![first], &[]).unwrap();
+    let mut second = queue.command_list().unwrap();
+    pass(&mut second, "short", 1);
+    let b = queue.submit(vec![second], &[]).unwrap();
+    queue.wait(b, Duration::from_secs(10)).unwrap();
+    let mut results = device().pass_results(a).unwrap();
+    results.extend(device().pass_results(b).unwrap());
+    check(&results, "two submits");
     assert_clean();
 }
 
