@@ -399,8 +399,8 @@ fn append_error(slot: &mut Option<String>, msg: &str) {
 fn bare_scene_report(scene: &Scene, outcome: Outcome, error: Option<String>) -> SceneReport {
     let oracle = match scene.header.oracle {
         Oracle::Furnace(radiance) => Some(OracleAgreement::ClosedForm { radiance }),
-        Oracle::Karma => Some(OracleAgreement::SingleOracle {
-            oracle: "Karma".into(),
+        Oracle::Rendered => Some(OracleAgreement::SingleOracle {
+            oracle: RENDERED.into(),
             provisional: true,
             replicas: None,
             max_region_noise: None,
@@ -490,7 +490,7 @@ fn render_shots(
     }
 }
 
-/// The halves of each state of the shot's Karma reference, or why it has none.
+/// The halves of each state of the shot's reference, or why it has none.
 fn shot_states(scene: &Scene) -> Result<Vec<[Image; 2]>, Outcome> {
     match Reference::load(scene) {
         Ok(r) => Ok(r.state_halves()),
@@ -708,11 +708,37 @@ fn judge_scene(
         rep.cook_seconds = Some(rendered.cook_seconds);
         return (outcome, rep);
     }
-    // A run orr renders black or with NaN fails as it is, before anything measures it.
-    let oracle_label = match h.oracle {
-        Oracle::Karma => "Karma",
-        Oracle::Furnace(_) => "Closed form",
+    let regions = Region::all(&h.regions, h.extent);
+    // Reference mode against the oracle, whose own noise adds where it is measured.
+    let provisional_oracle = matches!(h.oracle, Oracle::Rendered);
+    let oracle = match h.oracle {
+        Oracle::Furnace(radiance) => Ok((
+            Image::constant(h.extent, [radiance as f32; 3]),
+            None,
+            OracleAgreement::ClosedForm { radiance },
+        )),
+        Oracle::Rendered => rendered_reference(scene).map(|r| {
+            let [h0, h1] = &r.halves;
+            let max_region_noise = noise([h0, h1], &r.mean, &regions)
+                .iter()
+                .flatten()
+                .copied()
+                .fold(0.0_f64, f64::max);
+            let agreement = OracleAgreement::SingleOracle {
+                oracle: r.renderer,
+                provisional: true,
+                replicas: Some(r.replicas),
+                max_region_noise: Some(max_region_noise),
+            };
+            (r.mean, Some(r.halves), agreement)
+        }),
     };
+    let oracle_label = match &oracle {
+        Ok((_, _, OracleAgreement::SingleOracle { oracle, .. })) => oracle.clone(),
+        Ok((_, _, OracleAgreement::ClosedForm { .. })) => "Closed form".to_owned(),
+        Ok(_) | Err(_) => RENDERED.to_owned(),
+    };
+    // A run orr renders black or with NaN fails as it is, before anything measures it.
     let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
     let runs = [("reference", ra, &orr_mean), ("reference", rb, &orr_mean)]
         .into_iter()
@@ -747,7 +773,7 @@ fn judge_scene(
             if mode == "reference" {
                 rep.reference = Some(ModeReport {
                     label: format!("orr reference vs {oracle_label}"),
-                    reference_label: oracle_label.into(),
+                    reference_label: oracle_label,
                     candidate_label: "orr reference".into(),
                     verdict: Verdict::Fail(why),
                     provisional: false,
@@ -762,7 +788,7 @@ fn judge_scene(
             } else {
                 rep.reference = Some(ModeReport {
                     label: format!("orr reference vs {oracle_label}"),
-                    reference_label: oracle_label.into(),
+                    reference_label: oracle_label,
                     candidate_label: "orr reference".into(),
                     verdict: Verdict::NotAssessed("skipped after unusable real-time run".into()),
                     provisional: false,
@@ -793,31 +819,6 @@ fn judge_scene(
             return (outcome, rep);
         }
     }
-    let regions = Region::all(&h.regions, h.extent);
-    // Reference mode against the oracle, whose own noise adds where it is measured.
-    let provisional_oracle = matches!(h.oracle, Oracle::Karma);
-    let oracle = match h.oracle {
-        Oracle::Furnace(radiance) => Ok((
-            Image::constant(h.extent, [radiance as f32; 3]),
-            None,
-            OracleAgreement::ClosedForm { radiance },
-        )),
-        Oracle::Karma => karma(scene).map(|(mean, halves, replicas)| {
-            let [h0, h1] = &halves;
-            let max_region_noise = noise([h0, h1], &mean, &regions)
-                .iter()
-                .flatten()
-                .copied()
-                .fold(0.0_f64, f64::max);
-            let agreement = OracleAgreement::SingleOracle {
-                oracle: "Karma".into(),
-                provisional: true,
-                replicas: Some(replicas),
-                max_region_noise: Some(max_region_noise),
-            };
-            (mean, Some(halves), agreement)
-        }),
-    };
     let mut image_errors = Vec::new();
     let (oracle_agreement, reference_measured, reference_verdict, reference_images) = match oracle {
         Ok((truth, halves, agreement)) => {
@@ -848,7 +849,7 @@ fn judge_scene(
         }
         Err(v) => {
             let agreement = OracleAgreement::SingleOracle {
-                oracle: "Karma".into(),
+                oracle: RENDERED.into(),
                 provisional: true,
                 replicas: None,
                 max_region_noise: None,
@@ -958,7 +959,7 @@ fn judge_scene(
         cook_seconds: Some(rendered.cook_seconds),
         reference: Some(ModeReport {
             label: format!("orr reference vs {oracle_label}"),
-            reference_label: oracle_label.into(),
+            reference_label: oracle_label,
             candidate_label: "orr reference".into(),
             verdict: reference_verdict,
             provisional: provisional_oracle,
@@ -989,9 +990,22 @@ fn judge_scene(
     (outcome, scene_report)
 }
 
-/// The mean of the scene's Karma renders, the means of its two halves (the even replicas and
-/// the odd), and its replica count, or the verdict when they can't be used.
-fn karma(scene: &Scene) -> Result<(Image, [Image; 2], usize), Verdict> {
+/// The report's name for renders whose renderer isn't known.
+const RENDERED: &str = "Rendered reference";
+
+/// A still scene's reference renders, as judging uses them.
+struct Renders {
+    /// Their mean.
+    mean: Image,
+    /// The means of their two halves, the even replicas and the odd.
+    halves: [Image; 2],
+    replicas: usize,
+    /// The report's name for the renderer.
+    renderer: String,
+}
+
+/// The scene's reference renders, or the verdict when they can't be used.
+fn rendered_reference(scene: &Scene) -> Result<Renders, Verdict> {
     let reference = match Reference::load(scene) {
         Ok(r) => r,
         // A checkout may not have rendered its references yet; a release must have.
@@ -1012,7 +1026,15 @@ fn karma(scene: &Scene) -> Result<(Image, [Image; 2], usize), Verdict> {
         let replicas: Vec<&Image> = reference.replicas.iter().skip(k).step_by(2).collect();
         Image::mean(&replicas)
     };
-    Ok((mean, [half(0), half(1)], reference.replicas.len()))
+    Ok(Renders {
+        mean,
+        halves: [half(0), half(1)],
+        replicas: reference.replicas.len(),
+        renderer: reference
+            .renderer
+            .clone()
+            .unwrap_or_else(|| RENDERED.into()),
+    })
 }
 
 /// One outcome from the modes' verdicts: failed if any failed, with every reason, else not

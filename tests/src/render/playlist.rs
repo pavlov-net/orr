@@ -84,10 +84,10 @@ pub struct Entry {
     /// What the run calls it, such as `lights/rect`.
     pub name: String,
     pub stage: String,
-    /// Its Karma renders, in replica order; none until they are rendered.
+    /// Its reference renders, in replica order; none until they are rendered.
     #[serde(default)]
     pub replicas: Vec<String>,
-    /// The Karma script's record of its renders.
+    /// The record the script that rendered them keeps.
     pub sidecar: Option<String>,
 }
 

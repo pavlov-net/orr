@@ -102,7 +102,7 @@ pub struct ModeImages {
 #[derive(Clone, Debug)]
 pub struct ModeReport {
     pub label: String,
-    /// Display name for the truth side (e.g. `"Karma"`, `"Closed form"`, `"orr reference"`).
+    /// Display name for the truth side (e.g. `"Cycles"`, `"Closed form"`, `"orr reference"`).
     pub reference_label: String,
     /// Display name for the rendered side (e.g. `"orr reference"`, `"orr real-time"`).
     pub candidate_label: String,

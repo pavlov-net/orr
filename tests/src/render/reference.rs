@@ -11,6 +11,8 @@ use super::scene::Scene;
 /// left to the record.
 #[derive(Debug, Deserialize)]
 pub struct Sidecar {
+    /// The renderer's name, for the report.
+    pub renderer: Option<String>,
     /// One per replica, in replica order; a shot's states each take them all.
     pub seeds: Vec<u64>,
     /// A shot's states, in the order of their replicas.
@@ -26,6 +28,8 @@ pub struct SidecarState {
 
 /// A scene's oracle replicas, in Rec.2020: a shot's state after state.
 pub struct Reference {
+    /// The renderer that made them, as its sidecar names it.
+    pub renderer: Option<String>,
     pub replicas: Vec<Image>,
     /// A shot's states' frames, each holding as many of the replicas as there are seeds.
     pub states: Vec<u32>,
@@ -121,6 +125,7 @@ impl Reference {
             }
         }
         Ok(Self {
+            renderer: sidecar.renderer,
             replicas,
             states: frames,
         })

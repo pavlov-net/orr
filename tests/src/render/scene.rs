@@ -7,7 +7,7 @@
 //!         string id = "S05"
 //!         string[] tags = ["quick", "lights"]
 //!         int[] extent = [256, 256]
-//!         dictionary karma = { int spp = 16384  int replicas = 2 }
+//!         dictionary render = { int spp = 16384  int replicas = 2 }
 //!         dictionary regions = {
 //!             dictionary near = { int[] rect = [124, 182, 132, 190]  double[] expect = [0.44] }
 //!             dictionary dark_skin = {
@@ -22,9 +22,11 @@
 //! }
 //! ```
 //!
-//! The oracle is `karma`, whose renders the playlist lists with the scene, or `furnace`, the radiance
-//! every pixel reads. A Karma scene may be a temporal `shot` ([`super::shot`]), which Karma renders
-//! at each state it lists. `regions` are closed forms: an `expect` of one value for every channel or
+//! The oracle is `furnace`, the radiance every pixel reads, where the header has one, and otherwise
+//! the renders the playlist lists with the scene. Which renderer made them, and with what settings,
+//! is orr_assets' business: orr reads only the renders and their sidecar (here, the `render`
+//! dictionary is one it ignores). A scene with renders may be a temporal `shot`
+//! ([`super::shot`]), rendered at each state it lists. `regions` are closed forms: an `expect` of one value for every channel or
 //! three in linear Rec.709. A region with a `white`, in cd/m2, is a color judged by CIE76
 //! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason. Keys orr
 //! doesn't read are left to orr_assets.
@@ -57,19 +59,18 @@ pub struct Header {
 /// What a scene's reference mode is judged against.
 #[derive(Clone, Copy, Debug)]
 pub enum Oracle {
-    /// The Karma renders the playlist lists with it.
-    Karma,
+    /// The renders the playlist lists with it.
+    Rendered,
     /// The radiance every pixel reads, in cd/m2.
     Furnace(f64),
 }
 
-/// The header as written, with its oracle as two keys of which one is present.
+/// The header as written.
 #[derive(Deserialize)]
 struct RawHeader {
     id: String,
     tags: Vec<String>,
     extent: [u32; 2],
-    karma: Option<serde::de::IgnoredAny>,
     furnace: Option<f64>,
     shot: Option<Shot>,
     #[serde(default)]
@@ -93,17 +94,16 @@ impl TryFrom<RawHeader> for Header {
         if w == 0 || h == 0 {
             return Err(format!("extent {w}x{h} is empty"));
         }
-        let oracle = match (raw.karma, raw.furnace) {
-            (Some(_), None) => Oracle::Karma,
-            (None, Some(f)) if f > f64::from(f32::EPSILON) && f <= f64::from(f32::MAX) => {
+        let oracle = match raw.furnace {
+            None => Oracle::Rendered,
+            Some(f) if f > f64::from(f32::EPSILON) && f <= f64::from(f32::MAX) => {
                 Oracle::Furnace(f)
             }
-            (None, Some(f)) => return Err(format!("furnace radiance {f} isn't a positive f32")),
-            _ => return Err("the header needs one oracle: karma or furnace".into()),
+            Some(f) => return Err(format!("furnace radiance {f} isn't a positive f32")),
         };
         if raw.shot.is_some() {
-            if !matches!(oracle, Oracle::Karma) {
-                return Err("a shot's oracle is Karma at each of its states".into());
+            if !matches!(oracle, Oracle::Rendered) {
+                return Err("a shot is judged against renders of its states, not a furnace".into());
             }
             if !raw.regions.is_empty()
                 || raw.gates.reference.is_some()
@@ -231,9 +231,9 @@ pub struct Scene {
     pub path: String,
     /// The stage.
     pub file: PathBuf,
-    /// Its Karma renders, in replica order.
+    /// Its renders, in replica order.
     pub replicas: Vec<PathBuf>,
-    /// The Karma script's record of them.
+    /// The record the script that rendered them keeps.
     pub sidecar: Option<PathBuf>,
     /// The root layer's `doc` metadata, if any.
     pub doc: Option<String>,

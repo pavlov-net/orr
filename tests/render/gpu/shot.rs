@@ -1,6 +1,6 @@
 //! A temporal shot on the GPU ([`tests::render::shot`]): cooked and mounted as a scene is, then
 //! the shipping stack and the control arm over the whole shot, and a cold start after each event
-//! that cuts or resets, judged against Karma's renders of the shot's states.
+//! that cuts or resets, judged against the renders of the shot's states.
 //!
 //! Every run renders frame `f` with the stage at time code `f` and the lights its events have
 //! scaled by then, and starts after a reset of the scene's lighting history on a fresh view
@@ -117,7 +117,7 @@ enum Arm {
 
 impl Stage {
     /// Renders `shot`, the header of `scene`, with `budget`, judged against `states`, the halves
-    /// of Karma's render of each frame the shot lists.
+    /// of the render of each frame the shot lists.
     pub(crate) fn render_shot(
         &mut self,
         scene: &Scene,

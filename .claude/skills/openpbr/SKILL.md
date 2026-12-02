@@ -50,7 +50,7 @@ A change to the layer code changes what they fit, so refit them with it.
   (`orr_lighting.openpbr`) on the CPU and, with `gpu`, on the GPU. It checks energy, sampling
   against the density and reciprocity over a material grid, and compares two BSDFs.
   `tests/lighting_math` runs the real-time `bsdf` through the same harness.
-- Render test scenes compare with what their metadata names: a closed form or a third-party
-  renderer. Karma is a weak reference for very rough surfaces: it loses energy on rough metal and
-  rough glass in the white furnace. Settle a disagreement there with the harness, not by
-  matching Karma.
+- Render test scenes compare with a closed form their metadata names or with a third-party
+  renderer's renders, which orr_assets makes and its playlists list. A third-party renderer has
+  errors of its own (Karma, for one, loses energy on rough metal and rough glass in the white
+  furnace). Settle a disagreement with the harness and the spec, not by matching the renderer.

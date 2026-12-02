@@ -23,8 +23,8 @@
 //! `frame` to `until`, still at both. `camera` at the top names the camera the shot starts on,
 //! where the stage has several.
 //!
-//! The oracle is Karma, rendering the stage frozen at each frame `references` lists, with that
-//! frame's lights and camera: one frame of each still state the shot passes through, and every
+//! The oracle is a render of the stage frozen at each frame `references` lists, with that frame's
+//! lights and camera: one frame of each still state the shot passes through, and every
 //! frame within a motion. A still frame is judged against the listed frame of its state, which
 //! renders the same scene, and a frame within a motion against itself. Each frame's
 //! error is its relMSE in luminance against its reference, debiased by the reference's noise:
@@ -70,7 +70,7 @@ pub struct Shot {
     pub frames: u32,
     /// The camera prim the shot starts on; the stage's only camera where `None`.
     pub camera: Option<String>,
-    /// The frames Karma renders, ascending.
+    /// The frames the oracle renders, ascending.
     pub references: Vec<u32>,
     /// In frame order.
     pub events: Vec<Event>,
@@ -460,7 +460,15 @@ impl Trace {
             let change: f64 = frame
                 .iter()
                 .zip(previous)
-                .map(|(&a, &b)| f64::from((a - b).abs()) / (0.5 * f64::from(a + b) + floor))
+                .map(|(&a, &b)| {
+                    // Zero only where both are, in a black frame, which hasn't changed there.
+                    let scale = 0.5 * f64::from(a + b) + floor;
+                    if scale > 0.0 {
+                        f64::from((a - b).abs()) / scale
+                    } else {
+                        0.0
+                    }
+                })
                 .sum();
             change / frame.len() as f64
         }));
@@ -536,15 +544,28 @@ impl Ratio {
 }
 
 /// The ratio of `num`'s pooled sums to `den`'s over two runs each, with half their runs' ratios'
-/// difference as its noise.
-fn ratio(name: &str, num: [f64; 2], den: [f64; 2]) -> Gate {
-    let each = [num[0] / den[0], num[1] / den[1]];
-    Gate {
-        name: name.into(),
-        error: (num[0] + num[1]) / (den[0] + den[1]),
-        bias: None,
-        noise: 0.5 * (each[0] - each[1]).abs(),
+/// difference as its noise; an error where `den`'s pooled sum isn't positive, which leaves no
+/// ratio to judge. A run whose own sum isn't makes the noise unbounded.
+fn ratio(name: &str, num: [f64; 2], den: [f64; 2]) -> Result<Gate, String> {
+    let (num_sum, den_sum) = (num[0] + num[1], den[0] + den[1]);
+    let error = num_sum / den_sum;
+    if !(den_sum > 0.0 && error.is_finite()) {
+        return Err(format!(
+            "the {name} ratio is {num_sum} over {den_sum}, which has no value to judge"
+        ));
     }
+    let each = [num[0] / den[0], num[1] / den[1]];
+    let noise = if den.iter().all(|&d| d > 0.0) && each.iter().all(|r| r.is_finite()) {
+        0.5 * (each[0] - each[1]).abs()
+    } else {
+        f64::INFINITY
+    };
+    Ok(Gate {
+        name: name.into(),
+        error,
+        bias: None,
+        noise,
+    })
 }
 
 /// `sum` of each of two runs.
@@ -576,7 +597,7 @@ pub fn judge(
             ratios.push(Ratio {
                 name: "error".into(),
                 phase: format!("{}: {phase}", e.name),
-                gate: ratio("error", ship, ctrl),
+                gate: ratio("error", ship, ctrl)?,
                 threshold,
                 shipping_error: Some((ship[0] + ship[1]) / f64::from(2 * (window.1 - window.0))),
             });
@@ -589,7 +610,7 @@ pub fn judge(
                     "flicker",
                     sums(shipping, |r| r.flicker_sum(window))?,
                     sums(control, |r| r.flicker_sum(window))?,
-                ),
+                )?,
                 threshold: t.flicker,
                 shipping_error: None,
             });
@@ -606,7 +627,7 @@ pub fn judge(
                     "cold start",
                     sums(shipping, |r| r.error_sum(window))?,
                     sums(runs, |r| r.error_sum(window))?,
-                ),
+                )?,
                 threshold: t.cold,
                 shipping_error: None,
             });

@@ -50,7 +50,7 @@ pub(crate) const COMPLETE: Budget = Budget {
     deadline: Duration::from_secs(1800),
 };
 
-/// The ray depth of reference mode, as the Karma oracle's.
+/// The ray depth of reference mode, as orr_assets renders its references with.
 const REFERENCE_DEPTH: u32 = 64;
 /// Consecutive frames with nothing loading before a mode counts as settled.
 const SETTLED_FRAMES: u32 = 8;
@@ -246,7 +246,7 @@ impl Stage {
             .renderer
             .layout(placed.mount, AssetId::from_name(&names::layout(ASSET)))
             .map_err(fail("the scene's layout"))?;
-        // Posed models and pages need poses the harness has none of; Karma renders them.
+        // Posed models and pages need poses the harness has none of; the oracle renders them.
         if layout
             .partitions
             .iter()
