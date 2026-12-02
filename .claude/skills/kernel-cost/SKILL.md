@@ -1,6 +1,6 @@
 ---
 name: kernel-cost
-description: "Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may or path_may2 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; or looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site."
+description: "Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may or path_may2 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy; or hunting for costly arithmetic (divides, powers, trigonometry) in kernels. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site."
 ---
 
 # Kernel cost
@@ -130,6 +130,30 @@ report those with the GPU and driver beside every number.
     swapping one part of a stage for a stub that keeps the rays the same.
 
 Metal has neither the statistics nor the counters.
+
+## Finding costly arithmetic
+
+`python -I ${CLAUDE_SKILL_DIR}/scripts/spv_ops.py --kernel plain rich walk layer`, on a build
+with line tables (dev, or the `profiling` profile), totals each path kernel's divides, powers,
+trigonometry, exponentials, square roots and 64-bit multiplies, and lists the source lines with
+the most of each.
+
+- A count is a line's instructions over all its inlined copies, times vector lanes: code the
+  driver compiles, not work the GPU runs. A line in a loop every path runs can matter more than
+  one with many copies in rare branches, so rank candidates with a per-line shader profile
+  (Nsight Graphics on NVIDIA, Xcode's shader profiler on Metal) and judge a change by pass times
+  before and after.
+- Divides are classed by their divisor. Slang already turns a float divide by a constant into a
+  multiply, and drivers turn an integer one into a multiply and shifts, so `const` divides cost
+  nothing to remove; float remainders by a constant still cost, and are listed. A `uniform`
+  divisor comes only from constants and frame data, or is one of several such values picked by a
+  branch: reciprocals the host stores beside the data (shifts for powers of two, or constant
+  reciprocals where the choices are constants), picked the same way, can replace it. Check that
+  the host writes that data, not an earlier pass or the kernel itself. A `varying` float divide
+  gets cheaper only by sharing one reciprocal among several divides, and a `varying` integer one
+  by a shift where the divisor is always a power of two.
+- A multiply by a reciprocal can round differently from the divide. Where a CPU twin must give
+  the same bits, change both.
 
 ## Numbers from a half-built design
 
