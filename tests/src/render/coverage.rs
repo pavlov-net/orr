@@ -62,6 +62,22 @@ const SUN: &[&str] = &[
     "temporal/moving_shadow",
     "temporal/occluder_reveal",
 ];
+/// The scenes with a dome light.
+const DOMES: &[&str] = &[
+    "calibration/dome",
+    "furnace/lobes",
+    "geometry/alpha",
+    "glass/interiors",
+    "glass/nested",
+    "glass/window_texture",
+    "glass/windows",
+    "lights/dome",
+    "materials/coat",
+    "materials/film",
+    "materials/fuzz",
+    "materials/specular",
+    "materials/thin_walled",
+];
 /// The light scenes, whose black sphere has no base.
 const LIGHTS: &[&str] = &[
     "lights/distant",
@@ -120,22 +136,8 @@ pub fn table() -> Vec<(String, Cover)> {
         }),
         fields!(EnvironmentSource {
             texture: By(&["calibration/dome"]),
-            rotation: Uncovered("no scene turns a dome"),
-            color: By(&[
-                "calibration/dome",
-                "furnace/lobes",
-                "geometry/alpha",
-                "glass/interiors",
-                "glass/nested",
-                "glass/window_texture",
-                "glass/windows",
-                "lights/dome",
-                "materials/coat",
-                "materials/film",
-                "materials/fuzz",
-                "materials/specular",
-                "materials/thin_walled",
-            ]),
+            rotation: By(DOMES),
+            color: By(DOMES),
         }),
         fields!(CameraFrame::Fov {
             fov_y: Uncovered("scenes are USD, whose cameras have a film back"),
@@ -204,6 +206,7 @@ pub fn table() -> Vec<(String, Cover)> {
                 "temporal/light_step",
                 "temporal/moving_shadow",
                 "temporal/occluder_reveal",
+                "transport/cornell",
             ]),
             emission_color: Uncovered(NO_EMITTER),
             emission_luminance: Uncovered(NO_EMITTER),
