@@ -5,7 +5,7 @@ use orr::WorldPos;
 use orr_color::luminance;
 use orr_math::{DVec3, Vec3};
 
-use crate::shaders::consts::MAX_GROUP_PASSES;
+use crate::shaders::consts::GROUP_PASSES;
 use crate::shaders::types::{AtmosphereGpu, AtmosphereGroups};
 use crate::spectrum::{GROUPS, RGB, SOLAR_COLOR, SPECTRAL_GROUPS, rgb_at};
 use crate::{Atmosphere, DOBSON_UNIT};
@@ -13,8 +13,8 @@ use crate::{Atmosphere, DOBSON_UNIT};
 /// LUT passes per frame: the wavelength groups three at a time.
 pub(crate) const PASSES: usize = SPECTRAL_GROUPS / 3;
 const _: () = assert!(
-    PASSES == MAX_GROUP_PASSES as usize,
-    "the shaders hold MAX_GROUP_PASSES passes"
+    PASSES == GROUP_PASSES as usize,
+    "the shaders hold GROUP_PASSES passes"
 );
 
 fn xyz(v: [f64; 3]) -> [f32; 4] {

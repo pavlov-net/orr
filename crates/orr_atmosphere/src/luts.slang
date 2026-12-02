@@ -134,8 +134,8 @@ float3 ground_sky_irradiance(AtmosphereGpu* a, uint pass, float mu)
     float x = atmosphere_ms_light_unit(mu) * float(GROUND_SIZE - 1);
     uint i = min(uint(x), GROUND_SIZE - 2);
     float f = x - float(i);
-    float3 e0 = a.ground_irradiance[i * a.group_passes + pass].xyz;
-    float3 e1 = a.ground_irradiance[(i + 1) * a.group_passes + pass].xyz;
+    float3 e0 = a.ground_irradiance[i * GROUP_PASSES + pass].xyz;
+    float3 e1 = a.ground_irradiance[(i + 1) * GROUP_PASSES + pass].xyz;
     return exp(lerp(e0, e1, f));
 }
 
@@ -155,7 +155,7 @@ float3 light_groups(Lights lights, uint l, AtmosphereGroups g)
     return lights.unit ? float3(1.0) : atmosphere_light_groups(g, lights.color[l]);
 }
 
-// Radiance of the three groups of each of `passes` group passes from `first` arriving at
+// Radiance of the three groups of each of `PASSES` group passes from `first` arriving at
 // distance t0 along unit `dir` from a LUT eye at altitude h0, from the medium over [t0, t1] and,
 // with `ground`, the ground at t1. Multiple scattering, and the sky's light on the ground, are
 // scaled by `multiple`. The fog scatters the lights once by its Draine part, and with `lobe` by
@@ -166,11 +166,11 @@ float3 light_groups(Lights lights, uint l, AtmosphereGroups g)
 // depth of `lobe_before` up to it: `lobe_more` is what that adds at t0 to the lobe's light, which
 // keeps on its way along the view from where it started, seen through the full extinction before
 // t0.
-void march(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool ground, uint steps,
-           Lights lights, float multiple, bool lobe, uint first, uint passes, bool before,
-           float3 lobe_before[MAX_GROUP_PASSES], out float3 radiance[MAX_GROUP_PASSES],
-           out float3 transmittance[MAX_GROUP_PASSES], out float3 lobe_depth[MAX_GROUP_PASSES],
-           out float3 lobe_more[MAX_GROUP_PASSES])
+void march<let PASSES : uint>(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool ground,
+                              uint steps, Lights lights, float multiple, bool lobe, uint first, bool before,
+                              float3 lobe_before[GROUP_PASSES], out float3 radiance[GROUP_PASSES],
+                              out float3 transmittance[GROUP_PASSES], out float3 lobe_depth[GROUP_PASSES],
+                              out float3 lobe_more[GROUP_PASSES])
 {
     float3 up = a.up.xyz;
     float mu = dot(dir, up);
@@ -193,7 +193,7 @@ void march(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool grou
     // before t0.
     float lobe_share = 0.0;
     float lobe_ahead = 0.0;
-    for (uint p = 0; p < passes; ++p)
+    for (uint p = 0; p < PASSES; ++p)
     {
         radiance[p] = float3(0.0);
         transmittance[p] = float3(1.0);
@@ -219,10 +219,10 @@ void march(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool grou
         float r = a.planet_radius + h;
         float3 densities = atmosphere_densities(a, h);
         float f = fog ? atmosphere_fog_extinction(a, h) : 0.0;
-        float3 source[MAX_GROUP_PASSES];
-        float3 lobe_source[MAX_GROUP_PASSES];
-        float3 lobe_ahead_source[MAX_GROUP_PASSES];
-        for (uint p = 0; p < passes; ++p)
+        float3 source[GROUP_PASSES];
+        float3 lobe_source[GROUP_PASSES];
+        float3 lobe_ahead_source[GROUP_PASSES];
+        for (uint p = 0; p < PASSES; ++p)
         {
             source[p] = float3(0.0);
             lobe_source[p] = float3(0.0);
@@ -242,7 +242,7 @@ void march(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool grou
             FogLobe terms = {};
             if (lobe_here)
                 terms = atmosphere_fog_lobe_terms(droplets.x, c);
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < PASSES; ++p)
             {
                 AtmosphereGroups g = a.groups[first + p];
                 Medium m = medium_of(g, densities, f);
@@ -264,7 +264,7 @@ void march(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool grou
                 }
             }
         }
-        for (uint p = 0; p < passes; ++p)
+        for (uint p = 0; p < PASSES; ++p)
         {
             Medium m = medium_of(a.groups[first + p], densities, f);
             radiance[p] += transmittance[p] * source[p] * step_integral(m.extinction, s.y);
@@ -290,7 +290,7 @@ void march(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool grou
         for (uint l = 0; l < lights.count; ++l)
         {
             float mu_l = dot(n, lights.direction[l]);
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < PASSES; ++p)
             {
                 AtmosphereGroups g = a.groups[first + p];
                 float3 e = atmosphere_light_transmittance(a, 0.0, mu_l, first + p) * max(mu_l, 0.0);
@@ -314,7 +314,7 @@ void transmittance(uint3 id: SV_DispatchThreadID)
     float3 column = column_to_top(a, h, mu);
     RWTexture2DArray<float4> lut = root.output.get<RWTexture2DArray<float4>>();
     float3 rgb = float3(0.0);
-    for (uint p = 0; p < a.group_passes; ++p)
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];
         float3 t = exp(-(g.rayleigh.xyz * column.x + g.aerosol_extinction.xyz * column.y
@@ -322,7 +322,7 @@ void transmittance(uint3 id: SV_DispatchThreadID)
         lut[uint3(id.xy, p)] = float4(t, 1.0);
         rgb += atmosphere_rec2020(g, t);
     }
-    lut[uint3(id.xy, a.group_passes)] = float4(rgb / a.solar_color.xyz, 1.0);
+    lut[uint3(id.xy, GROUP_PASSES)] = float4(rgb / a.solar_color.xyz, 1.0);
 }
 
 // The multiple-scattering build, every group pass at once. The radiance table (`root.radiance`)
@@ -358,7 +358,7 @@ static const uint MS_GROUND_STEPS = 20480;
 // the next to last order's in-scatter, and the sum of the orders' sky irradiance on the ground.
 static const uint MS_AUX_GROUND_WEIGHTS = 0;
 static const uint MS_AUX_SLICES = MS_RAY_ZENITHS;
-static const uint MS_AUX_GROUND_SUM = MS_AUX_SLICES + MS_ALTITUDES * MS_LIGHT_ZENITHS * MAX_GROUP_PASSES;
+static const uint MS_AUX_GROUND_SUM = MS_AUX_SLICES + MS_ALTITUDES * MS_LIGHT_ZENITHS * GROUP_PASSES;
 
 // The light and a direction at zenith cosine mu and azimuth phi from it, in a frame whose zenith
 // is +z and whose light lies in the x-z plane.
@@ -431,12 +431,12 @@ void ms_ray_pair(AtmosphereGpu* a, float h, float mu, out uint x0, out float tx)
 // pass `pass`.
 uint ms_sum_index(uint4 index, uint pass)
 {
-    return (((index.x * MS_LIGHT_ZENITHS + index.y) * MAX_GROUP_PASSES + pass) * MS_AZIMUTHS + index.w) * MS_VIEW_ZENITHS + index.z;
+    return (((index.x * MS_LIGHT_ZENITHS + index.y) * GROUP_PASSES + pass) * MS_AZIMUTHS + index.w) * MS_VIEW_ZENITHS + index.z;
 }
 
 uint ms_radiance_index(uint altitude, uint light, uint pass, uint ray, uint azimuth)
 {
-    return (((altitude * MS_LIGHT_ZENITHS + light) * MAX_GROUP_PASSES + pass) * MS_RAY_ZENITHS + ray) * MS_AZIMUTHS + azimuth;
+    return (((altitude * MS_LIGHT_ZENITHS + light) * GROUP_PASSES + pass) * MS_RAY_ZENITHS + ray) * MS_AZIMUTHS + azimuth;
 }
 
 // The altitude, light and ray zenith cosines and azimuth of radiance texel `id` among
@@ -450,16 +450,16 @@ void ms_ray_texel(AtmosphereGpu* a, uint3 id, uint azimuths, out float h, out fl
 }
 
 // Writes `j` per group pass to the table's texel `index`, encoded, and the Rec.2020 layer.
-void ms_write_table(AtmosphereGpu* a, uint4 index, float3 j[MAX_GROUP_PASSES])
+void ms_write_table(AtmosphereGpu* a, uint4 index, float3 j[GROUP_PASSES])
 {
     RWTexture3D<float4> table = root.table.get<RWTexture3D<float4>>();
     float3 rgb = float3(0.0);
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         table[atmosphere_ms_texel(index, MS_VIEW_ZENITHS, p)] = float4(atmosphere_ms_encode(j[p]), 0.0);
         rgb += atmosphere_rec2020(a.groups[p], j[p]);
     }
-    table[atmosphere_ms_texel(index, MS_VIEW_ZENITHS, MAX_GROUP_PASSES)] = float4(atmosphere_ms_encode(rgb / a.solar_color.xyz), 0.0);
+    table[atmosphere_ms_texel(index, MS_VIEW_ZENITHS, GROUP_PASSES)] = float4(atmosphere_ms_encode(rgb / a.solar_color.xyz), 0.0);
 }
 
 static groupshared int ms_kernel_sum[MS_KERNEL_COMPONENTS * MS_MODES * MS_RAY_ZENITHS];
@@ -581,9 +581,9 @@ void ms_single(uint3 id: SV_DispatchThreadID)
     bool ground = atmosphere_ray_hits_ground(a, h, mu);
     float end = ground ? atmosphere_distance_to_ground(a, h, mu) : atmosphere_distance_to_top(a, h, mu);
     float r0 = a.planet_radius + h;
-    float3 radiance[MAX_GROUP_PASSES];
-    float3 transmittance[MAX_GROUP_PASSES];
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    float3 radiance[GROUP_PASSES];
+    float3 transmittance[GROUP_PASSES];
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         radiance[p] = float3(0.0);
         transmittance[p] = float3(1.0);
@@ -595,7 +595,7 @@ void ms_single(uint3 id: SV_DispatchThreadID)
         float mu_ls = (r0 * mu_light + s.x * nu) / (a.planet_radius + hs);
         float4 d = ms_densities(a, hs);
         float depth = ms_fog_depth(a, hs, mu_ls);
-        for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             AtmosphereGroups g = a.groups[p];
             Medium m = ms_medium(g, d, droplets);
@@ -607,7 +607,7 @@ void ms_single(uint3 id: SV_DispatchThreadID)
     }
     float mu_ground = (r0 * mu_light + end * nu) / a.planet_radius;
     float ground_depth = ms_fog_depth(a, 0.0, mu_ground);
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];
         if (ground)
@@ -624,7 +624,7 @@ static const uint MS_TEXEL_SPAN = (MS_VIEW_ZENITHS * MS_AZIMUTHS + WORKGROUP_LAN
 
 // The radiance's cosine modes, then the in-scatter's, three floats each: Metal gives a float3
 // 16 bytes, which would put the kernel past its 32 KB of threadgroup memory.
-static groupshared float ms_hat[3 * MS_RAY_ZENITHS * MS_MODES * MAX_GROUP_PASSES];
+static groupshared float ms_hat[3 * MS_RAY_ZENITHS * MS_MODES * GROUP_PASSES];
 
 float3 ms_hat_at(uint i)
 {
@@ -639,20 +639,20 @@ void ms_hat_set(uint i, float3 v)
 }
 static groupshared float ms_cos_in[MS_MODES * MS_AZIMUTHS];
 static groupshared float ms_cos_out[MS_MODES * MS_AZIMUTHS];
-static groupshared float3 ms_waves[WORKGROUP_LANES / 8 * MAX_GROUP_PASSES];
+static groupshared float3 ms_waves[WORKGROUP_LANES / 8 * GROUP_PASSES];
 
 // The sum over a workgroup of WORKGROUP_LANES of each lane's `v`, in every lane; `slot` keeps
-// sums of up to MAX_GROUP_PASSES values apart.
+// sums of up to GROUP_PASSES values apart.
 float3 workgroup_sum(float3 v, uint lane, uint slot)
 {
     float3 wave = WaveActiveSum(v);
     uint waves = WORKGROUP_LANES / WaveGetLaneCount();
     if (WaveIsFirstLane())
-        ms_waves[lane / WaveGetLaneCount() * MAX_GROUP_PASSES + slot] = wave;
+        ms_waves[lane / WaveGetLaneCount() * GROUP_PASSES + slot] = wave;
     GroupMemoryBarrierWithGroupSync();
     float3 sum = float3(0.0);
     for (uint w = 0; w < waves; ++w)
-        sum += ms_waves[w * MAX_GROUP_PASSES + slot];
+        sum += ms_waves[w * GROUP_PASSES + slot];
     GroupMemoryBarrierWithGroupSync();
     return sum;
 }
@@ -687,40 +687,40 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     {
         uint ray = item / MS_MODES;
         uint m = item % MS_MODES;
-        float3 c[MAX_GROUP_PASSES];
-        for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+        float3 c[GROUP_PASSES];
+        for (uint p = 0; p < GROUP_PASSES; ++p)
             c[p] = float3(0.0);
         if (m < azimuths)
         {
             for (uint k = 0; k < azimuths; ++k)
             {
                 float w = (k == 0 || k == azimuths - 1 ? 0.5 : 1.0) * ms_cos_in[m * MS_AZIMUTHS + k];
-                for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+                for (uint p = 0; p < GROUP_PASSES; ++p)
                     c[p] += w * root.radiance[ms_radiance_index(altitude, light, p, ray, k)].rgb;
             }
         }
         float scale = (m == 0 || m == azimuths - 1 ? 1.0 : 2.0) / float(azimuths - 1);
-        for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
-            ms_hat_set(item * MAX_GROUP_PASSES + p, c[p] * scale);
+        for (uint p = 0; p < GROUP_PASSES; ++p)
+            ms_hat_set(item * GROUP_PASSES + p, c[p] * scale);
     }
     GroupMemoryBarrierWithGroupSync();
 
     float h = atmosphere_ms_altitude(a, float(altitude) / float(MS_ALTITUDES - 1));
     float4 droplets = fog_phase_parameters(a.fog_diameter);
-    float3 jm[MS_MODE_SPAN][MAX_GROUP_PASSES];
+    float3 jm[MS_MODE_SPAN][GROUP_PASSES];
     for (uint i = 0; i < MS_MODE_SPAN; ++i)
     {
-        for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
             jm[i][p] = float3(0.0);
         uint item = lane + i * WORKGROUP_LANES;
         uint view = item / MS_MODES;
         uint m = item % MS_MODES;
         if (view < MS_VIEW_ZENITHS && m < azimuths)
         {
-            float3 rayleigh[MAX_GROUP_PASSES];
-            float3 aerosol[MAX_GROUP_PASSES];
-            float3 fog[MAX_GROUP_PASSES];
-            for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+            float3 rayleigh[GROUP_PASSES];
+            float3 aerosol[GROUP_PASSES];
+            float3 fog[GROUP_PASSES];
+            for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 rayleigh[p] = float3(0.0);
                 aerosol[p] = float3(0.0);
@@ -730,16 +730,16 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
             for (uint ray = 0; ray < MS_RAY_ZENITHS; ++ray)
             {
                 float4 k = root.kernel[row + ray];
-                for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+                for (uint p = 0; p < GROUP_PASSES; ++p)
                 {
-                    float3 l = ms_hat_at((ray * MS_MODES + m) * MAX_GROUP_PASSES + p);
+                    float3 l = ms_hat_at((ray * MS_MODES + m) * GROUP_PASSES + p);
                     rayleigh[p] += k.x * l;
                     aerosol[p] += k.y * l;
                     fog[p] += k.z * l;
                 }
             }
             float4 d = ms_densities(a, h);
-            for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 Medium md = ms_medium(a.groups[p], d, droplets);
                 float3 scattering = md.rayleigh + md.aerosol + md.fog;
@@ -750,12 +750,12 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     }
 
     // The ground's sky irradiance by the last order.
-    if (altitude == 0 && lane < MAX_GROUP_PASSES)
+    if (altitude == 0 && lane < GROUP_PASSES)
     {
         float3 e = float3(0.0);
         for (uint ray = 0; ray < MS_RAY_ZENITHS; ++ray)
-            e += root.aux[MS_AUX_GROUND_WEIGHTS + ray].x * ms_hat_at((ray * MS_MODES) * MAX_GROUP_PASSES + lane);
-        uint at = light * MAX_GROUP_PASSES + lane;
+            e += root.aux[MS_AUX_GROUND_WEIGHTS + ray].x * ms_hat_at((ray * MS_MODES) * GROUP_PASSES + lane);
+        uint at = light * GROUP_PASSES + lane;
         root.ground[at] = float4(e, 0.0);
         float4* sum = root.aux + MS_AUX_GROUND_SUM;
         sum[at] = float4(root.order == 2 ? e : sum[at].xyz + e, 0.0);
@@ -763,14 +763,14 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     for (uint i = 0; i < MS_MODE_SPAN; ++i)
         if (lane + i * WORKGROUP_LANES < MS_VIEW_ZENITHS * MS_MODES)
-            for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
-                ms_hat_set((lane + i * WORKGROUP_LANES) * MAX_GROUP_PASSES + p, jm[i][p]);
+            for (uint p = 0; p < GROUP_PASSES; ++p)
+                ms_hat_set((lane + i * WORKGROUP_LANES) * GROUP_PASSES + p, jm[i][p]);
     GroupMemoryBarrierWithGroupSync();
 
     // The in-scatter at the table's texels, a few per lane.
     uint4 index[MS_TEXEL_SPAN];
     bool held[MS_TEXEL_SPAN];
-    float3 jt[MS_TEXEL_SPAN][MAX_GROUP_PASSES];
+    float3 jt[MS_TEXEL_SPAN][GROUP_PASSES];
     for (uint i = 0; i < MS_TEXEL_SPAN; ++i)
     {
         uint texel = lane + i * WORKGROUP_LANES;
@@ -778,23 +778,23 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
         uint view = texel % MS_VIEW_ZENITHS;
         uint azimuth = min(texel / MS_VIEW_ZENITHS, MS_AZIMUTHS - 1);
         index[i] = uint4(altitude, light, view, azimuth);
-        for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             float3 j = float3(0.0);
             for (uint m = 0; m < MS_MODES; ++m)
-                j += ms_hat_at((view * MS_MODES + m) * MAX_GROUP_PASSES + p) * ms_cos_out[m * MS_AZIMUTHS + azimuth];
+                j += ms_hat_at((view * MS_MODES + m) * GROUP_PASSES + p) * ms_cos_out[m * MS_AZIMUTHS + azimuth];
             // A cut series rings below 0 where the radiance falls fast.
             jt[i][p] = held[i] ? max(j, 0.0) : float3(0.0);
         }
     }
     RWTexture3D<float4> march = root.output.get<RWTexture3D<float4>>();
-    float3 total[MS_TEXEL_SPAN][MAX_GROUP_PASSES];
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    float3 total[MS_TEXEL_SPAN][GROUP_PASSES];
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         float3 lane_sum = float3(0.0);
         for (uint i = 0; i < MS_TEXEL_SPAN; ++i)
             lane_sum += jt[i][p];
-        uint slice = (altitude * MS_LIGHT_ZENITHS + light) * MAX_GROUP_PASSES + p;
+        uint slice = (altitude * MS_LIGHT_ZENITHS + light) * GROUP_PASSES + p;
         if (root.order == root.last - 1)
         {
             float3 s = workgroup_sum(lane_sum, lane, p);
@@ -838,7 +838,7 @@ float3 ms_ground_at(float4* sky, float mu_light, uint pass)
 {
     float x = atmosphere_ms_light_unit(mu_light) * float(MS_LIGHT_ZENITHS - 1);
     uint i = min(uint(x), MS_LIGHT_ZENITHS - 2);
-    return lerp(sky[i * MAX_GROUP_PASSES + pass].xyz, sky[(i + 1) * MAX_GROUP_PASSES + pass].xyz, x - float(i));
+    return lerp(sky[i * GROUP_PASSES + pass].xyz, sky[(i + 1) * GROUP_PASSES + pass].xyz, x - float(i));
 }
 
 // The order's radiance at `root.azimuths` from its in-scatter (`root.input`): the in-scatter
@@ -859,9 +859,9 @@ void ms_gather(uint3 id: SV_DispatchThreadID)
     bool ground = atmosphere_ray_hits_ground(a, h, mu);
     float end = ground ? atmosphere_distance_to_ground(a, h, mu) : atmosphere_distance_to_top(a, h, mu);
     float r0 = a.planet_radius + h;
-    float3 radiance[MAX_GROUP_PASSES];
-    float3 transmittance[MAX_GROUP_PASSES];
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    float3 radiance[GROUP_PASSES];
+    float3 transmittance[GROUP_PASSES];
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         radiance[p] = float3(0.0);
         transmittance[p] = float3(1.0);
@@ -873,16 +873,16 @@ void ms_gather(uint3 id: SV_DispatchThreadID)
         float r = a.planet_radius + hs;
         float4 unit = atmosphere_ms_unit(a, hs, (r0 * mu_light + s.x * nu) / r, (r0 * mu + s.x) / r, nu);
         float4 d = ms_densities(a, hs);
-        for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             Medium m = ms_medium(a.groups[p], d, droplets);
-            float3 j = atmosphere_ms_table(input, a.sampler.get(), unit, MS_VIEW_ZENITHS, p, MAX_GROUP_PASSES);
+            float3 j = atmosphere_ms_table(input, a.sampler.get(), unit, MS_VIEW_ZENITHS, p, GROUP_PASSES);
             radiance[p] += transmittance[p] * (m.rayleigh + m.aerosol + m.fog) * j * step_integral(m.extinction, s.y);
             transmittance[p] *= exp(-m.extinction * s.y);
         }
     }
     float mu_ground = (r0 * mu_light + end * nu) / a.planet_radius;
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         if (ground)
             radiance[p] += transmittance[p] * a.groups[p].ground_albedo.xyz * INV_PI * ms_ground_at(root.ground, mu_ground, p);
@@ -914,9 +914,9 @@ void ms_fog(uint3 id: SV_DispatchThreadID)
     bool ground = atmosphere_ray_hits_ground(a, h, mu);
     float end = ground ? atmosphere_distance_to_ground(a, h, mu) : atmosphere_distance_to_top(a, h, mu);
     float r0 = a.planet_radius + h;
-    float3 along[MAX_GROUP_PASSES];
-    float3 transmittance[MAX_GROUP_PASSES];
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    float3 along[GROUP_PASSES];
+    float3 transmittance[GROUP_PASSES];
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         along[p] = float3(0.0);
         transmittance[p] = float3(1.0);
@@ -930,11 +930,11 @@ void ms_fog(uint3 id: SV_DispatchThreadID)
         float4 unit = atmosphere_ms_unit(a, hs, mu_ls, (r0 * mu + s.x) / r, nu);
         float4 d = ms_densities(a, hs);
         float depth = ms_fog_depth(a, hs, mu_ls);
-        for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             AtmosphereGroups g = a.groups[p];
             Medium m = ms_medium(g, d, droplets);
-            float3 j = atmosphere_ms_table(input, a.sampler.get(), unit, MS_VIEW_ZENITHS, p, MAX_GROUP_PASSES);
+            float3 j = atmosphere_ms_table(input, a.sampler.get(), unit, MS_VIEW_ZENITHS, p, GROUP_PASSES);
             float3 lit = ms_light_transmittance(a, g, hs, mu_ls, p, depth, droplets)
                     * (m.rayleigh * phase.x + m.aerosol * phase.y + m.fog * phase.z)
                 + (m.rayleigh + m.aerosol + m.fog) * j;
@@ -945,8 +945,8 @@ void ms_fog(uint3 id: SV_DispatchThreadID)
     float mu_ground = (r0 * mu_light + end * nu) / a.planet_radius;
     float ground_depth = ms_fog_depth(a, 0.0, mu_ground);
     float light_depth = ms_fog_depth(a, h, mu_light);
-    float3 total[MAX_GROUP_PASSES];
-    for (uint p = 0; p < MAX_GROUP_PASSES; ++p)
+    float3 total[GROUP_PASSES];
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];
         if (ground)
@@ -987,19 +987,19 @@ void ground_irradiance(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     lights.unit = true;
     lights.direction[0] = sqrt(max(1.0 - mu_light * mu_light, 0.0)) * x + mu_light * up;
     float3 dir = fibonacci(lane, true, x, y, up);
-    float3 none[MAX_GROUP_PASSES] = {};
-    float3 l[MAX_GROUP_PASSES];
-    float3 passed[MAX_GROUP_PASSES];
-    float3 lobe_depth[MAX_GROUP_PASSES];
-    float3 lobe_more[MAX_GROUP_PASSES];
-    march(a, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS, lights,
-          1.0, false, group.y, 1, false, none, l, passed, lobe_depth, lobe_more);
+    float3 none[GROUP_PASSES] = {};
+    float3 l[GROUP_PASSES];
+    float3 passed[GROUP_PASSES];
+    float3 lobe_depth[GROUP_PASSES];
+    float3 lobe_more[GROUP_PASSES];
+    march<1>(a, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS, lights, 1.0,
+             false, group.y, false, none, l, passed, lobe_depth, lobe_more);
     float3 e = workgroup_sum(l[0] * dot(dir, up), lane, 0) * (TWO_PI / float(DIRECTIONS));
     float depth = ms_fog_depth(a, 0.0, mu_light);
     e += atmosphere_lut_transmittance(a, 0.0, mu_light, group.y) * max(mu_light, 0.0)
         * (exp(-depth * ms_fog_keep(a.groups[group.y], fog_phase_parameters(a.fog_diameter))) - exp(-depth));
     if (lane == 0)
-        a.ground_irradiance[group.x * a.group_passes + group.y] = float4(max(log(e), MS_LOG_LOW), 0.0);
+        a.ground_irradiance[group.x * GROUP_PASSES + group.y] = float4(max(log(e), MS_LOG_LOW), 0.0);
 }
 
 // Fold membership and weights. Members are the `sky_lights` brightest eligible candidates,
@@ -1116,23 +1116,23 @@ void sky_view(uint3 id: SV_DispatchThreadID)
     }
     // From the eye to `near_range` first, whose lobe depth the light the lobe keeps on its way
     // from past it carries on to the eye.
-    float3 none[MAX_GROUP_PASSES] = {};
-    float3 near[MAX_GROUP_PASSES];
-    float3 near_passed[MAX_GROUP_PASSES];
-    float3 near_lobe[MAX_GROUP_PASSES];
-    float3 unused[MAX_GROUP_PASSES];
-    march(a, h0, dir, 0.0, start, false, SKY_VIEW_NEAR_STEPS, lights, a.multiple_scattering_scale, true, 0,
-          a.group_passes, false, none, near, near_passed, near_lobe, unused);
-    float3 far[MAX_GROUP_PASSES];
-    float3 passed[MAX_GROUP_PASSES];
-    float3 far_lobe[MAX_GROUP_PASSES];
-    float3 more[MAX_GROUP_PASSES];
-    march(a, h0, dir, start, end, ground, SKY_VIEW_STEPS, lights, a.multiple_scattering_scale, true, 0,
-          a.group_passes, true, near_lobe, far, passed, far_lobe, more);
+    float3 none[GROUP_PASSES] = {};
+    float3 near[GROUP_PASSES];
+    float3 near_passed[GROUP_PASSES];
+    float3 near_lobe[GROUP_PASSES];
+    float3 unused[GROUP_PASSES];
+    march<GROUP_PASSES>(a, h0, dir, 0.0, start, false, SKY_VIEW_NEAR_STEPS, lights, a.multiple_scattering_scale,
+                        true, 0, false, none, near, near_passed, near_lobe, unused);
+    float3 far[GROUP_PASSES];
+    float3 passed[GROUP_PASSES];
+    float3 far_lobe[GROUP_PASSES];
+    float3 more[GROUP_PASSES];
+    march<GROUP_PASSES>(a, h0, dir, start, end, ground, SKY_VIEW_STEPS, lights, a.multiple_scattering_scale,
+                        true, 0, true, near_lobe, far, passed, far_lobe, more);
     float3 rgb = float3(0.0);
     float3 eye = float3(0.0);
     float3 kept = float3(0.0);
-    for (uint p = 0; p < a.group_passes; ++p)
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         rgb += atmosphere_rec2020(a.groups[p], far[p]);
         eye += atmosphere_rec2020(a.groups[p], near[p] + near_passed[p] * (far[p] + more[p]));

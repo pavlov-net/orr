@@ -1412,10 +1412,30 @@ fn state_may(features: SceneFeatures, lighting: &ViewLighting) -> u64 {
         | bit(interiors, MAY_INTERIORS)
 }
 
-/// The root of the froxel source's walks of `pass` under `lighting`, which read the view's scene,
-/// light set and frame and whether its paths split by wavelength, and no other part of a view's
-/// paths. The froxels' root and the launch's slots come with each launch.
-fn froxel_walk_root(scene: &SceneLighting, pass: &ViewPass, lighting: &ViewLighting) -> PathRoot {
+/// `PathRoot::width_multiplier` and `width_shift` for a view `width` pixels wide: the shift is
+/// 30 plus the width's bit length and the multiplier 2^shift / width rounded up, with which a
+/// multiply and a shift divide any index below 2^30, such as a path's item index below the
+/// view's pixel count, by the width exactly.
+fn pixel_divisor(width: u32) -> (u32, u32) {
+    let shift = 30 + (32 - width.leading_zeros());
+    let multiplier = (1u64 << shift).div_ceil(u64::from(width));
+    (
+        u32::try_from(multiplier).expect("the width is at least half of 2^(its bit length)"),
+        shift,
+    )
+}
+
+/// The root of the froxel source's walks of `pass` under `lighting` in a view of `extent`, which
+/// read the view's scene, light set and frame, whether its paths split by wavelength and its
+/// pixels, and no other part of a view's paths. The froxels' root and the launch's slots come
+/// with each launch.
+fn froxel_walk_root(
+    scene: &SceneLighting,
+    pass: &ViewPass,
+    lighting: &ViewLighting,
+    extent: [u32; 2],
+) -> PathRoot {
+    let (width_multiplier, width_shift) = pixel_divisor(extent[0]);
     PathRoot {
         scene: pass.scene,
         view: pass.view,
@@ -1463,6 +1483,10 @@ fn froxel_walk_root(scene: &SceneLighting, pass: &ViewPass, lighting: &ViewLight
         slice_count: 0,
         froxel: GpuPtr::NULL,
         launch: GpuPtr::NULL,
+        width: extent[0],
+        width_multiplier,
+        width_shift,
+        _pad: 0,
     }
 }
 
@@ -2081,7 +2105,7 @@ impl LightingKernels {
                 Some(FroxelWalks {
                     pipeline: launch,
                     table,
-                    root: froxel_walk_root(scene, pass, lighting),
+                    root: froxel_walk_root(scene, pass, lighting, view.extent),
                     header: memory.header(),
                     slots: memory.slots(),
                 })
@@ -2326,6 +2350,7 @@ impl LightingKernels {
         if pass.frosted_glass {
             flags |= DIELECTRIC_FROST;
         }
+        let (width_multiplier, width_shift) = pixel_divisor(view.extent[0]);
         let path_root = PathRoot {
             scene: pass.scene,
             view: pass.view,
@@ -2402,6 +2427,10 @@ impl LightingKernels {
             slice_count: 0,
             froxel: GpuPtr::NULL,
             launch: GpuPtr::NULL,
+            width: view.extent[0],
+            width_multiplier,
+            width_shift,
+            _pad: 0,
         };
         let paths = &*self.paths;
         let needs = PathNeeds {
@@ -2863,5 +2892,25 @@ impl LightingKernels {
             [w.div_ceil(gx), h.div_ceil(gy), 1],
         );
         list.end_pass();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pixel_divisor;
+
+    /// The multiplier of every width a view can have meets Granlund and Montgomery's condition
+    /// (1994, theorem 4.2) for indices below 2^30: 2^shift <= multiplier * width <=
+    /// 2^shift + 2^(shift - 30), with the shift 30 plus the width's bit length.
+    #[test]
+    fn pixel_divisors_divide_every_index_exactly() {
+        for width in 1..=1 << 16 {
+            let (multiplier, shift) = pixel_divisor(width);
+            let product = u128::from(multiplier) * u128::from(width);
+            assert!(
+                product >= 1 << shift && product <= (1 << shift) + (1 << (shift - 30)),
+                "width {width}: multiplier {multiplier}"
+            );
+        }
     }
 }
