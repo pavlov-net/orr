@@ -964,7 +964,7 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
     i.user_tag = tri.user_tag;
     i.cluster_user = tri.cluster_user;
     i.vertex_user = tri.vertex_user;
-    float3 vmax = hit_triangle(i, d, tri.corners, t, fetched, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
+    float3 vmax = hit_triangle(i, v, d, tri.corners, t, fetched, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
     h.error = tri.error;
     h.origin_scale = coordinate_scale(tri.placement, vmax);
     h.origin = tri.origin;
@@ -1107,16 +1107,17 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
 }
 
 // The triangle geometry of a hit at barycentrics `bary` of triangle `primitive` with
-// `corners`, the fetched positions `t` replacing theirs where they are this frame's. Gives the
-// componentwise largest magnitude of the corners it took.
-float3 hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, bool fetched, bool deformed, bool previous, uint attributes, SceneRoot* s, uint material, Placement pl, uint primitive, float2 bary, HitContext context, float bias)
+// `corners`, the fetched positions `t` replacing theirs where they are this frame's, its
+// footprint a camera ray's pixel in view `v` where it `takes_pixel`.
+// Gives the componentwise largest magnitude of the corners it took.
+float3 hit_triangle(inout SurfaceInput i, ViewConstants* v, float3 d, Corners corners, Corners t, bool fetched, bool deformed, bool previous, uint attributes, SceneRoot* s, uint material, Placement pl, uint primitive, float2 bary, HitContext context, float bias)
 {
     // A deformed copy's fetched positions are this frame's.
     if (fetched && !(deformed && previous))
         corners.position = t.position;
 
-    // Barycentric steps of the cone's footprint: two directions across the ray, carried
-    // along it onto the triangle's plane.
+    // Barycentric steps of the footprint: a camera ray's pixel, else two steps across the ray
+    // the cone's width apart, carried along it onto the triangle's plane.
     float3 e1 = mul(pl.linear, corners.position[1] - corners.position[0]);
     float3 e2 = mul(pl.linear, corners.position[2] - corners.position[0]);
     // At unit size, since the steps multiply four edge lengths.
@@ -1125,20 +1126,31 @@ float3 hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, 
     e2 *= size;
     float3 n = cross(e1, e2);
     float nn = max(dot(n, n), 1e-30);
-    float3 across = cross(d, n);
-    float3 x = dot(across, across) > 1e-12 * nn ? normalize(across) : float3(0.0);
-    if (all(x == 0.0))
+    float w = context.cone_width;
+    float3 fx;
+    float3 fy;
+    if (takes_pixel(context, v))
     {
-        float3 y0;
-        orthonormal_basis(d, x, y0);
+        pixel_steps(v, d, w, fx, fy);
     }
-    float3 y = cross(x, d);
+    else
+    {
+        float3 across = cross(d, n);
+        float3 x = dot(across, across) > 1e-12 * nn ? normalize(across) : float3(0.0);
+        if (all(x == 0.0))
+        {
+            float3 y0;
+            orthonormal_basis(d, x, y0);
+        }
+        fx = x * w;
+        fy = cross(x, d) * w;
+    }
     float dn = dot(d, n);
     dn = abs(dn) < 1e-6 * sqrt(nn) ? (dn < 0.0 ? -1e-6 : 1e-6) * sqrt(nn) : dn;
-    float3 yp = y - d * (dot(y, n) / dn);
-    float w = context.cone_width;
-    float2 bx = float2(dot(cross(x * w, e2), n), dot(cross(e1, x * w), n)) / nn * size;
-    float2 by = float2(dot(cross(yp * w, e2), n), dot(cross(e1, yp * w), n)) / nn * size;
+    fx -= d * (dot(fx, n) / dn);
+    fy -= d * (dot(fy, n) / dn);
+    float2 bx = float2(dot(cross(fx, e2), n), dot(cross(e1, fx), n)) / nn * size;
+    float2 by = float2(dot(cross(fy, e2), n), dot(cross(e1, fy), n)) / nn * size;
 
     triangle_geometry(i, corners, attributes, s, material, pl, bary, bx, by, d, bias);
     i.primitive = primitive;

@@ -434,10 +434,17 @@ struct ViewReconstruction {
     fresh: bool,
 }
 
+/// The texture level-of-detail bias of an accumulation reference: its camera-seen hits filter
+/// textures over an eighth of a pixel, as pbrt shrinks its camera rays' differentials once a
+/// pixel takes 64 samples. The reference's frames already average each pixel, so a hit filtering
+/// over the whole pixel would filter the texture twice, which halves a distant checker's
+/// contrast against renderers that filter by the pixel alone.
+const REFERENCE_MIP_BIAS: f32 = -3.0;
+
 impl ViewState {
     /// The description of the view's next raster half at these extents under `lighting`.
     /// Without an upscaler, its samples jitter over each pixel by its seed, unless its camera
-    /// rays draw their own point of the pixel.
+    /// rays draw their own point of the pixel, and a reference takes [`REFERENCE_MIP_BIAS`].
     fn raster_desc(
         &self,
         view: &LitView<'_>,
@@ -453,7 +460,12 @@ impl ViewState {
                 } else {
                     orr_math::jitter::pixel_jitter(seed, self.samples)
                 };
-                (jitter, 0.0)
+                let bias = if lighting.reference.is_some() {
+                    REFERENCE_MIP_BIAS
+                } else {
+                    0.0
+                };
+                (jitter, bias)
             },
             |r| {
                 (
@@ -1564,10 +1576,11 @@ impl<'a> Frame<'a> {
     /// renders at the output extent, and each render samples its own point of every pixel from
     /// the view's seed ([`orr_math::jitter::pixel_jitter`]), so renders averaged together
     /// converge to a 1-pixel box filter, unless its reference traces a lens, whose rays draw
-    /// their own points. A new output extent or request remakes the view's feature,
-    /// which waits for its setup on this thread. The jitter follows the view's renders, so a view
-    /// not rendered every frame still covers its pixels. A feature the backend refuses is an
-    /// error. Ray reconstruction reads lighting's guides
+    /// their own points. Since those renders average each pixel, a reference's camera-seen hits
+    /// filter textures over an eighth of a pixel. A new output extent or request remakes the
+    /// view's feature, which waits for its setup on this thread. The jitter follows the view's
+    /// renders, so a view not rendered every frame still covers its pixels. A feature the backend
+    /// refuses is an error. Ray reconstruction reads lighting's guides
     /// ([`orr_lighting::LightingView::depth_of_field_guide`] among them, with the blur rough
     /// glass gives what lies behind it).
     ///
