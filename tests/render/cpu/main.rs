@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use orr::orr_lighting::path_may;
 use orr::orr_scene::path_may2;
 use orr_color::luminance;
+use tests::render::compare::Then;
 use tests::render::gates::{
     FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict, cielab,
     mean_over, measure, noise,
@@ -20,13 +21,14 @@ use tests::render::report::{
     StepResponse, StepSample, render_html, write_mode_images,
 };
 use tests::render::run::{Args, Outcome, Tally};
+use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
 use tests::render::{Files, coverage, masks, scenes};
 
 type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 7] = [
+    let checks: [(&str, Check); 9] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
         (
@@ -38,6 +40,14 @@ fn main() -> ExitCode {
             flip_gate_passes_noise_and_fails_a_wrong_patch,
         ),
         ("cielab_reads_known_colors", cielab_reads_known_colors),
+        (
+            "single_frame_error_reads_the_frames_noise_without_the_references",
+            single_frame_error_reads_the_frames_noise_without_the_references,
+        ),
+        (
+            "single_frame_noise_follows_a_tile_s_rare_bright_frames",
+            single_frame_noise_follows_a_tile_s_rare_bright_frames,
+        ),
         (
             "report_renders_cards_shots_and_coverage",
             report_renders_cards_shots_and_coverage,
@@ -167,6 +177,24 @@ fn noisy(image: &Image, sigma: f64, stream: u32) -> Image {
     }
 }
 
+/// `image` with independent normal noise of deviation `sigma` added to every pixel, the same in
+/// each of its channels.
+fn gray_noisy(image: &Image, sigma: f64, stream: u32) -> Image {
+    let rgb = image
+        .rgb
+        .iter()
+        .enumerate()
+        .map(|(p, px)| {
+            let n = sigma * normal(stream, p as u32);
+            px.map(|v| (f64::from(v) + n) as f32)
+        })
+        .collect();
+    Image {
+        size: image.size,
+        rgb,
+    }
+}
+
 /// `image` with the pixels of `rect` scaled by `k`.
 fn scaled(image: &Image, rect: [u32; 4], k: f32) -> Image {
     let mut out = image.clone();
@@ -236,6 +264,152 @@ fn region_noise_reads_a_known_variance_and_fails_a_biased_tile() -> Outcome {
         .collect();
     if failed != ["tile 3,4"] {
         return Outcome::Failed(format!("a 5% bias in tile 3,4 fails {failed:?}"));
+    }
+    Outcome::Ok
+}
+
+/// Single frames with a known deviation against a reference mean of two runs as noisy, their
+/// channels' noise alike, as one path's is: each tile's RMS error reads the frames' deviation
+/// alone, the reference mean's own variance reads half its runs', both over seeds, and each
+/// tile's stated noise is the spread of its mean square over them.
+fn single_frame_error_reads_the_frames_noise_without_the_references() -> Outcome {
+    const SIGMA: f64 = 0.05;
+    const SEEDS: u32 = 12;
+    let truth = smooth();
+    let measured: Vec<SingleFrame> = (0..SEEDS)
+        .map(|seed| {
+            let stream = |k: u32| 1000 * seed + k;
+            let reference = [
+                gray_noisy(&truth, SIGMA, stream(1)),
+                gray_noisy(&truth, SIGMA, stream(2)),
+            ];
+            let frames = |run: u32| -> Vec<Image> {
+                (0..single_frame::FRAMES)
+                    .map(|f| gray_noisy(&truth, SIGMA, stream(100 * run + f + 3)))
+                    .collect()
+            };
+            let singles = [frames(1), frames(2)];
+            single_frame::measure(
+                [&singles[0], &singles[1]],
+                single_frame::GAP,
+                [&reference[0], &reference[1]],
+                1.0,
+            )
+        })
+        .collect();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let mut worst = (String::new(), 0.0_f64);
+    let mut noise_ratios = Vec::new();
+    for (i, region) in regions.iter().enumerate() {
+        let d = luminance(mean_over(&truth, region.rect));
+        let n = f64::from(SEEDS);
+        let over_seeds = |f: &dyn Fn(&Figure) -> f64| -> f64 {
+            measured.iter().map(|m| f(&m.tiles[i].figure)).sum::<f64>() / n
+        };
+        let ratios = [
+            over_seeds(&|f| f.mean_square) / (SIGMA / d).powi(2),
+            over_seeds(&|f| f.reference_rms.powi(2)) / ((SIGMA / d).powi(2) / 2.0),
+        ];
+        for r in ratios {
+            if (r - 1.0).abs() > worst.1 {
+                worst = (format!("{}: {ratios:?}", region.name), (r - 1.0).abs());
+            }
+        }
+        let squares: Vec<f64> = measured
+            .iter()
+            .map(|m| m.tiles[i].figure.mean_square)
+            .collect();
+        let mean = squares.iter().sum::<f64>() / n;
+        let spread = (squares.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+        let stated = measured
+            .iter()
+            .map(|m| m.tiles[i].figure.noise)
+            .sum::<f64>()
+            / n;
+        noise_ratios.push(spread / stated);
+    }
+    if worst.1 > 0.05 {
+        return Outcome::Failed(format!(
+            "a tile's mean square error and reference variance read {} of the variances",
+            worst.0
+        ));
+    }
+    noise_ratios.sort_by(f64::total_cmp);
+    let median = noise_ratios[noise_ratios.len() / 2];
+    if (median - 1.0).abs() > 0.2 {
+        return Outcome::Failed(format!(
+            "tiles' mean squares spread {median} times their stated noise over seeds"
+        ));
+    }
+    Outcome::Ok
+}
+
+/// Single frames as in the check before, but one in eight holds a bright 4x4 patch in tile 3,4,
+/// as a firefly makes: that tile's stated noise follows the spread of its mean square over seeds,
+/// which the other tiles' runs, pooled, understate.
+fn single_frame_noise_follows_a_tile_s_rare_bright_frames() -> Outcome {
+    const SIGMA: f64 = 0.05;
+    const SEEDS: u32 = 48;
+    const FIREFLY: f32 = 0.8;
+    let truth = smooth();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let Some((i, rect)) = regions
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.name == "tile 3,4")
+        .map(|(i, r)| (i, r.rect))
+    else {
+        return Outcome::Failed("no tile 3,4".into());
+    };
+    let figures: Vec<Figure> = (0..SEEDS)
+        .map(|seed| {
+            let stream = |k: u32| 1000 * seed + k;
+            let reference = [
+                gray_noisy(&truth, SIGMA, stream(1)),
+                gray_noisy(&truth, SIGMA, stream(2)),
+            ];
+            let frames = |run: u32| -> Vec<Image> {
+                (0..single_frame::FRAMES)
+                    .map(|f| {
+                        let k = stream(100 * run + f + 3);
+                        let mut image = gray_noisy(&truth, SIGMA, k);
+                        if hash(k ^ 0x5bd1_e995).is_multiple_of(8) {
+                            for y in rect[1]..rect[1] + 4 {
+                                for x in rect[0]..rect[0] + 4 {
+                                    let p = (y * EXTENT[0] + x) as usize;
+                                    image.rgb[p] = image.rgb[p].map(|v| v + FIREFLY);
+                                }
+                            }
+                        }
+                        image
+                    })
+                    .collect()
+            };
+            let singles = [frames(1), frames(2)];
+            single_frame::measure(
+                [&singles[0], &singles[1]],
+                single_frame::GAP,
+                [&reference[0], &reference[1]],
+                1.0,
+            )
+            .tiles[i]
+                .figure
+        })
+        .collect();
+    let n = f64::from(SEEDS);
+    let mean = figures.iter().map(|f| f.mean_square).sum::<f64>() / n;
+    let spread = (figures
+        .iter()
+        .map(|f| (f.mean_square - mean).powi(2))
+        .sum::<f64>()
+        / (n - 1.0))
+        .sqrt();
+    let stated = figures.iter().map(|f| f.noise).sum::<f64>() / n;
+    let ratio = spread / stated;
+    if !(0.67..=1.5).contains(&ratio) {
+        return Outcome::Failed(format!(
+            "tile 3,4's mean square spreads {ratio} times its stated noise over seeds"
+        ));
     }
     Outcome::Ok
 }
@@ -363,6 +537,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 diff_16x: Some("images/materials_color_chart/reference-diff16x.png".into()),
                 flip_heatmap: Some("images/materials_color_chart/reference-flip.png".into()),
             }),
+            single_frame: None,
+            earlier: None,
         }),
         real_time: None,
         error: None,
@@ -397,6 +573,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             ms_per_frame: Some(0.6),
             path_mask: Some(mask_dome),
             images: None,
+            single_frame: None,
+            earlier: None,
         }),
         real_time: None,
         error: None,
@@ -456,6 +634,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 diff_16x: Some("images/transport_cornell/reference-diff16x.png".into()),
                 flip_heatmap: Some("images/transport_cornell/reference-flip.png".into()),
             }),
+            single_frame: None,
+            earlier: None,
         }),
         real_time: Some(ModeReport {
             label: "orr real-time vs orr reference".into(),
@@ -470,6 +650,12 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             ms_per_frame: Some(0.7),
             path_mask: Some(mask_cornell),
             images: None,
+            single_frame: Some(Ok(single_frames(0.7, 0.10))),
+            earlier: Some(Ok(Then {
+                figures: single_frames(0.8, 0.05),
+                rev: "def5678".into(),
+                same_gpu: true,
+            })),
         }),
         error: None,
     };
@@ -510,6 +696,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             ms_per_frame: Some(2.3),
             path_mask: Some(mask_dome),
             images: None,
+            single_frame: None,
+            earlier: None,
         }),
         real_time: None,
         error: None,
@@ -608,6 +796,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
         device_seconds: Some(1.5),
         startup_seconds: Some(0.5),
         mask_union: Some(Outcome::Ok),
+        compared_with: Some(Ok(())),
         scenes: vec![
             pass_scene,
             unassessed_scene,
@@ -662,6 +851,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             "reference-flip.png",
             "MAY_CACHE",
             "MAY_LOCAL",
+            "class=\"tile worse\" data-tile=\"1,5\"",
+            "class=\"tile same\" data-tile=\"0,0\"",
         ] {
             if !s07_card.contains(needle) {
                 return Err(format!("S07 card is missing {needle:?}"));
@@ -716,6 +907,32 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     match check() {
         Ok(()) => Outcome::Ok,
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Single-frame figures of every tile at an RMS of 4%, but tile 1,5's at `tile_1_5`, each
+/// mean square with a standard error of 1% of it, at `ms_per_frame`.
+fn single_frames(ms_per_frame: f64, tile_1_5: f64) -> SingleFrame {
+    let figure = |rms: f64| Figure {
+        mean_square: rms * rms,
+        noise: 0.01 * rms * rms,
+        rms,
+        reference_rms: 0.005,
+        rounding: 1e-7,
+        efficiency: rms * rms * ms_per_frame,
+    };
+    SingleFrame {
+        frames: single_frame::FRAMES,
+        gap: single_frame::GAP,
+        ms_per_frame,
+        whole: figure(0.04),
+        tiles: (0..8)
+            .flat_map(|y| (0..8).map(move |x| (x, y)))
+            .map(|(x, y)| Tile {
+                name: format!("tile {x},{y}"),
+                figure: figure(if (x, y) == (1, 5) { tile_1_5 } else { 0.04 }),
+            })
+            .collect(),
     }
 }
 

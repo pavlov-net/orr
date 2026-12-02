@@ -1,7 +1,7 @@
 //! One scene on the GPU: cooked to memory, mounted, settled, rendered twice in each mode, and
 //! its scene and mount freed again.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,9 +17,12 @@ use orr::{
 };
 use orr_color::luminance;
 use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, Source, UsdSettings};
+use sha2::{Digest, Sha256};
 use tests::render::gates::mean_over;
 use tests::render::image::Image;
+use tests::render::playlist::sha256_hex;
 use tests::render::scene::Scene;
+use tests::render::single_frame;
 
 /// How long a run renders.
 #[derive(Clone, Copy, Debug)]
@@ -74,9 +77,12 @@ impl Mode {
     }
 }
 
-/// What a mode rendered: each run's mean, the path pipeline mask it asked for, and its times.
+/// What a mode rendered: each run's mean and, in real time, the [`single_frame::FRAMES`] single
+/// frames read back after it; the path pipeline mask it asked for, and its times.
 pub(crate) struct ModeRuns {
     pub(crate) runs: [Image; 2],
+    /// Or why they couldn't be read back, which leaves the means as they are.
+    pub(crate) singles: Result<[Vec<Image>; 2], String>,
     pub(crate) mask: u64,
     /// Frames it took to settle.
     pub(crate) settle_frames: u32,
@@ -87,6 +93,9 @@ pub(crate) struct ModeRuns {
 /// What rendering a scene gave.
 pub(crate) struct Rendered {
     pub(crate) cook_seconds: f64,
+    /// A sha256 of the files the cook read, by their paths from the stage's directory: what was
+    /// rendered, wherever its files are.
+    pub(crate) content: Result<String, String>,
     pub(crate) reference: ModeRuns,
     /// Or why the scene has no real-time run.
     pub(crate) real_time: Result<ModeRuns, String>,
@@ -156,8 +165,9 @@ impl Stage {
         cache: &Path,
     ) -> Result<Rendered, String> {
         let started = Instant::now();
-        let pack = cook(scene, cache)?;
+        let (pack, inputs) = cook(scene, cache)?;
         let cook_seconds = started.elapsed().as_secs_f64();
+        let content = content(scene, &inputs);
         let baseline = *self.renderer.residency();
         let mount = self.renderer.mount(PackSource::Memory(pack));
         let mut placed = Placed { mount, scene: None };
@@ -167,6 +177,7 @@ impl Stage {
         freed?;
         Ok(Rendered {
             cook_seconds,
+            content,
             reference,
             real_time,
         })
@@ -313,7 +324,7 @@ impl Stage {
             }
             frames += 1;
             // The mask of the settled frames, which the runs then render.
-            let mask = match self.frame(view, history, &lighting, None, false, true) {
+            let mask = match self.frame(view, history, &lighting, None, None, false, true) {
                 Ok(f) => f.mask,
                 Err(e) => break Err(e),
             };
@@ -345,36 +356,55 @@ impl Stage {
         baseline: &ResidencyStats,
     ) -> Result<ModeRuns, String> {
         let (settle_frames, mask) = self.settle(view, mode, budget, lens, baseline)?;
-        let skip = match mode {
-            Mode::Reference => 0,
-            Mode::RealTime => budget.warmup,
+        let (skip, singles_wanted) = match mode {
+            Mode::Reference => (0, 0),
+            Mode::RealTime => (budget.warmup, single_frame::FRAMES),
         };
         let mut timed = Duration::ZERO;
         let mut runs = Vec::new();
+        let mut singles = Vec::new();
         for seed in mode.seeds() {
             let lighting = lighting(mode, seed, budget, lens);
             let history = self
                 .renderer
                 .create_view_history()
                 .map_err(fail("view history"))?;
-            let run = self.run(view, history, &lighting, skip, budget.frames, baseline);
+            let run = self.run(
+                view,
+                history,
+                &lighting,
+                skip,
+                budget.frames,
+                singles_wanted,
+                baseline,
+            );
             self.renderer.destroy_view_history(history);
-            let (image, took) = run?;
-            runs.push(image);
-            timed += took;
+            let run = run?;
+            runs.push(run.mean);
+            singles.push(run.singles);
+            timed += run.took;
         }
         let ms_per_frame = timed.as_secs_f64() * 1000.0 / f64::from(2 * budget.frames);
         let [a, b] = runs.try_into().map_err(|_| "two runs")?;
+        let singles = singles
+            .into_iter()
+            .collect::<Result<Vec<_>, String>>()
+            .map(|s| <[Vec<Image>; 2]>::try_from(s).expect("two runs"));
         Ok(ModeRuns {
             runs: [a, b],
+            singles,
             mask,
             settle_frames,
             ms_per_frame,
         })
     }
 
-    /// One run: `skip` frames, then the mean of `frames` more, and how long those took. Nothing
-    /// may load while the mean sums.
+    /// One run: `skip` frames, then the mean of `frames` more, then `singles` frames read back
+    /// one at a time, [`single_frame::GAP`] apart; and how long the mean's frames took. Nothing
+    /// may load from the mean's first frame on; a load after the mean, or a problem reading the
+    /// single frames back, fails them alone, since they aren't gated. The renderer's own checks
+    /// fail the run on every frame.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
         view: &View<'_>,
@@ -382,28 +412,45 @@ impl Stage {
         lighting: &ViewLighting,
         skip: u32,
         frames: u32,
+        singles: u32,
         baseline: &ResidencyStats,
-    ) -> Result<(Image, Duration), String> {
-        let total = skip + frames;
-        let mut accumulator = Accumulator::new(
-            self.gpu,
-            self.frames_in_flight,
-            skip,
-            AccumulatedImage::Frame,
-        )
-        .map_err(fail("accumulator"))?;
+    ) -> Result<RunOut, String> {
+        let mean_end = skip + frames;
+        // Each with its memory for the frames it reads back, so that they allocate none.
+        let (gpu, frames_in_flight) = (self.gpu, self.frames_in_flight);
+        let new_accumulator = |captures: u32| {
+            let mut a = Accumulator::new(gpu, frames_in_flight, skip, AccumulatedImage::Frame)
+                .map_err(fail("accumulator"))?;
+            a.reserve(view.extent, captures)
+                .map_err(fail("accumulator memory"))?;
+            Ok::<_, String>(a)
+        };
+        let mut accumulator = new_accumulator(1)?;
+        // Made once the mean has its frames, so that its memory isn't held through them, and
+        // restarted on each frame it reads back, so that its sum is that frame alone.
+        let mut single: Result<Option<Accumulator>, String> = Ok(None);
+        let total = mean_end + singles * single_frame::GAP;
         let mut last = 0;
         let mut summing = None;
+        let mut mean = None;
         for n in 0..total {
             if n == skip {
                 summing = Some((Instant::now(), self.renderer.residency().landed));
             }
-            let capture = n + 1 == total;
+            let after = n >= mean_end;
+            let picked = after && (n - mean_end) % single_frame::GAP == single_frame::GAP - 1;
             let rendered = self.frame(
                 view,
                 history,
                 lighting,
-                Some((&mut accumulator, capture)),
+                // The mean's hook runs on, past its capture, so that every frame runs a hook
+                // and the view's targets stay the same.
+                Some((&mut accumulator, n + 1 == mean_end)),
+                single
+                    .as_mut()
+                    .ok()
+                    .and_then(Option::as_mut)
+                    .filter(|_| picked),
                 n == 0,
                 false,
             )?;
@@ -416,42 +463,89 @@ impl Stage {
             let r = self.renderer.residency();
             residency_failed(r, baseline)?;
             if n >= skip && busy(r) {
-                return Err(format!("frame {n} of a run was still loading"));
+                let why = format!("frame {n} of a run was still loading");
+                if !after {
+                    return Err(why);
+                }
+                single = Err(why);
+                break;
             }
             last = rendered.id;
+            if n + 1 == mean_end {
+                // The mean's frames end once the GPU has finished them; the single frames'
+                // read-backs come after.
+                self.wait(Duration::from_secs(30))?;
+                let (since, landed) = summing.expect("a run sums frames");
+                let took = since.elapsed();
+                if self.renderer.residency().landed != landed {
+                    return Err("a load landed while the mean summed".into());
+                }
+                let shot = accumulator
+                    .take(last)
+                    .pop()
+                    .ok_or("the mean's last frame captured nothing")?;
+                if shot.frames != frames {
+                    return Err(format!(
+                        "the mean holds {} frames, not {frames}",
+                        shot.frames
+                    ));
+                }
+                mean = Some((shot, took, self.renderer.residency().landed));
+                if singles > 0 {
+                    single = new_accumulator(singles).map(Some);
+                    if single.is_err() {
+                        break;
+                    }
+                }
+            }
         }
         self.wait(Duration::from_secs(30))?;
-        let (since, landed) = summing.expect("a run sums frames");
-        let took = since.elapsed();
-        if self.renderer.residency().landed != landed {
-            return Err("a load landed while the mean summed".into());
-        }
-        let shot = accumulator
-            .take(last)
-            .pop()
-            .ok_or("the last frame captured nothing")?;
-        if shot.frames != frames {
-            return Err(format!(
-                "the mean holds {} frames, not {frames}",
-                shot.frames
-            ));
-        }
-        Ok((
-            Image {
+        let (shot, took, landed) = mean.expect("a run's mean ends");
+        let singles_read = single.and_then(|s| {
+            let Some(mut s) = s else {
+                return Ok(Vec::new());
+            };
+            if self.renderer.residency().landed != landed {
+                return Err("a load landed while the single frames rendered".into());
+            }
+            let read: Vec<Image> = s
+                .take(last)
+                .into_iter()
+                .map(|s| Image {
+                    size: s.size,
+                    rgb: s.mean,
+                })
+                .collect();
+            if read.len() != singles as usize {
+                return Err(format!(
+                    "{} single frames read back, not {singles}",
+                    read.len()
+                ));
+            }
+            if read.iter().any(|i| !i.finite()) {
+                return Err("a single frame has a pixel that isn't finite".into());
+            }
+            Ok(read)
+        });
+        Ok(RunOut {
+            mean: Image {
                 size: shot.size,
                 rgb: shot.mean,
             },
+            singles: singles_read,
             took,
-        ))
+        })
     }
 
-    /// One frame rendering `view`.
+    /// One frame rendering `view`, which `single` reads back alone.
+    #[allow(clippy::too_many_arguments)]
     fn frame(
         &mut self,
         view: &View<'_>,
         history: ViewHistoryId,
         lighting: &ViewLighting,
         accumulate: Option<(&mut Accumulator, bool)>,
+        single: Option<&mut Accumulator>,
         reset: bool,
         want_mask: bool,
     ) -> Result<FrameOut, String> {
@@ -493,10 +587,27 @@ impl Stage {
             ),
             None => None,
         };
+        let mut single = match single {
+            Some(a) => {
+                a.restart(0);
+                Some(
+                    a.hook(id, view.extent, true)
+                        .map_err(fail("single frame hook"))?,
+                )
+            }
+            None => None,
+        };
+        let any = hook.is_some() || single.is_some();
+        let mut both = |pass: &mut HookPass<'_, '_>| {
+            if let Some(h) = hook.as_mut() {
+                h(pass);
+            }
+            if let Some(h) = single.as_mut() {
+                h(pass);
+            }
+        };
         let mut hooks = ViewHooks {
-            scene_referred: hook
-                .as_mut()
-                .map(|h| h as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            scene_referred: any.then_some(&mut both as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ..ViewHooks::default()
         };
         let rendered = f
@@ -530,6 +641,13 @@ impl Stage {
 struct Placed {
     mount: MountId,
     scene: Option<SceneId>,
+}
+
+/// A run's mean, its single frames or why there are none, and how long the mean's frames took.
+struct RunOut {
+    mean: Image,
+    singles: Result<Vec<Image>, String>,
+    took: Duration,
 }
 
 struct FrameOut {
@@ -638,9 +756,10 @@ fn output(ev100: f32) -> ViewOutput {
     }
 }
 
-/// Cooks the scene's stage to a pack in memory. A cook warning fails the scene, since the
-/// scene then renders something other than what its oracle did.
-fn cook(scene: &Scene, cache: &Path) -> Result<Arc<[u8]>, String> {
+/// Cooks the scene's stage to a pack in memory, with the files the cook read or looked for. A
+/// cook warning fails the scene, since the scene then renders something other than what its
+/// oracle did.
+fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String> {
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
@@ -667,10 +786,89 @@ fn cook(scene: &Scene, cache: &Path) -> Result<Arc<[u8]>, String> {
     if !warnings.is_empty() {
         return Err(format!("the cook warned: {warnings:?}"));
     }
-    cooked
-        .memory
-        .pop()
-        .ok_or_else(|| "the cook wrote no pack".into())
+    let inputs = cooked
+        .report
+        .assets
+        .iter()
+        .flat_map(|a| a.inputs.iter().cloned())
+        .collect();
+    let pack = cooked.memory.pop().ok_or("the cook wrote no pack")?;
+    Ok((pack, inputs))
+}
+
+/// The [`Rendered::content`] of the scene's stage and the cook's `inputs`: each file, or
+/// "absent" where the cook looked for one and found none, by its path from the canonical stage's
+/// directory, which holds wherever the playlist is: the USD resolver reports canonical paths,
+/// and a release's tree is hard links.
+fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
+    let hash = |f: &Path| -> std::io::Result<String> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(f)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            match file.read(&mut buffer)? {
+                0 => break,
+                n => hasher.update(&buffer[..n]),
+            }
+        }
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect())
+    };
+    let stage = canonical(&scene.file);
+    let dir = stage.parent().expect("a stage in a directory");
+    let mut files: Vec<(String, String)> = inputs
+        .iter()
+        .chain([&scene.file])
+        .map(|f| {
+            let hash = match hash(f) {
+                Ok(hash) => hash,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => "absent".into(),
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            };
+            Ok((relative(dir, &canonical(f)), hash))
+        })
+        .collect::<Result<_, String>>()?;
+    files.sort();
+    files.dedup();
+    let listed: String = files.iter().map(|(p, h)| format!("{p}\0{h}\n")).collect();
+    Ok(sha256_hex(listed.as_bytes()))
+}
+
+/// `path` canonical, or for an absent file, its nearest ancestor that exists canonical and the
+/// rest of it after.
+fn canonical(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return rest.iter().rev().fold(c, |p, part| p.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            _ => return path.to_owned(),
+        }
+    }
+}
+
+/// `path` from `dir`, through `..` where it leaves it, with `/` between its parts.
+fn relative(dir: &Path, path: &Path) -> String {
+    let (from, to): (Vec<_>, Vec<_>) = (dir.components().collect(), path.components().collect());
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    std::iter::repeat_n("..".to_owned(), from.len() - common)
+        .chain(
+            to[common..]
+                .iter()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+        )
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn fail<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
