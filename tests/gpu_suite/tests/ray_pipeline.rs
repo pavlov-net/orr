@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use gpu_suite::clusters::*;
 use gpu_suite::shaders::ray_pipeline::{self, Root};
-use gpu_suite::{assert_clean, device, readback, require, upload};
+use gpu_suite::{assert_clean, readback, require, upload};
 use orr_gpu::rtas::consts::{GEOMETRY_CULL_DISABLE, GEOMETRY_OPAQUE};
 use orr_gpu::{
     Allocation, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads,
@@ -15,6 +15,17 @@ use orr_gpu::{
     RayPipelineFlags, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages, Tlas,
 };
 use orr_shaders::bytemuck;
+
+/// The suite's device; `ray_pipeline_static`, which includes this file, runs the same tests on
+/// one that links ray pipelines statically. Every test calls it before any helper creates the
+/// device.
+fn device() -> &'static orr_gpu::Device {
+    if env!("CARGO_CRATE_NAME") == "ray_pipeline_static" {
+        gpu_suite::device_static_ray_linking()
+    } else {
+        gpu_suite::device()
+    }
+}
 
 const SEEN: usize = 8;
 const NONE: u32 = u32::MAX;
