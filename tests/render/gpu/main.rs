@@ -6,10 +6,13 @@
 //!
 //! `cargo run -p xtask -- test render -- [FILTER...] [--complete]`: a filter picks scenes by id,
 //! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
-//! directory of local playlists to run instead of the pinned ones.
+//! directory of local playlists to run instead of the pinned ones. `ORR_RENDER_COMPARE` names a
+//! copy of an earlier run's `target/render`, whose single-frame figures the report sets this
+//! run's against.
 
 mod scene;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -18,6 +21,7 @@ use std::time::{Duration, Instant};
 use orr::orr_gpu::{Device, DeviceDesc, QueueRequest};
 use orr::{Renderer, RendererDesc};
 use serde_json::json;
+use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
 use tests::render::gates::{Region, Truth, Verdict, judge, measure, noise, unusable};
 use tests::render::image::Image;
 use tests::render::playlist::workspace_root;
@@ -28,6 +32,7 @@ use tests::render::report::{
 };
 use tests::render::run::{Args, Outcome, Tally};
 use tests::render::scene::{Oracle, Scene};
+use tests::render::single_frame;
 use tests::render::{Files, coverage, local, masks, scenes};
 
 use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage};
@@ -86,6 +91,21 @@ fn main() -> ExitCode {
     let out = workspace_root().join("target").join("render");
     let rev = git_rev();
     let report_root = report_dir().join(format!("render-{rev}"));
+    // Before the records go, so that they stay for a run that compares with a copy instead.
+    if let Some(dir) = requested()
+        && let (Ok(d), Ok(o)) = (dir.canonicalize(), out.canonicalize())
+        && d == o
+    {
+        watch.done(
+            PLAYLIST,
+            &Outcome::Failed(format!(
+                "{COMPARE_VAR} names this run's own directory, {}, which the run rewrites; copy \
+                 it elsewhere and name the copy",
+                dir.display()
+            )),
+        );
+        return watch.end();
+    }
     // A test that ends before its record leaves none, not the last run's.
     let paths = picked
         .iter()
@@ -135,18 +155,18 @@ fn main() -> ExitCode {
     let budget = if args.complete { COMPLETE } else { QUICK };
     let quick: Vec<&Scene> = all.iter().collect();
     let union = union.then_some(quick.as_slice());
-    let (device_seconds, startup_seconds) = if picked.is_empty() {
+    let (device_seconds, startup_seconds, run, contents) = if picked.is_empty() {
         if let Some(quick) = union {
             mask_union = Some(count_union(&watch, quick, Some(&[])));
         }
-        (None, None)
+        (None, None, None, HashMap::new())
     } else {
         let stats = render(
             &watch,
             &picked,
             union,
             budget,
-            args.complete,
+            (&rev, args.complete),
             &out,
             &report_root,
             &mut scene_reports,
@@ -154,8 +174,33 @@ fn main() -> ExitCode {
         if stats.mask_union.is_some() {
             mask_union = stats.mask_union;
         }
-        (stats.device_seconds, stats.startup_seconds)
+        (
+            stats.device_seconds,
+            stats.startup_seconds,
+            stats.run,
+            stats.contents,
+        )
     };
+    let earlier = match run {
+        Some(run) => Earlier::from_env(&out, run),
+        None => requested().map(|_| Err("this run rendered nothing".into())),
+    };
+    let compared_with = earlier.map(|earlier| {
+        let earlier = earlier?;
+        for s in &mut scene_reports {
+            let (Some(extent), Some(content)) = (s.extent, contents.get(&s.path)) else {
+                continue;
+            };
+            let Some(m) = &mut s.real_time else { continue };
+            if let Some(Ok(now)) = &m.single_frame {
+                m.earlier = Some(match content {
+                    Ok(content) => earlier.scene(&s.path, content, extent, now),
+                    Err(why) => Err(format!("its files couldn't be hashed: {why}")),
+                });
+            }
+        }
+        Ok(())
+    });
     let run_report = RunReport {
         rev,
         playlist: if args.complete { "complete" } else { "quick" }.into(),
@@ -166,6 +211,7 @@ fn main() -> ExitCode {
         device_seconds,
         startup_seconds,
         mask_union,
+        compared_with,
         scenes: scene_reports,
         shots: Vec::new(),
         coverage: coverage::table(),
@@ -182,6 +228,10 @@ struct RenderStats {
     device_seconds: Option<f64>,
     startup_seconds: Option<f64>,
     mask_union: Option<Outcome>,
+    /// What rendered the scenes, once the device started.
+    run: Option<RunInfo>,
+    /// The [`scene::Rendered::content`] of each scene rendered, by path.
+    contents: HashMap<String, Result<String, String>>,
 }
 
 /// Counts the mask union of `quick`, the quick scenes, from their masks; `None` when startup
@@ -195,16 +245,16 @@ fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u64)
     outcome
 }
 
-/// Starts the renderer, renders and judges `picked`, counts the mask union of `union`'s quick
-/// scenes if picked, writes the run's timings and tears down. Everything is counted before the
-/// teardown, which a failed driver can hang.
+/// Starts the renderer, renders and judges `picked` at the revision and playlist `run` names,
+/// counts the mask union of `union`'s quick scenes if picked, writes the run's timings and tears
+/// down. Everything is counted before the teardown, which a failed driver can hang.
 #[allow(clippy::too_many_arguments)]
 fn render(
     watch: &Watchdog,
     picked: &[&Scene],
     union: Option<&[&Scene]>,
     budget: Budget,
-    complete: bool,
+    (rev, complete): (&str, bool),
     out: &Path,
     report_root: &Path,
     scene_reports: &mut Vec<SceneReport>,
@@ -219,6 +269,8 @@ fn render(
             device_seconds: None,
             startup_seconds: None,
             mask_union,
+            run: None,
+            contents: HashMap::new(),
         }
     };
     let started = Instant::now();
@@ -227,6 +279,15 @@ fn render(
         Err(e) => return failed(e, scene_reports),
     };
     let device_seconds = started.elapsed().as_secs_f64();
+    let caps = gpu.caps();
+    let run = RunInfo {
+        rev: rev.to_owned(),
+        complete,
+        frames: budget.frames,
+        warmup: budget.warmup,
+        specialize: budget.specialize,
+        gpu: format!("{} ({})", caps.device_name, caps.driver),
+    };
     let started = Instant::now();
     let desc = RendererDesc::default();
     let renderer = match Renderer::new(gpu, desc) {
@@ -248,6 +309,7 @@ fn render(
     );
 
     let mut masks = Vec::new();
+    let mut contents = HashMap::new();
     let mut timings = Vec::new();
     for (i, scene) in picked.iter().enumerate() {
         watch.watch(&scene.name(), budget.deadline);
@@ -256,7 +318,7 @@ fn render(
         let (mut outcome, mut report) = match &rendered {
             // A panic measuring one scene fails that scene, not the run.
             Ok(r) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                judge_scene(scene, r, out, report_root)
+                judge_scene(scene, r, &run, out, report_root)
             }))
             .unwrap_or_else(|_| {
                 let why = "measuring it panicked (see the log)".to_owned();
@@ -299,6 +361,7 @@ fn render(
             }));
             let mask = real_time.map_or(0, |m| m.mask) | r.reference.mask;
             masks.push((scene.name(), mask));
+            contents.insert(scene.path.clone(), r.content.clone());
         }
         watch.done(&scene.name(), &outcome);
         if gpu.is_lost() {
@@ -314,18 +377,13 @@ fn render(
     }
     let mask_union = union.map(|quick| count_union(watch, quick, Some(&masks)));
     watch.watch(PLAYLIST, budget.deadline);
-    let run = json!({
-        "complete": complete,
-        "budget": {
-            "frames": budget.frames,
-            "warmup": budget.warmup,
-            "specialize": budget.specialize,
-        },
+    let record = json!({
+        "run": run,
         "device_seconds": device_seconds,
         "startup_seconds": startup_seconds,
         "scenes": timings,
     });
-    if let Err(e) = write_json(&out.join("run.json"), &run) {
+    if let Err(e) = write_json(&out.join("run.json"), &record) {
         watch.done(PLAYLIST, &Outcome::Failed(e));
     }
     watch.watch(TEARDOWN, budget.deadline);
@@ -347,6 +405,8 @@ fn render(
         device_seconds: Some(device_seconds),
         startup_seconds: Some(startup_seconds),
         mask_union,
+        run: Some(run),
+        contents,
     }
 }
 
@@ -383,11 +443,6 @@ fn bare_scene_report(scene: &Scene, outcome: Outcome, error: Option<String>) -> 
         real_time: None,
         error,
     }
-}
-
-/// Where a scene's record and images go: `<path>.run`, so that no scene's sits inside another's.
-fn records(out: &Path, path: &str) -> PathBuf {
-    out.join(format!("{path}.run"))
 }
 
 /// Counts the scenes a run didn't reach as not assessed.
@@ -438,6 +493,7 @@ fn paths_ready(renderer: &mut Renderer) -> Result<(), String> {
 fn judge_scene(
     scene: &Scene,
     rendered: &Rendered,
+    run: &RunInfo,
     out: &Path,
     report_root: &Path,
 ) -> (Outcome, SceneReport) {
@@ -510,6 +566,8 @@ fn judge_scene(
                     ms_per_frame: Some(rendered.reference.ms_per_frame),
                     path_mask: Some(rendered.reference.mask),
                     images: imgs,
+                    single_frame: None,
+                    earlier: None,
                 });
             } else {
                 rep.reference = Some(ModeReport {
@@ -525,6 +583,8 @@ fn judge_scene(
                     ms_per_frame: Some(rendered.reference.ms_per_frame),
                     path_mask: Some(rendered.reference.mask),
                     images: None,
+                    single_frame: None,
+                    earlier: None,
                 });
                 rep.real_time = Some(ModeReport {
                     label: "orr real-time vs orr reference".into(),
@@ -539,6 +599,8 @@ fn judge_scene(
                     ms_per_frame: real_time.map(|r| r.ms_per_frame),
                     path_mask: real_time.map(|r| r.mask),
                     images: imgs,
+                    single_frame: None,
+                    earlier: None,
                 });
             }
             rep.outcome = outcome.clone();
@@ -618,53 +680,58 @@ fn judge_scene(
     };
 
     // Real time against orr's reference mean, whose noise adds to its own.
-    let (real_time_measured, real_time_verdict, real_time_images) = match &rendered.real_time {
-        Ok(_) if let Some(why) = unusable(&orr_mean) => (
-            None,
-            Verdict::Fail(format!("reference mode's mean {why}")),
-            None,
-        ),
-        Ok(runs) => {
-            // A color region keeps its closed form: the real-time path's own quantization is
-            // what it judges.
-            let plain: Vec<Region> = regions
-                .iter()
-                .map(|r| Region {
-                    expect: r.expect.filter(|_| r.white.is_some()),
-                    ..r.clone()
-                })
-                .collect();
-            let [ta, tb] = &runs.runs;
-            let (measured, heatmap) = measure(
-                [ta, tb],
-                &Truth {
-                    image: &orr_mean,
-                    halves: Some([ra, rb]),
-                },
-                &plain,
-            );
-            let verdict = judge(&measured, &real_time_thresholds);
-            let rt_mean = real_time_mean
-                .as_ref()
-                .expect("real_time_mean exists when real_time is Ok");
-            let images = match write_mode_images(
-                report_root,
-                &scene.path,
-                "real_time",
-                &orr_mean,
-                rt_mean,
-                Some(&heatmap),
-            ) {
-                Ok(imgs) => Some(imgs),
-                Err(e) => {
-                    image_errors.push(e);
-                    None
-                }
-            };
-            (Some(measured), verdict, images)
-        }
-        Err(why) => (None, Verdict::NotAssessed(why.clone()), None),
-    };
+    let (real_time_measured, real_time_verdict, real_time_images, single_frame) =
+        match &rendered.real_time {
+            Ok(_) if let Some(why) = unusable(&orr_mean) => (
+                None,
+                Verdict::Fail(format!("reference mode's mean {why}")),
+                None,
+                None,
+            ),
+            Ok(runs) => {
+                // A color region keeps its closed form: the real-time path's own quantization is
+                // what it judges.
+                let plain: Vec<Region> = regions
+                    .iter()
+                    .map(|r| Region {
+                        expect: r.expect.filter(|_| r.white.is_some()),
+                        ..r.clone()
+                    })
+                    .collect();
+                let [ta, tb] = &runs.runs;
+                let (measured, heatmap) = measure(
+                    [ta, tb],
+                    &Truth {
+                        image: &orr_mean,
+                        halves: Some([ra, rb]),
+                    },
+                    &plain,
+                );
+                let verdict = judge(&measured, &real_time_thresholds);
+                let rt_mean = real_time_mean
+                    .as_ref()
+                    .expect("real_time_mean exists when real_time is Ok");
+                let images = match write_mode_images(
+                    report_root,
+                    &scene.path,
+                    "real_time",
+                    &orr_mean,
+                    rt_mean,
+                    Some(&heatmap),
+                ) {
+                    Ok(imgs) => Some(imgs),
+                    Err(e) => {
+                        image_errors.push(e);
+                        None
+                    }
+                };
+                let single_frame = runs.singles.as_ref().map_err(Clone::clone).map(|[sa, sb]| {
+                    single_frame::measure([sa, sb], single_frame::GAP, [ra, rb], runs.ms_per_frame)
+                });
+                (Some(measured), verdict, images, Some(single_frame))
+            }
+            Err(why) => (None, Verdict::NotAssessed(why.clone()), None, None),
+        };
 
     let outcome = combine(&[
         ("reference", &reference_verdict),
@@ -681,11 +748,23 @@ fn judge_scene(
                 "path_mask": runs.map(|r| format!("{:#018x}", r.mask)),
             })
         };
+    let mut real_time_json = mode_json(
+        real_time,
+        real_time_thresholds,
+        &real_time_measured,
+        &real_time_verdict,
+    );
+    real_time_json["single_frame"] = json!(single_frame.as_ref().and_then(|s| s.as_ref().ok()));
+    real_time_json["single_frame_error"] =
+        json!(single_frame.as_ref().and_then(|s| s.as_ref().err()));
     let record = json!({
         "scene": scene.name(),
+        "run": run,
+        "content": rendered.content.as_ref().ok(),
+        "extent": h.extent,
         "cook_seconds": rendered.cook_seconds,
         "reference": mode_json(Some(&rendered.reference), reference_thresholds, &reference_measured, &reference_verdict),
-        "real_time": mode_json(real_time, real_time_thresholds, &real_time_measured, &real_time_verdict),
+        "real_time": real_time_json,
     });
     let mut error = None;
     let mut outcome = match write_json(&dir.join("record.json"), &record) {
@@ -721,6 +800,8 @@ fn judge_scene(
             ms_per_frame: Some(rendered.reference.ms_per_frame),
             path_mask: Some(rendered.reference.mask),
             images: reference_images,
+            single_frame: None,
+            earlier: None,
         }),
         real_time: Some(ModeReport {
             label: "orr real-time vs orr reference".into(),
@@ -735,6 +816,8 @@ fn judge_scene(
             ms_per_frame: real_time.map(|r| r.ms_per_frame),
             path_mask: real_time.map(|r| r.mask),
             images: real_time_images,
+            single_frame,
+            earlier: None,
         }),
         error,
     };
