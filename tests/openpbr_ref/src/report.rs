@@ -6,7 +6,8 @@
 //!   within 3 combined standard errors plus [`TABLE_TOLERANCE`]. The reference itself gains
 //!   energy in places (rough anisotropic metal, a coat over a rough base at grazing view),
 //!   so a candidate may match that gain but not exceed it;
-//! - chi-square p above 0.01 where the material has no ideal-specular lobe;
+//! - chi-square p above [`CHI_SQUARE_P`] divided by the number of chi-square gates in the run
+//!   (Bonferroni), where the material has no ideal-specular lobe;
 //! - reciprocity within 1e-5 relative on the reciprocal materials (reported for the rest);
 //! - when the candidate is the same model as the reference, eval and pdf within 1e-3
 //!   relative. A different model (a real-time approximation) gets the albedo tables and
@@ -38,6 +39,8 @@ impl Default for Counts {
     }
 }
 
+/// The chance that a correct BSDF fails any chi-square gate of a run. Each gate takes its share,
+/// as a run holds many and a correct BSDF fails each at its p.
 pub const CHI_SQUARE_P: f64 = 0.01;
 /// Energy the 16-bit compensation tables and their interpolation add: white rough metal
 /// reaches 1.001 in the reference.
@@ -170,6 +173,12 @@ impl Results {
     /// One line per failed gate.
     pub fn failures(&self) -> Vec<String> {
         let mut out = Vec::new();
+        let chi_square_gates = self
+            .materials
+            .iter()
+            .map(|m| m.chi_square.len())
+            .sum::<usize>();
+        let chi_square_p = CHI_SQUARE_P / chi_square_gates as f64;
         for m in &self.materials {
             let name = m.material.name;
             for ((a, r), mu) in m.albedo.iter().zip(&m.reference_albedo).zip(VIEW_COSINES) {
@@ -181,7 +190,7 @@ impl Results {
                 }
             }
             for (p, mu) in m.chi_square.iter().zip(VIEW_COSINES) {
-                if *p <= CHI_SQUARE_P {
+                if *p <= chi_square_p {
                     out.push(format!("{name}, mu {mu}: chi-square p = {p:.3e}"));
                 }
             }
