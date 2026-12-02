@@ -31,7 +31,7 @@ use objc2_metal::{
     MTL4Compiler, MTL4CompilerTaskOptions, MTL4ComputeCommandEncoder, MTL4FunctionDescriptor,
     MTL4LibraryFunctionDescriptor, MTL4PipelineStageDynamicLinkingDescriptor,
     MTL4SpecializedFunctionDescriptor, MTL4StaticLinkingDescriptor, MTL4VisibilityOptions,
-    MTLComputePipelineState, MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages,
+    MTLBuffer, MTLComputePipelineState, MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages,
     MTLVisibleFunctionTable, MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
@@ -138,7 +138,9 @@ struct PipelineLaunch {
     callables: u64,
     extent_address: u64,
     checks: u64,
-    reserved0: u64,
+    root: u64,
+    pool: u64,
+    samplers: u64,
     hit_stride: u32,
     hit_count: u32,
     miss_stride: u32,
@@ -928,6 +930,8 @@ impl CommandList<'_> {
             );
             self.keep.push(Box::new((copy, Arc::clone(pairs))));
         }
+        let root = self.inline_bytes(bytemuck::bytes_of(root));
+        let b = &self.queue.shared.bindings;
         let launch = PipelineLaunch {
             table: id_bits(r.table.gpuResourceID()),
             raygen: r.record,
@@ -936,7 +940,9 @@ impl CommandList<'_> {
             callables: p.callables.address,
             extent_address,
             checks: p.checks,
-            reserved0: 0,
+            root,
+            pool: b.pool_base.gpuAddress(),
+            samplers: b.samplers.gpuAddress(),
             hit_stride: hits.stride as u32,
             hit_count: hits.count as u32,
             miss_stride: p.misses.stride,
@@ -948,7 +954,6 @@ impl CommandList<'_> {
             extent: [extent[0], extent[1], extent[2], 0],
         };
         let launch = self.inline_bytes(bytemuck::bytes_of(&launch));
-        let root = self.inline_bytes(bytemuck::bytes_of(root));
         let state = r.state.clone();
         self.keep.push(Box::new((
             r.state.clone(),
