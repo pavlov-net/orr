@@ -324,9 +324,10 @@ impl Queue {
         ready: &mut Vec<Retained<ProtocolObject<dyn MTL4CommandBuffer>>>,
         steps: &mut Vec<Finished>,
     ) {
-        for (i, segment) in std::mem::take(&mut f.segments).into_iter().enumerate() {
-            ready.push(f.encode(&self.shared.device, i, segment.commands));
-            if let Some(step) = segment.step {
+        for (i, mut segment) in std::mem::take(&mut f.segments).into_iter().enumerate() {
+            let step = segment.step.take();
+            ready.push(f.encode(&self.shared.device, i, segment));
+            if let Some(step) = step {
                 self.commit(ready);
                 self.wait_for_gpu();
                 let mut list = CommandList::new(self).expect("a command list for a CPU step");

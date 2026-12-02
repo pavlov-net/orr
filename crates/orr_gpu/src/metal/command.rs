@@ -55,6 +55,9 @@ type CommandBuffer = Retained<ProtocolObject<dyn MTL4CommandBuffer>>;
 pub(super) struct Segment {
     pub(super) commands: Vec<Command>,
     pub(super) step: Option<HostStep>,
+    /// The pass open where the segment starts, when a CPU step splits it: its command buffer
+    /// opens the pass's debug group again and labels its encoders.
+    pub(super) pass: Option<&'static str>,
 }
 
 /// A command buffer being encoded from a segment's commands.
@@ -64,6 +67,8 @@ pub(super) struct Encoding {
     /// tracing launch's 3 its launch block and 4 its root again.
     pub(super) table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
     encoder: Encoder,
+    /// The open pass, which labels the encoders it opens, as profilers list work by encoder.
+    pass: Option<&'static str>,
     /// Stages the next encoder waits for, and its stages that wait: a queue barrier.
     pending: Option<(MTLStages, MTLStages)>,
 }
@@ -87,6 +92,13 @@ impl Encoding {
         }
     }
 
+    /// Labels a new encoder with the open pass.
+    pub(super) fn label(&self, encoder: &ProtocolObject<dyn MTL4CommandEncoder>) {
+        if let Some(name) = self.pass {
+            encoder.setLabel(Some(&NSString::from_str(name)));
+        }
+    }
+
     /// The compute encoder, opened if another or none is open.
     pub(super) fn compute(&mut self) -> Retained<ComputeEncoder> {
         if let Encoder::Compute(e) = &self.encoder {
@@ -95,6 +107,7 @@ impl Encoding {
         let e = autoreleasepool(|_| self.buffer.computeCommandEncoder())
             .expect("computeCommandEncoder");
         self.open_barrier(ProtocolObject::from_ref(&*e));
+        self.label(ProtocolObject::from_ref(&*e));
         e.setArgumentTable(Some(&self.table));
         self.encoder = Encoder::Compute(e.clone());
         e
@@ -154,7 +167,7 @@ impl Finished {
         &mut self,
         device: &ProtocolObject<dyn MTLDevice>,
         index: usize,
-        commands: Vec<Command>,
+        segment: Segment,
     ) -> CommandBuffer {
         let buffer = device.newCommandBuffer().expect("newCommandBuffer");
         buffer.beginCommandBufferWithAllocator(&self.allocator);
@@ -162,6 +175,7 @@ impl Finished {
             buffer,
             table: self.table.clone(),
             encoder: Encoder::None,
+            pass: segment.pass,
             // Sparse mapping updates queued before the list come first; after a CPU step, the
             // step's work does.
             pending: Some(if index == 0 {
@@ -170,10 +184,17 @@ impl Finished {
                 (MTLStages::All, MTLStages::All)
             }),
         };
-        for c in commands {
+        if let Some(name) = segment.pass {
+            e.buffer.pushDebugGroup(&NSString::from_str(name));
+        }
+        for c in segment.commands {
             c(&mut e);
         }
         e.end_encoder();
+        // A debug group stays within its command buffer; the next segment opens it again.
+        if e.pass.is_some() {
+            e.buffer.popDebugGroup();
+        }
         e.buffer.endCommandBuffer();
         self.encoded.push(e.buffer.clone());
         e.buffer
@@ -203,6 +224,8 @@ pub struct CommandList<'q> {
     passes: Vec<(&'static str, u64)>,
     /// A pass is open.
     in_pass: bool,
+    /// The pass open where `commands` start.
+    segment_pass: Option<&'static str>,
     /// The list's sequence number in the device's open lists, until `finish` takes it.
     seq: Option<u64>,
 }
@@ -247,6 +270,7 @@ impl<'q> CommandList<'q> {
             segments: Vec::new(),
             passes: Vec::new(),
             in_pass: false,
+            segment_pass: None,
             seq: Some(seq),
         })
     }
@@ -258,6 +282,7 @@ impl<'q> CommandList<'q> {
         segments.push(Segment {
             commands: std::mem::take(&mut self.commands),
             step: None,
+            pass: self.segment_pass,
         });
         Finished {
             segments,
@@ -271,6 +296,11 @@ impl<'q> CommandList<'q> {
         }
     }
 
+    /// The open pass's name.
+    fn open_pass(&self) -> Option<&'static str> {
+        self.in_pass.then(|| self.passes.last().unwrap().0)
+    }
+
     /// Ends the command buffer so far and leaves `step` to the CPU before what follows: the
     /// queue runs it once the GPU has completed this list's work so far and commits what it
     /// records before the rest, which it encodes only then. Later commands wait for all of it.
@@ -279,7 +309,9 @@ impl<'q> CommandList<'q> {
         self.segments.push(Segment {
             commands: std::mem::take(&mut self.commands),
             step: Some(step),
+            pass: self.segment_pass,
         });
+        self.segment_pass = self.open_pass();
     }
 
     /// Records `command`, which encodes in order with the list's other commands.
@@ -520,6 +552,7 @@ impl<'q> CommandList<'q> {
         self.record(move |e| {
             e.end_encoder();
             e.buffer.pushDebugGroup(&NSString::from_str(name));
+            e.pass = Some(name);
         });
         let seq = self
             .queue
@@ -542,7 +575,11 @@ impl<'q> CommandList<'q> {
         assert!(self.in_pass, "end_pass without begin_pass");
         let (_, seq) = *self.passes.last().unwrap();
         self.write_timestamp(seq + 1);
-        self.record(|e| e.buffer.popDebugGroup());
+        self.record(|e| {
+            e.end_encoder();
+            e.buffer.popDebugGroup();
+            e.pass = None;
+        });
         self.in_pass = false;
     }
 
