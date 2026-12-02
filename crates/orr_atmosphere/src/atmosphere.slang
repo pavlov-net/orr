@@ -85,11 +85,11 @@ public struct AtmosphereGpu
 {
     // The scene's `SceneRoot`; `atmosphere_scene` reads it.
     public uint64_t scene;
-    // `group_passes` entries.
+    // `GROUP_PASSES` entries.
     public AtmosphereGroups* groups;
     public FoldGpu* fold;
     // Sky irradiance on the ground per unit spectral irradiance of a light, as natural logs no
-    // lower than MS_LOG_LOW: entry `i * group_passes + pass` for the light's zenith cosine
+    // lower than MS_LOG_LOW: entry `i * GROUP_PASSES + pass` for the light's zenith cosine
     // `atmosphere_ms_light(i / (GROUND_SIZE - 1))`, which crowds the entries about the horizon
     // where the irradiance falls fastest.
     public float4* ground_irradiance;
@@ -119,7 +119,6 @@ public struct AtmosphereGpu
     public float fog_base;
     public float fog_falloff;
     public float fog_diameter;
-    public uint group_passes;
     public uint sky_lights;
     public uint candidate_count;
     public uint sky_view_count;
@@ -143,6 +142,7 @@ public struct AtmosphereGpu
     public float multiple_scattering_scale;
     // Non-zero: the fold sets every weight to its target instead of fading.
     public uint fold_reset;
+    public uint _pad;
 }
 
 public SceneRoot* atmosphere_scene(AtmosphereGpu* a)
@@ -642,7 +642,7 @@ float3 transmittance_texel(AtmosphereGpu* a, float h, float mu, uint layer)
 }
 
 // Transmittance to space of the clear air (no fog) from altitude h along zenith cosine mu:
-// three groups from `layer`, or the Rec.2020 layer at `group_passes`. 0 when the ray hits
+// three groups from `layer`, or the Rec.2020 layer at `GROUP_PASSES`. 0 when the ray hits
 // the ground.
 public float3 atmosphere_lut_transmittance(AtmosphereGpu* a, float h, float mu, uint layer)
 {
@@ -760,7 +760,7 @@ public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
 // What a point at altitude h scatters toward a view along zenith cosine mu_view by every order
 // from the second, per unit scattering coefficient, of a light at zenith cosine mu_light at
 // cosine nu to the view: three groups from `layer`, per unit spectral irradiance, or the
-// Rec.2020 layer at `group_passes`, per unit of the light's Rec.2020 illuminance. Every order
+// Rec.2020 layer at `GROUP_PASSES`, per unit of the light's Rec.2020 illuminance. Every order
 // scatters the one before with the medium's phase functions, so the aerosol and the fog send
 // more of it on toward the light's side.
 public float3 atmosphere_lut_multiple_scattering(AtmosphereGpu* a, float h, float mu_light,
@@ -774,7 +774,7 @@ public float3 atmosphere_lut_multiple_scattering(AtmosphereGpu* a, float h, floa
 public float3 atmosphere_lut_multiple_scattering_at(AtmosphereGpu* a, float4 unit, uint layer)
 {
     return atmosphere_ms_table(a.multiple_scattering.get<Texture3D<float4>>(), a.sampler.get(), unit,
-                               MS_VIEW_ZENITHS, layer, a.group_passes + 1);
+                               MS_VIEW_ZENITHS, layer, GROUP_PASSES + 1);
 }
 
 // Rec.2020 transmittance to space of sunlight, fog included, from altitude h above the
@@ -783,7 +783,7 @@ public float3 atmosphere_lut_multiple_scattering_at(AtmosphereGpu* a, float4 uni
 public float3 atmosphere_transmittance_to_space(AtmosphereGpu* a, float h, float mu)
 {
     float inside = clamp(h, 0.0, a.top_radius - a.planet_radius);
-    return max(atmosphere_light_transmittance(a, inside, mu, a.group_passes), 0.0);
+    return max(atmosphere_light_transmittance(a, inside, mu, GROUP_PASSES), 0.0);
 }
 
 // The sky-view LUT whose eye altitude is nearest the ground-plane altitude h.
@@ -846,8 +846,8 @@ float3 sky_view_radiance(AtmosphereGpu* a, uint i, float3 dir, uint layer)
         * atmosphere_transmittance_to_space(a, hs, mu_s);
 }
 
-// The wavelength group passes an atmosphere has (`group_passes`, `PASSES` in `block.rs`).
-[Host] public static const uint MAX_GROUP_PASSES = 4;
+// The wavelength group passes an atmosphere has (`PASSES` in `block.rs`).
+[Host] public static const uint GROUP_PASSES = 4;
 
 float sum3(float3 v)
 {
@@ -903,10 +903,10 @@ struct ReferenceEvent
 {
     bool met;
     float3 point;
-    float3 rayleigh[MAX_GROUP_PASSES];
-    float3 aerosol[MAX_GROUP_PASSES];
-    float3 fog[MAX_GROUP_PASSES];
-    float3 weight[MAX_GROUP_PASSES];
+    float3 rayleigh[GROUP_PASSES];
+    float3 aerosol[GROUP_PASSES];
+    float3 fog[GROUP_PASSES];
+    float3 weight[GROUP_PASSES];
 }
 
 // One leg of a reference sky path, from `q` (relative to the planet's center) along unit `d`, over
@@ -917,24 +917,23 @@ struct ReferenceEvent
 // transmittance falls to `target`: in the medium there, or past the leg, where `ground` says
 // whether it reaches the ground, at `end` with each group's transmittance over the mean in
 // `passed`. With `quadrature`, `through` is the mean transmittance over the whole leg.
-ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target, bool quadrature, float3 throughput[MAX_GROUP_PASSES],
-                             inout float3 radiance[MAX_GROUP_PASSES], inout float3 background[MAX_GROUP_PASSES],
-                             out bool ground, out float end, out float3 passed[MAX_GROUP_PASSES], out float through)
+ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target, bool quadrature, float3 throughput[GROUP_PASSES],
+                             inout float3 radiance[GROUP_PASSES], inout float3 background[GROUP_PASSES],
+                             out bool ground, out float end, out float3 passed[GROUP_PASSES], out float through)
 {
     SceneRoot* scene = atmosphere_scene(a);
     FoldGpu* fold = a.fold;
     float big_r = a.planet_radius;
-    uint passes = a.group_passes;
     float r0 = length(q);
     float h0 = r0 - big_r;
     float mu = dot(q, d) / r0;
     ground = atmosphere_ray_hits_ground(a, h0, mu);
     end = ground ? atmosphere_distance_to_ground(a, h0, mu) : atmosphere_distance_to_top(a, h0, mu);
-    float3 transmittance[MAX_GROUP_PASSES];
-    for (uint p = 0; p < passes; ++p)
+    float3 transmittance[GROUP_PASSES];
+    for (uint p = 0; p < GROUP_PASSES; ++p)
         transmittance[p] = float3(1.0);
     float mean = 1.0;
-    float channels = float(3 * passes);
+    float channels = float(3 * GROUP_PASSES);
     ReferenceEvent e;
     e.met = false;
     e.point = q;
@@ -987,7 +986,7 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
                 fogged[l] = exp(-atmosphere_fog_optical_depth_to_space(a, h, mus[l]));
         }
         float next = 0.0;
-        for (uint p = 0; p < passes; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             AtmosphereGroups g = a.groups[p];
             ReferenceMedium m = reference_medium(a, g, densities, fog);
@@ -1021,7 +1020,7 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
             {
                 float f = -target;
                 float df = 0.0;
-                for (uint p = 0; p < passes; ++p)
+                for (uint p = 0; p < GROUP_PASSES; ++p)
                 {
                     float3 before = transmittance[p] * exp(e.weight[p] * s.y);
                     float3 at = before * exp(-e.weight[p] * u);
@@ -1031,13 +1030,13 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
                 u = clamp(u - f / df, 0.0, s.y);
             }
             float density = 0.0;
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 float3 at = transmittance[p] * exp(e.weight[p] * (s.y - u));
                 density += dot(e.weight[p], at) / channels;
                 e.weight[p] = at;
             }
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
                 e.weight[p] *= (e.rayleigh[p] + e.aerosol[p] + e.fog[p]) / density;
             e.met = true;
             e.point = q + d * (start + u);
@@ -1048,7 +1047,7 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
         if (e.met && !quadrature)
             break;
     }
-    for (uint p = 0; p < passes; ++p)
+    for (uint p = 0; p < GROUP_PASSES; ++p)
         passed[p] = transmittance[p] / mean;
     through = mean;
     if (!quadrature)
@@ -1056,14 +1055,14 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
     if (ground)
     {
         float3 n = normalize(q + d * end);
-        for (uint p = 0; p < passes; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
             radiance[p] += throughput[p] * transmittance[p] * a.groups[p].ground_albedo.xyz * INV_PI
                 * reference_ground_lit(a, p, n);
     }
     else
     {
         float night = atmosphere_night_background(a, h0, mu);
-        for (uint p = 0; p < passes; ++p)
+        for (uint p = 0; p < GROUP_PASSES; ++p)
             background[p] += throughput[p] * transmittance[p] * night;
     }
     return e;
@@ -1100,7 +1099,6 @@ float3 reference_ground_lit(AtmosphereGpu* a, uint p, float3 n)
 public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, uint seed)
 {
     uint state = pcg(seed);
-    uint passes = a.group_passes;
     float big_r = a.planet_radius;
     float3 up = a.up.xyz;
     float mu = dot(dir, up);
@@ -1108,10 +1106,10 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
     float reach = hits ? atmosphere_distance_to_ground(a, h0, mu) : atmosphere_distance_to_top(a, h0, mu);
     float3 q = (big_r + h0) * up + dir * min(atmosphere_scene(a).near_range, reach);
     float3 d = dir;
-    float3 throughput[MAX_GROUP_PASSES];
-    float3 radiance[MAX_GROUP_PASSES];
-    float3 background[MAX_GROUP_PASSES];
-    for (uint p = 0; p < passes; ++p)
+    float3 throughput[GROUP_PASSES];
+    float3 radiance[GROUP_PASSES];
+    float3 background[GROUP_PASSES];
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         throughput[p] = float3(1.0);
         radiance[p] = float3(0.0);
@@ -1125,7 +1123,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
         bool ground = atmosphere_ray_hits_ground(a, r0 - big_r, dot(q, d) / r0);
         float end;
         float through;
-        float3 passed[MAX_GROUP_PASSES];
+        float3 passed[GROUP_PASSES];
         // A leg to space walks twice, one call site for both: the quadrature finds the share of
         // the light it scatters, over which the second walk draws the scattering.
         float target = ground ? 1.0 - u : -1.0;
@@ -1145,7 +1143,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
         {
             if (!e.met)
                 break;
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
                 e.weight[p] *= scattered;
         }
         float largest = 0.0;
@@ -1153,13 +1151,13 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
         {
             // The phase component by the groups' mean share of the scattering there.
             float3 shares = float3(0.0);
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 float3 scattering = e.rayleigh[p] + e.aerosol[p] + e.fog[p];
                 shares += float3(sum3(select(scattering > 0.0, e.rayleigh[p] / scattering, float3(0.0))), sum3(select(scattering > 0.0, e.aerosol[p] / scattering, float3(0.0))),
                                  sum3(select(scattering > 0.0, e.fog[p] / scattering, float3(0.0))));
             }
-            shares /= float(3 * passes);
+            shares /= float(3 * GROUP_PASSES);
             state = pcg(state);
             float pick = unit_float(state);
             state = pcg(state);
@@ -1184,7 +1182,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
             float pdf = shares.x * rayleigh_phase(c) + shares.y * hg_phase(a.aerosol_asymmetry, c);
             if (shares.z > 0.0)
                 pdf += shares.z * fog_phase_pdf(a.fog_diameter, c);
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 float3 scattering = e.rayleigh[p] + e.aerosol[p] + e.fog[p];
                 float3 value = select(scattering > 0.0, (e.rayleigh[p] * phase.x + e.aerosol[p] * phase.y + e.fog[p] * phase.z) / scattering, float3(0.0));
@@ -1199,7 +1197,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
             q += d * end;
             float3 n = normalize(q);
             q = n * big_r;
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 throughput[p] *= passed[p] * a.groups[p].ground_albedo.xyz;
                 largest = max(largest, max_component(throughput[p]));
@@ -1217,13 +1215,13 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
             state = pcg(state);
             if (!(unit_float(state) < survive))
                 break;
-            for (uint p = 0; p < passes; ++p)
+            for (uint p = 0; p < GROUP_PASSES; ++p)
                 throughput[p] /= survive;
         }
     }
     float3 rgb = float3(0.0);
     float3 night = float3(0.0);
-    for (uint p = 0; p < passes; ++p)
+    for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];
         rgb += atmosphere_rec2020(g, radiance[p]);
@@ -1317,7 +1315,7 @@ public struct AtmosphereMedium : IMedium
         float3 up = a.up.xyz;
         return a.multiple_scattering_scale
             * atmosphere_lut_multiple_scattering(a, h, dot(dir_to_light, up), dot(dir, up),
-                                                 dot(dir, dir_to_light), a.group_passes);
+                                                 dot(dir, dir_to_light), GROUP_PASSES);
     }
 
     // The phase function's parts times the transmittance toward the light, but with multiple
@@ -1334,7 +1332,7 @@ public struct AtmosphereMedium : IMedium
         float c = dot(to_light, dir);
         float3 rest = max(1.0 - m.phase_share - m.phase_share_second, 0.0);
         float3 phase = m.phase_share_second * cornette_shanks_phase(a.aerosol_asymmetry, c) + rest * rayleigh_phase(c);
-        float3 clear = max(transmittance_texel(a, h, mu, a.group_passes), 0.0);
+        float3 clear = max(transmittance_texel(a, h, mu, GROUP_PASSES), 0.0);
         if (!(a.fog_density > 0.0))
             return phase * clear;
         float4 droplets = fog_phase_parameters(a.fog_diameter);

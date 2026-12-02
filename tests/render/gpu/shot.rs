@@ -414,8 +414,8 @@ pub(crate) type Preset = Arc<Mutex<Option<char>>>;
 
 /// NGX's id of the render tests.
 #[cfg(dlss)]
-pub(crate) const PROJECT_ID: orr::orr_output::orr_dlss::Uuid =
-    orr::orr_output::orr_dlss::Uuid::from_u128(0xa7d5_5611_a5e0_435a_ad62_11f4_3976_3c56);
+pub(crate) const PROJECT_ID: orr_output::orr_dlss::Uuid =
+    orr_output::orr_dlss::Uuid::from_u128(0xa7d5_5611_a5e0_435a_ad62_11f4_3976_3c56);
 
 /// Gives `renderer` the platform's ray reconstruction, DLSS recording the preset of each feature
 /// it makes, or MetalFX on Apple; or says why it has none.

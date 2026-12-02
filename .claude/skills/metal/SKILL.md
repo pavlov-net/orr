@@ -57,6 +57,32 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 takes a pipeline cache and store of its own.
 Metal fills in no diagnostics report: no checkpoints, fault addresses or crash dumps.
 
+### Under Metal's capture layer
+
+A process started with `MTL_CAPTURE_ENABLED=1` runs every Metal object through Apple's capture
+layer, which `cache::capture_layer` detects. There the backend changes two things, to work around
+capture-layer bugs:
+
+- **No pipeline cache.** A compile that looks up an `MTL4Archive` faults or spins in the driver's
+  archive conversion, and archives and the pipeline data set serializer throw on unwrapped driver
+  objects. `cache::usable_path` drops the cache path and logs it.
+- **Ray pipelines link statically.** The capture layer's compiler returns binary functions
+  unwrapped, and linking one throws (`baseObject` unrecognized). So each launch kernel links its
+  stages with `MTL4StaticLinkingDescriptor`, and finds their handles by function name
+  (specializations get a `specializedName` of the label and key hash, which must start with a
+  letter). Statically linked functions get different resource ids in each launch kernel, so
+  every launch but the first binds a copy of the hit table whose handles the `remap_handles`
+  kernel rewrites to its own ids. `DeviceDesc::static_ray_linking` turns this on without a
+  capture; the tests package's `gpu_ray_pipeline_static` target runs those tests that way.
+
+Statically linked kernels compile differently, so a captured frame's shaders and image differ
+slightly from an uncaptured run's: per-pass and per-line costs read from a capture describe the
+static build.
+
+Encoders carry their pass name as a label, also in command buffers a CPU step splits off, so
+captures and traces attribute GPU time by pass. Libraries get line tables and their source when
+shader debug info is on, which per-line shader cost needs.
+
 ## Checking without a Mac
 
 CI runs clippy on a macOS runner, which builds the Metal backend; `.github/workflows/ci.yml` says

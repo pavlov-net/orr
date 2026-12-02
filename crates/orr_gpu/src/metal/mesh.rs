@@ -388,6 +388,7 @@ impl CommandList<'_> {
             let e = autoreleasepool(|_| enc.buffer.renderCommandEncoderWithDescriptor(&pass.desc))
                 .expect("renderCommandEncoderWithDescriptor");
             enc.open_barrier(ProtocolObject::from_ref(&*e));
+            enc.label(ProtocolObject::from_ref(&*e));
             // orr's clip space has +y pointing down the target, Metal's up: the viewport flips
             // it.
             let (w, h) = (f64::from(pass.extent[0]), f64::from(pass.extent[1]));

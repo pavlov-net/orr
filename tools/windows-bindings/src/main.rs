@@ -15,11 +15,6 @@ enum Style {
 /// Each set of bindings: its filter file's name, the file it goes in and its style.
 const TARGETS: &[(&str, &str, Style)] = &[
     (
-        "gpu_suite",
-        "tests/gpu_suite/src/window/win32/bindings.rs",
-        Style::Raw,
-    ),
-    (
         "orr_gpu",
         "crates/orr_gpu/src/vulkan/windows_bindings.rs",
         Style::Raw,
@@ -40,8 +35,13 @@ const TARGETS: &[(&str, &str, Style)] = &[
         Style::Raw,
     ),
     (
-        "output_suite",
-        "tests/output_suite/tests/watch_at_exit/bindings.rs",
+        "tests_gpu_window",
+        "tests/src/gpu/window/win32/bindings.rs",
+        Style::Raw,
+    ),
+    (
+        "tests_watch_at_exit",
+        "tests/output/watch_at_exit/bindings.rs",
         Style::Raw,
     ),
     ("xtask", "xtask/src/windows_bindings.rs", Style::Raw),

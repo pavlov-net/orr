@@ -21,6 +21,9 @@ use shader_math::stats::{Rng, SphereGrid};
 /// Directional albedo accuracy the approximation must reach, absolute.
 const ALBEDO: f64 = 0.02;
 
+/// `Bsdf.delta_value`'s component for a thin wall's specular transmission.
+const THIN_SPECULAR: u32 = 7;
+
 /// `a` and `b` agree within `tolerance` plus 3 combined standard errors in every channel.
 fn agree(a: &Estimate, b: &Estimate, tolerance: f64) -> bool {
     (0..3).all(|c| {
@@ -726,7 +729,6 @@ fn camera_paths_through_thin_walls_keep_their_radiance() {
 /// transmission lobe does.
 #[test]
 fn a_coat_tints_straight_transmission_as_it_tints_a_windows_lobe() {
-    const THIN_SPECULAR: u32 = 7;
     let coated = Inputs {
         transmission_weight: 1.0,
         geometry_thin_walled: 1,
@@ -763,6 +765,43 @@ fn a_coat_tints_straight_transmission_as_it_tints_a_windows_lobe() {
                 (straight - lobe).abs() < 1e-4,
                 "cos {c}: {straight} through, {lobe} in the lobe"
             );
+        }
+    }
+}
+
+/// The OpenPBR spec makes a thin wall a sheet with two faces and the bounces between them, which
+/// in the smooth case transmits (1 - F) / (1 + F). A ray straight through a window carries that,
+/// as the window's transmission lobe does, in air and in water.
+#[test]
+fn a_ray_straight_through_a_window_carries_both_faces_transmittance() {
+    let mut bsdf = RealTime::new();
+    for exterior in [1.0f32, 1.33] {
+        let window = Inputs {
+            transmission_weight: 1.0,
+            transmission_color: [1.0; 3],
+            geometry_thin_walled: 1,
+            specular_roughness: 0.0,
+            specular_ior: 1.5,
+            exterior_ior: exterior,
+            ..Inputs::default()
+        };
+        for c in [1.0f64, 0.8, 0.5, 0.2] {
+            let f = fresnel(1.5 / f64::from(exterior), c);
+            let expect = (1.0 - f) / (1.0 + f);
+            let view = [(1.0 - c * c).sqrt() as f32, 0.0, c as f32];
+            let wi = view.map(|x| -x);
+            bsdf.prepare(&window, view);
+            let (lobe, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
+            assert!(chance > 0.0);
+            let straight = straight_transmission(&window, wi);
+            for k in 0..3 {
+                for (what, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                    assert!(
+                        (f64::from(got) - expect).abs() < 1e-4,
+                        "exterior {exterior}, cos {c}: {got} {what}, {expect} expected"
+                    );
+                }
+            }
         }
     }
 }

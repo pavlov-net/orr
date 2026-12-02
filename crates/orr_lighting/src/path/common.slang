@@ -82,8 +82,8 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
-    uint2 extent = r.gbuffer.extent;
-    return uint2(index % extent.x, index / extent.x);
+    uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
+    return uint2(index - y * r.width, y);
 }
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating

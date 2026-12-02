@@ -41,6 +41,10 @@ pub(super) struct Shared {
     pub(super) device: Obj<ProtocolObject<dyn MTLDevice>>,
     pub(super) compiler: Obj<ProtocolObject<dyn MTL4Compiler>>,
     pub(super) pipeline_cache: PipelineCache,
+    /// Ray pipelines link their stages statically: under Metal's capture layer
+    /// ([`super::cache::capture_layer`]), or when
+    /// [`DeviceDesc::static_ray_linking`] asks.
+    pub(super) static_ray_linking: bool,
     /// Every allocation; committed before a submit when `dirty`.
     pub(super) residency: Mutex<Residency>,
     /// Indexed by [`QueueKind`].
@@ -224,13 +228,15 @@ impl Device {
                     .to_owned(),
             });
         }
-        let serializer = PipelineCache::serializer(&device, desc.pipeline_cache);
+        let capture_layer = super::cache::capture_layer();
+        let cache_path = super::cache::usable_path(desc.pipeline_cache, capture_layer);
+        let serializer = PipelineCache::serializer(&device, cache_path);
         let compiler_desc = MTL4CompilerDescriptor::new();
         compiler_desc.setPipelineDataSetSerializer(serializer.as_deref());
         let compiler = device
             .newCompilerWithDescriptor_error(&compiler_desc)
             .map_err(|e| metal_error("newCompilerWithDescriptor", &e))?;
-        let pipeline_cache = PipelineCache::open(&device, desc.pipeline_cache, serializer);
+        let pipeline_cache = PipelineCache::open(&device, cache_path, serializer);
         let residency_desc = MTLResidencySetDescriptor::new();
         residency_desc.setLabel(Some(&NSString::from_str(desc.name)));
         let set = device
@@ -248,6 +254,7 @@ impl Device {
             device,
             compiler: Obj(compiler),
             pipeline_cache,
+            static_ray_linking: capture_layer || desc.static_ray_linking,
             residency: Mutex::new(Residency {
                 set: Obj(set),
                 dirty: true,

@@ -633,6 +633,7 @@ impl Build {
             roots: roots.clone(),
             linked_roots,
             asserts: self.asserts,
+            debug: self.debug_info != DebugInfo::Off,
             omm: self.omm,
             metal_options,
             linked_metal_options,
@@ -742,6 +743,7 @@ impl Build {
             metal: metal_options.as_deref(),
             metal_sdk: self.metal_sdk,
             asserts: self.asserts,
+            debug: self.debug_info != DebugInfo::Off,
             separate_debug: self.debug_info == DebugInfo::Separate,
             roots,
         };
@@ -889,6 +891,8 @@ pub(super) struct Manifest {
     /// The import roots of the linked kernels.
     pub(super) linked_roots: Vec<Root>,
     pub(super) asserts: bool,
+    /// The build has debug info ([`Settings::debug`]).
+    pub(super) debug: bool,
     pub(super) omm: bool,
     /// The Metal session options of the crate's own and the linked kernels, and the SDK
     /// their Metal libraries are built with, when the build makes them.
@@ -975,6 +979,8 @@ pub(super) struct Settings<'a> {
     /// The MSL check also compiles Metal libraries with this SDK's compiler.
     pub(super) metal_sdk: Option<&'a str>,
     pub(super) asserts: bool,
+    /// The build has debug info, so its Metal libraries carry line tables and source.
+    pub(super) debug: bool,
     /// `options` hold `-separate-debug-info`.
     pub(super) separate_debug: bool,
     /// The import roots.
@@ -1656,7 +1662,7 @@ pub(super) fn metal_issues(
     for (extension, _, _) in &programs {
         let msl = spv.with_extension(extension);
         let lib = msl.with_extension("metallib");
-        match metal::compile_library(&msl, &lib, sdk) {
+        match metal::compile_library(&msl, &lib, sdk, settings.debug) {
             Ok(()) if *extension == "metal" => libs.lib = Some(lib),
             Ok(()) if *extension == "stages.metal" => libs.stages = Some(lib),
             Ok(()) => libs.fragment = Some(lib),

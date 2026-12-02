@@ -84,9 +84,9 @@ report those with the GPU and driver beside every number.
   overflow all report the same register count: the ceiling. A creation time is a compile only
   with an empty pipeline store (`ORR_TEST_PIPELINE_STORE`) and driver disk cache (NVIDIA:
   `__GL_SHADER_DISK_CACHE_PATH`), and it varies between runs, so compare within one run or
-  over several. The examples read `RUST_LOG`, as do the tests on `gpu_suite`'s device (the
-  lighting suite's among them), whose output the test runner writes to `target/test-logs`, a
-  passing test's only with `-- --nocapture`.
+  over several. The examples read `RUST_LOG`, as do the tests on the tests package's shared
+  device (the lighting suite's among them), whose output the test runner writes to
+  `target/test-logs`, a passing test's only with `-- --nocapture`.
 - **Spill and stacks per test run.** Each pipeline a test run uses is a line in
   `target/test-logs/<target>.compiles` (`orr_gpu::CompileRecord`), one from a cache or the
   pipeline store marked `hit=1`: its entries and their specialization, registers, local and

@@ -48,7 +48,7 @@ setup. It has no users yet.
 - Validation, shader asserts, crash diagnostics and captures are in
   `.claude/skills/vulkan/SKILL.md`. Use validation for correctness runs, never for timings.
 - A test that deliberately loses or hangs the device is `#[ignore]` and calls
-  `gpu_suite::fault_allowed()` first, so normal runs never fault on purpose.
+  `tests::gpu::fault_allowed()` first, so normal runs never fault on purpose.
 - Gate kernel code that not every scene uses with a direct `may()` or `may2()` test, and test
   it with the bit forced clear.
 

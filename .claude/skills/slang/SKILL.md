@@ -78,7 +78,8 @@ with the bit forced clear (see kernel-cost).
 
 - `tests/shader_math` runs orr's Slang math on the CPU and the GPU against Rust or closed forms.
   A numeric helper's test goes there.
-- `tests/shader_abi`, `shader_link` and `shader_corpus` cover the ABI, linking and whole kernels.
+- The tests package's `shaders` area (`tests/shaders/`: abi, link and corpus) covers the ABI,
+  linking and whole kernels.
 
 ## Upgrading Slang
 
