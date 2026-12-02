@@ -136,7 +136,7 @@ pub fn table() -> Vec<(String, Cover)> {
         }),
         fields!(EnvironmentSource {
             texture: By(&["calibration/dome"]),
-            rotation: By(DOMES),
+            rotation: By(&["calibration/dome"]),
             color: By(DOMES),
         }),
         fields!(CameraFrame::Fov {
