@@ -401,8 +401,14 @@ pub(super) fn target_sdk() -> Option<&'static str> {
 /// SPIR-V's: Metal's default `fast` assumes no NaNs or infinities and reassociates. Nothing
 /// fuses into FMAs either, since fusing differs between call sites and kernels rely on
 /// evaluating one expression to the same bits everywhere (tessellated edges two patches
-/// share).
-pub(super) fn compile_library(metal: &Path, out: &Path, sdk: &str) -> Result<(), String> {
+/// share). With `lines` the library carries line tables and the MSL, which a capture's shader
+/// profile maps its samples to source lines with.
+pub(super) fn compile_library(
+    metal: &Path,
+    out: &Path,
+    sdk: &str,
+    lines: bool,
+) -> Result<(), String> {
     let output = Command::new("xcrun")
         .args([
             "-sdk",
@@ -411,8 +417,13 @@ pub(super) fn compile_library(metal: &Path, out: &Path, sdk: &str) -> Result<(),
             "-std=metal4.1",
             "-fmetal-math-mode=safe",
             "-ffp-contract=off",
-            "-o",
         ])
+        .args(if lines {
+            &["-gline-tables-only", "-frecord-sources"][..]
+        } else {
+            &[]
+        })
+        .arg("-o")
         .arg(out)
         .arg(metal)
         .output()

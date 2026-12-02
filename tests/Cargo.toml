@@ -109,6 +109,10 @@ name = "gpu_ptlas_reject"
 path = "gpu/ptlas_reject.rs"
 
 [[test]]
+name = "gpu_ray_pipeline_static"
+path = "gpu/ray_pipeline_static.rs"
+
+[[test]]
 name = "output_cpu"
 path = "output/cpu/main.rs"
 

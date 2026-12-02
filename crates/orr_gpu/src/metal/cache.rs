@@ -22,14 +22,14 @@ use std::sync::{Condvar, Mutex, RwLock};
 
 use objc2::Message;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_foundation::{NSArray, NSProcessInfo, NSString, NSURL};
 use objc2_metal::{
     MTL4Archive, MTL4BinaryFunction, MTL4BinaryFunctionDescriptor, MTL4Compiler,
     MTL4CompilerTaskOptions, MTL4ComputePipelineDescriptor, MTL4PipelineDataSetSerializer,
     MTL4PipelineDataSetSerializerConfiguration, MTL4PipelineDataSetSerializerDescriptor,
-    MTL4PipelineDescriptor, MTL4PipelineStageDynamicLinkingDescriptor, MTLComputePipelineState,
-    MTLDevice, MTLRenderPipelineState,
+    MTL4PipelineDescriptor, MTL4PipelineStageDynamicLinkingDescriptor, MTLCaptureManager,
+    MTLComputePipelineState, MTLDevice, MTLRenderPipelineState,
 };
 
 use super::device::{Device, Shared, metal_error};
@@ -49,6 +49,33 @@ pub(super) type Serializer = ProtocolObject<dyn MTL4PipelineDataSetSerializer>;
 type ComputeState = ProtocolObject<dyn MTLComputePipelineState>;
 type RenderState = ProtocolObject<dyn MTLRenderPipelineState>;
 pub(super) type BinaryFunction = ProtocolObject<dyn MTL4BinaryFunction>;
+
+/// Metal's capture layer is loaded (`MTL_CAPTURE_ENABLED=1`, or a run under Xcode's
+/// debugger): it wraps the device's objects in its own.
+pub(super) fn capture_layer() -> bool {
+    // SAFETY: a class method without arguments, safe from any thread.
+    let manager = unsafe { MTLCaptureManager::sharedCaptureManager() };
+    AnyObject::class(&manager)
+        .name()
+        .to_bytes()
+        .starts_with(b"Capture")
+}
+
+/// `path`, unless `capture` says Metal's capture layer is loaded. Under it a compile given an
+/// archive to look binaries up in faults or never returns inside the driver's conversion of
+/// that archive (`convertBinaryArchives`, macOS 27.2), and a compiler with a serializer hands
+/// the layer an archive it cannot unwrap, so a captured run compiles without the cache.
+pub(super) fn usable_path(path: Option<&Path>, capture: bool) -> Option<&Path> {
+    let path = path?;
+    if capture {
+        log::info!(
+            "pipeline cache {}: not used under Metal's capture layer",
+            path.display()
+        );
+        return None;
+    }
+    Some(path)
+}
 
 fn word(hash: &blake3::Hash) -> u32 {
     u32::from_le_bytes(*hash.as_bytes().first_chunk().unwrap())

@@ -14,7 +14,18 @@ use orr_gpu::{
 use orr_shaders::bytemuck;
 use tests::gpu::clusters::*;
 use tests::gpu::shaders::ray_pipeline::{self, Root};
-use tests::gpu::{assert_clean, device, readback, require, upload};
+use tests::gpu::{assert_clean, readback, require, upload};
+
+/// The shared device; `gpu_ray_pipeline_static`, which includes this file, runs the same tests on
+/// one that links ray pipelines statically. Every test calls it before any helper creates the
+/// device.
+fn device() -> &'static orr_gpu::Device {
+    if env!("CARGO_CRATE_NAME") == "gpu_ray_pipeline_static" {
+        tests::gpu::device_static_ray_linking()
+    } else {
+        tests::gpu::device()
+    }
+}
 
 const SEEN: usize = 8;
 const NONE: u32 = u32::MAX;
