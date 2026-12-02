@@ -118,8 +118,7 @@ pub fn device_with(diagnostics: Diagnostics<'static>) -> &'static Device {
 /// [`device`] with [`DeviceDesc::static_ray_linking`] set, for a test binary that runs the
 /// ray pipeline tests that way. Panics if the process created its device without it.
 pub fn device_static_ray_linking() -> &'static Device {
-    let (device, linked) =
-        DEVICE.get_or_init(|| (create_device(env_diagnostics(), true), true));
+    let (device, linked) = DEVICE.get_or_init(|| (create_device(env_diagnostics(), true), true));
     assert!(
         *linked,
         "the suite's device was created before the first call to device_static_ray_linking"
