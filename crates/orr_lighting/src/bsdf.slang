@@ -1305,11 +1305,12 @@ public StraightSurface straight_surface(BsdfParams p, float3 n, float3 wi)
 
 // What a surface lets through straight along `wi`, without bending: its transmission share,
 // surface tint and coat, times 1 - Fresnel at its interface against the medium of IOR
-// `exterior_ior` around it. `wi` is the light's direction outside the surface, so Fresnel is
-// the exterior side's from either side and light at any angle gets in. With `window`, for light
-// from every direction outside, `wi` is its direction on the ray's own side: light reaches a
-// point inside only within the critical angle, 0 beyond it, and what reflects there makes up
-// the rest.
+// `exterior_ior` around it. A thin wall's base passes both its faces and the bounces between
+// them, as its `thin_specular` lobe does, while its coat is crossed once. `wi` is the light's direction outside the surface,
+// so Fresnel is the exterior side's from either side and light at any angle gets in. With
+// `window`, for light from every direction outside, `wi` is its direction on the ray's own side:
+// light reaches a point inside only within the critical angle, 0 beyond it, and what reflects
+// there makes up the rest.
 public float3 straight_transmission(StraightSurface s, float exterior_ior, bool window = false)
 {
     bool thin = (s.flags & BSDF_THIN_WALLED) != 0;
@@ -1317,7 +1318,8 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
     float mu = max(abs(s.c), MIN_COS);
     float ior = exterior_ior * openpbr_apply_specular_weight_to_ior(s.specular_ior / exterior_ior, s.specular_weight);
     float eta = inside ? exterior_ior / ior : ior / exterior_ior;
-    float3 t = s.share * (1.0 - openpbr_fresnel(eta, mu)) * view_tint(s.color, thin, mu, eta);
+    float f = thin ? openpbr_thin_wall_fresnel(eta, mu) : openpbr_fresnel(eta, mu);
+    float3 t = s.share * (1.0 - f) * view_tint(s.color, thin, mu, eta);
     if (s.coat_weight > 0.0)
     {
         float coat_eta = max(s.coat_ior, MIN_IOR) / exterior_ior;
