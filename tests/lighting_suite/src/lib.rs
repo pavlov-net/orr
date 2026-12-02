@@ -1,4 +1,4 @@
-//! Headless GPU tests of orr_lighting, on gpu_suite's device with validation on.
+//! Headless GPU tests of orr_lighting, on the tests package's shared device with validation on.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -18,7 +18,7 @@ use orr_scene::{
     SceneFeatures, SceneId, SceneRoot, SceneWriter, Scenes,
 };
 
-pub use gpu_suite::{assert_clean, device, pipeline, readback, render, require, run, upload};
+pub use tests::gpu::{assert_clean, device, pipeline, readback, render, require, run, upload};
 
 pub mod bed;
 pub mod welch;

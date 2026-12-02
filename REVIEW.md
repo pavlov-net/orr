@@ -65,7 +65,7 @@ A REVIEW.md inside a `tests` directory is not applied, so test checks live here.
 - Render scene thresholds and budgets come from noise and from agreement with each scene's
   reference on scenes that render correctly. Flag any loosening that makes a failing scene pass.
 - A test that loses or hangs the device on purpose is `#[ignore]` and calls
-  `gpu_suite::fault_allowed()` first.
+  `tests::gpu::fault_allowed()` first.
 
 ## Guides
 
