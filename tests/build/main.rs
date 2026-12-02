@@ -20,8 +20,9 @@ struct Area {
     /// The area's directory, `tests/<name>/`, and its output directory, `OUT_DIR/<name>/`.
     name: &'static str,
     /// Compiles the kernel sets the area's tests include, from the area's directory into the
-    /// output directory, a further set into a directory of its own under it. Each set's [`Build::prefix`] is the area's name or starts with it, since every
-    /// area shares the package.
+    /// output directory, a further set into a directory of its own under it. Each set's
+    /// [`Build::prefix`] is the area's name or starts with it, since every area shares the
+    /// package; a copy of a crate's own root keeps that crate's name.
     ///
     /// [`Build::prefix`]: orr_shaders::build::Build::prefix
     build: fn(dir: &Path, out: &Path) -> Result<(), Error>,
