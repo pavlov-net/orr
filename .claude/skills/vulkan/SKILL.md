@@ -96,7 +96,7 @@ and `0` leaves them out.
     which Nsight Graphics opens. Aftermath hides NVIDIA's ray tracing validation.
   The GPU suite and the examples pick these with `ORR_DIAGNOSTICS=checkpoints` or
   `ORR_DIAGNOSTICS=aftermath` and `ORR_AFTERMATH_DIR`.
-- A test that faults on purpose is `#[ignore]` and calls `gpu_suite::fault_allowed()` first.
+- A test that faults on purpose is `#[ignore]` and calls `tests::gpu::fault_allowed()` first.
 
 ### Captures
 

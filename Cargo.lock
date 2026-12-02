@@ -1604,26 +1604,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gpu_suite"
-version = "0.0.1"
-dependencies = [
- "ash",
- "blake3",
- "env_logger",
- "half",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "orr_color",
- "orr_gpu",
- "orr_math",
- "orr_shaders",
- "raw-window-handle",
- "windows-link 0.100.0",
-]
-
-[[package]]
 name = "gpui-pre"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2436,7 +2416,6 @@ name = "lighting_suite"
 version = "0.0.1"
 dependencies = [
  "bytemuck",
- "gpu_suite",
  "half",
  "openpbr_ref",
  "orr_color",
@@ -2449,6 +2428,7 @@ dependencies = [
  "orr_shaders",
  "png 0.18.1",
  "shader_math",
+ "tests",
 ]
 
 [[package]]
@@ -3698,59 +3678,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "output_math"
-version = "0.0.1"
-dependencies = [
- "cc",
- "orr_output",
- "orr_shaders",
-]
-
-[[package]]
-name = "output_suite"
-version = "0.0.1"
-dependencies = [
- "bytemuck",
- "egui",
- "egui_demo_lib",
- "gpu_suite",
- "gpui-pre",
- "half",
- "log",
- "orr",
- "orr_color",
- "orr_egui",
- "orr_gpui",
- "orr_math",
- "orr_output",
- "orr_scene",
- "orr_shaders",
- "output_math",
- "windows-link 0.100.0",
-]
-
-[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
-]
-
-[[package]]
-name = "pack_suite"
-version = "0.0.1"
-dependencies = [
- "bytemuck",
- "gpu_suite",
- "orr_cook",
- "orr_gpu",
- "orr_math",
- "orr_pack",
- "orr_scene",
- "orr_shaders",
- "png 0.18.1",
 ]
 
 [[package]]
@@ -4505,25 +4438,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scene_suite"
-version = "0.0.1"
-dependencies = [
- "bytemuck",
- "gpu_suite",
- "half",
- "log",
- "orr",
- "orr_color",
- "orr_cook",
- "orr_gpu",
- "orr_math",
- "orr_pack",
- "orr_scene",
- "orr_shaders",
- "png 0.18.1",
-]
-
-[[package]]
 name = "schemars"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4678,35 +4592,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
-]
-
-[[package]]
-name = "shader_abi"
-version = "0.0.1"
-dependencies = [
- "gpu_suite",
- "log",
- "orr_gpu",
- "orr_math",
- "orr_shaders",
-]
-
-[[package]]
-name = "shader_corpus"
-version = "0.0.1"
-dependencies = [
- "bytemuck",
- "orr_shaders",
-]
-
-[[package]]
-name = "shader_link"
-version = "0.0.1"
-dependencies = [
- "orr",
- "orr_gpu",
- "orr_scene",
- "orr_shaders",
 ]
 
 [[package]]
@@ -5001,22 +4886,42 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 name = "tests"
 version = "0.0.1"
 dependencies = [
+ "ash",
+ "blake3",
+ "bytemuck",
+ "cc",
+ "egui",
+ "egui_demo_lib",
+ "env_logger",
  "exr",
+ "gpui-pre",
+ "half",
  "log",
  "minijinja",
  "nv-flip",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "openusd",
  "orr",
  "orr_color",
  "orr_cook",
+ "orr_egui",
+ "orr_gpu",
+ "orr_gpui",
  "orr_math",
+ "orr_output",
+ "orr_pack",
+ "orr_scene",
  "orr_shaders",
  "png 0.18.1",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
  "toml",
  "ureq",
+ "windows-link 0.100.0",
 ]
 
 [[package]]

@@ -19,9 +19,9 @@ const VAR: &str = "ORR_REGEN";
 const GENERATORS: &[(&str, &str, &[&str], &str)] = &[
     (
         "crates/orr_output/src/glare_tables.rs",
-        "output_suite",
-        &["--lib"],
-        "glare_model::tests::the_committed_glare_tables_match_the_fit",
+        "tests",
+        &["--test", "output_cpu"],
+        "glare::the_committed_glare_tables_match_the_fit",
     ),
     (
         "crates/orr_lighting/src/subsurface_table.rs",

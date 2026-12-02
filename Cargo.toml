@@ -5,17 +5,9 @@ members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
-    "tests/gpu_suite",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
-    "tests/output_math",
-    "tests/output_suite",
-    "tests/pack_suite",
-    "tests/scene_suite",
-    "tests/shader_abi",
-    "tests/shader_corpus",
-    "tests/shader_link",
     "tests/shader_math",
     "examples",
     "xtask",
@@ -24,17 +16,9 @@ default-members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
-    "tests/gpu_suite",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
-    "tests/output_math",
-    "tests/output_suite",
-    "tests/pack_suite",
-    "tests/scene_suite",
-    "tests/shader_abi",
-    "tests/shader_corpus",
-    "tests/shader_link",
     "tests/shader_math",
     "examples",
 ]
@@ -69,7 +53,7 @@ orr_scene = { path = "crates/orr_scene" }
 orr_shaders = { path = "crates/orr_shaders" }
 orr_window = { path = "crates/orr_window" }
 lighting_suite = { path = "tests/lighting_suite" }
-gpu_suite = { path = "tests/gpu_suite" }
+tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
 # crates.io ash is stuck on Vulkan 1.3.281; master carries 1.4 headers
