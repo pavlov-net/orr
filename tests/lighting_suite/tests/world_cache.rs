@@ -5,8 +5,8 @@
 
 use bytemuck::Zeroable;
 use lighting_suite::bed::{
-    Accumulated, Analytic, Bed, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER, FLOOR, GRASS,
-    GROOVES, Item, Paths, SKY, Spec, WHITE_SPHERE, assert_converges, reference,
+    Accumulated, Bed, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER, FLOOR, GRASS, GROOVES,
+    Item, Paths, SKY, Spec, WHITE_SPHERE, assert_converges, reference, surface_mean,
 };
 use lighting_suite::shaders::cache_probe;
 use lighting_suite::{TestScene, assert_clean, finish, pipeline, readback, render, upload};
@@ -740,92 +740,6 @@ fn paths(settings: ViewLighting) -> Paths {
 
 fn render_paths(bed: &mut Bed, paths: &Paths, first: u32, frames: u32) -> Accumulated {
     bed.accumulate_from(first, frames, 1, &mut |list, f| paths.record(list, f))
-}
-
-/// Mean RGB over surface pixels of each `tile` x `tile` block, and the block's surface
-/// pixel count.
-fn tile_means(a: &Accumulated, tile: u32) -> Vec<([f64; 3], u32)> {
-    let [w, h] = lighting_suite::bed::EXTENT;
-    let mut out = Vec::new();
-    for ty in 0..h / tile {
-        for tx in 0..w / tile {
-            let mut sum = [0.0; 3];
-            let mut n = 0;
-            for y in ty * tile..(ty + 1) * tile {
-                for x in tx * tile..(tx + 1) * tile {
-                    let p = a.mean[(y * w + x) as usize];
-                    if p[3] > 0.5 {
-                        for c in 0..3 {
-                            sum[c] += f64::from(p[c]);
-                        }
-                        n += 1;
-                    }
-                }
-            }
-            out.push((sum.map(|s| s / f64::from(n.max(1))), n));
-        }
-    }
-    out
-}
-
-fn surface_mean(a: &Accumulated) -> [f64; 3] {
-    let tiles = tile_means(a, 1);
-    let mut sum = [0.0; 3];
-    let mut n = 0.0;
-    for (m, count) in tiles.iter().filter(|(_, c)| *c > 0) {
-        for c in 0..3 {
-            sum[c] += m[c] * f64::from(*count);
-        }
-        n += f64::from(*count);
-    }
-    sum.map(|s| s / n)
-}
-
-/// The realtime path, ending in the cache, against the reference on diffuse scenes: the
-/// whole image and each 32 x 32 block within 5%, once the cache is warm.
-#[test]
-#[ignore = "superseded by the real-time bound against reference mode; deleted once it lands"]
-fn cache_terminated_paths_match_the_reference_in_diffuse_regions() {
-    for analytic in [Analytic::CornellBox, Analytic::SunAndGround] {
-        let mut bed = Bed::new(analytic);
-        // At a pre-exposure of 1 the sunlit ground passes the HDR ceiling, which would clip the
-        // samples that draw the sun.
-        bed.set_pre_exposure(1.0 / 64.0);
-        let warm = 256;
-        let frames = 512;
-        let realtime_paths = paths(realtime());
-        render_paths(&mut bed, &realtime_paths, 0, warm);
-        let cached = render_paths(&mut bed, &realtime_paths, warm, frames);
-        let s = bed.lighting.stats(bed.last_frame()).unwrap().world_cache;
-        assert!(
-            s.occupied > 0 && s.hits > 0 && s.updates > 0,
-            "{analytic:?}: {s:?}"
-        );
-        assert!(
-            f64::from(s.overflows) < 0.01 * f64::from(s.updates),
-            "{analytic:?}: {s:?}"
-        );
-        let truth = render_paths(&mut bed, &paths(reference(12)), 0, frames);
-        let (a, b) = (
-            luminance(surface_mean(&cached)),
-            luminance(surface_mean(&truth)),
-        );
-        assert!(
-            (a / b - 1.0).abs() < 0.05,
-            "{analytic:?}: image {a} against {b}"
-        );
-        let ratios: Vec<f64> = tile_means(&cached, 32)
-            .iter()
-            .zip(tile_means(&truth, 32))
-            .filter(|((_, n), _)| *n >= 512)
-            .map(|((c, _), (t, _))| luminance(*c) / luminance(t))
-            .collect();
-        assert!(
-            ratios.iter().all(|r| (r - 1.0).abs() < 0.05),
-            "{analytic:?}: blocks against the reference {ratios:.3?}"
-        );
-    }
-    assert_clean();
 }
 
 /// The cache's radiance at every first vertex, one frame.
