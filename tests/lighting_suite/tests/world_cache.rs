@@ -1,7 +1,7 @@
 //! The world cache: keys across render origins, probing and eviction against a CPU model,
 //! the sample guards, the reset, the global light rescale and the responsive class, then
-//! cache-terminated paths on the bed against the reference, where rays are short too, and
-//! through a fall of the light.
+//! cache-terminated paths on the bed against the reference where rays are short, and through a
+//! fall of the light.
 
 use bytemuck::Zeroable;
 use lighting_suite::bed::{
