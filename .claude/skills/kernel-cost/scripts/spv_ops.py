@@ -216,6 +216,9 @@ def analyze(path):
             types[operands[0]] = (operands[1], 1)
         elif op == OP_TYPE_VECTOR:
             types[operands[0]] = (types.get(operands[1], (32,))[0], operands[2])
+    if glsl is None:
+        print("%s imports no GLSL.std.450: its math functions are not counted" % path,
+              file=sys.stderr)
     constants, frame = classify(insts)
 
     if not any(op == OP_LINE for op, _ in insts):
