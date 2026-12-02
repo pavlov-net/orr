@@ -45,9 +45,10 @@ public uint path_mode(PathRoot r)
     return may(MAY_DEBUG) ? r.mode : PATH_FULL;
 }
 
-// Whether the view of `r` has a frosted-glass pass, a thin lens, froxels.
+// Whether the view of `r` has a frosted-glass pass, camera rays traced through a lens (the
+// reference's, whose aperture of 0 is a pinhole), froxels.
 public bool frost_pass(PathRoot r) { return may(MAY_FROST) && (r.dielectric_flags & DIELECTRIC_FROST) != 0; }
-public bool thin_lens(PathRoot r) { return may(MAY_LENS) && r.aperture_radius > 0.0; }
+public bool thin_lens(PathRoot r) { return from_view(r) && path_reference(r); }
 public bool has_froxels(PathRoot r) { return may(MAY_FROXELS) && r.froxels != nullptr; }
 
 // Whether a pipeline made for the source of bit `bit` runs no other source's paths, so its root's
@@ -81,8 +82,8 @@ public uint2 item_pixel(PathRoot r, uint index)
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
         return update_pixel(r, index);
-    uint2 extent = r.gbuffer.extent;
-    return uint2(index % extent.x, index / extent.x);
+    uint y = uint((uint64_t(index) * r.width_multiplier) >> r.width_shift);
+    return uint2(index - y * r.width, y);
 }
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating

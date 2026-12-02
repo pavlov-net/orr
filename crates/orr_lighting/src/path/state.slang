@@ -19,15 +19,16 @@ import orr_lighting.spectrum;
 // The words a path keeps beside its hot ones where the scene may hold a layer, an interior or a
 // walk: the interior list (`Interior`: its entries, then where each was entered), the layers it
 // met beside the extinction of the innermost interior's medium, that medium's scattering
-// coefficient and anisotropy, the point and outward normal of the surface the path last entered
-// an interior through (`COLD_ENTERED_WORD`), a walk where it starts or goes on (`COLD_WALK_WORD`),
-// the surface where a subsurface walk leaves, as its hit resolved it (`COLD_EXIT_WORD`), and where
-// the ray that ideal windows passed on left its vertex (`COLD_FROM_WORD`).
+// coefficient and anisotropy, the point, outward normal and `SurfaceOrigin` of the surface the
+// path last entered an interior through (`COLD_ENTERED_WORD`), a walk where it starts
+// or goes on (`COLD_WALK_WORD`), the surface where a subsurface walk leaves, as its hit resolved
+// it (`COLD_EXIT_WORD`), and where the ray that ideal windows passed on left its vertex
+// (`COLD_FROM_WORD`).
 [Host] public static const uint PATH_COLD_WORDS = 19;
 public static const uint COLD_SCATTER_WORD = 6;
 public static const uint COLD_ENTERED_WORD = 7;
-public static const uint COLD_WALK_WORD = 8;
-public static const uint COLD_EXIT_WORD = 12;
+public static const uint COLD_WALK_WORD = 9;
+public static const uint COLD_EXIT_WORD = 13;
 public static const uint COLD_FROM_WORD = 18;
 // An interior's walk, which no subsurface walk's way out runs beside, keeps the direction its last
 // scatter was reached along in the first of those words, and where its real-time walk meets its

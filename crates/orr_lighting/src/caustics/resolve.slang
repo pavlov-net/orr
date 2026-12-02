@@ -121,7 +121,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         }
         uint2 r = g.resolved[i];
         uint life = r.y & 0xFF;
-        float delta = cache_delta(r);
+        float delta = caustic_delta(r);
         float3 irradiance = unpack_rgb9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
         float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
         float flux = frame_flux(g);
@@ -131,14 +131,14 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         // each weighed as this frame's photons' flux over its own, and those before any photon
         // deposited as this frame. A held cell's history moves to this frame's flux.
         PhotonSourceGpu* source = root.caustics.source;
-        bool fresh = cache_history(r) == 0;
+        bool fresh = caustic_history(r) == 0;
         float history = fresh
             ? min(source.absent * flux + source.empty, float(root.cell_lifetime + 1))
             : g.history[i] * (flux / source.flux);
         // How much history a cell keeps follows its light's change before this frame, which this
         // frame's estimate does not sway: a limit set by the frame itself would let a bright frame
         // count for more than a dim one. A new cell's light has just changed.
-        if (fresh || abs(delta) > CACHE_RESPONSIVE_DELTA)
+        if (fresh || abs(delta) > CAUSTIC_RESPONSIVE_DELTA)
             limit = CACHE_RESPONSIVE_SAMPLES;
         if (history == 0.0)
         {
@@ -149,8 +149,8 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         {
             float before = luminance_rec2020(irradiance);
             float now = luminance_rec2020(frame);
-            float change = clamp((now - before) / max(before, 1e-30), -1.0, CACHE_CHANGE_MAX);
-            delta = lerp(delta, change, CACHE_DELTA_RATE);
+            float change = clamp((now - before) / max(before, 1e-30), -1.0, CAUSTIC_CHANGE_MAX);
+            delta = lerp(delta, change, CAUSTIC_DELTA_RATE);
             history = min(history, limit);
             irradiance = (irradiance * history + frame) / (history + 1.0);
         }

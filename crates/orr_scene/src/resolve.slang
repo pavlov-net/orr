@@ -154,5 +154,6 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     if ((flags & GBUFFER_LAYERS) != 0)
         r.y.get<RWTexture2D<uint4>>()[pixel] = words.y;
     r.motion.get<RWTexture2D<float2>>()[pixel] = motion;
+    r.gbuffer.origins[index] = origin_word(hit.origin_scale, offset);
     r.depth[index] = clip.z / clip.w;
 }

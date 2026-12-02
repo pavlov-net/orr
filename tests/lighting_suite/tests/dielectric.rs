@@ -10,12 +10,12 @@
 use lighting_suite::bed::{
     Accumulated, Analytic, BLACK_SPHERE, Bed, CHECKER_FLOOR, CLOUD_SPHERE, Capture,
     DEPTH_SPLIT_SLAB, DISPERSIVE_SPHERE, EMITTER_LUMINANCE, EXTENT, FLOOR, FURNACE_RADIANCE,
-    FlatColor, FrostGuide, GLASS_SPHERE, IDEAL_WINDOW, Item, LIGHT_FLOOR, LINE, LINE_HALF_HEIGHT,
-    LINE_HALF_WIDTH, LIT_SLAB, MILK_SIGMA_S, MILK_SIGMA_T, MILKY_SLAB, MIXED_SLAB, NEAR,
-    OverlayFrontLayer, PRESENCE_VEIL, PRESENCE_VEIL_OPACITY, PRISM, PRISM_ABBE, PRISM_HALF_HEIGHT,
-    PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_SLAB, SLAB_THICKNESS, SMOOTH_FLOOR, SUN,
-    SpareView, Spec, TINTED_SLAB, TWO_SIDED_SLAB, WATER_BOX, WHITE_SPHERE, assert_close,
-    assert_within_noise, fresnel, pixel_of, prism_corners, reference, surface_mean,
+    FlatColor, FrostGuide, GLASS_SLAB, GLASS_SPHERE, IDEAL_WINDOW, Item, LIGHT_FLOOR, LINE,
+    LINE_HALF_HEIGHT, LINE_HALF_WIDTH, LIT_SLAB, MILK_SIGMA_S, MILK_SIGMA_T, MILKY_SLAB,
+    MIXED_SLAB, NEAR, OverlayFrontLayer, PRESENCE_VEIL, PRESENCE_VEIL_OPACITY, PRISM, PRISM_ABBE,
+    PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_SLAB, SLAB_THICKNESS,
+    SMOOTH_FLOOR, SUN, SpareView, Spec, TINTED_SLAB, TWO_SIDED_SLAB, WATER_BOX, WHITE_SPHERE,
+    assert_close, assert_within_noise, fresnel, pixel_of, prism_corners, reference, surface_mean,
     water_transmission,
 };
 use lighting_suite::shaders::interior_probe;
@@ -331,16 +331,21 @@ fn a_model_mixing_classes_traces_each_cluster_by_its_class() {
     assert_clean();
 }
 
-/// Opaque geometry that rays trace and no raster draws, between the eye and the tinted slab,
-/// leaves the slab as the camera sees it: the camera ray of a layered tile looks for layers alone,
-/// since the G-buffer holds the opaque surface the camera sees. A black sphere is a model of
-/// opaque geometry alone; the mixed slab's emitter, with its own slab off to the side, is opaque
-/// geometry of a model that mixes classes, which the search goes on past.
+/// In real time, opaque geometry that rays trace and no raster draws, between the eye and the
+/// tinted slab, leaves the slab as the camera sees it: the camera ray of a layered tile looks for
+/// layers alone, since the G-buffer holds the opaque surface the camera sees. A black sphere is a
+/// model of opaque geometry alone; the mixed slab's emitter, with its own slab off to the side, is
+/// opaque geometry of a model that mixes classes, which the search goes on past. The reference
+/// runs no such search: it traces its own camera rays, which meet what rays trace.
 #[test]
 fn traced_opaque_geometry_before_the_gbuffer_surface_hides_no_layer() {
     let (f, t) = (fresnel(1.5, 1.0), 0.5);
     let through = (1.0 - f) * (1.0 - f) * t / (1.0 - f * f * t * t);
-    let settings = paths(reference(2));
+    let settings = paths(ViewLighting {
+        max_bounces: 2,
+        local_light_share: 0.0,
+        ..ViewLighting::default()
+    });
     for traced in [
         Item {
             model: BLACK_SPHERE,
@@ -638,9 +643,12 @@ fn a_camera_inside_water_sees_its_absorption() {
     assert_clean();
 }
 
-/// An eye in water just over a glass slab, its near plane inside the slab: the emitter under both
+/// An eye in water just over a glass slab, its near plane inside the slab: under the reference,
+/// whose pinhole rays start at the near plane in the interiors there, the emitter under both
 /// takes the slab from the near plane down, the face into the water, the water below it and the
-/// squared IOR ratio of that refraction, so the near-plane list keeps the water around the slab.
+/// squared IOR ratio of that refraction. A real-time path starts on the slab's bottom face in the
+/// near-plane list's interiors, which must keep the water around the slab too; its froxels hold
+/// the camera segment, which a clear slab and the short gap of water above it barely dim.
 #[test]
 fn a_near_plane_inside_a_solid_in_water_keeps_both_interiors() {
     let slab = 2.0f32;
@@ -667,6 +675,31 @@ fn a_near_plane_inside_a_solid_in_water_keeps_both_interiors() {
         f64::from(EMITTER_LUMINANCE) * 0.5f64.powf(in_slab) * leave * scale * c.powf(below)
     });
     assert_close("through the slab and water", got, wanted, 0.02);
+    drop(bed);
+
+    let mut bed = Bed::with(from_above(
+        vec![
+            at(LIGHT_FLOOR, Vec3::ZERO),
+            at(WATER_BOX, Vec3::new(0.0, 1.99, 0.0)),
+            at(GLASS_SLAB, Vec3::new(0.0, slab, 0.0)),
+        ],
+        Vec::new(),
+        slab + SLAB_THICKNESS * 0.5 + gap,
+    ));
+    let real_time = ViewLighting {
+        camera_medium: Some(bed.material(WATER_BOX)),
+        max_bounces: 2,
+        ..ViewLighting::default()
+    };
+    let got = center(&render_paths(&mut bed, &paths(real_time), 16), 4);
+    let wanted =
+        water_transmission().map(|c| f64::from(EMITTER_LUMINANCE) * leave * scale * c.powf(below));
+    assert_close(
+        "real time, through the clear slab and water",
+        got,
+        wanted,
+        0.02,
+    );
     assert_clean();
 }
 
@@ -767,6 +800,7 @@ fn a_rough_slab_transmits_about_as_much_as_a_smooth_one() {
 /// large, so hits that read the finer levels of hits the camera does not see show a sharper
 /// checker.
 #[test]
+#[ignore = "superseded by scenes S09 and S11; deleted once they land"]
 fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
     let direct = Spec {
         copies: vec![at(CHECKER_FLOOR, Vec3::ZERO)],
@@ -1247,9 +1281,9 @@ fn an_eye_inside_a_wide_layer_clusters_sphere_far_from_its_surface_marks_no_tile
 /// for bit as tracing every tile does, on scenes whose layers cover part of the image, through both
 /// entries, into views of their own in the same frame. The radiance of a traced tile, which both
 /// views take from one build, matches bit for bit too, and that of any other within
-/// [`BUILD_STEPS`]; the frosted-glass term, which blurs that radiance, within 1%. The reference's
-/// paths read no cache, and with no photons no map, whose lists take each view's deposits in
-/// the order its atomics ran, so they repeat exactly within a frame.
+/// [`BUILD_STEPS`]; the frosted-glass term, which blurs that radiance, within 1%. Both views'
+/// paths read the scene's world cache and caustic grid as the frame left them, so they repeat
+/// exactly within a frame.
 #[test]
 fn layer_tiles_trace_what_every_tile_traces() {
     const TILES: u64 = (EXTENT[0].div_ceil(8) * EXTENT[1].div_ceil(8)) as u64;
@@ -1282,12 +1316,12 @@ fn layer_tiles_trace_what_every_tile_traces() {
         ),
     ];
     let paths = |every_tile| {
+        // Real time, whose paths start on the layers the guides find: the reference lists every
+        // tile. No local light samplers, which follow each view's history.
         let lighting = ViewLighting {
-            reference: Some(ReferenceSettings {
-                photons: 0,
-                ..ReferenceSettings::default()
-            }),
-            ..reference(2)
+            max_bounces: 2,
+            local_light_share: 0.0,
+            ..ViewLighting::default()
         };
         let mut p = Paths::new(&KernelSet::default(), lighting);
         p.frost_guide = Some(FrostGuide::new(0.25));

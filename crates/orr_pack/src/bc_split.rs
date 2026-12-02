@@ -1,3 +1,6 @@
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch};
+
 use crate::texture::vk;
 use crate::{Error, Result};
 
@@ -14,11 +17,24 @@ pub enum BcLayout {
 }
 
 /// Byte fields `(offset, len)` of a block, endpoints before indices.
-const BC1: &[(usize, usize)] = &[(0, 4), (4, 4)];
-const BC2: &[(usize, usize)] = &[(8, 4), (0, 8), (12, 4)];
-const BC3: &[(usize, usize)] = &[(0, 2), (8, 4), (2, 6), (12, 4)];
-const BC4: &[(usize, usize)] = &[(0, 2), (2, 6)];
-const BC5: &[(usize, usize)] = &[(0, 2), (8, 2), (2, 6), (10, 6)];
+type ByteFields = [Option<(usize, usize)>; 4];
+
+const fn fixed_fields<const N: usize>(fields: [(usize, usize); N]) -> ByteFields {
+    let mut fixed = [None; 4];
+    assert!(N <= fixed.len());
+    let mut i = 0;
+    while i < N {
+        fixed[i] = Some(fields[i]);
+        i += 1;
+    }
+    fixed
+}
+
+const BC1: ByteFields = fixed_fields([(0, 4), (4, 4)]);
+const BC2: ByteFields = fixed_fields([(8, 4), (0, 8), (12, 4)]);
+const BC3: ByteFields = fixed_fields([(0, 2), (8, 4), (2, 6), (12, 4)]);
+const BC4: ByteFields = fixed_fields([(0, 2), (2, 6)]);
+const BC5: ByteFields = fixed_fields([(0, 2), (8, 2), (2, 6), (10, 6)]);
 
 /// Mode bytes run 0..MODES.
 const MODES: usize = 32;
@@ -64,13 +80,13 @@ impl BcLayout {
         }
     }
 
-    fn byte_fields(self) -> Option<&'static [(usize, usize)]> {
+    fn byte_fields(self) -> Option<&'static ByteFields> {
         match self {
-            Self::Bc1 => Some(BC1),
-            Self::Bc2 => Some(BC2),
-            Self::Bc3 => Some(BC3),
-            Self::Bc4 => Some(BC4),
-            Self::Bc5 => Some(BC5),
+            Self::Bc1 => Some(&BC1),
+            Self::Bc2 => Some(&BC2),
+            Self::Bc3 => Some(&BC3),
+            Self::Bc4 => Some(&BC4),
+            Self::Bc5 => Some(&BC5),
             Self::Bc6h | Self::Bc7 => None,
         }
     }
@@ -138,16 +154,14 @@ impl BcLayout {
         raw / 16 * (1 + most) + raw % 16
     }
 
-    pub(crate) fn split(self, src: &[u8], dst: &mut Vec<u8>) {
+    pub(crate) fn split(self, level: Level, src: &[u8], dst: &mut Vec<u8>) {
         let bb = self.block_bytes();
         let n = src.len() / bb;
         dst.clear();
         if let Some(fields) = self.byte_fields() {
-            for &(o, len) in fields {
-                for b in src[..n * bb].chunks_exact(bb) {
-                    dst.extend_from_slice(&b[o..o + len]);
-                }
-            }
+            dst.resize(n * bb, 0);
+            let shuffle = byte_shuffle(level);
+            dispatch!(level, s => split_fields(s, &src[..n * bb], dst, bb, fields, shuffle));
         } else {
             let blocks: Vec<u128> = src[..n * 16]
                 .as_chunks::<16>()
@@ -211,13 +225,9 @@ impl BcLayout {
             if src.len() != dst.len() {
                 return Err(bad());
             }
-            let mut at = 0;
-            for &(o, len) in fields {
-                for b in dst[..n * bb].chunks_exact_mut(bb) {
-                    b[o..o + len].copy_from_slice(&src[at..at + len]);
-                    at += len;
-                }
-            }
+            let level = Level::new();
+            let shuffle = byte_shuffle(level);
+            dispatch!(level, s => join_fields(s, &src[..n * bb], &mut dst[..n * bb], bb, fields, shuffle));
         } else {
             let modes = src.get(..n).ok_or_else(bad)?;
             if modes.iter().any(|&c| self.mode(c).is_none()) {
@@ -249,6 +259,151 @@ impl BcLayout {
         }
         dst[n * bb..].copy_from_slice(&src[src.len() - tail..]);
         Ok(())
+    }
+}
+
+fn byte_shuffle(level: Level) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if matches!(level, Level::Sse2(_)) {
+        return false;
+    }
+    !level.is_fallback()
+}
+
+#[inline(always)]
+fn split_fields<S: Simd>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &ByteFields,
+    shuffle: bool,
+) {
+    if S::u8s::LEN == block && shuffle {
+        split_fields_with::<S, fearless_simd::u8x32<S>>(s, src, dst, block, fields, shuffle);
+    } else {
+        split_fields_with::<S, S::u8s>(s, src, dst, block, fields, shuffle);
+    }
+}
+
+#[inline(always)]
+fn split_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &ByteFields,
+    shuffle: bool,
+) {
+    let width = V::LEN;
+    let group = width / block;
+    let blocks = src.len() / block;
+    let groups = if shuffle && group > 1 {
+        blocks / group
+    } else {
+        0
+    };
+    let mut start = 0;
+    for &(offset, field) in fields.iter().flatten() {
+        let stream = &mut dst[start..][..blocks * field];
+        let bulk = group * field;
+        if groups > 0 {
+            let indices: [u8; 64] =
+                std::array::from_fn(|i| ((i / field) * block + offset + i % field) as u8);
+            let indices = V::from_slice(s, &indices[..width]);
+            for (src, dst) in src[..groups * width]
+                .chunks_exact(width)
+                .zip(stream.chunks_exact_mut(bulk))
+            {
+                let vector = V::from_slice(s, src).swizzle_dyn(indices);
+                dst.copy_from_slice(&vector.as_array().as_ref()[..bulk]);
+            }
+        }
+        for (src, dst) in src[groups * width..]
+            .chunks_exact(block)
+            .zip(stream[groups * bulk..].chunks_exact_mut(field))
+        {
+            dst.copy_from_slice(&src[offset..offset + field]);
+        }
+        start += stream.len();
+    }
+}
+
+#[inline(always)]
+fn join_fields<S: Simd>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &ByteFields,
+    shuffle: bool,
+) {
+    if S::u8s::LEN == block && shuffle {
+        join_fields_with::<S, fearless_simd::u8x32<S>>(s, src, dst, block, fields, shuffle);
+    } else {
+        join_fields_with::<S, S::u8s>(s, src, dst, block, fields, shuffle);
+    }
+}
+
+#[inline(always)]
+fn join_fields_with<S: Simd, V: SimdInt<S, Element = u8, ByteVector = V>>(
+    s: S,
+    src: &[u8],
+    dst: &mut [u8],
+    block: usize,
+    fields: &ByteFields,
+    shuffle: bool,
+) {
+    let width = V::LEN;
+    let group = width / block;
+    let blocks = dst.len() / block;
+    let mut start = 0;
+    let mut groups = if shuffle && group > 1 {
+        blocks / group
+    } else {
+        0
+    };
+    let planes = fields.map(|field| {
+        let (offset, field) = field?;
+        let plane = start;
+        start += blocks * field;
+        if groups == 0 {
+            return None;
+        }
+        let bulk = group * field;
+        // A load can read into the next field since the shuffle takes only this group's bytes.
+        groups = groups.min(
+            src.len().saturating_sub(plane + width) / bulk
+                + usize::from(src.len() >= plane + width),
+        );
+        let indices: [u8; 64] = std::array::from_fn(|i| {
+            let lane = i % block;
+            if (offset..offset + field).contains(&lane) {
+                (i / block * field + lane - offset) as u8
+            } else {
+                u8::MAX
+            }
+        });
+        Some((plane, bulk, V::from_slice(s, &indices[..width])))
+    });
+    for (i, dst) in dst[..groups * width].chunks_exact_mut(width).enumerate() {
+        let mut vector = V::splat(s, 0);
+        for &(plane, bulk, indices) in planes.iter().flatten() {
+            let part = V::from_slice(s, &src[plane + i * bulk..][..width]);
+            vector |= part.swizzle_dyn_precise(indices);
+        }
+        vector.store_slice(dst);
+    }
+    let mut start = 0;
+    for &(offset, field) in fields.iter().flatten() {
+        let stream = &src[start + groups * group * field..][..(blocks - groups * group) * field];
+        for (src, dst) in stream
+            .chunks_exact(field)
+            .zip(dst[groups * width..].chunks_exact_mut(block))
+        {
+            dst[offset..offset + field].copy_from_slice(src);
+        }
+        start += blocks * field;
     }
 }
 
@@ -292,7 +447,7 @@ mod tests {
             for (n, tail) in [(0, 0), (0, 5), (1, 0), (300, 0), (300, 7)] {
                 let raw = blocks(l, n, tail);
                 let mut split = Vec::new();
-                l.split(&raw, &mut split);
+                l.split(Level::new(), &raw, &mut split);
                 assert!(split.len() <= l.max_split_len(raw.len()), "{l:?}");
                 let mut back = vec![0; raw.len()];
                 l.join(&split, &mut back).unwrap();
@@ -314,17 +469,17 @@ mod tests {
         for l in [BcLayout::Bc5, BcLayout::Bc6h, BcLayout::Bc7] {
             let raw = blocks(l, 20, 3);
             let mut split = Vec::new();
-            l.split(&raw, &mut split);
+            l.split(Level::new(), &raw, &mut split);
             let mut back = vec![0; raw.len()];
             assert!(l.join(&split[..split.len() - 1], &mut back).is_err());
             split.push(0);
             assert!(l.join(&split, &mut back).is_err());
         }
         let mut split = Vec::new();
-        BcLayout::Bc7.split(&blocks(BcLayout::Bc7, 2, 0), &mut split);
+        BcLayout::Bc7.split(Level::new(), &blocks(BcLayout::Bc7, 2, 0), &mut split);
         split[0] = 9;
         assert!(BcLayout::Bc7.join(&split, &mut [0; 32]).is_err());
-        BcLayout::Bc6h.split(&blocks(BcLayout::Bc6h, 2, 0), &mut split);
+        BcLayout::Bc6h.split(Level::new(), &blocks(BcLayout::Bc6h, 2, 0), &mut split);
         split[0] = 4;
         assert!(BcLayout::Bc6h.join(&split, &mut [0; 32]).is_err());
     }

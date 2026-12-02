@@ -20,9 +20,9 @@ use crate::shaders::consts::{
 use crate::shaders::path::{layer, plain, rich, walk};
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CAUSTICS, MAY_DEBUG, MAY_DISPERSION, MAY_EMISSIVE, MAY_EMITTER,
-    MAY_FROXELS, MAY_INTERIORS, MAY_LAYERS, MAY_LENS, MAY_LOBES, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
-    MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_UPDATE, MAY_VIEW,
-    MAY_WALK, may_manifolds, may2,
+    MAY_FROXELS, MAY_INTERIORS, MAY_LAYERS, MAY_LOBES, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES,
+    MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_UPDATE, MAY_VIEW, MAY_WALK,
+    may_manifolds, may2,
 };
 use crate::{Error, KernelSet, module};
 
@@ -396,7 +396,7 @@ impl Table {
         });
         let eye_interior = (viewed && may & MAY_INTERIORS != 0)
             .then(|| Self::stage(&mut specs, folded("eye_interior", Role::Hit)));
-        let eye_lens = (viewed && may & MAY_INTERIORS != 0 && may & MAY_LENS != 0)
+        let eye_lens = (viewed && may & MAY_INTERIORS != 0 && may & MAY_REFERENCE != 0)
             .then(|| Self::stage(&mut specs, folded("eye_lens", Role::Hit)));
         // A photon scatters in no medium and walks no surface. The reference's paths fly through
         // the linked medium in the medium vertex's callable.
@@ -1078,6 +1078,9 @@ impl PathPipeline {
             ],
             // The walks' stage traces its rays and invokes their hits below the raygen's invoke.
             max_recursion: if table.misses.len() > 2 { 2 } else { 1 },
+            // A closest-hit or callable a raygen runs, or a hit the walks' stage invokes, calls
+            // the gather, map gather, disperse, emitter view, face and walk-meet callables.
+            call_depth: if table.misses.len() > 2 { 3 } else { 2 },
             flags: RayPipelineFlags::scene(device.caps()),
             threads,
         };

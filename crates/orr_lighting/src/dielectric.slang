@@ -93,7 +93,7 @@ public LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b,
     float own_depth = device_depth(v, l.x.surface.position);
     float2 own_motion = moved_motion(v, l.x.surface.position - v.eye_render.xyz, previous - v.eye_render.xyz, 1.0);
     RayCone cone = camera_cone(v);
-    cone.width = cone_width(cone, l.x.camera_distance);
+    cone.width = cone_width(cone, eye_distance(v, l.x));
 
     // The mirror reflection's virtual point, along a ray of the path's kind and cone there.
     float3 reflected = reflect(dir, lean);

@@ -5,17 +5,9 @@ members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
-    "tests/gpu_suite",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
-    "tests/output_math",
-    "tests/output_suite",
-    "tests/pack_suite",
-    "tests/scene_suite",
-    "tests/shader_abi",
-    "tests/shader_corpus",
-    "tests/shader_link",
     "tests/shader_math",
     "examples",
     "xtask",
@@ -24,17 +16,9 @@ default-members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
-    "tests/gpu_suite",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
-    "tests/output_math",
-    "tests/output_suite",
-    "tests/pack_suite",
-    "tests/scene_suite",
-    "tests/shader_abi",
-    "tests/shader_corpus",
-    "tests/shader_link",
     "tests/shader_math",
     "examples",
 ]
@@ -69,7 +53,7 @@ orr_scene = { path = "crates/orr_scene" }
 orr_shaders = { path = "crates/orr_shaders" }
 orr_window = { path = "crates/orr_window" }
 lighting_suite = { path = "tests/lighting_suite" }
-gpu_suite = { path = "tests/gpu_suite" }
+tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
 # lye, ash's successor, has no crates.io release yet, so it is pinned by git rev.
@@ -125,8 +109,8 @@ cc = "1.10"
 # named in tracy-client's version support table and in tracy-client-sys's
 # `tracy/common/TracyVersion.hpp`. Default features off, so a crate that profiles names the client
 # features it needs.
-tracy-client = { version = "=0.19.0", default-features = false }
-tracy-client-sys = { version = "=0.30.1", default-features = false }
+tracy-client = { version = "=0.19.1", default-features = false }
+tracy-client-sys = { version = "=0.31.0", default-features = false }
 bindgen = { version = "0.73.2", default-features = false, features = ["runtime"] }
 
 [workspace.lints.cargo]
@@ -189,6 +173,10 @@ opt-level = 3
 
 # The real-time BSDF runs through the same harness.
 [profile.dev.package.lighting_math]
+opt-level = 3
+
+# The render tests measure images in process.
+[profile.dev.package.tests]
 opt-level = 3
 
 # Release with line tables, which give the kernels line tables and their source too

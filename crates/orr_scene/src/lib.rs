@@ -163,6 +163,18 @@ pub mod tessellation {
     pub use crate::tessellate::{BARY_ONE, Pattern, pattern, unpack_factors};
 }
 
+/// `scene_may.slang`'s bits of `path_may2`, what a path pipeline's surface evaluations and hit
+/// reconstructions may meet, which the high word of `orr_lighting::PathsRan`'s masks holds.
+pub mod path_may2 {
+    pub use crate::shaders::consts::{
+        MAY2_COATED_EMITTERS, MAY2_DECALS, MAY2_DOMES, MAY2_EMISSION_FACTORS, MAY2_LINKED,
+        MAY2_LINKED_EMISSION_FACTORS, MAY2_LINKED_LOBE_FACTORS, MAY2_LINKED_TRANSMISSION_FACTORS,
+        MAY2_LOBE_FACTORS, MAY2_MANIFOLDS, MAY2_NEURAL_TEXTURES, MAY2_PRODUCERS,
+        MAY2_SHAPED_LIGHTS, MAY2_SKINNING, MAY2_STRANDS, MAY2_STREAMS, MAY2_THIN_DIELECTRICS,
+        MAY2_TILES, MAY2_UNSHADOWED_LIGHTS, MAY2_VERTEX_COLORS,
+    };
+}
+
 /// The Rust type of every Slang struct under orr_scene's shader root, for the code that dependents'
 /// shader builds generate.
 pub mod types {

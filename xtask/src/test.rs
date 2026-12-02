@@ -54,9 +54,10 @@ const DEFAULT_JOBS: usize = 3;
 /// run doesn't end on one of them, and `--fast` leaves them out.
 const SLOW: &[&str] = &[
     "lighting_suite.linked",
+    "tests.scene",
     "orr_examples.screenshots",
     "lighting_suite.dielectric",
-    "shader_link.gpu",
+    "tests.shaders_gpu",
     "lighting_suite.media",
     "lighting_suite.subsurface",
     "lighting_suite.world_cache",
@@ -65,24 +66,15 @@ const SLOW: &[&str] = &[
     "lighting_suite.alpha",
     "lighting_suite.guides",
     "orr_atmosphere.reference",
-    "scene_suite.renderer",
 ];
 
 /// Packages whose integration tests all need a GPU. Their libraries' tests don't.
-const GPU_PACKAGES: &[&str] = &[
-    "atmosphere_suite",
-    "gpu_suite",
-    "lighting_suite",
-    "output_suite",
-    "pack_suite",
-    "scene_suite",
-];
+const GPU_PACKAGES: &[&str] = &["atmosphere_suite", "lighting_suite"];
 
 /// The other targets that need a GPU, or for the `orr_window` watches, a real display.
 const GPU_TARGETS: &[&str] = &[
     "orr_examples.screenshots",
     "lighting_math.gpu",
-    "openpbr_ref.gpu",
     "orr_dlss.fg",
     "orr_dlss.mock",
     "orr_dlss.rr",
@@ -91,28 +83,27 @@ const GPU_TARGETS: &[&str] = &[
     "orr_metalfx.lib",
     "orr_window.appkit_watch",
     "orr_window.display_watch",
-    "shader_abi.crash",
-    "shader_abi.kernels",
-    "shader_link.gpu",
     "shader_math.gpu",
 ];
 
+/// The suffix of the [`AREA_PACKAGE`] targets that need no GPU, `<area>_cpu`. Every other
+/// target of the package needs one, or a display.
+const CPU_AREA_TARGET: &str = "_cpu";
+
 fn needs_gpu(name: &str) -> bool {
     GPU_TARGETS.contains(&name)
-        || name
-            .split_once('.')
-            .is_some_and(|(package, target)| target != "lib" && GPU_PACKAGES.contains(&package))
+        || name.split_once('.').is_some_and(|(package, target)| {
+            target != "lib"
+                && (GPU_PACKAGES.contains(&package)
+                    || package == AREA_PACKAGE && !target.ends_with(CPU_AREA_TARGET))
+        })
 }
 
 /// The package whose test targets are grouped into areas, one directory each.
 const AREA_PACKAGE: &str = "tests";
 
 /// What the workspace pass and the doc tests build.
-const WORKSPACE: &[&str] = &[
-    "--workspace",
-    "--features",
-    "lighting_math/gpu,openpbr_ref/gpu",
-];
+const WORKSPACE: &[&str] = &["--workspace", "--features", "lighting_math/gpu"];
 
 /// One `cargo test --no-run`.
 struct Pass {
@@ -134,7 +125,7 @@ const PASSES: &[Pass] = &[
         args: &[
             "--workspace",
             "--features",
-            "lighting_math/gpu,openpbr_ref/gpu,orr_dlss/mock",
+            "lighting_math/gpu,orr_dlss/mock",
             "--test",
             "mock",
         ],
@@ -306,7 +297,7 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 

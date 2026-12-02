@@ -32,7 +32,7 @@ public struct OriginProbeGpu
     public float origin_error;     // m: the larger, which the first vertex offsets by
     public float camera_distance;  // m
     public float offset;           // m: from the vertex's position to its rays' origin
-    public float floor;            // m: the origin floor at that distance
+    public float floor;            // m: the origin floor at the vertex's magnitude and scale
     public uint sun;               // the scene has a directional light
     public float sun_offset;       // m: from the vertex's position to its sun ray's origin
     public float4 position;        // render space
@@ -86,10 +86,11 @@ void probe(uint3 id: SV_DispatchThreadID)
         o.material = g.material;
         o.raster_error = g.raster_error;
         o.traced_error = traced_error(s, g.instance);
-        o.origin_error = x.origin_error;
-        o.camera_distance = x.camera_distance;
+        o.origin_error = vertex_surface_origin(x).error;
+        o.camera_distance = eye_distance(v, x);
         o.offset = length(vertex_origin(x, g.normal) - g.position);
-        o.floor = T_MIN_BASE * (1.0 + x.camera_distance * T_MIN_SCALE);
+        float magnitude = max(abs(g.position.x), max(abs(g.position.y), abs(g.position.z)));
+        o.floor = ray_clearance(max(magnitude, x.origin_scale));
         o.position = float4(g.position, 0.0);
         o.normal = float4(g.normal, 0.0);
         o.geometric_normal = float4(g.geometric_normal, 0.0);

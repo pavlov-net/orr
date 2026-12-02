@@ -480,6 +480,29 @@ fn shared_exponents_rounded_at_random_keep_the_mean() {
     }
 }
 
+#[test]
+fn vector_half_quantization_preserves_each_lanes_rounding_sample() {
+    let subnormal_step = 2f32.powi(-24);
+    let step_at_one = 2f32.powi(-10);
+    let v = [
+        -0.0,
+        -0.25 * subnormal_step,
+        1.0 + 0.75 * step_at_one,
+        65_519.0,
+    ];
+    let u = [0.25, 0.75, 0.0, 0.9];
+
+    let (uniform, per_lane) = quantize_half_vectors(v, u);
+    assert_eq!(
+        uniform.map(f32::to_bits),
+        [-0.0, -0.0, 1.0 + step_at_one].map(f32::to_bits)
+    );
+    assert_eq!(
+        per_lane.map(f32::to_bits),
+        [-0.0, -subnormal_step, 1.0, 65_519.0].map(f32::to_bits)
+    );
+}
+
 /// A value rounded at random to a half keeps its mean, over normal, subnormal and negative halves,
 /// and every result is a half.
 #[test]

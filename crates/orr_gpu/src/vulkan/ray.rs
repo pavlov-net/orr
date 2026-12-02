@@ -13,9 +13,10 @@ use super::device::{Device, Shared};
 use super::driver_cpu::{DriverCpu, timed};
 use super::garbage::{Item, RawBuffer};
 use super::pipeline::StageParts;
+use crate::ray::CheckedRayPipeline;
 use crate::{
     CompileCost, CompileThreads, Error, HitGroup, MemoryKind, PipelineKind, RayPipelineDesc,
-    RayPipelineFlags, RayShader, ShaderRecord, Stage,
+    RayPipelineFlags, RayShader, Stage,
 };
 
 /// A ray tracing pipeline and the raygen, miss and callable regions of its binding table.
@@ -66,6 +67,17 @@ impl RayPipeline {
     pub fn hit_handles(&self) -> &[u8] {
         let at = self.first_hit * self.handle_bytes;
         &self.handles[at..at + self.hit_records.len() * self.handle_bytes]
+    }
+
+    /// The records a [`crate::HitTable`] holds before its record 0: none here.
+    pub fn hit_prefix_records(&self) -> u32 {
+        0
+    }
+
+    /// Writes the records of a [`crate::HitTable`] of stride `stride` that come before its
+    /// record 0 to `prefix`, [`Self::hit_prefix_records`] records long: nothing here.
+    pub fn write_hit_prefix(&self, prefix: &mut [u8], _stride: u64) {
+        assert!(prefix.is_empty(), "a Vulkan hit table has no prefix");
     }
 
     /// The record data bytes hit group `group`'s shaders read after the handle.
@@ -365,27 +377,16 @@ impl Device {
         };
         let invalid = |what: String| Error::Invalid(format!("ray pipeline {name}: {what}"));
         let limits = &caps.limits;
-        if desc.raygens.is_empty() {
-            return Err(invalid("no raygen".into()));
-        }
-        if desc.max_recursion > limits.max_ray_recursion {
-            return Err(invalid(format!(
-                "recursion {} is over the device's {}",
-                desc.max_recursion, limits.max_ray_recursion
-            )));
-        }
         if desc.flags.contains(RayPipelineFlags::OPACITY_MICROMAPS) && !caps.omm {
             return Err(invalid("opacity micromaps without Caps::omm".into()));
         }
         if desc.flags.contains(RayPipelineFlags::SWEPT_SPHERES) && !caps.lss {
             return Err(invalid("swept spheres without Caps::lss".into()));
         }
-        if let Some(s) = desc.stages.iter().find(|s| !s.entry.stage.ray_tracing()) {
-            return Err(invalid(format!(
-                "{:?} is a {:?} entry",
-                s.entry.name, s.entry.stage
-            )));
-        }
+        let CheckedRayPipeline {
+            inline_root_bytes: root,
+            hit_records,
+        } = desc.check(limits, name)?;
         let folded = desc
             .threads
             .map(desc.stages.len(), |i| desc.stages[i].fold());
@@ -398,47 +399,6 @@ impl Device {
                 StageParts::new(shared, &s, s.entry.stage, name)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut root = 0;
-        for s in desc.stages {
-            match (root, s.inline_root_bytes) {
-                (_, 0) => {}
-                (0, bytes) => root = bytes,
-                (a, b) if a != b => {
-                    return Err(invalid(format!(
-                        "stages hold roots of {a} and {b} bytes; every stage declares one root"
-                    )));
-                }
-                _ => {}
-            }
-        }
-        // A stage index of the expected kind, or what is wrong with it.
-        let stage = |index: u32, want: Stage| {
-            let s = desc.stages.get(index as usize).ok_or_else(|| {
-                invalid(format!(
-                    "stage {index} is past the {} stages",
-                    desc.stages.len()
-                ))
-            })?;
-            if s.entry.stage != want {
-                return Err(invalid(format!(
-                    "stage {index} ({:?}) is a {:?} entry, not {want:?}",
-                    s.entry.name, s.entry.stage
-                )));
-            }
-            Ok(s)
-        };
-        let record = |r: &ShaderRecord<'_>, want: Stage| {
-            let s = stage(r.stage, want)?;
-            if r.data.len() < s.entry.record_bytes as usize {
-                return Err(invalid(format!(
-                    "{:?} reads {} bytes of record data; {} given",
-                    s.entry.name,
-                    s.entry.record_bytes,
-                    r.data.len()
-                )));
-            }
-            Ok(())
-        };
         let general = |index: u32| {
             vk::RayTracingShaderGroupCreateInfoKHR::default()
                 .ty(vk::RayTracingShaderGroupTypeKHR::GENERAL)
@@ -448,32 +408,18 @@ impl Device {
                 .intersection_shader(vk::SHADER_UNUSED_KHR)
         };
         let mut groups = Vec::new();
-        for r in desc.raygens {
-            record(r, Stage::RayGen)?;
+        for r in desc.raygens.iter().chain(desc.misses) {
             groups.push(general(r.stage));
         }
-        for r in desc.misses {
-            record(r, Stage::Miss)?;
-            groups.push(general(r.stage));
-        }
-        let mut hit_records = Vec::with_capacity(desc.hit_groups.len());
         for g in desc.hit_groups {
             let HitGroup {
                 closest_hit,
                 any_hit,
                 intersection,
             } = *g;
-            let mut bytes = 0;
-            let mut member = |index: Option<u32>, want: Stage| {
-                index.map_or(Ok(vk::SHADER_UNUSED_KHR), |i| {
-                    bytes = bytes.max(stage(i, want)?.entry.record_bytes);
-                    Ok::<_, Error>(i)
-                })
-            };
-            let closest = member(closest_hit, Stage::ClosestHit)?;
-            let any = member(any_hit, Stage::AnyHit)?;
-            let isect = member(intersection, Stage::Intersection)?;
-            hit_records.push(bytes);
+            let member = |index: Option<u32>| index.unwrap_or(vk::SHADER_UNUSED_KHR);
+            let (closest, any, isect) =
+                (member(closest_hit), member(any_hit), member(intersection));
             groups.push(
                 vk::RayTracingShaderGroupCreateInfoKHR::default()
                     .ty(if intersection.is_some() {
@@ -491,7 +437,6 @@ impl Device {
         for r in desc.callables {
             callables.push(match r {
                 Some(r) => {
-                    record(r, Stage::Callable)?;
                     groups.push(general(r.stage));
                     Some((groups.len() - 1, r.data))
                 }

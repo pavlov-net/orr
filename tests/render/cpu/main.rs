@@ -1,0 +1,814 @@
+//! The render area's checks that need no GPU: the pinned playlists' manifests, which scenes
+//! cover what orr cooks, the gates' noise and CIELAB, and the HTML report's rendering and
+//! images.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::BufReader;
+use std::process::ExitCode;
+
+use orr::orr_lighting::path_may;
+use orr::orr_scene::path_may2;
+use orr_color::luminance;
+use tests::render::gates::{
+    FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict, cielab,
+    mean_over, measure, noise,
+};
+use tests::render::image::Image;
+use tests::render::report::{
+    ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
+    StepResponse, StepSample, render_html, write_mode_images,
+};
+use tests::render::run::{Args, Outcome, Tally};
+use tests::render::{Files, coverage, masks, scenes};
+
+type Check = fn() -> Outcome;
+
+fn main() -> ExitCode {
+    let args = Args::from_env();
+    let checks: [(&str, Check); 7] = [
+        ("playlists_load", playlists_load),
+        ("coverage_names_real_scenes", coverage_names_real_scenes),
+        (
+            "region_noise_reads_a_known_variance_and_fails_a_biased_tile",
+            region_noise_reads_a_known_variance_and_fails_a_biased_tile,
+        ),
+        (
+            "flip_gate_passes_noise_and_fails_a_wrong_patch",
+            flip_gate_passes_noise_and_fails_a_wrong_patch,
+        ),
+        ("cielab_reads_known_colors", cielab_reads_known_colors),
+        (
+            "report_renders_cards_shots_and_coverage",
+            report_renders_cards_shots_and_coverage,
+        ),
+        (
+            "report_images_encode_and_amplify_differences",
+            report_images_encode_and_amplify_differences,
+        ),
+    ];
+    let mut tally = Tally::default();
+    for (name, check) in checks {
+        if !args.takes_name(name) {
+            continue;
+        }
+        if args.list {
+            Tally::list(name);
+        } else {
+            tally.add(name, &check());
+        }
+    }
+    if args.list {
+        ExitCode::SUCCESS
+    } else {
+        tally.finish()
+    }
+}
+
+/// Every scene header of the quick and complete playlists loads and holds together.
+fn playlists_load() -> Outcome {
+    let mut pinned = false;
+    for complete in [false, true] {
+        match scenes(complete, Files::Headers) {
+            Ok(Some((_, broken))) if !broken.is_empty() => {
+                let all: Vec<String> = broken.into_iter().map(|b| b.error).collect();
+                return Outcome::Failed(all.join("; "));
+            }
+            Ok(Some(_)) => pinned = true,
+            Ok(None) => {}
+            Err(e) => return Outcome::Failed(e),
+        }
+    }
+    if pinned {
+        Outcome::Ok
+    } else {
+        Outcome::Ignored("nothing pinned".into())
+    }
+}
+
+/// Every scene the coverage table names is in the complete playlist.
+fn coverage_names_real_scenes() -> Outcome {
+    let scenes = match scenes(true, Files::Headers) {
+        Ok(Some((s, _))) => s,
+        Ok(None) => return Outcome::Ignored("nothing pinned".into()),
+        Err(e) => return Outcome::Failed(e),
+    };
+    let missing: Vec<String> = coverage::table()
+        .into_iter()
+        .filter_map(|(field, cover)| match cover {
+            coverage::Cover::By(paths) => Some((field, paths)),
+            _ => None,
+        })
+        .flat_map(|(field, paths)| {
+            paths
+                .iter()
+                .filter(|path| !scenes.iter().any(|s| s.path == **path))
+                .map(move |path| format!("{field}: {path}"))
+        })
+        .collect();
+    if missing.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed(format!("no such scene for {}", missing.join(", ")))
+    }
+}
+
+/// The extent of the gates' synthetic images.
+const EXTENT: [u32; 2] = [256, 256];
+
+fn hash(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
+}
+
+/// Draw `i` of stream `stream` from the standard normal distribution, by Box–Muller.
+fn normal(stream: u32, i: u32) -> f64 {
+    let s = hash(stream);
+    let u = |k: u32| (f64::from(hash(s ^ hash(2 * i + k))) + 0.5) / 4_294_967_296.0;
+    (-2.0 * u(0).ln()).sqrt() * (std::f64::consts::TAU * u(1)).cos()
+}
+
+/// A smooth image of a gray ramp across and a warm one down, about 1 cd/m2.
+fn smooth() -> Image {
+    let [w, h] = EXTENT;
+    let rgb = (0..h)
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+                [
+                    0.6 + 0.6 * u + 0.3 * v,
+                    0.6 + 0.6 * u,
+                    0.6 + 0.6 * u - 0.3 * v,
+                ]
+            })
+        })
+        .collect();
+    Image { size: EXTENT, rgb }
+}
+
+/// `image` with independent normal noise of deviation `sigma` added to every channel.
+fn noisy(image: &Image, sigma: f64, stream: u32) -> Image {
+    let rgb = image
+        .rgb
+        .iter()
+        .enumerate()
+        .map(|(p, px)| {
+            std::array::from_fn(|c| {
+                (f64::from(px[c]) + sigma * normal(stream, 3 * p as u32 + c as u32)) as f32
+            })
+        })
+        .collect();
+    Image {
+        size: image.size,
+        rgb,
+    }
+}
+
+/// `image` with the pixels of `rect` scaled by `k`.
+fn scaled(image: &Image, rect: [u32; 4], k: f32) -> Image {
+    let mut out = image.clone();
+    for y in rect[1]..rect[3] {
+        for x in rect[0]..rect[2] {
+            let p = (y * image.size[0] + x) as usize;
+            out.rgb[p] = out.rgb[p].map(|v| v * k);
+        }
+    }
+    out
+}
+
+/// Region noise against a known variance: two runs' per-pixel spread gives the standard error
+/// of their mean, as a median over the tiles. At that noise every tile passes, and a 5% bias in
+/// one tile fails that tile alone.
+fn region_noise_reads_a_known_variance_and_fails_a_biased_tile() -> Outcome {
+    // Each run's per-pixel deviation.
+    const SIGMA: f64 = 0.05;
+    let truth = smooth();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let pixels = |r: &Region| f64::from((r.rect[2] - r.rect[0]) * (r.rect[3] - r.rect[1]));
+    let expected: Vec<f64> = regions
+        .iter()
+        .map(|r| SIGMA / (2.0 * pixels(r)).sqrt() / luminance(mean_over(&truth, r.rect)))
+        .collect();
+    let a = noisy(&truth, SIGMA, 1);
+    let b = noisy(&truth, SIGMA, 2);
+    let mut ratios: Vec<f64> = noise([&a, &b], &truth, &regions)
+        .iter()
+        .zip(&expected)
+        .flat_map(|(n, e)| n.map(|n| n / e))
+        .collect();
+    ratios.sort_by(f64::total_cmp);
+    let median = ratios[ratios.len() / 2];
+    if (median - 1.0).abs() > 0.1 {
+        return Outcome::Failed(format!("runs' noise reads {median} of the standard error"));
+    }
+
+    let truth_only = Truth {
+        image: &truth,
+        halves: None,
+    };
+    let t = REFERENCE.region_tolerance;
+    let states = |a: &Image, b: &Image| -> Vec<(String, GateState)> {
+        let (m, _) = measure([a, b], &truth_only, &regions);
+        m.regions
+            .iter()
+            .map(|g| (g.name.clone(), g.state(t)))
+            .collect()
+    };
+    let unclean: Vec<_> = states(&a, &b)
+        .into_iter()
+        .filter(|(_, s)| *s != GateState::Pass)
+        .collect();
+    if !unclean.is_empty() {
+        return Outcome::Failed(format!("unbiased runs don't pass {unclean:?}"));
+    }
+    let rect = regions
+        .iter()
+        .find(|r| r.name == "tile 3,4")
+        .expect("the grid's tile")
+        .rect;
+    let failed: Vec<String> = states(&scaled(&a, rect, 1.05), &scaled(&b, rect, 1.05))
+        .into_iter()
+        .filter(|(_, s)| *s == GateState::Fail)
+        .map(|(name, _)| name)
+        .collect();
+    if failed != ["tile 3,4"] {
+        return Outcome::Failed(format!("a 5% bias in tile 3,4 fails {failed:?}"));
+    }
+    Outcome::Ok
+}
+
+/// The HDR-FLIP gate against a reference that is itself the mean of two noisy halves, with a
+/// patch of 2% of the pixels too bright: runs with little noise pass without it and fail with it;
+/// where the noise floor is over the threshold they can't pass, and the patch fails while it
+/// stands above the floor. A reference as noisy as the runs raises the floor with them. A
+/// uniform error within the threshold stays within the fail bound under noise.
+fn flip_gate_passes_noise_and_fails_a_wrong_patch() -> Outcome {
+    let truth = smooth();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let t = REFERENCE.flip_p99;
+    let patch = [100, 100, 136, 136];
+    let whole = [0, 0, EXTENT[0], EXTENT[1]];
+    let cases = [
+        (0.005, 0.01, patch, 1.0, GateState::Pass),
+        (0.005, 0.01, patch, 1.4, GateState::Fail),
+        (0.005, 0.1, patch, 1.0, GateState::Underpowered),
+        (0.005, 0.1, patch, 1.4, GateState::Fail),
+        // Under the floor, the patch doesn't move the p99.
+        (0.005, 0.2, patch, 1.2, GateState::Underpowered),
+        (0.1, 0.1, patch, 1.0, GateState::Underpowered),
+        // A uniform 3% reads about 0.045 alone, within the threshold. It composes with the
+        // noise under quadrature, so noise doesn't push it past the fail bound.
+        (0.005, 0.001, whole, 1.03, GateState::Pass),
+        (0.005, 0.02, whole, 1.03, GateState::Underpowered),
+    ];
+    for (reference_sigma, sigma, rect, k, want) in cases {
+        let (r0, r1) = (
+            noisy(&truth, reference_sigma, 3),
+            noisy(&truth, reference_sigma, 4),
+        );
+        let reference = Image::mean(&[&r0, &r1]);
+        let a = scaled(&noisy(&truth, sigma, 5), rect, k);
+        let b = scaled(&noisy(&truth, sigma, 6), rect, k);
+        let truth = Truth {
+            image: &reference,
+            halves: Some([&r0, &r1]),
+        };
+        let g = measure([&a, &b], &truth, &regions).0.flip;
+        let state = g.state(t);
+        if state != want {
+            return Outcome::Failed(format!(
+                "reference noise {reference_sigma}, noise {sigma}, {rect:?} at {k}: {state:?}, \
+                 {g:?} against {t}, not {want:?}"
+            ));
+        }
+    }
+    Outcome::Ok
+}
+
+/// The color gate's CIELAB: D65 at its white is L* 100 with no hue, and Rec.709's red is the
+/// published (53.24, 80.09, 67.20).
+fn cielab_reads_known_colors() -> Outcome {
+    let red = orr_color::rec709_to_rec2020([20.0, 0.0, 0.0]).to_array();
+    let cases = [
+        ([50.0; 3], 50.0, [100.0, 0.0, 0.0]),
+        (red, 20.0, [53.24, 80.09, 67.20]),
+    ];
+    for (rgb, white, want) in cases {
+        let got = cielab(rgb, white);
+        if (0..3).any(|c| (got[c] - want[c]).abs() > 0.01) {
+            return Outcome::Failed(format!("{rgb:?} at white {white}: {got:?}, not {want:?}"));
+        }
+    }
+    Outcome::Ok
+}
+
+/// Verifies card ordering (failures, not assessed, passes), provisional-reference tagging,
+/// flip-book and image strip, predicted mask decoding, shot cards, coverage list, and HTML
+/// escaping.
+fn report_renders_cards_shots_and_coverage() -> Outcome {
+    let mask_cornell = u64::from(path_may::MAY_CACHE) | u64::from(path_may::MAY_LOCAL);
+    let mask_dome = (u64::from(path_may2::MAY2_DOMES)) << 32;
+
+    let pass_scene = SceneReport {
+        path: "materials/color_chart".into(),
+        name: "S04 materials/color_chart".into(),
+        doc: Some("S04: ColorChecker chart read as sRGB and Display P3.".into()),
+        tags: vec!["quick".into(), "color".into()],
+        extent: Some([256, 256]),
+        outcome: Outcome::Ok,
+        oracle: Some(OracleAgreement::SingleOracle {
+            oracle: "Karma".into(),
+            provisional: true,
+            replicas: Some(2),
+            max_region_noise: Some(0.001),
+        }),
+        cook_seconds: Some(0.02),
+        reference: Some(ModeReport {
+            label: "orr reference vs Karma".into(),
+            reference_label: "Karma".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::Pass,
+            provisional: true,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: Some(Measured {
+                flip_mean: 0.005,
+                flip: FlipGate {
+                    error: 0.012,
+                    floor: 0.003,
+                    floor_high: 0.0033,
+                },
+                regions: vec![Gate {
+                    name: "tile 0,0".into(),
+                    error: 0.002,
+                    bias: Some(-0.002),
+                    noise: 0.0005,
+                }],
+                colors: vec![Gate {
+                    name: "dark_skin".into(),
+                    error: 0.25,
+                    bias: None,
+                    noise: 0.05,
+                }],
+            }),
+            settle_frames: Some(9),
+            ms_per_frame: Some(1.1),
+            path_mask: Some(mask_dome),
+            images: Some(ModeImages {
+                reference: Some("images/materials_color_chart/reference-reference.png".into()),
+                orr: Some("images/materials_color_chart/reference-orr.png".into()),
+                diff_16x: Some("images/materials_color_chart/reference-diff16x.png".into()),
+                flip_heatmap: Some("images/materials_color_chart/reference-flip.png".into()),
+            }),
+        }),
+        real_time: None,
+        error: None,
+    };
+
+    let unassessed_scene = SceneReport {
+        path: "lights/dome".into(),
+        name: "S05 lights/dome".into(),
+        doc: None,
+        tags: vec!["quick".into()],
+        extent: Some([256, 256]),
+        outcome: Outcome::Ignored("reference: the playlist lists no reference renders".into()),
+        oracle: Some(OracleAgreement::SingleOracle {
+            oracle: "Karma".into(),
+            provisional: true,
+            replicas: None,
+            max_region_noise: None,
+        }),
+        cook_seconds: Some(0.01),
+        reference: Some(ModeReport {
+            label: "orr reference vs Karma".into(),
+            reference_label: "Karma".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::NotAssessed(
+                "the playlist lists no reference renders <script>alert(1)</script>".into(),
+            ),
+            provisional: true,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: None,
+            settle_frames: Some(9),
+            ms_per_frame: Some(0.6),
+            path_mask: Some(mask_dome),
+            images: None,
+        }),
+        real_time: None,
+        error: None,
+    };
+
+    let provisional_fail = SceneReport {
+        path: "transport/cornell".into(),
+        name: "S07 transport/cornell".into(),
+        doc: Some("S07: Cornell Box with published geometry and ceiling light.".into()),
+        tags: vec!["quick".into(), "transport".into()],
+        extent: Some([256, 256]),
+        outcome: Outcome::Failed("reference: tile 1,5: 0.0375 over 0.01".into()),
+        oracle: Some(OracleAgreement::SingleOracle {
+            oracle: "Karma".into(),
+            provisional: true,
+            replicas: Some(2),
+            max_region_noise: Some(0.002),
+        }),
+        cook_seconds: Some(0.01),
+        reference: Some(ModeReport {
+            label: "orr reference vs Karma".into(),
+            reference_label: "Karma".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::Fail("tile 1,5: 0.0375 over 0.01".into()),
+            provisional: true,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: Some(Measured {
+                flip_mean: 0.03,
+                flip: FlipGate {
+                    error: 0.11,
+                    floor: 0.02,
+                    floor_high: 0.022,
+                },
+                regions: vec![
+                    Gate {
+                        name: "tile 0,0".into(),
+                        error: 0.02,
+                        bias: Some(0.02),
+                        noise: 0.002,
+                    },
+                    Gate {
+                        name: "tile 1,5".into(),
+                        error: 0.0375,
+                        bias: Some(-0.0375),
+                        noise: 0.002,
+                    },
+                ],
+                colors: Vec::new(),
+            }),
+            settle_frames: Some(9),
+            ms_per_frame: Some(1.4),
+            path_mask: Some(mask_cornell),
+            images: Some(ModeImages {
+                reference: Some("images/transport_cornell/reference-reference.png".into()),
+                orr: Some("images/transport_cornell/reference-orr.png".into()),
+                diff_16x: Some("images/transport_cornell/reference-diff16x.png".into()),
+                flip_heatmap: Some("images/transport_cornell/reference-flip.png".into()),
+            }),
+        }),
+        real_time: Some(ModeReport {
+            label: "orr real-time vs orr reference".into(),
+            reference_label: "orr reference".into(),
+            candidate_label: "orr real-time".into(),
+            verdict: Verdict::Pass,
+            provisional: false,
+            thresholds: REAL_TIME,
+            override_reason: None,
+            measured: None,
+            settle_frames: Some(8),
+            ms_per_frame: Some(0.7),
+            path_mask: Some(mask_cornell),
+            images: None,
+        }),
+        error: None,
+    };
+
+    let closed_form_fail = SceneReport {
+        path: "furnace/lobes".into(),
+        name: "S01 furnace/lobes".into(),
+        doc: Some("S01: white furnace across OpenPBR lobes.".into()),
+        tags: vec!["quick".into()],
+        extent: Some([512, 256]),
+        outcome: Outcome::Failed("reference: Film: 0.0192 over 0.01".into()),
+        oracle: Some(OracleAgreement::ClosedForm { radiance: 1.0 }),
+        cook_seconds: Some(0.02),
+        reference: Some(ModeReport {
+            label: "orr reference vs Closed form".into(),
+            reference_label: "Closed form".into(),
+            candidate_label: "orr reference".into(),
+            verdict: Verdict::Fail("Film: 0.0192 over 0.01".into()),
+            provisional: false,
+            thresholds: REFERENCE,
+            override_reason: None,
+            measured: Some(Measured {
+                flip_mean: 0.01,
+                flip: FlipGate {
+                    error: 0.02,
+                    floor: 0.001,
+                    floor_high: 0.0011,
+                },
+                regions: vec![Gate {
+                    name: "Film".into(),
+                    error: 0.0192,
+                    bias: Some(-0.0192),
+                    noise: 0.0003,
+                }],
+                colors: Vec::new(),
+            }),
+            settle_frames: Some(9),
+            ms_per_frame: Some(2.3),
+            path_mask: Some(mask_dome),
+            images: None,
+        }),
+        real_time: None,
+        error: None,
+    };
+
+    let pass_shot = ShotReport {
+        id: "D09".into(),
+        name: "cut_and_reset".into(),
+        event: "camera cut".into(),
+        outcome: Outcome::Ok,
+        control_arm: "DLSS RR (history reset)".into(),
+        preset: Some("Preset D".into()),
+        step_response: StepResponse {
+            event_frame: 16,
+            lag_median: Some(1),
+            lag_p90: Some(2),
+            overshoot: Some(0.01),
+            ghosting: Some(0.0),
+            samples: vec![
+                StepSample {
+                    frame: 15,
+                    shipping: 0.2,
+                    control: 0.2,
+                    reference: 0.2,
+                },
+                StepSample {
+                    frame: 16,
+                    shipping: 0.8,
+                    control: 0.8,
+                    reference: 0.8,
+                },
+            ],
+        },
+        ratios: vec![ShotRatio {
+            name: "flicker".into(),
+            phase: "settled".into(),
+            to_control: Some(0.65),
+            to_reference: Some(1.02),
+            threshold: Some(0.9),
+            passed: true,
+        }],
+    };
+
+    let fail_shot = ShotReport {
+        id: "D02".into(),
+        name: "light_step".into(),
+        event: "light on at frame 16".into(),
+        outcome: Outcome::Failed("step lag p90 24 over 12".into()),
+        control_arm: "DLSS RR (history reset)".into(),
+        preset: Some("Preset D".into()),
+        step_response: StepResponse {
+            event_frame: 16,
+            lag_median: Some(14),
+            lag_p90: Some(24),
+            overshoot: Some(0.08),
+            ghosting: Some(0.12),
+            samples: vec![
+                StepSample {
+                    frame: 15,
+                    shipping: 0.1,
+                    control: 0.1,
+                    reference: 0.1,
+                },
+                StepSample {
+                    frame: 16,
+                    shipping: 0.3,
+                    control: 0.9,
+                    reference: 1.0,
+                },
+                StepSample {
+                    frame: 24,
+                    shipping: 0.95,
+                    control: 0.99,
+                    reference: 1.0,
+                },
+            ],
+        },
+        ratios: vec![ShotRatio {
+            name: "error".into(),
+            phase: "just after".into(),
+            to_control: Some(1.85),
+            to_reference: Some(1.42),
+            threshold: Some(1.2),
+            passed: false,
+        }],
+    };
+
+    // Intentionally supply scenes and shots out of order to verify sorting.
+    let report = RunReport {
+        rev: "abc1234".into(),
+        playlist: "quick".into(),
+        local: true,
+        frames: 64,
+        warmup: 64,
+        specialize: false,
+        device_seconds: Some(1.5),
+        startup_seconds: Some(0.5),
+        mask_union: Some(Outcome::Ok),
+        scenes: vec![
+            pass_scene,
+            unassessed_scene,
+            provisional_fail,
+            closed_form_fail,
+        ],
+        shots: vec![pass_shot, fail_shot],
+        coverage: coverage::table(),
+        mask_bits: masks::BITS.to_vec(),
+    };
+
+    let html = render_html(&report);
+
+    let find = |needle: &str| -> Result<usize, String> {
+        html.find(needle)
+            .ok_or_else(|| format!("report HTML is missing {needle:?}"))
+    };
+    let check = || -> Result<(), String> {
+        // 1. Ordering: failures (S01, S07 by name) before not assessed (S05) before pass (S04).
+        let pos_s01 = find("id=\"scene-furnace_lobes\"")?;
+        let pos_s07 = find("id=\"scene-transport_cornell\"")?;
+        let pos_s05 = find("id=\"scene-lights_dome\"")?;
+        let pos_s04 = find("id=\"scene-materials_color_chart\"")?;
+        if !(pos_s01 < pos_s07 && pos_s07 < pos_s05 && pos_s05 < pos_s04) {
+            return Err(format!(
+                "wrong scene order: S01={pos_s01}, S07={pos_s07}, S05={pos_s05}, S04={pos_s04}"
+            ));
+        }
+
+        // 2. Provisional tag on S07 (Karma fail) and NOT on S01 (closed-form Furnace fail).
+        let s01_card = &html[pos_s01..pos_s07];
+        let s07_card = &html[pos_s07..pos_s05];
+        if s01_card.contains("check the reference first") {
+            return Err("closed-form failure S01 was tagged provisional".into());
+        }
+        if !s07_card.contains("check the reference first") {
+            return Err("provisional failure S07 is missing 'check the reference first'".into());
+        }
+
+        // 3. Flip-book, explicit labels, tile overlay, concise summary and 4-up images on S07.
+        for needle in [
+            "S07: Cornell Box with published geometry and ceiling light.",
+            "class=\"flipbook\"",
+            "class=\"fb-overlay\"",
+            "data-tile=\"1,5\"",
+            ">orr reference</button>",
+            ">Karma</button>",
+            "2&#x2f;2 tiles failed; worst tile 1,5: -3.75%",
+            "reference-reference.png",
+            "reference-orr.png",
+            "reference-diff16x.png",
+            "reference-flip.png",
+            "MAY_CACHE",
+            "MAY_LOCAL",
+        ] {
+            if !s07_card.contains(needle) {
+                return Err(format!("S07 card is missing {needle:?}"));
+            }
+        }
+
+        // 4. HTML escaping prevents raw <script> injection.
+        if html.contains("<script>alert(1)</script>") {
+            return Err("unescaped <script> appeared in report HTML".into());
+        }
+        if !html.contains("&lt;script&gt;alert(1)&lt;&#x2f;script&gt;") {
+            return Err("escaped error reason is missing from report HTML".into());
+        }
+
+        // 5. Shot cards ordered fail (D02) before pass (D09), with SVG and ratios.
+        let pos_d02 = find("id=\"shot-D02\"")?;
+        let pos_d09 = find("id=\"shot-D09\"")?;
+        if pos_d02 >= pos_d09 {
+            return Err(format!("wrong shot order: D02={pos_d02}, D09={pos_d09}"));
+        }
+        let shots_html = &html[pos_d02..];
+        for needle in [
+            "<svg ",
+            "1.850×",
+            "1.420×",
+            "Preset D",
+            "DLSS RR (history reset)",
+        ] {
+            if !shots_html.contains(needle) {
+                return Err(format!("shots section is missing {needle:?}"));
+            }
+        }
+
+        // 6. Every coverage field and every mask gate bit appears in the coverage section.
+        let cov_start = find("id=\"coverage\"")?;
+        let cov_html = &html[cov_start..];
+        for (entry, _) in coverage::table() {
+            let field = entry.rsplit_once('.').map_or(entry.as_str(), |(_, f)| f);
+            let needle = format!("<code>{field}</code>");
+            if !cov_html.contains(&needle) {
+                return Err(format!("coverage section is missing field {entry}"));
+            }
+        }
+        for bit in masks::BITS {
+            let needle = format!("<code>{}</code>", bit.name);
+            if !cov_html.contains(&needle) {
+                return Err(format!("coverage section is missing gate bit {}", bit.name));
+            }
+        }
+        Ok(())
+    };
+    match check() {
+        Ok(()) => Outcome::Ok,
+        Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Verifies `write_mode_images` writes valid RGB8 PNGs, maps identical images to a black 16x
+/// diff, amplifies a 2% luminance drop clearly, and handles NaN pixels without panicking.
+fn report_images_encode_and_amplify_differences() -> Outcome {
+    let dir = std::env::temp_dir().join(format!("orr-report-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let read_rgb8 = |rel: &str| -> Result<([u32; 2], Vec<u8>), String> {
+        let path = dir.join(rel);
+        let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let decoder = png::Decoder::new(BufReader::new(file));
+        let mut reader = decoder
+            .read_info()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if reader.info().srgb.is_none() {
+            return Err(format!("{}: missing sRGB chunk", path.display()));
+        }
+        let mut buf = vec![0u8; reader.output_buffer_size().ok_or("no output size")?];
+        let info = reader
+            .next_frame(&mut buf)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        buf.truncate(info.buffer_size());
+        Ok(([info.width, info.height], buf))
+    };
+
+    let run = || -> Result<(), String> {
+        let size = [4, 2];
+        let reference = Image::constant(size, [1.0, 1.0, 1.0]);
+        let identical = Image::constant(size, [1.0, 1.0, 1.0]);
+        let heatmap = vec![42u8; 4 * 2 * 3];
+        let imgs = write_mode_images(
+            &dir,
+            "furnace/lobes",
+            "identical",
+            &reference,
+            &identical,
+            Some(&heatmap),
+        )?;
+        let (diff_size, diff_pixels) =
+            read_rgb8(imgs.diff_16x.as_deref().ok_or("missing diff_16x")?)?;
+        if diff_size != size {
+            return Err(format!("diff size {diff_size:?} != {size:?}"));
+        }
+        if !diff_pixels.iter().all(|&b| b == 0) {
+            return Err(format!("identical diff wasn't black: {diff_pixels:?}"));
+        }
+        let (_, flip_pixels) = read_rgb8(imgs.flip_heatmap.as_deref().ok_or("missing flip")?)?;
+        if flip_pixels != heatmap {
+            return Err("flip heatmap PNG didn't round-trip".into());
+        }
+
+        // 2% darker candidate plus one NaN pixel and one super-bright finite pixel (1e20 -> white).
+        let mut darker = Image::constant(size, [0.98, 0.98, 0.98]);
+        darker.rgb[0] = [f32::NAN, 1.0, 1.0];
+        darker.rgb[2] = [1.0e20, 1.0e20, 1.0e20];
+        let imgs2 = write_mode_images(&dir, "furnace/lobes", "darker", &reference, &darker, None)?;
+        let (_, orr_pixels) = read_rgb8(imgs2.orr.as_deref().ok_or("missing orr")?)?;
+        if orr_pixels[0..3] != [255, 0, 255] {
+            return Err(format!(
+                "NaN pixel wasn't marked magenta: {:?}",
+                &orr_pixels[0..3]
+            ));
+        }
+        if orr_pixels[6..9] != [255, 255, 255] {
+            return Err(format!(
+                "super-bright 1e20 pixel wasn't white (overflowed ACES?): {:?}",
+                &orr_pixels[6..9]
+            ));
+        }
+        let (_, diff2) = read_rgb8(imgs2.diff_16x.as_deref().ok_or("missing diff2")?)?;
+        // Pixel 1 (0.98 vs 1.0) should show a clear amplified difference (> 50/255 in sRGB).
+        if diff2[3] < 50 || diff2[4] < 50 || diff2[5] < 50 {
+            return Err(format!(
+                "2% difference wasn't amplified enough: {:?}",
+                &diff2[3..6]
+            ));
+        }
+
+        // All-black image encodes cleanly to black with no gain overflow.
+        let black = Image::constant(size, [0.0, 0.0, 0.0]);
+        let imgs3 = write_mode_images(&dir, "furnace/lobes", "black", &black, &black, None)?;
+        let (_, black_pixels) = read_rgb8(imgs3.orr.as_deref().ok_or("missing black orr")?)?;
+        if !black_pixels.iter().all(|&b| b == 0) {
+            return Err(format!("black image wasn't black: {black_pixels:?}"));
+        }
+        Ok(())
+    };
+    let result = run();
+    let _ = std::fs::remove_dir_all(&dir);
+    match result {
+        Ok(()) => Outcome::Ok,
+        Err(e) => Outcome::Failed(e),
+    }
+}

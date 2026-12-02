@@ -1,6 +1,6 @@
 //! Selectors `objc2-metal-fx` does not bind: the camera matrices, which take `simd_float4x4`,
-//! a type objc2 has no encoding for, and the frame interpolator's matrices, which macOS 27
-//! adds.
+//! a type objc2 has no encoding for, and the frame interpolator's matrices and distortion
+//! field, which are newer than its bindings.
 
 use std::arch::aarch64::float32x4_t;
 
@@ -55,23 +55,16 @@ pub fn set_scaler_matrices(
     }
 }
 
-/// Whether the OS's frame interpolators take camera matrices (macOS 27).
-pub fn interpolator_has_matrices(
-    interpolator: &ProtocolObject<dyn MTLFXFrameInterpolatorBase>,
-) -> bool {
-    interpolator.respondsToSelector(sel!(setWorldToViewMatrix:))
-}
-
-/// Sets the matrices an interpolator derives camera motion from. Needs
-/// [`interpolator_has_matrices`].
+/// Sets the matrices an interpolator derives camera motion from. Panics on an OS before 27,
+/// whose interpolators take none.
 pub fn set_interpolator_matrices(
     interpolator: &ProtocolObject<dyn MTLFXFrameInterpolatorBase>,
     world_to_view: Float4x4,
     view_to_clip: Float4x4,
 ) {
     assert!(
-        interpolator_has_matrices(interpolator),
-        "frame interpolator matrices need macOS 27"
+        interpolator.respondsToSelector(sel!(setWorldToViewMatrix:)),
+        "frame interpolator matrices need OS release 27"
     );
     // SAFETY: the interpolator implements both selectors (checked), which take one
     // `simd_float4x4`.
@@ -81,17 +74,12 @@ pub fn set_interpolator_matrices(
     }
 }
 
-/// Whether the OS's frame interpolators take a distortion field (macOS 27).
-pub fn interpolators_take_distortion(desc: &MTLFXFrameInterpolatorDescriptor) -> bool {
-    desc.respondsToSelector(sel!(setDistortionTextureEnabled:))
-}
-
-/// Makes interpolators from `desc` take a distortion field. Needs
-/// [`interpolators_take_distortion`].
+/// Makes interpolators from `desc` take a distortion field. Panics on an OS before 27, whose
+/// interpolators take none.
 pub fn enable_interpolator_distortion(desc: &MTLFXFrameInterpolatorDescriptor) {
     assert!(
-        interpolators_take_distortion(desc),
-        "a frame interpolator's distortion field needs macOS 27"
+        desc.respondsToSelector(sel!(setDistortionTextureEnabled:)),
+        "a frame interpolator's distortion field needs OS release 27"
     );
     // SAFETY: the descriptor implements the selector (checked), which takes a `BOOL`.
     unsafe {

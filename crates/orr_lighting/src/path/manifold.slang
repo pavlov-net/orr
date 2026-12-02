@@ -223,14 +223,6 @@ void store_differentials(uint4* at, float3 pu, float3 pv, float3 du, float3 dv)
     store_coherent(at + WALK_DIFF + 2, uint4(asuint(du.z), asuint(dv)));
 }
 
-// How the microfacet normal `m` of slope `alpha` x `slope` about unit normal `n` turns as the
-// normal moves by `dn` and the alpha by `da`.
-float3 facet_change(float3 n, float3 m, float alpha, float2 slope, float3 dn, float da)
-{
-    float h = 1e-3 / max(max(length(dn), abs(da) * length(slope)), 1e-3);
-    return (facet(normalize(n + dn * h), (alpha + da * h) * slope) - m) / h;
-}
-
 // Where the chain from `from` that crosses the surface of face step `c` alone to `target`, a point
 // where `point`, else a direction, on the surface's model about the step's hit (`SurfaceChange`)
 // meets the hit's plane, of basis `tx`, `bx` (`orthonormal_basis` of its normal): Newton on the
@@ -275,9 +267,10 @@ bool model_aim(ManifoldStep c, float3 tx, float3 bx, float3 from, float3 x, floa
         float3 nu = (c.gradient_t.xyz - n * dot(n, c.gradient_t.xyz)) / ln;
         float3 nv = (c.gradient_b.xyz - n * dot(n, c.gradient_b.xyz)) / ln;
         float alpha = mirror ? 0.0 : alpha0 + c.gradient_t.w * uv.x + c.gradient_b.w * uv.y;
-        float3 mf = facet(n, alpha * slope);
-        float3 mu = facet_change(n, mf, alpha, slope, nu, mirror ? 0.0 : c.gradient_t.w);
-        float3 mv = facet_change(n, mf, alpha, slope, nv, mirror ? 0.0 : c.gradient_b.w);
+        float2 tilt = alpha * slope;
+        float3 mf = facet(n, tilt);
+        float3 mu = facet_change(n, tilt, nu, mirror ? float2(0.0) : c.gradient_t.w * slope);
+        float3 mv = facet_change(n, tilt, nv, mirror ? float2(0.0) : c.gradient_b.w * slope);
         if (i == 0)
             orthonormal_basis(mf, tl, bl);
         // A refraction leaves the microfacet on the side away from the one it arrived on.
@@ -421,7 +414,8 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
             av = c.gradient_t.w * dot(pv, tx) + c.gradient_b.w * dot(pv, bx);
         }
         float2 slope = halves(lane(slopes, crossed));
-        float3 mf = facet(n, alpha * slope);
+        float2 tilt = alpha * slope;
+        float3 mf = facet(n, tilt);
         // Refraction from IOR n1 into n2 at eta = n1 / n2, which the BSDF's eta inverts.
         float eta = 1.0 / base.eta_refraction;
         if (pass == 0)
@@ -485,8 +479,8 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
             store_coherent(at + WALK_MODEL, uint4(0));
         float side = dot(dir, mf) < 0.0 ? 1.0 : -1.0;
         float3 mo = mf * side;
-        float3 mu = facet_change(n, mf, alpha, slope, nu, au) * side;
-        float3 mv = facet_change(n, mf, alpha, slope, nv, av) * side;
+        float3 mu = facet_change(n, tilt, nu, au * slope) * side;
+        float3 mv = facet_change(n, tilt, nv, av * slope) * side;
         float ci = -dot(dir, mo);
         float k2 = 1.0 - eta * eta * (1.0 - ci * ci);
         if (!(k2 > 0.0))
@@ -559,7 +553,9 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
         store_coherent(at + WALK_POINT, uint4(asuint(x), crossed == 0 ? asuint(length(x - point)) : walk_point.w));
         store_coherent(at + WALK_DIR, uint4(asuint(bent), 0));
         store_differentials(at, pu, pv, du, dv);
-        c.answer = uint4(answer, asuint(ray_origin(x, x, ng, bent, ORIGIN_DEFAULT, c.geometric.w, 0.0)));
+        // `x` rounds at the leg's length as well as at the hit's coordinates.
+        SurfaceOrigin o = { c.geometric.w, c.origin_plane, max(c.normal.w, abs(s)) };
+        c.answer = uint4(answer, asuint(ray_origin(x, ng, bent, o)));
         return;
     }
 }

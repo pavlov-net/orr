@@ -3,7 +3,8 @@
 //!
 //! Kernels reach everything as `abi.slang` lays it out for Metal: argument-table buffer 0 holds
 //! the root's address, buffer 1 the address of the texture view pool's base resource ID and
-//! buffer 2 the address of the sampler resource IDs. Memory is reached by address
+//! buffer 2 the address of the sampler resource IDs; a ray tracing launch adds its launch block
+//! at 3 and the root again at 4 (`ray.rs`). Memory is reached by address
 //! (`MTLBuffer::gpuAddress`): each allocation is a buffer placed in a heap that orr_memory
 //! sub-allocates, every heap sits in one residency set, and each queue's timeline is an
 //! `MTLSharedEvent`.
@@ -26,6 +27,7 @@ mod memory;
 mod mesh;
 mod pipeline;
 mod queue;
+mod ray;
 mod sparse;
 mod swapchain;
 mod texture;
@@ -37,7 +39,11 @@ use std::sync::Mutex;
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLBuffer, MTLSharedEvent};
+use objc2_metal::{
+    MTLBuffer, MTLCompileOptions, MTLDevice, MTLLanguageVersion, MTLLibrary,
+    MTLMathFloatingPointFunctions, MTLMathMode, MTLResidencySet, MTLResource, MTLResourceOptions,
+    MTLSharedEvent,
+};
 
 pub use accel::{ClassicAs, Micromap};
 pub use command::CommandList;
@@ -47,10 +53,11 @@ pub use memory::{Allocation, DeviceArenas, HostArenas};
 pub use mesh::{MeshPipeline, VertexPipeline};
 pub use pipeline::{ComputePipeline, ShaderStage};
 pub use queue::{HostTimeline, Queue};
+pub use ray::RayPipeline;
 pub use sparse::{SparseAllocation, SparseBinds};
 pub use swapchain::{LowLatency, Swapchain, SwapchainFrame, WindowExtent};
 pub use texture::Texture;
-pub use unsupported::{Diagnostics, ExecutionSet, ImportedMemory, RayPipeline};
+pub use unsupported::{Diagnostics, ExecutionSet, ImportedMemory};
 
 /// The most queues a device has, one per [`QueueKind`].
 const MAX_TIMELINES: usize = 5;
@@ -82,6 +89,57 @@ impl<T: Message> Clone for Obj<T> {
 }
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
+
+/// The library of the MSL `source`, compiled as the shader build compiles its kernels: MSL 4.1,
+/// safe math with the default FP32 functions, and no contractions. Without options Metal takes
+/// the OS's newest language version and fast math.
+fn source_library(
+    device: &ProtocolObject<dyn MTLDevice>,
+    source: &str,
+) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, crate::Error> {
+    let options = MTLCompileOptions::new();
+    options.setLanguageVersion(MTLLanguageVersion((4 << 16) + 1));
+    options.setMathMode(MTLMathMode::Safe);
+    options.setMathFloatingPointFunctions(MTLMathFloatingPointFunctions::Fast);
+    let source = format!("#pragma METAL fp contract(off)\n{source}");
+    device
+        .newLibraryWithSource_options_error(
+            &objc2_foundation::NSString::from_str(&source),
+            Some(&options),
+        )
+        .map_err(|e| device::metal_error("newLibraryWithSource", &e))
+}
+
+/// A word that kernels write and the CPU reads: zeroed shared storage outside hazard tracking.
+struct GpuWord(Obj<Buffer>);
+
+impl GpuWord {
+    fn new(device: &ProtocolObject<dyn MTLDevice>, label: &str) -> Option<GpuWord> {
+        let options =
+            MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeUntracked;
+        let word = device.newBufferWithLength_options(4, options)?;
+        word.setLabel(Some(&objc2_foundation::NSString::from_str(label)));
+        // SAFETY: shared storage is mapped; nothing else uses it yet.
+        unsafe { word.contents().cast::<u32>().as_ptr().write(0) };
+        Some(GpuWord(Obj(word)))
+    }
+
+    fn address(&self) -> u64 {
+        self.0.gpuAddress()
+    }
+
+    /// What completed work wrote.
+    fn read(&self) -> u32 {
+        // SAFETY: the word stays mapped while the buffer lives.
+        unsafe { self.0.contents().cast::<u32>().as_ptr().read_volatile() }
+    }
+
+    fn make_resident(&self, shared: &device::Shared) {
+        let mut r = lock(&shared.residency);
+        r.set.addAllocation(ProtocolObject::from_ref(&*self.0));
+        r.dirty = true;
+    }
+}
 
 /// One queue's timeline: values up to `submitted` have been submitted, those up to `issued`
 /// have had their signals handed to Metal, and the event reaches each as its work completes.

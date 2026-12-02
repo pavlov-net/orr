@@ -229,14 +229,18 @@ public float quantize_half(float v, float u)
     return asfloat(sign | ((a + uint(u * 8192.0)) & ~0x1FFFu));
 }
 
-public float3 quantize_half(float3 v, float u)
+public vector<float, N> quantize_half<let N : int>(vector<float, N> v, vector<float, N> u)
 {
-    return float3(quantize_half(v.x, u), quantize_half(v.y, u), quantize_half(v.z, u));
+    vector<float, N> rounded;
+    [ForceUnroll]
+    for (int i = 0; i < N; ++i)
+        rounded[i] = quantize_half(v[i], u[i]);
+    return rounded;
 }
 
-public float4 quantize_half(float4 v, float4 u)
+public vector<float, N> quantize_half<let N : int>(vector<float, N> v, float u)
 {
-    return float4(quantize_half(v.x, u.x), quantize_half(v.y, u.y), quantize_half(v.z, u.z), quantize_half(v.w, u.w));
+    return quantize_half(v, vector<float, N>(u));
 }
 
 // Two halves (`pack_half`), x in the low 16 bits.

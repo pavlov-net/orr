@@ -1537,6 +1537,7 @@ impl<'m, 's> Run<'m, 's> {
             } else {
                 let mut w = ArchiveWriter::create(self.manifest.archives[a].output.clone())?;
                 w.set_zstd_level(self.shared.zstd_level);
+                w.set_filter_simd(crate::simd::level());
                 Some(w)
             });
         }
@@ -3686,6 +3687,7 @@ fn cook_unit(
     let mut w = ArchiveWriter::create(path.clone().map_or(Target::Memory, Target::File))?;
     w.set_zstd_level(shared.zstd_level);
     w.set_gdeflate(gdeflate);
+    w.set_filter_simd(crate::simd::level());
     match work {
         Work::Blobs { schema, blobs } => {
             let blobs: Vec<BlobIn> = blobs

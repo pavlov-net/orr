@@ -8,6 +8,7 @@
 
 mod compiles;
 mod load;
+mod regen;
 mod test;
 #[cfg(windows)]
 mod windows_bindings;
@@ -19,8 +20,9 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("test") => test::run(args.collect()),
+        Some("regen") => regen::run(args.collect()),
         _ => {
-            eprintln!("usage: cargo run -p xtask -- test [--help]");
+            eprintln!("usage: cargo run -p xtask -- test|regen [--help]");
             ExitCode::from(2)
         }
     }

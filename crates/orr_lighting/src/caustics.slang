@@ -48,6 +48,25 @@ public static const uint CAUSTICS_MAP = 1;
 // Resolved irradiance is stored as rgb9e5 of E x 2^-12: 2.4e-4 to 2.7e8 lux.
 public static const float CAUSTIC_STORE_SCALE = 1.0 / 4096.0;
 
+// A grid cell's luminance delta is a running mean, at this rate, of each frame's change of
+// luminance over the resolved luminance, clamped to [-1, `CAUSTIC_CHANGE_MAX`]; a cell whose
+// delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps `CACHE_RESPONSIVE_SAMPLES` of history.
+public static const float CAUSTIC_DELTA_RATE = 0.25;
+public static const float CAUSTIC_RESPONSIVE_DELTA = 0.3;
+public static const float CAUSTIC_CHANGE_MAX = 64.0;
+
+// Frames of history in a grid cell's resolved word.
+public uint caustic_history(uint2 r)
+{
+    return (r.y >> 8) & 0xFF;
+}
+
+// The luminance delta of a grid cell's resolved word.
+public float caustic_delta(uint2 r)
+{
+    return unpack_half(r.y >> 16);
+}
+
 // A mean photon's flux in fixed-point quanta: the resolve sets the next frame's quantum from
 // this frame's deposits.
 public static const float CAUSTIC_QUANTA = 65536.0;
@@ -383,7 +402,7 @@ float3 grid_cell(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 t, flo
         return float3(0.0);
     g.reads[slot] = g.frame + 1;
     uint2 r = g.resolved[slot];
-    if (cache_history(r) == 0)
+    if (caustic_history(r) == 0)
         return float3(0.0);
     photons = g.photons[slot];
     return unpack_rgb9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);

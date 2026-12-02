@@ -1,10 +1,13 @@
 //! Classic BLAS and TLAS over caller memory, and opacity micromaps, which Metal lacks.
 //!
-//! A classic acceleration structure lives in a DeviceLocal block's placement heap, and its
-//! address is its resource ID tagged in bit 63 ([`CLASSIC_TAG`]); a cluster BLAS or PTLAS
-//! address is memory whose header holds the ID (`cluster.rs`). `abi.slang`'s `Tlas.get()`
-//! and the instance conversion below take either. TLAS builds first rewrite the instance
-//! records, laid out as the Vulkan backend's, into Metal's indirect instance descriptors.
+//! A classic acceleration structure lives in a DeviceLocal block's placement heap, and a
+//! BLAS's address is its resource ID tagged in bit 63 ([`CLASSIC_TAG`]); a TLAS's, as a cluster
+//! BLAS's or a PTLAS's, is memory whose header holds the ID (`cluster.rs`). `abi.slang`'s
+//! `Tlas.get()` and the instance conversion below take either. TLAS builds first rewrite the
+//! instance records, laid out as the Vulkan backend's, into Metal's indirect instance
+//! descriptors, which the TLAS keeps for ray tracing pipelines: its header holds their address
+//! and stride at bytes 48 and 56 (`orr_shaders.pipeline`'s compute form reads an instance's
+//! transform and hit group contribution from them).
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -23,17 +26,15 @@ use objc2_metal::{
     MTLAttributeFormat, MTLComputePipelineState, MTLDevice, MTLHeap, MTLIndexType, MTLResource,
 };
 
+use super::cluster::{self, HEADER, INSTANCE_BYTES, Kind};
 use super::command::CommandList;
-use super::device::{Device, Shared, metal_error};
+use super::device::{Device, Shared};
 use super::memory::{Allocation, malloc};
 use super::{Obj, lock, not_implemented};
 use crate::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, Error, GpuAddress,
     GpuPtr, Hazards, MemoryKind, MicromapDesc, RtasFlags, RtasSizes, Stages, Tlas,
 };
-
-/// Bytes of Metal's `MTLIndirectAccelerationStructureInstanceDescriptor`.
-const METAL_INSTANCE_BYTES: u64 = 72;
 
 /// Rewrites [`ClassicInstance`] records into Metal's indirect instance descriptors. The flag
 /// bits mean the same in both: culling off, counter-clockwise front, opaque, non-opaque.
@@ -59,7 +60,8 @@ kernel void convert(constant Args& a [[buffer(0)]], uint i [[thread_position_in_
     o.m[3] = packed_float3(v.t[3], v.t[7], v.t[11]);
     o.options = (v.sbt_flags >> 24) & 0xf;
     o.mask = v.blas == 0 ? 0 : v.custom_mask >> 24;
-    o.ift_offset = 0;
+    // Past the hit table's prefix (orr_shaders::abi::METAL_HIT_PREFIX).
+    o.ift_offset = (v.sbt_flags & 0xffffff) + ORR_HIT_PREFIX;
     bool cluster;
     o.as_id = resolve(v.blas, cluster);
     o.user_id = (v.custom_mask & 0xffffff) | (cluster ? 1u << 31 : 0u) | ((o.options & 8u) != 0 ? 1u << 30 : 0u);
@@ -112,8 +114,16 @@ pub struct ClassicAs {
     raw: Obj<ProtocolObject<dyn MTLAccelerationStructure>>,
     /// The resource ID.
     id: u64,
-    kind: ClassicKind,
+    /// A TLAS's own memory.
+    tlas: Option<TlasMemory>,
     shared: Arc<Shared>,
+}
+
+/// A classic TLAS's header, which [`ClassicAs::tlas`] names, and its instance descriptors as
+/// the last build wrote them.
+struct TlasMemory {
+    header: Allocation<u8>,
+    instances: Mutex<Option<Allocation<u8>>>,
 }
 
 /// Bit 63 of a classic acceleration structure's address, which is its resource ID: no
@@ -121,15 +131,15 @@ pub struct ClassicAs {
 pub(super) const CLASSIC_TAG: u64 = 1 << 63;
 
 impl ClassicAs {
-    /// The address instances and traces name it by: its resource ID, tagged.
+    /// The address instances name it by: its resource ID, tagged.
     pub fn address(&self) -> GpuAddress {
         GpuAddress(self.id | CLASSIC_TAG)
     }
 
-    /// The TLAS kernels trace.
+    /// The TLAS kernels trace: the address of its header.
     pub fn tlas(&self) -> Tlas {
-        assert_eq!(self.kind, ClassicKind::Tlas, "tlas() of a BLAS");
-        Tlas(self.id | CLASSIC_TAG)
+        let t = self.tlas.as_ref().expect("tlas() of a BLAS");
+        Tlas(t.header.gpu().address().0)
     }
 }
 
@@ -220,12 +230,27 @@ impl Device {
             ClassicKind::Blas => "classic blas",
             ClassicKind::Tlas => "classic tlas",
         })));
-        self.shared.structure_ids.note(&raw);
         let id = super::heap::id_bits(raw.gpuResourceID());
+        let tlas = match kind {
+            ClassicKind::Tlas => {
+                let header = malloc::<u8>(
+                    &self.shared,
+                    MemoryKind::DeviceLocal,
+                    HEADER,
+                    "tlas header",
+                    false,
+                )?;
+                Some(TlasMemory {
+                    header,
+                    instances: Mutex::new(None),
+                })
+            }
+            ClassicKind::Blas => None,
+        };
         Ok(ClassicAs {
             raw: Obj(raw),
             id,
-            kind,
+            tlas,
             shared: Arc::clone(&self.shared),
         })
     }
@@ -251,7 +276,7 @@ impl CommandList<'_> {
     pub fn build_classic(&mut self, b: &ClassicBuild<'_>) {
         let instances = match b.desc.geometry {
             ClassicGeometry::Instances { records, capacity } => {
-                Some(self.convert_instances(records, capacity))
+                Some(self.convert_instances(b.dst, records, capacity))
             }
             _ => None,
         };
@@ -267,19 +292,21 @@ impl CommandList<'_> {
             _ => None,
         };
         let desc = descriptor(b.desc, instances, data);
-        let e = self.compute();
-        // SAFETY: the inputs, destination and scratch are live device memory, as on every
-        // backend.
-        unsafe {
-            e.buildAccelerationStructure_descriptor_scratchBuffer(
-                &b.dst.raw,
-                &desc,
-                MTL4BufferRange {
-                    bufferAddress: b.scratch.0,
-                    length: u64::MAX,
-                },
-            );
-        }
+        let (dst, scratch) = (b.dst.raw.clone(), b.scratch.0);
+        self.compute(move |e, _| {
+            // SAFETY: the inputs, destination and scratch are live device memory, as on every
+            // backend.
+            unsafe {
+                e.buildAccelerationStructure_descriptor_scratchBuffer(
+                    &dst,
+                    &desc,
+                    MTL4BufferRange {
+                        bufferAddress: scratch,
+                        length: u64::MAX,
+                    },
+                );
+            }
+        });
         self.keep.push(Box::new(b.dst.raw.clone()));
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
@@ -319,19 +346,42 @@ impl CommandList<'_> {
         address
     }
 
-    /// Rewrites `capacity` instance records at `records` into Metal's descriptors, in
-    /// memory the list keeps; returns their address.
-    fn convert_instances(&mut self, records: GpuAddress, capacity: u32) -> u64 {
+    /// Rewrites `capacity` instance records at `records` into Metal's descriptors in memory
+    /// the TLAS `tlas` keeps, and writes its header; returns their address.
+    fn convert_instances(&mut self, tlas: &ClassicAs, records: GpuAddress, capacity: u32) -> u64 {
         let shared = Arc::clone(&self.queue.shared);
-        let dst = malloc::<u8>(
-            &shared,
-            MemoryKind::DeviceLocal,
-            METAL_INSTANCE_BYTES * u64::from(capacity.max(1)),
-            "metal instances",
-            false,
-        )
-        .expect("instance descriptors");
-        let address = dst.gpu().address().0;
+        let TlasMemory { header, instances } =
+            tlas.tlas.as_ref().expect("an instance build of a TLAS");
+        let bytes = INSTANCE_BYTES * u64::from(capacity.max(1));
+        let address = {
+            let mut kept = lock(instances);
+            // A larger build replaces the memory; what traced the old descriptors keeps them
+            // until it completes.
+            if kept.as_ref().is_none_or(|d| d.size() < bytes) {
+                let d = malloc::<u8>(
+                    &shared,
+                    MemoryKind::DeviceLocal,
+                    bytes,
+                    "metal instances",
+                    false,
+                )
+                .expect("instance descriptors");
+                *kept = Some(d);
+            }
+            kept.as_ref().unwrap().gpu().address().0
+        };
+        // `cluster.rs`'s header words, then at byte 48 the address of the instance descriptors
+        // and at 56 their stride.
+        let mut words = cluster::header(Kind::Tlas, HEADER, tlas.id, &[]);
+        words[12] = address as u32;
+        words[13] = (address >> 32) as u32;
+        words[14] = INSTANCE_BYTES as u32;
+        let src = self.inline_bytes(bytemuck::cast_slice(&words));
+        self.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+        // SAFETY: the header is the TLAS's own; the words are in the list's inline memory.
+        unsafe {
+            self.copy(header.gpu(), GpuPtr::from_address(GpuAddress(src)), HEADER);
+        }
         let state = shared
             .instance_convert()
             .expect("the instance conversion kernel");
@@ -349,24 +399,25 @@ impl CommandList<'_> {
             [64, 1, 1],
         );
         self.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
-        self.keep.push(Box::new(dst));
         address
     }
 
     /// Writes the bytes `a` compacts into to `dst`, once its build has completed on the GPU.
     pub fn classic_compacted_size(&mut self, a: &ClassicAs, dst: GpuPtr<u64>) {
         self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
-        let e = self.compute();
-        // SAFETY: the structure is live and `dst` is eight bytes of the caller's memory.
-        unsafe {
-            e.writeCompactedAccelerationStructureSize_toBuffer(
-                &a.raw,
-                MTL4BufferRange {
-                    bufferAddress: dst.address().0,
-                    length: 8,
-                },
-            );
-        }
+        let (raw, dst) = (a.raw.clone(), dst.address().0);
+        self.compute(move |e, _| {
+            // SAFETY: the structure is live and `dst` is eight bytes of the caller's memory.
+            unsafe {
+                e.writeCompactedAccelerationStructureSize_toBuffer(
+                    &raw,
+                    MTL4BufferRange {
+                        bufferAddress: dst,
+                        length: 8,
+                    },
+                );
+            }
+        });
         self.keep.push(Box::new(a.raw.clone()));
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::empty());
     }
@@ -374,11 +425,11 @@ impl CommandList<'_> {
     /// Copies `src` into `dst`, created with at least its compacted size.
     pub fn compact_classic(&mut self, dst: &ClassicAs, src: &ClassicAs) {
         self.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
-        let e = self.compute();
-        // SAFETY: both structures are live until the submit completes.
-        unsafe {
-            e.copyAndCompactAccelerationStructure_toAccelerationStructure(&src.raw, &dst.raw);
-        }
+        let (s, d) = (src.raw.clone(), dst.raw.clone());
+        self.compute(move |e, _| {
+            // SAFETY: both structures are live until the submit completes.
+            unsafe { e.copyAndCompactAccelerationStructure_toAccelerationStructure(&s, &d) };
+        });
         self.keep.push(Box::new(src.raw.clone()));
         self.keep.push(Box::new(dst.raw.clone()));
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
@@ -412,10 +463,8 @@ impl Shared {
         if let Some((_, s)) = lock(states).iter().find(|(n, _)| *n == name) {
             return Ok(s.clone());
         }
-        let library = self
-            .device
-            .newLibraryWithSource_options_error(&NSString::from_str(INSTANCE_CONVERT), None)
-            .map_err(|e| metal_error("newLibraryWithSource", &e))?;
+        let source = format!("{}{INSTANCE_CONVERT}", orr_shaders::abi::metal_defines());
+        let library = super::source_library(&self.device, &source)?;
         let f = MTL4LibraryFunctionDescriptor::new();
         f.setName(Some(&NSString::from_str(name)));
         f.setLibrary(Some(&library));
@@ -495,9 +544,9 @@ fn descriptor(
             unsafe {
                 t.setInstanceDescriptorBuffer(range(
                     instances.unwrap_or(0),
-                    METAL_INSTANCE_BYTES * u64::from(capacity),
+                    INSTANCE_BYTES * u64::from(capacity),
                 ));
-                t.setInstanceDescriptorStride(METAL_INSTANCE_BYTES as usize);
+                t.setInstanceDescriptorStride(INSTANCE_BYTES as usize);
                 t.setInstanceCount(capacity as usize);
             }
             t.setInstanceDescriptorType(MTLAccelerationStructureInstanceDescriptorType::Indirect);

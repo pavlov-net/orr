@@ -147,6 +147,7 @@ public struct GBufferGpu
 {
     public uint64_t* visibility;    // one word per pixel in rows of extent.x
     public VisibleCluster* clusters;
+    public uint* origins;           // `origin_word` per pixel in rows of extent.x, where it has geometry
     public TextureIndex depth;      // D32, sampled
     public TextureIndex a;
     public TextureIndex b;
@@ -250,6 +251,27 @@ uint raster_error_code(float error)
 float raster_error_from_code(uint e)
 {
     return e == 0 ? 0.0 : exp2(float(e) - 21.0);
+}
+
+// A pixel's origin word: in the low 8 bits the `coordinate_scale` of its visible primitive, as
+// the power of two at or above it, 0 for none; in the high 24 the depth offset, m along the
+// pixel's ray from the primitive's plane to the surface the depth target holds, rounded to 15
+// mantissa bits.
+public uint origin_word(float scale, float depth_offset)
+{
+    uint code = scale > 0.0 ? uint(clamp(ceil(log2(scale)) + 128.0, 1.0, 255.0)) : 0;
+    return ((asuint(depth_offset) + 0x80u) & 0xffffff00u) | code;
+}
+
+public float origin_word_scale(uint w)
+{
+    uint code = w & 255;
+    return code == 0 ? 0.0 : exp2(float(code) - 128.0);
+}
+
+public float origin_word_offset(uint w)
+{
+    return asfloat(w & 0xffffff00u);
 }
 
 // The anisotropy direction is symmetric under a half turn: 8 bits over [0, pi).

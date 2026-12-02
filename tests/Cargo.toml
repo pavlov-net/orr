@@ -6,21 +6,191 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+build = "build/main.rs"
 
 # xtask passes its test arguments to every target it runs, and an area's own arguments would
 # fail libtest's.
 [lib]
 test = false
 
-[dev-dependencies]
+[features]
+default = ["dlss", "metalfx"]
+# Frame generation's tests.
+dlss = ["orr_output/dlss", "orr/dlss"]
+metalfx = ["orr_output/metalfx", "orr/metalfx"]
+# Runs the gpu_counters target, which reads orr_gpu's per-pass hardware counters.
+nsight-perf = ["orr_gpu/nsight-perf"]
+
+# The library holds the code areas share: the gpu area's device and helpers, and the render
+# area's harness, which its two targets share.
+[dependencies]
+bytemuck.workspace = true
+env_logger.workspace = true
+exr = { version = "1.74", default-features = false }
+half = { workspace = true, features = ["bytemuck"] }
+log.workspace = true
+minijinja = { version = "3.1.0", features = ["serde"] }
 nv-flip.workspace = true
+# orr_cook's, to read a scene's header.
+openusd = { version = "=0.9.0", features = ["serde"] }
+orr.workspace = true
+orr_color.workspace = true
+orr_cook = { workspace = true, features = ["gdeflate", "subd"] }
+orr_gpu.workspace = true
+orr_math.workspace = true
+orr_output.workspace = true
+orr_pack.workspace = true
+orr_scene = { workspace = true, features = ["test-hooks", "testing"] }
+orr_shaders.workspace = true
+png.workspace = true
+raw-window-handle.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.2"
+toml = "1.2"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-link.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+
+# The targets' own.
+[dev-dependencies]
+lye.workspace = true
+blake3.workspace = true
+egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
+egui_demo_lib = "0.37"
+gpui.workspace = true
+orr = { workspace = true, features = ["hot-reload"] }
+orr_egui.workspace = true
+orr_gpui.workspace = true
+orr_shaders = { workspace = true, features = ["hot-reload"] }
 
 [build-dependencies]
+cc.workspace = true
 orr_shaders = { workspace = true, features = ["build"] }
 
 [[test]]
-name = "render_check"
-path = "render/check.rs"
+name = "crash"
+path = "crash/main.rs"
+
+[[test]]
+name = "gpu"
+path = "gpu/main.rs"
+
+[[test]]
+name = "gpu_counters"
+path = "gpu/counters.rs"
+required-features = ["nsight-perf"]
+
+[[test]]
+name = "gpu_deferred_free"
+path = "gpu/deferred_free.rs"
+
+[[test]]
+name = "gpu_diagnostics"
+path = "gpu/diagnostics.rs"
+
+[[test]]
+name = "gpu_memory"
+path = "gpu/memory.rs"
+
+[[test]]
+name = "gpu_present"
+path = "gpu/present.rs"
+harness = false
+
+[[test]]
+name = "gpu_ptlas_reject"
+path = "gpu/ptlas_reject.rs"
+
+[[test]]
+name = "gpu_ray_pipeline_static"
+path = "gpu/ray_pipeline_static.rs"
+
+[[test]]
+name = "output_cpu"
+path = "output/cpu/main.rs"
+
+[[test]]
+name = "output_display"
+path = "output/display.rs"
+harness = false
+
+[[test]]
+name = "output_frame_generation"
+path = "output/frame_generation.rs"
+
+[[test]]
+name = "output_gpu"
+path = "output/gpu/main.rs"
+
+[[test]]
+name = "output_low_latency"
+path = "output/low_latency.rs"
+
+[[test]]
+name = "output_watch_at_exit"
+path = "output/watch_at_exit/main.rs"
+harness = false
+
+[[test]]
+name = "pack"
+path = "pack/main.rs"
+
+[[test]]
+name = "scene"
+path = "scene/main.rs"
+
+[[test]]
+name = "scene_empty"
+path = "scene/empty.rs"
+
+[[test]]
+name = "scene_in_flight"
+path = "scene/in_flight.rs"
+
+[[test]]
+name = "scene_low_latency"
+path = "scene/low_latency.rs"
+
+[[test]]
+name = "scene_mount"
+path = "scene/mount.rs"
+
+[[test]]
+name = "scene_slots"
+path = "scene/slots.rs"
+
+[[test]]
+name = "shaders_cpu"
+path = "shaders/cpu/main.rs"
+
+[[test]]
+name = "shaders_gpu"
+path = "shaders/gpu/main.rs"
+
+[[test]]
+name = "render_gpu"
+path = "render/gpu/main.rs"
+harness = false
+
+[[test]]
+name = "render_cpu"
+path = "render/cpu/main.rs"
+harness = false
+
+[[bench]]
+name = "page_codec"
+harness = false
+
+[[bench]]
+name = "synthetic_forest"
+harness = false
 
 [lints]
 workspace = true

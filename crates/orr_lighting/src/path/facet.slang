@@ -190,8 +190,9 @@ public static const uint STEP_SETTLED = 64;
 public static const uint STEP_STATUS = 7;
 
 // What a surface's hit hands the face step: its shading normal on the material's front side at the
-// hit as its model holds it (`SurfaceChange`), with the alpha of its base specular lobe; its
-// geometric normal on that side, with the error a ray origin there clears; the changes of the
+// hit as its model holds it (`SurfaceChange`), with the coordinate scale whose rounding a ray
+// origin there clears; its geometric normal on that side, with the error a ray origin there
+// clears, and how far back along it the visible triangle's plane lies; the changes of the
 // normal and the alpha along the basis (`orthonormal_basis`) of the geometric normal; the hit
 // point, with its section material; the hit's barycentrics and their changes; and its BSDF's
 // parameters. The step answers in the first word.
@@ -203,6 +204,7 @@ public struct ManifoldStep
     public float4 gradient_t;
     public float4 gradient_b;
     public float4 at;
+    public float origin_plane;
     public float2 bary;
     public float4 bary_change;
     public BsdfParams p;
@@ -214,7 +216,8 @@ public struct ManifoldStep
 // barycentrics' as halves; the normal's changes as halves; and of the BSDF's parameters what
 // refraction through the surface reads, all but the base's roughness, the subsurface lobe's and
 // the emission, which add nothing toward a refracted direction past solid glass: IORs and a thin
-// film's thickness in full, the rest as halves and the coat's normal as an octahedral code. What a
+// film's thickness in full, the rest as halves and the coat's normal as an octahedral code; and
+// in `origin` the coordinate scale and triangle plane a ray origin at the hit takes. What a
 // textured medium reads at the hit goes in the walk's medium word. The step's answer replaces the
 // first word.
 public struct FaceCall
@@ -228,7 +231,7 @@ public struct FaceCall
     public uint4 colors;
     public uint4 more;
     public uint4 film;
-    public uint extra;
+    public uint2 origin;
 }
 
 public FaceCall face_call(ManifoldStep c)
@@ -244,7 +247,7 @@ public FaceCall face_call(ManifoldStep c)
     f.colors = uint4(as_halves(p.specular_color.xy), as_halves(float2(p.specular_color.z, p.transmission_color.x)), as_halves(p.transmission_color.yz), as_halves(p.coat_color.xy));
     f.more = uint4(as_halves(float2(p.coat_color.z, p.fuzz_color.x)), as_halves(p.fuzz_color.yz), as_halves(p.base_color.xy), as_halves(float2(p.base_color.z, p.fuzz_weight)));
     f.film = uint4(as_halves(float2(p.coat_tangent_angle, p.fuzz_roughness)), oct_encode_snorm16(p.coat_normal), as_halves(float2(p.thin_film_weight, p.thin_film_ior)), asuint(p.thin_film_thickness));
-    f.extra = 0;
+    f.origin = uint2(asuint(c.normal.w), asuint(c.origin_plane));
     return f;
 }
 
@@ -256,7 +259,8 @@ public ManifoldStep face_step_of(FaceCall f)
     float2 g0 = halves(f.change.x);
     float2 g1 = halves(f.change.y);
     float2 g2 = halves(f.change.z);
-    c.normal = float4(asfloat(f.normal.xyz), 0.0);
+    c.normal = float4(asfloat(f.normal.xyz), asfloat(f.origin.x));
+    c.origin_plane = asfloat(f.origin.y);
     c.at = float4(asfloat(f.at.xyz), asfloat(f.normal.w));
     c.geometric = float4(oct_decode_snorm16(f.frame.x), asfloat(f.at.w));
     c.gradient_t = float4(g0, g1.x, alpha.x);

@@ -1,6 +1,6 @@
 ---
 name: kernel-cost
-description: Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may or path_may2 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; or looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site.
+description: "Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may or path_may2 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; or looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site."
 ---
 
 # Kernel cost
@@ -84,9 +84,9 @@ report those with the GPU and driver beside every number.
   overflow all report the same register count: the ceiling. A creation time is a compile only
   with an empty pipeline store (`ORR_TEST_PIPELINE_STORE`) and driver disk cache (NVIDIA:
   `__GL_SHADER_DISK_CACHE_PATH`), and it varies between runs, so compare within one run or
-  over several. The examples read `RUST_LOG`, as do the tests on `gpu_suite`'s device (the
-  lighting suite's among them), whose output the test runner writes to `target/test-logs`, a
-  passing test's only with `-- --nocapture`.
+  over several. The examples read `RUST_LOG`, as do the tests on the tests package's shared
+  device (the lighting suite's among them), whose output the test runner writes to
+  `target/test-logs`, a passing test's only with `-- --nocapture`.
 - **Spill and stacks per test run.** Each pipeline a test run uses is a line in
   `target/test-logs/<target>.compiles` (`orr_gpu::CompileRecord`), one from a cache or the
   pipeline store marked `hit=1`: its entries and their specialization, registers, local and
@@ -106,8 +106,10 @@ report those with the GPU and driver beside every number.
   that part's inputs, then recompile and compare. At the ceiling, spill bytes are the measure
   of progress; under it the register count can rise as code is removed, because the driver
   picks it. A stand-in that loads a whole struct makes every field live and can raise spill.
-- **Why a pass is slow.** The README's Profiling section covers exact pass times, per-pass
-  hardware counters and `bench`, which reports both. The counters tell the causes apart (the
+- **Why a pass is slow.** `examples/bench.rs` reports exact pass times (`--exact-frame` /
+  `--exact-frames`) and, built with `--features nsight-perf` (`NVPERF_SDK_PATH`), per-pass
+  hardware counters (`--counter-metrics`, `--stage-passes`; see `orr_gpu`'s `CounterSession`).
+  The counters tell the causes apart (the
   words in parentheses find them in the SDK's metric list):
   - too few threads: few launched for the items handled (`threads_launched`) and cores mostly
     idle, where a dispatch sized from the data gives each item a thread;

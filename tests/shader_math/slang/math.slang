@@ -47,6 +47,12 @@ export __extern_cpp uint orr_pack_unorm4x8(float* v) { return pack_unorm4x8(load
 export __extern_cpp void orr_unpack_unorm4x8(uint p, float* out) { store4(out, unpack_unorm4x8(p)); }
 export __extern_cpp void orr_unpack_snorm4x8(uint p, float* out) { store4(out, unpack_snorm4x8(p)); }
 export __extern_cpp float orr_quantize_half(float v, float u) { return quantize_half(v, u); }
+export __extern_cpp void orr_quantize_half_vectors(float* v, float* u, float* uniform, float* per_lane)
+{
+    float4 values = load4(v);
+    store3(uniform, quantize_half(values.xyz, u[0]));
+    store4(per_lane, quantize_half(values, load4(u)));
+}
 export __extern_cpp uint orr_pack_half2x16(float x, float y) { return pack_half2x16(float2(x, y)); }
 export __extern_cpp void orr_unpack_half2x16(uint p, float* out) { float2 v = unpack_half2x16(p); out[0] = v.x; out[1] = v.y; }
 export __extern_cpp uint orr_pack_rgb9e5(float* c) { return pack_rgb9e5(load3(c)); }
@@ -83,6 +89,15 @@ export __extern_cpp void orr_sampler_next2(uint px, uint py, uint frame, uint co
 
 // sampling
 
+export __extern_cpp uint orr_upper_bound_float(float* cdf, uint count, float target)
+{
+    return upper_bound(cdf, count, target);
+}
+export __extern_cpp uint orr_upper_bound_uint(uint* cdf, uint count, uint target)
+{
+    return upper_bound(cdf, count, target);
+}
+
 export __extern_cpp void orr_sample_cosine_hemisphere(float u0, float u1, float* out) { store3(out, sample_cosine_hemisphere(float2(u0, u1))); }
 export __extern_cpp float orr_cosine_hemisphere_pdf(float cos_theta) { return cosine_hemisphere_pdf(cos_theta); }
 export __extern_cpp void orr_sample_uniform_hemisphere(float u0, float u1, float* out) { store3(out, sample_uniform_hemisphere(float2(u0, u1))); }
@@ -97,6 +112,11 @@ export __extern_cpp void orr_sample_ggx_vndf_bounded(float* v, float ax, float a
 export __extern_cpp float orr_ggx_vndf_bounded_pdf(float* v, float* l, float ax, float ay)
 {
     return ggx_vndf_bounded_pdf(load3(v), load3(l), float2(ax, ay));
+}
+
+export __extern_cpp void orr_facet_change(float* n, float* slope, float* dn, float* dslope, float* out)
+{
+    store3(out, facet_change(load3(n), float2(slope[0], slope[1]), load3(dn), float2(dslope[0], dslope[1])));
 }
 
 export __extern_cpp float orr_mis_balance(float a, float b) { return mis_balance(a, b); }

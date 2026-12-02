@@ -291,7 +291,6 @@ impl AtmosphereState {
         record.groups = groups.gpu().cast();
         record.fold = fold.gpu();
         record.ground_irradiance = ground.gpu();
-        record.group_passes = PASSES as u32;
         record.transmittance = transmittance.sampled;
         record.multiple_scattering = multiple_scattering.sampled;
         record.sampler = sampler;

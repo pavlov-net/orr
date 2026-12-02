@@ -40,6 +40,12 @@ mod ffi {
         pub(crate) fn orr_unpack_snorm4x8(p: u32, out: *mut f32);
         pub(crate) fn orr_pack_half2x16(x: f32, y: f32) -> u32;
         pub(crate) fn orr_quantize_half(v: f32, u: f32) -> f32;
+        pub(crate) fn orr_quantize_half_vectors(
+            v: *const f32,
+            u: *const f32,
+            uniform: *mut f32,
+            per_lane: *mut f32,
+        );
         pub(crate) fn orr_unpack_half2x16(p: u32, out: *mut f32);
         pub(crate) fn orr_pack_rgb9e5(c: *const f32) -> u32;
         pub(crate) fn orr_pack_rgb9e5_by(c: *const f32, u: f32) -> u32;
@@ -62,6 +68,8 @@ mod ffi {
         pub(crate) fn orr_owen_sobol4(index: u32, seed: u32, out: *mut f32);
         pub(crate) fn orr_sampler_next2(px: u32, py: u32, frame: u32, count: u32, out: *mut f32);
 
+        pub(crate) fn orr_upper_bound_float(cdf: *const f32, count: u32, target: f32) -> u32;
+        pub(crate) fn orr_upper_bound_uint(cdf: *const u32, count: u32, target: u32) -> u32;
         pub(crate) fn orr_sample_cosine_hemisphere(u0: f32, u1: f32, out: *mut f32);
         pub(crate) fn orr_cosine_hemisphere_pdf(cos_theta: f32) -> f32;
         pub(crate) fn orr_sample_uniform_hemisphere(u0: f32, u1: f32, out: *mut f32);
@@ -79,6 +87,13 @@ mod ffi {
             ay: f32,
             u0: f32,
             u1: f32,
+            out: *mut f32,
+        );
+        pub(crate) fn orr_facet_change(
+            n: *const f32,
+            slope: *const f32,
+            dn: *const f32,
+            dslope: *const f32,
             out: *mut f32,
         );
         pub(crate) fn orr_ggx_vndf_bounded_pdf(
@@ -224,6 +239,17 @@ pub fn pack_half2x16(v: [f32; 2]) -> u32 {
 pub fn quantize_half(v: f32, u: f32) -> f32 {
     call!(ffi::orr_quantize_half(v, u))
 }
+
+pub fn quantize_half_vectors(v: V4, u: V4) -> (V3, V4) {
+    let (mut uniform, mut per_lane) = ([0.0; 3], [0.0; 4]);
+    call!(ffi::orr_quantize_half_vectors(
+        v.as_ptr(),
+        u.as_ptr(),
+        uniform.as_mut_ptr(),
+        per_lane.as_mut_ptr()
+    ));
+    (uniform, per_lane)
+}
 pub fn unpack_half2x16(p: u32) -> [f32; 2] {
     out!([f32; 2], |o| ffi::orr_unpack_half2x16(p, o.as_mut_ptr()))
 }
@@ -289,6 +315,24 @@ pub fn sampler_next2(pixel: [u32; 2], frame: u32, count: usize) -> Vec<[f32; 2]>
     out
 }
 
+pub fn upper_bound_float(cdf: &[f32], target: f32) -> u32 {
+    assert!(!cdf.is_empty());
+    call!(ffi::orr_upper_bound_float(
+        cdf.as_ptr(),
+        cdf.len().try_into().unwrap(),
+        target
+    ))
+}
+
+pub fn upper_bound_uint(cdf: &[u32], target: u32) -> u32 {
+    assert!(!cdf.is_empty());
+    call!(ffi::orr_upper_bound_uint(
+        cdf.as_ptr(),
+        cdf.len().try_into().unwrap(),
+        target
+    ))
+}
+
 pub fn sample_cosine_hemisphere(u: [f32; 2]) -> V3 {
     out!(V3, |o| ffi::orr_sample_cosine_hemisphere(
         u[0],
@@ -349,6 +393,16 @@ pub fn sample_ggx_vndf_bounded(v: V3, alpha: [f32; 2], u: [f32; 2]) -> V3 {
         o.as_mut_ptr()
     ))
 }
+pub fn facet_change(n: V3, slope: [f32; 2], dn: V3, dslope: [f32; 2]) -> V3 {
+    out!(V3, |o| ffi::orr_facet_change(
+        n.as_ptr(),
+        slope.as_ptr(),
+        dn.as_ptr(),
+        dslope.as_ptr(),
+        o.as_mut_ptr()
+    ))
+}
+
 pub fn ggx_vndf_bounded_pdf(v: V3, l: V3, alpha: [f32; 2]) -> f32 {
     call!(ffi::orr_ggx_vndf_bounded_pdf(
         v.as_ptr(),

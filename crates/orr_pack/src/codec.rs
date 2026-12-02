@@ -1,3 +1,6 @@
+use fearless_simd::prelude::*;
+use fearless_simd::{Level, dispatch};
+
 use crate::{BcLayout, Codec, DEFAULT_CHUNK, Error, Filter, GDeflate, Result};
 
 impl Codec {
@@ -32,14 +35,14 @@ impl Filter {
     }
 
     /// Writes the filtered form of `src` to `dst`.
-    pub(crate) fn apply(self, src: &[u8], dst: &mut Vec<u8>) {
+    pub(crate) fn apply(self, level: Level, src: &[u8], dst: &mut Vec<u8>) {
         match self {
             Self::None => {
                 dst.clear();
                 dst.extend_from_slice(src);
             }
-            Self::BytePlanes4 => split_planes(src, dst),
-            Self::BcSplit(l) => l.split(src, dst),
+            Self::BytePlanes4 => split_planes(level, src, dst),
+            Self::BcSplit(l) => l.split(level, src, dst),
         }
     }
 
@@ -64,23 +67,69 @@ impl Filter {
     }
 }
 
-fn split_planes(src: &[u8], dst: &mut Vec<u8>) {
+fn split_planes(level: Level, src: &[u8], dst: &mut Vec<u8>) {
     let n = src.len() / 4;
-    dst.clear();
-    for p in 0..4 {
-        dst.extend(src[..n * 4].iter().skip(p).step_by(4));
-    }
-    dst.extend_from_slice(&src[n * 4..]);
+    dst.resize(src.len(), 0);
+    let (pixels, tail) = src.split_at(n * 4);
+    let (planes, out_tail) = dst.split_at_mut(n * 4);
+    let (rg, ba) = planes.split_at_mut(n * 2);
+    let (r, g) = rg.split_at_mut(n);
+    let (b, a) = ba.split_at_mut(n);
+    dispatch!(level, s => split(s, pixels, [r, g, b, a]));
+    out_tail.copy_from_slice(tail);
 }
 
 fn join_planes(src: &[u8], dst: &mut [u8]) {
     let n = src.len() / 4;
-    for (p, plane) in src[..n * 4].chunks_exact(n.max(1)).enumerate().take(4) {
-        for (i, &b) in plane.iter().enumerate() {
-            dst[i * 4 + p] = b;
+    let (out, out_tail) = dst.split_at_mut(n * 4);
+    let planes = std::array::from_fn(|i| &src[i * n..][..n]);
+    dispatch!(Level::new(), s => join(s, planes, out));
+    out_tail.copy_from_slice(&src[n * 4..]);
+}
+
+#[inline(always)]
+fn split<S: Simd>(s: S, src: &[u8], mut planes: [&mut [u8]; 4]) {
+    let width = S::u8s::LEN;
+    let mut groups = src.chunks_exact(4 * width);
+    for (i, pixels) in groups.by_ref().enumerate() {
+        let [a, b, c, d] =
+            std::array::from_fn(|p| S::u8s::from_slice(s, &pixels[p * width..][..width]));
+        let (rb0, ga0) = a.deinterleave(b);
+        let (rb1, ga1) = c.deinterleave(d);
+        let (r, b) = rb0.deinterleave(rb1);
+        let (g, a) = ga0.deinterleave(ga1);
+        for (plane, vector) in planes.iter_mut().zip([r, g, b, a]) {
+            vector.store_slice(&mut plane[i * width..][..width]);
         }
     }
-    dst[n * 4..].copy_from_slice(&src[n * 4..]);
+    let tail = groups.remainder().as_chunks::<4>().0;
+    let start = planes[0].len() - tail.len();
+    for (i, pixel) in tail.iter().enumerate() {
+        for (plane, &channel) in planes.iter_mut().zip(pixel) {
+            plane[start + i] = channel;
+        }
+    }
+}
+
+#[inline(always)]
+fn join<S: Simd>(s: S, planes: [&[u8]; 4], dst: &mut [u8]) {
+    let width = S::u8s::LEN;
+    let mut groups = dst.chunks_exact_mut(4 * width);
+    for (i, out) in groups.by_ref().enumerate() {
+        let [r, g, b, a] = planes.map(|p| S::u8s::from_slice(s, &p[i * width..][..width]));
+        let (rb0, rb1) = r.interleave(b);
+        let (ga0, ga1) = g.interleave(a);
+        let (a, b) = rb0.interleave(ga0);
+        let (c, d) = rb1.interleave(ga1);
+        for (part, vector) in out.chunks_exact_mut(width).zip([a, b, c, d]) {
+            vector.store_slice(part);
+        }
+    }
+    let tail = groups.into_remainder().as_chunks_mut::<4>().0;
+    let start = planes[0].len() - tail.len();
+    for (i, out) in tail.iter_mut().enumerate() {
+        *out = planes.map(|p| p[start + i]);
+    }
 }
 
 /// Decodes one stored chunk into `dst`, whose length is the chunk's decoded length.
@@ -148,6 +197,53 @@ fn decompress(
         Codec::GDeflate => {
             gdeflate.ok_or(Error::GDeflate)?.decompress(src, dst)?;
             Ok(dst.len())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_filters_match_the_stored_field_order() {
+        let level = Level::new();
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let levels = [
+            Some(level),
+            level.as_sse2().map(Simd::level),
+            level.as_sse4_2().map(Simd::level),
+            level.as_avx2().map(Simd::level),
+            level.as_avx512().map(Simd::level),
+        ];
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let levels = [Some(level)];
+
+        use BcLayout::{Bc1, Bc2, Bc3, Bc4, Bc5};
+        let cases: [(Filter, &[(usize, usize)]); 6] = [
+            (Filter::BytePlanes4, &[(0, 1), (1, 1), (2, 1), (3, 1)]),
+            (Filter::BcSplit(Bc1), &[(0, 4), (4, 4)]),
+            (Filter::BcSplit(Bc2), &[(8, 4), (0, 8), (12, 4)]),
+            (Filter::BcSplit(Bc3), &[(0, 2), (8, 4), (2, 6), (12, 4)]),
+            (Filter::BcSplit(Bc4), &[(0, 2), (2, 6)]),
+            (Filter::BcSplit(Bc5), &[(0, 2), (8, 2), (2, 6), (10, 6)]),
+        ];
+        for (filter, fields) in cases {
+            let block: usize = fields.iter().map(|&(_, len)| len).sum();
+            let end = 259 * block;
+            let src: Vec<_> = (0..end + 3).map(|i| (i ^ (i >> 8)) as u8).collect();
+            let mut expected = Vec::new();
+            for &(offset, len) in fields {
+                for bytes in src[..end].chunks_exact(block) {
+                    expected.extend_from_slice(&bytes[offset..offset + len]);
+                }
+            }
+            expected.extend_from_slice(&src[end..]);
+            for level in levels.into_iter().flatten() {
+                let mut split = Vec::new();
+                filter.apply(level, &src, &mut split);
+                assert_eq!(split, expected, "{filter:?} at {level:?}");
+            }
         }
     }
 }

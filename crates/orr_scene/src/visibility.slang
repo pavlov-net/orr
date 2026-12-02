@@ -246,6 +246,7 @@ public Placement exact_placed_after(Placement p, float3x4 m)
     o.linear = float3x3(float3(a.x, b.x, c.x), float3(a.y, b.y, c.y), float3(a.z, b.z, c.z));
     o.translation = exact_place(p, affine_translation(m));
     o.scale = largest_scale(o.linear);
+    o.frame = p.frame + max_component(abs(o.translation - p.translation));
     return o;
 }
 
@@ -587,6 +588,7 @@ public struct PrimaryHit
     public float error;        // m: the cluster's LOD error, or a drawn triangle's, times the instance scale; 0 on producer clusters
     public float3 previous[3]; // a drawn triangle's corners last frame, in the entry's space
     public uint origin;        // a producer entry's origin policy, else ORIGIN_DEFAULT
+    public float origin_scale; // m: `coordinate_scale` of the triangle or strand segment
 }
 
 // The producer entry a visible cluster names, by a cluster of its batch or a drawn record;
@@ -712,7 +714,9 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         hit.distance = t;
         hit.relative = t * d;
         hit.object = mul(linear_inverse(pl.linear), t * d - pl.translation);
-        strand_geometry(i, b, segment, hit.object, pl, false, t * spread * bias);
+        float3 vmax;
+        strand_geometry(i, b, segment, hit.object, pl, false, t * spread * bias, vmax);
+        hit.origin_scale = coordinate_scale(pl, vmax);
         i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;
     }
@@ -750,7 +754,10 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
             c = load_corners(vc.page, k, triangle, mesh);
             SkinnedGpu sk;
             if (copy_skin(s, inst, sk))
+            {
                 skinned_corners(sk, mesh, vc.page, k, vc.cluster, triangle, false, c);
+                pl.frame = 0.0;
+            }
             attributes = mesh.attributes;
             hit.error = k.self_error * pl.scale;
             i.part = k.part;
@@ -769,6 +776,7 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         triangle_geometry(i, c, attributes, s, vc.material, pl, b.xy, bx, by, d, bias);
         hit.distance = b.z;
         hit.object = (1.0 - b.x - b.y) * c.position[0] + b.x * c.position[1] + b.y * c.position[2];
+        hit.origin_scale = coordinate_scale(pl, max(abs(c.position[0]), max(abs(c.position[1]), abs(c.position[2]))));
         i.cluster = drawn ? NO_CLUSTER : vc.cluster;
         i.primitive = triangle;
         i.barycentrics = b.xy;

@@ -1,5 +1,5 @@
-// Atomics Metal cannot take in their plain form: the one 64-bit atomic kernels use, and
-// atomics on one component of a vector in GPU memory, whose address MSL does not take.
+// Atomics Metal cannot take in their plain form: the one 64-bit atomic kernels use, the f32
+// add, and atomics on one component of a vector in GPU memory, whose address MSL does not take.
 module atomic;
 
 // Stores max(*p, v) into `*p`. There is no result: Metal's 64-bit max returns nothing.
@@ -73,4 +73,22 @@ void metal_atomic_min_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
 void metal_atomic_max_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
 {
     __intrinsic_asm "atomic_fetch_max_explicit((device atomic_uint*)($0) + ($1), $2, memory_order_relaxed)";
+}
+
+// Adds `v` to `*p`, which is in GPU memory.
+[ForceInline]
+public void atomic_add_f32(float* p, float v)
+{
+    __target_switch
+    {
+    case metal:
+        metal_atomic_add_f32(p, v);
+    default:
+        InterlockedAdd(*p, v);
+    }
+}
+
+void metal_atomic_add_f32(float* p, float v)
+{
+    __intrinsic_asm "atomic_fetch_add_explicit((device atomic_float*)($0), $1, memory_order_relaxed)";
 }
