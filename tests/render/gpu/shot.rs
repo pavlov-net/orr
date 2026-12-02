@@ -427,23 +427,26 @@ pub(crate) const PROJECT_ID: orr_output::orr_dlss::Uuid =
 /// Gives `renderer` the platform's ray reconstruction, DLSS recording the preset of each feature
 /// it makes, or MetalFX on Apple; or says why it has none.
 pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Preset, String> {
-    let preset = Preset::default();
-    let on = cfg_select! {
+    let none = || "this device runs no ray reconstruction".to_owned();
+    cfg_select! {
         dlss => {{
+            let preset = Preset::default();
             let sdk = orr::DlssSdk::new(renderer.device(), PROJECT_ID)
                 .map_err(|e| format!("no DLSS: {e}"))?;
-            renderer.set_reconstruction(dlss::Recording {
+            let on = renderer.set_reconstruction(dlss::Recording {
                 sdk,
                 preset: Arc::clone(&preset),
-            })
+            });
+            on.then_some(preset).ok_or_else(none)
         }}
-        metalfx => renderer.set_reconstruction(orr::MetalFx::new(renderer.device())),
-        _ => return Err("orr is built without ray reconstruction".into()),
-    };
-    if on {
-        Ok(preset)
-    } else {
-        Err("this device runs no ray reconstruction".into())
+        metalfx => {{
+            let on = renderer.set_reconstruction(orr::MetalFx::new(renderer.device()));
+            on.then_some(Preset::default()).ok_or_else(none)
+        }}
+        _ => {{
+            let _ = (renderer, none);
+            Err("orr is built without ray reconstruction".into())
+        }}
     }
 }
 

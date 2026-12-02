@@ -304,7 +304,8 @@ impl Shot {
                 state.lights.insert(light.clone(), *scale);
             }
             if let Some(camera) = &e.camera {
-                state.camera = Some(camera.clone());
+                // A cut back to the camera the shot starts on returns to its state.
+                state.camera = (self.camera.as_ref() != Some(camera)).then(|| camera.clone());
             }
         }
         state
