@@ -216,6 +216,7 @@ fn recompile(
         metal: metal_options.as_deref(),
         metal_sdk: manifest.metal_sdk.as_deref(),
         asserts: manifest.asserts,
+        debug: manifest.debug,
         separate_debug: false,
         roots,
     };
