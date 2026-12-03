@@ -3,7 +3,7 @@
 # only when the reference renderer is shown wrong by something other than either renderer.
 
 [[difference]]
-scene = "S02"
+scene = "materials/specular"
 reference = "a81dc48ebba76c4e9ad5080acc0f2edacc3193f925e3f88c5a5e0a454f705c7e"
 renderer = "Cycles, Blender 5.4.0 Alpha"
 reason = """
@@ -11,10 +11,12 @@ Cycles models rough metal's multiple scattering by scaling its single-scattering
 1 + F_ms (1 - E(v)) / E(v), which puts too little light near the normal at high roughness. orr
 follows Heitz et al.'s microsurface random walk, which the OpenPBR spec calls fully accurate
 (openpbr_ref::microsurface). Against the walk at the spheres' centers, Cycles is 9.5% dark at
-roughness 1 and 0.8% at 0.6. A model of Cycles' lobe and the walk's under the scene's lights,
-weighted by the Cycles image and using nothing of orr, predicts these tiles at +2.4, +6.7, +2.2
-(row 4), +9.1, +4.6, +8.5 (row 5) and +5.9, +2.7, +3.2% (row 6); they hold the roughness 0.6 and
-1 metal and aluminum spheres. The figures are orr's, measured at 1024 frames.
+roughness 1 and 0.8% at 0.6. A model of the walk against Cycles' lobe under the scene's lights,
+weighted by the Cycles image and using nothing of orr, predicts the tiles over the roughness 0.6
+and 1 metal and aluminum spheres at 4,4 +2.4%, 5,4 +6.7%, 6,4 +2.2%, 4,5 +9.1% and 6,5 +8.5%,
+within 1% of orr. The figures below are orr's, measured at 1024 frames. The model leaves out light
+between the spheres. Tiles 5,5, 4,6, 5,6 and 6,6 differ from its prediction by 1% or more, so
+they are not marked.
 """
 
 [difference.expected]
@@ -22,8 +24,4 @@ weighted by the Cycles image and using nothing of orr, predicts these tiles at +
 "tile 5,4" = [0.0750, 0.0754, 0.0764]
 "tile 6,4" = [0.0292, 0.0296, 0.0305]
 "tile 4,5" = [0.0996, 0.0996, 0.0996]
-"tile 5,5" = [0.0604, 0.0606, 0.0611]
 "tile 6,5" = [0.0933, 0.0939, 0.0952]
-"tile 4,6" = [0.0487, 0.0487, 0.0487]
-"tile 5,6" = [0.0138, 0.0138, 0.0133]
-"tile 6,6" = [0.0210, 0.0209, 0.0199]

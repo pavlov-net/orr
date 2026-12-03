@@ -3,7 +3,7 @@
 //! rare case where the reference renderer is wrong and orr is right, shown by something other
 //! than either renderer, such as a closed form or the OpenPBR spec's accurate model.
 //!
-//! An entry names the scene, the reference renders it was measured against by the sha256 of
+//! An entry names the scene by its playlist path, the reference renders it was measured against by the sha256 of
 //! their sidecar, and each gate's expected figure: a region's signed error in each color
 //! channel, or HDR-FLIP's p99 ([`FLIP`]). One number for a region stands for all three channels.
 //! Such a gate is judged on how far it strays from its expected figure, a region on its furthest
@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! [[difference]]
-//! scene = "S02"
+//! scene = "materials/specular"
 //! reference = "<sha256 of the reference's sidecar>"
 //! renderer = "Cycles, Blender 5.4.0"
 //! reason = "Why orr is right and the reference is not."
@@ -43,7 +43,7 @@ const FILE: &str = include_str!("../../render/known_differences.toml");
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Difference {
-    /// The scene's id.
+    /// The scene's path in the playlists, such as `materials/specular`.
     pub scene: String,
     /// The sha256 of the sidecar of the reference renders the figures were measured against.
     pub reference: String,
@@ -98,9 +98,14 @@ pub enum Applies<'a> {
     Stale(&'a Difference),
 }
 
-/// The entry for scene `id`, whose reference renders' sidecar is `sidecar`.
-pub fn lookup<'a>(differences: &'a [Difference], id: &str, sidecar: Option<&Path>) -> Applies<'a> {
-    let Some(d) = differences.iter().find(|d| d.scene == id) else {
+/// The entry for the scene at playlist path `path`, whose reference renders' sidecar is
+/// `sidecar`.
+pub fn lookup<'a>(
+    differences: &'a [Difference],
+    path: &str,
+    sidecar: Option<&Path>,
+) -> Applies<'a> {
+    let Some(d) = differences.iter().find(|d| d.scene == path) else {
         return Applies::None;
     };
     let sha = sidecar

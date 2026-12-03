@@ -801,7 +801,7 @@ fn judge_scene(
         _ => None,
     };
     let known = match &differences {
-        Some(Ok(d)) => known::lookup(d, &h.id, scene.sidecar.as_deref()),
+        Some(Ok(d)) => known::lookup(d, &scene.path, scene.sidecar.as_deref()),
         _ => Applies::None,
     };
     // A run orr renders black or with NaN fails as it is, before anything measures it.

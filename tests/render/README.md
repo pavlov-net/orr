@@ -10,7 +10,9 @@ the gates and temporal shots.
 scene's reference renders, each with why and the figure it was measured at. The report marks them
 "known", and a gate that leaves its figure fails. They are for a reference renderer shown wrong by
 something other than either renderer, such as a closed form or the OpenPBR spec's accurate model,
-never for an orr bug. `tests/src/render/known.rs` says how to write and judge one.
+never for an orr bug. Mark only gates whose figure that account predicts within the gate's
+threshold, so the entry excuses nothing it doesn't explain. `render_cpu` checks each entry against
+the pinned reference renders. `tests/src/render/known.rs` says how to write and judge one.
 
 ## Checking DLSS's inputs by eye
 

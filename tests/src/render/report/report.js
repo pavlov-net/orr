@@ -5,7 +5,8 @@
       btn.classList.add('active');
       const want = btn.dataset.filter;
       document.querySelectorAll('.card, .idx-pill').forEach((el) => {
-        el.classList.toggle('hidden', want !== 'all' && el.dataset.status !== want);
+        const known = want === 'known' && el.dataset.known === 'true';
+        el.classList.toggle('hidden', want !== 'all' && el.dataset.status !== want && !known);
       });
     });
   });

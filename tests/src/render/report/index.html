@@ -50,12 +50,12 @@
   {% else %}
   <div class="scene-index">
     {% for s in scenes %}
-    <a class="idx-pill {{ s.cls }}" href="#{{ s.anchor }}" data-status="{{ s.cls }}"><span class="idx-dot"></span>{{ s.name }}</a>
+    <a class="idx-pill {{ s.cls }}" href="#{{ s.anchor }}" data-status="{{ s.cls }}" data-known="{{ s.has_known }}"><span class="idx-dot"></span>{{ s.name }}</a>
     {% endfor %}
   </div>
 
   {% for s in scenes %}
-  <article class="card {{ s.cls }}" id="{{ s.anchor }}" data-status="{{ s.cls }}">
+  <article class="card {{ s.cls }}" id="{{ s.anchor }}" data-status="{{ s.cls }}" data-known="{{ s.has_known }}">
     <div class="card-head">
       <div class="card-title">
         <span class="card-num">{{ loop.index }}/{{ scenes | length }}</span>

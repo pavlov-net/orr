@@ -17,6 +17,7 @@ use tests::render::gates::{
 };
 use tests::render::image::Image;
 use tests::render::known;
+use tests::render::playlist::Lock;
 use tests::render::report::{
     ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
     StepResponse, StepSample, render_html, write_mode_images,
@@ -142,7 +143,9 @@ fn coverage_names_real_scenes() -> Outcome {
 }
 
 /// Every known difference is written whole, once per scene, and names a scene of the complete
-/// playlist that its reference renders gate, and gates that scene has.
+/// playlist that its reference renders gate, and gates that scene has. Each was measured
+/// against the pinned reference renders, and each figure is far enough past the threshold that
+/// the difference vanishing would fail.
 fn known_differences_name_real_scenes_and_gates() -> Outcome {
     let differences = match known::differences() {
         Ok(d) => d,
@@ -153,25 +156,59 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
         Ok(None) => return Outcome::Ignored("nothing pinned".into()),
         Err(e) => return Outcome::Failed(e),
     };
+    let pinned = match Lock::load().and_then(|lock| match lock.pin("complete") {
+        Some(pin) => pin.fetch(),
+        None => Err("complete is not pinned".into()),
+    }) {
+        Ok(p) => p,
+        Err(e) => return Outcome::Failed(e),
+    };
     let mut wrong = Vec::new();
     for (i, d) in differences.iter().enumerate() {
         wrong.extend(known::check(d));
         if differences[..i].iter().any(|e| e.scene == d.scene) {
             wrong.push(format!("{}: listed twice", d.scene));
         }
-        let Some(scene) = scenes.iter().find(|s| s.header.id == d.scene) else {
+        let Some(scene) = scenes.iter().find(|s| s.path == d.scene) else {
             wrong.push(format!("{}: no such scene", d.scene));
             continue;
         };
+        let sidecar = pinned
+            .scenes
+            .iter()
+            .find(|e| e.name == d.scene)
+            .and_then(|e| e.sidecar.as_ref())
+            .and_then(|s| pinned.sha256.get(s));
+        if sidecar != Some(&d.reference) {
+            wrong.push(format!(
+                "{}: measured against other reference renders than the pinned ones; measure it \
+                 again or remove it",
+                d.scene
+            ));
+        }
         let h = &scene.header;
         if !matches!(h.oracle, tests::render::scene::Oracle::Rendered) {
             wrong.push(format!("{}: compares with a closed form", d.scene));
         }
+        let [t, _] = h.gates.thresholds();
         let regions = Region::all(&h.regions, h.extent);
-        for name in d.expected.keys() {
+        for (name, figure) in &d.expected {
             let plain = regions.iter().any(|r| &r.name == name && r.white.is_none());
-            if name != known::FLIP && !plain {
+            let (size, limit) = if name == known::FLIP {
+                (figure.channels()[0], t.flip_p99)
+            } else if plain {
+                let x = figure.channels().map(f64::abs);
+                (x[0].max(x[1]).max(x[2]), t.region_tolerance)
+            } else {
                 wrong.push(format!("{}: no gate {name}", d.scene));
+                continue;
+            };
+            // Within twice the threshold, a vanished difference can read underpowered, not failed.
+            if size < 2.0 * limit {
+                wrong.push(format!(
+                    "{}: {name} expects {size}, within twice its threshold {limit}",
+                    d.scene
+                ));
             }
         }
     }

@@ -248,7 +248,7 @@ impl Gate {
 
     /// The error the gate is judged on, and its noise. Against a known difference, that is
     /// the channel that strays furthest from its figure, so each channel is held to its own.
-    fn judged_with_noise(&self) -> (f64, f64) {
+    pub fn judged_with_noise(&self) -> (f64, f64) {
         match (self.expected, self.channels) {
             (Some(x), Some(channels)) => channels
                 .iter()
@@ -256,6 +256,19 @@ impl Gate {
                 .map(|(c, x)| ((c.bias - x).abs(), c.noise))
                 .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a }),
             _ => (self.error, self.noise),
+        }
+    }
+
+    /// `judged` with its sign: the furthest channel's distance from a known difference's
+    /// figure, positive where the image is brighter than the figure says.
+    pub fn judged_signed(&self) -> f64 {
+        match (self.expected, self.channels) {
+            (Some(x), Some(channels)) => channels
+                .iter()
+                .zip(x)
+                .map(|(c, x)| c.bias - x)
+                .fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a }),
+            _ => self.bias.unwrap_or(self.error),
         }
     }
 

@@ -177,6 +177,23 @@ impl SceneReport {
             .flatten()
             .any(|m| m.provisional && matches!(m.verdict, Verdict::Fail(_)))
     }
+
+    /// Whether any gate reads known, though another gate may fail the scene.
+    fn has_known_gate(&self) -> bool {
+        [self.reference.as_ref(), self.real_time.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|m| {
+                let t = m.thresholds;
+                m.measured.as_ref().is_some_and(|me| {
+                    me.flip.state(t.flip_p99) == GateState::Known
+                        || me
+                            .regions
+                            .iter()
+                            .any(|g| g.state(t.region_tolerance) == GateState::Known)
+                })
+            })
+    }
 }
 
 /// One frame's luminance/error reading in a temporal shot's step response.
@@ -499,6 +516,8 @@ struct SceneVm {
     cook: Option<String>,
     tags: Vec<String>,
     provisional_fail: bool,
+    /// Some gate reads known, though another may fail the scene.
+    has_known: bool,
     oracle: Option<OracleVm>,
     error: Option<String>,
     modes: Vec<ModeVm>,
@@ -768,6 +787,11 @@ impl PageContext {
                 Outcome::Ok => total_passed += 1,
             }
         }
+        // The known filter also shows scenes another gate fails.
+        total_known += sorted_scenes
+            .iter()
+            .filter(|s| !matches!(s.outcome, Outcome::Known(_)) && s.has_known_gate())
+            .count();
 
         let startup = match (report.device_seconds, report.startup_seconds) {
             (Some(d), Some(s)) => Some(StartupVm {
@@ -844,6 +868,7 @@ impl SceneVm {
             cook: scene.cook_seconds.map(|c| format!("{c:.3}s")),
             tags: scene.tags.clone(),
             provisional_fail: scene.has_provisional_fail(),
+            has_known: scene.has_known_gate(),
             oracle: scene.oracle.as_ref().map(OracleVm::from_oracle),
             error: scene.error.clone(),
             modes,
@@ -922,14 +947,14 @@ impl ModeVm {
         let worst_region = mode.measured.as_ref().map_or_else(String::new, |m| {
             m.regions
                 .iter()
-                .max_by(|a, b| a.error.total_cmp(&b.error))
+                .max_by(|a, b| a.judged().total_cmp(&b.judged()))
                 .map_or_else(
                     || "none".into(),
                     |g| {
                         format!(
                             "{} {} (±{:.2}% noise)",
                             g.name,
-                            fmt_pct(g.bias, g.error),
+                            fmt_gate(g),
                             g.noise * 100.0
                         )
                     },
@@ -1012,14 +1037,15 @@ impl ModeVm {
             thresholds,
             override_reason: mode.override_reason.clone(),
             known: mode.known.as_ref().map(|k| {
+                let reason = k.reason.split_whitespace().collect::<Vec<_>>().join(" ");
                 if k.stale {
                     format!(
                         "A known difference for this scene was measured against other reference \
-                         renders ({}), so its gates are judged as any other's: {}",
-                        k.renderer, k.reason
+                         renders ({}), so its gates are judged as any other's: {reason}",
+                        k.renderer
                     )
                 } else {
-                    format!("Measured against {}: {}", k.renderer, k.reason)
+                    format!("Measured against {}: {reason}", k.renderer)
                 }
             }),
             flip,
@@ -1286,8 +1312,10 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
             for x in 0..cols {
                 if let Some(g) = by_coord.get(&(x, y)) {
                     let st = g.state(thresholds.region_tolerance);
-                    let signed = g.bias.unwrap_or(g.error);
-                    let alpha = ((g.error / (thresholds.region_tolerance * 4.0)).clamp(0.0, 1.0)
+                    // A known tile shades by how far it strays from its figure.
+                    let signed = g.judged_signed();
+                    let alpha = ((signed.abs() / (thresholds.region_tolerance * 4.0))
+                        .clamp(0.0, 1.0)
                         * 0.78) as f32;
                     let bg = if signed >= 0.0 {
                         format!("rgba(220, 68, 55, {alpha:.2})")
@@ -1299,18 +1327,14 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
                         coord: Some(format!("{x},{y}")),
                         bg,
                         title: format!(
-                            "{}: {:+.2}%{}, noise ±{:.2}%, limit ±{:.1}% ({})",
+                            "{}: {}, noise ±{:.2}%, limit ±{:.1}% ({})",
                             g.name,
-                            signed * 100.0,
-                            g.expected.map_or(String::new(), |x| format!(
-                                " where a known difference expects {} by channel",
-                                fmt_channels(x)
-                            )),
+                            fmt_gate(g),
                             g.noise * 100.0,
                             thresholds.region_tolerance * 100.0,
                             gate_state_label(st)
                         ),
-                        text: format!("{:+.1}%", signed * 100.0),
+                        text: format!("{:+.1}%", g.bias.unwrap_or(g.error) * 100.0),
                     });
                 } else {
                     cells.push(TileCellVm {
@@ -1324,7 +1348,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
             }
         }
         let mut ranked: Vec<&Gate> = raw_tiles.iter().map(|(_, g)| *g).collect();
-        ranked.sort_by(|a, b| b.error.total_cmp(&a.error));
+        ranked.sort_by(|a, b| b.judged().total_cmp(&a.judged()));
         let flagged: Vec<&Gate> = ranked
             .iter()
             .copied()
@@ -1347,7 +1371,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
                     coord: parse_tile_coord(&g.name).map(|(x, y)| format!("{x},{y}")),
                     name: g.name.clone(),
                     value: fmt_gate(g),
-                    noise: format!("±{:.2}%", g.noise * 100.0),
+                    noise: format!("±{:.2}%", g.judged_with_noise().1 * 100.0),
                     status: gate_state_label(st),
                 }
             })
@@ -1844,6 +1868,7 @@ fn summarize_mode_verdict(
     let mut total_tiles = 0usize;
     let mut fail_tiles = 0usize;
     let mut noisy_tiles = 0usize;
+    let mut known_tiles = 0usize;
     let mut worst_fail_tile: Option<&Gate> = None;
     for g in &m.regions {
         let st = g.state(thresholds.region_tolerance);
@@ -1857,7 +1882,8 @@ fn summarize_mode_verdict(
                     }
                 }
                 GateState::Underpowered => noisy_tiles += 1,
-                GateState::Pass | GateState::Known => {}
+                GateState::Known => known_tiles += 1,
+                GateState::Pass => {}
             }
         } else {
             match st {
@@ -1891,8 +1917,13 @@ fn summarize_mode_verdict(
                 thresholds.region_tolerance * 100.0
             )
         });
+        let known = if known_tiles > 0 {
+            format!(", {known_tiles} known")
+        } else {
+            String::new()
+        };
         failed_parts.push(format!(
-            "{fail_tiles}/{total_tiles} {} failed{worst}",
+            "{fail_tiles}/{total_tiles} {} failed{known}{worst}",
             if fail_tiles == 1 { "tile" } else { "tiles" }
         ));
     }
