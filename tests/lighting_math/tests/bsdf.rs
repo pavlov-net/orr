@@ -1004,6 +1004,58 @@ fn a_ray_straight_through_a_window_carries_both_faces_transmittance() {
     }
 }
 
+/// OpenPBR's thin-walled translucent base sums the bounces between the sheet's faces with
+/// "Fresnel and absorption factors": each passage between the faces is tinted by
+/// transmission_color along the refracted path, so a tinted window reflects f + c²t²f / (1 - c²f²)
+/// and transmits ct² / (1 - c²f²), with f the Fresnel reflectance of a face, t = 1 - f and c one
+/// passage's tint. The reflection lobe, the transmission lobe and a ray straight through agree.
+#[test]
+fn a_tinted_window_tints_every_passage_between_its_faces() {
+    let mut bsdf = RealTime::new();
+    let tint = [0.9f32, 0.5, 0.1];
+    for exterior in [1.0f32, 1.33] {
+        let window = Inputs {
+            transmission_weight: 1.0,
+            transmission_color: tint,
+            geometry_thin_walled: 1,
+            specular_roughness: 0.0,
+            specular_ior: 1.5,
+            exterior_ior: exterior,
+            ..Inputs::default()
+        };
+        let eta = 1.5 / f64::from(exterior);
+        for c in [1.0f64, 0.8, 0.5, 0.2] {
+            let f = fresnel(eta, c);
+            let cos_t = (1.0 - (1.0 - c * c) / (eta * eta)).sqrt();
+            let view = [(1.0 - c * c).sqrt() as f32, 0.0, c as f32];
+            let wi = view.map(|x| -x);
+            bsdf.prepare(&window, view);
+            let reflected = bsdf.albedo().specular;
+            let (lobe, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
+            assert!(chance > 0.0);
+            let straight = straight_transmission(&window, wi);
+            for k in 0..3 {
+                let passage = f64::from(tint[k]).powf(1.0 / cos_t);
+                let bounce = 1.0 - (passage * f).powi(2);
+                let transmit = passage * (1.0 - f).powi(2) / bounce;
+                let reflect = f + passage * passage * (1.0 - f).powi(2) * f / bounce;
+                let what = format!("exterior {exterior}, cos {c}, channel {k}");
+                for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                    assert!(
+                        (f64::from(got) - transmit).abs() < 1e-4,
+                        "{what}: {got} {part}, {transmit} expected"
+                    );
+                }
+                assert!(
+                    (f64::from(reflected[k]) - reflect).abs() < 2e-3,
+                    "{what}: {} reflected, {reflect} expected",
+                    reflected[k]
+                );
+            }
+        }
+    }
+}
+
 /// A smooth dielectric seen from either side at several angles, in air and in water:
 /// reflection mirrors the view, refraction follows Snell's law, and the reflection and
 /// transmission albedos are the Fresnel reflectance and its complement, transmission 0

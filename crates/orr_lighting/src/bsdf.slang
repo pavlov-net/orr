@@ -1225,6 +1225,24 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
     return pow(max(tint, 0.0), float3(1.0 / sqrt(1.0 - s2)));
 }
 
+// A smooth thin window's reflectance, from `f` the Fresnel reflectance of each of its faces and
+// `c` the tint of one passage between them: the front face's reflection, then the light that
+// enters and bounces between the faces, tinted on every passage (OpenPBR's thin-walled
+// translucent base). With `c` = 1 this is `openpbr_thin_wall_fresnel`. The bounces' sum is
+// 0 / 0 for an untinted face that reflects everything, which enters nothing.
+float3 window_reflectance(float f, float3 c)
+{
+    float3 cf = c * f;
+    return f + sq(1.0 - f) * c * cf / max(1.0 - cf * cf, 1e-20);
+}
+
+// The transmittance of the window of `window_reflectance`.
+float3 window_transmittance(float f, float3 c)
+{
+    float3 cf = c * f;
+    return sq(1.0 - f) * c / max(1.0 - cf * cf, 1e-20);
+}
+
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
 float dielectric_energy(float eta, float alpha, float mu)
 {
@@ -1329,8 +1347,9 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
     float mu = max(abs(s.c), MIN_COS);
     float ior = exterior_ior * openpbr_apply_specular_weight_to_ior(s.specular_ior / exterior_ior, s.specular_weight);
     float eta = inside ? exterior_ior / ior : ior / exterior_ior;
-    float f = thin ? openpbr_thin_wall_fresnel(eta, mu) : openpbr_fresnel(eta, mu);
-    float3 t = s.share * (1.0 - f) * view_tint(s.color, thin, mu, eta);
+    float f = openpbr_fresnel(eta, mu);
+    float3 tint = view_tint(s.color, thin, mu, eta);
+    float3 t = s.share * (thin ? window_transmittance(f, tint) : (1.0 - f) * tint);
     if (s.coat_weight > 0.0)
     {
         float coat_eta = max(s.coat_ior, MIN_IOR) / exterior_ior;
@@ -1626,8 +1645,9 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 thin_reflect_diffuse = float3(0.0);
     if (thin)
     {
-        s.reflect_const = p.specular_color * trans * openpbr_thin_wall_fresnel(eta_t, mu);
-        s.thin_specular = tinted * (1.0 - openpbr_thin_wall_fresnel(eta_r, mu));
+        float3 passage = view_tint(p.transmission_color, thin, mu, eta_r);
+        s.reflect_const = p.specular_color * trans * window_reflectance(openpbr_fresnel(eta_t, mu), passage);
+        s.thin_specular = trans * window_transmittance(openpbr_fresnel(eta_r, mu), passage);
         float forward = (p.subsurface_anisotropy + 1.0) * 0.5;
         float3 albedo = sss * p.subsurface_color;
         s.thin_diffuse = albedo * forward;
