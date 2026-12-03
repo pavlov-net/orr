@@ -8,8 +8,8 @@
 //! NGX is available, and an overlay shows frame and GPU pass times on Windows.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
-//! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--frames N] [--headless]
-//! [--out file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download
+//! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--frame-generation] [--frames N]
+//! [--headless] [--out file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download
 //! from the sample's repository into a temporary directory, removed once they cook. `--fabric`
 //! cooks the cloth as fabric, which the sample's opaque materials leave out: translucent and with
 //! sheen, both colored by the cloth's own base color, and seen from both sides. `NAME` is the
@@ -18,8 +18,10 @@
 //! dielectric vertices. Keys 1 to 3 jump between the views, WASD moves, Q and E sink and rise,
 //! shift moves faster and dragging with the right mouse button looks around. The arrow keys move
 //! the sun. C logs the view as a `--view` value and appends it to `sponza-views.txt` beside the
-//! executable. Headless runs render 960 x 540, for 120 frames without `--frames`, and write the
-//! last frame as a PNG; a windowed run needs `--frames` to write one.
+//! executable. `--frame-generation` presents a generated image between rendered frames (MetalFX
+//! frame interpolation on Apple, DLSS frame generation elsewhere), and F switches it. Headless
+//! runs render 960 x 540, for 120 frames without `--frames`, and write the last frame as a PNG; a
+//! windowed run needs `--frames` to write one.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -45,8 +47,8 @@ use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-    init_logging, mount_at,
+    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
+    fixed_time, init_logging, mount_at,
 };
 use orr_math::{Affine3, DVec3, Vec3};
 use serde_json::{Value, json};
@@ -297,6 +299,9 @@ fn run(options: &Options) -> Option<Capture> {
         )
         .expect("display")
     });
+    let mut frame_generation = display
+        .as_mut()
+        .map(|d| FrameGenerationSwitch::new(d, options));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if !options.headless && !reference {
         enable_reconstruction(&mut renderer);
@@ -435,6 +440,9 @@ fn run(options: &Options) -> Option<Capture> {
                 }
                 if key == KeyCode::KeyC {
                     note_view("sponza", &camera);
+                }
+                if let (Some(fg), Some(d)) = (frame_generation.as_mut(), display.as_mut()) {
+                    fg.key(d, key);
                 }
             }
             camera.fly(w, WALK_SPEED, dt as f32);

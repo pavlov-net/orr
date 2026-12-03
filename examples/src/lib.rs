@@ -20,7 +20,8 @@ use orr::orr_lighting::EnvironmentMapGpu;
 use orr::orr_output::orr_dlss::Uuid;
 use orr::orr_pack::{Archive, AssetId};
 use orr::{
-    FrameDesc, FrameTime, Lens, LoadState, Loading, MountId, PackSource, Renderer, Screenshot,
+    Display, FrameDesc, FrameGenerationMode, FrameTime, Lens, LoadState, Loading, MountId,
+    PackSource, Renderer, Screenshot,
 };
 
 pub mod creature;
@@ -196,6 +197,63 @@ pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
         _ => {
             let _ = renderer;
             false
+        }
+    }
+}
+
+/// The platform's frame generation on one display, presenting one generated image between
+/// rendered frames: `--frame-generation` turns it on from the start, the `F` key switches it
+/// while it runs.
+pub struct FrameGenerationSwitch {
+    #[cfg(reconstruction)]
+    backend: Option<PlatformBackend>,
+    on: bool,
+}
+
+impl FrameGenerationSwitch {
+    pub fn new(display: &mut Display, options: &Options) -> Self {
+        let mut switch = Self {
+            #[cfg(reconstruction)]
+            backend: platform_backend(),
+            on: false,
+        };
+        if options.has("--frame-generation") {
+            switch.set(display, true);
+        }
+        switch
+    }
+
+    /// Switches frame generation on a press of `F`.
+    pub fn key(&mut self, display: &mut Display, key: window::KeyCode) {
+        if key == window::KeyCode::KeyF {
+            self.set(display, !self.on);
+        }
+    }
+
+    fn set(&mut self, display: &mut Display, on: bool) {
+        let mode = if on {
+            FrameGenerationMode::Fixed(1)
+        } else {
+            FrameGenerationMode::Off
+        };
+        cfg_select! {
+            reconstruction => {
+                let Some(backend) = &self.backend else {
+                    log::warn!("frame generation: no platform backend");
+                    return;
+                };
+                match display.set_frame_generation(backend.clone(), mode) {
+                    Ok(()) => {
+                        self.on = on;
+                        log::info!("frame generation {mode:?}");
+                    }
+                    Err(e) => log::warn!("frame generation {mode:?}: {e}"),
+                }
+            }
+            _ => {
+                let _ = display;
+                log::warn!("frame generation {mode:?}: built without a platform backend");
+            }
         }
     }
 }
