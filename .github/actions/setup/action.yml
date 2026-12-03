@@ -15,9 +15,12 @@ runs:
           ~/.cargo/git/db
         key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: cargo-${{ runner.os }}-
+    # The GT7 sample's only host is a blog that goes down, so CI keeps its copy too.
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: .tools/dl
+        path: |
+          .tools/dl
+          .tools/display/gt7
         key: tools-dl-${{ runner.os }}-${{ hashFiles('tools/fetch-slang.sh') }}
     - name: Fetch pinned tools
       shell: bash
