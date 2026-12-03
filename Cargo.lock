@@ -2404,6 +2404,7 @@ name = "lighting_math"
 version = "0.0.1"
 dependencies = [
  "openpbr_ref",
+ "orr_color",
  "orr_gpu",
  "orr_lighting",
  "orr_math",
@@ -3292,6 +3293,7 @@ version = "0.0.1"
 dependencies = [
  "cc",
  "env_logger",
+ "orr_color",
  "orr_gpu",
  "orr_lighting",
  "orr_math",
