@@ -99,9 +99,10 @@ public static const float FOLD_FUZZ = 0.5117249;
 // METAL_COS + METAL_COS_ROUGH r + (METAL_COS_VIEW + METAL_COS_VIEW_ROUGH r) cos_v, F_l likewise,
 // and 1 - q = METAL_ESCAPE alpha s(cos_v) s(cos_l), s(c) = c / (c + METAL_ESCAPE_KNEE): rougher
 // facets tilt more and keep the light longer, and light that comes in steeply meets more of
-// them. The form is reciprocal. The constants start from the reference's F_avg^2, the Schlick
-// Fresnel at cosine 1 - 21^(-1/5) being its average and q 1, and are fitted with the `FOLD_*`
-// constants to the reference, whose lobe has the random walk's Fresnel factor.
+// them. The form is reciprocal. The constants start from about the reference's F_avg^2, the
+// Schlick Fresnel at cosine 1 - 21^(-1/5) being its average and q 1 (the F82 tint's term is not
+// averaged there), and are fitted with the `FOLD_*` constants to the reference, whose lobe has the
+// random walk's Fresnel factor.
 public static const float METAL_COS = -0.18469489;
 public static const float METAL_COS_ROUGH = 0.5853859;
 public static const float METAL_COS_VIEW = 0.73504907;
@@ -253,7 +254,8 @@ public struct BsdfLayers
     float3 e[LOBES];
     LobeAlbedo estimate;                // specular left out
     float3 specular_single;             // the specular lobe's reflection coefficient under the layers
-    float3 specular_multiple;           // the multiple-scattering lobes' reflection
+    float3 specular_multiple;           // the dielectric multiple-scattering lobe's reflection
+    float3 metal_multiple;              // the metal's multiple-scattering albedo but its Fresnel factor
     float glossy_bias;
     float coat_bias;
     bool dms_floor;
@@ -351,6 +353,9 @@ public struct Bsdf : IDifferentiable
         {
             metal_view_fresnel = metal_multiple.fresnel(f0, f82, v.z);
             metal_view_share = metal_multiple.share(v.z);
+            // Its albedo, the factor taken as if the light left at the view's own cosine.
+            e[METAL_MS] = layers.metal_multiple
+                * metal_multiple.between(metal_view_fresnel, metal_view_share, metal_view_fresnel, metal_view_share);
         }
         fold = float3(0.0);
         fold_diffuse = float3(0.0);
@@ -366,7 +371,7 @@ public struct Bsdf : IDifferentiable
             e[FUZZ] = float3(0.0);
         }
         a.specular = e[COAT] + e[FUZZ] + fold_diffuse + (layers.specular_single + fold) * layers.e_ss
-            + layers.specular_multiple;
+            + layers.specular_multiple + e[METAL_MS];
         // Table interpolation can leave a complement a rounding error below zero.
         estimate.diffuse = max(a.diffuse, 0.0);
         thin_diffuse_albedo = max(layers.e[THIN_DIFFUSE], 0.0);
@@ -1750,15 +1755,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         if (s.metal > 0.0)
             s.mms_average = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_metal_average_energy_complement(s.alpha_iso));
     }
-    float3 metal_multiple = float3(0.0);
-    if (darkened_metal > 0.0 && s.mms_ec > 0.0)
-    {
-        // Its albedo, the factor taken as if the light left at the view's own cosine.
-        MetalMultiple m = MetalMultiple.make(fit_constants(), s.alpha_iso);
-        float3 f = m.fresnel(p.base_color, edge, mu);
-        float share = m.share(mu);
-        metal_multiple = darkened_metal * s.mms_ec * m.between(f, share, f, share);
-    }
+    float metal_multiple = darkened_metal * s.mms_ec;
 
     // Diffuse under the specular layer. The complement at the view multiplies the diffuse lobes
     // alone. Their average is read without them too: the infinite ratio times 0 is not 0.
@@ -1835,14 +1832,15 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     layers.e[SPECULAR] = (rc + s.transmit * tc) * e_ss * below;
     layers.e[WALK] = (walk_ss + walk_ms) * below;
     layers.e[DIELECTRIC_MS] = (s.dms_reflect * s.dms_ratio + s.dms_transmit * (1.0 - s.dms_ratio)) * s.dms_ec * below;
-    layers.e[METAL_MS] = metal_multiple * below;
+    layers.e[METAL_MS] = float3(0.0);
+    layers.metal_multiple = metal_multiple * below;
     layers.e[DIFFUSE] = s.diffuse * s.diffuse_comp * below;
     layers.e[THIN_SPECULAR] = s.thin_specular * e_ss * below;
     layers.e[THIN_DIFFUSE] = s.thin_diffuse * s.diffuse_comp * below;
     layers.estimate.diffuse = layers.e[DIFFUSE] + layers.e[THIN_DIFFUSE];
     layers.estimate.specular = float3(0.0);
     layers.specular_single = rc * below;
-    layers.specular_multiple = (s.dms_reflect * s.dms_ratio * s.dms_ec + metal_multiple) * below;
+    layers.specular_multiple = s.dms_reflect * s.dms_ratio * s.dms_ec * below;
     layers.estimate.transmission = (s.transmit * tc * e_ss + s.dms_transmit * (1.0 - s.dms_ratio) * s.dms_ec) * below
         + layers.e[THIN_SPECULAR];
     layers.estimate.subsurface = layers.e[WALK];

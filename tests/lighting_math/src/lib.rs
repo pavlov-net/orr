@@ -82,9 +82,10 @@ pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = [
 ];
 
 /// The coefficients the fit starts from: the collapse puts all of the coat's and fuzz's
-/// albedo on the specular lobe's shape, and a metal's multiple scattering takes the average
-/// Fresnel squared, as the reference's own lobe does: the Schlick Fresnel at cosine
-/// 1 - 21^(-1/5) is its average, and q is 1.
+/// albedo on the specular lobe's shape, and a metal's multiple scattering takes about the
+/// average Fresnel squared, as the reference's own lobe does: the Schlick Fresnel at cosine
+/// 1 - 21^(-1/5) is its average, and q is 1. With a specular color below 1, the F82 tint's
+/// term at that cosine is about 1.5 times its average, so the start is a little darker there.
 pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0, 0.45605, 0.0, 0.0, 0.0, 0.0, 0.5];
 
 /// The values `bsdf_prepare` uses.
