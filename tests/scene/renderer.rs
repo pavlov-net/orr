@@ -13,17 +13,17 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use orr::lighting::{ReferenceSettings, ViewLighting};
+use orr::lighting::{ReferenceSettings, Shading, ViewLighting};
 use orr::output::{
     AutoExposure, Exposure, GlareMethod, HookPass, OutputDebug, PostQuality, ReconstructionBackend,
     ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
     UpscaleQuality, ViewOutput,
 };
 use orr::scene::{
-    ArenaReport, DirectionalLight, DiscProfile, FrameTime, Glare, GroupKind, GroupWriter,
-    InstanceFlags, InstancePageRef, InstancesDesc, Lens, Light, LightId, PageId, PipelineId,
-    Projection, ReloadReport, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc,
-    TransparencyPass, ViewDesc,
+    ArenaReport, DirectionalLight, DiscProfile, FrameTime, GBufferChannel, Glare, GroupKind,
+    GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc, Lens, Light, LightId, PageId,
+    PipelineId, Projection, ReloadReport, RendererDesc, SceneDesc, SceneId, TextureFilter,
+    TransformGroupDesc, TransparencyPass, ViewDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
@@ -37,7 +37,9 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
-use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
+use orr_scene::testing::{
+    assert_clean, device, read_buffer, read_texture, read_texture_on, wait, wait_on,
+};
 use tests::scene::focus;
 use tests::scene::hot::fill;
 use tests::scene::{mount_pack, time};
@@ -1128,6 +1130,118 @@ fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u64> {
 /// A path pipeline that cannot compile: the device has no ray tracing pipelines. The pipelines
 /// compile when a view first asks for them, so the view's render reports it, and every wait and
 /// render after it.
+/// On a device with ray tracing off, a lit view is refused, and an unlit view shows each pixel's
+/// base color as it was cooked: the floor's gray, the box's red and black where nothing was drawn.
+#[test]
+fn a_device_without_ray_tracing_renders_unlit_views_alone() {
+    let d = orr_gpu::Device::new(&orr_gpu::DeviceDesc {
+        name: "no ray tracing",
+        ray_tracing: false,
+        ..orr_gpu::DeviceDesc::default()
+    })
+    .unwrap();
+    assert!(!d.caps().cluster.traced());
+    let mut r = Renderer::new(&d, RendererDesc::default()).unwrap();
+    let loading = r.loading();
+    let worker = {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    };
+    let mut frame = 0;
+    // A pack's colors are linear Rec.2020, and the view shows sRGB Rec.709: a box color inside
+    // Rec.709 comes back unclipped.
+    let box_color = [0.8, 0.2, 0.1];
+    let pack = floor_and_box_of(Material {
+        base_color: orr_color::rec709_to_rec2020(box_color).as_vec3().to_array(),
+        specular_roughness: 0.5,
+        ..Material::default()
+    });
+    let mount = mount_pack(&mut r, &pack, &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let history = r.create_view_history().unwrap();
+    let [w, h] = [320, 240];
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(
+                Format::Rgba16Float,
+                w,
+                h,
+                TextureUsage::SAMPLED | TextureUsage::STORAGE,
+            ),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let unlit = ViewLighting {
+        shading: Shading::Unlit(GBufferChannel::BaseColor),
+        ..ViewLighting::default()
+    };
+    let eye = DVec3::new(0.0, 2.0, 4.0);
+    // The first frame streams the pages in; the last shows them.
+    for i in 0..4 {
+        frame += 1;
+        let listed = [scene];
+        let mut f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        if i == 0 {
+            place_floor_and_box(&f, scene, models);
+        }
+        f.update_scenes(&mut |_| {}).unwrap();
+        let view = view_of(scene, history, eye, &image);
+        if i == 0 {
+            let error = f
+                .render_view(
+                    &view,
+                    &ViewLighting::default(),
+                    &ViewOutput::default(),
+                    &mut ViewHooks::default(),
+                )
+                .err()
+                .expect("a lit view on a device without ray tracing");
+            assert_matches!(error, orr::Error::NoRayTracing);
+        }
+        f.render_view(
+            &view,
+            &unlit,
+            &ViewOutput::default(),
+            &mut ViewHooks::default(),
+        )
+        .unwrap();
+        wait_on(&d, f.end().unwrap());
+    }
+    loading.stop_workers();
+    worker.join().unwrap();
+    assert_eq!(r.paths_outstanding(), 0);
+    let texels = read_texture_on(&d, &image, &TextureRegion::whole_mip(image.desc(), 0));
+    let texels = bytemuck::pod_collect_to_vec::<u8, [u16; 4]>(&texels);
+    // The image holds sRGB-encoded Rec.709.
+    let at = |x: u32, y: u32| -> [f64; 3] {
+        let t = texels[(y * w + x) as usize];
+        [0, 1, 2].map(|c| orr_color::srgb_decode(f64::from(half::f16::from_bits(t[c]).to_f32())))
+    };
+    let near = |got: [f64; 3], want: [f64; 3], what: &str| {
+        for c in 0..3 {
+            assert!(
+                (got[c] - want[c]).abs() < 0.01,
+                "{what}: {got:?} against {want:?}"
+            );
+        }
+    };
+    // The center ray meets the box's near face, the bottom row the floor in front of it, and the
+    // top row passes over the floor's far edge.
+    near(at(w / 2, h / 2), box_color, "box");
+    near(at(w / 2, h - 4), [0.5; 3], "floor");
+    near(at(w / 2, 4), [0.0; 3], "nothing drawn");
+}
+
 #[test]
 fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
     let d = orr_gpu::Device::new(&orr_gpu::DeviceDesc {

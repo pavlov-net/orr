@@ -141,7 +141,8 @@ pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> o
                 display: None,
             })
             .unwrap();
-        orr_scene::testing::wait(f.end().unwrap());
+        let end = f.end().unwrap();
+        orr_scene::testing::wait_on(r.device(), end);
         assert!(
             start.elapsed() < std::time::Duration::from_secs(60),
             "mount pending"

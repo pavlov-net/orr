@@ -113,12 +113,12 @@ use orr_output::{
 };
 use orr_scene::{
     ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
-    EditRef, FocusPoint, FrameStats, FrameTime, InstancePage, Layout, Lens, LoadState, Loading,
-    MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
-    PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
-    ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
-    SkeletonRef, Span, TextureFilter, TextureStreamGpu, TransparencyPass, ViewDesc, ViewHistoryId,
-    ViewStep,
+    EditRef, FocusPoint, FrameStats, FrameTime, GBufferChannel, InstancePage, Layout, Lens,
+    LoadState, Loading, MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId,
+    OpaqueHook, PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport,
+    RendererDesc, ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory,
+    Scenes, SkeletonRef, Span, TextureFilter, TextureStreamGpu, TransparencyPass, ViewDesc,
+    ViewHistoryId, ViewStep,
 };
 
 mod probe;
@@ -1440,7 +1440,7 @@ impl<'a> Frame<'a> {
         lighting: &ViewLighting,
         transparency: bool,
     ) -> Result<bool> {
-        if lighting.shading == Shading::Unlit {
+        if matches!(lighting.shading, Shading::Unlit(_)) {
             return Ok(true);
         }
         self.check_traced()?;
@@ -1613,7 +1613,7 @@ impl<'a> Frame<'a> {
     ) -> Result<([u32; 2], [u32; 2])> {
         let extent = self.output_extent(view)?;
         // An unlit view rasters at its output extent and reconstructs nothing.
-        if lighting.shading == Shading::Unlit {
+        if matches!(lighting.shading, Shading::Unlit(_)) {
             self.add_view_focus(
                 view.scene,
                 view.history,
@@ -1747,9 +1747,10 @@ impl<'a> Frame<'a> {
         hooks: &mut ViewHooks<'_>,
     ) -> Result<RenderedView> {
         let _zone = orr_gpu::zone!("render_view");
-        if lighting.shading == Shading::Unlit {
+        if let Shading::Unlit(channel) = lighting.shading {
             let (extent, render) = self.resolve_view(view, lighting, output)?;
-            return self.render_view_unlit(view, lighting, output, hooks, extent, render, true);
+            let channel = Some(channel);
+            return self.render_view_unlit(view, lighting, output, hooks, extent, render, channel);
         }
         self.check_traced()?;
         if let Paths::Failed(e) = &self.lighting.paths {
@@ -1770,10 +1771,10 @@ impl<'a> Frame<'a> {
         let lit = self.ask_paths(view, lighting, hooks.transparency.is_some(), true)?;
         drop(ask);
         let Paths::Ready(kernels) = &self.lighting.paths else {
-            return self.render_view_unlit(view, lighting, output, hooks, extent, render, false);
+            return self.render_view_unlit(view, lighting, output, hooks, extent, render, None);
         };
         if !lit {
-            return self.render_view_unlit(view, lighting, output, hooks, extent, render, false);
+            return self.render_view_unlit(view, lighting, output, hooks, extent, render, None);
         }
         if let Some(started) = self.lighting.started.take() {
             log::info!(
@@ -2223,7 +2224,7 @@ impl<'a> Frame<'a> {
     }
 
     /// [`Frame::render_view`] with no lighting: the raster half, then black while the path
-    /// kernels compile, or with `base_color` the G-buffer's base color ([`Shading::Unlit`]). It
+    /// kernels compile, or with `channel` that channel of the G-buffer ([`Shading::Unlit`]). It
     /// leaves the view's lighting, exposure and reconstruction state as it found them, and frame
     /// generation restarts on a frame that does not ask for it.
     #[allow(clippy::too_many_arguments)]
@@ -2235,9 +2236,10 @@ impl<'a> Frame<'a> {
         hooks: &mut ViewHooks<'_>,
         extent: [u32; 2],
         render: [u32; 2],
-        base_color: bool,
+        channel: Option<GBufferChannel>,
     ) -> Result<RenderedView> {
         let _zone = orr_gpu::zone!("render_view unlit");
+        let unlit = channel.is_some();
         let id = self.scenes.id();
         let sdr = DisplayRequest::default().resolve(&[OutputFormat::Sdr], None, false);
         let frame = self.display.as_deref_mut().and_then(Display::frame);
@@ -2253,14 +2255,14 @@ impl<'a> Frame<'a> {
         // The next lit render starts every history over, as a view's first does.
         state.scene_resets = None;
         // The render size, jitter and bias the first lit render will use, so geometry and
-        // streaming settle for it. A base color image is the raster's own, unjittered.
+        // streaming settle for it. An unlit image is the raster's own, unjittered.
         let mut desc = state.raster_desc(view, extent, render, lighting);
-        if base_color {
+        if unlit {
             desc.jitter = Vec2::ZERO;
             desc.mip_bias = 0.0;
         }
-        // The base color pass reads the G-buffer, which lives through the lighting step.
-        let first = if base_color {
+        // The unlit pass reads the G-buffer, which lives through the lighting step.
+        let first = if unlit {
             ViewStep::Lighting
         } else {
             ViewStep::Rr
@@ -2284,7 +2286,7 @@ impl<'a> Frame<'a> {
                 VIEW_LINEAR,
                 Format::Rgba16Float,
                 extent,
-                if base_color {
+                if unlit {
                     first
                 } else {
                     ViewStep::SceneReferred
@@ -2315,7 +2317,7 @@ impl<'a> Frame<'a> {
                 probe,
             )?;
         }
-        if base_color {
+        if let Some(channel) = channel {
             let (list, arena) = self.scenes.list_and_arena(view.history)?;
             arena.enter(ViewStep::Lighting, list);
             let target = |name| arena.texture(name).expect("requested above").storage(0);
@@ -2326,6 +2328,7 @@ impl<'a> Frame<'a> {
                 id,
                 raster.view,
                 raster.gbuffer,
+                channel,
                 targets,
                 extent,
                 &resolved,
@@ -2350,7 +2353,7 @@ impl<'a> Frame<'a> {
             _ => None,
         };
         let kernels = &self.output.kernels;
-        if !base_color {
+        if !unlit {
             list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
             let black = [chain.rr_output_store, chain.linear_store];
             kernels.black(list, &mut state.output, id, black, extent, &sdr);
@@ -2411,7 +2414,7 @@ impl<'a> Frame<'a> {
             arena.enter(ViewStep::After, list);
         }
         Ok(RenderedView {
-            compiling: !base_color,
+            compiling: !unlit,
             exact_paths: false,
             paths: None,
             raster,
