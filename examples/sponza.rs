@@ -9,7 +9,7 @@
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--sdr] [--grade FILE] [--frames N]
-//! [--headless] [--out file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download from
+//! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download from
 //! the sample's repository into a temporary directory, removed once they cook. `--fabric` cooks the
 //! cloth as fabric, which the sample's opaque materials leave out: translucent and with sheen, both
 //! colored by the cloth's own base color, and seen from both sides. `NAME` is the view to start
@@ -22,7 +22,8 @@
 //! view from a text file (`orr_examples::grade` describes it), reread whenever it changes and
 //! written with a starter grade if it doesn't exist; C shows the view with or without it. Headless
 //! runs render 960 x 540, for 120 frames without `--frames`, and write the last frame as a PNG; a
-//! windowed run needs `--frames` to write one.
+//! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
+//! PNG, as the display showed it: HDR from a window on an HDR display.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -413,7 +414,8 @@ fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
-    let capture = options.headless || options.out.is_some();
+    let out_hdr = options.value("--out-hdr").map(PathBuf::from);
+    let capture = options.headless || options.out.is_some() || out_hdr.is_some();
     let mut average = Accumulator::new(
         gpu,
         desc.frames_in_flight,
@@ -588,10 +590,15 @@ fn run(options: &Options) -> Option<Capture> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
-    let captured = last
+    let shot = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
+    if let (Some(shot), Some(path)) = (&shot, &out_hdr) {
+        shot.save_png_pq(path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        log::info!("wrote {}", path.display());
+    }
+    let captured = shot.map(|shot| Capture::from_screenshot(&shot));
     drop(average);
     drop(overlay);
     drop(headless_target);
