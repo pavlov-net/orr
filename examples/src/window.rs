@@ -16,7 +16,7 @@ use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
-use winit::window::{WindowAttributes, WindowId};
+use winit::window::{CursorGrabMode, WindowAttributes, WindowId};
 
 pub use winit::keyboard::KeyCode;
 
@@ -29,6 +29,8 @@ struct App {
     held: HashSet<KeyCode>,
     /// Whether the right mouse button is down in the window.
     looking: bool,
+    /// Whether the pointer is locked to the window, hidden, and turns the camera.
+    locked: bool,
     /// Pointer motion while looking, in device units, since the last take.
     look: [f64; 2],
     /// The pointer in the client area, in physical pixels; none outside it.
@@ -58,6 +60,8 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if event.state == ElementState::Released {
                         self.held.remove(&key);
+                    } else if key == KeyCode::Escape && self.locked {
+                        self.lock(false);
                     } else if !event.repeat {
                         self.held.insert(key);
                         self.keys.push(key);
@@ -71,6 +75,12 @@ impl ApplicationHandler for App {
             } if !taken || state == ElementState::Released => {
                 self.looking = state == ElementState::Pressed;
             }
+            // A trackpad has no right button to drag with, so a click locks the pointer.
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if cfg!(target_os = "macos") && !taken => self.lock(true),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some([position.x, position.y]);
             }
@@ -79,6 +89,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.held.clear();
                 self.looking = false;
+                self.lock(false);
             }
             _ => {}
         }
@@ -86,10 +97,34 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
-            && self.looking
+            && (self.looking || self.locked)
         {
             self.look[0] += x;
             self.look[1] += y;
+        }
+    }
+}
+
+impl App {
+    /// Locks the pointer to the window and hides it, or frees it.
+    fn lock(&mut self, lock: bool) {
+        let Some(w) = &self.window else {
+            return;
+        };
+        if lock == self.locked {
+            return;
+        }
+        let mode = if lock {
+            CursorGrabMode::Locked
+        } else {
+            CursorGrabMode::None
+        };
+        match w.set_cursor_grab(mode) {
+            Ok(()) => {
+                w.set_cursor_visible(!lock);
+                self.locked = lock;
+            }
+            Err(e) => log::warn!("pointer lock: {e}"),
         }
     }
 }
@@ -135,6 +170,7 @@ impl Window {
                 keys: Vec::new(),
                 held: HashSet::new(),
                 looking: false,
+                locked: false,
                 look: [0.0; 2],
                 cursor: None,
                 egui: None,
@@ -189,8 +225,8 @@ impl Window {
         f32::from(u8::from(self.held(plus))) - f32::from(u8::from(self.held(minus)))
     }
 
-    /// Pointer motion, in device units, while the right mouse button was down since the last
-    /// call.
+    /// Pointer motion, in device units, while the right mouse button was down or the pointer was
+    /// locked since the last call.
     pub fn take_look(&mut self) -> [f64; 2] {
         std::mem::take(&mut self.app.look)
     }
