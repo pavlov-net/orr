@@ -276,7 +276,9 @@ bool any_side_may()
 // an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
 bool two_sided_nee(GSurface g, bool inside)
 {
-    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g) && g.bsdf.subsurface_weight > 0.0;
+    BsdfParams p = g.bsdf;
+    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
+        && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
 }
 
 // Whether a view's vertex where a photon deposits, of a stage that runs a `LAYER` or not and
