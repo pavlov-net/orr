@@ -24,6 +24,7 @@ pub mod materials;
 pub mod report;
 #[cfg(feature = "gpu")]
 mod slang_gpu;
+pub mod spec;
 pub mod walk;
 
 #[cfg(feature = "gpu")]

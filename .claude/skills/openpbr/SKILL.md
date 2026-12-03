@@ -41,7 +41,8 @@ and adobe's energy-compensation tables. The file's header lists every deliberate
 the reference. A new difference goes in that list with its reason, and any other difference is a
 bug.
 
-The coat and fuzz fold shares are fitted to the reference with forward-mode autodiff (`BsdfFit`).
+The coat and fuzz fold shares are fitted with forward-mode autodiff (`BsdfFit`) to the reference
+changed to follow the spec (`openpbr_ref::spec`).
 A change to the layer code changes what they fit, so refit them with it.
 
 ## Checking a BSDF change
@@ -49,7 +50,8 @@ A change to the layer code changes what they fit, so refit them with it.
 - `tests/openpbr_ref`'s harness runs the reference three ways: adobe's C++, and its Slang wrapper
   (`orr_lighting.openpbr`) on the CPU and, with `gpu`, on the GPU. It checks energy, sampling
   against the density and reciprocity over a material grid, and compares two BSDFs.
-  `tests/lighting_math` runs the real-time `bsdf` through the same harness.
+  `tests/lighting_math` runs the real-time `bsdf` through the same harness, against adobe's BSDF
+  with the spec's departures from it (`openpbr_ref::spec`).
 - Render test scenes compare with a closed form their metadata names or with a third-party
   renderer's renders, which orr_assets makes and its playlists list. A third-party renderer has
   errors of its own (Karma, for one, loses energy on rough metal and rough glass in the white

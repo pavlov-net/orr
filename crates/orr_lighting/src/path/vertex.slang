@@ -3395,7 +3395,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     {
         BsdfParams p = sh.surface.bsdf;
         float exterior = asfloat(payload.y);
-        float3 through = bsdf_thin_mirror(p, exterior) ? bsdf_straight_transmission(p, sh.surface.geometric_normal, dir, exterior) : float3(0.0);
+        float3 through = bsdf_thin_mirror(p) ? bsdf_straight_transmission(p, sh.surface.geometric_normal, dir, exterior) : float3(0.0);
         payload.xyz = asuint(through);
         return;
     }
