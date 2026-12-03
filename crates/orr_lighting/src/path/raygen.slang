@@ -1189,7 +1189,8 @@ bool disc_drawn(LightSetGpu* set, float3 normal, float3 dir)
 // through word holds: the vertex there runs next-event estimation, its estimate draws the point on
 // a sphere, point or rect light a chain to it reaches (`point_drawn`) or may draw the directional
 // light, the light lies on the side of a surface start that the ray left it on, whose chains its
-// estimate takes (`path_vertex` leaves that side where the start is a layer), and where its job's
+// estimate takes (`path_vertex` leaves that side where the start is a layer), but for a point light
+// whose seeds own its chains from either side (`seeds_chains`), and where its job's
 // ray goes toward such a point or leaves no interior, that ray ends at solid glass, which starts
 // the estimate's walk (`trace_shadow`); a ray behind the start's surface meets that surface.
 bool check_starts(PathRoot r, uint slot, uint depth)
@@ -1206,16 +1207,23 @@ bool check_starts(PathRoot r, uint slot, uint depth)
     if (!from_photon(r))
     {
         uint4 k = load_coherent(words + MANIFOLD_TRACK_WORD + 1);
-        float3 toward = point ? target - origin : target;
-        if (k.z != TRACK_NO_FACE && !(dot(toward, oct_decode_snorm16(k.z)) > 0.0))
-            return false;
+        bool kept = k.z != TRACK_NO_FACE;
+        float3 ng = oct_decode_snorm16(k.z & ~(TRACK_FACE_FRONT | TRACK_FACE_CHECKS));
+        float3 face = (k.z & TRACK_FACE_FRONT) != 0 ? ng : -ng;
+        // A start seeds a point light's chains from its view's side to a point behind it too
+        // (`seeds_reach`), but where the ray that reached it checks its jobs past it.
+        if (kept && !(dot(point ? target - origin : target, face) > 0.0))
+        {
+            if (!point || (k.z & TRACK_FACE_CHECKS) != 0 || !(seeding_may() && seeds_chains(r, words, false)))
+                return false;
+        }
         // A start with a normal draws a directional light by n.l at the light's center
-        // (`directional_weight`), so never one behind it, and a start that keeps its face makes a
-        // job only toward a direction its shading normal and that face agree on (`sides_agree`).
+        // (`directional_weight`), so never one behind it, and makes a job only toward a direction
+        // its shading and geometric normals agree on (`sides_agree`).
         if (!point && (k.w & (TRACK_MEDIUM | TRACK_ANY_SIDE)) == 0)
         {
             float3 n = oct_decode_snorm16(k.y);
-            bool agree = k.z != TRACK_NO_FACE ? sides_agree(n, oct_decode_snorm16(k.z), target) : dot(target, n) > 0.0;
+            bool agree = kept ? sides_agree(n, ng, target) : dot(target, n) > 0.0;
             if (!agree || !disc_drawn(r.set, n, target))
                 return false;
         }

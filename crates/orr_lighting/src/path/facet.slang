@@ -106,7 +106,7 @@ public static const uint WALK_CROSSED_SHIFT = 8;
 // with the density it drew the ray at, and for a photon, the direction toward its light; the
 // vertex's ray direction and shading normal as octahedral codes, for a ray where the vertex is a
 // layer on a face a walk crosses that left the ray untracked by a lobe that isn't ideal, its
-// geometric normal on the side the ray left on as one, else TRACK_NO_FACE, and in the last lane its
+// geometric normal as one with TRACK_FACE_* bits, else TRACK_NO_FACE, and in the last lane its
 // probability of running next-event estimation as a half in the low bits and the crossings, their
 // sides, whether it lay in a medium and its depth above them (TRACK_*); for a photon the first
 // surface's point with what the track is, and for a ray the origin and normal such a surface
@@ -116,6 +116,12 @@ public static const uint WALK_CROSSED_SHIFT = 8;
 public static const uint TRACK_NONE = 0;
 public static const uint TRACK_PHOTON = 2;
 public static const uint TRACK_NO_FACE = 0x80008000u;
+// A face's low bits, which round its normal's code by under 2e-4: set in every face, so none is
+// TRACK_NO_FACE; the ray left on the normal's side; and the surface leaves its jobs toward lights
+// past it to the checks of the ray that reached it (`face_checks` in `path_vertex`).
+public static const uint TRACK_FACE_SET = 1u;
+public static const uint TRACK_FACE_FRONT = 2u;
+public static const uint TRACK_FACE_CHECKS = 1u << 16;
 public static const uint TRACK_CROSSED_SHIFT = 16;
 public static const uint TRACK_FRONTS_SHIFT = 19;
 public static const uint TRACK_MEDIUM = 1 << 23;
