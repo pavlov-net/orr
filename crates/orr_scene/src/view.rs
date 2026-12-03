@@ -205,8 +205,8 @@ pub struct ViewDesc {
     /// generation and lighting drop their history. A view's first render is a cut without it.
     pub camera_cut: bool,
     /// Added to the level of detail of the texture lookups of hits the camera sees, as an
-    /// upscaler asks for its render size, or an accumulation reference for the frames it
-    /// averages over each pixel.
+    /// upscaler asks for its render size, or as renders that jitter within the pixel to be
+    /// averaged ask: an accumulation reference's, or real time's without an upscaler.
     pub mip_bias: f32,
     /// How the view filters material textures.
     pub texture_filter: TextureFilter,
