@@ -66,14 +66,26 @@ pub struct RealTime {
 }
 
 /// The number of fitted coefficients in `bsdf` (`BsdfFit`).
-pub const COEFFICIENTS: usize = 3;
+pub const COEFFICIENTS: usize = 9;
 
 /// The names of the fitted constants, in `BsdfFit` order.
-pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = ["FOLD_COAT", "FOLD_COAT_SLOPE", "FOLD_FUZZ"];
+pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = [
+    "FOLD_COAT",
+    "FOLD_COAT_SLOPE",
+    "FOLD_FUZZ",
+    "METAL_COS",
+    "METAL_COS_ROUGH",
+    "METAL_COS_VIEW",
+    "METAL_COS_VIEW_ROUGH",
+    "METAL_ESCAPE",
+    "METAL_ESCAPE_KNEE",
+];
 
 /// The coefficients the fit starts from: the collapse puts all of the coat's and fuzz's
-/// albedo on the specular lobe's shape.
-pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0];
+/// albedo on the specular lobe's shape, and a metal's multiple scattering takes the average
+/// Fresnel squared, as the reference's own lobe does: the Schlick Fresnel at cosine
+/// 1 - 21^(-1/5) is its average, and q is 1.
+pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0, 0.45605, 0.0, 0.0, 0.0, 0.0, 0.5];
 
 /// The values `bsdf_prepare` uses.
 pub fn fitted_constants() -> [f32; COEFFICIENTS] {

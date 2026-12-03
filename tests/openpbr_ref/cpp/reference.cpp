@@ -141,4 +141,11 @@ void ref_openpbr_volume(const void* p, float* extinction, float* albedo, float* 
 
 void ref_openpbr_emission(const void* p, float* out) { store3(out, prepared(p).emission); }
 
+// Scales the prepared metal's multiple-scattering lobe per channel (`openpbr_ref::spec`).
+void ref_openpbr_scale_metal_multiple_scattering(void* p, const float* k) {
+    OpenPBR_MetalMicrofacetMultipleScatteringLobe& lobe =
+        static_cast<OpenPBR_PreparedBsdf*>(p)->fuzz_lobe.coating_lobe.base_lobe.metal_mms_lobe;
+    lobe.scale *= load3(k);
+}
+
 }

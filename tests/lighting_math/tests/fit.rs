@@ -12,7 +12,7 @@ fn relative(a: f32, b: f32) -> f32 {
 /// moves the eval on the grid.
 #[test]
 fn recovers_known_coefficients() {
-    let known = [0.3, 1.5, 0.6];
+    let known = [0.3, 1.5, 0.6, 0.1, 0.4, 0.4, -0.2, 0.8, 0.4];
     let fitted = fit(
         Fitting::collapsed,
         || RealTime::collapsed_with(known),

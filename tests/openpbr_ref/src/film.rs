@@ -75,6 +75,13 @@ fn albedo_by_kind(bsdf: &dyn Bsdf, samples: usize) -> [[f64; 3]; 2] {
     sum.map(|v| v.map(|x| x / samples as f64))
 }
 
+impl FilmLayered {
+    /// Scales the prepared metal's multiple-scattering lobe by `k` per channel.
+    pub fn scale_metal_multiple_scattering(&mut self, k: V3) {
+        self.film.scale_metal_multiple_scattering(k);
+    }
+}
+
 impl Bsdf for FilmLayered {
     fn prepare(&mut self, inputs: &Inputs, view: V3) {
         self.film.prepare(inputs, view);

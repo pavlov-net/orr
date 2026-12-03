@@ -10,7 +10,8 @@
 //! approximation joins the harness by implementing [`Bsdf`], and [`fit`] fits its
 //! coefficients to the reference when it also implements [`fit::Fit`].
 //!
-//! [`walk`] is a CPU reference of the real-time subsurface walk on analytic shapes.
+//! [`walk`] is a CPU reference of the real-time subsurface walk on analytic shapes, and
+//! [`microsurface`] Heitz et al.'s random walk between a rough conductor's microfacets.
 //!
 //! Directions are unit vectors in the shading frame: the normal is +z and the tangent +x.
 
@@ -21,6 +22,7 @@ pub mod film;
 pub mod fit;
 pub mod harness;
 pub mod materials;
+pub mod microsurface;
 pub mod report;
 #[cfg(feature = "gpu")]
 mod slang_gpu;
@@ -315,6 +317,19 @@ openpbr_bsdf!(
     ref_openpbr_emission
 );
 
+impl Reference {
+    /// Scales the prepared metal's multiple-scattering lobe by `k` per channel.
+    pub fn scale_metal_multiple_scattering(&mut self, k: V3) {
+        // SAFETY: `prepared` holds a prepared BSDF; `k` is 3 floats.
+        unsafe {
+            ffi::ref_openpbr_scale_metal_multiple_scattering(
+                self.prepared.as_mut_ptr().cast(),
+                k.as_ptr(),
+            );
+        }
+    }
+}
+
 openpbr_bsdf!(
     /// `orr_lighting.openpbr` compiled by Slang to C++, with the tables as arrays.
     SlangCpu,
@@ -392,4 +407,8 @@ mod ffi {
             slang_openpbr_eval slang_openpbr_pdf slang_openpbr_sample slang_openpbr_volume
             slang_openpbr_emission
     );
+
+    unsafe extern "C" {
+        pub(crate) fn ref_openpbr_scale_metal_multiple_scattering(p: *mut c_void, k: *const f32);
+    }
 }

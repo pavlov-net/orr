@@ -25,10 +25,12 @@
 // that weight depends on the view alone, so a film over a diffuse base is not reciprocal; and a
 // coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
 // either side, where the reference adds a share by the coat's IOR and only seen from outside
-// (`openpbr_ref::spec`).
+// (`openpbr_ref::spec`); and a metal's multiple-scattering lobe takes the Fresnel factor of
+// Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
+// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`).
 //
-// `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*`
-// constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
+// `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*` and
+// `METAL_*` constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
 // the functions marked `[TreatAsDifferentiable]` do not depend on it.
 module bsdf;
 
@@ -86,16 +88,93 @@ static const uint FILM_POINTS = 16;
 // `FOLD_COAT_SLOPE` times the coat roughness, the fuzz's `FOLD_FUZZ`, each at most 1. Fitted
 // to the eval of the reference changed to follow the spec (`openpbr_ref::spec`) over the harness
 // grid (`bsdf-fit` in tests/lighting_math).
-public static const float FOLD_COAT = 0.47870684;
-public static const float FOLD_COAT_SLOPE = 2.6528866;
-public static const float FOLD_FUZZ = 0.5356808;
+public static const float FOLD_COAT = 0.5006257;
+public static const float FOLD_COAT_SLOPE = 2.669866;
+public static const float FOLD_FUZZ = 0.5117249;
 
-// The coefficients `Bsdf.finish` takes, the `FOLD_*` constants in `bsdf_prepare`.
+// A metal's multiple scattering. Light that has met one microfacet and not left meets another,
+// and leaves after each later hit with chance q, so it keeps F_v F_l q / (1 - F_m (1 - q)) of
+// its energy (Kulla and Conty's series), where F_v and F_l are the Fresnel of the facets it
+// meets first and last and F_m their mean, for the others. F_v is the metal's Fresnel at cosine
+// METAL_COS + METAL_COS_ROUGH r + (METAL_COS_VIEW + METAL_COS_VIEW_ROUGH r) cos_v, F_l likewise,
+// and 1 - q = METAL_ESCAPE alpha s(cos_v) s(cos_l), s(c) = c / (c + METAL_ESCAPE_KNEE): rougher
+// facets tilt more and keep the light longer, and light that comes in steeply meets more of
+// them. The form is reciprocal. The constants start from the reference's F_avg^2, the Schlick
+// Fresnel at cosine 1 - 21^(-1/5) being its average and q 1, and are fitted with the `FOLD_*`
+// constants to the reference, whose lobe has the random walk's Fresnel factor.
+public static const float METAL_COS = -0.18469489;
+public static const float METAL_COS_ROUGH = 0.5853859;
+public static const float METAL_COS_VIEW = 0.73504907;
+public static const float METAL_COS_VIEW_ROUGH = -0.59568954;
+public static const float METAL_ESCAPE = 1.1067224;
+public static const float METAL_ESCAPE_KNEE = 0.45329195;
+
+// The coefficients `Bsdf.finish` takes, the `FOLD_*` and fitted `METAL_*` constants in
+// `bsdf_prepare`.
 public struct BsdfFit : IDifferentiable
 {
     public float fold_coat;
     public float fold_coat_slope;
     public float fold_fuzz;
+    public float metal_cos;
+    public float metal_cos_rough;
+    public float metal_cos_view;
+    public float metal_cos_view_rough;
+    public float metal_escape;
+    public float metal_escape_knee;
+}
+
+// The fitted constants.
+BsdfFit fit_constants()
+{
+    return { FOLD_COAT, FOLD_COAT_SLOPE, FOLD_FUZZ, METAL_COS, METAL_COS_ROUGH, METAL_COS_VIEW, METAL_COS_VIEW_ROUGH, METAL_ESCAPE, METAL_ESCAPE_KNEE };
+}
+
+// A metal's multiple-scattering Fresnel factor at roughness r and `alpha` (r^2).
+public struct MetalMultiple : IDifferentiable
+{
+    float cos_base;             // METAL_COS + METAL_COS_ROUGH r
+    float cos_view;             // METAL_COS_VIEW + METAL_COS_VIEW_ROUGH r
+    float escape;               // METAL_ESCAPE alpha
+    float knee;
+
+    [ForwardDifferentiable]
+    static MetalMultiple make(BsdfFit fit, no_diff float alpha)
+    {
+        MetalMultiple m;
+        float rough = sqrt(alpha);
+        m.cos_base = fit.metal_cos + fit.metal_cos_rough * rough;
+        m.cos_view = fit.metal_cos_view + fit.metal_cos_view_rough * rough;
+        m.escape = fit.metal_escape * alpha;
+        m.knee = fit.metal_escape_knee;
+        return m;
+    }
+
+    // F_v or F_l toward cosine `c`, for the metal's F82-tint Fresnel of `f0` and `f82`: adobe's
+    // `openpbr_metal_schlick_with_f82_tint`, written here to differentiate in the cosine.
+    [ForwardDifferentiable]
+    float3 fresnel(no_diff float3 f0, no_diff float3 f82, no_diff float c)
+    {
+        float3 b = no_diff openpbr_compute_metal_schlick_b_factor(f0, f82);
+        float m = 1.0 - saturate(cos_base + cos_view * c);
+        float m2 = m * m;
+        return saturate(f0 + (1.0 - f0 - b * (1.0 - m) * m) * m2 * m2 * m);
+    }
+
+    // s(c).
+    [ForwardDifferentiable]
+    float share(no_diff float c)
+    {
+        return c / (c + knee);
+    }
+
+    // The factor from F_v and s(cos_v) and F_l and s(cos_l).
+    [ForwardDifferentiable]
+    float3 between(float3 fresnel_v, float share_v, float3 fresnel_l, float share_l)
+    {
+        float q = 1.0 - escape * share_v * share_l;
+        return fresnel_v * fresnel_l * q / (1.0 - 0.5 * (fresnel_v + fresnel_l) * (1.0 - q));
+    }
 }
 
 // A direction a BSDF drew, before its value (`Bsdf.draw`).
@@ -220,7 +299,9 @@ public struct Bsdf : IDifferentiable
     no_diff float3 dms_transmit;
     no_diff float dms_ratio;
     no_diff float dms_ec;
-    no_diff float3 mms;
+    MetalMultiple metal_multiple;
+    float3 metal_view_fresnel;          // F_v of `MetalMultiple`
+    float metal_view_share;             // s(cos_v)
     no_diff float mms_ec;
     // Average energy complements of the multiple-scattering lobes, 1 where no evaluation needs
     // them, and the view's Smith term: none depends on the light direction.
@@ -263,6 +344,14 @@ public struct Bsdf : IDifferentiable
     {
         float3 e[LOBES] = layers.e;
         LobeAlbedo a = layers.estimate;
+        metal_multiple = MetalMultiple.make(fit, alpha_iso);
+        metal_view_fresnel = float3(0.0);
+        metal_view_share = 0.0;
+        if (metal > 0.0 && mms_ec > 0.0)
+        {
+            metal_view_fresnel = metal_multiple.fresnel(f0, f82, v.z);
+            metal_view_share = metal_multiple.share(v.z);
+        }
         fold = float3(0.0);
         fold_diffuse = float3(0.0);
         if (layers.collapsed)
@@ -865,7 +954,9 @@ public struct Bsdf : IDifferentiable
             }
             if (probability[METAL_MS] > 0.0)
             {
-                base += mms * metal_ms(l.z) * l.z * INV_PI;
+                float3 fresnel_l = metal_multiple.fresnel(f0, f82, l.z);
+                base += metal * metal_multiple.between(metal_view_fresnel, metal_view_share, fresnel_l, metal_multiple.share(l.z))
+                    * metal_ms(l.z) * l.z * INV_PI;
                 pdf += probability[METAL_MS] * INV_TWO_PI;
             }
         }
@@ -1401,8 +1492,7 @@ public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 wo, float exterior_ior =
 {
     BsdfLayers layers;
     Bsdf s = bsdf_prepare_layers(p, n, wo, exterior_ior, adjoint, layers);
-    BsdfFit fit = { FOLD_COAT, FOLD_COAT_SLOPE, FOLD_FUZZ };
-    s.finish(layers, fit);
+    s.finish(layers, fit_constants());
     return s;
 }
 
@@ -1660,7 +1750,15 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         if (s.metal > 0.0)
             s.mms_average = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_metal_average_energy_complement(s.alpha_iso));
     }
-    s.mms = metal_average * metal_average * darkened_metal;
+    float3 metal_multiple = float3(0.0);
+    if (darkened_metal > 0.0 && s.mms_ec > 0.0)
+    {
+        // Its albedo, the factor taken as if the light left at the view's own cosine.
+        MetalMultiple m = MetalMultiple.make(fit_constants(), s.alpha_iso);
+        float3 f = m.fresnel(p.base_color, edge, mu);
+        float share = m.share(mu);
+        metal_multiple = darkened_metal * s.mms_ec * m.between(f, share, f, share);
+    }
 
     // Diffuse under the specular layer. The complement at the view multiplies the diffuse lobes
     // alone. Their average is read without them too: the infinite ratio times 0 is not 0.
@@ -1737,14 +1835,14 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     layers.e[SPECULAR] = (rc + s.transmit * tc) * e_ss * below;
     layers.e[WALK] = (walk_ss + walk_ms) * below;
     layers.e[DIELECTRIC_MS] = (s.dms_reflect * s.dms_ratio + s.dms_transmit * (1.0 - s.dms_ratio)) * s.dms_ec * below;
-    layers.e[METAL_MS] = s.mms * s.mms_ec * below;
+    layers.e[METAL_MS] = metal_multiple * below;
     layers.e[DIFFUSE] = s.diffuse * s.diffuse_comp * below;
     layers.e[THIN_SPECULAR] = s.thin_specular * e_ss * below;
     layers.e[THIN_DIFFUSE] = s.thin_diffuse * s.diffuse_comp * below;
     layers.estimate.diffuse = layers.e[DIFFUSE] + layers.e[THIN_DIFFUSE];
     layers.estimate.specular = float3(0.0);
     layers.specular_single = rc * below;
-    layers.specular_multiple = (s.dms_reflect * s.dms_ratio * s.dms_ec + s.mms * s.mms_ec) * below;
+    layers.specular_multiple = (s.dms_reflect * s.dms_ratio * s.dms_ec + metal_multiple) * below;
     layers.estimate.transmission = (s.transmit * tc * e_ss + s.dms_transmit * (1.0 - s.dms_ratio) * s.dms_ec) * below
         + layers.e[THIN_SPECULAR];
     layers.estimate.subsurface = layers.e[WALK];
