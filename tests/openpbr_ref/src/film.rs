@@ -19,8 +19,9 @@
 //! the diffuse is scaled by (D + S_plain - S_film) / D per channel, where S_film and S_plain are
 //! the specular albedo with the film and without it, and D the diffuse albedo adobe gives a
 //! white base under the plain dielectric, each integrated from adobe's own lobes by quasi-Monte
-//! Carlo at [`SAMPLES`] directions ([`FILM_SAMPLES`] with the film). A white base then reflects
-//! what adobe's plain dielectric does, 1 in the furnace, and everything else is adobe's.
+//! Carlo at [`SAMPLES`] directions (both specular albedos at the first [`FILM_SAMPLES`], so that
+//! their errors largely cancel). A white base then reflects what adobe's plain dielectric does, 1
+//! in the furnace, and everything else is adobe's.
 
 use orr_color::{CIE_1931_CMF, CIE_1931_CMF_FIRST_NM, CIE_1931_CMF_STEP_NM, RgbPrimaries};
 
@@ -34,8 +35,8 @@ pub const FILM_SAMPLES: usize = 1 << 13;
 
 /// Wavelengths the film is averaged over, evenly spaced in wavenumber over the color matching
 /// functions' 360 to 830 nm. The trapezoid rule over them stays within 0.005 of the color
-/// matching functions' transform out to an optical path difference of 12 um, the third order of a
-/// 4 um one.
+/// matching functions' transform out to an optical path difference of 10 um, the third order of a
+/// 3.3 um one.
 pub const WAVELENGTHS: usize = 32;
 
 /// The wavelengths in nm, and each one's weight per channel: the color matching function times
@@ -102,6 +103,11 @@ impl Bsdf for Spectral {
         self.rgb.prepare(inputs, view);
         self.film = inputs.thin_film_weight > 0.0;
         if self.film {
+            // Each run moves every wavelength adobe reads, the dispersed IORs' too.
+            assert!(
+                inputs.transmission_dispersion_scale == 0.0,
+                "Spectral averages a film without dispersion: {inputs:?}"
+            );
             for (run, &(nm, _)) in self.runs.iter_mut().zip(&self.weights) {
                 run.prepare_at(inputs, view, [nm; 3]);
             }
@@ -240,7 +246,8 @@ impl Bsdf for FilmLayered {
         self.scratch.prepare(&white, view);
         let [_, s_film] = albedo_by_kind(&self.scratch, FILM_SAMPLES);
         self.plain.prepare(&plain, view);
-        let [d, s_plain] = albedo_by_kind(&self.plain, SAMPLES);
+        let [d, _] = albedo_by_kind(&self.plain, SAMPLES);
+        let [_, s_plain] = albedo_by_kind(&self.plain, FILM_SAMPLES);
         self.scale =
             [0, 1, 2].map(|c| ((d[c] + s_plain[c] - s_film[c]).max(0.0) / d[c].max(1e-6)) as f32);
     }

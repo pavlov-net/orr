@@ -174,6 +174,8 @@ public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float e
                 out.metal[c] += 0.5 * (m[p][c].incoherent + m[p][c].weight * m_sum[p][c]);
         }
     }
+    // Rec.2020's color matching functions dip below 0, so a channel's integral can stray a little
+    // past 0 or 1; the layers take it as a share of the light.
     out.dielectric = saturate(out.dielectric);
     out.metal = saturate(out.metal);
     return out;
