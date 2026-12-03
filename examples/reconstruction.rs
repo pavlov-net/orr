@@ -53,7 +53,7 @@ use orr_examples::shaders::sun_shadow;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     LensSwitches, LinearCapture, Options, PlatformBackend, Workers, assert_clean, device,
-    fixed_time, platform_backend,
+    fixed_time, platform_backend, upscale_quality,
 };
 use orr_math::camera::rh::view;
 use orr_math::{UVec2, Vec2, Vec3};
@@ -326,8 +326,6 @@ fn run(options: &Options) {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(showcase);
     drop(display);
@@ -355,15 +353,7 @@ fn sr_quality(options: &Options) -> Option<UpscaleQuality> {
     if options.has("--dlaa") {
         return None;
     }
-    let fixed = [
-        ("--quality", UpscaleMode::Quality),
-        ("--balanced", UpscaleMode::Balanced),
-        ("--performance", UpscaleMode::Performance),
-        ("--ultra-performance", UpscaleMode::UltraPerformance),
-    ]
-    .into_iter()
-    .find(|(flag, _)| options.has(flag));
-    Some(fixed.map_or(UpscaleQuality::Auto, |(_, m)| UpscaleQuality::Fixed(m)))
+    Some(upscale_quality(options))
 }
 
 /// An upscaler for `output` at `quality` (`None`: antialiasing), and the DLSS preset NGX applied

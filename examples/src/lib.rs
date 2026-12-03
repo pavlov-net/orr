@@ -21,7 +21,7 @@ use orr::orr_output::orr_dlss::Uuid;
 use orr::orr_pack::{Archive, AssetId};
 use orr::{
     Display, FrameDesc, FrameGenerationMode, FrameTime, Lens, LoadState, Loading, MountId,
-    PackSource, Renderer, Screenshot,
+    PackSource, Renderer, Screenshot, UpscaleMode, UpscaleQuality,
 };
 
 pub mod creature;
@@ -199,6 +199,19 @@ pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
             false
         }
     }
+}
+
+/// The upscale `--quality`, `--balanced`, `--performance` or `--ultra-performance` names, or Auto.
+pub fn upscale_quality(options: &Options) -> UpscaleQuality {
+    [
+        ("--quality", UpscaleMode::Quality),
+        ("--balanced", UpscaleMode::Balanced),
+        ("--performance", UpscaleMode::Performance),
+        ("--ultra-performance", UpscaleMode::UltraPerformance),
+    ]
+    .into_iter()
+    .find(|(flag, _)| options.has(flag))
+    .map_or(UpscaleQuality::Auto, |(_, m)| UpscaleQuality::Fixed(m))
 }
 
 /// The platform's frame generation on one display, presenting one generated image between
