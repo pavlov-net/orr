@@ -59,10 +59,9 @@ pub const RATE: f64 = 60.0;
 pub const WINDOW: u32 = 16;
 /// Frames a shot may run.
 const MAX_FRAMES: u32 = 4096;
-/// Runs of each side of a cold start's ratio, the shipping stack's and the cold start's. A
-/// recovery's error swings by about a sixth from seed to seed, mostly with how fast the world
-/// cache fills, so two runs neither measure a ratio near 1 nor estimate their own noise; this
-/// many put its standard error near 0.03.
+/// Runs of each side of a cold start's ratio, the shipping stack's and the cold start's. One
+/// pair's ratio swings by about a sixth from seed to seed, so two pairs neither measure a ratio
+/// near 1 nor estimate their own noise; this many put its standard error near 0.03.
 pub const COLD_RUNS: usize = 32;
 const _: () = assert!(COLD_RUNS >= 2, "a ratio's noise takes two runs or more");
 /// Share of the mean luminance added to each pixel's denominator.
@@ -553,8 +552,7 @@ impl Ratio {
 /// The ratio `R` of `num`'s pooled sums to `den`'s over as many runs each, two or more, with
 /// its standard error as its noise: the spread of the runs' `num - R den` over the mean `den`,
 /// which for two runs of equal `den` is half the difference of their ratios; an error where
-/// `den`'s pooled sum isn't positive, which leaves no ratio to judge. A run whose sums aren't
-/// finite makes the noise unbounded.
+/// `den`'s pooled sum isn't positive, which leaves no ratio to judge.
 fn ratio(name: &str, num: &[f64], den: &[f64]) -> Result<Gate, String> {
     if num.len() != den.len() || num.len() < 2 {
         return Err(format!(
@@ -576,11 +574,7 @@ fn ratio(name: &str, num: &[f64], den: &[f64]) -> Result<Gate, String> {
         .zip(den)
         .map(|(n, d)| (n - error * d).powi(2))
         .sum();
-    let noise = if spread.is_finite() {
-        (spread / (runs * (runs - 1.0))).sqrt() / (den_sum / runs)
-    } else {
-        f64::INFINITY
-    };
+    let noise = (spread / (runs * (runs - 1.0))).sqrt() / (den_sum / runs);
     Ok(Gate {
         name: name.into(),
         error,
