@@ -150,9 +150,10 @@ fn integrated(cmf: &[(f64, DVec3)], f: impl Fn(f64) -> f64) -> DVec3 {
 }
 
 /// How far `film` may be from the integrated Airy sum. Belcour and Barla's series weighs order m
-/// by 2 |R_s - T| (R12 R23)^(m/2) times the sensitivity there, which is at most 1 in magnitude:
-/// `film` leaves out the orders past the third, and its sensitivities are within [`FIT`] of the
-/// tabulated functions' transform. Plus float rounding.
+/// by 2 |R_s - T| (R12 R23)^(m/2) = 2 |R_s - T| rho^m times the sensitivity there: `film`'s
+/// sensitivities are within [`FIT`] of the tabulated functions' transform at every order, and past
+/// the fourth it raises each lobe's envelope g^(m^2) to g^(7m - 12), at most [`envelope_raise`]
+/// on lobes whose weights sum to at most [`ABS_WEIGHT`] in magnitude. Plus float rounding.
 fn bound(cos_i: f64, exterior: f64, film: f64, base: Complex) -> f64 {
     let (n1, n2) = (Complex::real(exterior), Complex::real(film));
     let (r12, cos_film, _) = fresnel(Complex::real(cos_i), n1, n2);
@@ -166,21 +167,33 @@ fn bound(cos_i: f64, exterior: f64, film: f64, base: Complex) -> f64 {
             let t = 1.0 - big_r12;
             let returned = t * t * big_r23 / (1.0 - big_r12 * big_r23);
             let rho = (big_r12 * big_r23).sqrt();
-            let omitted = rho.powi(4) / (1.0 - rho);
-            let fitted = FIT * (rho + rho * rho + rho.powi(3));
-            0.5 * 2.0 * (returned - t).abs() * (omitted + fitted)
+            let fitted = FIT * rho / (1.0 - rho);
+            let raised: f64 = (5..2000)
+                .map(|m| rho.powi(m) * ABS_WEIGHT * envelope_raise(m))
+                .sum();
+            0.5 * 2.0 * (returned - t).abs() * (fitted + raised)
         })
         .sum();
     polarized + 1e-5
+}
+
+/// The most g^(7m - 12) exceeds g^(m^2) for g in [0, 1]: at g^(m^2 - 7m + 12) = (7m - 12) / m^2.
+fn envelope_raise(m: i32) -> f64 {
+    let (low, high) = (f64::from(7 * m - 12), f64::from(m * m));
+    let ratio = low / high;
+    ratio.powf(low / (high - low)) * (1.0 - ratio)
 }
 
 /// The most each of `film`'s sensitivities is from the transform of the tabulated color
 /// matching functions.
 const FIT: f64 = 0.005;
 
-/// Films of IOR 1.2 to 2.4 from 30 nm to 3 um over dielectrics below and above them and over
-/// silver and gold, from normal incidence to grazing: within the fit's error and the orders it
-/// leaves out of the integrated Airy sum.
+/// The most the magnitudes of `film`'s lobe weights (`FILM_WEIGHT`) sum to in one channel.
+const ABS_WEIGHT: f64 = 4.79;
+
+/// Films of IOR 1.2 to 2.4 from 30 nm to 3 um, lit from air or from inside glass, over air,
+/// dielectrics below and above them and over silver and gold, from normal incidence to grazing:
+/// within the fit's error and the closed form's of the integrated Airy sum.
 #[test]
 fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
     let cmf = color_matching();
@@ -190,20 +203,33 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
     ];
     let mut failures = Vec::new();
     for film in [1.2f32, 1.4, 1.5, 2.0, 2.4] {
-        for thickness in [30.0f32, 100.0, 200.0, 400.0, 600.0, 800.0, 1500.0, 3000.0] {
-            for cos_i in [1.0f32, 0.8, 0.5, 0.3, 0.15, 0.05] {
-                for base in [1.2f32, 1.5, 2.4] {
+        for thickness in [
+            30.0f32, 60.0, 100.0, 200.0, 400.0, 600.0, 800.0, 1500.0, 3000.0,
+        ] {
+            for cos_i in [1.0f32, 0.8, 0.5, 0.3, 0.15, 0.05, 0.02] {
+                for (exterior, base) in [
+                    (1.0f32, 1.0f32),
+                    (1.0, 1.2),
+                    (1.0, 1.5),
+                    (1.0, 2.4),
+                    (1.5, 1.0),
+                ] {
                     let [got, _] =
-                        film_reflectance(cos_i, 1.0, film, base, [[0.5; 3]; 2], thickness);
+                        film_reflectance(cos_i, exterior, film, base, [[0.5; 3]; 2], thickness);
                     let base = Complex::real(f64::from(base));
-                    let (c, f, t) = (f64::from(cos_i), f64::from(film), f64::from(thickness));
-                    let want = integrated(&cmf, |nm| airy(c, 1.0, f, base, t, nm));
-                    let bound = bound(c, 1.0, f, base);
+                    let (c, x, f, t) = (
+                        f64::from(cos_i),
+                        f64::from(exterior),
+                        f64::from(film),
+                        f64::from(thickness),
+                    );
+                    let want = integrated(&cmf, |nm| airy(c, x, f, base, t, nm));
+                    let bound = bound(c, x, f, base);
                     for ch in 0..3 {
                         let e = (f64::from(got[ch]) - want[ch]).abs();
                         if e > bound {
                             failures.push(format!(
-                                "film {film} of {thickness} nm over IOR {}, cos {cos_i}: {got:?} against {want:?}, bound {bound:.4}",
+                                "film {film} of {thickness} nm from IOR {exterior} over IOR {}, cos {cos_i}: {got:?} against {want:?}, bound {bound:.4}",
                                 base.re
                             ));
                         }
@@ -231,8 +257,26 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Without a film, an IOR-matched film or one too thin to interfere, the reflectance is the bare
-/// interface's.
+/// At grazing from inside glass, the film's top reflects everything (r12 = -1), and so does a base
+/// of air past its critical angle: the film reflects everything, never NaN.
+#[test]
+fn grazing_light_inside_glass_is_reflected() {
+    for cos_i in [0.0f32, 1e-9, 1e-8, 1e-7] {
+        for film in [1.6f32, 2.0] {
+            for thickness in [30.0f32, 200.0] {
+                let [got, _] = film_reflectance(cos_i, 1.5, film, 1.0, [[0.5; 3]; 2], thickness);
+                for g in got {
+                    assert!(
+                        (0.99..=1.0).contains(&g),
+                        "film {film} of {thickness} nm, cos {cos_i}: {got:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A film of the exterior's IOR leaves the bare interface's reflectance, whatever its thickness.
 #[test]
 fn a_film_that_matches_the_exterior_leaves_the_base() {
     for cos_i in [1.0f32, 0.6, 0.2] {
