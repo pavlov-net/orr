@@ -1086,10 +1086,10 @@ public float global_selection(LightSetGpu* set, uint id)
 }
 
 // The entry of a local sampler's lookup table where the probe for feedback id `id` starts: a
-// Fibonacci hash, which spreads consecutive ids apart.
+// Fibonacci hash, which spreads consecutive ids apart, its top bits indexing the table.
 public uint local_lookup_index(uint id)
 {
-    return (id * 0x9E3779B1u) >> 26;
+    return (id * 0x9E3779B1u) >> (32 - firstbitlow(LOCAL_LOOKUP));
 }
 
 // The gain of the slot of local sampler `local` that holds position `position` of the light with

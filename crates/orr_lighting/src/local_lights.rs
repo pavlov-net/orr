@@ -31,7 +31,8 @@ impl LocalLights {
                 self.environment_gain = slot.gain;
             }
             // `local_lookup_index`, then the next free entry.
-            let mut h = (slot.id.wrapping_mul(0x9E37_79B1) >> 26) as usize;
+            let mut h = (slot.id.wrapping_mul(0x9E37_79B1) >> (32 - LOCAL_LOOKUP.trailing_zeros()))
+                as usize;
             while self.lookup[h][0] != NO_LIGHT {
                 h = (h + 1) % self.lookup.len();
             }

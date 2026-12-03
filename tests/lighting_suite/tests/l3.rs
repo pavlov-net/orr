@@ -966,9 +966,10 @@ fn local_sampler_candidates_match_the_hit_side_density() {
 }
 
 /// A local sampler's lookup table gives every slot's gain bit for bit as a scan of its slots
-/// does, and 0 where no slot holds the position: for a light, the environment, an emissive
-/// entry in one slot, one split into slots with a gap between them, ids whose probes collide and
-/// wrap past the table's last entry, ids it does not hold, and NO_LIGHT.
+/// does, at the positions its callers pass: for a light, the environment and an emissive entry
+/// in one slot, inside the slot, which covers the whole light; for an entry split into slots
+/// with a gap between them, ids whose probes collide and wrap past the table's last entry, ids
+/// it does not hold and NO_LIGHT, anywhere, 0 where no slot holds the position.
 #[test]
 fn a_local_samplers_lookup_table_finds_each_slots_gain() {
     // Ids that start their probe at the table's last entry, so that the second and third wrap.
@@ -995,7 +996,8 @@ fn a_local_samplers_lookup_table_finds_each_slots_gain() {
         .map(|l| l.gain);
     assert_eq!(Some(local.environment_gain), held, "the environment's gain");
     // Each held id and its neighbors, two absent ids that probe from the last entry, and
-    // NO_LIGHT, at positions inside, between and past the slots.
+    // NO_LIGHT, at positions inside, between and past the slots; a light that one slot holds
+    // only inside it.
     let mut ids: Vec<u32> = slots
         .iter()
         .flat_map(|&(id, ..)| [id.saturating_sub(1), id, id + 1])
@@ -1006,7 +1008,17 @@ fn a_local_samplers_lookup_table_finds_each_slots_gain() {
     ids.dedup();
     let queries: Vec<[u32; 2]> = ids
         .iter()
-        .flat_map(|&id| [0, 1, 2, 3, 4, 5, 6, 7, 8, 100].map(|p| [id, p]))
+        .flat_map(|&id| {
+            let held: Vec<_> = slots.iter().filter(|s| s.0 == id).collect();
+            let one = match held[..] {
+                [&(_, first, count, _)] => Some((first, count)),
+                _ => None,
+            };
+            [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 100]
+                .into_iter()
+                .filter(move |&p| one.is_none_or(|(first, count)| p.wrapping_sub(first) < count))
+                .map(move |p| [id, p])
+        })
         .collect();
     let local = upload(std::slice::from_ref(&local), "local sampler");
     let queried = upload(&queries, "lookup queries");
