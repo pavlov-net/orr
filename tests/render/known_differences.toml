@@ -1,0 +1,3 @@
+# Gates where orr's reference mode is expected to differ from a scene's reference renders, each
+# with why: `tests/src/render/known.rs` says how they are judged. Keep them rare. One belongs here
+# only when the reference renderer is shown wrong by something other than either renderer.

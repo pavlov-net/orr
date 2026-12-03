@@ -14,6 +14,8 @@
   --warn-bg: rgba(210, 153, 34, 0.16);
   --pass: #3fb950;
   --pass-bg: rgba(63, 185, 80, 0.14);
+  --known: #a371f7;
+  --known-bg: rgba(163, 113, 247, 0.14);
   --accent: #58a6ff;
 }
 
@@ -145,6 +147,10 @@ h4 {
   color: var(--pass);
 }
 
+.filter.known {
+  color: var(--known);
+}
+
 main {
   max-width: 1520px;
   margin: 0 auto;
@@ -209,6 +215,14 @@ main {
   background: var(--pass);
 }
 
+.idx-pill.known {
+  border-color: rgba(163, 113, 247, 0.5);
+}
+
+.idx-pill.known .idx-dot {
+  background: var(--known);
+}
+
 .card {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -230,6 +244,10 @@ main {
 
 .card.pass {
   border-left-color: var(--pass);
+}
+
+.card.known {
+  border-left-color: var(--known);
 }
 
 .card.hidden {
@@ -334,6 +352,12 @@ main {
   background: var(--pass-bg);
   color: var(--pass);
   border: 1px solid rgba(63, 185, 80, 0.35);
+}
+
+.badge.known {
+  background: var(--known-bg);
+  color: var(--known);
+  border: 1px solid rgba(163, 113, 247, 0.35);
 }
 
 .badge.provisional {
@@ -510,6 +534,11 @@ main {
   stroke-dasharray: 3 2;
 }
 
+.ov-tile.known {
+  stroke: rgba(163, 113, 247, 0.85);
+  stroke-dasharray: 1 2;
+}
+
 .ov-hover {
   fill: rgba(255, 255, 255, 0.18);
   stroke: #ffffff;
@@ -642,6 +671,10 @@ tr[data-tile] {
   border-color: var(--warn);
 }
 
+.tile.known {
+  border-color: var(--known);
+}
+
 .change.better {
   color: var(--pass);
 }
@@ -685,6 +718,10 @@ tr[data-tile] {
 
 .data tr.unassessed td.status {
   color: var(--warn);
+}
+
+.data tr.known td.status {
+  color: var(--known);
 }
 
 .data tr.pass td.status {

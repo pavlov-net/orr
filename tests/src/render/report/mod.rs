@@ -118,6 +118,8 @@ pub struct ModeReport {
     pub provisional: bool,
     pub thresholds: Thresholds,
     pub override_reason: Option<String>,
+    /// The scene's known difference, if it has one: its reason, and whether it is stale.
+    pub known: Option<KnownNote>,
     pub measured: Option<Measured>,
     pub settle_frames: Option<u32>,
     pub ms_per_frame: Option<f64>,
@@ -127,6 +129,16 @@ pub struct ModeReport {
     pub single_frame: Option<Result<SingleFrame, String>>,
     /// An earlier run's single-frame figures, or why they don't compare.
     pub earlier: Option<Result<Then, String>>,
+}
+
+/// A scene's known difference as the report shows it ([`super::known`]).
+#[derive(Clone, Debug)]
+pub struct KnownNote {
+    pub reason: String,
+    /// The renderer it was measured against.
+    pub renderer: String,
+    /// Measured against other reference renders than this run's, so not applied.
+    pub stale: bool,
 }
 
 /// One scene card in the report.
@@ -447,6 +459,7 @@ struct PageContext {
     total_cards: usize,
     total_failed: usize,
     total_unassessed: usize,
+    total_known: usize,
     total_passed: usize,
     scenes: Vec<SceneVm>,
     shots: Vec<ShotVm>,
@@ -509,6 +522,7 @@ struct ModeVm {
     summary: Option<String>,
     thresholds: String,
     override_reason: Option<String>,
+    known: Option<String>,
     flip: Option<FlipVm>,
     worst_region: String,
     worst_color: Option<WorstColorVm>,
@@ -740,7 +754,8 @@ impl PageContext {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let (mut total_failed, mut total_unassessed, mut total_passed) = (0, 0, 0);
+        let (mut total_failed, mut total_unassessed, mut total_known, mut total_passed) =
+            (0, 0, 0, 0);
         for o in sorted_scenes
             .iter()
             .map(|s| &s.outcome)
@@ -749,6 +764,7 @@ impl PageContext {
             match o {
                 Outcome::Failed(_) => total_failed += 1,
                 Outcome::Ignored(_) => total_unassessed += 1,
+                Outcome::Known(_) => total_known += 1,
                 Outcome::Ok => total_passed += 1,
             }
         }
@@ -764,7 +780,9 @@ impl PageContext {
             cls: outcome_class(u),
             label: outcome_label(u),
             detail: match u {
-                Outcome::Failed(why) | Outcome::Ignored(why) => Some(why.clone()),
+                Outcome::Failed(why) | Outcome::Ignored(why) | Outcome::Known(why) => {
+                    Some(why.clone())
+                }
                 Outcome::Ok => None,
             },
         });
@@ -800,6 +818,7 @@ impl PageContext {
             total_cards: sorted_scenes.len() + sorted_shots.len(),
             total_failed,
             total_unassessed,
+            total_known,
             total_passed,
             scenes,
             shots,
@@ -895,7 +914,10 @@ impl ModeVm {
         );
 
         let flip = mode.measured.as_ref().map(|m| FlipVm {
-            p99: format!("{:.4}", m.flip.error),
+            p99: match m.flip.expected {
+                Some(x) => format!("{:.4} (known {x:.4})", m.flip.error),
+                None => format!("{:.4}", m.flip.error),
+            },
             floor: format!("{:.4}", m.flip.floor),
             floor_high: format!("{:.4}", m.flip.floor_high),
             mean: format!("{:.4}", m.flip_mean),
@@ -992,6 +1014,17 @@ impl ModeVm {
             summary: summarize_mode_verdict(&mode.verdict, mode.measured.as_ref(), mode.thresholds),
             thresholds,
             override_reason: mode.override_reason.clone(),
+            known: mode.known.as_ref().map(|k| {
+                if k.stale {
+                    format!(
+                        "A known difference for this scene was measured against other reference \
+                         renders ({}), so its gates are judged as any other's: {}",
+                        k.renderer, k.reason
+                    )
+                } else {
+                    format!("Measured against {}: {}", k.renderer, k.reason)
+                }
+            }),
             flip,
             worst_region,
             worst_color,
@@ -1222,7 +1255,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
                 cls: gate_state_class(st),
                 coord: None,
                 name: g.name.clone(),
-                value: fmt_pct(g.bias, g.error),
+                value: fmt_gate(g),
                 noise: format!("±{:.2}%", g.noise * 100.0),
                 status: gate_state_label(st),
             });
@@ -1269,9 +1302,13 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
                         coord: Some(format!("{x},{y}")),
                         bg,
                         title: format!(
-                            "{}: {:+.2}%, noise ±{:.2}%, limit ±{:.1}% ({})",
+                            "{}: {:+.2}%{}, noise ±{:.2}%, limit ±{:.1}% ({})",
                             g.name,
                             signed * 100.0,
+                            g.expected.map_or(String::new(), |x| format!(
+                                " where a known difference expects {:+.2}%",
+                                x * 100.0
+                            )),
                             g.noise * 100.0,
                             thresholds.region_tolerance * 100.0,
                             gate_state_label(st)
@@ -1300,7 +1337,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
             ("Largest tile differences", &ranked[..ranked.len().min(6)])
         } else {
             (
-                "Worst failing / underpowered tiles",
+                "Worst failing, underpowered or known tiles",
                 &flagged[..flagged.len().min(12)],
             )
         };
@@ -1312,7 +1349,7 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
                     cls: gate_state_class(st),
                     coord: parse_tile_coord(&g.name).map(|(x, y)| format!("{x},{y}")),
                     name: g.name.clone(),
-                    value: fmt_pct(g.bias, g.error),
+                    value: fmt_gate(g),
                     noise: format!("±{:.2}%", g.noise * 100.0),
                     status: gate_state_label(st),
                 }
@@ -1349,7 +1386,9 @@ impl ShotVm {
             control_arm: shot.control_arm.clone(),
             preset: shot.preset.clone(),
             reason: match &shot.outcome {
-                Outcome::Failed(why) | Outcome::Ignored(why) => Some(why.clone()),
+                Outcome::Failed(why) | Outcome::Ignored(why) | Outcome::Known(why) => {
+                    Some(why.clone())
+                }
                 Outcome::Ok => None,
             },
             event_frame: sr.event_frame,
@@ -1632,7 +1671,8 @@ fn outcome_rank(outcome: &Outcome) -> u8 {
     match outcome {
         Outcome::Failed(_) => 0,
         Outcome::Ignored(_) => 1,
-        Outcome::Ok => 2,
+        Outcome::Known(_) => 2,
+        Outcome::Ok => 3,
     }
 }
 
@@ -1640,6 +1680,7 @@ fn outcome_class(outcome: &Outcome) -> &'static str {
     match outcome {
         Outcome::Failed(_) => "fail",
         Outcome::Ignored(_) => "unassessed",
+        Outcome::Known(_) => "known",
         Outcome::Ok => "pass",
     }
 }
@@ -1648,6 +1689,7 @@ fn outcome_label(outcome: &Outcome) -> &'static str {
     match outcome {
         Outcome::Failed(_) => "FAIL",
         Outcome::Ignored(_) => "NOT ASSESSED",
+        Outcome::Known(_) => "KNOWN",
         Outcome::Ok => "PASS",
     }
 }
@@ -1656,6 +1698,7 @@ fn verdict_class(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Fail(_) => "fail",
         Verdict::NotAssessed(_) => "unassessed",
+        Verdict::Known(_) => "known",
         Verdict::Pass => "pass",
     }
 }
@@ -1664,6 +1707,7 @@ fn verdict_label(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Fail(_) => "FAIL",
         Verdict::NotAssessed(_) => "NOT ASSESSED",
+        Verdict::Known(_) => "KNOWN",
         Verdict::Pass => "PASS",
     }
 }
@@ -1672,6 +1716,7 @@ fn gate_state_class(s: GateState) -> &'static str {
     match s {
         GateState::Fail => "fail",
         GateState::Underpowered => "unassessed",
+        GateState::Known => "known",
         GateState::Pass => "pass",
     }
 }
@@ -1680,6 +1725,7 @@ fn gate_state_label(s: GateState) -> &'static str {
     match s {
         GateState::Fail => "fail",
         GateState::Underpowered => "underpowered",
+        GateState::Known => "known",
         GateState::Pass => "pass",
     }
 }
@@ -1688,6 +1734,15 @@ fn fmt_pct(bias: Option<f64>, error: f64) -> String {
     match bias {
         Some(b) => format!("{:+.2}%", b * 100.0),
         None => format!("{:.2}%", error * 100.0),
+    }
+}
+
+/// A region gate's error, and the figure a known difference expects of it, if one does.
+fn fmt_gate(g: &Gate) -> String {
+    let value = fmt_pct(g.bias, g.error);
+    match g.expected {
+        Some(x) => format!("{value} (known {:+.2}%)", x * 100.0),
+        None => value,
     }
 }
 
@@ -1706,6 +1761,7 @@ fn summarize_mode_verdict(
 ) -> Option<String> {
     let raw = match verdict {
         Verdict::Pass => return None,
+        Verdict::Known(why) => return Some(why.clone()),
         Verdict::Fail(why) | Verdict::NotAssessed(why) => why,
     };
     let Some(m) = measured else {
@@ -1730,7 +1786,7 @@ fn summarize_mode_verdict(
             m.flip.bound(thresholds.flip_p99),
             m.flip.floor
         )),
-        GateState::Pass => {}
+        GateState::Pass | GateState::Known => {}
     }
 
     let mut fail_colors = Vec::new();
@@ -1739,7 +1795,7 @@ fn summarize_mode_verdict(
         match g.state(thresholds.delta_e) {
             GateState::Fail => fail_colors.push(format!("{} (ΔE {:.2})", g.name, g.error)),
             GateState::Underpowered => noisy_colors += 1,
-            GateState::Pass => {}
+            GateState::Pass | GateState::Known => {}
         }
     }
     if !fail_colors.is_empty() {
@@ -1783,7 +1839,7 @@ fn summarize_mode_verdict(
                     }
                 }
                 GateState::Underpowered => noisy_tiles += 1,
-                GateState::Pass => {}
+                GateState::Pass | GateState::Known => {}
             }
         } else {
             match st {
@@ -1791,7 +1847,7 @@ fn summarize_mode_verdict(
                     fail_authored.push(format!("{} ({})", g.name, fmt_pct(g.bias, g.error)));
                 }
                 GateState::Underpowered => noisy_authored += 1,
-                GateState::Pass => {}
+                GateState::Pass | GateState::Known => {}
             }
         }
     }

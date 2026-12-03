@@ -16,6 +16,7 @@ use tests::render::gates::{
     mean_over, measure, noise,
 };
 use tests::render::image::Image;
+use tests::render::known;
 use tests::render::report::{
     ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
     StepResponse, StepSample, render_html, write_mode_images,
@@ -29,9 +30,17 @@ type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 11] = [
+    let checks: [(&str, Check); 13] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
+        (
+            "known_differences_name_real_scenes_and_gates",
+            known_differences_name_real_scenes_and_gates,
+        ),
+        (
+            "a_known_difference_holds_at_its_figure_and_fails_off_it",
+            a_known_difference_holds_at_its_figure_and_fails_off_it,
+        ),
         (
             "region_noise_reads_a_known_variance_and_fails_a_biased_tile",
             region_noise_reads_a_known_variance_and_fails_a_biased_tile,
@@ -129,6 +138,97 @@ fn coverage_names_real_scenes() -> Outcome {
         Outcome::Ok
     } else {
         Outcome::Failed(format!("no such scene for {}", missing.join(", ")))
+    }
+}
+
+/// Every known difference is written whole, once per scene, and names a scene of the complete
+/// playlist that its reference renders gate, and gates that scene has.
+fn known_differences_name_real_scenes_and_gates() -> Outcome {
+    let differences = match known::differences() {
+        Ok(d) => d,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let scenes = match scenes(true, Files::Headers) {
+        Ok(Some((s, _))) => s,
+        Ok(None) => return Outcome::Ignored("nothing pinned".into()),
+        Err(e) => return Outcome::Failed(e),
+    };
+    let mut wrong = Vec::new();
+    for (i, d) in differences.iter().enumerate() {
+        wrong.extend(known::check(d));
+        if differences[..i].iter().any(|e| e.scene == d.scene) {
+            wrong.push(format!("{}: listed twice", d.scene));
+        }
+        let Some(scene) = scenes.iter().find(|s| s.header.id == d.scene) else {
+            wrong.push(format!("{}: no such scene", d.scene));
+            continue;
+        };
+        let h = &scene.header;
+        if !matches!(h.oracle, tests::render::scene::Oracle::Rendered) {
+            wrong.push(format!("{}: compares with a closed form", d.scene));
+        }
+        let regions = Region::all(&h.regions, h.extent);
+        for name in d.expected.keys() {
+            let plain = regions.iter().any(|r| &r.name == name && r.white.is_none());
+            if name != known::FLIP && !plain {
+                wrong.push(format!("{}: no gate {name}", d.scene));
+            }
+        }
+    }
+    if wrong.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed(wrong.join("; "))
+    }
+}
+
+/// A gate at a known difference's figure reads known, and the verdict lists it; the same gate
+/// with the difference gone, or grown past the threshold, fails.
+fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
+    let gate = |bias: f64, expected: f64| Gate {
+        name: "tile 2,3".into(),
+        error: bias.abs(),
+        bias: Some(bias),
+        noise: 0.001,
+        expected: Some(expected),
+    };
+    let measured = |g: Gate| Measured {
+        flip_mean: 0.01,
+        flip: FlipGate {
+            error: 0.02,
+            floor: 0.001,
+            floor_high: 0.0011,
+            expected: None,
+        },
+        regions: vec![g],
+        colors: Vec::new(),
+    };
+    let t = REFERENCE.region_tolerance;
+    let cases = [
+        (0.083, 0.08, GateState::Known),
+        (0.0, 0.08, GateState::Fail),
+        (0.08 + 3.0 * t, 0.08, GateState::Fail),
+        (-0.08, 0.08, GateState::Fail),
+    ];
+    let mut wrong = Vec::new();
+    for (bias, expected, want) in cases {
+        let g = gate(bias, expected);
+        let state = g.state(t);
+        let verdict = tests::render::gates::judge(&measured(g), &REFERENCE);
+        let agrees = match want {
+            GateState::Known => matches!(&verdict, Verdict::Known(why) if why.contains("tile 2,3")),
+            _ => matches!(verdict, Verdict::Fail(_)),
+        };
+        if state != want || !agrees {
+            wrong.push(format!(
+                "bias {bias} expecting {expected}: {state:?}, {verdict:?}, not {want:?}"
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed(wrong.join("; "))
     }
 }
 
@@ -626,24 +726,28 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: Some(Measured {
                 flip_mean: 0.005,
                 flip: FlipGate {
                     error: 0.012,
                     floor: 0.003,
                     floor_high: 0.0033,
+                    expected: None,
                 },
                 regions: vec![Gate {
                     name: "tile 0,0".into(),
                     error: 0.002,
                     bias: Some(-0.002),
                     noise: 0.0005,
+                    expected: None,
                 }],
                 colors: vec![Gate {
                     name: "dark_skin".into(),
                     error: 0.25,
                     bias: None,
                     noise: 0.05,
+                    expected: None,
                 }],
             }),
             settle_frames: Some(9),
@@ -686,6 +790,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: None,
             settle_frames: Some(9),
             ms_per_frame: Some(0.6),
@@ -720,12 +825,14 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: Some(Measured {
                 flip_mean: 0.03,
                 flip: FlipGate {
                     error: 0.11,
                     floor: 0.02,
                     floor_high: 0.022,
+                    expected: None,
                 },
                 regions: vec![
                     Gate {
@@ -733,12 +840,14 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         error: 0.02,
                         bias: Some(0.02),
                         noise: 0.002,
+                        expected: None,
                     },
                     Gate {
                         name: "tile 1,5".into(),
                         error: 0.0375,
                         bias: Some(-0.0375),
                         noise: 0.002,
+                        expected: None,
                     },
                 ],
                 colors: Vec::new(),
@@ -763,6 +872,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: false,
             thresholds: REAL_TIME,
             override_reason: None,
+            known: None,
             measured: None,
             settle_frames: Some(8),
             ms_per_frame: Some(0.7),
@@ -795,18 +905,21 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: false,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: Some(Measured {
                 flip_mean: 0.01,
                 flip: FlipGate {
                     error: 0.02,
                     floor: 0.001,
                     floor_high: 0.0011,
+                    expected: None,
                 },
                 regions: vec![Gate {
                     name: "Film".into(),
                     error: 0.0192,
                     bias: Some(-0.0192),
                     noise: 0.0003,
+                    expected: None,
                 }],
                 colors: Vec::new(),
             }),
