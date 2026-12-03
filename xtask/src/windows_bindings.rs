@@ -10,11 +10,13 @@
     clippy::pedantic,
     clippy::restriction
 )]
-windows_link::link!("kernel32.dll" "system" fn GetSystemTimes(lpidletime : *mut FILETIME, lpkerneltime : *mut FILETIME, lpusertime : *mut FILETIME) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn GetSystemTimes(lpidletime : PFILETIME, lpkerneltime : PFILETIME, lpusertime : PFILETIME) -> BOOL);
 pub type BOOL = i32;
+pub type DWORD = u32;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FILETIME {
-    pub dwLowDateTime: u32,
-    pub dwHighDateTime: u32,
+    pub dwLowDateTime: DWORD,
+    pub dwHighDateTime: DWORD,
 }
+pub type PFILETIME = *mut FILETIME;

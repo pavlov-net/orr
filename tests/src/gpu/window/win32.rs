@@ -48,7 +48,7 @@ impl Window {
                 lpfnWndProc: Some(window_proc),
                 hInstance: hinstance,
                 lpszClassName: class.as_ptr(),
-                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW.cast()),
                 ..Default::default()
             };
             // A second registration fails harmlessly.
@@ -65,7 +65,7 @@ impl Window {
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 hinstance,
-                std::ptr::null(),
+                std::ptr::null_mut(),
             );
             assert!(
                 !hwnd.is_null(),

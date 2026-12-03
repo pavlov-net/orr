@@ -13,12 +13,12 @@
 #[inline]
 pub unsafe fn CreateDispatcherQueueController(
     options: DispatcherQueueOptions,
-) -> windows_core::Result<IDispatcherQueueController> {
+) -> windows_core::Result<PDISPATCHERQUEUECONTROLLER> {
     windows_core::link!("coremessaging.dll" "system" fn CreateDispatcherQueueController(options : DispatcherQueueOptions, dispatcherqueuecontroller : *mut *mut core::ffi::c_void) -> windows_core::HRESULT);
     unsafe {
         let mut result__ = core::mem::zeroed();
         CreateDispatcherQueueController(options, &mut result__)
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
     }
 }
 #[inline]
@@ -28,42 +28,42 @@ pub unsafe fn D3DKMTCloseAdapter(param0: *const D3DKMT_CLOSEADAPTER) -> windows_
 }
 #[inline]
 pub unsafe fn D3DKMTOpenAdapterFromLuid(
-    param0: *mut D3DKMT_OPENADAPTERFROMLUID,
+    param0: *const D3DKMT_OPENADAPTERFROMLUID,
 ) -> windows_core::NTSTATUS {
-    windows_core::link!("gdi32.dll" "system" fn D3DKMTOpenAdapterFromLuid(param0 : *mut D3DKMT_OPENADAPTERFROMLUID) -> windows_core::NTSTATUS);
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTOpenAdapterFromLuid(param0 : *const D3DKMT_OPENADAPTERFROMLUID) -> windows_core::NTSTATUS);
     unsafe { D3DKMTOpenAdapterFromLuid(param0 as _) }
 }
 #[inline]
 pub unsafe fn D3DKMTQueryAdapterInfo(
-    param0: *mut D3DKMT_QUERYADAPTERINFO,
+    param0: *const D3DKMT_QUERYADAPTERINFO,
 ) -> windows_core::NTSTATUS {
-    windows_core::link!("gdi32.dll" "system" fn D3DKMTQueryAdapterInfo(param0 : *mut D3DKMT_QUERYADAPTERINFO) -> windows_core::NTSTATUS);
+    windows_core::link!("gdi32.dll" "system" fn D3DKMTQueryAdapterInfo(param0 : *const D3DKMT_QUERYADAPTERINFO) -> windows_core::NTSTATUS);
     unsafe { D3DKMTQueryAdapterInfo(param0 as _) }
 }
 #[inline]
-pub unsafe fn DefSubclassProc(hwnd: HWND, umsg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    windows_core::link!("comctl32.dll" "system" fn DefSubclassProc(hwnd : HWND, umsg : u32, wparam : WPARAM, lparam : LPARAM) -> LRESULT);
-    unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+pub unsafe fn DefSubclassProc(hwnd: HWND, umsg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    windows_core::link!("comctl32.dll" "system" fn DefSubclassProc(hwnd : HWND, umsg : UINT, wparam : WPARAM, lparam : LPARAM) -> LRESULT);
+    unsafe { DefSubclassProc(hwnd as _, umsg, wparam, lparam) }
 }
 #[inline]
 pub unsafe fn DisplayConfigGetDeviceInfo(
     requestpacket: *mut DISPLAYCONFIG_DEVICE_INFO_HEADER,
-) -> i32 {
-    windows_core::link!("user32.dll" "system" fn DisplayConfigGetDeviceInfo(requestpacket : *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) -> i32);
+) -> LONG {
+    windows_core::link!("user32.dll" "system" fn DisplayConfigGetDeviceInfo(requestpacket : *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) -> LONG);
     unsafe { DisplayConfigGetDeviceInfo(requestpacket as _) }
 }
 #[inline]
-pub unsafe fn GetCurrentThreadId() -> u32 {
-    windows_core::link!("kernel32.dll" "system" fn GetCurrentThreadId() -> u32);
+pub unsafe fn GetCurrentThreadId() -> DWORD {
+    windows_core::link!("kernel32.dll" "system" fn GetCurrentThreadId() -> DWORD);
     unsafe { GetCurrentThreadId() }
 }
 #[inline]
 pub unsafe fn GetDisplayConfigBufferSizes(
-    flags: u32,
-    numpatharrayelements: *mut u32,
-    nummodeinfoarrayelements: *mut u32,
-) -> i32 {
-    windows_core::link!("user32.dll" "system" fn GetDisplayConfigBufferSizes(flags : u32, numpatharrayelements : *mut u32, nummodeinfoarrayelements : *mut u32) -> i32);
+    flags: UINT32,
+    numpatharrayelements: *mut UINT32,
+    nummodeinfoarrayelements: *mut UINT32,
+) -> LONG {
+    windows_core::link!("user32.dll" "system" fn GetDisplayConfigBufferSizes(flags : UINT32, numpatharrayelements : *mut UINT32, nummodeinfoarrayelements : *mut UINT32) -> LONG);
     unsafe {
         GetDisplayConfigBufferSizes(
             flags,
@@ -73,35 +73,35 @@ pub unsafe fn GetDisplayConfigBufferSizes(
     }
 }
 #[inline]
-pub unsafe fn GetMonitorInfoW(hmonitor: HMONITOR, lpmi: *mut MONITORINFO) -> windows_core::BOOL {
-    windows_core::link!("user32.dll" "system" fn GetMonitorInfoW(hmonitor : HMONITOR, lpmi : *mut MONITORINFO) -> windows_core::BOOL);
+pub unsafe fn GetMonitorInfoW(hmonitor: HMONITOR, lpmi: LPMONITORINFO) -> windows_core::BOOL {
+    windows_core::link!("user32.dll" "system" fn GetMonitorInfoW(hmonitor : HMONITOR, lpmi : LPMONITORINFO) -> windows_core::BOOL);
     unsafe { GetMonitorInfoW(hmonitor, lpmi as _) }
 }
 #[inline]
-pub unsafe fn GetWindowThreadProcessId(hwnd: HWND, lpdwprocessid: Option<*mut u32>) -> u32 {
-    windows_core::link!("user32.dll" "system" fn GetWindowThreadProcessId(hwnd : HWND, lpdwprocessid : *mut u32) -> u32);
+pub unsafe fn GetWindowThreadProcessId(hwnd: HWND, lpdwprocessid: Option<LPDWORD>) -> DWORD {
+    windows_core::link!("user32.dll" "system" fn GetWindowThreadProcessId(hwnd : HWND, lpdwprocessid : LPDWORD) -> DWORD);
     unsafe { GetWindowThreadProcessId(hwnd, lpdwprocessid.unwrap_or(core::mem::zeroed()) as _) }
 }
 #[inline]
-pub unsafe fn KillTimer(hwnd: Option<HWND>, uidevent: usize) -> windows_core::BOOL {
-    windows_core::link!("user32.dll" "system" fn KillTimer(hwnd : HWND, uidevent : usize) -> windows_core::BOOL);
+pub unsafe fn KillTimer(hwnd: Option<HWND>, uidevent: UINT_PTR) -> windows_core::BOOL {
+    windows_core::link!("user32.dll" "system" fn KillTimer(hwnd : HWND, uidevent : UINT_PTR) -> windows_core::BOOL);
     unsafe { KillTimer(hwnd.unwrap_or(core::mem::zeroed()) as _, uidevent) }
 }
 #[inline]
-pub unsafe fn MonitorFromWindow(hwnd: HWND, dwflags: u32) -> HMONITOR {
-    windows_core::link!("user32.dll" "system" fn MonitorFromWindow(hwnd : HWND, dwflags : u32) -> HMONITOR);
+pub unsafe fn MonitorFromWindow(hwnd: HWND, dwflags: DWORD) -> HMONITOR {
+    windows_core::link!("user32.dll" "system" fn MonitorFromWindow(hwnd : HWND, dwflags : DWORD) -> HMONITOR);
     unsafe { MonitorFromWindow(hwnd, dwflags) }
 }
 #[inline]
 pub unsafe fn QueryDisplayConfig(
-    flags: u32,
-    numpatharrayelements: *mut u32,
+    flags: UINT32,
+    numpatharrayelements: *mut UINT32,
     patharray: *mut DISPLAYCONFIG_PATH_INFO,
-    nummodeinfoarrayelements: *mut u32,
+    nummodeinfoarrayelements: *mut UINT32,
     modeinfoarray: *mut DISPLAYCONFIG_MODE_INFO,
     currenttopologyid: *mut DISPLAYCONFIG_TOPOLOGY_ID,
-) -> i32 {
-    windows_core::link!("user32.dll" "system" fn QueryDisplayConfig(flags : u32, numpatharrayelements : *mut u32, patharray : *mut DISPLAYCONFIG_PATH_INFO, nummodeinfoarrayelements : *mut u32, modeinfoarray : *mut DISPLAYCONFIG_MODE_INFO, currenttopologyid : *mut DISPLAYCONFIG_TOPOLOGY_ID) -> i32);
+) -> LONG {
+    windows_core::link!("user32.dll" "system" fn QueryDisplayConfig(flags : UINT32, numpatharrayelements : *mut UINT32, patharray : *mut DISPLAYCONFIG_PATH_INFO, nummodeinfoarrayelements : *mut UINT32, modeinfoarray : *mut DISPLAYCONFIG_MODE_INFO, currenttopologyid : *mut DISPLAYCONFIG_TOPOLOGY_ID) -> LONG);
     unsafe {
         QueryDisplayConfig(
             flags,
@@ -114,20 +114,20 @@ pub unsafe fn QueryDisplayConfig(
     }
 }
 #[inline]
-pub unsafe fn RegisterWindowMessageW<P0>(lpstring: P0) -> u32
+pub unsafe fn RegisterWindowMessageW<P0>(lpstring: P0) -> UINT
 where
     P0: windows_core::Param<windows_core::PCWSTR>,
 {
-    windows_core::link!("user32.dll" "system" fn RegisterWindowMessageW(lpstring : windows_core::PCWSTR) -> u32);
+    windows_core::link!("user32.dll" "system" fn RegisterWindowMessageW(lpstring : windows_core::PCWSTR) -> UINT);
     unsafe { RegisterWindowMessageW(lpstring.param().abi()) }
 }
 #[inline]
 pub unsafe fn RemoveWindowSubclass(
     hwnd: HWND,
     pfnsubclass: SUBCLASSPROC,
-    uidsubclass: usize,
+    uidsubclass: UINT_PTR,
 ) -> windows_core::BOOL {
-    windows_core::link!("comctl32.dll" "system" fn RemoveWindowSubclass(hwnd : HWND, pfnsubclass : SUBCLASSPROC, uidsubclass : usize) -> windows_core::BOOL);
+    windows_core::link!("comctl32.dll" "system" fn RemoveWindowSubclass(hwnd : HWND, pfnsubclass : SUBCLASSPROC, uidsubclass : UINT_PTR) -> windows_core::BOOL);
     unsafe { RemoveWindowSubclass(hwnd, pfnsubclass, uidsubclass) }
 }
 #[inline]
@@ -143,21 +143,21 @@ pub unsafe fn RoUninitialize() {
 #[inline]
 pub unsafe fn SendNotifyMessageW(
     hwnd: HWND,
-    msg: u32,
+    msg: UINT,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> windows_core::BOOL {
-    windows_core::link!("user32.dll" "system" fn SendNotifyMessageW(hwnd : HWND, msg : u32, wparam : WPARAM, lparam : LPARAM) -> windows_core::BOOL);
+    windows_core::link!("user32.dll" "system" fn SendNotifyMessageW(hwnd : HWND, msg : UINT, wparam : WPARAM, lparam : LPARAM) -> windows_core::BOOL);
     unsafe { SendNotifyMessageW(hwnd, msg, wparam, lparam) }
 }
 #[inline]
 pub unsafe fn SetTimer(
     hwnd: Option<HWND>,
-    nidevent: usize,
-    uelapse: u32,
+    nidevent: UINT_PTR,
+    uelapse: UINT,
     lptimerfunc: TIMERPROC,
-) -> usize {
-    windows_core::link!("user32.dll" "system" fn SetTimer(hwnd : HWND, nidevent : usize, uelapse : u32, lptimerfunc : TIMERPROC) -> usize);
+) -> UINT_PTR {
+    windows_core::link!("user32.dll" "system" fn SetTimer(hwnd : HWND, nidevent : UINT_PTR, uelapse : UINT, lptimerfunc : TIMERPROC) -> UINT_PTR);
     unsafe {
         SetTimer(
             hwnd.unwrap_or(core::mem::zeroed()) as _,
@@ -171,10 +171,10 @@ pub unsafe fn SetTimer(
 pub unsafe fn SetWindowSubclass(
     hwnd: HWND,
     pfnsubclass: SUBCLASSPROC,
-    uidsubclass: usize,
-    dwrefdata: usize,
+    uidsubclass: UINT_PTR,
+    dwrefdata: DWORD_PTR,
 ) -> windows_core::BOOL {
-    windows_core::link!("comctl32.dll" "system" fn SetWindowSubclass(hwnd : HWND, pfnsubclass : SUBCLASSPROC, uidsubclass : usize, dwrefdata : usize) -> windows_core::BOOL);
+    windows_core::link!("comctl32.dll" "system" fn SetWindowSubclass(hwnd : HWND, pfnsubclass : SUBCLASSPROC, uidsubclass : UINT_PTR, dwrefdata : DWORD_PTR) -> windows_core::BOOL);
     unsafe { SetWindowSubclass(hwnd, pfnsubclass, uidsubclass, dwrefdata) }
 }
 #[repr(transparent)]
@@ -284,6 +284,7 @@ impl windows_core::RuntimeType for AdvancedColorInfo {
 unsafe impl windows_core::Interface for AdvancedColorInfo {
     type Vtable = <IAdvancedColorInfo as windows_core::Interface>::Vtable;
     const IID: windows_core::GUID = <IAdvancedColorInfo as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
 }
 impl windows_core::RuntimeName for AdvancedColorInfo {
     const NAME: &'static str = "Windows.Graphics.Display.AdvancedColorInfo";
@@ -313,9 +314,7 @@ impl windows_core::RuntimeType for AdvancedColorKind {
 pub struct D3DKMT_CLOSEADAPTER {
     pub hAdapter: D3DKMT_HANDLE,
 }
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct D3DKMT_HANDLE(pub u32);
+pub type D3DKMT_HANDLE = u32;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct D3DKMT_OPENADAPTERFROMLUID {
@@ -323,14 +322,19 @@ pub struct D3DKMT_OPENADAPTERFROMLUID {
     pub hAdapter: D3DKMT_HANDLE,
 }
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct D3DKMT_QUERYADAPTERINFO {
     pub hAdapter: D3DKMT_HANDLE,
     pub Type: KMTQUERYADAPTERINFOTYPE,
     pub pPrivateDriverData: *mut core::ffi::c_void,
-    pub PrivateDriverDataSize: u32,
+    pub PrivateDriverDataSize: UINT,
 }
-#[repr(C)]
+impl Default for D3DKMT_QUERYADAPTERINFO {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+#[repr(C, packed(1))]
 #[derive(Clone, Copy)]
 pub struct D3DKMT_WDDM_2_7_CAPS {
     pub Anonymous: D3DKMT_WDDM_2_7_CAPS_0,
@@ -344,7 +348,7 @@ impl Default for D3DKMT_WDDM_2_7_CAPS {
 #[derive(Clone, Copy)]
 pub union D3DKMT_WDDM_2_7_CAPS_0 {
     pub Anonymous: D3DKMT_WDDM_2_7_CAPS_0_0,
-    pub Value: u32,
+    pub Value: UINT,
 }
 impl Default for D3DKMT_WDDM_2_7_CAPS_0 {
     fn default() -> Self {
@@ -357,34 +361,34 @@ pub struct D3DKMT_WDDM_2_7_CAPS_0_0 {
     pub _bitfield: u32,
 }
 impl D3DKMT_WDDM_2_7_CAPS_0_0 {
-    pub fn HwSchSupported(&self) -> bool {
-        self._bitfield & 1 != 0
+    pub fn HwSchSupported(&self) -> UINT {
+        (self._bitfield) & 1
     }
-    pub fn set_HwSchSupported(&mut self, value: bool) {
-        self._bitfield = (self._bitfield & !1) | (value as u32);
+    pub fn set_HwSchSupported(&mut self, value: UINT) {
+        self._bitfield = (self._bitfield & !1) | (value & 1);
     }
-    pub fn HwSchEnabled(&self) -> bool {
-        (self._bitfield >> 1) & 1 != 0
+    pub fn HwSchEnabled(&self) -> UINT {
+        (self._bitfield >> 1) & 1
     }
-    pub fn set_HwSchEnabled(&mut self, value: bool) {
-        self._bitfield = (self._bitfield & !(1 << 1)) | ((value as u32) << 1);
+    pub fn set_HwSchEnabled(&mut self, value: UINT) {
+        self._bitfield = (self._bitfield & !(1 << 1)) | ((value & 1) << 1);
     }
-    pub fn HwSchEnabledByDefault(&self) -> bool {
-        (self._bitfield >> 2) & 1 != 0
+    pub fn HwSchEnabledByDefault(&self) -> UINT {
+        (self._bitfield >> 2) & 1
     }
-    pub fn set_HwSchEnabledByDefault(&mut self, value: bool) {
-        self._bitfield = (self._bitfield & !(1 << 2)) | ((value as u32) << 2);
+    pub fn set_HwSchEnabledByDefault(&mut self, value: UINT) {
+        self._bitfield = (self._bitfield & !(1 << 2)) | ((value & 1) << 2);
     }
-    pub fn IndependentVidPnVSyncControl(&self) -> bool {
-        (self._bitfield >> 3) & 1 != 0
+    pub fn IndependentVidPnVSyncControl(&self) -> UINT {
+        (self._bitfield >> 3) & 1
     }
-    pub fn set_IndependentVidPnVSyncControl(&mut self, value: bool) {
-        self._bitfield = (self._bitfield & !(1 << 3)) | ((value as u32) << 3);
+    pub fn set_IndependentVidPnVSyncControl(&mut self, value: UINT) {
+        self._bitfield = (self._bitfield & !(1 << 3)) | ((value & 1) << 3);
     }
-    pub fn Reserved(&self) -> u32 {
+    pub fn Reserved(&self) -> UINT {
         self._bitfield >> 4
     }
-    pub fn set_Reserved(&mut self, value: u32) {
+    pub fn set_Reserved(&mut self, value: UINT) {
         self._bitfield = (self._bitfield & !(268435455 << 4)) | ((value & 268435455) << 4);
     }
 }
@@ -393,8 +397,8 @@ pub type DISPATCHERQUEUE_THREAD_TYPE = i32;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DISPLAYCONFIG_2DREGION {
-    pub cx: u32,
-    pub cy: u32,
+    pub cx: UINT32,
+    pub cy: UINT32,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -408,16 +412,16 @@ pub const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: DISPLAYCONFIG_DEVICE_INFO_T
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DISPLAYCONFIG_DEVICE_INFO_HEADER {
     pub r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE,
-    pub size: u32,
+    pub size: UINT32,
     pub adapterId: LUID,
-    pub id: u32,
+    pub id: UINT32,
 }
 pub type DISPLAYCONFIG_DEVICE_INFO_TYPE = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DISPLAYCONFIG_MODE_INFO {
     pub infoType: DISPLAYCONFIG_MODE_INFO_TYPE,
-    pub id: u32,
+    pub id: UINT32,
     pub adapterId: LUID,
     pub Anonymous: DISPLAYCONFIG_MODE_INFO_0,
 }
@@ -444,7 +448,7 @@ pub type DISPLAYCONFIG_MODE_INFO_TYPE = i32;
 pub struct DISPLAYCONFIG_PATH_INFO {
     pub sourceInfo: DISPLAYCONFIG_PATH_SOURCE_INFO,
     pub targetInfo: DISPLAYCONFIG_PATH_TARGET_INFO,
-    pub flags: u32,
+    pub flags: UINT32,
 }
 impl Default for DISPLAYCONFIG_PATH_INFO {
     fn default() -> Self {
@@ -455,9 +459,9 @@ impl Default for DISPLAYCONFIG_PATH_INFO {
 #[derive(Clone, Copy)]
 pub struct DISPLAYCONFIG_PATH_SOURCE_INFO {
     pub adapterId: LUID,
-    pub id: u32,
+    pub id: UINT32,
     pub Anonymous: DISPLAYCONFIG_PATH_SOURCE_INFO_0,
-    pub statusFlags: u32,
+    pub statusFlags: UINT32,
 }
 impl Default for DISPLAYCONFIG_PATH_SOURCE_INFO {
     fn default() -> Self {
@@ -467,7 +471,7 @@ impl Default for DISPLAYCONFIG_PATH_SOURCE_INFO {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union DISPLAYCONFIG_PATH_SOURCE_INFO_0 {
-    pub modeInfoIdx: u32,
+    pub modeInfoIdx: UINT32,
     pub Anonymous: DISPLAYCONFIG_PATH_SOURCE_INFO_0_0,
 }
 impl Default for DISPLAYCONFIG_PATH_SOURCE_INFO_0 {
@@ -481,16 +485,16 @@ pub struct DISPLAYCONFIG_PATH_SOURCE_INFO_0_0 {
     pub _bitfield: u32,
 }
 impl DISPLAYCONFIG_PATH_SOURCE_INFO_0_0 {
-    pub fn cloneGroupId(&self) -> u32 {
-        (self._bitfield << 16) >> 16
+    pub fn cloneGroupId(&self) -> UINT32 {
+        (self._bitfield) & 65535
     }
-    pub fn set_cloneGroupId(&mut self, value: u32) {
+    pub fn set_cloneGroupId(&mut self, value: UINT32) {
         self._bitfield = (self._bitfield & !65535) | (value & 65535);
     }
-    pub fn sourceModeInfoIdx(&self) -> u32 {
+    pub fn sourceModeInfoIdx(&self) -> UINT32 {
         self._bitfield >> 16
     }
-    pub fn set_sourceModeInfoIdx(&mut self, value: u32) {
+    pub fn set_sourceModeInfoIdx(&mut self, value: UINT32) {
         self._bitfield = (self._bitfield & !(65535 << 16)) | ((value & 65535) << 16);
     }
 }
@@ -498,7 +502,7 @@ impl DISPLAYCONFIG_PATH_SOURCE_INFO_0_0 {
 #[derive(Clone, Copy)]
 pub struct DISPLAYCONFIG_PATH_TARGET_INFO {
     pub adapterId: LUID,
-    pub id: u32,
+    pub id: UINT32,
     pub Anonymous: DISPLAYCONFIG_PATH_TARGET_INFO_0,
     pub outputTechnology: DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY,
     pub rotation: DISPLAYCONFIG_ROTATION,
@@ -506,7 +510,7 @@ pub struct DISPLAYCONFIG_PATH_TARGET_INFO {
     pub refreshRate: DISPLAYCONFIG_RATIONAL,
     pub scanLineOrdering: DISPLAYCONFIG_SCANLINE_ORDERING,
     pub targetAvailable: windows_core::BOOL,
-    pub statusFlags: u32,
+    pub statusFlags: UINT32,
 }
 impl Default for DISPLAYCONFIG_PATH_TARGET_INFO {
     fn default() -> Self {
@@ -516,7 +520,7 @@ impl Default for DISPLAYCONFIG_PATH_TARGET_INFO {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub union DISPLAYCONFIG_PATH_TARGET_INFO_0 {
-    pub modeInfoIdx: u32,
+    pub modeInfoIdx: UINT32,
     pub Anonymous: DISPLAYCONFIG_PATH_TARGET_INFO_0_0,
 }
 impl Default for DISPLAYCONFIG_PATH_TARGET_INFO_0 {
@@ -530,16 +534,16 @@ pub struct DISPLAYCONFIG_PATH_TARGET_INFO_0_0 {
     pub _bitfield: u32,
 }
 impl DISPLAYCONFIG_PATH_TARGET_INFO_0_0 {
-    pub fn desktopModeInfoIdx(&self) -> u32 {
-        (self._bitfield << 16) >> 16
+    pub fn desktopModeInfoIdx(&self) -> UINT32 {
+        (self._bitfield) & 65535
     }
-    pub fn set_desktopModeInfoIdx(&mut self, value: u32) {
+    pub fn set_desktopModeInfoIdx(&mut self, value: UINT32) {
         self._bitfield = (self._bitfield & !65535) | (value & 65535);
     }
-    pub fn targetModeInfoIdx(&self) -> u32 {
+    pub fn targetModeInfoIdx(&self) -> UINT32 {
         self._bitfield >> 16
     }
-    pub fn set_targetModeInfoIdx(&mut self, value: u32) {
+    pub fn set_targetModeInfoIdx(&mut self, value: UINT32) {
         self._bitfield = (self._bitfield & !(65535 << 16)) | ((value & 65535) << 16);
     }
 }
@@ -547,8 +551,8 @@ pub type DISPLAYCONFIG_PIXELFORMAT = i32;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DISPLAYCONFIG_RATIONAL {
-    pub Numerator: u32,
-    pub Denominator: u32,
+    pub Numerator: UINT32,
+    pub Denominator: UINT32,
 }
 pub type DISPLAYCONFIG_ROTATION = i32;
 pub type DISPLAYCONFIG_SCALING = i32;
@@ -557,7 +561,7 @@ pub type DISPLAYCONFIG_SCANLINE_ORDERING = i32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DISPLAYCONFIG_SOURCE_DEVICE_NAME {
     pub header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
-    pub viewGdiDeviceName: [u16; 32],
+    pub viewGdiDeviceName: [WCHAR; 32],
 }
 impl Default for DISPLAYCONFIG_SOURCE_DEVICE_NAME {
     fn default() -> Self {
@@ -567,8 +571,8 @@ impl Default for DISPLAYCONFIG_SOURCE_DEVICE_NAME {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DISPLAYCONFIG_SOURCE_MODE {
-    pub width: u32,
-    pub height: u32,
+    pub width: UINT32,
+    pub height: UINT32,
     pub pixelFormat: DISPLAYCONFIG_PIXELFORMAT,
     pub position: POINTL,
 }
@@ -587,7 +591,7 @@ pub type DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY = i32;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO {
-    pub pixelRate: u64,
+    pub pixelRate: UINT64,
     pub hSyncFreq: DISPLAYCONFIG_RATIONAL,
     pub vSyncFreq: DISPLAYCONFIG_RATIONAL,
     pub activeSize: DISPLAYCONFIG_2DREGION,
@@ -604,7 +608,7 @@ impl Default for DISPLAYCONFIG_VIDEO_SIGNAL_INFO {
 #[derive(Clone, Copy)]
 pub union DISPLAYCONFIG_VIDEO_SIGNAL_INFO_0 {
     pub AdditionalSignalInfo: DISPLAYCONFIG_VIDEO_SIGNAL_INFO_0_0,
-    pub videoStandard: u32,
+    pub videoStandard: UINT32,
 }
 impl Default for DISPLAYCONFIG_VIDEO_SIGNAL_INFO_0 {
     fn default() -> Self {
@@ -617,27 +621,29 @@ pub struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO_0_0 {
     pub _bitfield: u32,
 }
 impl DISPLAYCONFIG_VIDEO_SIGNAL_INFO_0_0 {
-    pub fn videoStandard(&self) -> u32 {
-        (self._bitfield << 16) >> 16
+    pub fn videoStandard(&self) -> UINT32 {
+        (self._bitfield) & 65535
     }
-    pub fn set_videoStandard(&mut self, value: u32) {
+    pub fn set_videoStandard(&mut self, value: UINT32) {
         self._bitfield = (self._bitfield & !65535) | (value & 65535);
     }
-    pub fn vSyncFreqDivider(&self) -> u32 {
-        (self._bitfield << 10) >> 26
+    pub fn vSyncFreqDivider(&self) -> UINT32 {
+        (self._bitfield >> 16) & 63
     }
-    pub fn set_vSyncFreqDivider(&mut self, value: u32) {
+    pub fn set_vSyncFreqDivider(&mut self, value: UINT32) {
         self._bitfield = (self._bitfield & !(63 << 16)) | ((value & 63) << 16);
     }
-    pub fn reserved(&self) -> u32 {
+    pub fn reserved(&self) -> UINT32 {
         self._bitfield >> 22
     }
-    pub fn set_reserved(&mut self, value: u32) {
+    pub fn set_reserved(&mut self, value: UINT32) {
         self._bitfield = (self._bitfield & !(1023 << 22)) | ((value & 1023) << 22);
     }
 }
 pub const DQTAT_COM_NONE: DISPATCHERQUEUE_THREAD_APARTMENTTYPE = 0;
 pub const DQTYPE_THREAD_CURRENT: DISPATCHERQUEUE_THREAD_TYPE = 2;
+pub type DWORD = u32;
+pub type DWORD_PTR = usize;
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DispatcherQueue(windows_core::IUnknown);
@@ -654,7 +660,7 @@ impl DispatcherQueue {
                 windows_core::Interface::as_raw(this),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         })
     }
     fn IDispatcherQueueStatics<
@@ -675,6 +681,7 @@ impl windows_core::RuntimeType for DispatcherQueue {
 unsafe impl windows_core::Interface for DispatcherQueue {
     type Vtable = <IDispatcherQueue as windows_core::Interface>::Vtable;
     const IID: windows_core::GUID = <IDispatcherQueue as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
 }
 impl windows_core::RuntimeName for DispatcherQueue {
     const NAME: &'static str = "Windows.System.DispatcherQueue";
@@ -697,20 +704,8 @@ impl DispatcherQueueController {
                 windows_core::Interface::as_raw(self),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         }
-    }
-    fn IDispatcherQueueControllerStatics<
-        R,
-        F: FnOnce(&IDispatcherQueueControllerStatics) -> windows_core::Result<R>,
-    >(
-        callback: F,
-    ) -> windows_core::Result<R> {
-        static SHARED: windows_core::imp::FactoryCache<
-            DispatcherQueueController,
-            IDispatcherQueueControllerStatics,
-        > = windows_core::imp::FactoryCache::new();
-        SHARED.call(callback)
     }
 }
 impl windows_core::RuntimeType for DispatcherQueueController {
@@ -720,6 +715,7 @@ impl windows_core::RuntimeType for DispatcherQueueController {
 unsafe impl windows_core::Interface for DispatcherQueueController {
     type Vtable = <IDispatcherQueueController as windows_core::Interface>::Vtable;
     const IID: windows_core::GUID = <IDispatcherQueueController as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
 }
 impl windows_core::RuntimeName for DispatcherQueueController {
     const NAME: &'static str = "Windows.System.DispatcherQueueController";
@@ -729,7 +725,7 @@ unsafe impl Sync for DispatcherQueueController {}
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DispatcherQueueOptions {
-    pub dwSize: u32,
+    pub dwSize: DWORD,
     pub threadType: DISPATCHERQUEUE_THREAD_TYPE,
     pub apartmentType: DISPATCHERQUEUE_THREAD_APARTMENTTYPE,
 }
@@ -750,7 +746,7 @@ impl DisplayInformation {
                 windows_core::Interface::as_raw(this),
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
     pub fn AdvancedColorInfoChanged<F>(
@@ -760,6 +756,7 @@ impl DisplayInformation {
     where
         F: Fn(windows_core::Ref<Self>, windows_core::Ref<windows_core::IInspectable>)
             + Send
+            + Sync
             + 'static,
     {
         let this = &windows_core::Interface::cast::<IDisplayInformation5>(self)?;
@@ -782,18 +779,6 @@ impl DisplayInformation {
             ))
         }
     }
-    fn IDisplayInformationStatics<
-        R,
-        F: FnOnce(&IDisplayInformationStatics) -> windows_core::Result<R>,
-    >(
-        callback: F,
-    ) -> windows_core::Result<R> {
-        static SHARED: windows_core::imp::FactoryCache<
-            DisplayInformation,
-            IDisplayInformationStatics,
-        > = windows_core::imp::FactoryCache::new();
-        SHARED.call(callback)
-    }
 }
 impl windows_core::RuntimeType for DisplayInformation {
     const SIGNATURE: windows_core::imp::ConstBuffer =
@@ -802,6 +787,7 @@ impl windows_core::RuntimeType for DisplayInformation {
 unsafe impl windows_core::Interface for DisplayInformation {
     type Vtable = <IDisplayInformation as windows_core::Interface>::Vtable;
     const IID: windows_core::GUID = <IDisplayInformation as windows_core::Interface>::IID;
+    const INSPECTABLE: bool = true;
 }
 impl windows_core::RuntimeName for DisplayInformation {
     const NAME: &'static str = "Windows.Graphics.Display.DisplayInformation";
@@ -810,23 +796,24 @@ unsafe impl Send for DisplayInformation {}
 unsafe impl Sync for DisplayInformation {}
 pub const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 pub const E_FAIL: windows_core::HRESULT = windows_core::HRESULT(0x80004005_u32 as _);
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct HMONITOR(pub *mut core::ffi::c_void);
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct HWND(pub *mut core::ffi::c_void);
-windows_core::imp::define_interface!(
+pub type HMONITOR = *mut HMONITOR__;
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HMONITOR__ {
+    pub unused: i32,
+}
+pub type HWND = *mut HWND__;
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HWND__ {
+    pub unused: i32,
+}
+windows_core::imp::define_winrt_interface!(
     IAdvancedColorInfo,
     IAdvancedColorInfo_Vtbl,
-    0x8797dcfb_b229_4081_ae9a_2cc85e34ad6a
+    0x8797dcfb_b229_4081_ae9a_2cc85e34ad6a,
+    b"Windows.Graphics.Display.IAdvancedColorInfo"
 );
-impl windows_core::RuntimeType for IAdvancedColorInfo {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::from_slice(b"Windows.Graphics.Display.IAdvancedColorInfo");
-}
 #[repr(C)]
 pub struct IAdvancedColorInfo_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
@@ -851,32 +838,22 @@ pub struct IAdvancedColorInfo_Vtbl {
     pub SdrWhiteLevelInNits:
         unsafe extern "system" fn(*mut core::ffi::c_void, *mut f32) -> windows_core::HRESULT,
 }
-windows_core::imp::define_interface!(
+windows_core::imp::define_winrt_interface!(
     IDispatcherQueue,
     IDispatcherQueue_Vtbl,
-    0x603e88e4_a338_4ffe_a457_a5cfb9ceb899
+    0x603e88e4_a338_4ffe_a457_a5cfb9ceb899,
+    b"Windows.System.IDispatcherQueue"
 );
-impl windows_core::RuntimeType for IDispatcherQueue {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::from_slice(b"Windows.System.IDispatcherQueue");
-}
 #[repr(C)]
 pub struct IDispatcherQueue_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
 }
-windows_core::imp::define_interface!(
+windows_core::imp::define_winrt_interface!(
     IDispatcherQueueController,
     IDispatcherQueueController_Vtbl,
-    0x22f34e66_50db_4e36_a98d_61c01b384d20
+    0x22f34e66_50db_4e36_a98d_61c01b384d20,
+    b"Windows.System.IDispatcherQueueController"
 );
-impl windows_core::RuntimeType for IDispatcherQueueController {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::from_slice(b"Windows.System.IDispatcherQueueController");
-}
 #[repr(C)]
 pub struct IDispatcherQueueController_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
@@ -886,33 +863,22 @@ pub struct IDispatcherQueueController_Vtbl {
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
 }
-windows_core::imp::define_interface!(
+windows_core::imp::define_winrt_interface!(
     IDispatcherQueueControllerStatics,
     IDispatcherQueueControllerStatics_Vtbl,
-    0x0a6c98e0_5198_49a2_a313_3f70d1f13c27
+    0x0a6c98e0_5198_49a2_a313_3f70d1f13c27,
+    b"Windows.System.IDispatcherQueueControllerStatics"
 );
-impl windows_core::RuntimeType for IDispatcherQueueControllerStatics {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
-        b"Windows.System.IDispatcherQueueControllerStatics",
-    );
-}
 #[repr(C)]
 pub struct IDispatcherQueueControllerStatics_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
 }
-windows_core::imp::define_interface!(
+windows_core::imp::define_winrt_interface!(
     IDispatcherQueueStatics,
     IDispatcherQueueStatics_Vtbl,
-    0xa96d83d7_9371_4517_9245_d0824ac12c74
+    0xa96d83d7_9371_4517_9245_d0824ac12c74,
+    b"Windows.System.IDispatcherQueueStatics"
 );
-impl windows_core::RuntimeType for IDispatcherQueueStatics {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::from_slice(b"Windows.System.IDispatcherQueueStatics");
-}
 #[repr(C)]
 pub struct IDispatcherQueueStatics_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
@@ -921,33 +887,22 @@ pub struct IDispatcherQueueStatics_Vtbl {
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
 }
-windows_core::imp::define_interface!(
+windows_core::imp::define_winrt_interface!(
     IDisplayInformation,
     IDisplayInformation_Vtbl,
-    0xbed112ae_adc3_4dc9_ae65_851f4d7d4799
+    0xbed112ae_adc3_4dc9_ae65_851f4d7d4799,
+    b"Windows.Graphics.Display.IDisplayInformation"
 );
-impl windows_core::RuntimeType for IDisplayInformation {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::from_slice(b"Windows.Graphics.Display.IDisplayInformation");
-}
 #[repr(C)]
 pub struct IDisplayInformation_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
 }
-windows_core::imp::define_interface!(
+windows_core::imp::define_winrt_interface!(
     IDisplayInformation5,
     IDisplayInformation5_Vtbl,
-    0x3a5442dc_2cde_4a8d_80d1_21dc5adcc1aa
+    0x3a5442dc_2cde_4a8d_80d1_21dc5adcc1aa,
+    b"Windows.Graphics.Display.IDisplayInformation5"
 );
-impl windows_core::RuntimeType for IDisplayInformation5 {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
-        b"Windows.Graphics.Display.IDisplayInformation5",
-    );
-}
 #[repr(C)]
 pub struct IDisplayInformation5_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
@@ -963,18 +918,12 @@ pub struct IDisplayInformation5_Vtbl {
     pub RemoveAdvancedColorInfoChanged:
         unsafe extern "system" fn(*mut core::ffi::c_void, i64) -> windows_core::HRESULT,
 }
-windows_core::imp::define_interface!(
+windows_core::imp::define_winrt_interface!(
     IDisplayInformationStatics,
     IDisplayInformationStatics_Vtbl,
-    0xc6a02a6c_d452_44dc_ba07_96f3c6adf9d1
+    0xc6a02a6c_d452_44dc_ba07_96f3c6adf9d1,
+    b"Windows.Graphics.Display.IDisplayInformationStatics"
 );
-impl windows_core::RuntimeType for IDisplayInformationStatics {
-    const SIGNATURE: windows_core::imp::ConstBuffer =
-        windows_core::imp::ConstBuffer::for_interface::<Self>();
-    const NAME: windows_core::imp::ConstBuffer = windows_core::imp::ConstBuffer::from_slice(
-        b"Windows.Graphics.Display.IDisplayInformationStatics",
-    );
-}
 #[repr(C)]
 pub struct IDisplayInformationStatics_Vtbl {
     pub base__: windows_core::IInspectable_Vtbl,
@@ -982,7 +931,8 @@ pub struct IDisplayInformationStatics_Vtbl {
 windows_core::imp::define_interface!(
     IDisplayInformationStaticsInterop,
     IDisplayInformationStaticsInterop_Vtbl,
-    0x7449121c_382b_4705_8da7_a795ba482013
+    0x7449121c_382b_4705_8da7_a795ba482013,
+    inspectable
 );
 windows_core::imp::interface_hierarchy!(
     IDisplayInformationStaticsInterop,
@@ -1002,7 +952,7 @@ impl IDisplayInformationStaticsInterop {
                 &T::IID,
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
     pub unsafe fn GetForMonitor<T>(&self, monitor: HMONITOR) -> windows_core::Result<T>
@@ -1017,7 +967,7 @@ impl IDisplayInformationStaticsInterop {
                 &T::IID,
                 &mut result__,
             )
-            .and_then(|| windows_core::imp::Type::from_abi(result__))
+            .and_then(|| windows_core::imp::from_abi(result__))
         }
     }
 }
@@ -1027,13 +977,13 @@ pub struct IDisplayInformationStaticsInterop_Vtbl {
     pub GetForWindow: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         HWND,
-        *const windows_core::GUID,
+        *const IID,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
     pub GetForMonitor: unsafe extern "system" fn(
         *mut core::ffi::c_void,
         HMONITOR,
-        *const windows_core::GUID,
+        *const IID,
         *mut *mut core::ffi::c_void,
     ) -> windows_core::HRESULT,
 }
@@ -1041,13 +991,13 @@ pub trait IDisplayInformationStaticsInterop_Impl: windows_core::IUnknownImpl {
     fn GetForWindow(
         &self,
         window: HWND,
-        riid: *const windows_core::GUID,
+        riid: *const IID,
         displayinfo: *mut *mut core::ffi::c_void,
     ) -> windows_core::Result<()>;
     fn GetForMonitor(
         &self,
         monitor: HMONITOR,
-        riid: *const windows_core::GUID,
+        riid: *const IID,
         displayinfo: *mut *mut core::ffi::c_void,
     ) -> windows_core::Result<()>;
 }
@@ -1060,7 +1010,7 @@ impl IDisplayInformationStaticsInterop_Vtbl {
         >(
             this: *mut core::ffi::c_void,
             window: HWND,
-            riid: *const windows_core::GUID,
+            riid: *const IID,
             displayinfo: *mut *mut core::ffi::c_void,
         ) -> windows_core::HRESULT {
             unsafe {
@@ -1081,7 +1031,7 @@ impl IDisplayInformationStaticsInterop_Vtbl {
         >(
             this: *mut core::ffi::c_void,
             monitor: HMONITOR,
-            riid: *const windows_core::GUID,
+            riid: *const IID,
             displayinfo: *mut *mut core::ffi::c_void,
         ) -> windows_core::HRESULT {
             unsafe {
@@ -1097,11 +1047,7 @@ impl IDisplayInformationStaticsInterop_Vtbl {
             }
         }
         Self {
-            base__: windows_core::IInspectable_Vtbl::new::<
-                Identity,
-                IDisplayInformationStaticsInterop,
-                OFFSET,
-            >(),
+            base__: windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
             GetForWindow: GetForWindow::<Identity, OFFSET>,
             GetForMonitor: GetForMonitor::<Identity, OFFSET>,
         }
@@ -1111,33 +1057,33 @@ impl IDisplayInformationStaticsInterop_Vtbl {
     }
 }
 impl windows_core::RuntimeName for IDisplayInformationStaticsInterop {}
+pub type IID = windows_core::GUID;
 pub const KMTQAITYPE_WDDM_2_7_CAPS: KMTQUERYADAPTERINFOTYPE = 70;
 pub type KMTQUERYADAPTERINFOTYPE = i32;
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct LPARAM(pub isize);
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct LRESULT(pub isize);
+pub type LONG = i32;
+pub type LPARAM = isize;
+pub type LPDWORD = *mut u32;
+pub type LPMONITORINFO = *mut MONITORINFO;
+pub type LRESULT = isize;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LUID {
-    pub LowPart: u32,
-    pub HighPart: i32,
+    pub LowPart: DWORD,
+    pub HighPart: LONG,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MONITORINFO {
-    pub cbSize: u32,
+    pub cbSize: DWORD,
     pub rcMonitor: RECT,
     pub rcWork: RECT,
-    pub dwFlags: u32,
+    pub dwFlags: DWORD,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MONITORINFOEXW {
-    pub Base: MONITORINFO,
-    pub szDevice: [u16; 32],
+    pub base: MONITORINFO,
+    pub szDevice: [WCHAR; 32],
 }
 impl Default for MONITORINFOEXW {
     fn default() -> Self {
@@ -1145,11 +1091,12 @@ impl Default for MONITORINFOEXW {
     }
 }
 pub const MONITOR_DEFAULTTONEAREST: i32 = 2;
+pub type PDISPATCHERQUEUECONTROLLER = IDispatcherQueueController;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct POINTL {
-    pub x: i32,
-    pub y: i32,
+    pub x: LONG,
+    pub y: LONG,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1170,18 +1117,18 @@ pub const QDC_ONLY_ACTIVE_PATHS: i32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RECT {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
+    pub left: LONG,
+    pub top: LONG,
+    pub right: LONG,
+    pub bottom: LONG,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RECTL {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
+    pub left: LONG,
+    pub top: LONG,
+    pub right: LONG,
+    pub bottom: LONG,
 }
 pub const RO_INIT_SINGLETHREADED: RO_INIT_TYPE = 0;
 pub type RO_INIT_TYPE = i32;
@@ -1189,15 +1136,15 @@ pub const RPC_E_CHANGED_MODE: windows_core::HRESULT = windows_core::HRESULT(0x80
 pub type SUBCLASSPROC = Option<
     unsafe extern "system" fn(
         hwnd: HWND,
-        umsg: u32,
+        umsg: UINT,
         wparam: WPARAM,
         lparam: LPARAM,
-        uidsubclass: usize,
-        dwrefdata: usize,
+        uidsubclass: UINT_PTR,
+        dwrefdata: DWORD_PTR,
     ) -> LRESULT,
 >;
 pub type TIMERPROC =
-    Option<unsafe extern "system" fn(param0: HWND, param1: u32, param2: usize, param3: u32)>;
+    Option<unsafe extern "system" fn(param0: HWND, param1: UINT, param2: UINT_PTR, param3: DWORD)>;
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TypedEventHandler<TSender, TResult>(
@@ -1234,6 +1181,7 @@ impl<TSender: windows_core::RuntimeType + 'static, TResult: windows_core::Runtim
     pub fn new<
         F: Fn(windows_core::Ref<TSender>, windows_core::Ref<TResult>) -> windows_core::Result<()>
             + Send
+            + Sync
             + 'static,
     >(
         invoke: F,
@@ -1279,6 +1227,7 @@ struct TypedEventHandlerBox<
     TResult,
     F: Fn(windows_core::Ref<TSender>, windows_core::Ref<TResult>) -> windows_core::Result<()>
         + Send
+        + Sync
         + 'static,
 >(core::marker::PhantomData<(TSender, TResult, fn() -> F)>)
 where
@@ -1289,6 +1238,7 @@ impl<
     TResult: windows_core::RuntimeType + 'static,
     F: Fn(windows_core::Ref<TSender>, windows_core::Ref<TResult>) -> windows_core::Result<()>
         + Send
+        + Sync
         + 'static,
 > TypedEventHandlerBox<TSender, TResult, F>
 {
@@ -1299,7 +1249,7 @@ impl<
         args: windows_core::imp::AbiType<TResult>,
     ) -> windows_core::HRESULT {
         unsafe {
-            let this = &mut *(this as *mut *mut core::ffi::c_void
+            let this = &*(this as *mut *mut core::ffi::c_void
                 as *mut windows_core::imp::DelegateBox<TypedEventHandler<TSender, TResult>, F>);
             (this.invoke)(
                 core::mem::transmute_copy(&sender),
@@ -1309,11 +1259,14 @@ impl<
         }
     }
 }
+pub type UINT = u32;
+pub type UINT32 = u32;
+pub type UINT64 = u64;
+pub type UINT_PTR = usize;
+pub type WCHAR = u16;
 pub const WM_DISPLAYCHANGE: i32 = 126;
 pub const WM_NCDESTROY: i32 = 130;
 pub const WM_SETFOCUS: i32 = 7;
 pub const WM_TIMER: i32 = 275;
 pub const WM_WINDOWPOSCHANGED: i32 = 71;
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct WPARAM(pub usize);
+pub type WPARAM = usize;

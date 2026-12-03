@@ -127,7 +127,7 @@ pub(crate) fn read_overlapped(
     }
     let mut n = 0;
     // SAFETY: the read above uses this handle and `overlapped`.
-    if unsafe { GetOverlappedResult(handle, &raw const overlapped, &raw mut n, 1) } == 0 {
+    if unsafe { GetOverlappedResult(handle, &raw mut overlapped, &raw mut n, 1) } == 0 {
         return read_error(io::Error::last_os_error());
     }
     Ok(n as usize)
@@ -155,8 +155,14 @@ impl Event {
 
     fn create(manual_reset: bool) -> io::Result<Self> {
         // SAFETY: plain event creation.
-        let handle =
-            unsafe { CreateEventW(std::ptr::null(), manual_reset.into(), 0, std::ptr::null()) };
+        let handle = unsafe {
+            CreateEventW(
+                std::ptr::null_mut(),
+                manual_reset.into(),
+                0,
+                std::ptr::null(),
+            )
+        };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -221,7 +227,7 @@ const REGISTRATION: usize = 1 << (usize::BITS - 1);
 
 /// Pages for read buffers, from a multiple of `align`, a power of two.
 pub(crate) fn alloc_pages(len: usize, align: usize) -> io::Result<NonNull<u8>> {
-    let commit = |at: *const c_void| {
+    let commit = |at: *mut c_void| {
         // SAFETY: a new private allocation, which aliases nothing.
         let p = unsafe {
             VirtualAlloc(
@@ -235,7 +241,7 @@ pub(crate) fn alloc_pages(len: usize, align: usize) -> io::Result<NonNull<u8>> {
     };
     // Allocations start at the allocation granularity, 64 KiB on every Windows.
     if align <= 1 << 16 {
-        return commit(std::ptr::null());
+        return commit(std::ptr::null_mut());
     }
     // Past it, find an aligned start in a reservation with room for one, then free the
     // reservation and allocate there; again while that fails as an invalid address, as when
@@ -244,7 +250,7 @@ pub(crate) fn alloc_pages(len: usize, align: usize) -> io::Result<NonNull<u8>> {
         // SAFETY: a reservation of nothing anything uses.
         let room = unsafe {
             VirtualAlloc(
-                std::ptr::null(),
+                std::ptr::null_mut(),
                 len + align,
                 MEM_RESERVE as u32,
                 PAGE_READWRITE as u32,
@@ -256,7 +262,7 @@ pub(crate) fn alloc_pages(len: usize, align: usize) -> io::Result<NonNull<u8>> {
         let at = (room as usize).next_multiple_of(align);
         // SAFETY: the reservation made above, freed once.
         unsafe { VirtualFree(room, 0, MEM_RELEASE as u32) };
-        match commit(at as *const c_void) {
+        match commit(at as *mut c_void) {
             Err(e) if e.raw_os_error() == Some(ERROR_INVALID_ADDRESS) => {}
             done => return done,
         }
