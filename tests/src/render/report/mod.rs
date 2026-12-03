@@ -1349,18 +1349,19 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
         }
         let mut ranked: Vec<&Gate> = raw_tiles.iter().map(|(_, g)| *g).collect();
         ranked.sort_by(|a, b| b.judged().total_cmp(&a.judged()));
-        let flagged: Vec<&Gate> = ranked
+        let state = |g: &Gate| g.state(thresholds.region_tolerance);
+        // The worst failing and underpowered tiles, then every known one.
+        let mut flagged: Vec<&Gate> = ranked
             .iter()
             .copied()
-            .filter(|g| g.state(thresholds.region_tolerance) != GateState::Pass)
+            .filter(|g| matches!(state(g), GateState::Fail | GateState::Underpowered))
+            .take(12)
             .collect();
+        flagged.extend(ranked.iter().filter(|g| state(g) == GateState::Known));
         let (table_heading, shown) = if flagged.is_empty() {
             ("Largest tile differences", &ranked[..ranked.len().min(6)])
         } else {
-            (
-                "Worst failing, underpowered or known tiles",
-                &flagged[..flagged.len().min(12)],
-            )
+            ("Worst failing, underpowered or known tiles", &flagged[..])
         };
         let notable = shown
             .iter()

@@ -14,7 +14,7 @@ follows Heitz et al.'s microsurface random walk, which the OpenPBR spec calls fu
 roughness 1 and 0.8% at 0.6. A model of the walk against Cycles' lobe under the scene's lights,
 weighted by the Cycles image and using nothing of orr, predicts the tiles over the roughness 0.6
 and 1 metal and aluminum spheres at 4,4 +2.4%, 5,4 +6.7%, 6,4 +2.2%, 4,5 +9.1% and 6,5 +8.5%,
-within 1% of orr. The figures below are orr's, measured at 1024 frames. The model leaves out light
+within 1% of orr. The figures are orr's, measured at 1024 frames. The model leaves out light
 between the spheres. Tiles 5,5, 4,6, 5,6 and 6,6 differ from its prediction by 1% or more, so
 they are not marked.
 """
