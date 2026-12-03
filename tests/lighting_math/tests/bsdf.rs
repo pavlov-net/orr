@@ -389,6 +389,47 @@ fn white_furnace() {
     );
 }
 
+/// A white thin wall whose subsurface is white reflects and transmits everything (OpenPBR's
+/// thin-walled subsurface: diffuse reflection and transmission of albedo `subsurface_color` under
+/// the specular layer, which takes the complement of the specular albedo): between 0.98 and 1, at
+/// every roughness, as is the reference the other tests hold it to ([`Spec`]). adobe's own adds
+/// its dielectric multiple-scattering lobe for the subsurface share on top and reaches 1.45.
+#[test]
+fn thin_walled_subsurface_keeps_the_white_furnace() {
+    let (mut bsdf, mut reference) = (RealTime::new(), Spec::new());
+    let mut failures = Vec::new();
+    for subsurface in [0.5f32, 1.0] {
+        for roughness in [0.0, 0.3, 0.5, 0.8, 1.0] {
+            let inputs = Inputs {
+                base_color: [1.0; 3],
+                specular_color: [1.0; 3],
+                subsurface_color: [1.0; 3],
+                subsurface_weight: subsurface,
+                specular_roughness: roughness,
+                geometry_thin_walled: 1,
+                ..Inputs::default()
+            };
+            for mu in [0.05, 0.3, 0.7, 1.0] {
+                for (name, b) in [
+                    ("orr", &mut bsdf as &mut dyn Bsdf),
+                    ("reference", &mut reference),
+                ] {
+                    let a = harness::albedo(b, &inputs, view(mu), 100_000, 7);
+                    for c in 0..3 {
+                        let (e, se) = (a.total.mean[c], a.total.se[c]);
+                        if e < 0.98 - 3.0 * se || e > 1.0 + 3.0 * se + TABLE_TOLERANCE {
+                            failures.push(format!(
+                                "{name}, subsurface {subsurface}, roughness {roughness}, mu {mu}: {e:.4}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// `bsdf_collapse` keeps the directional albedo of the full lobes within 2%.
 #[test]
 fn collapse_keeps_the_directional_albedo() {

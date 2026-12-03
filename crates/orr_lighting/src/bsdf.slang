@@ -1642,8 +1642,12 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.dms_average_above = 1.0;
     s.dms_average_below = 1.0;
     s.g1v = openpbr_eval_aniso_smith_g1(s.v, s.alpha);
-    s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + sss);
-    s.dms_transmit = tinted + (walk_on ? 0.0 : sss);
+    // A thin wall's subsurface is diffuse under the specular layer, which takes the complement of
+    // its whole albedo (OpenPBR's thin-walled subsurface), so no lobe returns its scattering
+    // between microfacets again.
+    float layered_sss = thin ? 0.0 : sss;
+    s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + layered_sss);
+    s.dms_transmit = tinted + (walk_on ? 0.0 : layered_sss);
     float metal_ec = openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
     if (s.alpha_iso >= MIN_MS_ALPHA)
     {

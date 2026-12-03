@@ -8,22 +8,45 @@
 //!   coat IOR 1.5 it adds a sixth as much r^4, and seen from inside it adds none. [`Spec`] hands
 //!   adobe the specular roughness that its own formula widens to the spec's r'_B.
 //!
+//! - **A thin wall's subsurface** is diffuse reflection and transmission under the specular
+//!   layer, which takes the complement of the specular albedo, so a white one reflects and
+//!   transmits everything. adobe also gives the subsurface share its dielectric
+//!   multiple-scattering lobe (`openpbr_bsdf.h` weighs it by `tinted_trans_including_sss`, not
+//!   the thin-wall-aware weight its specular lobe takes), which adds up to 45% at roughness 1.
+//!   [`Spec`] takes the rest of the lobes from adobe with that share made opaque, whose specular
+//!   reflection is the same lobe and IOR and which has no such lobe.
+//!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
 
 use crate::film::FilmLayered;
-use crate::{Bsdf, Eval, Inputs, Sample, V3};
+use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
-/// adobe's reference with the spec's coat roughening and film layering.
+/// adobe's reference with the spec's coat roughening, film layering and thin-walled subsurface.
 pub struct Spec {
     inner: FilmLayered,
+    /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
+    /// stand in for the inner one's, while `thin_subsurface`.
+    opaque: Reference,
+    thin_subsurface: bool,
 }
 
 impl Spec {
     pub fn new() -> Self {
         Self {
             inner: FilmLayered::new(),
+            opaque: Reference::new(),
+            thin_subsurface: false,
         }
+    }
+
+    /// `e`, the inner BSDF's value toward `wi`, with its lobes but the diffuse ones the opaque
+    /// copy's.
+    fn layered(&self, mut e: Eval, wi: V3) -> Eval {
+        if self.thin_subsurface {
+            e.specular = self.opaque.eval(wi).specular;
+        }
+        e
     }
 }
 
@@ -92,10 +115,20 @@ impl Bsdf for Spec {
             ..*inputs
         };
         self.inner.prepare(&spec, view);
+        self.thin_subsurface = spec.geometry_thin_walled != 0 && spec.subsurface_weight > 0.0;
+        if self.thin_subsurface {
+            self.opaque.prepare(
+                &Inputs {
+                    subsurface_weight: 0.0,
+                    ..spec
+                },
+                view,
+            );
+        }
     }
 
     fn eval(&self, wi: V3) -> Eval {
-        self.inner.eval(wi)
+        self.layered(self.inner.eval(wi), wi)
     }
 
     fn pdf(&self, wi: V3) -> f32 {
@@ -103,6 +136,14 @@ impl Bsdf for Spec {
     }
 
     fn sample(&self, u: V3) -> Option<Sample> {
-        self.inner.sample(u)
+        let mut s = self.inner.sample(u)?;
+        if self.thin_subsurface && !s.lobe.is(Lobe::SPECULAR) {
+            // The inner BSDF's density still draws it; only the value changes.
+            let (full, layered) = (self.inner.eval(s.wi), self.opaque.eval(s.wi));
+            for c in 0..3 {
+                s.weight[c] += (layered.specular[c] - full.specular[c]) / s.pdf;
+            }
+        }
+        Some(s)
     }
 }
