@@ -15,11 +15,11 @@ use orr::gpu::{
     AddressMode, Allocation, Device, DeviceDesc, Diagnostics, Filter, MemoryKind, QueueRequest,
     SamplerDesc,
 };
-use orr::output::{Display, FrameGenerationMode, Screenshot};
 #[cfg(dlss)]
 use orr::output::dlss::DlssSdk;
 #[cfg(dlss)]
 use orr::output::dlss::Uuid;
+use orr::output::{Display, FrameGenerationMode, Screenshot, UpscaleMode, UpscaleQuality};
 use orr::pack::{Archive, AssetId};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
 use orr::{FrameDesc, Renderer};
@@ -204,6 +204,19 @@ pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
             false
         }
     }
+}
+
+/// The upscale `--quality`, `--balanced`, `--performance` or `--ultra-performance` names, or Auto.
+pub fn upscale_quality(options: &Options) -> UpscaleQuality {
+    [
+        ("--quality", UpscaleMode::Quality),
+        ("--balanced", UpscaleMode::Balanced),
+        ("--performance", UpscaleMode::Performance),
+        ("--ultra-performance", UpscaleMode::UltraPerformance),
+    ]
+    .into_iter()
+    .find(|(flag, _)| options.has(flag))
+    .map_or(UpscaleQuality::Auto, |(_, m)| UpscaleQuality::Fixed(m))
 }
 
 /// The platform's frame generation on one display, presenting one generated image between

@@ -70,7 +70,8 @@ impl Camera {
 
     /// Moves by the held keys over `dt` seconds at `speed` m/s and turns by the mouse: WASD
     /// moves, Q and E sink and rise, shift moves faster and dragging with the right mouse button
-    /// looks around.
+    /// looks around. On macOS a left click locks the pointer, which then looks around until
+    /// Escape.
     pub fn fly(&mut self, window: &mut Window, speed: f32, dt: f32) {
         let [x, y] = window.take_look();
         self.yaw -= x as f32 * LOOK_SCALE;
