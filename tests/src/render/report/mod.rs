@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use super::compare::Then;
 use super::coverage::Cover;
-use super::gates::{Gate, GateState, Measured, Thresholds, Verdict};
+use super::gates::{FlipGate, Gate, GateState, Measured, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::playlist::workspace_root;
@@ -914,10 +914,7 @@ impl ModeVm {
         );
 
         let flip = mode.measured.as_ref().map(|m| FlipVm {
-            p99: match m.flip.expected {
-                Some(x) => format!("{:.4} (known {x:.4})", m.flip.error),
-                None => format!("{:.4}", m.flip.error),
-            },
+            p99: fmt_flip(&m.flip),
             floor: format!("{:.4}", m.flip.floor),
             floor_high: format!("{:.4}", m.flip.floor_high),
             mean: format!("{:.4}", m.flip_mean),
@@ -1306,8 +1303,8 @@ fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
                             g.name,
                             signed * 100.0,
                             g.expected.map_or(String::new(), |x| format!(
-                                " where a known difference expects {:+.2}%",
-                                x * 100.0
+                                " where a known difference expects {} by channel",
+                                fmt_channels(x)
                             )),
                             g.noise * 100.0,
                             thresholds.region_tolerance * 100.0,
@@ -1739,10 +1736,31 @@ fn fmt_pct(bias: Option<f64>, error: f64) -> String {
 
 /// A region gate's error, and the figure a known difference expects of it, if one does.
 fn fmt_gate(g: &Gate) -> String {
-    let value = fmt_pct(g.bias, g.error);
-    match g.expected {
-        Some(x) => format!("{value} (known {:+.2}%)", x * 100.0),
-        None => value,
+    match (g.expected, g.channels) {
+        (Some(x), Some(c)) => format!(
+            "{} (known {})",
+            fmt_channels(c.map(|c| c.bias)),
+            fmt_channels(x)
+        ),
+        _ => fmt_pct(g.bias, g.error),
+    }
+}
+
+/// Three channels' signed shares, as percentages.
+fn fmt_channels(x: [f64; 3]) -> String {
+    format!(
+        "{:+.2}/{:+.2}/{:+.2}%",
+        x[0] * 100.0,
+        x[1] * 100.0,
+        x[2] * 100.0
+    )
+}
+
+/// HDR-FLIP's p99, and the figure a known difference expects of it, if one does.
+fn fmt_flip(f: &FlipGate) -> String {
+    match f.expected {
+        Some(x) => format!("{:.4} (known {x:.4})", f.error),
+        None => format!("{:.4}", f.error),
     }
 }
 
@@ -1773,15 +1791,15 @@ fn summarize_mode_verdict(
 
     match m.flip.state(thresholds.flip_p99) {
         GateState::Fail => failed_parts.push(format!(
-            "HDR-FLIP p99 {:.4} (limit {}, fails past {:.4} at noise floor {:.4})",
-            m.flip.error,
+            "HDR-FLIP p99 {} (limit {}, fails past {:.4} at noise floor {:.4})",
+            fmt_flip(&m.flip),
             thresholds.flip_p99,
             m.flip.bound(thresholds.flip_p99),
             m.flip.floor
         )),
         GateState::Underpowered => noisy_parts.push(format!(
-            "HDR-FLIP p99 {:.4} over limit {} but within {:.4} (noise floor {:.4})",
-            m.flip.error,
+            "HDR-FLIP p99 {} over limit {} but within {:.4} (noise floor {:.4})",
+            fmt_flip(&m.flip),
             thresholds.flip_p99,
             m.flip.bound(thresholds.flip_p99),
             m.flip.floor
@@ -1834,7 +1852,7 @@ fn summarize_mode_verdict(
             match st {
                 GateState::Fail => {
                     fail_tiles += 1;
-                    if worst_fail_tile.is_none_or(|w| g.error > w.error) {
+                    if worst_fail_tile.is_none_or(|w| g.judged() > w.judged()) {
                         worst_fail_tile = Some(g);
                     }
                 }
@@ -1844,7 +1862,7 @@ fn summarize_mode_verdict(
         } else {
             match st {
                 GateState::Fail => {
-                    fail_authored.push(format!("{} ({})", g.name, fmt_pct(g.bias, g.error)));
+                    fail_authored.push(format!("{} ({})", g.name, fmt_gate(g)));
                 }
                 GateState::Underpowered => noisy_authored += 1,
                 GateState::Pass | GateState::Known => {}
@@ -1869,7 +1887,7 @@ fn summarize_mode_verdict(
             format!(
                 "; worst {}: {} vs ±{:.1}% limit",
                 w.name,
-                fmt_pct(w.bias, w.error),
+                fmt_gate(w),
                 thresholds.region_tolerance * 100.0
             )
         });

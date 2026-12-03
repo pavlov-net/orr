@@ -4,11 +4,13 @@
 //! than either renderer, such as a closed form or the OpenPBR spec's accurate model.
 //!
 //! An entry names the scene, the reference renders it was measured against by the sha256 of
-//! their sidecar, and each gate's expected figure: a region's signed error or HDR-FLIP's p99
-//! ([`FLIP`]). Such a gate is judged on how far it strays from its expected figure, with the
-//! mode's threshold and its own noise as any gate is, and reads "known" where it would pass. A
-//! known difference that grows, shrinks or vanishes fails. An entry measured against other
-//! renders than the scene's is stale: its gates are judged as any other, and a failure names it.
+//! their sidecar, and each gate's expected figure: a region's signed error in each color
+//! channel, or HDR-FLIP's p99 ([`FLIP`]). One number for a region stands for all three channels.
+//! Such a gate is judged on how far it strays from its expected figure, a region on its furthest
+//! channel, with the mode's threshold and its own noise as any gate is, and reads "known" where
+//! it would pass. A known difference that grows, shrinks or vanishes fails. An entry measured
+//! against other renders than the scene's is stale: its gates are judged as any other, and a
+//! failure names it.
 //!
 //! ```toml
 //! [[difference]]
@@ -18,7 +20,8 @@
 //! reason = "Why orr is right and the reference is not."
 //!
 //! [difference.expected]
-//! "tile 6,5" = 0.081
+//! "tile 6,5" = [0.081, 0.079, 0.074]
+//! "tile 6,6" = 0.02
 //! "HDR-FLIP p99" = 0.07
 //! ```
 
@@ -48,7 +51,27 @@ pub struct Difference {
     pub renderer: String,
     pub reason: String,
     /// Each gate's expected figure, by the gate's name.
-    pub expected: BTreeMap<String, f64>,
+    pub expected: BTreeMap<String, Figure>,
+}
+
+/// A gate's expected figure.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Figure {
+    /// HDR-FLIP's p99, or a region's signed error in every channel.
+    One(f64),
+    /// A region's signed error in each channel.
+    Channels([f64; 3]),
+}
+
+impl Figure {
+    /// The figure in each channel.
+    pub fn channels(self) -> [f64; 3] {
+        match self {
+            Figure::One(x) => [x; 3],
+            Figure::Channels(x) => x,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -103,10 +126,10 @@ pub fn sha256(bytes: &[u8]) -> String {
 pub fn apply(measured: &mut Measured, d: &Difference) -> Vec<String> {
     let mut missing = Vec::new();
     for (name, &figure) in &d.expected {
-        if name == FLIP {
-            measured.flip.expected = Some(figure);
+        if let (true, Figure::One(x)) = (name == FLIP, figure) {
+            measured.flip.expected = Some(x);
         } else if let Some(g) = measured.regions.iter_mut().find(|g| &g.name == name) {
-            g.expected = Some(figure);
+            g.expected = Some(figure.channels());
         } else {
             missing.push(name.clone());
         }
@@ -128,6 +151,9 @@ pub fn check(d: &Difference) -> Option<String> {
     }
     if d.expected.is_empty() {
         return Some(format!("{}: expects no gate", d.scene));
+    }
+    if let Some(Figure::Channels(_)) = d.expected.get(FLIP) {
+        return Some(format!("{}: {FLIP} takes one figure", d.scene));
     }
     None
 }

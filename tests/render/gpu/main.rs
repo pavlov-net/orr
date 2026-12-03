@@ -796,9 +796,12 @@ fn judge_scene(
         Ok(_) | Err(_) => RENDERED.to_owned(),
     };
     // A known difference applies to rendered references alone.
-    let differences = known::differences();
-    let known = match (&h.oracle, &differences) {
-        (Oracle::Rendered, Ok(d)) => known::lookup(d, &h.id, scene.sidecar.as_deref()),
+    let differences = match h.oracle {
+        Oracle::Rendered => Some(known::differences()),
+        _ => None,
+    };
+    let known = match &differences {
+        Some(Ok(d)) => known::lookup(d, &h.id, scene.sidecar.as_deref()),
         _ => Applies::None,
     };
     // A run orr renders black or with NaN fails as it is, before anything measures it.
@@ -907,13 +910,20 @@ fn judge_scene(
                 Applies::None | Applies::Stale(_) => Vec::new(),
             };
             let mut verdict = judge(&measured, &reference_thresholds);
-            if let Err(e) = &differences {
-                verdict = Verdict::Fail(e.clone());
-            } else if !missing.is_empty() {
-                verdict = Verdict::Fail(format!(
+            let unusable = match &differences {
+                Some(Err(e)) => Some(e.clone()),
+                _ if !missing.is_empty() => Some(format!(
                     "the known difference names gates the scene doesn't have: {}",
                     missing.join(", ")
-                ));
+                )),
+                _ => None,
+            };
+            if let Some(why) = unusable {
+                verdict = match verdict {
+                    Verdict::Fail(fails) => Verdict::Fail(format!("{fails}; {why}")),
+                    Verdict::NotAssessed(noisy) => Verdict::Fail(format!("{why}; {noisy}")),
+                    Verdict::Pass | Verdict::Known(_) => Verdict::Fail(why),
+                };
             } else if let (Applies::Stale(d), Verdict::Fail(why)) = (&known, &mut verdict) {
                 why.push_str(&format!(
                     "; its known difference was measured against other reference renders ({})",

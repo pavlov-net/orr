@@ -12,8 +12,8 @@ use orr::orr_scene::path_may2;
 use orr_color::luminance;
 use tests::render::compare::Then;
 use tests::render::gates::{
-    FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict, cielab,
-    mean_over, measure, noise,
+    Channel, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict,
+    cielab, mean_over, measure, noise,
 };
 use tests::render::image::Image;
 use tests::render::known;
@@ -182,15 +182,16 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
     }
 }
 
-/// A gate at a known difference's figure reads known, and the verdict lists it; the same gate
-/// with the difference gone, or grown past the threshold, fails.
+/// A gate at a known difference's figures reads known, and the verdict lists it; the same gate
+/// with the difference gone, grown past the threshold, or moved in one channel only, fails.
 fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
-    let gate = |bias: f64, expected: f64| Gate {
-        name: "tile 2,3".into(),
-        error: bias.abs(),
-        bias: Some(bias),
-        noise: 0.001,
+    let expected = [0.08, 0.06, 0.02];
+    let gate = |bias: [f64; 3]| Gate {
         expected: Some(expected),
+        ..Gate::of_channels(
+            "tile 2,3".into(),
+            bias.map(|bias| Channel { bias, noise: 0.001 }),
+        )
     };
     let measured = |g: Gate| Measured {
         flip_mean: 0.01,
@@ -205,14 +206,16 @@ fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
     };
     let t = REFERENCE.region_tolerance;
     let cases = [
-        (0.083, 0.08, GateState::Known),
-        (0.0, 0.08, GateState::Fail),
-        (0.08 + 3.0 * t, 0.08, GateState::Fail),
-        (-0.08, 0.08, GateState::Fail),
+        ([0.083, 0.058, 0.021], GateState::Known),
+        ([0.0; 3], GateState::Fail),
+        (expected.map(|x| x + 3.0 * t), GateState::Fail),
+        (expected.map(|x| -x), GateState::Fail),
+        // Red, the worst channel, holds while green strays.
+        ([0.08, 0.06 - 3.0 * t, 0.02], GateState::Fail),
     ];
     let mut wrong = Vec::new();
-    for (bias, expected, want) in cases {
-        let g = gate(bias, expected);
+    for (bias, want) in cases {
+        let g = gate(bias);
         let state = g.state(t);
         let verdict = tests::render::gates::judge(&measured(g), &REFERENCE);
         let agrees = match want {
@@ -221,7 +224,7 @@ fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
         };
         if state != want || !agrees {
             wrong.push(format!(
-                "bias {bias} expecting {expected}: {state:?}, {verdict:?}, not {want:?}"
+                "bias {bias:?} expecting {expected:?}: {state:?}, {verdict:?}, not {want:?}"
             ));
         }
     }
@@ -740,6 +743,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     error: 0.002,
                     bias: Some(-0.002),
                     noise: 0.0005,
+                    channels: None,
                     expected: None,
                 }],
                 colors: vec![Gate {
@@ -747,6 +751,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     error: 0.25,
                     bias: None,
                     noise: 0.05,
+                    channels: None,
                     expected: None,
                 }],
             }),
@@ -840,6 +845,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         error: 0.02,
                         bias: Some(0.02),
                         noise: 0.002,
+                        channels: None,
                         expected: None,
                     },
                     Gate {
@@ -847,6 +853,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         error: 0.0375,
                         bias: Some(-0.0375),
                         noise: 0.002,
+                        channels: None,
                         expected: None,
                     },
                 ],
@@ -919,6 +926,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     error: 0.0192,
                     bias: Some(-0.0192),
                     noise: 0.0003,
+                    channels: None,
                     expected: None,
                 }],
                 colors: Vec::new(),
