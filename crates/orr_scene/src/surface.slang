@@ -1148,7 +1148,11 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
                 material_feedback(m, slot, wanted);
             }
         }
-        bool read;
+        // Without `more` or `vertex` the slot is transmission depth or one up to
+        // TEXTURE_TRANSMISSION, so the cases past those are tested apart, where both fold away.
+        bool wide = more || vertex;
+        bool read = slot != TEXTURE_OPACITY && slot != TEXTURE_DISPLACEMENT;
+        if (wide)
         switch (slot)
         {
         case TEXTURE_OPACITY:
@@ -1186,23 +1190,30 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         float scaled = v.x * stream.x;
         switch (slot)
         {
-        case TEXTURE_BASE_WEIGHT: base_weight = scaled; break;
         case TEXTURE_BASE_COLOR: base_color = slot_color(m, slot, read, v.rgb, streamed, stream, base_color); break;
         case TEXTURE_METALNESS: metalness = scaled; break;
-        case TEXTURE_SPECULAR_IOR: specular_ior = scaled; break;
-        case TEXTURE_SPECULAR_COLOR: specular_color = slot_color(m, slot, read, v.rgb, streamed, stream, specular_color); break;
         case TEXTURE_SPECULAR_WEIGHT: specular_weight = scaled; break;
         case TEXTURE_ROUGHNESS: roughness = scaled; break;
-        case TEXTURE_DIFFUSE_ROUGHNESS: diffuse_roughness = scaled; break;
         case TEXTURE_TRANSMISSION: transmission = scaled; break;
         case TEXTURE_TRANSMISSION_DEPTH: if (read) transmission_depth = v.x; break;
+        case TEXTURE_SUBSURFACE_COLOR: subsurface_color = slot_color(m, slot, read, v.rgb, streamed, stream, subsurface_color); break;
+        case TEXTURE_COAT: coat = scaled; break;
+        case TEXTURE_EMISSION: emission = slot_color(m, slot, read, v.rgb, streamed, stream, emission); break;
+        case TEXTURE_NORMAL: if (read) normal = v; break;
+        default: break;
+        }
+        if (wide)
+        switch (slot)
+        {
+        case TEXTURE_BASE_WEIGHT: base_weight = scaled; break;
+        case TEXTURE_SPECULAR_IOR: specular_ior = scaled; break;
+        case TEXTURE_SPECULAR_COLOR: specular_color = slot_color(m, slot, read, v.rgb, streamed, stream, specular_color); break;
+        case TEXTURE_DIFFUSE_ROUGHNESS: diffuse_roughness = scaled; break;
         case TEXTURE_TRANSMISSION_COLOR: transmission_color = slot_color(m, slot, read, v.rgb, streamed, stream, transmission_color); break;
         case TEXTURE_SUBSURFACE_WEIGHT: subsurface_weight = scaled; break;
-        case TEXTURE_SUBSURFACE_COLOR: subsurface_color = slot_color(m, slot, read, v.rgb, streamed, stream, subsurface_color); break;
         case TEXTURE_SUBSURFACE_RADIUS: subsurface_radius = scaled; break;
         case TEXTURE_SUBSURFACE_RADIUS_SCALE: if (read) subsurface_radius_scale = v.rgb; break;
         case TEXTURE_SUBSURFACE_ANISOTROPY: if (read) subsurface_anisotropy = v.x; break;
-        case TEXTURE_COAT: coat = scaled; break;
         case TEXTURE_COAT_COLOR: coat_color = slot_color(m, slot, read, v.rgb, streamed, stream, coat_color); break;
         case TEXTURE_COAT_ROUGHNESS: coat_roughness = scaled; break;
         case TEXTURE_COAT_IOR: coat_ior = scaled; break;
@@ -1215,9 +1226,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         case TEXTURE_THIN_FILM_THICKNESS: thin_film_thickness = scaled; break;
         case TEXTURE_THIN_FILM_IOR: thin_film_ior = scaled; break;
         case TEXTURE_EMISSION_LUMINANCE: emission_luminance = scaled; break;
-        case TEXTURE_EMISSION: emission = slot_color(m, slot, read, v.rgb, streamed, stream, emission); break;
         case TEXTURE_ANISOTROPY: specular_anisotropy = scaled; break;
-        case TEXTURE_NORMAL: if (read) normal = v; break;
         case TEXTURE_COAT_NORMAL: if (read) coat_normal = v; break;
         case TEXTURE_TANGENT: if (read) tangent = v.xy; break;
         case TEXTURE_COAT_TANGENT: if (read) coat_tangent = v.xy; break;
