@@ -170,15 +170,17 @@ fn combined_se(a: &Estimate, b: &Estimate, channel: usize) -> f64 {
 }
 
 impl Results {
+    /// The p at or below which one chi-square gate of the run fails: [`CHI_SQUARE_P`] shared out
+    /// over the run's gates.
+    pub fn chi_square_p(&self) -> f64 {
+        let gates: usize = self.materials.iter().map(|m| m.chi_square.len()).sum();
+        CHI_SQUARE_P / gates as f64
+    }
+
     /// One line per failed gate.
     pub fn failures(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let chi_square_gates = self
-            .materials
-            .iter()
-            .map(|m| m.chi_square.len())
-            .sum::<usize>();
-        let chi_square_p = CHI_SQUARE_P / chi_square_gates as f64;
+        let chi_square_p = self.chi_square_p();
         for m in &self.materials {
             let name = m.material.name;
             for ((a, r), mu) in m.albedo.iter().zip(&m.reference_albedo).zip(VIEW_COSINES) {
@@ -220,7 +222,7 @@ impl Results {
         let _ = writeln!(w, "# OpenPBR harness: {}\n", self.candidate);
         let _ = writeln!(
             w,
-            "Reference: adobe/openpbr-bsdf C++ (GLM). Samples per view: albedo {}, chi-square {}; \
+            "Reference: built on adobe/openpbr-bsdf's C++ (GLM). Samples per view: albedo {}, chi-square {}; \
              {} eval/pdf cases per view; {} reciprocity pairs per material. View cosines {:?}.\n",
             self.counts.albedo,
             self.counts.chi_square,
@@ -279,6 +281,11 @@ impl Results {
         }
 
         let _ = writeln!(w, "\n## Chi-square and reciprocity\n");
+        let _ = writeln!(
+            w,
+            "A chi-square gate fails at p {:.3e} or below.\n",
+            self.chi_square_p()
+        );
         let mus: Vec<String> = VIEW_COSINES
             .iter()
             .map(|m| format!("p at mu {m}"))
@@ -289,7 +296,7 @@ impl Results {
             let ps: Vec<String> = if m.chi_square.is_empty() {
                 vec!["delta".to_owned(); VIEW_COSINES.len()]
             } else {
-                m.chi_square.iter().map(|p| format!("{p:.3}")).collect()
+                m.chi_square.iter().map(|p| format!("{p:.3e}")).collect()
             };
             let rec = match m.reciprocity {
                 Some(e) if m.material.reciprocal => format!("{e:.2e}"),

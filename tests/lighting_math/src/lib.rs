@@ -36,7 +36,7 @@ pub struct LobeAlbedo {
     pub subsurface: V3,
 }
 
-/// The OpenPBR harness's gates on `candidate` against adobe's reference where it follows the spec
+/// The OpenPBR harness's gates on `candidate` against adobe's reference changed to follow the spec
 /// ([`Spec`]). The spec's layering of a thin film over a diffuse base weights the base by the view
 /// alone, so materials with it are not held to reciprocity.
 pub fn evaluate_against_spec<C: Bsdf>(

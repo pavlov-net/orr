@@ -23,8 +23,9 @@
 // the film's specular albedo at the view, not the plain dielectric's from the tables, because
 // OpenPBR's white furnace holds with a film and the reference's does not (`openpbr_ref::film`);
 // that weight depends on the view alone, so a film over a diffuse base is not reciprocal; and a
-// coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4, not the
-// reference's share of it by the coat's IOR (`openpbr_ref::spec`).
+// coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
+// either side, where the reference adds a share by the coat's IOR and only seen from outside
+// (`openpbr_ref::spec`).
 //
 // `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*`
 // constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
@@ -83,7 +84,8 @@ static const uint FILM_POINTS = 16;
 // `bsdf_collapse` moves the coat's and fuzz's albedo onto the base: a share goes on the
 // specular lobe's shape and the rest on a cosine lobe. The coat's share is `FOLD_COAT` plus
 // `FOLD_COAT_SLOPE` times the coat roughness, the fuzz's `FOLD_FUZZ`, each at most 1. Fitted
-// to the reference's eval over the harness grid (`bsdf-fit` in tests/lighting_math).
+// to the eval of the reference changed to follow the spec (`openpbr_ref::spec`) over the harness
+// grid (`bsdf-fit` in tests/lighting_math).
 public static const float FOLD_COAT = 0.47870684;
 public static const float FOLD_COAT_SLOPE = 2.6528866;
 public static const float FOLD_FUZZ = 0.5356808;
@@ -1355,9 +1357,9 @@ float widened_roughness(BsdfParams p, float coat_weight, float fuzz_weight, out 
         fourth_root(min(1.0, sq(sq(p.specular_roughness)) + 2.0 * sq(sq(coat_roughness)))), coat_weight);
 }
 
-// Whether a thin wall of `p` in a medium of IOR `exterior_ior` is an ideal mirror and window:
-// what `Bsdf.mirror` gives it, so a ray through it keeps its direction exactly.
-public bool bsdf_thin_mirror(BsdfParams p, float exterior_ior)
+// Whether a thin wall of `p` is an ideal mirror and window: what `Bsdf.mirror` gives it, so a ray
+// through it keeps its direction exactly.
+public bool bsdf_thin_mirror(BsdfParams p)
 {
     float coat_weight = (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     float fuzz_weight = (p.flags & BSDF_FUZZ) != 0 ? p.fuzz_weight : 0.0;
@@ -1476,7 +1478,7 @@ BaseRefraction base_refraction(BsdfParams p, bool inside, float exterior_ior, fl
     b.coat_eta = coat_eta;
     b.specular_ior = specular_ior;
     b.coat_ior = coat_ior;
-    b.roughness = widened_roughness(p, enter_coat ? coat_weight : 0.0, fuzz_weight, b.coat_roughness);
+    b.roughness = widened_roughness(p, coat_weight, fuzz_weight, b.coat_roughness);
     b.alpha_iso = sq(b.roughness);
     b.alpha = openpbr_compute_anisotropic_alpha(b.alpha_iso, anisotropy, false, MIN_ALPHA);
     b.mirror = max(b.alpha.x, b.alpha.y) < MIRROR_ALPHA;

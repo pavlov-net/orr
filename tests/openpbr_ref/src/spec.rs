@@ -1,13 +1,12 @@
-//! The OpenPBR spec's BSDF, built on adobe's reference: adobe's with the two places it departs
-//! from the spec changed.
+//! The OpenPBR spec's BSDF, built on adobe's reference: adobe's with these departures from the
+//! spec changed.
 //!
 //! - **A thin film over a diffuse base** is layered as the spec says ([`FilmLayered`]).
 //! - **A rough coat widens the base's specular lobe** by the spec's coat "Roughening" formula,
-//!   r'_B = lerp(r_B, min(1, r_B^4 + 2 r_C^4)^(1/4), coat_weight). adobe scales the r_C^4 term by
-//!   1 - 1/eta of the coat over the medium instead (`openpbr_bsdf.h`), so at coat IOR 1.5 the
-//!   coat widens the base a sixth as much. [`Spec`] hands adobe the specular roughness that its
-//!   own formula widens to the spec's r'_B. Seen from inside, neither widens the base: the coat
-//!   is not above it.
+//!   r'_B = lerp(r_B, min(1, r_B^4 + 2 r_C^4)^(1/4), coat_weight), from either side. adobe scales
+//!   the r_C^4 term by 1 - 1/eta of the coat over the medium instead (`openpbr_bsdf.h`), so at
+//!   coat IOR 1.5 it adds a sixth as much r^4, and seen from inside it adds none. [`Spec`] hands
+//!   adobe the specular roughness that its own formula widens to the spec's r'_B.
 //!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
@@ -50,10 +49,10 @@ fn widened(rough: f64, over: f64, scale: f64, weight: f64) -> f64 {
 /// The specular roughness to give adobe so that its coat roughening yields the spec's, for a
 /// view from `view` (unit, toward the viewer).
 pub fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
-    let inside = view[2] < 0.0 && inputs.geometry_thin_walled == 0;
-    if inputs.coat_weight <= 0.0 || inside {
+    if inputs.coat_weight <= 0.0 {
         return inputs.specular_roughness;
     }
+    let inside = view[2] < 0.0 && inputs.geometry_thin_walled == 0;
     let fuzz = f64::from(inputs.fuzz_color.iter().sum::<f32>()) / 3.0
         * f64::from(inputs.fuzz_roughness)
         * 0.005;
@@ -64,12 +63,16 @@ pub fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
         f64::from(inputs.fuzz_weight),
     );
     let eta = f64::from(inputs.coat_ior) / f64::from(inputs.exterior_ior);
-    let adobe_scale = 1.0 - if eta >= 1.0 { 1.0 / eta } else { eta };
+    let adobe_scale = if inside {
+        0.0
+    } else {
+        1.0 - if eta >= 1.0 { 1.0 / eta } else { eta }
+    };
     let weight = f64::from(inputs.coat_weight);
     let rough = f64::from(inputs.specular_roughness);
     let target = widened(rough, coat, 2.0, weight);
     // adobe's widening rises with the roughness it starts from, from at most the spec's at 0
-    // (its scale is below 2) to 1 at 1, so it meets the target once.
+    // (its scale is below 2) to 1 at 1, so it meets the target.
     let (mut low, mut high) = (0.0f64, 1.0f64);
     for _ in 0..60 {
         let mid = 0.5 * (low + high);

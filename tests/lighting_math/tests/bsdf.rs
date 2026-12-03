@@ -1,7 +1,7 @@
-//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf where it follows the OpenPBR spec
-//! (`openpbr_ref::spec`): the harness gates, directional albedo
-//! by kind within 2% over a parameter grid, sampling consistent with eval, the white furnace,
-//! collapse, the mirror threshold, the subsurface entry, and finite results everywhere.
+//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf changed to follow the OpenPBR spec
+//! (`openpbr_ref::spec`): the harness gates, directional albedo by kind within 2% over a parameter
+//! grid, sampling consistent with eval, the white furnace, collapse, the mirror threshold, the
+//! subsurface entry, and finite results everywhere.
 
 use std::f64::consts::TAU;
 use std::thread;
@@ -13,7 +13,7 @@ use lighting_math::{
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
 use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
-use openpbr_ref::spec::Spec;
+use openpbr_ref::spec::{Spec, adobe_specular_roughness};
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
 use orr_math::Vec3;
@@ -479,6 +479,71 @@ fn a_coat_keeps_its_own_frame() {
     }
 }
 
+/// A coat widens the base by OpenPBR's roughening at part weight, under a medium, on a thin wall
+/// seen from behind and seen from inside, where adobe's share differs: around the base's
+/// reflection and refraction against `Spec`.
+#[test]
+fn a_coat_widens_the_base_from_either_side() {
+    let glass = Inputs {
+        transmission_weight: 1.0,
+        specular_roughness: 0.05,
+        coat_weight: 1.0,
+        coat_roughness: 0.4,
+        ..Inputs::default()
+    };
+    let front = Vec3::new(0.5, 0.0, 0.866).normalize();
+    let back = Vec3::new(0.5, 0.0, -0.866).normalize();
+    let cases = [
+        (
+            Inputs {
+                base_metalness: 1.0,
+                coat_weight: 0.5,
+                ..glass
+            },
+            front,
+        ),
+        (
+            Inputs {
+                exterior_ior: 1.33,
+                ..glass
+            },
+            front,
+        ),
+        (
+            Inputs {
+                geometry_thin_walled: 1,
+                ..glass
+            },
+            back,
+        ),
+        (glass, back),
+    ];
+    let (mut ours, mut reference) = (RealTime::new(), Spec::new());
+    for (i, (inputs, view)) in cases.iter().enumerate() {
+        let mirror = Vec3::new(-view.x, -view.y, view.z);
+        let through = -*view;
+        let lights = [
+            mirror,
+            (mirror + Vec3::new(0.3, 0.0, 0.0)).normalize(),
+            (mirror + Vec3::new(0.0, 0.3, 0.0)).normalize(),
+            through,
+            (through + Vec3::new(0.0, 0.3, 0.0)).normalize(),
+        ];
+        ours.prepare(inputs, view.to_array());
+        reference.prepare(inputs, view.to_array());
+        for light in lights {
+            let (a, b) = (
+                ours.eval(light.to_array()).total(),
+                reference.eval(light.to_array()).total(),
+            );
+            for k in 0..3 {
+                let near = (a[k] - b[k]).abs() <= 0.03 * b[k] + 2e-3;
+                assert!(near, "{i} {light}: {a:?} vs {b:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_metals_specular_weight_stops_at_1() {
     let mut bsdf = RealTime::new();
@@ -648,7 +713,12 @@ fn emission_and_subsurface_volume_match_the_reference() {
         };
         for mu in VIEW_COSINES {
             bsdf.prepare(&inputs, view(mu));
-            reference.prepare(&inputs, view(mu));
+            // The coat's darkening, which dims the emission, reads the widened base roughness.
+            let spec = Inputs {
+                specular_roughness: adobe_specular_roughness(&inputs, view(mu)),
+                ..inputs
+            };
+            reference.prepare(&spec, view(mu));
             let (a, b) = (bsdf.emission(), reference.emission());
             assert!(
                 (0..3).all(|c| close(a[c], b[c])),
