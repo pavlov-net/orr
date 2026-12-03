@@ -5,7 +5,7 @@
 //! tracing as a dielectric by its clusters' class, with no cook cache. The keys 1 to 7 switch
 //! between the glTF's cameras, and each averages its frames in a scene-referred hook. Windowed
 //! runs denoise with DLSS ray reconstruction where NGX is available, and an overlay shows frame
-//! and GPU pass times on Windows.
+//! and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
 //! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
@@ -469,8 +469,6 @@ fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(headless_target);
     drop(environment);

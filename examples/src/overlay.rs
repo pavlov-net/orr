@@ -1,8 +1,7 @@
-//! A text readout drawn over the view through egui, on Windows; nothing elsewhere.
+//! A text readout drawn over the view through egui.
 
 use orr::{FrameTime, UiPass};
 
-#[cfg(windows)]
 pub struct Overlay {
     ctx: egui::Context,
     painter: orr_egui::Painter,
@@ -11,7 +10,6 @@ pub struct Overlay {
     pixels_per_point: f32,
 }
 
-#[cfg(windows)]
 impl Overlay {
     pub fn new(frames_in_flight: u32) -> Self {
         Self {
@@ -80,20 +78,4 @@ impl Overlay {
             )
             .expect("egui paint");
     }
-}
-
-#[cfg(not(windows))]
-pub struct Overlay;
-
-#[cfg(not(windows))]
-impl Overlay {
-    pub fn new(_: u32) -> Self {
-        Self
-    }
-
-    pub fn layout(&mut self, _: [u32; 2], _: FrameTime, _: &str) {}
-
-    pub fn paint(&mut self, _: &mut UiPass<'_, '_>, _: u64) {}
-
-    pub fn paint_cursor(&mut self, _: &mut UiPass<'_, '_>, _: u64, _: f32) {}
 }
