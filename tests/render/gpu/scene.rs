@@ -77,6 +77,16 @@ impl Mode {
             Mode::RealTime => [2, 3],
         }
     }
+
+    /// `n` seeds of the mode, its two runs' first and the rest past both modes' pairs.
+    pub(crate) fn many_seeds(self, n: usize) -> Vec<u32> {
+        let [a, b] = self.seeds();
+        let past = [Mode::Reference, Mode::RealTime]
+            .into_iter()
+            .flat_map(Mode::seeds)
+            .fold(b, u32::max);
+        [a, b].into_iter().chain(past + 1..).take(n).collect()
+    }
 }
 
 /// What a mode rendered: each run's mean and, in real time, the [`single_frame::FRAMES`] single

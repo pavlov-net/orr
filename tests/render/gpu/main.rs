@@ -637,7 +637,8 @@ fn judge_shot(
         })).collect::<Vec<_>>(),
         "shipping": runs.shipping.each_ref().map(trace),
         "control": runs.control.each_ref().map(trace),
-        "cold": runs.cold.iter().map(|(i, t)| (shot.events[*i].name.clone(), t.each_ref().map(trace))).collect::<std::collections::BTreeMap<_, _>>(),
+        "cold_shipping": runs.cold.shipping.iter().map(trace).collect::<Vec<_>>(),
+        "cold": runs.cold.starts.iter().map(|(i, t)| (shot.events[*i].name.clone(), t.iter().map(trace).collect::<Vec<_>>())).collect::<std::collections::BTreeMap<_, _>>(),
         "reference_means": runs.reference_means,
     });
     if let Err(e) = write_json(&records(out, &scene.path).join("shot.json"), &record) {

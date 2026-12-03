@@ -42,7 +42,8 @@
 //! it has settled, and the flicker before and once settled, each as a ratio of sums over the
 //! window, the shipping stack's over the control's. An event that cuts or resets also gates the
 //! recovery's error against a cold start: a fresh view at the state after the event. Each arm
-//! runs twice on independent seeds; a ratio's noise is half the difference of the two runs'.
+//! runs twice on independent seeds, and a cold start's ratio [`COLD_RUNS`] times, each side; a
+//! ratio's noise is its standard error over the runs.
 
 use std::collections::BTreeMap;
 
@@ -58,6 +59,12 @@ pub const RATE: f64 = 60.0;
 pub const WINDOW: u32 = 16;
 /// Frames a shot may run.
 const MAX_FRAMES: u32 = 4096;
+/// Runs of each side of a cold start's ratio, the shipping stack's and the cold start's. A
+/// recovery's error swings by about a sixth from seed to seed, mostly with how fast the world
+/// cache fills, so two runs neither measure a ratio near 1 nor estimate their own noise; this
+/// many put its standard error near 0.03.
+pub const COLD_RUNS: usize = 32;
+const _: () = assert!(COLD_RUNS >= 2, "a ratio's noise takes two runs or more");
 /// Share of the mean luminance added to each pixel's denominator.
 const FLOOR: f64 = 0.01;
 /// Pixels on a side of the tiles the step lag is measured over.
@@ -543,20 +550,34 @@ impl Ratio {
     }
 }
 
-/// The ratio of `num`'s pooled sums to `den`'s over two runs each, with half their runs' ratios'
-/// difference as its noise; an error where `den`'s pooled sum isn't positive, which leaves no
-/// ratio to judge. A run whose own sum isn't makes the noise unbounded.
-fn ratio(name: &str, num: [f64; 2], den: [f64; 2]) -> Result<Gate, String> {
-    let (num_sum, den_sum) = (num[0] + num[1], den[0] + den[1]);
+/// The ratio `R` of `num`'s pooled sums to `den`'s over as many runs each, two or more, with
+/// its standard error as its noise: the spread of the runs' `num - R den` over the mean `den`,
+/// which for two runs of equal `den` is half the difference of their ratios; an error where
+/// `den`'s pooled sum isn't positive, which leaves no ratio to judge. A run whose sums aren't
+/// finite makes the noise unbounded.
+fn ratio(name: &str, num: &[f64], den: &[f64]) -> Result<Gate, String> {
+    if num.len() != den.len() || num.len() < 2 {
+        return Err(format!(
+            "the {name} ratio pairs {} runs with {}, not two or more of each",
+            num.len(),
+            den.len()
+        ));
+    }
+    let (num_sum, den_sum) = (num.iter().sum::<f64>(), den.iter().sum::<f64>());
     let error = num_sum / den_sum;
     if !(den_sum > 0.0 && error.is_finite()) {
         return Err(format!(
             "the {name} ratio is {num_sum} over {den_sum}, which has no value to judge"
         ));
     }
-    let each = [num[0] / den[0], num[1] / den[1]];
-    let noise = if den.iter().all(|&d| d > 0.0) && each.iter().all(|r| r.is_finite()) {
-        0.5 * (each[0] - each[1]).abs()
+    let runs = num.len() as f64;
+    let spread: f64 = num
+        .iter()
+        .zip(den)
+        .map(|(n, d)| (n - error * d).powi(2))
+        .sum();
+    let noise = if spread.is_finite() {
+        (spread / (runs * (runs - 1.0))).sqrt() / (den_sum / runs)
     } else {
         f64::INFINITY
     };
@@ -568,21 +589,27 @@ fn ratio(name: &str, num: [f64; 2], den: [f64; 2]) -> Result<Gate, String> {
     })
 }
 
-/// `sum` of each of two runs.
-fn sums(
-    runs: &[Trace; 2],
-    sum: impl Fn(&Trace) -> Result<f64, String>,
-) -> Result<[f64; 2], String> {
-    Ok([sum(&runs[0])?, sum(&runs[1])?])
+/// `sum` of each run.
+fn sums(runs: &[Trace], sum: impl Fn(&Trace) -> Result<f64, String>) -> Result<Vec<f64>, String> {
+    runs.iter().map(sum).collect()
+}
+
+/// The runs that judge the recoveries of a shot's events that cut or reset.
+#[derive(Clone, Debug, Default)]
+pub struct ColdRuns {
+    /// The shipping stack's, through the last such event's recovery window at least.
+    pub shipping: Vec<Trace>,
+    /// By event, its cold starts' over its recovery window, as many as `shipping`.
+    pub starts: BTreeMap<usize, Vec<Trace>>,
 }
 
 /// The ratios of a shot's runs: the shipping stack's and the control arm's, and per event that
-/// cuts or resets, two cold starts' over its recovery window.
+/// cuts or resets, the shipping stack's and its cold starts' over its recovery window.
 pub fn judge(
     shot: &Shot,
     shipping: &[Trace; 2],
     control: &[Trace; 2],
-    cold: &BTreeMap<usize, [Trace; 2]>,
+    cold: &ColdRuns,
 ) -> Result<Vec<Ratio>, String> {
     let t = shot.gates.thresholds();
     let mut ratios = Vec::new();
@@ -596,9 +623,11 @@ pub fn judge(
             let ctrl = sums(control, |r| r.error_sum(window))?;
             ratios.push(Ratio {
                 phase: format!("{}: {phase}", e.name),
-                gate: ratio("error", ship, ctrl)?,
+                gate: ratio("error", &ship, &ctrl)?,
                 threshold,
-                shipping_error: Some((ship[0] + ship[1]) / f64::from(2 * (window.1 - window.0))),
+                shipping_error: Some(
+                    ship.iter().sum::<f64>() / (ship.len() as f64 * f64::from(window.1 - window.0)),
+                ),
             });
         }
         for (phase, window) in [("before", w.before), ("settled", w.settled)] {
@@ -606,15 +635,16 @@ pub fn judge(
                 phase: format!("{}: {phase}", e.name),
                 gate: ratio(
                     "flicker",
-                    sums(shipping, |r| r.flicker_sum(window))?,
-                    sums(control, |r| r.flicker_sum(window))?,
+                    &sums(shipping, |r| r.flicker_sum(window))?,
+                    &sums(control, |r| r.flicker_sum(window))?,
                 )?,
                 threshold: t.flicker,
                 shipping_error: None,
             });
         }
         if e.cold() {
-            let runs = cold
+            let starts = cold
+                .starts
                 .get(&i)
                 .ok_or_else(|| format!("event {} has no cold start", e.name))?;
             let window = (e.frame, e.frame + WINDOW);
@@ -622,8 +652,8 @@ pub fn judge(
                 phase: format!("{}: recovery", e.name),
                 gate: ratio(
                     "cold start",
-                    sums(shipping, |r| r.error_sum(window))?,
-                    sums(runs, |r| r.error_sum(window))?,
+                    &sums(&cold.shipping, |r| r.error_sum(window))?,
+                    &sums(starts, |r| r.error_sum(window))?,
                 )?,
                 threshold: t.cold,
                 shipping_error: None,
