@@ -149,7 +149,7 @@
 
           {% if m.regions and m.regions.tiles %}
           <div class="tile-panel">
-            <h4>Region-mean differences ({{ m.regions.tiles.cols }}×{{ m.regions.tiles.rows }} grid — hover to locate on image; red = brighter, blue = darker; a known tile's tint is its difference from its known figure)</h4>
+            <h4>Region-mean differences ({{ m.regions.tiles.cols }}×{{ m.regions.tiles.rows }} grid — hover to locate on image; red = brighter, blue = darker{% if m.known %}; a known tile's tint is its difference from its known figure{% endif %})</h4>
             <div class="tile-grid" style="grid-template-columns: repeat({{ m.regions.tiles.cols }}, minmax(2.8rem, 1fr));">
               {% for cell in m.regions.tiles.cells %}
               {% if cell.coord %}
