@@ -1035,7 +1035,7 @@ impl Ptlas {
         producers: bool,
     ) -> Result<Option<Tlas>> {
         let caps = device.caps();
-        if caps.cluster.max_partitions == 0
+        if !caps.cluster.traced()
             || (self.high_water == 0
                 && !producers
                 && self.proxy_live.count == 0

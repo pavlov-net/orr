@@ -439,7 +439,7 @@ pub(crate) struct ClasInputs<'a> {
 impl EditClas {
     pub(crate) fn new(device: &Device, i: &ClasInputs<'_>) -> Result<Self> {
         let caps = device.caps();
-        let traced = caps.cluster.max_tris > 0 && caps.cluster.max_partitions > 0;
+        let traced = caps.cluster.traced();
         let template = i.templates.is_some();
         let omm = !template && caps.omm && caps.cluster.omm_in_clusters;
         let step = i.header.step();
