@@ -150,50 +150,61 @@ fn integrated(cmf: &[(f64, DVec3)], f: impl Fn(f64) -> f64) -> DVec3 {
 }
 
 /// How far `film` may be from the integrated Airy sum. Belcour and Barla's series weighs order m
-/// by 2 |R_s - T| (R12 R23)^(m/2) = 2 |R_s - T| rho^m times the sensitivity there: `film`'s
-/// sensitivities are within [`FIT`] of the tabulated functions' transform at every order, and past
-/// the fourth it raises each lobe's envelope g^(m^2) to g^(7m - 12), at most [`envelope_raise`]
-/// on lobes whose weights sum to at most [`ABS_WEIGHT`] in magnitude. Plus float rounding.
-fn bound(cos_i: f64, exterior: f64, film: f64, base: Complex) -> f64 {
+/// by 2 |R_s - T| (R12 R23)^(m/2) = 2 |R_s - T| rho^m times the sensitivity S(m x) at path
+/// difference x: `film`'s sensitivities are within [`FIT`] of the tabulated functions' transform at
+/// orders 1 to 3, and past them it puts a lobe of magnitude at most 1 in place of S(m x). Plus
+/// float rounding.
+fn bound(
+    cmf: &[(f64, DVec3)],
+    cos_i: f64,
+    exterior: f64,
+    film: f64,
+    base: Complex,
+    nm: f64,
+) -> f64 {
     let (n1, n2) = (Complex::real(exterior), Complex::real(film));
     let (r12, cos_film, _) = fresnel(Complex::real(cos_i), n1, n2);
     if cos_film.re <= 0.0 {
         return 1e-5;
     }
     let (r23, _, _) = fresnel(cos_film, n2, base);
+    let x = 2.0 * film * nm * cos_film.re;
     let polarized: f64 = (0..2)
         .map(|p| {
             let (big_r12, big_r23) = (r12[p].norm2(), r23[p].norm2());
             let t = 1.0 - big_r12;
             let returned = t * t * big_r23 / (1.0 - big_r12 * big_r23);
             let rho = (big_r12 * big_r23).sqrt();
-            let fitted = FIT * rho / (1.0 - rho);
-            let raised: f64 = (5..2000)
-                .map(|m| rho.powi(m) * ABS_WEIGHT * envelope_raise(m))
-                .sum();
-            0.5 * 2.0 * (returned - t).abs() * (fitted + raised)
+            let fitted = FIT * (rho + rho * rho + rho.powi(3));
+            let mut tail = 0.0;
+            let mut weight = rho.powi(4);
+            let mut m = 4.0;
+            while weight > 1e-7 {
+                tail += weight * (1.0 + sensitivity(cmf, m * x));
+                weight *= rho;
+                m += 1.0;
+            }
+            0.5 * 2.0 * (returned - t).abs() * (fitted + tail)
         })
         .sum();
     polarized + 1e-5
 }
 
-/// The most g^(7m - 12) exceeds g^(m^2) for g in [0, 1]: at g^(m^2 - 7m + 12) = (7m - 12) / m^2.
-fn envelope_raise(m: i32) -> f64 {
-    let (low, high) = (f64::from(7 * m - 12), f64::from(m * m));
-    let ratio = low / high;
-    ratio.powf(low / (high - low)) * (1.0 - ratio)
+/// The largest channel's magnitude of the tabulated functions' transform at path difference `x`.
+fn sensitivity(cmf: &[(f64, DVec3)], x: f64) -> f64 {
+    let tau = 2.0 * std::f64::consts::PI;
+    let re = integrated(cmf, |nm| (tau * x / nm).cos());
+    let im = integrated(cmf, |nm| (tau * x / nm).sin());
+    (0..3).map(|c| re[c].hypot(im[c])).fold(0.0, f64::max)
 }
 
 /// The most each of `film`'s sensitivities is from the transform of the tabulated color
 /// matching functions.
 const FIT: f64 = 0.005;
 
-/// The most the magnitudes of `film`'s lobe weights (`FILM_WEIGHT`) sum to in one channel.
-const ABS_WEIGHT: f64 = 4.79;
-
 /// Films of IOR 1.2 to 2.4 from 30 nm to 3 um, lit from air or from inside glass, over air,
 /// dielectrics below and above them and over silver and gold, from normal incidence to grazing:
-/// within the fit's error and the closed form's of the integrated Airy sum.
+/// within the fit's error and the tail lobe's of the integrated Airy sum.
 #[test]
 fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
     let cmf = color_matching();
@@ -224,7 +235,7 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
                         f64::from(thickness),
                     );
                     let want = integrated(&cmf, |nm| airy(c, x, f, base, t, nm));
-                    let bound = bound(c, x, f, base);
+                    let bound = bound(&cmf, c, x, f, base, t);
                     for ch in 0..3 {
                         let e = (f64::from(got[ch]) - want[ch]).abs();
                         if e > bound {
@@ -241,7 +252,7 @@ fn film_reflectance_integrates_the_airy_sum_over_the_spectrum() {
                     for ch in 0..3 {
                         let base = gulbrandsen(f64::from(f0[ch]), f64::from(f82[ch]));
                         let want = integrated(&cmf, |nm| airy(c, 1.0, f, base, t, nm))[ch];
-                        let bound = bound(c, 1.0, f, base);
+                        let bound = bound(&cmf, c, 1.0, f, base, t);
                         let e = (f64::from(got[ch]) - want).abs();
                         if e > bound {
                             failures.push(format!(
