@@ -1150,7 +1150,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     {
         photon_chains = load_coherent(at + 2).w;
         if (photon_chains > 0 && any(photon_albedo(b) > 0.0))
-            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER) || two_sided_nee(g, inside), rng);
+            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), two_sided_nee(g, inside), rng);
     }
     // What the vertex hands the gather of the caustic photons' grid. A view of the direct light
     // alone gathers nothing, but where the vertex's job walks its gather still draws the point the
@@ -1794,8 +1794,10 @@ void add_radiance(uint4* at, float3 e)
 // geometric normal on the side it arrives from, the direction toward where it came from and the
 // sampler dimension the deposit draws from, four of `rng`'s. Where it crossed the surfaces of solid
 // glass from its directional light, its manifold words take where the walk that asks whether an
-// estimate takes that light leaves the vertex (`start_photon_check`).
-uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throughput, bool any_side, inout Sampler rng)
+// estimate takes that light leaves the vertex (`start_photon_check`). The view's estimate there
+// draws its directional lights with no normal where it `bending` (`any_side_nee`) or `two_sided`
+// (`two_sided_nee`), and only the first bends them.
+uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throughput, bool bending, bool two_sided, inout Sampler rng)
 {
     GSurface g = x.surface;
     float3 n = dot(g.geometric_normal, x.view) < 0.0 ? -g.geometric_normal : g.geometric_normal;
@@ -1815,7 +1817,7 @@ uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throug
         uint crossed = last.w == TRACK_PHOTON ? track_crossed(load_coherent(track + 1)) : 0;
         // An estimate there takes no light from a side its shading and geometric normals disagree
         // on, nor any where it runs no next-event estimation.
-        float run = nee_probability(r.set, g, any_side ? float3(0.0) : g.normal);
+        float run = nee_probability(r.set, g, bending || two_sided ? float3(0.0) : g.normal);
         if (!sides_agree(g.normal, g.geometric_normal, x.view) || !(run > 0.0))
             crossed = 0;
         if (crossed > 0)
@@ -1826,11 +1828,11 @@ uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throug
             float3 toward = point ? normalize(asfloat(light.xyz) - g.position) : asfloat(light.xyz);
             store_coherent(words + WALK_START, uint4(asuint(vertex_origin(x, toward)), WALK_PROBE | (point ? WALK_POINT_TARGET : 0)));
             store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(g.position), MANIFOLD_LIST_COLD | (light.w << MANIFOLD_LIGHT_SHIFT)));
-            // An estimate that draws its directional lights with no normal bends them across planes
-            // facing the normal on the side the path reached it from, which a photon that lights it
-            // arrives on.
-            float3 n = any_side && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
-            store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(any_side ? WALK_MIRRORS : 1.0)));
+            // An estimate that bends its directional lights bends them across planes facing the
+            // normal on the side the path reached it from, which a photon that lights it arrives
+            // on; any other, on the light's side.
+            float3 n = bending && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
+            store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(bending ? WALK_MIRRORS : 1.0)));
             store_coherent(words + MANIFOLD_START_NEE, uint4(asuint(run), 0, 0, 0));
         }
         store_coherent(words + MANIFOLD_THROUGH_WORD, uint4(asuint(x.view), crossed));
