@@ -257,9 +257,26 @@ float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
         return float3(0.0);
-    if (may2(MAY2_MANIFOLDS) && (flags & HOT_ANY_SIDE) != 0)
+    if (any_side_may() && (flags & HOT_ANY_SIDE) != 0)
         return float3(0.0);
     return oct_decode_snorm16(w1.y);
+}
+
+// Whether a vertex may draw its directional lights with no normal (HOT_ANY_SIDE): inside an
+// interior (`any_side_nee`) or on a thin wall that passes light through (`two_sided_nee`).
+bool any_side_may()
+{
+    return may2(MAY2_MANIFOLDS) || may(MAY_SUBSURFACE);
+}
+
+// Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
+// normal because its BSDF may pass light diffusely through a thin wall: a light behind the wall
+// lights it as one in front does. With its normal, a light behind would get no weight
+// (`directional_weight`) and reach the vertex only where a BSDF ray meets the light's disc. Inside
+// an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
+bool two_sided_nee(GSurface g, bool inside)
+{
+    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g) && g.bsdf.subsurface_weight > 0.0;
 }
 
 // Whether a view's vertex where a photon deposits, of a stage that runs a `LAYER` or not and
@@ -1131,7 +1148,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     {
         photon_chains = load_coherent(at + 2).w;
         if (photon_chains > 0 && any(photon_albedo(b) > 0.0))
-            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), rng);
+            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER) || two_sided_nee(g, inside), rng);
     }
     // What the vertex hands the gather of the caustic photons' grid. A view of the direct light
     // alone gathers nothing, but where the vertex's job walks its gather still draws the point the
@@ -1155,7 +1172,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
 
     // One light, resampled from the vertex's candidates, as a pending shadow job. A chain vertex
     // on a solid's back sees lights from inside it, which BSDF rays carry.
-    bool any_side = any_side_nee(r, inside, LAYER);
+    bool bending = any_side_nee(r, inside, LAYER);
+    bool any_side = bending || two_sided_nee(g, inside);
     float3 nee_normal = any_side ? float3(0.0) : g.normal;
     float run = chains && on.behind_solid(r) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
@@ -1215,7 +1233,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A surface takes light only from a side its shading and geometric normals agree on, where
     // its BSDF rays leave too; a directional light its walk bends, from the side the bent direction
     // reaches it on (`bent_add`).
-    bool bends = any_side && k.kind == LIGHT_SAMPLE_DIRECTIONAL && walks_kind(k.kind);
+    bool bends = bending && k.kind == LIGHT_SAMPLE_DIRECTIONAL && walks_kind(k.kind);
     bool straight = sides_agree(g.normal, g.geometric_normal, k.dir);
     // A surface a walk crosses that a ray reached which goes on tracked past it leaves its jobs
     // toward lights past it to that ray's track (`face_tracks`).
@@ -3705,7 +3723,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     uint4 pending = uint4(0);
     uint4* at = path_hot(r, slot);
     PathHot p = load_hot(at);
-    if ((may_scatter() && (p.flags & HOT_MEDIUM) != 0) || (may2(MAY2_MANIFOLDS) && (p.flags & HOT_ANY_SIDE) != 0))
+    if ((may_scatter() && (p.flags & HOT_MEDIUM) != 0) || (any_side_may() && (p.flags & HOT_ANY_SIDE) != 0))
         p.normal = float3(0.0);
     LightSetGpu* set = r.set;
     ModeCounts mode = mode_counts(r);
