@@ -57,6 +57,7 @@ mod bsdf;
 mod caustics;
 mod environment;
 mod launch;
+mod local_lights;
 mod mask_sets;
 mod media;
 pub mod openpbr;

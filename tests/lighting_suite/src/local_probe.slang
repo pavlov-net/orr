@@ -105,6 +105,41 @@ void candidates(uint3 id: SV_DispatchThreadID)
         InterlockedAdd(root.mismatches[0], 1);
 }
 
+// The local sampler's points of the frame, drawn as the view's `presample` draws them.
+[shader("compute")]
+[numthreads(LOCAL_SAMPLES, 1, 1)]
+void draw(uint lane: SV_GroupIndex)
+{
+    ORR_OMM(draw);
+    Sampler rng = Sampler(uint2(0, lane), root.frame, 0x6c6f6361u);
+    uint pick = rng.next_bits();
+    uint2 bits = uint2(rng.next_bits(), rng.next_bits());
+    OwenSobol4 u = rng.next4_parts();
+    root.local.samples[lane] = local_sample<StandardSurface>(root.set, root.local, pick, bits, float4(u.xy(), u.zw()));
+}
+
+// `candidates` of a first vertex that takes the local sampler's share from the points `draw`
+// drew (`nee_tile_candidate`), counted in the same bins and checked against the same density.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void drawn_candidates(uint3 id: SV_DispatchThreadID)
+{
+    ORR_OMM(drawn_candidates);
+    LightSetGpu* set = root.set;
+    NeeVertex v = nee_vertex(set, root.receiver.xyz, root.axis.xyz, uint2(id.x % 1024, id.x / 1024), root.local);
+    Sampler rng = Sampler(v.pixel, root.frame);
+    ResolvedLightSample r = nee_tile_candidate<true>(set, v, true, rng);
+    if (r.pdf == 0.0)
+    {
+        InterlockedAdd(root.histogram[root.rings * root.sectors + 1], 1);
+        return;
+    }
+    InterlockedAdd(root.histogram[bin_of(r.dir)], 1);
+    float d = density(r.dir);
+    if (abs(d - r.pdf) > 1e-3 * r.pdf)
+        InterlockedAdd(root.mismatches[0], 1);
+}
+
 // One workgroup per bin, integrating uniformly in theta and phi; the host sums the lanes.
 [shader("compute")]
 [numthreads(64, 1, 1)]

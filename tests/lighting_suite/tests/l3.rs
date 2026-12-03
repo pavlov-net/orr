@@ -770,13 +770,15 @@ fn lit_through_a_texture(
 }
 
 /// Next-event candidates of a receiver whose tile reads `local`, binned, over `frames` frames
-/// of the scene pass.
+/// of the scene pass: `nee_candidate`'s, or with `drawn` those of a first vertex that takes the
+/// sampler's points drawn for the frame.
 fn local_candidates(
     scene: &TestScene,
     lighting: &mut SceneLighting,
     local: &LocalLights,
     bins: &Bins,
     frames: u32,
+    drawn: bool,
 ) -> Binned {
     let Bins {
         receiver,
@@ -794,9 +796,17 @@ fn local_candidates(
     let local = upload(std::slice::from_ref(local), "forced local sampler");
     let omc = 2.0 * (0.5 * half_angle).sin().powi(2);
     let probe = [
-        pipeline(&local_probe::MODULE, "candidates"),
+        pipeline(
+            &local_probe::MODULE,
+            if drawn {
+                "drawn_candidates"
+            } else {
+                "candidates"
+            },
+        ),
         pipeline(&local_probe::MODULE, "integrate"),
     ];
+    let draw = pipeline(&local_probe::MODULE, "draw");
     for f in 0..frames {
         let frame = 1000 + u64::from(f);
         let root = upload(
@@ -827,6 +837,10 @@ fn local_candidates(
             )
             .unwrap();
         compute_barrier(&mut list);
+        if drawn {
+            list.dispatch(&draw, root.gpu(), [1, 1, 1]);
+            compute_barrier(&mut list);
+        }
         list.dispatch(&probe[0], root.gpu(), [SAMPLES / 64, 1, 1]);
         if f == 0 {
             list.dispatch(&probe[1], root.gpu(), [bins, 1, 1]);
@@ -871,6 +885,8 @@ fn forced_local(
     local.count = slots.len() as u32;
     local.share = share;
     local.receiver = [0.0, 0.0, 0.0, -1.0];
+    // No slot holds the environment.
+    local.fill_lookup(u32::MAX);
     local
 }
 
@@ -925,15 +941,25 @@ fn local_sampler_candidates_match_the_hit_side_density() {
     ];
     let bins = Bins::around_y(70f64.to_radians(), 8, 16);
     let alone = forced_local(&slots, quads.count, lights, 1.0);
-    local_candidates(&scene, &mut lighting, &alone, &bins, 4).assert_match_density("local sampler");
+    local_candidates(&scene, &mut lighting, &alone, &bins, 4, false)
+        .assert_match_density("local sampler");
     let mixed = forced_local(&slots, quads.count, lights, 0.5);
-    let m = local_candidates(&scene, &mut lighting, &mixed, &bins, 1);
-    assert_eq!(m.empty, 0, "mixed: empty candidates");
-    assert!(
-        f64::from(m.mismatches) <= 1e-4 * f64::from(SAMPLES),
-        "mixed: {} candidates off the hit side's density",
-        m.mismatches
-    );
+    // A first vertex takes the sampler's points drawn for the frame, 32 of them, so its
+    // candidates follow the density only over many frames: each is checked alone.
+    for (what, local, drawn, frames) in [
+        ("mixed", &mixed, false, 1),
+        ("drawn alone", &alone, true, 8),
+        ("drawn mixed", &mixed, true, 8),
+    ] {
+        let m = local_candidates(&scene, &mut lighting, local, &bins, frames, drawn);
+        let candidates = f64::from(SAMPLES) * f64::from(frames);
+        assert_eq!(m.empty, 0, "{what}: empty candidates");
+        assert!(
+            f64::from(m.mismatches) <= 1e-4 * candidates,
+            "{what}: {} candidates off the hit side's density",
+            m.mismatches
+        );
+    }
     assert_clean();
 }
 

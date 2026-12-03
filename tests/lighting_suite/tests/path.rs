@@ -1347,6 +1347,32 @@ fn tiles_naming(bed: &Bed, id: u32) -> usize {
         .count()
 }
 
+/// Each tile's lookup table in the bed view's local samplers holds what the host writes from the
+/// tile's slots, and some tile holds an entry split into several slots.
+fn assert_lookups(bed: &Bed) {
+    let (local, [columns, rows]) = bed.view().local_lights();
+    let tiles: Vec<LocalLights> = read(local, u64::from(columns * rows));
+    let environment = read::<LightSetGpu>(bed.lighting.light_set(), 1)[0].candidate_count;
+    let mut runs = 0;
+    for (i, tile) in tiles.iter().enumerate() {
+        let mut host = *tile;
+        host.fill_lookup(environment);
+        assert_eq!(tile.lookup, host.lookup, "tile {i}'s lookup table");
+        assert_eq!(
+            tile.environment_gain.to_bits(),
+            host.environment_gain.to_bits(),
+            "tile {i}'s environment gain"
+        );
+        // A split entry's lookup word has its top bit set.
+        runs += tile
+            .lookup
+            .iter()
+            .filter(|e| e[0] != u32::MAX && e[1] >> 31 != 0)
+            .count();
+    }
+    assert!(runs > 0, "no tile split an entry into several slots");
+}
+
 /// A sphere light and the sky feed back from the ground they light, and the frame after the
 /// light table and the emissive list grow finds both in the view's local samplers as the frame
 /// before did: the environment's feedback id moved with the two, and the samplers read what
@@ -2257,12 +2283,16 @@ fn a_sparse_emitter_field_lights_alike_by_every_technique_and_refines_toward_the
     let mut continued = |settings: ViewLighting, seed: u32| -> Vec<Accumulated> {
         let p = paths(settings);
         render_paths(&mut bed, &p, WARM, seed);
-        (0..RENDERS)
+        let renders = (0..RENDERS)
             .map(|k| {
                 let first = WARM + k * FRAMES;
                 bed.accumulate_on(first, FRAMES, seed, &mut |list, f| p.record(list, f))
             })
-            .collect()
+            .collect();
+        if settings.local_light_share > 0.0 {
+            assert_lookups(&bed);
+        }
+        renders
     };
     let by_refined = continued(refined, 1);
     let by_flat = continued(flat, 2);
