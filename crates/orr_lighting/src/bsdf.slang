@@ -1228,10 +1228,12 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
 // A smooth thin window's reflectance, from `f` the Fresnel reflectance of each of its faces and
 // `c` the tint of one passage between them: the front face's reflection, then the light that
 // enters and bounces between the faces, tinted on every passage (OpenPBR's thin-walled
-// translucent base). With `c` = 1 this is `openpbr_thin_wall_fresnel`. The bounces' sum is
-// 0 / 0 for an untinted face that reflects everything, which enters nothing.
+// translucent base). With `c` = 1 this is `openpbr_thin_wall_fresnel`. A tint above the
+// spec's range of 1 would make the sum diverge, so it counts as 1. The sum is 0 / 0 for an
+// untinted face that reflects everything, which enters nothing.
 float3 window_reflectance(float f, float3 c)
 {
+    c = saturate(c);
     float3 cf = c * f;
     return f + sq(1.0 - f) * c * cf / max(1.0 - cf * cf, 1e-20);
 }
@@ -1239,6 +1241,7 @@ float3 window_reflectance(float f, float3 c)
 // The transmittance of the window of `window_reflectance`.
 float3 window_transmittance(float f, float3 c)
 {
+    c = saturate(c);
     float3 cf = c * f;
     return sq(1.0 - f) * c / max(1.0 - cf * cf, 1e-20);
 }
@@ -1624,7 +1627,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 specular_tint = p.specular_color;
     s.reflect_transparent = s.inside ? float3(trans + sss) : specular_tint * (thin ? sss : trans + sss);
     s.reflect_opaque = specular_tint * opaque;
-    float3 tinted = trans * view_tint(p.transmission_color, thin, mu, eta_r);
+    float3 passage = view_tint(p.transmission_color, thin, mu, eta_r);
+    float3 tinted = trans * passage;
     bool walk_on = !s.inside && !thin && sss > 0.0;
     s.transmit = thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
     s.walk = float3(walk_on ? sss : 0.0);
@@ -1645,7 +1649,6 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 thin_reflect_diffuse = float3(0.0);
     if (thin)
     {
-        float3 passage = view_tint(p.transmission_color, thin, mu, eta_r);
         s.reflect_const = p.specular_color * trans * window_reflectance(openpbr_fresnel(eta_t, mu), passage);
         s.thin_specular = trans * window_transmittance(openpbr_fresnel(eta_r, mu), passage);
         float forward = (p.subsurface_anisotropy + 1.0) * 0.5;
