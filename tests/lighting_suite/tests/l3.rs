@@ -981,12 +981,12 @@ fn a_local_samplers_lookup_table_finds_each_slots_gain() {
     let mut slots = vec![
         (light, 0, 1, 0.1),
         (environment, 0, 1, 0.15),
-        (whole, 0, 5, 0.2),
+        (whole, 0, 8, 0.2),
         (split, 0, 3, 0.1),
         (split, 4, 2, 0.05),
         (split, 6, 2, 0.1),
     ];
-    slots.extend(wrapping[..3].iter().map(|&id| (id, 0, 1, 0.1)));
+    slots.extend(wrapping[..3].iter().map(|&id| (id, 0, 8, 0.1)));
     slots.sort_by_key(|&(id, first, ..)| (id, first));
     let mut local = forced_local(&slots, 8, 16, 0.5);
     local.fill_lookup(environment);

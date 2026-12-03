@@ -6,6 +6,9 @@ use crate::shaders::types::LocalLights;
 /// `NO_LIGHT` of orr_scene's lights: an empty lookup entry.
 const NO_LIGHT: u32 = u32::MAX;
 
+// The hash indexes the table with its top bits.
+const _: () = assert!(LOCAL_LOOKUP.is_power_of_two() && LOCAL_LOOKUP > 1);
+
 impl LocalLights {
     /// Fills the lookup table and the environment's gain from the sampler's slots, as the
     /// view's sampler kernels do for the samplers they write, for one written on the host;
