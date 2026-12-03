@@ -220,7 +220,22 @@ pub(crate) fn light_gpu(light: &Light, origin_cell: IVec3, cell_log2: u32) -> Li
         }
         None => {}
     }
+    g.cone_cos = angle_cos(g.cone_angle);
+    g.cone_start_cos = angle_cos(g.cone_start);
     g
+}
+
+/// The cosine that `light_shaping` compares with for an angle off the axis. From π on every
+/// direction lies within it, so -2 stands below every cosine, a rounded one past -1 included;
+/// below 0 none does, so 2 stands above every cosine.
+fn angle_cos(angle: f32) -> f32 {
+    if angle < 0.0 {
+        2.0
+    } else if angle >= std::f32::consts::PI {
+        -2.0
+    } else {
+        f64::from(angle).cos() as f32
+    }
 }
 
 /// What casts a shadow from `light`: whether surfaces do.

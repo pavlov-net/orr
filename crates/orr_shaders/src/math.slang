@@ -44,6 +44,16 @@ public float3 safe_normalize(float3 v, float3 fallback = float3(0, 0, 1))
     return len2 >= F32_MIN_NORMAL && !isinf(len2) ? v * rsqrt(len2) : fallback;
 }
 
+// Unit `v` and its length `len`, through a square root for the length and a reciprocal one for
+// the direction rather than three divides by the length. A zero `v` gives length 0 and no
+// finite direction, as `v / length(v)` does.
+public float3 unit_and_length(float3 v, out float len)
+{
+    float len2 = dot(v, v);
+    len = sqrt(len2);
+    return v * rsqrt(len2);
+}
+
 [ForwardDifferentiable]
 public float max_component(float3 v)
 {

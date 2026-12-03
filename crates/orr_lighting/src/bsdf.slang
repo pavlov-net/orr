@@ -304,8 +304,10 @@ public struct Bsdf : IDifferentiable
         sum = 0.0;
         for (uint i = 0; i < LOBES; i++)
             sum += probability[i];
+        // A normal sum keeps the reciprocal finite; below it the lobes are black anyway.
+        float inv_sum = sum >= F32_MIN_NORMAL ? 1.0 / sum : 0.0;
         for (uint i = 0; i < LOBES; i++)
-            probability[i] = sum > 0.0 ? probability[i] / sum : 0.0;
+            probability[i] *= inv_sum;
     }
 
     // Directional albedo from the view, by kind.
@@ -1131,7 +1133,8 @@ float3 coat_transmittance(float3 color, float eta, float c)
 {
     float s2 = (1.0 - c * c) / (eta * eta);
     float refracted = sqrt(max(0.0, 1.0 - s2));
-    return pow(sqrt(max(color, 0.0)), float3(1.0 / max(refracted, 1e-6)));
+    // sqrt(color) to the power 1 / refracted, as one power.
+    return pow(max(color, 0.0), float3(0.5 / max(refracted, 1e-6)));
 }
 
 // A specular microfacet toward a direction: GGX's density `d` there, its cosine `c` to the view,
@@ -1222,7 +1225,7 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
     float s2 = (1.0 - c * c) / (eta * eta);
     if (s2 >= 1.0)
         return float3(0.0);
-    return pow(max(tint, 0.0), float3(1.0 / sqrt(1.0 - s2)));
+    return pow(max(tint, 0.0), float3(rsqrt(1.0 - s2)));
 }
 
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.

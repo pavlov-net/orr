@@ -1241,8 +1241,7 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
             if (!(d2 > 0.0))
                 return no_candidate();
             r.kind = LIGHT_SAMPLE_POINT | unshadowed;
-            r.distance = sqrt(d2);
-            r.dir = v / r.distance;
+            r.dir = unit_and_length(v, r.distance);
             r.point = s.point;
             r.radiance = l * light_shaping(light, -r.dir) / d2;
             r.pdf = s.pdf;
@@ -1273,8 +1272,7 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
     float d2 = dot(v, v);
     if (!(d2 > 0.0))
         return no_candidate();
-    r.distance = sqrt(d2);
-    r.dir = v / r.distance;
+    r.dir = unit_and_length(v, r.distance);
     r.point = s.point;
     float cos_light = -dot(oct_decode_snorm16(s.normal), r.dir);
     if (cos_light == 0.0)

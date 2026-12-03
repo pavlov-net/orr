@@ -121,7 +121,14 @@ public float positive_infinity()
 
 public float height_fog_extinction(float density, float base_height, float falloff_height, float h)
 {
-    return density * exp(-(h - base_height) / falloff_height);
+    return fog_extinction_at(density, base_height, 1.0 / falloff_height, h);
+}
+
+// `height_fog_extinction` with the falloff height given as its reciprocal, for callers that
+// take more than one value of the same fog.
+float fog_extinction_at(float density, float base_height, float inv_falloff, float h)
+{
+    return density * exp(-(h - base_height) * inv_falloff);
 }
 
 // Optical depth of height fog over `t` meters from altitude `h0`, where `dir_y` is the
@@ -129,8 +136,16 @@ public float height_fog_extinction(float density, float base_height, float fallo
 public float height_fog_optical_depth(float density, float base_height, float falloff_height,
                                       float h0, float dir_y, float t)
 {
-    float start = height_fog_extinction(density, base_height, falloff_height, h0);
-    float k = dir_y / falloff_height;
+    return height_fog_optical_depth_inv(density, base_height, 1.0 / falloff_height, h0, dir_y, t);
+}
+
+// `height_fog_optical_depth` with the falloff height given as its reciprocal, which callers
+// that hold it skip dividing for.
+public float height_fog_optical_depth_inv(float density, float base_height, float inv_falloff,
+                                          float h0, float dir_y, float t)
+{
+    float start = fog_extinction_at(density, base_height, inv_falloff, h0);
+    float k = dir_y * inv_falloff;
     if (isinf(t))
         return k > 0.0 ? start / k : (start > 0.0 ? positive_infinity() : 0.0);
     float x = k * t;
@@ -140,7 +155,7 @@ public float height_fog_optical_depth(float density, float base_height, float fa
     // a NaN product. Far below it both ends overflow, and the depth with them.
     if (isinf(start))
         return start;
-    float end = height_fog_extinction(density, base_height, falloff_height, h0 + dir_y * t);
+    float end = fog_extinction_at(density, base_height, inv_falloff, h0 + dir_y * t);
     return (start - end) / k;
 }
 
@@ -155,8 +170,9 @@ public float height_fog_transmittance(float density, float base_height, float fa
 public float height_fog_distance(float density, float base_height, float falloff_height,
                                  float h0, float dir_y, float t_max, float depth)
 {
-    float start = height_fog_extinction(density, base_height, falloff_height, h0);
-    float k = dir_y / falloff_height;
+    float inv_falloff = 1.0 / falloff_height;
+    float start = fog_extinction_at(density, base_height, inv_falloff, h0);
+    float k = dir_y * inv_falloff;
     // Optical depth start (1 - exp(-k s)) / k, inverted; level rays have it linear.
     float x = depth * k / start;
     if (!(x < 1.0))
