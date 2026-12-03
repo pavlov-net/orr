@@ -51,11 +51,11 @@ pub use orr_output::{
     CompensationCurve, Display, DisplayFeed, DisplayHeadroom, DisplayInfo, DisplayRequest,
     Exposure, ExposureTelemetry, FrameGenerationBackend, FrameGenerationCamera,
     FrameGenerationFeature, FrameGenerationInputs, FrameGenerationMode, GlareMethod, Grade,
-    Gt7Params, GuideReads, HookPass, InterpolationCheck, LocalExposure, MeterWeights, OutputDebug,
-    Physiological, PostQuality, Presented, Primaries, Reconstruction, ReconstructionBackend,
-    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
-    ResolvedDisplay, Screenshot, ScreenshotRequest, SkyTelemetry, UiPass, UpscaleMode,
-    UpscaleQuality, ViewOutput,
+    GradeCurve, Gt7Params, GuideReads, HookPass, InterpolationCheck, LocalExposure, MeterWeights,
+    OutputDebug, Physiological, PostQuality, Presented, Primaries, Reconstruction,
+    ReconstructionBackend, ReconstructionFeature, ReconstructionInputs, ReconstructionMode,
+    ReconstructionSupport, ResolvedDisplay, Screenshot, ScreenshotRequest, SkyTelemetry, UiPass,
+    UpscaleMode, UpscaleQuality, ViewOutput,
 };
 #[cfg(dlss)]
 pub use orr_output::{DlssSdk, DlssSupport};

@@ -2,7 +2,7 @@
 
 use orr_color::{Chromaticity, rec709_to_rec2020};
 use orr_output::{
-    AutoExposure, CalibrationPattern, DisplayRequest, Exposure, ExposureTelemetry, Grade, MID_GRAY,
+    AutoExposure, CalibrationPattern, DisplayRequest, Exposure, ExposureTelemetry, Grade, GradeCurve, MID_GRAY,
     MeterWeights, OutputDebug, OutputFormat, Physiological, ViewOutput, ev100_from_exposure,
     ev100_from_luminance, exposure_from_ev100, luminance_from_ev100,
 };
@@ -402,11 +402,12 @@ fn manual_exposure_shows_from_the_step_frame() {
     let grade = Grade {
         exposure_ev: 1.0,
         matrix: [[0.25, 0.0, 0.0], [0.0, 0.25, 0.0], [0.0, 0.0, 0.25]],
+        ..Grade::default()
     };
     for (frame, ev100) in [(1, 8.0f32), (2, 8.0), (3, 8.0), (4, 10.0), (5, 10.0)] {
         let output = ViewOutput {
             exposure: Exposure::Manual { ev100 },
-            grade,
+            grade: grade.clone(),
             debug: OutputDebug::Linear,
             ..ViewOutput::default()
         };
@@ -419,6 +420,41 @@ fn manual_exposure_shows_from_the_step_frame() {
                     (c / expected - 1.0).abs() < 2e-3,
                     "frame {frame}: {c} against {expected}"
                 );
+            }
+        }
+    }
+    assert_clean();
+}
+
+#[test]
+fn grade_curves_match_the_cpu_curve_on_each_channel() {
+    let mut h = Harness::new(SIDE, SIDE);
+    let display = DisplayRequest::default().resolve(&[OutputFormat::Hdr10Pq], None, false);
+    // Red lifts shadows and rolls highlights off, green inverts nothing but bends sharply,
+    // blue is flat below its first knot; each is checked below, between and above its knots.
+    let curves = [
+        GradeCurve::new([(-6.0, -4.0), (0.0, 0.0), (4.0, 2.5)]),
+        GradeCurve::new([(-1.0, -1.5), (0.0, 0.0), (0.5, 1.5), (5.0, 3.0)]),
+        GradeCurve::new([(-5.0, -5.0), (-4.0, -5.0), (2.0, 2.0)]),
+    ];
+    let ev100 = 8.0;
+    let output = ViewOutput {
+        exposure: Exposure::Manual { ev100 },
+        grade: Grade {
+            curves: curves.clone(),
+            ..Grade::default()
+        },
+        debug: OutputDebug::Linear,
+        ..ViewOutput::default()
+    };
+    for stops in [-9.0f32, -4.5, -0.7, 0.3, 3.0, 6.5] {
+        let exposed = MID_GRAY * stops.exp2();
+        h.set_image(&vec![exposed / exposure_from_ev100(ev100); h.pixels()]);
+        h.frame(1.0, &output, Some(&display));
+        let expected = curves.each_ref().map(|c| c.apply(exposed));
+        for p in h.display_linear() {
+            for (c, e) in p[..3].iter().zip(expected) {
+                assert!((c / e - 1.0).abs() < 5e-3, "{stops} stops: {c} against {e}");
             }
         }
     }

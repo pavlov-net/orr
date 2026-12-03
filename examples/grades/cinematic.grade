@@ -1,0 +1,16 @@
+# The view's grade, reread whenever this file changes. Stops count from middle gray.
+# exposure EV                 a bias in stops
+# saturation S                color away from gray, keeping luminance; 1 leaves it
+# all|red|green|blue IN OUT ...  a tone curve through knots of input and output stops
+# toe S, toe_end X, shoulder F, convergence A, chroma B   the tonemapper's settings
+exposure 0
+saturation 1.0
+# The curve every channel shares: steeper through the midtones for contrast, with the deepest
+# blacks lifted (-8 stays at -8 while -5 sinks), the faded black of a film print.
+all   -8 -8.0   -5 -5.6   -2 -2.4   0 0   2 2.3   5 4.9   8 7.2
+# Split toning around a neutral middle gray: below it red drops and green and blue rise (teal
+# shadows), above it red rises, green a little, and blue drops (orange highlights). Each is the
+# curve above plus up to 0.45 stops.
+red   -8 -8.45  -5 -6.0   -2 -2.6   0 0   2 2.55  5 5.25  8 7.55
+green -8 -7.9   -5 -5.52  -2 -2.36  0 0   2 2.37  5 4.98  8 7.25
+blue  -8 -7.55  -5 -5.2   -2 -2.2   0 0   2 2.05  5 4.5   8 6.8
