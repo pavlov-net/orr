@@ -64,7 +64,7 @@ fn window() -> HWND {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             instance,
-            std::ptr::null(),
+            std::ptr::null_mut(),
         )
     };
     assert!(!hwnd.is_null(), "{}", Error::last_os_error());
