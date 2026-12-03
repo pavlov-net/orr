@@ -120,6 +120,21 @@ pub struct ViewLighting {
     /// camera rays met, as far as the camera's motion finds them again, and bound no normals.
     /// The reference traces its own camera rays and does not take it.
     pub traced_primary: bool,
+    /// What lights the view's surfaces.
+    pub shading: Shading,
+}
+
+/// What lights a view's surfaces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Shading {
+    /// A path per pixel, with every lighting pass the scene and settings ask for.
+    #[default]
+    Paths,
+    /// No lighting: the raster alone, at the output extent with no jitter, and each pixel's
+    /// OpenPBR base color (`base_weight` x `base_color`) shown at paper white, black where
+    /// nothing was drawn. Nothing is traced, and the view's output passes stop at its image:
+    /// no exposure, glare, motion blur or tonemap.
+    Unlit,
 }
 
 impl ViewLighting {
@@ -178,6 +193,7 @@ impl Default for ViewLighting {
             specialize: true,
             stage_passes: false,
             traced_primary: false,
+            shading: Shading::Paths,
         }
     }
 }

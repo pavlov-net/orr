@@ -53,6 +53,11 @@ pub struct DeviceDesc<'a> {
     /// Reports at most this many [`ClusterCaps::max_partitions`](crate::ClusterCaps), so a test
     /// reaches the limit with a small scene. `None`: what the device offers.
     pub max_partitions: Option<u32>,
+    /// Whether the device reports cluster and partitioned acceleration structures. Off, it
+    /// reports none ([`ClusterCaps::traced`](crate::ClusterCaps::traced) is false), as a device
+    /// without them would: nothing builds an acceleration structure or traces a ray, and only
+    /// views that trace nothing render.
+    pub ray_tracing: bool,
     /// Links the stages of each ray tracing pipeline into every launch kernel statically, as
     /// the device does whenever Metal's capture layer is loaded, which can't link binary
     /// functions. Tests set it to run that path without a capture. Metal only.
@@ -77,6 +82,7 @@ impl Default for DeviceDesc<'_> {
             image_heap_slots: 262_144,
             sampler_heap_slots: 1024,
             max_partitions: None,
+            ray_tracing: true,
             static_ray_linking: false,
         }
     }

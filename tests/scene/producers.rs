@@ -461,7 +461,7 @@ fn disagree(
 fn traced(available: bool) -> bool {
     let caps = device().caps().cluster;
     tests::gpu::require(
-        !available || (caps.max_tris > 0 && caps.max_partitions > 0),
+        !available || caps.traced(),
         "cluster acceleration structures",
     )
 }

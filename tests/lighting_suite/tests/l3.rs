@@ -1840,7 +1840,7 @@ fn emitter_grid(n: u32) -> orr_cook::MeshInput {
 #[test]
 fn cooked_emitter_tiles_match_the_hit_side_density() {
     let d = lighting_suite::device();
-    if d.caps().cluster.max_tris == 0 || d.caps().cluster.max_partitions == 0 {
+    if !d.caps().cluster.traced() {
         return;
     }
     let emits = |color: [f32; 3], luminance: f32| orr_pack::material::Material {

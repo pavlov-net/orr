@@ -93,8 +93,8 @@ pub use subsurface::{SSS_STEPS, SubsurfaceDepth, SubsurfaceTable};
 pub use view::{
     CameraJump, CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings,
     LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_LOCAL_LIGHT_SHARE,
-    MIN_PIXEL_FRACTION, PathNeeds, PathsRan, ReferenceSettings, ThinLens, TracedKind, ViewLighting,
-    ViewPass, WaitedPaths, path_mask,
+    MIN_PIXEL_FRACTION, PathNeeds, PathsRan, ReferenceSettings, Shading, ThinLens, TracedKind,
+    ViewLighting, ViewPass, WaitedPaths, path_mask,
 };
 pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 

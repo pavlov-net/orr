@@ -430,7 +430,7 @@ fn caps(device: &ProtocolObject<dyn MTLDevice>, desc: &DeviceDesc<'_>) -> Caps {
         // Emulated over classic structures (cluster.rs).
         cluster: ClusterCaps {
             formats: &[ClusterVertexFormat::F32x3],
-            max_tris: 256,
+            max_tris: if desc.ray_tracing { 256 } else { 0 },
             max_verts: 256,
             align_clas: cluster::ALIGN,
             align_template: cluster::ALIGN,
@@ -439,7 +439,11 @@ fn caps(device: &ProtocolObject<dyn MTLDevice>, desc: &DeviceDesc<'_>) -> Caps {
             align_bounds: 32,
             max_geometry_index: (1 << 24) - 1,
             omm_in_clusters: false,
-            max_partitions: desc.max_partitions.map_or(1 << 16, |max| max.min(1 << 16)),
+            max_partitions: if desc.ray_tracing {
+                desc.max_partitions.map_or(1 << 16, |max| max.min(1 << 16))
+            } else {
+                0
+            },
         },
         limits: Limits {
             image_descriptor_bytes: 8,
