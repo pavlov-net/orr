@@ -9,6 +9,7 @@
 import orr_shaders.abi;
 import orr_pack.mesh;
 import orr_scene.producer;
+import orr_scene.scene_may;
 import orr_gpu.sequence;
 import orr_scene.surface;
 import orr_scene.visibility;
@@ -145,7 +146,7 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     float4 clip = mul(v.clip_from_view_jittered, float4(view_pos, 1.0));
     float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative);
 
-    GBufferWords words = encode_gsurface(g, r.x.index != IMAGE_NONE);
+    GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && r.x.index != IMAGE_NONE);
     uint flags = words.a.w >> 24;
     r.a.get<RWTexture2D<uint4>>()[pixel] = words.a;
     r.b.get<RWTexture2D<uint2>>()[pixel] = words.b;

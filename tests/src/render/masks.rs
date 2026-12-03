@@ -89,6 +89,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_MANIFOLDS,
     path_may2::MAY2_DOMES,
     path_may2::MAY2_POINTS => "producers are the consumer's, not the stage's",
+    path_may2::MAY2_EXTENDED,
 ];
 
 /// Names of every bit set in `mask`, in [`BITS`] order.

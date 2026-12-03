@@ -124,6 +124,8 @@ impl SceneFeatures {
     pub const UNSHADOWED_LIGHTS: Self = Self(1 << 40);
     /// The scene holds a light whose emission a cone or focus shapes.
     pub const SHAPED_LIGHTS: Self = Self(1 << 41);
+    /// A material's pixels may use the extended G-buffer targets.
+    pub const EXTENDED: Self = Self(1 << 44);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -158,6 +160,7 @@ impl SceneFeatures {
             (Self::SHAPED_LIGHTS, 1 << 18),
             (Self::DOMES, 1 << 20),
             (Self::POINTS, 1 << 21),
+            (Self::EXTENDED, 1 << 22),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;
@@ -227,6 +230,7 @@ impl SceneFeatures {
                 Self::THIN_DIELECTRICS,
             ),
             (m.surface != 0, Self::LINKED_SURFACES),
+            (crate::material::needs_extended(m, declares), Self::EXTENDED),
             (emits && !linked, Self::EMISSION_FACTORS),
             (emits && linked, Self::LINKED_EMISSION_FACTORS),
             (factors && !linked, Self::LOBE_FACTORS),

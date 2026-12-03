@@ -83,6 +83,8 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_DOMES = 1 << 20;
 /// A producer entry may be points (`ProducerDesc::points`): boxes whose rays test spheres.
 [Host] public static const uint MAY2_POINTS = 1 << 21;
+/// A material's pixels may use the extended G-buffer targets (`SceneFeatures::EXTENDED`).
+[Host] public static const uint MAY2_EXTENDED = 1 << 22;
 
 public bool may2(uint bit)
 {
