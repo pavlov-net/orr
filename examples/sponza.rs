@@ -5,7 +5,7 @@
 //! cache, and is lit by a sun through its open roof and `orr_atmosphere`'s sky, linked into
 //! orr's kernels as its environment and medium. Frames average in a scene-referred hook while
 //! the camera and the sun hold still. Windowed runs denoise with DLSS ray reconstruction where
-//! NGX is available, and an overlay shows frame and GPU pass times on Windows.
+//! NGX is available, and an overlay shows frame and GPU pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--frames N] [--headless]
@@ -555,8 +555,6 @@ fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(headless_target);
     drop(display);
