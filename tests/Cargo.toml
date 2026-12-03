@@ -64,7 +64,7 @@ objc2-app-kit.workspace = true
 ash.workspace = true
 blake3.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
-egui_demo_lib = "0.37"
+egui_demo_lib = "0.38"
 gpui.workspace = true
 orr = { workspace = true, features = ["hot-reload"] }
 orr_egui.workspace = true
