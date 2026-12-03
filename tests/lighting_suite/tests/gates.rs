@@ -148,7 +148,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "coated emitter",
-            &[view | u64::from(MAY_EMISSIVE) | may2(SceneFeatures::COATED_EMITTERS)],
+            &[view | u64::from(MAY_EMISSIVE) | may2(SceneFeatures::COATED_EMITTERS | SceneFeatures::EXTENDED)],
             || Bed::with(slab_spec(true)),
             dim,
             real_time,

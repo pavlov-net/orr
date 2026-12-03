@@ -9,6 +9,7 @@
 import orr_shaders.abi;
 import orr_pack.mesh;
 import orr_scene.producer;
+import orr_scene.scene_may;
 import orr_gpu.sequence;
 import orr_scene.surface;
 import orr_scene.visibility;
@@ -141,7 +142,7 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     g.bsdf.emission = apply_hdr_ceiling(g.bsdf.emission * exposure.pre_exposure);
 
     // The surface is written before motion is found, so none of it is held across that.
-    GBufferWords words = encode_gsurface(g, r.x.index != IMAGE_NONE);
+    GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && r.x.index != IMAGE_NONE);
     uint flags = words.a.w >> 24;
     r.a.get<RWTexture2D<uint4>>()[pixel] = words.a;
     r.b.get<RWTexture2D<uint2>>()[pixel] = words.b;

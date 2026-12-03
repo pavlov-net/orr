@@ -284,8 +284,6 @@ pub(crate) struct MaterialTable {
     /// `TextureStreamGpu` addresses by heap index, 0 for textures that do not stream; every
     /// record written points `MaterialGpu::texture_streams` at it.
     pub(crate) streams: Allocation<GpuPtr<TextureStreamGpu>>,
-    /// Materials whose pixels may use the extended G-buffer targets.
-    extended: Mutex<HashSet<u32>>,
     /// What each record may show a path.
     features: Mutex<MaterialFeatures>,
     /// Materials whose displacement is a world length.
@@ -315,9 +313,11 @@ fn hit_key(m: &MaterialGpu) -> [u32; 4] {
 }
 
 /// Whether pixels of `m` may use the extended G-buffer targets: by its record where the
-/// standard surface shades it, and by the lobes `declared` of its linked surface type.
-fn needs_extended(m: &MaterialGpu, declared: u32) -> bool {
+/// standard surface shades it, and by the lobes its linked surface type declares among
+/// `declares`.
+pub(crate) fn needs_extended(m: &MaterialGpu, declares: &[u32]) -> bool {
     use {material_flags as f, material_lobes as l};
+    let declared = declared_lobes(declares, m.surface);
     let subsurface = m.subsurface_weight > 0.0 || declared & l::SUBSURFACE != 0;
     let thin_sss = m.flags & f::THIN_WALLED != 0 && subsurface;
     let lobes = f::SUBSURFACE | f::COAT | f::FUZZ | f::THIN_FILM | f::ANISOTROPY;
@@ -409,7 +409,6 @@ impl MaterialTable {
                 u64::from(device.image_slots()),
                 "texture streams",
             )?,
-            extended: Mutex::new(HashSet::new()),
             features: Mutex::new(MaterialFeatures::default()),
             world_lengths: Mutex::new(HashSet::new()),
             hit_keys: Mutex::new(HashMap::new()),
@@ -488,10 +487,6 @@ impl MaterialTable {
                 set.remove(&id.0);
             }
         };
-        mark(
-            &self.extended,
-            needs_extended(m, declared_lobes(self.declares, m.surface)),
-        );
         self.features
             .lock()
             .unwrap()
@@ -516,7 +511,7 @@ impl MaterialTable {
 
     /// Whether any material may write the extended G-buffer targets.
     pub(crate) fn any_extended(&self) -> bool {
-        !self.extended.lock().unwrap().is_empty()
+        self.features().contains(SceneFeatures::EXTENDED)
     }
 
     /// What any material may show a path.
@@ -547,7 +542,6 @@ impl MaterialTable {
 
     /// Returns `id` for reuse; its record stays until a new material overwrites it.
     pub(crate) fn free(&self, id: MaterialId) {
-        self.extended.lock().unwrap().remove(&id.0);
         self.features.lock().unwrap().free(id.0);
         self.world_lengths.lock().unwrap().remove(&id.0);
         let was = self.hit_keys.lock().unwrap().remove(&id.0);
