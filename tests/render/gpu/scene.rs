@@ -853,8 +853,8 @@ pub(crate) fn output(ev100: f32) -> ViewOutput {
 /// The mesh grid step scenes cook with, log2 of meters. The default step, about half a
 /// millimeter, moves vertices by up to a quarter of one, which at the scenes' close views is a
 /// few hundredths of a pixel at every edge: more than the oracles' noise. 2^-16 m moves them by
-/// under 8 micrometers, while every mesh within 128 m of its origin keeps one grid shared with
-/// the others, and clusters under a meter across keep 16-bit offsets.
+/// under 8 micrometers, while every mesh within 128 m of its own origin keeps that one step, and
+/// clusters under a meter across keep 16-bit offsets.
 const POSITION_STEP_LOG2: i8 = -16;
 
 /// Cooks the scene's stage to a pack in memory, with the files the cook read or looked for. A
