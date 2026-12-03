@@ -131,10 +131,10 @@ pub enum Shading {
     #[default]
     Paths,
     /// No lighting: the raster alone, at the output extent with no jitter, and each pixel's
-    /// OpenPBR base color (`base_weight` x `base_color`) shown at paper white, black where
-    /// nothing was drawn. Nothing is traced, and the view's output passes stop at its image:
-    /// no exposure, glare, motion blur or tonemap.
-    Unlit,
+    /// channel of its G-buffer surface shown at paper white, black where nothing was drawn.
+    /// Nothing is traced, and the view's output passes stop at its image: no exposure, glare,
+    /// motion blur or tonemap.
+    Unlit(orr_scene::GBufferChannel),
 }
 
 impl ViewLighting {

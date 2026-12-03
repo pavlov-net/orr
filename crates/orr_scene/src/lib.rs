@@ -152,8 +152,8 @@ pub use time::FrameTime;
 pub use transparency::TransparencyPass;
 pub use traverse::CutStats;
 pub use view::{
-    DepthOfField, ExposureState, Focus, Glare, Lens, LensDistortion, Projection, RasterView,
-    TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
+    DepthOfField, ExposureState, Focus, GBufferChannel, Glare, Lens, LensDistortion, Projection,
+    RasterView, TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
 };
 pub use world::WorldPos;
 

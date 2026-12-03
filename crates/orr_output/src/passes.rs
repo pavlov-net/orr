@@ -10,7 +10,8 @@ use orr_scene::orr_gpu::{
     ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureIndex,
 };
 use orr_scene::{
-    DepthOfField, Lens, LensDistortion, Projection, SkyStats, ViewArena, ViewConstants,
+    DepthOfField, GBufferChannel, Lens, LensDistortion, Projection, SkyStats, ViewArena,
+    ViewConstants,
 };
 
 use crate::dof::{DofKernels, DofTargets};
@@ -615,8 +616,8 @@ impl OutputKernels {
     }
 
     /// Records an unlit view's image ([`orr_scene::ViewDesc`] rendered at `extent`): each
-    /// pixel's base color from `gbuffer` at paper white, into `radiance` in Rec.2020 and into
-    /// `linear` in the primaries of `display`. Orders nothing after it.
+    /// pixel's `channel` of its `gbuffer` surface at paper white, into `radiance` in Rec.2020
+    /// and into `linear` in the primaries of `display`. Orders nothing after it.
     #[allow(clippy::too_many_arguments)]
     pub fn unlit(
         &self,
@@ -625,6 +626,7 @@ impl OutputKernels {
         frame: u64,
         constants: GpuPtr<ViewConstants>,
         gbuffer: GpuPtr<orr_scene::GBufferGpu>,
+        channel: GBufferChannel,
         targets: [StorageImageIndex; 2],
         extent: [u32; 2],
         display: &ResolvedDisplay,
@@ -637,9 +639,9 @@ impl OutputKernels {
             width: extent[0],
             height: extent[1],
             encoding: encoding_id(display.encoding),
+            channel: channel as u32,
             _pad0: 0,
             _pad1: 0,
-            _pad2: 0,
         };
         let root = view.roots(frame).put(UNLIT_ROOT, &root);
         list.begin_pass("unlit", false);

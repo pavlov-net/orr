@@ -17,13 +17,15 @@
 //! view to start from, `--view` one logged by C. The sun's angles are in degrees, its azimuth
 //! from -Z toward +X. `--reference` renders the accumulation reference at 64 bounces and 64
 //! dielectric vertices. `--unlit` runs on a device without ray tracing, records no sky, and
-//! shows the raster's OpenPBR base color at paper white. Keys 1 to 3 jump between the views, WASD
-//! moves, Q and E sink and rise, shift moves faster and dragging with the right mouse button looks
-//! around; on macOS a left click locks the pointer to look around until Escape. The arrow keys move
-//! the sun. C logs the view as a `--view` value and appends it to `sponza-views.txt` beside the
-//! executable. `--frame-generation` presents a generated image between rendered frames (MetalFX
-//! frame interpolation on Apple, DLSS frame generation elsewhere), and F switches it. The upscale
-//! flags pick the render size ray reconstruction upscales from; by default it suits the window.
+//! shows the raster's OpenPBR base color at paper white; 4 and 5 step back and forth through the
+//! G-buffer's other channels, and 6 returns to the base color. Keys 1 to 3 jump between the
+//! views, WASD moves, Q and E sink and rise, shift moves faster and dragging with the right mouse
+//! button looks around; on macOS a left click locks the pointer to look around until Escape. The
+//! arrow keys move the sun. C logs the view as a `--view` value and appends it to
+//! `sponza-views.txt` beside the executable. `--frame-generation` presents a generated image
+//! between rendered frames (MetalFX frame interpolation on Apple, DLSS frame generation
+//! elsewhere), and F switches it. The upscale flags pick the render size ray reconstruction
+//! upscales from; by default it suits the window.
 //! Headless runs render 960 x 540, for 120 frames without `--frames`, and write the last frame as
 //! a PNG; a windowed run needs `--frames` to write one.
 
@@ -36,10 +38,11 @@ use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, 
 use orr::orr_pack::{AssetId, Target};
 use orr::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, FrameDesc,
-    FrameTime, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light, LitView,
-    LocalExposure, MeterWeights, PackSource, Projection, Reconstruction, ReferenceSettings,
-    Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, Shading,
-    TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    FrameTime, GBufferChannel, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light,
+    LitView, LocalExposure, MeterWeights, PackSource, Projection, Reconstruction,
+    ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest,
+    Shading, TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput,
+    ViewTarget,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -101,6 +104,21 @@ const NEAR: f32 = 0.05;
 const REFERENCE_DEPTH: u32 = 64;
 /// The keys that jump between the views, in `views`' order.
 const VIEW_KEYS: [KeyCode; 3] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3];
+
+/// With `--unlit`, the keys that show the previous G-buffer channel, the next one and the base
+/// color.
+const CHANNEL_KEYS: [KeyCode; 3] = [KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6];
+
+/// The channel `key` moves `channel` to, if it is one of [`CHANNEL_KEYS`].
+fn step_channel(channel: GBufferChannel, key: KeyCode) -> Option<GBufferChannel> {
+    let all = GBufferChannel::ALL;
+    let i = all.iter().position(|&c| c == channel)?;
+    match CHANNEL_KEYS.iter().position(|&k| k == key)? {
+        0 => Some(all[(i + all.len() - 1) % all.len()]),
+        1 => Some(all[(i + 1) % all.len()]),
+        _ => Some(GBufferChannel::BaseColor),
+    }
+}
 
 /// The named views.
 fn views() -> [Camera; 3] {
@@ -400,7 +418,7 @@ fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let lighting = if reference {
+    let mut lighting = if reference {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
             dielectric_depth: REFERENCE_DEPTH,
@@ -409,7 +427,7 @@ fn run(options: &Options) -> Option<Capture> {
         }
     } else if unlit {
         ViewLighting {
-            shading: Shading::Unlit,
+            shading: Shading::Unlit(GBufferChannel::BaseColor),
             ..ViewLighting::default()
         }
     } else {
@@ -448,7 +466,7 @@ fn run(options: &Options) -> Option<Capture> {
             if !w.pump_showing_paths(&renderer) {
                 break;
             }
-            let (was, sun_was) = (camera, sun);
+            let (was, sun_was, shading_was) = (camera, sun, lighting.shading);
             for key in w.take_keys() {
                 let picked = VIEW_KEYS.iter().position(|&k| k == key);
                 if let Some(&picked) = picked.and_then(|p| views.get(p)) {
@@ -459,13 +477,19 @@ fn run(options: &Options) -> Option<Capture> {
                 if key == KeyCode::KeyC {
                     note_view("sponza", &camera);
                 }
+                if let Shading::Unlit(channel) = &mut lighting.shading
+                    && let Some(next) = step_channel(*channel, key)
+                {
+                    *channel = next;
+                    log::info!("showing the G-buffer's {next:?}");
+                }
                 if let (Some(fg), Some(d)) = (frame_generation.as_mut(), display.as_mut()) {
                     fg.key(d, key);
                 }
             }
             camera.fly(w, WALK_SPEED, dt as f32);
             sun = steer_sun(w, sun, dt as f32);
-            if camera_cut || camera != was || sun != sun_was {
+            if camera_cut || camera != was || sun != sun_was || lighting.shading != shading_was {
                 average.restart(ACCUMULATE_AFTER);
             }
         }
