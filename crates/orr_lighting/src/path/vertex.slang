@@ -1411,7 +1411,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // through it.
         if (LAYER && may2(MAY2_THIN_DIELECTRICS) && delta && (s.lobe & LOBE_TRANSMISSION) != 0 && thin_walled(g))
         {
-            uint kept = HOT_DIFFUSE | HOT_MEDIUM | HOT_COUNTED;
+            uint kept = HOT_DIFFUSE | HOT_MEDIUM | HOT_COUNTED | HOT_ANY_SIDE;
             flags = (flags & ~kept) | (w0.w & kept) | HOT_WINDOW;
             left_normal = w1.y;
             ray_run = halves(w1.w).y;
@@ -1434,13 +1434,16 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             offset = pack_signed9e5(origin - g.position);
         }
-        // A ray the surface leaves untracked, whose jobs past it the ray that reached it checks,
-        // may start a track at a surface it crosses next, whose checks ask of this vertex: it
-        // leaves its origin for that track to know it by, with its normal on its view's side.
-        if (may2(MAY2_MANIFOLDS) && face_checks && !photon && !tracked && !delta)
+        // A ray a surface a walk crosses leaves untracked may start a track at a surface it crosses
+        // next, whose checks ask of this vertex: it leaves its origin for that track to know it by,
+        // with its normal on the side the ray leaves on. The vertex's estimate takes the chains
+        // that leave it on its light's side, through the surface for a light past it, and one
+        // whose jobs past it the ray that reached it checks leaves the ray untracked only on its
+        // view's side.
+        if (LAYER && path_manifolds(r) && on.on_face() && !photon && !tracked && !delta)
         {
             float3 n = x.surface.geometric_normal;
-            store_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 2, uint4(asuint(origin), oct_encode_snorm16(on.front() ? n : -n)));
+            store_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 2, uint4(asuint(origin), oct_encode_snorm16(dot(s.wi, n) > 0.0 ? n : -n)));
         }
         store_coherent(at, uint4(asuint(origin), hot_flags(flags, rng.dimension)));
         store_coherent(at + 1, uint4(oct_encode_snorm16(s.wi), left_normal, as_halves(throughput.xy), as_halves(float2(throughput.z, ray_run))));
@@ -2143,8 +2146,9 @@ bool face_tracks(PathRoot r, uint slot, uint4* at)
 // manifold walk crosses passes on by transmission at `slope` (`face_slope`), the surface of section
 // material `material` crossed from its front where `front`: from the vertex that scattered it,
 // whose ray, the density it drew the ray at, its normal, its probability of running next-event
-// estimation and, where it is a surface whose jobs past it a ray tracked to it checks, that
-// surface's normal on its view's side (TRACK_NO_FACE for any other), the track keeps, or on past
+// estimation and, where it is a layer on a face a walk crosses that left the ray untracked by a
+// lobe that isn't ideal, that layer's normal on the side the ray left on (TRACK_NO_FACE for any
+// other), the track keeps, or on past
 // fewer than MANIFOLD_CROSSINGS surfaces since (`face_tracks`). Its density word then says so
 // (`PDF_TRACKED`). For the vertex's job toward light `job` through the surface
 // (MANIFOLD_JOB_CHECK) it leaves the track as the crossing would, but for its count and slope,

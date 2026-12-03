@@ -105,8 +105,8 @@ public static const uint WALK_CROSSED_SHIFT = 8;
 // from MANIFOLD_TRACK_WORD: for a ray, the origin of the vertex's ray that scattered before them
 // with the density it drew the ray at, and for a photon, the direction toward its light; the
 // vertex's ray direction and shading normal as octahedral codes, for a ray where the vertex is a
-// surface that leaves its jobs toward lights past it to the checks of the ray that reached it, its
-// geometric normal on its view's side as one, else TRACK_NO_FACE, and in the last lane its
+// layer on a face a walk crosses that left the ray untracked by a lobe that isn't ideal, its
+// geometric normal on the side the ray left on as one, else TRACK_NO_FACE, and in the last lane its
 // probability of running next-event estimation as a half in the low bits and the crossings, their
 // sides, whether it lay in a medium and its depth above them (TRACK_*); for a photon the first
 // surface's point with what the track is, and for a ray the origin and normal such a surface
