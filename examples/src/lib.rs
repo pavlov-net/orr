@@ -28,6 +28,7 @@ pub mod creature;
 pub mod fetch;
 pub mod field;
 pub mod fly;
+pub mod grade;
 #[path = "../grass/mod.rs"]
 pub mod grass;
 pub mod mesh;
