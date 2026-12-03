@@ -7,9 +7,9 @@
 
 use std::ffi::c_void;
 
-use openpbr_ref::film::FilmLayered;
 use openpbr_ref::fit::Fit;
 use openpbr_ref::report::{Counts, Results, evaluate};
+use openpbr_ref::spec::Spec;
 use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume};
 use orr_math::Vec3;
 use shader_math::stats::Rng;
@@ -36,15 +36,15 @@ pub struct LobeAlbedo {
     pub subsurface: V3,
 }
 
-/// The OpenPBR harness's gates on `candidate` against adobe's reference with a thin film over a
-/// diffuse base layered as the spec says ([`FilmLayered`]). That layering weights the base by the
-/// view alone, so materials with it are not held to reciprocity.
+/// The OpenPBR harness's gates on `candidate` against adobe's reference changed to follow the spec
+/// ([`Spec`]). The spec's layering of a thin film over a diffuse base weights the base by the view
+/// alone, so materials with it are not held to reciprocity.
 pub fn evaluate_against_spec<C: Bsdf>(
     name: &str,
     candidate: impl Fn() -> C + Sync,
     counts: Counts,
 ) -> Results {
-    let mut results = evaluate(name, candidate, FilmLayered::new, false, counts);
+    let mut results = evaluate(name, candidate, Spec::new, false, counts);
     for m in &mut results.materials {
         let i = &m.material.inputs;
         if i.thin_film_weight > 0.0

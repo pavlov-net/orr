@@ -1,6 +1,7 @@
 //! A temporal shot on the GPU ([`tests::render::shot`]): cooked and mounted as a scene is, then
-//! the shipping stack and the control arm over the whole shot, and a cold start after each event
-//! that cuts or resets, judged against the renders of the shot's states.
+//! the shipping stack and the control arm over the whole shot, and after each event that cuts or
+//! resets, cold starts and as many shipping runs through it, judged against the renders of the
+//! shot's states.
 //!
 //! Every run renders frame `f` with the stage at time code `f` and the lights its events have
 //! scaled by then, and starts after a reset of the scene's lighting history on a fresh view
@@ -18,7 +19,9 @@ use orr::{
     UpscaleMode, UpscaleQuality, ViewHistoryId,
 };
 use tests::render::scene::Scene;
-use tests::render::shot::{Frozen, RATE, Shot, State, Trace, WINDOW, luminances};
+use tests::render::shot::{
+    COLD_RUNS, ColdRuns, Frozen, RATE, Shot, State, Trace, WINDOW, luminances,
+};
 
 use crate::scene::{
     Budget, Mode, Placed, Stage, View, busy, check_aspect, ev100_of, fail, lighting, only_camera,
@@ -34,8 +37,9 @@ const DRAIN: usize = 16;
 pub(crate) struct ShotRuns {
     pub(crate) shipping: [Trace; 2],
     pub(crate) control: [Trace; 2],
-    /// By event, two cold starts' runs over its first [`WINDOW`] frames.
-    pub(crate) cold: BTreeMap<usize, [Trace; 2]>,
+    /// The shipping stack's and the cold starts' runs over the recoveries of the events that
+    /// cut or reset, [`COLD_RUNS`] each.
+    pub(crate) cold: ColdRuns,
     /// Per frame, the mean luminance of its reference.
     pub(crate) reference_means: Vec<f64>,
 }
@@ -238,10 +242,24 @@ impl Stage {
         let whole = (0, shot.frames);
         let shipping = both(self, &mut at, Arm::Shipping, whole)?;
         let control = both(self, &mut at, Arm::Control, whole)?;
-        let mut cold = BTreeMap::new();
-        for (i, e) in shot.events.iter().enumerate().filter(|(_, e)| e.cold()) {
-            let span = (e.frame, e.frame + WINDOW);
-            cold.insert(i, both(self, &mut at, Arm::Shipping, span)?);
+        let mut cold = ColdRuns::default();
+        if let Some(last) = shot.events.iter().rev().find(|e| e.cold()) {
+            // The two whole runs first, on the mode's two seeds.
+            let seeds = Mode::RealTime.many_seeds(COLD_RUNS);
+            cold.shipping = shipping.to_vec();
+            for &s in &seeds[2..] {
+                let span = (0, last.frame + WINDOW);
+                cold.shipping
+                    .push(self.real_time(&mut at, Arm::Shipping, s, span)?);
+            }
+            for (i, e) in shot.events.iter().enumerate().filter(|(_, e)| e.cold()) {
+                let span = (e.frame, e.frame + WINDOW);
+                let starts = seeds
+                    .iter()
+                    .map(|&s| self.real_time(&mut at, Arm::Shipping, s, span))
+                    .collect::<Result<_, _>>()?;
+                cold.starts.insert(i, starts);
+            }
         }
         Ok(ShotRuns {
             shipping,

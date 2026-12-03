@@ -212,7 +212,7 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
         float3 n = sh.surface.geometric_normal;
         if (MODE == SHADOW_PATH)
         {
-            if (!bsdf_thin_mirror(sh.surface.bsdf, exterior_ior))
+            if (!bsdf_thin_mirror(sh.surface.bsdf))
                 return float3(0.0);
             return bsdf_straight_transmission(sh.surface.bsdf, n, dir, exterior_ior, environment);
         }

@@ -21,7 +21,7 @@ use tests::render::report::{
     StepResponse, StepSample, render_html, write_mode_images,
 };
 use tests::render::run::{Args, Outcome, Tally};
-use tests::render::shot::{Frozen, Shot, Trace, Windows, judge as judge_shot};
+use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
 use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
 use tests::render::{Files, coverage, masks, scenes};
 
@@ -246,7 +246,8 @@ fn shot_error_takes_out_the_reference_noise() -> Outcome {
 
 /// A shot's frames take the reference of their state, a light back at its authored scale
 /// sharing frame 0's; its windows sit around each event; events too close together are refused;
-/// and its ratios pool each window's frames.
+/// and its ratios pool each window's frames, a cold start's over all its runs with their ratios'
+/// standard error as its noise.
 fn shot_frames_map_to_their_states_and_windows() -> Outcome {
     let shot = |down: u32| -> Result<Shot, String> {
         serde_json::from_value(serde_json::json!({
@@ -254,7 +255,7 @@ fn shot_frames_map_to_their_states_and_windows() -> Outcome {
             "references": [0, 32],
             "events": {
                 "up": { "frame": 32, "light": "/L", "scale": 10.0 },
-                "down": { "frame": down, "light": "/L", "scale": 1.0 },
+                "down": { "frame": down, "light": "/L", "scale": 1.0, "reset": true },
             },
         }))
         .map_err(|e| e.to_string())
@@ -288,22 +289,39 @@ fn shot_frames_map_to_their_states_and_windows() -> Outcome {
         t.flicker = vec![Some(error); 112];
         t
     };
+    // The shipping stack's recoveries sum to 16 a run and its cold starts' to 16, 16, 32 and 32:
+    // pooled 64/96 = 2/3, each run 16/3 off 2/3 of its cold start, so the standard error is
+    // √(4 (16/3)² / (4 · 3)) over the mean cold start, 24: 2/(9√3).
+    let cold = ColdRuns {
+        shipping: vec![trace(1.0); 4],
+        starts: BTreeMap::from([(1, [1.0, 1.0, 2.0, 2.0].map(trace).to_vec())]),
+    };
     let ratios = match judge_shot(
         &shot,
         &[trace(1.0), trace(1.0)],
         &[trace(2.0), trace(2.0)],
-        &BTreeMap::new(),
+        &cold,
     ) {
         Ok(r) => r,
         Err(e) => return Outcome::Failed(e),
     };
-    match ratios
-        .iter()
-        .find(|r| (r.gate.error - 0.5).abs() > 1e-12 || r.gate.noise != 0.0)
-    {
-        Some(r) if ratios.len() == 8 => Outcome::Failed(format!("{r:?}")),
-        None if ratios.len() == 8 => Outcome::Ok,
-        _ => Outcome::Failed(format!("{} ratios, not 8", ratios.len())),
+    if ratios.len() != 9 {
+        return Outcome::Failed(format!("{} ratios, not 9", ratios.len()));
+    }
+    let (cold, rest): (Vec<_>, Vec<_>) = ratios.iter().partition(|r| r.gate.name == "cold start");
+    let want = (2.0 / 3.0, 2.0 / (9.0 * 3f64.sqrt()));
+    match (
+        cold.as_slice(),
+        rest.iter()
+            .find(|r| (r.gate.error - 0.5).abs() > 1e-12 || r.gate.noise != 0.0),
+    ) {
+        (_, Some(r)) => Outcome::Failed(format!("{r:?}")),
+        ([c], None)
+            if (c.gate.error - want.0).abs() < 1e-12 && (c.gate.noise - want.1).abs() < 1e-12 =>
+        {
+            Outcome::Ok
+        }
+        _ => Outcome::Failed(format!("cold starts {cold:?}, not {want:?}")),
     }
 }
 
