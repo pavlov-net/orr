@@ -19,11 +19,11 @@
 //! the diffuse is scaled by (D + S_plain - S_film) / D per channel, where S_film and S_plain are
 //! the specular albedo with the film and without it, and D the diffuse albedo adobe gives a
 //! white base under the plain dielectric, each integrated from adobe's own lobes by quasi-Monte
-//! Carlo at [`SAMPLES`] directions (both specular albedos at the first [`FILM_SAMPLES`], so that
-//! their errors largely cancel). A white base then reflects what adobe's plain dielectric does, 1
-//! in the furnace, and everything else is adobe's.
+//! Carlo at [`SAMPLES`] directions, or [`FILM_SAMPLES`] with the film. A white base then reflects
+//! what adobe's plain dielectric does, 1 in the furnace, and everything else is adobe's.
 
 use orr_color::{CIE_1931_CMF, CIE_1931_CMF_FIRST_NM, CIE_1931_CMF_STEP_NM, RgbPrimaries};
+use orr_math::DVec3;
 
 use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
@@ -39,23 +39,30 @@ pub const FILM_SAMPLES: usize = 1 << 13;
 /// 3.3 um one.
 pub const WAVELENGTHS: usize = 32;
 
+/// The color matching functions' last wavelength, nm.
+pub const CMF_LAST_NM: f64 =
+    CIE_1931_CMF_FIRST_NM + CIE_1931_CMF_STEP_NM * (CIE_1931_CMF.len() - 1) as f64;
+
+/// The CIE 1931 color matching functions in linear Rec.2020 at `nm`, from 360 to 830 nm: the table
+/// interpolated linearly.
+pub fn rec2020_cmf(nm: f64) -> DVec3 {
+    let x = ((nm - CIE_1931_CMF_FIRST_NM) / CIE_1931_CMF_STEP_NM)
+        .clamp(0.0, (CIE_1931_CMF.len() - 1) as f64);
+    let j = (x.floor() as usize).min(CIE_1931_CMF.len() - 2);
+    let t = x - j as f64;
+    let xyz = DVec3::from(CIE_1931_CMF[j]) * (1.0 - t) + DVec3::from(CIE_1931_CMF[j + 1]) * t;
+    RgbPrimaries::REC2020.xyz_to_rgb() * xyz
+}
+
 /// The wavelengths in nm, and each one's weight per channel: the color matching function times
 /// the trapezoid rule's weight in wavenumber (d lambda = lambda^2 d sigma), normalized per channel.
 fn wavelength_weights() -> [(f32, V3); WAVELENGTHS] {
-    let to_rec2020 = RgbPrimaries::REC2020.xyz_to_rgb();
-    let last = CIE_1931_CMF_FIRST_NM + CIE_1931_CMF_STEP_NM * (CIE_1931_CMF.len() - 1) as f64;
-    let (lo, hi) = (1.0 / last, 1.0 / CIE_1931_CMF_FIRST_NM);
+    let (lo, hi) = (1.0 / CMF_LAST_NM, 1.0 / CIE_1931_CMF_FIRST_NM);
     let points: Vec<(f64, [f64; 3])> = (0..WAVELENGTHS)
         .map(|k| {
             let sigma = lo + (hi - lo) * k as f64 / (WAVELENGTHS - 1) as f64;
             let nm = 1.0 / sigma;
-            let x = ((nm - CIE_1931_CMF_FIRST_NM) / CIE_1931_CMF_STEP_NM)
-                .clamp(0.0, (CIE_1931_CMF.len() - 1) as f64);
-            let j = (x.floor() as usize).min(CIE_1931_CMF.len() - 2);
-            let t = x - j as f64;
-            let xyz: [f64; 3] =
-                [0, 1, 2].map(|i| CIE_1931_CMF[j][i] * (1.0 - t) + CIE_1931_CMF[j + 1][i] * t);
-            let rgb = to_rec2020 * orr_math::DVec3::from(xyz);
+            let rgb = rec2020_cmf(nm);
             let end = if k == 0 || k == WAVELENGTHS - 1 {
                 0.5
             } else {
@@ -103,9 +110,12 @@ impl Bsdf for Spectral {
         self.rgb.prepare(inputs, view);
         self.film = inputs.thin_film_weight > 0.0;
         if self.film {
-            // Each run moves every wavelength adobe reads, the dispersed IORs' too.
+            // Each run moves every wavelength adobe reads, the dispersed IORs' too, which adobe
+            // applies on these terms.
             assert!(
-                inputs.transmission_dispersion_scale == 0.0,
+                !(inputs.transmission_dispersion_scale > 0.0
+                    && inputs.transmission_dispersion_abbe_number > 0.0
+                    && inputs.base_metalness < 1.0),
                 "Spectral averages a film without dispersion: {inputs:?}"
             );
             for (run, &(nm, _)) in self.runs.iter_mut().zip(&self.weights) {
@@ -244,10 +254,9 @@ impl Bsdf for FilmLayered {
             ..white
         };
         self.scratch.prepare(&white, view);
-        let [_, s_film] = albedo_by_kind(&self.scratch, FILM_SAMPLES);
         self.plain.prepare(&plain, view);
-        let [d, _] = albedo_by_kind(&self.plain, SAMPLES);
-        let [_, s_plain] = albedo_by_kind(&self.plain, FILM_SAMPLES);
+        let [d, s_plain] = albedo_by_kind(&self.plain, SAMPLES);
+        let [_, s_film] = albedo_by_kind(&self.scratch, FILM_SAMPLES);
         self.scale =
             [0, 1, 2].map(|c| ((d[c] + s_plain[c] - s_film[c]).max(0.0) / d[c].max(1e-6)) as f32);
     }

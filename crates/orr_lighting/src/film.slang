@@ -189,6 +189,8 @@ public struct FilmReflectance
 public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float eta_film, float eta_base, float3 metal_f0, float3 metal_f82, bool dielectric, bool metal, float thickness_nm)
 {
     FilmReflectance out = FilmReflectance();
+    if (!dielectric && !metal)
+        return out;
     float cos_film;
     OpenPBR_PolarizedFloat r12;
     OpenPBR_PolarizedFloat t12;

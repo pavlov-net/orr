@@ -2,7 +2,8 @@
 //! CIE 1931 color matching functions in linear Rec.2020, each normalized to unit area.
 
 use lighting_math::film_reflectance;
-use orr_color::{CIE_1931_CMF, CIE_1931_CMF_FIRST_NM, CIE_1931_CMF_STEP_NM, RgbPrimaries};
+use openpbr_ref::film::{CMF_LAST_NM, rec2020_cmf};
+use orr_color::CIE_1931_CMF_FIRST_NM;
 use orr_math::DVec3;
 
 #[derive(Clone, Copy, Debug)]
@@ -123,18 +124,11 @@ fn airy(cos_i: f64, exterior: f64, film: f64, base: Complex, thickness: f64, nm:
 
 /// The Rec.2020 color matching functions every 0.5 nm, the CIE table's linearly interpolated.
 fn color_matching() -> Vec<(f64, DVec3)> {
-    let to_rec2020 = RgbPrimaries::REC2020.xyz_to_rgb();
-    let last = CIE_1931_CMF.len() - 1;
-    (0..=last * 10)
+    let steps = ((CMF_LAST_NM - CIE_1931_CMF_FIRST_NM) * 2.0).round() as usize;
+    (0..=steps)
         .map(|i| {
-            let x = i as f64 / 10.0;
-            let (j, t) = (x.floor() as usize, x.fract());
-            let k = (j + 1).min(last);
-            let xyz = DVec3::from(CIE_1931_CMF[j]) * (1.0 - t) + DVec3::from(CIE_1931_CMF[k]) * t;
-            (
-                CIE_1931_CMF_FIRST_NM + x * CIE_1931_CMF_STEP_NM,
-                to_rec2020 * xyz,
-            )
+            let nm = CIE_1931_CMF_FIRST_NM + i as f64 / 2.0;
+            (nm, rec2020_cmf(nm))
         })
         .collect()
 }
