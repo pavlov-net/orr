@@ -401,7 +401,6 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
         if (lane < count)
             slots[lane] = l;
     }
-    write_lookup(out, lane, LOCAL_TILE * LOCAL_TILE, count);
     // Only `refine` reads the bounds, and only for slots whose entries hold trees.
     bool bounded = tree != 0 && surfaces[2] > 0;
     if (lane == 0)
@@ -414,8 +413,12 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
             out.normal = float4(0.0, 0.0, 1.0, -1.0);
         }
     }
+    // `refine` rewrites the lookup table of every bounded tile.
     if (!bounded)
+    {
+        write_lookup(out, lane, LOCAL_TILE * LOCAL_TILE, count);
         return;
+    }
 
     // The last frame's feedback keeps no normals: the tiles of a traced view bound none.
     float3 normal = float3(0.0);

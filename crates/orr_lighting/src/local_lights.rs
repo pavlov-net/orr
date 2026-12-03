@@ -21,6 +21,12 @@ impl LocalLights {
                 .iter()
                 .take_while(|l| l.id == slot.id)
                 .count();
+            // `local_gain` reads a set sign bit as a run.
+            debug_assert!(
+                slot.gain.is_sign_positive(),
+                "slot {k}'s gain {}",
+                slot.gain
+            );
             if slot.id == environment {
                 self.environment_gain = slot.gain;
             }
