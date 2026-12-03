@@ -1169,7 +1169,7 @@ uint start_ray_check(PathRoot r, uint slot, float3 target, bool point)
     }
     store_coherent(words + WALK_DIR, normal ? uint4(asuint(n), asuint(facing)) : uint4(0));
     store_coherent(words + MANIFOLD_THROUGH_WORD, uint4(asuint(oct_decode_snorm16(k.x)), crossed));
-    return (k.w >> TRACK_DEPTH_SHIFT) + 1;
+    return ((k.w >> TRACK_DEPTH_SHIFT) & 0x7fu) + 1;
 }
 
 // Whether a vertex with shading normal `normal` may draw direction `dir` from a directional light.
