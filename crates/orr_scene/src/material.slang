@@ -757,6 +757,12 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
     return texture.SampleGrad(s.sampler.get_nonuniform(), f.uv, f.dx, f.dy, int2(0), min_lod);
 }
 
+/// Whether `m` may bind a slot past TEXTURE_TRANSMISSION but transmission depth.
+public bool material_more(MaterialGpu* m)
+{
+    return may2(MAY2_MORE_TEXTURES) && (m.flags & MATERIAL_MORE_TEXTURES) != 0;
+}
+
 /// Whether material `m` binds a texture to slot `slot`.
 public bool material_bound(MaterialGpu* m, uint slot)
 {
@@ -853,20 +859,20 @@ public void material_feedback(MaterialGpu* m, uint slot, UvFootprint uv[2], bool
 /// What scalar slot `slot`, one past TEXTURE_TRANSMISSION, reads: 1 unbound.
 public float material_scale(MaterialGpu* m, uint slot, UvFootprint uv[2])
 {
-    return (m.flags & MATERIAL_MORE_TEXTURES) != 0 ? material_texture(m, slot, uv, float4(1.0)).x : 1.0;
+    return material_more(m) ? material_texture(m, slot, uv, float4(1.0)).x : 1.0;
 }
 
 /// `material_color` of `slot`, one past TEXTURE_TRANSMISSION.
 float3 material_more_color(MaterialGpu* m, uint slot, UvFootprint uv[2], float3 factor)
 {
-    return (m.flags & MATERIAL_MORE_TEXTURES) != 0 ? material_color(m, slot, uv, factor) : factor;
+    return material_more(m) ? material_color(m, slot, uv, factor) : factor;
 }
 
 /// The direction in the tangent plane of `slot`, one past TEXTURE_TRANSMISSION, as an angle from
 /// the mesh uv's u axis: 0 unbound.
 float material_direction(MaterialGpu* m, uint slot, UvFootprint uv[2])
 {
-    if ((m.flags & MATERIAL_MORE_TEXTURES) == 0 || !material_bound(m, slot))
+    if (!material_more(m) || !material_bound(m, slot))
         return 0.0;
     return material_texel_direction(m, slot, material_texture(m, slot, uv, float4(1.0, 0.0, 0.0, 1.0)).xy);
 }

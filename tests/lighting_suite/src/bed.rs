@@ -397,6 +397,9 @@ pub const MIRROR_FIELD_FACING: Vec3 = Vec3::new(0.0, 1.0, 2.0);
 pub const SMOOTH_FLOOR: &str = "smooth floor";
 /// The floor with a strong bump normal map.
 pub const BUMPY_FLOOR: &str = "bumpy floor";
+/// The floor with its base weight from a texture whose halves read 0.5 and 1: a slot only a
+/// material with more textures than the first ones binds.
+pub const WEIGHTED_FLOOR: &str = "weighted floor";
 /// The floor as a glossy black dielectric, roughness [`GLOSSY_ROUGHNESS`]: it shows lights by a
 /// blurred reflection that next-event estimation and BSDF rays both find.
 pub const GLOSSY_FLOOR: &str = "glossy floor";
@@ -1255,6 +1258,8 @@ fn cook() -> Arc<[u8]> {
     };
     let mut bumpy = floor;
     bumpy.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
+    let mut weighted = floor;
+    weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("split");
     let panel = Material {
         base_color: [0.0; 3],
         surface: 1,
@@ -1703,6 +1708,11 @@ fn cook() -> Arc<[u8]> {
                     BUMPY_FLOOR,
                     mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
                     vec![bumpy],
+                ),
+                model(
+                    WEIGHTED_FLOOR,
+                    mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
+                    vec![weighted],
                 ),
                 model(PANEL, upright(0.5), vec![panel]),
                 model(

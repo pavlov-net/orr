@@ -570,7 +570,7 @@ float3 streamed_color(float3 color, float3 stream)
 // `material_more_color` of `slot`, with `surface_color`'s vertex color.
 float3 surface_more_color(SurfaceInput i, MaterialGpu* m, uint slot, float3 factor)
 {
-    if ((m.flags & (MATERIAL_MORE_TEXTURES | (may2(MAY2_VERTEX_COLORS) ? MATERIAL_VERTEX : 0u))) == 0)
+    if ((m.flags & ((may2(MAY2_MORE_TEXTURES) ? MATERIAL_MORE_TEXTURES : 0u) | (may2(MAY2_VERTEX_COLORS) ? MATERIAL_VERTEX : 0u))) == 0)
         return factor;
     return surface_color(i, m, slot, factor);
 }
@@ -750,7 +750,7 @@ void blend_decal(inout DecalLayer layer, SurfaceInput i, DecalGpu* d, float3 rel
         {
         case 0: slot = cover; read = true; break;
         case 1: slot = cover; read = emits && !filtered; break;
-        case 2: slot = TEXTURE_EMISSION_LUMINANCE; read = emits && lit > 0.0 && (m.flags & MATERIAL_MORE_TEXTURES) != 0; break;
+        case 2: slot = TEXTURE_EMISSION_LUMINANCE; read = emits && lit > 0.0 && material_more(m); break;
         case 3: slot = TEXTURE_EMISSION; read = emits && lit > 0.0; break;
         case 4: slot = TEXTURE_BASE_COLOR; read = covers && (c & DECAL_BASE_COLOR) != 0; break;
         case 5: slot = TEXTURE_ROUGHNESS; read = covers && (c & DECAL_ROUGHNESS) != 0; break;
@@ -1139,7 +1139,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
 {
     depth_offset = 0.0;
     MaterialGpu* m = i.scene.materials + i.material;
-    bool more = (m.flags & MATERIAL_MORE_TEXTURES) != 0;
+    bool more = material_more(m);
     bool thin = (m.flags & MATERIAL_THIN_WALLED) != 0;
     bool anisotropic = (m.flags & MATERIAL_ANISOTROPY) != 0;
     // Each scalar slot's texel, 1 where unbound as `material_texture` falls back to, and each

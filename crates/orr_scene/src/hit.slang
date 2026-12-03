@@ -1880,7 +1880,7 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
     MaterialGpu* m = i.scene.materials + i.material;
     // The base weight's and the anisotropy's texels, through one texture read.
     float scales[2] = { 1.0, 1.0 };
-    if ((m.flags & MATERIAL_MORE_TEXTURES) != 0)
+    if (material_more(m))
     {
         [loop]
         for (uint k = 0; k < 2; k++)
