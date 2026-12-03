@@ -17,7 +17,7 @@ use orr::{
     ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_color::luminance;
-use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, Source, UsdSettings};
+use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, UsdSettings};
 use sha2::{Digest, Sha256};
 use tests::render::gates::mean_over;
 use tests::render::image::Image;
@@ -850,6 +850,13 @@ pub(crate) fn output(ev100: f32) -> ViewOutput {
     }
 }
 
+/// The mesh grid step scenes cook with, log2 of meters: finer than any scene needs, so each mesh
+/// takes the finest step its 24-bit positions hold (`MeshSettings::position_step_log2`), as
+/// fine at its farthest point as an f32. The default step, about half a millimeter, moves
+/// vertices by up to a quarter of one, which at the scenes' close views is a few hundredths of
+/// a pixel at every edge: more than the oracles' noise.
+const POSITION_STEP_LOG2: i8 = -24;
+
 /// Cooks the scene's stage to a pack in memory, with the files the cook read or looked for. A
 /// cook warning fails the scene, since the scene then renders something other than what its
 /// oracle did.
@@ -861,7 +868,13 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
                 name: ASSET.into(),
                 source: Source::Usd {
                     path: scene.file.clone(),
-                    settings: UsdSettings::default(),
+                    settings: UsdSettings {
+                        mesh: MeshSettings {
+                            position_step_log2: POSITION_STEP_LOG2,
+                            ..MeshSettings::default()
+                        },
+                        ..UsdSettings::default()
+                    },
                 },
             }],
         )],
