@@ -4,8 +4,6 @@
 #                    Apple silicon macOS), checked against its sha256
 #   openpbr-bsdf/    adobe/openpbr-bsdf at a pinned commit of its main branch
 #   glm/             g-truc/glm at glm_tag's commit
-#   display/gt7/     Polyphony Digital's GT7 tone-mapping sample (MIT), checked against its
-#                    sha256
 #   libdeflate-gdeflate/
 #                    NVIDIA/libdeflate's gdeflate branch at a pinned commit (MIT and
 #                    Apache-2.0): the GDeflate codec of orr_cook's `gdeflate` feature
@@ -89,7 +87,6 @@ ntc_windows_zip=RTXNTC_windows_x64_v0.10.1b.zip
 ntc_windows_sum=ce87104df62184fd035b4b56fe6ffea870faf82da86295ec5ee6b1909aed9eed
 sky_commit=34f14e745cff948f4ca3157d1b62a445ffa7286f
 d65_sum=e76f210bffff3d552ef7113025da5f325d5dfec200dd4b878b1a2f3a507032cb
-gt7_sum=94df7e7e310b9423ebb5aaaa29416f376ebbae66e0948fb259f8688314b29822
 prague_commit=2385c912e9051c1258013ff8c3ce2e19e10fb917
 prague_ground_id=1IflyFZTJxC_N298yXq_2GK4ycIsVJZk6
 prague_ground_sum=76bd619dc6dfcbc900c2996436dd6cf68197c03e3982fe5580f2b109ce1c71c2
@@ -180,17 +177,6 @@ fetch_commit https://github.com/g-truc/glm "$glm_commit" "$tools/glm"
 fetch_commit https://github.com/NVIDIA/libdeflate "$gdeflate_commit" "$tools/libdeflate-gdeflate"
 fetch_commit https://github.com/PixarAnimationStudios/OpenSubdiv "$opensubdiv_commit" \
   "$tools/OpenSubdiv-$opensubdiv_tag"
-
-gt7="$tools/display/gt7/gt7_tone_mapping.cpp"
-if echo "$gt7_sum  $gt7" | sha256sum -c --quiet - 2>/dev/null; then
-  echo "gt7 sample already in $gt7"
-else
-  mkdir -p "$(dirname "$gt7")"
-  curl -fsSL --retry 3 -o "$gt7.part" https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp
-  echo "$gt7_sum  $gt7.part" | sha256sum -c --quiet -
-  mv "$gt7.part" "$gt7"
-  echo "gt7 sample in $gt7"
-fi
 
 if [ "${ORR_FETCH_DLSS:-0}" = 1 ]; then
   fetch_commit https://github.com/NVIDIA/DLSS "$dlss_commit" "$tools/DLSS" \
