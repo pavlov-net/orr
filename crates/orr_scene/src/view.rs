@@ -46,7 +46,7 @@ pub struct ViewConstants {
     pub exposure_slot: u32,
     pub frame_index: u32,
     pub delta_time: f32,
-    /// Added to the level of detail of every primary-hit texture lookup.
+    /// [`ViewDesc::mip_bias`].
     pub mip_bias: f32,
     /// [`TextureFilter`] as its `view.slang` constant.
     pub texture_filter: u32,
@@ -204,8 +204,9 @@ pub struct ViewDesc {
     /// A camera cut: the previous camera is taken to be this one; occlusion culling, frame
     /// generation and lighting drop their history. A view's first render is a cut without it.
     pub camera_cut: bool,
-    /// Added to the level of detail of primary-hit texture lookups, as an upscaler asks for
-    /// its render size; 0 without one.
+    /// Added to the level of detail of the texture lookups of hits the camera sees, as an
+    /// upscaler asks for its render size, or as renders that jitter within the pixel to be
+    /// averaged ask: an accumulation reference's, or real time's without an upscaler.
     pub mip_bias: f32,
     /// How the view filters material textures.
     pub texture_filter: TextureFilter,

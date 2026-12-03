@@ -3316,6 +3316,62 @@ fn mip_bias_scales_the_footprints_of_primary_hits_alone() {
     assert_clean();
 }
 
+/// A camera ray's first hit takes its pixel's texture footprint, as the material resolve's
+/// neighboring rays give it, across the whole view: off the view axis a cone of the center
+/// pixel's spread would overstate the footprint's area by 1/cos^3 of the angle, about 2.6 times
+/// in this view's corners. The resolve differences the rays through the next pixels, so its
+/// footprint is the derivative's half a pixel on, and they may differ by about half the
+/// footprint's change over that pixel, a few percent where the ground runs far off.
+#[test]
+fn a_camera_rays_first_hit_takes_its_pixels_footprint() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let items = [Item {
+        model: "steady ground",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    }];
+    let placed = place(&mut w, &items);
+    let module = linked::KERNELS.module(&trace::MODULE).unwrap();
+    let shot = Shot::at(DVec3::new(0.0, 2.5, 4.5), DVec3::new(0.0, 0.5, 0.0), 1);
+    let g = shoot(&mut w, &placed, &shot);
+    let seen = rays(&g.view, module, "same_point", 0).seen;
+    let width = EXTENT[0] as usize;
+    let change = |a: &trace::Seen, b: &trace::Seen| (b.footprint[0] / a.footprint[0] - 1.0).abs();
+    let mut compared = 0usize;
+    let mut worst = (f32::NEG_INFINITY, 0, 0.0, 0.0);
+    for (i, s) in seen.iter().enumerate() {
+        let (Some(right), Some(below)) = (seen.get(i + 1), seen.get(i + width)) else {
+            continue;
+        };
+        // The footprint's change within the triangle's plane: a neighbor on another triangle of
+        // the bumpy ground changes it by its tilt, which may hide that change.
+        if (i + 1) % width == 0
+            || s.hit & 3 != 3
+            || s.triangle[0] != s.triangle[1]
+            || [right, below]
+                .iter()
+                .any(|n| n.hit & 1 == 0 || n.triangle[0] != s.triangle[0])
+            || [s, right, below].iter().any(|n| n.footprint[0] == 0.0)
+        {
+            continue;
+        }
+        compared += 1;
+        let off = (s.footprint[1] / s.footprint[0] - 1.0).abs();
+        let step = change(s, right) + change(s, below);
+        if off - 0.5 * step > worst.0 {
+            worst = (off - 0.5 * step, i, off, step);
+        }
+    }
+    assert!(compared > 1000, "{compared} pixels compared");
+    let (past, i, off, step) = worst;
+    assert!(
+        past < 0.01,
+        "pixel {i}: traced footprint off the raster's by {off}, {past} past half its change {step} over a pixel"
+    );
+    assert_clean();
+}
+
 #[test]
 fn hit_contexts_report_the_kind_depth_and_cone_of_each_hit() {
     let _serial = serial();

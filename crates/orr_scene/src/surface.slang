@@ -50,6 +50,27 @@ public float footprint_bias(uint kind, ViewConstants* v)
     return camera_sees(kind) && v != nullptr ? exp2(v.mip_bias) : 1.0;
 }
 
+// Whether a hit of context `c` takes its pixel's footprint (`pixel_steps`): a camera ray's hit
+// in view `v`.
+public bool takes_pixel(HitContext c, ViewConstants* v)
+{
+    return c.kind == HIT_PRIMARY && v != nullptr;
+}
+
+// The footprint of view `v`'s camera ray at its hit along `d`, where its cone is `width` m wide:
+// one pixel along each of the image's axes, `x` and `y`, at the hit's depth along the view axis,
+// as the raster's neighboring rays give it, before they are carried onto the surface. The cone's
+// one-pixel spread is the center pixel's, so off the view axis, at angle a, the cone overstates
+// the pixel by 1/cos(a) across the ray and 1/cos(a)^2 away from the view's center, which in a
+// wide view reads a coarser mip.
+public void pixel_steps(ViewConstants* v, float3 d, float width, out float3 x, out float3 y)
+{
+    float3x4 r = v.view_from_world_rotation;
+    float pixel = width * max(-dot(d, r[2].xyz), 0.0);
+    x = r[0].xyz * pixel;
+    y = r[1].xyz * pixel;
+}
+
 public struct HitContext
 {
     public uint kind;          // HIT_*: how the camera sees the hit
@@ -820,9 +841,9 @@ struct DecalFeedback : IDecalVisit
 }
 
 // The decals over hit `i`, each handed to `v`: those of the bin of world space holding it and
-// the scene's global ones, merged in (order, id) order by their ranks. Texture footprints
-// follow the hit's ray cone onto the triangle's plane, with the view's mip bias at hits the
-// camera sees.
+// the scene's global ones, merged in (order, id) order by their ranks. Texture footprints are
+// a camera ray's pixel, else the hit's ray cone, carried onto the triangle's plane, with the
+// view's mip bias at hits the camera sees.
 void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
 {
     SceneRoot* s = i.scene;
@@ -836,17 +857,26 @@ void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
     if (globals == 0 && count == 0)
         return;
 
-    // The footprint: two directions across the ray, the cone's width apart, carried along
-    // the ray onto the triangle's plane.
+    // The footprint: a camera ray's pixel, else two directions across the ray the cone's width
+    // apart, carried along the ray onto the triangle's plane.
     float3 d = i.view_direction;
     float3 ng = i.geometric_normal;
     float3 x, y;
-    orthonormal_basis(d, x, y);
     float width = i.context.cone_width * footprint_bias(i.context.kind, i.view);
+    if (takes_pixel(i.context, i.view))
+    {
+        pixel_steps(i.view, d, width, x, y);
+    }
+    else
+    {
+        orthonormal_basis(d, x, y);
+        x *= width;
+        y *= width;
+    }
     float dn = dot(d, ng);
     dn = abs(dn) < 1e-6 ? (dn < 0.0 ? -1e-6 : 1e-6) : dn;
-    float3 px = (x - d * (dot(x, ng) / dn)) * width;
-    float3 py = (y - d * (dot(y, ng) / dn)) * width;
+    float3 px = x - d * (dot(x, ng) / dn);
+    float3 py = y - d * (dot(y, ng) / dn);
 
     uint a = 0;
     uint b = 0;
