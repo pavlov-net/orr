@@ -14,7 +14,9 @@
 //!   multiple-scattering lobe (`openpbr_bsdf.h` weighs it by `tinted_trans_including_sss`, not
 //!   the thin-wall-aware weight its specular lobe takes), which adds up to 45% at roughness 1.
 //!   [`Spec`] takes the rest of the lobes from adobe with that share made opaque, whose specular
-//!   reflection is the same lobe and IOR and which has no such lobe.
+//!   reflection is the same lobe and IOR and which has no such lobe. Coat darkening reads the
+//!   base's albedo, which that copy changes, so [`Spec`] takes no such sheet under a darkening
+//!   coat.
 //!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
@@ -117,6 +119,10 @@ impl Bsdf for Spec {
         self.inner.prepare(&spec, view);
         self.thin_subsurface = spec.geometry_thin_walled != 0 && spec.subsurface_weight > 0.0;
         if self.thin_subsurface {
+            assert!(
+                spec.coat_weight * spec.coat_darkening == 0.0,
+                "Spec takes no thin-walled subsurface under a darkening coat: {inputs:?}"
+            );
             self.opaque.prepare(
                 &Inputs {
                     subsurface_weight: 0.0,
@@ -141,7 +147,8 @@ impl Bsdf for Spec {
             // The inner BSDF's density still draws it; only the value changes.
             let (full, layered) = (self.inner.eval(s.wi), self.opaque.eval(s.wi));
             for c in 0..3 {
-                s.weight[c] += (layered.specular[c] - full.specular[c]) / s.pdf;
+                s.weight[c] =
+                    (s.weight[c] + (layered.specular[c] - full.specular[c]) / s.pdf).max(0.0);
             }
         }
         Some(s)
