@@ -6,7 +6,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::sys;
 
@@ -253,6 +253,15 @@ pub(super) struct Library {
     pub(crate) path: PathBuf,
     /// The directory holding the library and the downstream libraries it loads by name.
     dir: CString,
+    validator: OnceLock<Result<Validator, String>>,
+}
+
+/// The SPIR-V validator of the release's slang-glslang library: the SPIRV-Tools build and
+/// options (Vulkan 1.4, scalar block layout) of Slang's own `-validate-with-downstream-compiler`
+/// check.
+struct Validator {
+    validate: unsafe extern "C" fn(*const u32, c_int) -> bool,
+    _library: libloading::Library,
 }
 
 impl Library {
@@ -278,7 +287,61 @@ impl Library {
             api,
             path: path.to_path_buf(),
             dir,
+            validator: OnceLock::new(),
         }))
+    }
+
+    /// Validates a finished module. Slang validates its own output before its optimizer runs
+    /// and never after, so the optimizer's output and the build's own passes over it are
+    /// checked only here. SPIRV-Tools prints the errors to stderr.
+    pub(super) fn validate_spirv(&self, words: &[u32]) -> Result<(), String> {
+        let validator = self
+            .validator
+            .get_or_init(|| self.load_validator())
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let count = c_int::try_from(words.len()).map_err(|_| "the module is too large")?;
+        // SAFETY: the function reads `count` words from `words` and keeps no pointer.
+        if unsafe { (validator.validate)(words.as_ptr(), count) } {
+            Ok(())
+        } else {
+            Err("spirv-val rejected the final SPIR-V; its errors are on stderr".to_owned())
+        }
+    }
+
+    fn load_validator(&self) -> Result<Validator, String> {
+        let name = if cfg!(windows) {
+            "slang-glslang.dll".to_owned()
+        } else if cfg!(target_os = "macos") {
+            format!("libslang-glslang-{}.dylib", self.build_tag().trim())
+        } else {
+            format!("libslang-glslang-{}.so", self.build_tag().trim())
+        };
+        let path = self.path.with_file_name(name);
+        let library: libloading::Library = cfg_select! {
+            // SAFETY: as for the Slang library; Slang loads the same file for its own check.
+            windows => unsafe {
+                libloading::os::windows::Library::load_with_flags(
+                    &path,
+                    libloading::os::windows::LOAD_WITH_ALTERED_SEARCH_PATH,
+                )
+            }
+            .map(Into::into),
+            // SAFETY: as above.
+            _ => unsafe { libloading::Library::new(&path) },
+        }
+        .map_err(|e| format!("cannot load {}: {e}", path.display()))?;
+        // SAFETY: slang-glslang.cpp declares `bool glslang_validateSPIRV(const uint32_t*
+        // contents, int contentsSize)`, the size in words.
+        let validate = unsafe {
+            *library
+                .get::<unsafe extern "C" fn(*const u32, c_int) -> bool>(b"glslang_validateSPIRV\0")
+                .map_err(|e| format!("{}: {e}", path.display()))?
+        };
+        Ok(Validator {
+            validate,
+            _library: library,
+        })
     }
 
     pub(super) fn build_tag(&self) -> String {
@@ -649,5 +712,56 @@ impl Program {
         } else {
             Ok(layout.cast())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The validator is reached with the module's length in words, and reports a module
+    /// that one missing instruction makes invalid.
+    #[test]
+    fn validate_spirv_rejects_an_invalid_module() {
+        let lib = super::super::toolchain::load().unwrap_or_else(|e| panic!("{e}"));
+        // A compute entry point that returns; without its OpReturn, the block is unterminated.
+        let valid = [
+            0x0723_0203,
+            0x0001_0600,
+            0x0007_0000,
+            0x0000_0005,
+            0x0000_0000,
+            0x0002_0011,
+            0x0000_0001,
+            0x0003_000e,
+            0x0000_0000,
+            0x0000_0001,
+            0x0005_000f,
+            0x0000_0005,
+            0x0000_0001,
+            0x6e69_616d,
+            0x0000_0000,
+            0x0006_0010,
+            0x0000_0001,
+            0x0000_0011,
+            0x0000_0001,
+            0x0000_0001,
+            0x0000_0001,
+            0x0002_0013,
+            0x0000_0002,
+            0x0003_0021,
+            0x0000_0003,
+            0x0000_0002,
+            0x0005_0036,
+            0x0000_0002,
+            0x0000_0001,
+            0x0000_0000,
+            0x0000_0003,
+            0x0002_00f8,
+            0x0000_0004,
+            0x0001_00fd,
+            0x0001_0038,
+        ];
+        assert_eq!(lib.validate_spirv(&valid), Ok(()));
+        let unterminated: Vec<u32> = valid.into_iter().filter(|&w| w != 0x0001_00fd).collect();
+        assert!(lib.validate_spirv(&unterminated).is_err());
     }
 }

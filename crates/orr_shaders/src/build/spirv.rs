@@ -7,6 +7,7 @@ const MAGIC: u32 = 0x0723_0203;
 const HEADER_WORDS: usize = 5;
 
 pub(super) mod op {
+    pub(crate) const UNDEF: u16 = 1;
     pub(crate) const SOURCE_CONTINUED: u16 = 2;
     pub(crate) const SOURCE: u16 = 3;
     pub(crate) const SOURCE_EXTENSION: u16 = 4;
@@ -25,6 +26,9 @@ pub(super) mod op {
     pub(crate) const TYPE_FLOAT: u16 = 22;
     pub(crate) const TYPE_VECTOR: u16 = 23;
     pub(crate) const TYPE_MATRIX: u16 = 24;
+    pub(crate) const TYPE_IMAGE: u16 = 25;
+    pub(crate) const TYPE_SAMPLER: u16 = 26;
+    pub(crate) const TYPE_SAMPLED_IMAGE: u16 = 27;
     pub(crate) const TYPE_ARRAY: u16 = 28;
     pub(crate) const TYPE_RUNTIME_ARRAY: u16 = 29;
     pub(crate) const TYPE_STRUCT: u16 = 30;
@@ -52,6 +56,8 @@ pub(super) mod op {
     pub(crate) const COMPOSITE_EXTRACT: u16 = 81;
     pub(crate) const COMPOSITE_INSERT: u16 = 82;
     pub(crate) const SWITCH: u16 = 251;
+    pub(crate) const TYPE_TENSOR_ARM: u16 = 4163;
+    pub(crate) const TYPE_ACCELERATION_STRUCTURE_KHR: u16 = 5341;
 }
 
 pub(super) mod decoration {
@@ -475,6 +481,60 @@ pub(super) fn mark_hit_object_records(words: Vec<u32>, debug: Option<&[u32]>) ->
     out.extend_from_slice(&words[..at]);
     out.extend(added);
     out.extend_from_slice(&words[at..]);
+    out
+}
+
+const SHADER_DEBUG_INFO: &str = "NonSemantic.Shader.DebugInfo.100";
+const DEBUG_VALUE: u32 = 29;
+
+/// `words` without the `OpUndef`s of opaque types that Vulkan forbids
+/// (VUID-StandaloneSpirv-OpUndef-12464), nor the `DebugValue`s that use them. Slang hands a
+/// function the heap index of a texture argument and loads the texture only for the local's
+/// `DebugValue`; spirv-opt's dead-code pass deletes that load and gives the `DebugValue` such an
+/// `OpUndef`. Any other use of one is left dangling, for validation to report.
+pub(super) fn drop_opaque_undefs(words: Vec<u32>) -> Vec<u32> {
+    let opaque: HashSet<u32> = instructions(&words)
+        .filter(|(_, i)| {
+            matches!(
+                i.op,
+                op::TYPE_IMAGE
+                    | op::TYPE_SAMPLER
+                    | op::TYPE_SAMPLED_IMAGE
+                    | op::TYPE_ACCELERATION_STRUCTURE_KHR
+                    | op::TYPE_TENSOR_ARM
+            )
+        })
+        .map(|(_, i)| i.args[0])
+        .collect();
+    let undefs: HashSet<u32> = instructions(&words)
+        .filter(|(_, i)| i.op == op::UNDEF && opaque.contains(&i.args[0]))
+        .map(|(_, i)| i.args[1])
+        .collect();
+    if undefs.is_empty() {
+        return words;
+    }
+    let debug_info = instructions(&words)
+        .find(|(_, i)| i.op == op::EXT_INST_IMPORT && string(&i.args[1..]).0 == SHADER_DEBUG_INFO)
+        .map(|(_, i)| i.args[0]);
+    // A DebugValue's operands: result type, result, set, instruction, variable, value, ...
+    let dropped = |i: &Inst<'_>| match i.op {
+        op::UNDEF => undefs.contains(&i.args[1]),
+        op::EXT_INST => {
+            Some(i.args[2]) == debug_info
+                && i.args[3] == DEBUG_VALUE
+                && i.args.get(5).is_some_and(|v| undefs.contains(v))
+        }
+        _ => false,
+    };
+    let mut out = Vec::with_capacity(words.len());
+    let mut kept = 0;
+    for (at, i) in instructions(&words) {
+        if dropped(&i) {
+            out.extend_from_slice(&words[kept..at]);
+            kept = at + 1 + i.args.len();
+        }
+    }
+    out.extend_from_slice(&words[kept..]);
     out
 }
 
