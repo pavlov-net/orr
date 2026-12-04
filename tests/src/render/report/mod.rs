@@ -1,12 +1,15 @@
 //! The render suite's static HTML report, written to `target/orr-reports/render-<rev>/`.
 //!
-//! Failures come first, then not assessed, then passes. Each scene card shows its oracle,
-//! orr mean, 16x amplified difference, HDR-FLIP heatmap, region-mean differences and a
-//! flip-book toggling the two images, with verdicts, thresholds, run-to-run noise, predicted
-//! mask and oracle agreement. Real time adds its single-frame error per tile, and its change from
-//! an earlier run where one is given. Shot cards show step response and ratios to the control arm
-//! and reference. The coverage list covers every cooked scene type, field and kernel gate bit with
-//! its scenes and verdicts.
+//! A sidebar lists every scene and shot by status, failures first, with filters; the main area
+//! shows one at a time. A scene has a tab per mode (orr reference against its oracle, real time
+//! against orr reference), laid out for finding what is wrong: its failing and underpowered gates
+//! worst first, the image with orr, the reference, a 16x amplified difference and the HDR-FLIP
+//! heatmap under overlays of region-mean differences, real time's single-frame error (and its
+//! change from an earlier run where one is given) and the named regions, and an inspector that
+//! zooms each view into the region a problem or a click picks. Every gate, timing, oracle
+//! agreement and the predicted mask stay folded. Shots show their ratios to the control arm and
+//! reference and their step response. The coverage page covers every cooked scene type, field and
+//! kernel gate bit with its scenes and verdicts.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -22,7 +25,7 @@ use serde::Serialize;
 
 use super::compare::Then;
 use super::coverage::Cover;
-use super::gates::{Gate, GateState, Measured, Thresholds, Verdict};
+use super::gates::{Gate, GateState, Measured, Region, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::playlist::workspace_root;
@@ -143,6 +146,8 @@ pub struct SceneReport {
     pub cook_seconds: Option<f64>,
     pub reference: Option<ModeReport>,
     pub real_time: Option<ModeReport>,
+    /// The regions its gates measured, which the report draws on its image.
+    pub regions: Vec<Region>,
     /// Failure or skip reason when the scene never reached mode judgment.
     pub error: Option<String>,
 }
@@ -481,150 +486,143 @@ struct SceneVm {
     cls: &'static str,
     label: &'static str,
     name: String,
-    doc: Option<String>,
+    /// The worst problem of the worst mode, for the sidebar.
+    headline: Option<String>,
+    /// The doc's first line, and the rest, which stays folded.
+    doc_lead: Option<String>,
+    doc_more: Option<String>,
     extent: Option<String>,
     cook: Option<String>,
     tags: Vec<String>,
     provisional_fail: bool,
-    oracle: Option<OracleVm>,
+    /// The oracles disagree where the spec leaves the answer open.
+    ambiguous: bool,
     error: Option<String>,
     modes: Vec<ModeVm>,
 }
 
 #[derive(Serialize)]
-struct OracleVm {
-    text: String,
-    ambiguous: bool,
-}
-
-#[derive(Serialize)]
 struct ModeVm {
+    /// The tab's key, the same in every scene so that a chosen tab carries to the next scene.
+    slug: &'static str,
+    /// The sidebar's mark for the mode.
+    short: &'static str,
     cls: &'static str,
     verdict_label: &'static str,
     label: String,
-    ref_label: String,
-    cand_label: String,
     provisional_fail: bool,
-    stats: String,
-    summary: Option<String>,
-    thresholds: String,
+    /// The verdict's reason where nothing was measured; the problems say why otherwise.
+    reason: Option<String>,
+    /// Where another mode's failure explains this one's.
+    upstream: Option<String>,
+    /// Failing and underpowered gates, worst first.
+    problems: Vec<ProblemVm>,
+    /// The gates that pass, in one line.
+    passing: Option<String>,
     override_reason: Option<String>,
-    flip: Option<FlipVm>,
-    worst_region: String,
-    worst_color: Option<WorstColorVm>,
+    /// Real time's single-frame figures, which gate nothing.
+    single_frame: Vec<InfoVm>,
+    viewer: Option<ViewerVm>,
+    /// What the page's script draws on the image and shows in the inspector, as JSON.
+    data: Option<String>,
+    /// Every gate, worst first.
+    gates: Vec<GateRowVm>,
+    stats: String,
+    oracle: Option<String>,
     mask: Option<MaskVm>,
-    flipbook: Option<FlipbookVm>,
-    regions: Option<RegionsVm>,
-    single_frame: Option<SingleFrameVm>,
-    /// Why real time's single frames couldn't be measured.
-    single_frame_error: Option<String>,
-    strip: Vec<StripImageVm>,
 }
 
 #[derive(Serialize)]
-struct SingleFrameVm {
-    frames: u32,
-    /// The whole image's figures.
-    whole: String,
-    /// Against the earlier run, with a class saying which way it went.
-    change: Option<ChangeVm>,
-    /// Why the earlier run's figures don't compare.
-    not_compared: Option<String>,
-    cols: usize,
-    rows: usize,
-    cells: Vec<TileCellVm>,
-}
-
-#[derive(Serialize)]
-struct ChangeVm {
+struct ProblemVm {
     cls: &'static str,
-    text: String,
-}
-
-#[derive(Serialize)]
-struct FlipVm {
-    p99: String,
-    floor: String,
-    floor_high: String,
-    mean: String,
-}
-
-#[derive(Serialize)]
-struct WorstColorVm {
+    status: &'static str,
     name: String,
-    error: String,
-    noise: String,
+    value: String,
+    detail: String,
+    /// The region it selects on the image, or `flip` for the HDR-FLIP view.
+    target: String,
+}
+
+#[derive(Serialize)]
+struct InfoVm {
+    cls: &'static str,
+    name: String,
+    value: String,
+    detail: Option<String>,
 }
 
 #[derive(Serialize)]
 struct MaskVm {
     hex: String,
-    bits: String,
+    bits: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
-struct FlipbookVm {
-    ref_src: String,
-    orr_src: String,
-    grid: Option<OverlayGridVm>,
+struct ViewerVm {
+    /// The candidate first and the reference second, which space swaps.
+    views: Vec<ViewVm>,
+    /// The image's width / height.
+    aspect: Option<String>,
 }
 
 #[derive(Serialize)]
-struct OverlayGridVm {
-    cols: usize,
-    rows: usize,
-    show_by_default: bool,
-    flagged: Vec<OverlayTileVm>,
-}
-
-#[derive(Serialize)]
-struct OverlayTileVm {
-    cls: &'static str,
-    x: usize,
-    y: usize,
-}
-
-#[derive(Serialize)]
-struct StripImageVm {
+struct ViewVm {
+    label: String,
     src: String,
-    caption: String,
-}
-
-#[derive(Serialize)]
-struct RegionsVm {
-    delta_e_limit: String,
-    region_limit: String,
-    colors: Vec<GateRowVm>,
-    authored: Vec<GateRowVm>,
-    tiles: Option<TilesVm>,
 }
 
 #[derive(Serialize)]
 struct GateRowVm {
     cls: &'static str,
-    coord: Option<String>,
+    kind: &'static str,
     name: String,
     value: String,
     noise: String,
+    limit: String,
     status: &'static str,
 }
 
+/// The JSON behind a mode's overlays and inspector.
 #[derive(Serialize)]
-struct TilesVm {
-    cols: usize,
-    rows: usize,
-    cells: Vec<TileCellVm>,
-    table_heading: &'static str,
-    notable: Vec<GateRowVm>,
+struct ModeDataVm {
+    extent: [u32; 2],
+    /// Every region with a rectangle: tiles, then authored and color regions.
+    regions: Vec<RegionDataVm>,
+    /// The region the inspector opens on where no problem names one.
+    select: Option<String>,
+    single_frame: Option<SingleFrameDataVm>,
 }
 
 #[derive(Serialize)]
-struct TileCellVm {
+struct RegionDataVm {
+    name: String,
+    kind: &'static str,
+    /// `[x0, y0, x1, y1]` in pixels, half-open.
+    rect: [u32; 4],
+    state: &'static str,
+    status: &'static str,
+    value: String,
+    noise: String,
+    limit: String,
+    /// The tile's tint on the heat map: red brighter, blue darker.
+    heat: Option<String>,
+    /// The tile's figure on the heat map.
+    short: String,
+}
+
+#[derive(Serialize)]
+struct SingleFrameDataVm {
+    legend: String,
+    tiles: Vec<SingleTileVm>,
+}
+
+#[derive(Serialize)]
+struct SingleTileVm {
+    name: String,
     cls: &'static str,
-    coord: Option<String>,
-    bg: String,
-    title: String,
-    text: String,
+    tint: String,
+    short: String,
+    detail: String,
 }
 
 #[derive(Serialize)]
@@ -810,75 +808,212 @@ impl PageContext {
 
 impl SceneVm {
     fn from_scene(scene: &SceneReport) -> Self {
-        let modes = [scene.reference.as_ref(), scene.real_time.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(ModeVm::from_mode)
+        let oracle = scene.oracle.as_ref().map(oracle_text);
+        let ambiguous = matches!(
+            scene.oracle,
+            Some(OracleAgreement::MultiOracle {
+                ambiguous: true,
+                ..
+            })
+        );
+        let rects: HashMap<&str, [u32; 4]> = scene
+            .regions
+            .iter()
+            .map(|r| (r.name.as_str(), r.rect))
             .collect();
+        let upstream = scene
+            .reference
+            .as_ref()
+            .filter(|m| matches!(m.verdict, Verdict::Fail(_)))
+            .map(|m| {
+                format!(
+                    "orr reference fails against {} too, and real time is judged against orr \
+                     reference: start with that tab.",
+                    m.reference_label
+                )
+            });
+        let at = Placement {
+            extent: scene.extent,
+            rects: &rects,
+        };
+        let modes: Vec<ModeVm> = [
+            scene
+                .reference
+                .as_ref()
+                .map(|m| ModeVm::from_mode(m, ("reference", "ref"), &at, oracle, None)),
+            scene
+                .real_time
+                .as_ref()
+                .map(|m| ModeVm::from_mode(m, ("real-time", "rt"), &at, None, upstream)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let headline = modes
+            .iter()
+            .filter(|m| m.cls != "pass")
+            .min_by_key(|m| class_rank(m.cls))
+            .and_then(|m| {
+                let what = match m.problems.first() {
+                    Some(p) => format!("{} {}", p.name, p.value),
+                    None => m.reason.clone()?,
+                };
+                Some(format!("{}: {what}", m.short))
+            })
+            .or_else(|| {
+                let error = scene.error.as_deref()?;
+                error
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(str::to_owned)
+            });
+        let (doc_lead, doc_more) = match scene.doc.as_deref() {
+            Some(doc) => {
+                let (lead, more) = doc.split_once('\n').unwrap_or((doc, ""));
+                let more = more.trim();
+                (
+                    Some(lead.trim().to_owned()),
+                    (!more.is_empty()).then(|| more.to_owned()),
+                )
+            }
+            None => (None, None),
+        };
         Self {
             anchor: scene_anchor(&scene.path),
             cls: outcome_class(&scene.outcome),
             label: outcome_label(&scene.outcome),
             name: scene.name.clone(),
-            doc: scene.doc.clone(),
+            headline,
+            doc_lead,
+            doc_more,
             extent: scene.extent.map(|[w, h]| format!("{w}×{h}")),
             cook: scene.cook_seconds.map(|c| format!("{c:.3}s")),
             tags: scene.tags.clone(),
             provisional_fail: scene.has_provisional_fail(),
-            oracle: scene.oracle.as_ref().map(OracleVm::from_oracle),
+            ambiguous,
             error: scene.error.clone(),
             modes,
         }
     }
 }
 
-impl OracleVm {
-    fn from_oracle(oracle: &OracleAgreement) -> Self {
-        match oracle {
-            OracleAgreement::ClosedForm { radiance } => Self {
-                text: format!("closed form (radiance {radiance:.4} cd/m²)"),
-                ambiguous: false,
-            },
-            OracleAgreement::SingleOracle {
-                oracle,
-                provisional,
-                replicas,
-                max_region_noise,
-            } => {
-                let mut parts = vec![oracle.clone()];
-                if *provisional {
-                    parts.push("provisional (single oracle)".into());
-                }
-                if let Some(n) = replicas {
-                    parts.push(format!("{n} replicas"));
-                }
-                if let Some(r) = max_region_noise {
-                    parts.push(format!("max replica region noise ±{:.2}%", r * 100.0));
-                }
-                Self {
-                    text: parts.join(" · "),
-                    ambiguous: false,
-                }
+/// Where a scene's regions are on its image.
+struct Placement<'a> {
+    extent: Option<[u32; 2]>,
+    rects: &'a HashMap<&'a str, [u32; 4]>,
+}
+
+fn oracle_text(oracle: &OracleAgreement) -> String {
+    match oracle {
+        OracleAgreement::ClosedForm { radiance } => {
+            format!("closed form (radiance {radiance:.4} cd/m²)")
+        }
+        OracleAgreement::SingleOracle {
+            oracle,
+            provisional,
+            replicas,
+            max_region_noise,
+        } => {
+            let mut parts = vec![oracle.clone()];
+            if *provisional {
+                parts.push("provisional (single oracle)".into());
             }
-            OracleAgreement::MultiOracle {
-                oracles,
-                flip_p99,
-                max_region_diff,
-                ambiguous,
-            } => Self {
-                text: format!(
-                    "{} · inter-oracle FLIP p99 {flip_p99:.4}, max region diff {:.2}%",
-                    oracles.join(" vs "),
-                    max_region_diff * 100.0
-                ),
-                ambiguous: *ambiguous,
-            },
+            if let Some(n) = replicas {
+                parts.push(format!("{n} replicas"));
+            }
+            if let Some(r) = max_region_noise {
+                parts.push(format!("max replica region noise ±{:.2}%", r * 100.0));
+            }
+            parts.join(" · ")
+        }
+        OracleAgreement::MultiOracle {
+            oracles,
+            flip_p99,
+            max_region_diff,
+            ambiguous,
+        } => format!(
+            "{} · inter-oracle FLIP p99 {flip_p99:.4}, max region diff {:.2}%{}",
+            oracles.join(" vs "),
+            max_region_diff * 100.0,
+            if *ambiguous { " · spec-ambiguous" } else { "" }
+        ),
+    }
+}
+
+/// What kind of region a gate judges, and its threshold.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Tile,
+    Authored,
+    Color,
+}
+
+impl Kind {
+    /// A region gate's kind; color regions are measured apart.
+    fn of(g: &Gate) -> Self {
+        if parse_tile_coord(&g.name).is_some() {
+            Self::Tile
+        } else {
+            Self::Authored
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tile => "tile",
+            Self::Authored => "region",
+            Self::Color => "color",
+        }
+    }
+
+    fn limit(self, t: Thresholds) -> f64 {
+        match self {
+            Self::Color => t.delta_e,
+            Self::Tile | Self::Authored => t.region_tolerance,
+        }
+    }
+
+    fn limit_text(self, t: Thresholds) -> String {
+        match self {
+            Self::Color => format!("ΔE ≤ {:.2}", t.delta_e),
+            Self::Tile | Self::Authored => format!("±{:.1}%", t.region_tolerance * 100.0),
+        }
+    }
+
+    fn value(self, g: &Gate) -> String {
+        match self {
+            Self::Color => format!("ΔE {:.2}", g.error),
+            Self::Tile | Self::Authored => fmt_pct(g.bias, g.error),
+        }
+    }
+
+    fn noise(self, g: &Gate) -> String {
+        match self {
+            Self::Color => format!("±{:.2}", g.noise),
+            Self::Tile | Self::Authored => format!("±{:.2}%", g.noise * 100.0),
         }
     }
 }
 
+/// Every gate with its kind: tiles, then authored regions, then color regions.
+fn kinds(m: &Measured) -> impl Iterator<Item = (Kind, &Gate)> {
+    let regions = m.regions.iter().map(|g| (Kind::of(g), g));
+    let tiles = regions.clone().filter(|(k, _)| *k == Kind::Tile);
+    let authored = regions.filter(|(k, _)| *k == Kind::Authored);
+    let colors = m.colors.iter().map(|g| (Kind::Color, g));
+    tiles.chain(authored).chain(colors)
+}
+
 impl ModeVm {
-    fn from_mode(mode: &ModeReport) -> Self {
+    fn from_mode(
+        mode: &ModeReport,
+        (slug, short): (&'static str, &'static str),
+        at: &Placement,
+        oracle: Option<String>,
+        upstream: Option<String>,
+    ) -> Self {
+        let t = mode.thresholds;
         let mut stats = Vec::new();
         if let Some(ms) = mode.ms_per_frame {
             stats.push(format!("{ms:.2} ms/frame"));
@@ -886,122 +1021,313 @@ impl ModeVm {
         if let Some(settle) = mode.settle_frames {
             stats.push(format!("settle {settle} frames"));
         }
-
-        let thresholds = format!(
-            "FLIP p99 ≤ {:.3} · region ≤ {:.1}% · ΔE ≤ {:.2}",
-            mode.thresholds.flip_p99,
-            mode.thresholds.region_tolerance * 100.0,
-            mode.thresholds.delta_e
-        );
-
-        let flip = mode.measured.as_ref().map(|m| FlipVm {
-            p99: format!("{:.4}", m.flip.error),
-            floor: format!("{:.4}", m.flip.floor),
-            floor_high: format!("{:.4}", m.flip.floor_high),
-            mean: format!("{:.4}", m.flip_mean),
+        let mask = mode.path_mask.map(|m| MaskVm {
+            hex: format!("{m:#018x}"),
+            bits: bit_names(m),
         });
-        let worst_region = mode.measured.as_ref().map_or_else(String::new, |m| {
-            m.regions
-                .iter()
-                .max_by(|a, b| a.error.total_cmp(&b.error))
-                .map_or_else(
-                    || "none".into(),
-                    |g| {
-                        format!(
-                            "{} {} (±{:.2}% noise)",
-                            g.name,
-                            fmt_pct(g.bias, g.error),
-                            g.noise * 100.0
-                        )
-                    },
-                )
-        });
-        let worst_color = mode.measured.as_ref().and_then(|m| {
-            m.colors
-                .iter()
-                .max_by(|a, b| a.error.total_cmp(&b.error))
-                .map(|c| WorstColorVm {
-                    name: c.name.clone(),
-                    error: format!("{:.3}", c.error),
-                    noise: format!("{:.3}", c.noise),
-                })
-        });
-        let mask = mode.path_mask.map(|m| {
-            let names = bit_names(m);
-            MaskVm {
-                hex: format!("{m:#018x}"),
-                bits: if names.is_empty() {
-                    "none".into()
-                } else {
-                    names.join(", ")
-                },
-            }
-        });
-
-        let flipbook = mode.images.as_ref().and_then(|imgs| {
-            let (ref_src, orr_src) = (imgs.reference.as_ref()?, imgs.orr.as_ref()?);
-            let grid = mode
-                .measured
-                .as_ref()
-                .and_then(|m| build_overlay_grid(m, mode.thresholds));
-            Some(FlipbookVm {
-                ref_src: ref_src.clone(),
-                orr_src: orr_src.clone(),
-                grid,
-            })
-        });
-
-        let regions = mode
-            .measured
-            .as_ref()
-            .map(|m| build_regions(m, mode.thresholds));
-        let single_frame = match &mode.single_frame {
-            Some(Ok(now)) => Some(build_single_frame(now, mode.earlier.as_ref())),
-            _ => None,
-        };
-        let single_frame_error = match &mode.single_frame {
-            Some(Err(why)) => Some(why.clone()),
-            _ => None,
-        };
-
-        let strip = mode.images.as_ref().map_or_else(Vec::new, |imgs| {
-            [
-                (mode.reference_label.as_str(), &imgs.reference),
+        let viewer = mode.images.as_ref().and_then(|imgs| {
+            let views: Vec<ViewVm> = [
                 (mode.candidate_label.as_str(), &imgs.orr),
-                ("16× diff", &imgs.diff_16x),
+                (mode.reference_label.as_str(), &imgs.reference),
+                ("16× difference", &imgs.diff_16x),
                 ("HDR-FLIP", &imgs.flip_heatmap),
             ]
             .into_iter()
-            .filter_map(|(caption, src)| {
-                src.as_ref().map(|s| StripImageVm {
+            .filter_map(|(label, src)| {
+                src.as_ref().map(|s| ViewVm {
+                    label: label.to_owned(),
                     src: s.clone(),
-                    caption: caption.to_owned(),
                 })
             })
-            .collect()
+            .collect();
+            (!views.is_empty()).then(|| ViewerVm {
+                views,
+                aspect: at.extent.map(|[w, h]| format!("{w} / {h}")),
+            })
         });
 
+        let (single_frame, single_data) = match &mode.single_frame {
+            Some(Ok(now)) => build_single_frame(now, mode.earlier.as_ref()),
+            Some(Err(why)) => (
+                vec![InfoVm {
+                    cls: "",
+                    name: "Single frame".into(),
+                    value: "not measured".into(),
+                    detail: Some(why.clone()),
+                }],
+                None,
+            ),
+            None => (Vec::new(), None),
+        };
+        let placed = || {
+            mode.measured.iter().flat_map(kinds).filter_map(|(k, g)| {
+                at.rects
+                    .get(g.name.as_str())
+                    .map(|rect| (k, g, *rect, g.state(k.limit(t))))
+            })
+        };
+        let regions: Vec<RegionDataVm> = placed()
+            .map(|(k, g, rect, _)| region_data(k, g, rect, t))
+            .collect();
+        // Where nothing fails, the worst tile, whose overlay shows the whole image.
+        let worst = |tiles_only: bool| {
+            placed()
+                .filter(|(k, ..)| !tiles_only || *k == Kind::Tile)
+                .min_by(|a, b| {
+                    let past = |k: Kind, g: &Gate| sigmas_past(g, k.limit(t));
+                    by_severity((a.3, past(a.0, a.1)), (b.3, past(b.0, b.1)))
+                })
+                .map(|(_, g, ..)| g.name.clone())
+        };
+        let select = worst(true).or_else(|| worst(false));
+        let data = at
+            .extent
+            .filter(|_| !regions.is_empty() || single_data.is_some())
+            .map(|extent| {
+                let data = ModeDataVm {
+                    extent,
+                    regions,
+                    select,
+                    single_frame: single_data,
+                };
+                // Inside a script element, `</` or `<!--` can end or bend it; no `<` is safest.
+                serde_json::to_string(&data)
+                    .expect("report data serializes")
+                    .replace('<', "\\u003c")
+            });
+
+        let (problems, passing, gates) = match &mode.measured {
+            Some(m) => build_gates(m, t),
+            None => (Vec::new(), None, Vec::new()),
+        };
         Self {
+            slug,
+            short,
             cls: verdict_class(&mode.verdict),
             verdict_label: verdict_label(&mode.verdict),
             label: mode.label.clone(),
-            ref_label: mode.reference_label.clone(),
-            cand_label: mode.candidate_label.clone(),
             provisional_fail: mode.provisional && matches!(mode.verdict, Verdict::Fail(_)),
-            stats: stats.join(" · "),
-            summary: summarize_mode_verdict(&mode.verdict, mode.measured.as_ref(), mode.thresholds),
-            thresholds,
+            reason: match &mode.verdict {
+                Verdict::Fail(why) | Verdict::NotAssessed(why) if mode.measured.is_none() => {
+                    Some(why.clone())
+                }
+                _ => None,
+            },
+            upstream: upstream.filter(|_| !matches!(mode.verdict, Verdict::Pass)),
+            problems,
+            passing,
             override_reason: mode.override_reason.clone(),
-            flip,
-            worst_region,
-            worst_color,
-            mask,
-            flipbook,
-            regions,
             single_frame,
-            single_frame_error,
-            strip,
+            viewer,
+            data,
+            gates,
+            stats: stats.join(" · "),
+            oracle,
+            mask,
         }
+    }
+}
+
+fn region_data(k: Kind, g: &Gate, rect: [u32; 4], t: Thresholds) -> RegionDataVm {
+    let st = g.state(k.limit(t));
+    let heat = (k == Kind::Tile).then(|| {
+        let signed = g.bias.unwrap_or(g.error);
+        let alpha = ((g.error / (t.region_tolerance * 4.0)).clamp(0.0, 1.0) * 0.55) as f32;
+        if signed >= 0.0 {
+            format!("rgba(220, 68, 55, {alpha:.2})")
+        } else {
+            format!("rgba(66, 133, 244, {alpha:.2})")
+        }
+    });
+    RegionDataVm {
+        name: g.name.clone(),
+        kind: k.name(),
+        rect,
+        state: gate_state_class(st),
+        status: gate_state_label(st),
+        value: k.value(g),
+        noise: k.noise(g),
+        limit: k.limit_text(t),
+        heat,
+        short: match k {
+            Kind::Color => format!("{:.2}", g.error),
+            Kind::Tile | Kind::Authored => format!("{:+.1}%", g.bias.unwrap_or(g.error) * 100.0),
+        },
+    }
+}
+
+/// How many standard errors `g` lies past `limit`, infinite either way where it measured no noise.
+fn sigmas_past(g: &Gate, limit: f64) -> f64 {
+    let over = g.error - limit;
+    if g.noise > 0.0 {
+        over / g.noise
+    } else if over == 0.0 {
+        0.0
+    } else {
+        f64::INFINITY.copysign(over)
+    }
+}
+
+/// The problems, worst first, the passing gates in a line, and every gate for the full table.
+fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, Vec<GateRowVm>) {
+    let flip_state = m.flip.state(t.flip_p99);
+    let bound = m.flip.bound(t.flip_p99);
+    // HDR-FLIP leads its state.
+    let mut ranked: Vec<(GateState, f64, ProblemVm)> = Vec::new();
+    if flip_state != GateState::Pass {
+        ranked.push((
+            flip_state,
+            f64::INFINITY,
+            ProblemVm {
+                cls: gate_state_class(flip_state),
+                status: gate_state_label(flip_state),
+                name: "HDR-FLIP p99".into(),
+                value: format!("{:.4}", m.flip.error),
+                detail: if flip_state == GateState::Fail {
+                    format!(
+                        "fails past {bound:.4}: limit {:.3} over a noise floor of {:.4}",
+                        t.flip_p99, m.flip.floor
+                    )
+                } else {
+                    format!(
+                        "over the limit {:.3}, but under {bound:.4}, where noise alone can reach",
+                        t.flip_p99
+                    )
+                },
+                target: "flip".into(),
+            },
+        ));
+    }
+    let mut pass_counts: Vec<(Kind, usize, usize)> = Vec::new();
+    let mut rows = vec![(
+        flip_state,
+        f64::INFINITY,
+        GateRowVm {
+            cls: gate_state_class(flip_state),
+            kind: "HDR-FLIP",
+            name: "p99".into(),
+            value: format!("{:.4} (mean {:.4})", m.flip.error, m.flip_mean),
+            noise: format!("floor {:.4}, up to {:.4}", m.flip.floor, m.flip.floor_high),
+            limit: format!("≤ {:.3}", t.flip_p99),
+            status: gate_state_label(flip_state),
+        },
+    )];
+    for (k, g) in kinds(m) {
+        let limit = k.limit(t);
+        let st = g.state(limit);
+        let sigmas = sigmas_past(g, limit);
+        match pass_counts.iter_mut().find(|(kind, ..)| *kind == k) {
+            Some((_, pass, all)) => {
+                *pass += usize::from(st == GateState::Pass);
+                *all += 1;
+            }
+            None => pass_counts.push((k, usize::from(st == GateState::Pass), 1)),
+        }
+        rows.push((
+            st,
+            sigmas,
+            GateRowVm {
+                cls: gate_state_class(st),
+                kind: k.name(),
+                name: g.name.clone(),
+                value: k.value(g),
+                noise: k.noise(g),
+                limit: k.limit_text(t),
+                status: gate_state_label(st),
+            },
+        ));
+        if st == GateState::Pass {
+            continue;
+        }
+        let direction = match (k, g.bias) {
+            (Kind::Color, _) | (_, None) => "",
+            (_, Some(b)) if b >= 0.0 => "brighter; ",
+            _ => "darker; ",
+        };
+        let detail = if st == GateState::Fail && !sigmas.is_finite() {
+            format!(
+                "{direction}past the limit {} with no measured noise",
+                k.limit_text(t)
+            )
+        } else if st == GateState::Fail {
+            format!(
+                "{direction}{sigmas:.1} standard errors past the limit {}",
+                k.limit_text(t)
+            )
+        } else if g.error > limit {
+            format!(
+                "{direction}over the limit {} by less than its noise can explain",
+                k.limit_text(t)
+            )
+        } else {
+            format!(
+                "{direction}too noisy to judge against the limit {}",
+                k.limit_text(t)
+            )
+        };
+        ranked.push((
+            st,
+            sigmas,
+            ProblemVm {
+                cls: gate_state_class(st),
+                status: gate_state_label(st),
+                name: g.name.clone(),
+                value: format!("{} {}", k.value(g), k.noise(g)),
+                detail,
+                target: g.name.clone(),
+            },
+        ));
+    }
+    ranked.sort_by(|a, b| by_severity((a.0, a.1), (b.0, b.1)));
+    rows.sort_by(|a, b| by_severity((a.0, a.1), (b.0, b.1)));
+
+    let mut passing = Vec::new();
+    if flip_state == GateState::Pass {
+        passing.push(format!(
+            "HDR-FLIP p99 {:.4} ≤ {:.3}",
+            m.flip.error, t.flip_p99
+        ));
+    }
+    for (k, pass, all) in pass_counts.into_iter().filter(|(_, pass, _)| *pass > 0) {
+        let noun = match k {
+            Kind::Tile => "tiles",
+            Kind::Authored => "authored regions",
+            Kind::Color => "color regions",
+        };
+        passing.push(if pass == all {
+            format!("all {all} {noun}")
+        } else {
+            format!("{pass} of {all} {noun}")
+        });
+    }
+    (
+        ranked.into_iter().map(|(.., p)| p).collect(),
+        (!passing.is_empty()).then(|| format!("Passing: {}", passing.join(" · "))),
+        rows.into_iter().map(|(.., r)| r).collect(),
+    )
+}
+
+/// Fails first, then underpowered, then passes; within each, the most standard errors past its
+/// limit first.
+fn by_severity(a: (GateState, f64), b: (GateState, f64)) -> std::cmp::Ordering {
+    state_rank(a.0)
+        .cmp(&state_rank(b.0))
+        .then(b.1.total_cmp(&a.1))
+}
+
+fn state_rank(s: GateState) -> u8 {
+    match s {
+        GateState::Fail => 0,
+        GateState::Underpowered => 1,
+        GateState::Pass => 2,
+    }
+}
+
+fn class_rank(cls: &str) -> u8 {
+    match cls {
+        "fail" => 0,
+        "unassessed" => 1,
+        _ => 2,
     }
 }
 
@@ -1043,58 +1369,60 @@ fn moved_figure(now: &Figure, then: &Figure) -> &'static str {
     )
 }
 
-fn build_single_frame(now: &SingleFrame, earlier: Option<&Result<Then, String>>) -> SingleFrameVm {
+/// Real time's single-frame lines, which gate nothing, and each tile's figure for the overlay.
+fn build_single_frame(
+    now: &SingleFrame,
+    earlier: Option<&Result<Then, String>>,
+) -> (Vec<InfoVm>, Option<SingleFrameDataVm>) {
     let w = &now.whole;
-    let whole = format!(
-        "RMS {:.2}% (reference mean's own {:.2}%) · {:.2} ms/frame · efficiency {:.4}",
-        w.rms * 100.0,
-        w.reference_rms * 100.0,
-        now.ms_per_frame,
-        w.efficiency
-    );
+    let mut lines = vec![InfoVm {
+        cls: "",
+        name: "Single frame".into(),
+        value: format!("RMS {:.2}%", w.rms * 100.0),
+        detail: Some(format!(
+            "reference mean's own {:.2}% · {:.2} ms/frame · efficiency {:.4}",
+            w.reference_rms * 100.0,
+            now.ms_per_frame,
+            w.efficiency
+        )),
+    }];
     let then = earlier.and_then(|e| e.as_ref().ok());
-    let change = then.map(|then| {
-        let (t, ms) = (&then.figures.whole, then.figures.ms_per_frame);
-        let time = if then.same_gpu {
-            format!(
-                "{ms:.2} → {:.2} ms/frame ({}) · efficiency {:.4} → {:.4} ({})",
-                now.ms_per_frame,
-                percent_change(now.ms_per_frame, ms),
-                t.efficiency,
-                w.efficiency,
-                percent_change(w.efficiency, t.efficiency)
-            )
-        } else {
-            "frame time from another GPU or driver".into()
-        };
-        ChangeVm {
-            cls: moved_figure(w, t),
-            text: format!(
-                "{}: RMS {:.2}% → {:.2}% ({}) · {time}",
-                then.rev,
-                t.rms * 100.0,
-                w.rms * 100.0,
-                percent_change(w.rms, t.rms),
-            ),
+    match earlier {
+        Some(Ok(then)) => {
+            let (t, ms) = (&then.figures.whole, then.figures.ms_per_frame);
+            let time = if then.same_gpu {
+                format!(
+                    "{ms:.2} → {:.2} ms/frame ({}) · efficiency {:.4} → {:.4} ({})",
+                    now.ms_per_frame,
+                    percent_change(now.ms_per_frame, ms),
+                    t.efficiency,
+                    w.efficiency,
+                    percent_change(w.efficiency, t.efficiency)
+                )
+            } else {
+                "frame time from another GPU or driver".into()
+            };
+            lines.push(InfoVm {
+                cls: moved_figure(w, t),
+                name: format!("Since {}", then.rev),
+                value: format!(
+                    "RMS {:.2}% → {:.2}% ({}, {})",
+                    t.rms * 100.0,
+                    w.rms * 100.0,
+                    percent_change(w.rms, t.rms),
+                    moved_figure(w, t)
+                ),
+                detail: Some(time),
+            });
         }
-    });
-    let coords: Vec<Option<(usize, usize)>> = now
-        .tiles
-        .iter()
-        .map(|t| parse_tile_coord(&t.name))
-        .collect();
-    let cols = coords
-        .iter()
-        .flatten()
-        .map(|c| c.0)
-        .max()
-        .map_or(0, |x| x + 1);
-    let rows = coords
-        .iter()
-        .flatten()
-        .map(|c| c.1)
-        .max()
-        .map_or(0, |y| y + 1);
+        Some(Err(why)) => lines.push(InfoVm {
+            cls: "",
+            name: "Since an earlier run".into(),
+            value: "not compared".into(),
+            detail: Some(why.clone()),
+        }),
+        None => {}
+    }
     let largest = now.tiles.iter().map(|t| t.figure.rms).fold(0.0, f64::max);
     let figures = |f: &Figure| {
         format!(
@@ -1107,233 +1435,61 @@ fn build_single_frame(now: &SingleFrame, earlier: Option<&Result<Then, String>>)
             f.reference_rms * 100.0
         )
     };
-    let mut by_coord: HashMap<(usize, usize), TileCellVm> = now
+    let tiles = now
         .tiles
         .iter()
-        .zip(coords)
         .enumerate()
-        .filter_map(|(i, (tile, at))| Some((i, tile, at?)))
-        .map(|(i, tile, at)| {
+        .map(|(i, tile)| {
             let f = &tile.figure;
-            let coord = Some(format!("{},{}", at.0, at.1));
             // The earlier run measured the same tiles in the same order.
-            let cell = match then.map(|t| &t.figures.tiles[i].figure) {
+            match then.map(|t| &t.figures.tiles[i].figure) {
                 Some(t) => {
                     let cls = moved_figure(f, t);
                     // Halving or doubling the error saturates the color; a change from 0 does.
                     let ratio = if t.rms > 0.0 { f.rms / t.rms } else { 2.0 };
                     // At least a tint, so that a change outside the noise never reads as plain.
-                    let alpha = (ratio.log2().abs().min(1.0) * 0.78).max(0.2) as f32;
-                    let bg = match cls {
-                        "better" => format!("rgba(63, 185, 80, {alpha:.2})"),
-                        "worse" => format!("rgba(220, 68, 55, {alpha:.2})"),
-                        _ => String::new(),
-                    };
-                    TileCellVm {
+                    let alpha = (ratio.log2().abs().min(1.0) * 0.7).max(0.2) as f32;
+                    SingleTileVm {
+                        name: tile.name.clone(),
                         cls,
-                        coord,
-                        bg,
-                        title: format!("{}: now {}; then {}", tile.name, figures(f), figures(t)),
-                        text: percent_change(f.rms, t.rms),
+                        tint: match cls {
+                            "better" => format!("rgba(63, 185, 80, {alpha:.2})"),
+                            "worse" => format!("rgba(220, 68, 55, {alpha:.2})"),
+                            _ => String::new(),
+                        },
+                        short: percent_change(f.rms, t.rms),
+                        detail: format!("now {}; then {} ({cls})", figures(f), figures(t)),
                     }
                 }
                 None => {
                     let alpha = if largest > 0.0 {
-                        (f.rms / largest * 0.78) as f32
+                        (f.rms / largest * 0.7) as f32
                     } else {
                         0.0
                     };
-                    TileCellVm {
+                    SingleTileVm {
+                        name: tile.name.clone(),
                         cls: "",
-                        coord,
-                        bg: format!("rgba(140, 120, 220, {alpha:.2})"),
-                        title: format!("{}: {}", tile.name, figures(f)),
-                        text: format!("{:.1}%", f.rms * 100.0),
+                        tint: format!("rgba(140, 120, 220, {alpha:.2})"),
+                        short: format!("{:.1}%", f.rms * 100.0),
+                        detail: figures(f),
                     }
                 }
-            };
-            (at, cell)
-        })
-        .collect();
-    // Row by row, with a blank where the grid has no tile.
-    let cells = (0..rows)
-        .flat_map(|y| (0..cols).map(move |x| (x, y)))
-        .map(|at| {
-            by_coord.remove(&at).unwrap_or_else(|| TileCellVm {
-                cls: "empty",
-                coord: None,
-                bg: String::new(),
-                title: String::new(),
-                text: "—".into(),
-            })
-        })
-        .collect();
-    SingleFrameVm {
-        frames: now.frames,
-        whole,
-        change,
-        not_compared: earlier.and_then(|e| e.as_ref().err().cloned()),
-        cols,
-        rows,
-        cells,
-    }
-}
-
-fn build_overlay_grid(measured: &Measured, thresholds: Thresholds) -> Option<OverlayGridVm> {
-    let tiles: Vec<((usize, usize), &Gate)> = measured
-        .regions
-        .iter()
-        .filter_map(|g| parse_tile_coord(&g.name).map(|c| (c, g)))
-        .collect();
-    if tiles.is_empty() {
-        return None;
-    }
-    let cols = tiles.iter().map(|((x, _), _)| *x).max().unwrap_or(0) + 1;
-    let rows = tiles.iter().map(|((_, y), _)| *y).max().unwrap_or(0) + 1;
-    let mut flagged = Vec::new();
-    for ((x, y), g) in tiles {
-        let st = g.state(thresholds.region_tolerance);
-        if st == GateState::Pass {
-            continue;
-        }
-        flagged.push(OverlayTileVm {
-            cls: gate_state_class(st),
-            x,
-            y,
-        });
-    }
-    Some(OverlayGridVm {
-        cols,
-        rows,
-        show_by_default: !flagged.is_empty(),
-        flagged,
-    })
-}
-
-fn build_regions(measured: &Measured, thresholds: Thresholds) -> RegionsVm {
-    let mut authored = Vec::new();
-    let mut raw_tiles: Vec<((usize, usize), &Gate)> = Vec::new();
-    for g in &measured.regions {
-        if let Some(coord) = parse_tile_coord(&g.name) {
-            raw_tiles.push((coord, g));
-        } else {
-            let st = g.state(thresholds.region_tolerance);
-            authored.push(GateRowVm {
-                cls: gate_state_class(st),
-                coord: None,
-                name: g.name.clone(),
-                value: fmt_pct(g.bias, g.error),
-                noise: format!("±{:.2}%", g.noise * 100.0),
-                status: gate_state_label(st),
-            });
-        }
-    }
-
-    let colors = measured
-        .colors
-        .iter()
-        .map(|g| {
-            let st = g.state(thresholds.delta_e);
-            GateRowVm {
-                cls: gate_state_class(st),
-                coord: None,
-                name: g.name.clone(),
-                value: format!("{:.3}", g.error),
-                noise: format!("{:.3}", g.noise),
-                status: gate_state_label(st),
             }
         })
         .collect();
-
-    let tiles = if raw_tiles.is_empty() {
-        None
-    } else {
-        let cols = raw_tiles.iter().map(|((x, _), _)| *x).max().unwrap_or(0) + 1;
-        let rows = raw_tiles.iter().map(|((_, y), _)| *y).max().unwrap_or(0) + 1;
-        let by_coord: HashMap<(usize, usize), &Gate> = raw_tiles.iter().copied().collect();
-        let mut cells = Vec::with_capacity(cols * rows);
-        for y in 0..rows {
-            for x in 0..cols {
-                if let Some(g) = by_coord.get(&(x, y)) {
-                    let st = g.state(thresholds.region_tolerance);
-                    let signed = g.bias.unwrap_or(g.error);
-                    let alpha = ((g.error / (thresholds.region_tolerance * 4.0)).clamp(0.0, 1.0)
-                        * 0.78) as f32;
-                    let bg = if signed >= 0.0 {
-                        format!("rgba(220, 68, 55, {alpha:.2})")
-                    } else {
-                        format!("rgba(66, 133, 244, {alpha:.2})")
-                    };
-                    cells.push(TileCellVm {
-                        cls: gate_state_class(st),
-                        coord: Some(format!("{x},{y}")),
-                        bg,
-                        title: format!(
-                            "{}: {:+.2}%, noise ±{:.2}%, limit ±{:.1}% ({})",
-                            g.name,
-                            signed * 100.0,
-                            g.noise * 100.0,
-                            thresholds.region_tolerance * 100.0,
-                            gate_state_label(st)
-                        ),
-                        text: format!("{:+.1}%", signed * 100.0),
-                    });
-                } else {
-                    cells.push(TileCellVm {
-                        cls: "empty",
-                        coord: None,
-                        bg: String::new(),
-                        title: String::new(),
-                        text: "—".into(),
-                    });
-                }
-            }
-        }
-        let mut ranked: Vec<&Gate> = raw_tiles.iter().map(|(_, g)| *g).collect();
-        ranked.sort_by(|a, b| b.error.total_cmp(&a.error));
-        let flagged: Vec<&Gate> = ranked
-            .iter()
-            .copied()
-            .filter(|g| g.state(thresholds.region_tolerance) != GateState::Pass)
-            .collect();
-        let (table_heading, shown) = if flagged.is_empty() {
-            ("Largest tile differences", &ranked[..ranked.len().min(6)])
-        } else {
-            (
-                "Worst failing / underpowered tiles",
-                &flagged[..flagged.len().min(12)],
-            )
-        };
-        let notable = shown
-            .iter()
-            .map(|g| {
-                let st = g.state(thresholds.region_tolerance);
-                GateRowVm {
-                    cls: gate_state_class(st),
-                    coord: parse_tile_coord(&g.name).map(|(x, y)| format!("{x},{y}")),
-                    name: g.name.clone(),
-                    value: fmt_pct(g.bias, g.error),
-                    noise: format!("±{:.2}%", g.noise * 100.0),
-                    status: gate_state_label(st),
-                }
-            })
-            .collect();
-        Some(TilesVm {
-            cols,
-            rows,
-            cells,
-            table_heading,
-            notable,
-        })
+    let legend = match then {
+        Some(then) => format!(
+            "Change in each tile's single-frame RMS error since {}: green lower, red higher, \
+             plain within noise.",
+            then.rev
+        ),
+        None => format!(
+            "Each tile's RMS error of one frame against the reference mean, over {} frames a run.",
+            now.frames
+        ),
     };
-
-    RegionsVm {
-        delta_e_limit: format!("{:.2}", thresholds.delta_e),
-        region_limit: format!("{:.1}%", thresholds.region_tolerance * 100.0),
-        colors,
-        authored,
-        tiles,
-    }
+    (lines, Some(SingleFrameDataVm { legend, tiles }))
 }
 
 impl ShotVm {
@@ -1695,150 +1851,4 @@ fn parse_tile_coord(name: &str) -> Option<(usize, usize)> {
     let rest = name.strip_prefix("tile ")?;
     let (x, y) = rest.split_once(',')?;
     Some((x.parse().ok()?, y.parse().ok()?))
-}
-
-/// One-line summary of what failed or was underpowered, instead of dumping every tile into a
-/// wall of text. Falls back to the verdict's raw reason when no structured measurement exists.
-fn summarize_mode_verdict(
-    verdict: &Verdict,
-    measured: Option<&Measured>,
-    thresholds: Thresholds,
-) -> Option<String> {
-    let raw = match verdict {
-        Verdict::Pass => return None,
-        Verdict::Fail(why) | Verdict::NotAssessed(why) => why,
-    };
-    let Some(m) = measured else {
-        return Some(raw.clone());
-    };
-
-    let mut failed_parts = Vec::new();
-    let mut noisy_parts = Vec::new();
-
-    match m.flip.state(thresholds.flip_p99) {
-        GateState::Fail => failed_parts.push(format!(
-            "HDR-FLIP p99 {:.4} (limit {}, fails past {:.4} at noise floor {:.4})",
-            m.flip.error,
-            thresholds.flip_p99,
-            m.flip.bound(thresholds.flip_p99),
-            m.flip.floor
-        )),
-        GateState::Underpowered => noisy_parts.push(format!(
-            "HDR-FLIP p99 {:.4} over limit {} but within {:.4} (noise floor {:.4})",
-            m.flip.error,
-            thresholds.flip_p99,
-            m.flip.bound(thresholds.flip_p99),
-            m.flip.floor
-        )),
-        GateState::Pass => {}
-    }
-
-    let mut fail_colors = Vec::new();
-    let mut noisy_colors = 0usize;
-    for g in &m.colors {
-        match g.state(thresholds.delta_e) {
-            GateState::Fail => fail_colors.push(format!("{} (ΔE {:.2})", g.name, g.error)),
-            GateState::Underpowered => noisy_colors += 1,
-            GateState::Pass => {}
-        }
-    }
-    if !fail_colors.is_empty() {
-        let shown = fail_colors[..fail_colors.len().min(3)].join(", ");
-        if fail_colors.len() > 3 {
-            failed_parts.push(format!(
-                "{} color patches ({shown}, +{} more)",
-                fail_colors.len(),
-                fail_colors.len() - 3
-            ));
-        } else {
-            failed_parts.push(format!("color {shown}"));
-        }
-    }
-    if noisy_colors > 0 {
-        noisy_parts.push(format!(
-            "{noisy_colors} color {}",
-            if noisy_colors == 1 {
-                "patch"
-            } else {
-                "patches"
-            }
-        ));
-    }
-
-    let mut fail_authored = Vec::new();
-    let mut noisy_authored = 0usize;
-    let mut total_tiles = 0usize;
-    let mut fail_tiles = 0usize;
-    let mut noisy_tiles = 0usize;
-    let mut worst_fail_tile: Option<&Gate> = None;
-    for g in &m.regions {
-        let st = g.state(thresholds.region_tolerance);
-        if parse_tile_coord(&g.name).is_some() {
-            total_tiles += 1;
-            match st {
-                GateState::Fail => {
-                    fail_tiles += 1;
-                    if worst_fail_tile.is_none_or(|w| g.error > w.error) {
-                        worst_fail_tile = Some(g);
-                    }
-                }
-                GateState::Underpowered => noisy_tiles += 1,
-                GateState::Pass => {}
-            }
-        } else {
-            match st {
-                GateState::Fail => {
-                    fail_authored.push(format!("{} ({})", g.name, fmt_pct(g.bias, g.error)));
-                }
-                GateState::Underpowered => noisy_authored += 1,
-                GateState::Pass => {}
-            }
-        }
-    }
-    if !fail_authored.is_empty() {
-        failed_parts.push(fail_authored.join(", "));
-    }
-    if noisy_authored > 0 {
-        noisy_parts.push(format!(
-            "{noisy_authored} authored {}",
-            if noisy_authored == 1 {
-                "region"
-            } else {
-                "regions"
-            }
-        ));
-    }
-    if fail_tiles > 0 {
-        let worst = worst_fail_tile.map_or_else(String::new, |w| {
-            format!(
-                "; worst {}: {} vs ±{:.1}% limit",
-                w.name,
-                fmt_pct(w.bias, w.error),
-                thresholds.region_tolerance * 100.0
-            )
-        });
-        failed_parts.push(format!(
-            "{fail_tiles}/{total_tiles} {} failed{worst}",
-            if fail_tiles == 1 { "tile" } else { "tiles" }
-        ));
-    }
-    if noisy_tiles > 0 {
-        noisy_parts.push(format!(
-            "{noisy_tiles} {}",
-            if noisy_tiles == 1 { "tile" } else { "tiles" }
-        ));
-    }
-
-    let mut chunks = Vec::new();
-    if !failed_parts.is_empty() {
-        chunks.push(format!("Failed: {}", failed_parts.join(" · ")));
-    }
-    if !noisy_parts.is_empty() {
-        chunks.push(format!("Underpowered: {}", noisy_parts.join(", ")));
-    }
-    if chunks.is_empty() {
-        Some(raw.clone())
-    } else {
-        Some(chunks.join(" — "))
-    }
 }
