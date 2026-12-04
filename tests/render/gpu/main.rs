@@ -133,6 +133,7 @@ fn main() -> ExitCode {
             cook_seconds: None,
             reference: None,
             real_time: None,
+            regions: Vec::new(),
             error: Some(b.error.clone()),
         });
     }
@@ -482,6 +483,7 @@ fn bare_scene_report(scene: &Scene, outcome: Outcome, error: Option<String>) -> 
         cook_seconds: None,
         reference: None,
         real_time: None,
+        regions: Vec::new(),
         error,
     }
 }
@@ -1065,6 +1067,7 @@ fn judge_scene(
             single_frame,
             earlier: None,
         }),
+        regions,
         error,
     };
     (outcome, scene_report)

@@ -597,9 +597,9 @@ fn cielab_reads_known_colors() -> Outcome {
     Outcome::Ok
 }
 
-/// Verifies card ordering (failures, not assessed, passes), provisional-reference tagging,
-/// flip-book and image strip, predicted mask decoding, shot cards, coverage list, and HTML
-/// escaping.
+/// Verifies scene ordering (failures, not assessed, passes), provisional-reference tagging, image
+/// views, problems and the overlays' data, predicted mask decoding, shots, the coverage list, and
+/// HTML escaping.
 fn report_renders_cards_shots_and_coverage() -> Outcome {
     let mask_cornell = u64::from(path_may::MAY_CACHE) | u64::from(path_may::MAY_LOCAL);
     let mask_dome = (u64::from(path_may2::MAY2_DOMES)) << 32;
@@ -659,6 +659,10 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        regions: vec![
+            region("tile 0,0", [0, 0, 32, 32]),
+            region("dark_skin", [8, 8, 24, 24]),
+        ],
         error: None,
     };
 
@@ -695,6 +699,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        regions: Vec::new(),
         error: None,
     };
 
@@ -775,6 +780,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 same_gpu: true,
             })),
         }),
+        regions: Region::all(&BTreeMap::new(), [256, 256]),
         error: None,
     };
 
@@ -818,6 +824,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             earlier: None,
         }),
         real_time: None,
+        regions: vec![region("Film", [0, 0, 64, 64])],
         error: None,
     };
 
@@ -954,23 +961,23 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             return Err("provisional failure S07 is missing 'check the reference first'".into());
         }
 
-        // 3. Flip-book, explicit labels, tile overlay, concise summary and 4-up images on S07.
+        // 3. Image views with explicit labels, the problems, and the overlays' data on S07.
         for needle in [
             "S07: Cornell Box with published geometry and ceiling light.",
-            "class=\"flipbook\"",
-            "class=\"fb-overlay\"",
-            "data-tile=\"1,5\"",
+            "class=\"viewer\"",
+            "class=\"overlay\"",
+            "data-target=\"tile 1,5\"",
             ">orr reference</button>",
             ">Karma</button>",
-            "2&#x2f;2 tiles failed; worst tile 1,5: -3.75%",
+            "-3.75% ±0.20%",
             "reference-reference.png",
             "reference-orr.png",
             "reference-diff16x.png",
             "reference-flip.png",
             "MAY_CACHE",
             "MAY_LOCAL",
-            "class=\"tile worse\" data-tile=\"1,5\"",
-            "class=\"tile same\" data-tile=\"0,0\"",
+            "\"name\":\"tile 1,5\",\"cls\":\"worse\"",
+            "\"name\":\"tile 0,0\",\"cls\":\"same\"",
         ] {
             if !s07_card.contains(needle) {
                 return Err(format!("S07 card is missing {needle:?}"));
@@ -985,7 +992,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             return Err("escaped error reason is missing from report HTML".into());
         }
 
-        // 5. Shot cards ordered fail (D02) before pass (D09), with SVG and ratios.
+        // 5. Shots ordered fail (D02) before pass (D09), with SVG and ratios.
         let pos_d02 = find("id=\"shot-D02\"")?;
         let pos_d09 = find("id=\"shot-D09\"")?;
         if pos_d02 >= pos_d09 {
@@ -1025,6 +1032,16 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     match check() {
         Ok(()) => Outcome::Ok,
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// A region named `name` over `rect`, for a report to draw.
+fn region(name: &str, rect: [u32; 4]) -> Region {
+    Region {
+        name: name.into(),
+        rect,
+        expect: None,
+        white: None,
     }
 }
 
