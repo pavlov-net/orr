@@ -218,6 +218,9 @@ fn recompile(
         asserts: manifest.asserts,
         debug: manifest.debug,
         separate_debug: false,
+        fp_precise: options
+            .windows(2)
+            .any(|w| w[0] == "-fp-mode" && w[1] == "precise"),
         roots,
     };
     let unit = Unit {

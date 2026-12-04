@@ -1,7 +1,8 @@
 //! The OpenPBR spec's BSDF, built on adobe's reference: adobe's with these departures from the
 //! spec changed.
 //!
-//! - **A thin film over a diffuse base** is layered as the spec says ([`FilmLayered`]).
+//! - **A thin film** is averaged over the spectrum, as the spec recommends for RGB renderers, and
+//!   layered over a diffuse base as the spec says ([`FilmLayered`]).
 //! - **A rough coat widens the base's specular lobe** by the spec's coat "Roughening" formula,
 //!   r'_B = lerp(r_B, min(1, r_B^4 + 2 r_C^4)^(1/4), coat_weight), from either side. adobe scales
 //!   the r_C^4 term by 1 - 1/eta of the coat over the medium instead (`openpbr_bsdf.h`), so at
@@ -35,8 +36,7 @@ const METAL_WALKS: usize = 1 << 18;
 /// (`OpenPBR_MinAlphaWithVisibleEnergyLoss`).
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
-/// adobe's reference with the spec's coat roughening, film layering and metal multiple
-/// scattering.
+/// adobe's reference with the spec's coat roughening, thin film and metal multiple scattering.
 pub struct Spec {
     inner: FilmLayered,
     /// `inner` without the metal's multiple-scattering lobe, where `metal` is set.

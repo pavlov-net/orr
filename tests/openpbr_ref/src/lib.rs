@@ -328,6 +328,20 @@ impl Reference {
             );
         }
     }
+
+    /// [`Bsdf::prepare`] with channel c at wavelength `nm[c]` instead of adobe's
+    /// `OpenPBR_BaseRgbWavelengths_nm`: what a thin film reflects there.
+    pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: V3) {
+        // SAFETY: as in `prepare`; `nm` holds 3 floats.
+        unsafe {
+            ffi::ref_openpbr_prepare_at(
+                inputs,
+                view.as_ptr(),
+                nm.as_ptr(),
+                self.prepared.as_mut_ptr().cast(),
+            );
+        }
+    }
 }
 
 openpbr_bsdf!(
@@ -398,6 +412,15 @@ mod ffi {
                 )*
             }
         };
+    }
+
+    unsafe extern "C" {
+        pub(crate) fn ref_openpbr_prepare_at(
+            inputs: *const Inputs,
+            view: *const f32,
+            nm: *const f32,
+            out: *mut c_void,
+        );
     }
 
     entry_points!(

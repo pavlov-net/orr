@@ -105,8 +105,8 @@ leaves that API out.
 
 `crates/orr_output/src/gt7.slang` and `crates/orr_output/src/gt7.rs` port Polyphony Digital's GT7
 tone mapping sample, `gt7_tone_mapping.cpp` from the supplemental material of
-<https://blog.selfshadow.com/publications/s2025-shading-course/>, which `tools/fetch-slang.sh`
-pins.
+<https://blog.selfshadow.com/publications/s2025-shading-course/>. The tests check them against the
+sample, committed unchanged as `tests/output/math/cpp/gt7_tone_mapping.cpp`.
 
 > MIT License
 >

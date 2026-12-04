@@ -5,7 +5,9 @@ use std::f64::consts::PI;
 use std::time::Duration;
 
 use bytemuck::Zeroable;
-use lighting_suite::shaders::{emit, hotspot_bake, local_probe, nee_probe, tile_probe};
+use lighting_suite::shaders::{
+    emit, hotspot_bake, local_gain_probe, local_probe, nee_probe, tile_probe,
+};
 use lighting_suite::{
     TestScene, add_light_at, assert_clean, compute_barrier, copy_back, finish, kernels,
     linear_clamp, pipeline, read, readback, render, texture, upload,
@@ -770,13 +772,15 @@ fn lit_through_a_texture(
 }
 
 /// Next-event candidates of a receiver whose tile reads `local`, binned, over `frames` frames
-/// of the scene pass.
+/// of the scene pass: `nee_candidate`'s, or with `drawn` those of a first vertex that takes the
+/// sampler's points drawn for the frame.
 fn local_candidates(
     scene: &TestScene,
     lighting: &mut SceneLighting,
     local: &LocalLights,
     bins: &Bins,
     frames: u32,
+    drawn: bool,
 ) -> Binned {
     let Bins {
         receiver,
@@ -794,9 +798,17 @@ fn local_candidates(
     let local = upload(std::slice::from_ref(local), "forced local sampler");
     let omc = 2.0 * (0.5 * half_angle).sin().powi(2);
     let probe = [
-        pipeline(&local_probe::MODULE, "candidates"),
+        pipeline(
+            &local_probe::MODULE,
+            if drawn {
+                "drawn_candidates"
+            } else {
+                "candidates"
+            },
+        ),
         pipeline(&local_probe::MODULE, "integrate"),
     ];
+    let draw = pipeline(&local_probe::MODULE, "draw");
     for f in 0..frames {
         let frame = 1000 + u64::from(f);
         let root = upload(
@@ -827,6 +839,10 @@ fn local_candidates(
             )
             .unwrap();
         compute_barrier(&mut list);
+        if drawn {
+            list.dispatch(&draw, root.gpu(), [1, 1, 1]);
+            compute_barrier(&mut list);
+        }
         list.dispatch(&probe[0], root.gpu(), [SAMPLES / 64, 1, 1]);
         if f == 0 {
             list.dispatch(&probe[1], root.gpu(), [bins, 1, 1]);
@@ -871,6 +887,8 @@ fn forced_local(
     local.count = slots.len() as u32;
     local.share = share;
     local.receiver = [0.0, 0.0, 0.0, -1.0];
+    // No slot holds the environment.
+    local.fill_lookup(u32::MAX);
     local
 }
 
@@ -925,14 +943,110 @@ fn local_sampler_candidates_match_the_hit_side_density() {
     ];
     let bins = Bins::around_y(70f64.to_radians(), 8, 16);
     let alone = forced_local(&slots, quads.count, lights, 1.0);
-    local_candidates(&scene, &mut lighting, &alone, &bins, 4).assert_match_density("local sampler");
+    local_candidates(&scene, &mut lighting, &alone, &bins, 4, false)
+        .assert_match_density("local sampler");
     let mixed = forced_local(&slots, quads.count, lights, 0.5);
-    let m = local_candidates(&scene, &mut lighting, &mixed, &bins, 1);
-    assert_eq!(m.empty, 0, "mixed: empty candidates");
-    assert!(
-        f64::from(m.mismatches) <= 1e-4 * f64::from(SAMPLES),
-        "mixed: {} candidates off the hit side's density",
-        m.mismatches
+    // A first vertex takes the sampler's points drawn for the frame, 32 of them, so its
+    // candidates follow the density only over many frames: each is checked alone.
+    for (what, local, drawn, frames) in [
+        ("mixed", &mixed, false, 1),
+        ("drawn alone", &alone, true, 8),
+        ("drawn mixed", &mixed, true, 8),
+    ] {
+        let m = local_candidates(&scene, &mut lighting, local, &bins, frames, drawn);
+        let candidates = f64::from(SAMPLES) * f64::from(frames);
+        assert_eq!(m.empty, 0, "{what}: empty candidates");
+        assert!(
+            f64::from(m.mismatches) <= 1e-4 * candidates,
+            "{what}: {} candidates off the hit side's density",
+            m.mismatches
+        );
+    }
+    assert_clean();
+}
+
+/// A local sampler's lookup table gives every slot's gain bit for bit as a scan of its slots
+/// does, at the positions its callers pass: for a light, the environment and an emissive entry
+/// in one slot, inside the slot, which covers the whole light; for an entry split into slots
+/// with a gap between them, ids whose probes collide and wrap past the table's last entry, ids
+/// it does not hold and NO_LIGHT, anywhere, 0 where no slot holds the position.
+#[test]
+fn a_local_samplers_lookup_table_finds_each_slots_gain() {
+    // Ids that start their probe at the table's last entry, so that the second and third wrap.
+    let wrapping: Vec<u32> = (0..100_000u32)
+        .filter(|id| id.wrapping_mul(0x9E37_79B1) >> 26 == 63)
+        .take(5)
+        .collect();
+    let (light, environment, whole, split) = (1, 7, 20, 30);
+    let mut slots = vec![
+        (light, 0, 1, 0.1),
+        (environment, 0, 1, 0.15),
+        (whole, 0, 8, 0.2),
+        (split, 0, 3, 0.1),
+        (split, 4, 2, 0.05),
+        (split, 6, 2, 0.1),
+    ];
+    slots.extend(wrapping[..3].iter().map(|&id| (id, 0, 8, 0.1)));
+    slots.sort_by_key(|&(id, first, ..)| (id, first));
+    let mut local = forced_local(&slots, 8, 16, 0.5);
+    local.fill_lookup(environment);
+    let held = local.lights[..slots.len()]
+        .iter()
+        .find(|l| l.id == environment)
+        .map(|l| l.gain);
+    assert_eq!(Some(local.environment_gain), held, "the environment's gain");
+    // Each held id and its neighbors, two absent ids that probe from the last entry, and
+    // NO_LIGHT, at positions inside, between and past the slots; a light that one slot holds
+    // only inside it.
+    let mut ids: Vec<u32> = slots
+        .iter()
+        .flat_map(|&(id, ..)| [id.saturating_sub(1), id, id + 1])
+        .chain(wrapping[3..].iter().copied())
+        .chain([0, u32::MAX])
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let queries: Vec<[u32; 2]> = ids
+        .iter()
+        .flat_map(|&id| {
+            let held: Vec<_> = slots.iter().filter(|s| s.0 == id).collect();
+            let one = match held[..] {
+                [&(_, first, count, _)] => Some((first, count)),
+                _ => None,
+            };
+            [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 100]
+                .into_iter()
+                .filter(move |&p| one.is_none_or(|(first, count)| p.wrapping_sub(first) < count))
+                .map(move |p| [id, p])
+        })
+        .collect();
+    let local = upload(std::slice::from_ref(&local), "local sampler");
+    let queried = upload(&queries, "lookup queries");
+    let mut mismatches = readback::<u32>(1, "mismatches");
+    mismatches.as_mut_slice().unwrap()[0] = 0;
+    let root = upload(
+        &[local_gain_probe::Root {
+            local: local.gpu(),
+            queries: queried.gpu(),
+            mismatches: mismatches.gpu(),
+            count: queries.len() as u32,
+            _pad0: 0,
+        }],
+        "gain probe root",
+    );
+    let probe = pipeline(&local_gain_probe::MODULE, "gains");
+    let mut list = render().command_list().unwrap();
+    list.dispatch(
+        &probe,
+        root.gpu(),
+        [(queries.len() as u32).div_ceil(64), 1, 1],
+    );
+    finish(list);
+    assert_eq!(
+        mismatches.as_slice().unwrap()[0],
+        0,
+        "queries whose gain differs from the scan's, of {}",
+        queries.len()
     );
     assert_clean();
 }

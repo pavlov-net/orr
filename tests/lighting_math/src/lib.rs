@@ -474,6 +474,35 @@ pub fn dispersed_ior(ior: f32, scale: f32, abbe: f32, nm: f32) -> f32 {
     unsafe { ffi::lighting_dispersed_ior(ior, scale, abbe, nm) }
 }
 
+/// `film_reflectance`: the reflectance of a film of IOR `eta_film` and `thickness_nm` lit at
+/// cosine `cos_i` from a medium of IOR `eta_exterior`, over a dielectric of IOR `eta_base` and over
+/// a metal of reflectance `f0` and F82 tint `f82`, integrated over each channel's color matching
+/// function.
+pub fn film_reflectance(
+    cos_i: f32,
+    eta_exterior: f32,
+    eta_film: f32,
+    eta_base: f32,
+    [f0, f82]: [V3; 2],
+    thickness_nm: f32,
+) -> [V3; 2] {
+    let colors = [f0, f82];
+    let mut out = [[0.0f32; 3]; 2];
+    // SAFETY: `colors` holds 6 floats and `out` 6, as the entry point reads and writes.
+    unsafe {
+        ffi::lighting_film_reflectance(
+            cos_i,
+            eta_exterior,
+            eta_film,
+            eta_base,
+            colors.as_ptr().cast(),
+            thickness_nm,
+            out.as_mut_ptr().cast(),
+        );
+    }
+    out
+}
+
 /// `spectral_transfer` of the wavelengths `sample_wavelengths` draws from `u`, each
 /// wavelength's estimate scaled by `weight`; rows of the matrix.
 pub fn spectral_transfer(u: f32, weight: [f32; 4]) -> [V3; 3] {
@@ -550,6 +579,15 @@ mod ffi {
             pdf: *mut f32,
         );
         pub(crate) fn lighting_spectral_transfer(u: f32, weight: *const f32, out: *mut f32);
+        pub(crate) fn lighting_film_reflectance(
+            cos_i: f32,
+            eta_exterior: f32,
+            eta_film: f32,
+            eta_base: f32,
+            colors: *const f32,
+            thickness_nm: f32,
+            out: *mut f32,
+        );
         pub(crate) fn lighting_bsdf_albedo(p: *const c_void, out: *mut f32);
         pub(crate) fn lighting_bsdf_emission(p: *const c_void, out: *mut f32);
         pub(crate) fn lighting_bsdf_fit_coefficients() -> u32;

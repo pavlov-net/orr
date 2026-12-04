@@ -4,8 +4,6 @@
 #                    Apple silicon macOS), checked against its sha256
 #   openpbr-bsdf/    adobe/openpbr-bsdf at a pinned commit of its main branch
 #   glm/             g-truc/glm at glm_tag's commit
-#   display/gt7/     Polyphony Digital's GT7 tone-mapping sample (MIT), checked against its
-#                    sha256
 #   libdeflate-gdeflate/
 #                    NVIDIA/libdeflate's gdeflate branch at a pinned commit (MIT and
 #                    Apache-2.0): the GDeflate codec of orr_cook's `gdeflate` feature
@@ -65,7 +63,7 @@
 set -euo pipefail
 
 # renovate: datasource=github-releases depName=shader-slang/slang
-slang_version=2026.23
+slang_version=2026.23.1
 # renovate: datasource=git-refs depName=adobe/openpbr-bsdf packageName=https://github.com/adobe/openpbr-bsdf branch=main
 openpbr_commit=c91aad1d1ce1693e803f039d7c92c2965c4eb013
 # renovate: datasource=github-releases depName=g-truc/glm
@@ -89,7 +87,6 @@ ntc_windows_zip=RTXNTC_windows_x64_v0.10.1b.zip
 ntc_windows_sum=ce87104df62184fd035b4b56fe6ffea870faf82da86295ec5ee6b1909aed9eed
 sky_commit=34f14e745cff948f4ca3157d1b62a445ffa7286f
 d65_sum=e76f210bffff3d552ef7113025da5f325d5dfec200dd4b878b1a2f3a507032cb
-gt7_sum=94df7e7e310b9423ebb5aaaa29416f376ebbae66e0948fb259f8688314b29822
 prague_commit=2385c912e9051c1258013ff8c3ce2e19e10fb917
 prague_ground_id=1IflyFZTJxC_N298yXq_2GK4ycIsVJZk6
 prague_ground_sum=76bd619dc6dfcbc900c2996436dd6cf68197c03e3982fe5580f2b109ce1c71c2
@@ -106,26 +103,26 @@ case "$(uname -s)" in
     case "${SLANG_ASSET:-default}" in
       default)
         asset=slang-$slang_version-linux-x86_64.tar.gz
-        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
-        sum=04b9bb43ec35431dac1d2edf3579885cdc2275be10b5d4e5f9581274f9243331 ;;
+        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+        sum=2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea ;;
       glibc-2.28)
         asset=slang-$slang_version-linux-x86_64-glibc-2.28.tar.gz
-        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
-        sum=4ae4dd4a045ed65e8cff7ab81dc9d1eee60674e927627b360276f21b155c8a81 ;;
+        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+        sum=1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42 ;;
       *) echo "unknown SLANG_ASSET '$SLANG_ASSET' (default or glibc-2.28)" >&2; exit 1 ;;
     esac ;;
   Darwin)
     case "$(uname -m)" in
       arm64)
         asset=slang-$slang_version-macos-aarch64.tar.gz
-        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
-        sum=74cf600026e89e714540d07e200d59c9496be773b95fc39fe2495e8684216d88 ;;
+        # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+        sum=34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6 ;;
       *) echo "unsupported macOS architecture $(uname -m) (Apple silicon only)" >&2; exit 1 ;;
     esac ;;
   MINGW*|MSYS*|CYGWIN*)
     asset=slang-$slang_version-windows-x86_64.zip
-    # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23
-    sum=9fce5e31cc458a6e5752843c7b32f2f3c523efffdc65fad2031208fc0495c8b2 ;;
+    # renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+    sum=88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43 ;;
   *) echo "unsupported host $(uname -s)" >&2; exit 1 ;;
 esac
 
@@ -180,17 +177,6 @@ fetch_commit https://github.com/g-truc/glm "$glm_commit" "$tools/glm"
 fetch_commit https://github.com/NVIDIA/libdeflate "$gdeflate_commit" "$tools/libdeflate-gdeflate"
 fetch_commit https://github.com/PixarAnimationStudios/OpenSubdiv "$opensubdiv_commit" \
   "$tools/OpenSubdiv-$opensubdiv_tag"
-
-gt7="$tools/display/gt7/gt7_tone_mapping.cpp"
-if echo "$gt7_sum  $gt7" | sha256sum -c --quiet - 2>/dev/null; then
-  echo "gt7 sample already in $gt7"
-else
-  mkdir -p "$(dirname "$gt7")"
-  curl -fsSL --retry 3 -o "$gt7.part" https://blog.selfshadow.com/publications/s2025-shading-course/pdi/supplemental/gt7_tone_mapping.cpp
-  echo "$gt7_sum  $gt7.part" | sha256sum -c --quiet -
-  mv "$gt7.part" "$gt7"
-  echo "gt7 sample in $gt7"
-fi
 
 if [ "${ORR_FETCH_DLSS:-0}" = 1 ]; then
   fetch_commit https://github.com/NVIDIA/DLSS "$dlss_commit" "$tools/DLSS" \

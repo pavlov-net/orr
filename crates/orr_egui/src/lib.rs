@@ -42,6 +42,7 @@ const BLOCK_BYTES: u64 = 1 << 20;
 pub struct Painter {
     device: Device,
     pipeline: VertexPipeline,
+    clear: VertexPipeline,
     slots: Vec<FrameSlot>,
     /// The frame of the latest call.
     frame: Option<u64>,
@@ -87,9 +88,18 @@ impl Painter {
             },
             "egui",
         )?;
+        let clear = gpu.create_vertex_pipeline(
+            &VertexPipelineDesc {
+                pixel: Some(stage("clear_pixel")?),
+                colors: &[ColorTarget::new(Format::Rgba8Unorm)],
+                ..VertexPipelineDesc::new(stage("clear_vertex")?)
+            },
+            "egui clear",
+        )?;
         Ok(Self {
             device: gpu.clone(),
             pipeline,
+            clear,
             slots: (0..frames_in_flight.max(1))
                 .map(|_| FrameSlot::default())
                 .collect(),
@@ -122,7 +132,7 @@ impl Painter {
             };
             for d in &deltas {
                 let ImageData::Color(image) = &d.image;
-                let [w, h] = image.size.map(|s| s as u32);
+                let [w, h] = image.resolution().map(|s| s as u32);
                 if d.pos.is_none() {
                     let desc = TextureDesc::d2(Format::Rgba8Unorm, w, h, TextureUsage::SAMPLED);
                     let texture = self.device.create_texture(
@@ -146,7 +156,7 @@ impl Painter {
                 if !self.textures.contains_key(&id) {
                     continue;
                 }
-                let src = self.put(frame_id, bytemuck::cast_slice(&image.pixels), 16)?;
+                let src = self.put(frame_id, bytemuck::cast_slice(image.pixels()), 16)?;
                 let texture = &self.textures[&id].texture;
                 let [x, y] = d.pos.unwrap_or([0, 0]).map(|p| p as u32);
                 let region = TextureRegion {
@@ -180,14 +190,23 @@ impl Painter {
         let pixel = |v: f32, max: u32| (v * pixels_per_point).round().clamp(0.0, max as f32) as u32;
         let mut draws = Vec::new();
         for p in primitives {
-            let Primitive::Mesh(mesh) = &p.primitive else {
-                continue;
+            let (mesh, clip) = match &p.primitive {
+                Primitive::Mesh(mesh) => (Some(mesh), p.clip_rect),
+                Primitive::Clear(rect) => (None, p.clip_rect.intersect(*rect)),
+                Primitive::Callback(_) => continue,
             };
-            let clip = p.clip_rect;
             let (x0, y0) = (pixel(clip.min.x, width), pixel(clip.min.y, height));
             let (x1, y1) = (pixel(clip.max.x, width), pixel(clip.max.y, height));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let (offset, extent) = ([x0, y0], [x1 - x0, y1 - y0]);
+            let Some(mesh) = mesh else {
+                draws.push((offset, extent, None, 3));
+                continue;
+            };
             let (triangles, _) = mesh.indices.as_chunks::<3>();
-            if x1 <= x0 || y1 <= y0 || triangles.is_empty() {
+            if triangles.is_empty() {
                 continue;
             }
             let (texture, sampler, linear) = match mesh.texture_id {
@@ -213,12 +232,7 @@ impl Painter {
                     _pad2: 0,
                 };
                 let root = self.put(frame_id, bytemuck::bytes_of(&root), ROOT_ALIGN)?;
-                draws.push((
-                    [x0, y0],
-                    [x1 - x0, y1 - y0],
-                    root,
-                    (3 * triangles.len()) as u32,
-                ));
+                draws.push((offset, extent, Some(root), (3 * triangles.len()) as u32));
             }
         }
         cmd.begin_rendering(&Rendering {
@@ -232,7 +246,10 @@ impl Painter {
         });
         for (offset, extent, root, vertices) in draws {
             cmd.set_scissor(offset, extent);
-            cmd.draw(&self.pipeline, root.cast::<Root>(), vertices, 1);
+            match root {
+                Some(root) => cmd.draw(&self.pipeline, root.cast::<Root>(), vertices, 1),
+                None => cmd.draw(&self.clear, GpuPtr::<Root>::NULL, vertices, 1),
+            }
         }
         cmd.end_rendering();
         Ok(())

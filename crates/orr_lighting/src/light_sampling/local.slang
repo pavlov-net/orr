@@ -96,6 +96,8 @@ groupshared float3 normal_sums[LOCAL_TILE * LOCAL_TILE];
 // A sampler's slots in order and each one's probability, which `finished_slot` reads.
 groupshared LocalLight slots[LOCAL_LIGHTS];
 groupshared float slot_p[LOCAL_LIGHTS];
+// The lookup table `write_lookup` builds.
+groupshared uint2 lookup_table[LOCAL_LOOKUP];
 
 // The feedback id that `pixel`'s surface found in the last frame, or NO_LIGHT; false for
 // sky pixels.
@@ -225,6 +227,40 @@ LocalLight finished_slot(uint k, uint count)
     float mass = entry ? float(range_mass(root.set.emissive[l.id - lights], l.first, l.count)) : 4294967295.0;
     l.gain = mass > 0.0 ? step / mass : 0.0;
     return l;
+}
+
+// Writes the lookup table and environment gain of sampler `out`, whose `count` finished slots
+// `slots` holds, with `lanes` lanes of the group. One lane inserts the lights in slot order, so the
+// table does not depend on lane timing.
+void write_lookup(LocalLights* out, uint lane, uint lanes, uint count)
+{
+    for (uint k = lane; k < LOCAL_LOOKUP; k += lanes)
+        lookup_table[k] = uint2(NO_LIGHT, 0);
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0)
+    {
+        uint environment = feedback_environment(root.set);
+        float environment_gain = 0.0;
+        uint k = 0;
+        while (k < count)
+        {
+            uint id = slots[k].id;
+            uint run = 1;
+            while (k + run < count && slots[k + run].id == id)
+                run++;
+            if (id == environment)
+                environment_gain = slots[k].gain;
+            uint h = local_lookup_index(id);
+            while (lookup_table[h].x != NO_LIGHT)
+                h = (h + 1) % LOCAL_LOOKUP;
+            lookup_table[h] = uint2(id, run == 1 ? asuint(slots[k].gain) : LOOKUP_RUN | (run << 16) | k);
+            k += run;
+        }
+        out.environment_gain = environment_gain;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint k = lane; k < LOCAL_LOOKUP; k += lanes)
+        out.lookup[k] = lookup_table[k];
 }
 
 // Adds `named` pixels that name `light` to the tile's gathered lights: to its entry, or to the
@@ -359,7 +395,11 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     if (lane < LOCAL_LIGHTS)
     {
         LocalLight none = { 0, 0, 0, 0, 0.0 };
-        out.lights[lane] = lane < count ? finished_slot(lane, count) : none;
+        LocalLight l = lane < count ? finished_slot(lane, count) : none;
+        out.lights[lane] = l;
+        // `finished_slot` reads only its own lane's slot.
+        if (lane < count)
+            slots[lane] = l;
     }
     // Only `refine` reads the bounds, and only for slots whose entries hold trees.
     bool bounded = tree != 0 && surfaces[2] > 0;
@@ -373,8 +413,12 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
             out.normal = float4(0.0, 0.0, 1.0, -1.0);
         }
     }
+    // `refine` rewrites the lookup table of every bounded tile.
     if (!bounded)
+    {
+        write_lookup(out, lane, LOCAL_TILE * LOCAL_TILE, count);
         return;
+    }
 
     // The last frame's feedback keeps no normals: the tiles of a traced view bound none.
     float3 normal = float3(0.0);
@@ -487,7 +531,7 @@ uint slot_root(LocalLight l)
 // One workgroup per tile: while slots remain, splits the most probable slot whose node has
 // children into its two, by their importance to the tile's surfaces, or by their power where
 // neither has any; then sorts the slots and finishes their CDF and gains. Tiles without
-// surfaces, and those whose slots hold no tree, stay as `main` left them.
+// surfaces, and those whose slots hold no tree, stay as `main` left them, lookup table included.
 [shader("compute")]
 [numthreads(LOCAL_LIGHTS, 1, 1)]
 void refine(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
@@ -586,9 +630,16 @@ void refine(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
     if (lane < n)
-        at.lights[lane] = finished_slot(lane, n);
+    {
+        LocalLight l = finished_slot(lane, n);
+        at.lights[lane] = l;
+        // `finished_slot` reads only its own lane's slot.
+        slots[lane] = l;
+    }
     if (lane == 0)
         at.count = n;
+    // A split moves every later slot, so the whole table is rewritten.
+    write_lookup(at, lane, LOCAL_LIGHTS, n);
 }
 
 // One group per tile, a thread per point: a slot of the tile's sampler and a point of its light,

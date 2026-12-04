@@ -19,6 +19,9 @@ orr_shaders.workspace = true
 orr_gpu = { workspace = true, optional = true }
 orr_lighting = { workspace = true, optional = true }
 
+[dev-dependencies]
+orr_color.workspace = true
+
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }
 
