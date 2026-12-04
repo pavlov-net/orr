@@ -488,9 +488,10 @@ const SHADER_DEBUG_INFO: &str = "NonSemantic.Shader.DebugInfo.100";
 const DEBUG_VALUE: u32 = 29;
 
 /// `words` without the `OpUndef`s of opaque types that Vulkan forbids
-/// (VUID-StandaloneSpirv-OpUndef-12464), nor the `DebugValue`s that use them. spirv-opt's
-/// dead-code pass gives the `DebugValue` of a dead image, sampler or acceleration structure
-/// variable such an `OpUndef`. Any other use of one is left dangling, for validation to report.
+/// (VUID-StandaloneSpirv-OpUndef-12464), nor the `DebugValue`s that use them. Slang hands a
+/// function the heap index of a texture argument and loads the texture only for the local's
+/// `DebugValue`; spirv-opt's dead-code pass deletes that load and gives the `DebugValue` such an
+/// `OpUndef`. Any other use of one is left dangling, for validation to report.
 pub(super) fn drop_opaque_undefs(words: Vec<u32>) -> Vec<u32> {
     let opaque: HashSet<u32> = instructions(&words)
         .filter(|(_, i)| {

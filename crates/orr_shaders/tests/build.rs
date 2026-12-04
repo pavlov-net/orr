@@ -725,9 +725,9 @@ fn separate_debug_info_strips_the_module_into_a_sidecar() {
     const DEBUG_LINE: u32 = 103;
     const DEBUG_BUILD_IDENTIFIER: u32 = 105;
     // An import, and an array in a pointee, which the model knows by its SPIR-V wrapper struct's
-    // name. The texture parameter of `first` is dead outside its inlined body, where spirv-opt
-    // gives its debug value an `OpUndef` image, which the build must drop for the module to
-    // validate.
+    // name. `t` is loaded only for its debug value, since `first` gets its heap index; spirv-opt
+    // deletes that load and gives the debug value an `OpUndef` image, which the build must drop
+    // for the module to validate.
     let src = "import orr_shaders.debug;\nimport orr_shaders.abi;\n#include \"orr_debug.h\"\n\
         struct Rec { uint3 a[2]; uint b; }\n\
         struct Root { Rec* recs; uint count; TextureIndex tex; }\n\
