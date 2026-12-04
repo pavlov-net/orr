@@ -7,307 +7,211 @@
 <style>{{ style_css | safe }}</style>
 </head>
 <body>
-<header class="top">
-  <div class="title-row">
-    <h1>orr render report <span class="rev">{{ rev }}</span></h1>
-    <nav class="nav">
-      <a href="#scenes">Scenes ({{ scenes | length }})</a>
-      {% if shots %}<a href="#shots">Shots ({{ shots | length }})</a>{% endif %}
-      <a href="#coverage">Coverage</a>
-    </nav>
+<aside class="sidebar">
+  <div class="sb-head">
+    <div class="sb-title">orr render report <span class="rev">{{ rev }}</span></div>
+    <div class="sb-run muted">{{ playlist }} ({{ source }}) · {{ frames }} frames{% if mask_union and mask_union.cls != "pass" %} · <span class="badge {{ mask_union.cls }}">mask union {{ mask_union.label }}</span>{% endif %}</div>
+    <div class="filters" role="group" aria-label="Filter tests">
+      <button type="button" class="filter active" data-filter="all">All <span class="n">{{ total_cards }}</span></button>
+      <button type="button" class="filter fail" data-filter="fail">Failed <span class="n">{{ total_failed }}</span></button>
+      <button type="button" class="filter unassessed" data-filter="unassessed">Not assessed <span class="n">{{ total_unassessed }}</span></button>
+      <button type="button" class="filter known" data-filter="known">Known differences <span class="n">{{ total_known }}</span></button>
+      <button type="button" class="filter pass" data-filter="pass">Passed <span class="n">{{ total_passed }}</span></button>
+    </div>
   </div>
-  <div class="meta-row">
-    <span>playlist: <strong>{{ playlist }}</strong> ({{ source }})</span>
-    <span>budget: <strong>{{ frames }}</strong> frames, <strong>{{ warmup }}</strong> warmup, specialize=<strong>{{ specialize }}</strong></span>
-    {% if startup %}
-    <span>startup: device <strong>{{ startup.device }}</strong>, kernels <strong>{{ startup.kernels }}</strong></span>
-    {% endif %}
-    {% if compared_with %}
-    {% if compared_with.error %}
-    <span>single frames not compared: {{ compared_with.error }}</span>
-    {% else %}
-    <span>single frames of {{ compared_with.compared }} of {{ compared_with.measured }} scenes compared with an earlier run (frame times only where the GPU and driver match, which says nothing of the rest of the machine)</span>
-    {% endif %}
-    {% endif %}
-    {% if mask_union %}
-    <span>mask union: <span class="badge {{ mask_union.cls }}">{{ mask_union.label }}</span>{% if mask_union.detail %} {{ mask_union.detail }}{% endif %}</span>
-    {% endif %}
-  </div>
-  <div class="summary-row">
-    <button class="filter active" data-filter="all">All ({{ total_cards }})</button>
-    <button class="filter fail" data-filter="fail">Failed ({{ total_failed }})</button>
-    <button class="filter unassessed" data-filter="unassessed">Not assessed ({{ total_unassessed }})</button>
-    <button class="filter known" data-filter="known">Known differences ({{ total_known }})</button>
-    <button class="filter pass" data-filter="pass">Passed ({{ total_passed }})</button>
-  </div>
-</header>
-
-<main>
-<section id="scenes">
-  <h2>Scenes</h2>
-  {% if not scenes %}
-  <p class="muted">No scenes in this run.</p>
-  {% else %}
-  <div class="scene-index">
+  <nav class="sb-list">
+    {% if scenes %}<div class="sb-group">Scenes</div>{% endif %}
     {% for s in scenes %}
-    <a class="idx-pill {{ s.cls }}" href="#{{ s.anchor }}" data-status="{{ s.cls }}" data-known="{{ 'true' if s.has_known else 'false' }}"><span class="idx-dot"></span>{{ s.name }}</a>
+    <a class="sb-item {{ s.cls }}" href="#{{ s.anchor }}" data-status="{{ s.cls }}" data-known="{{ 'true' if s.has_known else 'false' }}">
+      <span class="dot"></span><span class="sb-name">{{ s.name }}</span>
+      <span class="sb-modes">{% for m in s.modes %}<span class="m {{ m.cls }}" title="{{ m.label }}: {{ m.verdict_label }}">{{ m.short }}</span>{% endfor %}</span>
+      {% if s.headline %}<span class="sb-sub" title="{{ s.headline }}">{{ s.headline }}</span>{% endif %}
+    </a>
+    {% endfor %}
+    {% if shots %}<div class="sb-group">Temporal shots</div>{% endif %}
+    {% for sh in shots %}
+    <a class="sb-item {{ sh.cls }}" href="#shot-{{ sh.slug }}" data-status="{{ sh.cls }}">
+      <span class="dot"></span><span class="sb-name">{{ sh.id }} {{ sh.name }}</span>
+    </a>
+    {% endfor %}
+  </nav>
+  <div class="sb-foot">
+    <a class="sb-item page" href="#coverage">Coverage <span class="muted">{{ coverage.uncovered_fields }} fields, {{ coverage.missing_bits }} bits uncovered</span></a>
+    <a class="sb-item page" href="#run">Run details</a>
+  </div>
+</aside>
+
+<main class="content">
+{% if not scenes and not shots %}
+<p class="muted empty-run">No scenes or shots in this run.</p>
+{% endif %}
+
+{% for s in scenes %}
+<article class="test {{ s.cls }}" id="{{ s.anchor }}">
+  <header class="test-head">
+    <div class="test-title">
+      <span class="badge {{ s.cls }}">{{ s.label }}</span>
+      <h1>{{ s.name }}</h1>
+      {% if s.provisional_fail %}<span class="badge provisional">check the reference first</span>{% endif %}
+      {% if s.ambiguous %}<span class="badge provisional">spec-ambiguous</span>{% endif %}
+      {% if s.has_known and s.cls != "known" %}<span class="badge known">has known differences</span>{% endif %}
+    </div>
+    {% if s.doc_lead %}
+    <p class="doc">{{ s.doc_lead }}</p>
+    {% if s.doc_more %}<details class="doc-more"><summary>More</summary><p class="doc">{{ s.doc_more }}</p></details>{% endif %}
+    {% endif %}
+    <div class="test-meta muted">
+      {% if s.extent %}<span>{{ s.extent }}</span>{% endif %}
+      {% if s.cook %}<span>cook {{ s.cook }}</span>{% endif %}
+      {% for t in s.tags %}<span class="tag">{{ t }}</span>{% endfor %}
+    </div>
+  </header>
+  {% if s.error %}<pre class="reason">{{ s.error }}</pre>{% endif %}
+
+  {% if s.modes %}
+  <div class="tabs" role="tablist">
+    {% for m in s.modes %}
+    <button type="button" class="tab {{ m.cls }}" role="tab" data-mode="{{ m.slug }}"><span class="dot"></span>{{ m.label }}{% if m.provisional_fail %} <span class="muted">(check the reference first)</span>{% endif %}</button>
     {% endfor %}
   </div>
-
-  {% for s in scenes %}
-  <article class="card {{ s.cls }}" id="{{ s.anchor }}" data-status="{{ s.cls }}" data-known="{{ 'true' if s.has_known else 'false' }}">
-    <div class="card-head">
-      <div class="card-title">
-        <span class="card-num">{{ loop.index }}/{{ scenes | length }}</span>
-        <span class="badge {{ s.cls }}">{{ s.label }}</span>
-        <h3>{{ s.name }}</h3>
-        {% if s.provisional_fail %}<span class="badge provisional">check the reference first</span>{% endif %}
-        {% if s.has_known and s.cls != "known" %}<span class="badge known">has known differences</span>{% endif %}
-      </div>
-      <div class="card-meta">
-        {% if s.extent %}<span>{{ s.extent }}</span>{% endif %}
-        {% if s.cook %}<span>cook {{ s.cook }}</span>{% endif %}
-        {% if s.tags %}
-        <span class="tags">{% for t in s.tags %}<span class="tag">{{ t }}</span> {% endfor %}</span>
-        {% endif %}
-        <button type="button" class="collapse-btn" aria-expanded="true">collapse</button>
-      </div>
-    </div>
-
-    <div class="card-body">
-      {% if s.doc %}<p class="scene-doc">{{ s.doc }}</p>{% endif %}
-      {% if s.oracle %}
-      <div class="oracle-line"><strong>Oracle agreement:</strong> {{ s.oracle.text }}{% if s.oracle.ambiguous %} <span class="badge provisional">spec-ambiguous</span>{% endif %}</div>
-      {% endif %}
-      {% if s.error %}<pre class="reason">{{ s.error }}</pre>{% endif %}
-
-      {% for m in s.modes %}
-      <div class="mode {{ m.cls }}">
-        <div class="mode-head">
-          <span class="badge {{ m.cls }}">{{ m.verdict_label }}</span>
-          <strong>{{ m.label }}</strong>
-          {% if m.provisional_fail %}<span class="badge provisional">check the reference first</span>{% endif %}
-          <span class="mode-stats">{{ m.stats }}</span>
-        </div>
-
-        {% if m.summary %}<div class="mode-reason">{{ m.summary }}</div>{% endif %}
-
-        <div class="metrics-grid">
-          <div><span class="k">Thresholds</span> {{ m.thresholds }}{% if m.override_reason %} <em>({{ m.override_reason }})</em>{% endif %}</div>
-          {% if m.known %}<div><span class="k">Known difference</span> {{ m.known }}</div>{% endif %}
-          {% if m.flip %}
-          <div><span class="k">HDR-FLIP</span> p99 <strong>{{ m.flip.p99 }}</strong>, noise floor {{ m.flip.floor }} (up to {{ m.flip.floor_high }}), mean {{ m.flip.mean }}</div>
-          <div><span class="k">Worst region</span> {{ m.worst_region }}</div>
-          {% endif %}
-          {% if m.worst_color %}
-          <div><span class="k">Worst color ΔE76</span> {{ m.worst_color.name }} <strong>{{ m.worst_color.error }}</strong> ± {{ m.worst_color.noise }} noise</div>
-          {% endif %}
-          {% if m.single_frame %}
-          <div><span class="k">Single frame</span> {{ m.single_frame.whole }}</div>
-          {% if m.single_frame.change %}
-          <div class="change {{ m.single_frame.change.cls }}"><span class="k">Then → now</span> {{ m.single_frame.change.text }}</div>
-          {% endif %}
-          {% if m.single_frame.not_compared %}
-          <div><span class="k">Then → now</span> <span class="muted">{{ m.single_frame.not_compared }}</span></div>
-          {% endif %}
-          {% endif %}
-          {% if m.single_frame_error %}
-          <div><span class="k">Single frame</span> <span class="muted">not measured: {{ m.single_frame_error }}</span></div>
-          {% endif %}
-          {% if m.mask %}
-          <div class="mask-row"><span class="k">Predicted mask</span> <code>{{ m.mask.hex }}</code> <span class="mask-bits">{{ m.mask.bits }}</span></div>
-          {% endif %}
-        </div>
-
-        {% if m.flipbook or (m.regions and m.regions.tiles) or m.single_frame %}
-        <div class="inspect-row">
-          {% if m.flipbook %}
-          <div class="flipbook" data-ref="{{ m.flipbook.ref_src }}" data-orr="{{ m.flipbook.orr_src }}" data-showing="orr">
-            <div class="fb-bar">
-              <span class="fb-label">Flip-book:</span>
-              <button type="button" class="fb-btn active" data-show="orr">{{ m.cand_label }}</button>
-              <button type="button" class="fb-btn" data-show="ref">{{ m.ref_label }}</button>
-              <button type="button" class="fb-blink">blink</button>
-              {% if m.flipbook.grid %}
-              <button type="button" class="fb-grid-toggle{% if m.flipbook.grid.show_by_default %} active{% endif %}">tiles</button>
-              {% endif %}
-              <span class="fb-hint">click image to toggle</span>
-            </div>
-            <div class="fb-stage">
-              <img class="fb-img" src="{{ m.flipbook.orr_src }}" alt="flip-book: {{ m.cand_label }} / {{ m.ref_label }}">
-              {% if m.flipbook.grid %}
-              <svg class="fb-overlay{% if not m.flipbook.grid.show_by_default %} hidden{% endif %}" viewBox="0 0 {{ m.flipbook.grid.cols }} {{ m.flipbook.grid.rows }}" preserveAspectRatio="none" aria-hidden="true">
-                {% for t in m.flipbook.grid.flagged %}
-                <rect class="ov-tile {{ t.cls }}" x="{{ t.x }}" y="{{ t.y }}" width="1" height="1"/>
-                {% endfor %}
-                <rect class="ov-hover" x="0" y="0" width="1" height="1" visibility="hidden"/>
-              </svg>
-              {% endif %}
-            </div>
-          </div>
-          {% endif %}
-
-          {% if m.regions and m.regions.tiles %}
-          <div class="tile-panel">
-            <h4>Region-mean differences ({{ m.regions.tiles.cols }}×{{ m.regions.tiles.rows }} grid — hover to locate on image; red = brighter, blue = darker{% if m.known %}; a known tile's tint is its difference from its known figure{% endif %})</h4>
-            <div class="tile-grid" style="grid-template-columns: repeat({{ m.regions.tiles.cols }}, minmax(2.8rem, 1fr));">
-              {% for cell in m.regions.tiles.cells %}
-              {% if cell.coord %}
-              <div class="tile {{ cell.cls }}" data-tile="{{ cell.coord }}" style="background:{{ cell.bg }}" title="{{ cell.title }}">{{ cell.text }}</div>
-              {% else %}
-              <div class="tile empty">—</div>
-              {% endif %}
-              {% endfor %}
-            </div>
-          </div>
-          {% endif %}
-
-          {% if m.single_frame %}
-          <div class="tile-panel">
-            <h4>Single-frame RMS error over {{ m.single_frame.frames }} frames a run ({{ m.single_frame.cols }}×{{ m.single_frame.rows }} grid{% if m.single_frame.change %} — change from the earlier run; green = lower, red = higher, plain = within noise{% endif %})</h4>
-            <div class="tile-grid" style="grid-template-columns: repeat({{ m.single_frame.cols }}, minmax(2.8rem, 1fr));">
-              {% for cell in m.single_frame.cells %}
-              <div class="tile {{ cell.cls }}"{% if cell.coord %} data-tile="{{ cell.coord }}"{% endif %} style="background:{{ cell.bg }}" title="{{ cell.title }}">{{ cell.text }}</div>
-              {% endfor %}
-            </div>
-          </div>
-          {% endif %}
-        </div>
-        {% endif %}
-
-        {% if m.regions and (m.regions.colors or m.regions.authored or m.regions.tiles) %}
-        <div class="region-tables">
-          {% if m.regions.colors %}
-          <div class="table-col">
-            <h4>Color regions (CIE76 ΔE, limit {{ m.regions.delta_e_limit }})</h4>
-            <table class="data">
-              <thead><tr><th>Region</th><th>ΔE76</th><th>Noise</th><th>Status</th></tr></thead>
-              <tbody>
-              {% for r in m.regions.colors %}
-                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td class="status">{{ r.status }}</td></tr>
-              {% endfor %}
-              </tbody>
-            </table>
-          </div>
-          {% endif %}
-
-          {% if m.regions.authored %}
-          <div class="table-col">
-            <h4>Authored regions (tolerance ±{{ m.regions.region_limit }})</h4>
-            <table class="data">
-              <thead><tr><th>Region</th><th>Bias</th><th>Noise</th><th>Status</th></tr></thead>
-              <tbody>
-              {% for r in m.regions.authored %}
-                <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td class="status">{{ r.status }}</td></tr>
-              {% endfor %}
-              </tbody>
-            </table>
-          </div>
-          {% endif %}
-
-          {% if m.regions.tiles %}
-          <div class="table-col">
-            <h4>{{ m.regions.tiles.table_heading }}</h4>
-            <table class="data">
-              <thead><tr><th>Tile</th><th>Bias</th><th>Noise</th><th>Status</th></tr></thead>
-              <tbody>
-              {% for r in m.regions.tiles.notable %}
-                <tr class="{{ r.cls }}"{% if r.coord %} data-tile="{{ r.coord }}"{% endif %}><td>{{ r.name }}</td><td>{{ r.value }}</td><td>{{ r.noise }}</td><td class="status">{{ r.status }}</td></tr>
-              {% endfor %}
-              </tbody>
-            </table>
-          </div>
-          {% endif %}
-        </div>
-        {% endif %}
-
-        {% if m.strip %}
-        <div class="strip">
-          {% for img in m.strip %}
-          <figure>
-            <img class="zoomable" src="{{ img.src }}" alt="{{ img.caption }}" title="Click to enlarge">
-            <figcaption>{{ img.caption }} <span class="muted">(click to zoom)</span></figcaption>
-          </figure>
-          {% endfor %}
-        </div>
-        {% endif %}
-      </div>
-      {% endfor %}
-    </div>
-  </article>
-  {% endfor %}
   {% endif %}
-</section>
 
-{% if shots %}
-<section id="shots">
-  <h2>Temporal Shots</h2>
-  {% for sh in shots %}
-  <article class="card shot {{ sh.cls }}" id="shot-{{ sh.slug }}" data-status="{{ sh.cls }}">
-    <div class="card-head">
-      <div class="card-title">
-        <span class="badge {{ sh.cls }}">{{ sh.label }}</span>
-        <h3>{{ sh.id }} {{ sh.name }}</h3>
-      </div>
-      <div class="card-meta">
-        <span>event: {{ sh.event }}</span>
-        <span>control: {{ sh.control_arm }}</span>
-        {% if sh.preset %}<span>preset: {{ sh.preset }}</span>{% endif %}
-        <button type="button" class="collapse-btn" aria-expanded="true">collapse</button>
-      </div>
-    </div>
+  {% for m in s.modes %}
+  <section class="mode {{ m.cls }}" data-mode="{{ m.slug }}" role="tabpanel">
+    {% if m.upstream %}<p class="upstream">{{ m.upstream }}</p>{% endif %}
+    {% if m.reason %}<div class="verdict-line"><span class="badge {{ m.cls }}">{{ m.verdict_label }}</span><span class="why">{{ m.reason }}</span></div>{% endif %}
 
-    <div class="card-body">
-      {% if sh.reason %}<div class="mode-reason">{{ sh.reason }}</div>{% endif %}
-
-      <div class="metrics-grid">
-        <div><span class="k">Event frame</span> {{ sh.event_frame }}</div>
-        <div><span class="k">Step lag</span> median {{ sh.lag_median }} · p90 {{ sh.lag_p90 }}</div>
-        {% if sh.overshoot %}<div><span class="k">Overshoot</span> {{ sh.overshoot }}</div>{% endif %}
-        {% if sh.ghosting %}<div><span class="k">Ghosting</span> {{ sh.ghosting }}</div>{% endif %}
-      </div>
-
-      {% if sh.chart %}
-      <div class="step-chart">
-        <svg viewBox="0 0 {{ sh.chart.w }} {{ sh.chart.h }}" role="img" aria-label="Step response curve">
-          <rect x="{{ sh.chart.pad_l }}" y="{{ sh.chart.pad_t }}" width="{{ sh.chart.plot_w }}" height="{{ sh.chart.plot_h }}" fill="#0d1014" stroke="#2b313a"/>
-          {% if sh.chart.event_x %}
-          <line x1="{{ sh.chart.event_x }}" y1="{{ sh.chart.pad_t }}" x2="{{ sh.chart.event_x }}" y2="{{ sh.chart.plot_bottom }}" stroke="#8b949e" stroke-dasharray="3 3"/>
-          {% endif %}
-          <polyline fill="none" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="2 3" points="{{ sh.chart.reference_pts }}"/>
-          <polyline fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="5 3" points="{{ sh.chart.control_pts }}"/>
-          <polyline fill="none" stroke="#58a6ff" stroke-width="2" points="{{ sh.chart.shipping_pts }}"/>
-          <text x="6" y="{{ sh.chart.max_y }}" fill="#8b949e" font-size="10">{{ sh.chart.max_v }}</text>
-          <text x="6" y="{{ sh.chart.plot_bottom }}" fill="#8b949e" font-size="10">{{ sh.chart.min_v }}</text>
-          <text x="{{ sh.chart.pad_l }}" y="{{ sh.chart.label_y }}" fill="#8b949e" font-size="10">frame {{ sh.chart.min_f }}</text>
-          <text x="{{ sh.chart.max_x }}" y="{{ sh.chart.label_y }}" fill="#8b949e" font-size="10" text-anchor="end">frame {{ sh.chart.max_f }}</text>
-        </svg>
-        <div class="chart-legend"><span class="leg-ship">shipping</span> · <span class="leg-ctrl">control</span> · <span class="leg-ref">reference</span> · event @ frame {{ sh.event_frame }}</div>
+    <div class="mode-body{% if not m.viewer %} solo{% endif %}">
+      {% if m.viewer %}
+      <div class="viewer" data-view="0">
+        <div class="viewer-bar">
+          <div class="seg views">
+            {% for v in m.viewer.views %}
+            <button type="button" class="view{% if loop.first %} active{% endif %}" data-src="{{ v.src }}" title="key {{ loop.index }}">{{ v.label }}</button>
+            {% endfor %}
+          </div>
+          {% if m.viewer.views | length > 1 %}<button type="button" class="blink" title="key b">blink</button>{% endif %}
+          <div class="seg overlays"></div>
+        </div>
+        <div class="stage"{% if m.viewer.aspect %} style="--ar: {{ m.viewer.aspect }}"{% endif %}>
+          <img src="{{ m.viewer.views[0].src }}" alt="{{ m.viewer.views[0].label }}" loading="lazy">
+          <div class="overlay"></div>
+          <div class="sel hidden"></div>
+        </div>
+        <div class="hint muted"><span class="readout"></span><span class="keys">Click to inspect · space swaps the first two views · 1–{{ m.viewer.views | length }} views · n/p problems · j/k tests</span></div>
       </div>
       {% endif %}
+      <div class="analysis">
+        {% if m.problems %}
+        <ol class="problems">
+          {% for p in m.problems %}
+          <li class="problem {{ p.cls }}{% if loop.index > 6 %} extra hidden{% endif %}" data-target="{{ p.target }}" tabindex="0">
+            <span class="p-status">{{ p.status }}</span>
+            <span class="p-name">{{ p.name }}</span>
+            <span class="p-value">{{ p.value }}</span>
+            <span class="p-detail">{{ p.detail }}</span>
+          </li>
+          {% endfor %}
+        </ol>
+        {% if m.problems | length > 6 %}<button type="button" class="more-problems">{{ m.problems | length - 6 }} more</button>{% endif %}
+        {% endif %}
+        {% if m.passing %}<p class="passing">{{ m.passing }}</p>{% endif %}
+        {% if m.override_reason %}<p class="note">Thresholds overridden: {{ m.override_reason }}</p>{% endif %}
+        {% if m.known %}<p class="note known">Known difference: {{ m.known }}</p>{% endif %}
+        {% if m.single_frame %}
+        <dl class="facts info">
+          {% for i in m.single_frame %}<dt>{{ i.name }}</dt><dd class="{{ i.cls }}">{{ i.value }}{% if i.detail %} <span class="muted">{{ i.detail }}</span>{% endif %}</dd>{% endfor %}
+        </dl>
+        {% endif %}
+        {% if m.data and m.viewer %}<div class="inspector"></div>{% endif %}
+      </div>
+    </div>
+    {% if m.data %}<script type="application/json" class="mode-data">{{ m.data | safe }}</script>{% endif %}
 
-      {% if sh.ratios %}
-      <h4>Ratios to control arm and reference</h4>
+    <details class="more">
+      <summary>Details</summary>
+      <dl class="facts">
+        {% if m.oracle %}<dt>Oracle</dt><dd>{{ m.oracle }}</dd>{% endif %}
+        {% if m.stats %}<dt>Timing</dt><dd>{{ m.stats }}</dd>{% endif %}
+        {% if m.mask %}<dt>Kernel features</dt><dd><code>{{ m.mask.hex }}</code> {% for b in m.mask.bits %}<span class="tag">{{ b }}</span> {% endfor %}</dd>{% endif %}
+      </dl>
+      {% if m.gates %}
       <table class="data">
-        <thead><tr><th>Metric</th><th>Phase</th><th>To control</th><th>relMSE to reference</th><th>Threshold</th><th>Status</th></tr></thead>
+        <thead><tr><th>Gate</th><th>Name</th><th>Measured</th><th>Noise</th><th>Limit</th><th>Status</th></tr></thead>
         <tbody>
-        {% for r in sh.ratios %}
-          <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.phase }}</td><td>{{ r.to_control }}</td><td>{{ r.to_reference }}</td><td>{{ r.threshold }}</td><td class="status">{{ r.status }}</td></tr>
+        {% for g in m.gates %}
+          <tr class="{{ g.cls }}"><td>{{ g.kind }}</td><td>{{ g.name }}</td><td>{{ g.value }}</td><td>{{ g.noise }}</td><td>{{ g.limit }}</td><td class="status">{{ g.status }}</td></tr>
         {% endfor %}
         </tbody>
       </table>
       {% endif %}
-    </div>
-  </article>
+    </details>
+  </section>
   {% endfor %}
-</section>
-{% endif %}
+</article>
+{% endfor %}
 
-<section id="coverage">
-  <h2>Coverage</h2>
-  <h3>Scene types and fields <span class="muted">({{ coverage.covered_fields }} covered, {{ coverage.uncovered_fields }} uncovered)</span></h3>
+{% for sh in shots %}
+<article class="test {{ sh.cls }}" id="shot-{{ sh.slug }}">
+  <header class="test-head">
+    <div class="test-title">
+      <span class="badge {{ sh.cls }}">{{ sh.label }}</span>
+      <h1>{{ sh.id }} {{ sh.name }}</h1>
+    </div>
+    <p class="doc">Event: {{ sh.event }}</p>
+    <div class="test-meta muted">
+      <span>control: {{ sh.control_arm }}</span>
+      {% if sh.preset %}<span>{{ sh.preset }}</span>{% endif %}
+    </div>
+  </header>
+  <section class="mode {{ sh.cls }}">
+    {% if sh.reason %}<div class="verdict-line"><span class="badge {{ sh.cls }}">{{ sh.label }}</span><span class="why">{{ sh.reason }}</span></div>{% endif %}
+
+    {% if sh.ratios %}
+    <table class="gates">
+      <thead><tr><th>Metric</th><th>Phase</th><th>To control</th><th>relMSE to reference</th><th>Limit</th><th>Status</th></tr></thead>
+      <tbody>
+      {% for r in sh.ratios %}
+        <tr class="{{ r.cls }}"><td>{{ r.name }}</td><td>{{ r.phase }}</td><td>{{ r.to_control }}</td><td>{{ r.to_reference }}</td><td>{{ r.threshold }}</td><td class="status">{{ r.status }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    <dl class="facts inline">
+      <dt>Event frame</dt><dd>{{ sh.event_frame }}</dd>
+      <dt>Step lag</dt><dd>median {{ sh.lag_median }} · p90 {{ sh.lag_p90 }}</dd>
+      {% if sh.overshoot %}<dt>Overshoot</dt><dd>{{ sh.overshoot }}</dd>{% endif %}
+      {% if sh.ghosting %}<dt>Ghosting</dt><dd>{{ sh.ghosting }}</dd>{% endif %}
+    </dl>
+
+    {% if sh.chart %}
+    <div class="step-chart">
+      <svg viewBox="0 0 {{ sh.chart.w }} {{ sh.chart.h }}" role="img" aria-label="Step response curve">
+        <rect x="{{ sh.chart.pad_l }}" y="{{ sh.chart.pad_t }}" width="{{ sh.chart.plot_w }}" height="{{ sh.chart.plot_h }}" fill="#0d1014" stroke="#2b313a"/>
+        {% if sh.chart.event_x %}
+        <line x1="{{ sh.chart.event_x }}" y1="{{ sh.chart.pad_t }}" x2="{{ sh.chart.event_x }}" y2="{{ sh.chart.plot_bottom }}" stroke="#8b949e" stroke-dasharray="3 3"/>
+        {% endif %}
+        <polyline fill="none" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="2 3" points="{{ sh.chart.reference_pts }}"/>
+        <polyline fill="none" stroke="#d29922" stroke-width="1.5" stroke-dasharray="5 3" points="{{ sh.chart.control_pts }}"/>
+        <polyline fill="none" stroke="#58a6ff" stroke-width="2" points="{{ sh.chart.shipping_pts }}"/>
+        <text x="6" y="{{ sh.chart.max_y }}" fill="#8b949e" font-size="10">{{ sh.chart.max_v }}</text>
+        <text x="6" y="{{ sh.chart.plot_bottom }}" fill="#8b949e" font-size="10">{{ sh.chart.min_v }}</text>
+        <text x="{{ sh.chart.pad_l }}" y="{{ sh.chart.label_y }}" fill="#8b949e" font-size="10">frame {{ sh.chart.min_f }}</text>
+        <text x="{{ sh.chart.max_x }}" y="{{ sh.chart.label_y }}" fill="#8b949e" font-size="10" text-anchor="end">frame {{ sh.chart.max_f }}</text>
+      </svg>
+      <div class="legend muted"><span class="leg-ship">shipping</span> · <span class="leg-ctrl">control</span> · <span class="leg-ref">reference</span> · event at frame {{ sh.event_frame }}</div>
+    </div>
+    {% endif %}
+  </section>
+</article>
+{% endfor %}
+
+<article class="test page" id="coverage" data-page>
+  <header class="test-head"><div class="test-title"><h1>Coverage</h1></div></header>
+  <h2>Scene types and fields <span class="muted">({{ coverage.covered_fields }} covered, {{ coverage.uncovered_fields }} uncovered)</span></h2>
   <table class="data coverage-table">
-    <thead><tr><th>Type</th><th>Field</th><th>Status</th><th>Scenes &amp; verdicts</th></tr></thead>
+    <thead><tr><th>Type</th><th>Field</th><th>Status</th><th>Scenes and verdicts</th></tr></thead>
     <tbody>
     {% for group in coverage.groups %}
       {% for row in group.rows %}
@@ -330,9 +234,9 @@
     </tbody>
   </table>
 
-  <h3>Kernel gate bits <span class="muted">({{ coverage.covered_bits }} covered, {{ coverage.exempt_bits }} exempt, {{ coverage.missing_bits }} missing)</span></h3>
+  <h2>Kernel gate bits <span class="muted">({{ coverage.covered_bits }} covered, {{ coverage.exempt_bits }} exempt, {{ coverage.missing_bits }} missing)</span></h2>
   <table class="data coverage-table">
-    <thead><tr><th>Bit</th><th>Status</th><th>Scenes &amp; verdicts / exemption</th></tr></thead>
+    <thead><tr><th>Bit</th><th>Status</th><th>Scenes and verdicts, or exemption</th></tr></thead>
     <tbody>
     {% for b in coverage.bits %}
       <tr class="{{ b.cls }}">
@@ -351,15 +255,23 @@
     {% endfor %}
     </tbody>
   </table>
-</section>
-</main>
+</article>
 
-<div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
-  <figure>
-    <img id="lb-img" alt="">
-    <figcaption id="lb-cap"></figcaption>
-  </figure>
-</div>
+<article class="test page" id="run" data-page>
+  <header class="test-head"><div class="test-title"><h1>Run details</h1></div></header>
+  <dl class="facts">
+    <dt>Revision</dt><dd><code>{{ rev }}</code></dd>
+    <dt>Playlist</dt><dd>{{ playlist }} ({{ source }})</dd>
+    <dt>Budget</dt><dd>{{ frames }} frames, {{ warmup }} warmup, specialize={{ specialize }}</dd>
+    {% if startup %}<dt>Startup</dt><dd>device {{ startup.device }}, kernels {{ startup.kernels }}</dd>{% endif %}
+    {% if mask_union %}<dt>Mask union</dt><dd><span class="badge {{ mask_union.cls }}">{{ mask_union.label }}</span>{% if mask_union.detail %} {{ mask_union.detail }}{% endif %}</dd>{% endif %}
+    {% if compared_with %}
+    <dt>Single frames</dt>
+    <dd>{% if compared_with.error %}not compared: {{ compared_with.error }}{% else %}{{ compared_with.compared }} of {{ compared_with.measured }} scenes compared with an earlier run (frame times only where the GPU and driver match, which says nothing of the rest of the machine){% endif %}</dd>
+    {% endif %}
+  </dl>
+</article>
+</main>
 <script>{{ report_js | safe }}</script>
 </body>
 </html>
