@@ -1451,7 +1451,8 @@ pub(super) fn compile_kernel(
     } else {
         (program.spirv().map_err(compile_err)?, None)
     };
-    let words = spirv::mark_hit_object_records(words, debug.as_deref());
+    let words = spirv::drop_opaque_undefs(spirv::mark_hit_object_records(words, debug.as_deref()));
+    session.lib.validate_spirv(&words).map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
     let named = debug.as_deref().unwrap_or(&words);
     let mut model =
