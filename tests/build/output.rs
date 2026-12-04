@@ -1,13 +1,12 @@
 //! The output area's kernels against orr_output's shader roots, and orr_output's Slang math:
 //! for the CPU through `math/slang/output.slang`, and for SPIR-V through `math/gpu/output.slang`,
-//! with Polyphony's GT7 sample linked as the reference. `GT7_SAMPLE` names the sample's
-//! directory, else `display/gt7` where `tools/fetch-slang.sh` puts it ([`fetched`]). Sets
+//! with Polyphony's GT7 sample (`math/cpp/gt7_tone_mapping.cpp`) linked as the reference. Sets
 //! `cfg(dlss)` when orr_output has DLSS.
 
 use std::env;
 use std::path::Path;
 
-use orr_shaders::build::{Build, CpuLibrary, Error, fetched};
+use orr_shaders::build::{Build, CpuLibrary, Error};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     println!("cargo::rustc-check-cfg=cfg(dlss)");
@@ -42,19 +41,13 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .extern_type("Gt7Curve", "orr_output::Gt7Curve")
         .compile()?;
 
-    let reference = math.join("cpp/gt7_reference.cpp");
-    println!("cargo::rerun-if-changed={}", reference.display());
-    let sample = fetched("GT7_SAMPLE", "display/gt7")?;
-    println!(
-        "cargo::rerun-if-changed={}",
-        sample.join("gt7_tone_mapping.cpp").display()
-    );
+    let cpp = math.join("cpp");
+    println!("cargo::rerun-if-changed={}", cpp.display());
     cc::Build::new()
         .cpp(true)
         .std("c++17")
         .warnings(false)
-        .file(reference)
-        .include(&sample)
+        .file(cpp.join("gt7_reference.cpp"))
         .compile("gt7_reference");
     Ok(())
 }

@@ -725,15 +725,22 @@ fn separate_debug_info_strips_the_module_into_a_sidecar() {
     const DEBUG_LINE: u32 = 103;
     const DEBUG_BUILD_IDENTIFIER: u32 = 105;
     // An import, and an array in a pointee, which the model knows by its SPIR-V wrapper struct's
-    // name.
-    let src = "import orr_shaders.debug;\n#include \"orr_debug.h\"\n\
+    // name. `t` is loaded only for its debug value, since `first` gets its heap index; spirv-opt
+    // deletes that load and gives the debug value an `OpUndef` image, which the build must drop
+    // for the module to validate.
+    let src = "import orr_shaders.debug;\nimport orr_shaders.abi;\n#include \"orr_debug.h\"\n\
         struct Rec { uint3 a[2]; uint b; }\n\
-        struct Root { Rec* recs; uint count; uint pad; }\n\
+        struct Root { Rec* recs; uint count; TextureIndex tex; }\n\
+        float first(Texture2D<float4> t) { return t.Load(int3(0)).x; }\n\
         [[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
         [shader(\"compute\")] [numthreads(32, 1, 1)]\n\
         void main(uint3 id: SV_DispatchThreadID) {\n\
             orr_assert(id.x < root.count, \"past the end\");\n\
             root.recs[id.x].b = root.recs[id.x].a[1].y;\n\
+            if (id.x > 0) {\n\
+                Texture2D<float4> t = root.tex.get<Texture2D<float4>>();\n\
+                root.recs[id.x].b += uint(first(t));\n\
+            }\n\
         }\n";
     let dir = fixture("separate_debug", &[("src/k.slang", src)]);
     let out = build(&dir)

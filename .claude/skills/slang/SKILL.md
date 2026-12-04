@@ -6,8 +6,9 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 # Slang in orr
 
 orr compiles Slang in process with one pinned release, at its newest language version. Each crate's
-`build.rs` compiles its kernels through `orr_shaders`'s `build` feature, which checks layouts and
-lints and generates Rust for roots, records and modules. `crates/orr_shaders/src/build/lint.rs`
+`build.rs` compiles its kernels through `orr_shaders`'s `build` feature, which runs spirv-val on
+Slang's output and on the final module it embeds, checks layouts and lints, and generates Rust for
+roots, records and modules. `crates/orr_shaders/src/build/lint.rs`
 lists what the build enforces. Fix what a lint reports; `Build::allow` needs a reason the lint
 can't see.
 

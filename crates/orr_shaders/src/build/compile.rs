@@ -745,6 +745,7 @@ impl Build {
             asserts: self.asserts,
             debug: self.debug_info != DebugInfo::Off,
             separate_debug: self.debug_info == DebugInfo::Separate,
+            fp_precise: self.fp_precise,
             roots,
         };
         let mut modules = BTreeMap::new();
@@ -983,6 +984,8 @@ pub(super) struct Settings<'a> {
     pub(super) debug: bool,
     /// `options` hold `-separate-debug-info`.
     pub(super) separate_debug: bool,
+    /// `options` hold `-fp-mode precise`, so Metal libraries contract nothing.
+    pub(super) fp_precise: bool,
     /// The import roots.
     pub(super) roots: &'a [Root],
 }
@@ -1448,7 +1451,8 @@ pub(super) fn compile_kernel(
     } else {
         (program.spirv().map_err(compile_err)?, None)
     };
-    let words = spirv::mark_hit_object_records(words, debug.as_deref());
+    let words = spirv::drop_opaque_undefs(spirv::mark_hit_object_records(words, debug.as_deref()));
+    session.lib.validate_spirv(&words).map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
     let named = debug.as_deref().unwrap_or(&words);
     let mut model =
@@ -1601,11 +1605,25 @@ pub(super) fn metal_issues(
     let mut issues = Vec::new();
     let mut declared = Vec::new();
     let mut libs = MetalLibs::default();
+    let mut precise = metal::PreciseBlocks::new();
+    let mut in_memory = |path: &str| {
+        let path = Path::new(path);
+        if path == unit.path {
+            return Some(text.clone());
+        }
+        unit.links
+            .iter()
+            .find(|l| l.path == path)
+            .map(|l| l.source.clone())
+            .or_else(|| fs::read_to_string(path).ok())
+    };
     for (extension, msl, _) in &programs {
-        let msl = match metal::multi_level(msl) {
+        let msl = match metal::multi_level(msl).and_then(|msl| {
+            metal::precise_scopes(&msl, !settings.fp_precise, &mut precise, &mut in_memory)
+        }) {
             Ok(msl) => metal::primitive_culled(&msl),
             Err(e) => {
-                issues.push(e);
+                issues.push(format!("{} ({extension}): {e}", unit.name));
                 continue;
             }
         };

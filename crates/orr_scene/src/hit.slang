@@ -1337,10 +1337,12 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
     float a2 = dot(d2, tx);
     float b2 = dot(d2, bx);
     float det = a1 * b2 - a2 * b1;
-    if (det != 0.0)
+    // A normal det keeps 1 / det finite, so a zero numerator stays 0.
+    if (abs(det) >= F32_MIN_NORMAL)
     {
-        float4 ct = (e1 * b2 - e2 * b1) / det;
-        float4 cb = (e2 * a1 - e1 * a2) / det;
+        float inv = 1.0 / det;
+        float4 ct = (e1 * b2 - e2 * b1) * inv;
+        float4 cb = (e2 * a1 - e1 * a2) * inv;
         change.normal_t = ct.xyz;
         change.normal_b = cb.xyz;
         change.alpha_t = ct.w;
@@ -1348,7 +1350,7 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
         if (plain)
         {
             change.bary = bary;
-            change.bary_change = float4(b2, -a2, -b1, a1) / det;
+            change.bary_change = float4(b2, -a2, -b1, a1) * inv;
         }
     }
     return change;

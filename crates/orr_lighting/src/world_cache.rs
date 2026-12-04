@@ -86,9 +86,9 @@ pub(crate) fn check_settings(settings: &WorldCacheSettings) -> Result<(), Error>
             "world cache cell_lifetime must be at most 255",
         ));
     }
-    if settings.update_block == 0 {
+    if !settings.update_block.is_power_of_two() || settings.update_block > 1 << 15 {
         return Err(Error::Settings(
-            "world cache update_block must be at least 1",
+            "world cache update_block must be a power of two no larger than 32768",
         ));
     }
     Ok(())

@@ -168,14 +168,14 @@ fn albedo_by_kind_matches_the_reference_over_the_parameter_grid() {
     }
     let threads = thread::available_parallelism().map_or(4, usize::from);
     let failures: Vec<String> = thread::scope(|scope| {
-        let handles: Vec<_> = cases
-            .chunks(cases.len().div_ceil(threads))
-            .enumerate()
-            .map(|(t, chunk)| {
+        // Every thread takes every `threads`th case, so that the costly films spread over them.
+        let cases = &cases;
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
                 scope.spawn(move || {
                     let (mut c, mut r) = (RealTime::new(), Spec::new());
                     let mut out = Vec::new();
-                    for (i, (name, inputs, mu)) in chunk.iter().enumerate() {
+                    for (i, (name, inputs, mu)) in cases.iter().skip(t).step_by(threads).enumerate() {
                         let seed = ((t as u64) << 32) | i as u64;
                         let a = albedo_by_kind(&mut c, inputs, view(*mu), 20_000, seed);
                         let b = albedo_by_kind(&mut r, inputs, view(*mu), 20_000, seed);

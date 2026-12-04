@@ -1,6 +1,7 @@
-// C entry points over orr_lighting's `bsdf` (array LUTs) and `spectrum` for the CPU harness.
+// C entry points over orr_lighting's `bsdf` (array LUTs), `film` and `spectrum` for the CPU harness.
 // Directions are in the shading frame (normal +z) and pass as float arrays.
 import orr_lighting.bsdf;
+import orr_lighting.film;
 import orr_lighting.spectrum;
 import lighting_math.bsdf_inputs;
 import openpbr_ref.openpbr_inputs;
@@ -84,6 +85,15 @@ export __extern_cpp void lighting_rough_way_in(float* alpha, float ior, float* s
 export __extern_cpp float lighting_dispersed_ior(float ior, float scale, float abbe, float nm)
 {
     return dispersed_ior(ior, scale, abbe, nm);
+}
+
+// `film_reflectance` of a film over a dielectric and a metal base: `colors` holds the metal's F0
+// and F82 tint, `out` the two reflectances.
+export __extern_cpp void lighting_film_reflectance(float cos_i, float eta_exterior, float eta_film, float eta_base, float* colors, float thickness_nm, float* out)
+{
+    FilmReflectance r = film_reflectance(cos_i, eta_exterior, eta_film, eta_base, load3(colors), load3(colors + 3), true, true, thickness_nm);
+    store3(out, r.dielectric);
+    store3(out + 3, r.metal);
 }
 
 // `spectral_transfer` of the wavelengths drawn from `u` with weights `weight` (4), row-major.

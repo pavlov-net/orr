@@ -111,6 +111,12 @@ void ref_openpbr_prepare(const Inputs* m, const float* view, void* out) {
         openpbr_prepare(resolve(*m), vec3(1.0f), OpenPBR_BaseRgbWavelengths_nm, m->exterior_ior, load3(view));
 }
 
+// `ref_openpbr_prepare` with each channel at its own wavelength in `nm` instead of adobe's.
+void ref_openpbr_prepare_at(const Inputs* m, const float* view, const float* nm, void* out) {
+    *static_cast<OpenPBR_PreparedBsdf*>(out) =
+        openpbr_prepare(resolve(*m), vec3(1.0f), load3(nm), m->exterior_ior, load3(view));
+}
+
 void ref_openpbr_eval(const void* p, const float* wi, float* diffuse, float* specular) {
     const OpenPBR_DiffuseSpecular r = openpbr_eval(prepared(p), load3(wi));
     store3(diffuse, r.diffuse);

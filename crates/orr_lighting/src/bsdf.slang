@@ -19,7 +19,10 @@
 // lobe (`LOBE_VOLUME`), which `Bsdf.subsurface_entry` samples alone for a random walk; lobes
 // are chosen by their estimated albedo, glossy ones favored by up to `SPECULAR_BIAS`; no
 // dispersion; refraction scales radiance, unless `bsdf_prepare` is told the path is adjoint,
-// which is the reference's form; and under a thin film the diffuse lobes take the complement of
+// which is the reference's form; a thin film's reflectance is integrated over each channel's
+// color matching function as OpenPBR recommends (`orr_lighting.film`), where the reference
+// evaluates it at one wavelength per channel, whose colors swing too far once the film is a few
+// hundred nanometers thick; under a thin film the diffuse lobes take the complement of
 // the film's specular albedo at the view, not the plain dielectric's from the tables, because
 // OpenPBR's white furnace holds with a film and the reference's does not (`openpbr_ref::film`);
 // that weight depends on the view alone, so a film over a diffuse base is not reciprocal; and a
@@ -34,6 +37,7 @@ module bsdf;
 
 import orr_shaders.math;
 import orr_shaders.sampling;
+import orr_lighting.film;
 import orr_lighting.openpbr;
 import orr_lighting.specialize;
 // `BsdfParams` and its flags.
@@ -209,7 +213,7 @@ public struct Bsdf : IDifferentiable
     no_diff float film_thickness;
     no_diff float film_exterior;
     no_diff float film_ior;
-    no_diff float3 film_interior;
+    no_diff float film_interior;
     no_diff float3 transmit;
     no_diff float3 walk;
     no_diff float walk_ms_share;
@@ -304,8 +308,10 @@ public struct Bsdf : IDifferentiable
         sum = 0.0;
         for (uint i = 0; i < LOBES; i++)
             sum += probability[i];
+        // A normal sum keeps the reciprocal finite; below it the lobes are black anyway.
+        float inv_sum = sum >= F32_MIN_NORMAL ? 1.0 / sum : 0.0;
         for (uint i = 0; i < LOBES; i++)
-            probability[i] = sum > 0.0 ? probability[i] / sum : 0.0;
+            probability[i] *= inv_sum;
     }
 
     // Directional albedo from the view, by kind.
@@ -1095,11 +1101,10 @@ public struct Bsdf : IDifferentiable
         if (class_has(CLASS_FILM) && may(MAY_FILM) && film > 0.0)
         {
             bool dielectric = any(reflect_transparent > 0.0) || any(reflect_opaque > 0.0);
-            OpenPBR_ThinFilmResults r = openpbr_thin_film_and_base_reflectance(
-                c, film_exterior, film_ior, film_interior, false, f0, f82, dielectric,
-                metal > 0.0, film_thickness, OpenPBR_BaseRgbWavelengths_nm);
-            float3 dielectric_film = r.reflectance_dielectric;
-            float3 film_reflection = (reflect_transparent + reflect_opaque) * dielectric_film + metal * r.reflectance_metal;
+            FilmReflectance r = film_reflectance(
+                c, film_exterior, film_ior, film_interior, f0, f82, dielectric, metal > 0.0, film_thickness);
+            float3 dielectric_film = r.dielectric;
+            float3 film_reflection = (reflect_transparent + reflect_opaque) * dielectric_film + metal * r.metal;
             reflection = lerp(reflection, film_reflection, film);
             transmission = lerp(transmission, saturate(1.0 - dielectric_film), film);
         }
@@ -1131,7 +1136,8 @@ float3 coat_transmittance(float3 color, float eta, float c)
 {
     float s2 = (1.0 - c * c) / (eta * eta);
     float refracted = sqrt(max(0.0, 1.0 - s2));
-    return pow(sqrt(max(color, 0.0)), float3(1.0 / max(refracted, 1e-6)));
+    // sqrt(color) to the power 1 / refracted, as one power.
+    return pow(max(color, 0.0), float3(0.5 / max(refracted, 1e-6)));
 }
 
 // A specular microfacet toward a direction: GGX's density `d` there, its cosine `c` to the view,
@@ -1222,7 +1228,7 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
     float s2 = (1.0 - c * c) / (eta * eta);
     if (s2 >= 1.0)
         return float3(0.0);
-    return pow(max(tint, 0.0), float3(1.0 / sqrt(1.0 - s2)));
+    return pow(max(tint, 0.0), float3(rsqrt(1.0 - s2)));
 }
 
 // A smooth thin window's reflectance, from `f` the Fresnel reflectance of each of its faces and
@@ -1639,7 +1645,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.film = film_weight > 0.0 && !collapsed ? film_weight * openpbr_thin_film_presence_multiplier(p.thin_film_thickness) : 0.0;
     s.film_thickness = p.thin_film_thickness;
     s.film_exterior = s.inside ? specular_ior : coat_ior;
-    s.film_interior = float3(s.inside ? coat_ior : specular_ior);
+    s.film_interior = s.inside ? coat_ior : specular_ior;
     s.film_ior = p.thin_film_ior;
 
     // Thin walls: a window's reflection and transmission, and subsurface as diffuse.
@@ -1732,9 +1738,9 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
             if (w > 0.0)
             {
                 plain += w * openpbr_fresnel(eta_o, c);
-                filmed += w * openpbr_thin_film_and_base_reflectance(
-                    c, s.film_exterior, s.film_ior, s.film_interior, false, s.f0, s.f82, true, false,
-                    s.film_thickness, OpenPBR_BaseRgbWavelengths_nm).reflectance_dielectric;
+                filmed += w * film_reflectance(
+                    c, s.film_exterior, s.film_ior, s.film_interior, s.f0, s.f82, true, false,
+                    s.film_thickness).dielectric;
             }
         }
         // A share of the light, which the quadrature's error can carry past 0 or 1.

@@ -1104,8 +1104,8 @@ fn oct_unwrap([mut x, mut y]: [f32; 2]) -> [f32; 3] {
     if z < 0.0 {
         (x, y) = ((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y));
     }
-    let l = (x * x + y * y + z * z).sqrt();
-    [x / l, y / l, z / l]
+    let inv = 1.0 / (x * x + y * y + z * z).sqrt();
+    [x * inv, y * inv, z * inv]
 }
 
 /// `round(clamp(v, -1, 1) x max)` as two's complement bits.

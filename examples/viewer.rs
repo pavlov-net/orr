@@ -1,7 +1,7 @@
 //! A cooked scene path traced by orr: a gold knot, a glossy and a mirror sphere, a block and
 //! a glowing panel on a ground, under `orr_atmosphere`'s sky and medium and a sun. Each frame
-//! traces one path per pixel, auto exposure meters and adapts to the result, and on Windows an
-//! egui overlay shows the exposure. The camera orbits the scene; a still camera averages its
+//! traces one path per pixel, auto exposure meters and adapts to the result, and an egui
+//! overlay shows the exposure. The camera orbits the scene; a still camera averages its
 //! frames in a scene-referred hook. Windowed runs denoise with DLSS ray reconstruction where
 //! NGX is available.
 //!
@@ -225,8 +225,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(headless_target);
     drop(showcase);

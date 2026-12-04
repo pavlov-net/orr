@@ -1324,8 +1324,6 @@ fn run(options: &Options) -> Option<Capture> {
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(headless_target);
     drop(held);

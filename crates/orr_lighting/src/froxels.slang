@@ -803,8 +803,9 @@ uint froxel_index(FroxelRoot r, uint3 f)
 // The froxel of index `i`.
 uint3 indexed_froxel(FroxelRoot r, uint i)
 {
-    uint plane = r.columns * r.rows;
-    return uint3(i % r.columns, (i % plane) / r.columns, i / plane);
+    uint row = i / r.columns;
+    uint slice = row / r.rows;
+    return uint3(i - row * r.columns, row - slice * r.rows, slice);
 }
 
 // The texel of froxel `f` of a volume of `slices` slices for the view's shadowed light `j` in a

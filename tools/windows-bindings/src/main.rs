@@ -71,10 +71,11 @@ fn main() {
     for &(name, out, style) in TARGETS {
         let out = root.join(out);
         let mut bindgen = windows_bindgen::builder();
-        bindgen.output(&out).flat().filter_file(filters(root, name));
-        if style == Style::Raw {
-            bindgen.sys();
-        }
+        bindgen.output(&out).filter_file(filters(root, name));
+        match style {
+            Style::Raw => bindgen.sys(),
+            Style::Typed => bindgen.full(),
+        };
         bindgen.write();
         finish(&out, &fs::read_to_string(&out).unwrap());
     }

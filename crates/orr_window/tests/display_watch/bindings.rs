@@ -10,49 +10,84 @@
     clippy::pedantic,
     clippy::restriction
 )]
-windows_link::link!("user32.dll" "system" fn CreateWindowExW(dwexstyle : u32, lpclassname : PCWSTR, lpwindowname : PCWSTR, dwstyle : u32, x : i32, y : i32, nwidth : i32, nheight : i32, hwndparent : HWND, hmenu : HMENU, hinstance : HINSTANCE, lpparam : *const core::ffi::c_void) -> HWND);
-windows_link::link!("user32.dll" "system" fn DefWindowProcW(hwnd : HWND, msg : u32, wparam : WPARAM, lparam : LPARAM) -> LRESULT);
+windows_link::link!("user32.dll" "system" fn CreateWindowExW(dwexstyle : DWORD, lpclassname : PCWSTR, lpwindowname : PCWSTR, dwstyle : DWORD, x : i32, y : i32, nwidth : i32, nheight : i32, hwndparent : HWND, hmenu : HMENU, hinstance : HINSTANCE, lpparam : LPVOID) -> HWND);
+windows_link::link!("user32.dll" "system" fn DefWindowProcW(hwnd : HWND, msg : UINT, wparam : WPARAM, lparam : LPARAM) -> LRESULT);
 windows_link::link!("user32.dll" "system" fn DestroyWindow(hwnd : HWND) -> BOOL);
 windows_link::link!("user32.dll" "system" fn DispatchMessageW(lpmsg : *const MSG) -> LRESULT);
 windows_link::link!("kernel32.dll" "system" fn GetModuleHandleW(lpmodulename : PCWSTR) -> HMODULE);
-windows_link::link!("user32.dll" "system" fn PeekMessageW(lpmsg : *mut MSG, hwnd : HWND, wmsgfiltermin : u32, wmsgfiltermax : u32, wremovemsg : u32) -> BOOL);
+windows_link::link!("user32.dll" "system" fn PeekMessageW(lpmsg : LPMSG, hwnd : HWND, wmsgfiltermin : UINT, wmsgfiltermax : UINT, wremovemsg : UINT) -> BOOL);
 windows_link::link!("user32.dll" "system" fn RegisterClassW(lpwndclass : *const WNDCLASSW) -> ATOM);
-windows_link::link!("user32.dll" "system" fn SendMessageW(hwnd : HWND, msg : u32, wparam : WPARAM, lparam : LPARAM) -> LRESULT);
+windows_link::link!("user32.dll" "system" fn SendMessageW(hwnd : HWND, msg : UINT, wparam : WPARAM, lparam : LPARAM) -> LRESULT);
 pub type ATOM = u16;
 pub type BOOL = i32;
-pub type HBRUSH = *mut core::ffi::c_void;
-pub type HCURSOR = HICON;
-pub type HICON = *mut core::ffi::c_void;
-pub type HINSTANCE = *mut core::ffi::c_void;
-pub type HMENU = *mut core::ffi::c_void;
-pub type HMODULE = HINSTANCE;
-pub type HWND = *mut core::ffi::c_void;
-pub type LPARAM = isize;
-pub type LRESULT = isize;
+pub type DWORD = u32;
+pub type HBRUSH = *mut HBRUSH__;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+pub struct HBRUSH__ {
+    pub unused: i32,
+}
+pub type HCURSOR = *mut HICON__;
+pub type HICON = *mut HICON__;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HICON__ {
+    pub unused: i32,
+}
+pub type HINSTANCE = *mut HINSTANCE__;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HINSTANCE__ {
+    pub unused: i32,
+}
+pub type HMENU = *mut HMENU__;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HMENU__ {
+    pub unused: i32,
+}
+pub type HMODULE = *mut HINSTANCE__;
+pub type HWND = *mut HWND__;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HWND__ {
+    pub unused: i32,
+}
+pub type LONG = i32;
+pub type LPARAM = isize;
+pub type LPMSG = *mut MSG;
+pub type LPVOID = *mut core::ffi::c_void;
+pub type LRESULT = isize;
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct MSG {
     pub hwnd: HWND,
-    pub message: u32,
+    pub message: UINT,
     pub wParam: WPARAM,
     pub lParam: LPARAM,
-    pub time: u32,
+    pub time: DWORD,
     pub pt: POINT,
+}
+impl Default for MSG {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
 }
 pub type PCWSTR = *const u16;
 pub const PM_REMOVE: i32 = 1;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct POINT {
-    pub x: i32,
-    pub y: i32,
+    pub x: LONG,
+    pub y: LONG,
 }
+pub type UINT = u32;
 pub const WM_DISPLAYCHANGE: i32 = 126;
 pub const WM_TIMER: i32 = 275;
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct WNDCLASSW {
-    pub style: u32,
+    pub style: UINT,
     pub lpfnWndProc: WNDPROC,
     pub cbClsExtra: i32,
     pub cbWndExtra: i32,
@@ -63,8 +98,18 @@ pub struct WNDCLASSW {
     pub lpszMenuName: PCWSTR,
     pub lpszClassName: PCWSTR,
 }
+impl Default for WNDCLASSW {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
 pub type WNDPROC = Option<
-    unsafe extern "system" fn(param0: HWND, param1: u32, param2: WPARAM, param3: LPARAM) -> LRESULT,
+    unsafe extern "system" fn(
+        param0: HWND,
+        param1: UINT,
+        param2: WPARAM,
+        param3: LPARAM,
+    ) -> LRESULT,
 >;
 pub type WPARAM = usize;
 pub const WS_EX_NOACTIVATE: i32 = 134217728;

@@ -1,7 +1,8 @@
 //! The OpenPBR spec's BSDF, built on adobe's reference: adobe's with these departures from the
 //! spec changed.
 //!
-//! - **A thin film over a diffuse base** is layered as the spec says ([`FilmLayered`]).
+//! - **A thin film** is averaged over the spectrum, as the spec recommends for RGB renderers, and
+//!   layered over a diffuse base as the spec says ([`FilmLayered`]).
 //! - **A rough coat widens the base's specular lobe** by the spec's coat "Roughening" formula,
 //!   r'_B = lerp(r_B, min(1, r_B^4 + 2 r_C^4)^(1/4), coat_weight), from either side. adobe scales
 //!   the r_C^4 term by 1 - 1/eta of the coat over the medium instead (`openpbr_bsdf.h`), so at
@@ -22,14 +23,14 @@
 //! spec has no formula for.
 
 use crate::film::FilmLayered;
-use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
+use crate::{Bsdf, Eval, Inputs, Lobe, Sample, V3};
 
-/// adobe's reference with the spec's coat roughening, film layering and thin-walled subsurface.
+/// adobe's reference with the spec's coat roughening, thin film and thin-walled subsurface.
 pub struct Spec {
     inner: FilmLayered,
     /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
     /// stand in for the inner one's, while `thin_subsurface`.
-    opaque: Reference,
+    opaque: FilmLayered,
     thin_subsurface: bool,
 }
 
@@ -37,7 +38,7 @@ impl Spec {
     pub fn new() -> Self {
         Self {
             inner: FilmLayered::new(),
-            opaque: Reference::new(),
+            opaque: FilmLayered::new(),
             thin_subsurface: false,
         }
     }

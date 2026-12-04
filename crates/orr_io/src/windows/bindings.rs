@@ -11,29 +11,38 @@
     clippy::restriction
 )]
 windows_link::link!("kernel32.dll" "system" fn CloseHandle(hobject : HANDLE) -> BOOL);
-windows_link::link!("kernel32.dll" "system" fn CreateEventW(lpeventattributes : *const SECURITY_ATTRIBUTES, bmanualreset : BOOL, binitialstate : BOOL, lpname : PCWSTR) -> HANDLE);
-windows_link::link!("kernel32.dll" "system" fn GetFileInformationByHandleEx(hfile : HANDLE, fileinformationclass : FILE_INFO_BY_HANDLE_CLASS, lpfileinformation : *mut core::ffi::c_void, dwbuffersize : u32) -> BOOL);
-windows_link::link!("kernel32.dll" "system" fn GetOverlappedResult(hfile : HANDLE, lpoverlapped : *const OVERLAPPED, lpnumberofbytestransferred : *mut u32, bwait : BOOL) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn CreateEventW(lpeventattributes : LPSECURITY_ATTRIBUTES, bmanualreset : BOOL, binitialstate : BOOL, lpname : PCWSTR) -> HANDLE);
+windows_link::link!("kernel32.dll" "system" fn GetFileInformationByHandleEx(hfile : HANDLE, fileinformationclass : FILE_INFO_BY_HANDLE_CLASS, lpfileinformation : LPVOID, dwbuffersize : DWORD) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn GetOverlappedResult(hfile : HANDLE, lpoverlapped : LPOVERLAPPED, lpnumberofbytestransferred : LPDWORD, bwait : BOOL) -> BOOL);
 windows_link::link!("kernel32.dll" "system" fn GetProcAddress(hmodule : HMODULE, lpprocname : PCSTR) -> FARPROC);
-windows_link::link!("kernel32.dll" "system" fn GlobalMemoryStatusEx(lpbuffer : *mut MEMORYSTATUSEX) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn GlobalMemoryStatusEx(lpbuffer : LPMEMORYSTATUSEX) -> BOOL);
 windows_link::link!("kernel32.dll" "system" fn LoadLibraryW(lplibfilename : PCWSTR) -> HMODULE);
-windows_link::link!("kernel32.dll" "system" fn ReadFile(hfile : HANDLE, lpbuffer : *mut core::ffi::c_void, nnumberofbytestoread : u32, lpnumberofbytesread : *mut u32, lpoverlapped : *mut OVERLAPPED) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn ReadFile(hfile : HANDLE, lpbuffer : LPVOID, nnumberofbytestoread : DWORD, lpnumberofbytesread : LPDWORD, lpoverlapped : LPOVERLAPPED) -> BOOL);
 windows_link::link!("kernel32.dll" "system" fn SetEvent(hevent : HANDLE) -> BOOL);
-windows_link::link!("kernel32.dll" "system" fn VirtualAlloc(lpaddress : *const core::ffi::c_void, dwsize : usize, flallocationtype : u32, flprotect : u32) -> *mut core::ffi::c_void);
-windows_link::link!("kernel32.dll" "system" fn VirtualFree(lpaddress : *mut core::ffi::c_void, dwsize : usize, dwfreetype : u32) -> BOOL);
-windows_link::link!("kernel32.dll" "system" fn WaitForMultipleObjects(ncount : u32, lphandles : *const HANDLE, bwaitall : BOOL, dwmilliseconds : u32) -> u32);
+windows_link::link!("kernel32.dll" "system" fn VirtualAlloc(lpaddress : LPVOID, dwsize : SIZE_T, flallocationtype : DWORD, flprotect : DWORD) -> LPVOID);
+windows_link::link!("kernel32.dll" "system" fn VirtualFree(lpaddress : LPVOID, dwsize : SIZE_T, dwfreetype : DWORD) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn WaitForMultipleObjects(ncount : DWORD, lphandles : *const HANDLE, bwaitall : BOOL, dwmilliseconds : DWORD) -> DWORD);
 pub type BOOL = i32;
+pub type BYTE = u8;
+pub type DWORD = u32;
 pub type DWORDLONG = u64;
 pub const ERROR_HANDLE_EOF: i32 = 38;
 pub const ERROR_INVALID_ADDRESS: i32 = 487;
 pub const ERROR_IO_PENDING: i32 = 997;
-pub type FARPROC = Option<unsafe extern "system" fn() -> isize>;
+#[cfg(target_arch = "x86")]
+pub type FARPROC = Option<unsafe extern "system" fn() -> i32>;
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "arm64ec",
+    target_arch = "x86_64"
+))]
+pub type FARPROC = Option<unsafe extern "system" fn() -> INT_PTR>;
 pub const FILE_FLAG_NO_BUFFERING: i32 = 536870912;
 pub const FILE_FLAG_OVERLAPPED: i32 = 1073741824;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FILE_ID_128 {
-    pub Identifier: [u8; 16],
+    pub Identifier: [BYTE; 16],
 }
 impl Default for FILE_ID_128 {
     fn default() -> Self {
@@ -43,7 +52,7 @@ impl Default for FILE_ID_128 {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FILE_ID_INFO {
-    pub VolumeSerialNumber: u64,
+    pub VolumeSerialNumber: ULONGLONG,
     pub FileId: FILE_ID_128,
 }
 pub type FILE_INFO_BY_HANDLE_CLASS = i32;
@@ -52,27 +61,37 @@ pub const FILE_SHARE_READ: i32 = 1;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FILE_STORAGE_INFO {
-    pub LogicalBytesPerSector: u32,
-    pub PhysicalBytesPerSectorForAtomicity: u32,
-    pub PhysicalBytesPerSectorForPerformance: u32,
-    pub FileSystemEffectivePhysicalBytesPerSectorForAtomicity: u32,
-    pub Flags: u32,
-    pub ByteOffsetForSectorAlignment: u32,
-    pub ByteOffsetForPartitionAlignment: u32,
+    pub LogicalBytesPerSector: ULONG,
+    pub PhysicalBytesPerSectorForAtomicity: ULONG,
+    pub PhysicalBytesPerSectorForPerformance: ULONG,
+    pub FileSystemEffectivePhysicalBytesPerSectorForAtomicity: ULONG,
+    pub Flags: ULONG,
+    pub ByteOffsetForSectorAlignment: ULONG,
+    pub ByteOffsetForPartitionAlignment: ULONG,
 }
 pub const FileIdInfo: FILE_INFO_BY_HANDLE_CLASS = 18;
 pub const FileStorageInfo: FILE_INFO_BY_HANDLE_CLASS = 16;
 pub type HANDLE = *mut core::ffi::c_void;
-pub type HINSTANCE = *mut core::ffi::c_void;
-pub type HMODULE = HINSTANCE;
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct HINSTANCE__ {
+    pub unused: i32,
+}
+pub type HMODULE = *mut HINSTANCE__;
 pub type HRESULT = i32;
 pub const INFINITE: u32 = 4294967295;
+pub type INT_PTR = isize;
 pub const IORING_E_CORRUPT: HRESULT = 0x80460007_u32 as _;
+pub type LPDWORD = *mut u32;
+pub type LPMEMORYSTATUSEX = *mut MEMORYSTATUSEX;
+pub type LPOVERLAPPED = *mut OVERLAPPED;
+pub type LPSECURITY_ATTRIBUTES = *mut SECURITY_ATTRIBUTES;
+pub type LPVOID = *mut core::ffi::c_void;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MEMORYSTATUSEX {
-    pub dwLength: u32,
-    pub dwMemoryLoad: u32,
+    pub dwLength: DWORD,
+    pub dwMemoryLoad: DWORD,
     pub ullTotalPhys: DWORDLONG,
     pub ullAvailPhys: DWORDLONG,
     pub ullTotalPageFile: DWORDLONG,
@@ -87,8 +106,8 @@ pub const MEM_RESERVE: i32 = 8192;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OVERLAPPED {
-    pub Internal: usize,
-    pub InternalHigh: usize,
+    pub Internal: ULONG_PTR,
+    pub InternalHigh: ULONG_PTR,
     pub Anonymous: OVERLAPPED_0,
     pub hEvent: HANDLE,
 }
@@ -101,7 +120,7 @@ impl Default for OVERLAPPED {
 #[derive(Clone, Copy)]
 pub union OVERLAPPED_0 {
     pub Anonymous: OVERLAPPED_0_0,
-    pub Pointer: *mut core::ffi::c_void,
+    pub Pointer: PVOID,
 }
 impl Default for OVERLAPPED_0 {
     fn default() -> Self {
@@ -111,18 +130,28 @@ impl Default for OVERLAPPED_0 {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct OVERLAPPED_0_0 {
-    pub Offset: u32,
-    pub OffsetHigh: u32,
+    pub Offset: DWORD,
+    pub OffsetHigh: DWORD,
 }
 pub const PAGE_READWRITE: i32 = 4;
 pub type PCSTR = *const u8;
 pub type PCWSTR = *const u16;
+pub type PVOID = *mut core::ffi::c_void;
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct SECURITY_ATTRIBUTES {
-    pub nLength: u32,
-    pub lpSecurityDescriptor: *mut core::ffi::c_void,
+    pub nLength: DWORD,
+    pub lpSecurityDescriptor: LPVOID,
     pub bInheritHandle: BOOL,
 }
+impl Default for SECURITY_ATTRIBUTES {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+pub type SIZE_T = usize;
 pub const S_OK: HRESULT = 0x0_u32 as _;
-pub const WAIT_FAILED: u32 = 4294967295;
+pub type ULONG = u32;
+pub type ULONGLONG = u64;
+pub type ULONG_PTR = usize;
+pub const WAIT_FAILED: DWORD = 4294967295;
