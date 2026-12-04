@@ -649,7 +649,7 @@ impl Cuts {
         let queue = held(u32::MAX, floors.queue);
         let candidates = held(u32::MAX, floors.candidates);
         let lists = Lists::new(device, queue.held(), candidates.held())?;
-        let traced = device.caps().cluster.max_partitions > 0;
+        let traced = device.caps().cluster.traced();
         let clas = held(RT_CLAS_LIMIT, floors.rt_clas);
         let jobs = held(RT_BLAS_LIMIT, floors.rt_blas);
         let mut keys = Capacity::new(RT_KEYS_LIMIT);

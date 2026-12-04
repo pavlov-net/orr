@@ -523,7 +523,7 @@ fn an_edit_of_a_dag_mesh_takes_the_sets_of_level_0() {
 #[test]
 fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
     let d = device();
-    if d.caps().cluster.max_tris == 0 || d.caps().cluster.max_partitions == 0 {
+    if !d.caps().cluster.traced() {
         return;
     }
     let bytes = pack_of(vec![sheet_asset(
@@ -966,7 +966,7 @@ fn run_frame(
 #[test]
 fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
     let d = device();
-    if d.caps().cluster.max_tris == 0 || d.caps().cluster.max_partitions == 0 {
+    if !d.caps().cluster.traced() {
         return;
     }
     let bytes = pack_of(vec![sheet_asset(
@@ -1080,7 +1080,7 @@ fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
 #[test]
 fn a_chain_with_a_more_emissive_step_grows_its_copies_entries() {
     let d = device();
-    if d.caps().cluster.max_tris == 0 || d.caps().cluster.max_partitions == 0 {
+    if !d.caps().cluster.traced() {
         return;
     }
     let (mut scenes, s, m, _workers) = mounted(pack());
@@ -1170,7 +1170,7 @@ fn page_pack() -> Arc<[u8]> {
 #[test]
 fn a_page_takes_entries_for_each_prototype_s_copies() {
     let d = device();
-    if d.caps().cluster.max_tris == 0 || d.caps().cluster.max_partitions == 0 {
+    if !d.caps().cluster.traced() {
         return;
     }
     let bytes = page_pack();
@@ -1283,7 +1283,7 @@ fn a_page_takes_entries_for_each_prototype_s_copies() {
 fn a_page_s_material_set_reaches_its_prototype_s_copies() {
     const BASE: u32 = 4;
     let d = device();
-    if d.caps().cluster.max_tris == 0 || d.caps().cluster.max_partitions == 0 {
+    if !d.caps().cluster.traced() {
         return;
     }
     let bytes = page_pack();
@@ -1393,7 +1393,7 @@ fn listed_streamed_clusters(root: &SceneRoot, sets: &orr_pack::mesh::ClusterSets
 fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     let d = device();
     let c = d.caps().cluster;
-    if c.max_tris == 0 || c.max_partitions == 0 {
+    if !c.traced() {
         return;
     }
     let bytes = pack_of(vec![sheet_asset(

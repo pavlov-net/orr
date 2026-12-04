@@ -55,6 +55,8 @@ impl SceneFeatures {
     pub const VERTEX_COLORS: Self = Self(1 << 16);
     /// A material's texture slot reads a tile set.
     pub const TILED_TEXTURES: Self = Self(1 << 17);
+    /// A material binds a texture slot past the transmission slot but transmission depth.
+    pub const MORE_TEXTURES: Self = Self(1 << 24);
     /// The scene lists a decal.
     pub const DECALS: Self = Self(1 << 18);
     /// A texture has streamed: one may read no finer than its resident tiles and report the
@@ -114,6 +116,8 @@ impl SceneFeatures {
     pub const UNSHADOWED_LIGHTS: Self = Self(1 << 40);
     /// The scene holds a light whose emission a cone or focus shapes.
     pub const SHAPED_LIGHTS: Self = Self(1 << 41);
+    /// A material's pixels may use the extended G-buffer targets.
+    pub const EXTENDED: Self = Self(1 << 43);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -131,6 +135,7 @@ impl SceneFeatures {
             (Self::TILED_TEXTURES, 1 << 1),
             (Self::STREAMED_TEXTURES, 1 << 2),
             (Self::DECALS, 1 << 3),
+            (Self::MORE_TEXTURES, 1 << 4),
             (Self::PRODUCERS, 1 << 5),
             (Self::STRANDS, 1 << 6),
             (Self::SKINNING, 1 << 7),
@@ -146,6 +151,7 @@ impl SceneFeatures {
             (Self::UNSHADOWED_LIGHTS, 1 << 17),
             (Self::SHAPED_LIGHTS, 1 << 18),
             (Self::DOMES, 1 << 20),
+            (Self::EXTENDED, 1 << 21),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;
@@ -200,6 +206,7 @@ impl SceneFeatures {
             ),
             (lobe(l::EMISSION), Self::EMISSIVE),
             (m.flags & f::VERTEX != 0, Self::VERTEX_COLORS),
+            (m.flags & f::MORE_TEXTURES != 0, Self::MORE_TEXTURES),
             (
                 m.samplers.iter().any(|s| s.modes & TILED != 0),
                 Self::TILED_TEXTURES,
@@ -210,6 +217,10 @@ impl SceneFeatures {
                 Self::THIN_DIELECTRICS,
             ),
             (m.surface != 0, Self::LINKED_SURFACES),
+            (
+                crate::material::needs_extended(m, declares),
+                Self::EXTENDED,
+            ),
             (emits && !linked, Self::EMISSION_FACTORS),
             (emits && linked, Self::LINKED_EMISSION_FACTORS),
             (factors && !linked, Self::LOBE_FACTORS),

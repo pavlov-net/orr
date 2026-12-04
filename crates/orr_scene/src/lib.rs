@@ -152,8 +152,8 @@ pub use time::FrameTime;
 pub use transparency::TransparencyPass;
 pub use traverse::CutStats;
 pub use view::{
-    DepthOfField, ExposureState, Focus, Glare, Lens, LensDistortion, Projection, RasterView,
-    TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
+    DepthOfField, ExposureState, Focus, GBufferChannel, Glare, Lens, LensDistortion, Projection,
+    RasterView, TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
 };
 pub use world::WorldPos;
 
@@ -167,9 +167,9 @@ pub mod tessellation {
 /// reconstructions may meet, which the high word of `orr_lighting::PathsRan`'s masks holds.
 pub mod path_may2 {
     pub use crate::shaders::consts::{
-        MAY2_COATED_EMITTERS, MAY2_DECALS, MAY2_DOMES, MAY2_EMISSION_FACTORS, MAY2_LINKED,
+        MAY2_COATED_EMITTERS, MAY2_DECALS, MAY2_DOMES, MAY2_EMISSION_FACTORS, MAY2_EXTENDED, MAY2_LINKED,
         MAY2_LINKED_EMISSION_FACTORS, MAY2_LINKED_LOBE_FACTORS, MAY2_LINKED_TRANSMISSION_FACTORS,
-        MAY2_LOBE_FACTORS, MAY2_MANIFOLDS, MAY2_NEURAL_TEXTURES, MAY2_PRODUCERS,
+        MAY2_LOBE_FACTORS, MAY2_MANIFOLDS, MAY2_MORE_TEXTURES, MAY2_NEURAL_TEXTURES, MAY2_PRODUCERS,
         MAY2_SHAPED_LIGHTS, MAY2_SKINNING, MAY2_STRANDS, MAY2_STREAMS, MAY2_THIN_DIELECTRICS,
         MAY2_TILES, MAY2_UNSHADOWED_LIGHTS, MAY2_VERTEX_COLORS,
     };

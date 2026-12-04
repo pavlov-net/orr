@@ -726,7 +726,7 @@ pub(crate) async fn build(
 ) -> Result<Built> {
     let caps = device.caps();
     let mut accel = MountAccel::default();
-    let supported = caps.cluster.max_tris > 0 && caps.cluster.max_partitions > 0;
+    let supported = caps.cluster.traced();
     if !supported || meshes.iter().all(|m| m.clusters.is_empty()) {
         return Ok(Built {
             accel,

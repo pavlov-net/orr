@@ -920,7 +920,7 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     h.w2 = uint4(asuint(ray.Origin), asuint(ray.Direction.x));
     h.w3 = uint4(asuint(ray.Direction.yz), uint(tlas.address), uint(tlas.address >> 32));
     uint function_id = 0;
-    bool found = metal_trace(tlas.metal_id(), tlas.address, ray_flags(flags), mask, ray_type, ray_types, ray.Origin, ray.Direction, ray.TMin, ray.TMax, payload, l.hits, l.hit_stride, l.hit_count, orr_index, metal_root, metal_texture_pool, metal_samplers, metal_launch, h.w0, h.w1, function_id);
+    bool found = metal_trace(tlas.metal_id(), tlas.address, ray_flags(flags), mask, ray_type, ray_types, ray.Origin, ray.Direction, ray.TMin, ray.TMax, payload, l.hits, l.hit_stride, l.hit_count, orr_index, metal_launch, h.w0, h.w1, function_id);
     if (!found)
     {
         h.w0 = uint4(miss, asuint(ray.TMax), 0, TRACED_MISS << 24);
@@ -1285,19 +1285,30 @@ static const String METAL_PRELUDE = R"(
 // A stage function: the caller's data, the hit, the record's address, the launch index, the root,
 // the texture pool base, the samplers and the launch block.
 typedef void orr_stage_fn(thread void*, thread const void*, ulong, uint3, constant void*, constant ulong*, const device void*, constant void*);
-// What a trace hands its intersection functions ahead of its payload: what a stage's wrapper needs
-// to run its body, the trace's hit table from its prefix (`hits`), the ray type and record stride
-// in `types` (bits 0-3 and 4-7) and the report of a procedural hit it accepted. A function that
-// runs no any-hit declares only this, whatever the trace's payload.
+// `abi.slang`'s `PipelineLaunch`, up to the hit table's stride.
+struct orr_launch
+{
+    ulong table;
+    ulong raygen;
+    ulong hits;
+    ulong misses;
+    ulong callables;
+    ulong extent_address;
+    ulong checks;
+    ulong root;
+    ulong pool;
+    ulong samplers;
+    uint hit_stride;
+};
+// What a trace hands its intersection functions ahead of its payload: the launch block, which
+// holds the root, texture pool, samplers and hit table a stage's wrapper needs, the TLAS, the
+// launch index, the ray type and record stride in `types` (bits 0-3 and 4-7) and the report of a
+// procedural hit it accepted. Ray data is kept small, since intersection functions carry it. A
+// function that runs no any-hit declares only this, whatever the trace's payload.
 struct orr_ray_head
 {
-    constant void* root;
-    constant ulong* pool;
-    const device void* samplers;
-    constant void* launch;
+    constant orr_launch* launch;
     ulong tlas;
-    ulong hits;
-    uint hit_stride;
     uint index_x;
     uint index_y;
     uint index_z;
@@ -1339,6 +1350,11 @@ struct orr_box_result
     bool more [[continue_search]];
     float distance [[distance]];
 };
+// The address of hit record `function_id` of `l`'s table, counted from its prefix.
+inline ulong orr_hit_record(constant orr_launch* l, uint function_id)
+{
+    return l->hits + (ulong(function_id) - ulong(ORR_HIT_PREFIX)) * l->hit_stride;
+}
 template <typename T>
 T orr_from_id(ulong id)
 {
@@ -1365,12 +1381,12 @@ inline void orr_table_call(uint stage, thread D* data, thread const void* hit, u
 // Traces with an intersector over the hit table as intersection function buffer, from its prefix:
 // false for a miss; for a hit, `w0` (but its record index) and `w1` of its `Traced`, and the index
 // of the function buffer entry Metal chose for it.
-bool metal_trace<P>(uint64_t id, uint64_t tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, inout P payload, uint64_t hits, uint hit_stride, uint hit_count, uint3 index, ConstantBuffer<MetalRoot> root, ConstantBuffer<uint64_t> pool, StructuredBuffer<MetalSampler> samplers, ConstantBuffer<PipelineLaunch> launch, inout uint4 w0, inout uint4 w1, inout uint function_id)
+bool metal_trace<P>(uint64_t id, uint64_t tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, inout P payload, uint64_t hits, uint hit_stride, uint hit_count, uint3 index, ConstantBuffer<PipelineLaunch> launch, inout uint4 w0, inout uint4 w1, inout uint function_id)
 {
     __requirePrelude(METAL_PRELUDE);
     __requirePrelude(R"(
 template <typename P>
-inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, thread P* payload, ulong hits, uint hit_stride, uint hit_count, uint3 index, constant void* root, constant ulong* pool, const device void* samplers, constant void* launch, thread uint4* w0, thread uint4* w1, thread uint* function_id)
+inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type, uint ray_types, float3 origin, float3 direction, float t_min, float t_max, thread P* payload, ulong hits, uint hit_stride, uint hit_count, uint3 index, constant void* launch, thread uint4* w0, thread uint4* w1, thread uint* function_id)
 {
     using namespace metal::raytracing;
     intersector<ORR_INTERSECTION_TAGS> i;
@@ -1393,13 +1409,8 @@ inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type
     ifb.intersection_function_stride = hit_stride;
     orr_ray_data<orr_payload> rd;
     *reinterpret_cast<thread P*>(&rd.payload) = *payload;
-    rd.head.root = root;
-    rd.head.pool = pool;
-    rd.head.samplers = samplers;
-    rd.head.launch = launch;
+    rd.head.launch = reinterpret_cast<constant orr_launch*>(launch);
     rd.head.tlas = tlas;
-    rd.head.hits = prefix;
-    rd.head.hit_stride = hit_stride;
     rd.head.index_x = index.x;
     rd.head.index_y = index.y;
     rd.head.index_z = index.z;
@@ -1422,7 +1433,7 @@ inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type
     return true;
 }
 )");
-    __intrinsic_asm "orr_trace($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)";
+    __intrinsic_asm "orr_trace($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)";
 }
 
 // Brings the prelude into a program that has none of the intrinsics above, as the build's stage

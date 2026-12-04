@@ -248,7 +248,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let gpu = device();
     let pack = cook();
     let caps = gpu.caps();
-    let traced = caps.cluster.max_tris > 0 && caps.cluster.max_partitions > 0;
+    let traced = caps.cluster.traced();
     let (mesh_pinned, mesh_streamed) = mesh_bytes(&pack, traced);
     assert!(mesh_streamed > 0, "the panels' meshes stream");
     let mesh_budget = mesh_pinned + mesh_streamed / 4;

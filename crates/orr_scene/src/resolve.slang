@@ -9,6 +9,7 @@
 import orr_shaders.abi;
 import orr_pack.mesh;
 import orr_scene.producer;
+import orr_scene.scene_may;
 import orr_gpu.sequence;
 import orr_scene.surface;
 import orr_scene.visibility;
@@ -140,12 +141,8 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     ExposureState* exposure = v.exposure + v.exposure_slot;
     g.bsdf.emission = apply_hdr_ceiling(g.bsdf.emission * exposure.pre_exposure);
 
-    // Depth and motion of the offset point.
-    float3 view_pos = view_from_relative(v, relative);
-    float4 clip = mul(v.clip_from_view_jittered, float4(view_pos, 1.0));
-    float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative);
-
-    GBufferWords words = encode_gsurface(g, r.x.index != IMAGE_NONE);
+    // The surface is written before motion is found, so none of it is held across that.
+    GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && r.x.index != IMAGE_NONE);
     uint flags = words.a.w >> 24;
     r.a.get<RWTexture2D<uint4>>()[pixel] = words.a;
     r.b.get<RWTexture2D<uint2>>()[pixel] = words.b;
@@ -153,6 +150,11 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         r.x.get<RWTexture2D<uint4>>()[pixel] = words.x;
     if ((flags & GBUFFER_LAYERS) != 0)
         r.y.get<RWTexture2D<uint4>>()[pixel] = words.y;
+
+    // Depth and motion of the offset point.
+    float3 view_pos = view_from_relative(v, relative);
+    float4 clip = mul(v.clip_from_view_jittered, float4(view_pos, 1.0));
+    float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative);
     r.motion.get<RWTexture2D<float2>>()[pixel] = motion;
     r.gbuffer.origins[index] = origin_word(hit.origin_scale, offset);
     r.depth[index] = clip.z / clip.w;

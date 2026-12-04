@@ -34,6 +34,9 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_STREAMS = 1 << 2;
 // The scene may hold a decal.
 [Host] public static const uint MAY2_DECALS = 1 << 3;
+// A material may bind a texture slot past TEXTURE_TRANSMISSION but transmission depth
+// (MATERIAL_MORE_TEXTURES).
+[Host] public static const uint MAY2_MORE_TEXTURES = 1 << 4;
 // The scene may hold a producer entry: geometry a hit reconstructs from a producer's buffers.
 [Host] public static const uint MAY2_PRODUCERS = 1 << 5;
 // A producer entry may be strands.
@@ -74,6 +77,8 @@ static const uint path_may2 = 0xffffffffu;
 // The scene may hold a dome (`SceneRoot.domes`), whose light orr_lighting's environment lookups
 // add to the linked environment's.
 [Host] public static const uint MAY2_DOMES = 1 << 20;
+// A material's pixels may use the extended G-buffer targets (`SceneFeatures::EXTENDED`).
+[Host] public static const uint MAY2_EXTENDED = 1 << 21;
 
 public bool may2(uint bit)
 {

@@ -272,6 +272,56 @@ pub struct RasterView {
     pub light_tables: crate::LightTables,
 }
 
+/// A channel of the G-buffer's surfaces, decoded, as an unlit view shows it. The discriminants
+/// are the unlit kernel's `CHANNEL_*` ids.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u32)]
+pub enum GBufferChannel {
+    /// `base_weight` x `base_color`.
+    #[default]
+    BaseColor,
+    /// The shading normal in render space, as `0.5 + 0.5 n`.
+    ShadingNormal,
+    /// The geometric normal in render space, as `0.5 + 0.5 n`.
+    GeometricNormal,
+    /// `metalness` as gray.
+    Metalness,
+    /// `specular_roughness` as gray.
+    SpecularRoughness,
+    /// `specular_weight` x `specular_color`.
+    Specular,
+    /// `diffuse_roughness` as gray.
+    DiffuseRoughness,
+    /// `transmission_weight` x `transmission_color`.
+    Transmission,
+    /// `subsurface_weight` x `subsurface_color`.
+    Subsurface,
+    /// `coat_weight` x `coat_color`.
+    Coat,
+    /// `fuzz_weight` x `fuzz_color`.
+    Fuzz,
+    /// The emission as the G-buffer holds it: pre-exposed, under the HDR ceiling.
+    Emission,
+}
+
+impl GBufferChannel {
+    /// Every channel, in order.
+    pub const ALL: [Self; 12] = [
+        Self::BaseColor,
+        Self::ShadingNormal,
+        Self::GeometricNormal,
+        Self::Metalness,
+        Self::SpecularRoughness,
+        Self::Specular,
+        Self::DiffuseRoughness,
+        Self::Transmission,
+        Self::Subsurface,
+        Self::Coat,
+        Self::Fuzz,
+        Self::Emission,
+    ];
+}
+
 pub(crate) struct ViewHistory {
     pub(crate) exposure: Allocation<ExposureState>,
     /// The exposure slot the view's next render reads.

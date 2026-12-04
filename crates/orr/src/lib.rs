@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 pub use orr_lighting::{
     self, CausticSettings, CausticStats, CompilingKernels, Error as LightingError, GuideSettings,
     LightingDebugView, LightingStats, MediaSettings, ParticleDraw, ParticleLighting, PathsRan,
-    ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting, WorldCacheSettings,
+    ReferenceSettings, SceneLightingSettings, Shading, ThinLens, ViewLighting, WorldCacheSettings,
 };
 pub use orr_output::DisplayWatch;
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
@@ -65,18 +65,18 @@ pub use orr_scene::{
     AffineRows, ArenaReport, ArenaTarget, BlobId, BlobTarget, BoundTexture, Budgets, ClassStats,
     ClipRef, ClusterTopology, ConsumerMarker, CopyVariant, Decal, DecalChannels, DecalId,
     DepthOfField, DetailStats, DirectionalLight, DiscProfile, Dome, DomeId, EditDesc, EditId,
-    EditRef, EnvironmentData, ExposureState, Focus, FrameStats, FrameTime, Glare, GroupWriter,
-    InstanceFlags, InstancePage, InstancePageRef, InstanceRange, InstancesDesc, JobResult, Layout,
-    Lens, LensDistortion, Light, LightId, LoadState, Loading, MaterialGpu, MaterialId,
-    MaterialWriter, MediumData, MeshPipelineId, MeshStages, ModelId, MountId, NeuralTextures,
-    Opacity, OpaqueHook, OpaquePass, OriginPolicy, PackSource, PageId, Partition, PartitionId,
-    PartitionLight, PartitionRef, PipelineId, PoolSize, Pose, ProducerBatch, ProducerDesc,
-    ProducerId, ProducerStats, ProducerUpdate, Projection, RasterGpu, ReloadReport, RendererDesc,
-    RequestSource, ResidencyClass, ResidencyStats, RtStats, SceneCompute, SceneDesc, SceneId,
-    SceneMemory, SceneRoot, Shaping, SkeletonRef, SkinStats, SkinnedDesc, SkinnedPageRef, SkyStats,
-    Span, TextureFilter, TextureSamplerGpu, TextureStreamGpu, TransformGroupDesc, TransformGroupId,
-    TransparencyPass, ViewConstants, ViewDesc, ViewHistoryId, ViewStep, WorldPos, abi,
-    binding_sampler, material_flags, orr_gpu, orr_pack,
+    EditRef, EnvironmentData, ExposureState, Focus, FrameStats, FrameTime, GBufferChannel, Glare,
+    GroupWriter, InstanceFlags, InstancePage, InstancePageRef, InstanceRange, InstancesDesc,
+    JobResult, Layout, Lens, LensDistortion, Light, LightId, LoadState, Loading, MaterialGpu,
+    MaterialId, MaterialWriter, MediumData, MeshPipelineId, MeshStages, ModelId, MountId,
+    NeuralTextures, Opacity, OpaqueHook, OpaquePass, OriginPolicy, PackSource, PageId, Partition,
+    PartitionId, PartitionLight, PartitionRef, PipelineId, PoolSize, Pose, ProducerBatch,
+    ProducerDesc, ProducerId, ProducerStats, ProducerUpdate, Projection, RasterGpu, ReloadReport,
+    RendererDesc, RequestSource, ResidencyClass, ResidencyStats, RtStats, SceneCompute, SceneDesc,
+    SceneId, SceneMemory, SceneRoot, Shaping, SkeletonRef, SkinStats, SkinnedDesc, SkinnedPageRef,
+    SkyStats, Span, TextureFilter, TextureSamplerGpu, TextureStreamGpu, TransformGroupDesc,
+    TransformGroupId, TransparencyPass, ViewConstants, ViewDesc, ViewHistoryId, ViewStep, WorldPos,
+    abi, binding_sampler, material_flags, orr_gpu, orr_pack,
 };
 
 use orr_gpu::{
@@ -125,6 +125,10 @@ pub enum Error {
     /// on Metal is covered.
     #[error("the view targets a display, and the frame has none with any area")]
     NoDisplay,
+    /// The view's lighting traces rays, and the device traces none
+    /// ([`orr_gpu::ClusterCaps::traced`]): only [`Shading::Unlit`] views render on it.
+    #[error("the view's lighting traces rays, and the device has no ray tracing")]
+    NoRayTracing,
 }
 
 impl From<orr_gpu::Error> for Error {
@@ -835,7 +839,10 @@ impl Renderer {
     pub fn create_view_history(&mut self) -> Result<ViewHistoryId> {
         let gpu = self.scenes.device().clone();
         let loading = self.scenes.loading();
-        self.lighting.start_paths(&gpu, &loading);
+        // A device that traces nothing renders only unlit views, which take no path kernels.
+        if gpu.caps().cluster.traced() {
+            self.lighting.start_paths(&gpu, &loading);
+        }
         let fif = self.output.frames_in_flight;
         let state = ViewState {
             lighting: None,
@@ -1353,13 +1360,18 @@ impl<'a> Frame<'a> {
     /// it asks for those pipelines. `transparency` is whether that render gets a
     /// [`ViewHooks::transparency`] hook, whose particles the froxels' light pass lights. The
     /// answer holds for the frame once [`Frame::update_scenes`] has run. A compile that failed
-    /// returns [`Error::PathKernels`].
+    /// returns [`Error::PathKernels`], and a device without ray tracing
+    /// [`Error::NoRayTracing`]. A [`Shading::Unlit`] view always renders.
     pub fn view_lit(
         &mut self,
         view: &LitView<'_>,
         lighting: &ViewLighting,
         transparency: bool,
     ) -> Result<bool> {
+        if matches!(lighting.shading, Shading::Unlit(_)) {
+            return Ok(true);
+        }
+        self.check_traced()?;
         if let Paths::Failed(e) = &self.lighting.paths {
             return Err(Error::PathKernels(Arc::clone(e)));
         }
@@ -1511,6 +1523,15 @@ impl<'a> Frame<'a> {
         self.resolve_view(view, lighting, output).map(|_| ())
     }
 
+    /// [`Error::NoRayTracing`] where the device traces nothing.
+    fn check_traced(&self) -> Result<()> {
+        if self.output.device.caps().cluster.traced() {
+            Ok(())
+        } else {
+            Err(Error::NoRayTracing)
+        }
+    }
+
     /// [`Frame::prepare_view`], returning the view's output and render extents.
     fn resolve_view(
         &mut self,
@@ -1519,6 +1540,12 @@ impl<'a> Frame<'a> {
         output: &ViewOutput,
     ) -> Result<([u32; 2], [u32; 2])> {
         let extent = self.output_extent(view)?;
+        // An unlit view rasters at its output extent and reconstructs nothing.
+        if matches!(lighting.shading, Shading::Unlit(_)) {
+            let detail = view.projection.pixels_per_radian(extent[1]);
+            self.scenes.request_detail(view.scene, detail)?;
+            return Ok((extent, extent));
+        }
         let backend = reconstruction_backend(&self.output.reconstruction, lighting, extent);
         let state = self
             .output
@@ -1607,6 +1634,12 @@ impl<'a> Frame<'a> {
         hooks: &mut ViewHooks<'_>,
     ) -> Result<RenderedView> {
         let _zone = orr_gpu::zone!("render_view");
+        if let Shading::Unlit(channel) = lighting.shading {
+            let (extent, render) = self.resolve_view(view, lighting, output)?;
+            let channel = Some(channel);
+            return self.render_view_unlit(view, lighting, output, hooks, extent, render, channel);
+        }
+        self.check_traced()?;
         if let Paths::Failed(e) = &self.lighting.paths {
             return Err(Error::PathKernels(Arc::clone(e)));
         }
@@ -1625,10 +1658,10 @@ impl<'a> Frame<'a> {
         let lit = self.ask_paths(view, lighting, hooks.transparency.is_some(), true)?;
         drop(ask);
         let Paths::Ready(kernels) = &self.lighting.paths else {
-            return self.render_view_black(view, lighting, output, hooks, extent, render);
+            return self.render_view_unlit(view, lighting, output, hooks, extent, render, None);
         };
         if !lit {
-            return self.render_view_black(view, lighting, output, hooks, extent, render);
+            return self.render_view_unlit(view, lighting, output, hooks, extent, render, None);
         }
         if let Some(started) = self.lighting.started.take() {
             log::info!(
@@ -2077,10 +2110,12 @@ impl<'a> Frame<'a> {
         })
     }
 
-    /// [`Frame::render_view`] while the path kernels compile: the raster half, then black. It
+    /// [`Frame::render_view`] with no lighting: the raster half, then black while the path
+    /// kernels compile, or with `channel` that channel of the G-buffer ([`Shading::Unlit`]). It
     /// leaves the view's lighting, exposure and reconstruction state as it found them, and frame
     /// generation restarts on a frame that does not ask for it.
-    fn render_view_black(
+    #[allow(clippy::too_many_arguments)]
+    fn render_view_unlit(
         &mut self,
         view: &LitView<'_>,
         lighting: &ViewLighting,
@@ -2088,8 +2123,10 @@ impl<'a> Frame<'a> {
         hooks: &mut ViewHooks<'_>,
         extent: [u32; 2],
         render: [u32; 2],
+        channel: Option<GBufferChannel>,
     ) -> Result<RenderedView> {
-        let _zone = orr_gpu::zone!("render_view while compiling");
+        let _zone = orr_gpu::zone!("render_view unlit");
+        let unlit = channel.is_some();
         let id = self.scenes.id();
         let sdr = DisplayRequest::default().resolve(&[OutputFormat::Sdr], None, false);
         let frame = self.display.as_deref_mut().and_then(Display::frame);
@@ -2105,8 +2142,18 @@ impl<'a> Frame<'a> {
         // The next lit render starts every history over, as a view's first does.
         state.scene_resets = None;
         // The render size, jitter and bias the first lit render will use, so geometry and
-        // streaming settle for it.
+        // streaming settle for it. An unlit image is the raster's own, unjittered.
         let mut desc = state.raster_desc(view, extent, render, lighting);
+        if unlit {
+            desc.jitter = Vec2::ZERO;
+            desc.mip_bias = 0.0;
+        }
+        // The unlit pass reads the G-buffer, which lives through the lighting step.
+        let first = if unlit {
+            ViewStep::Lighting
+        } else {
+            ViewStep::Rr
+        };
         // The view's sample count stays put while it renders black, so its alpha tests and
         // texture taps take the frame's id and still move over the frames streaming settles in.
         desc.sample_index = id as u32;
@@ -2119,14 +2166,18 @@ impl<'a> Frame<'a> {
                 RECONSTRUCTED,
                 Format::Rgba16Float,
                 extent,
-                ViewStep::Rr,
+                first,
                 TextureUsage::COLOR,
             ),
             output_image_request(
                 VIEW_LINEAR,
                 Format::Rgba16Float,
                 extent,
-                ViewStep::SceneReferred,
+                if unlit {
+                    first
+                } else {
+                    ViewStep::SceneReferred
+                },
                 TextureUsage::empty(),
             ),
         ];
@@ -2153,6 +2204,23 @@ impl<'a> Frame<'a> {
                 probe,
             )?;
         }
+        if let Some(channel) = channel {
+            let (list, arena) = self.scenes.list_and_arena(view.history)?;
+            arena.enter(ViewStep::Lighting, list);
+            let target = |name| arena.texture(name).expect("requested above").storage(0);
+            let targets = [target(RECONSTRUCTED), target(VIEW_LINEAR)];
+            self.output.kernels.unlit(
+                list,
+                &mut state.output,
+                id,
+                raster.view,
+                raster.gbuffer,
+                channel,
+                targets,
+                extent,
+                &resolved,
+            );
+        }
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         arena.enter(ViewStep::Rr, list);
         let radiance = arena
@@ -2172,10 +2240,12 @@ impl<'a> Frame<'a> {
             _ => None,
         };
         let kernels = &self.output.kernels;
-        list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        let black = [chain.rr_output_store, chain.linear_store];
-        kernels.black(list, &mut state.output, id, black, extent, &sdr);
-        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        if !unlit {
+            list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+            let black = [chain.rr_output_store, chain.linear_store];
+            kernels.black(list, &mut state.output, id, black, extent, &sdr);
+            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        }
         let inputs = kernels.hook_inputs(
             list,
             &mut state.output,
@@ -2231,7 +2301,7 @@ impl<'a> Frame<'a> {
             arena.enter(ViewStep::After, list);
         }
         Ok(RenderedView {
-            compiling: true,
+            compiling: !unlit,
             exact_paths: false,
             paths: None,
             raster,

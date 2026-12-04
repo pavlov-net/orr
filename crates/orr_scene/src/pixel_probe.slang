@@ -501,7 +501,7 @@ void probe(uint3 id: SV_DispatchThreadID)
 
     for (uint slot = 0; slot < TEXTURE_SLOTS; slot++)
     {
-        if (m.textures[slot].index == IMAGE_NONE || (slot > TEXTURE_TRANSMISSION && (m.flags & MATERIAL_MORE_TEXTURES) == 0))
+        if (m.textures[slot].index == IMAGE_NONE || (slot > TEXTURE_TRANSMISSION && !material_more(m)))
             continue;
         o.textures[o.texture_count] = probe_texture(m, slot, hit.input.uv, o);
         o.texture_count++;

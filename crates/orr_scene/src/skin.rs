@@ -306,7 +306,7 @@ impl SkinFrame {
         fif: u32,
     ) -> Result<Self> {
         let caps = device.caps();
-        let traced = caps.cluster.max_tris > 0 && caps.cluster.max_partitions > 0;
+        let traced = caps.cluster.traced();
         let n = u64::from(clusters.max(1));
         let jobs = u64::from(copies.max(1));
         let stride = |op| u64::from(device.rtas_args_stride(op));
