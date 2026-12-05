@@ -479,6 +479,15 @@ fn read_primitive(
     let (world, weights, binding) = (at.world, at.weights, at.binding);
     let (linear, flip) = placing_linear(world);
     let normal_m = normal_matrix(linear).as_mat3();
+    // The turn `linear` makes past its symmetric stretch: held normals turned by it meet those
+    // of differently turned nodes in one space.
+    let turn = skin::left_stretch(linear).inverse() * linear;
+    let turn = if turn.is_finite() {
+        turn
+    } else {
+        DMat3::IDENTITY
+    }
+    .as_mat3();
     let linear = linear.as_mat3();
     let place = |p: [f32; 3]| {
         let p = world.transform_point3(Vec3::from(p).as_dvec3());
@@ -563,7 +572,7 @@ fn read_primitive(
     }
     let moved = |n: Vec3| {
         let unit = n.normalize_or_zero();
-        [unit.to_array(), (linear * unit).to_array()]
+        [(turn * unit).to_array(), (linear * unit).to_array()]
     };
     // Per vertex: tangents and the copies corners of differing tangents move to; without
     // normals, the corners' own tangents and the moves of their faces.

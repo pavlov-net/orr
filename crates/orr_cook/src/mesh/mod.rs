@@ -192,8 +192,9 @@ pub(crate) struct MeshData {
     /// The vertex color stream.
     pub(crate) colors: Option<Vec<[f32; 4]>>,
     /// Per vertex where a displacement is a length of a space the vertices have left: the unit
-    /// normal there, then what a displacement of 1 moves the vertex by, which is that normal taken
-    /// to the vertices' space as a position is.
+    /// normal there, turned as the transform to the vertices' space turns it past its symmetric
+    /// stretch, then what a displacement of 1 moves the vertex by, which is that normal taken to
+    /// the vertices' space as a position is.
     pub(crate) moves: Option<Vec<[[f32; 3]; 2]>>,
     pub(crate) indices: Vec<u32>,
     pub(crate) sections: Vec<SectionData>,
