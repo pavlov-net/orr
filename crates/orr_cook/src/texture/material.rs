@@ -2960,10 +2960,10 @@ impl TextureJob {
             let opened = opened.take_if(|o| o.0 == i);
             let img = decoded.get((hash, 0), || match opened {
                 Some((_, mut src)) => {
-                    load::decode_layers(&mut src).map_err(&fail)?;
+                    load::decode_layers(&mut src).map_err(fail)?;
                     Ok(src.layers.remove(0))
                 }
-                None => images[i].decoded().map_err(&fail),
+                None => images[i].decoded().map_err(fail),
             })?;
             sources.insert(i, img.resized(self.size[0], self.size[1]));
         }
@@ -3005,7 +3005,7 @@ impl TextureJob {
                         let (b, swizzled) = &sources[&i];
                         let mut img =
                             load::decode_blocks(b.vk_format, mw, mh, &b.levels[0][m as usize])
-                                .map_err(&fail)?;
+                                .map_err(fail)?;
                         if let Some(s) = *swizzled {
                             load::swizzle(&mut img.px, s);
                         }

@@ -838,7 +838,7 @@ fn images(asset: &str, src: &Document, dir: &Path) -> Result<Vec<ImageFile>> {
         let (name, data) = match img.source() {
             ImageSource::View { view, .. } => {
                 let data = Data::load(src, [view.index()], asset)?;
-                let bytes = data.view(&view).map_err(&fail)?.to_vec();
+                let bytes = data.view(&view).map_err(fail)?.to_vec();
                 (what(), ImageData::Bytes(bytes))
             }
             ImageSource::Uri { uri, .. } => match data::data_uri(uri) {

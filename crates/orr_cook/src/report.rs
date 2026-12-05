@@ -446,7 +446,7 @@ fn mesh_report(
         node_pages: m.node_pages.len(),
         bytes_per_triangle: stored as f64 / triangles.max(1) as f64,
         foliage_cluster_fill: (foliage_clusters > 0)
-            .then(|| foliage_tris as f64 / foliage_clusters as f64),
+            .then_some(foliage_tris as f64 / foliage_clusters as f64),
         levels,
         merged_levels,
         vertices,
