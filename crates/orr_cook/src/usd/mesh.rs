@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use orr_math::{DMat3, DMat4, DVec3, Vec2, Vec4};
+use orr_pack::mesh::Frame;
 use orr_pack::subd::Influence as SkinInfluence;
 
 use openusd_schemas::geom::{
@@ -439,10 +440,24 @@ pub(super) struct Welder {
     /// Per vertex, its rigid part.
     pub(super) parts: Vec<u16>,
     pub(crate) weights: Vec<[u16; 4]>,
-    pub(super) groups: BTreeMap<usize, Vec<u32>>,
+    /// Triangle corners per scene material and frame.
+    pub(super) groups: BTreeMap<Slot, Vec<u32>>,
     /// Scene materials drawn on a mesh without the uv set 1 primvar.
     pub(super) missing_uv1: BTreeSet<usize>,
     seen: HashMap<[u32; 22], u32>,
+}
+
+/// A model's section: its scene material and the bits of its frame ([`orr_pack::mesh::Frame`]).
+pub(super) type Slot = (usize, Option<crate::mesh::FrameKey>);
+
+/// The slot of material `m` under frame `frame`.
+pub(super) fn slot(m: usize, frame: Option<Frame>) -> Slot {
+    (m, crate::mesh::frame_key(frame))
+}
+
+/// The frame of slot `s`.
+pub(super) fn slot_frame(s: &Slot) -> Option<Frame> {
+    s.1.map(|f| f.map(|c| c.map(f32::from_bits)))
 }
 
 /// How a mesh's faces land in a model.
@@ -451,6 +466,8 @@ pub(super) struct Placing<'a> {
     pub(super) transform: DMat4,
     /// Scene material per face.
     pub(super) face_material: &'a dyn Fn(usize) -> usize,
+    /// What a face's displacement passes through, where the transform is not a turn.
+    pub(super) face_frame: &'a dyn Fn(usize) -> Option<Frame>,
     /// Influences per point when skinned.
     pub(super) skin: Option<&'a [Influence]>,
     /// The rigid part the mesh makes up.
@@ -623,7 +640,8 @@ impl Welder {
             if mesh.uvs1.is_none() {
                 self.missing_uv1.insert(material);
             }
-            self.groups.entry(material).or_default().extend(out);
+            let section = slot(material, (at.face_frame)(t.face));
+            self.groups.entry(section).or_default().extend(out);
         }
         Ok(())
     }
@@ -634,8 +652,8 @@ impl Welder {
 pub(super) struct CageBuilder {
     pub(super) cage: CageInput,
     pub(super) skin: Vec<SkinInfluence>,
-    /// Scene material per face.
-    pub(super) materials: Vec<usize>,
+    /// Scene material and frame per face.
+    pub(super) slots: Vec<Slot>,
     /// Each uv set's place in the cage's uvs, per basis: meshes of a model share one.
     uvs: HashMap<(u8, CageBasis), usize>,
     /// Each read's place in the cage's colors.
@@ -694,7 +712,8 @@ impl CageBuilder {
         // Face corners as the cage holds them.
         let mut read_order = Vec::with_capacity(mesh.indices.len());
         for (face, &count) in mesh.counts.iter().enumerate() {
-            self.materials.push((at.face_material)(face));
+            self.slots
+                .push(slot((at.face_material)(face), (at.face_frame)(face)));
             c.face_counts.push(count as u32);
             let ring: Vec<usize> = if flip {
                 std::iter::once(corner)

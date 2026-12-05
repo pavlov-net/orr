@@ -20,10 +20,10 @@ use bytemuck::{CheckedBitPattern, NoUninit, Pod, Zeroable};
 use orr_math::{Affine3, Vec3};
 
 use crate::blob::{put_table, read, table};
-use crate::mesh::Section;
+use crate::mesh::{Frame, Section};
 use crate::{Aabb, Error, Result, Span};
 
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 6;
 
 /// Largest page.
 pub const PAGE_MAX: usize = 128 << 10;
@@ -68,6 +68,9 @@ pub struct SubdHeader {
     /// u32 cage point per face corner, counter-clockwise from the face's first corner as the
     /// refiner reads it (a left-handed face's corners after its first are reversed).
     pub cage_corners: Span,
+    /// [`Frame`] per section, or none where no section's cage points left a displacement's
+    /// space.
+    pub frames: Span,
 }
 
 impl SubdHeader {
@@ -125,6 +128,7 @@ pub struct SubdInfo {
     pub pages: Vec<PageInfo>,
     pub cage_faces: Vec<u32>,
     pub cage_corners: Vec<u32>,
+    pub frames: Vec<Frame>,
 }
 
 /// A point of the cage's topology that ptex faces meet at.
@@ -149,8 +153,12 @@ impl SubdInfo {
             pages: table(blob, header.pages)?,
             cage_faces: table(blob, header.cage_faces)?,
             cage_corners: table(blob, header.cage_corners)?,
+            frames: table(blob, header.frames)?,
             header,
         };
+        if !info.frames.is_empty() && info.frames.len() != info.sections.len() {
+            return Err(Error::Malformed("subd frames"));
+        }
         let faces_ok = info.cage_faces.windows(2).all(|w| w[0] < w[1])
             && info
                 .cage_faces
@@ -222,6 +230,7 @@ impl SubdInfo {
         h.pages = put_table(&mut out, &self.pages);
         h.cage_faces = put_table(&mut out, &self.cage_faces);
         h.cage_corners = put_table(&mut out, &self.cage_corners);
+        h.frames = put_table(&mut out, &self.frames);
         out[..size_of::<SubdHeader>()].copy_from_slice(bytemuck::bytes_of(&h));
         out
     }

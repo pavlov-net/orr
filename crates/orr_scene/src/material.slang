@@ -42,8 +42,6 @@ public static const uint MATERIAL_VERTEX = 1 << 24;
 // The normal map, or the coat's, holds mesh space directions (`object_normal_decode`).
 public static const uint MATERIAL_OBJECT_NORMAL = 1 << 25;
 public static const uint MATERIAL_OBJECT_COAT_NORMAL = 1 << 26;
-// Displacement fields are world lengths along the world normal, not mesh space lengths.
-public static const uint MATERIAL_DISPLACEMENT_WORLD = 1 << 27;
 // `MaterialGpu.back` is the material of the surface's back.
 public static const uint MATERIAL_HAS_BACK = 1 << 28;
 // Light leaves the surface as a caustic where its roughness falls below CHAIN_ROUGHNESS.

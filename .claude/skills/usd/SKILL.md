@@ -24,6 +24,8 @@ before changing it, and keep it true.
    `hdEmbree`, which `overview.dox` names as the reference implementation. For what Storm doesn't
    do, such as depth of field, follow hdPrman. Storm is no reference for several dome lights: it
    binds the last dome's texture but adds every dome's color. hdEmbree and Karma add every dome.
+   Displacement is the exception the owner chose: Storm reads it as a world length, while Cycles,
+   Karma, RenderMan and Blender scale it with the object, and orr follows them.
 3. **Where none of them settles it**, ask the owner before building the choice. Don't pick a value
    because it looks reasonable.
 
@@ -48,6 +50,10 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
   in tenths of a scene unit. `open_pbr_surface` lengths with no unit are centimeters (OpenPBR), not
   scene units. UsdLux `normalize` divides by the world-space area, with `metersPerUnit` and the
   light's transform applied.
+- **Displacement.** UsdPreviewSurface and MaterialX heights are lengths of the mesh prim's own
+  space, in stage units, so they scale with every transform above the mesh. Where the cook bakes a
+  transform into a mesh's vertices, the mesh's section, or a cage's, carries it as its frame
+  (`orr_pack::mesh::Frame`) and the material keeps the heights as stated.
 - **Axes.** Stage space turns into scene space (Y up, meters) through `upAxis` and
   `metersPerUnit`. A camera looks down its own −Z with +Y up, whatever `upAxis` says.
 - **uv origin.** USD's `st` has its origin at the bottom left and the cook's is at the top left, so

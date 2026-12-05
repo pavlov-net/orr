@@ -78,7 +78,6 @@ patch! {
         displacement_min: f32,
         displacement_max: f32,
         displacement_tangent: [[f32; 4]; 2],
-        displacement_world: u8,
         alpha_mode: u8,
         double_sided: u8,
         thin_walled: u8,

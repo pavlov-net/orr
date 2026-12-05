@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::mesh::SurfaceClass;
 use crate::{AssetId, Error, Result};
 
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 6;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
 pub const CHAIN_ROUGHNESS: f32 = 0.1;
@@ -64,8 +64,9 @@ pub mod filter {
 
 /// OpenPBR 1.1.2 parameters of one material, as authored: colors linear Rec.2020, lengths
 /// in world space meters, thin-film thickness in nanometers, emission luminance in nits, angles
-/// in radians. The displacement fields are the exception: lengths in mesh space, unless
-/// [`Self::displacement_world`] says otherwise.
+/// in radians. The displacement fields are the exception: lengths of the space before the
+/// transform a mesh section or cage section bakes ([`crate::mesh::MeshInfo::frames`]), which a
+/// placement's scale also stretches.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Material {
@@ -135,13 +136,10 @@ pub struct Material {
     /// its first three channels as `texture::object_normal` says, and the mesh's tangents have
     /// no part in it.
     pub object_normals: u8,
-    /// Nonzero: the displacement fields are world lengths along the world normal, whatever scale
-    /// places the mesh, not mesh space lengths that scale with it.
-    pub displacement_world: u8,
     /// What the coat's normal map and tangent follow where they part from the tangent frame:
     /// [`Self::FRAME_UV0`] or [`Self::FRAME_UV1`]. [`Self::FRAME_NORMAL_MAP`] shares the frame.
     pub coat_frame_uv: u8,
-    pub _pad: [u8; 4],
+    pub _pad: [u8; 5],
     /// The material of the surface's back, double-sided as this one is; [`AssetId::NONE`] where
     /// both sides read this one.
     pub back: AssetId,
@@ -371,9 +369,8 @@ impl Default for Material {
             surface: 0,
             frame_uv: Self::FRAME_NORMAL_MAP,
             coat_frame_uv: Self::FRAME_NORMAL_MAP,
-            _pad: [0; 4],
+            _pad: [0; 5],
             object_normals: 0,
-            displacement_world: 0,
             back: AssetId::NONE,
             object_frame: [[0.0; 3]; 3],
             textures: [TextureBinding::zeroed(); slot::COUNT],

@@ -1117,14 +1117,20 @@ pub(crate) fn spectral_norm(m: DMat3) -> f64 {
 /// The least and largest singular values of `m`: the roots of the least and largest eigenvalues
 /// of `m^T m`, from the closed form of a symmetric 3 x 3 matrix's (Smith, 1961). The least keeps
 /// its digits down to about 1e-8 of the largest.
-fn singular_values(m: DMat3) -> (f64, f64) {
+pub(crate) fn singular_values(m: DMat3) -> (f64, f64) {
+    let [least, _, largest] = squared_singular_values(m);
+    (least.sqrt(), largest.sqrt())
+}
+
+/// The eigenvalues of `m^T m`, least first.
+fn squared_singular_values(m: DMat3) -> [f64; 3] {
     let s = m.transpose() * m;
     let diagonal = DVec3::new(s.x_axis.x, s.y_axis.y, s.z_axis.z);
     let q = diagonal.element_sum() / 3.0;
     let off = s.y_axis.x.powi(2) + s.z_axis.x.powi(2) + s.z_axis.y.powi(2);
     let p2 = (diagonal - q).length_squared() + 2.0 * off;
     if p2 == 0.0 {
-        return (q.sqrt(), q.sqrt());
+        return [q; 3];
     }
     let p = (p2 / 6.0).sqrt();
     let b = (s - DMat3::from_diagonal(DVec3::splat(q))) * p.recip();
@@ -1133,7 +1139,22 @@ fn singular_values(m: DMat3) -> (f64, f64) {
     let largest = q + 2.0 * p * phi.cos();
     // Rounding can take the least eigenvalue of a singular `m` below 0.
     let least = (q + 2.0 * p * (phi + std::f64::consts::TAU / 3.0).cos()).max(0.0);
-    (least.sqrt(), largest.sqrt())
+    // Not `clamp`, which panics on the NaN a non-finite `m` gives.
+    let middle = (3.0 * q - largest - least).max(least).min(largest);
+    [least, middle, largest]
+}
+
+/// The symmetric stretch `V` of `m = V R`, with `R` a rotation: `sqrt(m m^T)`, from its singular
+/// values without eigenvectors (Hoger and Carlson, 1984). It differs from `m` by a turn of the
+/// space `m` takes vectors from, so it holds what `m` does to lengths and angles in the space it
+/// takes them to. Its entries hold their digits down to about 1e-8 of the largest singular value,
+/// and `m` may collapse one axis but not two.
+pub(crate) fn left_stretch(m: DMat3) -> DMat3 {
+    let [a, b, c] = squared_singular_values(m).map(f64::sqrt);
+    let (i1, i2, i3) = (a + b + c, a * b + b * c + c * a, a * b * c);
+    let square = m * m.transpose();
+    (square * (i1 * i1 - i2) - square * square + DMat3::from_diagonal(DVec3::splat(i1 * i3)))
+        * (i1 * i2 - i3).recip()
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -1537,6 +1558,28 @@ mod tests {
                 let found = got.0 >= 0.999 * dense.0 - rounding && got.1 >= 0.999 * dense.1 - 1e-4;
                 assert!(found, "{rate} fps: {got:?} of {dense:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_left_stretch_turns_into_its_matrix() {
+        let turn = |a: f64, b: f64| {
+            DMat3::from_quat(DQuat::from_axis_angle(DVec3::new(a, b, 1.0).normalize(), a))
+        };
+        for s in [
+            DVec3::new(3.0, 1.0, 0.5),
+            DVec3::new(2.0, 2.0, 1.0),
+            DVec3::new(1.0, 1.0, 1.0),
+            DVec3::new(2.0, 1.0, 0.0),
+            DVec3::new(1e4, 1.0, 1.0),
+        ] {
+            let (u, v) = (turn(0.3, 2.0), turn(1.1, -0.4));
+            let m = u * DMat3::from_diagonal(s) * v;
+            let stretch = left_stretch(m);
+            let want = u * DMat3::from_diagonal(s) * u.transpose();
+            let error = (stretch - want).to_cols_array().map(f64::abs);
+            let error = error.into_iter().fold(0.0, f64::max) / s.max_element();
+            assert!(error < 1e-8, "{s}: {error}");
         }
     }
 

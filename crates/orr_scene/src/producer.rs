@@ -197,8 +197,7 @@ pub struct ProducerDesc<'a> {
     /// material's displacement texture.
     pub displacement: u8,
     /// The most the entry's displacement moves a point, in m of entry space: edges whose
-    /// sphere grown by it was out of view last frame take a coarse rate. A material's world length
-    /// counts here over the smallest scale the placement takes. It must cover what the entry's
+    /// sphere grown by it was out of view last frame take a coarse rate. It must cover what the entry's
     /// materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update) changes
     /// them.
     pub displacement_reach: f32,

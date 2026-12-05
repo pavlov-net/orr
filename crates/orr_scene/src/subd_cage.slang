@@ -65,6 +65,7 @@ public struct SubdCageGpu
     public SubdPartGpu* parts;
     public uint* part_cvs;          // value point per part point
     public float4* value_points;    // a color, or a uv in its first two
+    public float* frames;           // 9 per section, columns: orr_pack's mesh::Frame; null without
     public uint point_count;        // page points
     public uint cage_point_count;
     public uint vertex_count;

@@ -18,13 +18,14 @@ public struct DisplacementInput
     public float3 normal;        // unit: interpolated from the patch's corners, or a subdivision copy's limit normal
     public uint material;        // MaterialId
     public float3x3 linear;      // what places the entry, last frame with `previous`
+    public float3x3 frame;       // with `framed`: what the heights pass through, orr_pack's mesh::Frame (symmetric)
     public float3 tangent;       // unit: where u of the set the displacement texture reads grows, in the surface
     public float3 bitangent;     // unit: where that set's t grows, in the surface
     public UvFootprint uv[2];    // per uv set: uv and its change over one generated vertex step; hardware filtering
     public uint user;            // the patch's cluster word
     public uint user_tag;        // the entry's
     public uint previous;        // 1: last frame's surface, for motion
-    public uint _pad;
+    public uint framed;          // 1: the cook baked a transform into the points, `frame`
     public SceneRoot* scene;
     public uint64_t data;        // the material's consumer data, else the scene's
 }
@@ -37,9 +38,9 @@ public interface IDisplacement
 
 // The material's displacement texture along the normal: `displacement_scale` x texel +
 // `displacement_offset`, nothing for materials without DISPLACED. MATERIAL_DISPLACED_TANGENT adds
-// a height along the tangent and one along the bitangent, read the same way. With
-// MATERIAL_DISPLACEMENT_WORLD each is a world length along that direction in the world, whatever
-// places the entry.
+// a height along the tangent and one along the bitangent, read the same way. Heights are lengths
+// of the entry's space, or with `framed` of the space before the transform the cook baked into
+// its points, which they pass through `frame` from.
 public struct TextureDisplacement : IDisplacement
 {
     public static float3 displace(DisplacementInput i)
@@ -57,15 +58,25 @@ public struct TextureDisplacement : IDisplacement
             u = m.displacement_tangent[0] * material_texture(m, TEXTURE_DISPLACEMENT_U, i.uv, float4(0.0)).x + m.displacement_tangent[1];
             v = m.displacement_tangent[2] * material_texture(m, TEXTURE_DISPLACEMENT_V, i.uv, float4(0.0)).x + m.displacement_tangent[3];
         }
-        float3 entry = i.normal * height + i.tangent * u + i.bitangent * v;
-        if ((m.flags & MATERIAL_DISPLACEMENT_WORLD) == 0)
-            return entry;
-        float3 world = unit_direction(mul(normal_matrix(i.linear), i.normal)) * height;
-        // Uvs that span no surface leave a direction of 0, which moves nothing.
+        if (i.framed == 0)
+            return i.normal * height + i.tangent * u + i.bitangent * v;
+        // `V unit(V n) h`; `V` is symmetric, so its rows are its columns.
+        float3 move = mul(i.frame, unit_direction(mul(i.frame, i.normal), float3(0.0))) * height;
         if (across)
-            world += unit_direction(mul(i.linear, i.tangent), float3(0.0)) * u + unit_direction(mul(i.linear, i.bitangent), float3(0.0)) * v;
-        float3 move = mul(linear_inverse(i.linear), world);
-        // A placement that collapses an axis has no inverse, and no length of its own to keep.
-        return all(isfinite(move)) ? move : entry;
+        {
+            float3x3 inverse = linear_inverse(i.frame);
+            move += framed_tangent(inverse, i.tangent, u) + framed_tangent(inverse, i.bitangent, v);
+        }
+        return move;
     }
+}
+
+// A height `h` along unit tangent `t` under a frame of inverse `inverse`: `t h / |inverse t|`.
+// Uvs that span no surface leave `t` 0, which moves nothing, as does a frame that collapses an
+// axis, which has no inverse.
+float3 framed_tangent(float3x3 inverse, float3 t, float h)
+{
+    float k = length(mul(inverse, t));
+    float3 move = t * (h / k);
+    return k > 0.0 && all(isfinite(move)) ? move : float3(0.0);
 }

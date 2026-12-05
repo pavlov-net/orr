@@ -330,9 +330,6 @@ pub fn table() -> Vec<(String, Cover)> {
             surface: Uncovered("only the standard surface exists"),
             frame_uv: Uncovered(PLACEMENT),
             object_normals: Uncovered(PLACEMENT),
-            displacement_world: Uncovered(
-                "the render area bakes displacement in each mesh's own space"
-            ),
             coat_frame_uv: Uncovered(PLACEMENT),
             _pad: Uncovered("padding"),
             back: Uncovered(NO_SCENE),
