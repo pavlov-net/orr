@@ -14,8 +14,10 @@ use crate::{Error, KernelSet, module};
 /// Draws the visible clusters of a view's particle producer entries into its transparency
 /// overlay: each covered pixel in front of the opaque depth takes its surface's base color as
 /// albedo, its emission and its material's opacity, lit and fogged by `particle_lighting`'s
-/// `particle_shade`, blended premultiplied in the order the clusters arrive. Fragments above 0.1
-/// coverage also enter the view's front layer ([`crate::ViewPass::overlay_front`]) where it is on.
+/// `particle_shade` with its subsurface scatter anisotropy as the Henyey-Greenstein parameter of
+/// its response to directional light, blended premultiplied in the order the clusters arrive.
+/// Fragments above 0.1 coverage also enter the view's front layer
+/// ([`crate::ViewPass::overlay_front`]) where it is on.
 pub struct ParticleDraw {
     pipeline: MeshPipeline,
 }
@@ -49,14 +51,12 @@ impl ParticleDraw {
     }
 
     /// Records the draw into `pass` with `lighting`, the view's
-    /// [`crate::LightingView::particle_lighting`] of the frame, and `anisotropy`, the
-    /// Henyey-Greenstein parameter of the particles' response to directional light. Draws
-    /// nothing when `lighting` is null.
+    /// [`crate::LightingView::particle_lighting`] of the frame. Draws nothing when `lighting` is
+    /// null.
     pub fn record(
         &self,
         pass: &mut TransparencyPass<'_, '_>,
         lighting: GpuPtr<ParticleLighting>,
-        anisotropy: f32,
     ) -> Result<(), Error> {
         if lighting == GpuPtr::NULL {
             return Ok(());
@@ -80,9 +80,6 @@ impl ParticleDraw {
             view,
             raster,
             lighting,
-            anisotropy,
-            _pad0: 0,
-            _pad1: 0,
         })?;
         pass.cmd.end_rendering();
         Ok(())

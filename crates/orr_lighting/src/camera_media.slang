@@ -411,6 +411,7 @@ struct SmokeSheet
     float opacity;
     float3 albedo;
     float3 emission;
+    float anisotropy;  // Henyey-Greenstein
     float3 normal;     // unit, render space
     float scale;       // m: the triangle's `coordinate_scale`
 }
@@ -421,7 +422,7 @@ bool smoke_sheet(SceneRoot* scene, Candidate c, out SmokeSheet s)
     s = SmokeSheet();
     s.t = c.t;
     return c.triangle && c.class_id == CLASS_PARTICLE && c.cluster_id >= 0
-        && resolve_smoke(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, s.albedo, s.emission, s.opacity, s.normal, s.scale);
+        && resolve_smoke(scene, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, s.albedo, s.emission, s.opacity, s.anisotropy, s.normal, s.scale);
 }
 
 // Keeps the nearest smoke triangle of a camera ray.
@@ -522,7 +523,7 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
             if (at_sheet)
             {
                 sigma_s = sheet.opacity * sheet.albedo;
-                scatter = sigma_s * hg_phase(f.smoke_anisotropy, cos_theta);
+                scatter = sigma_s * hg_phase(sheet.anisotropy, cos_theta);
                 source = sheet.opacity * sheet.emission;
                 // Off the sheet along its normal, which the camera ray's point reaches at the
                 // rounding of `d` and the sheet at its own coordinates'.
@@ -591,8 +592,17 @@ struct FarSmoke : ICandidate
     float distance = 0.0;
     float3 albedo = float3(0.0);
     float3 emission = float3(0.0);
+    float phase = 0.0;                // Henyey-Greenstein g times opacity times albedo luminance
     float3 normal = float3(0.0);      // facing the eye
     float scale = 0.0;
+
+    // The mean Henyey-Greenstein anisotropy of the sheets' scatter, which keeps the mean cosine
+    // of the mix of their phase functions.
+    float anisotropy()
+    {
+        float y = luminance_rec2020(albedo);
+        return y > 0.0 ? phase / y : 0.0;
+    }
 
     bool positions(Candidate c)
     {
@@ -611,6 +621,7 @@ struct FarSmoke : ICandidate
             distance += s.opacity * s.t;
             albedo += s.opacity * s.albedo;
             emission += s.opacity * s.emission;
+            phase += s.opacity * luminance_rec2020(s.albedo) * s.anisotropy;
             normal += s.opacity * (dot(s.normal, dir) > 0.0 ? -s.normal : s.normal);
             scale = max(scale, s.scale);
         }
@@ -659,7 +670,7 @@ Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
     // The point lies on the sheet where one alone makes the layer, so its shadow rays leave by
     // the sheets' normal.
     float3 clear = safe_normalize(smoke.normal) * ray_clearance(max(max_component(abs(p)), max(smoke_t, smoke.scale)));
-    float3 light = particle_light<S, M>(r.lighting, p, clear, -dir, f.smoke_anisotropy, rng) + multiple_scattered<M>(f.set, p, dir);
+    float3 light = particle_light<S, M>(r.lighting, p, clear, -dir, smoke.anisotropy(), rng) + multiple_scattered<M>(f.set, p, dir);
     float3 color = (smoke.albedo * light + smoke.emission) / smoke.weight;
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     fog.inscatter = front.inscatter + front.transmittance * (1.0 - smoke.through) * color * pre_exposure

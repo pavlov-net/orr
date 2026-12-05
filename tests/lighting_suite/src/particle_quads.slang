@@ -1,5 +1,6 @@
 // A particle producer: per listed particle (center xyz, half edge w) one cluster of a square
-// facing `eye`, emitted as topology 0 (two triangles over four corners).
+// facing `eye`, emitted as topology 0 (two triangles over four corners), each corner of vertex
+// color `color` where the batch has the stream.
 #include "orr_root.h"
 import orr_scene.producer;
 import orr_scene.tables;
@@ -9,6 +10,7 @@ struct Root
     SceneRoot* scene;
     float4* particles;
     float4 eye;
+    float4 color;
     uint producer;
     uint count;
     uint64_t _pad;
@@ -35,6 +37,8 @@ void main(uint3 id: SV_DispatchThreadID)
         float2 c = corners[k];
         b.positions[first + k] = p.xyz + (right * c.x + up * c.y) * p.w;
         b.attrs[first + k] = producer_attributes(to_eye, c * 0.5 + 0.5);
+        if (b.colors != nullptr)
+            b.colors[first + k] = producer_color_word(root.color);
     }
     emit_template_cluster(b, 0, first, 0, id.x);
 }

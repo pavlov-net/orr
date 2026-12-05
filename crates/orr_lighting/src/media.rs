@@ -39,7 +39,7 @@ pub const MAX_FROXEL_SHADOWED_LIGHTS: u32 = 4;
 pub const MAX_PROXY_RAYS: u32 = 8;
 
 /// `froxels`' `SMOKE_WORDS`.
-const SMOKE_WORDS: u32 = 7;
+const SMOKE_WORDS: u32 = 8;
 
 /// `froxels`' `EYE_CROSSING_SLOTS`.
 const EYE_CROSSING_SLOTS: u32 = 9;
@@ -77,9 +77,6 @@ pub struct MediaSettings {
     /// so a proxy smaller than a froxel keeps its self-shadowing. 0 takes the froxels'
     /// visibility inside them, and one ray per stretch past them.
     pub proxy_shadow_rays: u32,
-    /// Henyey-Greenstein parameter of smoke particles' response to the froxels' shadowed
-    /// directional lights.
-    pub smoke_anisotropy: f32,
 }
 
 impl Default for MediaSettings {
@@ -91,7 +88,6 @@ impl Default for MediaSettings {
             chromatic_transmittance: false,
             froxel_shadowed_lights: 1,
             proxy_shadow_rays: 8,
-            smoke_anisotropy: 0.0,
         }
     }
 }
@@ -741,7 +737,7 @@ impl MediaKernels {
             aerial_sampled,
             aerial_rgb_sampled,
             ap_range: settings.ap_range,
-            smoke_anisotropy: settings.smoke_anisotropy,
+            _pad0: 0,
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
             arrival,
             arrival_history,

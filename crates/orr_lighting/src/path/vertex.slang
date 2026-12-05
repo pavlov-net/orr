@@ -1496,7 +1496,7 @@ PathSpectral start_spectral(PathRoot r, uint slot, uint4* at, uint2 pixel)
         return p;
     p.on = true;
     p.sample = wavelength_sample(r, pixel);
-    p.value = float4(1.0);
+    p.value = float3x4(float4(1.0), float4(1.0), float4(1.0));
     p.density = float4(1.0);
     p.update();
     float4 w3 = asfloat(load_coherent(at + 3));
@@ -1584,20 +1584,20 @@ public void path_disperse(PathRoot r, uint slot, DisperseCall c)
             float3 unused;
             fk = bk.eval_and_pdf(c.wi, pk, unused);
         }
-        float3 basis = spectrum_basis(nm);
-        float own = dot(fk, basis);
-        float theirs = dot(c.hero_f, basis);
-        p.value[k] *= theirs > 0.0 ? own / theirs : 0.0;
+        float3 value = float3(p.value[0][k], p.value[1][k], p.value[2][k]) * select(c.hero_f > 0.0, fk / c.hero_f, float3(0.0));
         p.density[k] *= c.hero_pdf > 0.0 ? pk / c.hero_pdf : 0.0;
-        if (!(p.value[k] > 0.0) || !(p.density[k] > 0.0) || !isfinite(p.value[k] * p.density[k]))
+        if (!any(value > 0.0) || !(p.density[k] > 0.0) || !all(isfinite(value * p.density[k])))
         {
-            p.value[k] = 0.0;
+            value = float3(0.0);
             p.density[k] = 0.0;
         }
+        p.value[0][k] = value.x;
+        p.value[1][k] = value.y;
+        p.value[2][k] = value.z;
     }
     uint4* at = path_hot(r, slot);
     float4 w3 = asfloat(load_coherent(at + 3));
-    p.committed += mul(p.transfer, w3.xyz);
+    p.committed += p.transfer * w3.xyz;
     store_coherent(at + 3, asuint(float4(0.0, 0.0, 0.0, w3.w)));
     p.update();
     store_spectral(words, p);
@@ -1879,14 +1879,11 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     uint4* record = path_record(r, slot);
     uint4 photon = load_coherent(record);
     float3 flux = asfloat(photon.xyz) * float3(halves(b.x), halves(b.y).x);
-    // A photon that split by wavelength deposits through its transfer.
+    // A photon that split by wavelength deposits through its transfer, which can leave every
+    // channel negative (a red light at a cyan wavelength); the grid and map sum signed flux.
     if (path_disperses(r))
-    {
-        uint4* words = path_spectral(r, slot);
-        if (spectral_on(words))
-            flux = mul(load_spectral(words).transfer, flux);
-    }
-    if (!any(flux > 0.0) || !all(isfinite(flux)))
+        flux *= load_transfer(path_spectral(r, slot));
+    if (!any(flux != 0.0) || !all(isfinite(flux)))
         return;
     Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
     rng.dimension = b.w;
@@ -1988,7 +1985,7 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
     bool unshadowed = may2(MAY2_UNSHADOWED_LIGHTS) && (c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0;
     store_coherent(at + 5, uint4(asuint(light.dir), unshadowed ? PHOTON_UNSHADOWED : 0));
     if (path_disperses(r))
-        store_coherent(path_spectral(r, slot) + 3, uint4(0));
+        reset_spectral(path_spectral(r, slot));
     return true;
 }
 

@@ -26,7 +26,7 @@ use orr_lighting::{
     DirectionalLight, DiscProfile, Light, LightingDebugView, ReferenceSettings, ThinLens,
     ViewLighting,
 };
-use orr_math::{DMat3, DVec3, Mat3, Vec2, Vec3};
+use orr_math::{DVec3, Mat3, Vec2, Vec3};
 use orr_scene::Opacity;
 
 /// `MATERIAL_NONE`.
@@ -1012,27 +1012,6 @@ fn wavelengths() -> impl Iterator<Item = f64> {
     (0..=(470.0 / STEP_NM) as usize).map(|i| 360.0 + i as f64 * STEP_NM)
 }
 
-/// The Rec.2020 color each nm of a white spectrum adds, as the kernels take it back from
-/// the sampled wavelengths: the color matching functions times the inverse of the round
-/// trip's integral.
-fn spectral_colors() -> impl Fn(f64) -> DVec3 {
-    let to_rgb = orr_color::RgbPrimaries::REC2020.xyz_to_rgb();
-    let rgb = move |nm: f64| to_rgb * orr_color::cie_xyz(nm);
-    let basis = move |nm: f64| {
-        let c = rgb(nm).max(DVec3::ZERO);
-        c / c.element_sum()
-    };
-    let sum = wavelengths().map(|nm| rgb(nm) * STEP_NM).sum::<DVec3>();
-    let mut round_trip = DMat3::ZERO;
-    for nm in wavelengths() {
-        let c = rgb(nm) / sum * STEP_NM;
-        let b = basis(nm);
-        round_trip += DMat3::from_cols(c * b.x, c * b.y, c * b.z);
-    }
-    let back = round_trip.inverse() * DMat3::from_diagonal(1.0 / sum);
-    move |nm| back * rgb(nm)
-}
-
 /// The prism glass's IOR at `nm`: OpenPBR's Cauchy fit through its IOR at 587.6 nm and its
 /// Abbe number over 486.1 and 656.3 nm.
 fn prism_ior(nm: f64) -> f64 {
@@ -1132,7 +1111,6 @@ fn a_white_line_seen_through_a_prism_splits_by_the_abbe_number() {
     let up = back.cross(right);
     let tan = f64::from(fov_y * 0.5).tan();
     let lateral = DVec3::Y.cross(facing);
-    let color = spectral_colors();
     let luminance = f64::from(EMITTER_LUMINANCE);
     let mut rendered = vec![DVec3::ZERO; w as usize];
     for (i, p) in image.mean.iter().enumerate() {
@@ -1155,7 +1133,7 @@ fn a_white_line_seen_through_a_prism_splits_by_the_abbe_number() {
                         let off = o + d * ((line_at - o).dot(-facing) / toward) - line_at;
                         let on = off.dot(lateral).abs() < f64::from(LINE_HALF_WIDTH)
                             && off.y.abs() < f64::from(LINE_HALF_HEIGHT);
-                        on.then(|| color(nm) * (t * luminance * STEP_NM))
+                        on.then(|| orr_color::d65_rec2020_density(nm) * (t * luminance * STEP_NM))
                     })
                     .sum::<DVec3>()
             })

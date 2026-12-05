@@ -697,9 +697,8 @@ public float below(float x, float total)
     return min(x * total, asfloat(asuint(total) - 1));
 }
 
-// Luminance x render-space area of cluster `c` of producer entry `producer`'s batch, both sides
-// of a surface with a back emitting; 0 where its group hides it. It weighs selection alone, so
-// it reads positions and the entry's transform only.
+// The luminance of the light cluster `c` of producer entry `producer`'s batch emits
+// (`cluster_light`) through the entry's render-space placement; 0 where its group hides it.
 public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
 {
     ProducerGpu p = s.producers[producer];
@@ -709,20 +708,9 @@ public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
     Placement pl;
     if (material == MATERIAL_NONE || !producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
-    float y = luminance_rec2020(side_light_emission(s, material, false) + side_light_emission(s, material, true));
-    if (!(y > 0.0))
-        return 0.0;
-    float area = 0.0;
-    for (uint i = 0; i < k.tri_count; i++)
-    {
-        float3 p0, p1, p2;
-        cluster_triangle(b, k, i, p0, p1, p2);
-        float3 e1 = mul(pl.linear, p1 - p0);
-        float3 e2 = mul(pl.linear, p2 - p0);
-        float size = unit_factor(max(abs(e1), abs(e2)));
-        area += 0.5 * unit_length(cross(e1 * size, e2 * size)) / size / size;
-    }
-    return y * area;
+    float area;
+    float y = luminance_rec2020(cluster_light(s, b, k, material, pl.linear, area));
+    return y > 0.0 ? y : 0.0;
 }
 
 // What section material `material` emits per channel on its front, or with `back` from a back

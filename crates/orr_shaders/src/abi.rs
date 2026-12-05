@@ -85,14 +85,14 @@ macro_rules! image_slot {
     };
 }
 
-/// The first of the image slots the OpenPBR tables stay in on every device. A fixed slot keeps
-/// the specialization constant of the kernels that read them, and so their pipelines, the same
-/// across table sets and runs.
-pub const OPENPBR_LUT_SLOT: u32 = 1;
-/// How many image slots the OpenPBR tables take.
-pub const OPENPBR_LUT_SLOTS: u32 = 8;
-/// The first image slot the heap hands out, past the empty slot and the OpenPBR tables.
-pub const FIRST_FREE_IMAGE_SLOT: u32 = OPENPBR_LUT_SLOT + OPENPBR_LUT_SLOTS;
+/// The first of the image slots orr_lighting's tables (the OpenPBR tables, then the spectral
+/// one) stay in on every device. A fixed slot keeps the specialization constant of the kernels
+/// that read them, and so their pipelines, the same across table sets and runs.
+pub const LIGHTING_TABLE_SLOT: u32 = 1;
+/// How many image slots orr_lighting's tables take.
+pub const LIGHTING_TABLE_SLOTS: u32 = 9;
+/// The first image slot the heap hands out, past the empty slot and orr_lighting's tables.
+pub const FIRST_FREE_IMAGE_SLOT: u32 = LIGHTING_TABLE_SLOT + LIGHTING_TABLE_SLOTS;
 
 image_slot!(
     /// A sampled image view's slot in the resource heap.

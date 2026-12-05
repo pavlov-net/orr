@@ -3,23 +3,24 @@
 use std::assert_matches;
 use std::sync::Arc;
 
+use orr_color::rec709_to_rec2020;
 use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, LodMode, Manifest, MeshInput, MeshSettings,
     Placement, PrototypeSpec, Source,
 };
 use orr_gpu::{GpuPtr, MemoryKind};
 use orr_math::{Affine3, DMat3, DVec3, Mat3, Quat, Vec2, Vec3};
-use orr_pack::material::Material;
+use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{Cluster, MeshInfo};
 use orr_pack::{Archive, AssetId, Class, Span, Target};
 use orr_scene::testing::{assert_clean, device, mount_pending, read_buffer, wait};
 use orr_scene::{
-    Budgets, ClusterRef, ClusterTopology, CopyVariant, EditDesc, EmissiveGpu, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef, InstanceRange,
-    InstancesDesc, LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId,
-    PackSource, PoolSize, ProducerDesc, ProducerId, ProducerUpdate, RendererDesc, RtCutGpu,
-    SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TransformGroupDesc,
-    TransformGroupId, material_flags,
+    BoundTexture, Budgets, ClusterRef, ClusterTopology, CopyVariant, EditDesc, EmissiveGpu,
+    FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef,
+    InstanceRange, InstancesDesc, LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId,
+    MountId, PackSource, PoolSize, ProducerDesc, ProducerId, ProducerUpdate, RendererDesc,
+    RtCutGpu, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu,
+    TransformGroupDesc, TransformGroupId, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::scene::shaders::emit;
@@ -632,18 +633,23 @@ fn area(m: DMat3, a: DVec3, b: DVec3, c: DVec3) -> f64 {
     0.5 * (m * (b - a)).cross(m * (c - a)).length()
 }
 
+/// The corners of quad `c` that `emit.slang` emits at `size`.
+fn quad_corners(c: u32, size: f64) -> [DVec3; 4] {
+    let s = size * f64::from(1 + c % 3);
+    let o = DVec3::new(2.0 * f64::from(c), 0.0, 0.0);
+    [
+        o,
+        o + DVec3::new(s, 0.0, 0.0),
+        o + DVec3::new(s, 0.5 * s, s),
+        o + DVec3::new(0.0, 0.0, s),
+    ]
+}
+
 /// What `emit.slang` emits: per material index, the transformed area of `count` quads.
 fn emitted(m: DMat3, count: u32, size: f64) -> [f64; 3] {
     let mut out = [0.0; 3];
     for c in 0..count {
-        let s = size * f64::from(1 + c % 3);
-        let o = DVec3::new(2.0 * f64::from(c), 0.0, 0.0);
-        let p = [
-            o,
-            o + DVec3::new(s, 0.0, 0.0),
-            o + DVec3::new(s, 0.5 * s, s),
-            o + DVec3::new(0.0, 0.0, s),
-        ];
+        let p = quad_corners(c, size);
         out[(c % 3) as usize] += area(m, p[0], p[1], p[2]) + area(m, p[0], p[2], p[3]);
     }
     out
@@ -883,6 +889,145 @@ fn producer_power_follows_emitted_clusters_every_frame() {
             "a producer set in flight",
         );
     }
+    assert_clean();
+}
+
+/// Corner `k`'s vertex color in quad `c` of `emit.slang` (`quad_color`).
+fn quad_color(c: u32, k: u32) -> [f64; 4] {
+    [
+        0.5 + 0.5 * f64::from(k & 1),
+        0.25 + 0.25 * f64::from(k),
+        1.0 - 0.125 * f64::from(c % 4),
+        0.25 * f64::from(k + 1),
+    ]
+}
+
+/// An entry with a vertex color stream weighs each cluster's light by the stream where its
+/// material reads it: a presence layer tinted by the color and faded by the fourth channel gives
+/// each triangle its area times the mean of that light over its edge midpoints, which for this
+/// product of two interpolated channels is its exact integral, so light sampling weighs a faded
+/// particle as rays see it. A material that reads no channel keeps its own light.
+#[test]
+fn producer_power_follows_the_vertex_color_stream() {
+    const COUNT: u32 = 9;
+    let d = device();
+    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let _workers = Workers::start(&scenes, 2);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let p = pipeline(&emit::MODULE, "main");
+    let mut quad = d
+        .gpu_malloc::<u8>(MemoryKind::Upload, 8, "quad triangles")
+        .unwrap();
+    quad.as_mut_slice()
+        .unwrap()
+        .copy_from_slice(&[0, 1, 2, 0, 2, 3, 0, 0]);
+    let topology = [ClusterTopology {
+        vertex_count: 4,
+        triangles: &[[0, 1, 2], [0, 2, 3]],
+    }];
+    let linear = Mat3::from_rotation_z(0.4) * Mat3::from_diagonal(Vec3::new(1.5, 1.0, 0.75));
+    let list = [s];
+    let f = scenes.begin_frame(&frame(&list)).unwrap();
+    let group = f
+        .scene(s)
+        .unwrap()
+        .create_transform_group(&TransformGroupDesc {
+            count: 1,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::new(20.0, 0.0, -5.0),
+        })
+        .unwrap();
+    f.scene(s).unwrap().transforms(group, 0, 1).unwrap()[0] =
+        Affine3::from_mat3_translation(linear, Vec3::ZERO).into();
+    wait(f.end(&[]).unwrap());
+
+    let mut faded = Material {
+        emission_color: [1.0; 3],
+        emission_luminance: 50.0,
+        geometry_opacity: 0.8,
+        alpha_mode: Material::BLEND,
+        ..Material::default()
+    };
+    faded.textures[slot::EMISSION].vertex = 1;
+    faded.textures[slot::OPACITY].vertex = 4;
+    let f = scenes.begin_frame(&frame(&list)).unwrap();
+    let mut mats = f.materials();
+    let materials = [
+        mats.create(&MaterialGpu::new(
+            &faded,
+            &[BoundTexture::NONE; slot::COUNT],
+        ))
+        .unwrap(),
+        mats.create(&MaterialGpu::zeroed()).unwrap(),
+        mats.create(&emitting([0.25, 0.5, 1.0], 4.0)).unwrap(),
+    ];
+    f.scene(s)
+        .unwrap()
+        .set_producer(
+            ProducerId(1),
+            Some(&ProducerDesc {
+                max_clusters: COUNT,
+                max_vertices: 4 * COUNT,
+                topologies: &topology,
+                max_direct_clusters: COUNT,
+                materials: &materials,
+                transform: (group, 0),
+                vertex_colors: true,
+                ..ProducerDesc::default()
+            }),
+        )
+        .unwrap();
+    wait(f.end(&[]).unwrap());
+    let mut f = scenes.begin_frame(&frame(&list)).unwrap();
+    let mut root = GpuPtr::NULL;
+    f.update_scenes(&mut |c| {
+        root = c.root;
+        let r = c
+            .put_root(&emit::Root {
+                scene: c.root,
+                triangles: quad.gpu(),
+                producer: c.producer_entry(ProducerId(1)).unwrap(),
+                count: COUNT,
+                size: 0.5,
+                _pad: 0,
+            })
+            .unwrap();
+        c.cmd.dispatch(&p, r, [1, 1, 1]);
+    })
+    .unwrap();
+    wait(f.end(&[]).unwrap());
+    let root: SceneRoot = read_buffer(root, 1)[0];
+
+    let m = linear.as_dmat3();
+    let midpoint_light = |c: u32, k: u32, l: u32| {
+        let (a, b) = (quad_color(c, k), quad_color(c, l));
+        let q: [f64; 4] = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+        rec709_to_rec2020(DVec3::new(q[0], q[1], q[2])) * 50.0 * (0.8 * q[3]).min(1.0)
+    };
+    let (mut power, mut area_sum, mut clusters) = (DVec3::ZERO, 0.0, 0);
+    for c in (0..COUNT).filter(|c| c % 3 != 1) {
+        let q = quad_corners(c, 0.5);
+        for t in [[0, 1, 2], [0, 2, 3]] {
+            let a = area(m, q[t[0]], q[t[1]], q[t[2]]);
+            area_sum += a;
+            power += a * if c % 3 == 0 {
+                (0..3)
+                    .map(|j| midpoint_light(c, t[j] as u32, t[(j + 1) % 3] as u32))
+                    .sum::<DVec3>()
+                    / 3.0
+            } else {
+                DVec3::new(0.25, 0.5, 1.0) * 4.0
+            };
+        }
+        clusters += 1;
+    }
+    let all = entries(&root);
+    let held = scenes.producer_entry(s, ProducerId(1)).unwrap().unwrap();
+    let e = producer_entry(&all, held).unwrap();
+    assert_eq!(e.cluster_count, clusters);
+    close(e.area, area_sum, "area");
+    close3(e.power, power, "power");
     assert_clean();
 }
 

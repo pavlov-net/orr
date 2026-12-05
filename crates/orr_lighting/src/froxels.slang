@@ -85,8 +85,11 @@ public static const float FROXEL_ORDER_HYSTERESIS = 2.0;
 public static const float FROXEL_INCIDENT_MAX = 65000.0;
 
 // `FroxelRoot.smoke` holds these 32-bit words per froxel, added to atomically: the optical depth
-// of the smoke in it, that optical depth times albedo (rgb) and times emission in nits (rgb).
-public static const uint SMOKE_WORDS = 7;
+// of the smoke in it, that optical depth times albedo (rgb) and times emission in nits (rgb), and
+// the optical depth times the albedo's luminance times (1 + g) / 2 for Henyey-Greenstein
+// anisotropy g: its scatter's mean g (`smoke_anisotropy`), which keeps the mean cosine of the mix
+// of phase functions.
+public static const uint SMOKE_WORDS = 8;
 public static const float SMOKE_DEPTH_SCALE = 65536.0;
 public static const float SMOKE_EMISSION_SCALE = 1024.0;
 
@@ -147,7 +150,7 @@ public struct FroxelRoot
     public TextureIndex aerial_sampled;
     public TextureIndex aerial_rgb_sampled;
     public float ap_range;                      // m, the view's; the LUT's far end
-    public float smoke_anisotropy;              // the view's
+    public uint _pad0;
     public uint camera_medium;                  // the view's, MATERIAL_NONE for none
     // Per shadowed light, the unit direction its chain arrives along toward it in rgb and the m it
     // spends in the column's interior in a, each times its visibility, RGBA16F; light j's slices
@@ -618,6 +621,14 @@ public void froxel_eye_reach(FroxelRoot r, uint2 column)
 bool eye_holds(EyeColumn c, uint k, uint slices, float near_range)
 {
     return k < c.slices && froxel_distance(float(k + 1), slices, near_range) > c.start;
+}
+
+// The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
+// and its anisotropy word: 0 for no scatter. The words round apart, so the ratio can stray past
+// ±1 by their rounding; it is kept in a particle's range (`particle_anisotropy`).
+public float smoke_anisotropy(float scatter, uint word)
+{
+    return scatter > 0.0 ? particle_anisotropy(2.0 * float(word) / scatter - 1.0) : 0.0;
 }
 
 // The first of froxel `f`'s words in `FroxelRoot.smoke`.
@@ -1619,12 +1630,15 @@ public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
         MediumPoint m = froxel_point(fm, chromatic);
         float dt = t1 - t0;
         float3 smoke_scatter = float3(0.0);
+        float smoke_g = 0.0;
         if (r.smoke != nullptr)
         {
             uint* w = r.smoke + smoke_index(r, f);
             m.sigma_t += float(w[0]) / (SMOKE_DEPTH_SCALE * dt);
-            smoke_scatter = float3(w[1], w[2], w[3]) / (SMOKE_DEPTH_SCALE * dt);
+            float3 scatter = float3(w[1], w[2], w[3]);
+            smoke_scatter = scatter / (SMOKE_DEPTH_SCALE * dt);
             m.emission += float3(w[4], w[5], w[6]) / (SMOKE_EMISSION_SCALE * dt);
+            smoke_g = smoke_anisotropy(luminance_rec2020(scatter), w[7]);
         }
         bool inside = eye_holds(eye_column, k, r.slices, near_range);
         if (inside)
@@ -1644,7 +1658,7 @@ public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
                 if (inside && r.arrival.index != IMAGE_NONE && j < lights.count)
                     arrival[j] = r.arrival.get<RWTexture3D<float4>>()[arrival_texel(f, j, r.slices)];
             }
-            source = froxel_source<M>(set, lights, m, smoke_scatter, r.smoke_anisotropy, incident, more, x, dir, eye, inside, im, arrival);
+            source = froxel_source<M>(set, lights, m, smoke_scatter, smoke_g, incident, more, x, dir, eye, inside, im, arrival);
         }
         march_step(m.sigma_t, source, dt, inscatter, transmittance);
         r.integrated.get<RWTexture3D<float4>>()[f] = quantize_half(float4(apply_hdr_ceiling(inscatter * pre_exposure), luminance_rec2020(transmittance)), float4(0.5));
