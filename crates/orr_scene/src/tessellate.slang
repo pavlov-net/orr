@@ -424,8 +424,38 @@ float3x3 entry_linear(bool previous)
     return float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
 }
 
+// What places the entry, and the frame a section's heights pass through, read once per point.
+struct Placing
+{
+    float3x3 linear;
+    float3x3 frame;
+    uint framed;
+}
+
+// The placing of section `section`, last frame's with `previous`. A subdivision copy's section
+// takes its cage's frame; the identity stands in for a section without one, which takes none.
+Placing entry_placing(uint section, bool previous)
+{
+    Placing p;
+    p.linear = entry_linear(previous);
+    p.frame = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    p.framed = 0;
+    SubdCopyGpu* copy = root.tess.subd;
+    if (copy != nullptr && copy.cage.frames != nullptr)
+    {
+        float* f = copy.cage.frames + 9 * section;
+        float3x3 frame = float3x3(f[0], f[3], f[6], f[1], f[4], f[7], f[2], f[5], f[8]);
+        if (any(frame[0] != float3(1, 0, 0)) || any(frame[1] != float3(0, 1, 0)) || any(frame[2] != float3(0, 0, 1)))
+        {
+            p.frame = frame;
+            p.framed = 1;
+        }
+    }
+    return p;
+}
+
 // The displaced point at patch weights `w`, last frame's with `previous`, under `placing`.
-float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previous, float3x3 placing, out Surface base)
+float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previous, Placing placing, out Surface base)
 {
     ProducerTriangle tri = previous ? pt.previous : pt.current;
     MaterialGpu* m = root.scene.materials + material;
@@ -435,14 +465,9 @@ float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previou
     i.displacement = entry().displacement;
     i.normal = base.normal;
     i.material = material;
-    i.linear = placing;
-    SubdCopyGpu* copy = root.tess.subd;
-    if (copy != nullptr && copy.cage.frames != nullptr)
-    {
-        float* f = copy.cage.frames + 9 * pt.cluster.material;
-        i.frame = float3x3(f[0], f[3], f[6], f[1], f[4], f[7], f[2], f[5], f[8]);
-        i.framed = 1;
-    }
+    i.linear = placing.linear;
+    i.frame = placing.frame;
+    i.framed = placing.framed;
     float3 e1 = tri.corners.position[1] - tri.corners.position[0];
     float3 e2 = tri.corners.position[2] - tri.corners.position[0];
     uint set = material_uv_set(m, TEXTURE_DISPLACEMENT);
@@ -479,7 +504,7 @@ bool on_patch(Patch pt, float3 w)
 // Twice a step `e` times the displaced field's derivative along it at `w`, where it is `x`:
 // central differences, or second-order one-sided ones toward the patch where a step would
 // leave it.
-float3 difference(Patch pt, PatchItem item, uint material, float3 w, float3 e, float3 x, float3x3 placing)
+float3 difference(Patch pt, PatchItem item, uint material, float3 w, float3 e, float3 x, Placing placing)
 {
     Surface unused;
     bool plus = on_patch(pt, w + e);
@@ -539,7 +564,7 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint3 wi = place(pattern_weights(key, q), item.corners, vertex_zeros(key, item.zeros));
     float3 w = bary_weights(wi);
     Surface base;
-    float3x3 placing = entry_linear(false);
+    Placing placing = entry_placing(pt.cluster.material, false);
     float3 x = displaced(pt, item, material, w, false, placing, base);
     // Differences along two directions, over a quarter of a generated step and at most a
     // quarter of the finest step one pattern dices: the patch triangle's edges, or a
@@ -573,7 +598,7 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     if (d.previous != nullptr)
     {
         Surface before;
-        d.previous[v] = pt.has_previous ? displaced(pt, item, material, w, true, entry_linear(true), before) : x;
+        d.previous[v] = pt.has_previous ? displaced(pt, item, material, w, true, entry_placing(pt.cluster.material, true), before) : x;
     }
     if (d.vertex_user != nullptr)
     {

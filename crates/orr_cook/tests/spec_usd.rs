@@ -3768,8 +3768,8 @@ fn baking() -> UsdSettings {
 /// node names a space: a height is a length of the mesh's own space, which scales with it, as
 /// Cycles, Karma and RenderMan read it. A transform the cook bakes into the vertices takes the
 /// height with them, along the normal of the prim's space: twice as tall under a scale of 2, as
-/// tall under a stretch along the surface, and three times under one of 3 across it. A height that
-/// states no unit is in the stage's. A copy that scales stays a placement of the model, whose mesh
+/// tall under a stretch along the surface, and three times under one of 3 across it, whichever way a
+/// turn after the stretch faces the surface. A height that states no unit is in the stage's. A copy that scales stays a placement of the model, whose mesh
 /// holds the height as stated.
 #[test]
 fn a_height_is_a_length_of_the_meshs_space() {
@@ -3794,9 +3794,21 @@ fn a_height_is_a_length_of_the_meshs_space() {
         mesh("Along", 10.0, [2.0, 1.0, 1.0]),
         mesh("Across", 20.0, [1.0, 1.0, 3.0]),
     ];
+    // The turn takes the mesh's +z normal to -y.
+    let turned = format!(
+        r#"def Mesh "Turned"
+{{
+    {TRIANGLE}
+    rel material:binding = </M>
+    double3 xformOp:translate = (30, 0, 0)
+    float xformOp:rotateX = 90
+    float3 xformOp:scale = (1, 1, 3)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX", "xformOp:scale"]
+}}"#
+    );
     let a = cook_at(
         &d,
-        &format!("{}\n\n{material}", meshes.join("\n\n")),
+        &format!("{}\n\n{turned}\n\n{material}", meshes.join("\n\n")),
         baking(),
     )
     .unwrap();
@@ -3808,6 +3820,9 @@ fn a_height_is_a_length_of_the_meshs_space() {
         let height = on.map(|c| c.0.z).fold(f32::MIN, f32::max);
         assert!((height - want).abs() < 1e-3, "at {from}: {height}");
     }
+    let on = points.iter().filter(|c| (30.0..35.0).contains(&c.0.x));
+    let lowest = on.map(|c| c.0.y).fold(f32::MAX, f32::min);
+    assert!((lowest + 0.75).abs() < 1e-3, "turned: {lowest}");
     // A height that states no unit is in the stage's, as its points are.
     let centimeters = HEAD.replace("metersPerUnit = 1", "metersPerUnit = 0.01");
     let mut fine = baking();

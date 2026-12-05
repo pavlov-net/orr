@@ -448,11 +448,11 @@ pub(super) struct Welder {
 }
 
 /// A model's section: its scene material and the bits of its frame ([`orr_pack::mesh::Frame`]).
-pub(super) type Slot = (usize, Option<[[u32; 3]; 3]>);
+pub(super) type Slot = (usize, Option<crate::mesh::FrameKey>);
 
 /// The slot of material `m` under frame `frame`.
 pub(super) fn slot(m: usize, frame: Option<Frame>) -> Slot {
-    (m, frame.map(|f| f.map(|c| c.map(f32::to_bits))))
+    (m, crate::mesh::frame_key(frame))
 }
 
 /// The frame of slot `s`.

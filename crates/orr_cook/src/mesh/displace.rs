@@ -48,8 +48,6 @@ pub(super) fn bake(
             .then(|| uv_frames(w, &w.indices[r], disp.uv_set));
         let framed = frames[s];
         let inverse = framed.map(|m| m.inverse());
-        // The space the section's normals are held in.
-        let space = framed.map(|m| m.to_cols_array().map(f64::to_bits));
         for &v in &w.indices[r] {
             let height = heights[&v];
             let frame = uv_frames.as_ref().and_then(|f| f.get(&v)).copied();
@@ -64,8 +62,8 @@ pub(super) fn bake(
             // A symmetric frame `V` holds the space before's normal turned to stand as this one's.
             let normal = framed.map_or(unit, |m| (m * unit).normalize_or_zero());
             let moved = framed.map_or(normal, |m| m * normal);
-            e.mixed |= e.count > 0 && e.space != space;
-            e.space = space;
+            e.mixed |= e.count > 0 && e.space != framed;
+            e.space = framed;
             e.most = e.most.max(moved.length());
             e.normal += normal;
             e.moved += moved;
@@ -102,7 +100,7 @@ struct At {
     normal: DVec3,
     moved: DVec3,
     most: f64,
-    space: Option<[u64; 9]>,
+    space: Option<DMat3>,
     mixed: bool,
     count: u32,
     across: DVec3,

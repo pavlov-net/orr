@@ -432,11 +432,25 @@ impl SectionData {
     /// The least and most a height of 1 moves a vertex: its frame's least and largest singular
     /// values, or 1 without a frame.
     pub(crate) fn stretch(&self) -> [f32; 2] {
-        self.frame.map_or([1.0; 2], |f| {
-            let (least, most) = crate::skin::singular_values(frame_matrix(&f));
-            [least as f32, most as f32]
-        })
+        frame_stretch(self.frame)
     }
+}
+
+/// The least and most a height of 1 moves a point through `frame`: its least and largest singular
+/// values, or 1 without one.
+pub(crate) fn frame_stretch(frame: Option<Frame>) -> [f32; 2] {
+    frame.map_or([1.0; 2], |f| {
+        let (least, most) = crate::skin::singular_values(frame_matrix(&f));
+        [least as f32, most as f32]
+    })
+}
+
+/// The bits of a [`Frame`], which key the sections that share one.
+pub(crate) type FrameKey = [[u32; 3]; 3];
+
+/// The key of `frame`.
+pub(crate) fn frame_key(frame: Option<Frame>) -> Option<FrameKey> {
+    frame.map(|f| f.map(|c| c.map(f32::to_bits)))
 }
 
 /// What the displacement of a mesh whose points `linear` takes to its vertices passes through:
@@ -445,11 +459,7 @@ impl SectionData {
 /// only rounding parts share one.
 pub(crate) fn section_frame(linear: DMat3) -> Option<Frame> {
     let stretch = crate::skin::left_stretch(linear);
-    let largest = stretch
-        .to_cols_array()
-        .into_iter()
-        .map(f64::abs)
-        .fold(0.0, f64::max);
+    let largest = crate::import::largest(stretch);
     if !stretch.is_finite() || largest == 0.0 {
         return None;
     }
@@ -467,17 +477,15 @@ pub(crate) fn frame_matrix(f: &Frame) -> DMat3 {
     DMat3::from_cols_array_2d(&f.map(|c| c.map(f64::from)))
 }
 
-/// [`MeshInfo::frames`] of `sections`: one per section, the identity where it has none, or none
-/// at all.
-pub(crate) fn section_frames(sections: &[SectionData]) -> Vec<Frame> {
-    if sections.iter().all(|s| s.frame.is_none()) {
+/// [`MeshInfo::frames`] or [`orr_pack::subd::SubdInfo::frames`] of sections with `frames`: one
+/// per section, the identity where it has none, or none at all.
+pub(crate) fn packed_frames(frames: impl IntoIterator<Item = Option<Frame>>) -> Vec<Frame> {
+    let frames: Vec<Option<Frame>> = frames.into_iter().collect();
+    if frames.iter().all(Option::is_none) {
         return Vec::new();
     }
     let identity = Mat3::IDENTITY.to_cols_array_2d();
-    sections
-        .iter()
-        .map(|s| s.frame.unwrap_or(identity))
-        .collect()
+    frames.into_iter().map(|f| f.unwrap_or(identity)).collect()
 }
 
 /// The cooked textures a section's clusters depend on.
@@ -902,7 +910,7 @@ pub(crate) fn cook(
             _pad: 0,
         })
         .collect();
-    built.info.frames = section_frames(&sections);
+    built.info.frames = packed_frames(sections.iter().map(|s| s.frame));
     let h = &mut built.info.header;
     for (i, sec) in built.info.sections.iter().enumerate() {
         let bit = 1u32 << i.min(MAX_HIDDEN_SECTION);
@@ -1111,7 +1119,9 @@ impl Ctx<'_> {
                     lo.abs().max(hi.abs())
                 })
                 .sum();
+            // A move across is `t h / |V⁻¹ t|`, at most the frame's largest stretch of `h`.
             let [least, most] = self.stretch[usize::from(section)];
+            let across = across * most;
             c.record.displacement_min = f16_down((lo * least).min(lo * most) - across);
             c.record.displacement_max = f16_up((hi * least).max(hi * most) + across);
         }

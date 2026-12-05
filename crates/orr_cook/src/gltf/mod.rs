@@ -173,7 +173,7 @@ impl Building {
         let ps = &mut self.parts;
         // A stable sort keeps each material's primitives in order.
         let mut order: Vec<usize> = (0..ps.len()).collect();
-        let bits = |f: Option<Frame>| f.map(|f| f.map(|c| c.map(f32::to_bits)));
+        let bits = mesh::frame_key;
         order.sort_by_key(|&i| (ps[i].material, bits(ps[i].frame)));
         let mut indices = Vec::with_capacity(ps.iter().map(|p| p.indices.len()).sum());
         let mut groups: Vec<Group> = Vec::new();

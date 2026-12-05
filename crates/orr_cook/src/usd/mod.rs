@@ -1753,15 +1753,11 @@ impl<'s> Importer<'s> {
                 .iter()
                 .map(|m| slots.binary_search(m).expect("listed") as u16)
                 .collect();
-            let frames = slots.iter().map(mesh::slot_frame);
             SceneSubd {
                 cage: crate::subd::CageData {
                     cage,
                     skin: b.skinned.then_some(b.cage.skin),
-                    frames: match slots.iter().any(|s| s.1.is_some()) {
-                        true => frames.collect(),
-                        false => Vec::new(),
-                    },
+                    frames: slots.iter().map(mesh::slot_frame).collect(),
                 },
                 materials: slots.iter().map(|s| s.0).collect(),
                 settings: self.settings.subd.clone(),

@@ -301,7 +301,8 @@ impl CageTables {
                     .iter()
                     .flatten()
                     .map(|c| c.iter().map(|x| x.abs()).sum())
-                    .fold(1.0, f32::max),
+                    .reduce(f32::max)
+                    .unwrap_or(1.0),
                 cage_points: info.points.len() as u32,
                 sections: info.sections.len() as u32,
                 skinned,

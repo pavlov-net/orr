@@ -612,6 +612,8 @@ pub struct MeshInfo {
     pub cut_rows: Vec<f32>,
     pub emissive: ClusterSets,
     pub casters: ClusterSets,
+    /// A [`Frame`] per section, or none. The cook's static bake has applied them; a consumer that
+    /// displaces the cooked mesh at run time passes its heights through them.
     pub frames: Vec<Frame>,
 }
 

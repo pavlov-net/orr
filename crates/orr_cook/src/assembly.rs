@@ -17,6 +17,7 @@ use orr_math::{DMat3, DQuat, DVec3, Quat, Vec3};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+use crate::import::largest;
 use crate::instances::{Instances, Linear, Placement, PrototypeSpec, SectionSpec};
 use crate::mesh::{MeshData, PartData, Pivots, SectionData, grid_exponent};
 use crate::{Error, Result};
@@ -481,16 +482,7 @@ fn matches(m: &MeshData, a: &Piece, b: &Piece, r: DQuat, tol: f64) -> bool {
         .map(|s| {
             s.frame.is_none_or(|f| {
                 let v = crate::mesh::frame_matrix(&f);
-                let turned = rm * v * rm.transpose() - v;
-                let size = v
-                    .to_cols_array()
-                    .into_iter()
-                    .map(f64::abs)
-                    .fold(0.0, f64::max);
-                turned
-                    .to_cols_array()
-                    .iter()
-                    .all(|d| d.abs() <= 1e-4 * size)
+                largest(rm * v * rm.transpose() - v) <= 1e-4 * largest(v)
             })
         })
         .collect();

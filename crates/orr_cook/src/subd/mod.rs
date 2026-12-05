@@ -166,27 +166,24 @@ pub(crate) struct CageData {
     pub(crate) cage: CageInput,
     pub(crate) skin: Option<Vec<Influence>>,
     /// Per section, what its displacement passes through where the importer baked into its
-    /// points a transform that is not a turn; empty where no section has one.
+    /// points a transform that is not a turn; a section past its end has none.
     pub(crate) frames: Vec<Option<Frame>>,
 }
 
 impl CageData {
     pub(crate) fn hash(&self) -> orr_pack::Hash32 {
-        let frames = self
+        let frames: Vec<_> = self
             .frames
             .iter()
-            .map(|f| f.map(|f| f.map(|c| c.map(f32::to_bits))));
-        let frames: Vec<_> = frames.collect();
+            .map(|&f| crate::mesh::frame_key(f))
+            .collect();
         orr_pack::Hash32::of(format!("{:?} {:?} {frames:?}", self.cage, self.skin).as_bytes())
     }
 
     /// The least and most a height of 1 moves a point of section `s`
     /// ([`SectionData::stretch`](crate::mesh::SectionData::stretch)).
     pub(crate) fn stretch(&self, s: usize) -> [f32; 2] {
-        self.frames.get(s).copied().flatten().map_or([1.0; 2], |f| {
-            let (least, most) = crate::skin::singular_values(crate::mesh::frame_matrix(&f));
-            [least as f32, most as f32]
-        })
+        crate::mesh::frame_stretch(self.frames.get(s).copied().flatten())
     }
 
     pub(crate) fn faces(&self) -> u64 {

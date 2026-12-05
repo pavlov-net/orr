@@ -5,7 +5,7 @@ use std::ops::{Add, Div, Mul, Sub};
 
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;
-use orr_pack::mesh::{Frame, Section};
+use orr_pack::mesh::Section;
 use orr_pack::subd::{
     Face, PAGE_MAX, Page, PageHeader, PageInfo, Part, Patch, PatchKind, PatchParam, SubdHeader,
     SubdInfo,
@@ -446,25 +446,15 @@ pub(super) fn build(
         pages: infos,
         cage_faces,
         cage_corners,
-        frames: frames(&data.frames, materials.len()),
+        frames: crate::mesh::packed_frames(
+            (0..materials.len()).map(|s| data.frames.get(s).copied().flatten()),
+        ),
     };
     Ok(Cooked {
         info,
         pages,
         warnings: uv1_warnings(cage, materials),
     })
-}
-
-/// [`SubdInfo::frames`] of `count` sections from `frames`: the identity where a section has none,
-/// or none at all.
-fn frames(frames: &[Option<Frame>], count: usize) -> Vec<Frame> {
-    if frames.iter().all(Option::is_none) {
-        return Vec::new();
-    }
-    let identity = orr_math::Mat3::IDENTITY.to_cols_array_2d();
-    (0..count)
-        .map(|s| frames.get(s).copied().flatten().unwrap_or(identity))
-        .collect()
 }
 
 /// A warning per section that reads uv set 1 on drawn faces no [`super::CageUv`] of the set
