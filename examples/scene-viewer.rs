@@ -389,9 +389,6 @@ fn main() {
                 continue;
             }
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(camera.position);
         let view = LitView {
             scene,
             history,
