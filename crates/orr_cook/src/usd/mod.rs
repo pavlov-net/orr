@@ -1709,13 +1709,14 @@ impl<'s> Importer<'s> {
         s
     }
 
-    /// A built model's mesh, one section per scene material.
+    /// A built model's mesh, one section per scene material and frame.
     fn model(&mut self, b: Building) -> Result<SceneModel, String> {
         let settings = self.mesh_settings(&b.name);
         let w = b.welder;
         let mut indices = Vec::new();
         let mut sections = Vec::new();
         let mut slots = Vec::new();
+        let mut warned = std::collections::HashSet::new();
         for (section, tris) in &w.groups {
             if tris.is_empty() {
                 continue;
@@ -1728,6 +1729,7 @@ impl<'s> Importer<'s> {
                     || material.material.coat_frame_uv == Material::FRAME_UV1);
             if w.missing_uv1.contains(&m)
                 && (frame || material.textures.refs().any(|r| r.uv_set == 1))
+                && warned.insert(m)
             {
                 self.warnings.push(format!(
                     "material {m} reads uv set 1, which a mesh drawn with it does not author; \
