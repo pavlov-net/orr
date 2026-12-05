@@ -1,0 +1,24 @@
+# Owners review the CI and release workflows, the scripts that fetch tools, the dependency
+# manifests, the licenses and the instructions agents follow here. Other paths have no owner, so
+# they need no owner review. A later line overrides an earlier one, so the Metal lines come first
+# and the manifest lines below win over them.
+
+/crates/orr_gpu/src/metal/                     @mate-h @stuartparmenter
+/crates/orr_metalfx/                           @mate-h @stuartparmenter
+/crates/orr_shaders/src/build/metal.rs         @mate-h @stuartparmenter
+/crates/orr_shaders/src/build/metal_pipeline.rs @mate-h @stuartparmenter
+
+/.github/                @stuartparmenter
+/tools/                  @stuartparmenter
+/renovate.json           @stuartparmenter
+/rust-toolchain.toml     @stuartparmenter
+/.cargo/                 @stuartparmenter
+Cargo.toml               @stuartparmenter
+/Cargo.lock              @stuartparmenter
+/LICENSE-*               @stuartparmenter
+/THIRD_PARTY_LICENSES.md @stuartparmenter
+/SECURITY.md             @stuartparmenter
+/.claude/                @stuartparmenter
+AGENTS.md                @stuartparmenter
+CLAUDE.md                @stuartparmenter
+REVIEW.md                @stuartparmenter
