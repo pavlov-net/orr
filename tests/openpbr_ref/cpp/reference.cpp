@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 #include "openpbr.h"
 
+#include <cmath>
 #include <cstdint>
 
 extern "C" {
@@ -111,6 +112,12 @@ void ref_openpbr_prepare(const Inputs* m, const float* view, void* out) {
         openpbr_prepare(resolve(*m), vec3(1.0f), OpenPBR_BaseRgbWavelengths_nm, m->exterior_ior, load3(view));
 }
 
+// `ref_openpbr_prepare` with each channel at its own wavelength in `nm` instead of adobe's.
+void ref_openpbr_prepare_at(const Inputs* m, const float* view, const float* nm, void* out) {
+    *static_cast<OpenPBR_PreparedBsdf*>(out) =
+        openpbr_prepare(resolve(*m), vec3(1.0f), load3(nm), m->exterior_ior, load3(view));
+}
+
 void ref_openpbr_eval(const void* p, const float* wi, float* diffuse, float* specular) {
     const OpenPBR_DiffuseSpecular r = openpbr_eval(prepared(p), load3(wi));
     store3(diffuse, r.diffuse);
@@ -140,5 +147,32 @@ void ref_openpbr_volume(const void* p, float* extinction, float* albedo, float* 
 }
 
 void ref_openpbr_emission(const void* p, float* out) { store3(out, prepared(p).emission); }
+
+// What turns adobe's diffuse lobes toward `wi` into OpenPBR's non-reciprocal albedo scaling
+// (`openpbr_ref::layering`). They take the specular layer's albedo complement at the view and
+// toward the light over its average, and the spec's form takes the view's alone, so this is the
+// average over the complement toward `wi`. An index-matched layer reflects nothing, where the
+// tables read a little below 1, so there it takes out the view's complement too. Where the
+// complement toward `wi` is 0, adobe's lobes hold nothing to scale, and this is -1. Both diffuse
+// lobes read the same IOR and roughness.
+float ref_openpbr_diffuse_view_side_scale(const void* p, const float* wi) {
+    const OpenPBR_EnergyConservingRoughDiffuseLobe& lobe = prepared(p).fuzz_lobe.coating_lobe.base_lobe.diffuse_lobe;
+    const float toward = openpbr_look_up_opaque_dielectric_energy_complement(
+        lobe.specular_eta_t_over_eta_i, lobe.specular_alpha, std::abs(dot(load3(wi), lobe.normal_ff)));
+    if (toward <= 0.0f)
+        return -1.0f;
+    if (lobe.specular_eta_t_over_eta_i == 1.0f)
+        return 1.0f / (lobe.cached_specular_energy_compensation * toward);
+    const float average = openpbr_clamp_average_energy_complement_above_zero(
+        openpbr_look_up_opaque_dielectric_average_energy_complement(lobe.specular_eta_t_over_eta_i, lobe.specular_alpha));
+    return average / toward;
+}
+
+// Scales the prepared metal's multiple-scattering lobe per channel (`openpbr_ref::spec`).
+void ref_openpbr_scale_metal_multiple_scattering(void* p, const float* k) {
+    OpenPBR_MetalMicrofacetMultipleScatteringLobe& lobe =
+        static_cast<OpenPBR_PreparedBsdf*>(p)->fuzz_lobe.coating_lobe.base_lobe.metal_mms_lobe;
+    lobe.scale *= load3(k);
+}
 
 }

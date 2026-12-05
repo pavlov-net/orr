@@ -21,8 +21,8 @@ use orr::orr_pack::mesh::MeshInfo;
 use orr::orr_pack::{Archive, AssetId, Class, Target};
 use orr::{
     Budgets, DirectionalLight, DiscProfile, Display, DisplayRequest, FrameDesc, FrameTime,
-    GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LitView, PackSource, PoolSize,
-    Projection, Renderer, RendererDesc, ResidencyClass, SceneDesc, SceneLightingSettings,
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LitView, PackSource,
+    PoolSize, Projection, Renderer, RendererDesc, ResidencyClass, SceneDesc, SceneLightingSettings,
     ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput,
     ViewTarget,
 };
@@ -322,6 +322,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .create_transform_group(&TransformGroupDesc {
                 count: placed.len() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .expect("transform group");
@@ -423,9 +424,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
         f.render_view(
             &LitView {
                 scene,

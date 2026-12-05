@@ -134,5 +134,10 @@ pub(crate) fn medium(a: &Atmosphere, out: &mut AtmosphereGpu) {
     out.fog_base = fog.map_or_default(|f| f.base_height);
     out.fog_falloff = fog.map_or(1.0, |f| f.falloff_height);
     out.fog_diameter = fog.map_or(10.0, |f| f.droplet_diameter);
+    out.inv_rayleigh_scale = 1.0 / a.rayleigh.scale_height;
+    out.inv_aerosol_scale = 1.0 / a.aerosol.scale_height;
+    out.inv_ozone_half_width = 1.0 / a.ozone.half_width;
+    let (planet, top) = (f64::from(a.planet_radius), f64::from(a.top_radius));
+    out.horizon = ((top - planet) * (top + planet)).sqrt() as f32;
     out.sky_lights = a.sky_lights;
 }

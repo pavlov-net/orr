@@ -1,25 +1,33 @@
-//! Frames in flight: the CPU records frame N + 1 while the GPU still has frame N, and an
-//! upload window is reused only after its frame has completed. In its own process: a host
-//! timeline holds frame N, and the render queue behind it.
+//! Frames in flight: the CPU records frame N + 1 while the GPU still has frame N, an upload
+//! window is reused only after its frame has completed, and a removed group's memory goes once
+//! its frame has. In its own process: a host timeline holds frame N, and the render queue
+//! behind it, and the device's memory figures are this target's own. Its tests take turns.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use orr_gpu::{GpuPtr, QueueKind, TimelinePoint};
+use orr_gpu::{GpuPtr, MemoryKind, QueueKind, TimelinePoint};
 use orr_math::DVec3;
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{
-    AffineRows, FrameDesc, FrameTime, GroupWriter, RendererDesc, SceneDesc, SceneRoot, Scenes,
-    TransformGroupDesc, TransformGroupId,
+    AffineRows, FrameDesc, FrameTime, GroupKind, GroupWriter, RendererDesc, SceneDesc, SceneRoot,
+    Scenes, TransformGroupDesc, TransformGroupId,
 };
 
-fn filled(salt: f32) -> AffineRows {
+fn filled(mark: f32) -> AffineRows {
     AffineRows {
-        rows: [[salt; 4]; 3],
+        rows: [[mark; 4]; 3],
     }
+}
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[test]
 fn cpu_records_ahead_and_windows_wait_for_their_frame() {
+    let _turn = one_at_a_time();
     let d = device();
     let render = d.queue(QueueKind::Render).unwrap();
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
@@ -41,6 +49,7 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1024,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -53,13 +62,13 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
     // Frame N waits for a gate the CPU opens, so it cannot start until then.
     let gate = d.create_host_timeline("gate").unwrap();
 
-    let write = |scenes: &mut Scenes, g: TransformGroupId, salt: f32, wait: &[TimelinePoint]| {
+    let write = |scenes: &mut Scenes, g: TransformGroupId, mark: f32, wait: &[TimelinePoint]| {
         let mut f = scenes.begin_frame(&desc).unwrap();
         f.scene(s)
             .unwrap()
             .transforms(g, 0, 1024)
             .unwrap()
-            .fill(filled(salt));
+            .fill(filled(mark));
         let written = Instant::now();
         f.update_scenes(&mut |_| {}).unwrap();
         (f.end(wait).unwrap(), written)
@@ -92,9 +101,9 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
     // Each frame's data came from its own window.
     let root: SceneRoot = read_buffer(root, 1)[0];
     let records = read_buffer(root.groups, 4);
-    for (g, salt) in groups.iter().zip([1.0, 2.0, 3.0]) {
+    for (g, mark) in groups.iter().zip([1.0, 2.0, 3.0]) {
         let t = read_buffer::<AffineRows>(records[g.0 as usize].current.cast(), 1024);
-        assert!(t.iter().all(|t| *t == filled(salt)), "{g:?}");
+        assert!(t.iter().all(|t| *t == filled(mark)), "{g:?}");
     }
 
     // The GPU timestamps of frame N start after the CPU wrote frame N + 1.
@@ -106,5 +115,54 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
             "frame N started before frame N + 1 was written"
         );
     }
+    assert_clean();
+}
+
+#[test]
+fn a_removed_group_s_memory_is_freed() {
+    const COUNT: u32 = 1 << 20;
+    let _turn = one_at_a_time();
+    let d = device();
+    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let list = [s];
+    let desc = FrameDesc {
+        time: FrameTime::default(),
+        scenes: &list,
+        low_latency: None,
+    };
+    let run = |scenes: &mut Scenes, write: &mut dyn FnMut(&mut orr_scene::SceneWriter<'_>)| {
+        let mut f = scenes.begin_frame(&desc).unwrap();
+        write(&mut f.scene(s).unwrap());
+        f.update_scenes(&mut |_| {}).unwrap();
+        wait(f.end(&[]).unwrap());
+    };
+    let device_local = || {
+        d.collect_garbage();
+        d.memory_report().kind(MemoryKind::DeviceLocal).bytes
+    };
+    let mut g = TransformGroupId(0);
+    run(&mut scenes, &mut |w| {
+        g = w
+            .create_transform_group(&TransformGroupDesc {
+                count: COUNT,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: DVec3::ZERO,
+            })
+            .unwrap();
+    });
+    // A frame after the scene's first, which makes what its updates keep.
+    run(&mut scenes, &mut |_| {});
+    let held = device_local();
+    run(&mut scenes, &mut |w| w.remove_transform_group(g));
+    // The frame after the removal's has seen it complete.
+    run(&mut scenes, &mut |_| {});
+    let freed = held.saturating_sub(device_local());
+    let buffers = 2 * u64::from(COUNT) * size_of::<AffineRows>() as u64;
+    assert!(
+        freed >= buffers,
+        "{freed} bytes freed of the group's {buffers}"
+    );
     assert_clean();
 }

@@ -1,8 +1,8 @@
 //! USD import (`.usda`, `.usdc`, `.usdz`) through `openusd`: the composed stage's meshes as
 //! one mesh per model, the UsdShade materials they bind, `PointInstancer`s as instance
 //! records, with UsdSkel a skeleton and its clips ([`skel`]), and its UsdLux lights as layout
-//! light records of their partitions ([`lux`]), a prototype's once per still copy, but for mesh
-//! lights, whose faces' materials emit, and its cameras outside instancers as layout camera
+//! light records of their partitions ([`lux`]), named by their prim paths, a prototype's once per
+//! still copy, but for mesh lights, whose faces' materials emit, and its cameras outside instancers as layout camera
 //! records ([`camera`]). `Volume` prims are not cooked: each drawn one warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
@@ -148,7 +148,7 @@ use openusd_schemas::shade as usd_shade;
 use openusd_schemas::skel as usd_skel;
 use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4};
 use orr_pack::instance::MotionRow;
-use orr_pack::layout::{Attribute, AttributeValue, CameraSource, Group, LightSource};
+use orr_pack::layout::{Attribute, AttributeValue, CameraSource, Group, NamedLight};
 use orr_pack::material::Material;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelBase, ModelName, Variant};
 use orr_pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
@@ -2195,7 +2195,7 @@ impl<'s> Importer<'s> {
     fn lights(
         &self,
         placed: &[(usize, DMat4, usize)],
-    ) -> Result<(Vec<Vec<LightSource>>, Vec<Vec<(usize, DMat4)>>), String> {
+    ) -> Result<(Vec<Vec<NamedLight>>, Vec<Vec<(usize, DMat4)>>), String> {
         let mut out = vec![Vec::new(); self.partitions.len()];
         let mut domes = vec![Vec::new(); self.partitions.len()];
         let mut found = Vec::new();
@@ -2220,7 +2220,10 @@ impl<'s> Importer<'s> {
             let node = &self.nodes[i];
             match lux::is_dome(&node.ty) {
                 true => domes[p].push((i, to_scene)),
-                false => out[p].push(lux::light(&self.reader(&node.prim), &node.ty, to_scene)?),
+                false => out[p].push(NamedLight {
+                    name: node.prim.path().as_str().to_owned(),
+                    light: lux::light(&self.reader(&node.prim), &node.ty, to_scene)?,
+                }),
             }
         }
         Ok((out, domes))

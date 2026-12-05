@@ -50,6 +50,27 @@ public float footprint_bias(uint kind, ViewConstants* v)
     return camera_sees(kind) && v != nullptr ? exp2(v.mip_bias) : 1.0;
 }
 
+// Whether a hit of context `c` takes its pixel's footprint (`pixel_steps`): a camera ray's hit
+// in view `v`.
+public bool takes_pixel(HitContext c, ViewConstants* v)
+{
+    return c.kind == HIT_PRIMARY && v != nullptr;
+}
+
+// The footprint of view `v`'s camera ray at its hit along `d`, where its cone is `width` m wide:
+// one pixel along each of the image's axes, `x` and `y`, at the hit's depth along the view axis,
+// as the raster's neighboring rays give it, before they are carried onto the surface. The cone's
+// one-pixel spread is the center pixel's, so off the view axis, at angle a, the cone overstates
+// the pixel by 1/cos(a) across the ray and 1/cos(a)^2 away from the view's center, which in a
+// wide view reads a coarser mip.
+public void pixel_steps(ViewConstants* v, float3 d, float width, out float3 x, out float3 y)
+{
+    float3x4 r = v.view_from_world_rotation;
+    float pixel = width * max(-dot(d, r[2].xyz), 0.0);
+    x = r[0].xyz * pixel;
+    y = r[1].xyz * pixel;
+}
+
 public struct HitContext
 {
     public uint kind;          // HIT_*: how the camera sees the hit
@@ -479,32 +500,44 @@ public uint surface_id(SurfaceInput i)
     return hit_surface_id(i.surface);
 }
 
-// What the vertex color stream multiplies `slot` by at the hit: from its first channel on in
-// xyz, or the complement of that for a slot that reads one, and 1 for a slot that reads none.
+// What the vertex color stream multiplies `slot` by at the hit (`vertex_scale`).
 public float3 surface_vertex(SurfaceInput i, MaterialGpu* m, uint slot)
 {
     if (!may2(MAY2_VERTEX_COLORS) || (m.flags & MATERIAL_VERTEX) == 0)
         return float3(1.0);
+    return vertex_scale(m, slot, i.vertex_color);
+}
+
+// Whether `slot` of `m` reads a channel of the vertex color stream.
+public bool slot_streams(MaterialGpu* m, uint slot)
+{
+    return ((m.samplers[slot].modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK) != 0;
+}
+
+// What vertex color stream value `c` multiplies `slot` of `m` by: from the slot's first channel
+// on in xyz, or the complement of that for a slot that reads one, and 1 for a slot that reads
+// none.
+public float3 vertex_scale(MaterialGpu* m, uint slot, float4 c)
+{
     uint modes = m.samplers[slot].modes;
     uint first = (modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK;
-    float4 c = i.vertex_color;
     float3 v = first == 0 ? float3(1.0) : first == 1 ? c.xyz : first == 2 ? c.yzw : first == 3 ? float3(c.zw, 1.0) : float3(c.w, 1.0, 1.0);
     uint complement = (modes >> TEXTURE_VERTEX_COMPLEMENT_SHIFT) & TEXTURE_VERTEX_COMPLEMENT_MASK;
     return complement != 0 ? saturate(1.0 - exp2(float(complement - 1)) * v) : v;
 }
 
 // Scalar slot `slot` at the hit, times the vertex color stream's value for it.
-float surface_scale(SurfaceInput i, MaterialGpu* m, uint slot)
+public float surface_scale(SurfaceInput i, MaterialGpu* m, uint slot)
 {
     return material_scale(m, slot, i.uv) * surface_vertex(i, m, slot).x;
 }
 
 // `material_color` of `slot` at the hit, times the vertex color stream's value for it
 // (`streamed_color`).
-float3 surface_color(SurfaceInput i, MaterialGpu* m, uint slot, float3 factor)
+public float3 surface_color(SurfaceInput i, MaterialGpu* m, uint slot, float3 factor)
 {
     float3 c = material_color(m, slot, i.uv, factor);
-    if (may2(MAY2_VERTEX_COLORS) && (m.flags & MATERIAL_VERTEX) != 0 && ((m.samplers[slot].modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK) != 0)
+    if (may2(MAY2_VERTEX_COLORS) && (m.flags & MATERIAL_VERTEX) != 0 && slot_streams(m, slot))
         c = streamed_color(c, surface_vertex(i, m, slot));
     return c;
 }
@@ -525,8 +558,8 @@ float3 surface_more_color(SurfaceInput i, MaterialGpu* m, uint slot, float3 fact
     return surface_color(i, m, slot, factor);
 }
 
-// What the surface emits at the hit, in nits: `material_emission_at` with the vertex color
-// stream on both of its slots. It reads with no footprint, as light sampling reads an emitter's
+// What the surface emits at the hit, in nits: `material_emission` through the emission and
+// luminance textures, with the vertex color stream on both slots. It reads with no footprint, as light sampling reads an emitter's
 // point, but where the hit's emission is filtered (`filtered_emission`), so a ray that meets a
 // light sees what a sample drawn there carries.
 public float3 surface_emission(SurfaceInput i, MaterialGpu* m)
@@ -537,6 +570,21 @@ public float3 surface_emission(SurfaceInput i, MaterialGpu* m)
         i.uv[1] = finest_footprint(i.uv[1]);
     }
     return surface_scale(i, m, TEXTURE_EMISSION_LUMINANCE) * surface_color(i, m, TEXTURE_EMISSION, material_emission(m));
+}
+
+// What `m` emits as a light (`material_light_emission`) at a point whose vertex color stream is
+// `c`, with the stream on the slots that read it: its emission and emission luminance, and a
+// presence layer's opacity. Textures are left out, as `material_light_emission` leaves them.
+public float3 streamed_light_emission(MaterialGpu* m, float4 c)
+{
+    if (!may2(MAY2_VERTEX_COLORS) || (m.flags & MATERIAL_VERTEX) == 0)
+        return material_light_emission(m);
+    float3 e = material_emission(m) * vertex_scale(m, TEXTURE_EMISSION_LUMINANCE, c).x;
+    if (slot_streams(m, TEXTURE_EMISSION))
+        e = streamed_color(e, vertex_scale(m, TEXTURE_EMISSION, c));
+    if ((m.flags & MATERIAL_PRESENCE) != 0)
+        e *= saturate(m.geometry_opacity * vertex_scale(m, TEXTURE_OPACITY, c).x);
+    return e;
 }
 
 // The material's alpha test at the hit: 1 where `material_opacity` is at or above the
@@ -820,9 +868,9 @@ struct DecalFeedback : IDecalVisit
 }
 
 // The decals over hit `i`, each handed to `v`: those of the bin of world space holding it and
-// the scene's global ones, merged in (order, id) order by their ranks. Texture footprints
-// follow the hit's ray cone onto the triangle's plane, with the view's mip bias at hits the
-// camera sees.
+// the scene's global ones, merged in (order, id) order by their ranks. Texture footprints are
+// a camera ray's pixel, else the hit's ray cone, carried onto the triangle's plane, with the
+// view's mip bias at hits the camera sees.
 void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
 {
     SceneRoot* s = i.scene;
@@ -836,17 +884,26 @@ void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
     if (globals == 0 && count == 0)
         return;
 
-    // The footprint: two directions across the ray, the cone's width apart, carried along
-    // the ray onto the triangle's plane.
+    // The footprint: a camera ray's pixel, else two directions across the ray the cone's width
+    // apart, carried along the ray onto the triangle's plane.
     float3 d = i.view_direction;
     float3 ng = i.geometric_normal;
     float3 x, y;
-    orthonormal_basis(d, x, y);
     float width = i.context.cone_width * footprint_bias(i.context.kind, i.view);
+    if (takes_pixel(i.context, i.view))
+    {
+        pixel_steps(i.view, d, width, x, y);
+    }
+    else
+    {
+        orthonormal_basis(d, x, y);
+        x *= width;
+        y *= width;
+    }
     float dn = dot(d, ng);
     dn = abs(dn) < 1e-6 ? (dn < 0.0 ? -1e-6 : 1e-6) : dn;
-    float3 px = (x - d * (dot(x, ng) / dn)) * width;
-    float3 py = (y - d * (dot(y, ng) / dn)) * width;
+    float3 px = x - d * (dot(x, ng) / dn);
+    float3 py = y - d * (dot(y, ng) / dn);
 
     uint a = 0;
     uint b = 0;
@@ -1104,7 +1161,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         if (vertex)
         {
             stream = surface_vertex(i, m, slot);
-            streamed = ((m.samplers[slot].modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK) != 0;
+            streamed = slot_streams(m, slot);
         }
         bool bound = k < bindable && material_bound(m, slot);
         if (!bound && !vertex)

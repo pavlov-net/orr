@@ -23,7 +23,7 @@ public struct SkyStats
     public float dome_luminance;
     public float2 dome_xy;
     public float _pad;
-    public float4 directional;   // rgb: sum of directional illuminance at the focus
+    public float4 directional;   // rgb: sum of directional illuminance at the first focus
 }
 
 public struct ViewConstants
@@ -44,7 +44,7 @@ public struct ViewConstants
     public uint exposure_slot;                // this render's slot; the other is the next render's
     public uint frame_index;
     public float delta_time;
-    public float mip_bias;                    // texture level-of-detail bias of the upscaler
+    public float mip_bias;                    // texture level-of-detail bias of camera-seen hits
     public uint texture_filter;               // TEXTURE_FILTER_*
     public uint sample_index;                 // `ViewDesc::sample_index`
     public uint seed;                         // `ViewDesc::seed`

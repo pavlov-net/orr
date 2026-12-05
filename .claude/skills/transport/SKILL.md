@@ -45,7 +45,7 @@ that is too small shows as speckle at grazing angles.
 ## Showing a change is right
 
 - **Render test scenes** compare with what their metadata names: a closed form, such as the
-  radiance of a white furnace, or a third-party renderer, such as Houdini's Karma. Set thresholds
+  radiance of a white furnace, or a third-party renderer, such as Blender's Cycles. Set thresholds
   from noise and from agreement on scenes that render correctly. Never loosen one to pass a
   failing scene. A scene that fails because of a real renderer bug stays failing, and gets a bug
   filed for the owner. A third-party renderer has errors of its own (see the openpbr skill).

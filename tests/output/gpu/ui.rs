@@ -267,11 +267,11 @@ impl UiFrames {
 
     /// Runs `ui` for `frames` egui frames 1/60 s apart, so opening animations finish,
     /// painting each, and presents the last into a target per display. `click` clicks the
-    /// primary button at a point on a frame. Returns the presented images.
+    /// primary button on a text the frame before painted. Returns the presented images.
     fn run(
         &mut self,
         frames: u32,
-        click: Option<(u32, Pos2)>,
+        click: Option<(u32, &str)>,
         mut ui: impl FnMut(&mut Ui),
     ) -> Vec<Vec<[f64; 4]>> {
         let ctx = Context::default();
@@ -286,7 +286,13 @@ impl UiFrames {
             .iter()
             .map(|&(_, format)| Target::new(format, [w, h], "presented"))
             .collect();
+        let mut pressed = None;
         for i in 0..frames {
+            if let Some((at, text)) = click
+                && at == i
+            {
+                pressed = Some((at, text_center(&self.last_shapes, text)));
+            }
             let FullOutput {
                 textures_delta,
                 shapes,
@@ -295,14 +301,12 @@ impl UiFrames {
             } = ctx.run_ui(
                 RawInput {
                     time: Some(f64::from(i) / 60.0),
-                    events: click_events(click, i),
+                    events: click_events(pressed, i),
                     ..input.clone()
                 },
                 &mut ui,
             );
-            if i + 1 == frames {
-                self.last_shapes.clone_from(&shapes);
-            }
+            self.last_shapes.clone_from(&shapes);
             let primitives = ctx.tessellate(shapes, pixels_per_point);
             let present: Vec<_> = if i + 1 == frames {
                 displays.iter().map(|(d, _)| d).zip(&targets).collect()
@@ -317,6 +321,23 @@ impl UiFrames {
             .map(|((_, format), t)| signals(&t.read(), *format))
             .collect()
     }
+}
+
+/// The center of the one text in `shapes` that reads `text`.
+fn text_center(shapes: &[ClippedShape], text: &str) -> Pos2 {
+    let centers: Vec<Pos2> = shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == text => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+        .collect();
+    let [center] = centers[..] else {
+        panic!("{} texts read {text:?}", centers.len());
+    };
+    center
 }
 
 /// A press on frame `at` and a release on the next.
@@ -435,7 +456,7 @@ fn egui_color_test_gradients_match_within_each_group() {
     let extent = [640, 2600];
     let mut test = egui_demo_lib::ColorTest::default();
     // Opens the "Color test" section, which compares vertex and texture gradients.
-    let open = Some((10, pos2(50.0, 437.0)));
+    let open = Some((10, "Color test"));
     let mut frames = UiFrames::new(extent);
     let images = frames.run(60, open, |ui| {
         egui::CentralPanel::default().show(ui, |ui| test.ui(ui));
@@ -514,7 +535,7 @@ fn bytes(seed: u64) -> impl FnMut() -> u8 {
 }
 
 #[test]
-fn painter_draws_textures_clips_and_split_meshes() {
+fn painter_draws_textures_clips_clears_and_split_meshes() {
     let gpu = device();
     const GRID: u32 = 1024;
     let extent = [GRID + 80, GRID];
@@ -603,10 +624,19 @@ fn painter_draws_textures_clips_and_split_meshes() {
             Color32::from_rgba_premultiplied(200, 100, 50, 200),
         );
         let clip = Rect::from_min_max(pos2(x0 + 10.0, 20.0), pos2(x0 + 30.0, 40.0));
+        // A cleared rectangle over it, reaching past its own clip rectangle.
+        let clear = ClippedPrimitive {
+            clip_rect: Rect::from_min_max(pos2(x0 + 10.0, 20.0), pos2(x0 + 25.0, 40.0)),
+            primitive: egui::epaint::Primitive::Clear(Rect::from_min_max(
+                pos2(x0 + 15.0, 25.0),
+                pos2(x0 + 60.0, 35.0),
+            )),
+        };
         let mut out = vec![
             primitive(small_mesh, everywhere),
             primitive(user_mesh, everywhere),
             primitive(solid, clip),
+            clear,
         ];
         if frame2 {
             out.insert(0, primitive(grid.clone(), everywhere));
@@ -688,7 +718,12 @@ fn painter_draws_textures_clips_and_split_meshes() {
     for y in 10..70 {
         for x in 0..60 {
             let inside = (10..30).contains(&x) && (20..40).contains(&y);
-            let want = if inside { [200, 100, 50, 200] } else { [0; 4] };
+            let cleared = (15..25).contains(&x) && (25..35).contains(&y);
+            let want = if inside && !cleared {
+                [200, 100, 50, 200]
+            } else {
+                [0; 4]
+            };
             assert!(
                 near(pixel(x0 + x, y), want),
                 "clipped quad at {x},{y}: {:?}",

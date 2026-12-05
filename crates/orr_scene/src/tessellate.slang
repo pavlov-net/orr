@@ -12,10 +12,10 @@
 // `weld_clear`, `weld` and `weld_apply` give vertices on patch triangle edges that share an
 // undisplaced point one displaced position, which closes uv seams; `finish` keeps the
 // figures. An edge's factor depends only on its endpoints, this frame's and last frame's, so
-// patches on both sides of it cut it alike: its undisplaced world length in pixels at the
-// scene focus over the dice rate, times the entry's rate scale, over 15 where last frame's
-// first view of the scene saw the edge, where it was then, neither in its frustum nor in front
-// of its HZB.
+// patches on both sides of it cut it alike: its undisplaced world length in pixels over the dice
+// rate, the largest over the scene's foci each at its own pixels per radian, times the entry's
+// rate scale, over 15 where no view's last render of the scene saw the edge, where it was then,
+// neither in its frustum nor in front of its HZB.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
@@ -44,23 +44,18 @@ static const float STEP_DOWN = 0.85;
 static const float STEP_UP = 0.6;
 static const uint WELD_PROBES = 32;
 
-// `TessRoot.flags`.
-static const uint TESS_FOCUS = 1;   // the scene has a focus
-
 public struct TessRoot
 {
     public SceneRoot* scene;
     public TessGpu* tess;
     public TessStateGpu* state;      // the entry's
     public PatternTable* patterns;
-    public ViewConstants* view;      // last frame's first view of the scene; null: none
-    public RasterGpu* raster;        // its HZB; null: frustum only
-    public int4 focus_cell;
-    public float4 focus_offset;      // w: pixels per radian
+    public SeenView* views;          // `view_count`: each view's last render of the scene
+    public uint view_count;
     public uint entry;
     public uint level;               // the split pass
     public float dice_pixels;
-    public uint flags;               // TESS_*
+    public uint64_t _pad;
 }
 ORR_ROOT(TessRoot);
 
@@ -111,15 +106,25 @@ Patch load_patch(uint code)
     return p;
 }
 
-// What edge factors read: the entry placed at the focus, and as last frame placed it at last
-// frame's view.
+// What edge factors read: the entry's group entry, placed relative to the first focus where
+// `placed`, and as the first view's last render placed it.
 struct Rates
 {
+    GroupGpu* group;
+    uint index;
     Placement focus;
+    bool placed;
     Placement view;
-    bool seen_test;
+    bool view_known;
     float scale;
     float reach;
+}
+
+// Where its group hid it at view `v`'s last render, that render's depth holds nothing of it,
+// and it is tested where it is now. False where its group hides it now too.
+bool view_placement(Rates r, ViewConstants* v, out Placement p)
+{
+    return placement(r.group, true, r.index, v, p) || placement(r.group, false, r.index, v, p);
 }
 
 Rates rates()
@@ -129,40 +134,56 @@ Rates rates()
     r.reach = root.tess.reach;
     ProducerGpu p = entry();
     SceneRoot* s = root.scene;
-    if (!producer_placement(s, p, false, root.focus_cell.xyz, root.focus_offset.xyz, uint(s.origin_cell.w), r.focus))
+    r.group = s.groups + p.group;
+    r.index = p.group_index;
+    r.placed = focus_placement(s, r.group, r.index, 0, r.focus);
+    if (!r.placed)
         r.focus = Placement();
-    r.seen_test = false;
-    if (root.view != nullptr)
-    {
-        // Where its group hid it last frame, that view's depth holds nothing of it, and it is
-        // tested where it is now.
-        ViewConstants* v = root.view;
-        int3 cell = v.eye_cell.xyz;
-        uint cell_log2 = uint(v.eye_cell.w);
-        r.seen_test = producer_placement(s, p, true, cell, v.eye_offset.xyz, cell_log2, r.view)
-            || producer_placement(s, p, false, cell, v.eye_offset.xyz, cell_log2, r.view);
-    }
+    r.view_known = root.view_count > 0 && view_placement(r, root.views[0].view, r.view);
     return r;
 }
 
-// Whether last frame's view saw the sphere of `radius` m (entry space) around `center`, both
-// where they were last frame.
+// Whether some view's last render saw the sphere of `radius` m (entry space) around `center`,
+// both where they were then. Without a view, or with one that cannot tell, it is seen.
 bool seen(Rates r, float3 center, float radius)
 {
-    if (!r.seen_test)
+    if (!r.view_known)
         return true;
-    return !sphere_unseen(root.view, root.raster, false, place(r.view, center), radius * r.view.scale);
+    if (!sphere_unseen(root.views[0].view, root.views[0].raster, false, place(r.view, center), radius * r.view.scale))
+        return true;
+    SeenView* views = root.views;
+    for (uint i = 1; i < root.view_count; i++)
+    {
+        ViewConstants* v = views[i].view;
+        Placement p;
+        if (!view_placement(r, v, p) || !sphere_unseen(v, views[i].raster, false, place(p, center), radius * p.scale))
+            return true;
+    }
+    return false;
 }
 
 // Segments edge a-b asks for, which ran from `a0` to `b0` last frame: the same from either
-// end, bit for bit.
+// end, bit for bit. The largest over the foci; relative to each it rounds as a scene with only
+// that focus dices it.
 float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0)
 {
-    if ((root.flags & TESS_FOCUS) == 0)
+    SceneRoot* s = root.scene;
+    if (s.focus_count == 0)
         return 1.0;
-    precise float len = length(mul(r.focus.linear, a - b));
-    precise float d = max(min(length(place(r.focus, a)), length(place(r.focus, b))), FOCUS_NEAR);
-    precise float t = len / d * root.focus_offset.w / root.dice_pixels * r.scale;
+    float t = 0.0;
+    // An entry its group hides asks no segments of any focus.
+    uint foci = r.placed ? s.focus_count : 1;
+    for (uint k = 0; k < foci; k++)
+    {
+        // Only the translation differs from focus to focus.
+        Placement q = r.focus;
+        if (k > 0)
+            q.translation = focus_translation(s, r.group, r.index, k);
+        precise float len = length(mul(q.linear, a - b));
+        precise float d = max(min(length(place(q, a)), length(place(q, b))), FOCUS_NEAR);
+        precise float at = len / d * s.foci[k].offset.w / root.dice_pixels * r.scale;
+        t = max(t, at);
+    }
     float3 mid = 0.5 * (a0 + b0);
     if (!seen(r, mid, 0.5 * length(a0 - b0) + r.reach))
     {
@@ -379,6 +400,17 @@ Surface undisplaced(Patch pt, float3 w, bool previous)
     return o;
 }
 
+// The vertex color stream at patch weights `w`: the patch triangle's interpolated, or a
+// subdivision copy's limit color.
+float4 patch_color(Patch pt, float3 w)
+{
+    SubdCopyGpu* c = root.tess.subd;
+    if (c != nullptr)
+        return subd_limit_color(c.cage, pt.base.patch, patch_st(pt, w));
+    float4 colors[3] = { pt.current.corners.attributes[0].color, pt.current.corners.attributes[1].color, pt.current.corners.attributes[2].color };
+    return interpolate(colors, w);
+}
+
 // What places the entry: last frame's with `previous`, this frame's where its group hid it then.
 float3x3 entry_linear(bool previous)
 {
@@ -530,7 +562,7 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     if (d.uv1 != nullptr)
         d.uv1[v] = base.uv[1];
     if (d.colors != nullptr)
-        d.colors[v] = producer_color_word(subd_limit_color(root.tess.subd.cage, pt.base.patch, patch_st(pt, w)));
+        d.colors[v] = producer_color_word(patch_color(pt, w));
     if (d.previous != nullptr)
     {
         Surface before;

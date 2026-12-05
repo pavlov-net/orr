@@ -145,7 +145,7 @@ pub fn unusable(image: &Image) -> Option<String> {
 }
 
 /// The sum of `f` over `rect`'s pixels, and their count.
-fn sum_over(rect: [u32; 4], f: impl Fn(u32, u32) -> [f64; 3]) -> ([f64; 3], f64) {
+pub(crate) fn sum_over(rect: [u32; 4], f: impl Fn(u32, u32) -> [f64; 3]) -> ([f64; 3], f64) {
     let [x0, y0, x1, y1] = rect;
     let mut s = [0.0f64; 3];
     for y in y0..y1 {
@@ -194,24 +194,93 @@ pub struct Gate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bias: Option<f64>,
     pub noise: f64,
+    /// A region's signed error and noise in each color channel. The fields above are the
+    /// worst channel's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<[Channel; 3]>,
+    /// The signed error a known difference expects in each channel, which the gate is judged
+    /// against ([`super::known`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<[f64; 3]>,
+}
+
+/// One color channel of a region gate.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Channel {
+    pub bias: f64,
+    pub noise: f64,
 }
 
 /// Where one gate stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GateState {
     Pass,
+    /// Within its threshold of a known difference's figure.
+    Known,
     /// Too noisy to tell.
     Underpowered,
     Fail,
 }
 
 impl Gate {
+    /// A region's gate from its channels, standing on the worst one.
+    pub fn of_channels(name: String, channels: [Channel; 3]) -> Self {
+        let worst = channels
+            .iter()
+            .reduce(|a, b| if b.bias.abs() > a.bias.abs() { b } else { a })
+            .copied()
+            .unwrap_or(channels[0]);
+        Gate {
+            name,
+            error: worst.bias.abs(),
+            bias: Some(worst.bias),
+            noise: worst.noise,
+            channels: Some(channels),
+            expected: None,
+        }
+    }
+
+    /// The error the gate is judged on: how far it strays from a known difference's figure,
+    /// where it has one.
+    pub fn judged(&self) -> f64 {
+        self.judged_with_noise().0
+    }
+
+    /// The error the gate is judged on, and its noise. Against a known difference, that is
+    /// the channel that strays furthest from its figure, so each channel is held to its own.
+    pub fn judged_with_noise(&self) -> (f64, f64) {
+        match (self.expected, self.channels) {
+            (Some(x), Some(channels)) => channels
+                .iter()
+                .zip(x)
+                .map(|(c, x)| ((c.bias - x).abs(), c.noise))
+                .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a }),
+            _ => (self.error, self.noise),
+        }
+    }
+
+    /// `judged` with its sign: the furthest channel's distance from a known difference's
+    /// figure, positive where the image is brighter than the figure says.
+    pub fn judged_signed(&self) -> f64 {
+        match (self.expected, self.channels) {
+            (Some(x), Some(channels)) => channels
+                .iter()
+                .zip(x)
+                .map(|(c, x)| c.bias - x)
+                .fold(0.0, |a: f64, b| if b.abs() > a.abs() { b } else { a }),
+            _ => self.bias.unwrap_or(self.error),
+        }
+    }
+
     /// The gate against threshold `t`.
     pub fn state(&self, t: f64) -> GateState {
-        if self.error > t + SIGMAS * self.noise {
+        let (error, noise) = self.judged_with_noise();
+        if error > t + SIGMAS * noise {
             GateState::Fail
-        } else if self.error > t || self.noise > t / 2.0 {
+        } else if error > t || noise > t / 2.0 {
             GateState::Underpowered
+        } else if self.expected.is_some() {
+            GateState::Known
         } else {
             GateState::Pass
         }
@@ -226,6 +295,10 @@ pub struct FlipGate {
     pub error: f64,
     pub floor: f64,
     pub floor_high: f64,
+    /// The p99 a known difference expects, which the gate is judged against
+    /// ([`super::known`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<f64>,
 }
 
 impl FlipGate {
@@ -234,12 +307,21 @@ impl FlipGate {
         t.hypot(self.floor_high)
     }
 
+    /// The error the gate is judged on: how far it strays from a known difference's figure,
+    /// where it has one.
+    pub fn judged(&self) -> f64 {
+        self.expected.map_or(self.error, |x| (self.error - x).abs())
+    }
+
     /// The gate against threshold `t`.
     pub fn state(&self, t: f64) -> GateState {
-        if self.error > self.bound(t) {
+        let error = self.judged();
+        if error > self.bound(t) {
             GateState::Fail
-        } else if self.error > t {
+        } else if error > t {
             GateState::Underpowered
+        } else if self.expected.is_some() {
+            GateState::Known
         } else {
             GateState::Pass
         }
@@ -278,7 +360,7 @@ pub fn delta_e(a: [f64; 3], b: [f64; 3], white: f64) -> f64 {
 }
 
 /// Each region's mean in `reference`, or its closed form, and the denominator of its error.
-fn truths(reference: &Image, regions: &[Region]) -> Vec<([f64; 3], f64)> {
+pub(crate) fn truths(reference: &Image, regions: &[Region]) -> Vec<([f64; 3], f64)> {
     let [w, h] = reference.size;
     let whole = luminance(mean_over(reference, [0, 0, w, h]));
     regions
@@ -367,6 +449,8 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
                 error: delta_e(m, truth, white),
                 bias: None,
                 noise: (delta_e(ma, mb, white) / 2.0).max(floor),
+                channels: None,
+                expected: None,
             })
         })
         .collect();
@@ -381,21 +465,11 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
                 .as_ref()
                 .filter(|_| r.expect.is_none())
                 .map_or([0.0; 3], |n| n[i]);
-            let mut worst = Gate {
-                name: r.name.clone(),
-                error: 0.0,
-                bias: None,
-                noise: 0.0,
-            };
-            for c in 0..3 {
-                let bias = (t[c] - truth[c]) / d;
-                if c == 0 || bias.abs() > worst.error {
-                    worst.error = bias.abs();
-                    worst.bias = Some(bias);
-                    worst.noise = own[i][c].hypot(extra[c]);
-                }
-            }
-            worst
+            let channels: [Channel; 3] = std::array::from_fn(|c| Channel {
+                bias: (t[c] - truth[c]) / d,
+                noise: own[i][c].hypot(extra[c]),
+            });
+            Gate::of_channels(r.name.clone(), channels)
         })
         .collect();
     let measured = Measured {
@@ -404,6 +478,7 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
             error: f64::from(flip.p99),
             floor: f64::from(floor),
             floor_high: f64::from(floor_high),
+            expected: None,
         },
         regions,
         colors,
@@ -423,29 +498,52 @@ fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
 #[serde(tag = "verdict", content = "reason", rename_all = "snake_case")]
 pub enum Verdict {
     Pass,
+    /// Passes, with gates at a known difference's figures, which it lists.
+    Known(String),
     Fail(String),
     /// Not assessed, and why.
     NotAssessed(String),
 }
 
+/// A gate's error as `judge` words it: with the figure it strays from, where it has one.
+fn worded(error: f64, expected: Option<f64>) -> String {
+    match expected {
+        Some(x) => format!("{error:.4} from its known {x:+.4}"),
+        None => format!("{error:.4}"),
+    }
+}
+
+/// A region gate's error as `judge` words it.
+fn worded_gate(g: &Gate) -> String {
+    match g.expected {
+        Some(x) => format!("{:.4} from its known {}", g.judged(), signed_channels(x)),
+        None => format!("{:.4}", g.judged()),
+    }
+}
+
+/// Three channels' signed figures, as `judge` words them.
+pub fn signed_channels(x: [f64; 3]) -> String {
+    format!("{:+.4}/{:+.4}/{:+.4}", x[0], x[1], x[2])
+}
+
 /// `measured` against `thresholds`.
 pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
-    let (mut fails, mut noisy) = (Vec::new(), Vec::new());
+    let (mut fails, mut noisy, mut known) = (Vec::new(), Vec::new(), Vec::new());
     let f = &measured.flip;
     let t = thresholds.flip_p99;
+    let error = worded(f.judged(), f.expected);
     match f.state(t) {
         GateState::Fail => fails.push(format!(
-            "HDR-FLIP p99: {:.4} over {t}, past {:.4} at noise floor {:.4}",
-            f.error,
+            "HDR-FLIP p99: {error} over {t}, past {:.4} at noise floor {:.4}",
             f.bound(t),
             f.floor
         )),
         GateState::Underpowered => noisy.push(format!(
-            "HDR-FLIP p99: at the noise floor, {:.4} over {t} but within {:.4} at floor {:.4}",
-            f.error,
+            "HDR-FLIP p99: at the noise floor, {error} over {t} but within {:.4} at floor {:.4}",
             f.bound(t),
             f.floor
         )),
+        GateState::Known => known.push(format!("HDR-FLIP p99 {:.4}", f.error)),
         GateState::Pass => {}
     }
     let gates = measured
@@ -454,12 +552,17 @@ pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
         .map(|g| (g, thresholds.region_tolerance))
         .chain(measured.colors.iter().map(|g| (g, thresholds.delta_e)));
     for (g, t) in gates {
+        let error = worded_gate(g);
         match g.state(t) {
-            GateState::Fail => fails.push(format!("{}: {:.4} over {t}", g.name, g.error)),
+            GateState::Fail => fails.push(format!("{}: {error} over {t}", g.name)),
             GateState::Underpowered => noisy.push(format!(
-                "{}: {:.4} with noise {:.4} against {t}",
-                g.name, g.error, g.noise
+                "{}: {error} with noise {:.4} against {t}",
+                g.name, g.noise
             )),
+            GateState::Known => known.push(match g.channels {
+                Some(c) => format!("{} {}", g.name, signed_channels(c.map(|c| c.bias))),
+                None => format!("{} {:.4}", g.name, g.error),
+            }),
             GateState::Pass => {}
         }
     }
@@ -470,6 +573,8 @@ pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
         Verdict::Fail(fails.join("; "))
     } else if !noisy.is_empty() {
         Verdict::NotAssessed(format!("underpowered: {}", noisy.join("; ")))
+    } else if !known.is_empty() {
+        Verdict::Known(format!("known difference: {}", known.join("; ")))
     } else {
         Verdict::Pass
     }

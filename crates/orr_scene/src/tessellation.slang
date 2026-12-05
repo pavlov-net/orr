@@ -243,6 +243,12 @@ public float2 interpolate(float2 c[3], float3 w)
     return p;
 }
 
+public float4 interpolate(float4 c[3], float3 w)
+{
+    precise float4 p = c[0] * w.x + c[1] * w.y + c[2] * w.z;
+    return p;
+}
+
 // A subpatch of a patch triangle on its way to the dice list.
 public struct PatchItem
 {

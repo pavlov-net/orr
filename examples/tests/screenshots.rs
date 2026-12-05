@@ -42,10 +42,10 @@ use orr::orr_gpu::{QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    AccumulatedImage, Accumulator, Exposure, FrameDesc, Glare, GroupWriter, HookPass,
-    InstanceFlags, InstancesDesc, Lens, LensDistortion, LightingDebugView, LitView, OutputDebug,
-    PackSource, Projection, Reconstruction, ReconstructionMode, ReferenceSettings, Renderer,
-    RendererDesc, SceneDesc, SceneId, Screenshot, ScreenshotRequest, TextureFilter,
+    AccumulatedImage, Accumulator, Exposure, FocusPoint, FrameDesc, Glare, GroupKind, GroupWriter,
+    HookPass, InstanceFlags, InstancesDesc, Lens, LensDistortion, LightingDebugView, LitView,
+    OutputDebug, PackSource, Projection, Reconstruction, ReconstructionMode, ReferenceSettings,
+    Renderer, RendererDesc, SceneDesc, SceneId, Screenshot, ScreenshotRequest, TextureFilter,
     TransformGroupDesc, TransformGroupId, TransparencyPass, UpscaleMode, UpscaleQuality,
     ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
@@ -363,9 +363,6 @@ impl StillShowcase {
                 })
                 .expect("begin frame");
             let id = f.id();
-            f.scene(self.showcase.scene)
-                .expect("scene writer")
-                .set_focus(eye.as_dvec3());
             let output = ViewOutput {
                 reconstruction: settings.reconstruction,
                 exposure: settings
@@ -482,6 +479,7 @@ impl StillShowcase {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .expect("transform group");
@@ -529,9 +527,6 @@ impl StillShowcase {
                     display: None,
                 })
                 .expect("begin frame");
-            f.scene(scene)
-                .expect("scene writer")
-                .set_focus(eye.as_dvec3());
             let lit: Vec<(LitView<'_>, ViewOutput)> = views
                 .iter()
                 .zip(&histories)
@@ -925,6 +920,7 @@ impl Lamp {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .expect("transform group");
@@ -944,8 +940,15 @@ impl Lamp {
             user_tag: 0,
         })
         .expect("instances");
-        w.set_focus(DVec3::ZERO);
         drop(w);
+        f.add_focus(
+            scene,
+            FocusPoint {
+                position: DVec3::ZERO,
+                pixels_per_radian: 1000.0,
+            },
+        )
+        .expect("focus");
         f.end().expect("end frame");
         Self {
             scene,

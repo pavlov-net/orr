@@ -28,6 +28,19 @@ public float3 two_sum(float3 a, float3 b, out float3 e)
     return s;
 }
 
+// Translation `t`, relative to an anchor at `anchor_offset` in a cell `cells` cells (each
+// 2^`cell_log2` m on an edge) from the cell holding `offset`, made relative to `offset`. The
+// terms cancel where `t` lies near `offset` however far the anchor is: summed exactly and rounded
+// once, the result rounds at its own magnitude.
+public float3 rebased(float3 t, int3 cells, uint cell_log2, float3 anchor_offset, float3 offset)
+{
+    float3 e0, e1, e2;
+    float3 s = two_sum(float3(cells << cell_log2), t, e0);
+    s = two_sum(s, anchor_offset, e1);
+    s = two_sum(s, -offset, e2);
+    return s + ((e0 + e1) + e2);
+}
+
 // Standard normal CDF approximation from Abramowitz and Stegun 26.2.17.
 public float standard_normal_cdf(float x)
 {
@@ -42,6 +55,16 @@ public float3 safe_normalize(float3 v, float3 fallback = float3(0, 0, 1))
 {
     float len2 = dot(v, v);
     return len2 >= F32_MIN_NORMAL && !isinf(len2) ? v * rsqrt(len2) : fallback;
+}
+
+// Unit `v` and its length `len`, through a square root for the length and a reciprocal one for
+// the direction rather than three divides by the length. A zero `v` gives length 0 and no
+// finite direction, as `v / length(v)` does.
+public float3 unit_and_length(float3 v, out float len)
+{
+    float len2 = dot(v, v);
+    len = sqrt(len2);
+    return v * rsqrt(len2);
 }
 
 [ForwardDifferentiable]

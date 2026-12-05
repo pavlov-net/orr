@@ -34,12 +34,12 @@ use orr_scene::testing::{
 };
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
-    GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Light, LightId, LoadState,
+    GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Light, LightId, LoadState,
     MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId, NeuralTextures, PackSource,
     PoolSize, ProducerDesc, ProducerId, RendererDesc, ResidencyClass, SceneDesc, SceneId,
     SceneRoot, SceneWriter, Scenes, TransformGroupDesc, TransformGroupId, material_flags,
 };
-use tests::scene::Workers;
+use tests::scene::{Workers, focus};
 
 mod paged;
 
@@ -787,7 +787,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
                 })
                 .unwrap();
             let mut w = f.scene(s).unwrap();
-            w.set_focus(DVec3::ZERO);
+            f.add_focus(s, focus(DVec3::ZERO)).unwrap();
             write(&mut w);
             drop(w);
             let mut root = GpuPtr::NULL;
@@ -801,6 +801,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
                 .create_transform_group(&TransformGroupDesc {
                     count: COPIES,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -917,7 +918,7 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
                 })
                 .unwrap();
             let mut w = f.scene(s).unwrap();
-            w.set_focus(DVec3::ZERO);
+            f.add_focus(s, focus(DVec3::ZERO)).unwrap();
             write(&mut w);
             drop(w);
             let mut root = GpuPtr::NULL;
@@ -1005,6 +1006,7 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::new(0.0, 0.0, -20.0),
                 })
                 .unwrap();
@@ -1248,6 +1250,7 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -1427,6 +1430,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
             .create_transform_group(&TransformGroupDesc {
                 count: 2,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -1590,7 +1594,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
             .unwrap();
         {
             let mut w = f.scene(s).unwrap();
-            w.set_focus(DVec3::new(3.0, 3.0, 3.0));
+            f.add_focus(s, focus(DVec3::new(3.0, 3.0, 3.0))).unwrap();
             write(&mut w);
         }
         let mut root = GpuPtr::NULL;
@@ -2065,7 +2069,8 @@ fn traverse_frame(
         .unwrap();
     {
         let mut s = f.scene(scene).unwrap();
-        s.set_focus(DVec3::new(0.0, 3.0, 0.0));
+        f.add_focus(scene, focus(DVec3::new(0.0, 3.0, 0.0)))
+            .unwrap();
         write(&mut s);
     }
     f.end(&[]).unwrap();
@@ -2104,6 +2109,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2904,6 +2910,7 @@ fn mirror_feedback(
             .create_transform_group(&TransformGroupDesc {
                 count: 2,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2952,7 +2959,7 @@ fn mirror_feedback(
     // many reached the wall.
     let mut mirrored = |scenes: &mut Scenes, report: bool| -> usize {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene).unwrap().set_focus(DVec3::ZERO);
+        f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene,
@@ -3126,6 +3133,7 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -3149,7 +3157,7 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
     }
     let viewed = |scenes: &mut Scenes| {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene).unwrap().set_focus(DVec3::ZERO);
+        f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         f.raster_view(&ViewDesc {
             scene,
             history,
@@ -3219,6 +3227,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -3242,7 +3251,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
     }
     let probed = |scenes: &mut Scenes| {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene).unwrap().set_focus(DVec3::ZERO);
+        f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene,
@@ -3986,7 +3995,8 @@ fn streamed_frame(
         .unwrap();
     {
         let mut s = f.scene(scene).unwrap();
-        s.set_focus(DVec3::new(0.0, 3.0, 0.0));
+        f.add_focus(scene, focus(DVec3::new(0.0, 3.0, 0.0)))
+            .unwrap();
         write(&mut s);
     }
     let mut root = GpuPtr::NULL;
@@ -4010,6 +4020,7 @@ fn place_copies_as(
         .create_transform_group(&TransformGroupDesc {
             count: models.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -6027,6 +6038,7 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -6070,9 +6082,8 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
     let start = Instant::now();
     loop {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene)
-            .unwrap()
-            .set_focus(DVec3::new(0.0, 0.0, f64::from(eye)));
+        f.add_focus(scene, focus(DVec3::new(0.0, 0.0, f64::from(eye))))
+            .unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene,
@@ -6368,7 +6379,9 @@ fn a_mount_going_takes_the_domes_of_its_textures() {
 /// decal of its material.
 #[test]
 fn partitions_place_and_remove_their_content() {
-    use orr_pack::layout::{DecalSource, EnvironmentSource, LayoutInfo, LightSource, Partition};
+    use orr_pack::layout::{
+        DecalSource, EnvironmentSource, LayoutInfo, LightSource, NamedLight, Partition,
+    };
     use orr_pack::names::{self, MaterialBase, MaterialName};
     use orr_scene::{
         Decal, DecalChannels, DecalGpu, DecalId, Dome, DomeGpu, DomeId, LightGpu, PartitionRef,
@@ -6469,7 +6482,12 @@ def Scope "Night" (
     let lit = LayoutInfo {
         groups: Vec::new(),
         partitions: vec![Partition {
-            lights: vec![sphere, rect],
+            lights: [("/World/Sphere", sphere), ("/World/Rect", rect)]
+                .map(|(name, light)| NamedLight {
+                    name: name.into(),
+                    light,
+                })
+                .to_vec(),
             decals: vec![decal],
             environments: vec![sky(Vec3::new(2.0, 3.0, 4.0)), sky(Vec3::splat(5.0))],
             ..Partition::default()

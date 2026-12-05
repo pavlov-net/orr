@@ -8,7 +8,7 @@
 // 2^(base_cell_log2 + j) m, and a coordinate is the render origin's cell scaled to voxels
 // (an integer) plus the floor of the render-space position over the edge, so keys do not
 // change when the render origin moves. The level grows with log2 of the distance to the
-// scene focus over `lod_scale`, blended stochastically between levels.
+// nearest focus of the scene's set over `lod_scale`, blended stochastically between levels.
 //
 // A key's slot is found from two hashes of it: its home slot, and a 32-bit check the slot
 // holds (0 marks an empty slot), claimed with a 32-bit compare-exchange. Two keys with the
@@ -114,7 +114,7 @@ public struct WorldCacheGpu
     // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
     public uint* change;
     public uint* counters;              // COUNT_*
-    public float3 focus;                // render space
+    public float3 focus;                // render space: the levels' focus before the scene has one
     public float lod_scale;
     public uint capacity_mask;
     public int base_cell_log2;
@@ -173,7 +173,7 @@ public uint cache_max_level(WorldCacheGpu* c, SceneRoot* s)
     return uint(clamp(s.origin_cell.w - c.base_cell_log2, 0, int(CACHE_MAX_LEVEL)));
 }
 
-// The level a point `distance` m from the focus reads for blend draw `u`.
+// The level a point `distance` m from the nearest focus reads for blend draw `u`.
 public uint cache_level(WorldCacheGpu* c, SceneRoot* s, float distance, float u)
 {
     float level = log2(max(distance, 1e-6) / c.lod_scale);
@@ -185,7 +185,7 @@ public uint cache_level(WorldCacheGpu* c, SceneRoot* s, float distance, float u)
 public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, float3 u, bool jitter)
 {
     CacheCell cell;
-    cell.level = cache_level(c, s, length(p - c.focus), u.z);
+    cell.level = cache_level(c, s, nearest_focus(s, p, c.focus), u.z);
     int k = c.base_cell_log2 + int(cell.level);
     cell.size = exp2(float(k));
     float3 q = p;
@@ -440,7 +440,7 @@ public float3 particle_irradiance(WorldCacheGpu* c, SceneRoot* s, float3 positio
     return world_cache_irradiance(c, s, position, axis, rng) + world_cache_irradiance(c, s, position, -axis, rng);
 }
 
-// The scene's global light: directional illuminance at the focus plus the dome's
+// The scene's global light: directional illuminance at the first focus plus the dome's
 // irradiance on a plane facing it, lux.
 public float global_light(SkyStats sky)
 {

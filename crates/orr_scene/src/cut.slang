@@ -94,10 +94,12 @@ public struct SlotCutGpu
     public uint far_cut;           // while its copy fades: the cached cut of its far step
     public uint rt_parts;          // CUT_PARTS with RT_CUT_BUILT: its body's entry in `part_lists`, each animated part's after it
     // A gathering slot's: its cut's first entry in `keys` or NO_KEY; how far its model's bounds
-    // lie from the focus, which orders admission; and the error scale and cached-cut
-    // threshold `want_cut` takes should it trace a cached cut.
+    // lie from the nearest focus, which orders admission; and the detail distance
+    // (`focus_distances`), error scale and cached-cut threshold `want_cut` takes should it
+    // trace a cached cut.
     public uint rt_key;
     public float rt_distance;
+    public float rt_detail;
     public float rt_scale;
     public float rt_limit;
     public uint rt_error;          // CUT_OWNER with RT_CUT_BUILT: f32 bits of the largest self_error among its cut's clusters, m, mesh space

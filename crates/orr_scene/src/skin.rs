@@ -2,13 +2,13 @@
 //! skinned copy of a scene into its own vertex arrays, the instantiation of its cut's cluster
 //! templates and one cluster BLAS per traced copy, on the frame's list after scene compute.
 //!
-//! A copy takes one cut a frame by its distance from the scene focus, the same for raster
+//! A copy takes one cut a frame by its distance from the scene's foci, the same for raster
 //! and ray tracing. Its vertex arrays hold every vertex of its mesh, by mesh cluster, so a
 //! cut change needs nothing moved; previous positions come from the palette group's previous
 //! transforms and, on an edit's copies, last frame's rest positions, so motion follows both.
 //! The frame's instantiated CLAS and BLAS land in blocks sized for the clusters the copies ask
-//! for, from `SceneDesc::skinned_clusters` up: past the room, the copies nearest the focus take
-//! it and the farthest are refused until the room has grown to what the frames that skinned
+//! for, from `SceneDesc::skinned_clusters` up: past the room, the copies of least detail
+//! distance from the foci (`focus_distances`) take it and the farthest are refused until the room has grown to what the frames that skinned
 //! them asked, as their counters read back. Frames run in order on the render queue, so a
 //! frame's builds never overlap the traces of the frame before.
 
@@ -52,7 +52,7 @@ pub struct SkinnedDesc {
     /// Base in the scene's material-set table; None: the model's own materials.
     pub material_set: Option<u32>,
     pub flags: InstanceFlags,
-    /// m from the scene focus within which the copies are traced.
+    /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
@@ -218,7 +218,8 @@ pub struct SkinStats {
     pub traced: u32,
     /// Clusters the copies asked for: the room grows to it.
     pub asked: u32,
-    /// Copies the room had no space left for, the farthest from the focus; they are neither
+    /// Copies the room had no space left for, the farthest by detail distance from the foci;
+    /// they are neither
     /// drawn nor traced that frame.
     pub refused: u32,
 }
@@ -422,19 +423,15 @@ impl SkinFrame {
         p: &Pipelines,
         k: &SkinKernels,
         scene: GpuPtr<SceneRoot>,
-        focus: Option<([i32; 4], [f32; 4])>,
         error_pixels: f32,
         entries: u32,
         frame: u64,
     ) -> Result<()> {
-        let (focus_cell, focus_offset) = focus.unwrap_or(([0; 4], [0.0; 4]));
         let root = window.put_root(
             device,
             &SkinRoot {
                 scene,
                 frame: self.record.gpu(),
-                focus_cell,
-                focus_offset,
                 error_pixels,
                 entries,
                 _pad: 0,

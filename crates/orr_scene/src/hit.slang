@@ -46,11 +46,7 @@ public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 
     if (all(m[0] == 0.0) && all(m[1] == 0.0) && all(m[2] == 0.0))
         return false;
     p.linear = affine_linear(m);
-    float3 e0, e1, e2;
-    float3 s = two_sum(float3((g.anchor_cell - cell) << cell_log2), affine_translation(m), e0);
-    s = two_sum(s, g.anchor_offset, e1);
-    s = two_sum(s, -offset, e2);
-    p.translation = s + ((e0 + e1) + e2);
+    p.translation = rebased(affine_translation(m), g.anchor_cell - cell, cell_log2, g.anchor_offset, offset);
     p.scale = largest_scale(p.linear);
     p.frame = max_component(abs(g.anchor_offset + affine_translation(m)));
     return true;
@@ -180,6 +176,48 @@ public bool producer_placement(SceneRoot* s, ProducerGpu p, bool previous, int3 
     return placed;
 }
 
+// The current placement of entry `index` of `g` relative to the scene's focus `k`; false when the
+// group hides it. Relative to each focus it rounds as a scene with only that focus places it.
+public bool focus_placement(SceneRoot* s, GroupGpu* g, uint index, uint k, out Placement p)
+{
+    FocusGpu f = scene_focus(s, k);
+    return placement(g, false, index, f.cell.xyz, f.offset.xyz, uint(s.origin_cell.w), p);
+}
+
+// The translation `focus_placement` gives entry `index` of `g` relative to focus `k`: the only
+// part of its placement that changes from one focus to another.
+public float3 focus_translation(SceneRoot* s, GroupGpu* g, uint index, uint k)
+{
+    FocusGpu f = scene_focus(s, k);
+    float3 t = affine_translation(group_entry(g, false, index));
+    return rebased(t, g.anchor_cell - f.cell.xyz, uint(s.origin_cell.w), g.anchor_offset, f.offset.xyz);
+}
+
+// How far a sphere of `radius` m around `center`, relative to the scene's first focus, lies from
+// the focus set, 0 where a focus is inside: x the m to the nearest focus, y the least over the
+// foci of that focus's distance times its `FocusGpu.render.w`, the distance at which the set's
+// largest pixels per radian (`SceneRoot.focus_pixels`) projects the sphere as large as its
+// largest projection at any focus. Both 0 without a focus; for one focus both are its distance.
+// Unlike the error tests, which place each copy relative to each focus, these take the other foci
+// in the first focus's render space and through the detail scale, so a choice they make (a range,
+// a merge, a cached or skinned cut's level, an admission key) can differ from a scene with only
+// that focus where it is within float rounding of its threshold.
+public float2 focus_distances(SceneRoot* s, float3 center, float radius)
+{
+    if (s.focus_count == 0)
+        return float2(0.0);
+    float d = max(length(center) - radius, 0.0);
+    float2 o = float2(d, d * s.foci[0].render.w);
+    float3 first = s.foci[0].render.xyz;
+    for (uint k = 1; k < s.focus_count; k++)
+    {
+        FocusGpu f = s.foci[k];
+        d = max(length(center + (first - f.render.xyz)) - radius, 0.0);
+        o = min(o, float2(d, d * f.render.w));
+    }
+    return o;
+}
+
 // Whether a cluster of entry `p` with material `m` takes the alpha test.
 public bool producer_tested(ProducerGpu p, MaterialGpu* m)
 {
@@ -190,6 +228,69 @@ public bool producer_tested(ProducerGpu p, MaterialGpu* m)
 public uint producer_material(ProducerGpu p, ProducerClusterGpu k)
 {
     return uint(k.material) < p.material_count ? p.materials[k.material] : MATERIAL_NONE;
+}
+
+// What section material `material` emits per channel as a light (`material_light_emission`),
+// with its back's where it has one.
+public float3 sides_light_emission(SceneRoot* s, uint material)
+{
+    MaterialGpu* m = s.materials + material;
+    float3 e = material_light_emission(m);
+    if ((m.flags & MATERIAL_HAS_BACK) != 0)
+        e += material_light_emission(s.materials + m.back);
+    return e;
+}
+
+// `sides_light_emission` at a point whose vertex color stream is `c` (`streamed_light_emission`).
+float3 sides_light_emission(SceneRoot* s, uint material, float4 c)
+{
+    MaterialGpu* m = s.materials + material;
+    float3 e = streamed_light_emission(m, c);
+    if ((m.flags & MATERIAL_HAS_BACK) != 0)
+        e += streamed_light_emission(s.materials + m.back, c);
+    return e;
+}
+
+// Whether a side of section material `material` reads the vertex color stream.
+bool sides_stream(SceneRoot* s, uint material)
+{
+    MaterialGpu* m = s.materials + material;
+    uint flags = m.flags | ((m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].flags : 0u);
+    return may2(MAY2_VERTEX_COLORS) && (flags & MATERIAL_VERTEX) != 0;
+}
+
+// The light that cluster `k` of batch `b`, of section material `material`, emits as light
+// sampling weighs it (`sides_light_emission`): per triangle its area through `linear` times the
+// mean over its edge midpoints of that light at their interpolated vertex colors, summed. The
+// midpoint rule is exact for a light that is the product of two interpolated channels (a tint
+// faded by another channel) and close for more, and a triangle whose inside emits rarely weighs
+// 0. Its area through `linear` in `area`.
+public float3 cluster_light(SceneRoot* s, ProducerBatch b, ProducerClusterGpu k, uint material, float3x3 linear, out float area)
+{
+    area = 0.0;
+    float3 unit = sides_light_emission(s, material);
+    if (!any(unit != 0.0))
+        return float3(0.0);
+    if (!sides_stream(s, material))
+    {
+        area = cluster_area(b, k, linear);
+        return unit * area;
+    }
+    float3 light = float3(0.0);
+    for (uint i = 0; i < k.tri_count; i++)
+    {
+        uint3 c = cluster_corners(k, i) + k.first_vertex;
+        float a = triangle_area(linear, b.positions[c.x], b.positions[c.y], b.positions[c.z]);
+        area += a;
+        float4 color[3];
+        for (uint j = 0; j < 3; j++)
+            color[j] = producer_vertex_color(b, c[j]);
+        float3 mean = float3(0.0);
+        for (uint j = 0; j < 3; j++)
+            mean += sides_light_emission(s, material, 0.5 * (color[j] + color[(j + 1) % 3]));
+        light += a * mean / 3.0;
+    }
+    return light;
 }
 
 // The material of a strand entry's segments: its first.
@@ -211,7 +312,8 @@ public uint strand_segment(uint cluster_id, uint primitive)
 // The geometry of `i` at the entry-relative point `object` on segment `segment` of strand
 // batch `b` placed by `pl`: the swept sphere's normal there, the tangent along the strand,
 // the uv along the segment and its steps across a footprint `width` m wide (along the
-// segment only), the segment's and its vertices' words, and in `barycentrics.x` where along
+// segment only), the segment's and its vertices' words, the vertex color stream between its
+// vertices, and in `barycentrics.x` where along
 // the segment the point lies. The point moves onto the swept surface along that normal: a ray's
 // hit point rounds with the ray's length, the surface's point with the segment's coordinates,
 // whose componentwise largest magnitude `vmax` gives. With `previous` the point moves with the
@@ -254,7 +356,7 @@ public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     i.primitive = 0;
     i.cluster_user = b.segment_user[segment];
     i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[g.vertex], b.vertex_user[g.vertex + 1], 0) : uint3(0);
-    i.vertex_color = float4(1.0);
+    i.vertex_color = lerp(producer_vertex_color(b, g.vertex), producer_vertex_color(b, g.vertex + 1), u);
     return true;
 }
 
@@ -301,7 +403,7 @@ public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k,
         a.uv[0] = producer_uv(b.attrs[v]);
         a.uv[1] = producer_uv1(b, v, a.uv[0]);
         a.tangent = float4(1.0, 0.0, 0.0, 1.0);
-        a.color = b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
+        a.color = producer_vertex_color(b, v);
         t.corners.attributes[j] = a;
         t.vertex_user[j] = b.vertex_user != nullptr ? b.vertex_user[v] : 0;
     }
@@ -964,7 +1066,7 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
     i.user_tag = tri.user_tag;
     i.cluster_user = tri.cluster_user;
     i.vertex_user = tri.vertex_user;
-    float3 vmax = hit_triangle(i, d, tri.corners, t, fetched, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
+    float3 vmax = hit_triangle(i, v, d, tri.corners, t, fetched, tri.deformed, previous, tri.attributes, s, tri.material, tri.placement, primitive, bary, context, bias);
     h.error = tri.error;
     h.origin_scale = coordinate_scale(tri.placement, vmax);
     h.origin = tri.origin;
@@ -1107,16 +1209,17 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
 }
 
 // The triangle geometry of a hit at barycentrics `bary` of triangle `primitive` with
-// `corners`, the fetched positions `t` replacing theirs where they are this frame's. Gives the
-// componentwise largest magnitude of the corners it took.
-float3 hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, bool fetched, bool deformed, bool previous, uint attributes, SceneRoot* s, uint material, Placement pl, uint primitive, float2 bary, HitContext context, float bias)
+// `corners`, the fetched positions `t` replacing theirs where they are this frame's, its
+// footprint a camera ray's pixel in view `v` where it `takes_pixel`.
+// Gives the componentwise largest magnitude of the corners it took.
+float3 hit_triangle(inout SurfaceInput i, ViewConstants* v, float3 d, Corners corners, Corners t, bool fetched, bool deformed, bool previous, uint attributes, SceneRoot* s, uint material, Placement pl, uint primitive, float2 bary, HitContext context, float bias)
 {
     // A deformed copy's fetched positions are this frame's.
     if (fetched && !(deformed && previous))
         corners.position = t.position;
 
-    // Barycentric steps of the cone's footprint: two directions across the ray, carried
-    // along it onto the triangle's plane.
+    // Barycentric steps of the footprint: a camera ray's pixel, else two steps across the ray
+    // the cone's width apart, carried along it onto the triangle's plane.
     float3 e1 = mul(pl.linear, corners.position[1] - corners.position[0]);
     float3 e2 = mul(pl.linear, corners.position[2] - corners.position[0]);
     // At unit size, since the steps multiply four edge lengths.
@@ -1125,20 +1228,31 @@ float3 hit_triangle(inout SurfaceInput i, float3 d, Corners corners, Corners t, 
     e2 *= size;
     float3 n = cross(e1, e2);
     float nn = max(dot(n, n), 1e-30);
-    float3 across = cross(d, n);
-    float3 x = dot(across, across) > 1e-12 * nn ? normalize(across) : float3(0.0);
-    if (all(x == 0.0))
+    float w = context.cone_width;
+    float3 fx;
+    float3 fy;
+    if (takes_pixel(context, v))
     {
-        float3 y0;
-        orthonormal_basis(d, x, y0);
+        pixel_steps(v, d, w, fx, fy);
     }
-    float3 y = cross(x, d);
+    else
+    {
+        float3 across = cross(d, n);
+        float3 x = dot(across, across) > 1e-12 * nn ? normalize(across) : float3(0.0);
+        if (all(x == 0.0))
+        {
+            float3 y0;
+            orthonormal_basis(d, x, y0);
+        }
+        fx = x * w;
+        fy = cross(x, d) * w;
+    }
     float dn = dot(d, n);
     dn = abs(dn) < 1e-6 * sqrt(nn) ? (dn < 0.0 ? -1e-6 : 1e-6) * sqrt(nn) : dn;
-    float3 yp = y - d * (dot(y, n) / dn);
-    float w = context.cone_width;
-    float2 bx = float2(dot(cross(x * w, e2), n), dot(cross(e1, x * w), n)) / nn * size;
-    float2 by = float2(dot(cross(yp * w, e2), n), dot(cross(e1, yp * w), n)) / nn * size;
+    fx -= d * (dot(fx, n) / dn);
+    fy -= d * (dot(fy, n) / dn);
+    float2 bx = float2(dot(cross(fx, e2), n), dot(cross(e1, fx), n)) / nn * size;
+    float2 by = float2(dot(cross(fy, e2), n), dot(cross(e1, fy), n)) / nn * size;
 
     triangle_geometry(i, corners, attributes, s, material, pl, bary, bx, by, d, bias);
     i.primitive = primitive;
@@ -1325,10 +1439,12 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
     float a2 = dot(d2, tx);
     float b2 = dot(d2, bx);
     float det = a1 * b2 - a2 * b1;
-    if (det != 0.0)
+    // A normal det keeps 1 / det finite, so a zero numerator stays 0.
+    if (abs(det) >= F32_MIN_NORMAL)
     {
-        float4 ct = (e1 * b2 - e2 * b1) / det;
-        float4 cb = (e2 * a1 - e1 * a2) / det;
+        float inv = 1.0 / det;
+        float4 ct = (e1 * b2 - e2 * b1) * inv;
+        float4 cb = (e2 * a1 - e1 * a2) * inv;
         change.normal_t = ct.xyz;
         change.normal_b = cb.xyz;
         change.alpha_t = ct.w;
@@ -1336,7 +1452,7 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
         if (plain)
         {
             change.bary = bary;
-            change.bary_change = float4(b2, -a2, -b1, a1) / det;
+            change.bary_change = float4(b2, -a2, -b1, a1) * inv;
         }
     }
     return change;
@@ -1587,10 +1703,10 @@ public float resolve_coverage<S : ISurfaces>(SceneRoot* s, ViewConstants* v, flo
 
 // What a triangle candidate of a particle producer entry shows rays along `d` that take
 // particles by their emission alone: its section material, its unit render-space front-face
-// normal, the emission there in nits of the side `d` meets, unexposed (the emission texture
-// where bound; a back of its own where `d` meets the back of a material with one), and its
-// opacity (`material_opacity`, the section material's on both sides), both at the hit's uv from
-// the entry's batch. False for any other candidate.
+// normal, the emission there in nits of the side `d` meets, unexposed (`surface_emission`; a
+// back of its own where `d` meets the back of a material with one), and its opacity
+// (`material_opacity`, the section material's on both sides), both at the hit's uv and vertex
+// color stream from the entry's batch. False for any other candidate.
 public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, out uint material, out float3 normal, out float3 emission, out float opacity)
 {
     material = MATERIAL_NONE;
@@ -1604,13 +1720,13 @@ public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id,
         return false;
     MaterialGpu* m = s.materials + material;
     MaterialGpu* shown = (m.flags & MATERIAL_HAS_BACK) != 0 && dot(normal, d) >= 0.0 ? s.materials + m.back : m;
-    emission = material_emission_at(shown, i.uv);
+    emission = surface_emission(i, shown);
     opacity = material_opacity(i);
     return true;
 }
 
-// The material, unit render-space front-face normal, `coordinate_scale` and textures' input of a
-// triangle candidate of producer entry `entry`, from its batch. False unless the entry holds
+// The material, unit render-space front-face normal, `coordinate_scale` and surface input of a
+// triangle candidate of producer entry `entry` (`particle_input`), from its batch. False unless the entry holds
 // particles or smoke.
 bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitive, float2 bary, out uint material, out float3 normal, out float scale, out SurfaceInput i)
 {
@@ -1636,42 +1752,67 @@ bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitiv
     float size = unit_factor(max(abs(e1), abs(e2)));
     normal = unit_direction(cross(e1 * size, e2 * size)) * linear_mirror(pl.linear);
     scale = coordinate_scale(pl, max(abs(t.position[0]), max(abs(t.position[1]), abs(t.position[2]))));
-    float2 uv = (1.0 - bary.x - bary.y) * t.attributes[0].uv[0] + bary.x * t.attributes[1].uv[0] + bary.y * t.attributes[2].uv[0];
-    i = particle_input(s, material, uv);
+    float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
+    float2 uv = w.x * t.attributes[0].uv[0] + w.y * t.attributes[1].uv[0] + w.z * t.attributes[2].uv[0];
+    float4 color = w.x * t.attributes[0].color + w.y * t.attributes[1].color + w.z * t.attributes[2].color;
+    i = particle_input(s, material, uv, color);
     i.uv[0].inward = (t.attributes[0].uv[0] + t.attributes[1].uv[0] + t.attributes[2].uv[0]) / 3.0 - uv;
     i.uv[1].inward = i.uv[0].inward;
     return true;
 }
 
-// What a particle material's textures read at `uv`, with no filter footprint.
-public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv)
+// What a particle's material reads at `uv`, with no filter footprint, and vertex color stream
+// value `color`.
+public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv, float4 color)
 {
     SurfaceInput i = SurfaceInput();
     i.scene = s;
     i.material = material;
-    i.vertex_color = float4(1.0);
+    i.vertex_color = color;
     i.uv[0].uv = uv;
     i.uv[0].tap = float2(-1.0);
     i.uv[1] = i.uv[0];
     return i;
 }
 
-// A smoke particle's base color, emission in nits and opacity at input `i`.
-public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, out float opacity)
+// A smoke particle's base color, emission in nits, opacity and Henyey-Greenstein anisotropy at
+// input `i`, as the standard surface reads them: the anisotropy is the material's subsurface
+// scatter anisotropy, the phase function's of the medium under its surface.
+public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, out float opacity, out float anisotropy)
 {
     MaterialGpu* m = i.scene.materials + i.material;
-    albedo = m.base_weight * material_color(m, TEXTURE_BASE_COLOR, i.uv, m.base_color);
-    emission = material_emission_at(m, i.uv);
+    // The base weight's and the anisotropy's texels, through one texture read.
+    float scales[2] = { 1.0, 1.0 };
+    if ((m.flags & MATERIAL_MORE_TEXTURES) != 0)
+    {
+        [loop]
+        for (uint k = 0; k < 2; k++)
+            scales[k] = material_texture(m, k == 0 ? TEXTURE_BASE_WEIGHT : TEXTURE_SUBSURFACE_ANISOTROPY, i.uv, float4(1.0)).x;
+    }
+    // A stream outside the material color's gamut, or a negative one, can make either negative,
+    // which smoke can't take: its froxel words only add and its phase mean weighs by albedo.
+    albedo = max(m.base_weight * scales[0] * surface_vertex(i, m, TEXTURE_BASE_WEIGHT).x * surface_color(i, m, TEXTURE_BASE_COLOR, m.base_color), 0.0);
+    emission = max(surface_emission(i, m), 0.0);
     opacity = saturate(material_opacity(i));
+    anisotropy = particle_anisotropy(m.subsurface_scatter_anisotropy * scales[1]);
+}
+
+// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off ±1, where the
+// phase function is a delta (0/0 at its peak). OpenPBR allows the whole range, and a texture
+// factor can leave it.
+public float particle_anisotropy(float g)
+{
+    return clamp(g, -0.99, 0.99);
 }
 
 // The look of a triangle candidate of a smoke entry at its hit, with the triangle's unit
 // render-space normal and `coordinate_scale`; false for any other candidate.
-public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity, out float3 normal, out float scale)
+public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity, out float anisotropy, out float3 normal, out float scale)
 {
     albedo = float3(0.0);
     emission = float3(0.0);
     opacity = 0.0;
+    anisotropy = 0.0;
     normal = float3(0.0);
     scale = 0.0;
     uint entry;
@@ -1681,7 +1822,7 @@ public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, ui
     SurfaceInput i;
     if (!particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, scale, i))
         return false;
-    smoke_look(i, albedo, emission, opacity);
+    smoke_look(i, albedo, emission, opacity, anisotropy);
     return true;
 }
 

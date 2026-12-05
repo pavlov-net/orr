@@ -44,9 +44,9 @@ use orr_scene::testing::{
 };
 use orr_scene::{
     AffineRows, BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
-    DecalGpu, EditDesc, EditId, EditRef, FrameDesc, FrameTime, GroupWriter, InstanceFlags,
-    InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu,
-    ModelId, MountId, PackSource, Pose, Projection, RasterGpu, RasterView, RendererDesc,
+    DecalGpu, EditDesc, EditId, EditRef, FocusPoint, FrameDesc, FrameTime, GroupKind, GroupWriter,
+    InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MeshGpu,
+    ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu, RasterView, RendererDesc,
     SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
     SkinnedGpu, SkinnedPageRef, SlotCutGpu, SlotStateGpu, TextureFilter, TransformGroupDesc,
     TransformGroupId, ViewDesc, ViewHistoryId,
@@ -58,7 +58,7 @@ use tests::scene::shaders::{
     codec, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params, trace,
     triangle_at, triangle_point,
 };
-use tests::scene::{Workers, linked, pipeline};
+use tests::scene::{Workers, focus, linked, pipeline};
 
 use crate::paged;
 
@@ -1626,6 +1626,7 @@ fn place_copies(
         .create_transform_group(&TransformGroupDesc {
             count: copies.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor,
         })
         .unwrap();
@@ -1779,9 +1780,14 @@ fn render(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        s.set_focus(eye.as_dvec3());
-        f.request_detail(placed.scene, VIEW_PIXELS_PER_RADIAN)
-            .unwrap();
+        f.add_focus(
+            placed.scene,
+            FocusPoint {
+                position: eye.as_dvec3(),
+                pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
+            },
+        )
+        .unwrap();
         for (i, c) in moved.iter().enumerate() {
             s.transforms(placed.group, i as u32, 1).unwrap()[0] =
                 Affine3::from_mat3_translation(c.linear, c.at).into();
@@ -2117,7 +2123,7 @@ fn a_change_of_aspect_adds_no_motion() {
                 low_latency: None,
             })
             .unwrap();
-        f.scene(placed.scene).unwrap().set_focus(eye.as_dvec3());
+        f.add_focus(placed.scene, focus(eye.as_dvec3())).unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene: placed.scene,
@@ -2532,12 +2538,14 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
                         low_latency: None,
                     })
                     .unwrap();
-                {
-                    let mut w = f.scene(placed.scene).unwrap();
-                    w.set_focus(eye.as_dvec3());
-                    f.request_detail(placed.scene, VIEW_PIXELS_PER_RADIAN)
-                        .unwrap();
-                }
+                f.add_focus(
+                    placed.scene,
+                    FocusPoint {
+                        position: eye.as_dvec3(),
+                        pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
+                    },
+                )
+                .unwrap();
                 let view = f
                     .raster_view(&ViewDesc {
                         scene: placed.scene,
@@ -2675,8 +2683,14 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
                             low_latency: None,
                         })
                         .unwrap();
-                    f.scene(placed.scene).unwrap().set_focus(eye.as_dvec3());
-                    f.request_detail(placed.scene, detail).unwrap();
+                    f.add_focus(
+                        placed.scene,
+                        FocusPoint {
+                            position: eye.as_dvec3(),
+                            pixels_per_radian: detail,
+                        },
+                    )
+                    .unwrap();
                     view = Some(
                         f.raster_view(&ViewDesc {
                             scene: placed.scene,
@@ -2744,11 +2758,22 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
 /// The focus's pixels per radian: render height over the vertical field of view.
 const PIXELS_PER_RADIAN: f32 = EXTENT[1] as f32 / 0.9;
 
+/// A focus at `position` at the tests' detail.
+fn focus_at(position: DVec3) -> FocusPoint {
+    FocusPoint {
+        position,
+        pixels_per_radian: PIXELS_PER_RADIAN,
+    }
+}
+
 /// One frame of a placed scene: the camera, the scene focus and the copies moved.
 struct Shot {
     eye: DVec3,
     target: DVec3,
+    /// The frame's focus; none keeps the last frame's foci.
     focus: Option<DVec3>,
+    /// Foci the frame adds after `focus`.
+    more: Vec<DVec3>,
     moved: Vec<(u32, Affine3)>,
     reset: bool,
     frame: u32,
@@ -2762,6 +2787,7 @@ impl Shot {
             eye,
             target,
             focus: Some(eye),
+            more: Vec::new(),
             moved: Vec::new(),
             reset: frame <= 1,
             frame,
@@ -2816,9 +2842,8 @@ fn shoot_probed(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        if let Some(focus) = shot.focus {
-            s.set_focus(focus);
-            f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
+        for &position in shot.focus.iter().chain(&shot.more) {
+            f.add_focus(placed.scene, focus_at(position)).unwrap();
         }
         for &(i, t) in &shot.moved {
             s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
@@ -3313,6 +3338,62 @@ fn mip_bias_scales_the_footprints_of_primary_hits_alone() {
         }
     }
     assert!(compared > 1000, "{compared} pixels compared");
+    assert_clean();
+}
+
+/// A camera ray's first hit takes its pixel's texture footprint, as the material resolve's
+/// neighboring rays give it, across the whole view: off the view axis a cone of the center
+/// pixel's spread would overstate the footprint's area by 1/cos^3 of the angle, about 2.6 times
+/// in this view's corners. The resolve differences the rays through the next pixels, so its
+/// footprint is the derivative's half a pixel on, and they may differ by about half the
+/// footprint's change over that pixel, a few percent where the ground runs far off.
+#[test]
+fn a_camera_rays_first_hit_takes_its_pixels_footprint() {
+    let _serial = serial();
+    let mut w = World::new(&linked::KERNELS);
+    let items = [Item {
+        model: "steady ground",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    }];
+    let placed = place(&mut w, &items);
+    let module = linked::KERNELS.module(&trace::MODULE).unwrap();
+    let shot = Shot::at(DVec3::new(0.0, 2.5, 4.5), DVec3::new(0.0, 0.5, 0.0), 1);
+    let g = shoot(&mut w, &placed, &shot);
+    let seen = rays(&g.view, module, "same_point", 0).seen;
+    let width = EXTENT[0] as usize;
+    let change = |a: &trace::Seen, b: &trace::Seen| (b.footprint[0] / a.footprint[0] - 1.0).abs();
+    let mut compared = 0usize;
+    let mut worst = (f32::NEG_INFINITY, 0, 0.0, 0.0);
+    for (i, s) in seen.iter().enumerate() {
+        let (Some(right), Some(below)) = (seen.get(i + 1), seen.get(i + width)) else {
+            continue;
+        };
+        // The footprint's change within the triangle's plane: a neighbor on another triangle of
+        // the bumpy ground changes it by its tilt, which may hide that change.
+        if (i + 1) % width == 0
+            || s.hit & 3 != 3
+            || s.triangle[0] != s.triangle[1]
+            || [right, below]
+                .iter()
+                .any(|n| n.hit & 1 == 0 || n.triangle[0] != s.triangle[0])
+            || [s, right, below].iter().any(|n| n.footprint[0] == 0.0)
+        {
+            continue;
+        }
+        compared += 1;
+        let off = (s.footprint[1] / s.footprint[0] - 1.0).abs();
+        let step = change(s, right) + change(s, below);
+        if off - 0.5 * step > worst.0 {
+            worst = (off - 0.5 * step, i, off, step);
+        }
+    }
+    assert!(compared > 1000, "{compared} pixels compared");
+    let (past, i, off, step) = worst;
+    assert!(
+        past < 0.01,
+        "pixel {i}: traced footprint off the raster's by {off}, {past} past half its change {step} over a pixel"
+    );
     assert_clean();
 }
 
@@ -4247,6 +4328,7 @@ impl Starved {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::new(240.0, 0.0, 0.0),
                 })
                 .unwrap();
@@ -4657,49 +4739,72 @@ fn moving_the_scene_and_camera_far_from_the_origin_changes_nothing() {
     assert_clean();
 }
 
+/// A ground and a ball, placed by [`ride`].
+const RIDERS: [Item; 2] = [
+    Item {
+        model: "ground",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    },
+    Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    },
+];
+
+/// Frame `i` of a camera riding 40 m a frame beside [`RIDERS`]: the eye, the target and the
+/// riders' transforms.
+fn ride(i: u32) -> (DVec3, DVec3, Vec<(u32, Affine3)>) {
+    let x = 40.0 * f64::from(i);
+    let wobble = (f64::from(i) * 0.7).sin();
+    let eye = DVec3::new(x, 2.0 + 0.1 * wobble, 4.0);
+    let moved = vec![
+        (0, Affine3::from_translation(Vec3::new(x as f32, 0.0, 0.0))),
+        (
+            1,
+            Affine3::from_mat3_translation(
+                Mat3::from_rotation_y(0.1 * i as f32),
+                Vec3::new(x as f32 - 1.0 + 0.2 * wobble as f32, 0.9, -0.5),
+            ),
+        ),
+    ];
+    (eye, DVec3::new(x, 0.5, 0.0), moved)
+}
+
+/// The largest difference between two frames' motion, in units of the larger of 1e-3 px and
+/// one f16 step: motion is stored as f16, so two runs may round one value to neighboring steps.
+fn motion_in_f16_steps(a: &[[f32; 2]], b: &[[f32; 2]]) -> f32 {
+    let step = |v: f32| {
+        let e = v.abs().max(6.1e-5).log2().floor();
+        2f32.powf(e - 10.0)
+    };
+    let mut worst = 0f32;
+    for (m, n) in a.iter().zip(b) {
+        for c in 0..2 {
+            let px = (m[c] - n[c]).abs() * EXTENT[c] as f32;
+            worst = worst.max(px / (step(m[c]) * EXTENT[c] as f32).max(1e-3));
+        }
+    }
+    worst
+}
+
 #[test]
 fn motion_vectors_do_not_change_when_the_render_origin_moves() {
     let _serial = serial();
     let mut w = finest_world();
-    let items = [
-        Item {
-            model: "ground",
-            linear: Mat3::IDENTITY,
-            at: Vec3::ZERO,
-        },
-        Item {
-            model: "ball",
-            linear: Mat3::IDENTITY,
-            at: Vec3::ZERO,
-        },
-    ];
-    let path = |i: u32| {
-        let x = 40.0 * f64::from(i);
-        let wobble = (f64::from(i) * 0.7).sin();
-        let eye = DVec3::new(x, 2.0 + 0.1 * wobble, 4.0);
-        let moved = vec![
-            (0, Affine3::from_translation(Vec3::new(x as f32, 0.0, 0.0))),
-            (
-                1,
-                Affine3::from_mat3_translation(
-                    Mat3::from_rotation_y(0.1 * i as f32),
-                    Vec3::new(x as f32 - 1.0 + 0.2 * wobble as f32, 0.9, -0.5),
-                ),
-            ),
-        ];
-        (eye, DVec3::new(x, 0.5, 0.0), moved)
-    };
     let mut runs = Vec::new();
     for rebase in [true, false] {
-        let placed = place(&mut w, &items);
+        let placed = place(&mut w, &RIDERS);
         let mut motion = Vec::new();
         let mut origins = Vec::new();
         for i in 1..30 {
-            let (eye, target, moved) = path(i);
+            let (eye, target, moved) = ride(i);
             let shot = Shot {
                 eye,
                 target,
                 focus: rebase.then_some(eye),
+                more: Vec::new(),
                 moved,
                 reset: i == 1,
                 frame: i,
@@ -4721,25 +4826,189 @@ fn motion_vectors_do_not_change_when_the_render_origin_moves() {
         "two rebases: render origin cells {origins:?}"
     );
     assert_eq!(runs[1].1.len(), 1, "no rebase without a focus");
-    // Motion is stored as f16: two runs may round one value to neighboring steps.
-    let step = |v: f32| {
-        let e = v.abs().max(6.1e-5).log2().floor();
-        2f32.powf(e - 10.0)
-    };
-    let mut worst = 0f32;
-    for (a, b) in with.iter().zip(&runs[1].0).skip(1) {
-        for (m, n) in a.iter().zip(b) {
-            for c in 0..2 {
-                let px = (m[c] - n[c]).abs() * EXTENT[c] as f32;
-                let allowed = (step(m[c]) * EXTENT[c] as f32).max(1e-3);
-                worst = worst.max(px / allowed);
-            }
-        }
-    }
+    let worst = with
+        .iter()
+        .zip(&runs[1].0)
+        .skip(1)
+        .map(|(a, b)| motion_in_f16_steps(a, b))
+        .fold(0f32, f32::max);
     assert!(
         worst <= 1.0,
         "motion differs by {worst} times the larger of 1e-3 px and one f16 step"
     );
+    assert_clean();
+}
+
+/// A group whose anchor follows its copies, across cells and within one, draws and traces
+/// them as one that stays put, with the same motion. Each run's scene numbers its slots alike.
+#[test]
+fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
+    let _serial = serial();
+    let mut w = finest_world();
+    // In 64 m steps, off the grid, so moves cross 256 m cells every few frames.
+    let anchor = |i: u32| {
+        DVec3::new(
+            (40.0 * f64::from(i) / 64.0).round() * 64.0 + 0.375,
+            0.0,
+            0.0,
+        )
+    };
+    let mut runs = Vec::new();
+    for follow in [false, true] {
+        let placed = place(&mut w, &RIDERS);
+        let mut frames = Vec::new();
+        for i in 1..16 {
+            let (eye, target, moved) = ride(i);
+            let to = if follow { anchor(i) } else { DVec3::ZERO };
+            let back = Affine3::from_translation(-to.as_vec3());
+            let shot = Shot {
+                eye,
+                target,
+                focus: Some(eye),
+                more: Vec::new(),
+                moved: moved.into_iter().map(|(k, t)| (k, back * t)).collect(),
+                reset: i == 1,
+                frame: i,
+                jitter: Vec2::new(0.25, -0.125),
+                mip_bias: 0.0,
+            };
+            let g = shoot_with(&mut w, &placed, &shot, |s| {
+                if follow {
+                    s.move_transform_group(placed.group, to).unwrap();
+                }
+            });
+            let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+            frames.push((g, r));
+        }
+        runs.push(frames);
+    }
+    for (i, ((a, ra), (b, rb))) in runs[0].iter().zip(&runs[1]).enumerate() {
+        // The ride's own raster and rays part on a few pixels of some frames; the move adds
+        // none.
+        let ((still, _), (moved, _)) = (parity(a, ra, 1e-4), parity(b, rb, 1e-4));
+        assert!(
+            still as f64 >= 0.99 * ra.traced.len() as f64 && moved >= still,
+            "frame {}: {still} pixels trace what the raster drew, {moved} once moved",
+            i + 1
+        );
+        let traced = ra
+            .traced
+            .iter()
+            .zip(&rb.traced)
+            .filter(|(s, t)| {
+                s.instance == t.instance
+                    && (s.instance == 0 || (s.depth - t.depth).abs() <= 1e-4 * s.depth)
+            })
+            .count();
+        assert!(
+            traced as f64 >= 0.999 * ra.traced.len() as f64,
+            "frame {}: {traced} of {} pixels trace the same copy at the same depth",
+            i + 1,
+            ra.traced.len()
+        );
+        let same = a.ids.iter().zip(&b.ids).filter(|(x, y)| x == y).count();
+        assert!(
+            same as f64 >= 0.999 * a.ids.len() as f64,
+            "frame {}: {same} of {} pixels show the same copy",
+            i + 1,
+            a.ids.len()
+        );
+        if i == 0 {
+            continue;
+        }
+        let worst = motion_in_f16_steps(&a.motion, &b.motion);
+        assert!(
+            worst <= 1.0,
+            "frame {}: motion differs by {worst} times the larger of 1e-3 px and one f16 step",
+            i + 1
+        );
+    }
+    assert_clean();
+}
+
+/// Copies settled in their cell's partition, their group moved to another cell with their
+/// transforms rewritten to stay put, trace where the raster draws them on a budget that defers
+/// optional PTLAS work; and the partition they left traces none of them once another cell's
+/// copies take it.
+#[test]
+fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
+    let _serial = serial();
+    let mut w = World::with(&RendererDesc {
+        raster_error_pixels: 1e-3,
+        rt_error_pixels: 1e-3,
+        budgets: Budgets {
+            ptlas_rebuilt: 1,
+            ..Budgets::default()
+        },
+        ..RendererDesc::default()
+    });
+    let items = showcase();
+    let (from, to) = (DVec3::new(0.375, 0.0, 0.0), DVec3::new(300.375, 0.0, 0.0));
+    let placed = place_at(&mut w, &items, from, 100.0);
+    let (eye, target) = (DVec3::new(0.3, 2.6, 5.5), DVec3::new(0.0, 0.6, 0.0));
+    let agree = |g: &Frame, what: &str| {
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let (matched, _) = parity(g, &r, 1e-4);
+        assert!(
+            matched as f64 >= 0.999 * r.traced.len() as f64,
+            "{what}: {matched} of {} pixels trace what the raster drew",
+            r.traced.len()
+        );
+    };
+    // Still past MOVER_FRAMES, so the copies sit in cell 0's partition.
+    let mut frame = 1;
+    while frame <= 40 {
+        let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
+        if frame == 40 {
+            agree(&g, "settled");
+        }
+        frame += 1;
+    }
+    let back = (from - to).as_vec3();
+    for k in 0..4 {
+        let g = shoot_with(&mut w, &placed, &Shot::at(eye, target, frame), |s| {
+            if k == 0 {
+                s.move_transform_group(placed.group, to).unwrap();
+                let n = items.len() as u32;
+                let ts = s.transforms_without_motion(placed.group, 0, n).unwrap();
+                for (t, c) in ts.iter_mut().zip(&items) {
+                    *t = Affine3::from_mat3_translation(c.linear, c.at + back).into();
+                }
+            }
+        });
+        agree(&g, &format!("{k} frames after the move"));
+        frame += 1;
+    }
+    // A ball in cell 2 takes a free partition, perhaps the one cell 0's copies left; a copy left
+    // behind there would trace beside it, offset by two cells.
+    let ball = w.model("ball");
+    let far = DVec3::new(512.0, 0.0, 0.0);
+    let solo = [Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::new(0.0, 0.6, 0.0),
+    }];
+    for k in 0..6 {
+        let g = shoot_with(
+            &mut w,
+            &placed,
+            &Shot::at(eye + far, target + far, frame),
+            |s| {
+                if k == 0 {
+                    place_copies(s, &solo, &[ball], far + from, 100.0, None, None);
+                }
+            },
+        );
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let ghosts = (0..r.traced.len())
+            .filter(|&i| g.ids[i] == 0 && r.traced[i].instance != 0)
+            .count();
+        assert_eq!(
+            ghosts, 0,
+            "{k} frames after the ball: pixels tracing a copy the raster did not draw"
+        );
+        frame += 1;
+    }
     assert_clean();
 }
 
@@ -4768,14 +5037,15 @@ fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
             .unwrap();
         if frame == 1 {
             let mut s = f.scene(scene).unwrap();
-            s.set_focus(DVec3::new(5.0, 1.0, 5.0));
-            f.request_detail(scene, PIXELS_PER_RADIAN).unwrap();
+            f.add_focus(scene, focus_at(DVec3::new(5.0, 1.0, 5.0)))
+                .unwrap();
             // Three cells of 40 copies, 0, 2 and 5 cells from the focus.
             for cell in [0.0, 2.0, 5.0] {
                 let g = s
                     .create_transform_group(&TransformGroupDesc {
                         count: 40,
                         writer: GroupWriter::Cpu,
+                        kind: GroupKind::Placements,
                         anchor: DVec3::new(cell * 256.0 + 10.0, 0.0, 10.0),
                     })
                     .unwrap();
@@ -4918,12 +5188,12 @@ fn place_rigs_of(
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    s.set_focus(DVec3::ZERO);
-    f.request_detail(scene, PIXELS_PER_RADIAN).unwrap();
+    f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
             count,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -4931,6 +5201,7 @@ fn place_rigs_of(
         .create_transform_group(&TransformGroupDesc {
             count: blocks * RIG_PARTS,
             writer: GroupWriter::Gpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5023,9 +5294,7 @@ fn shoot_rigs_edited(
     {
         let mut s = f.scene(rigs.placed.scene).unwrap();
         if let Some(focus) = shot.focus {
-            s.set_focus(focus);
-            f.request_detail(rigs.placed.scene, PIXELS_PER_RADIAN)
-                .unwrap();
+            f.add_focus(rigs.placed.scene, focus_at(focus)).unwrap();
         }
         for &(i, m) in &shot.moved {
             s.transforms(rigs.placed.group, i, 1).unwrap()[0] = m.into();
@@ -5344,11 +5613,12 @@ fn place_door(w: &mut World, x: f32) -> Placed {
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    s.set_focus(DVec3::ZERO);
+    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5356,6 +5626,7 @@ fn place_door(w: &mut World, x: f32) -> Placed {
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5430,11 +5701,12 @@ fn place_page(w: &mut World, asset: &str, x: f32) -> Placed {
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    s.set_focus(DVec3::ZERO);
+    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
     let palette = s
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5549,6 +5821,7 @@ fn the_group_table_grows_under_frames_in_flight_and_a_hung_page_keeps_its_joint(
                 s.create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -6066,11 +6339,9 @@ fn shoot_rigs_later(
         .unwrap();
     {
         let mut s = f.scene(rigs.placed.scene).unwrap();
-        s.set_focus(shot.eye);
+        f.add_focus(rigs.placed.scene, focus_at(shot.eye)).unwrap();
         write(&mut s);
     }
-    f.request_detail(rigs.placed.scene, PIXELS_PER_RADIAN)
-        .unwrap();
     let mut scene = GpuPtr::NULL;
     f.update_scenes(&mut |c| {
         scene = c.root;
@@ -6128,6 +6399,7 @@ fn rigs_behind(
         .create_transform_group(&TransformGroupDesc {
             count,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -6544,6 +6816,7 @@ fn rewriting_a_material_set_changes_only_the_copies_that_name_it() {
         .create_transform_group(&TransformGroupDesc {
             count: 3,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -7257,6 +7530,80 @@ fn the_traversal_takes_the_cluster_rule_over_every_cluster() {
     assert_clean();
 }
 
+/// [`dag_items`], and their copies a kilometer along x.
+fn dag_items_twice() -> (Vec<Item>, Vec3) {
+    let apart = Vec3::new(1000.0, 0.0, 0.0);
+    let near = dag_items();
+    let far = near.iter().map(|i| Item {
+        at: i.at + apart,
+        ..*i
+    });
+    (near.iter().copied().chain(far).collect(), apart)
+}
+
+/// The cut tables of the second frame of a new scene of `items` that the view at `eye`
+/// looking at `target` renders, each frame adding the foci `foci`, and the copies' slots.
+fn cut_at_foci(
+    w: &mut World,
+    items: &[Item],
+    eye: DVec3,
+    target: DVec3,
+    foci: &[DVec3],
+) -> (CutRead, Vec<u32>) {
+    let placed = place(w, items);
+    let mut last = None;
+    for frame in 1..=2 {
+        let shot = Shot {
+            focus: Some(foci[0]),
+            more: foci[1..].to_vec(),
+            ..Shot::at(eye, target, frame)
+        };
+        last = Some(shoot(w, &placed, &shot));
+    }
+    let slots = placed.ranges.iter().map(|r| r.first).collect();
+    (read_cut(&last.unwrap().view, placed.count), slots)
+}
+
+#[test]
+fn two_foci_a_kilometer_apart_cut_each_copy_as_a_scene_with_its_nearer_focus_alone() {
+    let _serial = serial();
+    let mut w = traversed_world();
+    let (items, apart) = dag_items_twice();
+    let half = items.len() / 2;
+    let apart = apart.as_dvec3();
+    let (eye, target) = (DVec3::new(0.3, 1.2, 4.0), DVec3::new(0.0, 0.0, -10.0));
+    let near = cut_at_foci(&mut w, &items, eye, target, &[eye]);
+    let far = cut_at_foci(&mut w, &items, eye + apart, target + apart, &[eye + apart]);
+    // The far focus first anchors the render origin a kilometer from the view.
+    for foci in [[eye, eye + apart], [eye + apart, eye]] {
+        let (both, slots) = cut_at_foci(&mut w, &items, eye, target, &foci);
+        assert_eq!(both.counters[8], 0, "foci {foci:?}: no node dropped");
+        for (i, item) in items.iter().enumerate() {
+            let (alone, alone_slots) = if i < half { &near } else { &far };
+            let (slot, alone_slot) = (slots[i] as usize, alone_slots[i] as usize);
+            let (s, a) = (both.slots[slot], alone.slots[alone_slot]);
+            assert_eq!(
+                (s.rt_hash, s.rt_count, s.flags & CUT_FELL_BACK),
+                (a.rt_hash, a.rt_count, 0),
+                "foci {foci:?}: {} {i}'s ray-tracing cut",
+                item.model
+            );
+            // The raster culls in the view's render space, which the first focus anchors: the
+            // near copies' raster cut is the near scene's where the view's focus anchors it.
+            if i < half && foci[0] == eye {
+                let m = CpuMesh::of(item.model);
+                assert_eq!(
+                    both.raster(&m, slots[i]),
+                    alone.raster(&m, alone_slots[i]),
+                    "foci {foci:?}: {} {i}'s raster cut",
+                    item.model
+                );
+            }
+        }
+    }
+    assert_clean();
+}
+
 #[test]
 fn traced_dag_cuts_hit_what_the_raster_drew_and_close_without_cracks() {
     let _serial = serial();
@@ -7326,8 +7673,7 @@ fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
             low_latency: None,
         })
         .unwrap();
-    f.scene(placed.scene).unwrap().set_focus(eye);
-    f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
+    f.add_focus(placed.scene, focus_at(eye)).unwrap();
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f
         .raster_view(&ViewDesc {
@@ -9001,10 +9347,9 @@ fn shoot_later_with(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        s.set_focus(shot.eye);
+        f.add_focus(placed.scene, focus_at(shot.eye)).unwrap();
         write(&mut s);
     }
-    f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f
         .raster_view(&ViewDesc {
@@ -10069,6 +10414,7 @@ fn place_crowd_of(w: &mut World, asset: &str) -> Worms {
         .create_transform_group(&TransformGroupDesc {
             count: n * joints,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -10157,6 +10503,7 @@ fn place_worms_in(
         .create_transform_group(&TransformGroupDesc {
             count: n,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -10168,6 +10515,7 @@ fn place_worms_in(
             } else {
                 GroupWriter::Cpu
             },
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -10545,6 +10893,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
                 .create_transform_group(&TransformGroupDesc {
                     count: CROWD.len() as u32 * joints,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Poses,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -10686,6 +11035,7 @@ fn a_frame_in_flight_reads_nothing_of_a_scene_made_after_it() {
             .create_transform_group(&TransformGroupDesc {
                 count: CROWD.len() as u32 * worm_rig().0.joint_count() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Poses,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -10745,14 +11095,17 @@ fn skinned_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
             if more == 0 {
                 return;
             }
-            let desc = |count| TransformGroupDesc {
+            let desc = |count, kind| TransformGroupDesc {
                 count,
                 writer: GroupWriter::Cpu,
+                kind,
                 anchor: DVec3::ZERO,
             };
-            let group = s.create_transform_group(&desc(more)).unwrap();
+            let group = s
+                .create_transform_group(&desc(more, GroupKind::Placements))
+                .unwrap();
             let palette = s
-                .create_transform_group(&desc(more * worms.joints))
+                .create_transform_group(&desc(more * worms.joints, GroupKind::Poses))
                 .unwrap();
             for (i, t) in s.transforms(group, 0, more).unwrap().iter_mut().enumerate() {
                 *t = Affine3::from_translation(Vec3::new(i as f32, 0.0, 30.0)).into();
@@ -12031,8 +12384,9 @@ fn shoot_dirty(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        s.set_focus(shot.focus.unwrap_or(shot.eye));
-        f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
+        for &position in [shot.focus.unwrap_or(shot.eye)].iter().chain(&shot.more) {
+            f.add_focus(placed.scene, focus_at(position)).unwrap();
+        }
         for &(i, t) in &shot.moved {
             s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
         }
@@ -12118,6 +12472,7 @@ fn place_models(w: &mut World, models: &[ModelId]) -> Placed {
         .create_transform_group(&TransformGroupDesc {
             count: models.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -13057,6 +13412,7 @@ fn empty_placed(w: &mut World, write: impl FnOnce(&mut SceneWriter<'_>)) -> Plac
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -13105,6 +13461,7 @@ fn a_cooked_page_draws_and_traces_like_its_placements() {
             .create_transform_group(&TransformGroupDesc {
                 count: near_records.len() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();

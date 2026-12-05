@@ -1,7 +1,7 @@
 //! One scene on the GPU: cooked to memory, mounted, settled, rendered twice in each mode, and
 //! its scene and mount freed again.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,15 +11,20 @@ use orr::orr_pack::layout::{CameraFrame, CameraSource};
 use orr::orr_pack::{AssetId, Target, names};
 use orr::{
     AccumulatedImage, Accumulator, Exposure, FrameDesc, FrameTime, HookPass, InstanceFlags, Lens,
-    LitView, LoadState, MountId, PackSource, PartitionRef, Projection, Reconstruction,
+    LitView, LoadState, MountId, PackSource, PartitionId, PartitionRef, Projection, Reconstruction,
     ReferenceSettings, Renderer, ResidencyStats, SceneDesc, SceneId, SceneLightingSettings,
-    TextureFilter, ThinLens, ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    SceneWriter, ScreenshotRequest, TextureFilter, ThinLens, ViewHistoryId, ViewHooks,
+    ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_color::luminance;
-use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, Source, UsdSettings};
+use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, UsdSettings};
+use sha2::{Digest, Sha256};
 use tests::render::gates::mean_over;
 use tests::render::image::Image;
+use tests::render::playlist::sha256_hex;
 use tests::render::scene::Scene;
+use tests::render::shot::RATE;
+use tests::render::single_frame;
 
 /// How long a run renders.
 #[derive(Clone, Copy, Debug)]
@@ -49,7 +54,7 @@ pub(crate) const COMPLETE: Budget = Budget {
     deadline: Duration::from_secs(1800),
 };
 
-/// The ray depth of reference mode, as the Karma oracle's.
+/// The ray depth of reference mode.
 const REFERENCE_DEPTH: u32 = 64;
 /// Consecutive frames with nothing loading before a mode counts as settled.
 const SETTLED_FRAMES: u32 = 8;
@@ -66,17 +71,30 @@ pub(crate) enum Mode {
 
 impl Mode {
     /// The two runs' seeds, disjoint across modes so no run repeats another's samples.
-    fn seeds(self) -> [u32; 2] {
+    pub(crate) fn seeds(self) -> [u32; 2] {
         match self {
             Mode::Reference => [0, 1],
             Mode::RealTime => [2, 3],
         }
     }
+
+    /// `n` seeds of the mode, its two runs' first and the rest past both modes' pairs.
+    pub(crate) fn many_seeds(self, n: usize) -> Vec<u32> {
+        let [a, b] = self.seeds();
+        let past = [Mode::Reference, Mode::RealTime]
+            .into_iter()
+            .flat_map(Mode::seeds)
+            .fold(b, u32::max);
+        [a, b].into_iter().chain(past + 1..).take(n).collect()
+    }
 }
 
-/// What a mode rendered: each run's mean, the path pipeline mask it asked for, and its times.
+/// What a mode rendered: each run's mean and, in real time, the [`single_frame::FRAMES`] single
+/// frames read back after it; the path pipeline mask it asked for, and its times.
 pub(crate) struct ModeRuns {
     pub(crate) runs: [Image; 2],
+    /// Or why they couldn't be read back, which leaves the means as they are.
+    pub(crate) singles: Result<[Vec<Image>; 2], String>,
     pub(crate) mask: u64,
     /// Frames it took to settle.
     pub(crate) settle_frames: u32,
@@ -87,6 +105,9 @@ pub(crate) struct ModeRuns {
 /// What rendering a scene gave.
 pub(crate) struct Rendered {
     pub(crate) cook_seconds: f64,
+    /// A sha256 of the files the cook read, by their paths from the stage's directory: what was
+    /// rendered, wherever its files are.
+    pub(crate) content: Result<String, String>,
     pub(crate) reference: ModeRuns,
     /// Or why the scene has no real-time run.
     pub(crate) real_time: Result<ModeRuns, String>,
@@ -94,9 +115,9 @@ pub(crate) struct Rendered {
 
 /// The renderer and what it renders scenes with, for the whole run.
 pub(crate) struct Stage {
-    gpu: &'static Device,
+    pub(crate) gpu: &'static Device,
     pub(crate) renderer: Renderer,
-    frames_in_flight: u32,
+    pub(crate) frames_in_flight: u32,
     /// Frames begun so far, which set each frame's time.
     clock: u64,
     last: Option<TimelinePoint>,
@@ -116,8 +137,8 @@ impl Stage {
     fn tick(&mut self) -> FrameTime {
         self.clock += 1;
         FrameTime {
-            absolute: self.clock as f64 / 60.0,
-            delta: 1.0 / 60.0,
+            absolute: self.clock as f64 / RATE,
+            delta: (1.0 / RATE) as f32,
         }
     }
 
@@ -155,21 +176,41 @@ impl Stage {
         budget: Budget,
         cache: &Path,
     ) -> Result<Rendered, String> {
-        let started = Instant::now();
-        let pack = cook(scene, cache)?;
-        let cook_seconds = started.elapsed().as_secs_f64();
-        let baseline = *self.renderer.residency();
-        let mount = self.renderer.mount(PackSource::Memory(pack));
-        let mut placed = Placed { mount, scene: None };
-        let result = self.render_mounted(scene, budget, &baseline, &mut placed);
-        let freed = self.free(placed);
-        let (reference, real_time) = result?;
-        freed?;
+        let (cook_seconds, inputs, (reference, real_time)) =
+            self.mounted(scene, cache, |stage, baseline, placed| {
+                stage.render_mounted(scene, budget, baseline, placed)
+            })?;
         Ok(Rendered {
             cook_seconds,
+            content: content(scene, &inputs),
             reference,
             real_time,
         })
+    }
+
+    /// Cooks `scene` and mounts it, then runs `body` on it with the residency from before the
+    /// mount, and frees it whatever `body` gives; with the cook's seconds and the files it read.
+    pub(crate) fn mounted<T>(
+        &mut self,
+        scene: &Scene,
+        cache: &Path,
+        body: impl FnOnce(&mut Self, &ResidencyStats, &mut Placed) -> Result<T, String>,
+    ) -> Result<(f64, Vec<PathBuf>, T), String> {
+        let started = Instant::now();
+        let (pack, inputs) = cook(scene, cache)?;
+        let cook_seconds = started.elapsed().as_secs_f64();
+        let baseline = *self.renderer.residency();
+        let mount = self.renderer.mount(PackSource::Memory(pack));
+        let mut placed = Placed {
+            mount,
+            scene: None,
+            partitions: Vec::new(),
+        };
+        let result = body(self, &baseline, &mut placed);
+        let freed = self.free(placed);
+        let out = result?;
+        freed?;
+        Ok((cook_seconds, inputs, out))
     }
 
     /// Reference mode's runs and real time's, or why it has none.
@@ -180,7 +221,50 @@ impl Stage {
         baseline: &ResidencyStats,
         placed: &mut Placed,
     ) -> Result<(ModeRuns, Result<ModeRuns, String>), String> {
-        // Mounting lands within the frames it runs.
+        let layout = self.layout(placed)?;
+        let camera = only_camera(&layout)?;
+        let extent = scene.header.extent;
+        check_aspect(&camera, extent)?;
+        let thin_lens = match camera.frame {
+            CameraFrame::Film {
+                focal_length,
+                f_stop,
+                focus_distance,
+                ..
+            } if f_stop > 0.0 => Some(ThinLens {
+                aperture_radius: focal_length / (2.0 * f_stop),
+                focus_distance,
+            }),
+            _ => None,
+        };
+        self.place(&layout, placed, |_, _| Ok(()))?;
+        let id = placed.scene.expect("placed");
+
+        // Reference mode writes f32 radiance, so its exposure changes nothing. Real time writes
+        // half floats, exposed by the reference mean so that they keep their precision.
+        let mut view = View {
+            scene: id,
+            camera: &camera,
+            extent,
+            output: output(0.0),
+            cut: false,
+            capture: false,
+            shutter: Lens::default().shutter,
+        };
+        let reference = self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?;
+        if thin_lens.is_some() {
+            let none = "depth of field has no real-time gate yet".to_owned();
+            return Ok((reference, Err(none)));
+        }
+        let [a, b] = &reference.runs;
+        view.output = output(exposure(&Image::mean(&[a, b]), extent));
+        let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
+        Ok((reference, Ok(real_time)))
+    }
+
+    /// The mounted pack's layout, once mounting has landed, which it does within the frames it
+    /// runs.
+    pub(crate) fn layout(&mut self, placed: &Placed) -> Result<orr::Layout, String> {
         let started = Instant::now();
         loop {
             match self.renderer.mount_state(placed.mount) {
@@ -197,7 +281,7 @@ impl Stage {
             .renderer
             .layout(placed.mount, AssetId::from_name(&names::layout(ASSET)))
             .map_err(fail("the scene's layout"))?;
-        // Posed models and pages need poses the harness has none of; Karma renders them.
+        // Posed models and pages need poses the harness has none of; the oracle renders them.
         if layout
             .partitions
             .iter()
@@ -207,30 +291,17 @@ impl Stage {
                 "the stage has skinned or skeletal content, which the harness can't pose".into(),
             );
         }
-        let camera = only_camera(&layout)?;
-        let extent = scene.header.extent;
-        if let Some(aspect) = camera.frame.aspect() {
-            let wanted = extent[0] as f32 / extent[1] as f32;
-            if (aspect / wanted - 1.0).abs() > 1e-3 {
-                return Err(format!(
-                    "camera {} has aspect {aspect}, the extent {extent:?} {wanted}",
-                    camera.name
-                ));
-            }
-        }
-        let thin_lens = match camera.frame {
-            CameraFrame::Film {
-                focal_length,
-                f_stop,
-                focus_distance,
-                ..
-            } if f_stop > 0.0 => Some(ThinLens {
-                aperture_radius: focal_length / (2.0 * f_stop),
-                focus_distance,
-            }),
-            _ => None,
-        };
+        Ok(layout)
+    }
 
+    /// Creates a scene holding every partition of `layout`, in a frame in which `write` then
+    /// writes it too.
+    pub(crate) fn place(
+        &mut self,
+        layout: &orr::Layout,
+        placed: &mut Placed,
+        write: impl FnOnce(&mut SceneWriter<'_>, &[PartitionId]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let id = self
             .renderer
             .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
@@ -246,59 +317,38 @@ impl Stage {
                 display: None,
             })
             .map_err(fail("begin frame"))?;
-        {
+        let written = (|| {
             let mut w = f.scene(id).map_err(fail("scene writer"))?;
             for partition in 0..layout.partitions.len() {
-                w.add_partition(&PartitionRef {
-                    layout: &layout,
-                    partition,
-                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                    rt_range: 1.0e6,
-                    animation_range: 0.0,
-                    user_tag: 0,
-                })
-                .map_err(fail("placing a partition"))?;
+                let placed_id = w
+                    .add_partition(&PartitionRef {
+                        layout,
+                        partition,
+                        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                        rt_range: 1.0e6,
+                        animation_range: 0.0,
+                        user_tag: 0,
+                    })
+                    .map_err(fail("placing a partition"))?;
+                placed.partitions.push(placed_id);
             }
-        }
+            write(&mut w, &placed.partitions)
+        })();
         self.last = Some(f.end().map_err(fail("end frame"))?);
-
-        // Reference mode writes f32 radiance, so its exposure changes nothing. Real time writes
-        // half floats, exposed by the reference mean so that they keep their precision.
-        let mut view = View {
-            scene: id,
-            camera: &camera,
-            extent,
-            output: output(0.0),
-        };
-        let reference = self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?;
-        if thin_lens.is_some() {
-            let none = "depth of field has no real-time gate yet".to_owned();
-            return Ok((reference, Err(none)));
-        }
-        let [a, b] = &reference.runs;
-        let y = luminance(mean_over(
-            &Image::mean(&[a, b]),
-            [0, 0, extent[0], extent[1]],
-        )) as f32;
-        view.output = output(if y > 0.0 {
-            ev100_from_luminance(y)
-        } else {
-            0.0
-        });
-        let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
-        Ok((reference, Ok(real_time)))
+        written
     }
 
     /// Renders `mode`'s frames until nothing loads for [`SETTLED_FRAMES`] in a row, so its path
     /// pipelines have compiled and what it streams is in; returns the frames it took and the path
-    /// pipeline mask its views ask for.
-    fn settle(
+    /// pipeline mask its views ask for. `write` writes the scene in each frame first.
+    pub(crate) fn settle(
         &mut self,
         view: &View<'_>,
         mode: Mode,
         budget: Budget,
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
+        write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
     ) -> Result<(u32, u64), String> {
         let history = self
             .renderer
@@ -313,7 +363,7 @@ impl Stage {
             }
             frames += 1;
             // The mask of the settled frames, which the runs then render.
-            let mask = match self.frame(view, history, &lighting, None, false, true) {
+            let mask = match self.frame(view, history, &lighting, None, None, false, true, write) {
                 Ok(f) => f.mask,
                 Err(e) => break Err(e),
             };
@@ -344,37 +394,57 @@ impl Stage {
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
     ) -> Result<ModeRuns, String> {
-        let (settle_frames, mask) = self.settle(view, mode, budget, lens, baseline)?;
-        let skip = match mode {
-            Mode::Reference => 0,
-            Mode::RealTime => budget.warmup,
+        let (settle_frames, mask) =
+            self.settle(view, mode, budget, lens, baseline, &mut |_| Ok(()))?;
+        let (skip, singles_wanted) = match mode {
+            Mode::Reference => (0, 0),
+            Mode::RealTime => (budget.warmup, single_frame::FRAMES),
         };
         let mut timed = Duration::ZERO;
         let mut runs = Vec::new();
+        let mut singles = Vec::new();
         for seed in mode.seeds() {
             let lighting = lighting(mode, seed, budget, lens);
             let history = self
                 .renderer
                 .create_view_history()
                 .map_err(fail("view history"))?;
-            let run = self.run(view, history, &lighting, skip, budget.frames, baseline);
+            let run = self.run(
+                view,
+                history,
+                &lighting,
+                skip,
+                budget.frames,
+                singles_wanted,
+                baseline,
+            );
             self.renderer.destroy_view_history(history);
-            let (image, took) = run?;
-            runs.push(image);
-            timed += took;
+            let run = run?;
+            runs.push(run.mean);
+            singles.push(run.singles);
+            timed += run.took;
         }
         let ms_per_frame = timed.as_secs_f64() * 1000.0 / f64::from(2 * budget.frames);
         let [a, b] = runs.try_into().map_err(|_| "two runs")?;
+        let singles = singles
+            .into_iter()
+            .collect::<Result<Vec<_>, String>>()
+            .map(|s| <[Vec<Image>; 2]>::try_from(s).expect("two runs"));
         Ok(ModeRuns {
             runs: [a, b],
+            singles,
             mask,
             settle_frames,
             ms_per_frame,
         })
     }
 
-    /// One run: `skip` frames, then the mean of `frames` more, and how long those took. Nothing
-    /// may load while the mean sums.
+    /// One run: `skip` frames, then the mean of `frames` more, then `singles` frames read back
+    /// one at a time, [`single_frame::GAP`] apart; and how long the mean's frames took. Nothing
+    /// may load from the mean's first frame on; a load after the mean, or a problem reading the
+    /// single frames back, fails them alone, since they aren't gated. The renderer's own checks
+    /// fail the run on every frame.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
         view: &View<'_>,
@@ -382,30 +452,48 @@ impl Stage {
         lighting: &ViewLighting,
         skip: u32,
         frames: u32,
+        singles: u32,
         baseline: &ResidencyStats,
-    ) -> Result<(Image, Duration), String> {
-        let total = skip + frames;
-        let mut accumulator = Accumulator::new(
-            self.gpu,
-            self.frames_in_flight,
-            skip,
-            AccumulatedImage::Frame,
-        )
-        .map_err(fail("accumulator"))?;
+    ) -> Result<RunOut, String> {
+        let mean_end = skip + frames;
+        // Each with its memory for the frames it reads back, so that they allocate none.
+        let (gpu, frames_in_flight) = (self.gpu, self.frames_in_flight);
+        let new_accumulator = |captures: u32| {
+            let mut a = Accumulator::new(gpu, frames_in_flight, skip, AccumulatedImage::Frame)
+                .map_err(fail("accumulator"))?;
+            a.reserve(view.extent, captures)
+                .map_err(fail("accumulator memory"))?;
+            Ok::<_, String>(a)
+        };
+        let mut accumulator = new_accumulator(1)?;
+        // Made once the mean has its frames, so that its memory isn't held through them, and
+        // restarted on each frame it reads back, so that its sum is that frame alone.
+        let mut single: Result<Option<Accumulator>, String> = Ok(None);
+        let total = mean_end + singles * single_frame::GAP;
         let mut last = 0;
         let mut summing = None;
+        let mut mean = None;
         for n in 0..total {
             if n == skip {
                 summing = Some((Instant::now(), self.renderer.residency().landed));
             }
-            let capture = n + 1 == total;
+            let after = n >= mean_end;
+            let picked = after && (n - mean_end) % single_frame::GAP == single_frame::GAP - 1;
             let rendered = self.frame(
                 view,
                 history,
                 lighting,
-                Some((&mut accumulator, capture)),
+                // The mean's hook runs on, past its capture, so that every frame runs a hook
+                // and the view's targets stay the same.
+                Some((&mut accumulator, n + 1 == mean_end)),
+                single
+                    .as_mut()
+                    .ok()
+                    .and_then(Option::as_mut)
+                    .filter(|_| picked),
                 n == 0,
                 false,
+                &mut |_| Ok(()),
             )?;
             if !rendered.exact_paths {
                 return Err("a frame ran path pipelines that hold more than it asked for".into());
@@ -416,44 +504,93 @@ impl Stage {
             let r = self.renderer.residency();
             residency_failed(r, baseline)?;
             if n >= skip && busy(r) {
-                return Err(format!("frame {n} of a run was still loading"));
+                let why = format!("frame {n} of a run was still loading");
+                if !after {
+                    return Err(why);
+                }
+                single = Err(why);
+                break;
             }
             last = rendered.id;
+            if n + 1 == mean_end {
+                // The mean's frames end once the GPU has finished them; the single frames'
+                // read-backs come after.
+                self.wait(Duration::from_secs(30))?;
+                let (since, landed) = summing.expect("a run sums frames");
+                let took = since.elapsed();
+                if self.renderer.residency().landed != landed {
+                    return Err("a load landed while the mean summed".into());
+                }
+                let shot = accumulator
+                    .take(last)
+                    .pop()
+                    .ok_or("the mean's last frame captured nothing")?;
+                if shot.frames != frames {
+                    return Err(format!(
+                        "the mean holds {} frames, not {frames}",
+                        shot.frames
+                    ));
+                }
+                mean = Some((shot, took, self.renderer.residency().landed));
+                if singles > 0 {
+                    single = new_accumulator(singles).map(Some);
+                    if single.is_err() {
+                        break;
+                    }
+                }
+            }
         }
         self.wait(Duration::from_secs(30))?;
-        let (since, landed) = summing.expect("a run sums frames");
-        let took = since.elapsed();
-        if self.renderer.residency().landed != landed {
-            return Err("a load landed while the mean summed".into());
-        }
-        let shot = accumulator
-            .take(last)
-            .pop()
-            .ok_or("the last frame captured nothing")?;
-        if shot.frames != frames {
-            return Err(format!(
-                "the mean holds {} frames, not {frames}",
-                shot.frames
-            ));
-        }
-        Ok((
-            Image {
+        let (shot, took, landed) = mean.expect("a run's mean ends");
+        let singles_read = single.and_then(|s| {
+            let Some(mut s) = s else {
+                return Ok(Vec::new());
+            };
+            if self.renderer.residency().landed != landed {
+                return Err("a load landed while the single frames rendered".into());
+            }
+            let read: Vec<Image> = s
+                .take(last)
+                .into_iter()
+                .map(|s| Image {
+                    size: s.size,
+                    rgb: s.mean,
+                })
+                .collect();
+            if read.len() != singles as usize {
+                return Err(format!(
+                    "{} single frames read back, not {singles}",
+                    read.len()
+                ));
+            }
+            if read.iter().any(|i| !i.finite()) {
+                return Err("a single frame has a pixel that isn't finite".into());
+            }
+            Ok(read)
+        });
+        Ok(RunOut {
+            mean: Image {
                 size: shot.size,
                 rgb: shot.mean,
             },
+            singles: singles_read,
             took,
-        ))
+        })
     }
 
-    /// One frame rendering `view`.
-    fn frame(
+    /// One frame rendering `view`, which `single` reads back alone, and in which `write` writes
+    /// its scene first.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn frame(
         &mut self,
         view: &View<'_>,
         history: ViewHistoryId,
         lighting: &ViewLighting,
         accumulate: Option<(&mut Accumulator, bool)>,
+        single: Option<&mut Accumulator>,
         reset: bool,
         want_mask: bool,
+        write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
     ) -> Result<FrameOut, String> {
         let time = self.tick();
         let scenes = [view.scene];
@@ -468,10 +605,10 @@ impl Stage {
         let id = f.id();
         {
             let mut w = f.scene(view.scene).map_err(fail("scene writer"))?;
-            w.set_focus(view.camera.position);
             if reset {
                 w.reset_lighting_history();
             }
+            write(&mut w)?;
         }
         let lit = view.lit(history);
         f.prepare_view(&lit, lighting, &view.output)
@@ -493,10 +630,27 @@ impl Stage {
             ),
             None => None,
         };
+        let mut single = match single {
+            Some(a) => {
+                a.restart(0);
+                Some(
+                    a.hook(id, view.extent, true)
+                        .map_err(fail("single frame hook"))?,
+                )
+            }
+            None => None,
+        };
+        let any = hook.is_some() || single.is_some();
+        let mut both = |pass: &mut HookPass<'_, '_>| {
+            if let Some(h) = hook.as_mut() {
+                h(pass);
+            }
+            if let Some(h) = single.as_mut() {
+                h(pass);
+            }
+        };
         let mut hooks = ViewHooks {
-            scene_referred: hook
-                .as_mut()
-                .map(|h| h as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            scene_referred: any.then_some(&mut both as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ..ViewHooks::default()
         };
         let rendered = f
@@ -527,24 +681,40 @@ impl Stage {
 }
 
 /// What a scene has placed, to free whatever happens.
-struct Placed {
-    mount: MountId,
-    scene: Option<SceneId>,
+pub(crate) struct Placed {
+    pub(crate) mount: MountId,
+    pub(crate) scene: Option<SceneId>,
+    /// Its layout's partitions as placed, in layout order.
+    pub(crate) partitions: Vec<PartitionId>,
 }
 
-struct FrameOut {
-    id: u64,
-    exact_paths: bool,
-    reconstruction: bool,
+/// A run's mean, its single frames or why there are none, and how long the mean's frames took.
+struct RunOut {
+    mean: Image,
+    singles: Result<Vec<Image>, String>,
+    took: Duration,
+}
+
+pub(crate) struct FrameOut {
+    pub(crate) id: u64,
+    pub(crate) exact_paths: bool,
+    pub(crate) reconstruction: bool,
     mask: Option<u64>,
 }
 
-/// The scene's view: its camera at the header's extent.
-struct View<'a> {
-    scene: SceneId,
-    camera: &'a CameraSource,
-    extent: [u32; 2],
-    output: ViewOutput,
+/// The scene's view: its camera at the header's extent, and what a temporal shot sets per
+/// frame.
+pub(crate) struct View<'a> {
+    pub(crate) scene: SceneId,
+    pub(crate) camera: &'a CameraSource,
+    pub(crate) extent: [u32; 2],
+    pub(crate) output: ViewOutput,
+    /// The frame starts the view anew: [`LitView::camera_cut`].
+    pub(crate) cut: bool,
+    /// The frame takes a scene-referred Rec.2020 screenshot.
+    pub(crate) capture: bool,
+    /// [`Lens::shutter`].
+    pub(crate) shutter: f32,
 }
 
 impl View<'_> {
@@ -561,11 +731,14 @@ impl View<'_> {
             // Glare runs after the hook that takes the mean; nothing else in the lens is on.
             lens: Lens {
                 glare: None,
+                shutter: self.shutter,
                 ..Lens::default()
             },
-            camera_cut: false,
+            camera_cut: self.cut,
             not_rendering_scene: false,
-            screenshot: None,
+            screenshot: self
+                .capture
+                .then_some(ScreenshotRequest::SceneReferred { rec709: false }),
             texture_filter: TextureFilter::Hardware,
             target: ViewTarget::Radiance {
                 extent: self.extent,
@@ -574,7 +747,12 @@ impl View<'_> {
     }
 }
 
-fn lighting(mode: Mode, seed: u32, budget: Budget, lens: Option<ThinLens>) -> ViewLighting {
+pub(crate) fn lighting(
+    mode: Mode,
+    seed: u32,
+    budget: Budget,
+    lens: Option<ThinLens>,
+) -> ViewLighting {
     let base = ViewLighting {
         seed,
         specialize: budget.specialize,
@@ -596,13 +774,16 @@ fn lighting(mode: Mode, seed: u32, budget: Budget, lens: Option<ThinLens>) -> Vi
 
 /// Whether anything is loading or waits to: loads sent, units in flight, requests dropped or
 /// held back, texture feedback lost.
-fn busy(r: &ResidencyStats) -> bool {
+pub(crate) fn busy(r: &ResidencyStats) -> bool {
     r.loads + r.unserved() + r.texture_feedback_lost > 0
         || r.classes.iter().any(|c| c.loading_bytes > 0)
 }
 
 /// Whether anything failed to load since the scene's mount, whose counts `baseline` held.
-fn residency_failed(r: &ResidencyStats, baseline: &ResidencyStats) -> Result<(), String> {
+pub(crate) fn residency_failed(
+    r: &ResidencyStats,
+    baseline: &ResidencyStats,
+) -> Result<(), String> {
     let grew = |now: u32, then: u32| now.saturating_sub(then);
     let failed = grew(r.failed, baseline.failed);
     let cuts = grew(r.failed_cuts, baseline.failed_cuts);
@@ -618,7 +799,7 @@ fn residency_failed(r: &ResidencyStats, baseline: &ResidencyStats) -> Result<(),
 }
 
 /// The stage's camera, which must be its only one.
-fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
+pub(crate) fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
     let cameras: Vec<&CameraSource> = layout.partitions.iter().flat_map(|p| &p.cameras).collect();
     match cameras.as_slice() {
         [c] => Ok((*c).clone()),
@@ -629,8 +810,38 @@ fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
     }
 }
 
+/// Whether `camera`'s film back, where it has one, has `extent`'s aspect.
+pub(crate) fn check_aspect(camera: &CameraSource, extent: [u32; 2]) -> Result<(), String> {
+    if let Some(aspect) = camera.frame.aspect() {
+        let wanted = extent[0] as f32 / extent[1] as f32;
+        if (aspect / wanted - 1.0).abs() > 1e-3 {
+            return Err(format!(
+                "camera {} has aspect {aspect}, the extent {extent:?} {wanted}",
+                camera.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The EV100 that exposes `image`'s mean luminance as the meter's middle gray, so that real
+/// time's half floats keep their precision.
+fn exposure(image: &Image, extent: [u32; 2]) -> f32 {
+    ev100_of(luminance(mean_over(image, [0, 0, extent[0], extent[1]])))
+}
+
+/// The EV100 that exposes mean luminance `y` as the meter's middle gray; 0 for a black image.
+pub(crate) fn ev100_of(y: f64) -> f32 {
+    let y = y as f32;
+    if y > 0.0 {
+        ev100_from_luminance(y)
+    } else {
+        0.0
+    }
+}
+
 /// The output of a view exposed at `ev100`, without reconstruction.
-fn output(ev100: f32) -> ViewOutput {
+pub(crate) fn output(ev100: f32) -> ViewOutput {
     ViewOutput {
         exposure: Exposure::Manual { ev100 },
         reconstruction: Reconstruction::Off,
@@ -638,9 +849,17 @@ fn output(ev100: f32) -> ViewOutput {
     }
 }
 
-/// Cooks the scene's stage to a pack in memory. A cook warning fails the scene, since the
-/// scene then renders something other than what its oracle did.
-fn cook(scene: &Scene, cache: &Path) -> Result<Arc<[u8]>, String> {
+/// The mesh grid step scenes cook with, log2 of meters. The default step, about half a
+/// millimeter, moves vertices by up to a quarter of one, which at the scenes' close views is a
+/// few hundredths of a pixel at every edge: more than the oracles' noise. 2^-16 m moves them by
+/// under 8 micrometers, while every mesh within 128 m of its own origin keeps that one step, and
+/// clusters under a meter across keep 16-bit offsets.
+const POSITION_STEP_LOG2: i8 = -16;
+
+/// Cooks the scene's stage to a pack in memory, with the files the cook read or looked for. A
+/// cook warning fails the scene, since the scene then renders something other than what its
+/// oracle did.
+fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String> {
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
@@ -648,7 +867,13 @@ fn cook(scene: &Scene, cache: &Path) -> Result<Arc<[u8]>, String> {
                 name: ASSET.into(),
                 source: Source::Usd {
                     path: scene.file.clone(),
-                    settings: UsdSettings::default(),
+                    settings: UsdSettings {
+                        mesh: MeshSettings {
+                            position_step_log2: POSITION_STEP_LOG2,
+                            ..MeshSettings::default()
+                        },
+                        ..UsdSettings::default()
+                    },
                 },
             }],
         )],
@@ -667,12 +892,91 @@ fn cook(scene: &Scene, cache: &Path) -> Result<Arc<[u8]>, String> {
     if !warnings.is_empty() {
         return Err(format!("the cook warned: {warnings:?}"));
     }
-    cooked
-        .memory
-        .pop()
-        .ok_or_else(|| "the cook wrote no pack".into())
+    let inputs = cooked
+        .report
+        .assets
+        .iter()
+        .flat_map(|a| a.inputs.iter().cloned())
+        .collect();
+    let pack = cooked.memory.pop().ok_or("the cook wrote no pack")?;
+    Ok((pack, inputs))
 }
 
-fn fail<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
+/// The [`Rendered::content`] of the scene's stage and the cook's `inputs`: each file, or
+/// "absent" where the cook looked for one and found none, by its path from the canonical stage's
+/// directory, which holds wherever the playlist is: the USD resolver reports canonical paths,
+/// and a release's tree is hard links.
+fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
+    let hash = |f: &Path| -> std::io::Result<String> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(f)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            match file.read(&mut buffer)? {
+                0 => break,
+                n => hasher.update(&buffer[..n]),
+            }
+        }
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect())
+    };
+    let stage = canonical(&scene.file);
+    let dir = stage.parent().expect("a stage in a directory");
+    let mut files: Vec<(String, String)> = inputs
+        .iter()
+        .chain([&scene.file])
+        .map(|f| {
+            let hash = match hash(f) {
+                Ok(hash) => hash,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => "absent".into(),
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            };
+            Ok((relative(dir, &canonical(f)), hash))
+        })
+        .collect::<Result<_, String>>()?;
+    files.sort();
+    files.dedup();
+    let listed: String = files.iter().map(|(p, h)| format!("{p}\0{h}\n")).collect();
+    Ok(sha256_hex(listed.as_bytes()))
+}
+
+/// `path` canonical, or for an absent file, its nearest ancestor that exists canonical and the
+/// rest of it after.
+fn canonical(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return rest.iter().rev().fold(c, |p, part| p.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            _ => return path.to_owned(),
+        }
+    }
+}
+
+/// `path` from `dir`, through `..` where it leaves it, with `/` between its parts.
+fn relative(dir: &Path, path: &Path) -> String {
+    let (from, to): (Vec<_>, Vec<_>) = (dir.components().collect(), path.components().collect());
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    std::iter::repeat_n("..".to_owned(), from.len() - common)
+        .chain(
+            to[common..]
+                .iter()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+        )
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub(crate) fn fail<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
     move |e| format!("{what}: {e}")
 }

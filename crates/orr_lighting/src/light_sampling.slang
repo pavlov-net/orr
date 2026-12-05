@@ -46,6 +46,12 @@ public static const float FEEDBACK_HISTORY = 0.5;
 public static const uint LOCAL_TILE = 16;
 // Slots one local sampler holds.
 public static const uint LOCAL_LIGHTS = 32;
+// Entries of a local sampler's table from light to slots, twice its slots so that the table is
+// at most half full.
+[Host] public static const uint LOCAL_LOOKUP = 64;
+// Marks a lookup entry of a light that several slots hold: the entry holds its first slot in
+// the low 16 bits and its slot count above them, not a gain.
+[Host] public static const uint LOOKUP_RUN = 0x80000000u;
 // Points a view draws of each of its local samplers every frame, for the vertices that read
 // them ready drawn.
 public static const uint LOCAL_SAMPLES = 32;
@@ -82,7 +88,7 @@ public struct DirectionalState
 {
     // Multiplies the disc profile's shape to give its radiance.
     public float3 radiance_scale;
-    // Luminance of the illuminance at the scene focus after the medium: the light's selection
+    // Luminance of the illuminance at the scene's first focus after the medium: the light's selection
     // weight before n.l.
     public float weight;
     // `DISC_TEXTURED`: `textured_disc_integral`; 0 otherwise.
@@ -180,7 +186,7 @@ public struct LightSetGpu
     public float candidate_total;
     // Probability that a tile sample comes from the environment.
     public float environment_probability;
-    // rgb: the summed illuminance at the scene focus, after the medium, of every directional
+    // rgb: the summed illuminance at the scene's first focus, after the medium, of every directional
     // light.
     public float4 directional_illuminance;
     public uint frame;
@@ -239,13 +245,18 @@ public struct LocalLights
     public uint count;
     // Probability that a tile-light candidate of the tile's first vertices comes from here.
     public float share;
+    // The gain of the environment's slot, 0 where no slot holds it.
+    public float environment_gain;
     public uint _pad0;
-    public uint _pad1;
     // The tile's surfaces this frame, where a slot's entry holds a tree: a sphere around their
     // points (render space, radius in w; radius below 0 for none or not bounded) and a cone
     // around their normals (axis, cosine of its half angle in w).
     public float4 receiver;
     public float4 normal;
+    // Open-addressed hash table from feedback id to slots, probed linearly from
+    // `local_lookup_index`, empty entries NO_LIGHT: per light its id, then the gain of its one
+    // slot, or for a light that several slots hold `LOOKUP_RUN`, their count and its first slot.
+    public uint2 lookup[LOCAL_LOOKUP];
     // Points of the sampler drawn this frame (`local_sample`), where the view draws them: what
     // a vertex that reads the sampler's points ready drawn picks among.
     public LightSample samples[LOCAL_SAMPLES];
@@ -275,7 +286,7 @@ public struct ResolvedLightSample
     // Distance to the light's surface; +inf for the environment and directional lights.
     public float distance;
     // Incident radiance along `dir`: 0 when the light faces away; a directional light's
-    // carries the medium's transmittance at the scene focus. A point light's is its illuminance
+    // carries the medium's transmittance at the scene's first focus. A point light's is its illuminance
     // on a surface facing it.
     public float3 radiance;
     // Density per sr of this candidate in the vertex's mixture, or a point light's probability
@@ -304,7 +315,7 @@ public struct DirectionalRoot
     public uint* ids;
     // The pass writes `directional_count` and `directional_illuminance`.
     public LightSetGpu* set;
-    // The scene focus in render space.
+    // The scene's first focus in render space.
     public float4 focus;
 }
 
@@ -686,9 +697,8 @@ public float below(float x, float total)
     return min(x * total, asfloat(asuint(total) - 1));
 }
 
-// Luminance x render-space area of cluster `c` of producer entry `producer`'s batch, both sides
-// of a surface with a back emitting; 0 where its group hides it. It weighs selection alone, so
-// it reads positions and the entry's transform only.
+// The luminance of the light cluster `c` of producer entry `producer`'s batch emits
+// (`cluster_light`) through the entry's render-space placement; 0 where its group hides it.
 public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
 {
     ProducerGpu p = s.producers[producer];
@@ -698,20 +708,9 @@ public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
     Placement pl;
     if (material == MATERIAL_NONE || !producer_placement(s, p, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
-    float y = luminance_rec2020(side_light_emission(s, material, false) + side_light_emission(s, material, true));
-    if (!(y > 0.0))
-        return 0.0;
-    float area = 0.0;
-    for (uint i = 0; i < k.tri_count; i++)
-    {
-        float3 p0, p1, p2;
-        cluster_triangle(b, k, i, p0, p1, p2);
-        float3 e1 = mul(pl.linear, p1 - p0);
-        float3 e2 = mul(pl.linear, p2 - p0);
-        float size = unit_factor(max(abs(e1), abs(e2)));
-        area += 0.5 * unit_length(cross(e1 * size, e2 * size)) / size / size;
-    }
-    return y * area;
+    float area;
+    float y = luminance_rec2020(cluster_light(s, b, k, material, pl.linear, area));
+    return y > 0.0 ? y : 0.0;
 }
 
 // What section material `material` emits per channel on its front, or with `back` from a back
@@ -1074,27 +1073,52 @@ public float global_selection(LightSetGpu* set, uint id)
     return id < lights ? set.light_probability[id] : set.emissive[id - lights].probability;
 }
 
-// The slot of local sampler `local` that holds position `position` of the light with feedback
-// id `id`, or `local.count` for none: a binary search of the slots, sorted by light and first
-// position.
-public uint local_slot(LocalLights* local, uint id, uint position)
+// The entry of a local sampler's lookup table where the probe for feedback id `id` starts: a
+// Fibonacci hash, which spreads consecutive ids apart, its top bits indexing the table.
+public uint local_lookup_index(uint id)
 {
-    uint n = min(local.count, LOCAL_LIGHTS);
-    uint lo = 0;
-    uint hi = n;
+    return (id * 0x9E3779B1u) >> (32 - firstbitlow(LOCAL_LOOKUP));
+}
+
+// The gain of the slot of local sampler `local` that holds position `position` of the light with
+// feedback id `id`, 0 where no slot does. A light that one slot holds has the slot's gain in its
+// lookup entry: one slot covers the whole light, and callers pass positions inside it. A light
+// that several slots hold, an emissive entry `refine` split, has its slots searched by first
+// position.
+public float local_gain(LocalLights* local, uint id, uint position)
+{
+    uint h = local_lookup_index(id);
+    uint2 e = uint2(NO_LIGHT, 0);
+    [loop]
+    for (uint i = 0; i < LOCAL_LOOKUP; i++)
+    {
+        e = local.lookup[h];
+        if (e.x == NO_LIGHT || e.x == id)
+            break;
+        h = (h + 1) % LOCAL_LOOKUP;
+    }
+    if (e.x != id)
+        return 0.0;
+    if ((e.y & LOOKUP_RUN) == 0)
+        return asfloat(e.y);
+    // Only emissive entries split.
+    if (!may(MAY_EMISSIVE))
+        return 0.0;
+    uint first = e.y & 0xffffu;
+    uint lo = first;
+    uint hi = first + ((e.y & ~LOOKUP_RUN) >> 16);
     while (lo < hi)
     {
         uint mid = (lo + hi) / 2;
-        LocalLight m = local.lights[mid];
-        if (m.id < id || (m.id == id && m.first <= position))
+        if (local.lights[mid].first <= position)
             lo = mid + 1;
         else
             hi = mid;
     }
-    if (lo == 0)
-        return n;
+    if (lo == first)
+        return 0.0;
     LocalLight k = local.lights[lo - 1];
-    return k.id == id && position - k.first < k.count ? lo - 1 : n;
+    return position - k.first < k.count ? k.gain : 0.0;
 }
 
 // Probability that a tile-light candidate of a vertex reading `local` (null for none) is
@@ -1106,9 +1130,16 @@ public float light_selection(LightSetGpu* set, LocalLights* local, uint id, uint
     float g = global_selection(set, id);
     if (local == nullptr)
         return g;
-    uint k = local_slot(local, id, position);
-    float gain = k < min(local.count, LOCAL_LIGHTS) ? local.lights[k].gain : 0.0;
-    return local.share * gain + (1.0 - local.share) * g;
+    return local.share * local_gain(local, id, position) + (1.0 - local.share) * g;
+}
+
+// `light_selection` of the environment.
+float environment_selection(LightSetGpu* set, LocalLights* local)
+{
+    float g = set.environment_probability;
+    if (local == nullptr)
+        return g;
+    return local.share * local.environment_gain + (1.0 - local.share) * g;
 }
 
 // Sample of the light with feedback id `id` from `bits` and `u`, the light chosen with
@@ -1241,8 +1272,7 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
             if (!(d2 > 0.0))
                 return no_candidate();
             r.kind = LIGHT_SAMPLE_POINT | unshadowed;
-            r.distance = sqrt(d2);
-            r.dir = v / r.distance;
+            r.dir = unit_and_length(v, r.distance);
             r.point = s.point;
             r.radiance = l * light_shaping(light, -r.dir) / d2;
             r.pdf = s.pdf;
@@ -1273,8 +1303,7 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
     float d2 = dot(v, v);
     if (!(d2 > 0.0))
         return no_candidate();
-    r.distance = sqrt(d2);
-    r.dir = v / r.distance;
+    r.dir = unit_and_length(v, r.distance);
     r.point = s.point;
     float cos_light = -dot(oct_decode_snorm16(s.normal), r.dir);
     if (cos_light == 0.0)
@@ -1448,7 +1477,7 @@ public float nee_environment_pdf(LightSetGpu* set, LocalLights* local, float3 no
 {
     float total;
     float share = directional_share(set, normal, total);
-    float p = light_selection(set, local, feedback_environment(set), 0);
+    float p = environment_selection(set, local);
     return (1.0 - share) * p * environment_pdf(set.environment, dir);
 }
 

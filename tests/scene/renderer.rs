@@ -19,11 +19,11 @@ use orr::orr_output::{
 };
 use orr::{
     ArenaReport, AutoExposure, DirectionalLight, DiscProfile, Exposure, FrameDesc, FrameTime,
-    Glare, GlareMethod, GroupWriter, HookPass, InstanceFlags, InstancePageRef, InstancesDesc, Lens,
-    Light, LightId, LitView, LoadState, MountId, OutputDebug, PackSource, PageId, PipelineId,
-    PostQuality, Projection, ReferenceSettings, ReloadReport, Renderer, RendererDesc, SceneDesc,
-    SceneId, TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks,
-    ViewLighting, ViewOutput, ViewTarget,
+    Glare, GlareMethod, GroupKind, GroupWriter, HookPass, InstanceFlags, InstancePageRef,
+    InstancesDesc, Lens, Light, LightId, LitView, OutputDebug, PageId, PipelineId, PostQuality,
+    Projection, ReferenceSettings, ReloadReport, Renderer, RendererDesc, SceneDesc, SceneId,
+    TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks, ViewLighting,
+    ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, Manifest, MeshInput, MeshSettings, Placement,
@@ -37,7 +37,9 @@ use orr_math::{Affine3, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
+use tests::scene::focus;
 use tests::scene::hot::fill;
+use tests::scene::{mount_pack, time};
 
 #[test]
 fn empty_frames_and_scene_frames_submit_in_order() {
@@ -74,9 +76,6 @@ fn empty_frames_and_scene_frames_submit_in_order() {
                 display: None,
             })
             .unwrap();
-        f.scene(s)
-            .unwrap()
-            .set_focus(DVec3::new(f64::from(i) * 700.0, 0.0, 0.0));
         f.update_scenes(&mut |_| {}).unwrap();
         f.raster_view(&ViewDesc {
             scene: s,
@@ -390,36 +389,6 @@ fn lamp() -> Arc<[u8]> {
     )])
 }
 
-fn time(frame: u32) -> FrameTime {
-    FrameTime {
-        absolute: f64::from(frame) / 60.0,
-        delta: 1.0 / 60.0,
-    }
-}
-
-/// Mounts `pack` and runs empty frames from `frame` on until it has loaded; something must
-/// be running the loading jobs.
-fn mount_pack(r: &mut Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> MountId {
-    let mount = r.mount(PackSource::Memory(Arc::clone(pack)));
-    let start = Instant::now();
-    while matches!(r.mount_state(mount), LoadState::Pending) {
-        *frame += 1;
-        let f = r
-            .begin_frame(FrameDesc {
-                time: time(*frame),
-                scenes: &[],
-                display: None,
-            })
-            .unwrap();
-        wait(f.end().unwrap());
-        assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
-    }
-    if let LoadState::Failed(e) = r.mount_state(mount) {
-        panic!("mount failed: {e}");
-    }
-    mount
-}
-
 /// Places `pack`'s floor and box, a sun and the focus in `scene`; returns the sun's id.
 fn place_floor_and_box(f: &orr::Frame<'_>, scene: SceneId, models: [orr::ModelId; 2]) -> LightId {
     let mut s = f.scene(scene).unwrap();
@@ -427,6 +396,7 @@ fn place_floor_and_box(f: &orr::Frame<'_>, scene: SceneId, models: [orr::ModelId
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -450,7 +420,7 @@ fn place_floor_and_box(f: &orr::Frame<'_>, scene: SceneId, models: [orr::ModelId
         .unwrap();
     }
     let sun = s.add_light(&sun()).unwrap();
-    s.set_focus(DVec3::ZERO);
+    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
     sun
 }
 
@@ -876,6 +846,7 @@ fn a_material_set_over_glass_marks_its_scene_for_thin_dielectrics() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -923,7 +894,7 @@ fn a_fading_copy_stops_rays_under_the_pipelines_made_for_its_scene() {
     let mount = mount_pack(&mut r, &pack, &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
     // A copy takes its step at once when it is first seen, so the box has its chain from the
-    // start and is seen near before the focus moves away.
+    // start and is seen near before its switch distance comes in past the eye.
     r.set_chain(models[1], &[(models[0], 10.0)]).unwrap();
     let scene = r
         .create_scene(&SceneDesc::default(), &Default::default())
@@ -950,6 +921,9 @@ fn a_fading_copy_stops_rays_under_the_pipelines_made_for_its_scene() {
     let mut frames = Vec::new();
     for i in 0..14 {
         frame += 1;
+        if i == 2 {
+            r.set_chain(models[1], &[(models[0], 1.0)]).unwrap();
+        }
         let mut f = r
             .begin_frame(FrameDesc {
                 time: time(frame),
@@ -959,11 +933,6 @@ fn a_fading_copy_stops_rays_under_the_pipelines_made_for_its_scene() {
             .unwrap();
         if i == 0 {
             place_floor_and_box(&f, scene, models);
-        }
-        if i >= 2 {
-            f.scene(scene)
-                .unwrap()
-                .set_focus(DVec3::new(0.0, 0.0, 100.0));
         }
         f.update_scenes(&mut |_| {}).unwrap();
         let eye = DVec3::new(0.0, 2.0, 4.0);
@@ -1246,6 +1215,7 @@ fn place_lamp(f: &orr::Frame<'_>, scene: SceneId, lamp: orr::ModelId) {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -1265,7 +1235,7 @@ fn place_lamp(f: &orr::Frame<'_>, scene: SceneId, lamp: orr::ModelId) {
         user_tag: 0,
     })
     .unwrap();
-    s.set_focus(DVec3::ZERO);
+    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
 }
 
 /// A view starts, and starts over at a camera cut, lit and shown at its exposure's reference,

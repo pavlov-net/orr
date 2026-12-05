@@ -90,9 +90,9 @@ impl<T: Message> Clone for Obj<T> {
 
 type Buffer = ProtocolObject<dyn MTLBuffer>;
 
-/// The library of the MSL `source`, compiled as the shader build compiles its kernels: MSL 4.1,
-/// safe math with the default FP32 functions, and no contractions. Without options Metal takes
-/// the OS's newest language version and fast math.
+/// The library of the MSL `source`: MSL 4.1, safe math with the default FP32 functions, and no
+/// contractions, as the shader build compiles its kernels' `precise` code. Without options Metal
+/// takes the OS's newest language version and fast math.
 fn source_library(
     device: &ProtocolObject<dyn MTLDevice>,
     source: &str,

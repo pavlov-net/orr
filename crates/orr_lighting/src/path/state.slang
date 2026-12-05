@@ -162,7 +162,8 @@ public static const uint HOT_MEDIUM = 1 << 6;       // the ray left a point in a
 public static const uint HOT_ARRIVED = 1 << 7;      // an update path's hit left its vertex for the raygen to record
 // The ray's vertex drew its directional lights with no normal, as a point in a medium does, which
 // light along the ray is weighed against: an opaque vertex inside an interior, whose estimate takes
-// a directional light by the direction its walk bends it to (`any_side_nee`).
+// a directional light by the direction its walk bends it to (`any_side_nee`), or a thin wall that
+// passes light through diffusely (`two_sided_nee`).
 public static const uint HOT_ANY_SIDE = 1 << 15;
 public static const uint HOT_INTERIOR = 1 << 16;    // the path lies in an interior, which its cold words list
 // The path lies in an interior, which its cold words list, but its camera ray takes none of the
@@ -376,19 +377,26 @@ public void store_chain(uint4* at, PathChain after, PathChain before)
 }
 
 // Where a path may split by wavelength, its spectral words (`PathSpectral`), apart from its hot
-// and cold ones: per wavelength its BSDF values and densities over the hero's, the transfer that
-// takes its light to Rec.2020 through them with the sample that draws them and whether they are
-// drawn, and the light it gathered before the transfer last changed, already through it. The hot
-// words' radiance is what the path gathered since, which goes through the transfer it has now.
+// and cold ones. A path's wavelengths are drawn at the first dispersive layer it meets; before
+// that its colors are plain RGB. From there it follows the hero's refraction, and every
+// companion's estimate is weighed per channel by its own BSDF and density at each direction the
+// hero drew at a dispersive layer, over the mean density of all four (the balance heuristic over
+// wavelengths). The words hold per wavelength those BSDF values and densities over the hero's,
+// the transfer that takes the path's light to Rec.2020 through them with the sample that draws
+// them, the light it gathered before the transfer last changed, already through it, and its
+// flags (`SPECTRAL_ON`). The hot words' radiance is what the path gathered since, which goes
+// through the transfer it has now.
 [Host] public static const uint PATH_SPECTRAL_WORDS = 6;
+// The flags' bit set once the path's wavelengths are drawn.
+static const uint SPECTRAL_ON = 1u;
 
 public struct PathSpectral
 {
     public bool on;
     public float sample;
-    public float4 value;
+    public float3x4 value;          // a row per channel, a column per wavelength
     public float4 density;
-    public float3x3 transfer;
+    public float3 transfer;
     public float3 committed;
 
     // The hero's wavelength, 0 before the path disperses.
@@ -403,59 +411,63 @@ public struct PathSpectral
         return on && any(density.yzw > 0.0);
     }
 
-    // Light `c` gathered since the transfer last changed, through it.
-    public float3 color(float3 c)
-    {
-        return on ? mul(transfer, c) : c;
-    }
-
     // The transfer of the values and densities.
     [mutating]
     public void update()
     {
         float mean = dot(density, float4(1.0 / float(WAVELENGTHS)));
-        transfer = spectral_transfer(sample_wavelengths(sample), mean > 0.0 ? value / mean : float4(0.0));
+        transfer = mean > 0.0 ? spectral_transfer(sample_wavelengths(sample), value) / mean : float3(0.0);
     }
 }
 
-// Whether the spectral words at `at` hold drawn wavelengths: a path starts with them undrawn.
+// Whether the spectral words at `at` hold drawn wavelengths.
 public bool spectral_on(uint4* at)
 {
-    return load_coherent(at + 3).w != 0;
+    return (load_coherent(at + 5).w & SPECTRAL_ON) != 0;
+}
+
+// Leaves the spectral words at `at` undrawn, as a path starts.
+public void reset_spectral(uint4* at)
+{
+    store_coherent(at + 5, uint4(0));
 }
 
 public PathSpectral load_spectral(uint4* at)
 {
     PathSpectral p;
-    p.value = asfloat(load_coherent(at));
-    p.density = asfloat(load_coherent(at + 1));
-    float4 r0 = asfloat(load_coherent(at + 2));
-    uint4 r1 = load_coherent(at + 3);
-    float4 r2 = asfloat(load_coherent(at + 4));
-    p.sample = r0.w;
-    p.on = r1.w != 0;
-    p.transfer = float3x3(r0.xyz, asfloat(r1.xyz), r2.xyz);
-    p.committed = asfloat(load_coherent(at + 5).xyz);
+    p.value = float3x4(asfloat(load_coherent(at)), asfloat(load_coherent(at + 1)), asfloat(load_coherent(at + 2)));
+    p.density = asfloat(load_coherent(at + 3));
+    float4 t = asfloat(load_coherent(at + 4));
+    p.transfer = t.xyz;
+    p.sample = t.w;
+    uint4 c = load_coherent(at + 5);
+    p.committed = asfloat(c.xyz);
+    p.on = (c.w & SPECTRAL_ON) != 0;
     return p;
 }
 
 public void store_spectral(uint4* at, PathSpectral p)
 {
-    store_coherent(at, asuint(p.value));
-    store_coherent(at + 1, asuint(p.density));
-    store_coherent(at + 2, asuint(float4(p.transfer[0], p.sample)));
-    store_coherent(at + 3, uint4(asuint(p.transfer[1]), p.on ? 1 : 0));
-    store_coherent(at + 4, asuint(float4(p.transfer[2], 0.0)));
-    store_coherent(at + 5, uint4(asuint(p.committed), 0));
+    for (uint c = 0; c < 3; c++)
+        store_coherent(at + c, asuint(p.value[c]));
+    store_coherent(at + 3, asuint(p.density));
+    store_coherent(at + 4, asuint(float4(p.transfer, p.sample)));
+    store_coherent(at + 5, uint4(asuint(p.committed), p.on ? SPECTRAL_ON : 0));
+}
+
+// The transfer of the spectral words at `at`: 1 where the path has not drawn its wavelengths.
+public float3 load_transfer(uint4* at)
+{
+    return spectral_on(at) ? asfloat(load_coherent(at + 4)).xyz : float3(1.0);
 }
 
 // What a path whose hot words gathered `pending` since its transfer last changed gathered in all.
 public float3 spectral_radiance(uint4* at, float3 pending)
 {
-    if (!spectral_on(at))
+    uint4 c = load_coherent(at + 5);
+    if ((c.w & SPECTRAL_ON) == 0)
         return pending;
-    PathSpectral p = load_spectral(at);
-    return p.committed + mul(p.transfer, pending);
+    return asfloat(c.xyz) + asfloat(load_coherent(at + 4)).xyz * pending;
 }
 
 // A caustic photon's record: its flux in the first three lanes, and its caster cluster's aim cell

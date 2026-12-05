@@ -272,7 +272,7 @@ fn place_partitions(w: &mut SceneWriter<'_>, layout: &Layout, options: &Options)
             .expect("partition");
         let ids = w.partition_lights(id).expect("the partition's lights");
         for (light, id) in p.lights.iter().zip(ids) {
-            if let Light::Directional(d) = light {
+            if let Light::Directional(d) = &light.light {
                 let t = d.direction_to_light;
                 log::info!(
                     "distant light {}: toward ({:.4}, {:.4}, {:.4}), yaw {:.2}, pitch {:.2} deg, {:.1} lux",
@@ -1239,7 +1239,6 @@ fn run(options: &Options) -> Option<Capture> {
             }
         };
         let position = camera.position.as_dvec3();
-        f.scene(scene).expect("scene writer").set_focus(position);
         let view = LitView {
             scene,
             history,
@@ -1324,8 +1323,6 @@ fn run(options: &Options) -> Option<Capture> {
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(headless_target);
     drop(held);

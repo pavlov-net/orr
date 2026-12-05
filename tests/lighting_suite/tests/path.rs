@@ -19,6 +19,7 @@ use lighting_suite::welch::{assert_mean, assert_same_mean};
 use lighting_suite::{
     assert_clean, device, pipeline, read, readback, render, run, texture, upload,
 };
+use orr_color::rec709_to_rec2020;
 use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::types::LocalLights;
@@ -29,8 +30,8 @@ use orr_lighting::{
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_scene::{
-    Dome, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId, Opacity,
-    Projection, ProxyDensity, RendererDesc, SceneFeatures, TransformGroupDesc,
+    Dome, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId,
+    Opacity, Projection, ProxyDensity, RendererDesc, SceneFeatures, TransformGroupDesc,
 };
 
 fn paths(settings: ViewLighting) -> Paths {
@@ -181,31 +182,23 @@ fn truth(bed: &mut Bed, bounces: u32, frames: u32) -> Accumulated {
     render_paths(bed, &paths(reference(bounces)), frames, 7)
 }
 
-/// Real-time paths converge to the reference on opaque scenes, up to the world cache's bias: a
-/// sphere on the ground under a sun and a sky, the Cornell box lit by its emissive quad, and an
-/// alpha-tested quad.
+/// Real-time paths converge to the reference on an alpha-tested quad, up to the world cache's
+/// bias.
 #[test]
-#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
-fn real_time_paths_converge_on_opaque_scenes() {
-    let real_time = paths(ViewLighting::default());
+#[ignore = "superseded by scene S19; deleted once it lands"]
+fn real_time_paths_converge_on_an_alpha_tested_quad() {
+    let mut bed = Bed::new(Analytic::AlphaQuad);
     // At a pre-exposure of 1 the sunlit ground passes the HDR ceiling, which would clip the
     // samples that draw the sun.
-    for (scene, pre_exposure) in [
-        (Analytic::SunAndGround, 1.0 / 64.0),
-        (Analytic::CornellBox, 1.0),
-        (Analytic::AlphaQuad, 1.0 / 64.0),
-    ] {
-        let mut bed = Bed::new(scene);
-        bed.set_pre_exposure(pre_exposure);
-        let truth = truth(&mut bed, 12, 1024);
-        assert_converges(
-            &format!("{scene:?}"),
-            &mut bed,
-            &real_time,
-            &truth,
-            CONVERGES,
-        );
-    }
+    bed.set_pre_exposure(1.0 / 64.0);
+    let truth = truth(&mut bed, 12, 1024);
+    assert_converges(
+        "alpha quad",
+        &mut bed,
+        &paths(ViewLighting::default()),
+        &truth,
+        CONVERGES,
+    );
     assert_clean();
 }
 
@@ -921,6 +914,7 @@ fn grazing_rays_cast_no_self_shadow_speckle_across_scales() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor,
             })
             .unwrap();
@@ -1355,6 +1349,32 @@ fn tiles_naming(bed: &Bed, id: u32) -> usize {
         .count()
 }
 
+/// Each tile's lookup table in the bed view's local samplers holds what the host writes from the
+/// tile's slots, and some tile holds an entry split into several slots.
+fn assert_lookups(bed: &Bed) {
+    let (local, [columns, rows]) = bed.view().local_lights();
+    let tiles: Vec<LocalLights> = read(local, u64::from(columns * rows));
+    let environment = read::<LightSetGpu>(bed.lighting.light_set(), 1)[0].candidate_count;
+    let mut runs = 0;
+    for (i, tile) in tiles.iter().enumerate() {
+        let mut host = *tile;
+        host.fill_lookup(environment);
+        assert_eq!(tile.lookup, host.lookup, "tile {i}'s lookup table");
+        assert_eq!(
+            tile.environment_gain.to_bits(),
+            host.environment_gain.to_bits(),
+            "tile {i}'s environment gain"
+        );
+        // A split entry's lookup word has its top bit set.
+        runs += tile
+            .lookup
+            .iter()
+            .filter(|e| e[0] != u32::MAX && e[1] >> 31 != 0)
+            .count();
+    }
+    assert!(runs > 0, "no tile split an entry into several slots");
+}
+
 /// A sphere light and the sky feed back from the ground they light, and the frame after the
 /// light table and the emissive list grow finds both in the view's local samplers as the frame
 /// before did: the environment's feedback id moved with the two, and the samplers read what
@@ -1549,6 +1569,19 @@ fn traced_first_vertices_draw_from_the_local_samplers() {
     assert_clean();
 }
 
+/// The mean of the image's bottom 16 rows: the floor in front of the particle scenes' eye.
+fn floor_mean(a: &Accumulated) -> [f64; 3] {
+    let [w, h] = EXTENT;
+    let rows = &a.mean[((h - 16) * w) as usize..];
+    let mut sum = [0.0f64; 3];
+    for p in rows {
+        for c in 0..3 {
+            sum[c] += f64::from(p[c]);
+        }
+    }
+    sum.map(|s| s / rows.len() as f64)
+}
+
 /// The floor in front of an emissive particle of opacity 0.5 is lit as in front of an opaque
 /// emitter of half its emission: light sampling takes the particle's emission at its opacity,
 /// and the rays leaving the floor meet it there, weighted against light sampling.
@@ -1568,7 +1601,6 @@ fn an_emissive_particle_lights_as_an_emitter_of_its_opacity() {
         size: 0.5,
     }];
     let paths = paths(ViewLighting::default());
-    let [w, h] = EXTENT;
     let floor = |emission: f32, opacity: f32, class: Opacity| {
         let mut bed = Bed::with(spec.clone());
         let look = ParticleLook {
@@ -1578,19 +1610,128 @@ fn an_emissive_particle_lights_as_an_emitter_of_its_opacity() {
             anisotropy: 0.0,
         };
         bed.set_particles(&quad, look, class);
-        let a = render_paths(&mut bed, &paths, 32, 1);
-        let rows = &a.mean[((h - 16) * w) as usize..];
-        let mut sum = [0.0f64; 3];
-        for p in rows {
-            for c in 0..3 {
-                sum[c] += f64::from(p[c]);
-            }
-        }
-        sum.map(|s| s / rows.len() as f64)
+        floor_mean(&render_paths(&mut bed, &paths, 32, 1))
     };
     let particle = floor(2000.0, 0.5, Opacity::Particle);
     let opaque = floor(1000.0, 1.0, Opacity::Opaque);
     assert_close("floor", particle, opaque, 0.03);
+    assert_clean();
+}
+
+/// A particle tinted and faded by its vertex color shows and lights as one whose material holds
+/// that tint and fade, as a particle and as smoke: the stock draw's pixels on it under a sun, so
+/// its albedo shows as well as its emission, and the floor in front of it as light sampling and
+/// BSDF rays each light it, which read its emission and opacity at their own points, agree
+/// within 3%.
+#[test]
+fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
+    let spec = Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    };
+    let quad = [Particle {
+        center: Vec3::new(0.0, 0.6, -1.0),
+        size: 0.5,
+    }];
+    let (tint, fade) = ([0.5, 0.75, 1.0], 0.4);
+    let look = ParticleLook {
+        albedo: [0.6; 3],
+        emission: [2000.0; 3],
+        opacity: 1.0,
+        anisotropy: 0.0,
+    };
+    // The stream multiplies in linear Rec.709, and the look's white is white in both.
+    let tinted = |k: f32| {
+        let c = rec709_to_rec2020(DVec3::from_array(tint.map(f64::from)) * f64::from(k));
+        c.as_vec3().to_array()
+    };
+    let held = ParticleLook {
+        albedo: tinted(0.6),
+        emission: tinted(2000.0),
+        opacity: fade,
+        anisotropy: 0.0,
+    };
+    // A sun from behind the eye about as bright on the particle as its emission.
+    let lit = Spec {
+        lights: vec![directional(Vec3::new(0.0, 1.0, 2.0), 40_000.0, 4.65e-3)],
+        ..spec.clone()
+    };
+    let shown_at = pixel_of(&spec, quad[0].center);
+    let shown = paths(ViewLighting::default());
+    let nee = paths(debug(LightingDebugView::NeeOnly, 1));
+    let bsdf = paths(debug(LightingDebugView::BsdfOnly, 1));
+    let measure = |set: &dyn Fn(&mut Bed)| {
+        let mut bed = Bed::with(lit.clone());
+        set(&mut bed);
+        let on = render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3);
+        let mut bed = Bed::with(spec.clone());
+        set(&mut bed);
+        [
+            on,
+            floor_mean(&render_paths(&mut bed, &nee, 64, 1)),
+            floor_mean(&render_paths(&mut bed, &bsdf, 256, 1)),
+        ]
+    };
+    for class in [Opacity::Particle, Opacity::Smoke] {
+        let faded = measure(&|bed| {
+            bed.set_faded_particles(&quad, look, class, [tint[0], tint[1], tint[2], fade]);
+        });
+        let material = measure(&|bed| bed.set_particles(&quad, held, class));
+        for (what, (a, b)) in ["shown", "next-event", "BSDF"]
+            .into_iter()
+            .zip(faded.into_iter().zip(material))
+        {
+            assert!(b[0] > 1.0, "{class:?} {what}: {b:?}");
+            assert_close(&format!("{class:?} {what}"), a, b, 0.03);
+        }
+    }
+    assert_clean();
+}
+
+/// A particle scatters a light by its material's subsurface scatter anisotropy, as a particle
+/// and as smoke: lit from behind toward the eye, a forward-scattering one shows far brighter than
+/// a back-scattering one.
+#[test]
+fn a_particle_scatters_by_its_material_anisotropy() {
+    let spec = Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: vec![directional(Vec3::new(0.0, 0.2, -1.0), 10_000.0, 4.65e-3)],
+        environment: None,
+        eye: Vec3::new(0.0, 0.6, 4.0),
+        target: Vec3::new(0.0, 0.6, -1.0),
+        fov_y: 0.8,
+        focus: None,
+    };
+    let quad = [Particle {
+        center: Vec3::new(0.0, 0.6, -1.0),
+        size: 0.5,
+    }];
+    let shown_at = pixel_of(&spec, quad[0].center);
+    let shown = paths(ViewLighting::default());
+    for class in [Opacity::Particle, Opacity::Smoke] {
+        let [forward, backward] = [0.6, -0.6].map(|anisotropy| {
+            let mut bed = Bed::with(spec.clone());
+            let look = ParticleLook {
+                albedo: [0.8; 3],
+                emission: [0.0; 3],
+                opacity: 0.5,
+                anisotropy,
+            };
+            bed.set_particles(&quad, look, class);
+            render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3)
+        });
+        // Henyey-Greenstein about 11 degrees off forward: g = 0.6 gives some 50 times g = -0.6, less
+        // the light the floor scatters up; g = ±0.3 would give only 6.
+        assert!(
+            (0..3).all(|c| forward[c] > 15.0 * backward[c] && backward[c] > 0.0),
+            "{class:?}: {forward:?} against {backward:?}"
+        );
+    }
     assert_clean();
 }
 
@@ -2265,12 +2406,16 @@ fn a_sparse_emitter_field_lights_alike_by_every_technique_and_refines_toward_the
     let mut continued = |settings: ViewLighting, seed: u32| -> Vec<Accumulated> {
         let p = paths(settings);
         render_paths(&mut bed, &p, WARM, seed);
-        (0..RENDERS)
+        let renders = (0..RENDERS)
             .map(|k| {
                 let first = WARM + k * FRAMES;
                 bed.accumulate_on(first, FRAMES, seed, &mut |list, f| p.record(list, f))
             })
-            .collect()
+            .collect();
+        if settings.local_light_share > 0.0 {
+            assert_lookups(&bed);
+        }
+        renders
     };
     let by_refined = continued(refined, 1);
     let by_flat = continued(flat, 2);

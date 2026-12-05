@@ -51,7 +51,8 @@ impl SceneFeatures {
     pub const PARTICLES: Self = Self(1 << 14);
     /// A material emits.
     pub const EMISSIVE: Self = Self(1 << 15);
-    /// A material scales a slot by its meshes' vertex color stream.
+    /// A material scales a slot by its meshes' vertex color stream, or is of a linked surface
+    /// type, which may read the stream itself.
     pub const VERTEX_COLORS: Self = Self(1 << 16);
     /// A material's texture slot reads a tile set.
     pub const TILED_TEXTURES: Self = Self(1 << 17);
@@ -199,7 +200,10 @@ impl SceneFeatures {
                 Self::COVERAGE,
             ),
             (lobe(l::EMISSION), Self::EMISSIVE),
-            (m.flags & f::VERTEX != 0, Self::VERTEX_COLORS),
+            (
+                m.flags & f::VERTEX != 0 || m.surface != 0,
+                Self::VERTEX_COLORS,
+            ),
             (
                 m.samplers.iter().any(|s| s.modes & TILED != 0),
                 Self::TILED_TEXTURES,

@@ -1,17 +1,17 @@
 //! orr_lighting's real-time BSDF on the GPU, reading the tables from `BsdfTables`: it agrees
 //! with the same Slang on the CPU within 1e-3 on every call, passes the harness gates against
-//! adobe/openpbr-bsdf, and stays finite on edge cases. Runs with validation on and fails if
+//! adobe/openpbr-bsdf with a thin film layered as the OpenPBR spec says, and stays finite on edge cases. Runs with validation on and fails if
 //! the layer reports anything.
 
 use lighting_math::gpu::bsdf_cases::{BsdfCase, CaseSample};
 use lighting_math::{
-    MAX_MATERIALS, RealTime, RealTimeGpu, edge_case, edge_direction, finite_non_negative,
-    subsurface_volume,
+    MAX_MATERIALS, RealTime, RealTimeGpu, edge_case, edge_direction, evaluate_against_spec,
+    finite_non_negative, subsurface_volume,
 };
 use openpbr_ref::harness::{Errors, Estimate};
 use openpbr_ref::materials::{VIEW_COSINES, grid, view};
-use openpbr_ref::report::{Counts, SAME_MODEL, evaluate};
-use openpbr_ref::{Bsdf, Inputs, Lobe, Reference, Sample};
+use openpbr_ref::report::{Counts, SAME_MODEL};
+use openpbr_ref::{Bsdf, Inputs, Lobe, Sample};
 use shader_math::stats::Rng;
 
 /// Directional albedo accuracy the approximation must reach, absolute.
@@ -183,11 +183,9 @@ fn agree(a: &Estimate, b: &Estimate, tolerance: f64) -> bool {
 
 #[test]
 fn gpu_passes_the_harness_gates_with_the_reference_albedo() {
-    let results = evaluate(
+    let results = evaluate_against_spec(
         "orr_lighting bsdf (GPU)",
         RealTimeGpu::new,
-        Reference::new,
-        false,
         Counts::default(),
     );
     let mut failures = results.failures();

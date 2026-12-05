@@ -10,19 +10,24 @@
 //! approximation joins the harness by implementing [`Bsdf`], and [`fit`] fits its
 //! coefficients to the reference when it also implements [`fit::Fit`].
 //!
-//! [`walk`] is a CPU reference of the real-time subsurface walk on analytic shapes.
+//! [`walk`] is a CPU reference of the real-time subsurface walk on analytic shapes, and
+//! [`microsurface`] Heitz et al.'s random walk between a rough conductor's microfacets.
 //!
 //! Directions are unit vectors in the shading frame: the normal is +z and the tangent +x.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
+pub mod film;
 pub mod fit;
 pub mod harness;
+pub mod layering;
 pub mod materials;
+pub mod microsurface;
 pub mod report;
 #[cfg(feature = "gpu")]
 mod slang_gpu;
+pub mod spec;
 pub mod walk;
 
 #[cfg(feature = "gpu")]
@@ -313,6 +318,42 @@ openpbr_bsdf!(
     ref_openpbr_emission
 );
 
+impl Reference {
+    /// Scales the prepared metal's multiple-scattering lobe by `k` per channel.
+    pub fn scale_metal_multiple_scattering(&mut self, k: V3) {
+        // SAFETY: `prepared` holds a prepared BSDF; `k` is 3 floats.
+        unsafe {
+            ffi::ref_openpbr_scale_metal_multiple_scattering(
+                self.prepared.as_mut_ptr().cast(),
+                k.as_ptr(),
+            );
+        }
+    }
+
+    /// What scales the prepared diffuse lobes toward `wi` to the spec's non-reciprocal albedo
+    /// scaling ([`layering`]).
+    pub fn diffuse_view_side_scale(&self, wi: V3) -> f32 {
+        // SAFETY: `prepared` holds a prepared BSDF; `wi` is 3 floats.
+        unsafe {
+            ffi::ref_openpbr_diffuse_view_side_scale(self.prepared.as_ptr().cast(), wi.as_ptr())
+        }
+    }
+
+    /// [`Bsdf::prepare`] with channel c at wavelength `nm[c]` instead of adobe's
+    /// `OpenPBR_BaseRgbWavelengths_nm`: what a thin film reflects there.
+    pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: V3) {
+        // SAFETY: as in `prepare`; `nm` holds 3 floats.
+        unsafe {
+            ffi::ref_openpbr_prepare_at(
+                inputs,
+                view.as_ptr(),
+                nm.as_ptr(),
+                self.prepared.as_mut_ptr().cast(),
+            );
+        }
+    }
+}
+
 openpbr_bsdf!(
     /// `orr_lighting.openpbr` compiled by Slang to C++, with the tables as arrays.
     SlangCpu,
@@ -383,6 +424,15 @@ mod ffi {
         };
     }
 
+    unsafe extern "C" {
+        pub(crate) fn ref_openpbr_prepare_at(
+            inputs: *const Inputs,
+            view: *const f32,
+            nm: *const f32,
+            out: *mut c_void,
+        );
+    }
+
     entry_points!(
         ref_openpbr_inputs_size ref_openpbr_prepared_size ref_openpbr_prepare ref_openpbr_eval
             ref_openpbr_pdf ref_openpbr_sample ref_openpbr_volume ref_openpbr_emission;
@@ -390,4 +440,9 @@ mod ffi {
             slang_openpbr_eval slang_openpbr_pdf slang_openpbr_sample slang_openpbr_volume
             slang_openpbr_emission
     );
+
+    unsafe extern "C" {
+        pub(crate) fn ref_openpbr_scale_metal_multiple_scattering(p: *mut c_void, k: *const f32);
+        pub(crate) fn ref_openpbr_diffuse_view_side_scale(p: *const c_void, wi: *const f32) -> f32;
+    }
 }

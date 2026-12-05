@@ -1,16 +1,20 @@
 //! The render area: scenes from orr_assets rendered by orr and compared with their oracles.
 //! `render_gpu` renders them and `render_cpu` checks what needs no GPU.
 
+pub mod compare;
 pub mod coverage;
 pub mod flip;
 pub mod gates;
 pub mod image;
+pub mod known;
 pub mod masks;
 pub mod playlist;
 pub mod reference;
 pub mod report;
 pub mod run;
 pub mod scene;
+pub mod shot;
+pub mod single_frame;
 
 use std::path::PathBuf;
 

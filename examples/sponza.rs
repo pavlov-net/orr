@@ -5,7 +5,7 @@
 //! cache, and is lit by a sun through its open roof and `orr_atmosphere`'s sky, linked into
 //! orr's kernels as its environment and medium. Frames average in a scene-referred hook while
 //! the camera and the sun hold still. Windowed runs denoise with DLSS ray reconstruction where
-//! NGX is available, and an overlay shows frame and GPU pass times on Windows.
+//! NGX is available, and an overlay shows frame and GPU pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--frames N] [--headless]
@@ -30,10 +30,10 @@ use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, 
 use orr::orr_pack::{AssetId, Target};
 use orr::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, FrameDesc,
-    FrameTime, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light, LitView,
-    LocalExposure, MeterWeights, PackSource, Projection, ReferenceSettings, Renderer, RendererDesc,
-    SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, UiPass,
-    ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    FrameTime, GroupKind, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light,
+    LitView, LocalExposure, MeterWeights, PackSource, Projection, ReferenceSettings, Renderer,
+    RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter,
+    TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -342,6 +342,7 @@ fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");
@@ -486,7 +487,6 @@ fn run(options: &Options) -> Option<Capture> {
         let position = camera.position.as_dvec3();
         {
             let mut w = f.scene(scene).expect("scene writer");
-            w.set_focus(position);
             w.set_light(sun_light, &Light::Directional(solar_disc(direction(sun))))
                 .expect("sun");
         }
@@ -555,8 +555,6 @@ fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(headless_target);
     drop(display);

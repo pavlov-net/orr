@@ -18,16 +18,30 @@
 // roughness below 0.01 is an ideal mirror and refraction; subsurface transmission is its own
 // lobe (`LOBE_VOLUME`), which `Bsdf.subsurface_entry` samples alone for a random walk; lobes
 // are chosen by their estimated albedo, glossy ones favored by up to `SPECULAR_BIAS`; no
-// dispersion; and refraction scales radiance, unless `bsdf_prepare` is told the path is adjoint,
-// which is the reference's form.
+// dispersion; refraction scales radiance, unless `bsdf_prepare` is told the path is adjoint,
+// which is the reference's form; a thin film's reflectance is integrated over each channel's
+// color matching function as OpenPBR recommends (`orr_lighting.film`), where the reference
+// evaluates it at one wavelength per channel, whose colors swing too far once the film is a few
+// hundred nanometers thick; under a thin film the diffuse lobes take the complement of
+// the film's specular albedo at the view, not the plain dielectric's from the tables, because
+// OpenPBR's white furnace holds with a film and the reference's does not (`openpbr_ref::film`);
+// the diffuse lobes take that complement at the view alone, OpenPBR's non-reciprocal albedo
+// scaling as Cycles, Karma and MaterialX's graph use it, where the reference's form also takes
+// it toward the light over its average, so it weighs light near the normal more and grazing
+// light less (`openpbr_ref::spec`); a coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
+// either side, where the reference adds a share by the coat's IOR and only seen from outside
+// (`openpbr_ref::spec`); and a metal's multiple-scattering lobe takes the Fresnel factor of
+// Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
+// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`).
 //
-// `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*`
-// constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
+// `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*` and
+// `METAL_*` constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
 // the functions marked `[TreatAsDifferentiable]` do not depend on it.
 module bsdf;
 
 import orr_shaders.math;
 import orr_shaders.sampling;
+import orr_lighting.film;
 import orr_lighting.openpbr;
 import orr_lighting.specialize;
 // `BsdfParams` and its flags.
@@ -70,21 +84,104 @@ public static const float MIRROR_ROUGHNESS = 0.01;
 // The largest factor by which lobe selection favors a smooth glossy lobe over its albedo
 // share; it falls to 1 at roughness 1.
 public static const float SPECULAR_BIAS = 2.0;
+// The visible normals over which `bsdf_prepare` integrates how much a thin film changes the
+// specular albedo. Fewer miss the film's swings with angle and leave the white furnace further
+// off.
+static const uint FILM_POINTS = 16;
 
 // `bsdf_collapse` moves the coat's and fuzz's albedo onto the base: a share goes on the
 // specular lobe's shape and the rest on a cosine lobe. The coat's share is `FOLD_COAT` plus
 // `FOLD_COAT_SLOPE` times the coat roughness, the fuzz's `FOLD_FUZZ`, each at most 1. Fitted
-// to the reference's eval over the harness grid (`bsdf-fit` in tests/lighting_math).
-public static const float FOLD_COAT = 0.47870687;
-public static const float FOLD_COAT_SLOPE = 2.7307014;
-public static const float FOLD_FUZZ = 0.5356808;
+// to the eval of the reference changed to follow the spec (`openpbr_ref::spec`) over the harness
+// grid (`bsdf-fit` in tests/lighting_math).
+public static const float FOLD_COAT = 0.48744425;
+public static const float FOLD_COAT_SLOPE = 2.6950462;
+public static const float FOLD_FUZZ = 0.53082126;
 
-// The coefficients `Bsdf.finish` takes, the `FOLD_*` constants in `bsdf_prepare`.
+// A metal's multiple scattering. Light that has met one microfacet and not left meets another,
+// and leaves after each later hit with chance q, so it keeps F_v F_l q / (1 - F_m (1 - q)) of
+// its energy (Kulla and Conty's series), where F_v and F_l are the Fresnel of the facets it
+// meets first and last and F_m their mean, for the others. F_v is the metal's Fresnel at cosine
+// METAL_COS + METAL_COS_ROUGH r + (METAL_COS_VIEW + METAL_COS_VIEW_ROUGH r) cos_v, F_l likewise,
+// and 1 - q = METAL_ESCAPE alpha s(cos_v) s(cos_l), s(c) = c / (c + METAL_ESCAPE_KNEE): rougher
+// facets tilt more and keep the light longer, and light that comes in steeply meets more of
+// them. The form is reciprocal. The constants start from about the reference's F_avg^2, the
+// Schlick Fresnel at cosine 1 - 21^(-1/5) being its average and q 1 (the F82 tint's term is not
+// averaged there), and are fitted with the `FOLD_*` constants to the reference, whose lobe has the
+// random walk's Fresnel factor.
+public static const float METAL_COS = -0.18469489;
+public static const float METAL_COS_ROUGH = 0.5853859;
+public static const float METAL_COS_VIEW = 0.73504907;
+public static const float METAL_COS_VIEW_ROUGH = -0.59568954;
+public static const float METAL_ESCAPE = 1.1067224;
+public static const float METAL_ESCAPE_KNEE = 0.45329195;
+
+// The coefficients `Bsdf.finish` takes, the `FOLD_*` and fitted `METAL_*` constants in
+// `bsdf_prepare`.
 public struct BsdfFit : IDifferentiable
 {
     public float fold_coat;
     public float fold_coat_slope;
     public float fold_fuzz;
+    public float metal_cos;
+    public float metal_cos_rough;
+    public float metal_cos_view;
+    public float metal_cos_view_rough;
+    public float metal_escape;
+    public float metal_escape_knee;
+}
+
+// The fitted constants.
+BsdfFit fit_constants()
+{
+    return { FOLD_COAT, FOLD_COAT_SLOPE, FOLD_FUZZ, METAL_COS, METAL_COS_ROUGH, METAL_COS_VIEW, METAL_COS_VIEW_ROUGH, METAL_ESCAPE, METAL_ESCAPE_KNEE };
+}
+
+// A metal's multiple-scattering Fresnel factor at roughness r and `alpha` (r^2).
+public struct MetalMultiple : IDifferentiable
+{
+    float cos_base;             // METAL_COS + METAL_COS_ROUGH r
+    float cos_view;             // METAL_COS_VIEW + METAL_COS_VIEW_ROUGH r
+    float escape;               // METAL_ESCAPE alpha
+    float knee;
+
+    [ForwardDifferentiable]
+    static MetalMultiple make(BsdfFit fit, no_diff float alpha)
+    {
+        MetalMultiple m;
+        float rough = sqrt(alpha);
+        m.cos_base = fit.metal_cos + fit.metal_cos_rough * rough;
+        m.cos_view = fit.metal_cos_view + fit.metal_cos_view_rough * rough;
+        m.escape = fit.metal_escape * alpha;
+        m.knee = fit.metal_escape_knee;
+        return m;
+    }
+
+    // F_v or F_l toward cosine `c`, for the metal's F82-tint Fresnel of `f0` and `f82`: adobe's
+    // `openpbr_metal_schlick_with_f82_tint`, written here to differentiate in the cosine.
+    [ForwardDifferentiable]
+    float3 fresnel(no_diff float3 f0, no_diff float3 f82, no_diff float c)
+    {
+        float3 b = no_diff openpbr_compute_metal_schlick_b_factor(f0, f82);
+        float m = 1.0 - saturate(cos_base + cos_view * c);
+        float m2 = m * m;
+        return saturate(f0 + (1.0 - f0 - b * (1.0 - m) * m) * m2 * m2 * m);
+    }
+
+    // s(c).
+    [ForwardDifferentiable]
+    float share(no_diff float c)
+    {
+        return c / (c + knee);
+    }
+
+    // The factor from F_v and s(cos_v) and F_l and s(cos_l).
+    [ForwardDifferentiable]
+    float3 between(float3 fresnel_v, float share_v, float3 fresnel_l, float share_l)
+    {
+        float q = 1.0 - escape * share_v * share_l;
+        return fresnel_v * fresnel_l * q / (1.0 - 0.5 * (fresnel_v + fresnel_l) * (1.0 - q));
+    }
 }
 
 // A direction a BSDF drew, before its value (`Bsdf.draw`).
@@ -163,7 +260,8 @@ public struct BsdfLayers
     float3 e[LOBES];
     LobeAlbedo estimate;                // specular left out
     float3 specular_single;             // the specular lobe's reflection coefficient under the layers
-    float3 specular_multiple;           // the multiple-scattering lobes' reflection
+    float3 specular_multiple;           // the dielectric multiple-scattering lobe's reflection
+    float3 metal_multiple;              // the metal's multiple-scattering albedo but its Fresnel factor
     float glossy_bias;
     float coat_bias;
     bool dms_floor;
@@ -198,7 +296,7 @@ public struct Bsdf : IDifferentiable
     no_diff float film_thickness;
     no_diff float film_exterior;
     no_diff float film_ior;
-    no_diff float3 film_interior;
+    no_diff float film_interior;
     no_diff float3 transmit;
     no_diff float3 walk;
     no_diff float walk_ms_share;
@@ -209,7 +307,9 @@ public struct Bsdf : IDifferentiable
     no_diff float3 dms_transmit;
     no_diff float dms_ratio;
     no_diff float dms_ec;
-    no_diff float3 mms;
+    MetalMultiple metal_multiple;
+    float3 metal_view_fresnel;          // F_v of `MetalMultiple`
+    float metal_view_share;             // s(cos_v)
     no_diff float mms_ec;
     // Average energy complements of the multiple-scattering lobes, 1 where no evaluation needs
     // them, and the view's Smith term: none depends on the light direction.
@@ -221,7 +321,7 @@ public struct Bsdf : IDifferentiable
     no_diff float3 diffuse;
     no_diff float3 thin_diffuse;
     no_diff float diffuse_roughness;
-    no_diff float diffuse_comp;
+    no_diff float3 diffuse_comp;
     no_diff float3 thin_specular;
 
     no_diff float coat_presence;        // of the coat lobe, under the fuzz
@@ -252,6 +352,17 @@ public struct Bsdf : IDifferentiable
     {
         float3 e[LOBES] = layers.e;
         LobeAlbedo a = layers.estimate;
+        metal_multiple = MetalMultiple.make(fit, alpha_iso);
+        metal_view_fresnel = float3(0.0);
+        metal_view_share = 0.0;
+        if (metal > 0.0 && mms_ec > 0.0)
+        {
+            metal_view_fresnel = metal_multiple.fresnel(f0, f82, v.z);
+            metal_view_share = metal_multiple.share(v.z);
+            // Its albedo, the factor taken as if the light left at the view's own cosine.
+            e[METAL_MS] = layers.metal_multiple
+                * metal_multiple.between(metal_view_fresnel, metal_view_share, metal_view_fresnel, metal_view_share);
+        }
         fold = float3(0.0);
         fold_diffuse = float3(0.0);
         if (layers.collapsed)
@@ -266,7 +377,7 @@ public struct Bsdf : IDifferentiable
             e[FUZZ] = float3(0.0);
         }
         a.specular = e[COAT] + e[FUZZ] + fold_diffuse + (layers.specular_single + fold) * layers.e_ss
-            + layers.specular_multiple;
+            + layers.specular_multiple + e[METAL_MS];
         // Table interpolation can leave a complement a rounding error below zero.
         estimate.diffuse = max(a.diffuse, 0.0);
         thin_diffuse_albedo = max(layers.e[THIN_DIFFUSE], 0.0);
@@ -293,8 +404,10 @@ public struct Bsdf : IDifferentiable
         sum = 0.0;
         for (uint i = 0; i < LOBES; i++)
             sum += probability[i];
+        // A normal sum keeps the reciprocal finite; below it the lobes are black anyway.
+        float inv_sum = sum >= F32_MIN_NORMAL ? 1.0 / sum : 0.0;
         for (uint i = 0; i < LOBES; i++)
-            probability[i] = sum > 0.0 ? probability[i] / sum : 0.0;
+            probability[i] *= inv_sum;
     }
 
     // Directional albedo from the view, by kind.
@@ -854,7 +967,9 @@ public struct Bsdf : IDifferentiable
             }
             if (probability[METAL_MS] > 0.0)
             {
-                base += mms * metal_ms(l.z) * l.z * INV_PI;
+                float3 fresnel_l = metal_multiple.fresnel(f0, f82, l.z);
+                base += metal * metal_multiple.between(metal_view_fresnel, metal_view_share, fresnel_l, metal_multiple.share(l.z))
+                    * metal_ms(l.z) * l.z * INV_PI;
                 pdf += probability[METAL_MS] * INV_TWO_PI;
             }
         }
@@ -1042,8 +1157,7 @@ public struct Bsdf : IDifferentiable
     [TreatAsDifferentiable]
     float3 eon(float3 rho, float3 l)
     {
-        return openpbr_f_EON(rho, diffuse_roughness, v, l, false) * diffuse_comp
-            * openpbr_look_up_opaque_dielectric_energy_complement(eta_opaque, alpha_iso, l.z);
+        return openpbr_f_EON(rho, diffuse_roughness, v, l, false) * diffuse_comp;
     }
 
     [TreatAsDifferentiable]
@@ -1084,11 +1198,10 @@ public struct Bsdf : IDifferentiable
         if (class_has(CLASS_FILM) && may(MAY_FILM) && film > 0.0)
         {
             bool dielectric = any(reflect_transparent > 0.0) || any(reflect_opaque > 0.0);
-            OpenPBR_ThinFilmResults r = openpbr_thin_film_and_base_reflectance(
-                c, film_exterior, film_ior, film_interior, false, f0, f82, dielectric,
-                metal > 0.0, film_thickness, OpenPBR_BaseRgbWavelengths_nm);
-            float3 dielectric_film = r.reflectance_dielectric;
-            float3 film_reflection = (reflect_transparent + reflect_opaque) * dielectric_film + metal * r.reflectance_metal;
+            FilmReflectance r = film_reflectance(
+                c, film_exterior, film_ior, film_interior, f0, f82, dielectric, metal > 0.0, film_thickness);
+            float3 dielectric_film = r.dielectric;
+            float3 film_reflection = (reflect_transparent + reflect_opaque) * dielectric_film + metal * r.metal;
             reflection = lerp(reflection, film_reflection, film);
             transmission = lerp(transmission, saturate(1.0 - dielectric_film), film);
         }
@@ -1120,7 +1233,8 @@ float3 coat_transmittance(float3 color, float eta, float c)
 {
     float s2 = (1.0 - c * c) / (eta * eta);
     float refracted = sqrt(max(0.0, 1.0 - s2));
-    return pow(sqrt(max(color, 0.0)), float3(1.0 / max(refracted, 1e-6)));
+    // sqrt(color) to the power 1 / refracted, as one power.
+    return pow(max(color, 0.0), float3(0.5 / max(refracted, 1e-6)));
 }
 
 // A specular microfacet toward a direction: GGX's density `d` there, its cosine `c` to the view,
@@ -1211,7 +1325,28 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
     float s2 = (1.0 - c * c) / (eta * eta);
     if (s2 >= 1.0)
         return float3(0.0);
-    return pow(max(tint, 0.0), float3(1.0 / sqrt(1.0 - s2)));
+    return pow(max(tint, 0.0), float3(rsqrt(1.0 - s2)));
+}
+
+// A smooth thin window's reflectance, from `f` the Fresnel reflectance of each of its faces and
+// `c` the tint of one passage between them: the front face's reflection, then the light that
+// enters and bounces between the faces, tinted on every passage (OpenPBR's thin-walled
+// translucent base). With `c` = 1 this is `openpbr_thin_wall_fresnel`. A tint above the
+// spec's range of 1 would make the sum diverge, so it counts as 1. The sum is 0 / 0 for an
+// untinted face that reflects everything, which enters nothing.
+float3 window_reflectance(float3 f, float3 c)
+{
+    c = saturate(c);
+    float3 cf = c * f;
+    return f + (1.0 - f) * (1.0 - f) * c * cf / max(1.0 - cf * cf, 1e-20);
+}
+
+// The transmittance of the window of `window_reflectance`.
+float3 window_transmittance(float3 f, float3 c)
+{
+    c = saturate(c);
+    float3 cf = c * f;
+    return (1.0 - f) * (1.0 - f) * c / max(1.0 - cf * cf, 1e-20);
 }
 
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
@@ -1285,6 +1420,9 @@ public struct StraightSurface
     public float coat_ior;
     public float share;             // (1 - metalness) x transmission weight
     public uint flags;              // BSDF_THIN_WALLED of the surface's
+    public float film;              // the thin film's weight times its presence, 0 without one
+    public float film_ior;
+    public float film_thickness;    // nm
 }
 
 public StraightSurface straight_surface(BsdfParams p, float3 n, float3 wi)
@@ -1300,16 +1438,23 @@ public StraightSurface straight_surface(BsdfParams p, float3 n, float3 wi)
     r.coat_weight = (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     r.coat_ior = p.coat_ior;
     r.flags = p.flags & BSDF_THIN_WALLED;
+    r.film = 0.0;
+    if (may(MAY_FILM) && (p.flags & (BSDF_THIN_FILM | BSDF_COLLAPSED)) == BSDF_THIN_FILM)
+        r.film = p.thin_film_weight * openpbr_thin_film_presence_multiplier(p.thin_film_thickness);
+    r.film_ior = p.thin_film_ior;
+    r.film_thickness = p.thin_film_thickness;
     return r;
 }
 
 // What a surface lets through straight along `wi`, without bending: its transmission share,
 // surface tint and coat, times 1 - Fresnel at its interface against the medium of IOR
-// `exterior_ior` around it. `wi` is the light's direction outside the surface, so Fresnel is
-// the exterior side's from either side and light at any angle gets in. With `window`, for light
-// from every direction outside, `wi` is its direction on the ray's own side: light reaches a
-// point inside only within the critical angle, 0 beyond it, and what reflects there makes up
-// the rest.
+// `exterior_ior` around it. A thin wall's base passes both its faces and the bounces between
+// them, as its `thin_specular` lobe does, while its coat is crossed once. `wi` is the light's direction outside the surface,
+// so Fresnel is the exterior side's from either side and light at any angle gets in. With
+// `window`, for light from every direction outside, `wi` is its direction on the ray's own side:
+// light reaches a point inside only within the critical angle, 0 beyond it, and what reflects
+// there makes up the rest. A thin film changes the interface's reflectance, on both faces of a
+// thin wall, as it does the transmission lobe's.
 public float3 straight_transmission(StraightSurface s, float exterior_ior, bool window = false)
 {
     bool thin = (s.flags & BSDF_THIN_WALLED) != 0;
@@ -1317,7 +1462,19 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
     float mu = max(abs(s.c), MIN_COS);
     float ior = exterior_ior * openpbr_apply_specular_weight_to_ior(s.specular_ior / exterior_ior, s.specular_weight);
     float eta = inside ? exterior_ior / ior : ior / exterior_ior;
-    float3 t = s.share * (1.0 - openpbr_fresnel(eta, mu)) * view_tint(s.color, thin, mu, eta);
+    float f = openpbr_fresnel(eta, mu);
+    float3 tint = view_tint(s.color, thin, mu, eta);
+    float3 t = thin ? window_transmittance(f, tint) : (1.0 - f) * tint;
+    // The crossed surface's material decides this, not the kernel's, so the lobe classes don't
+    // gate it.
+    if (may(MAY_FILM) && s.film > 0.0)
+    {
+        float above = inside ? ior : exterior_ior;
+        float below = inside ? exterior_ior : ior;
+        float3 filmed = film_reflectance(mu, above, s.film_ior, below, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
+        t = lerp(t, thin ? window_transmittance(filmed, tint) : (1.0 - filmed) * tint, s.film);
+    }
+    t *= s.share;
     if (s.coat_weight > 0.0)
     {
         float coat_eta = max(s.coat_ior, MIN_IOR) / exterior_ior;
@@ -1333,28 +1490,26 @@ public float3 bsdf_straight_transmission(BsdfParams p, float3 n, float3 wi, floa
     return straight_transmission(straight_surface(p, n, wi), exterior_ior, window);
 }
 
-// The base specular lobe's roughness once the layers above widen it, and in `coat_roughness`
-// the coat's once the fuzz widens it.
-float widened_roughness(BsdfParams p, float coat_weight, float fuzz_weight, float coat_eta, out float coat_roughness)
+// The base specular lobe's roughness once a coat of weight `coat_weight` above it widens it, by
+// OpenPBR's coat "Roughening", and in `coat_roughness` the coat's once the fuzz widens it.
+float widened_roughness(BsdfParams p, float coat_weight, float fuzz_weight, out float coat_roughness)
 {
     float fuzz_adjust = (p.fuzz_color.x + p.fuzz_color.y + p.fuzz_color.z) / 3.0 * p.fuzz_roughness * 0.005;
     coat_roughness = lerp(p.coat_roughness,
         fourth_root(min(1.0, sq(sq(p.coat_roughness)) + fuzz_adjust * sq(sq(p.fuzz_roughness)))), fuzz_weight);
-    float coat_adjust = 1.0 - (coat_eta >= 1.0 ? 1.0 / coat_eta : coat_eta);
     return lerp(p.specular_roughness,
-        fourth_root(min(1.0, sq(sq(p.specular_roughness)) + coat_adjust * sq(sq(coat_roughness)))), coat_weight);
+        fourth_root(min(1.0, sq(sq(p.specular_roughness)) + 2.0 * sq(sq(coat_roughness)))), coat_weight);
 }
 
-// Whether a thin wall of `p` in a medium of IOR `exterior_ior` is an ideal mirror and window:
-// what `Bsdf.mirror` gives it, so a ray through it keeps its direction exactly.
-public bool bsdf_thin_mirror(BsdfParams p, float exterior_ior)
+// Whether a thin wall of `p` is an ideal mirror and window: what `Bsdf.mirror` gives it, so a ray
+// through it keeps its direction exactly.
+public bool bsdf_thin_mirror(BsdfParams p)
 {
     float coat_weight = (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     float fuzz_weight = (p.flags & BSDF_FUZZ) != 0 ? p.fuzz_weight : 0.0;
     float anisotropy = (p.flags & BSDF_ANISOTROPY) != 0 ? p.specular_anisotropy : 0.0;
-    float coat_eta = coat_weight > 0.0 ? max(p.coat_ior, MIN_IOR) / exterior_ior : 1.0;
     float coat_roughness;
-    float roughness = widened_roughness(p, coat_weight, fuzz_weight, coat_eta, coat_roughness);
+    float roughness = widened_roughness(p, coat_weight, fuzz_weight, coat_roughness);
     float2 alpha = openpbr_compute_anisotropic_alpha(sq(roughness), anisotropy, false, MIN_ALPHA);
     return max(alpha.x, alpha.y) < MIRROR_ALPHA;
 }
@@ -1390,8 +1545,7 @@ public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 wo, float exterior_ior =
 {
     BsdfLayers layers;
     Bsdf s = bsdf_prepare_layers(p, n, wo, exterior_ior, adjoint, layers);
-    BsdfFit fit = { FOLD_COAT, FOLD_COAT_SLOPE, FOLD_FUZZ };
-    s.finish(layers, fit);
+    s.finish(layers, fit_constants());
     return s;
 }
 
@@ -1467,7 +1621,7 @@ BaseRefraction base_refraction(BsdfParams p, bool inside, float exterior_ior, fl
     b.coat_eta = coat_eta;
     b.specular_ior = specular_ior;
     b.coat_ior = coat_ior;
-    b.roughness = widened_roughness(p, coat_weight, fuzz_weight, coat_eta, b.coat_roughness);
+    b.roughness = widened_roughness(p, coat_weight, fuzz_weight, b.coat_roughness);
     b.alpha_iso = sq(b.roughness);
     b.alpha = openpbr_compute_anisotropic_alpha(b.alpha_iso, anisotropy, false, MIN_ALPHA);
     b.mirror = max(b.alpha.x, b.alpha.y) < MIRROR_ALPHA;
@@ -1594,7 +1748,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 specular_tint = p.specular_color;
     s.reflect_transparent = s.inside ? float3(trans + sss) : specular_tint * (thin ? sss : trans + sss);
     s.reflect_opaque = specular_tint * opaque;
-    float3 tinted = trans * view_tint(p.transmission_color, thin, mu, eta_r);
+    float3 passage = view_tint(p.transmission_color, thin, mu, eta_r);
+    float3 tinted = trans * passage;
     bool walk_on = !s.inside && !thin && sss > 0.0;
     s.transmit = thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
     s.walk = float3(walk_on ? sss : 0.0);
@@ -1605,7 +1760,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.film = film_weight > 0.0 && !collapsed ? film_weight * openpbr_thin_film_presence_multiplier(p.thin_film_thickness) : 0.0;
     s.film_thickness = p.thin_film_thickness;
     s.film_exterior = s.inside ? specular_ior : coat_ior;
-    s.film_interior = float3(s.inside ? coat_ior : specular_ior);
+    s.film_interior = s.inside ? coat_ior : specular_ior;
     s.film_ior = p.thin_film_ior;
 
     // Thin walls: a window's reflection and transmission, and subsurface as diffuse.
@@ -1615,8 +1770,19 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 thin_reflect_diffuse = float3(0.0);
     if (thin)
     {
-        s.reflect_const = p.specular_color * trans * openpbr_thin_wall_fresnel(eta_t, mu);
-        s.thin_specular = tinted * (1.0 - openpbr_thin_wall_fresnel(eta_r, mu));
+        float3 window_r = window_reflectance(openpbr_fresnel(eta_t, mu), passage);
+        float3 window_t = window_transmittance(openpbr_fresnel(eta_r, mu), passage);
+        // A film on the sheet changes both faces' reflectance. It neither absorbs nor scatters,
+        // so it reflects the same from either side (Stokes' relations), and the back face's is
+        // the front's. Each face is the base against the exterior, as `eta_r` is.
+        if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0)
+        {
+            float3 filmed = film_reflectance(mu, exterior_ior, s.film_ior, specular_ior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
+            window_r = lerp(window_r, window_reflectance(filmed, passage), s.film);
+            window_t = lerp(window_t, window_transmittance(filmed, passage), s.film);
+        }
+        s.reflect_const = p.specular_color * trans * window_r;
+        s.thin_specular = trans * window_t;
         float forward = (p.subsurface_anisotropy + 1.0) * 0.5;
         float3 albedo = sss * p.subsurface_color;
         s.thin_diffuse = albedo * forward;
@@ -1631,8 +1797,12 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.dms_average_above = 1.0;
     s.dms_average_below = 1.0;
     s.g1v = openpbr_eval_aniso_smith_g1(s.v, s.alpha);
-    s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + sss);
-    s.dms_transmit = tinted + (walk_on ? 0.0 : sss);
+    // A thin wall's subsurface is diffuse under the specular layer, which takes the complement of
+    // its whole albedo (OpenPBR's thin-walled subsurface), so no lobe returns its scattering
+    // between microfacets again.
+    float layered_sss = thin ? 0.0 : sss;
+    s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + layered_sss);
+    s.dms_transmit = tinted + (walk_on ? 0.0 : layered_sss);
     float metal_ec = openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
     if (s.alpha_iso >= MIN_MS_ALPHA)
     {
@@ -1649,17 +1819,61 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         if (s.metal > 0.0)
             s.mms_average = openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_ideal_metal_average_energy_complement(s.alpha_iso));
     }
-    s.mms = metal_average * metal_average * darkened_metal;
+    float metal_multiple = darkened_metal * s.mms_ec;
 
-    // Diffuse under the specular layer. The complement at the view multiplies the diffuse lobes
-    // alone. Their average is read without them too: the infinite ratio times 0 is not 0.
+    // Diffuse under the specular layer, scaled by the layer's albedo complement at the view
+    // alone: OpenPBR's non-reciprocal albedo scaling.
     s.diffuse_roughness = p.diffuse_roughness;
     s.diffuse = p.base_color * opaque + thin_reflect_diffuse;
+    // An index-matched layer reflects nothing, where the tables read a little below 1.
     float diffuse_ec = 1.0;
-    if (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0))
+    if (eta_o != 1.0 && (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0)))
         diffuse_ec = openpbr_look_up_opaque_dielectric_energy_complement(eta_o, s.alpha_iso, mu);
-    s.diffuse_comp = diffuse_ec
-        / openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_opaque_dielectric_average_energy_complement(eta_o, s.alpha_iso));
+    // The table's complement is the plain dielectric's, but a film changes how much the specular
+    // layer reflects, and OpenPBR's white furnace holds with a film: the film only moves energy
+    // between the specular layer and the base. So the diffuse lobes get back what the film takes
+    // from the specular albedo at the view, or give up what it adds, integrated over the visible
+    // normals with the plain dielectric's on the same points so that their errors cancel. Single
+    // scattering's albedo is F G1(l) over the visible normals, as G2 = G1(v) G1(l). The factor
+    // stays beside the albedo rather than in it, as EON is not linear in its albedo.
+    float3 complement = float3(diffuse_ec);
+    if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0
+        && (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0)))
+    {
+        float plain = 0.0;
+        float3 filmed = float3(0.0);
+        // The points start at the azimuth of the view stretched by the roughness. Isotropic visible
+        // normals are symmetric about the plane through it and the normal, so there they cover the
+        // half circle on one side; anisotropic ones are not, and take twice the points over the
+        // whole circle.
+        float2 stretched = s.alpha * v.xy;
+        float start = any(stretched != 0.0) ? atan2(stretched.y, stretched.x) * (0.5 * INV_PI) : 0.0;
+        uint points = s.mirror ? 1 : s.alpha.x == s.alpha.y ? FILM_POINTS : 2 * FILM_POINTS;
+        for (uint i = 0; i < points; i++)
+        {
+            float3 h = float3(0.0, 0.0, 1.0);
+            if (!s.mirror)
+            {
+                // Hammersley points, centered in their strata.
+                float2 u = float2(start + (float(i) + 0.5) / float(2 * FILM_POINTS),
+                    float(reversebits(i)) * 0x1p-32 + 0.5 / float(points));
+                h = openpbr_sample_aniso_ggx_smith_vndf(s.alpha, v, u);
+            }
+            float c = saturate(dot(v, h));
+            float3 l = 2.0 * c * h - v;
+            float w = l.z > 0.0 ? (s.mirror ? 1.0 : openpbr_eval_aniso_smith_g1(l, s.alpha)) : 0.0;
+            if (w > 0.0)
+            {
+                plain += w * openpbr_fresnel(eta_o, c);
+                filmed += w * film_reflectance(
+                    c, s.film_exterior, s.film_ior, s.film_interior, s.f0, s.f82, true, false,
+                    s.film_thickness).dielectric;
+            }
+        }
+        // A share of the light, which the quadrature's error can carry past 0 or 1.
+        complement = saturate(diffuse_ec - s.film * (filmed - plain) / float(points));
+    }
+    s.diffuse_comp = complement;
 
     // Directional albedo estimates without the coat and fuzz: `finish` adds them, folded or
     // not, and turns the estimates into lobe probabilities.
@@ -1682,14 +1896,15 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     layers.e[SPECULAR] = (rc + s.transmit * tc) * e_ss * below;
     layers.e[WALK] = (walk_ss + walk_ms) * below;
     layers.e[DIELECTRIC_MS] = (s.dms_reflect * s.dms_ratio + s.dms_transmit * (1.0 - s.dms_ratio)) * s.dms_ec * below;
-    layers.e[METAL_MS] = s.mms * s.mms_ec * below;
+    layers.e[METAL_MS] = float3(0.0);
+    layers.metal_multiple = metal_multiple * below;
     layers.e[DIFFUSE] = s.diffuse * s.diffuse_comp * below;
     layers.e[THIN_SPECULAR] = s.thin_specular * e_ss * below;
     layers.e[THIN_DIFFUSE] = s.thin_diffuse * s.diffuse_comp * below;
     layers.estimate.diffuse = layers.e[DIFFUSE] + layers.e[THIN_DIFFUSE];
     layers.estimate.specular = float3(0.0);
     layers.specular_single = rc * below;
-    layers.specular_multiple = (s.dms_reflect * s.dms_ratio * s.dms_ec + s.mms * s.mms_ec) * below;
+    layers.specular_multiple = s.dms_reflect * s.dms_ratio * s.dms_ec * below;
     layers.estimate.transmission = (s.transmit * tc * e_ss + s.dms_transmit * (1.0 - s.dms_ratio) * s.dms_ec) * below
         + layers.e[THIN_SPECULAR];
     layers.estimate.subsurface = layers.e[WALK];

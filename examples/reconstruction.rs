@@ -272,9 +272,6 @@ fn run(options: &Options) {
             time.delta * 1000.0,
         );
         overlay.layout(extent, time, &text);
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
         let view = LitView {
             scene,
             history,
@@ -326,8 +323,6 @@ fn run(options: &Options) {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(showcase);
     drop(display);
@@ -533,9 +528,6 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
             Some(s) => (s.render_size(), s.jitter(f.id()), s.mip_bias()),
             None => (extent, [0.0; 2], 0.0),
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
         let view = f
             .raster_view(&ViewDesc {
                 scene,

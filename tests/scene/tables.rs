@@ -6,13 +6,14 @@ use orr_gpu::{GpuPtr, Hazards, MemoryKind, Stages};
 use orr_math::{DQuat, DVec3, Quat, UVec2, Vec2, Vec3, Vec4};
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{
-    AffineRows, CopyVariant, FrameDesc, FrameTime, GroupWriter, InstanceFlags, InstanceGpu,
-    InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId, Pose, Projection,
-    RendererDesc, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TextureFilter,
-    TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
+    AffineRows, CopyVariant, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstanceGpu, InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId,
+    Pose, Projection, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes,
+    SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc,
+    WorldPos,
 };
 use tests::scene::shaders::{placement, reconstruct};
-use tests::scene::{mount_quad, pipeline};
+use tests::scene::{focus, mount_quad, pipeline};
 
 fn frame<'a>(scenes: &'a [SceneId]) -> FrameDesc<'a> {
     FrameDesc {
@@ -25,13 +26,13 @@ fn frame<'a>(scenes: &'a [SceneId]) -> FrameDesc<'a> {
     }
 }
 
-fn transform(i: u32, salt: f32) -> AffineRows {
+fn transform(i: u32, mark: f32) -> AffineRows {
     let f = i as f32;
     AffineRows {
         rows: [
-            [1.0, 0.0, salt, f * 0.5],
+            [1.0, 0.0, mark, f * 0.5],
             [0.0, 1.0, 0.0, -f],
-            [0.0, 0.0, 1.0, salt + f * 0.25],
+            [0.0, 0.0, 1.0, mark + f * 0.25],
         ],
     }
 }
@@ -42,11 +43,39 @@ fn run_frame(
     scene: SceneId,
     write: impl FnOnce(&mut orr_scene::SceneWriter<'_>),
 ) -> SceneRoot {
+    run_frame_with(scenes, scene, None, write, |_| {})
+}
+
+/// [`run_frame`] with the scene's focus set at `at`.
+fn run_frame_at(
+    scenes: &mut Scenes,
+    scene: SceneId,
+    at: DVec3,
+    write: impl FnOnce(&mut orr_scene::SceneWriter<'_>),
+) -> SceneRoot {
+    run_frame_with(scenes, scene, Some(at), write, |_| {})
+}
+
+/// [`run_frame`] with a focus at `at`, if any, and `compute` at the scene compute point.
+fn run_frame_with(
+    scenes: &mut Scenes,
+    scene: SceneId,
+    at: Option<DVec3>,
+    write: impl FnOnce(&mut orr_scene::SceneWriter<'_>),
+    mut compute: impl FnMut(&mut SceneCompute<'_, '_>),
+) -> SceneRoot {
     let list = [scene];
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
+    if let Some(at) = at {
+        f.add_focus(scene, focus(at)).unwrap();
+    }
     write(&mut f.scene(scene).unwrap());
     let mut root = GpuPtr::NULL;
-    f.update_scenes(&mut |c| root = c.root).unwrap();
+    f.update_scenes(&mut |c| {
+        root = c.root;
+        compute(c);
+    })
+    .unwrap();
     wait(f.end(&[]).unwrap());
     read_buffer(root, 1)[0]
 }
@@ -74,6 +103,7 @@ fn instance_and_material_tables_read_back_as_written() {
         .create_transform_group(&TransformGroupDesc {
             count: 1000,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::new(100.0, 0.0, -50.0),
         })
         .unwrap();
@@ -81,6 +111,7 @@ fn instance_and_material_tables_read_back_as_written() {
         .create_transform_group(&TransformGroupDesc {
             count: 64,
             writer: GroupWriter::Gpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -254,6 +285,7 @@ fn transforms_land_in_one_scatter_from_one_or_four_threads() {
                 .create_transform_group(&TransformGroupDesc {
                     count: N,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -313,14 +345,44 @@ fn transforms_land_in_one_scatter_from_one_or_four_threads() {
 }
 
 #[test]
+fn scene_compute_uploads_a_slice_contiguously() {
+    const N: usize = 37;
+    let d = device();
+    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let values: Vec<[f32; 3]> = (0..N).map(|i| [i as f32, -(i as f32), 0.5]).collect();
+    let bytes = size_of_val(values.as_slice()) as u64;
+    let out = d
+        .gpu_malloc::<[f32; 3]>(MemoryKind::Readback, N as u64, "slice")
+        .unwrap();
+    let list = [s];
+    let mut f = scenes.begin_frame(&frame(&list)).unwrap();
+    f.update_scenes(&mut |c| {
+        // A value before it leaves the window off a 16-byte boundary.
+        c.put(&7u32).unwrap();
+        let src = c.put_slice(&values).unwrap();
+        assert_eq!(src.address().0 % 16, 0);
+        c.cmd
+            .barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+        c.cmd.copy(out.gpu().cast(), src.cast(), bytes);
+        c.cmd
+            .barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+    })
+    .unwrap();
+    wait(f.end(&[]).unwrap());
+    assert_eq!(out.as_slice().unwrap(), values.as_slice());
+    assert_clean();
+}
+
+#[test]
 fn previous_transforms_follow_writes() {
     let d = device();
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let mut g = TransformGroupId(0);
-    let write = |w: &mut orr_scene::SceneWriter<'_>, g: TransformGroupId, salt: f32| {
+    let write = |w: &mut orr_scene::SceneWriter<'_>, g: TransformGroupId, mark: f32| {
         for (i, t) in w.transforms(g, 0, 4).unwrap().iter_mut().enumerate() {
-            *t = transform(i as u32, salt);
+            *t = transform(i as u32, mark);
         }
     };
     let read = |root: &SceneRoot, g: TransformGroupId| {
@@ -329,13 +391,14 @@ fn previous_transforms_follow_writes() {
         let prev = read_buffer::<AffineRows>(r.previous.cast(), 4);
         (r.current == r.previous, cur, prev)
     };
-    let expect = |salt: f32| (0..4).map(|i| transform(i, salt)).collect::<Vec<_>>();
+    let expect = |mark: f32| (0..4).map(|i| transform(i, mark)).collect::<Vec<_>>();
 
     let root = run_frame(&mut scenes, s, |w| {
         g = w
             .create_transform_group(&TransformGroupDesc {
                 count: 4,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -376,6 +439,211 @@ fn previous_transforms_follow_writes() {
     moved[3] = transform(3, 3.0);
     assert_eq!(cur, moved);
     assert_eq!(prev, [transform(0, 3.0), moved[1], moved[2], moved[3]]);
+    assert_clean();
+}
+
+/// `t` moved by `d` in its translation.
+fn shifted(t: AffineRows, d: Vec3) -> AffineRows {
+    let mut rows = t.rows;
+    for (r, d) in rows.iter_mut().zip(d.to_array()) {
+        r[3] += d;
+    }
+    AffineRows { rows }
+}
+
+#[test]
+fn a_moved_group_keeps_last_frames_transforms_in_place() {
+    let d = device();
+    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    // Into another cell; every sum below is exact in f32.
+    let (from, to) = (
+        DVec3::new(100.5, 0.0, -50.25),
+        DVec3::new(400.5, 8.0, -1074.25),
+    );
+    let back = (from - to).as_vec3();
+    let read = |root: &SceneRoot, g: TransformGroupId| {
+        let r = read_buffer(root.groups.offset(u64::from(g.0)), 1)[0];
+        (
+            read_buffer::<AffineRows>(r.current.cast(), 4),
+            read_buffer::<AffineRows>(r.previous.cast(), 4),
+        )
+    };
+    let anchor = |root: &SceneRoot, g: TransformGroupId| {
+        let r = read_buffer(root.groups.offset(u64::from(g.0)), 1)[0];
+        WorldPos {
+            cell: r.anchor_cell.into(),
+            offset: r.anchor_offset.into(),
+        }
+    };
+    // Made and moved in one frame, it starts where the move put it.
+    let mut g = TransformGroupId(0);
+    let root = run_frame(&mut scenes, s, |w| {
+        g = w
+            .create_transform_group(&TransformGroupDesc {
+                count: 4,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: DVec3::new(-700.0, 0.0, 0.0),
+            })
+            .unwrap();
+        w.move_transform_group(g, from).unwrap();
+        for (i, t) in w.transforms(g, 0, 3).unwrap().iter_mut().enumerate() {
+            *t = transform(i as u32, 0.5);
+        }
+    });
+    assert_eq!(anchor(&root, g), WorldPos::new(from, 8));
+    // Written in the frame before the move too, so the move leaves its buffers as they were.
+    run_frame(&mut scenes, s, |w| {
+        for (i, t) in w.transforms(g, 0, 3).unwrap().iter_mut().enumerate() {
+            *t = transform(i as u32, 1.0);
+        }
+    });
+    // Entry 0 stays as written and moves with the anchor; entry 1 is written back where it
+    // stood, with motion; entry 2 teleports, written before the move; entry 3 stays hidden.
+    let root = run_frame(&mut scenes, s, |w| {
+        w.transforms_without_motion(g, 2, 1).unwrap()[0] = transform(2, 5.0);
+        w.move_transform_group(g, to).unwrap();
+        w.transforms(g, 1, 1).unwrap()[0] = shifted(transform(1, 1.0), back);
+    });
+    let zero = AffineRows {
+        rows: [[0.0; 4]; 3],
+    };
+    let (cur, prev) = read(&root, g);
+    assert_eq!(
+        cur,
+        [
+            transform(0, 1.0),
+            shifted(transform(1, 1.0), back),
+            transform(2, 5.0),
+            zero
+        ]
+    );
+    assert_eq!(
+        prev,
+        [
+            shifted(transform(0, 1.0), back),
+            shifted(transform(1, 1.0), back),
+            transform(2, 5.0),
+            zero
+        ]
+    );
+    assert_eq!(anchor(&root, g), WorldPos::new(to, 8));
+
+    // The frame after, unwritten, it holds still where the move left it.
+    let root = run_frame(&mut scenes, s, |_| {});
+    let (cur, prev) = read(&root, g);
+    assert_eq!(cur, prev);
+    assert_clean();
+}
+
+#[test]
+fn a_moved_gpu_group_finds_last_frames_transforms_relative_to_its_new_anchor() {
+    let d = device();
+    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let (from, to) = (DVec3::new(-3.0, 1.5, 7.0), DVec3::new(509.0, 1.5, -2041.0));
+    // Runs a frame whose scene compute copies `values`, if any, over the group's current
+    // transforms at `current`, and returns the scene root.
+    let run = |scenes: &mut Scenes,
+               write: &mut dyn FnMut(&mut orr_scene::SceneWriter<'_>),
+               current: Option<(GpuPtr<u8>, &[AffineRows])>| {
+        run_frame_with(scenes, s, None, write, |c| {
+            if let Some((dst, values)) = current {
+                let src = c.put_slice(values).unwrap();
+                c.cmd
+                    .barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+                c.cmd.copy(dst, src.cast(), size_of_val(values) as u64);
+                c.cmd
+                    .barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+            }
+        })
+    };
+    let record = |root: &SceneRoot, g: TransformGroupId| {
+        read_buffer(root.groups.offset(u64::from(g.0)), 1)[0]
+    };
+    let mut g = TransformGroupId(0);
+    run(
+        &mut scenes,
+        &mut |w| {
+            g = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: 3,
+                    writer: GroupWriter::Gpu,
+                    kind: GroupKind::Placements,
+                    anchor: from,
+                })
+                .unwrap();
+        },
+        None,
+    );
+    // Its buffers swap each frame: a frame's previous is the next one's current.
+    let first = run(&mut scenes, &mut |_| {}, None);
+    let next = record(&first, g).previous;
+    let held = [transform(0, 2.0), transform(1, 2.0), transform(2, 2.0)];
+    let after = run(&mut scenes, &mut |_| {}, Some((next, &held)));
+    // The other buffer is the moved frame's current.
+    let moved = record(&after, g).previous;
+    let now = [transform(0, 3.0), transform(1, 3.0), transform(2, 3.0)];
+    let root = run(
+        &mut scenes,
+        &mut |w| w.move_transform_group(g, to).unwrap(),
+        Some((moved, &now)),
+    );
+    let r = read_buffer(root.groups.offset(u64::from(g.0)), 1)[0];
+    assert_eq!((r.current, r.previous), (moved, next));
+    let back = (from - to).as_vec3();
+    assert_eq!(read_buffer::<AffineRows>(r.current.cast(), 3), now);
+    assert_eq!(
+        read_buffer::<AffineRows>(r.previous.cast(), 3),
+        held.map(|t| shifted(t, back))
+    );
+    assert_clean();
+}
+
+#[test]
+fn a_removed_group_gives_its_id_to_the_next_and_one_in_use_stays() {
+    let d = device();
+    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let (_workers, model) = mount_quad(&mut scenes);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let desc = |count| TransformGroupDesc {
+        count,
+        writer: GroupWriter::Cpu,
+        kind: GroupKind::Placements,
+        anchor: DVec3::ZERO,
+    };
+    let (mut g, mut range) = (TransformGroupId(0), InstanceRange { first: 0, count: 0 });
+    run_frame(&mut scenes, s, |w| {
+        g = w.create_transform_group(&desc(4)).unwrap();
+        range = w
+            .add_instances(&InstancesDesc {
+                model,
+                copies: 4,
+                transforms: g,
+                first: 0,
+                pose: None,
+                material_set: None,
+                flags: InstanceFlags::RASTER,
+                rt_range: 0.0,
+                animation_range: 0.0,
+                user_tag: 0,
+            })
+            .unwrap();
+    });
+    let mut taken = TransformGroupId(0);
+    let root = run_frame(&mut scenes, s, |w| {
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            w.remove_transform_group(g);
+        }));
+        assert!(refused.is_err(), "a group its copies read was removed");
+        w.remove(range);
+        w.remove_transform_group(g);
+        taken = w.create_transform_group(&desc(2)).unwrap();
+    });
+    assert_eq!(taken, g);
+    let r = read_buffer(root.groups.offset(u64::from(g.0)), 1)[0];
+    assert_eq!(r.count, 2, "the id holds the new group's record");
     assert_clean();
 }
 
@@ -461,18 +729,15 @@ fn lights_move_with_the_render_origin() {
         assert_eq!(l[2].position, [0.0; 3]);
     };
     // The lights are written against the old origin and the focus moves in the same frame.
-    let root = run_frame(&mut scenes, s, |w| {
+    let root = run_frame_at(&mut scenes, s, far + DVec3::new(10.0, 0.0, 0.0), |w| {
         for l in [&light, &rect, &sun] {
             w.add_light(l).unwrap();
         }
-        w.set_focus(far + DVec3::new(10.0, 0.0, 0.0));
     });
     assert_eq!(origin_of(&root), DVec3::new(19_968.0, 0.0, -9_216.0));
     check(&root);
     // A focus 2 km away moves the origin and the lights without rewriting them.
-    let root = run_frame(&mut scenes, s, |w| {
-        w.set_focus(far + DVec3::new(2000.0, 0.0, 0.0));
-    });
+    let root = run_frame_at(&mut scenes, s, far + DVec3::new(2000.0, 0.0, 0.0), |_| {});
     assert_eq!(origin_of(&root).x, 22_016.0);
     check(&root);
     assert_clean();
@@ -491,7 +756,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
     let jitter = Vec2::new(0.3, -0.4);
     let list = [s];
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
-    f.scene(s).unwrap().set_focus(camera);
+    f.add_focus(s, focus(camera)).unwrap();
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f
         .raster_view(&ViewDesc {
@@ -664,6 +929,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
             .create_transform_group(&TransformGroupDesc {
                 count: N,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor,
             })
             .unwrap();
@@ -683,7 +949,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
             user_tag: 0,
         })
         .unwrap();
-        w.set_focus(camera);
+        f.add_focus(s, focus(camera)).unwrap();
     }
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f

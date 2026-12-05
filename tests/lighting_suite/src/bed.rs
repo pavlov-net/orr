@@ -31,13 +31,13 @@ use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
 use orr_scene::{
-    AffineRows, ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime, GroupWriter,
-    HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu,
-    MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc,
-    ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc,
-    SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu,
-    TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
-    ViewHistoryId, VolumeRef, material_flags,
+    AffineRows, BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc,
+    FrameTime, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc,
+    Lens, LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId,
+    Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
+    SkinnedDesc, SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency,
+    ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 
@@ -212,7 +212,8 @@ pub struct Particle {
 }
 
 /// What the bed's particles are made of: albedo (linear Rec.2020), emission (nits), opacity
-/// and the Henyey-Greenstein parameter of their response to directional light.
+/// and the Henyey-Greenstein parameter of their response to directional light, which their
+/// material holds as its subsurface scatter anisotropy.
 #[derive(Clone, Copy, Debug)]
 pub struct ParticleLook {
     pub albedo: [f32; 3],
@@ -229,6 +230,7 @@ fn particle_material(look: &ParticleLook) -> MaterialGpu {
     m.geometry_opacity = look.opacity;
     m.emission_color = look.emission;
     m.emission_luminance = 1.0;
+    m.subsurface_scatter_anisotropy = look.anisotropy;
     m.flags = material_flags::DOUBLE_SIDED;
     if look.emission.iter().any(|&e| e > 0.0) {
         m.flags |= material_flags::EMISSIVE;
@@ -236,14 +238,30 @@ fn particle_material(look: &ParticleLook) -> MaterialGpu {
     m
 }
 
-/// The bed's particle entry: its particles, the producer kernel that emits them each frame
-/// and the stock draw at the transparency point.
+/// `m` with its base color and emission tinted by the vertex color stream's first three
+/// channels and its opacity faded by its fourth.
+fn streamed(mut m: MaterialGpu) -> MaterialGpu {
+    let slots = [slot::BASE_COLOR, slot::EMISSION, slot::OPACITY];
+    let mut reads = Material::default();
+    for (s, first) in slots.into_iter().zip([1, 1, 4]) {
+        reads.textures[s].vertex = first;
+    }
+    let reads = MaterialGpu::new(&reads, &[BoundTexture::NONE; slot::COUNT]);
+    for s in slots {
+        m.samplers[s].modes = reads.samplers[s].modes;
+    }
+    m.flags |= material_flags::VERTEX;
+    m
+}
+
+/// The bed's particle entry: its particles, their vertex color where the entry has the stream,
+/// the producer kernel that emits them each frame and the stock draw at the transparency point.
 struct Particles {
     list: Allocation<[f32; 4]>,
     count: u32,
+    color: Option<[f32; 4]>,
     emit: ComputePipeline,
     draw: ParticleDraw,
-    anisotropy: f32,
 }
 
 /// A row of upright strands, the bed's producer entry in place of particles: strand i stands
@@ -2526,6 +2544,7 @@ impl Bed {
             .create_transform_group(&TransformGroupDesc {
                 count: spec.copies.len() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2550,6 +2569,7 @@ impl Bed {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2567,8 +2587,14 @@ impl Bed {
             w.add_decal(decal).unwrap();
         }
         if let Some((at, pixels_per_radian)) = spec.focus {
-            w.set_focus(at.as_dvec3());
-            f.request_detail(scene, pixels_per_radian).unwrap();
+            f.add_focus(
+                scene,
+                FocusPoint {
+                    position: at.as_dvec3(),
+                    pixels_per_radian,
+                },
+            )
+            .unwrap();
         }
         drop(w);
         let point = f.end(&[]).unwrap();
@@ -2645,11 +2671,12 @@ impl Bed {
             .unwrap();
         {
             let mut w = f.scene(self.scene).unwrap();
-            let group = |w: &mut SceneWriter<'_>, transforms: &[Affine3]| {
+            let group = |w: &mut SceneWriter<'_>, transforms: &[Affine3], kind| {
                 let g = w
                     .create_transform_group(&TransformGroupDesc {
                         count: transforms.len() as u32,
                         writer: GroupWriter::Cpu,
+                        kind,
                         anchor: DVec3::ZERO,
                     })
                     .unwrap();
@@ -2659,8 +2686,8 @@ impl Bed {
                 }
                 g
             };
-            let transforms = group(&mut w, &[place]);
-            let palette = group(&mut w, palette);
+            let transforms = group(&mut w, &[place], GroupKind::Placements);
+            let palette = group(&mut w, palette, GroupKind::Poses);
             w.add_skinned(&SkinnedDesc {
                 model,
                 copies: 1,
@@ -2730,18 +2757,39 @@ impl Bed {
     /// the frame's kernel, lit by the lighting view's particle lighting of that frame, where it
     /// wrote one.
     pub fn set_particles(&mut self, particles: &[Particle], look: ParticleLook, opacity: Opacity) {
+        self.set_looked_quads(particles, look, opacity, None);
+    }
+
+    /// As [`Self::set_particles`], but each particle's vertices hold the vertex color `color`,
+    /// which tints the material's albedo and emission by its first three channels in linear
+    /// Rec.709 and fades its opacity by the fourth.
+    pub fn set_faded_particles(
+        &mut self,
+        particles: &[Particle],
+        look: ParticleLook,
+        opacity: Opacity,
+        color: [f32; 4],
+    ) {
+        self.set_looked_quads(particles, look, opacity, Some(color));
+    }
+
+    /// Quads of `look`, a presence layer for particles and smoke, and of vertex color `color`
+    /// where they have the stream.
+    fn set_looked_quads(
+        &mut self,
+        particles: &[Particle],
+        look: ParticleLook,
+        opacity: Opacity,
+        color: Option<[f32; 4]>,
+    ) {
         let mut m = particle_material(&look);
+        if color.is_some() {
+            m = streamed(m);
+        }
         if matches!(opacity, Opacity::Particle | Opacity::Smoke) {
             m.flags |= material_flags::PRESENCE;
         }
-        self.set_quads(
-            particles,
-            m,
-            None,
-            Affine3::IDENTITY,
-            look.anisotropy,
-            opacity,
-        );
+        self.set_quads(particles, m, None, Affine3::IDENTITY, color, opacity);
     }
 
     /// As [`Self::set_particles`], but opaque squares showing `front` on their front and `back`
@@ -2759,7 +2807,7 @@ impl Bed {
             front,
             Some(back),
             transform,
-            0.0,
+            None,
             Opacity::Opaque,
         );
     }
@@ -2776,7 +2824,7 @@ impl Bed {
         m.metalness = 1.0;
         m.geometry_opacity = 1.0;
         m.flags = material_flags::DOUBLE_SIDED | material_flags::CASTER;
-        self.set_quads(particles, m, None, transform, 0.0, Opacity::Opaque);
+        self.set_quads(particles, m, None, transform, None, Opacity::Opaque);
     }
 
     /// Clears the bed's particle entry from the next frame on.
@@ -2850,6 +2898,7 @@ impl Bed {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2888,7 +2937,7 @@ impl Bed {
         mut m: MaterialGpu,
         back: Option<MaterialGpu>,
         transform: Affine3,
-        anisotropy: f32,
+        color: Option<[f32; 4]>,
         opacity: Opacity,
     ) {
         self.frame += 1;
@@ -2924,6 +2973,7 @@ impl Bed {
                     materials: &[material],
                     transform: (self.particle_group, 0),
                     opacity,
+                    vertex_colors: color.is_some(),
                     ..ProducerDesc::default()
                 }),
             )
@@ -2942,9 +2992,9 @@ impl Bed {
         self.particles = Some(Particles {
             list,
             count,
+            color,
             emit: pipeline(&particle_quads::MODULE, "main"),
             draw: ParticleDraw::new(device(), self.kernels).unwrap(),
-            anisotropy,
         });
     }
 
@@ -3339,6 +3389,7 @@ impl Bed {
                         scene: c.root,
                         particles: p.list.gpu(),
                         eye,
+                        color: p.color.unwrap_or([1.0; 4]),
                         producer: c.producer_entry(PARTICLES).unwrap(),
                         count: p.count,
                         _pad: 0,
@@ -3397,7 +3448,7 @@ impl Bed {
             let radiance = self.target.radiance_storage();
             let (_, overlay) = f
                 .transparency(&view, radiance, &mut |pass| {
-                    p.draw.record(pass, lighting, p.anisotropy).unwrap();
+                    p.draw.record(pass, lighting).unwrap();
                 })
                 .unwrap();
             self.last_overlay = Some(overlay);

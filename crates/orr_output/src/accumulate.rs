@@ -21,7 +21,7 @@ pub enum AccumulatedImage {
 /// exposure settles, and starts over when the extent changes. Frames in which the hook does not
 /// run, as while the path kernels compile, do not count. A capture copies the sum into readback
 /// memory in its frame, so frames stay in flight; [`Accumulator::take`] reads it once the frame
-/// completes.
+/// completes. [`Accumulator::reserve`] allocates that memory ahead, for frames that are timed.
 pub struct Accumulator {
     gpu: &'static Device,
     pipeline: ComputePipeline,
@@ -32,6 +32,8 @@ pub struct Accumulator {
     frames: u32,
     skip: u32,
     captures: Vec<Capture>,
+    /// Readback memory [`Accumulator::reserve`] allocated, for the sum's extent.
+    spare: Vec<Allocation<[f32; 4]>>,
 }
 
 struct Capture {
@@ -76,7 +78,38 @@ impl Accumulator {
             frames: 0,
             skip,
             captures: Vec::new(),
+            spare: Vec::new(),
         })
+    }
+
+    /// Allocates the sum for `extent` and readback memory for `captures` captures at it, so
+    /// that the frames that sum or capture allocate nothing. Allocating readback memory can
+    /// take a host-visible block from the driver.
+    pub fn reserve(&mut self, extent: [u32; 2], captures: u32) -> Result<()> {
+        self.fit(extent)?;
+        let texels = u64::from(extent[0]) * u64::from(extent[1]);
+        for _ in 0..captures {
+            self.spare.push(self.gpu.gpu_malloc(
+                MemoryKind::Readback,
+                texels,
+                "radiance sum capture",
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Holds a sum for `extent`, a new one, which starts over, if it had none or another's.
+    fn fit(&mut self, extent: [u32; 2]) -> Result<()> {
+        if self.sum.as_ref().is_none_or(|(_, e)| *e != extent) {
+            let texels = u64::from(extent[0]) * u64::from(extent[1]);
+            let buffer = self
+                .gpu
+                .gpu_malloc(MemoryKind::DeviceLocal, texels, "radiance sum")?;
+            self.sum = Some((buffer, extent));
+            self.frames = 0;
+            self.spare.clear();
+        }
+        Ok(())
     }
 
     /// Frames in the sum.
@@ -99,15 +132,10 @@ impl Accumulator {
         extent: [u32; 2],
         capture: bool,
     ) -> Result<impl FnMut(&mut HookPass<'_, '_>) + use<'_>> {
-        let texels = u64::from(extent[0]) * u64::from(extent[1]);
-        if self.sum.as_ref().is_none_or(|(_, e)| *e != extent) {
-            let buffer = self
-                .gpu
-                .gpu_malloc(MemoryKind::DeviceLocal, texels, "radiance sum")?;
-            self.sum = Some((buffer, extent));
-            self.frames = 0;
-        }
-        let mut readback = if capture && self.skip == 0 {
+        self.fit(extent)?;
+        // Reserved memory leaves the spares only in a hook that runs.
+        let mut readback = if capture && self.skip == 0 && self.spare.is_empty() {
+            let texels = u64::from(extent[0]) * u64::from(extent[1]);
             Some(
                 self.gpu
                     .gpu_malloc(MemoryKind::Readback, texels, "radiance sum capture")?,
@@ -116,12 +144,17 @@ impl Accumulator {
             None
         };
         let slot = frame % self.slots;
+        let mut pending = capture;
         Ok(move |pass: &mut HookPass<'_, '_>| {
             assert_eq!(pass.extent, extent, "the hook's extent");
             if self.skip > 0 {
                 self.skip -= 1;
                 return;
             }
+            if pending && readback.is_none() {
+                readback = self.spare.pop();
+            }
+            pending = false;
             let sum = self.sum.as_ref().expect("radiance sum").0.gpu();
             self.roots.as_mut_slice().expect("accumulate roots")[slot as usize] =
                 accumulate::Root {

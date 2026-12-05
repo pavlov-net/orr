@@ -55,21 +55,22 @@ impl Default for SceneLightingSettings {
 
 /// The scene's world-space radiance cache: a hash grid of 2^`capacity_log2` cells of 32 B
 /// on voxels whose edge doubles with each level, from 2^`base_cell_log2` m within
-/// `lod_scale` m of the scene focus. A scene holds it from its first scene pass on.
+/// `lod_scale` m of the nearest focus of the scene's set. A scene holds it from its first scene
+/// pass on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WorldCacheSettings {
     /// 3 to [`crate::MAX_CAPACITY_LOG2`].
     pub capacity_log2: u32,
     /// Base voxel size as a power of two, meters.
     pub base_cell_log2: i32,
-    /// The level of a point is log2 of its distance to the focus over this, in m.
+    /// The level of a point is log2 of its distance to the nearest focus over this, in m.
     pub lod_scale: f32,
     /// Frames without an update before a cell is evicted, at most 255.
     pub cell_lifetime: u32,
     /// Samples of history a cell keeps; cells whose luminance is changing keep 8.
     pub max_temporal_samples: f32,
-    /// Pixels per side covered by one update path in the scene's first view of a frame;
-    /// later views of the scene cover twice as many per side.
+    /// Pixels per side covered by one update path in the scene's first view of a frame, a power
+    /// of two no larger than 32768; later views of the scene cover twice as many per side.
     pub update_block: u32,
 }
 
@@ -92,7 +93,8 @@ pub struct ScenePass {
     pub frame: u64,
     /// The scene's root after this frame's `update_scenes`.
     pub scene: GpuPtr<SceneRoot>,
-    /// The scene focus in render space.
+    /// The scene's first focus in render space, which the environment is baked at; before the
+    /// scene has a focus, the view's eye.
     pub focus: [f32; 3],
     /// What `scene` says the scene's light tables hold: `RasterView::light_tables` or
     /// `SceneCompute::light_tables` of the frame.
@@ -364,7 +366,7 @@ impl SceneLighting {
     /// list: bakes the environment and builds its pyramid, derives every directional light's
     /// state, builds the light selection from emitted power and the light feedback of the
     /// views of earlier frames, builds the emissive cluster CDFs, presamples the light tiles,
-    /// writes `SkyStats`, resolves the world cache at the focus, and writes the statistics
+    /// writes `SkyStats`, resolves the world cache at the first focus, and writes the statistics
     /// [`Self::stats`] reads. Its outputs are visible to every later stage of the list. A pass
     /// whose light tables have grown since the last makes what the scene holds per light, per
     /// emissive list entry and per producer cluster anew, and takes the light feedback so far

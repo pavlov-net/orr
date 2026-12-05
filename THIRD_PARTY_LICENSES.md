@@ -9,12 +9,13 @@ CIE 2019, CIE standard illuminant D65, International Commission on Illumination 
 Vienna, Austria. DOI: [10.25039/CIE.DS.hjfjmt59](https://doi.org/10.25039/CIE.DS.hjfjmt59).
 Licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
-`crates/orr_output/build/d65.in` is adapted from this data and is offered under the same
-license: sampled every 5 nm from 360 to 830 nm.
+`crates/orr_color/src/d65.in` is adapted from this data and is offered under the same license:
+sampled every 5 nm from 360 to 830 nm.
 
-`crates/orr_output/build/spectral_weights.rs` computes spectral weights from that file and
-the CIE 1931 color matching functions, and `crates/orr_output/src/glare_tables.rs` and the
-glare FFT table generated at build time are computed from those weights.
+`orr_color::d65_rec2020_density` computes spectral weights from that file and the CIE 1931 color
+matching functions. orr_lighting's spectral table, which its build script writes, is those
+weights, and `crates/orr_output/build/spectral_weights.rs` normalizes them; the glare FFT table
+generated at build time and `crates/orr_output/src/glare_tables.rs` are computed from orr_output's.
 
 ## NormalTangentMirrorTest
 
@@ -105,8 +106,8 @@ leaves that API out.
 
 `crates/orr_output/src/gt7.slang` and `crates/orr_output/src/gt7.rs` port Polyphony Digital's GT7
 tone mapping sample, `gt7_tone_mapping.cpp` from the supplemental material of
-<https://blog.selfshadow.com/publications/s2025-shading-course/>, which `tools/fetch-slang.sh`
-pins.
+<https://blog.selfshadow.com/publications/s2025-shading-course/>. The tests check them against the
+sample, committed unchanged as `tests/output/math/cpp/gt7_tone_mapping.cpp`.
 
 > MIT License
 >

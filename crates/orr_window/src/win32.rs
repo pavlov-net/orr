@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -61,7 +60,7 @@ struct Reader {
 
 impl Reader {
     fn update(&self, info: &DisplayInformation) {
-        match read(info, HWND(self.hwnd as *mut c_void)) {
+        match read(info, self.hwnd as HWND) {
             Ok(read) => {
                 self.failing.store(false, Ordering::Relaxed);
                 self.feed.set(steady(self.feed.latest().1, read));
@@ -120,7 +119,7 @@ impl Watch {
         let RawWindowHandle::Win32(handle) = window else {
             return Err(Error::UnsupportedWindow);
         };
-        let hwnd = HWND(handle.hwnd.get() as *mut c_void);
+        let hwnd = handle.hwnd.get() as HWND;
         // SAFETY: plain queries; a stale window reads as another thread's.
         if unsafe { GetWindowThreadProcessId(hwnd, None) != GetCurrentThreadId() } {
             return Err(Error::NotWindowThread);
@@ -140,7 +139,7 @@ impl Watch {
         let info = display_information(hwnd)?;
         let feed = DisplayFeed::hdr_off();
         let reader = Reader {
-            hwnd: hwnd.0 as isize,
+            hwnd: hwnd as isize,
             feed: feed.clone(),
             failing: Arc::default(),
         };
@@ -180,7 +179,7 @@ impl Watch {
         }
         Ok((
             Self {
-                hwnd: hwnd.0 as isize,
+                hwnd: hwnd as isize,
                 id,
                 stop,
             },
@@ -194,21 +193,14 @@ impl Drop for Watch {
         // This runs at once on the window's thread and does not wait on another: the window's
         // thread may be waiting for this one. A destroyed window has freed the subclass already.
         // SAFETY: a plain message call; `subclass_proc` checks the id before acting on it.
-        let _ = unsafe {
-            SendNotifyMessageW(
-                HWND(self.hwnd as *mut c_void),
-                self.stop,
-                WPARAM(self.id),
-                LPARAM(0),
-            )
-        };
+        let _ = unsafe { SendNotifyMessageW(self.hwnd as HWND, self.stop, self.id, 0) };
     }
 }
 
 impl Drop for Subclass {
     fn drop(&mut self) {
         let id = std::ptr::from_ref(self) as usize;
-        let hwnd = HWND(self.reader.hwnd as *mut c_void);
+        let hwnd = self.reader.hwnd as HWND;
         // SAFETY: on the window's thread, removing the timer and subclass `DisplayWatch::new`
         // installed.
         unsafe {
@@ -247,10 +239,10 @@ unsafe extern "system" fn subclass_proc(
 ) -> LRESULT {
     // SAFETY: `data` is the `Subclass` box, alive until the subclass is removed.
     let subclass = unsafe { &*(data as *const Subclass) };
-    if msg == subclass.stop && wparam.0 == id {
+    if msg == subclass.stop && wparam == id {
         // SAFETY: the box is not used after this, and its drop removes the subclass.
         drop(unsafe { Box::from_raw(data as *mut Subclass) });
-        return LRESULT(0);
+        return 0;
     }
     if msg == WM_NCDESTROY as u32 {
         // SAFETY: as above, and the rest of the window's handlers still run.
@@ -264,9 +256,9 @@ unsafe extern "system" fn subclass_proc(
     }
     match msg as i32 {
         WM_DISPLAYCHANGE | WM_SETFOCUS => subclass.reader.update(&subclass.info),
-        WM_TIMER if wparam.0 == id => {
+        WM_TIMER if wparam == id => {
             subclass.reader.update(&subclass.info);
-            return LRESULT(0);
+            return 0;
         }
         WM_WINDOWPOSCHANGED => {
             // SAFETY: `hwnd` is the live subclassed window.
@@ -326,7 +318,7 @@ pub fn hardware_scheduling(adapter_luid: [u8; 8]) -> Option<bool> {
     };
     // SAFETY: every bit pattern is a valid u32.
     let flags = unsafe { caps.Anonymous.Anonymous };
-    read.then(|| flags.HwSchEnabled())
+    read.then(|| flags.HwSchEnabled() != 0)
 }
 
 /// Reads the window's monitor.
@@ -387,7 +379,7 @@ impl AdvancedColor {
 /// The refresh rate of the display path whose source is the window's monitor.
 fn refresh_hz(hwnd: HWND) -> Option<f32> {
     let mut monitor_info = MONITORINFOEXW::default();
-    monitor_info.Base.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    monitor_info.base.cbSize = size_of::<MONITORINFOEXW>() as u32;
     // SAFETY: `hwnd` is a live window; `monitor_info` is a MONITORINFOEXW with its size set.
     let found = unsafe {
         let monitor = MonitorFromWindow(hwnd, NEAREST);

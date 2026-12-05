@@ -257,9 +257,28 @@ float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
         return float3(0.0);
-    if (may2(MAY2_MANIFOLDS) && (flags & HOT_ANY_SIDE) != 0)
+    if (any_side_may() && (flags & HOT_ANY_SIDE) != 0)
         return float3(0.0);
     return oct_decode_snorm16(w1.y);
+}
+
+// Whether a vertex may draw its directional lights with no normal (HOT_ANY_SIDE): inside an
+// interior (`any_side_nee`) or on a thin wall that passes light through (`two_sided_nee`).
+bool any_side_may()
+{
+    return may2(MAY2_MANIFOLDS) || may(MAY_SUBSURFACE);
+}
+
+// Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
+// normal because its BSDF may pass light diffusely through a thin wall: a light behind the wall
+// lights it as one in front does. With its normal, a light behind would get no weight
+// (`directional_weight`) and reach the vertex only where a BSDF ray meets the light's disc. Inside
+// an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
+bool two_sided_nee(GSurface g, bool inside)
+{
+    BsdfParams p = g.bsdf;
+    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
+        && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
 }
 
 // Whether a view's vertex where a photon deposits, of a stage that runs a `LAYER` or not and
@@ -1131,7 +1150,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     {
         photon_chains = load_coherent(at + 2).w;
         if (photon_chains > 0 && any(photon_albedo(b) > 0.0))
-            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), rng);
+            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), two_sided_nee(g, inside), rng);
     }
     // What the vertex hands the gather of the caustic photons' grid. A view of the direct light
     // alone gathers nothing, but where the vertex's job walks its gather still draws the point the
@@ -1155,7 +1174,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
 
     // One light, resampled from the vertex's candidates, as a pending shadow job. A chain vertex
     // on a solid's back sees lights from inside it, which BSDF rays carry.
-    bool any_side = any_side_nee(r, inside, LAYER);
+    bool bending = any_side_nee(r, inside, LAYER);
+    bool any_side = bending || two_sided_nee(g, inside);
     float3 nee_normal = any_side ? float3(0.0) : g.normal;
     float run = chains && on.behind_solid(r) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
@@ -1215,7 +1235,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A surface takes light only from a side its shading and geometric normals agree on, where
     // its BSDF rays leave too; a directional light its walk bends, from the side the bent direction
     // reaches it on (`bent_add`).
-    bool bends = any_side && k.kind == LIGHT_SAMPLE_DIRECTIONAL && walks_kind(k.kind);
+    bool bends = bending && k.kind == LIGHT_SAMPLE_DIRECTIONAL && walks_kind(k.kind);
     bool straight = sides_agree(g.normal, g.geometric_normal, k.dir);
     // A surface a walk crosses that a ray reached which goes on tracked past it leaves its jobs
     // toward lights past it to that ray's track (`face_tracks`).
@@ -1284,7 +1304,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // ray misses, within the reach of the cell it reads.
         float pad = 0.0;
         if (may2(MAY2_MANIFOLDS) && walks && !through && (gathers || places))
-            pad = cell_reach(r.caustics, g.position);
+            pad = cell_reach(r.caustics, r.scene, g.position);
         if (may2(MAY2_MANIFOLDS) && walks && (seeds || any((bends || through ? walk_light_weight : e) > 0.0) && (through || glass_along(r, origin, k.dir, pad))))
         {
             walk_light = through ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;
@@ -1411,7 +1431,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // through it.
         if (LAYER && may2(MAY2_THIN_DIELECTRICS) && delta && (s.lobe & LOBE_TRANSMISSION) != 0 && thin_walled(g))
         {
-            uint kept = HOT_DIFFUSE | HOT_MEDIUM | HOT_COUNTED;
+            uint kept = HOT_DIFFUSE | HOT_MEDIUM | HOT_COUNTED | HOT_ANY_SIDE;
             flags = (flags & ~kept) | (w0.w & kept) | HOT_WINDOW;
             left_normal = w1.y;
             ray_run = halves(w1.w).y;
@@ -1434,13 +1454,19 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             offset = pack_signed9e5(origin - g.position);
         }
-        // A ray the surface leaves untracked, whose jobs past it the ray that reached it checks,
-        // may start a track at a surface it crosses next, whose checks ask of this vertex: it
-        // leaves its origin for that track to know it by, with its normal on its view's side.
-        if (may2(MAY2_MANIFOLDS) && face_checks && !photon && !tracked && !delta)
+        // A ray a surface a walk crosses leaves untracked may start a track at a surface it crosses
+        // next, whose checks ask of this vertex: it leaves its origin for that track to know it by,
+        // with its geometric normal as its estimate asks it, the side the ray leaves on and
+        // whether the ray that reached it checks its jobs past it (TRACK_FACE_*). The vertex's
+        // estimate takes the chains that leave it on its light's side, through the surface for a
+        // light past it, and one whose jobs past it the ray that reached it checks leaves the ray
+        // untracked only on its view's side.
+        if (LAYER && path_manifolds(r) && !mode_counts(r).one_technique && on.on_face() && !photon && !tracked && !delta)
         {
-            float3 n = x.surface.geometric_normal;
-            store_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 2, uint4(asuint(origin), oct_encode_snorm16(on.front() ? n : -n)));
+            float3 n = g.geometric_normal;
+            uint face = (oct_encode_snorm16(n) & ~(TRACK_FACE_FRONT | TRACK_FACE_CHECKS)) | TRACK_FACE_SET;
+            face |= (dot(s.wi, n) > 0.0 ? TRACK_FACE_FRONT : 0u) | (face_checks ? TRACK_FACE_CHECKS : 0u);
+            store_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 2, uint4(asuint(origin), face));
         }
         store_coherent(at, uint4(asuint(origin), hot_flags(flags, rng.dimension)));
         store_coherent(at + 1, uint4(oct_encode_snorm16(s.wi), left_normal, as_halves(throughput.xy), as_halves(float2(throughput.z, ray_run))));
@@ -1470,7 +1496,7 @@ PathSpectral start_spectral(PathRoot r, uint slot, uint4* at, uint2 pixel)
         return p;
     p.on = true;
     p.sample = wavelength_sample(r, pixel);
-    p.value = float4(1.0);
+    p.value = float3x4(float4(1.0), float4(1.0), float4(1.0));
     p.density = float4(1.0);
     p.update();
     float4 w3 = asfloat(load_coherent(at + 3));
@@ -1558,20 +1584,20 @@ public void path_disperse(PathRoot r, uint slot, DisperseCall c)
             float3 unused;
             fk = bk.eval_and_pdf(c.wi, pk, unused);
         }
-        float3 basis = spectrum_basis(nm);
-        float own = dot(fk, basis);
-        float theirs = dot(c.hero_f, basis);
-        p.value[k] *= theirs > 0.0 ? own / theirs : 0.0;
+        float3 value = float3(p.value[0][k], p.value[1][k], p.value[2][k]) * select(c.hero_f > 0.0, fk / c.hero_f, float3(0.0));
         p.density[k] *= c.hero_pdf > 0.0 ? pk / c.hero_pdf : 0.0;
-        if (!(p.value[k] > 0.0) || !(p.density[k] > 0.0) || !isfinite(p.value[k] * p.density[k]))
+        if (!any(value > 0.0) || !(p.density[k] > 0.0) || !all(isfinite(value * p.density[k])))
         {
-            p.value[k] = 0.0;
+            value = float3(0.0);
             p.density[k] = 0.0;
         }
+        p.value[0][k] = value.x;
+        p.value[1][k] = value.y;
+        p.value[2][k] = value.z;
     }
     uint4* at = path_hot(r, slot);
     float4 w3 = asfloat(load_coherent(at + 3));
-    p.committed += mul(p.transfer, w3.xyz);
+    p.committed += p.transfer * w3.xyz;
     store_coherent(at + 3, asuint(float4(0.0, 0.0, 0.0, w3.w)));
     p.update();
     store_spectral(words, p);
@@ -1768,8 +1794,10 @@ void add_radiance(uint4* at, float3 e)
 // geometric normal on the side it arrives from, the direction toward where it came from and the
 // sampler dimension the deposit draws from, four of `rng`'s. Where it crossed the surfaces of solid
 // glass from its directional light, its manifold words take where the walk that asks whether an
-// estimate takes that light leaves the vertex (`start_photon_check`).
-uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throughput, bool any_side, inout Sampler rng)
+// estimate takes that light leaves the vertex (`start_photon_check`). The view's estimate there
+// draws its directional lights with no normal where it `bending` (`any_side_nee`) or `two_sided`
+// (`two_sided_nee`), and only the first bends them.
+uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throughput, bool bending, bool two_sided, inout Sampler rng)
 {
     GSurface g = x.surface;
     float3 n = dot(g.geometric_normal, x.view) < 0.0 ? -g.geometric_normal : g.geometric_normal;
@@ -1789,7 +1817,7 @@ uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throug
         uint crossed = last.w == TRACK_PHOTON ? track_crossed(load_coherent(track + 1)) : 0;
         // An estimate there takes no light from a side its shading and geometric normals disagree
         // on, nor any where it runs no next-event estimation.
-        float run = nee_probability(r.set, g, any_side ? float3(0.0) : g.normal);
+        float run = nee_probability(r.set, g, bending || two_sided ? float3(0.0) : g.normal);
         if (!sides_agree(g.normal, g.geometric_normal, x.view) || !(run > 0.0))
             crossed = 0;
         if (crossed > 0)
@@ -1800,11 +1828,11 @@ uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throug
             float3 toward = point ? normalize(asfloat(light.xyz) - g.position) : asfloat(light.xyz);
             store_coherent(words + WALK_START, uint4(asuint(vertex_origin(x, toward)), WALK_PROBE | (point ? WALK_POINT_TARGET : 0)));
             store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(g.position), MANIFOLD_LIST_COLD | (light.w << MANIFOLD_LIGHT_SHIFT)));
-            // An estimate that draws its directional lights with no normal bends them across planes
-            // facing the normal on the side the path reached it from, which a photon that lights it
-            // arrives on.
-            float3 n = any_side && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
-            store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(any_side ? WALK_MIRRORS : 1.0)));
+            // An estimate that bends its directional lights bends them across planes facing the
+            // normal on the side the path reached it from, which a photon that lights it arrives
+            // on; any other, on the light's side.
+            float3 n = bending && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
+            store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(bending ? WALK_MIRRORS : 1.0)));
             store_coherent(words + MANIFOLD_START_NEE, uint4(asuint(run), 0, 0, 0));
         }
         store_coherent(words + MANIFOLD_THROUGH_WORD, uint4(asuint(x.view), crossed));
@@ -1851,14 +1879,11 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     uint4* record = path_record(r, slot);
     uint4 photon = load_coherent(record);
     float3 flux = asfloat(photon.xyz) * float3(halves(b.x), halves(b.y).x);
-    // A photon that split by wavelength deposits through its transfer.
+    // A photon that split by wavelength deposits through its transfer, which can leave every
+    // channel negative (a red light at a cyan wavelength); the grid and map sum signed flux.
     if (path_disperses(r))
-    {
-        uint4* words = path_spectral(r, slot);
-        if (spectral_on(words))
-            flux = mul(load_spectral(words).transfer, flux);
-    }
-    if (!any(flux > 0.0) || !all(isfinite(flux)))
+        flux *= load_transfer(path_spectral(r, slot));
+    if (!any(flux != 0.0) || !all(isfinite(flux)))
         return;
     Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
     rng.dimension = b.w;
@@ -1960,7 +1985,7 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
     bool unshadowed = may2(MAY2_UNSHADOWED_LIGHTS) && (c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0;
     store_coherent(at + 5, uint4(asuint(light.dir), unshadowed ? PHOTON_UNSHADOWED : 0));
     if (path_disperses(r))
-        store_coherent(path_spectral(r, slot) + 3, uint4(0));
+        reset_spectral(path_spectral(r, slot));
     return true;
 }
 
@@ -2143,13 +2168,13 @@ bool face_tracks(PathRoot r, uint slot, uint4* at)
 // manifold walk crosses passes on by transmission at `slope` (`face_slope`), the surface of section
 // material `material` crossed from its front where `front`: from the vertex that scattered it,
 // whose ray, the density it drew the ray at, its normal, its probability of running next-event
-// estimation and, where it is a surface whose jobs past it a ray tracked to it checks, that
-// surface's normal on its view's side (TRACK_NO_FACE for any other), the track keeps, or on past
-// fewer than MANIFOLD_CROSSINGS surfaces since (`face_tracks`). Its density word then says so
-// (`PDF_TRACKED`). For the vertex's job toward light `job` through the surface
-// (MANIFOLD_JOB_CHECK) it leaves the track as the crossing would, but for its count and slope,
-// which go in the check word with the light's id, since the vertex's scatter may cross the surface
-// too or not.
+// estimation and, where it is a layer on a face a walk crosses that left the ray untracked by a
+// lobe that isn't ideal, that layer's face (TRACK_FACE_*; TRACK_NO_FACE for any other), the
+// track keeps, or on past fewer than MANIFOLD_CROSSINGS surfaces since
+// (`face_tracks`). Its density word then says so (`PDF_TRACKED`). For the vertex's job toward
+// light `job` through the surface (MANIFOLD_JOB_CHECK) it leaves the track as the crossing would,
+// but for its count and slope, which go in the check word with the light's id, since the vertex's
+// scatter may cross the surface too or not.
 bool manifold_track(PathRoot r, uint slot, uint4* at, uint4 w0, float2 slope, uint material, bool front, uint job = NO_LIGHT)
 {
     if (!face_tracks(r, slot, at))
@@ -3395,7 +3420,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     {
         BsdfParams p = sh.surface.bsdf;
         float exterior = asfloat(payload.y);
-        float3 through = bsdf_thin_mirror(p, exterior) ? bsdf_straight_transmission(p, sh.surface.geometric_normal, dir, exterior) : float3(0.0);
+        float3 through = bsdf_thin_mirror(p) ? bsdf_straight_transmission(p, sh.surface.geometric_normal, dir, exterior) : float3(0.0);
         payload.xyz = asuint(through);
         return;
     }
@@ -3699,7 +3724,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     uint4 pending = uint4(0);
     uint4* at = path_hot(r, slot);
     PathHot p = load_hot(at);
-    if ((may_scatter() && (p.flags & HOT_MEDIUM) != 0) || (may2(MAY2_MANIFOLDS) && (p.flags & HOT_ANY_SIDE) != 0))
+    if ((may_scatter() && (p.flags & HOT_MEDIUM) != 0) || (any_side_may() && (p.flags & HOT_ANY_SIDE) != 0))
         p.normal = float3(0.0);
     LightSetGpu* set = r.set;
     ModeCounts mode = mode_counts(r);

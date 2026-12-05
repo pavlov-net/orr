@@ -1,5 +1,6 @@
 //! A skinned creature the examples cook from glTF: a tapered tentacle over a chain of joints
-//! up its axis, with a looping `wave` clip that sends a swirl from its base to its tip.
+//! up its axis, with a looping `wave` clip that sends a swirl from its base to its tip and a
+//! looping `curl` clip that bends it over and back.
 
 use std::path::Path;
 
@@ -11,20 +12,29 @@ pub const JOINTS: usize = 7;
 pub const SEGMENT: f32 = 0.4;
 /// m from the base to the tip.
 pub const HEIGHT: f32 = SEGMENT * (JOINTS - 1) as f32 + 0.2;
-/// s of one loop of the `wave` clip.
+/// s of one loop of each clip.
 pub const PERIOD: f32 = 2.0;
-/// The farthest any vertex moves from its rest position in the clip, rounded up, m.
+/// The creature's clips.
+pub const CLIPS: [&str; 2] = ["wave", "curl"];
+/// The farthest any vertex moves from its rest position in a clip, rounded up, m.
 pub const REACH: f32 = 2.5;
 
-/// The rotation of joint `j` (from 1 up) relative to its parent `t` seconds into the wave.
-fn bend(j: usize, t: f32) -> Quat {
-    let phase = std::f32::consts::TAU * t / PERIOD - 0.9 * j as f32;
+/// Per clip of [`CLIPS`]: the rotation of joint `j` (from 1 up) relative to its parent at
+/// `phase` radians into the loop.
+const BENDS: [fn(usize, f32) -> Quat; 2] = [wave, curl];
+
+fn wave(j: usize, phase: f32) -> Quat {
+    let phase = phase - 0.9 * j as f32;
     Quat::from_rotation_z(0.32 * phase.sin()) * Quat::from_rotation_x(0.22 * phase.cos())
+}
+
+fn curl(_: usize, phase: f32) -> Quat {
+    Quat::from_rotation_x(0.09 * (1.0 - phase.cos()))
 }
 
 /// Writes the creature as a GLB to `path`: `rings` rings of `sides` vertices, radius
 /// tapering from `radius` at the base, weights blending from joint to joint with height, a
-/// base color, and the `wave` clip sampled 16 times a loop.
+/// base color, and the [`CLIPS`] sampled 16 times a loop.
 pub fn write_glb(path: &Path, rings: u32, sides: u32, radius: f32, color: [f32; 3]) {
     let mut positions: Vec<f32> = Vec::new();
     let mut normals: Vec<f32> = Vec::new();
@@ -122,21 +132,32 @@ pub fn write_glb(path: &Path, rings: u32, sides: u32, radius: f32, color: [f32; 
             add(bytemuck::cast_slice(&times))
         ),
     ];
-    let mut samplers = Vec::new();
-    let mut channels = Vec::new();
-    for j in 1..JOINTS {
-        let rotations: Vec<f32> = times.iter().flat_map(|&t| bend(j, t).to_array()).collect();
-        accessors.push(format!(
-            r#"{{"bufferView":{},"componentType":5126,"count":{keys},"type":"VEC4"}}"#,
-            add(bytemuck::cast_slice(&rotations))
-        ));
-        samplers.push(format!(
-            r#"{{"input":6,"output":{},"interpolation":"LINEAR"}}"#,
-            accessors.len() - 1
-        ));
-        channels.push(format!(
-            r#"{{"sampler":{},"target":{{"node":{j},"path":"rotation"}}}}"#,
-            samplers.len() - 1
+    let mut animations = Vec::new();
+    for (clip, bend) in CLIPS.into_iter().zip(BENDS) {
+        let mut samplers = Vec::new();
+        let mut channels = Vec::new();
+        for j in 1..JOINTS {
+            let rotations: Vec<f32> = times
+                .iter()
+                .flat_map(|&t| bend(j, std::f32::consts::TAU * t / PERIOD).to_array())
+                .collect();
+            accessors.push(format!(
+                r#"{{"bufferView":{},"componentType":5126,"count":{keys},"type":"VEC4"}}"#,
+                add(bytemuck::cast_slice(&rotations))
+            ));
+            samplers.push(format!(
+                r#"{{"input":6,"output":{},"interpolation":"LINEAR"}}"#,
+                accessors.len() - 1
+            ));
+            channels.push(format!(
+                r#"{{"sampler":{},"target":{{"node":{j},"path":"rotation"}}}}"#,
+                samplers.len() - 1
+            ));
+        }
+        animations.push(format!(
+            r#"{{"name":"{clip}","samplers":[{}],"channels":[{}]}}"#,
+            samplers.join(","),
+            channels.join(",")
         ));
     }
     let nodes: Vec<String> = (0..JOINTS)
@@ -158,7 +179,7 @@ pub fn write_glb(path: &Path, rings: u32, sides: u32, radius: f32, color: [f32; 
 "skins":[{{"joints":[{joints}],"inverseBindMatrices":5}}],
 "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[{r},{g},{b},1],"metallicFactor":0,"roughnessFactor":0.55}}}}],
 "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"JOINTS_0":2,"WEIGHTS_0":3}},"indices":4,"material":0}}]}}],
-"animations":[{{"name":"wave","samplers":[{samplers}],"channels":[{channels}]}}],
+"animations":[{animations}],
 "accessors":[{accessors}],
 "bufferViews":[{views}],
 "buffers":[{{"byteLength":{len}}}]}}"#,
@@ -167,8 +188,7 @@ pub fn write_glb(path: &Path, rings: u32, sides: u32, radius: f32, color: [f32; 
         r = color[0],
         g = color[1],
         b = color[2],
-        samplers = samplers.join(","),
-        channels = channels.join(","),
+        animations = animations.join(","),
         accessors = accessors.join(","),
         views = views.join(","),
         len = bin.len(),

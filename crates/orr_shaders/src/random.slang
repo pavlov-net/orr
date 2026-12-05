@@ -71,9 +71,9 @@ public float2 r2(uint n)
 }
 
 // Sobol point `index` in dimension `dim` (0-3) as 32-bit fixed point, with the direction numbers
-// of Joe and Kuo's new-joe-kuo-6.21201. Each direction number follows from the ones before it by
-// its dimension's primitive polynomial, so none is read from memory: a table indexed at run time
-// costs a copy of it per lookup in thread-local memory.
+// of Joe and Kuo's new-joe-kuo-6.21201. None is read from memory: a table indexed at run time
+// costs a copy of it per lookup in thread-local memory. Written out as literals, dimensions 2
+// and 3 would cost hundreds of instructions at each of the many sites a path kernel inlines.
 public uint sobol(uint index, uint dim)
 {
     if (dim == 0)
@@ -90,24 +90,26 @@ public uint sobol(uint index, uint dim)
         y ^= y >> 16;
         return reversebits(y);
     }
-    uint x = 0;
-    uint a = 0x80000000;
-    uint b = 0xc0000000;
+    uint2 x = sobol23(index);
+    return dim == 2 ? x.x : x.y;
+}
+
+// Dimensions 2 and 3 of Sobol point `index`, in one loop over the index's bits: a scrambled
+// index runs all 32 steps, which the two dimensions share. Each direction number follows from
+// the ones before it by its dimension's primitive polynomial.
+uint2 sobol23(uint index)
+{
+    uint2 x = uint2(0);
+    uint2 a = uint2(0x80000000);
+    uint2 b = uint2(0xc0000000);
     uint c = 0x20000000;
     for (; index != 0; index >>= 1)
     {
         x ^= a & (0u - (index & 1u));
-        uint next = b ^ a ^ (a >> dim);
+        uint2 next = b ^ a ^ (a >> uint2(2, 3));
         a = b;
-        if (dim == 2)
-        {
-            b = next;
-        }
-        else
-        {
-            b = c;
-            c = next;
-        }
+        b = uint2(next.x, c);
+        c = next.y;
     }
     return x;
 }
@@ -130,18 +132,24 @@ public uint nested_uniform_scramble(uint x, uint seed)
 // `seed` as well (Burley 2020).
 public float4 owen_sobol4(uint index, uint seed)
 {
-    uint i = nested_uniform_scramble(index, seed);
-    return float4(owen_sobol(i, 0, seed), owen_sobol(i, 1, seed), owen_sobol(i, 2, seed), owen_sobol(i, 3, seed));
+    OwenSobol4 point = { nested_uniform_scramble(index, seed), seed };
+    return float4(point.xy(), point.zw());
 }
 
 // Dimension `dim` of a shuffled point.
 float owen_sobol(uint shuffled, uint dim, uint seed)
 {
-    return unit_float(nested_uniform_scramble(sobol(shuffled, dim), hash_combine(seed, dim)));
+    return owen_scrambled(sobol(shuffled, dim), dim, seed);
+}
+
+// Sobol value `x` of dimension `dim` scrambled for `seed`, as a float in [0, 1).
+float owen_scrambled(uint x, uint dim, uint seed)
+{
+    return unit_float(nested_uniform_scramble(x, hash_combine(seed, dim)));
 }
 
 // One point of `owen_sobol4`, each half computed where it is used: most of its users read `xy`,
-// and `zw` costs a loop per dimension.
+// and `zw` costs a loop.
 public struct OwenSobol4
 {
     public uint shuffled;
@@ -154,7 +162,8 @@ public struct OwenSobol4
 
     public float2 zw()
     {
-        return float2(owen_sobol(shuffled, 2, seed), owen_sobol(shuffled, 3, seed));
+        uint2 x = sobol23(shuffled);
+        return float2(owen_scrambled(x.x, 2, seed), owen_scrambled(x.y, 3, seed));
     }
 }
 

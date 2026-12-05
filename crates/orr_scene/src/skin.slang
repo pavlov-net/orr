@@ -1,5 +1,5 @@
 // A scene's skinned copies for one frame, after scene compute. `begin` clears the frame's
-// counters; `select` takes each copy's cut by its distance from the focus (15% hysteresis) and
+// counters; `select` takes each copy's cut by its distance from the foci (15% hysteresis) and
 // asks for the clusters of the cut its section mask shows, in the copy's distance bucket;
 // `cutoff` finds the nearest bucket whose asks no longer fit the frame's room, and `admit`
 // lists the clusters of every copy nearer than that as work items, and of the cutoff bucket's
@@ -32,8 +32,8 @@ public static const uint SKIN_BELOW = 9;     // clusters the buckets nearer than
 public static const uint SKIN_EDGE = 10;     // the end of the cutoff bucket's work items handed out
 public static const uint SKIN_COUNTERS = 12;
 
-// Distance buckets admission takes nearest first, a quarter octave of 1 m + the copy's distance
-// from the focus each.
+// Distance buckets admission takes nearest first, a quarter octave of 1 m + the copy's detail
+// distance from the focus set (`focus_distances`) each.
 public static const uint SKIN_BUCKETS = 64;
 static const float SKIN_BUCKETS_PER_OCTAVE = 4.0;
 
@@ -54,8 +54,6 @@ public struct SkinRoot
 {
     public SceneRoot* scene;
     public SkinFrameGpu* frame;
-    public int4 focus_cell;         // w: 1 with a focus
-    public float4 focus_offset;     // w: the focus's pixels per radian
     public float error_pixels;
     public uint entries;            // skinned copies to walk
     public uint64_t _pad;
@@ -73,10 +71,10 @@ void begin(uint t: SV_GroupThreadID)
     root.frame.buckets[t] = 0;
 }
 
-// `error` (m, mesh space) at `distance`, in pixels at the focus.
+// `error` (m, mesh space) in pixels at detail distance `distance`.
 float projected(float error, float scale, float distance)
 {
-    return error * scale / max(distance, 1e-3) * root.focus_offset.w;
+    return error * scale / max(distance, 1e-3) * root.scene.focus_pixels;
 }
 
 // The coarsest cut whose error at `distance` stays at or under `limit` pixels.
@@ -128,15 +126,16 @@ void select(uint3 id: SV_DispatchThreadID)
     Placement p = Placement();
     bool shown = (inst.flags & (INSTANCE_RASTER | INSTANCE_RAY)) != 0 && sm != nullptr && sm.cut_count > 0
         && palette.current != nullptr && k.palette_first + k.joint_count <= palette.count
-        && placement(g, false, inst.group_index, root.focus_cell.xyz, root.focus_offset.xyz, uint(s.origin_cell.w), p);
+        && focus_placement(s, g, inst.group_index, 0, p);
     if (!shown || !palette_written(palette.current, k.palette_first, k.joint_count))
         return;
     st.previous = palette_written(palette.previous, k.palette_first, k.joint_count) ? 1 : 0;
 
-    bool focus = root.focus_cell.w != 0;
+    bool focus = s.focus_count != 0;
     float3 center = place(p, 0.5 * (model.bounds_min + model.bounds_max));
     float radius = 0.5 * length(model.bounds_max - model.bounds_min) * p.scale;
-    float distance = focus ? max(length(center) - radius, 0.0) : 0.0;
+    float2 distances = focus_distances(s, center, radius);
+    float distance = distances.y;
     uint cut = 0;
     if (focus)
     {
@@ -161,7 +160,7 @@ void select(uint3 id: SV_DispatchThreadID)
     InterlockedAdd(f.buckets[bucket], n);
     InterlockedAdd(f.counters[SKIN_ASKED], n);
     float range = instance_rt_range(inst) * ((s.slot_state[k.slot].rt_flags & RT_IN_RANGE) != 0 ? SKIN_HYSTERESIS : 1.0);
-    bool traced = f.traced != 0 && (inst.flags & INSTANCE_RAY) != 0 && (!focus || distance <= range);
+    bool traced = f.traced != 0 && (inst.flags & INSTANCE_RAY) != 0 && (!focus || distances.x <= range);
     // What `admit` takes: the cut, its clusters, their bucket and whether the copy is traced.
     st.cut = cut;
     st.clusters = n;

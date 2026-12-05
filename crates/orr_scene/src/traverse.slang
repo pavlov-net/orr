@@ -1,5 +1,5 @@
-// A scene's cuts for the frame, from one hierarchical traversal of its meshes' DAGs at the
-// scene focus. `clear` resets the frame's counters, keys, merged cuts and feedback; `init`
+// A scene's cuts for the frame, from one hierarchical traversal of its meshes' DAGs over the
+// scene's focus set. `clear` resets the frame's counters, keys, merged cuts and feedback; `init`
 // decides per slot what it needs (raster candidates, a gathered ray-tracing cut, a model's
 // merged cut or a cached cut), writes the candidate items of discrete meshes and pushes the
 // DAG roots of each stage a cut takes; `args` sizes each pass to the items the previous one
@@ -48,9 +48,8 @@ import orr_scene.tables;
 import orr_scene.visibility;
 
 // `TraverseRoot.flags`.
-static const uint TRAVERSE_FOCUS = 1;   // the scene has a focus
-static const uint TRAVERSE_ERRORS = 2;  // `clear` zeroes `CutGpu.wanted_errors`: the first frame of each allocation of them
-static const uint TRAVERSE_FILL = 4;    // the passes write the clusters of the cuts built this frame
+static const uint TRAVERSE_ERRORS = 1;  // `clear` zeroes `CutGpu.wanted_errors`: the first frame of each allocation of them
+static const uint TRAVERSE_FILL = 2;    // the passes write the clusters of the cuts built this frame
 
 // `CutGpu.args` grids after the passes': gather, then jobs, then per digit of the admission
 // keys past the first its `refine` and its `select`.
@@ -69,8 +68,6 @@ public struct TraverseRoot
 {
     public SceneRoot* scene;
     public CutGpu* cut;
-    public int4 focus_cell;
-    public float4 focus_offset;    // w: pixels per radian
     public float raster_pixels;
     public float rt_pixels;        // the cached cuts copies trace, and times `gather_scale` the gathered ones
     public float culled_scale;     // RT error threshold scale of slots no view drew last frame
@@ -95,12 +92,12 @@ static const uint ITEM_FIXED = 0x80000;
 
 bool has_focus()
 {
-    return (root.flags & TRAVERSE_FOCUS) != 0;
+    return root.scene.focus_count != 0;
 }
 
 // The share by which an internal node's tests reach past its sphere: 64 units of f32
 // roundoff u = 2^-24. The cook's node spheres hold their children's and a node's error is
-// the largest under it, so computed exactly a node is no farther from the focus and no less
+// the largest under it, so computed exactly a node is no farther from a focus and no less
 // pinned than any group under it, and its error no smaller: entering nodes by their error
 // reaches every group a cut takes. As `focus_error` computes it, a placed center is off by
 // up to 4 u a component of scale |center| + |translation|, its length by 11 u more (Vulkan
@@ -112,20 +109,99 @@ bool has_focus()
 // test 4 u: the same share on the node's error and on its pin reach covers them.
 static const float NODE_SLACK = 1.0 / 262144.0;
 
-// What an internal node's distance from the focus gives up to rounding, in m.
+// What an internal node's distance from a focus gives up to rounding, in m.
 float node_slack(Placement p, float4 sphere)
 {
     return NODE_SLACK * ((length(sphere.xyz) + sphere.w) * p.scale + length(p.translation));
 }
 
-// `error` (m, mesh space) over `sphere` placed by `p`, in pixels at the focus, the sphere
-// taken `slack` m nearer. Without a focus every error above 0 projects to infinity. The
-// arithmetic is exact (`exact_place`).
-float focus_error(Placement p, float4 sphere, float error, float slack = 0.0)
+// A copy's stage part as the error and hidden tests read it. The copy's own placement, unposed,
+// is its merged stage's.
+struct Stage
 {
-    if (!has_focus())
+    SceneRoot* scene;
+    uint copy;
+    InstanceGpu inst;
+    MeshGpu* mesh;
+    uint part;
+    bool merged;
+}
+
+// Slot copy `copy` (record `inst`) of `mesh` unposed, as its merged stage places it.
+Stage copy_stage(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh)
+{
+    Stage st;
+    st.scene = s;
+    st.copy = copy;
+    st.inst = inst;
+    st.mesh = mesh;
+    st.part = 0;
+    st.merged = true;
+    return st;
+}
+
+// Whether stage part `part` of slot copy `copy` of `mesh` takes the copy's pose: an animated
+// part of a copy that takes it.
+bool stage_posed(SceneRoot* s, uint copy, MeshGpu* mesh, uint part, bool merged)
+{
+    bool animated = !merged && mesh.animated_parts > 0 && part >= mesh.first_animated && part < mesh.first_animated + mesh.animated_parts;
+    return animated && (copy & COPY_FAR) == 0 && (s.slot_state[copy].rt_flags & RT_ANIMATED) != 0;
+}
+
+// The placement of stage part `part` of slot copy `copy` (record `inst`), from the copy's
+// `placed`: posed when the copy takes its pose and the part is animated. False when the pose
+// hides it.
+bool stage_placement(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh, Placement placed, uint part, bool merged, out Placement p)
+{
+    p = placed;
+    if (!stage_posed(s, copy, mesh, part, merged))
+        return true;
+    float3x4 pose;
+    if (!part_pose(s, inst, mesh, part, false, pose))
+        return false;
+    p = placed_after(placed, pose);
+    return true;
+}
+
+// Stage `st` placed relative to focus `k`, from `p`, its placement relative to the first: as a
+// scene with only focus `k` places it, bit for bit.
+bool stage_at_focus(Stage st, Placement p, uint k, out Placement q)
+{
+    q = p;
+    if (k == 0)
+        return true;
+    GroupGpu* g = st.scene.groups + st.inst.group;
+    // Unposed, only the translation differs from `p`, and the group showed the copy at the first.
+    if (!stage_posed(st.scene, st.copy, st.mesh, st.part, st.merged))
+    {
+        q.translation = focus_translation(st.scene, g, st.inst.group_index, k);
+        return true;
+    }
+    Placement placed;
+    return focus_placement(st.scene, g, st.inst.group_index, k, placed)
+        && stage_placement(st.scene, st.copy, st.inst, st.mesh, placed, st.part, st.merged, q);
+}
+
+// `error` (m, mesh space) over `sphere` of stage `st`, which `p` places relative to the first
+// focus, in pixels: the largest over the scene's foci, each at its own pixels per radian. An
+// internal node's sphere, `node`, is taken `node_slack` nearer at each. Without a focus every
+// error above 0 projects to infinity. Each focus's arithmetic is exact (`exact_place`), and a
+// largest of exact results is too.
+float focus_error(Stage st, Placement p, float4 sphere, float error, bool node = false)
+{
+    SceneRoot* s = st.scene;
+    if (s.focus_count == 0)
         return error > 0.0 ? asfloat(0x7f800000u) : 0.0;
-    return focus_pixels(p, sphere, error, root.focus_offset.w, slack);
+    float e = 0.0;
+    for (uint k = 0; k < s.focus_count; k++)
+    {
+        Placement q;
+        if (!stage_at_focus(st, p, k, q))
+            continue;
+        float slack = node ? node_slack(q, sphere) : 0.0;
+        e = max(e, focus_pixels(q, sphere, error, s.foci[k].offset.w, slack));
+    }
+    return e;
 }
 
 bool filling()
@@ -189,13 +265,13 @@ bool edit_pins(MeshGpu* mesh, float4 sphere, float grow)
 // `focus_error`, infinite where an edit pins the sphere so that coarser clusters are never
 // taken there. A group's entry and the clusters simplified from it read one sphere, so the
 // cut stays watertight around what is pinned.
-// An internal node's sphere takes `node_slack` as `slack` and 1 + NODE_SLACK as `grow`; a
-// group's takes 0 and 1, which change no bit.
-float cut_error(MeshGpu* mesh, Placement p, float4 sphere, float error, float slack, float grow)
+// An internal node's sphere, `node`, reaches 1 + NODE_SLACK as far in the pin test; a group's
+// takes 1, which changes no bit.
+float cut_error(Stage st, Placement p, float4 sphere, float error, bool node)
 {
-    if (error > 0.0 && edit_pins(mesh, sphere, grow))
+    if (error > 0.0 && edit_pins(st.mesh, sphere, node ? 1.0 + NODE_SLACK : 1.0))
         return asfloat(0x7f800000u);
-    return focus_error(p, sphere, error, slack);
+    return focus_error(st, p, sphere, error, node);
 }
 
 // What scales a slot's errors and thresholds this frame.
@@ -249,17 +325,6 @@ bool seen_placement(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh, ui
     return true;
 }
 
-// A copy's stage part as the hidden test reads it.
-struct Stage
-{
-    SceneRoot* scene;
-    uint copy;
-    InstanceGpu inst;
-    MeshGpu* mesh;
-    uint part;
-    bool merged;
-}
-
 // Whether no view saw group sphere `sphere` (mesh space) of stage `st`: the scene has a view,
 // and for every view, the sphere placed as the view's last render placed the copy lies
 // outside that render's frustum or behind its depth (`sphere_unseen`). Unknown is seen: a
@@ -305,13 +370,6 @@ bool over(Stage st, Lod l, uint k, float e, float4 sphere, inout int known, inou
     return known == 0;
 }
 
-// The copy's placement relative to the focus; false when its group hides it.
-bool focus_placement(SceneRoot* s, InstanceGpu inst, out Placement p)
-{
-    GroupGpu* g = s.groups + inst.group;
-    return placement(g, false, inst.group_index, root.focus_cell.xyz, root.focus_offset.xyz, uint(s.origin_cell.w), p);
-}
-
 // Whether a copy gathers one BLAS per animated part: an edit's copy taking its pose, which no
 // cached cut can serve, with some animated part shown.
 bool gathers_parts(MeshGpu* mesh, InstanceGpu inst, SlotStateGpu st)
@@ -320,26 +378,13 @@ bool gathers_parts(MeshGpu* mesh, InstanceGpu inst, SlotStateGpu st)
         && (mesh.animated_sections & ~(inst.variant >> 16)) != 0;
 }
 
-// The placement of stage part `part` of slot copy `copy`: posed when the copy takes its pose
-// and the part is animated. False when the pose hides it.
-bool stage_placement(SceneRoot* s, uint copy, InstanceGpu inst, MeshGpu* mesh, Placement placed, uint part, bool merged, out Placement p)
-{
-    p = placed;
-    bool animated = !merged && mesh.animated_parts > 0 && part >= mesh.first_animated && part < mesh.first_animated + mesh.animated_parts;
-    if (!animated || (copy & COPY_FAR) != 0 || (s.slot_state[copy].rt_flags & RT_ANIMATED) == 0)
-        return true;
-    float3x4 pose;
-    if (!part_pose(s, inst, mesh, part, false, pose))
-        return false;
-    p = placed_after(placed, pose);
-    return true;
-}
-
+// Cached cut `k`'s error over scale `scale` in pixels at `distance`, a detail distance
+// (`focus_distances`).
 float projected_cut(RtCutGpu* cuts, uint k, float scale, float distance)
 {
     if (!has_focus())
         return 0.0;
-    return cuts[k].error * scale / max(distance, 1e-3) * root.focus_offset.w;
+    return cuts[k].error * scale / max(distance, 1e-3) * root.scene.focus_pixels;
 }
 
 // The coarsest built cached cut from `lowest` on whose error at `distance` stays at or under
@@ -518,7 +563,7 @@ void init(uint3 id: SV_DispatchThreadID)
     for (uint k = 0; base.first_emissive != NO_EMISSIVE && k < base.emissive_count; k++)
         s.emissive[base.first_emissive + k].gathered = 0;
     Placement p;
-    if (inst.flags == 0 || !focus_placement(s, inst, p))
+    if (inst.flags == 0 || !focus_placement(s, s.groups + inst.group, inst.group_index, 0, p))
     {
         cut.slots[slot] = c;
         return;
@@ -544,14 +589,16 @@ void init(uint3 id: SV_DispatchThreadID)
         return;
     }
     float4 sphere = model_sphere(model);
-    float3 center = place(p, sphere.xyz);
     float radius = sphere.w * p.scale;
-    float distance = has_focus() ? max(length(center) - radius, 0.0) : 0.0;
+    // Projections take the detail distance, ranges the nearest focus's.
+    float distance = focus_distances(s, place(p, sphere.xyz), radius).y;
     float4 traced_sphere = model_sphere(traced_model);
-    float traced_distance = has_focus() ? max(length(place(p, traced_sphere.xyz)) - traced_sphere.w * p.scale, 0.0) : 0.0;
+    float2 traced_distances = focus_distances(s, place(p, traced_sphere.xyz), traced_sphere.w * p.scale);
+    float traced_distance = traced_distances.y;
     float range = instance_rt_range(traced) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
-    bool ray = (traced.flags & INSTANCE_RAY) != 0 && traced_mesh.rt_cut_count > 0 && (!has_focus() || traced_distance <= range);
-    c.rt_distance = traced_distance;
+    bool ray = (traced.flags & INSTANCE_RAY) != 0 && traced_mesh.rt_cut_count > 0 && (!has_focus() || traced_distances.x <= range);
+    c.rt_distance = traced_distances.x;
+    c.rt_detail = traced_distance;
     c.rt_scale = p.scale * traced_l.scale;
     c.rt_limit = traced_l.cached;
     bool holds = (st.rt_flags & RT_WRITTEN) != 0 && st.rt_model == traced.model;
@@ -574,7 +621,7 @@ void init(uint3 id: SV_DispatchThreadID)
         InstanceGpu traced_far = traced_step_record(s, s.instances[slot], chain_far(st));
         MeshGpu* ray_mesh = s.meshes + s.models[traced_far.model].mesh;
         float4 ray_sphere = model_sphere(s.models + traced_far.model);
-        float far_distance = has_focus() ? max(length(place(p, ray_sphere.xyz)) - ray_sphere.w * p.scale, 0.0) : 0.0;
+        float far_distance = focus_distances(s, place(p, ray_sphere.xyz), ray_sphere.w * p.scale).y;
         if (ray && ray_mesh.rt_cut_count > 0)
         {
             c.far_cut = coarsest_cut(ray_mesh, p.scale * traced_l.scale, far_distance, traced_l.cached, 0);
@@ -586,7 +633,7 @@ void init(uint3 id: SV_DispatchThreadID)
         if (st.far_part != 0)
             touch_cut(cut, s.meshes + s.models[st.far_model].mesh, (st.rt_flags >> RT_FAR_CUT_SHIFT) & 0xff);
         if (raster)
-            raster_roots(s, cut, slot | COPY_FAR, far_mesh, p, far_sphere, l);
+            raster_roots(copy_stage(s, slot | COPY_FAR, far, far_mesh), p, far_sphere, l);
     }
 
     // A step traced where another is drawn asks for its cached cut here; what follows is the
@@ -603,7 +650,7 @@ void init(uint3 id: SV_DispatchThreadID)
     {
         if (raster)
         {
-            raster_roots(s, cut, slot, mesh, p, sphere, l);
+            raster_roots(copy_stage(s, slot, inst, mesh), p, sphere, l);
             c.flags |= CUT_RASTER;
         }
         if (ray && l.level >= 0)
@@ -624,7 +671,7 @@ void init(uint3 id: SV_DispatchThreadID)
     // here. An edit's copies always gather: cached cuts hold unedited CLAS. Past the frame's
     // admission they go untraced, their one cached cut holding no BLAS.
     bool cached = (st.rt_flags & RT_ANIMATED) != 0 || near > 0 || mesh.emissive.cached != 0 || mesh.casters.cached != 0;
-    bool distant = has_focus() && radius * root.focus_offset.w / max(distance, FOCUS_NEAR) < root.merge_pixels;
+    bool distant = has_focus() && radius * s.focus_pixels / max(distance, FOCUS_NEAR) < root.merge_pixels;
     bool gather = ray && (mesh.edit != nullptr || (!cached && (!distant || l.level >= 0)));
     if (ray && !cached && !gather)
     {
@@ -638,7 +685,7 @@ void init(uint3 id: SV_DispatchThreadID)
     if (raster)
         c.flags |= CUT_RASTER;
     uint mask = (raster ? 1 : 0) | (gather ? 2 : 0);
-    uint merged = merged_cuts(mesh, p, sphere, l) & mask;
+    uint merged = merged_cuts(copy_stage(s, slot, inst, mesh), p, sphere, l) & mask;
     if ((merged & 2) != 0)
         c.flags |= CUT_STAGE_MERGED;
     cut.slots[slot] = c;
@@ -670,13 +717,16 @@ void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, Instance
     }
 }
 
-// The raster candidates of slot copy `copy` (record `inst`): a discrete mesh's coarsest
+// The raster candidates of the copy of `st`, which `p` places: a discrete mesh's coarsest
 // level whose error stays under the threshold at the nearest point, or a DAG's roots.
-void raster_roots(SceneRoot* s, CutGpu* cut, uint copy, MeshGpu* mesh, Placement p, float4 sphere, Lod l)
+void raster_roots(Stage st, Placement p, float4 sphere, Lod l)
 {
+    CutGpu* cut = root.cut;
+    uint copy = st.copy;
+    MeshGpu* mesh = st.mesh;
     if (mesh.level_count == 0)
     {
-        push_roots(cut, copy, mesh, 1, merged_cuts(mesh, p, sphere, l));
+        push_roots(cut, copy, mesh, 1, merged_cuts(st, p, sphere, l));
         return;
     }
     uint level = 0;
@@ -688,7 +738,7 @@ void raster_roots(SceneRoot* s, CutGpu* cut, uint copy, MeshGpu* mesh, Placement
     {
         for (uint k = mesh.level_count; k > 0; k--)
         {
-            if (focus_error(p, sphere, mesh.levels[k - 1].error * l.scale) <= l.threshold[0])
+            if (focus_error(st, p, sphere, mesh.levels[k - 1].error * l.scale) <= l.threshold[0])
             {
                 level = k - 1;
                 break;
@@ -698,13 +748,14 @@ void raster_roots(SceneRoot* s, CutGpu* cut, uint copy, MeshGpu* mesh, Placement
     candidates(cut, mesh, copy, mesh.levels[level].first, mesh.levels[level].first + mesh.levels[level].count);
 }
 
-// The cuts that take the mesh's merged stage: those whose threshold its error stays under at
-// the copy's nearest point. The others take the part stage.
-uint merged_cuts(MeshGpu* mesh, Placement p, float4 sphere, Lod l)
+// The cuts that take the merged stage of the copy of `st`, which `p` places: those whose
+// threshold its error stays under at the copy's nearest point. The others take the part stage.
+uint merged_cuts(Stage st, Placement p, float4 sphere, Lod l)
 {
+    MeshGpu* mesh = st.mesh;
     if (!mesh_has_merged_stage(mesh) || l.level >= 0)
         return 0;
-    float e = focus_error(p, sphere, mesh.merge_error * l.scale);
+    float e = focus_error(st, p, sphere, mesh.merge_error * l.scale);
     return (e <= l.threshold[0] ? 1 : 0) | (e <= l.threshold[1] ? 2 : 0);
 }
 
@@ -893,7 +944,7 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     Lod l = slot_lod(s, inst, slot);
     Placement placed;
     Placement p;
-    if (!focus_placement(s, inst, placed) || !stage_placement(s, copy, inst, mesh, placed, part, merged, p))
+    if (!focus_placement(s, s.groups + inst.group, inst.group_index, 0, placed) || !stage_placement(s, copy, inst, mesh, placed, part, merged, p))
         return;
     uint page;
     Node* at = node_at(mesh, item.node, page);
@@ -924,7 +975,7 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         children = node_at(mesh, node.child_first, child_page);
         bool resident = children != nullptr;
         if (!filling())
-            report_node_page(cut, mesh, child_page, !resident, resident ? 0.0 : focus_error(p, node.sphere, node.max_error * l.scale));
+            report_node_page(cut, mesh, child_page, !resident, resident ? 0.0 : focus_error(st, p, node.sphere, node.max_error * l.scale));
         if (!resident)
             return;
     }
@@ -945,7 +996,7 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             // error the cut compares: over a hidden sphere, the error over the hidden scale.
             if (!filling())
             {
-                float e = focus_error(p, g.simplified, g.error * l.scale);
+                float e = focus_error(st, p, g.simplified, g.error * l.scale);
                 if (root.view_count > 0 && l.level < 0)
                 {
                     bool hidden = (item.flags & ITEM_HIDDEN) != 0;
@@ -1021,7 +1072,7 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         if (want != 0)
         {
             float grow = several ? 1.0 + NODE_SLACK : 1.0;
-            float e = cut_error(mesh, p, sphere, error * l.scale, several ? node_slack(p, sphere) : 0.0, grow);
+            float e = cut_error(st, p, sphere, error * l.scale, several);
             endless = isinf(e);
             for (uint k = 0; k < 2; k++)
             {
@@ -1122,7 +1173,7 @@ void fall_back(SceneRoot* s, CutGpu* cut, uint slot, uint why)
     InterlockedAdd(cut.counters[why], 1);
     InstanceGpu inst = s.instances[slot];
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
-    want_cut(cut, mesh, c.rt_scale, c.rt_distance, c.rt_limit, lowest_cut(mesh, inst));
+    want_cut(cut, mesh, c.rt_scale, c.rt_detail, c.rt_limit, lowest_cut(mesh, inst));
 }
 
 // The f32 bits of the distance that orders a gathered cut's admission: its nearest slot's.

@@ -5,20 +5,16 @@
 // script publishes to dependents.
 //
 // Feature toggles are specialization constants 100-103 (default true). Kernels read the eight
-// lookup tables from consecutive heap slots starting at specialization constant 104, in
-// `OpenPBR_LutId` order (`orr_lighting::openpbr::LUTS`), and filter them in the shader the way
-// the array mode does, so both modes give the same values. With `ORR_OPENPBR_ARRAY_LUTS`
-// defined the tables are compiled in instead (CPU tests).
+// lookup tables (`orr_lighting::openpbr::LUTS`) through `orr_lighting.tables` and filter them in
+// the shader the way the array mode does, so both modes give the same values. With
+// `ORR_OPENPBR_ARRAY_LUTS` defined the tables are compiled in instead (CPU tests).
 module openpbr;
 
 __exported import orr_lighting.openpbr_bsdf;
 
 #ifndef ORR_OPENPBR_ARRAY_LUTS
 
-import orr_shaders.abi;
-
-// `orr_shaders::abi::OPENPBR_LUT_SLOT`, where orr_lighting's tables stay.
-[vk::constant_id(104)] const uint openpbr_lut_slot = 1;
+import orr_lighting.tables;
 
 // The table sizes of openpbr_data_constants.h.
 static const int SIZE = 32;
@@ -26,16 +22,12 @@ static const int METAL_AVERAGE_ID = 6;
 
 float4 texel_2d(int id, int2 p)
 {
-    TextureIndex t;
-    t.index = openpbr_lut_slot + uint(id);
-    return t.get<Texture2D<float4>>().Load(int3(p, 0));
+    return table_texel_2d(uint(id), p);
 }
 
 float4 texel_3d(int id, int3 p)
 {
-    TextureIndex t;
-    t.index = openpbr_lut_slot + uint(id);
-    return t.get<Texture3D<float4>>().Load(int4(p, 0));
+    return table_texel_3d(uint(id), p);
 }
 
 public export float4 orr_openpbr_sample_2d(int id, float2 uv)

@@ -15,7 +15,8 @@ test = false
 
 [features]
 default = ["dlss", "metalfx"]
-# Frame generation's tests.
+# Frame generation's tests, and ray reconstruction in the render area's temporal shots, which
+# without `dlss` or `metalfx` are not assessed.
 dlss = ["orr_output/dlss", "orr/dlss"]
 metalfx = ["orr_output/metalfx", "orr/metalfx"]
 # Runs the gpu_counters target, which reads orr_gpu's per-pass hardware counters.
@@ -63,9 +64,10 @@ objc2-app-kit.workspace = true
 lye.workspace = true
 blake3.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
-egui_demo_lib = "0.37"
+egui_demo_lib = "0.38"
 gpui.workspace = true
 orr = { workspace = true, features = ["hot-reload"] }
+orr_animation.workspace = true
 orr_egui.workspace = true
 orr_gpui.workspace = true
 orr_shaders = { workspace = true, features = ["hot-reload"] }
@@ -73,6 +75,10 @@ orr_shaders = { workspace = true, features = ["hot-reload"] }
 [build-dependencies]
 cc.workspace = true
 orr_shaders = { workspace = true, features = ["build"] }
+
+[[test]]
+name = "animation"
+path = "animation/main.rs"
 
 [[test]]
 name = "crash"

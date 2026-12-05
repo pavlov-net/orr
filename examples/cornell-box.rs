@@ -5,7 +5,7 @@
 //! tracing as a dielectric by its clusters' class, with no cook cache. The keys 1 to 7 switch
 //! between the glTF's cameras, and each averages its frames in a scene-referred hook. Windowed
 //! runs denoise with DLSS ray reconstruction where NGX is available, and an overlay shows frame
-//! and GPU pass times on Windows.
+//! and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
 //! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
@@ -25,9 +25,10 @@ use orr::orr_pack::layout::CameraSource;
 use orr::orr_pack::{AssetId, Target, names};
 use orr::{
     AccumulatedImage, Accumulator, CausticSettings, Display, DisplayRequest, FrameDesc, FrameTime,
-    GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, LitView, PackSource, Projection,
-    ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest,
-    TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    GroupKind, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, LitView, PackSource,
+    Projection, ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings,
+    ScreenshotRequest, TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting,
+    ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
@@ -274,6 +275,7 @@ fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");
@@ -411,7 +413,6 @@ fn run(options: &Options) -> Option<Capture> {
             }
         };
         let position = camera.position;
-        f.scene(scene).expect("scene writer").set_focus(position);
         let view = LitView {
             scene,
             history,
@@ -469,8 +470,6 @@ fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
-    // Off Windows the overlay is a stub that holds nothing.
-    #[allow(clippy::drop_non_drop)]
     drop(overlay);
     drop(headless_target);
     drop(environment);

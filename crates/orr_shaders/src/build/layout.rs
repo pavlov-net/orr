@@ -79,7 +79,7 @@ impl<'a> Planner<'a> {
                 field: field.name.clone(),
                 message,
             };
-            let (size, field_align) = self.layout(&field.ty).map_err(&mismatch)?;
+            let (size, field_align) = self.layout(&field.ty).map_err(mismatch)?;
             align = align.max(field_align);
             if field.offset < cursor {
                 return Err(mismatch(format!(

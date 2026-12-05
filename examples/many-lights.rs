@@ -17,10 +17,10 @@ use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, 
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    DirectionalLight, DiscProfile, Display, DisplayRequest, FrameDesc, FrameTime, GroupWriter,
-    InstanceFlags, InstancesDesc, Lens, Light, LitView, PackSource, Projection, Renderer,
-    RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, Shaping, TextureFilter,
-    TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    DirectionalLight, DiscProfile, Display, DisplayRequest, FrameDesc, FrameTime, GroupKind,
+    GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LitView, PackSource, Projection,
+    Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, Shaping,
+    TextureFilter, TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::mesh::MeshBuilder;
@@ -234,6 +234,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");
@@ -328,9 +329,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
         f.render_view(
             &LitView {
                 scene,

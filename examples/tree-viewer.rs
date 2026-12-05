@@ -38,8 +38,8 @@ use orr::orr_pack::model::ModelInfo;
 use orr::orr_pack::skeleton::{NO_PARENT, SkeletonInfo};
 use orr::orr_pack::{Archive, AssetId, Class, Target};
 use orr::{
-    Display, DisplayRequest, FrameDesc, FrameTime, GroupWriter, InstanceFlags, InstancesDesc,
-    LitView, PackSource, Pose, Projection, Renderer, RendererDesc, SceneDesc,
+    Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstancesDesc, LitView, PackSource, Pose, Projection, Renderer, RendererDesc, SceneDesc,
     SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks,
     ViewLighting, ViewOutput, ViewTarget,
 };
@@ -484,6 +484,7 @@ fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");
@@ -494,6 +495,7 @@ fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: parts,
             writer: GroupWriter::Gpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .expect("pose group");
@@ -624,9 +626,6 @@ fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
         let view = LitView {
             scene,
             history,

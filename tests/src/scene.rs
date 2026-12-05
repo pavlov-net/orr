@@ -6,11 +6,13 @@ use std::thread::JoinHandle;
 
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
 use orr_gpu::{ComputePipeline, ShaderModule, ShaderStage, SpecData};
-use orr_math::{Vec2, Vec3};
+use orr_math::{DVec3, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{device, mount_pending};
-use orr_scene::{FrameDesc, FrameTime, LoadState, Loading, ModelId, PackSource, Scenes};
+use orr_scene::{
+    FocusPoint, FrameDesc, FrameTime, LoadState, Loading, ModelId, PackSource, Scenes,
+};
 
 pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/scene/orr_shaders.rs"));
@@ -27,6 +29,14 @@ pub const HOT_SRC: &str = concat!(env!("OUT_DIR"), "/scene/hot-src");
 /// orr_scene's kernels with `scene/surfaces/parallax.slang` linked as surface 1.
 pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/scene/linked/orr_kernels.rs"));
+}
+
+/// A focus at `position` at the detail of a view 1000 render pixels per radian.
+pub fn focus(position: DVec3) -> FocusPoint {
+    FocusPoint {
+        position,
+        pixels_per_radian: 1000.0,
+    }
 }
 
 /// Threads lent to the loading side until dropped.
@@ -107,4 +117,38 @@ pub fn mount_quad(scenes: &mut Scenes) -> (Workers, ModelId) {
         workers,
         scenes.model(m, AssetId::from_name("quad")).unwrap(),
     )
+}
+
+/// Frame `frame` of a clock at 60 frames a second.
+pub fn time(frame: u32) -> FrameTime {
+    FrameTime {
+        absolute: f64::from(frame) / 60.0,
+        delta: 1.0 / 60.0,
+    }
+}
+
+/// Mounts `pack` on `r` and runs empty frames from `frame` on until it has loaded; something
+/// must be running the loading jobs.
+pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> orr_scene::MountId {
+    let mount = r.mount(PackSource::Memory(Arc::clone(pack)));
+    let start = std::time::Instant::now();
+    while matches!(r.mount_state(mount), LoadState::Pending) {
+        *frame += 1;
+        let f = r
+            .begin_frame(orr::FrameDesc {
+                time: time(*frame),
+                scenes: &[],
+                display: None,
+            })
+            .unwrap();
+        orr_scene::testing::wait(f.end().unwrap());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "mount pending"
+        );
+    }
+    if let LoadState::Failed(e) = r.mount_state(mount) {
+        panic!("mount failed: {e}");
+    }
+    mount
 }

@@ -1,6 +1,7 @@
-// C entry points over orr_lighting's `bsdf` (array LUTs) and `spectrum` for the CPU harness.
+// C entry points over orr_lighting's `bsdf` (array LUTs), `film` and `spectrum` for the CPU harness.
 // Directions are in the shading frame (normal +z) and pass as float arrays.
 import orr_lighting.bsdf;
+import orr_lighting.film;
 import orr_lighting.spectrum;
 import lighting_math.bsdf_inputs;
 import openpbr_ref.openpbr_inputs;
@@ -86,12 +87,23 @@ export __extern_cpp float lighting_dispersed_ior(float ior, float scale, float a
     return dispersed_ior(ior, scale, abbe, nm);
 }
 
-// `spectral_transfer` of the wavelengths drawn from `u` with weights `weight` (4), row-major.
+// `film_reflectance` of a film over a dielectric and a metal base: `colors` holds the metal's F0
+// and F82 tint, `out` the two reflectances.
+export __extern_cpp void lighting_film_reflectance(float cos_i, float eta_exterior, float eta_film, float eta_base, float* colors, float thickness_nm, float* out)
+{
+    FilmReflectance r = film_reflectance(cos_i, eta_exterior, eta_film, eta_base, load3(colors), load3(colors + 3), true, true, thickness_nm);
+    store3(out, r.dielectric);
+    store3(out + 3, r.metal);
+}
+
+// `spectral_transfer` of the wavelengths drawn from `u` with weights `weight`, a row of 4 per
+// channel.
 export __extern_cpp void lighting_spectral_transfer(float u, float* weight, float* out)
 {
-    float3x3 m = spectral_transfer(sample_wavelengths(u), float4(weight[0], weight[1], weight[2], weight[3]));
-    for (uint r = 0; r < 3; r++)
-        store3(out + 3 * r, m[r]);
+    float3x4 w;
+    for (uint c = 0; c < 3; c++)
+        w[c] = float4(weight[4 * c], weight[4 * c + 1], weight[4 * c + 2], weight[4 * c + 3]);
+    store3(out, spectral_transfer(sample_wavelengths(u), w));
 }
 
 export __extern_cpp void lighting_bsdf_subsurface_entry(Bsdf* p, float* u, float* wi, float* weight, float* pdf, uint* lobe)
@@ -130,11 +142,11 @@ export __extern_cpp void lighting_bsdf_volume(Inputs* m, float* extinction, floa
 
 // The fitting harness: `prepare` split at `Bsdf.finish`, then eval and pdf with the
 // coefficients `fit` and their forward derivatives along each coefficient.
-static const uint FIT_COEFFICIENTS = 3;
+static const uint FIT_COEFFICIENTS = 9;
 
 BsdfFit load_fit(float* p)
 {
-    BsdfFit f = { p[0], p[1], p[2] };
+    BsdfFit f = { p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] };
     return f;
 }
 
@@ -163,6 +175,12 @@ export __extern_cpp void lighting_bsdf_fit_constants(float* out)
     out[0] = FOLD_COAT;
     out[1] = FOLD_COAT_SLOPE;
     out[2] = FOLD_FUZZ;
+    out[3] = METAL_COS;
+    out[4] = METAL_COS_ROUGH;
+    out[5] = METAL_COS_VIEW;
+    out[6] = METAL_COS_VIEW_ROUGH;
+    out[7] = METAL_ESCAPE;
+    out[8] = METAL_ESCAPE_KNEE;
 }
 
 export __extern_cpp void lighting_bsdf_fit_prepare(Inputs* m, float* view, Bsdf* out, BsdfLayers* layers)
@@ -181,7 +199,7 @@ export __extern_cpp void lighting_bsdf_fit_eval(Bsdf* layered, BsdfLayers* layer
     *pdf = r.w;
     for (uint k = 0; k < FIT_COEFFICIENTS; k++)
     {
-        float unit[FIT_COEFFICIENTS] = { 0.0, 0.0, 0.0 };
+        float unit[FIT_COEFFICIENTS] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
         unit[k] = 1.0;
         DifferentialPair<float4> d = fwd_diff(fitted)(*layered, *layers, diffPair(f, load_fit(&unit[0])), w);
         store3(d_eval + 3 * k, d.d.xyz);
@@ -189,7 +207,7 @@ export __extern_cpp void lighting_bsdf_fit_eval(Bsdf* layered, BsdfLayers* layer
     }
 }
 
-// Collapsed `prepare` with the coefficients `fit` in place of the `FOLD_*` constants.
+// Collapsed `prepare` with the coefficients `fit` in place of the fitted constants.
 export __extern_cpp void lighting_bsdf_prepare_fit(Inputs* m, float* view, float* fit, Bsdf* out)
 {
     BsdfLayers layers;

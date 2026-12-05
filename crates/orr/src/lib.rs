@@ -65,18 +65,19 @@ pub use orr_scene::{
     AffineRows, ArenaReport, ArenaTarget, BlobId, BlobTarget, BoundTexture, Budgets, ClassStats,
     ClipRef, ClusterTopology, ConsumerMarker, CopyVariant, Decal, DecalChannels, DecalId,
     DepthOfField, DetailStats, DirectionalLight, DiscProfile, Dome, DomeId, EditDesc, EditId,
-    EditRef, EnvironmentData, ExposureState, Focus, FrameStats, FrameTime, Glare, GroupWriter,
-    InstanceFlags, InstancePage, InstancePageRef, InstanceRange, InstancesDesc, JobResult, Layout,
-    Lens, LensDistortion, Light, LightId, LoadState, Loading, MaterialGpu, MaterialId,
-    MaterialWriter, MediumData, MeshPipelineId, MeshStages, ModelId, MountId, NeuralTextures,
-    Opacity, OpaqueHook, OpaquePass, OriginPolicy, PackSource, PageId, Partition, PartitionId,
-    PartitionRef, PipelineId, PoolSize, Pose, ProducerBatch, ProducerDesc, ProducerId,
-    ProducerStats, ProducerUpdate, Projection, RasterGpu, ReloadReport, RendererDesc,
-    RequestSource, ResidencyClass, ResidencyStats, RtStats, SceneCompute, SceneDesc, SceneId,
-    SceneMemory, SceneRoot, Shaping, SkeletonRef, SkinStats, SkinnedDesc, SkinnedPageRef, SkyStats,
-    Span, TextureFilter, TextureSamplerGpu, TextureStreamGpu, TransformGroupDesc, TransformGroupId,
-    TransparencyPass, ViewConstants, ViewDesc, ViewHistoryId, ViewStep, WorldPos, abi,
-    binding_sampler, material_flags, orr_gpu, orr_pack,
+    EditRef, EnvironmentData, ExposureState, Focus, FocusPoint, FrameStats, FrameTime, Glare,
+    GroupKind, GroupWriter, InstanceFlags, InstancePage, InstancePageRef, InstanceRange,
+    InstancesDesc, JobResult, Layout, Lens, LensDistortion, Light, LightId, LoadState, Loading,
+    MaterialGpu, MaterialId, MaterialWriter, MediumData, MeshPipelineId, MeshStages, ModelId,
+    MountId, NeuralTextures, Opacity, OpaqueHook, OpaquePass, OriginPolicy, PackSource, PageId,
+    Partition, PartitionId, PartitionLight, PartitionRef, PipelineId, PoolSize, Pose,
+    ProducerBatch, ProducerDesc, ProducerId, ProducerStats, ProducerUpdate, Projection, RasterGpu,
+    ReloadReport, RendererDesc, RequestSource, ResidencyClass, ResidencyStats, RtStats,
+    SceneCompute, SceneDesc, SceneId, SceneMemory, SceneRoot, Shaping, SkeletonRef, SkinStats,
+    SkinnedDesc, SkinnedPageRef, SkyStats, Span, TextureFilter, TextureSamplerGpu,
+    TextureStreamGpu, TransformGroupDesc, TransformGroupId, TransparencyPass, ViewConstants,
+    ViewDesc, ViewHistoryId, ViewStep, WorldPos, abi, binding_sampler, material_flags, orr_gpu,
+    orr_pack,
 };
 
 use orr_gpu::{
@@ -434,10 +435,18 @@ struct ViewReconstruction {
     fresh: bool,
 }
 
+/// The texture level-of-detail bias of an accumulation reference: its camera-seen hits filter
+/// textures over an eighth of a pixel, as pbrt shrinks its camera rays' differentials once a
+/// pixel takes 64 samples. The reference's frames already average each pixel, so a hit filtering
+/// over the whole pixel would filter the texture twice, which halves a distant checker's
+/// contrast against renderers that filter by the pixel alone.
+const REFERENCE_MIP_BIAS: f32 = -3.0;
+
 impl ViewState {
     /// The description of the view's next raster half at these extents under `lighting`.
     /// Without an upscaler, its samples jitter over each pixel by its seed, unless its camera
-    /// rays draw their own point of the pixel.
+    /// rays draw their own point of the pixel; a reference takes [`REFERENCE_MIP_BIAS`] and real
+    /// time the bias of an upscaler that renders at the output extent.
     fn raster_desc(
         &self,
         view: &LitView<'_>,
@@ -453,7 +462,14 @@ impl ViewState {
                 } else {
                     orr_math::jitter::pixel_jitter(seed, self.samples)
                 };
-                (jitter, 0.0)
+                // The renders jitter over each pixel to be averaged, as an upscaler's do, so
+                // real time takes the bias an upscaler asks for at its output extent.
+                let bias = if lighting.reference.is_some() {
+                    REFERENCE_MIP_BIAS
+                } else {
+                    orr_math::jitter::mip_bias(render, extent)
+                };
+                (jitter, bias)
             },
             |r| {
                 (
@@ -1171,6 +1187,7 @@ impl Renderer {
             lighting: &mut self.lighting,
             output: &mut self.output,
             lit: Vec::new(),
+            focused: Vec::new(),
             slots: Vec::new(),
             probes: Vec::new(),
         })
@@ -1201,6 +1218,8 @@ pub struct Frame<'a> {
     output: &'a mut Output,
     /// Scenes whose lighting pass this frame has recorded.
     lit: Vec<SceneId>,
+    /// Views, by scene and history, whose focus this frame has added.
+    focused: Vec<(SceneId, ViewHistoryId)>,
     /// Heap slots of texture targets' storage views, freed once the frame completes.
     slots: Vec<u32>,
     /// Pixels to probe in the views' renders this frame, in output pixels.
@@ -1267,6 +1286,14 @@ impl<'a> Frame<'a> {
                 .get(&id)
                 .ok_or(SceneError::UnknownScene(id))?,
         })
+    }
+
+    /// Step 2: adds `focus` to scene `id`'s focus set beside the views' own, which come first
+    /// and anchor the render origin and the scene's lighting ([`orr_scene::Frame::add_focus`]):
+    /// a probe, or a place the camera is about to cut to. A view that cuts moves that anchor in
+    /// the same frame only when [`Frame::prepare_view`] adds it before the update.
+    pub fn add_focus(&self, id: SceneId, focus: FocusPoint) -> Result<()> {
+        Ok(self.scenes.add_focus(id, focus)?)
     }
 
     /// Step 2: tells orr that kernels change edit `id` at this frame's scene compute point.
@@ -1483,9 +1510,9 @@ impl<'a> Frame<'a> {
     }
 
     /// Step 2: works out the render extent [`Frame::render_view`] gives `view` with these
-    /// settings, remaking the view's ray reconstruction feature as that call would, and asks the
-    /// view's scene to choose geometry for it at this frame's [`Frame::update_scenes`]. A scene
-    /// takes the sharpest of its views. Only a view whose render comes after the update needs
+    /// settings, remaking the view's ray reconstruction feature as that call would, and adds the
+    /// view's eye and detail to its scene's focus set for this frame's [`Frame::update_scenes`]
+    /// ([`orr_scene::Frame::add_focus`]). Only a view whose render comes after the update needs
     /// this; without it the view counts from the next frame on.
     pub fn prepare_view(
         &mut self,
@@ -1515,9 +1542,40 @@ impl<'a> Frame<'a> {
             .reconstruction
             .as_ref()
             .map_or(extent, |r| r.feature.render_size());
-        let detail = view.projection.pixels_per_radian(render[1]);
-        self.scenes.request_detail(view.scene, detail)?;
+        self.add_view_focus(
+            view.scene,
+            view.history,
+            view.position,
+            view.projection,
+            render[1],
+        )?;
         Ok((extent, render))
+    }
+
+    /// Adds the focus of a view of history `history` at `position`, `height` render pixels
+    /// high, to its scene's set, once a frame: a view prepared before the update and rendered
+    /// after it counts for this frame's set alone.
+    fn add_view_focus(
+        &mut self,
+        scene: SceneId,
+        history: ViewHistoryId,
+        position: DVec3,
+        projection: Projection,
+        height: u32,
+    ) -> Result<()> {
+        let pixels_per_radian = projection.pixels_per_radian(height);
+        // A view of no pixels, or from nowhere, asks no detail.
+        let empty = !(pixels_per_radian.is_finite() && pixels_per_radian > 0.0);
+        if empty || !position.is_finite() || self.focused.contains(&(scene, history)) {
+            return Ok(());
+        }
+        let focus = FocusPoint {
+            position,
+            pixels_per_radian,
+        };
+        self.scenes.add_view_focus(scene, focus)?;
+        self.focused.push((scene, history));
+        Ok(())
     }
 
     /// The output extent of `view`'s render, which its target decides.
@@ -1534,8 +1592,13 @@ impl<'a> Frame<'a> {
 
     /// [`Frame::prepare_view`] for a view [`Frame::raster_view`] renders.
     pub fn prepare_raster_view(&mut self, view: &ViewDesc) -> Result<()> {
-        let detail = view.projection.pixels_per_radian(view.render_extent.y);
-        Ok(self.scenes.request_detail(view.scene, detail)?)
+        self.add_view_focus(
+            view.scene,
+            view.history,
+            view.position,
+            view.projection,
+            view.render_extent.y,
+        )
     }
 
     /// Steps 4-5 for one view: its raster half; the scene's lighting pass before the scene's
@@ -1564,10 +1627,12 @@ impl<'a> Frame<'a> {
     /// renders at the output extent, and each render samples its own point of every pixel from
     /// the view's seed ([`orr_math::jitter::pixel_jitter`]), so renders averaged together
     /// converge to a 1-pixel box filter, unless its reference traces a lens, whose rays draw
-    /// their own points. A new output extent or request remakes the view's feature,
-    /// which waits for its setup on this thread. The jitter follows the view's renders, so a view
-    /// not rendered every frame still covers its pixels. A feature the backend refuses is an
-    /// error. Ray reconstruction reads lighting's guides
+    /// their own points. Since those renders average each pixel, a reference's camera-seen hits
+    /// filter textures over an eighth of a pixel, and real time's over half a pixel, as an
+    /// upscaler at the output extent asks. A new output extent or request remakes the
+    /// view's feature, which waits for its setup on this thread. The jitter follows the view's
+    /// renders, so a view not rendered every frame still covers its pixels. A feature the backend
+    /// refuses is an error. Ray reconstruction reads lighting's guides
     /// ([`orr_lighting::LightingView::depth_of_field_guide`] among them, with the blur rough
     /// glass gives what lies behind it).
     ///

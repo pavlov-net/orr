@@ -1,7 +1,7 @@
 //! Light transport for orr.
 //!
 //! Each frame, after a scene's update and before its first view, [`SceneLighting::record`]
-//! bakes the scene's linked environment at the scene focus into an equal-area octahedral map
+//! bakes the scene's linked environment at the scene's first focus into an equal-area octahedral map
 //! with an importance pyramid, derives every directional light's state, builds the selection
 //! over the scene's sphere, rect and emissive lights and the environment, presamples the
 //! light tiles, weighs the caster surfaces caustic photons start from, writes the scene's
@@ -57,6 +57,7 @@ mod bsdf;
 mod caustics;
 mod environment;
 mod launch;
+mod local_lights;
 mod mask_sets;
 mod media;
 pub mod openpbr;

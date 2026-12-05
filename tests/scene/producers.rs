@@ -36,13 +36,13 @@ use orr_scene::testing::{
     visible_clusters, wait, wait_on,
 };
 use orr_scene::{
-    AffineRows, ClusterTopology, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupWriter,
-    InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, ModelId, MountId,
-    Opacity, OpaquePass, PackSource, ProducerBatch, ProducerClusterGpu, ProducerDesc, ProducerId,
-    ProducerStateGpu, ProducerStats, ProducerUpdate, Projection, RasterView, RendererDesc,
-    SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc, TessellationStats, TextureFilter,
-    TransformGroupDesc, TransformGroupId, TransparencyPass, ViewDesc, ViewHistoryId,
-    material_flags, tessellation,
+    AffineRows, ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu,
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId,
+    ModelId, MountId, Opacity, OpaquePass, PackSource, ProducerBatch, ProducerClusterGpu,
+    ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection,
+    RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
+    TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass,
+    ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::scene::shaders::types::BladeField;
@@ -170,6 +170,31 @@ struct Field {
     material: MaterialId,
     triangles: orr_gpu::Allocation<u8>,
     frame: u32,
+    /// Where `group` is anchored from the next frame on, and where it is now.
+    anchor: DVec3,
+    anchored: DVec3,
+}
+
+/// Dispatches `blades.slang` for each of `emits` at the scene compute point.
+fn emit_blades(c: &mut SceneCompute<'_, '_>, triangles: GpuPtr<u8>, emits: &[Emit]) {
+    let p = pipeline(&blades::MODULE, "main");
+    for e in emits {
+        let r = c
+            .put_root(&blades::Root {
+                scene: c.root,
+                triangles,
+                producer: c.producer_entry(e.id).unwrap(),
+                count: e.count,
+                time: e.time,
+                previous_time: e.time,
+                base: e.base,
+                z: e.z,
+                _pad0: 0,
+                _pad1: 0,
+            })
+            .unwrap();
+        c.cmd.dispatch(&p, r, [e.count.div_ceil(64).max(1), 1, 1]);
+    }
 }
 
 impl Field {
@@ -209,6 +234,7 @@ impl Field {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -223,6 +249,8 @@ impl Field {
             material,
             triangles,
             frame: 1,
+            anchor: DVec3::ZERO,
+            anchored: DVec3::ZERO,
         }
     }
 
@@ -232,8 +260,13 @@ impl Field {
     }
 
     fn set(&mut self, id: ProducerId, desc: &ProducerDesc<'_>) {
+        self.set_emitting(id, desc, &[]);
+    }
+
+    /// [`Self::set`], with `emits` emitting in the same frame.
+    fn set_emitting(&mut self, id: ProducerId, desc: &ProducerDesc<'_>, emits: &[Emit]) {
         let list = [self.scene];
-        let f = self
+        let mut f = self
             .scenes
             .begin_frame(&FrameDesc {
                 time: time(self.frame),
@@ -244,6 +277,9 @@ impl Field {
         f.scene(self.scene)
             .unwrap()
             .set_producer(id, Some(desc))
+            .unwrap();
+        let triangles = self.triangles.gpu();
+        f.update_scenes(&mut |c| emit_blades(c, triangles, emits))
             .unwrap();
         self.frame += 1;
         wait(f.end(&[]).unwrap());
@@ -262,7 +298,6 @@ impl Field {
         drawn: Option<Drawn<'_>>,
         hook: Option<Hook<'_>>,
     ) -> RasterView {
-        let p = pipeline(&blades::MODULE, "main");
         let list = [self.scene];
         let desc = self.view();
         let mut f = self
@@ -274,31 +309,18 @@ impl Field {
             })
             .unwrap();
         let triangles = self.triangles.gpu();
-        if let Some(d) = &drawn {
-            f.scene(self.scene)
-                .unwrap()
-                .set_surface_data(d.field.address());
-        }
-        f.update_scenes(&mut |c| {
-            for e in emits {
-                let r = c
-                    .put_root(&blades::Root {
-                        scene: c.root,
-                        triangles,
-                        producer: c.producer_entry(e.id).unwrap(),
-                        count: e.count,
-                        time: e.time,
-                        previous_time: e.time,
-                        base: e.base,
-                        z: e.z,
-                        _pad0: 0,
-                        _pad1: 0,
-                    })
-                    .unwrap();
-                c.cmd.dispatch(&p, r, [e.count.div_ceil(64).max(1), 1, 1]);
+        {
+            let mut w = f.scene(self.scene).unwrap();
+            if let Some(d) = &drawn {
+                w.set_surface_data(d.field.address());
             }
-        })
-        .unwrap();
+            if self.anchor != self.anchored {
+                w.move_transform_group(self.group, self.anchor).unwrap();
+                self.anchored = self.anchor;
+            }
+        }
+        f.update_scenes(&mut |c| emit_blades(c, triangles, emits))
+            .unwrap();
         let mut draw = |pass: &mut OpaquePass<'_, '_>| {
             let d = drawn.as_ref().expect("a hook only with blades to draw");
             let root = pass
@@ -589,6 +611,64 @@ fn grass_changes_cluster_count_every_frame_and_draws_and_traces_only_this_frames
         let stats = field.stats();
         assert_eq!(stats.entries, 1);
         assert_eq!(stats.cluster_capacity, MAX_BLADES);
+    }
+    assert_clean();
+}
+
+/// A static entry, emitted once, moves with its group's anchor in rays as in the raster while
+/// its transform stays as it was.
+#[test]
+fn a_static_entry_follows_its_group_s_moved_anchor_in_rays_and_the_raster() {
+    if !traced(true) {
+        return;
+    }
+    let mut field = Field::new(0.0);
+    let topology = [ClusterTopology {
+        vertex_count: 5,
+        triangles: &BLADE,
+    }];
+    let materials = [field.material];
+    let desc = ProducerDesc {
+        update: ProducerUpdate::Static,
+        ..blade_desc(field.group, &topology, &materials)
+    };
+    let (count, t) = (200, 2.1);
+    let emit = Emit {
+        id: FIELD,
+        count,
+        time: t,
+        z: -1.0,
+        base: FIELD_WORD,
+    };
+    field.set_emitting(FIELD, &desc, &[emit]);
+    let entry = field.entry(FIELD) + 1;
+    // Off the rows' spacing, so a stale place shows other blades.
+    for (n, back) in [0.0, 0.4, 0.4].into_iter().enumerate() {
+        field.anchor = DVec3::new(0.0, 0.0, -back);
+        let view = field.frame(&[], None);
+        let seen = rays(&view, 0, MASK_OPAQUE);
+        let want: Vec<Option<[f32; 4]>> = seen
+            .iter()
+            .map(|s| {
+                let ray = (Vec3::from(s.origin), Vec3::from(s.direction));
+                cast(ray.0, ray.1, &[(count, t, -1.0 - back as f32)])
+                    .map(|(i, tri, _)| words(FIELD_WORD, i, tri))
+            })
+            .collect();
+        let raster = seen
+            .iter()
+            .map(|s| (s.raster_entry == entry).then(|| raster_words(s)));
+        let (bad, covered) = disagree(&want, raster);
+        assert!(
+            covered > 100,
+            "frame {n}: the blades cover {covered} pixels"
+        );
+        assert!(bad * 50 <= covered, "frame {n}: raster {bad} of {covered}");
+        let traced = seen
+            .iter()
+            .map(|s| (s.traced_entry == entry && s.traced_valid == 1).then(|| traced_words(s)));
+        let (bad, covered) = disagree(&want, traced);
+        assert!(bad * 50 <= covered, "frame {n}: traced {bad} of {covered}");
     }
     assert_clean();
 }
@@ -1125,6 +1205,10 @@ struct Plane {
     /// Positions, attributes, triangles and cluster records of `mesh`, for `patches.slang`.
     gpu: [orr_gpu::Allocation<u8>; 4],
     frame: u32,
+    /// Foci each frame adds before its own.
+    before: Vec<Vec3>,
+    /// A second view each frame renders after its own: its history, eye and target.
+    second: Option<(ViewHistoryId, Vec3, Vec3)>,
 }
 
 impl Plane {
@@ -1191,6 +1275,7 @@ impl Plane {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -1209,6 +1294,8 @@ impl Plane {
             mesh,
             gpu,
             frame: 1,
+            before: Vec::new(),
+            second: None,
         }
     }
 
@@ -1234,8 +1321,8 @@ impl Plane {
         }
     }
 
-    /// One frame with the camera at `eye` looking at `target` and the focus at `focus`;
-    /// with `desc` the entry is set and its patches emitted this frame.
+    /// One frame with the camera at `eye` looking at `target` and the focus at `focus`, after
+    /// the foci of `before`; with `desc` the entry is set and its patches emitted this frame.
     fn frame(
         &mut self,
         desc: Option<&ProducerDesc<'_>>,
@@ -1264,9 +1351,16 @@ impl Plane {
             if let Some(desc) = desc {
                 w.set_producer(PLANE, Some(desc)).unwrap();
             }
-            w.set_focus(focus.as_dvec3());
-            f.request_detail(self.scene, EXTENT[1] as f32 / fov_y)
+            for &at in self.before.iter().chain([&focus]) {
+                f.add_focus(
+                    self.scene,
+                    FocusPoint {
+                        position: at.as_dvec3(),
+                        pixels_per_radian: EXTENT[1] as f32 / fov_y,
+                    },
+                )
                 .unwrap();
+            }
         }
         let emit = desc.is_some();
         let g = self.gpu.each_ref().map(orr_gpu::Allocation::gpu);
@@ -1289,24 +1383,28 @@ impl Plane {
             c.cmd.dispatch(&p, r, [1, 1, 1]);
         })
         .unwrap();
+        let view_desc = |history, eye: Vec3, target| ViewDesc {
+            scene: self.scene,
+            history,
+            position: eye.as_dvec3(),
+            rotation: look(eye, target),
+            projection: Projection { fov_y, near: 0.05 },
+            lens: Lens::default(),
+            render_extent: UVec2::from(EXTENT),
+            output_extent: UVec2::from(EXTENT),
+            jitter: Vec2::ZERO,
+            camera_cut: self.frame <= 2,
+            mip_bias: 0.0,
+            texture_filter: TextureFilter::Hardware,
+            sample_index: self.frame,
+            seed: 0,
+        };
         let view = f
-            .raster_view(&ViewDesc {
-                scene: self.scene,
-                history: self.history,
-                position: eye.as_dvec3(),
-                rotation: look(eye, target),
-                projection: Projection { fov_y, near: 0.05 },
-                lens: Lens::default(),
-                render_extent: UVec2::from(EXTENT),
-                output_extent: UVec2::from(EXTENT),
-                jitter: Vec2::ZERO,
-                camera_cut: self.frame <= 2,
-                mip_bias: 0.0,
-                texture_filter: TextureFilter::Hardware,
-                sample_index: self.frame,
-                seed: 0,
-            })
+            .raster_view(&view_desc(self.history, eye, target))
             .unwrap();
+        if let Some((history, eye, target)) = self.second {
+            f.raster_view(&view_desc(history, eye, target)).unwrap();
+        }
         self.frame += 1;
         wait(f.end(&[]).unwrap());
         view
@@ -1780,6 +1878,88 @@ fn an_entry_moving_away_from_last_frames_view_keeps_the_rate_of_what_it_saw() {
     assert_eq!(still, 0, "edges unseen on the still plane");
     let receding = unseen_after_move(Vec3::ZERO, end);
     assert_eq!(receding, still, "edges unseen on the receding plane");
+    assert_clean();
+}
+
+/// A generated subpatch's record: its patch, corners, factors and zero weights.
+type Subpatch = (u32, [u32; 6], [u32; 2], u32);
+
+/// The plane's subpatches after frames of a view at `eye` looking at `target`, each frame adding
+/// the foci `foci` and then `eye`, and rendering `second`, an eye and target, after the view:
+/// their records, sorted, and the last frame's tessellation figures.
+fn diced(
+    eye: Vec3,
+    target: Vec3,
+    foci: &[Vec3],
+    second: Option<(Vec3, Vec3)>,
+) -> (Vec<Subpatch>, TessellationStats) {
+    let mut plane = Plane::new(1.0);
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, 8192);
+    plane.before = foci.to_vec();
+    plane.second = second.map(|(eye, target)| {
+        let history = plane.scenes.create_view_history().unwrap();
+        (history, eye, target)
+    });
+    let mut view = plane.frame(Some(&desc), eye, target, eye);
+    for _ in 0..3 {
+        view = plane.frame(None, eye, target, eye);
+    }
+    let g = generated(&view, entry(&plane.scenes, plane.scene, PLANE));
+    let mut records: Vec<_> = g
+        .records
+        .iter()
+        .map(|r| (r.patch, r.corners, r.factors, r.zeros))
+        .collect();
+    records.sort_unstable();
+    let stats = plane.stats();
+    assert_eq!(stats.dice_dropped + stats.split_dropped, 0, "{stats:?}");
+    assert_eq!(stats.lowest_rate_scale, 1.0, "{stats:?}");
+    (records, stats)
+}
+
+#[test]
+fn a_focus_a_kilometer_away_leaves_the_plane_diced_as_its_view_alone_dices_it() {
+    // High above the plane, which the view holds whole.
+    let (eye, target) = (Vec3::new(0.0, 5.0, 2.5), Vec3::new(0.0, -0.5, -3.0));
+    let far = eye + Vec3::new(1000.0, 0.0, 0.0);
+    let (alone, stats) = diced(eye, target, &[], None);
+    assert!(stats.subpatches > 4 * stats.patches, "{stats:?}");
+    assert_eq!(stats.unseen_edges, 0, "{stats:?}");
+    // The far focus first anchors the render origin a kilometer from the plane.
+    for foci in [[eye, far], [far, eye]] {
+        let (both, stats) = diced(eye, target, &foci, None);
+        assert_eq!(stats.unseen_edges, 0, "foci {foci:?}: {stats:?}");
+        assert!(
+            both == alone,
+            "foci {foci:?}: {} subpatches against {} for the view's focus alone",
+            both.len(),
+            alone.len()
+        );
+    }
+    assert_clean();
+}
+
+#[test]
+fn an_edge_only_the_second_of_two_views_saw_dices_at_the_full_rate() {
+    let eye = Vec3::new(0.0, 5.0, 2.5);
+    // At the plane, which it holds whole, and away from it.
+    let (toward, away) = (Vec3::new(0.0, -0.5, -3.0), Vec3::new(0.0, 5.0, 10.0));
+    let (seen, _) = diced(eye, toward, &[], None);
+    let (unseen, stats) = diced(eye, away, &[], None);
+    assert!(stats.unseen_edges > 0, "{stats:?}");
+    assert!(
+        unseen.len() < seen.len(),
+        "the unseen plane dices as finely"
+    );
+    let (second, stats) = diced(eye, away, &[], Some((eye, toward)));
+    assert_eq!(stats.unseen_edges, 0, "{stats:?}");
+    assert!(
+        second == seen,
+        "{} subpatches against {} for the second view alone",
+        second.len(),
+        seen.len()
+    );
     assert_clean();
 }
 
@@ -2844,9 +3024,14 @@ impl CageScene {
         {
             let mut w = f.scene(self.scene).unwrap();
             write(&mut w);
-            w.set_focus(focus.as_dvec3());
-            f.request_detail(self.scene, EXTENT[1] as f32 / fov_y)
-                .unwrap();
+            f.add_focus(
+                self.scene,
+                FocusPoint {
+                    position: focus.as_dvec3(),
+                    pixels_per_radian: EXTENT[1] as f32 / fov_y,
+                },
+            )
+            .unwrap();
         }
         f.update_scenes(&mut |_| {}).unwrap();
         let view = f
@@ -2923,6 +3108,7 @@ fn a_subdivision_copy_ends_with_its_pack() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -2964,6 +3150,7 @@ fn cage_from_above(
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3059,6 +3246,7 @@ fn subdivision_cages_dice_closed_at_mixed_rates_on_their_limit_surface_in_raster
                 .create_transform_group(&TransformGroupDesc {
                     count: 2,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3227,6 +3415,7 @@ fn a_cage_carries_its_colors_across_a_crease_and_a_seam_to_what_the_raster_shows
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3360,6 +3549,7 @@ fn every_section_of_a_model_past_256_gives_its_hits_its_material() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3439,15 +3629,19 @@ fn a_skinned_cage_poses_before_it_dices_and_moves_from_last_frames_pose() {
     let angles = [0.2, 0.5];
     s.frame(
         |w| {
-            let make = |w: &mut SceneWriter<'_>, count| {
+            let make = |w: &mut SceneWriter<'_>, count, kind| {
                 w.create_transform_group(&TransformGroupDesc {
                     count,
                     writer: GroupWriter::Cpu,
+                    kind,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap()
             };
-            ids = (make(w, 1), make(w, 2));
+            ids = (
+                make(w, 1, GroupKind::Placements),
+                make(w, 2, GroupKind::Poses),
+            );
             w.transforms(ids.0, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
             w.transforms(ids.1, 0, 2)
                 .unwrap()
@@ -3564,6 +3758,7 @@ impl<'d> Strands<'d> {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();

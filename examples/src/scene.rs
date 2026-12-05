@@ -9,8 +9,8 @@ use orr::orr_gpu::Device;
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    FrameDesc, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, Renderer, SceneDesc,
-    SceneId, SceneLightingSettings, TransformGroupDesc,
+    FrameDesc, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, Renderer,
+    SceneDesc, SceneId, SceneLightingSettings, TransformGroupDesc,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -83,6 +83,7 @@ impl Showcase {
             .create_transform_group(&TransformGroupDesc {
                 count: models.len() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .expect("transform group");

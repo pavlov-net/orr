@@ -175,7 +175,7 @@ public struct PathRoot
     public float aperture_radius;
     public float focus_distance;
     public uint cache_flags;            // CACHE_*
-    public uint update_block;           // pixels per side of an update path's block
+    public uint update_block;           // pixels per side of an update path's block, a power of two
     // RG32_UINT at the G-buffer's extent: per pixel, its light feedback (a feedback id or
     // NO_LIGHT) and x1's camera distance in m as float bits, 0 without x1.
     public StorageImageIndex feedback;
@@ -876,86 +876,6 @@ public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool 
         exterior = dispersed_material_ior(s, outside, exterior, nm, interior.point(outside));
     }
     return bsdf_prepare(p, l.x.surface.normal, l.x.view, exterior, adjoint);
-}
-
-// A path's wavelengths once it meets a dispersive layer; before that its colors are plain
-// RGB. From there the path follows the hero's refraction, and every companion's estimate is
-// weighed by its own BSDF and density at each direction the hero drew at a dispersive layer,
-// over the mean density of all four (the balance heuristic over wavelengths). The path's
-// throughput stays the hero's; `transfer` takes its contributions to Rec.2020.
-public struct Spectral
-{
-    public bool on;
-    float sample;                   // what draws the wavelengths
-    public float4 value;            // per wavelength: its BSDF values over the hero's, multiplied along the path
-    public float4 density;          // its densities over the hero's
-    public float3x3 transfer;
-
-    public __init()
-    {
-        on = false;
-        sample = 0.0;
-        value = float4(1.0);
-        density = float4(1.0);
-        transfer = float3x3(0.0);
-    }
-
-    // Draws the wavelengths from `u`.
-    [mutating]
-    public void start(float u)
-    {
-        on = true;
-        sample = u;
-        update();
-    }
-
-    // The hero's wavelength, 0 before the path disperses.
-    public float hero()
-    {
-        return on ? sample_wavelengths(sample).nm.x : 0.0;
-    }
-
-    // Whether a companion still carries an estimate.
-    public bool companions()
-    {
-        return on && any(density.yzw > 0.0);
-    }
-
-    // Weighs companion `k` by its BSDF x cos `f` and density `pdf` toward the direction the
-    // hero drew with BSDF x cos `hero_f` and density `hero_pdf`.
-    [mutating]
-    public void weigh(uint k, float3 f, float pdf, float3 hero_f, float hero_pdf)
-    {
-        float3 basis = spectrum_basis(sample_wavelengths(sample).nm[k]);
-        float own = dot(f, basis);
-        float theirs = dot(hero_f, basis);
-        value[k] *= theirs > 0.0 ? own / theirs : 0.0;
-        density[k] *= hero_pdf > 0.0 ? pdf / hero_pdf : 0.0;
-        if (!(value[k] > 0.0) || !(density[k] > 0.0) || !isfinite(value[k] * density[k]))
-        {
-            value[k] = 0.0;
-            density[k] = 0.0;
-        }
-    }
-
-    [mutating]
-    public void update()
-    {
-        float mean = dot(density, float4(1.0 / float(WAVELENGTHS)));
-        transfer = spectral_transfer(sample_wavelengths(sample), mean > 0.0 ? value / mean : float4(0.0));
-    }
-
-    // Wavelength `k`.
-    public float wavelength(uint k)
-    {
-        return sample_wavelengths(sample).nm[k];
-    }
-
-    // Contribution `c` in Rec.2020.
-    public float3 color(float3 c)
-    {
-        return on ? mul(transfer, c) : c;
-    }
 }
 
 // The hero wavelength's sample of pixel `pixel`, a dimension of its own.

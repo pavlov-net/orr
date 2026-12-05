@@ -8,6 +8,8 @@
 use std::ffi::c_void;
 
 use openpbr_ref::fit::Fit;
+use openpbr_ref::report::{Counts, Results, evaluate};
+use openpbr_ref::spec::Spec;
 use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume};
 use orr_math::Vec3;
 use shader_math::stats::Rng;
@@ -34,6 +36,28 @@ pub struct LobeAlbedo {
     pub subsurface: V3,
 }
 
+/// The OpenPBR harness's gates on `candidate` against adobe's reference changed to follow the spec
+/// ([`Spec`]). The spec's layering weights a diffuse base under a specular layer or a thin film by
+/// the view alone, so materials with one are not held to reciprocity.
+pub fn evaluate_against_spec<C: Bsdf>(
+    name: &str,
+    candidate: impl Fn() -> C + Sync,
+    counts: Counts,
+) -> Results {
+    let mut results = evaluate(name, candidate, Spec::new, false, counts);
+    for m in &mut results.materials {
+        let i = &m.material.inputs;
+        let diffuse = i.base_metalness < 1.0
+            && i.transmission_weight < 1.0
+            && (i.base_weight > 0.0 && i.base_color != [0.0; 3]
+                || i.geometry_thin_walled != 0 && i.subsurface_weight > 0.0);
+        if diffuse && (i.specular_weight > 0.0 || i.thin_film_weight > 0.0) {
+            m.material.reciprocal = false;
+        }
+    }
+    results
+}
+
 /// The real-time BSDF, prepared once per material and view.
 pub struct RealTime {
     prepared: Vec<u128>,
@@ -42,14 +66,27 @@ pub struct RealTime {
 }
 
 /// The number of fitted coefficients in `bsdf` (`BsdfFit`).
-pub const COEFFICIENTS: usize = 3;
+pub const COEFFICIENTS: usize = 9;
 
 /// The names of the fitted constants, in `BsdfFit` order.
-pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = ["FOLD_COAT", "FOLD_COAT_SLOPE", "FOLD_FUZZ"];
+pub const COEFFICIENT_NAMES: [&str; COEFFICIENTS] = [
+    "FOLD_COAT",
+    "FOLD_COAT_SLOPE",
+    "FOLD_FUZZ",
+    "METAL_COS",
+    "METAL_COS_ROUGH",
+    "METAL_COS_VIEW",
+    "METAL_COS_VIEW_ROUGH",
+    "METAL_ESCAPE",
+    "METAL_ESCAPE_KNEE",
+];
 
 /// The coefficients the fit starts from: the collapse puts all of the coat's and fuzz's
-/// albedo on the specular lobe's shape.
-pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0];
+/// albedo on the specular lobe's shape, and a metal's multiple scattering takes about the
+/// average Fresnel squared, as the reference's own lobe does: the Schlick Fresnel at cosine
+/// 1 - 21^(-1/5) is its average, and q is 1. With a specular color below 1, the F82 tint's
+/// term at that cosine is about 1.5 times its average, so the start is a little darker there.
+pub const START: [f32; COEFFICIENTS] = [1.0, 0.0, 1.0, 0.45605, 0.0, 0.0, 0.0, 0.0, 0.5];
 
 /// The values `bsdf_prepare` uses.
 pub fn fitted_constants() -> [f32; COEFFICIENTS] {
@@ -437,12 +474,42 @@ pub fn dispersed_ior(ior: f32, scale: f32, abbe: f32, nm: f32) -> f32 {
     unsafe { ffi::lighting_dispersed_ior(ior, scale, abbe, nm) }
 }
 
+/// `film_reflectance`: the reflectance of a film of IOR `eta_film` and `thickness_nm` lit at
+/// cosine `cos_i` from a medium of IOR `eta_exterior`, over a dielectric of IOR `eta_base` and over
+/// a metal of reflectance `f0` and F82 tint `f82`, integrated over each channel's color matching
+/// function.
+pub fn film_reflectance(
+    cos_i: f32,
+    eta_exterior: f32,
+    eta_film: f32,
+    eta_base: f32,
+    [f0, f82]: [V3; 2],
+    thickness_nm: f32,
+) -> [V3; 2] {
+    let colors = [f0, f82];
+    let mut out = [[0.0f32; 3]; 2];
+    // SAFETY: `colors` holds 6 floats and `out` 6, as the entry point reads and writes.
+    unsafe {
+        ffi::lighting_film_reflectance(
+            cos_i,
+            eta_exterior,
+            eta_film,
+            eta_base,
+            colors.as_ptr().cast(),
+            thickness_nm,
+            out.as_mut_ptr().cast(),
+        );
+    }
+    out
+}
+
 /// `spectral_transfer` of the wavelengths `sample_wavelengths` draws from `u`, each
-/// wavelength's estimate scaled by `weight`; rows of the matrix.
-pub fn spectral_transfer(u: f32, weight: [f32; 4]) -> [V3; 3] {
-    let mut out = [[0.0f32; 3]; 3];
-    // SAFETY: `weight` holds 4 floats and `out` 9, as the entry point reads and writes.
-    unsafe { ffi::lighting_spectral_transfer(u, weight.as_ptr(), out.as_mut_ptr().cast()) };
+/// wavelength's estimate scaled per channel by `weight`, a row of 4 per channel: the weight of
+/// each channel.
+pub fn spectral_transfer(u: f32, weight: [[f32; 4]; 3]) -> V3 {
+    let mut out = [0.0f32; 3];
+    // SAFETY: `weight` holds 12 floats and `out` 3, as the entry point reads and writes.
+    unsafe { ffi::lighting_spectral_transfer(u, weight.as_ptr().cast(), out.as_mut_ptr()) };
     out
 }
 
@@ -513,6 +580,15 @@ mod ffi {
             pdf: *mut f32,
         );
         pub(crate) fn lighting_spectral_transfer(u: f32, weight: *const f32, out: *mut f32);
+        pub(crate) fn lighting_film_reflectance(
+            cos_i: f32,
+            eta_exterior: f32,
+            eta_film: f32,
+            eta_base: f32,
+            colors: *const f32,
+            thickness_nm: f32,
+            out: *mut f32,
+        );
         pub(crate) fn lighting_bsdf_albedo(p: *const c_void, out: *mut f32);
         pub(crate) fn lighting_bsdf_emission(p: *const c_void, out: *mut f32);
         pub(crate) fn lighting_bsdf_fit_coefficients() -> u32;

@@ -21,10 +21,10 @@ use orr::orr_gpu::{
     QueueKind, QueueRequest, ShaderStage, SpecData, Stages, TimelinePoint,
 };
 use orr::{
-    Budgets, FrameDesc, FrameStats, FrameTime, GroupWriter, InstanceFlags, InstanceRange,
-    InstancesDesc, Lens, LoadState, Loading, ModelId, MountId, PackSource, Projection, RasterView,
-    Renderer, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewDesc,
-    ViewHistoryId,
+    Budgets, FocusPoint, FrameDesc, FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstanceRange, InstancesDesc, Lens, LoadState, Loading, ModelId, MountId, PackSource,
+    Projection, RasterView, Renderer, RendererDesc, SceneDesc, SceneId, TextureFilter,
+    TransformGroupDesc, ViewDesc, ViewHistoryId,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshParts, MeshSettings, Source,
@@ -729,6 +729,7 @@ impl Forest {
                     .create_transform_group(&TransformGroupDesc {
                         count: cell.len() as u32,
                         writer: GroupWriter::Cpu,
+                        kind: GroupKind::Placements,
                         anchor: anchor(cell[0].cell),
                     })
                     .unwrap();
@@ -867,9 +868,18 @@ impl Forest {
                 display: None,
             })
             .unwrap();
+        let view = view_desc(self.scene, self.history, args, shot, self.frame);
+        // The view adds its eye; a shot's focus elsewhere joins it.
+        f.add_focus(
+            self.scene,
+            FocusPoint {
+                position: shot.focus.as_dvec3(),
+                pixels_per_radian: view.projection.pixels_per_radian(view.render_extent.y),
+            },
+        )
+        .unwrap();
         {
             let mut s = f.scene(self.scene).unwrap();
-            s.set_focus(shot.focus.as_dvec3());
             for &(tree, on) in &shot.flags {
                 let flags = if on {
                     InstanceFlags::RASTER | InstanceFlags::RAY
@@ -879,9 +889,7 @@ impl Forest {
                 s.set_instance_flags(self.trees[tree], flags);
             }
         }
-        let view = f
-            .raster_view(&view_desc(self.scene, self.history, args, shot, self.frame))
-            .unwrap();
+        let view = f.raster_view(&view).unwrap();
         if shot.trace
             && let Some(t) = tracer
         {
@@ -1230,7 +1238,6 @@ fn cpu_sweep(device: &'static Device, pack: &Arc<[u8]>, args: &Args) {
                     display: Some(&mut display),
                 })
                 .unwrap();
-            f.scene(forest.scene).unwrap().set_focus(eye.as_dvec3());
             f.raster_view(&view_desc(
                 forest.scene,
                 forest.history,

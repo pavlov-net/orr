@@ -1,18 +1,20 @@
-//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf: the harness
-//! gates, directional albedo by kind within 2% over a parameter grid, sampling consistent
-//! with eval, the white furnace, collapse, the mirror threshold, the subsurface entry, and
-//! finite results everywhere.
+//! orr_lighting's real-time BSDF against adobe/openpbr-bsdf changed to follow the OpenPBR spec
+//! (`openpbr_ref::spec`): the harness gates, directional albedo by kind within 2% over a parameter
+//! grid, sampling consistent with eval, the white furnace, collapse, the mirror threshold, the
+//! subsurface entry, and finite results everywhere.
 
 use std::f64::consts::TAU;
 use std::thread;
 
 use lighting_math::{
-    RealTime, camera_weight, dispersed_ior, edge_case, edge_direction, finite_non_negative,
-    spectral_transfer, straight_transmission, subsurface_volume,
+    RealTime, camera_weight, dispersed_ior, edge_case, edge_direction, evaluate_against_spec,
+    film_reflectance, finite_non_negative, spectral_transfer, straight_transmission,
+    subsurface_volume,
 };
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
-use openpbr_ref::report::{Counts, TABLE_TOLERANCE, evaluate};
+use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
+use openpbr_ref::spec::{Spec, adobe_specular_roughness};
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
 use orr_math::Vec3;
@@ -20,6 +22,9 @@ use shader_math::stats::{Rng, SphereGrid};
 
 /// Directional albedo accuracy the approximation must reach, absolute.
 const ALBEDO: f64 = 0.02;
+
+/// `Bsdf.delta_value`'s component for a thin wall's specular transmission.
+const THIN_SPECULAR: u32 = 7;
 
 /// `a` and `b` agree within `tolerance` plus 3 combined standard errors in every channel.
 fn agree(a: &Estimate, b: &Estimate, tolerance: f64) -> bool {
@@ -72,13 +77,7 @@ fn albedo_by_kind(
 
 #[test]
 fn passes_the_harness_gates_with_the_reference_albedo() {
-    let results = evaluate(
-        "orr_lighting bsdf",
-        RealTime::new,
-        Reference::new,
-        false,
-        Counts::default(),
-    );
+    let results = evaluate_against_spec("orr_lighting bsdf", RealTime::new, Counts::default());
     let mut failures = results.failures();
     for m in &results.materials {
         for ((a, r), mu) in m.albedo.iter().zip(&m.reference_albedo).zip(VIEW_COSINES) {
@@ -170,14 +169,14 @@ fn albedo_by_kind_matches_the_reference_over_the_parameter_grid() {
     }
     let threads = thread::available_parallelism().map_or(4, usize::from);
     let failures: Vec<String> = thread::scope(|scope| {
-        let handles: Vec<_> = cases
-            .chunks(cases.len().div_ceil(threads))
-            .enumerate()
-            .map(|(t, chunk)| {
+        // Every thread takes every `threads`th case, so that the costly films spread over them.
+        let cases = &cases;
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
                 scope.spawn(move || {
-                    let (mut c, mut r) = (RealTime::new(), Reference::new());
+                    let (mut c, mut r) = (RealTime::new(), Spec::new());
                     let mut out = Vec::new();
-                    for (i, (name, inputs, mu)) in chunk.iter().enumerate() {
+                    for (i, (name, inputs, mu)) in cases.iter().skip(t).step_by(threads).enumerate() {
                         let seed = ((t as u64) << 32) | i as u64;
                         let a = albedo_by_kind(&mut c, inputs, view(*mu), 20_000, seed);
                         let b = albedo_by_kind(&mut r, inputs, view(*mu), 20_000, seed);
@@ -253,6 +252,98 @@ fn sampled_albedo_equals_integrated_eval() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A thin film is non-absorbing, so it only moves energy between the specular layer and the base
+/// (OpenPBR's thin-film section and its white furnace): a white dielectric under a film reflects
+/// what the same dielectric without one does, over films of IOR 1.2 to 2.4 and up to 1 um, the
+/// spec's soft range, on bases of IOR 1 to 2 at full and half specular weight, every roughness,
+/// smooth and rough diffuse, with and without anisotropy, and views at every azimuth to the
+/// tangent.
+#[test]
+fn thin_film_keeps_the_white_furnace() {
+    let mut cases = Vec::new();
+    for ior in [1.0, 1.3, 1.5, 2.0] {
+        for weight in [0.5, 1.0] {
+            for film_ior in [1.2, 1.4, 1.8, 2.4] {
+                for thickness in [0.1, 0.3, 0.5, 1.0] {
+                    for roughness in [0.0, 0.05, 0.3, 0.6, 1.0] {
+                        for anisotropy in [0.0, 0.8] {
+                            let k = cases.len();
+                            cases.push(Inputs {
+                                base_color: [1.0; 3],
+                                base_diffuse_roughness: [0.0, 0.5, 1.0][k % 3],
+                                specular_ior: ior,
+                                specular_weight: weight,
+                                specular_roughness: roughness,
+                                specular_roughness_anisotropy: anisotropy,
+                                thin_film_weight: 1.0,
+                                thin_film_ior: film_ior,
+                                thin_film_thickness: thickness,
+                                ..Inputs::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let threads = thread::available_parallelism().map_or(4, usize::from);
+    let size = cases.len().div_ceil(threads);
+    let failures: Vec<String> = thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .chunks(size)
+            .enumerate()
+            .map(|(t, chunk)| {
+                scope.spawn(move || {
+                    let (mut film, mut plain) = (RealTime::new(), Reference::new());
+                    let mut out = Vec::new();
+                    for (i, inputs) in chunk.iter().enumerate() {
+                        let without = Inputs {
+                            thin_film_weight: 0.0,
+                            ..*inputs
+                        };
+                        for (j, mu) in VIEW_COSINES.into_iter().enumerate() {
+                            // Each run its own sequence and each view its own azimuth, spread by
+                            // the golden angle.
+                            let n = ((t * size + i) * VIEW_COSINES.len() + j) as u64;
+                            let phi = (n as f64 * 2.399_963_229_728_653) as f32;
+                            let [x, _, z] = view(mu);
+                            let v = [x * phi.cos(), x * phi.sin(), z];
+                            let a = harness::albedo(&mut film, inputs, v, 20_000, 2 * n);
+                            let b = harness::albedo(&mut plain, &without, v, 20_000, 2 * n + 1);
+                            if !agree(&a.total, &b.total, ALBEDO) {
+                                out.push(format!(
+                                    "ior {}, weight {}, film {} of {} um, roughness {}, anisotropy {}, diffuse roughness {}, view {v:?}: {:?} against {:?}",
+                                    inputs.specular_ior,
+                                    inputs.specular_weight,
+                                    inputs.thin_film_ior,
+                                    inputs.thin_film_thickness,
+                                    inputs.specular_roughness,
+                                    inputs.specular_roughness_anisotropy,
+                                    inputs.base_diffuse_roughness,
+                                    a.total.mean,
+                                    b.total.mean
+                                ));
+                            }
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("thread panicked"))
+            .collect()
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases:\n{}",
+        failures.len(),
+        cases.len() * VIEW_COSINES.len(),
+        failures.join("\n")
+    );
+}
+
 /// White non-absorbing configurations, metal with F0 = F82 = 1 and a dielectric of IOR 1.5
 /// over a white base, reflect between 0.98 and 1, widened to the reference's own albedo
 /// where it falls outside (REF-9, REF-11).
@@ -297,6 +388,47 @@ fn white_furnace() {
 "
         )
     );
+}
+
+/// A white thin wall whose subsurface is white reflects and transmits everything (OpenPBR's
+/// thin-walled subsurface: diffuse reflection and transmission of albedo `subsurface_color` under
+/// the specular layer, which takes the complement of the specular albedo): between 0.98 and 1, at
+/// every roughness, as is the reference the other tests hold it to ([`Spec`]). adobe's own adds
+/// its dielectric multiple-scattering lobe for the subsurface share on top and reaches 1.45.
+#[test]
+fn thin_walled_subsurface_keeps_the_white_furnace() {
+    let (mut bsdf, mut reference) = (RealTime::new(), Spec::new());
+    let mut failures = Vec::new();
+    for subsurface in [0.5f32, 1.0] {
+        for roughness in [0.0, 0.3, 0.5, 0.8, 1.0] {
+            let inputs = Inputs {
+                base_color: [1.0; 3],
+                specular_color: [1.0; 3],
+                subsurface_color: [1.0; 3],
+                subsurface_weight: subsurface,
+                specular_roughness: roughness,
+                geometry_thin_walled: 1,
+                ..Inputs::default()
+            };
+            for mu in [0.05, 0.3, 0.7, 1.0] {
+                for (name, b) in [
+                    ("orr", &mut bsdf as &mut dyn Bsdf),
+                    ("reference", &mut reference),
+                ] {
+                    let a = harness::albedo(b, &inputs, view(mu), 100_000, 7);
+                    for c in 0..3 {
+                        let (e, se) = (a.total.mean[c], a.total.se[c]);
+                        if e < 0.98 - 3.0 * se || e > 1.0 + 3.0 * se + TABLE_TOLERANCE {
+                            failures.push(format!(
+                                "{name}, subsurface {subsurface}, roughness {roughness}, mu {mu}: {e:.4}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// `bsdf_collapse` keeps the directional albedo of the full lobes within 2%.
@@ -372,8 +504,73 @@ fn a_coat_keeps_its_own_frame() {
         (mirror + Vec3::new(0.0, 0.25, 0.0)).normalize(),
         (mirror + Vec3::new(-0.3, -0.1, 0.0)).normalize(),
     ];
-    let (mut ours, mut reference) = (RealTime::new(), Reference::new());
+    let (mut ours, mut reference) = (RealTime::new(), Spec::new());
     for (i, inputs) in cases.iter().enumerate() {
+        ours.prepare(inputs, view.to_array());
+        reference.prepare(inputs, view.to_array());
+        for light in lights {
+            let (a, b) = (
+                ours.eval(light.to_array()).total(),
+                reference.eval(light.to_array()).total(),
+            );
+            for k in 0..3 {
+                let near = (a[k] - b[k]).abs() <= 0.03 * b[k] + 2e-3;
+                assert!(near, "{i} {light}: {a:?} vs {b:?}");
+            }
+        }
+    }
+}
+
+/// A coat widens the base by OpenPBR's roughening at part weight, under a medium, on a thin wall
+/// seen from behind and seen from inside, where adobe's share differs: around the base's
+/// reflection and refraction against `Spec`.
+#[test]
+fn a_coat_widens_the_base_from_either_side() {
+    let glass = Inputs {
+        transmission_weight: 1.0,
+        specular_roughness: 0.05,
+        coat_weight: 1.0,
+        coat_roughness: 0.4,
+        ..Inputs::default()
+    };
+    let front = Vec3::new(0.5, 0.0, 0.866).normalize();
+    let back = Vec3::new(0.5, 0.0, -0.866).normalize();
+    let cases = [
+        (
+            Inputs {
+                base_metalness: 1.0,
+                coat_weight: 0.5,
+                ..glass
+            },
+            front,
+        ),
+        (
+            Inputs {
+                exterior_ior: 1.33,
+                ..glass
+            },
+            front,
+        ),
+        (
+            Inputs {
+                geometry_thin_walled: 1,
+                ..glass
+            },
+            back,
+        ),
+        (glass, back),
+    ];
+    let (mut ours, mut reference) = (RealTime::new(), Spec::new());
+    for (i, (inputs, view)) in cases.iter().enumerate() {
+        let mirror = Vec3::new(-view.x, -view.y, view.z);
+        let through = -*view;
+        let lights = [
+            mirror,
+            (mirror + Vec3::new(0.3, 0.0, 0.0)).normalize(),
+            (mirror + Vec3::new(0.0, 0.3, 0.0)).normalize(),
+            through,
+            (through + Vec3::new(0.0, 0.3, 0.0)).normalize(),
+        ];
         ours.prepare(inputs, view.to_array());
         reference.prepare(inputs, view.to_array());
         for light in lights {
@@ -558,7 +755,12 @@ fn emission_and_subsurface_volume_match_the_reference() {
         };
         for mu in VIEW_COSINES {
             bsdf.prepare(&inputs, view(mu));
-            reference.prepare(&inputs, view(mu));
+            // The coat's darkening, which dims the emission, reads the widened base roughness.
+            let spec = Inputs {
+                specular_roughness: adobe_specular_roughness(&inputs, view(mu)),
+                ..inputs
+            };
+            reference.prepare(&spec, view(mu));
             let (a, b) = (bsdf.emission(), reference.emission());
             assert!(
                 (0..3).all(|c| close(a[c], b[c])),
@@ -726,7 +928,6 @@ fn camera_paths_through_thin_walls_keep_their_radiance() {
 /// transmission lobe does.
 #[test]
 fn a_coat_tints_straight_transmission_as_it_tints_a_windows_lobe() {
-    const THIN_SPECULAR: u32 = 7;
     let coated = Inputs {
         transmission_weight: 1.0,
         geometry_thin_walled: 1,
@@ -763,6 +964,189 @@ fn a_coat_tints_straight_transmission_as_it_tints_a_windows_lobe() {
                 (straight - lobe).abs() < 1e-4,
                 "cos {c}: {straight} through, {lobe} in the lobe"
             );
+        }
+    }
+}
+
+/// The OpenPBR spec makes a thin wall a sheet with two faces and the bounces between them, which
+/// in the smooth case transmits (1 - F) / (1 + F). A ray straight through a window carries that,
+/// as the window's transmission lobe does, in air and in water.
+#[test]
+fn a_ray_straight_through_a_window_carries_both_faces_transmittance() {
+    let mut bsdf = RealTime::new();
+    for exterior in [1.0f32, 1.33] {
+        let window = Inputs {
+            transmission_weight: 1.0,
+            transmission_color: [1.0; 3],
+            geometry_thin_walled: 1,
+            specular_roughness: 0.0,
+            specular_ior: 1.5,
+            exterior_ior: exterior,
+            ..Inputs::default()
+        };
+        for c in [1.0f64, 0.8, 0.5, 0.2] {
+            let f = fresnel(1.5 / f64::from(exterior), c);
+            let expect = (1.0 - f) / (1.0 + f);
+            let view = [(1.0 - c * c).sqrt() as f32, 0.0, c as f32];
+            let wi = view.map(|x| -x);
+            bsdf.prepare(&window, view);
+            let (lobe, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
+            assert!(chance > 0.0);
+            let straight = straight_transmission(&window, wi);
+            for k in 0..3 {
+                for (what, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                    assert!(
+                        (f64::from(got) - expect).abs() < 1e-4,
+                        "exterior {exterior}, cos {c}: {got} {what}, {expect} expected"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// OpenPBR's thin-walled translucent base sums the bounces between the sheet's faces with
+/// "Fresnel and absorption factors": each passage between the faces is tinted by
+/// transmission_color along the refracted path, so a tinted window reflects f + c²t²f / (1 - c²f²)
+/// and transmits ct² / (1 - c²f²), with f the Fresnel reflectance of a face, t = 1 - f and c one
+/// passage's tint. The reflection lobe, the transmission lobe and a ray straight through agree.
+#[test]
+fn a_tinted_window_tints_every_passage_between_its_faces() {
+    let mut bsdf = RealTime::new();
+    let tint = [0.9f32, 0.5, 0.1];
+    for exterior in [1.0f32, 1.33] {
+        let window = Inputs {
+            transmission_weight: 1.0,
+            transmission_color: tint,
+            geometry_thin_walled: 1,
+            specular_roughness: 0.0,
+            specular_ior: 1.5,
+            exterior_ior: exterior,
+            ..Inputs::default()
+        };
+        let eta = 1.5 / f64::from(exterior);
+        for c in [1.0f64, 0.8, 0.5, 0.2] {
+            let f = fresnel(eta, c);
+            let cos_t = (1.0 - (1.0 - c * c) / (eta * eta)).sqrt();
+            let view = [(1.0 - c * c).sqrt() as f32, 0.0, c as f32];
+            let wi = view.map(|x| -x);
+            bsdf.prepare(&window, view);
+            let reflected = bsdf.albedo().specular;
+            let (lobe, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
+            assert!(chance > 0.0);
+            let straight = straight_transmission(&window, wi);
+            for k in 0..3 {
+                let passage = f64::from(tint[k]).powf(1.0 / cos_t);
+                let bounce = 1.0 - (passage * f).powi(2);
+                let transmit = passage * (1.0 - f).powi(2) / bounce;
+                let reflect = f + passage * passage * (1.0 - f).powi(2) * f / bounce;
+                let what = format!("exterior {exterior}, cos {c}, channel {k}");
+                for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                    assert!(
+                        (f64::from(got) - transmit).abs() < 1e-4,
+                        "{what}: {got} {part}, {transmit} expected"
+                    );
+                }
+                assert!(
+                    (f64::from(reflected[k]) - reflect).abs() < 2e-3,
+                    "{what}: {} reflected, {reflect} expected",
+                    reflected[k]
+                );
+            }
+        }
+    }
+}
+
+/// OpenPBR puts a thin film into the Fresnel factor of the dielectric base and has it color the
+/// transmission too, "for example when rendering soap bubbles". On a thin wall the film is on both
+/// faces of the sheet: light enters through the front face's filmed interface and leaves through
+/// the back's, which it meets from inside at the refracted angle. With Fresnel reflectances r1
+/// and r2 of the two faces and c one passage's tint, the window transmits c(1 - r1)(1 - r2) /
+/// (1 - c²r2²) and reflects r1 plus that times c r2. A soap bubble (IOR 1) and a filmed window,
+/// tinted and not: the transmission lobe, a ray straight through and the reflection agree with
+/// the series, each face's film reflectance taken from its own side.
+#[test]
+fn a_film_on_a_thin_wall_colors_both_faces() {
+    let mut bsdf = RealTime::new();
+    for (ior, tint) in [
+        (1.0f32, [1.0f32; 3]),
+        (1.5, [1.0; 3]),
+        (1.5, [0.9, 0.5, 0.3]),
+    ] {
+        let sheet = Inputs {
+            transmission_weight: 1.0,
+            transmission_color: tint,
+            geometry_thin_walled: 1,
+            specular_roughness: 0.0,
+            specular_ior: ior,
+            thin_film_weight: 1.0,
+            thin_film_ior: 1.4,
+            thin_film_thickness: 0.5,
+            ..Inputs::default()
+        };
+        let eta = f64::from(ior);
+        for c in [1.0f64, 0.8, 0.5, 0.2] {
+            let cos_t = (1.0 - (1.0 - c * c) / (eta * eta)).sqrt();
+            let [front, _] = film_reflectance(c as f32, 1.0, 1.4, ior, [[0.0; 3]; 2], 500.0);
+            let [back, _] = film_reflectance(cos_t as f32, ior, 1.4, 1.0, [[0.0; 3]; 2], 500.0);
+            let view = [(1.0 - c * c).sqrt() as f32, 0.0, c as f32];
+            let wi = view.map(|x| -x);
+            bsdf.prepare(&sheet, view);
+            let reflected = bsdf.albedo().specular;
+            let (lobe, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
+            assert!(chance > 0.0);
+            let straight = straight_transmission(&sheet, wi);
+            for k in 0..3 {
+                let (r1, r2) = (f64::from(front[k]), f64::from(back[k]));
+                let passage = f64::from(tint[k]).powf(1.0 / cos_t);
+                let transmit = passage * (1.0 - r1) * (1.0 - r2) / (1.0 - (passage * r2).powi(2));
+                let reflect = r1 + transmit * passage * r2;
+                let what = format!("IOR {ior}, tint {tint:?}, cos {c}, channel {k}");
+                for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                    assert!(
+                        (f64::from(got) - transmit).abs() < 1e-3,
+                        "{what}: {got} {part}, {transmit} expected"
+                    );
+                }
+                assert!(
+                    (f64::from(reflected[k]) - reflect).abs() < 2e-3,
+                    "{what}: {} reflected, {reflect} expected",
+                    reflected[k]
+                );
+            }
+        }
+    }
+}
+
+/// A film over solid glass passes what its reflectance leaves, as the transmission lobe and a ray
+/// straight through the interface both take it.
+#[test]
+fn a_film_on_solid_glass_passes_its_complement() {
+    let mut bsdf = RealTime::new();
+    let glass = Inputs {
+        base_color: [1.0; 3],
+        transmission_weight: 1.0,
+        specular_roughness: 0.0,
+        specular_ior: 1.5,
+        thin_film_weight: 1.0,
+        thin_film_ior: 1.3,
+        thin_film_thickness: 0.4,
+        ..Inputs::default()
+    };
+    for c in [1.0f32, 0.8, 0.5, 0.2] {
+        let [film, _] = film_reflectance(c, 1.0, 1.3, 1.5, [[0.0; 3]; 2], 400.0);
+        let view = [(1.0 - c * c).sqrt(), 0.0, c];
+        bsdf.prepare(&glass, view);
+        let lobe = bsdf.albedo().transmission;
+        let straight = straight_transmission(&glass, view.map(|x| -x));
+        for k in 0..3 {
+            let expect = 1.0 - film[k];
+            for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                assert!(
+                    (got - expect).abs() < 2e-3,
+                    "cos {c}, channel {k}: {got} {part}, {expect} expected"
+                );
+            }
         }
     }
 }
@@ -1006,21 +1390,14 @@ fn dispersed_iors_follow_the_abbe_number() {
 #[test]
 fn sampled_wavelengths_return_colors_unchanged() {
     let n = 4096;
-    let mut mean = [[0.0f64; 3]; 3];
+    let mut mean = [0.0f64; 3];
     for i in 0..n {
-        let m = spectral_transfer((i as f32 + 0.5) / n as f32, [1.0; 4]);
-        for r in 0..3 {
-            for c in 0..3 {
-                mean[r][c] += f64::from(m[r][c]) / f64::from(n);
-            }
-        }
-    }
-    for r in 0..3 {
+        let t = spectral_transfer((i as f32 + 0.5) / n as f32, [[1.0; 4]; 3]);
         for c in 0..3 {
-            let wanted = if r == c { 1.0 } else { 0.0 };
-            assert!((mean[r][c] - wanted).abs() < 2e-3, "{mean:?}");
+            mean[c] += f64::from(t[c]) / f64::from(n);
         }
     }
+    assert!(mean.iter().all(|m| (m - 1.0).abs() < 2e-3), "{mean:?}");
 }
 
 /// Where a dense interior's rough way out weighs a light by the walk's last scatter, it draws the

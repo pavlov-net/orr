@@ -3,7 +3,7 @@
 //! constructs Metal rejects. Builds for Apple targets also compile the MSL into Metal
 //! libraries ([`compile_library`]), which the modules embed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -20,8 +20,7 @@ pub(super) const OPTIONS: &[&str] = &[
     "-restrictive-capability-check",
     "-warnings-as-errors",
     "all",
-    // Slang drops `precise` from MSL and warns, but [`compile_library`] already builds every
-    // expression without contraction or fast math, which is what `precise` asks for.
+    // Slang drops `precise` from MSL and warns; [`precise_scopes`] gives back what it asks for.
     "-warnings-disable",
     "56005",
     "-target",
@@ -154,6 +153,200 @@ impl Walk<'_> {
             }
         }
     }
+}
+
+/// What `precise` asks of the arithmetic in a scope, in MSL: no fast math and no contractions.
+const PRECISE_PRAGMAS: &str = "#pragma METAL fp math_mode(safe)\n#pragma METAL fp contract(off)\n";
+
+/// The `precise` blocks of each source file a program's `#line` directives name, which
+/// [`precise_scopes`] reads once per module.
+pub(super) type PreciseBlocks = HashMap<String, Vec<(u32, u32)>>;
+
+/// `msl` with contractions across statements, as Vulkan drivers make them, but for each function
+/// that holds code of a Slang function with a `precise` value: [`PRECISE_PRAGMAS`] open those, as
+/// Slang drops `precise` from MSL. With `contract` false, as for `-fp-mode precise`, nothing
+/// contracts. Slang's `#line` directives say which source line each MSL line comes from, so code
+/// of such a function is found where Slang inlined it too; the whole MSL function then keeps its
+/// arithmetic as written. `source` gives the text of a file a directive names; it may lack one
+/// whose name has no directory (Slang's own modules, such as `core.meta.slang`). A `#line` after
+/// the pragmas keeps the lines that follow mapped.
+///
+/// Contraction is a file-scope pragma, not `-ffp-contract=fast`: Clang's `fast` ignores pragmas.
+pub(super) fn precise_scopes(
+    msl: &str,
+    contract: bool,
+    blocks: &mut PreciseBlocks,
+    mut source: impl FnMut(&str) -> Option<String>,
+) -> Result<String, String> {
+    struct Block {
+        open: usize,
+        function: bool,
+        file: Option<(String, String)>,
+        resume: u32,
+        precise: bool,
+    }
+    let lines: Vec<&str> = msl.split_inclusive('\n').collect();
+    // The file of the current line, as its directive quotes it and unescaped.
+    let mut file: Option<(String, String)> = None;
+    let mut next = 1u32;
+    let mut depth = 0i32;
+    let mut block: Option<Block> = None;
+    let mut scopes = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("#line ") {
+            let (n, quoted) = rest.split_once(' ').unwrap_or((rest, ""));
+            next = n
+                .parse()
+                .map_err(|_| format!("MSL line {}: a `#line` without a number", i + 1))?;
+            let quoted = quoted.trim();
+            if let Some(inner) = quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
+                let path = inner.replace("\\\\", "\\").replace("\\\"", "\"");
+                file = Some((quoted.to_owned(), path));
+            }
+            continue;
+        }
+        let here = next;
+        next += 1;
+        let code = t.split("//").next().unwrap_or("").trim();
+        // Lines past a function's last directive count on from it, so its closing lines may
+        // seem to come from the next function in the source.
+        let statement = !matches!(code, "" | "{" | "}" | "return;");
+        if depth > 0
+            && statement
+            && let Some(b) = block.as_mut().filter(|b| b.function)
+            && let Some((_, path)) = &file
+        {
+            if !blocks.contains_key(path) {
+                let text = source(path);
+                if text.is_none() && path.contains(['/', '\\']) {
+                    return Err(format!(
+                        "MSL line {}: cannot read {path}, which may hold `precise` code",
+                        i + 1
+                    ));
+                }
+                blocks.insert(
+                    path.clone(),
+                    text.map_or_else(Vec::new, |s| precise_blocks(&s)),
+                );
+            }
+            b.precise |= blocks[path]
+                .iter()
+                .any(|&(from, to)| (from..=to).contains(&here));
+        }
+        let before = depth;
+        depth += brace_delta(code);
+        if before == 0 && depth > 0 {
+            // Structs hold no arithmetic: Slang makes methods free functions.
+            let header = if code == "{" {
+                lines[..i]
+                    .iter()
+                    .rev()
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty() && !l.starts_with('#'))
+                    .unwrap_or("")
+            } else {
+                code
+            };
+            block = Some(Block {
+                open: i,
+                function: !header.starts_with("struct "),
+                file: file.clone(),
+                resume: next,
+                precise: false,
+            });
+        }
+        if before > 0 && depth <= 0 {
+            depth = 0;
+            if let Some(b) = block.take().filter(|b| b.precise) {
+                scopes.push(b);
+            }
+        }
+    }
+    if !msl.trim().is_empty()
+        && !lines
+            .iter()
+            .any(|l| l.starts_with("#line ") && l.contains('"'))
+    {
+        return Err(
+            "the MSL has no `#line` directives naming files, which find its `precise` code"
+                .to_owned(),
+        );
+    }
+    let mut out = String::with_capacity(msl.len() + 64 + scopes.len() * 128);
+    // After the standard headers, so their inline code keeps Metal's own settings.
+    let headers = lines
+        .iter()
+        .take_while(|l| {
+            let t = l.trim();
+            t.is_empty() || t.starts_with("#include") || t.starts_with("using namespace")
+        })
+        .count();
+    let mut scopes = scopes.into_iter().peekable();
+    for (i, line) in lines.iter().enumerate() {
+        if i == headers {
+            out.push_str(if contract {
+                "#pragma METAL fp contract(fast)\n"
+            } else {
+                "#pragma METAL fp contract(off)\n"
+            });
+        }
+        out.push_str(line);
+        let Some(b) = scopes.next_if(|b| b.open == i) else {
+            continue;
+        };
+        if line.trim() != "{" {
+            return Err(format!(
+                "MSL line {}: opens a function that holds `precise` code, but not with a `{{` on \
+                 a line of its own, where the precise pragmas go: {}",
+                i + 1,
+                line.trim()
+            ));
+        }
+        out.push_str(PRECISE_PRAGMAS);
+        match &b.file {
+            Some((quoted, _)) => out.push_str(&format!("#line {} {quoted}\n", b.resume)),
+            None => out.push_str(&format!("#line {}\n", b.resume)),
+        }
+    }
+    Ok(out)
+}
+
+/// The 1-based line ranges of the top-level blocks of Slang `source` that declare a `precise`
+/// value, each from its first line of code after the block before it, so that its signature
+/// counts. Braces that don't balance, as `#if` branches could leave, make the whole file one.
+fn precise_blocks(source: &str) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut from = None;
+    let mut precise = false;
+    for (i, line) in source.lines().enumerate() {
+        let n = i as u32 + 1;
+        let code = line.split("//").next().unwrap_or("");
+        if code.trim().is_empty() {
+            continue;
+        }
+        let start = *from.get_or_insert(n);
+        precise |= code
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| w == "precise");
+        let before = depth;
+        depth += brace_delta(code);
+        if depth < 0 {
+            return vec![(1, u32::MAX)];
+        }
+        if before > 0 && depth == 0 || before == 0 && depth == 0 && code.contains('}') {
+            if precise {
+                out.push((start, n));
+            }
+            precise = false;
+            from = None;
+        }
+    }
+    if depth != 0 {
+        return vec![(1, u32::MAX)];
+    }
+    out
 }
 
 const ADDRESS_SPACES: [&str; 4] = ["device", "constant", "threadgroup", "thread"];
@@ -398,11 +591,11 @@ pub(super) fn target_sdk() -> Option<&'static str> {
 
 /// Compiles the MSL at `metal` into the library `out` with the Metal compiler of Xcode's
 /// `sdk` ([`target_sdk`]). The error holds the compiler's error lines. Math is `safe`, as
-/// SPIR-V's: Metal's default `fast` assumes no NaNs or infinities and reassociates. Nothing
-/// fuses into FMAs either, since fusing differs between call sites and kernels rely on
-/// evaluating one expression to the same bits everywhere (tessellated edges two patches
-/// share). With `lines` the library carries line tables and the MSL, which a capture's shader
-/// profile maps its samples to source lines with.
+/// SPIR-V's: Metal's default `fast` assumes no NaNs or infinities and reassociates. Contractions
+/// follow the pragmas [`precise_scopes`] writes: kernels rely on `precise` code evaluating one
+/// expression to the same bits everywhere (tessellated edges two patches share). With `lines` the library carries
+/// line tables and the MSL, which a capture's shader profile maps its samples to source lines
+/// with.
 pub(super) fn compile_library(
     metal: &Path,
     out: &Path,
@@ -416,7 +609,8 @@ pub(super) fn compile_library(
             "metal",
             "-std=metal4.1",
             "-fmetal-math-mode=safe",
-            "-ffp-contract=off",
+            // Contract as pragmas say; `fast` would ignore them.
+            "-ffp-contract=on",
         ])
         .args(if lines {
             &["-gline-tables-only", "-frecord-sources"][..]
@@ -530,6 +724,76 @@ struct Fwd_0;
         assert!(issues[1].contains("line 11") && issues[1].contains("64-bit"));
         assert!(issues[2].contains("line 14") && issues[2].contains("two address spaces"));
         assert!(issues[3].contains("line 16") && issues[3].contains("root_scene_tlas_1"));
+    }
+
+    #[test]
+    fn precise_code_keeps_its_arithmetic() {
+        let source = "\
+// `precise` in a comment holds nothing.
+float plain(float a, float b)
+{
+    return a * b + 1.0;
+}
+
+// Exactly.
+float exact(float a, float b)
+{
+    precise float p = a * b + 1.0;
+    return p;
+}
+";
+        let msl = "\
+#include <metal_stdlib>
+#line 2 \"/src/k.slang\"
+float plain_0(float a_0, float b_0)
+{
+    return a_0 * b_0 + 1.0f;
+}
+
+#line 8
+float exact_0(float a_1, float b_1)
+{
+    float p_0 = a_1 * b_1 + 1.0f;
+    return p_0;
+}
+
+#line 9
+struct Out_0
+{
+    float o_0;
+};
+
+#line 1 \"/src/main.slang\"
+[[kernel]] void main_0(uint3 tid_0 [[thread_position_in_grid]])
+{
+#line 10 \"/src/k.slang\"
+    float _S1 = a * b + 1.0f;
+#line 3 \"/src/main.slang\"
+    return;
+}
+";
+        let read = |path: &str| (path == "/src/k.slang").then(|| source.to_owned());
+        let out = precise_scopes(msl, true, &mut PreciseBlocks::new(), read).unwrap();
+        assert!(
+            out.starts_with("#include <metal_stdlib>\n#pragma METAL fp contract(fast)\n#line 2"),
+            "{out}"
+        );
+        let missing = precise_scopes(msl, true, &mut PreciseBlocks::new(), |_| None);
+        assert!(missing.is_err_and(|e| e.contains("cannot read /src/k.slang")));
+        let resumed = format!("{{\n{PRECISE_PRAGMAS}#line 10 \"/src/k.slang\"\n    float p_0");
+        assert!(out.contains(&resumed), "{out}");
+        let inlined = format!("{{\n{PRECISE_PRAGMAS}#line 3 \"/src/main.slang\"\n#line 10");
+        assert!(out.contains(&inlined), "{out}");
+        assert_eq!(out.matches(PRECISE_PRAGMAS).count(), 2, "{out}");
+        assert_eq!(precise_blocks(source), vec![(8, 12)]);
+        assert_eq!(precise_blocks("void f()\n{\n"), vec![(1, u32::MAX)]);
+        let bare = precise_scopes(
+            "float f_0()\n{\n}\n",
+            true,
+            &mut PreciseBlocks::new(),
+            |_| None,
+        );
+        assert!(bare.is_err());
     }
 
     #[test]

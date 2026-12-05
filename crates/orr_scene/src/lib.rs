@@ -4,7 +4,7 @@
 //! A frame runs in a fixed order on the render thread: [`Scenes::begin_frame`], writes
 //! through [`SceneWriter`] and [`MaterialWriter`] (from any threads), one
 //! [`Frame::update_scenes`], one [`Frame::raster_view`] per view, then [`Frame::end`].
-//! `update_scenes` traverses each scene's cluster DAGs once from its focus, choosing the
+//! `update_scenes` traverses each scene's cluster DAGs once for its focus set, choosing the
 //! clusters every view culls and rasters and the ones each traced copy's BLAS holds. A
 //! view's raster half culls and draws the scene's clusters into a visibility buffer in two
 //! passes around an HZB and resolves each pixel's surface into the G-buffer that later
@@ -25,7 +25,7 @@
 //! memory with [`Scenes::request_blob`].
 //!
 //! A cooked instance page is placed with [`SceneWriter::add_instance_page`]; its records
-//! stream as well, nearest a scene's focus first, and its copies are hidden while they are not
+//! stream as well, nearest a scene's foci first, and its copies are hidden while they are not
 //! resident. [`Scenes::prefetch_region`] asks ahead for what a region holds. An animated page's
 //! copies stand where a kernel puts them from its rows at the clock of
 //! [`SceneWriter::set_page_time`]. Those rows stream by that clock, a window of intervals at a
@@ -39,7 +39,7 @@
 //!
 //! A model's subdivision cage is placed copy by copy as a tessellated producer entry
 //! ([`SceneWriter::set_subd`]): every frame the tessellator dices its limit surface at
-//! rates from the scene focus, for raster and ray tracing alike.
+//! rates from the scene's foci, for raster and ray tracing alike.
 
 mod accel;
 mod arena;
@@ -112,7 +112,7 @@ pub use medium_proxy::{MediumProxy, MediumProxyId, ProxyDensity, VolumeRef};
 pub use memory::{ClasPages, PoolFill, SceneMemory, WindowFill};
 pub use mount::{ClipRef, InstancePage, LoadState, MountId, PackSource, PageId, SkeletonRef};
 pub use neural::NeuralTextures;
-pub use partition::{Layout, Partition, PartitionId, PartitionRef};
+pub use partition::{Layout, Partition, PartitionId, PartitionLight, PartitionRef};
 pub use pipelines::{MeshPipelineId, MeshStages, PipelineId, ReloadReport};
 pub use probe::{
     PixelProbe, PlanOutcome, ProbeSettings, ProbeTap, ProbeTile, ProbeView, UnitState, UnitStatus,
@@ -124,13 +124,13 @@ pub use producer_blocks::{BLOCK_CLUSTERS, ClusterBlocks};
 pub use ptlas::RtStats;
 pub use residency::{ClassStats, RequestSource, ResidencyClass, ResidencyStats};
 pub use scene::{
-    AffineRows, CopyVariant, DebugLod, EnvironmentData, GroupWriter, InstanceFlags,
+    AffineRows, CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter, InstanceFlags,
     InstancePageRef, InstanceRange, InstancesDesc, MediumData, ModelId, Pose, SceneDesc, SceneId,
     SceneWriter, SkinnedPageRef, TransformGroupDesc, TransformGroupId,
 };
 pub use scenes::{
-    Budgets, ConsumerMarker, DetailStats, Frame, FrameDesc, FrameStats, HitTableWriter, PoolSize,
-    RendererDesc, SceneCompute, Scenes,
+    Budgets, ConsumerMarker, DetailStats, FocusPoint, Frame, FrameDesc, FrameStats, HitTableWriter,
+    PoolSize, RendererDesc, SceneCompute, Scenes,
 };
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub(crate) use shaders::types::{
@@ -204,6 +204,10 @@ pub enum Error {
     UnknownScene(SceneId),
     #[error("{0:?} is not listed in this frame")]
     NotListed(SceneId),
+    /// A focus whose position is not finite, or whose pixels per radian is not finite and
+    /// above 0.
+    #[error("{0:?} is not a focus")]
+    InvalidFocus(FocusPoint),
     #[error("{0:?} already has a writer this frame")]
     WriterTaken(SceneId),
     #[error("{0:?} does not exist")]

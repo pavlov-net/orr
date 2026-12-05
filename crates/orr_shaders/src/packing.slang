@@ -40,8 +40,8 @@ public float3 oct_unwrap(float2 e)
         y = (1.0 - abs(x)) * oct_sign(y);
         x = fx;
     }
-    float l = sqrt(x * x + y * y + z * z);
-    return float3(x / l, y / l, z / l);
+    float inv = 1.0 / sqrt(x * x + y * y + z * z);
+    return float3(x * inv, y * inv, z * inv);
 }
 
 // 2x16 snorm, x in the low half. Bit for bit `orr_pack::mesh::oct_encode` on the CPU.
@@ -306,18 +306,36 @@ public float3 unpack_rgb9e5(uint p)
 
 // A signed vector in one word: x in bits 0-8, y in 9-17, z in 18-26, each 256 plus a multiple of
 // 2^(e - 7) in -255 to 255, for the shared exponent e in 27-31 (bias 15), the largest component
-// at least 128 of them where e > -15: each to half that step, at most 2^-8 of the largest. A
-// largest component past 255 x 2^9 clamps there; 0 is the zero vector.
-public uint pack_signed9e5(float3 v)
+// at least 128 of them where e > -15. A largest component past 255 x 2^9 clamps there; 0 is the
+// zero vector. Each component goes up to its next step where `u` in [0, 1) and how far it lies
+// toward it sum to 1 or more, in steps of the exponent that holds the largest: the next one past
+// `most` of its steps.
+uint pack_signed9e5(float3 v, float u, float most)
 {
     float m = max(abs(v.x), max(abs(v.y), abs(v.z)));
     if (!(m > 0.0))
         return 0;
     int e = clamp(int(asuint(m) >> 23) - 127, -15, 16);
-    if (round(m * exp2i(7 - e)) >= 256.0 && e < 16)
+    if (m * exp2i(7 - e) > most && e < 16)
         e += 1;
-    int3 q = int3(clamp(round(v * exp2i(7 - e)), -255.0, 255.0)) + 256;
+    // A component at exactly 255 steps plus a `u` just under 1 rounds to 256, so the step is
+    // compared by its fraction, which 1 - `u` holds exactly.
+    float3 x = v * exp2i(7 - e);
+    int3 q = int3(clamp(floor(x) + float3(frac(x) >= 1.0 - u), -255.0, 255.0)) + 256;
     return uint(q.x) | (uint(q.y) << 9) | (uint(q.z) << 18) | (uint(e + 15) << 27);
+}
+
+// Each component to half its step, at most 2^-8 of the largest.
+public uint pack_signed9e5(float3 v)
+{
+    return pack_signed9e5(v, 0.5, asfloat(0x437F7FFF)); // the largest f32 below 255.5
+}
+
+// `v` rounded at random by `u`, which a uniform `u` keeps on average: no `u` takes the largest
+// component to 256 steps, which 9 bits do not hold.
+public uint pack_signed9e5(float3 v, float u)
+{
+    return pack_signed9e5(v, u, 255.0);
 }
 
 public float3 unpack_signed9e5(uint p)

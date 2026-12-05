@@ -119,6 +119,14 @@ public struct AtmosphereGpu
     public float fog_base;
     public float fog_falloff;
     public float fog_diameter;
+    // 1 / `rayleigh_scale`, 1 / `aerosol_scale` and 1 / `ozone_half_width`, which every
+    // density lookup multiplies by.
+    public float inv_rayleigh_scale;
+    public float inv_aerosol_scale;
+    public float inv_ozone_half_width;
+    // Distance to the top of the atmosphere from the ground at the horizon:
+    // sqrt(top_radius^2 - planet_radius^2).
+    public float horizon;
     public uint sky_lights;
     public uint candidate_count;
     public uint sky_view_count;
@@ -216,9 +224,9 @@ public float atmosphere_altitude_along(AtmosphereGpu* a, float h, float mu, floa
 // Rayleigh, aerosol (per unit column) and ozone densities at altitude h.
 public float3 atmosphere_densities(AtmosphereGpu* a, float h)
 {
-    return float3(exp(-h / a.rayleigh_scale),
-                  exp(-h / a.aerosol_scale) / a.aerosol_scale,
-                  max(0.0, 1.0 - abs(h - a.ozone_peak) / a.ozone_half_width));
+    return float3(exp(-h * a.inv_rayleigh_scale),
+                  exp(-h * a.inv_aerosol_scale) * a.inv_aerosol_scale,
+                  max(0.0, 1.0 - abs(h - a.ozone_peak) * a.inv_ozone_half_width));
 }
 
 public float atmosphere_fog_extinction(AtmosphereGpu* a, float h)
@@ -241,10 +249,10 @@ public float3 atmosphere_extinction(AtmosphereGpu* a, float h)
 static const float LARGEST_COLUMN = 1e30;
 
 // Integral of exp(-h / scale) over t finite meters from altitude h0, where the altitude
-// changes by d per meter.
-float exponential_column(float scale, float h0, float d, float t)
+// changes by d per meter, given `inv_scale` = 1 / scale.
+float exponential_column(float inv_scale, float h0, float d, float t)
 {
-    return min(height_fog_optical_depth(1.0, 0.0, scale, h0, d, t), LARGEST_COLUMN);
+    return min(height_fog_optical_depth_inv(1.0, 0.0, inv_scale, h0, d, t), LARGEST_COLUMN);
 }
 
 // Integral of the ozone tent over t meters from altitude h0, where the altitude changes by d
@@ -257,7 +265,7 @@ float ozone_column(AtmosphereGpu* a, float h0, float d, float t)
     float peak = a.ozone_peak;
     float width = a.ozone_half_width;
     if (!(hi > lo))
-        return t * max(0.0, 1.0 - abs(h0 - peak) / width);
+        return t * max(0.0, 1.0 - abs(h0 - peak) * a.inv_ozone_half_width);
     float sum = 0.0;
     float knots[3] = { peak - width, peak, peak + width };
     for (uint i = 0; i < 2; ++i)
@@ -265,9 +273,9 @@ float ozone_column(AtmosphereGpu* a, float h0, float d, float t)
         float from = max(lo, knots[i]);
         float to = min(hi, knots[i + 1]);
         if (to > from)
-            sum += (to - from) / (hi - lo) * (1.0 - abs(0.5 * (from + to) - peak) / width);
+            sum += (to - from) * (1.0 - abs(0.5 * (from + to) - peak) * a.inv_ozone_half_width);
     }
-    return t * sum;
+    return t * (sum / (hi - lo));
 }
 
 // Optical depth over t finite meters from `p_render` along unit `dir`, in the medium's Rec.2020
@@ -280,8 +288,8 @@ public float3 atmosphere_optical_depth(AtmosphereGpu* a, float3 p_render, float3
     float fog = 0.0;
     if (a.fog_density > 0.0)
         fog = height_fog_optical_depth(a.fog_density, a.fog_base, a.fog_falloff, h, d, t);
-    return a.rayleigh.rgb * exponential_column(a.rayleigh_scale, h, d, t)
-        + a.aerosol_extinction.rgb * (exponential_column(a.aerosol_scale, h, d, t) / a.aerosol_scale)
+    return a.rayleigh.rgb * exponential_column(a.inv_rayleigh_scale, h, d, t)
+        + a.aerosol_extinction.rgb * (exponential_column(a.inv_aerosol_scale, h, d, t) * a.inv_aerosol_scale)
         + a.ozone.rgb * ozone_column(a, h, d, t)
         + fog;
 }
@@ -355,7 +363,7 @@ public float2 atmosphere_transmittance_unit(AtmosphereGpu* a, float h, float mu)
 {
     float big_r = a.planet_radius;
     float top = a.top_radius - big_r;
-    float horizon = sqrt(top * (a.top_radius + big_r));
+    float horizon = a.horizon;
     float rho = sqrt(rho_squared(a, h));
     float d = atmosphere_distance_to_top(a, h, mu);
     float d_min = top - h;
@@ -368,7 +376,7 @@ public void atmosphere_transmittance_point(AtmosphereGpu* a, float2 unit, out fl
 {
     float big_r = a.planet_radius;
     float top = a.top_radius - big_r;
-    float horizon = sqrt(top * (a.top_radius + big_r));
+    float horizon = a.horizon;
     float rho = horizon * unit.y * unit.y;
     h = rho * rho / (sqrt(rho * rho + big_r * big_r) + big_r);
     float r = big_r + h;

@@ -1,0 +1,5 @@
+# Merged into CodeQL default setup through the github-codeql-config-file repository property.
+query-filters:
+  # orr does no cryptography; the rule only matches parameter names such as `salt`.
+  - exclude:
+      id: rust/hard-coded-cryptographic-value

@@ -57,3 +57,16 @@ float4 pixel_main(Vertex v) : SV_Target
         texel.rgb = srgb_encode(texel.rgb);
     return v.color * texel;
 }
+
+// A triangle over the whole layer, which the scissor cuts to the cleared rectangle.
+[shader("vertex")]
+float4 clear_vertex(uint id : SV_VertexID) : SV_Position
+{
+    return float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, 0.0, 1.0);
+}
+
+[shader("pixel")]
+float4 clear_pixel() : SV_Target
+{
+    return float4(0.0);
+}

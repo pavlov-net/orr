@@ -42,13 +42,14 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 /// surfaces (smooth dielectrics and metals the cook ranks as casters, and producer clusters of
 /// casting materials), deposited in a hash grid of 2^`capacity_log2` cells of 60 B on voxels
 /// whose edge doubles with each level, from 2^`base_cell_log2` m within `lod_scale` m of the
-/// scene focus; while the grid runs full the levels start coarser ([`CausticStats::finest`]).
+/// nearest focus of the scene's set; while the grid runs full the levels start coarser
+/// ([`CausticStats::finest`]).
 /// Each cell keeps a running mean of the frames' irradiance.
 ///
 /// Photons aim at the casters whose light the view sees: each caster cluster, of a producer or
-/// of a copy's caster section, takes a share by its area, its distance from the focus and the
-/// share of the photons started from its voxel, whose edge is a share of its distance from the
-/// focus, that deposited in a cell of the grid the view read in the last frames. About a tenth
+/// of a copy's caster section, takes a share by its area, its distance from the nearest focus
+/// and the share of the photons started from its voxel, whose edge is a share of that distance,
+/// that deposited in a cell of the grid the view read in the last frames. About a tenth
 /// of the photons go by area and distance alone, and every photon carries its flux over the
 /// density its caster was drawn at, so the caustics converge to the same light however they
 /// aim. A frame starts as many photons as it takes for `cell_photons` to deposit in each
@@ -77,10 +78,10 @@ pub struct CausticSettings {
     pub capacity_log2: u32,
     /// Base voxel size as a power of two, meters.
     pub base_cell_log2: i32,
-    /// The level of a point is log2 of its distance to the focus over this, in m, at least
-    /// twenty-four base cells, so every photon in a cell a point reads deposited there; a
-    /// caster's share of the photons falls with the square of its distance from the focus over
-    /// it.
+    /// The level of a point is log2 of its distance to the nearest focus over this, in m, at
+    /// least twenty-four base cells, so every photon in a cell a point reads deposited there; a
+    /// caster's share of the photons falls with the square of its distance from the nearest
+    /// focus over it.
     pub lod_scale: f32,
     /// Frames without a deposit before a cell is evicted, at most 255: long enough that a cell's
     /// running mean has let go of its last deposit by then, which eviction otherwise takes from

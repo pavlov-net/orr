@@ -1,6 +1,6 @@
 //! The render area's checks that need no GPU: the pinned playlists' manifests, which scenes
-//! cover what orr cooks, the gates' noise and CIELAB, and the HTML report's rendering and
-//! images.
+//! cover what orr cooks, the gates' noise and CIELAB, the temporal shots' error and windows, and
+//! the HTML report's rendering and images.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -10,25 +10,38 @@ use std::process::ExitCode;
 use orr::orr_lighting::path_may;
 use orr::orr_scene::path_may2;
 use orr_color::luminance;
+use tests::render::compare::Then;
 use tests::render::gates::{
-    FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict, cielab,
-    mean_over, measure, noise,
+    Channel, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict,
+    cielab, mean_over, measure, noise,
 };
 use tests::render::image::Image;
+use tests::render::known;
+use tests::render::playlist::Lock;
 use tests::render::report::{
-    ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
-    StepResponse, StepSample, render_html, write_mode_images,
+    KnownNote, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
+    ShotReport, StepResponse, StepSample, render_html, write_mode_images,
 };
 use tests::render::run::{Args, Outcome, Tally};
+use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
+use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
 use tests::render::{Files, coverage, masks, scenes};
 
 type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 7] = [
+    let checks: [(&str, Check); 13] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
+        (
+            "known_differences_name_real_scenes_and_gates",
+            known_differences_name_real_scenes_and_gates,
+        ),
+        (
+            "a_known_difference_holds_at_its_figure_and_fails_off_it",
+            a_known_difference_holds_at_its_figure_and_fails_off_it,
+        ),
         (
             "region_noise_reads_a_known_variance_and_fails_a_biased_tile",
             region_noise_reads_a_known_variance_and_fails_a_biased_tile,
@@ -38,6 +51,22 @@ fn main() -> ExitCode {
             flip_gate_passes_noise_and_fails_a_wrong_patch,
         ),
         ("cielab_reads_known_colors", cielab_reads_known_colors),
+        (
+            "shot_error_takes_out_the_reference_noise",
+            shot_error_takes_out_the_reference_noise,
+        ),
+        (
+            "shot_frames_map_to_their_states_and_windows",
+            shot_frames_map_to_their_states_and_windows,
+        ),
+        (
+            "single_frame_error_reads_the_frames_noise_without_the_references",
+            single_frame_error_reads_the_frames_noise_without_the_references,
+        ),
+        (
+            "single_frame_noise_follows_a_tile_s_rare_bright_frames",
+            single_frame_noise_follows_a_tile_s_rare_bright_frames,
+        ),
         (
             "report_renders_cards_shots_and_coverage",
             report_renders_cards_shots_and_coverage,
@@ -113,6 +142,136 @@ fn coverage_names_real_scenes() -> Outcome {
     }
 }
 
+/// Every known difference is written whole, once per scene, and names a scene of the complete
+/// playlist that its reference renders gate, and gates that scene has. Each was measured
+/// against the pinned reference renders, and each figure is far enough past the threshold that
+/// the difference vanishing would fail.
+fn known_differences_name_real_scenes_and_gates() -> Outcome {
+    let differences = match known::differences() {
+        Ok(d) => d,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let scenes = match scenes(true, Files::Headers) {
+        Ok(Some((s, _))) => s,
+        Ok(None) => return Outcome::Ignored("nothing pinned".into()),
+        Err(e) => return Outcome::Failed(e),
+    };
+    let pinned = match Lock::load().and_then(|lock| match lock.pin("complete") {
+        Some(pin) => pin.fetch(),
+        None => Err("complete is not pinned".into()),
+    }) {
+        Ok(p) => p,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let mut wrong = Vec::new();
+    for (i, d) in differences.iter().enumerate() {
+        wrong.extend(known::check(d));
+        if differences[..i].iter().any(|e| e.scene == d.scene) {
+            wrong.push(format!("{}: listed twice", d.scene));
+        }
+        let Some(scene) = scenes.iter().find(|s| s.path == d.scene) else {
+            wrong.push(format!("{}: no such scene", d.scene));
+            continue;
+        };
+        let sidecar = pinned
+            .scenes
+            .iter()
+            .find(|e| e.name == d.scene)
+            .and_then(|e| e.sidecar.as_ref())
+            .and_then(|s| pinned.sha256.get(s));
+        if sidecar != Some(&d.reference) {
+            wrong.push(format!(
+                "{}: measured against other reference renders than the pinned ones; measure it \
+                 again or remove it",
+                d.scene
+            ));
+        }
+        let h = &scene.header;
+        if !matches!(h.oracle, tests::render::scene::Oracle::Rendered) {
+            wrong.push(format!("{}: compares with a closed form", d.scene));
+        }
+        let [t, _] = h.gates.thresholds();
+        let regions = Region::all(&h.regions, h.extent);
+        for (name, figure) in &d.expected {
+            let plain = regions.iter().any(|r| &r.name == name && r.white.is_none());
+            let (size, limit) = if name == known::FLIP {
+                (figure.channels()[0], t.flip_p99)
+            } else if plain {
+                let x = figure.channels().map(f64::abs);
+                (x[0].max(x[1]).max(x[2]), t.region_tolerance)
+            } else {
+                wrong.push(format!("{}: no gate {name}", d.scene));
+                continue;
+            };
+            // Within twice the threshold, a vanished difference can read underpowered, not failed.
+            if size < 2.0 * limit {
+                wrong.push(format!(
+                    "{}: {name} expects {size}, within twice its threshold {limit}",
+                    d.scene
+                ));
+            }
+        }
+    }
+    if wrong.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed(wrong.join("; "))
+    }
+}
+
+/// A gate at a known difference's figures reads known, and the verdict lists it; the same gate
+/// with the difference gone, grown past the threshold, or moved in one channel only, fails.
+fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
+    let expected = [0.08, 0.06, 0.02];
+    let gate = |bias: [f64; 3]| Gate {
+        expected: Some(expected),
+        ..Gate::of_channels(
+            "tile 2,3".into(),
+            bias.map(|bias| Channel { bias, noise: 0.001 }),
+        )
+    };
+    let measured = |g: Gate| Measured {
+        flip_mean: 0.01,
+        flip: FlipGate {
+            error: 0.02,
+            floor: 0.001,
+            floor_high: 0.0011,
+            expected: None,
+        },
+        regions: vec![g],
+        colors: Vec::new(),
+    };
+    let t = REFERENCE.region_tolerance;
+    let cases = [
+        ([0.083, 0.058, 0.021], GateState::Known),
+        ([0.0; 3], GateState::Fail),
+        (expected.map(|x| x + 3.0 * t), GateState::Fail),
+        (expected.map(|x| -x), GateState::Fail),
+        // Red, the worst channel, holds while green strays.
+        ([0.08, 0.06 - 3.0 * t, 0.02], GateState::Fail),
+    ];
+    let mut wrong = Vec::new();
+    for (bias, want) in cases {
+        let g = gate(bias);
+        let state = g.state(t);
+        let verdict = tests::render::gates::judge(&measured(g), &REFERENCE);
+        let agrees = match want {
+            GateState::Known => matches!(&verdict, Verdict::Known(why) if why.contains("tile 2,3")),
+            _ => matches!(verdict, Verdict::Fail(_)),
+        };
+        if state != want || !agrees {
+            wrong.push(format!(
+                "bias {bias:?} expecting {expected:?}: {state:?}, {verdict:?}, not {want:?}"
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed(wrong.join("; "))
+    }
+}
+
 /// The extent of the gates' synthetic images.
 const EXTENT: [u32; 2] = [256, 256];
 
@@ -167,6 +326,24 @@ fn noisy(image: &Image, sigma: f64, stream: u32) -> Image {
     }
 }
 
+/// `image` with independent normal noise of deviation `sigma` added to every pixel, the same in
+/// each of its channels.
+fn gray_noisy(image: &Image, sigma: f64, stream: u32) -> Image {
+    let rgb = image
+        .rgb
+        .iter()
+        .enumerate()
+        .map(|(p, px)| {
+            let n = sigma * normal(stream, p as u32);
+            px.map(|v| (f64::from(v) + n) as f32)
+        })
+        .collect();
+    Image {
+        size: image.size,
+        rgb,
+    }
+}
+
 /// `image` with the pixels of `rect` scaled by `k`.
 fn scaled(image: &Image, rect: [u32; 4], k: f32) -> Image {
     let mut out = image.clone();
@@ -177,6 +354,115 @@ fn scaled(image: &Image, rect: [u32; 4], k: f32) -> Image {
         }
     }
     out
+}
+
+/// A gray image of luminance `level` with independent normal noise of deviation `sigma`, the
+/// same in every channel so that its luminance holds all of it.
+fn gray(level: f64, sigma: f64, stream: u32) -> Image {
+    let [w, h] = EXTENT;
+    let rgb = (0..w * h)
+        .map(|p| [(level + sigma * normal(stream, p)) as f32; 3])
+        .collect();
+    Image { size: EXTENT, rgb }
+}
+
+/// A frame's error against two noisy reference halves reads the frame's own noise alone: their
+/// noise, which the squared error against their mean would add, is taken out.
+fn shot_error_takes_out_the_reference_noise() -> Outcome {
+    let reference = Frozen::new([&gray(1.0, 0.1, 1), &gray(1.0, 0.1, 2)]);
+    let frame = tests::render::shot::luminances(gray(1.0, 0.05, 3).rgb);
+    let mut trace = Trace::new(0, EXTENT[0]);
+    if let Err(e) = trace.add(frame, &reference) {
+        return Outcome::Failed(e);
+    }
+    // The frame's variance over the reference plus the floor of 1% of its mean, squared; the
+    // sum over 65536 pixels holds it to about 1e-4.
+    let expected = 0.05f64.powi(2) / 1.01f64.powi(2);
+    match trace.error[0] {
+        e if (e - expected).abs() < 3e-4 => Outcome::Ok,
+        e => Outcome::Failed(format!("error {e}, not {expected:.5}")),
+    }
+}
+
+/// A shot's frames take the reference of their state, a light back at its authored scale
+/// sharing frame 0's; its windows sit around each event; events too close together are refused;
+/// and its ratios pool each window's frames, a cold start's over all its runs with their ratios'
+/// standard error as its noise.
+fn shot_frames_map_to_their_states_and_windows() -> Outcome {
+    let shot = |down: u32| -> Result<Shot, String> {
+        serde_json::from_value(serde_json::json!({
+            "frames": 112,
+            "references": [0, 32],
+            "events": {
+                "up": { "frame": 32, "light": "/L", "scale": 10.0 },
+                "down": { "frame": down, "light": "/L", "scale": 1.0, "reset": true },
+            },
+        }))
+        .map_err(|e| e.to_string())
+    };
+    if shot(64).is_ok() {
+        return Outcome::Failed("an event 32 frames after another is accepted".into());
+    }
+    let shot = match shot(72) {
+        Ok(s) => s,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let of = match shot.reference_of() {
+        Ok(of) => of,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let want = |f: u32| usize::from((32..72).contains(&f));
+    if let Some(f) = (0..112).find(|&f| of[f as usize] != want(f)) {
+        return Outcome::Failed(format!("frame {f} takes reference {:?}", of[f as usize]));
+    }
+    let windows = Windows {
+        before: (16, 32),
+        recovery: (32, 49),
+        settled: (56, 72),
+    };
+    if shot.windows(0) != windows {
+        return Outcome::Failed(format!("the up event's windows are {:?}", shot.windows(0)));
+    }
+    let trace = |error: f64| {
+        let mut t = Trace::new(0, EXTENT[0]);
+        t.error = vec![error; 112];
+        t.flicker = vec![Some(error); 112];
+        t
+    };
+    // The shipping stack's recoveries sum to 16 a run and its cold starts' to 16, 16, 32 and 32:
+    // pooled 64/96 = 2/3, each run 16/3 off 2/3 of its cold start, so the standard error is
+    // √(4 (16/3)² / (4 · 3)) over the mean cold start, 24: 2/(9√3).
+    let cold = ColdRuns {
+        shipping: vec![trace(1.0); 4],
+        starts: BTreeMap::from([(1, [1.0, 1.0, 2.0, 2.0].map(trace).to_vec())]),
+    };
+    let ratios = match judge_shot(
+        &shot,
+        &[trace(1.0), trace(1.0)],
+        &[trace(2.0), trace(2.0)],
+        &cold,
+    ) {
+        Ok(r) => r,
+        Err(e) => return Outcome::Failed(e),
+    };
+    if ratios.len() != 9 {
+        return Outcome::Failed(format!("{} ratios, not 9", ratios.len()));
+    }
+    let (cold, rest): (Vec<_>, Vec<_>) = ratios.iter().partition(|r| r.gate.name == "cold start");
+    let want = (2.0 / 3.0, 2.0 / (9.0 * 3f64.sqrt()));
+    match (
+        cold.as_slice(),
+        rest.iter()
+            .find(|r| (r.gate.error - 0.5).abs() > 1e-12 || r.gate.noise != 0.0),
+    ) {
+        (_, Some(r)) => Outcome::Failed(format!("{r:?}")),
+        ([c], None)
+            if (c.gate.error - want.0).abs() < 1e-12 && (c.gate.noise - want.1).abs() < 1e-12 =>
+        {
+            Outcome::Ok
+        }
+        _ => Outcome::Failed(format!("cold starts {cold:?}, not {want:?}")),
+    }
 }
 
 /// Region noise against a known variance: two runs' per-pixel spread gives the standard error
@@ -236,6 +522,152 @@ fn region_noise_reads_a_known_variance_and_fails_a_biased_tile() -> Outcome {
         .collect();
     if failed != ["tile 3,4"] {
         return Outcome::Failed(format!("a 5% bias in tile 3,4 fails {failed:?}"));
+    }
+    Outcome::Ok
+}
+
+/// Single frames with a known deviation against a reference mean of two runs as noisy, their
+/// channels' noise alike, as one path's is: each tile's RMS error reads the frames' deviation
+/// alone, the reference mean's own variance reads half its runs', both over seeds, and each
+/// tile's stated noise is the spread of its mean square over them.
+fn single_frame_error_reads_the_frames_noise_without_the_references() -> Outcome {
+    const SIGMA: f64 = 0.05;
+    const SEEDS: u32 = 12;
+    let truth = smooth();
+    let measured: Vec<SingleFrame> = (0..SEEDS)
+        .map(|seed| {
+            let stream = |k: u32| 1000 * seed + k;
+            let reference = [
+                gray_noisy(&truth, SIGMA, stream(1)),
+                gray_noisy(&truth, SIGMA, stream(2)),
+            ];
+            let frames = |run: u32| -> Vec<Image> {
+                (0..single_frame::FRAMES)
+                    .map(|f| gray_noisy(&truth, SIGMA, stream(100 * run + f + 3)))
+                    .collect()
+            };
+            let singles = [frames(1), frames(2)];
+            single_frame::measure(
+                [&singles[0], &singles[1]],
+                single_frame::GAP,
+                [&reference[0], &reference[1]],
+                1.0,
+            )
+        })
+        .collect();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let mut worst = (String::new(), 0.0_f64);
+    let mut noise_ratios = Vec::new();
+    for (i, region) in regions.iter().enumerate() {
+        let d = luminance(mean_over(&truth, region.rect));
+        let n = f64::from(SEEDS);
+        let over_seeds = |f: &dyn Fn(&Figure) -> f64| -> f64 {
+            measured.iter().map(|m| f(&m.tiles[i].figure)).sum::<f64>() / n
+        };
+        let ratios = [
+            over_seeds(&|f| f.mean_square) / (SIGMA / d).powi(2),
+            over_seeds(&|f| f.reference_rms.powi(2)) / ((SIGMA / d).powi(2) / 2.0),
+        ];
+        for r in ratios {
+            if (r - 1.0).abs() > worst.1 {
+                worst = (format!("{}: {ratios:?}", region.name), (r - 1.0).abs());
+            }
+        }
+        let squares: Vec<f64> = measured
+            .iter()
+            .map(|m| m.tiles[i].figure.mean_square)
+            .collect();
+        let mean = squares.iter().sum::<f64>() / n;
+        let spread = (squares.iter().map(|s| (s - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+        let stated = measured
+            .iter()
+            .map(|m| m.tiles[i].figure.noise)
+            .sum::<f64>()
+            / n;
+        noise_ratios.push(spread / stated);
+    }
+    if worst.1 > 0.05 {
+        return Outcome::Failed(format!(
+            "a tile's mean square error and reference variance read {} of the variances",
+            worst.0
+        ));
+    }
+    noise_ratios.sort_by(f64::total_cmp);
+    let median = noise_ratios[noise_ratios.len() / 2];
+    if (median - 1.0).abs() > 0.2 {
+        return Outcome::Failed(format!(
+            "tiles' mean squares spread {median} times their stated noise over seeds"
+        ));
+    }
+    Outcome::Ok
+}
+
+/// Single frames as in the check before, but one in eight holds a bright 4x4 patch in tile 3,4,
+/// as a firefly makes: that tile's stated noise follows the spread of its mean square over seeds,
+/// which the other tiles' runs, pooled, understate.
+fn single_frame_noise_follows_a_tile_s_rare_bright_frames() -> Outcome {
+    const SIGMA: f64 = 0.05;
+    const SEEDS: u32 = 48;
+    const FIREFLY: f32 = 0.8;
+    let truth = smooth();
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let Some((i, rect)) = regions
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.name == "tile 3,4")
+        .map(|(i, r)| (i, r.rect))
+    else {
+        return Outcome::Failed("no tile 3,4".into());
+    };
+    let figures: Vec<Figure> = (0..SEEDS)
+        .map(|seed| {
+            let stream = |k: u32| 1000 * seed + k;
+            let reference = [
+                gray_noisy(&truth, SIGMA, stream(1)),
+                gray_noisy(&truth, SIGMA, stream(2)),
+            ];
+            let frames = |run: u32| -> Vec<Image> {
+                (0..single_frame::FRAMES)
+                    .map(|f| {
+                        let k = stream(100 * run + f + 3);
+                        let mut image = gray_noisy(&truth, SIGMA, k);
+                        if hash(k ^ 0x5bd1_e995).is_multiple_of(8) {
+                            for y in rect[1]..rect[1] + 4 {
+                                for x in rect[0]..rect[0] + 4 {
+                                    let p = (y * EXTENT[0] + x) as usize;
+                                    image.rgb[p] = image.rgb[p].map(|v| v + FIREFLY);
+                                }
+                            }
+                        }
+                        image
+                    })
+                    .collect()
+            };
+            let singles = [frames(1), frames(2)];
+            single_frame::measure(
+                [&singles[0], &singles[1]],
+                single_frame::GAP,
+                [&reference[0], &reference[1]],
+                1.0,
+            )
+            .tiles[i]
+                .figure
+        })
+        .collect();
+    let n = f64::from(SEEDS);
+    let mean = figures.iter().map(|f| f.mean_square).sum::<f64>() / n;
+    let spread = (figures
+        .iter()
+        .map(|f| (f.mean_square - mean).powi(2))
+        .sum::<f64>()
+        / (n - 1.0))
+        .sqrt();
+    let stated = figures.iter().map(|f| f.noise).sum::<f64>() / n;
+    let ratio = spread / stated;
+    if !(0.67..=1.5).contains(&ratio) {
+        return Outcome::Failed(format!(
+            "tile 3,4's mean square spreads {ratio} times its stated noise over seeds"
+        ));
     }
     Outcome::Ok
 }
@@ -305,9 +737,9 @@ fn cielab_reads_known_colors() -> Outcome {
     Outcome::Ok
 }
 
-/// Verifies card ordering (failures, not assessed, passes), provisional-reference tagging,
-/// flip-book and image strip, predicted mask decoding, shot cards, coverage list, and HTML
-/// escaping.
+/// Verifies scene ordering (failures, not assessed, passes), provisional-reference tagging, image
+/// views, problems and the overlays' data, predicted mask decoding, shots, the coverage list, and
+/// HTML escaping.
 fn report_renders_cards_shots_and_coverage() -> Outcome {
     let mask_cornell = u64::from(path_may::MAY_CACHE) | u64::from(path_may::MAY_LOCAL);
     let mask_dome = (u64::from(path_may2::MAY2_DOMES)) << 32;
@@ -334,24 +766,30 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: Some(Measured {
                 flip_mean: 0.005,
                 flip: FlipGate {
                     error: 0.012,
                     floor: 0.003,
                     floor_high: 0.0033,
+                    expected: None,
                 },
                 regions: vec![Gate {
                     name: "tile 0,0".into(),
                     error: 0.002,
                     bias: Some(-0.002),
                     noise: 0.0005,
+                    channels: None,
+                    expected: None,
                 }],
                 colors: vec![Gate {
                     name: "dark_skin".into(),
                     error: 0.25,
                     bias: None,
                     noise: 0.05,
+                    channels: None,
+                    expected: None,
                 }],
             }),
             settle_frames: Some(9),
@@ -363,8 +801,14 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 diff_16x: Some("images/materials_color_chart/reference-diff16x.png".into()),
                 flip_heatmap: Some("images/materials_color_chart/reference-flip.png".into()),
             }),
+            single_frame: None,
+            earlier: None,
         }),
         real_time: None,
+        regions: vec![
+            region("tile 0,0", [0, 0, 32, 32]),
+            region("dark_skin", [8, 8, 24, 24]),
+        ],
         error: None,
     };
 
@@ -392,13 +836,17 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: None,
             settle_frames: Some(9),
             ms_per_frame: Some(0.6),
             path_mask: Some(mask_dome),
             images: None,
+            single_frame: None,
+            earlier: None,
         }),
         real_time: None,
+        regions: Vec::new(),
         error: None,
     };
 
@@ -424,12 +872,18 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: Some(KnownNote {
+                reason: "Karma loses energy on\nrough metal.".into(),
+                renderer: "Karma".into(),
+                stale: false,
+            }),
             measured: Some(Measured {
                 flip_mean: 0.03,
                 flip: FlipGate {
                     error: 0.11,
                     floor: 0.02,
                     floor_high: 0.022,
+                    expected: None,
                 },
                 regions: vec![
                     Gate {
@@ -437,12 +891,23 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         error: 0.02,
                         bias: Some(0.02),
                         noise: 0.002,
+                        channels: None,
+                        expected: None,
                     },
                     Gate {
                         name: "tile 1,5".into(),
                         error: 0.0375,
                         bias: Some(-0.0375),
                         noise: 0.002,
+                        channels: None,
+                        expected: None,
+                    },
+                    Gate {
+                        expected: Some([0.05; 3]),
+                        ..Gate::of_channels(
+                            "tile 2,3".into(),
+                            [0.051, 0.05, 0.049].map(|bias| Channel { bias, noise: 0.001 }),
+                        )
                     },
                 ],
                 colors: Vec::new(),
@@ -456,6 +921,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 diff_16x: Some("images/transport_cornell/reference-diff16x.png".into()),
                 flip_heatmap: Some("images/transport_cornell/reference-flip.png".into()),
             }),
+            single_frame: None,
+            earlier: None,
         }),
         real_time: Some(ModeReport {
             label: "orr real-time vs orr reference".into(),
@@ -465,12 +932,20 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: false,
             thresholds: REAL_TIME,
             override_reason: None,
+            known: None,
             measured: None,
             settle_frames: Some(8),
             ms_per_frame: Some(0.7),
             path_mask: Some(mask_cornell),
             images: None,
+            single_frame: Some(Ok(single_frames(0.7, 0.10))),
+            earlier: Some(Ok(Then {
+                figures: single_frames(0.8, 0.05),
+                rev: "def5678".into(),
+                same_gpu: true,
+            })),
         }),
+        regions: Region::all(&BTreeMap::new(), [256, 256]),
         error: None,
     };
 
@@ -491,18 +966,22 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: false,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: Some(Measured {
                 flip_mean: 0.01,
                 flip: FlipGate {
                     error: 0.02,
                     floor: 0.001,
                     floor_high: 0.0011,
+                    expected: None,
                 },
                 regions: vec![Gate {
                     name: "Film".into(),
                     error: 0.0192,
                     bias: Some(-0.0192),
                     noise: 0.0003,
+                    channels: None,
+                    expected: None,
                 }],
                 colors: Vec::new(),
             }),
@@ -510,8 +989,11 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             ms_per_frame: Some(2.3),
             path_mask: Some(mask_dome),
             images: None,
+            single_frame: None,
+            earlier: None,
         }),
         real_time: None,
+        regions: vec![region("Film", [0, 0, 64, 64])],
         error: None,
     };
 
@@ -608,6 +1090,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
         device_seconds: Some(1.5),
         startup_seconds: Some(0.5),
         mask_union: Some(Outcome::Ok),
+        compared_with: Some(Ok(())),
         scenes: vec![
             pass_scene,
             unassessed_scene,
@@ -647,26 +1130,42 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             return Err("provisional failure S07 is missing 'check the reference first'".into());
         }
 
-        // 3. Flip-book, explicit labels, tile overlay, concise summary and 4-up images on S07.
+        // 3. Image views with explicit labels, the problems, and the overlays' data on S07.
         for needle in [
             "S07: Cornell Box with published geometry and ceiling light.",
-            "class=\"flipbook\"",
-            "class=\"fb-overlay\"",
-            "data-tile=\"1,5\"",
+            "class=\"viewer\"",
+            "class=\"overlay\"",
+            "data-target=\"tile 1,5\"",
             ">orr reference</button>",
             ">Karma</button>",
-            "2&#x2f;2 tiles failed; worst tile 1,5: -3.75%",
+            "-3.75% ±0.20%",
             "reference-reference.png",
             "reference-orr.png",
             "reference-diff16x.png",
             "reference-flip.png",
             "MAY_CACHE",
             "MAY_LOCAL",
+            "\"name\":\"tile 1,5\",\"cls\":\"worse\"",
+            "\"name\":\"tile 0,0\",\"cls\":\"same\"",
         ] {
             if !s07_card.contains(needle) {
                 return Err(format!("S07 card is missing {needle:?}"));
             }
         }
+
+        // A known tile reads known with its figures, and the scene shows under the known filter
+        // though another gate fails it.
+        for needle in [
+            "has known differences",
+            "Known difference: Measured against Karma: Karma loses energy on rough metal.",
+            "+5.10/+5.00/+4.90% (known +5.00/+5.00/+5.00%)",
+            "data-known=\"true\"",
+        ] {
+            if !s07_card.contains(needle) && !html.contains(needle) {
+                return Err(format!("S07's known difference is missing {needle:?}"));
+            }
+        }
+        find("data-filter=\"known\">Known differences <span class=\"n\">1</span>")?;
 
         // 4. HTML escaping prevents raw <script> injection.
         if html.contains("<script>alert(1)</script>") {
@@ -676,7 +1175,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             return Err("escaped error reason is missing from report HTML".into());
         }
 
-        // 5. Shot cards ordered fail (D02) before pass (D09), with SVG and ratios.
+        // 5. Shots ordered fail (D02) before pass (D09), with SVG and ratios.
         let pos_d02 = find("id=\"shot-D02\"")?;
         let pos_d09 = find("id=\"shot-D09\"")?;
         if pos_d02 >= pos_d09 {
@@ -686,7 +1185,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
         for needle in [
             "<svg ",
             "1.850×",
-            "1.420×",
+            "1.4200",
             "Preset D",
             "DLSS RR (history reset)",
         ] {
@@ -716,6 +1215,42 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     match check() {
         Ok(()) => Outcome::Ok,
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// A region named `name` over `rect`, for a report to draw.
+fn region(name: &str, rect: [u32; 4]) -> Region {
+    Region {
+        name: name.into(),
+        rect,
+        expect: None,
+        white: None,
+    }
+}
+
+/// Single-frame figures of every tile at an RMS of 4%, but tile 1,5's at `tile_1_5`, each
+/// mean square with a standard error of 1% of it, at `ms_per_frame`.
+fn single_frames(ms_per_frame: f64, tile_1_5: f64) -> SingleFrame {
+    let figure = |rms: f64| Figure {
+        mean_square: rms * rms,
+        noise: 0.01 * rms * rms,
+        rms,
+        reference_rms: 0.005,
+        rounding: 1e-7,
+        efficiency: rms * rms * ms_per_frame,
+    };
+    SingleFrame {
+        frames: single_frame::FRAMES,
+        gap: single_frame::GAP,
+        ms_per_frame,
+        whole: figure(0.04),
+        tiles: (0..8)
+            .flat_map(|y| (0..8).map(move |x| (x, y)))
+            .map(|(x, y)| Tile {
+                name: format!("tile {x},{y}"),
+                figure: figure(if (x, y) == (1, 5) { tile_1_5 } else { 0.04 }),
+            })
+            .collect(),
     }
 }
 

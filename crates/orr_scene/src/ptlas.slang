@@ -1,10 +1,10 @@
 // A scene's PTLAS work for one frame. `clear` resets the frame's marks and `recycle` returns
 // the part runs released last frame to the free lists; `want` decides each slot's operation
 // (a write, a null write, a BLAS update, taking, rewriting or releasing a part run, or
-// nothing) from its record, its transform, its pose, its distance from the focus, the cut
+// nothing) from its record, its transform, its pose, its distance from the nearest focus, the cut
 // the traversal gave it and what its PTLAS instances hold, and charges it to the distance
 // bucket of its partition; `cutoff` and `admit` spend the frame's budget of rebuilt
-// instances bucket by bucket from the focus outward, mandatory work first; `emit` writes the
+// instances bucket by bucket from the foci outward, mandatory work first; `emit` writes the
 // admitted records and ages the rest; `translate` writes partition translations and
 // `commands` the build's one command per record type. `producer_want` and `producer_emit`
 // do the same for producer entries: an entry's instance at `producer_base + id`, in the
@@ -154,8 +154,6 @@ public struct PtlasRoot
 {
     public SceneRoot* scene;
     public PtlasGpu* ptlas;
-    public int4 focus_cell;       // w: 1 with a focus
-    public float4 focus_offset;   // w: the focus's pixels per radian
     public uint slots;            // slots to walk
     public uint budget;           // rebuilt instances beyond mandatory work
     public uint flags;            // PTLAS_*
@@ -182,14 +180,18 @@ uint partition_cost(uint p)
     return p < t.partition_count ? t.partitions[p].count : max(t.counters[COUNTER_GLOBAL] + t.counters[COUNTER_PRODUCERS] + root.proxies, 1u);
 }
 
-// Integer cell distance of a partition from the focus.
+// Integer cell distance of a partition from the nearest focus.
 uint partition_bucket(uint p)
 {
     PtlasGpu* t = root.ptlas;
-    if (p >= t.partition_count || root.focus_cell.w == 0)
+    SceneRoot* s = root.scene;
+    if (p >= t.partition_count || s.focus_count == 0)
         return 0;
-    int3 d = abs(t.partitions[p].cell - root.focus_cell.xyz);
-    return min(uint(max_component(d)), DISTANCE_BUCKETS - 1);
+    int3 cell = t.partitions[p].cell;
+    uint nearest = DISTANCE_BUCKETS - 1;
+    for (uint k = 0; k < s.focus_count; k++)
+        nearest = min(nearest, uint(max_component(abs(cell - s.foci[k].cell.xyz))));
+    return nearest;
 }
 
 // The rays a copy of `mesh` with instance flags `flags` meets, from the sections it shows, as
@@ -219,13 +221,18 @@ uint mix(uint h, uint v)
     return h ^ (h >> 15);
 }
 
-// A hash of what a write puts in the PTLAS besides the BLAS: transform, model and shown sections,
-// which set its mask.
+// A hash of what a write puts in the PTLAS besides the BLAS: transform and the anchor it is
+// relative to, model and shown sections, which set its mask.
 uint2 instance_key(GroupGpu* g, InstanceGpu inst)
 {
     float3x4 m = group_transform(g, inst.group_index);
     uint a = 0x811c9dc5u;
     uint b = 0x01000193u;
+    for (uint k = 0; k < 3; k++)
+    {
+        a = mix(a, asuint(g.anchor_cell[k]));
+        b = mix(b, asuint(g.anchor_offset[k]) + 0x632be5abu);
+    }
     for (uint r = 0; r < 3; r++)
     {
         for (uint c = 0; c < 4; c++)
@@ -314,8 +321,10 @@ void charge_write(uint p, bool mandatory)
     mandatory = mandatory || (root.flags & PTLAS_REBUILD) != 0;
     uint prev;
     InterlockedOr(t.partition_state[p], PS_TOUCHED | (mandatory ? PS_MANDATORY : 0), prev);
-    if ((prev & PS_TOUCHED) != 0)
+    if ((prev & PS_MANDATORY) != 0 || ((prev & PS_TOUCHED) != 0 && !mandatory))
         return;
+    // One charged as optional before keeps that charge in its bucket too: counting it twice
+    // only defers optional work.
     uint cost = partition_cost(p);
     if (mandatory)
         InterlockedAdd(t.counters[COUNTER_MANDATORY], cost);
@@ -458,8 +467,7 @@ void want(uint3 id: SV_DispatchThreadID)
     // now, so traces through the records never read another row's.
     bool rerun = written && st.rt_run != copy_run(s, inst);
     bool restep = stepped || (written && ((st.rt_flags & RT_FADING) != 0) != fading) || rerun;
-    bool has_focus = root.focus_cell.w != 0;
-    uint cell_log2 = uint(s.origin_cell.w);
+    bool has_focus = s.focus_count != 0;
 
     PendingGpu op = PendingGpu();
     op.partition = st.rt_partition;
@@ -473,7 +481,7 @@ void want(uint3 id: SV_DispatchThreadID)
     // its skinning decided the range.
     bool skinned = (inst.flags & INSTANCE_SKINNED) != 0;
     uint64_t skinned_blas = skinned && inst.pose_index < s.skinned_capacity ? s.skin_state[inst.pose_index].blas : 0;
-    active = active && placement(g, false, inst.group_index, root.focus_cell.xyz, root.focus_offset.xyz, cell_log2, pl);
+    active = active && focus_placement(s, g, inst.group_index, 0, pl);
     active = active && (skinned || mesh.rt_cut_count > 0);
     uint cell = !active ? PARTITION_NONE : skinned ? global_partition() : root.slot_partition[slot];
     active = active && cell != PARTITION_NONE;
@@ -501,9 +509,8 @@ void want(uint3 id: SV_DispatchThreadID)
     {
         float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
         float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
-        float distance = has_focus ? max(length(center) - radius, 0.0) : 0.0;
         float range = instance_rt_range(inst) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
-        in_range = !has_focus || distance <= range;
+        in_range = !has_focus || focus_distances(s, center, radius).x <= range;
         op.cut = s.cut.slots[slot].rt_cut;
         cut_blas(s, slot, mesh, model, inst, op.cut, op.rest, body);
         parted_built = op.cut == RT_CUT_BUILT && (s.cut.slots[slot].flags & CUT_PARTS) != 0;
@@ -528,12 +535,16 @@ void want(uint3 id: SV_DispatchThreadID)
     bool release = held != 0 && (!posed || held != mesh.animated_parts);
     bool take = posed && (held == 0 || release);
 
+    // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
+    // leaves one that may be handed to another cell once this frame has completed.
+    bool recelled = written && st.rt_partition < global_partition() && st.rt_partition != root.slot_partition[slot];
+
     if (!active || !in_range)
     {
         // A removed slot's instances go now: its slot may be handed out again. So does one
         // holding another chain step than the copy's, whose hits resolve through the copy's,
-        // and one whose contribution names another row's hit records.
-        bool mandatory = inst.flags == 0 || held_built || stepped || rerun || st.far_part != 0 || interior;
+        // one whose contribution names another row's hit records, and one recelled.
+        bool mandatory = inst.flags == 0 || held_built || stepped || rerun || st.far_part != 0 || interior || recelled;
         if (written)
             op.op = OP_WRITE | OP_NULL;
         if (release)
@@ -573,11 +584,12 @@ void want(uint3 id: SV_DispatchThreadID)
     bool update = false;
     if (!placed || (target == global_partition() && rebased))
     {
-        bool mandatory = (in_global && target == global_partition() && rebased) || held_built || restep || interior;
+        bool mandatory = (in_global && target == global_partition() && rebased) || held_built || restep || interior || recelled;
         op.op = OP_WRITE | (mandatory ? OP_MANDATORY : 0);
         charge_write(target, mandatory);
+        // The write takes the instance out of the partition it leaves.
         if (written && st.rt_partition != target)
-            charge_write(st.rt_partition, false);
+            charge_write(st.rt_partition, mandatory);
     }
     else if (st.rt_blas != op.blas || built)
     {
@@ -1019,13 +1031,18 @@ static const uint PRODUCER_RT_NULL = 8;
 // Its instance may show dielectric-class geometry (MASK_INTERIOR).
 static const uint PRODUCER_RT_INTERIOR = 16;
 
-// What a producer instance is written with besides its BLAS address: transform, class and the
-// first run of its hit records.
+// What a producer instance is written with besides its BLAS address: transform and the anchor
+// it is relative to, class and the first run of its hit records.
 uint2 producer_key(GroupGpu* g, ProducerGpu p, uint run)
 {
     float3x4 m = group_transform(g, p.group_index);
     uint a = 0x811c9dc5u;
     uint b = 0x01000193u;
+    for (uint k = 0; k < 3; k++)
+    {
+        a = mix(a, asuint(g.anchor_cell[k]));
+        b = mix(b, asuint(g.anchor_offset[k]) + 0x632be5abu);
+    }
     for (uint r = 0; r < 3; r++)
     {
         for (uint c = 0; c < 4; c++)

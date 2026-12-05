@@ -1,7 +1,7 @@
 //! Compiles the crate's kernels against orr_scene's shader root and adobe/openpbr-bsdf, publishes
-//! them and the Rust types of the crate's Slang structs to dependents, and converts
-//! openpbr-bsdf's lookup tables into little-endian blobs in `OUT_DIR` with the `LUTS` array over
-//! them.
+//! them and the Rust types of the crate's Slang structs to dependents, converts openpbr-bsdf's
+//! lookup tables into little-endian blobs in `OUT_DIR` with the `LUTS` array over them, and
+//! writes the spectral table's blob.
 
 use std::env;
 use std::fmt::Write as _;
@@ -41,6 +41,30 @@ fn main() {
         panic!("{e}");
     }
     openpbr_luts(&openpbr);
+    spectral_table();
+}
+
+/// `orr_color::d65_rec2020_density` at each row of the CIE tables, as RGBA `f32` texels.
+fn spectral_table() {
+    // spectrum.slang's SPECTRAL_TEXELS, WAVELENGTH_MIN and WAVELENGTH_MAX.
+    let rows = orr_color::CIE_D65.len();
+    let last =
+        orr_color::CIE_1931_CMF_FIRST_NM + orr_color::CIE_1931_CMF_STEP_NM * (rows - 1) as f64;
+    assert_eq!(
+        (rows, orr_color::CIE_1931_CMF_FIRST_NM, last),
+        (95, 360.0, 830.0),
+        "spectrum.slang's table range"
+    );
+    let mut bytes = Vec::new();
+    for i in 0..orr_color::CIE_D65.len() {
+        let nm = orr_color::CIE_1931_CMF_FIRST_NM + orr_color::CIE_1931_CMF_STEP_NM * i as f64;
+        let c = orr_color::d65_rec2020_density(nm);
+        for v in [c.x, c.y, c.z, 0.0] {
+            bytes.extend_from_slice(&(v as f32).to_le_bytes());
+        }
+    }
+    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("spectral.bin");
+    fs::write(&path, bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
 /// Writes each table as a blob, the `LUTS` array that includes them, and the license.

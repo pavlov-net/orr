@@ -11,12 +11,14 @@
     clippy::restriction
 )]
 windows_link::link!("kernel32.dll" "system" fn GetCurrentThread() -> HANDLE);
-windows_link::link!("kernel32.dll" "system" fn GetThreadTimes(hthread : HANDLE, lpcreationtime : *mut FILETIME, lpexittime : *mut FILETIME, lpkerneltime : *mut FILETIME, lpusertime : *mut FILETIME) -> BOOL);
+windows_link::link!("kernel32.dll" "system" fn GetThreadTimes(hthread : HANDLE, lpcreationtime : LPFILETIME, lpexittime : LPFILETIME, lpkerneltime : LPFILETIME, lpusertime : LPFILETIME) -> BOOL);
 pub type BOOL = i32;
+pub type DWORD = u32;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct FILETIME {
-    pub dwLowDateTime: u32,
-    pub dwHighDateTime: u32,
+    pub dwLowDateTime: DWORD,
+    pub dwHighDateTime: DWORD,
 }
 pub type HANDLE = *mut core::ffi::c_void;
+pub type LPFILETIME = *mut FILETIME;
