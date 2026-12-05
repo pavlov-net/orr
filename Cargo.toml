@@ -58,7 +58,7 @@ tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
 # lye, ash's successor, has no crates.io release yet, so it is pinned by git rev.
-lye = { git = "https://tangled.org/lye-rs.tngl.sh/lye", rev = "1ba9a490c8d69f5075724d17d8edac7726cf5979" }
+lye = { git = "https://tangled.org/lye-rs.tngl.sh/lye", rev = "dc219ebe383a7d749f039225f5944eb89b990e2b" }
 raw-window-handle = "0.6"
 thiserror = "2"
 log = "0.4"

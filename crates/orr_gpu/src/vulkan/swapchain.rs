@@ -1175,14 +1175,6 @@ mod tests {
         }
     }
 
-    fn keys(
-        v: &[(OutputFormat, vk::SurfaceFormatKHR)],
-    ) -> Vec<(OutputFormat, vk::Format, vk::ColorSpaceKHR)> {
-        v.iter()
-            .map(|(o, s)| (*o, s.format, s.color_space))
-            .collect()
-    }
-
     /// The surface formats of a full-screen window on an RTX 5090 with driver 621.01.
     fn recorded() -> Vec<vk::SurfaceFormatKHR> {
         use vk::{ColorSpaceKHR as C, Format as F};
@@ -1202,8 +1194,8 @@ mod tests {
         use vk::{ColorSpaceKHR as C, Format as F};
         let got = negotiate(&recorded());
         assert_eq!(
-            keys(&got),
-            keys(&[
+            got,
+            [
                 (OutputFormat::Sdr, f(F::B8G8R8A8_UNORM, C::SRGB_NONLINEAR)),
                 (
                     OutputFormat::Hdr10Pq,
@@ -1213,7 +1205,7 @@ mod tests {
                     OutputFormat::ScRgb,
                     f(F::R16G16B16A16_SFLOAT, C::EXTENDED_SRGB_LINEAR_EXT)
                 ),
-            ])
+            ]
         );
         // Without BGRA, SDR takes RGBA; a 10-bit sRGB surface is not PQ; sRGB-encoded
         // formats are never picked, since compose encodes.
@@ -1223,8 +1215,8 @@ mod tests {
             f(F::A2B10G10R10_UNORM_PACK32, C::SRGB_NONLINEAR),
         ];
         assert_eq!(
-            keys(&negotiate(&sdr_only)),
-            keys(&[(OutputFormat::Sdr, f(F::R8G8B8A8_UNORM, C::SRGB_NONLINEAR))])
+            negotiate(&sdr_only),
+            [(OutputFormat::Sdr, f(F::R8G8B8A8_UNORM, C::SRGB_NONLINEAR))]
         );
         assert!(negotiate(&[f(F::B8G8R8A8_SRGB, C::SRGB_NONLINEAR)]).is_empty());
     }
