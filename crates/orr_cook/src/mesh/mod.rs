@@ -611,8 +611,11 @@ impl MapSpec {
             .emission
             .as_ref()
             .map(|e| (e.texture.key, e.read, e.uv_set));
+        let frame = self
+            .displacement_frame
+            .map(|f| f.to_cols_array().map(f64::to_bits));
         format!(
-            "{opacity} {displacement:?} {tangents:?} {normal} {emission:?} {}",
+            "{opacity} {displacement:?} {tangents:?} {normal} {emission:?} {} {frame:?}",
             self.uv1
         )
     }

@@ -2,13 +2,14 @@
 //!
 //! Triangles split at their longest edge until no edge is over `max_edge`; a midpoint is
 //! shared by every triangle on its edge, and the two sides of a uv seam compute it from the
-//! same positions, so the split mesh stays watertight. Every vertex at a position moves
-//! along the mean normal of the baked vertices there, by their mean displacement, so seams
-//! and borders with other sections move alike. [`MeshData::moves`](super::MeshData::moves) takes
-//! that normal to the vertices' space where it is held, and a section's displacement frame
-//! (`Material::displacement_frame`) where its material has one. A height across the surface moves
-//! it along the direction its uvs give there, which the frame stretches. Normals become the area-weighted face
-//! normals at each position. The baked sections are then simplified to `target_error`.
+//! same positions, so the split mesh stays watertight. Every vertex at a position moves by the
+//! mean displacement of the baked vertices there, along their summed moves of a height of 1 over
+//! the size of their summed unit normals, so seams and borders with other sections move alike.
+//! [`MeshData::moves`](super::MeshData::moves) takes that normal to the vertices' space where it
+//! is held, and a section's displacement frame (`Material::displacement_frame`) where its material
+//! has one. A height across the surface moves it along the direction its uvs give there, which
+//! the frame stretches. Normals become the area-weighted face normals at each position. The baked
+//! sections are then simplified to `target_error`.
 
 use orr_math::{DMat3, DVec3, Vec3};
 use rustc_hash::FxHashMap;
@@ -31,7 +32,7 @@ pub(super) fn bake(
     }
     split(w, parts, &baked, d.max_edge);
 
-    // Mean displacement, and summed normals and moves of a height of 1, per position over the
+    // Mean displacement, and summed unit normals and moves of a height of 1, per position over the
     // baked vertices.
     let mut at: FxHashMap<[u32; 3], (f64, DVec3, DVec3, u32, DVec3)> = FxHashMap::default();
     for (s, &r) in w.sections.iter().enumerate() {
@@ -65,22 +66,21 @@ pub(super) fn bake(
             }
             e.0 += f64::from(height);
             let unit = Vec3::from(w.normals[v]).normalize_or_zero();
-            let [normal, moved] = match (framed.zip(transposed), &w.moves) {
-                (Some((m, mt)), _) => {
-                    let before = (mt * unit.as_dvec3()).normalize_or_zero();
-                    [before, m * before]
-                }
-                (None, Some(moves)) => moves[v].map(|c| Vec3::from(c).as_dvec3()),
-                (None, None) => [unit.as_dvec3(); 2],
+            let unit = unit.as_dvec3();
+            let moved = match (framed.zip(transposed), &w.moves) {
+                (Some((m, mt)), _) => m * (mt * unit).normalize_or_zero(),
+                (None, Some(moves)) => Vec3::from(moves[v][1]).as_dvec3(),
+                (None, None) => unit,
             };
-            e.1 += normal;
+            e.1 += unit;
             e.2 += moved;
             e.3 += 1;
         }
     }
     for p in &mut w.positions {
         if let Some(&(sum, n, moved, count, across)) = at.get(&p.map(f32::to_bits)) {
-            // A move is linear in its normal, so the unit mean normal's is the sum's over its size.
+            // Over the size of the summed unit normals: a smooth surface moves by the height, and the
+            // corners of a crease, whatever spaces their heights are lengths of, move together.
             let unit = n.length_recip();
             let along = if unit.is_finite() {
                 moved * unit
