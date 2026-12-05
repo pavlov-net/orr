@@ -11,9 +11,10 @@
 // voxel column across its axis together with the voxel of where the receiver's tangent plane,
 // moved a third of the voxel along its normal, crosses the column's center line, so a flat
 // receiver's whole piece in a column, the column's face area over the cosine of its normal to
-// the axis, is one cell. A cell sums the frame's photon flux in 64-bit fixed point, two words
-// per channel that InterlockedAdd and its carry fill, in quanta of `counters[CAUSTIC_QUANTUM]`
-// times that cosine; the resolve turns the frame's sum into irradiance and blends it into a
+// the axis, is one cell. A cell sums the frame's photon flux in signed 64-bit fixed point, two
+// words per channel that InterlockedAdd and its carry fill, in quanta of `counters[CAUSTIC_QUANTUM]`
+// times that cosine: a photon that carries one wavelength has a negative channel wherever the
+// Rec.2020 color matching functions dip below 0 there. The resolve turns the frame's sum into irradiance and blends it into a
 // running mean of the frames' estimates, zero included where a frame deposited none.
 // A point reads the levels `caustic_level` puts it between, by the blend between them and,
 // for the finer, by the coarser cell's photons (`grid_irradiance`), two probes jittered across
@@ -45,12 +46,15 @@ import orr_lighting.world_cache;
 public static const uint CAUSTICS_GRID = 0;
 public static const uint CAUSTICS_MAP = 1;
 
-// Resolved irradiance is stored as rgb9e5 of E x 2^-12: 2.4e-4 to 2.7e8 lux.
-public static const float CAUSTIC_STORE_SCALE = 1.0 / 4096.0;
+// Resolved irradiance is stored as signed9e5 of E x 2^-11: 4.9e-4 to 2.7e8 lux either way. A
+// cell lit by a narrow band of wavelengths has a negative channel there.
+public static const float CAUSTIC_STORE_SCALE = 1.0 / 2048.0;
 
 // A grid cell's luminance delta is a running mean, at this rate, of each frame's change of
 // luminance over the resolved luminance, clamped to [-1, `CAUSTIC_CHANGE_MAX`]; a cell whose
 // delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps `CACHE_RESPONSIVE_SAMPLES` of history.
+// Both take the luminance of the channels' magnitudes: a cell lit by a narrow band of wavelengths
+// can have its own near 0 or below.
 public static const float CAUSTIC_DELTA_RATE = 0.25;
 public static const float CAUSTIC_RESPONSIVE_DELTA = 0.3;
 public static const float CAUSTIC_CHANGE_MAX = 64.0;
@@ -96,7 +100,8 @@ public static const uint CAUSTIC_READ_FRAMES = 16;
 public static const uint PHOTON_END = 0xffffffff;
 
 // `CausticsGpu.counters`, by index: the quantum of this frame's deposits (f32 bits); this
-// frame's deposits and their summed quanta as two words of a u64, for the next quantum;
+// frame's deposits and their summed quanta as two words of a signed 64-bit sum, for the next
+// quantum;
 // photons started; deposits whose cell's probe was full; cells occupied and evicted by the
 // resolve; photons that deposited in a cell the view read in the last CAUSTIC_READ_FRAMES
 // frames; occupied cells the view read in those frames.
@@ -218,7 +223,7 @@ public struct CausticsGpu
     // Grid: two per cell, this frame's quanta per channel: the low words and in w the deposits,
     // then the high words and in w the level + 1.
     public uint4* accumulated;
-    // Grid: x: rgb9e5 of E x CAUSTIC_STORE_SCALE. y: frames since a deposit (bits 0-7), frames
+    // Grid: x: signed9e5 of E x CAUSTIC_STORE_SCALE. y: frames since a deposit (bits 0-7), frames
     // of history (8-15), the luminance delta as f16 (16-31).
     public uint2* resolved;
     public float* photons;              // grid: per cell, its deposits per frame as a running mean
@@ -299,12 +304,13 @@ float3 crossing_point(float3 p, float3 n, uint axis, float size)
     return plane_point(p + n * (size / 3.0), n, axis, size);
 }
 
-// Adds `v` quanta, rounded at random by `u`, to the 64-bit sum whose words are `*low` and
-// `*high`.
+// Adds `v` quanta, rounded at random by `u`, to the signed 64-bit sum whose words are `*low` and
+// `*high`, in two's complement: a negative `v` adds its magnitude's complement.
 void add_wide(uint* low, uint* high, float v, float u)
 {
-    float h = floor(v / 4294967296.0);
-    float l = floor(v - h * 4294967296.0 + u);
+    float m = abs(v);
+    float h = floor(m / 4294967296.0);
+    float l = floor(m - h * 4294967296.0 + u);
     if (l >= 4294967296.0)
     {
         h += 1.0;
@@ -312,6 +318,11 @@ void add_wide(uint* low, uint* high, float v, float u)
     }
     uint ql = uint(l);
     uint qh = uint(h);
+    if (v < 0.0)
+    {
+        ql = ~ql + 1u;
+        qh = ~qh + (ql == 0u ? 1u : 0u);
+    }
     if (ql != 0)
     {
         uint before;
@@ -321,6 +332,19 @@ void add_wide(uint* low, uint* high, float v, float u)
     }
     if (qh != 0)
         InterlockedAdd(*high, qh);
+}
+
+// The signed 64-bit sum whose words `add_wide` fills.
+// Converted whole: a small negative sum's high word is -1, which summing the words as floats
+// would cancel against a low word near 2^32.
+public float wide_sum(uint low, uint high)
+{
+    return float(int64_t((uint64_t(high) << 32) | uint64_t(low)));
+}
+
+public float3 wide_sum(uint3 low, uint3 high)
+{
+    return float3(wide_sum(low.x, high.x), wide_sum(low.y, high.y), wide_sum(low.z, high.z));
 }
 
 // Deposits a photon of flux `flux` on the receiver at render-space `p` whose geometric normal
@@ -376,13 +400,14 @@ public bool grid_deposit(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float
 // Counts a photon arriving at a receiver of geometric normal `n` on its side with `flux` toward
 // the frame's mean flux per deposit (`frame_flux`), which weighs the frame in every cell's mean
 // and sets the next quantum: an estimate that owns its light there takes it from the grid, but
-// the frame's photons are the same. `u` rounds its quanta.
+// the frame's photons are the same. `u` rounds its quanta. A photon of one wavelength counts the
+// luminance of its channels' magnitudes, which its own luminance, below 0 at some, would not.
 public void grid_arrival(CausticsGpu* g, float3 n, float3 flux, float4 u)
 {
     float3 a = abs(n);
     float cosine = max(a.x, max(a.y, a.z));
     InterlockedAdd(g.counters[CAUSTIC_DEPOSITS], 1u);
-    add_wide(g.counters + CAUSTIC_SUM_LOW, g.counters + CAUSTIC_SUM_HIGH, luminance_rec2020(flux / asfloat(g.counters[CAUSTIC_QUANTUM]) * cosine), u.y);
+    add_wide(g.counters + CAUSTIC_SUM_LOW, g.counters + CAUSTIC_SUM_HIGH, luminance_rec2020(abs(flux) / asfloat(g.counters[CAUSTIC_QUANTUM]) * cosine), u.y);
 }
 
 // The resolved irradiance of the cell of level `level` and bucket `bucket` (of axis `axis`) at
@@ -405,7 +430,7 @@ float3 grid_cell(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 t, flo
     if (caustic_history(r) == 0)
         return float3(0.0);
     photons = g.photons[slot];
-    return unpack_rgb9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
+    return unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
 }
 
 // The grid's irradiance at a receiver at render-space `p` with geometric normal `n` on the

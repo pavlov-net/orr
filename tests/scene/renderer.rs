@@ -20,10 +20,10 @@ use orr::orr_output::{
 use orr::{
     ArenaReport, AutoExposure, DirectionalLight, DiscProfile, Exposure, FrameDesc, FrameTime,
     Glare, GlareMethod, GroupKind, GroupWriter, HookPass, InstanceFlags, InstancePageRef,
-    InstancesDesc, Lens, Light, LightId, LitView, LoadState, MountId, OutputDebug, PackSource,
-    PageId, PipelineId, PostQuality, Projection, ReferenceSettings, ReloadReport, Renderer,
-    RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, TransparencyPass,
-    ViewDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    InstancesDesc, Lens, Light, LightId, LitView, OutputDebug, PageId, PipelineId, PostQuality,
+    Projection, ReferenceSettings, ReloadReport, Renderer, RendererDesc, SceneDesc, SceneId,
+    TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks, ViewLighting,
+    ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, Manifest, MeshInput, MeshSettings, Placement,
@@ -39,6 +39,7 @@ use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
 use tests::scene::focus;
 use tests::scene::hot::fill;
+use tests::scene::{mount_pack, time};
 
 #[test]
 fn empty_frames_and_scene_frames_submit_in_order() {
@@ -386,36 +387,6 @@ fn lamp() -> Arc<[u8]> {
             ..Material::default()
         },
     )])
-}
-
-fn time(frame: u32) -> FrameTime {
-    FrameTime {
-        absolute: f64::from(frame) / 60.0,
-        delta: 1.0 / 60.0,
-    }
-}
-
-/// Mounts `pack` and runs empty frames from `frame` on until it has loaded; something must
-/// be running the loading jobs.
-fn mount_pack(r: &mut Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> MountId {
-    let mount = r.mount(PackSource::Memory(Arc::clone(pack)));
-    let start = Instant::now();
-    while matches!(r.mount_state(mount), LoadState::Pending) {
-        *frame += 1;
-        let f = r
-            .begin_frame(FrameDesc {
-                time: time(*frame),
-                scenes: &[],
-                display: None,
-            })
-            .unwrap();
-        wait(f.end().unwrap());
-        assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
-    }
-    if let LoadState::Failed(e) = r.mount_state(mount) {
-        panic!("mount failed: {e}");
-    }
-    mount
 }
 
 /// Places `pack`'s floor and box, a sun and the focus in `scene`; returns the sun's id.

@@ -3363,6 +3363,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_animation"
+version = "0.0.1"
+dependencies = [
+ "orr",
+ "orr_math",
+ "orr_shaders",
+]
+
+[[package]]
 name = "orr_atmosphere"
 version = "0.0.1"
 dependencies = [
@@ -3460,6 +3469,7 @@ dependencies = [
  "half",
  "log",
  "orr",
+ "orr_animation",
  "orr_atmosphere",
  "orr_color",
  "orr_cook",
@@ -4887,6 +4897,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "openusd",
  "orr",
+ "orr_animation",
  "orr_color",
  "orr_cook",
  "orr_egui",

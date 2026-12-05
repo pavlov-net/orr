@@ -500,11 +500,11 @@ fn a_moved_group_keeps_last_frames_transforms_in_place() {
         }
     });
     // Entry 0 stays as written and moves with the anchor; entry 1 is written back where it
-    // stood, with motion; entry 2 teleports; entry 3 stays hidden.
+    // stood, with motion; entry 2 teleports, written before the move; entry 3 stays hidden.
     let root = run_frame(&mut scenes, s, |w| {
+        w.transforms_without_motion(g, 2, 1).unwrap()[0] = transform(2, 5.0);
         w.move_transform_group(g, to).unwrap();
         w.transforms(g, 1, 1).unwrap()[0] = shifted(transform(1, 1.0), back);
-        w.transforms_without_motion(g, 2, 1).unwrap()[0] = transform(2, 5.0);
     });
     let zero = AffineRows {
         rows: [[0.0; 4]; 3],

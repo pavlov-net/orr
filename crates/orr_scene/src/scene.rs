@@ -407,6 +407,9 @@ pub(crate) struct Group {
     pub(crate) previous_is_current: bool,
     pub(crate) created_frame: u64,
     pub(crate) written: bool,
+    /// Entries written without motion this frame, as runs of (first, count): the frame's
+    /// update copies their final transforms to the previous buffer.
+    pub(crate) still: Vec<(u32, u32)>,
     /// A page group's record; its buffers are empty.
     pub(crate) page: Option<PageGroup>,
     /// The joint it hangs from.
@@ -538,6 +541,7 @@ impl Group {
             previous_is_current: true,
             created_frame: frame,
             written: false,
+            still: Vec::new(),
             frame: None,
             page: Some(PageGroup {
                 page: id,
@@ -2474,6 +2478,7 @@ impl<'f> SceneWriter<'f> {
             previous_is_current: true,
             created_frame: self.frame,
             written: false,
+            still: Vec::new(),
             page: None,
             frame,
         };
@@ -2509,9 +2514,10 @@ impl<'f> SceneWriter<'f> {
         self.write_transforms(group, first, count, false)
     }
 
-    /// Like [`transforms`](Self::transforms), but these entries have no motion this frame:
-    /// their previous transform is the one written here (teleports, respawns, entries
-    /// taken over by new instances).
+    /// Like [`transforms`](Self::transforms), but these entries have no motion this frame
+    /// (teleports, respawns, entries taken over by new instances): their previous transform is
+    /// the one they hold once the frame's writes and anchor moves are done, before or after
+    /// this call.
     pub fn transforms_without_motion(
         &mut self,
         group: TransformGroupId,
@@ -2626,7 +2632,7 @@ impl<'f> SceneWriter<'f> {
         without_motion: bool,
     ) -> Result<&'f mut [AffineRows]> {
         let (src, out) = self.window.slice::<AffineRows>(self.device, count)?;
-        let (current, previous) = {
+        let current = {
             let mut cpu = self.scene.cpu.lock().unwrap();
             let g = cpu
                 .groups
@@ -2644,14 +2650,16 @@ impl<'f> SceneWriter<'f> {
                 g.count
             );
             g.written = true;
-            let at = |b: &Allocation<u8>| b.gpu().cast::<AffineRows>().offset(u64::from(first));
-            (at(&g.buffers[g.current]), at(&g.buffers[1 - g.current]))
+            // A copy moves at least one byte.
+            if without_motion && count > 0 {
+                g.still.push((first, count));
+            }
+            g.buffers[g.current]
+                .gpu()
+                .cast::<AffineRows>()
+                .offset(u64::from(first))
         };
         self.push(Record::values(self.next_seq(), current, src, count));
-        // The current-to-previous copy runs before the scatter, so this lands on top of it.
-        if without_motion {
-            self.push(Record::values(self.next_seq(), previous, src, count));
-        }
         Ok(out)
     }
 

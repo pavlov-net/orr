@@ -118,3 +118,37 @@ pub fn mount_quad(scenes: &mut Scenes) -> (Workers, ModelId) {
         scenes.model(m, AssetId::from_name("quad")).unwrap(),
     )
 }
+
+/// Frame `frame` of a clock at 60 frames a second.
+pub fn time(frame: u32) -> FrameTime {
+    FrameTime {
+        absolute: f64::from(frame) / 60.0,
+        delta: 1.0 / 60.0,
+    }
+}
+
+/// Mounts `pack` on `r` and runs empty frames from `frame` on until it has loaded; something
+/// must be running the loading jobs.
+pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> orr_scene::MountId {
+    let mount = r.mount(PackSource::Memory(Arc::clone(pack)));
+    let start = std::time::Instant::now();
+    while matches!(r.mount_state(mount), LoadState::Pending) {
+        *frame += 1;
+        let f = r
+            .begin_frame(orr::FrameDesc {
+                time: time(*frame),
+                scenes: &[],
+                display: None,
+            })
+            .unwrap();
+        orr_scene::testing::wait(f.end().unwrap());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "mount pending"
+        );
+    }
+    if let LoadState::Failed(e) = r.mount_state(mount) {
+        panic!("mount failed: {e}");
+    }
+    mount
+}

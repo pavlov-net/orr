@@ -2,16 +2,17 @@
 //! ball lens against its 1D map from impact parameter to radius, and the reference's photons
 //! against BSDF rays alone, by Welch's test, through a glass sphere from a light photons own and
 //! from the environment, which they do not. A mirror ball's caustic on a floor at a voxel boundary
-//! of every grid level against the reference's map, and the sun off two mirrors, and off one
-//! mirror of a producer whose other mirrors the sun does not reach, against its illuminance.
+//! of every grid level against the reference's map, a dispersive sphere's caustic against the
+//! map in each channel, and the sun off two mirrors, and off one mirror of a producer whose other
+//! mirrors the sun does not reach, against its illuminance.
 
 use lighting_suite::assert_clean;
 use lighting_suite::bed::{
-    Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, EMITTER, FINE_GLASS_SPHERE, FROSTED_POOL,
-    FloorDecal, GLASS_PANE, GLASS_SPHERE, Item, MIRROR, MIRROR_FIELD, MIRROR_FIELD_FACING,
-    MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY, SLAB_THICKNESS, SUN, Spec,
-    TINTED_SLAB, WATER_BOX, WATER_SIGMA, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB, fresnel,
-    pixel_of, reference,
+    Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
+    FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, Item, MIRROR, MIRROR_FIELD,
+    MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY, SLAB_THICKNESS,
+    SUN, Spec, TINTED_SLAB, WATER_BOX, WATER_SIGMA, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB,
+    fresnel, pixel_of, reference,
 };
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use orr_gpu::KernelSet;
@@ -1163,6 +1164,51 @@ fn a_floor_on_the_grids_voxel_boundaries_takes_its_whole_caustic() {
         (grid / map - 1.0).abs() < 0.1,
         "the grid's caustic {grid:.1}, the map's {map:.1}"
     );
+    assert_clean();
+}
+
+/// A dispersive glass sphere throws the sun onto the white floor in front of it, split by
+/// wavelength: what the grid gives the floor over the view, in each channel, within 10 % of the
+/// reference map's. A photon past the sphere carries one wavelength, whose Rec.2020 color has a
+/// negative channel over much of the spectrum, which the grid's fixed-point sums must take as
+/// negative.
+#[test]
+fn a_dispersive_sphere_s_caustic_reaches_the_grid_in_every_channel() {
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(DISPERSIVE_SPHERE, Vec3::new(0.0, 1.3, 0.0)),
+        ],
+        lights: vec![Light::Directional(DirectionalLight {
+            direction_to_light: Vec3::new(0.0, 0.8, -0.6),
+            ..SUN
+        })],
+        environment: None,
+        eye: Vec3::new(0.0, 2.5, 4.0),
+        target: Vec3::new(0.0, 0.3, 0.8),
+        fov_y: 0.8,
+        focus: None,
+    };
+    let mut bed = Bed::with(spec);
+    // Under the HDR ceiling where the sphere focuses the sun.
+    bed.set_pre_exposure(1.0 / 64.0);
+    let total = |a: &Accumulated| {
+        a.mean.iter().fold(DVec3::ZERO, |sum, p| {
+            sum + DVec3::new(p[0].into(), p[1].into(), p[2].into())
+        })
+    };
+    let grid = total(&render_paths(&mut bed, &paths(gathered()), 64, 1));
+    let map = paths(ViewLighting {
+        debug_view: LightingDebugView::Caustics,
+        ..reference(2)
+    });
+    let map = total(&render_paths(&mut bed, &map, 64, 2));
+    for c in 0..3 {
+        assert!(
+            map[c] > 0.0 && (grid[c] / map[c] - 1.0).abs() < 0.1,
+            "channel {c}: the grid's caustic {grid}, the map's {map}"
+        );
+    }
     assert_clean();
 }
 
