@@ -39,11 +39,11 @@ import orr_lighting.specialize;
 // pipeline walks in a launch of their own before its paths (`froxel_walks`).
 [Host] public static const uint PATH_SOURCE_FROXEL = 4;
 
-// What a view's launch runs (`PathRoot.replays`): its pixels' paths, its companions' replays,
-// or the sum of each split pixel's companions into its texel (`CompanionList`).
-[Host] public static const uint REPLAYS_NONE = 0;
-[Host] public static const uint REPLAYS_RUN = 1;
-[Host] public static const uint REPLAYS_RESOLVE = 2;
+// What a view's launch runs (`PathRoot.companions`): its pixels' paths, its companions, or the
+// sum of each split pixel's companions into its texel (`CompanionList`).
+[Host] public static const uint COMPANIONS_NONE = 0;
+[Host] public static const uint COMPANIONS_RUN = 1;
+[Host] public static const uint COMPANIONS_RESOLVE = 2;
 
 // A companion entry's first word (`CompanionList`): its hero's item (bits 0-28), whether it is its
 // pixel's first (bit 29), and its pixel's companions, less one (bits 30-31).
@@ -54,6 +54,12 @@ public uint companion_word(uint item, bool first, uint companions)
 public uint companion_item(uint word) { return word & 0x1FFFFFFFu; }
 public bool companion_first(uint word) { return (word & (1u << 29)) != 0; }
 public uint companion_count(uint word) { return (word >> 30) + 1; }
+
+// A companion entry's second word until its run: its hero's snapshot (bits 2-31) and which of
+// the four wavelengths it is, 1-3 (bits 0-1).
+public uint companion_start(uint snapshot, uint k) { return (snapshot << 2) | k; }
+public uint start_snapshot(uint start) { return start >> 2; }
+public uint start_wavelength(uint start) { return start & 0x3u; }
 
 // Whether `list` holds an entry `item`.
 public bool companion_listed(CompanionList* list, uint item) { return item < min(list.count, list.capacity); }
@@ -97,14 +103,14 @@ public bool from_update(PathRoot r) { return may(MAY_UPDATE) && (sole_source(MAY
 public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY_PHOTON) || r.source == PATH_SOURCE_PHOTON); }
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
 
-// Whether `r`'s launch replays a view's companions (`CompanionList`).
-public bool replaying(PathRoot r) { return may(MAY_DISPERSION) && r.replays == REPLAYS_RUN; }
+// Whether `r`'s launch runs a view's companions (`CompanionList`).
+public bool companion_launch(PathRoot r) { return may(MAY_DISPERSION) && r.companions == COMPANIONS_RUN; }
 
 // The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
 public uint2 slot_pixel(PathRoot r, uint slot)
 {
     uint item = r.slice_base + slot;
-    if (replaying(r))
+    if (companion_launch(r))
     {
         CompanionList* list = r.launch.companions;
         item = companion_item(list.entries[min(item, list.capacity - 1)].x);

@@ -5,10 +5,11 @@
 use orr_scene::orr_gpu::{Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, Stages};
 
 use crate::Error;
+use crate::scene::FRAME_SLOTS;
 use crate::shaders::consts::{
     COMPANION_LAUNCHES, PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS,
     PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
-    PATH_VIEW_RECORD_WORDS,
+    PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
 };
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 
@@ -66,12 +67,23 @@ pub(crate) struct SourceMemory {
 }
 
 /// The list of a view's companion wavelengths (`CompanionList`): the list itself, an empty one
-/// a frame copies over it before its paths, and the entries.
+/// a frame copies over it before its paths, the entries and the heroes' snapshots, none until a
+/// frame asks for them. Per frame slot, `asked` holds the snapshots the frame before the slot's
+/// last asked for, where `recorded` says its last frame copied them there.
 struct Companions {
     list: Allocation<CompanionList>,
     empty: Allocation<CompanionList>,
-    _entries: Allocation<[u32; 2]>,
+    entries: Allocation<[u32; 2]>,
     capacity: u32,
+    slots: u32,
+    _snapshots: Option<Allocation<[u32; 4]>>,
+    snapshot_capacity: u32,
+    /// Heroes a frame has at most: one a path.
+    heroes: u32,
+    asked: Allocation<u32>,
+    recorded: [bool; FRAME_SLOTS],
+    /// Whether a frame has emptied the list, which then holds what that frame asked for.
+    emptied: bool,
 }
 
 impl SourceMemory {
@@ -145,26 +157,44 @@ impl SourceMemory {
         })
     }
 
-    /// Empties its companions' list for a frame's paths, where it keeps one, ordered before
-    /// launches that read or append to it: the extents of the launches over them and how many
-    /// there are.
-    pub(crate) fn clear_companions(
-        &self,
+    /// Empties its companions' list for the paths of a frame in frame slot `slot`, where it
+    /// keeps one, ordered before launches that read or append to it: the extents of the launches
+    /// over them and how many there are. Fails without device memory for the snapshots the
+    /// frames before asked for.
+    fn clear_companions(
+        &mut self,
+        device: &Device,
         list: &mut CommandList<'_>,
-    ) -> Option<(GpuPtr<RayList>, u32)> {
-        let c = self.companions.as_ref()?;
+        slot: usize,
+    ) -> Result<Option<(GpuPtr<RayList>, u32)>, Error> {
+        let Some(c) = self.companions.as_mut() else {
+            return Ok(None);
+        };
+        c.grow(device, slot)?;
         list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
+        // The list holds what the frame before asked for until it is emptied.
+        if c.emptied {
+            let count = std::mem::offset_of!(CompanionList, snapshot_count) as u64;
+            list.copy(
+                c.asked.gpu().offset(slot as u64).cast(),
+                c.list.gpu().cast::<u8>().offset(count).cast(),
+                size_of::<u32>() as u64,
+            );
+            list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
+        }
+        c.recorded[slot] = c.emptied;
         list.copy(
             c.list.gpu().cast(),
             c.empty.gpu().cast(),
             size_of::<CompanionList>() as u64,
         );
+        c.emptied = true;
         list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
         let extents = std::mem::offset_of!(CompanionList, extents) as u64;
-        Some((
+        Ok(Some((
             c.list.gpu().cast::<u8>().offset(extents).cast(),
             c.capacity.div_ceil(self.slots),
-        ))
+        )))
     }
 
     /// Its launch header, which places its slots.
@@ -210,8 +240,8 @@ impl SourceMemory {
 
 impl Companions {
     /// The list of the companions of `items` paths that may split into four wavelengths, three
-    /// entries a path, in launches of `slots`, at most COMPANION_LAUNCHES. A path that splits
-    /// where the list is full goes on alone.
+    /// entries a path, in launches of `slots`, at most COMPANION_LAUNCHES, with no snapshots yet.
+    /// A path that splits where the list or the snapshots are full goes on alone.
     fn new(device: &Device, items: u32, slots: u32, name: &str) -> Result<Self, Error> {
         let capacity = companion_capacity(items, slots);
         let entries = device.gpu_malloc::<[u32; 2]>(
@@ -224,32 +254,91 @@ impl Companions {
             1,
             &format!("{name} companion list"),
         )?;
-        let mut empty = device.gpu_malloc::<CompanionList>(
-            MemoryKind::Upload,
-            1,
-            &format!("{name} empty companion list"),
+        let asked = device.gpu_malloc::<u32>(
+            MemoryKind::Readback,
+            FRAME_SLOTS as u64,
+            &format!("{name} companion snapshots asked"),
         )?;
-        let none = RayList {
-            groups_x: 0,
-            groups_y: 1,
-            groups_z: 1,
-            count: 0,
-        };
-        empty.as_mut_slice().expect("mapped")[0] = CompanionList {
-            count: 0,
-            capacity,
-            slots,
-            _pad: 0,
-            extents: [none; COMPANION_LAUNCHES as usize],
-            entries: entries.gpu(),
-        };
+        let empty = empty_list(device, capacity, slots, entries.gpu(), None, 0)?;
         Ok(Self {
             list,
             empty,
-            _entries: entries,
+            entries,
             capacity,
+            slots,
+            _snapshots: None,
+            snapshot_capacity: 0,
+            heroes: items,
+            asked,
+            recorded: [false; FRAME_SLOTS],
+            emptied: false,
         })
     }
+
+    /// Grows the snapshots to what the frame before `slot`'s last asked for, rounded up to a
+    /// power of two, before a frame in `slot` records anything that reads them. The frames in
+    /// flight hold the snapshots and the empty list they replace until they complete.
+    fn grow(&mut self, device: &Device, slot: usize) -> Result<(), Error> {
+        // The slot's last frame has completed, so its copy of what was asked has landed.
+        if !self.recorded[slot] {
+            return Ok(());
+        }
+        let asked = self.asked.as_slice().expect("mapped")[slot];
+        if asked <= self.snapshot_capacity {
+            return Ok(());
+        }
+        let capacity = asked
+            .checked_next_power_of_two()
+            .map_or(self.heroes, |n| n.min(self.heroes));
+        let snapshots = device.gpu_malloc::<[u32; 4]>(
+            MemoryKind::DeviceLocal,
+            u64::from(SNAPSHOT_WORDS) * u64::from(capacity),
+            "companion snapshots",
+        )?;
+        self.empty = empty_list(
+            device,
+            self.capacity,
+            self.slots,
+            self.entries.gpu(),
+            Some(&snapshots),
+            capacity,
+        )?;
+        self._snapshots = Some(snapshots);
+        self.snapshot_capacity = capacity;
+        Ok(())
+    }
+}
+
+/// The empty companion list a frame starts from: `capacity` entries at `entries`, in launches of
+/// `slots`, and `snapshot_capacity` snapshots at `snapshots`.
+fn empty_list(
+    device: &Device,
+    capacity: u32,
+    slots: u32,
+    entries: GpuPtr<[u32; 2]>,
+    snapshots: Option<&Allocation<[u32; 4]>>,
+    snapshot_capacity: u32,
+) -> Result<Allocation<CompanionList>, Error> {
+    let mut empty =
+        device.gpu_malloc::<CompanionList>(MemoryKind::Upload, 1, "empty companion list")?;
+    let none = RayList {
+        groups_x: 0,
+        groups_y: 1,
+        groups_z: 1,
+        count: 0,
+    };
+    empty.as_mut_slice().expect("mapped")[0] = CompanionList {
+        count: 0,
+        capacity,
+        slots,
+        snapshot_count: 0,
+        extents: [none; COMPANION_LAUNCHES as usize],
+        entries,
+        snapshots: snapshots.map_or(GpuPtr::NULL, Allocation::gpu),
+        snapshot_capacity,
+        _pad: 0,
+    };
+    Ok(empty)
 }
 
 /// The parts a slot holds beside its hot words and its record: its cold words, which paths that
@@ -323,6 +412,20 @@ impl LaunchMemory {
             parts,
             "launched update",
         )
+    }
+
+    /// Empties the view's companion list for the paths of a frame in frame slot `slot`, where its
+    /// slots keep one (`SourceMemory::clear_companions`).
+    pub(crate) fn clear_companions(
+        &mut self,
+        device: &Device,
+        list: &mut CommandList<'_>,
+        slot: usize,
+    ) -> Result<Option<(GpuPtr<RayList>, u32)>, Error> {
+        match self.view.as_mut() {
+            Some(view) => view.clear_companions(device, list, slot),
+            None => Ok(None),
+        }
     }
 
     /// Whether a frame launched the view's paths.

@@ -27,8 +27,8 @@ use crate::media::{
 };
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::consts::{
-    HOT_DEPTH_MASK, PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON,
-    PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW, REPLAYS_NONE, REPLAYS_RESOLVE, REPLAYS_RUN,
+    COMPANIONS_NONE, COMPANIONS_RESOLVE, COMPANIONS_RUN, HOT_DEPTH_MASK, PATH_SOURCE_BACKGROUND,
+    PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
 };
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
@@ -1486,7 +1486,7 @@ fn froxel_walk_root(
         width: extent[0],
         width_multiplier,
         width_shift,
-        replays: REPLAYS_NONE,
+        companions: COMPANIONS_NONE,
     }
 }
 
@@ -2459,7 +2459,7 @@ impl LightingKernels {
             width: view.extent[0],
             width_multiplier,
             width_shift,
-            replays: REPLAYS_NONE,
+            companions: COMPANIONS_NONE,
         };
         let paths = &*self.paths;
         let needs = PathNeeds {
@@ -2518,14 +2518,14 @@ impl LightingKernels {
             companions: parts.spectral && disperses(features, lighting) && !reference,
             ..parts
         };
-        let memory = view.launched.view(&view.device, pixels, view_parts)?;
-        let companions = if view_parts.companions {
-            memory
-                .clear_companions(list)
-                .map(|extents| (extents, memory.header(), memory.slots()))
+        view.launched.view(&view.device, pixels, view_parts)?;
+        let extents = if view_parts.companions {
+            view.launched.clear_companions(&view.device, list, slot)?
         } else {
             None
         };
+        let memory = view.launched.view(&view.device, pixels, view_parts)?;
+        let companions = extents.map(|extents| (extents, memory.header(), memory.slots()));
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
         if update > 0 && lighting.stage_passes {
             list.end_pass();
@@ -2555,21 +2555,30 @@ impl LightingKernels {
                 list.begin_pass("companion wavelengths", false);
             }
             list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
-            for replays in [REPLAYS_RUN, REPLAYS_RESOLVE] {
-                let replay_root = PathRoot { replays, ..root };
+            for companions in [COMPANIONS_RUN, COMPANIONS_RESOLVE] {
+                let companion_root = PathRoot { companions, ..root };
                 let record =
                     |launch: &PathPipeline, list: &mut CommandList<'_>, table: &HitTable| {
                         launch.record_indirect(
                             list,
                             table,
-                            &replay_root,
+                            &companion_root,
                             header,
                             slots,
                             extents,
                             launches,
                         );
                     };
-                paths.launch(list, hits, ran, features, &replay_root, may, &set, record)?;
+                paths.launch(
+                    list,
+                    hits,
+                    ran,
+                    features,
+                    &companion_root,
+                    may,
+                    &set,
+                    record,
+                )?;
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
         }

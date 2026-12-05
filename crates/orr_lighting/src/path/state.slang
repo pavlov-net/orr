@@ -63,6 +63,7 @@ public static const uint MANIFOLD_THROUGH_WORD = 5;
 public static const uint MANIFOLD_BEND_WORD = 6;
 public static const uint MANIFOLD_LIST_WORD = 7;
 public static const uint MANIFOLD_TRACK_WORD = 12;
+public static const uint MANIFOLD_TRACK_WORDS = 5;
 public static const uint MANIFOLD_WALK_WORD = 17;
 // Where a walk's list is, in the last lane of its from word: the job's own list, the path's cold
 // list, that list out of the interior a walk of the path's goes through, whose material its walk
@@ -384,35 +385,19 @@ public void store_chain(uint4* at, PathChain after, PathChain before)
 // wavelengths). The words hold per wavelength those BSDF values and densities over the hero's,
 // the transfer that takes the path's light to Rec.2020 through them with the sample that draws
 // them, the light it gathered before the transfer last changed, already through it, and its
-// flags (`SPECTRAL_ON`) and split (SPLIT_*). The hot words' radiance is what the path gathered
-// since, which goes through the transfer it has now.
+// flags (SPECTRAL_*). The hot words' radiance is what the path gathered since, which goes through
+// the transfer it has now.
 [Host] public static const uint PATH_SPECTRAL_WORDS = 6;
 // The flags' bit set once the path's wavelengths are drawn.
 static const uint SPECTRAL_ON = 1u;
 
-// A real-time view path's split at its first ideal refraction by a dispersive layer, where its
-// companions would leave it: a pixel whose estimate held one wavelength there would hand ray
-// reconstruction a fully saturated color, which it does not average back. Each live companion
-// then goes on along its own refraction in a launch of its own (`CompanionList`), which replays
-// the hero's path to that vertex: the same sampler, so the same draws, dropping the light it
-// gathered before.
-// It shares the flags' word, above SPECTRAL_ON: the state in bits 1-3 (SPLIT_*). The hero holds
-// SPLIT_MAY until it splits, then SPLIT_DONE with the live companions (bits 6-8) and its
-// sampler's dimension there mod 2^16 (bits 16-31), which a replay checks it reached the same
-// vertex by. A companion `k`'s replay holds SPLIT_REPLAY with `k` in bits 4-5 and the same
-// dimension, then SPLIT_GONE past the vertex; one that ends before it adds nothing.
-public static const uint SPLIT_NONE = 0;
-public static const uint SPLIT_MAY = 1 << 1;
-public static const uint SPLIT_DONE = 2 << 1;
-public static const uint SPLIT_REPLAY = 3 << 1;
-public static const uint SPLIT_GONE = 4 << 1;
-
-public uint split_state(uint split) { return split & 0xE; }
-public uint split_companion(uint split) { return (split >> 4) & 0x3; }
-public uint split_companions(uint split) { return (split >> 6) & 0x7; }
-public uint split_dimension(uint split) { return split >> 16; }
-public uint split_done(uint companions, uint dimension) { return SPLIT_DONE | (companions << 6) | ((dimension & 0xFFFFu) << 16); }
-public uint split_replay(uint done, uint k) { return SPLIT_REPLAY | (k << 4) | (done & 0xFFFF0000u); }
+// The flags' bit set while a real-time view path may still split at its first ideal refraction
+// by a dispersive layer, where its companions would leave it: a pixel whose estimate held one
+// wavelength there would hand ray reconstruction a fully saturated color, which it does not
+// average back. Each live companion then goes on along its own refraction in a launch of its own
+// (`CompanionList`), from the hero's state past that vertex (`SNAPSHOT_*`), without the light the
+// hero gathered before.
+static const uint SPECTRAL_SPLITS = 2u;
 
 public struct PathSpectral
 {
@@ -422,7 +407,7 @@ public struct PathSpectral
     public float4 density;
     public float3 transfer;
     public float3 committed;
-    public uint split;              // SPLIT_*
+    public bool splits;             // SPECTRAL_SPLITS
 
     // The hero's wavelength, 0 before the path disperses.
     public float hero()
@@ -445,16 +430,11 @@ public struct PathSpectral
     }
 }
 
-// Leaves the spectral words at `at` undrawn, as a path starts, with `split` (SPLIT_*).
-public void reset_spectral(uint4* at, uint split)
+// Leaves the spectral words at `at` undrawn, as a path starts, that `splits` or not
+// (SPECTRAL_SPLITS).
+public void reset_spectral(uint4* at, bool splits)
 {
-    store_coherent(at + 5, uint4(0, 0, 0, split));
-}
-
-// The split of the spectral words at `at`.
-public uint load_split(uint4* at)
-{
-    return load_coherent(at + 5).w & ~SPECTRAL_ON;
+    store_coherent(at + 5, uint4(0, 0, 0, splits ? SPECTRAL_SPLITS : 0));
 }
 
 // Whether the spectral words at `at` hold drawn wavelengths.
@@ -474,7 +454,7 @@ public PathSpectral load_spectral(uint4* at)
     uint4 c = load_coherent(at + 5);
     p.committed = asfloat(c.xyz);
     p.on = (c.w & SPECTRAL_ON) != 0;
-    p.split = c.w & ~SPECTRAL_ON;
+    p.splits = (c.w & SPECTRAL_SPLITS) != 0;
     return p;
 }
 
@@ -484,7 +464,7 @@ public void store_spectral(uint4* at, PathSpectral p)
         store_coherent(at + c, asuint(p.value[c]));
     store_coherent(at + 3, asuint(p.density));
     store_coherent(at + 4, asuint(float4(p.transfer, p.sample)));
-    store_coherent(at + 5, uint4(asuint(p.committed), (p.on ? SPECTRAL_ON : 0) | p.split));
+    store_coherent(at + 5, uint4(asuint(p.committed), (p.on ? SPECTRAL_ON : 0) | (p.splits ? SPECTRAL_SPLITS : 0)));
 }
 
 // The transfer of the spectral words at `at`: 1 where the path has not drawn its wavelengths.
@@ -525,3 +505,18 @@ public struct UpdateVertex
     public float3 albedo;           // as the cache holds light by it, times the path's throughput there
     public uint spare;
 }
+
+// A split hero's snapshot past its split vertex, which its companions start from: its hot words,
+// chain word and cold words and the track of its manifold words; the vertex's point and geometric
+// normal, with whether its ray leaves along its own line through the point; its wavelength sample
+// with the density of all four; and per companion its direction and value.
+public static const uint SNAPSHOT_HOT = 0;
+public static const uint SNAPSHOT_CHAIN = SNAPSHOT_HOT + PATH_HOT_WORDS;
+public static const uint SNAPSHOT_COLD = SNAPSHOT_CHAIN + 1;
+public static const uint SNAPSHOT_TRACK = SNAPSHOT_COLD + PATH_COLD_WORDS;
+public static const uint SNAPSHOT_SURFACE = SNAPSHOT_TRACK + MANIFOLD_TRACK_WORDS;
+public static const uint SNAPSHOT_NORMAL = SNAPSHOT_SURFACE + 1;
+public static const uint SNAPSHOT_SPECTRAL = SNAPSHOT_NORMAL + 1;
+public static const uint SNAPSHOT_COMPANIONS = SNAPSHOT_SPECTRAL + 1;
+[Host] public static const uint SNAPSHOT_WORDS = SNAPSHOT_COMPANIONS + WAVELENGTHS - 1;
+public static const uint NO_SNAPSHOT = ~0u;

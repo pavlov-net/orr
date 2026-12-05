@@ -982,7 +982,8 @@ fn a_dispersive_sphere_in_a_furnace_stays_white() {
 /// In real time a pixel seen through clear dispersive glass holds all four of its path's
 /// wavelengths in each frame, not one: a single wavelength's Rec.2020 color has a negative
 /// channel, which ray reconstruction does not average back. In a furnace each frame's pixels on
-/// the sphere stay clear of negative channels, and their mean over frames stays white.
+/// the sphere stay clear of negative channels, once the view holds the snapshots the frames
+/// before asked for, and their mean over frames stays white.
 #[test]
 fn a_real_time_frame_through_dispersive_glass_holds_every_wavelength() {
     let realtime = paths(ViewLighting {
@@ -990,6 +991,7 @@ fn a_real_time_frame_through_dispersive_glass_holds_every_wavelength() {
         ..ViewLighting::default()
     });
     let mut bed = Bed::with(dispersive_furnace());
+    render_paths(&mut bed, &realtime, 8);
     let frame = render_paths(&mut bed, &realtime, 1);
     let sphere: Vec<_> = frame.mean.iter().filter(|p| p[3] > 0.5).collect();
     assert!(!sphere.is_empty(), "nothing drawn");

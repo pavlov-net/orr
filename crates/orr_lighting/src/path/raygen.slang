@@ -28,6 +28,7 @@ import orr_lighting.path.vertex;
 import orr_lighting.path.manifold;
 import orr_color.luminance;
 import orr_lighting.interiors;
+import orr_lighting.spectrum;
 import orr_lighting.subsurface;
 import orr_scene.material;
 import orr_lighting.path.boundary;
@@ -107,8 +108,9 @@ bool layer_record(Traced h)
 // ray reaches up to the G-buffer's surface, and the path starts in the interiors at the near plane,
 // which its cold words `cold` take: true where those are not empty and its camera ray takes their
 // medium, which it does where the frame has no froxels to hold the ray's segment. A path `behind`
-// the layers starts on the G-buffer's surface inside the interiors there.
-bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, float throughput, bool layers, bool behind, uint split = SPLIT_NONE)
+// the layers starts on the G-buffer's surface inside the interiors there. A path that `splits`
+// may split by wavelength (`PathSpectral.splits`).
+bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, float throughput, bool layers, bool behind, bool splits = false)
 {
     PathStart s = pinhole_start(r.view, r.gbuffer, pixel, true);
     RayCone cone = camera_cone(r.view);
@@ -146,7 +148,7 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
     store_hot(at, p);
     // Its wavelengths are drawn at the first dispersive layer it meets.
     if (path_disperses(r))
-        reset_spectral(path_spectral(r, slot), split);
+        reset_spectral(path_spectral(r, slot), splits);
     if (carried)
     {
         Payload eye;
@@ -162,6 +164,65 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
         store_coherent(at + 2, uint4(w2.xy, asuint(s.t_max), w2.w));
     }
     return carried;
+}
+
+// Starts `slot`'s companion, which its list entry's `start` names (`companion_start`), in hot
+// words `at` from its hero's snapshot past the split vertex: the hero's state there, along the
+// companion's own direction, from its own origin where the hero's ray leaves along its own line,
+// with the companion's wavelength, value and density, and none of the light the hero gathered
+// before.
+void start_companion(PathRoot r, uint slot, uint4* at, uint start)
+{
+    uint4* shot = companion_snapshot(r.launch.companions, start_snapshot(start));
+    uint k = start_wavelength(start);
+    uint4 w0 = shot[SNAPSHOT_HOT];
+    uint4 w1 = shot[SNAPSHOT_HOT + 1];
+    uint4 w2 = shot[SNAPSHOT_HOT + 2];
+    uint4 surface = shot[SNAPSHOT_SURFACE];
+    uint4 companion = shot[SNAPSHOT_COMPANIONS + k - 1];
+    float3 wi = oct_decode_snorm16(companion.x);
+    float3 point = asfloat(surface.xyz);
+    float3 origin = asfloat(w0.xyz);
+    if (surface.w != 0)
+    {
+        float3 n = asfloat(shot[SNAPSHOT_NORMAL].xyz);
+        origin = point + wi * (dot(origin - point, n) / dot(wi, n));
+    }
+    if (may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
+        w2.z = pack_signed9e5(origin - point);
+    store_coherent(at, uint4(asuint(origin), w0.w));
+    store_coherent(at + 1, uint4(companion.x, w1.yzw));
+    store_coherent(at + 2, w2);
+    [loop]
+    for (uint i = 3; i < PATH_HOT_WORDS; i++)
+        store_coherent(at + i, shot[SNAPSHOT_HOT + i]);
+    if (r.launch.chain != nullptr)
+        store_coherent(path_chain(r, slot), shot[SNAPSHOT_CHAIN]);
+    if (r.launch.cold != nullptr)
+    {
+        uint4* cold = path_cold(r, slot);
+        [loop]
+        for (uint i = 0; i < PATH_COLD_WORDS; i++)
+            store_coherent(cold + i, shot[SNAPSHOT_COLD + i]);
+    }
+    if (may2(MAY2_MANIFOLDS) && r.launch.manifold != nullptr)
+    {
+        uint4* track = path_manifold(r, slot) + MANIFOLD_TRACK_WORD;
+        [loop]
+        for (uint i = 0; i < MANIFOLD_TRACK_WORDS; i++)
+            store_coherent(track + i, shot[SNAPSHOT_TRACK + i]);
+    }
+    float4 spectral = asfloat(shot[SNAPSHOT_SPECTRAL]);
+    float3 value = asfloat(companion.yzw);
+    PathSpectral p;
+    p.on = true;
+    p.sample = companion_sample(spectral.x, k);
+    p.value = float3x4(float4(value.x, 0.0, 0.0, 0.0), float4(value.y, 0.0, 0.0, 0.0), float4(value.z, 0.0, 0.0, 0.0));
+    p.density = float4(spectral.y, 0.0, 0.0, 0.0);
+    p.committed = float3(0.0);
+    p.splits = false;
+    p.update();
+    store_spectral(path_spectral(r, slot), p);
 }
 
 // Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
@@ -1979,29 +2040,48 @@ void resolve_companions(PathRoot r, uint slot)
     }
 }
 
+// Runs the `slot`th companion of a launch over the view's companions (`CompanionList`) from its
+// hero's snapshot, and keeps its light for its pixel's sum, under the ceiling as a texel's. Under
+// UNIFORM_REORDER a thread past the listed ones runs its group's loops with no path of its own.
+void run_companion(PathRoot r, uint slot)
+{
+    CompanionList* list = r.launch.companions;
+    uint item = r.slice_base + slot;
+    bool own = slot < r.slice_count && companion_listed(list, item);
+    if (!own && !UNIFORM_REORDER)
+        return;
+    uint4* at = path_hot(r, slot);
+    if (own)
+        start_companion(r, slot, at, list.entries[item].y);
+    run_path(r, slot, at, NEXT_RAY, own);
+    if (!own)
+        return;
+    ViewConstants* v = r.view;
+    float3 lit = apply_hdr_ceiling(v.exposure[v.exposure_slot].pre_exposure * path_radiance(r, slot, at));
+    list.entries[item].y = pack_signed9e5(lit, 0.5);
+}
+
 // The raygen of a view's paths: a pixel's path, then its outputs, the radiance texel and the
 // light feedback.
 public void view_paths(PathRoot r)
 {
     uint slot = launch_index().x;
-    if (may(MAY_DISPERSION) && r.replays == REPLAYS_RESOLVE)
+    if (may(MAY_DISPERSION) && r.companions == COMPANIONS_RESOLVE)
     {
         resolve_companions(r, slot);
         return;
     }
-    // A launch over the view's companions runs an entry's replay a thread (`CompanionList`).
-    bool replays = replaying(r);
+    if (companion_launch(r))
+    {
+        run_companion(r, slot);
+        return;
+    }
     CompanionList* list = r.launch.companions;
-    uint item = r.slice_base + slot;
     // Under UNIFORM_REORDER a thread past the slice runs its group's loops with no path of its
     // own, where it would return.
     bool own = slot < r.slice_count;
-    if (replays && own)
-        own = companion_listed(list, item);
     if (!own && !UNIFORM_REORDER)
         return;
-    // A replay starts at the split its entry holds.
-    uint replay = replays && own ? list.entries[item].y : SPLIT_NONE;
     uint2 pixel = slot_pixel(r, slot);
     // A debug view of the first vertex alone runs no path; its callable writes the pixel.
     if (may(MAY_DEBUG) && first_vertex_mode(r) && !traces_primary(r))
@@ -2038,15 +2118,15 @@ public void view_paths(PathRoot r)
     // A frosted pixel runs a second path, from the G-buffer's surface behind its layers, for what
     // the frosted-glass term blurs: its luminance, which the layer memory keeps. Every other pixel
     // keeps its own there.
-    bool two = !replays && runs && frosted_twice(r, pixel, surface);
+    bool two = runs && frosted_twice(r, pixel, surface);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     if (own && path_layer_view(r))
         store_coherent(path_debug(r, slot), uint4(0));
     // A real-time view's path splits by wavelength at its first ideal refraction by a dispersive
-    // layer (SPLIT_*): each companion that lives past it runs in a launch of its own after the
-    // view's paths, which replays the hero's path to there, and adds to the pixel's texel in
-    // another (REPLAYS_*). The light feedback, the first distance and the layer view follow the
+    // layer (`PathSpectral.splits`): each companion that lives past it runs in a launch of its own
+    // after the view's paths, from the hero's snapshot there, and adds to the pixel's texel in
+    // another (COMPANIONS_*). The light feedback, the first distance and the layer view follow the
     // hero's path. A thin lens's background layer and the debug views do not split.
     bool splits = may(MAY_DISPERSION) && path_disperses(r) && list != nullptr && !path_reference(r) && !path_layer_view(r)
         && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);
@@ -2062,8 +2142,7 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!UNIFORM_REORDER || live)
             {
-                uint split = !splits || second ? SPLIT_NONE : replays ? replay : SPLIT_MAY;
-                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, split);
+                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
                 if (lens)
                 {
                     Sampler rng = path_sampler(r, pixel);
@@ -2078,10 +2157,6 @@ public void view_paths(PathRoot r)
             if (!UNIFORM_REORDER || live)
             {
                 radiance = path_radiance(r, slot, at);
-                // A replay that ended before its hero's split vertex holds only light the hero's
-                // estimate holds.
-                if (replays && split_state(load_split(path_spectral(r, slot))) != SPLIT_GONE)
-                    radiance = float3(0.0);
                 if (!second)
                 {
                     carried = starts_inside;
@@ -2097,13 +2172,6 @@ public void view_paths(PathRoot r)
         }
         if (!own)
             continue;
-        // A replay keeps its light for its pixel's sum, under the ceiling as a texel's.
-        if (replays)
-        {
-            float3 lit = apply_hdr_ceiling(pre_exposure * radiance);
-            list.entries[item].y = pack_signed9e5(lit, 0.5);
-            continue;
-        }
         float2 uv = (float2(pixel) + 0.5) / float2(v.extent);
         // The layer a layered pixel's camera ray met first, as far from the eye as the record says.
         float layer_distance = layers ? lights.first_distance : 0.0;

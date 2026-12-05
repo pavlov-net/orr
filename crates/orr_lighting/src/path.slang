@@ -156,21 +156,26 @@ public struct LaunchHeader
 // Launches over a view's companions at most, of a launch's slots each.
 [Host] public static const uint COMPANION_LAUNCHES = 32;
 
-// The companion wavelengths of a view's pixels whose paths split (`PathSpectral.split`), which
-// run in launches of their own after the view's paths (REPLAYS_*), so a split pixel's four
+// The companion wavelengths of a view's pixels whose paths split (`PathSpectral.splits`), which
+// run in launches of their own after the view's paths (COMPANIONS_*), so a split pixel's four
 // wavelengths trace side by side and not one after another: `count` taken of `capacity` entries,
 // and the extent of each launch over them, `slots` entries apiece. An entry holds its hero's
 // item and its place among its pixel's companions (`companion_word`), which take entries one
-// after another, then the split its replay starts at (`split_replay`), which the replay
-// replaces with the pre-exposed light it gathered (`pack_signed9e5`).
+// after another, then its start (`companion_start`), which its run replaces with the pre-exposed
+// light it gathered (`pack_signed9e5`). The heroes take `snapshot_count` of `snapshot_capacity`
+// snapshots (`SNAPSHOT_*`) for their companions to start from; one past them goes on without its
+// companions, and the view grows them to the count a frame asked for.
 public struct CompanionList
 {
     public uint count;
     public uint capacity;
     public uint slots;
-    public uint _pad;
+    public uint snapshot_count;
     public RayList extents[COMPANION_LAUNCHES];
     public uint2* entries;
+    public uint4* snapshots;
+    public uint snapshot_capacity;
+    public uint _pad;
 }
 
 public struct PathRoot
@@ -248,7 +253,7 @@ public struct PathRoot
     public uint width;
     public uint width_multiplier;
     public uint width_shift;
-    public uint replays;            // REPLAYS_*: a view root's launch over its companions
+    public uint companions;         // COMPANIONS_*: a view root's launch over its companions
 }
 
 // A pixel's front layer over the G-buffer: the top 24 bits of the reverse-Z device depth, so
