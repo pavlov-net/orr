@@ -86,7 +86,7 @@ public struct InstanceGpu
     public uint pose_group;    // 0: no animated parts
     public uint pose_index;
     public uint first_part;    // the copy's part run, or NO_PART_RUN
-    public uint16_t rt_range;  // f16 bits, m from the scene focus (`instance_rt_range`)
+    public uint16_t rt_range;  // f16 bits, m from the nearest focus (`instance_rt_range`)
     public uint16_t animation_range; // f16 bits, m (`instance_animation_range`)
     public uint8_t flags;      // INSTANCE_*
     public uint8_t _pad;
@@ -441,7 +441,7 @@ public struct ModelGpu
     public float3 bounds_max;
     public uint chain_count;     // farther models, below CHAIN_STEPS
     public uint chain[3];        // ModelId of steps 1 to chain_count
-    public float chain_distance[3]; // m from the focus where each of those steps starts, ascending
+    public float chain_distance[3]; // m from the nearest focus where each of those steps starts, ascending
     // The step rays trace of a copy that draws each step: 2 bits per drawn step, the traced step
     // exclusive-or the drawn one, so 0 traces every step as drawn (`traced_step`).
     public uint chain_traced;
@@ -529,7 +529,37 @@ public struct SceneRoot
     public uint* model_runs;         // by ModelId: the first run of the model's own row in this scene
     public DomeGpu* domes;           // `dome_count` entries, whose light adds to the linked environment's
     public uint dome_count;
+    public uint focus_count;         // entries of `foci`; 0 before the scene's first focus
+    public FocusGpu* foci;           // the focus set this frame's geometry is chosen for, the render origin's anchor first
+    public float focus_pixels;       // the largest pixels per radian of `foci`
     uint _pad;
+}
+
+// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the
+// view there. Every choice takes the finest result over the set.
+public struct FocusGpu
+{
+    public int4 cell;                // world cell; w: 0
+    public float4 offset;            // xyz: m in the cell; w: pixels per radian
+    public float4 render;            // xyz: render-space position; w: `SceneRoot.focus_pixels` over this focus's pixels per radian
+}
+
+// Focus `k` of the scene's set, or with none the origin of world cell 0.
+public FocusGpu scene_focus(SceneRoot* s, uint k)
+{
+    return k < s.focus_count ? s.foci[k] : FocusGpu();
+}
+
+// m from render-space point `p` to the nearest focus of the scene's set, or to `fallback`
+// while the set is empty.
+public float nearest_focus(SceneRoot* s, float3 p, float3 fallback)
+{
+    if (s.focus_count == 0)
+        return length(p - fallback);
+    float d = length(p - s.foci[0].render.xyz);
+    for (uint k = 1; k < s.focus_count; k++)
+        d = min(d, length(p - s.foci[k].render.xyz));
+    return d;
 }
 
 // The entry of `SceneRoot.emissive` that producer entry `p` holds; false where the producer

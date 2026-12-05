@@ -266,7 +266,7 @@ pub struct RasterView {
     pub history: ViewHistoryId,
     /// The scene's sky statistics, which lighting's scene pass writes and exposure reads.
     pub sky_stats: GpuPtr<crate::SkyStats>,
-    /// The scene focus in render space; the view's camera while the scene has none.
+    /// The scene's first focus in render space; the view's camera while the scene has none.
     pub focus: [f32; 3],
     /// What `scene` says the scene's light tables hold.
     pub light_tables: crate::LightTables,

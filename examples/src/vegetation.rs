@@ -1868,7 +1868,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 });
                 scene.field = field.unwrap_or(GpuPtr::NULL);
                 let mut w = f.scene(scene.scene).expect("scene writer");
-                w.set_focus(eye.as_dvec3());
                 if let Some(field) = field {
                     w.set_surface_data(field.address());
                 }

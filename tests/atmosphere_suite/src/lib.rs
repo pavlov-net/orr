@@ -9,8 +9,8 @@ use orr::orr_gpu::{
     Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr::{
-    DirectionalLight, FrameDesc, FrameTime, Light, LightId, Renderer, RendererDesc, SceneDesc,
-    SceneId, SceneRoot,
+    DirectionalLight, FocusPoint, FrameDesc, FrameTime, Light, LightId, Renderer, RendererDesc,
+    SceneDesc, SceneId, SceneRoot,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
@@ -158,6 +158,14 @@ impl Rig {
             })
             .unwrap();
         self.frame_id = f.id();
+        f.add_focus(
+            self.scene,
+            FocusPoint {
+                position: focus,
+                pixels_per_radian: 1000.0,
+            },
+        )
+        .unwrap();
         {
             let mut w = f.scene(self.scene).unwrap();
             for id in &self.lights {
@@ -178,7 +186,6 @@ impl Rig {
                 }
             }
             self.lights = lights.iter().map(|(id, _)| *id).collect();
-            w.set_focus(focus);
             w.set_environment(self.sky.data());
             w.set_medium(self.sky.data());
         }

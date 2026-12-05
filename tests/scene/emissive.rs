@@ -24,7 +24,7 @@ use orr_scene::{
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::scene::shaders::emit;
-use tests::scene::{Workers, pipeline};
+use tests::scene::{Workers, focus, pipeline};
 
 fn frame(scenes: &[SceneId]) -> FrameDesc<'_> {
     FrameDesc {
@@ -561,7 +561,7 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
     let list = [s];
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
     let mut w = f.scene(s).unwrap();
-    w.set_focus(DVec3::new(0.0, 3.0, 0.0));
+    f.add_focus(s, focus(DVec3::new(0.0, 3.0, 0.0))).unwrap();
     let g = w
         .create_transform_group(&TransformGroupDesc {
             count: 1,
@@ -1059,7 +1059,7 @@ fn place(
     let list = [s];
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
     let mut w = f.scene(s).unwrap();
-    w.set_focus(DVec3::ZERO);
+    f.add_focus(s, focus(DVec3::ZERO)).unwrap();
     let g = w
         .create_transform_group(&TransformGroupDesc {
             count: 1,
@@ -1605,7 +1605,7 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     let step = |scenes: &mut Scenes, moves: &[(u32, f32)]| {
         let mut f = scenes.begin_frame(&frame(&list)).unwrap();
         let mut w = f.scene(s).unwrap();
-        w.set_focus(DVec3::new(0.0, 3.0, 0.0));
+        f.add_focus(s, focus(DVec3::new(0.0, 3.0, 0.0))).unwrap();
         for &(i, x) in moves {
             w.transforms(TransformGroupId(1), i, 1).unwrap()[0] = at(x).into();
         }

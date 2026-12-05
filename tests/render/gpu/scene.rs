@@ -608,7 +608,6 @@ impl Stage {
         let id = f.id();
         {
             let mut w = f.scene(view.scene).map_err(fail("scene writer"))?;
-            w.set_focus(view.camera.position);
             if reset {
                 w.reset_lighting_history();
             }

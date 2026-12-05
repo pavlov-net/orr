@@ -14,6 +14,7 @@ use orr_math::DVec3;
 use orr_scene::testing::{assert_clean, device, wait};
 use tests::gpu::window::Window;
 use tests::gpu::{check_latency_reports, watch_latency_markers};
+use tests::scene::focus;
 
 const FRAMES: u64 = 1000;
 
@@ -61,9 +62,8 @@ fn every_frame_id_gets_a_complete_ordered_report() {
                 })
                 .unwrap();
             f.latency_marker(ConsumerMarker::SimulationStart);
-            f.scene(s)
-                .unwrap()
-                .set_focus(DVec3::new(i as f64, 0.0, 0.0));
+            f.add_focus(s, focus(DVec3::new(i as f64, 0.0, 0.0)))
+                .unwrap();
             f.latency_marker(ConsumerMarker::SimulationEnd);
             f.update_scenes(&mut |_| {}).unwrap();
             let id = f.id();
