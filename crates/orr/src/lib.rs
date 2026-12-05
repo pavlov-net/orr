@@ -1289,8 +1289,9 @@ impl<'a> Frame<'a> {
     }
 
     /// Step 2: adds `focus` to scene `id`'s focus set beside the views' own, which come first
-    /// and anchor the render origin ([`orr_scene::Frame::add_focus`]): a probe, or a place the
-    /// camera is about to cut to.
+    /// and anchor the render origin and the scene's lighting ([`orr_scene::Frame::add_focus`]):
+    /// a probe, or a place the camera is about to cut to. A view that cuts moves that anchor in
+    /// the same frame only when [`Frame::prepare_view`] adds it before the update.
     pub fn add_focus(&self, id: SceneId, focus: FocusPoint) -> Result<()> {
         Ok(self.scenes.add_focus(id, focus)?)
     }
@@ -1563,9 +1564,9 @@ impl<'a> Frame<'a> {
         height: u32,
     ) -> Result<()> {
         let pixels_per_radian = projection.pixels_per_radian(height);
-        // A view of no pixels asks no detail.
+        // A view of no pixels, or from nowhere, asks no detail.
         let empty = !(pixels_per_radian.is_finite() && pixels_per_radian > 0.0);
-        if empty || self.focused.contains(&(scene, history)) {
+        if empty || !position.is_finite() || self.focused.contains(&(scene, history)) {
             return Ok(());
         }
         let focus = FocusPoint {
