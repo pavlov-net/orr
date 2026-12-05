@@ -1879,10 +1879,11 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     uint4* record = path_record(r, slot);
     uint4 photon = load_coherent(record);
     float3 flux = asfloat(photon.xyz) * float3(halves(b.x), halves(b.y).x);
-    // A photon that split by wavelength deposits through its transfer.
+    // A photon that split by wavelength deposits through its transfer, which can leave every
+    // channel negative (a red light at a blue wavelength); the grid and map sum signed flux.
     if (path_disperses(r))
         flux *= load_transfer(path_spectral(r, slot));
-    if (!any(flux > 0.0) || !all(isfinite(flux)))
+    if (!any(flux != 0.0) || !all(isfinite(flux)))
         return;
     Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
     rng.dimension = b.w;
