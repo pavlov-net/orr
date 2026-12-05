@@ -3845,6 +3845,40 @@ fn a_height_is_a_length_of_the_meshs_space() {
     ));
 }
 
+/// A height moves the object's points along the object's normals before its transform takes
+/// them, so a crease's shared corner moves as its mean normal does in the prim's space: the
+/// ridge of a roof stretched 2 upward rises by twice the height, as the bisector of its faces
+/// does, though each face's own move tilts and is shorter.
+#[test]
+fn a_crease_under_a_stretch_moves_as_its_mean_normal_does() {
+    let d = dir("displaced-crease");
+    let surface = previewed("float inputs:displacement = 0.25", "", "");
+    let material = &surface[surface.find("def Material").unwrap()..];
+    let roof = format!(
+        r#"def Mesh "Roof"
+{{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [4, 4]
+    int[] faceVertexIndices = [0, 1, 2, 3, 1, 4, 5, 2]
+    point3f[] points = [(-0.1, 0, 0), (0, 0, 0.1), (0, 0.1, 0.1), (-0.1, 0.1, 0), (0.1, 0, 0), (0.1, 0.1, 0)]
+    normal3f[] normals = [(-0.70710677, 0, 0.70710677), (-0.70710677, 0, 0.70710677), (-0.70710677, 0, 0.70710677), (-0.70710677, 0, 0.70710677), (0.70710677, 0, 0.70710677), (0.70710677, 0, 0.70710677), (0.70710677, 0, 0.70710677), (0.70710677, 0, 0.70710677)] (
+        interpolation = "faceVarying"
+    )
+    rel material:binding = </M>
+    float3 xformOp:scale = (1, 1, 2)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+}}
+
+{material}"#
+    );
+    let a = cook_at(&d, &roof, baking()).unwrap();
+    let ridge = corners(&a, "u/mesh")
+        .iter()
+        .map(|c| c.0.z)
+        .fold(f32::MIN, f32::max);
+    assert!((ridge - 0.7).abs() < 1e-3, "{ridge}");
+}
+
 /// Nodes `displacement`: "the vector signature allows displacement in tangent/normal space using
 /// (dPdu, dPdv, N) coordinates": x along u, y along t, and z along the normal. Each is a length of
 /// the prim's space, which a stretch along u doubles in x alone.

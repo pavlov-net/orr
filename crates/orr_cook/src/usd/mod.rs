@@ -3668,12 +3668,26 @@ fn on_grid(rows: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
 /// heights move along the vertices' normal and tangents as they do along the prim's.
 fn baked_displacement(m: &mut Material, baked: DMat3) {
     let (least, mut c) = skin::singular_values(baked);
-    if least < c * (1.0 - 1e-5) {
-        // `c` grows past the largest singular value by more than the grid and the f32 sum with
-        // the identity move a frame's entries, so the frame stretches by less than 1 and the
-        // heights still bound the move.
+    let framed = least < c * (1.0 - 1e-5);
+    if framed {
+        // `c` grows past the largest singular value by more than its own grid, the frame's grid
+        // and the f32 sum with the identity move a frame's entries, so the frame stretches by
+        // less than 1 and the heights still bound the move.
         c *= 1.0 + 2f64.powi(-18);
-        m.displacement_frame = on_grid((baked / c).as_mat3().to_cols_array_2d());
+    }
+    if c > 0.0 {
+        // On a grid of 2^-20 of its size, so prims of one scale share a copy whatever their
+        // rotations round `c` to.
+        let step = 2f64.powi(c.log2().floor() as i32 - 20);
+        c = (c / step).round() * step;
+    }
+    if framed {
+        // A frame holds what the transform does to lengths and angles where it takes them, which
+        // its symmetric stretch does alike, without the turn it makes: prims turned apart then
+        // hold their normals in one space where their sections meet.
+        let stretch = skin::left_stretch(baked);
+        let stretch = if stretch.is_finite() { stretch } else { baked };
+        m.displacement_frame = on_grid((stretch / c).as_mat3().to_cols_array_2d());
     }
     let height = |h: &mut f32| *h = (f64::from(*h) * c) as f32;
     height(&mut m.displacement_scale);

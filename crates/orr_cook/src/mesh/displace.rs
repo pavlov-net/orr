@@ -3,10 +3,11 @@
 //! Triangles split at their longest edge until no edge is over `max_edge`; a midpoint is
 //! shared by every triangle on its edge, and the two sides of a uv seam compute it from the
 //! same positions, so the split mesh stays watertight. Every vertex at a position moves by the
-//! mean displacement of the baked vertices there, along their summed moves of a height of 1 and
-//! by those moves' mean length, so seams and borders with other sections move alike. A vertex's
-//! move is its unit normal, the move [`MeshData::moves`](super::MeshData::moves) holds for it, or
-//! its normal through its section's displacement frame (`Material::displacement_frame`). A height
+//! mean displacement of the baked vertices there, along their summed moves of a height of 1 over
+//! the size of their summed normals in the spaces the heights are lengths of, so seams and
+//! borders with other sections move alike. A vertex's move is its unit normal, the move
+//! [`MeshData::moves`](super::MeshData::moves) holds for it, or its normal through its section's
+//! displacement frame (`Material::displacement_frame`). A height
 //! across the surface moves it along the direction its uvs give there, which the frame stretches.
 //! Normals become the area-weighted face normals at each position. The baked sections are then
 //! simplified to `target_error`.
@@ -32,9 +33,8 @@ pub(super) fn bake(
     }
     split(w, parts, &baked, d.max_edge);
 
-    // Summed displacements, moves of a height of 1 and their lengths, per position over the baked
-    // vertices.
-    let mut at: FxHashMap<[u32; 3], (f64, f64, DVec3, u32, DVec3)> = FxHashMap::default();
+    // Per position over the baked vertices.
+    let mut at: FxHashMap<[u32; 3], At> = FxHashMap::default();
     for (s, &r) in w.sections.iter().enumerate() {
         let Some(disp) = maps[s].displacement.as_ref().filter(|_| baked[s]) else {
             continue;
@@ -54,41 +54,52 @@ pub(super) fn bake(
             let frame = frames.as_ref().and_then(|f| f.get(&v)).copied();
             let [u, t] = [&along_u, &along_v].map(|h| h.as_ref().map_or_default(|h| h[&v]));
             let v = v as usize;
-            let e = at.entry(w.positions[v].map(f32::to_bits)).or_insert((
-                0.0,
-                0.0,
-                DVec3::ZERO,
-                0,
-                DVec3::ZERO,
-            ));
+            let e = at.entry(w.positions[v].map(f32::to_bits)).or_default();
             if let Some([tangent, bitangent]) = frame {
-                e.4 += tangent_move(inverse, tangent, u) + tangent_move(inverse, bitangent, t);
+                e.across += tangent_move(inverse, tangent, u) + tangent_move(inverse, bitangent, t);
             }
-            e.0 += f64::from(height);
+            e.height += f64::from(height);
             let unit = Vec3::from(w.normals[v]).normalize_or_zero().as_dvec3();
-            let moved = match (framed.zip(transposed), &w.moves) {
-                (Some((m, mt)), _) => m * (mt * unit).normalize_or_zero(),
-                (None, Some(moves)) => Vec3::from(moves[v][1]).as_dvec3(),
-                (None, None) => unit,
+            let [normal, moved] = match (framed.zip(transposed), &w.moves) {
+                (Some((m, mt)), _) => {
+                    let before = (mt * unit).normalize_or_zero();
+                    [before, m * before]
+                }
+                (None, Some(moves)) => moves[v].map(|c| Vec3::from(c).as_dvec3()),
+                (None, None) => [unit; 2],
             };
-            e.1 += moved.length();
-            e.2 += moved;
-            e.3 += 1;
+            e.normal += normal;
+            e.moved += moved;
+            e.count += 1;
         }
     }
     for p in &mut w.positions {
-        if let Some(&(sum, length, moved, count, across)) = at.get(&p.map(f32::to_bits)) {
-            // Along the summed moves by their mean length: a smooth surface moves as each vertex
-            // would, and no corner of a crease, whatever space or rotation its move came from,
-            // moves further than the longest of them.
-            let count = f64::from(count);
-            let along = moved.normalize_or_zero() * (length / count);
-            let offset = (along * sum + across) / count;
+        if let Some(e) = at.get(&p.map(f32::to_bits)) {
+            // A move is linear in its normal, so the unit mean normal's is the sum's over its
+            // size.
+            let unit = e.normal.length_recip();
+            let along = if unit.is_finite() {
+                e.moved * unit
+            } else {
+                DVec3::ZERO
+            };
+            let offset = (along * e.height + e.across) / f64::from(e.count);
             *p = (Vec3::from(*p).as_dvec3() + offset).as_vec3().to_array();
         }
     }
     smooth_normals(w, &baked);
     baked
+}
+
+/// What the baked vertices at a position sum: displacement, normals in the spaces their heights
+/// are lengths of and what a height of 1 moves them by, and moves across the surface.
+#[derive(Default)]
+struct At {
+    height: f64,
+    normal: DVec3,
+    moved: DVec3,
+    count: u32,
+    across: DVec3,
 }
 
 /// A height `h` along unit tangent `t`, under the inverse of the section's frame `M` where it has

@@ -152,7 +152,8 @@ pub struct Material {
     /// which the displacement's heights already carry. A height `h` along the normal `n` then
     /// moves a point by `M unit(M^T n) h`, and one along a tangent `t` by `t h / |M^-1 t|`: `L`
     /// applied to the move in the space before it. Neither is longer than `h`, so
-    /// [`Self::displacement_reach`] holds.
+    /// [`Self::displacement_reach`] holds. Both are the same for `M R` with `R` any turn, so an
+    /// importer may store `L`'s symmetric stretch in its place.
     pub displacement_frame: [[f32; 3]; 3],
     /// Indexed by the `slot` constants.
     pub textures: [TextureBinding; slot::COUNT],
