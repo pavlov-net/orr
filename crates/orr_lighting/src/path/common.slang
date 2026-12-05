@@ -39,6 +39,29 @@ import orr_lighting.specialize;
 // pipeline walks in a launch of their own before its paths (`froxel_walks`).
 [Host] public static const uint PATH_SOURCE_FROXEL = 4;
 
+// What a view's launch runs (`PathRoot.replays`): its pixels' paths, its companions' replays,
+// or the sum of each split pixel's companions into its texel (`CompanionList`).
+[Host] public static const uint REPLAYS_NONE = 0;
+[Host] public static const uint REPLAYS_RUN = 1;
+[Host] public static const uint REPLAYS_RESOLVE = 2;
+
+// A companion entry's first word (`CompanionList`): its hero's item (bits 0-28), whether it is its
+// pixel's first (bit 29), and its pixel's companions, less one (bits 30-31).
+public uint companion_word(uint item, bool first, uint companions)
+{
+    return item | (first ? 1u << 29 : 0u) | ((companions - 1) << 30);
+}
+public uint companion_item(uint word) { return word & 0x1FFFFFFFu; }
+public bool companion_first(uint word) { return (word & (1u << 29)) != 0; }
+public uint companion_count(uint word) { return (word >> 30) + 1; }
+
+// Whether `list` holds an entry `item`.
+public bool companion_listed(CompanionList* list, uint item) { return item < min(list.count, list.capacity); }
+
+// Whether `pixel`, whose path starts on a G-buffer surface where `surface`, runs a second path for
+// the frosted-glass term behind its layers. Every other pixel keeps its own luminance there.
+public bool frosted_twice(PathRoot r, uint2 pixel, bool surface) { return surface && frost_pass(r) && two_passes(r, pixel); }
+
 // `r.mode`, which is PATH_FULL in a pipeline that shows no debug view.
 public uint path_mode(PathRoot r)
 {
@@ -73,6 +96,21 @@ public bool from_background(PathRoot r) { return may(MAY_BACKGROUND) && (sole_so
 public bool from_update(PathRoot r) { return may(MAY_UPDATE) && (sole_source(MAY_UPDATE) || r.source == PATH_SOURCE_UPDATE); }
 public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY_PHOTON) || r.source == PATH_SOURCE_PHOTON); }
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
+
+// Whether `r`'s launch replays a view's companions (`CompanionList`).
+public bool replaying(PathRoot r) { return may(MAY_DISPERSION) && r.replays == REPLAYS_RUN; }
+
+// The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
+public uint2 slot_pixel(PathRoot r, uint slot)
+{
+    uint item = r.slice_base + slot;
+    if (replaying(r))
+    {
+        CompanionList* list = r.launch.companions;
+        item = companion_item(list.entries[min(item, list.capacity - 1)].x);
+    }
+    return item_pixel(r, item);
+}
 
 // The pixel of the path of item `index` of the root's source: a photon's place in its rows, an
 // update block's pixel, or a view's pixel.

@@ -320,7 +320,7 @@ public void store_met_layers(uint4* at, uint layers)
 // interior, and a frosted pixel's second path, start with.
 public bool path_eye_interior<S : ISurfaces>(PathRoot r, uint slot, bool behind)
 {
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     uint4* cold = path_cold(r, slot);
     store_coherent(cold + 1 + INTERIOR_ENTRIES, uint4(0));
     Interior interior = Interior(r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].near_interior);
@@ -968,7 +968,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool along = (flags & HOT_COUNTED) != 0;
     bool was_diffuse = (flags & HOT_DIFFUSE) != 0;
     flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_WINDOW | HOT_ANY_SIDE);
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     float3 throughput = hot_throughput(load_coherent(at + 1));
     if (may2(MAY2_MANIFOLDS))
     {
@@ -1397,9 +1397,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 slope = face_slope(x, b, s.wi);
         }
         // The companions' BSDFs toward the hero's draw weigh them, with the interiors the path
-        // arrived in.
+        // arrived in. A companion's replay goes on along its own refraction where it splits, or
+        // ends there. It splits only at a mirror's refraction, whose slope is 0 along any
+        // direction (`face_slope`).
+        bool replay_ends = false;
         if (LAYER && may(MAY_DISPERSION) && split)
-            call_disperse(disperse_call(on, r, x, cold, inside, s));
+        {
+            DisperseCall d = disperse_call(on, r, x, cold, inside, s, rng.dimension);
+            call_disperse(d);
+            replay_ends = (d.flags & DISPERSE_ENDS) != 0;
+            s.wi = d.wi;
+        }
         uint left_normal = oct_encode_snorm16(g.normal);
         if (may2(MAY2_MANIFOLDS))
         {
@@ -1419,7 +1427,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool delta = (s.lobe & LOBE_SPECULAR) != 0;
         bool diffuse = (s.lobe & LOBE_DIFFUSE) != 0;
         cone.y += s.spread;
-        flags |= HOT_RAY | (any_side ? HOT_ANY_SIDE : 0);
+        flags |= (replay_ends ? 0 : HOT_RAY) | (any_side ? HOT_ANY_SIDE : 0);
         flags = diffuse ? flags | HOT_DIFFUSE : flags & ~HOT_DIFFUSE;
         uint4 w1 = load_coherent(at + 1);
         float ray_run = ray_run_word(count_nee && !split ? run : 0.0, k.local);
@@ -1508,8 +1516,10 @@ PathSpectral start_spectral(PathRoot r, uint slot, uint4* at, uint2 pixel)
 
 // What a dispersive layer hands the callable that weighs its companions (`path_disperse`): the
 // parameters its hero's BSDF was prepared from but its IORs, its shading normal, its section, the
-// view, where its section's medium is read, and the hero's draw: its direction, its lobe's
-// component, its value x cos and its density.
+// view, where its section's medium is read, the hero's draw (its direction, its lobe's component,
+// its value x cos and its density) and the path's sampler dimension. A companion's replay that
+// goes on past the vertex gets its own direction back in `wi`, and one that ends there
+// DISPERSE_ENDS.
 public struct DisperseCall
 {
     public BsdfParams p;
@@ -1522,13 +1532,17 @@ public struct DisperseCall
     public float3 hero_f;
     public float hero_pdf;
     public float4 medium_point;
+    public uint dimension;
+    public float3 geometric;        // the geometric normal
 }
 
 static const uint DISPERSE_DELTA = 1 << 0;
 static const uint DISPERSE_ADJOINT = 1 << 1;
 static const uint DISPERSE_INSIDE = 1 << 2;
+static const uint DISPERSE_REFRACTS = 1 << 3;
+static const uint DISPERSE_ENDS = 1 << 4;
 
-DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint4* cold, bool inside, BsdfSample s)
+DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint4* cold, bool inside, BsdfSample s, uint dimension)
 {
     DisperseCall c;
     float exterior;
@@ -1537,29 +1551,73 @@ DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint
     c.section = on.section();
     c.view = x.view;
     bool delta = (s.lobe & LOBE_SPECULAR) != 0;
-    c.flags = (delta ? DISPERSE_DELTA : 0) | (from_photon(r) ? DISPERSE_ADJOINT : 0) | (inside ? DISPERSE_INSIDE : 0);
+    c.flags = (delta ? DISPERSE_DELTA : 0) | (ideal_refraction(s) ? DISPERSE_REFRACTS : 0) | (from_photon(r) ? DISPERSE_ADJOINT : 0) | (inside ? DISPERSE_INSIDE : 0);
     c.wi = s.wi;
     c.component = s.component;
     c.hero_f = s.weight * s.pdf;
     c.hero_pdf = s.pdf;
     c.medium_point = x.surface.medium_point;
+    c.dimension = dimension;
+    c.geometric = x.surface.geometric_normal;
     return c;
 }
 
-void call_disperse(DisperseCall c)
+void call_disperse(inout DisperseCall c)
 {
     call(CALL_DISPERSE, c);
+}
+
+// Lists the companions of `slot`'s view path that split as `done` holds (`split_done`) for their
+// launch (`CompanionList`), and grows the launches' extents to cover them: false where the list
+// has no room for them all.
+bool list_companions(PathRoot r, uint slot, uint done)
+{
+    uint companions = split_companions(done);
+    if (companions == 0)
+        return true;
+    CompanionList* list = r.launch.companions;
+    uint n = countbits(companions);
+    uint at;
+    InterlockedAdd(list.count, n, at);
+    uint end = at + n;
+    if (end > list.capacity)
+        return false;
+    for (uint l = at / list.slots; l * list.slots < end; l++)
+        InterlockedMax(list.extents[l].groups_x, min(end - l * list.slots, list.slots));
+    for (uint k = 1; k < WAVELENGTHS; k++)
+    {
+        if ((companions & (1u << (k - 1))) != 0)
+        {
+            list.entries[at] = uint2(companion_word(r.slice_base + slot, at == end - n, n), split_replay(done, k));
+            at++;
+        }
+    }
+    return true;
 }
 
 // The callable that weighs `slot`'s companion wavelengths at the dispersive layer `c` names: each
 // live companion's BSDF, prepared as `prepare_vertex` prepares it at the companion's wavelength,
 // toward the hero's draw, against the hero's value and density. What the path gathered under the
 // transfer so far is committed through it before the transfer changes.
-public void path_disperse(PathRoot r, uint slot, DisperseCall c)
+//
+// Where the path splits (`PathSpectral.split`), at an ideal refraction, each companion is weighed
+// along its own refraction instead: its value over the hero's, and its density over the hero's by
+// the chance of the hero's component at each wavelength, which leaves a companion that reflects
+// whole out and keeps the others' sum whole. The hero then goes on alone at the mean density of
+// all four, and each live companion's replay goes on from here alone at the same mean, with the
+// light it gathered before dropped: the hero's estimate holds that light.
+public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
 {
     SceneRoot* s = r.scene;
     uint4* words = path_spectral(r, slot);
     PathSpectral p = load_spectral(words);
+    // Only a view's raygen starts a path that may split (SPLIT_MAY or a replay's SPLIT_REPLAY).
+    bool replay = split_state(p.split) == SPLIT_REPLAY;
+    bool splits = (c.flags & DISPERSE_REFRACTS) != 0 && (replay || split_state(p.split) == SPLIT_MAY);
+    // The wavelength the path goes on as past a split, the hero's or a replay's companion, and
+    // its direction.
+    uint chosen = replay ? split_companion(p.split) : 0u;
+    float3 chosen_wi = c.wi;
     Interior interior = (c.flags & DISPERSE_INSIDE) != 0 ? load_interior(path_cold(r, slot)) : Interior();
     uint m = c.section;
     uint outside = interior.outside(m, m);
@@ -1575,10 +1633,21 @@ public void path_disperse(PathRoot r, uint slot, DisperseCall c)
         BsdfParams q = c.p;
         q.specular_ior = dispersed_material_ior(s, m, q.specular_ior, nm, point);
         Bsdf bk = bsdf_prepare(q, c.normal, c.view, dispersed_material_ior(s, outside, exterior, nm, interior.point(outside)), (c.flags & DISPERSE_ADJOINT) != 0);
-        float pk;
+        float pk = 0.0;
         float3 fk;
+        float3 wk = c.wi;
+        if (splits)
+        {
+            // A companion whose refraction leaves by the side its geometry does not dies, as
+            // the hero's path would end there.
+            bk.refraction(wk);
+            if (!sides_agree(c.normal, c.geometric, wk))
+                wk = float3(0.0);
+            if (k == chosen)
+                chosen_wi = wk;
+        }
         if ((c.flags & DISPERSE_DELTA) != 0)
-            fk = bk.delta_value(c.component, c.wi, pk);
+            fk = any(wk != 0.0) ? bk.delta_value(c.component, wk, pk) : float3(0.0);
         else
         {
             float3 unused;
@@ -1595,10 +1664,38 @@ public void path_disperse(PathRoot r, uint slot, DisperseCall c)
         p.value[1][k] = value.y;
         p.value[2][k] = value.z;
     }
+    // A replay that did not reach its hero's split vertex, or whose companion died there, ends.
+    if (splits && replay && (split_dimension(p.split) != (c.dimension & 0xFFFFu) || !(p.density[chosen] > 0.0)))
+    {
+        c.flags |= DISPERSE_ENDS;
+        return;
+    }
+    uint companions = 0;
+    for (uint k = 1; k < WAVELENGTHS; k++)
+        companions |= p.density[k] > 0.0 ? 1u << (k - 1) : 0u;
+    // A hero lists its live companions for their launch. Where the list is full it goes on
+    // without them, as a path that does not split.
+    if (splits && !replay && !list_companions(r, slot, split_done(companions, c.dimension)))
+    {
+        splits = false;
+        for (uint c = 0; c < 3; c++)
+            p.value[c].yzw = 0.0;
+        p.density.yzw = 0.0;
+        p.split = SPLIT_DONE;
+    }
     uint4* at = path_hot(r, slot);
     float4 w3 = asfloat(load_coherent(at + 3));
-    p.committed += p.transfer * w3.xyz;
+    p.committed = splits && replay ? float3(0.0) : p.committed + p.transfer * w3.xyz;
     store_coherent(at + 3, asuint(float4(0.0, 0.0, 0.0, w3.w)));
+    if (splits)
+    {
+        p.sample = companion_sample(p.sample, chosen);
+        for (uint c = 0; c < 3; c++)
+            p.value[c] = float4(p.value[c][chosen], 0.0, 0.0, 0.0);
+        p.density = float4(dot(p.density, float4(1.0)), 0.0, 0.0, 0.0);
+        p.split = replay ? SPLIT_GONE : split_done(companions, c.dimension);
+        c.wi = chosen_wi;
+    }
     p.update();
     store_spectral(words, p);
 }
@@ -1683,7 +1780,7 @@ void call_gather(GatherCall c)
 // start word beside GATHER_POINT, with the job's ray's offset off the surface, for `trace_shadow`.
 public void path_gather(PathRoot r, uint slot, GatherCall c)
 {
-    Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+    Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = c.back.w;
     float4 u = rng.next4();
     float4 u_back = rng.next4();
@@ -1885,7 +1982,7 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
         flux *= load_transfer(path_spectral(r, slot));
     if (!any(flux != 0.0) || !all(isfinite(flux)))
         return;
-    Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+    Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = b.w;
     float4 u = rng.next4();
     CausticsGpu* c = r.caustics;
@@ -1985,7 +2082,7 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
     bool unshadowed = may2(MAY2_UNSHADOWED_LIGHTS) && (c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0;
     store_coherent(at + 5, uint4(asuint(light.dir), unshadowed ? PHOTON_UNSHADOWED : 0));
     if (path_disperses(r))
-        reset_spectral(path_spectral(r, slot));
+        reset_spectral(path_spectral(r, slot), SPLIT_NONE);
     return true;
 }
 
@@ -2439,7 +2536,7 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
     float3 origin = asfloat(w0.xyz);
     float3 dir = oct_decode_snorm16(w1.x);
     uint64_t data = r.scene.medium;
-    Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+    Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float u = rng.next();
     uint channel = min(uint(rng.next() * 3.0), 2u);
@@ -2514,7 +2611,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     uint flags = w0.w;
     bool along = (flags & HOT_COUNTED) != 0;
     flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     bool capped = kind == MEDIUM_CAPPED;
     bool walked = capped || words.w != 0;
     float3 dir = oct_decode_snorm16(w1.x);
@@ -2915,7 +3012,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         }
     }
     uint flags = w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     float3 travel = oct_decode_snorm16(w1.x);
     // The hot words hold the walk's step as the ray that reached the surface.
     float3 point = asfloat(w0.xyz) + travel * step.w;
@@ -3175,7 +3272,7 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
     uint4 w0 = load_coherent(start);
     uint4 w1 = load_coherent(at + 1);
     uint flags = w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     float3 throughput = hot_throughput(w1);
     if (may2(MAY2_MANIFOLDS))
     {
@@ -3324,7 +3421,7 @@ public void path_face_hit<S : ISurfaces, H : IHit, T : ISectionMaterial>(PathRoo
 {
     uint depth = payload.y;
     payload = uint4(STEP_DARK, 0, 0, 0);
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     float3 dir = h.world_direction();
     RayCone cone = { 0.0, 0.0 };
     HitContext context = hit_context(HIT_SECONDARY, depth, cone, h.t(), texture_tap(r.view, pixel, r.frame, r.seed, depth), false);
@@ -3391,7 +3488,7 @@ public void path_layer_hit<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMat
 void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let EMITTER : bool, let LAYER : bool>(PathRoot r, uint slot, inout uint4 payload, T material, H h)
 {
     uint4* at = path_hot(r, slot);
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     bool bent = false;
     if (may2(MAY2_MANIFOLDS))
         bent = payload.y == PAYLOAD_BENT;
@@ -3424,8 +3521,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
         payload.xyz = asuint(through);
         return;
     }
-    // A view that traces its camera rays marks them by their context.
-    if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
+    // A view that traces its camera rays marks them by their context; its hero's wrote a replay's.
+    if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r) && !replaying(r))
         write_primary(r, slot, pixel, sh);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
     PathVertex x;
@@ -3627,7 +3724,7 @@ void first_layer(PathRoot r, uint slot, float distance)
     store_coherent(record, reinterpret<uint4>(lights));
     if (thin_lens(r))
     {
-        uint2 pixel = item_pixel(r, r.slice_base + slot);
+        uint2 pixel = slot_pixel(r, slot);
         r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].medium_end = distance;
     }
 }
@@ -3638,7 +3735,7 @@ void first_layer(PathRoot r, uint slot, float distance)
 public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
 {
     uint4* at = path_hot(r, slot);
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     PathVertex x;
     if (!gbuffer_vertex(r.scene, r.view, r.gbuffer, pixel, x))
     {
@@ -3666,7 +3763,7 @@ public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
 // `S`: what the callable that every pixel of such a view calls in place of a path writes.
 public void path_first_view<S : ISurfaces>(PathRoot r, uint slot)
 {
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     Sampler rng = path_sampler(r, pixel);
     first_vertex_view<S>(r, pixel, rng);
 }
@@ -3733,8 +3830,8 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     if (may(MAY_INTERIORS) && (p.flags & HOT_INTERIOR) != 0)
         p.throughput *= beer(interior_sigma(path_cold(r, slot)), positive_infinity());
     p.flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA);
-    if (camera && traces_primary(r))
-        write_primary_sky(r, item_pixel(r, r.slice_base + slot), p.dir);
+    if (camera && traces_primary(r) && !replaying(r))
+        write_primary_sky(r, slot_pixel(r, slot), p.dir);
     bool tracked = false;
     if (may2(MAY2_MANIFOLDS))
     {
@@ -3749,7 +3846,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
         // The camera sees the environment itself; every other ray the map its light is drawn from.
         LocalLights* local = nullptr;
         if (may(MAY_LOCAL) && ran_local(p.run))
-            local = pixel_local_lights(r, item_pixel(r, r.slice_base + slot));
+            local = pixel_local_lights(r, slot_pixel(r, slot));
         float weight = weigh && !environment_by_rays(r) ? mis_balance(p.pdf, abs(p.run) * nee_environment_pdf(set, local, p.normal, p.dir)) : 1.0;
         float3 e = float3(0.0);
         if (path_reference(r))
@@ -3806,7 +3903,7 @@ public void path_sky_after_miss(PathRoot r, uint slot, uint4* at, uint4 words)
     if (!path_reference(r) || (words.w & SKY_PENDING) == 0)
         return;
     uint4 w0 = load_coherent(at);
-    Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+    Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float3 sky = sky_call(oct_decode_snorm16(load_coherent(at + 1).x), rng.next_bits());
     float4 w3 = asfloat(load_coherent(at + 3));
@@ -3916,7 +4013,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
         {
             drawn = true;
             float span = inside_length(at, oct_decode_snorm16(w1.x), t);
-            Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+            Sampler rng = path_sampler(r, slot_pixel(r, slot));
             rng.dimension = flags >> HOT_DIMENSION_SHIFT;
             float sampled = free_flight(sigma_t, rng);
             if (sampled < span)
@@ -3933,7 +4030,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     float run = halves(w1.w).y;
     LocalLights* local = nullptr;
     if (may(MAY_LOCAL) && ran_local(run))
-        local = pixel_local_lights(r, item_pixel(r, r.slice_base + slot));
+        local = pixel_local_lights(r, slot_pixel(r, slot));
     // A ray whose vertex's next-event estimation took the lights meets what light sampling draws
     // for nothing.
     bool lit = may(MAY_SCATTERING) && w3.w == PDF_LIT;
@@ -3974,7 +4071,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     if (march != MARCH_NONE)
     {
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.
-        Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+        Sampler rng = path_sampler(r, slot_pixel(r, slot));
         rng.dimension = flags >> HOT_DIMENSION_SHIFT;
         float u = rng.next();
         float3 through;
