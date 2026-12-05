@@ -4857,6 +4857,14 @@ fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
         runs.push(frames);
     }
     for (i, ((a, ra), (b, rb))) in runs[0].iter().zip(&runs[1]).enumerate() {
+        // The ride's own raster and rays part on a few pixels of some frames; the move adds
+        // none.
+        let ((still, _), (moved, _)) = (parity(a, ra, 1e-4), parity(b, rb, 1e-4));
+        assert!(
+            still as f64 >= 0.99 * ra.traced.len() as f64 && moved >= still,
+            "frame {}: {still} pixels trace what the raster drew, {moved} once moved",
+            i + 1
+        );
         let traced = ra
             .traced
             .iter()

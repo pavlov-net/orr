@@ -319,8 +319,11 @@ void charge_write(uint p, bool mandatory)
     mandatory = mandatory || (root.flags & PTLAS_REBUILD) != 0;
     uint prev;
     InterlockedOr(t.partition_state[p], PS_TOUCHED | (mandatory ? PS_MANDATORY : 0), prev);
-    if ((prev & PS_TOUCHED) != 0)
+    if ((prev & PS_MANDATORY) != 0 || ((prev & PS_TOUCHED) != 0 && !mandatory))
         return;
+    // One charged as optional before keeps that charge in its bucket too: the global
+    // partition's cost grows during the pass, so taking it back could wrap the bucket, and
+    // counting it twice only defers optional work.
     uint cost = partition_cost(p);
     if (mandatory)
         InterlockedAdd(t.counters[COUNTER_MANDATORY], cost);
@@ -585,8 +588,9 @@ void want(uint3 id: SV_DispatchThreadID)
         bool mandatory = (in_global && target == global_partition() && rebased) || held_built || restep || interior || recelled;
         op.op = OP_WRITE | (mandatory ? OP_MANDATORY : 0);
         charge_write(target, mandatory);
+        // The write takes the instance out of the partition it leaves.
         if (written && st.rt_partition != target)
-            charge_write(st.rt_partition, false);
+            charge_write(st.rt_partition, mandatory);
     }
     else if (st.rt_blas != op.blas || built)
     {
