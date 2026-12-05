@@ -8,7 +8,8 @@ use std::thread;
 
 use lighting_math::{
     RealTime, camera_weight, dispersed_ior, edge_case, edge_direction, evaluate_against_spec,
-    finite_non_negative, spectral_transfer, straight_transmission, subsurface_volume,
+    film_reflectance, finite_non_negative, spectral_transfer, straight_transmission,
+    subsurface_volume,
 };
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
@@ -1043,6 +1044,67 @@ fn a_tinted_window_tints_every_passage_between_its_faces() {
                 for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
                     assert!(
                         (f64::from(got) - transmit).abs() < 1e-4,
+                        "{what}: {got} {part}, {transmit} expected"
+                    );
+                }
+                assert!(
+                    (f64::from(reflected[k]) - reflect).abs() < 2e-3,
+                    "{what}: {} reflected, {reflect} expected",
+                    reflected[k]
+                );
+            }
+        }
+    }
+}
+
+/// OpenPBR puts a thin film into the Fresnel factor of the dielectric base and has it color the
+/// transmission too, "for example when rendering soap bubbles". On a thin wall the film is on both
+/// faces of the sheet: light enters through the front face's filmed interface and leaves through
+/// the back's, which it meets from inside at the refracted angle. With Fresnel reflectances r1
+/// and r2 of the two faces and c one passage's tint, the window transmits c(1 - r1)(1 - r2) /
+/// (1 - c²r2²) and reflects r1 plus that times c r2. A soap bubble (IOR 1) and a filmed window,
+/// tinted and not: the transmission lobe, a ray straight through and the reflection agree with
+/// the series, each face's film reflectance taken from its own side.
+#[test]
+fn a_film_on_a_thin_wall_colors_both_faces() {
+    let mut bsdf = RealTime::new();
+    for (ior, tint) in [
+        (1.0f32, [1.0f32; 3]),
+        (1.5, [1.0; 3]),
+        (1.5, [0.9, 0.5, 0.3]),
+    ] {
+        let sheet = Inputs {
+            transmission_weight: 1.0,
+            transmission_color: tint,
+            geometry_thin_walled: 1,
+            specular_roughness: 0.0,
+            specular_ior: ior,
+            thin_film_weight: 1.0,
+            thin_film_ior: 1.4,
+            thin_film_thickness: 0.5,
+            ..Inputs::default()
+        };
+        let eta = f64::from(ior);
+        for c in [1.0f64, 0.8, 0.5, 0.2] {
+            let cos_t = (1.0 - (1.0 - c * c) / (eta * eta)).sqrt();
+            let [front, _] = film_reflectance(c as f32, 1.0, 1.4, ior, [[0.0; 3]; 2], 500.0);
+            let [back, _] = film_reflectance(cos_t as f32, ior, 1.4, 1.0, [[0.0; 3]; 2], 500.0);
+            let view = [(1.0 - c * c).sqrt() as f32, 0.0, c as f32];
+            let wi = view.map(|x| -x);
+            bsdf.prepare(&sheet, view);
+            let reflected = bsdf.albedo().specular;
+            let (lobe, chance) = bsdf.delta_value(THIN_SPECULAR, wi);
+            assert!(chance > 0.0);
+            let straight = straight_transmission(&sheet, wi);
+            for k in 0..3 {
+                let (r1, r2) = (f64::from(front[k]), f64::from(back[k]));
+                let passage = f64::from(tint[k]).powf(1.0 / cos_t);
+                let transmit = passage * (1.0 - r1) * (1.0 - r2) / (1.0 - (passage * r2).powi(2));
+                let reflect = r1 + transmit * passage * r2;
+                let what = format!("IOR {ior}, tint {tint:?}, cos {c}, channel {k}");
+                for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                    assert!(
+                        (f64::from(got) - transmit).abs() < 1e-3,
                         "{what}: {got} {part}, {transmit} expected"
                     );
                 }
