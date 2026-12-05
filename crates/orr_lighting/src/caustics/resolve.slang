@@ -46,7 +46,7 @@ float frame_flux(CausticsGpu* g)
     float quantum = asfloat(n[CAUSTIC_QUANTUM]);
     if (n[CAUSTIC_DEPOSITS] == 0)
         return quantum * CAUSTIC_QUANTA;
-    float sum = float(n[CAUSTIC_SUM_HIGH]) * 4294967296.0 + float(n[CAUSTIC_SUM_LOW]);
+    float sum = wide_sum(n[CAUSTIC_SUM_LOW], n[CAUSTIC_SUM_HIGH]);
     return sum / float(n[CAUSTIC_DEPOSITS]) * quantum;
 }
 
@@ -117,7 +117,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         {
             float size = exp2(float(g.base_cell_log2 + int(level) - 1));
             float quantum = asfloat(g.counters[CAUSTIC_QUANTUM]);
-            frame = (float3(high.xyz) * 4294967296.0 + float3(low.xyz)) * (quantum / (size * size));
+            frame = wide_sum(low.xyz, high.xyz) * (quantum / (size * size));
         }
         uint2 r = g.resolved[i];
         uint life = r.y & 0xFF;
@@ -272,7 +272,7 @@ void finish()
     p.flux = flux;
     if (deposits > 0)
     {
-        float sum = float(n[CAUSTIC_SUM_HIGH]) * 4294967296.0 + float(n[CAUSTIC_SUM_LOW]);
+        float sum = wide_sum(n[CAUSTIC_SUM_LOW], n[CAUSTIC_SUM_HIGH]);
         float next = sum / float(deposits) * quantum / CAUSTIC_QUANTA;
         // Every flux divides by the quantum, which a denormal has no precision for: the one
         // held stays, and `grid_deposit`'s random rounding keeps smaller fluxes unbiased.

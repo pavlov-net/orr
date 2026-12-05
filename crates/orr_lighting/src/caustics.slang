@@ -11,9 +11,10 @@
 // voxel column across its axis together with the voxel of where the receiver's tangent plane,
 // moved a third of the voxel along its normal, crosses the column's center line, so a flat
 // receiver's whole piece in a column, the column's face area over the cosine of its normal to
-// the axis, is one cell. A cell sums the frame's photon flux in 64-bit fixed point, two words
-// per channel that InterlockedAdd and its carry fill, in quanta of `counters[CAUSTIC_QUANTUM]`
-// times that cosine; the resolve turns the frame's sum into irradiance and blends it into a
+// the axis, is one cell. A cell sums the frame's photon flux in signed 64-bit fixed point, two
+// words per channel that InterlockedAdd and its carry fill, in quanta of `counters[CAUSTIC_QUANTUM]`
+// times that cosine: a photon that carries one wavelength has a negative channel wherever the
+// Rec.2020 color matching functions dip below 0 there. The resolve turns the frame's sum into irradiance and blends it into a
 // running mean of the frames' estimates, zero included where a frame deposited none.
 // A point reads the levels `caustic_level` puts it between, by the blend between them and,
 // for the finer, by the coarser cell's photons (`grid_irradiance`), two probes jittered across
@@ -299,12 +300,13 @@ float3 crossing_point(float3 p, float3 n, uint axis, float size)
     return plane_point(p + n * (size / 3.0), n, axis, size);
 }
 
-// Adds `v` quanta, rounded at random by `u`, to the 64-bit sum whose words are `*low` and
-// `*high`.
+// Adds `v` quanta, rounded at random by `u`, to the signed 64-bit sum whose words are `*low` and
+// `*high`, in two's complement: a negative `v` adds its magnitude's complement.
 void add_wide(uint* low, uint* high, float v, float u)
 {
-    float h = floor(v / 4294967296.0);
-    float l = floor(v - h * 4294967296.0 + u);
+    float m = abs(v);
+    float h = floor(m / 4294967296.0);
+    float l = floor(m - h * 4294967296.0 + u);
     if (l >= 4294967296.0)
     {
         h += 1.0;
@@ -312,6 +314,11 @@ void add_wide(uint* low, uint* high, float v, float u)
     }
     uint ql = uint(l);
     uint qh = uint(h);
+    if (v < 0.0)
+    {
+        ql = ~ql + 1u;
+        qh = ~qh + (ql == 0u ? 1u : 0u);
+    }
     if (ql != 0)
     {
         uint before;
@@ -321,6 +328,17 @@ void add_wide(uint* low, uint* high, float v, float u)
     }
     if (qh != 0)
         InterlockedAdd(*high, qh);
+}
+
+// The signed 64-bit sum whose words `add_wide` fills.
+public float wide_sum(uint low, uint high)
+{
+    return float(asint(high)) * 4294967296.0 + float(low);
+}
+
+public float3 wide_sum(uint3 low, uint3 high)
+{
+    return float3(asint(high)) * 4294967296.0 + float3(low);
 }
 
 // Deposits a photon of flux `flux` on the receiver at render-space `p` whose geometric normal
