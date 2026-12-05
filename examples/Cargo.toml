@@ -39,6 +39,7 @@ png.workspace = true
 # Downloads scenes published online.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 winit = "0.30.13"
+egui-winit = { version = "0.38.0", default-features = false }
 orr_egui.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 tracy-client = { workspace = true, optional = true, features = ["default"] }

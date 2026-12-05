@@ -21,7 +21,14 @@
 //! frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the exposure, which is automatic
 //! without it. Headless runs render [`HEADLESS_FRAMES`] frames, or [`REFERENCE_FRAMES`] with
 //! `--reference`, unless told otherwise, and write the last as a PNG; a windowed run needs
-//! `--frames` to write one. The log gives the time per frame once exposure has settled.
+//! `--frames` to write one, panel included. The log gives the time per frame once exposure has
+//! settled.
+//!
+//! A windowed run has a panel over the view, starting where the flags put it, that changes
+//! while the view runs: the atmosphere's aerosol, air, ground and height fog; the sky's suns,
+//! where the scene's own distant lights can be turned and dimmed and others added and removed;
+//! the exposure; and whether the view renders in real time, with or without ray
+//! reconstruction, or as the reference, whose mean starts over at every change.
 //!
 //! The viewer places the cage of the model a stage's partitions cook into, as no partition does.
 //! A stage with Catmull-Clark meshes in other models, such as instancer prototypes and rigs,
@@ -29,9 +36,10 @@
 //! meshes and rigs, are left out, with a warning, and the sky takes at most [`MAX_SKY_LIGHTS`]
 //! suns.
 
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::orr_pack::layout::{CameraFrame, CameraSource, LayoutInfo};
@@ -39,16 +47,21 @@ use orr::orr_pack::model::ModelInfo;
 use orr::orr_pack::{Aabb, Archive, AssetId, Class, Target, names};
 use orr::orr_scene::SubdDesc;
 use orr::{
-    AccumulatedImage, Accumulator, DepthOfField, Display, DisplayRequest, Exposure, Focus,
-    FrameDesc, GroupKind, GroupWriter, HookPass, InstanceFlags, Layout, Lens, Light, LitView,
-    PackSource, PartitionRef, ProducerId, Projection, Reconstruction, ReferenceSettings, Renderer,
-    RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter, ThinLens,
-    TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    AccumulatedImage, Accumulator, DepthOfField, DirectionalLight, Display, DisplayRequest,
+    Exposure, ExposureTelemetry, Focus, FrameDesc, FrameStats, GroupKind, GroupWriter, HookPass,
+    InstanceFlags, Layout, Lens, Light, LightId, LitView, PackSource, PartitionRef, ProducerId,
+    Projection, Reconstruction, ReferenceSettings, Renderer, RendererDesc, SceneDesc,
+    SceneLightingSettings, ScreenshotRequest, TextureFilter, ThinLens, TransformGroupDesc,
+    ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
-use orr_atmosphere::{Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_SKY_LIGHTS};
+use orr_atmosphere::{
+    Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS,
+};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source, Subdivision, UsdSettings};
 use orr_examples::linked::KERNELS;
-use orr_examples::scene::{FOV_Y, sun};
+use orr_examples::overlay::Overlay;
+use orr_examples::perf::Perf;
+use orr_examples::scene::{FOV_Y, angles, direction, sun};
 use orr_examples::window::Window;
 use orr_examples::{
     Options, assert_clean, device, enable_reconstruction, entry_head, fixed_time, mount_at,
@@ -79,6 +92,14 @@ const MAX_COC: f32 = 0.02;
 const CAGE_CLUSTERS: u32 = 16_384;
 /// The most vertices of a diced cluster.
 const CLUSTER_VERTICES: u32 = 78;
+/// Height fog's albedo and droplets, under `--fog`'s density and falloff or the panel's.
+const FOG: HeightFog = HeightFog {
+    density: 0.003,
+    falloff_height: 3.0,
+    base_height: 0.0,
+    albedo: Vec3::splat(0.95),
+    droplet_diameter: 10.0,
+};
 
 fn main() {
     let options = Options::from_args();
@@ -96,9 +117,7 @@ fn main() {
         HeightFog {
             density,
             falloff_height,
-            base_height: 0.0,
-            albedo: Vec3::splat(0.95),
-            droplet_diameter: 10.0,
+            ..FOG
         }
     });
     let reference = options.has("--reference");
@@ -115,8 +134,11 @@ fn main() {
         ..RendererDesc::default()
     };
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    let reconstruction =
-        !reference && !options.has("--no-reconstruction") && enable_reconstruction(&mut renderer);
+    // A windowed run can switch to real time and ray reconstruction later.
+    let wants_reconstruction = !reference && !options.has("--no-reconstruction");
+    let reconstruction_available =
+        (wants_reconstruction || !options.headless) && enable_reconstruction(&mut renderer);
+    let reconstruction = reconstruction_available && wants_reconstruction;
     log::info!(
         "ray reconstruction {}",
         if reconstruction { "on" } else { "off" }
@@ -161,7 +183,7 @@ fn main() {
                 sensor_width_mm: aperture[0] * 1000.0,
                 sensor_height_mm: aperture[1] * 1000.0,
                 shutter: 0.0,
-                depth_of_field: (f_stop > 0.0 && !reference).then_some(DepthOfField {
+                depth_of_field: (f_stop > 0.0).then_some(DepthOfField {
                     f_number: f_stop,
                     focus: Focus::Manual {
                         distance_m: focus_distance,
@@ -185,6 +207,22 @@ fn main() {
 
     let mut window =
         (!options.headless).then(|| Window::new("orr scene-viewer", extent[0], extent[1]));
+    let mut panel = window.as_mut().map(|w| {
+        let overlay = Overlay::new(desc.frames_in_flight);
+        w.attach_egui(overlay.context());
+        Panel {
+            overlay,
+            fog: fog.unwrap_or(FOG),
+            ev100: match &exposure {
+                Exposure::Manual { ev100 } => *ev100,
+                Exposure::Auto(auto) => auto.reference_ev100,
+            },
+            reconstruction_available,
+            perf: Perf::default(),
+            shown: None,
+            telemetry: None,
+        }
+    });
     let mut display = window.as_ref().map(|w| {
         Display::new(
             gpu,
@@ -200,17 +238,13 @@ fn main() {
         .expect("scene");
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
-    let mut sky = AtmosphereState::new(
-        gpu,
-        &Atmosphere {
-            // Clean air, so the sky away from the sun stays blue at dusk.
-            aerosol: Aerosol::clean_continental(),
-            height_fog: fog,
-            ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
-        },
-        0,
-    )
-    .expect("atmosphere");
+    let atmosphere = Atmosphere {
+        // Clean air, so the sky away from the sun stays blue at dusk.
+        aerosol: Aerosol::clean_continental(),
+        height_fog: fog,
+        ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
+    };
+    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
     // The suns are in the sky from the first frame that records it.
     sky.skip_fades();
 
@@ -241,8 +275,14 @@ fn main() {
             p.lights
                 .iter()
                 .zip(ids)
-                .filter(|(l, _)| matches!(l.light, Light::Directional(_)))
-                .map(|(_, id)| id),
+                .filter_map(|(l, id)| match l.light {
+                    Light::Directional(light) => Some(Sun {
+                        id: Some(id),
+                        scene: true,
+                        light,
+                    }),
+                    _ => None,
+                }),
         );
         if !p.posed_pages.is_empty() || !p.posed.is_empty() {
             log::warn!(
@@ -259,7 +299,12 @@ fn main() {
         .all(|p| p.lights.is_empty() && p.domes.is_empty())
     {
         log::info!("the scene has no lights, emissive surfaces aside, so the sky has a sun");
-        suns.push(w.add_light(&sun()).expect("sun"));
+        let light = sun();
+        suns.push(Sun {
+            id: Some(w.add_light(&Light::Directional(light)).expect("sun")),
+            scene: false,
+            light,
+        });
     }
     if suns.len() > MAX_SKY_LIGHTS {
         log::warn!(
@@ -290,7 +335,7 @@ fn main() {
         )
         .expect("the stage's cage");
     }
-    sky.set_lights(&suns);
+    sky.set_lights(&sun_ids(&suns));
     w.set_environment(sky.data());
     w.set_medium(sky.data());
     drop(w);
@@ -316,33 +361,27 @@ fn main() {
         AccumulatedImage::Mean,
     )
     .expect("accumulator");
-    let lighting = if reference {
-        let photons = options.value("--photons").map_or_else(
-            || ReferenceSettings::default().photons,
-            |n| n.parse().expect("--photons takes a count"),
-        );
-        ViewLighting {
-            max_bounces: REFERENCE_DEPTH,
-            dielectric_depth: REFERENCE_DEPTH,
-            reference: Some(ReferenceSettings {
-                lens: thin_lens,
-                photons,
-                ..ReferenceSettings::default()
-            }),
-            ..ViewLighting::default()
-        }
-    } else {
-        ViewLighting::default()
+    let reference_lighting = ViewLighting {
+        max_bounces: REFERENCE_DEPTH,
+        dielectric_depth: REFERENCE_DEPTH,
+        reference: Some(ReferenceSettings {
+            lens: thin_lens,
+            photons: options.value("--photons").map_or_else(
+                || ReferenceSettings::default().photons,
+                |n| n.parse().expect("--photons takes a count"),
+            ),
+            ..ReferenceSettings::default()
+        }),
+        ..ViewLighting::default()
     };
-    let output = ViewOutput {
+    let mut settings = Settings {
+        atmosphere,
+        suns,
         exposure,
-        reconstruction: if reconstruction {
-            Reconstruction::Dlaa
-        } else {
-            Reconstruction::Off
-        },
-        ..ViewOutput::default()
+        reconstruction,
+        reference,
     };
+    let mut applied = settings.clone();
     let frames = options.frames.or_else(|| {
         options.headless.then_some(if reference {
             REFERENCE_FRAMES
@@ -360,15 +399,20 @@ fn main() {
             break;
         }
         if i == u64::from(SETTLE_FRAMES) {
-            timed = Some((i, std::time::Instant::now()));
+            timed = Some((i, Instant::now()));
         }
-        if reference && i % 64 == 0 {
+        if settings.reference && i % 64 == 0 {
             log::info!("{} frames in the mean", average.frames());
         }
         if let Some(w) = window.as_mut()
             && !w.pump_showing_paths(&renderer)
         {
             break;
+        }
+        if let (Some(w), Some(p)) = (window.as_mut(), panel.as_mut()) {
+            p.count_frame(renderer.stats());
+            let mean_frames = average.frames();
+            w.run_egui(|input| p.show(input, &mut settings, mean_frames));
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
         rendered = i + 1;
@@ -381,6 +425,53 @@ fn main() {
             })
             .expect("begin frame");
         let id = f.id();
+        if let Some(p) = panel.as_mut() {
+            p.telemetry = f.exposure_telemetry(history);
+        }
+        let mut camera_cut = false;
+        if settings != applied {
+            if settings.atmosphere != applied.atmosphere {
+                sky.set(&settings.atmosphere);
+            }
+            if settings.suns != applied.suns {
+                let mut w = f.scene(scene).expect("scene writer");
+                for old in &applied.suns {
+                    if !settings.suns.iter().any(|s| s.id == old.id) {
+                        w.remove_light(old.id.expect("an applied sun's id"))
+                            .expect("remove a sun");
+                    }
+                }
+                for sun in &mut settings.suns {
+                    let light = Light::Directional(sun.light);
+                    match sun.id {
+                        None => sun.id = Some(w.add_light(&light).expect("add a sun")),
+                        Some(id) => w.set_light(id, &light).expect("set a sun"),
+                    }
+                }
+                sky.set_lights(&sun_ids(&settings.suns));
+            }
+            // Ray reconstruction's history and the exposure start over with the mode.
+            camera_cut = settings.reference != applied.reference;
+            if settings.reference {
+                average.restart(SETTLE_FRAMES);
+            }
+            applied = settings.clone();
+        }
+        let reconstruction = settings.reconstruction && !settings.reference;
+        let lighting = if settings.reference {
+            reference_lighting
+        } else {
+            ViewLighting::default()
+        };
+        let output = ViewOutput {
+            exposure: settings.exposure.clone(),
+            reconstruction: if reconstruction {
+                Reconstruction::Dlaa
+            } else {
+                Reconstruction::Off
+            },
+            ..ViewOutput::default()
+        };
         let (view_extent, target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
@@ -398,11 +489,15 @@ fn main() {
                 fov_y: camera.frame.fov_y(),
                 near: camera.near,
             },
-            lens,
-            camera_cut: false,
+            lens: Lens {
+                depth_of_field: lens.depth_of_field.filter(|_| !settings.reference),
+                ..lens
+            },
+            camera_cut,
             not_rendering_scene: false,
-            screenshot: (capture && final_frame)
-                .then_some(ScreenshotRequest::Display { include_ui: false }),
+            screenshot: (capture && final_frame).then_some(ScreenshotRequest::Display {
+                include_ui: !options.headless,
+            }),
             texture_filter: TextureFilter::Hardware,
             target,
         };
@@ -413,9 +508,16 @@ fn main() {
         let mut average = average
             .hook(id, view_extent, false)
             .expect("accumulate hook");
+        let mut ui = |pass: &mut orr::UiPass<'_, '_>| {
+            if let Some(p) = panel.as_mut() {
+                p.overlay.paint(pass, id);
+            }
+        };
         let mut hooks = ViewHooks {
-            scene_referred: reference
+            scene_referred: settings
+                .reference
                 .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            ui: Some(&mut ui),
             ..ViewHooks::default()
         };
         f.render_view(&view, &lighting, &output, &mut hooks)
@@ -448,6 +550,7 @@ fn main() {
         c.save_png(&path);
         log::info!("wrote {}", path.display());
     }
+    drop(panel);
     drop(average);
     drop(headless_target);
     drop(sky);
@@ -655,4 +758,300 @@ fn scene_path(options: &Options) -> PathBuf {
         }
     }
     panic!("usage: scene-viewer SCENE [options]");
+}
+
+/// What the panel changes while the view runs, starting where the flags put it.
+#[derive(Clone, PartialEq)]
+struct Settings {
+    atmosphere: Atmosphere,
+    /// The sky's suns, at most [`MAX_SKY_LIGHTS`].
+    suns: Vec<Sun>,
+    exposure: Exposure,
+    /// Ray reconstruction while not the reference.
+    reconstruction: bool,
+    reference: bool,
+}
+
+/// A directional light the sky takes as a sun.
+#[derive(Clone, Copy, PartialEq)]
+struct Sun {
+    /// The light's id, none until the frame that adds it.
+    id: Option<LightId>,
+    /// Whether it is the scene's own, which the panel changes but does not remove.
+    scene: bool,
+    light: DirectionalLight,
+}
+
+/// The ids of `suns`, all of them added.
+fn sun_ids(suns: &[Sun]) -> Vec<LightId> {
+    suns.iter().map(|s| s.id.expect("an added sun")).collect()
+}
+
+/// The panel over a windowed run's view.
+struct Panel {
+    overlay: Overlay,
+    /// The height fog the panel turns on.
+    fog: HeightFog,
+    /// The fixed exposure the panel switches to while it has read none from the view.
+    ev100: f32,
+    reconstruction_available: bool,
+    perf: Perf,
+    /// When the last frame was counted.
+    shown: Option<Instant>,
+    /// The exposure of the view's newest completed render, as of the last frame.
+    telemetry: Option<ExposureTelemetry>,
+}
+
+/// The aerosol presets the panel offers.
+fn aerosols() -> [(&'static str, Aerosol); 6] {
+    [
+        ("clean continental", Aerosol::clean_continental()),
+        ("continental average", Aerosol::continental_average()),
+        ("urban", Aerosol::urban()),
+        ("desert", Aerosol::desert()),
+        ("maritime clean", Aerosol::maritime_clean()),
+        ("global mean", Aerosol::default()),
+    ]
+}
+
+impl Panel {
+    /// Counts a frame, with `stats` the last completed frame's, from the second on.
+    fn count_frame(&mut self, stats: &FrameStats) {
+        let now = Instant::now();
+        if let Some(last) = self.shown.replace(now) {
+            self.perf.add((now - last).as_secs_f64(), stats);
+        }
+    }
+
+    /// Lays the panel out for `input`, changing `settings`, with `mean_frames` frames in the
+    /// reference's mean, and returns what it asks of the window.
+    fn show(
+        &mut self,
+        input: egui::RawInput,
+        settings: &mut Settings,
+        mean_frames: u32,
+    ) -> egui::PlatformOutput {
+        let Self {
+            overlay,
+            fog,
+            ev100,
+            reconstruction_available,
+            perf,
+            shown: _,
+            telemetry,
+        } = self;
+        overlay.run(input, |ui| {
+            egui::Window::new("scene-viewer")
+                .default_pos([16.0, 16.0])
+                .default_width(320.0)
+                .vscroll(true)
+                .show(ui.ctx(), |ui| {
+                    egui::CollapsingHeader::new("Timing").show(ui, |ui| ui.label(perf.figures()));
+                    egui::CollapsingHeader::new("View")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            view_controls(
+                                ui,
+                                settings,
+                                ev100,
+                                *reconstruction_available,
+                                telemetry.as_ref(),
+                                mean_frames,
+                            );
+                        });
+                    egui::CollapsingHeader::new("Suns")
+                        .default_open(true)
+                        .show(ui, |ui| sun_controls(ui, &mut settings.suns));
+                    egui::CollapsingHeader::new("Atmosphere")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            atmosphere_controls(ui, &mut settings.atmosphere, fog);
+                        });
+                });
+        })
+    }
+}
+
+/// The exposure and how the view renders.
+fn view_controls(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    ev100: &mut f32,
+    reconstruction_available: bool,
+    telemetry: Option<&ExposureTelemetry>,
+    mean_frames: u32,
+) {
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut settings.reference, false, "real time");
+        ui.radio_value(&mut settings.reference, true, "reference");
+    });
+    if settings.reference {
+        ui.label(format!("{mean_frames} frames in the mean"));
+    } else {
+        ui.add_enabled(
+            reconstruction_available,
+            egui::Checkbox::new(&mut settings.reconstruction, "ray reconstruction"),
+        );
+    }
+    let mut auto = matches!(settings.exposure, Exposure::Auto(_));
+    if ui.checkbox(&mut auto, "automatic exposure").changed() {
+        settings.exposure = if auto {
+            Exposure::default()
+        } else {
+            // Fixed where the automatic exposure was.
+            if let Some(t) = telemetry {
+                *ev100 = t.adapted_ev100;
+            }
+            Exposure::Manual { ev100: *ev100 }
+        };
+    }
+    match &mut settings.exposure {
+        Exposure::Manual { ev100: fixed } => {
+            if ui
+                .add(
+                    egui::Slider::new(fixed, -6.0..=20.0)
+                        .clamping(egui::SliderClamping::Edits)
+                        .text("EV100"),
+                )
+                .changed()
+            {
+                *ev100 = *fixed;
+            }
+        }
+        Exposure::Auto(_) => {
+            if let Some(t) = telemetry {
+                ui.label(format!("EV100 {:.2}", t.adapted_ev100));
+            }
+        }
+    }
+}
+
+/// The sky's suns: the direction to each, its illuminance and its disc, and suns to add and
+/// remove.
+fn sun_controls(ui: &mut egui::Ui, suns: &mut Vec<Sun>) {
+    let mut remove = None;
+    for (i, sun) in suns.iter_mut().enumerate() {
+        let name = if sun.scene {
+            format!("scene light {i}")
+        } else {
+            format!("sun {i}")
+        };
+        ui.push_id(i, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(name);
+                if !sun.scene && ui.small_button("remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+            let light = &mut sun.light;
+            let [mut elevation, mut azimuth] = angles(light.direction_to_light);
+            let elevation_changed = ui
+                .add(egui::Slider::new(&mut elevation, -90.0..=90.0).text("elevation °"))
+                .changed();
+            let azimuth_changed = ui
+                .add(egui::Slider::new(&mut azimuth, -180.0..=180.0).text("azimuth °"))
+                .changed();
+            if elevation_changed || azimuth_changed {
+                light.direction_to_light = direction([elevation, azimuth]);
+            }
+            let lux = orr_color::luminance(light.illuminance) as f32;
+            let mut set = lux;
+            if ui.add(log_slider(&mut set, 1e-3..=2e5, "lux")).changed() {
+                // The light keeps its color; one without light is white.
+                light.illuminance = if lux > 0.0 {
+                    light.illuminance * (set / lux)
+                } else {
+                    Vec3::splat(set)
+                };
+            }
+            let mut radius = light.angular_radius.to_degrees();
+            if ui
+                .add(log_slider(&mut radius, 0.01..=20.0, "disc radius °"))
+                .changed()
+            {
+                light.angular_radius = radius.to_radians();
+            }
+        });
+        ui.separator();
+    }
+    if let Some(i) = remove {
+        suns.remove(i);
+    }
+    if ui
+        .add_enabled(suns.len() < MAX_SKY_LIGHTS, egui::Button::new("add a sun"))
+        .clicked()
+    {
+        suns.push(Sun {
+            id: None,
+            scene: false,
+            light: sun(),
+        });
+    }
+}
+
+/// The atmosphere's aerosol, air, ground, height fog and night sky. `fog` is the height fog
+/// the panel turns on.
+fn atmosphere_controls(ui: &mut egui::Ui, atmosphere: &mut Atmosphere, fog: &mut HeightFog) {
+    let presets = aerosols();
+    let preset = presets
+        .iter()
+        .find(|(_, a)| *a == atmosphere.aerosol)
+        .map_or("custom", |(name, _)| name);
+    egui::ComboBox::from_label("aerosol")
+        .selected_text(preset)
+        .show_ui(ui, |ui| {
+            for (name, aerosol) in presets {
+                ui.selectable_value(&mut atmosphere.aerosol, aerosol, name);
+            }
+        });
+    ui.add(log_slider(
+        &mut atmosphere.aerosol.optical_depth_550,
+        0.0..=5.0,
+        "aerosol optical depth",
+    ));
+    ui.add(log_slider(
+        &mut atmosphere.rayleigh.density,
+        0.0..=10.0,
+        "air density",
+    ));
+    // The viewer's ground is gray.
+    let mut ground = atmosphere.ground_albedo.x;
+    if ui
+        .add(egui::Slider::new(&mut ground, 0.0..=1.0).text("ground albedo"))
+        .changed()
+    {
+        atmosphere.ground_albedo = Vec3::splat(ground);
+    }
+    ui.add(
+        egui::Slider::new(&mut atmosphere.sky_lights, 1..=MAX_FOLDED_LIGHTS)
+            .text("suns in the sky"),
+    );
+    ui.checkbox(&mut atmosphere.night_background, "night sky");
+    let mut fogged = atmosphere.height_fog.is_some();
+    if ui.checkbox(&mut fogged, "height fog").changed() {
+        atmosphere.height_fog = fogged.then_some(*fog);
+    }
+    if let Some(f) = &mut atmosphere.height_fog {
+        ui.add(log_slider(&mut f.density, 1e-6..=1.0, "density /m"));
+        ui.add(log_slider(
+            &mut f.falloff_height,
+            0.1..=10_000.0,
+            "falloff m",
+        ));
+        ui.add(
+            egui::Slider::new(&mut f.base_height, -1000.0..=1000.0)
+                .clamping(egui::SliderClamping::Edits)
+                .text("base m"),
+        );
+        ui.add(egui::Slider::new(&mut f.droplet_diameter, 5.0..=50.0).text("droplets µm"));
+        *fog = *f;
+    }
+}
+
+/// A logarithmic slider over `range` that clamps what is entered, not the value it starts at.
+fn log_slider<'a>(value: &'a mut f32, range: RangeInclusive<f32>, text: &str) -> egui::Slider<'a> {
+    egui::Slider::new(value, range)
+        .logarithmic(true)
+        .clamping(egui::SliderClamping::Edits)
+        .text(text)
 }

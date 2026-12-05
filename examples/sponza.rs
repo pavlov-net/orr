@@ -43,6 +43,7 @@ use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
+use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
@@ -129,12 +130,6 @@ fn main() {
         log::info!("wrote {}", path.display());
     }
     assert_clean();
-}
-
-/// Unit direction to a light at `elevation` and `azimuth` degrees, the azimuth from -Z toward +X.
-fn direction([elevation, azimuth]: [f32; 2]) -> Vec3 {
-    let (e, a) = (elevation.to_radians(), azimuth.to_radians());
-    Vec3::new(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos())
 }
 
 /// `--sun`'s value: `elevation,azimuth` in degrees.

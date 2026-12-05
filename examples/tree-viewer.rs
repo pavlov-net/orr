@@ -39,7 +39,7 @@ use orr::orr_pack::skeleton::{NO_PARENT, SkeletonInfo};
 use orr::orr_pack::{Archive, AssetId, Class, Target};
 use orr::{
     Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstancesDesc, LitView, PackSource, Pose, Projection, Renderer, RendererDesc, SceneDesc,
+    InstancesDesc, Light, LitView, PackSource, Pose, Projection, Renderer, RendererDesc, SceneDesc,
     SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks,
     ViewLighting, ViewOutput, ViewTarget,
 };
@@ -526,7 +526,7 @@ fn run(options: &Options) -> Option<Capture> {
         })
         .expect("instances");
     }
-    sky.set_lights(&[w.add_light(&sun()).expect("sun")]);
+    sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
     w.set_environment(sky.data());
     w.set_medium(sky.data());
     drop(w);

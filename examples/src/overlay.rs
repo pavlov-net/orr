@@ -1,4 +1,4 @@
-//! A text readout drawn over the view through egui.
+//! egui drawn over the view: a text readout, or any ui the example lays out.
 
 use orr::{FrameTime, UiPass};
 
@@ -21,10 +21,15 @@ impl Overlay {
         }
     }
 
+    /// The context, to attach to the window whose input it takes.
+    pub fn context(&self) -> egui::Context {
+        self.ctx.clone()
+    }
+
     /// Lays `text` out in the top-left corner of a `w` x `h` window.
     pub fn layout(&mut self, [w, h]: [u32; 2], time: FrameTime, text: &str) {
         use egui::{Color32, Pos2, RawInput, Rect, RichText, vec2};
-        let out = self.ctx.run_ui(
+        self.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))),
                 time: Some(time.absolute),
@@ -40,9 +45,20 @@ impl Overlay {
                     });
             },
         );
+    }
+
+    /// Lays out `ui` for `input`, to draw at the next [`Overlay::paint`], and returns what it
+    /// asks of the window.
+    pub fn run(
+        &mut self,
+        input: egui::RawInput,
+        ui: impl FnMut(&mut egui::Ui),
+    ) -> egui::PlatformOutput {
+        let out = self.ctx.run_ui(input, ui);
         self.primitives = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         self.pixels_per_point = out.pixels_per_point;
         self.pending.append(out.textures_delta);
+        out.platform_output
     }
 
     /// Draws a white dot centered at `x`, 24 px above the bottom of the layer.

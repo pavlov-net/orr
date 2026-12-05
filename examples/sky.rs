@@ -30,6 +30,7 @@ use orr_atmosphere::{Atmosphere, AtmosphereState, HeightFog};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
+use orr_examples::scene::direction;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
 use orr_math::camera::rh::view;
@@ -61,20 +62,14 @@ const GROUND: f32 = 60_000.0;
 /// The towers' distance, m, across the view from left to right.
 const TOWERS: [f32; 7] = [200.0, 600.0, 1_500.0, 4_000.0, 9_000.0, 18_000.0, 30_000.0];
 
-/// Unit direction at an elevation and an azimuth from the view's -z toward +x, in degrees.
-fn dir(elevation: f64, azimuth: f64) -> Vec3 {
-    let (e, a) = (elevation.to_radians(), azimuth.to_radians());
-    Vec3::new(
-        (e.cos() * a.sin()) as f32,
-        e.sin() as f32,
-        (-e.cos() * a.cos()) as f32,
-    )
-}
-
 /// The suns `degrees` along their arcs: a yellow sun and a dim red sun with a larger disc.
 fn suns(degrees: f64) -> [DirectionalLight; 2] {
-    let sun = solar_disc(dir(3.0 + 0.4 * degrees, -30.0 + degrees));
-    let base = solar_disc(dir(8.0 - 0.1 * degrees, -8.0 + 0.5 * degrees));
+    let sun = solar_disc(direction(
+        [3.0 + 0.4 * degrees, -30.0 + degrees].map(|x| x as f32),
+    ));
+    let base = solar_disc(direction(
+        [8.0 - 0.1 * degrees, -8.0 + 0.5 * degrees].map(|x| x as f32),
+    ));
     // The tint multiplies the sun's Rec.709 color, the space the examples state colors in.
     let to_rec709 = orr_color::RgbPrimaries::REC2020.matrix_to(orr_color::RgbPrimaries::REC709);
     let tinted = (to_rec709 * base.illuminance.as_dvec3()).as_vec3() * Vec3::new(0.30, 0.13, 0.06);
@@ -88,7 +83,7 @@ fn suns(degrees: f64) -> [DirectionalLight; 2] {
 
 /// The moon, lit by `suns` at their ids.
 fn moon(suns: [(LightId, &DirectionalLight); 2], moon_albedo: TextureIndex) -> DirectionalLight {
-    let moon = lunar_disc(dir(28.0, 30.0), moon_albedo, Vec3::Y, &suns);
+    let moon = lunar_disc(direction([28.0, 30.0]), moon_albedo, Vec3::Y, &suns);
     DirectionalLight {
         angular_radius: MOON_SCALE * LUNAR_ANGULAR_RADIUS,
         illuminance: moon.illuminance * MOON_SCALE * MOON_SCALE,

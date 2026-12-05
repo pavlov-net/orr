@@ -9,8 +9,8 @@ use orr::orr_gpu::Device;
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    FrameDesc, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, Renderer,
-    SceneDesc, SceneId, SceneLightingSettings, TransformGroupDesc,
+    DirectionalLight, FrameDesc, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
+    PackSource, Renderer, SceneDesc, SceneId, SceneLightingSettings, TransformGroupDesc,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -105,7 +105,7 @@ impl Showcase {
             })
             .expect("instances");
         }
-        sky.set_lights(&[w.add_light(&sun()).expect("sun")]);
+        sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
         w.set_environment(sky.data());
         w.set_medium(sky.data());
         drop(w);
@@ -115,8 +115,19 @@ impl Showcase {
 }
 
 /// The sun along [`SUN`].
-pub fn sun() -> Light {
-    Light::Directional(solar_disc(SUN))
+pub fn sun() -> DirectionalLight {
+    solar_disc(SUN)
+}
+
+/// Unit direction to a light at `elevation` and `azimuth` degrees, the azimuth from -Z toward +X.
+pub fn direction([elevation, azimuth]: [f32; 2]) -> Vec3 {
+    let (e, a) = (elevation.to_radians(), azimuth.to_radians());
+    Vec3::new(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos())
+}
+
+/// The elevation and azimuth of unit direction `d`, in degrees, as [`direction`] takes them.
+pub fn angles(d: Vec3) -> [f32; 2] {
+    [d.y.asin().to_degrees(), d.x.atan2(-d.z).to_degrees()]
 }
 
 /// The camera on its orbit around [`TARGET`] at `angle` radians.
