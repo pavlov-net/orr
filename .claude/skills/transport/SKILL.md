@@ -19,6 +19,10 @@ paths, media apply, guides and frosted glass. `view.rs` defines `ViewLighting` a
   with reference mode to within what they explain. A larger difference is a bug to find, not a
   tolerance to widen.
 - A change to an estimator applies to both modes, or says why they differ.
+- Real time splits a view path into all four of its wavelengths at its first ideal refraction by
+  dispersive glass, and runs the other three in launches of their own (`PathSpectral.splits`,
+  `CompanionList`): ray reconstruction does not average one wavelength's saturated color back to
+  the right one. Reference mode accumulates, so its paths keep one hero wavelength there.
 
 ## Estimators that must agree
 

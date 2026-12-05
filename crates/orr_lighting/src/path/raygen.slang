@@ -28,6 +28,7 @@ import orr_lighting.path.vertex;
 import orr_lighting.path.manifold;
 import orr_color.luminance;
 import orr_lighting.interiors;
+import orr_lighting.spectrum;
 import orr_lighting.subsurface;
 import orr_scene.material;
 import orr_lighting.path.boundary;
@@ -107,8 +108,9 @@ bool layer_record(Traced h)
 // ray reaches up to the G-buffer's surface, and the path starts in the interiors at the near plane,
 // which its cold words `cold` take: true where those are not empty and its camera ray takes their
 // medium, which it does where the frame has no froxels to hold the ray's segment. A path `behind`
-// the layers starts on the G-buffer's surface inside the interiors there.
-bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, float throughput, bool layers, bool behind)
+// the layers starts on the G-buffer's surface inside the interiors there. A path that `splits`
+// may split by wavelength (`PathSpectral.splits`).
+bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, float throughput, bool layers, bool behind, bool splits = false)
 {
     PathStart s = pinhole_start(r.view, r.gbuffer, pixel, true);
     RayCone cone = camera_cone(r.view);
@@ -146,7 +148,7 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
     store_hot(at, p);
     // Its wavelengths are drawn at the first dispersive layer it meets.
     if (path_disperses(r))
-        reset_spectral(path_spectral(r, slot));
+        reset_spectral(path_spectral(r, slot), splits);
     if (carried)
     {
         Payload eye;
@@ -162,6 +164,45 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
         store_coherent(at + 2, uint4(w2.xy, asuint(s.t_max), w2.w));
     }
     return carried;
+}
+
+// Starts `slot`'s companion, which its list entry's `start` names (`companion_start`), in hot
+// words `at` from its hero's snapshot past the split vertex: the hero's state there, along the
+// companion's own direction, from its own origin where the hero's ray leaves along its own line,
+// with the companion's wavelength, value and density, and none of the light the hero gathered
+// before.
+void start_companion(PathRoot r, uint slot, uint4* at, uint start)
+{
+    uint4* shot = companion_snapshot(r.launch.companions, start_snapshot(start));
+    uint k = start_wavelength(start);
+    uint4 w0 = shot[SNAPSHOT_HOT];
+    uint4 w1 = shot[SNAPSHOT_HOT + 1];
+    uint4 w2 = shot[SNAPSHOT_HOT + 2];
+    uint4 surface = shot[SNAPSHOT_SURFACE];
+    uint4 companion = shot[SNAPSHOT_COMPANIONS + k - 1];
+    float3 wi = oct_decode_snorm16(companion.x);
+    float3 point = asfloat(surface.xyz);
+    float3 origin = asfloat(w0.xyz);
+    // Near grazing its own line runs far from the hero's offset, so it keeps the hero's origin.
+    if (surface.w != 0)
+    {
+        float3 n = asfloat(shot[SNAPSHOT_NORMAL].xyz);
+        float3 off = origin - point;
+        if (abs(dot(off, n)) <= 8.0 * abs(dot(wi, n)) * length(off))
+            origin = own_line_origin(point, n, origin, wi);
+    }
+    if (may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
+        w2.z = pack_signed9e5(origin - point);
+    store_coherent(at, uint4(asuint(origin), w0.w));
+    store_coherent(at + 1, uint4(companion.x, w1.yzw));
+    store_coherent(at + 2, w2);
+    copy_snapshot(r, slot, shot, 3, false);
+    float4 spectral = asfloat(shot[SNAPSHOT_SPECTRAL]);
+    PathSpectral p;
+    p.on = true;
+    p.committed = float3(0.0);
+    p.alone(companion_sample(spectral.x, k), asfloat(companion.yzw), spectral.y);
+    store_spectral(path_spectral(r, slot), p);
 }
 
 // Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
@@ -338,7 +379,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
     if (path_reference(r) && load_coherent(at + 2).w == feedback_environment(r.set) && any(passed > 0.0))
     {
         float3 baked = environment_map(r.set.environment, dir);
-        Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+        Sampler rng = path_sampler(r, slot_pixel(r, slot));
         rng.dimension = flags >> HOT_DIMENSION_SHIFT;
         passed *= select(baked > 0.0, sky_call(dir, rng.next_bits() ^ SKY_JOB_STREAM) / baked, float3(0.0));
     }
@@ -700,7 +741,7 @@ void bent_rerun(PathRoot r, uint slot)
     if (b.w == BENT_HIT)
     {
         // The ray's cover takes the draw its hit's invoke took out of the payload again.
-        p.words.y = cover_draw(r, item_pixel(r, r.slice_base + slot), path_cover(input).context.depth);
+        p.words.y = cover_draw(r, slot_pixel(r, slot), path_cover(input).context.depth);
         float t = asfloat(b.z);
         RayDesc ray = path_ray(asfloat(load_coherent(kept).xyz), oct_decode_snorm16(b.x), asfloat(asuint(t) + 4));
         ray.TMin = asfloat(asuint(t) - 4);
@@ -1370,7 +1411,7 @@ static const uint NEXT_INTERIOR = 4;   // the walk through an interior's dense m
 // scattered ray's.
 uint4 scattered_cover(PathRoot r, uint slot, uint4* at, uint mask)
 {
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     float2 cone = halves(load_coherent(at + 2).x);
     uint depth = context_depth(r, slot, load_coherent(at).w);
     RayCone c = { cone.x, cone.y };
@@ -1604,7 +1645,7 @@ uint scatter_segment(PathRoot r, uint slot, uint4* at, uint4 w0, float t, inout 
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     bool walks = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces && max_component(sigma_s) * span >= 1.0;
     float3 sigma_t = asfloat(load_coherent(cold + 1 + INTERIOR_ENTRIES).yzw);
-    Sampler rng = path_sampler(r, item_pixel(r, r.slice_base + slot));
+    Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float sampled = free_flight(sigma_t, rng);
     bool scattered = sampled < span;
@@ -1674,7 +1715,7 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, uint4*
     uint4 w2 = load_coherent(at + 2);
     float2 cone = halves(w2.x);
     bool camera = (w0.w & HOT_CAMERA) != 0;
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     // A camera ray reaches as far as its path's start says where the paths start on the
     // G-buffer's surface.
     float reach = asfloat(w2.z);
@@ -1950,21 +1991,78 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
     return trail.rays;
 }
 
+// Adds the light of the view's split pixels' companions to their texels, an entry a thread
+// (`CompanionList`): the thread of a pixel's first companion sums them all.
+void resolve_companions(PathRoot r, uint slot)
+{
+    CompanionList* list = r.launch.companions;
+    uint item = r.slice_base + slot;
+    if (slot >= r.slice_count || !companion_listed(list, item))
+        return;
+    uint word = list.entries[item].x;
+    if (!companion_first(word))
+        return;
+    float3 lit = float3(0.0);
+    for (uint i = 0; i < companion_count(word); i++)
+        lit += unpack_signed9e5(list.entries[item + i].y);
+    uint2 pixel = item_pixel(r, companion_item(word));
+    RWTexture2D<float4> target = r.radiance.get<RWTexture2D<float4>>();
+    float4 texel = target[pixel];
+    texel.rgb = quantize_half(apply_hdr_ceiling(texel.rgb + lit), 0.5);
+    target[pixel] = texel;
+    // A pixel with no frosted-glass pass keeps its own luminance in the layer memory. A split
+    // path's camera ray is never a thin lens's, which runs only in the reference.
+    if (frost_pass(r))
+    {
+        float depth = traces_primary(r) ? 0.0 : r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
+        if (!frosted_twice(r, pixel, depth > 0.0))
+            r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background = guide_luminance(texel.rgb);
+    }
+}
+
+// Runs the `slot`th companion of a launch over the view's companions (`CompanionList`) from its
+// hero's snapshot, and keeps its light for its pixel's sum, under the ceiling as a texel's. Under
+// UNIFORM_REORDER a thread past the listed ones runs its group's loops with no path of its own.
+void run_companion(PathRoot r, uint slot)
+{
+    CompanionList* list = r.launch.companions;
+    uint item = r.slice_base + slot;
+    bool own = slot < r.slice_count && companion_listed(list, item);
+    if (!own && !UNIFORM_REORDER)
+        return;
+    uint4* at = path_hot(r, slot);
+    if (own)
+        start_companion(r, slot, at, list.entries[item].y);
+    run_path(r, slot, at, NEXT_RAY, own);
+    if (!own)
+        return;
+    ViewConstants* v = r.view;
+    float3 lit = apply_hdr_ceiling(v.exposure[v.exposure_slot].pre_exposure * path_radiance(r, slot, at));
+    list.entries[item].y = pack_signed9e5(lit, 0.5);
+}
+
 // The raygen of a view's paths: a pixel's path, then its outputs, the radiance texel and the
 // light feedback.
 public void view_paths(PathRoot r)
 {
     uint slot = launch_index().x;
+    if (may(MAY_DISPERSION) && r.companions == COMPANIONS_RESOLVE)
+    {
+        resolve_companions(r, slot);
+        return;
+    }
+    if (companion_launch(r))
+    {
+        run_companion(r, slot);
+        return;
+    }
+    CompanionList* list = r.launch.companions;
     // Under UNIFORM_REORDER a thread past the slice runs its group's loops with no path of its
     // own, where it would return.
-    bool own = true;
-    if (slot >= r.slice_count)
-    {
-        if (!UNIFORM_REORDER)
-            return;
-        own = false;
-    }
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    bool own = slot < r.slice_count;
+    if (!own && !UNIFORM_REORDER)
+        return;
+    uint2 pixel = slot_pixel(r, slot);
     // A debug view of the first vertex alone runs no path; its callable writes the pixel.
     if (may(MAY_DEBUG) && first_vertex_mode(r) && !traces_primary(r))
     {
@@ -2000,11 +2098,18 @@ public void view_paths(PathRoot r)
     // A frosted pixel runs a second path, from the G-buffer's surface behind its layers, for what
     // the frosted-glass term blurs: its luminance, which the layer memory keeps. Every other pixel
     // keeps its own there.
-    bool two = runs && surface && frost_pass(r) && two_passes(r, pixel);
+    bool two = runs && frosted_twice(r, pixel, surface);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     if (own && path_layer_view(r))
         store_coherent(path_debug(r, slot), uint4(0));
+    // A real-time view's path splits by wavelength at its first ideal refraction by a dispersive
+    // layer (`PathSpectral.splits`): each companion that lives past it runs in a launch of its own
+    // after the view's paths, from the hero's snapshot there, and adds to the pixel's texel in
+    // another (COMPANIONS_*). The light feedback, the first distance and the layer view follow the
+    // hero's path. A thin lens's background layer and the debug views do not split.
+    bool splits = may(MAY_DISPERSION) && path_disperses(r) && list != nullptr && !path_reference(r) && !path_layer_view(r)
+        && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);
     uint passes = two ? 2u : 1u;
     for (uint pass = 0; UNIFORM_REORDER ? group_any(pass < passes) : pass < passes; pass++)
     {
@@ -2017,7 +2122,7 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!UNIFORM_REORDER || live)
             {
-                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second);
+                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
                 if (lens)
                 {
                     Sampler rng = path_sampler(r, pixel);
@@ -2103,7 +2208,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
             return;
         own = false;
     }
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     uint4* at = path_hot(r, slot);
     uint4* record = path_record(r, slot);
     // Read only where `own`, which Slang's flow analysis doesn't follow.
@@ -2437,7 +2542,7 @@ public void update_paths(PathRoot r)
             return;
         own = false;
     }
-    uint2 pixel = item_pixel(r, r.slice_base + slot);
+    uint2 pixel = slot_pixel(r, slot);
     if (own && (any(pixel >= r.gbuffer.extent) || r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0)) == 0.0))
     {
         if (!UNIFORM_REORDER)

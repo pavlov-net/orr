@@ -2,14 +2,16 @@
 //! lays them out: [`PATH_HOT_WORDS`] words of every slot and a record by the source, which the
 //! launch's header (`LaunchHeader`) places.
 
-use orr_scene::orr_gpu::{Allocation, Device, GpuPtr, MemoryKind};
+use orr_scene::orr_gpu::{Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, Stages};
 
 use crate::Error;
+use crate::scene::FRAME_SLOTS;
 use crate::shaders::consts::{
-    PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS, PATH_PHOTON_RECORD_WORDS,
-    PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS,
+    COMPANION_LAUNCHES, PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS,
+    PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
+    PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
 };
-use crate::shaders::types::LaunchHeader;
+use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 
 /// Paths of a source one launch runs at most, which bounds the memory a view's paths keep: a
 /// source with more runs them in slices.
@@ -60,7 +62,27 @@ pub(crate) struct SourceMemory {
     chain: Option<Allocation<[u32; 4]>>,
     spectral: Option<Allocation<[u32; 4]>>,
     debug: Option<Allocation<[u32; 4]>>,
+    companions: Option<Companions>,
     _records: Allocation<[u32; 4]>,
+}
+
+/// The list of a view's companion wavelengths (`CompanionList`): the list itself, an empty one
+/// a frame copies over it before its paths, the entries and the heroes' snapshots, which grow to
+/// what frames ask for. Per frame slot, `asked` holds the snapshots the slot's last frame asked
+/// for, 0 before one does.
+struct Companions {
+    name: String,
+    list: Allocation<CompanionList>,
+    empty: Allocation<CompanionList>,
+    entries: Allocation<[u32; 2]>,
+    capacity: u32,
+    slots: u32,
+    _snapshots: Allocation<[u32; 4]>,
+    snapshot_capacity: u32,
+    /// Snapshots a frame can use at most: one a path, and no more than the list can hold heroes
+    /// (each lists one entry at least). Lowered to what it holds where growing fails.
+    most: u32,
+    asked: Allocation<u32>,
 }
 
 impl SourceMemory {
@@ -81,6 +103,7 @@ impl SourceMemory {
             chain,
             spectral,
             debug,
+            companions,
         } = parts;
         let slots = slots(items);
         let n = u64::from(slots);
@@ -104,6 +127,9 @@ impl SourceMemory {
             .transpose()?;
         let debug = debug.then(|| words(1, "path debug views")).transpose()?;
         let records = words(layout.record_words, "path records")?;
+        let companions = companions
+            .then(|| Companions::new(device, items, slots, name))
+            .transpose()?;
         let mut header = device.gpu_malloc::<LaunchHeader>(MemoryKind::Upload, 1, name)?;
         header.as_mut_slice().expect("mapped")[0] = LaunchHeader {
             hot: hot.gpu(),
@@ -113,6 +139,7 @@ impl SourceMemory {
             chain: chain.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             spectral: spectral.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             debug: debug.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
+            companions: companions.as_ref().map_or(GpuPtr::NULL, |c| c.list.gpu()),
         };
         Ok(Self {
             slots,
@@ -124,8 +151,56 @@ impl SourceMemory {
             chain,
             spectral,
             debug,
+            companions,
             _records: records,
         })
+    }
+
+    /// Empties its companions' list for the paths of a frame in frame slot `slot`, where it
+    /// keeps one, ordered before launches that read or append to it: the extents of the launches
+    /// over them and how many there are. The snapshots first grow to what the slot's last frame
+    /// asked for (`read_back_companions`).
+    pub(crate) fn clear_companions(
+        &mut self,
+        device: &Device,
+        list: &mut CommandList<'_>,
+        slot: usize,
+    ) -> Option<(GpuPtr<RayList>, u32)> {
+        let c = self.companions.as_mut()?;
+        c.grow(device, slot);
+        // After the frame before read back what it asked for.
+        list.barrier(
+            Stages::RAY | Stages::TRANSFER,
+            Stages::TRANSFER,
+            Hazards::empty(),
+        );
+        list.copy(
+            c.list.gpu().cast(),
+            c.empty.gpu().cast(),
+            size_of::<CompanionList>() as u64,
+        );
+        list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
+        let extents = std::mem::offset_of!(CompanionList, extents) as u64;
+        Some((
+            c.list.gpu().cast::<u8>().offset(extents).cast(),
+            c.capacity.div_ceil(self.slots),
+        ))
+    }
+
+    /// Reads back the snapshots the companions' heroes asked for in a frame in frame slot `slot`,
+    /// after its companions' launches, for the slot's next frame to grow them to.
+    pub(crate) fn read_back_companions(&self, list: &mut CommandList<'_>, slot: usize) {
+        let Some(c) = self.companions.as_ref() else {
+            return;
+        };
+        list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
+        let count = std::mem::offset_of!(CompanionList, snapshot_count) as u64;
+        list.copy(
+            c.asked.gpu().offset(slot as u64).cast(),
+            c.list.gpu().cast::<u8>().offset(count).cast(),
+            size_of::<u32>() as u64,
+        );
+        list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     }
 
     /// Its launch header, which places its slots.
@@ -139,9 +214,22 @@ impl SourceMemory {
     }
 
     /// Whether it holds the slots [`Self::new`] makes of `items` paths laid out as `layout` with
-    /// `parts`.
+    /// `parts`; slots that keep a companion list also serve launches that need none.
     pub(crate) fn fits(&self, items: u32, layout: SlotLayout, parts: SlotParts) -> bool {
-        self.slots == slots(items) && self.layout == layout && self.parts() == parts
+        let held = self.parts();
+        let listed = self
+            .companions
+            .as_ref()
+            .is_none_or(|c| c.capacity == companion_capacity(items, self.slots));
+        listed
+            && self.slots == slots(items)
+            && self.layout == layout
+            && (held == parts
+                || held
+                    == SlotParts {
+                        companions: true,
+                        ..parts
+                    })
     }
 
     fn parts(&self) -> SlotParts {
@@ -151,8 +239,153 @@ impl SourceMemory {
             chain: self.chain.is_some(),
             spectral: self.spectral.is_some(),
             debug: self.debug.is_some(),
+            companions: self.companions.is_some(),
         }
     }
+}
+
+impl Companions {
+    /// The list of the companions of `items` paths that may split into four wavelengths, three
+    /// entries a path, in launches of `slots`, at most COMPANION_LAUNCHES, with snapshots for a
+    /// sixty-fourth of them until frames ask for more. A path that splits where the list or the
+    /// snapshots are full goes on alone.
+    fn new(device: &Device, items: u32, slots: u32, name: &str) -> Result<Self, Error> {
+        let capacity = companion_capacity(items, slots);
+        let entries = device.gpu_malloc::<[u32; 2]>(
+            MemoryKind::DeviceLocal,
+            u64::from(capacity),
+            &format!("{name} companions"),
+        )?;
+        let list = device.gpu_malloc::<CompanionList>(
+            MemoryKind::DeviceLocal,
+            1,
+            &format!("{name} companion list"),
+        )?;
+        let mut asked = device.gpu_malloc::<u32>(
+            MemoryKind::Readback,
+            FRAME_SLOTS as u64,
+            &format!("{name} companion snapshots asked"),
+        )?;
+        asked.as_mut_slice().expect("mapped").fill(0);
+        // Some to start with, so a view's first frames split before what they ask for lands.
+        let most = items.min(capacity);
+        let start = (items / 64).max(1).next_power_of_two().min(most);
+        let snapshots = snapshot_pool(device, start, name)?;
+        let empty = empty_list(
+            device,
+            capacity,
+            slots,
+            entries.gpu(),
+            &snapshots,
+            start,
+            name,
+        )?;
+        Ok(Self {
+            name: name.to_owned(),
+            list,
+            empty,
+            entries,
+            capacity,
+            slots,
+            _snapshots: snapshots,
+            snapshot_capacity: start,
+            most,
+            asked,
+        })
+    }
+
+    /// Grows the snapshots to what `slot`'s last frame asked for, rounded up to a power of two,
+    /// before a frame in `slot` records anything that reads them: that frame has completed. The
+    /// frames in flight hold the snapshots and the empty list they replace until they complete.
+    fn grow(&mut self, device: &Device, slot: usize) {
+        // Heroes count where the list is full too, so it may ask for more than it can use.
+        let asked = self.asked.as_slice().expect("mapped")[slot].min(self.most);
+        if asked <= self.snapshot_capacity {
+            return;
+        }
+        let mut want = asked
+            .checked_next_power_of_two()
+            .map_or(self.most, |n| n.min(self.most));
+        // Where the memory fails it tries what was asked, then halves, and never asks for as many
+        // again; paths past what it holds go on alone.
+        while want > self.snapshot_capacity {
+            match self.resize(device, want) {
+                Ok(()) => return,
+                Err(e) => {
+                    log::warn!("{}: no room for {want} companion snapshots: {e}", self.name);
+                    self.most = want - 1;
+                    want = if want > asked { asked } else { want / 2 };
+                }
+            }
+        }
+    }
+
+    /// Replaces the snapshots with `capacity` of them, and the empty list with one that holds
+    /// them.
+    fn resize(&mut self, device: &Device, capacity: u32) -> Result<(), Error> {
+        let snapshots = snapshot_pool(device, capacity, &self.name)?;
+        self.empty = empty_list(
+            device,
+            self.capacity,
+            self.slots,
+            self.entries.gpu(),
+            &snapshots,
+            capacity,
+            &self.name,
+        )?;
+        self._snapshots = snapshots;
+        self.snapshot_capacity = capacity;
+        Ok(())
+    }
+}
+
+/// Device memory for `capacity` heroes' snapshots.
+fn snapshot_pool(
+    device: &Device,
+    capacity: u32,
+    name: &str,
+) -> Result<Allocation<[u32; 4]>, Error> {
+    Ok(device.gpu_malloc::<[u32; 4]>(
+        MemoryKind::DeviceLocal,
+        u64::from(SNAPSHOT_WORDS) * u64::from(capacity),
+        &format!("{name} companion snapshots"),
+    )?)
+}
+
+/// The empty companion list a frame starts from: `capacity` entries at `entries`, in launches of
+/// `slots`, and `snapshot_capacity` snapshots at `snapshots`.
+fn empty_list(
+    device: &Device,
+    capacity: u32,
+    slots: u32,
+    entries: GpuPtr<[u32; 2]>,
+    snapshots: &Allocation<[u32; 4]>,
+    snapshot_capacity: u32,
+    name: &str,
+) -> Result<Allocation<CompanionList>, Error> {
+    let mut empty = device.gpu_malloc::<CompanionList>(
+        MemoryKind::Upload,
+        1,
+        &format!("{name} empty companion list"),
+    )?;
+    let none = RayList {
+        groups_x: 0,
+        groups_y: 1,
+        groups_z: 1,
+        count: 0,
+    };
+    empty.as_mut_slice().expect("mapped")[0] = CompanionList {
+        count: 0,
+        capacity,
+        slots,
+        snapshot_count: 0,
+        extents: [none; COMPANION_LAUNCHES as usize],
+        entries,
+        snapshots: snapshots.gpu(),
+        snapshot_capacity,
+        _pad: 0,
+    };
+    Ok(empty)
 }
 
 /// The parts a slot holds beside its hot words and its record: its cold words, which paths that
@@ -160,7 +393,8 @@ impl SourceMemory {
 /// paths that a directional light may reach through the surfaces of solid glass keep; the chain
 /// word, which paths that may gather caustic photons keep; the spectral words, which paths that
 /// may split by wavelength keep; and the debug word, which paths whose pipeline may show a debug
-/// view keep.
+/// view keep; and the list of companion wavelengths, which a view's real-time paths that may split
+/// keep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SlotParts {
     pub(crate) cold: bool,
@@ -168,6 +402,14 @@ pub(crate) struct SlotParts {
     pub(crate) chain: bool,
     pub(crate) spectral: bool,
     pub(crate) debug: bool,
+    pub(crate) companions: bool,
+}
+
+/// Entries of the companion list of `items` paths in launches of `slots`: three a path, in at most
+/// COMPANION_LAUNCHES launches.
+fn companion_capacity(items: u32, slots: u32) -> u32 {
+    let most = u64::from(COMPANION_LAUNCHES) * u64::from(slots);
+    u32::try_from((3 * u64::from(items)).min(most)).unwrap_or(u32::MAX)
 }
 
 fn slots(items: u32) -> u32 {
@@ -190,7 +432,7 @@ impl LaunchMemory {
         device: &Device,
         pixels: u32,
         parts: SlotParts,
-    ) -> Result<&SourceMemory, Error> {
+    ) -> Result<&mut SourceMemory, Error> {
         fitted(
             &mut self.view,
             device,
@@ -217,6 +459,15 @@ impl LaunchMemory {
             parts,
             "launched update",
         )
+        .map(|m| &*m)
+    }
+
+    /// Reads back what the view's companions asked for in a frame in frame slot `slot`
+    /// (`SourceMemory::read_back_companions`).
+    pub(crate) fn read_back_companions(&self, list: &mut CommandList<'_>, slot: usize) {
+        if let Some(view) = self.view.as_ref() {
+            view.read_back_companions(list, slot);
+        }
     }
 
     /// Whether a frame launched the view's paths.
@@ -234,7 +485,7 @@ fn fitted<'a>(
     layout: SlotLayout,
     parts: SlotParts,
     name: &str,
-) -> Result<&'a SourceMemory, Error> {
+) -> Result<&'a mut SourceMemory, Error> {
     if !memory
         .as_ref()
         .is_some_and(|m| m.fits(items, layout, parts))
@@ -248,5 +499,5 @@ fn fitted<'a>(
         );
         *memory = Some(made);
     }
-    Ok(memory.as_ref().expect("made above"))
+    Ok(memory.as_mut().expect("made above"))
 }
