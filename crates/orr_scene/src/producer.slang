@@ -6,6 +6,7 @@ module producer;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_scene.scene_may;
 __exported import orr_scene.tessellation;
 
 // `ProducerClusterGpu.topology` of a directly built cluster.
@@ -191,11 +192,11 @@ public float4 producer_color(uint2 word)
     return float4(unpack_half2x16(word.x), unpack_half2x16(word.y));
 }
 
-// The vertex color stream of vertex `v`: 1 where the batch has none. Not gated on materials
-// reading it, since linked surfaces may read `SurfaceInput.vertex_color` too.
+// The vertex color stream of vertex `v`: 1 where the batch has none, or where no material or
+// linked surface may read one (MAY2_VERTEX_COLORS).
 public float4 producer_vertex_color(ProducerBatch b, uint v)
 {
-    return b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
+    return may2(MAY2_VERTEX_COLORS) && b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
 }
 
 uint emit(ProducerBatch b, ProducerClusterGpu c)

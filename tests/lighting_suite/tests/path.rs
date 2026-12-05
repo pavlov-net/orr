@@ -1725,9 +1725,10 @@ fn a_particle_scatters_by_its_material_anisotropy() {
             bed.set_particles(&quad, look, class);
             render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3)
         });
-        // Henyey-Greenstein about 11 degrees off forward: g = 0.6 gives some 50 times g = -0.6.
+        // Henyey-Greenstein about 11 degrees off forward: g = 0.6 gives some 50 times g = -0.6, less
+        // the light the floor scatters up; g = ±0.3 would give only 6.
         assert!(
-            forward[1] > 4.0 * backward[1] && backward[1] > 0.0,
+            (0..3).all(|c| forward[c] > 15.0 * backward[c] && backward[c] > 0.0),
             "{class:?}: {forward:?} against {backward:?}"
         );
     }

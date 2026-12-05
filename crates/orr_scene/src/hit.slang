@@ -221,8 +221,8 @@ bool sides_stream(SceneRoot* s, uint material)
 // sampling weighs it (`sides_light_emission`): per triangle its area through `linear` times the
 // mean over its edge midpoints of that light at their interpolated vertex colors, summed. The
 // midpoint rule is exact for a light that is the product of two interpolated channels (a tint
-// faded by another channel), and a triangle whose inside emits rarely weighs 0. Its area
-// through `linear` in `area`.
+// faded by another channel) and close for more, and a triangle whose inside emits rarely weighs
+// 0. Its area through `linear` in `area`.
 public float3 cluster_light(SceneRoot* s, ProducerBatch b, ProducerClusterGpu k, uint material, float3x3 linear, out float area)
 {
     area = 0.0;
@@ -1747,8 +1747,10 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
         for (uint k = 0; k < 2; k++)
             scales[k] = material_texture(m, k == 0 ? TEXTURE_BASE_WEIGHT : TEXTURE_SUBSURFACE_ANISOTROPY, i.uv, float4(1.0)).x;
     }
-    albedo = m.base_weight * scales[0] * surface_vertex(i, m, TEXTURE_BASE_WEIGHT).x * surface_color(i, m, TEXTURE_BASE_COLOR, m.base_color);
-    emission = surface_emission(i, m);
+    // A stream outside the material color's gamut, or a negative one, can make either negative,
+    // which smoke can't take: its froxel words only add and its phase mean weighs by albedo.
+    albedo = max(m.base_weight * scales[0] * surface_vertex(i, m, TEXTURE_BASE_WEIGHT).x * surface_color(i, m, TEXTURE_BASE_COLOR, m.base_color), 0.0);
+    emission = max(surface_emission(i, m), 0.0);
     opacity = saturate(material_opacity(i));
     anisotropy = particle_anisotropy(m.subsurface_scatter_anisotropy * scales[1]);
 }
