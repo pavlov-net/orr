@@ -49,7 +49,8 @@ pub fn evaluate_against_spec<C: Bsdf>(
         let i = &m.material.inputs;
         let diffuse = i.base_metalness < 1.0
             && i.transmission_weight < 1.0
-            && (i.base_weight > 0.0 && i.base_color != [0.0; 3] || i.subsurface_weight > 0.0);
+            && (i.base_weight > 0.0 && i.base_color != [0.0; 3]
+                || i.geometry_thin_walled != 0 && i.subsurface_weight > 0.0);
         if diffuse && (i.specular_weight > 0.0 || i.thin_film_weight > 0.0) {
             m.material.reciprocal = false;
         }

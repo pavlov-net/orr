@@ -149,17 +149,23 @@ void ref_openpbr_volume(const void* p, float* extinction, float* albedo, float* 
 void ref_openpbr_emission(const void* p, float* out) { store3(out, prepared(p).emission); }
 
 // What turns adobe's diffuse lobes toward `wi` into OpenPBR's non-reciprocal albedo scaling
-// (`openpbr_ref::layering`): they take the specular layer's albedo complement at the view and
-// toward the light over its average, and the spec's form the view's alone. So this is the average
-// over the complement toward `wi`, or 0 where that is 0, as adobe's lobes are there. Both diffuse
+// (`openpbr_ref::layering`). They take the specular layer's albedo complement at the view and
+// toward the light over its average, and the spec's form takes the view's alone, so this is the
+// average over the complement toward `wi`. An index-matched layer reflects nothing, where the
+// tables read a little below 1, so there it takes out the view's complement too. Where the
+// complement toward `wi` is 0, adobe's lobes hold nothing to scale, and this is -1. Both diffuse
 // lobes read the same IOR and roughness.
 float ref_openpbr_diffuse_view_side_scale(const void* p, const float* wi) {
     const OpenPBR_EnergyConservingRoughDiffuseLobe& lobe = prepared(p).fuzz_lobe.coating_lobe.base_lobe.diffuse_lobe;
     const float toward = openpbr_look_up_opaque_dielectric_energy_complement(
         lobe.specular_eta_t_over_eta_i, lobe.specular_alpha, std::abs(dot(load3(wi), lobe.normal_ff)));
+    if (toward <= 0.0f)
+        return -1.0f;
+    if (lobe.specular_eta_t_over_eta_i == 1.0f)
+        return 1.0f / (lobe.cached_specular_energy_compensation * toward);
     const float average = openpbr_clamp_average_energy_complement_above_zero(
         openpbr_look_up_opaque_dielectric_average_energy_complement(lobe.specular_eta_t_over_eta_i, lobe.specular_alpha));
-    return toward > 0.0f ? average / toward : 0.0f;
+    return average / toward;
 }
 
 // Scales the prepared metal's multiple-scattering lobe per channel (`openpbr_ref::spec`).

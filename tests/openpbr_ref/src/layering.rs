@@ -15,18 +15,35 @@ use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 /// alone.
 pub struct ViewLayered {
     inner: Reference,
+    /// The prepared inputs, where they have diffuse lobes.
+    diffuse: Option<Inputs>,
 }
 
 impl ViewLayered {
     pub fn new() -> Self {
         Self {
             inner: Reference::new(),
+            diffuse: None,
         }
     }
 
     /// [`Reference::prepare_at`].
     pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: V3) {
         self.inner.prepare_at(inputs, view, nm);
+        self.diffuse = has_diffuse(inputs).then_some(*inputs);
+    }
+
+    /// What scales adobe's diffuse lobes toward `wi`. Where the specular layer's complement
+    /// toward `wi` is 0, adobe's lobes are 0 and the spec's are not, so there is nothing to scale.
+    fn scale(&self, wi: V3) -> f32 {
+        let k = self.inner.diffuse_view_side_scale(wi);
+        if let Some(inputs) = &self.diffuse {
+            assert!(
+                k >= 0.0,
+                "ViewLayered has no diffuse toward {wi:?}, where adobe's specular layer passes none: {inputs:?}"
+            );
+        }
+        k.max(0.0)
     }
 
     /// [`Reference::scale_metal_multiple_scattering`].
@@ -44,11 +61,12 @@ impl Default for ViewLayered {
 impl Bsdf for ViewLayered {
     fn prepare(&mut self, inputs: &Inputs, view: V3) {
         self.inner.prepare(inputs, view);
+        self.diffuse = has_diffuse(inputs).then_some(*inputs);
     }
 
     fn eval(&self, wi: V3) -> Eval {
         let mut e = self.inner.eval(wi);
-        let k = self.inner.diffuse_view_side_scale(wi);
+        let k = self.scale(wi);
         e.diffuse = e.diffuse.map(|d| d * k);
         e
     }
@@ -63,11 +81,20 @@ impl Bsdf for ViewLayered {
         // take no part in that.
         if !s.lobe.is(Lobe::SPECULAR) {
             let diffuse = self.inner.eval(s.wi).diffuse;
-            let k = self.inner.diffuse_view_side_scale(s.wi);
+            let k = self.scale(s.wi);
             for c in 0..3 {
                 s.weight[c] = (s.weight[c] + (k - 1.0) * diffuse[c] / s.pdf).max(0.0);
             }
         }
         Some(s)
     }
+}
+
+/// Whether `inputs` give adobe's diffuse lobes any albedo: a dielectric base, or a thin wall's
+/// subsurface.
+fn has_diffuse(i: &Inputs) -> bool {
+    i.base_metalness < 1.0
+        && i.transmission_weight < 1.0
+        && (i.base_weight > 0.0 && i.base_color != [0.0; 3]
+            || i.geometry_thin_walled != 0 && i.subsurface_weight > 0.0)
 }

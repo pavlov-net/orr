@@ -4,8 +4,9 @@
 //! OpenPBR recommends that an RGB renderer integrate the film's reflectance over the spectrum, as
 //! Belcour and Barla do. adobe/openpbr-bsdf evaluates it at one wavelength per channel, whose
 //! colors swing too far once the fringes are narrower than a channel. [`Spectral`] prepares
-//! adobe's BSDF, its diffuse layered as [`crate::layering`] says, at [`WAVELENGTHS`] wavelengths and averages it over each channel's color matching
-//! function (the CIE 1931 observer in linear Rec.2020, each with unit area).
+//! adobe's BSDF, its diffuse layered by the view alone ([`ViewLayered`]), at [`WAVELENGTHS`]
+//! wavelengths and averages it over each channel's color matching function (the CIE 1931 observer
+//! in linear Rec.2020, each with unit area).
 //!
 //! The spec layers the dielectric's specular reflection over the diffuse base by albedo scaling:
 //! the base takes one minus the specular layer's directional albedo from the view, and its white
@@ -17,10 +18,10 @@
 //! [`FilmLayered`] is [`Spectral`] with that one weight replaced, so that the film only moves
 //! energy between the specular layer and the base, as the spec says a non-absorbing film does:
 //! the diffuse is scaled by (D + S_plain - S_film) / D per channel, where S_film and S_plain are
-//! the specular albedo with the film and without it, and D the diffuse albedo adobe gives a
-//! white base under the plain dielectric, each integrated from adobe's own lobes by quasi-Monte
+//! the specular albedo with the film and without it, and D the diffuse albedo [`ViewLayered`]
+//! gives a white base under the plain dielectric, each integrated from its lobes by quasi-Monte
 //! Carlo at [`SAMPLES`] directions, or [`FILM_SAMPLES`] with the film. A white base then reflects
-//! what adobe's plain dielectric does, 1 in the furnace, and everything else is adobe's.
+//! what the plain dielectric does, 1 in the furnace, and everything else is [`ViewLayered`]'s.
 
 use orr_color::{CIE_1931_CMF, CIE_1931_CMF_FIRST_NM, CIE_1931_CMF_STEP_NM, RgbPrimaries};
 use orr_math::DVec3;
