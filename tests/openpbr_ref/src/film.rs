@@ -4,7 +4,7 @@
 //! OpenPBR recommends that an RGB renderer integrate the film's reflectance over the spectrum, as
 //! Belcour and Barla do. adobe/openpbr-bsdf evaluates it at one wavelength per channel, whose
 //! colors swing too far once the fringes are narrower than a channel. [`Spectral`] prepares
-//! adobe's BSDF at [`WAVELENGTHS`] wavelengths and averages it over each channel's color matching
+//! adobe's BSDF, its diffuse layered as [`crate::layering`] says, at [`WAVELENGTHS`] wavelengths and averages it over each channel's color matching
 //! function (the CIE 1931 observer in linear Rec.2020, each with unit area).
 //!
 //! The spec layers the dielectric's specular reflection over the diffuse base by albedo scaling:
@@ -25,7 +25,8 @@
 use orr_color::{CIE_1931_CMF, CIE_1931_CMF_FIRST_NM, CIE_1931_CMF_STEP_NM, RgbPrimaries};
 use orr_math::DVec3;
 
-use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
+use crate::layering::ViewLayered;
+use crate::{Bsdf, Eval, Inputs, Lobe, Sample, V3};
 
 /// Directions each albedo is integrated over.
 pub const SAMPLES: usize = 1 << 17;
@@ -78,12 +79,12 @@ fn wavelength_weights() -> [(f32, V3); WAVELENGTHS] {
     })
 }
 
-/// adobe's reference with a thin film's reflectance averaged over each channel's color matching
-/// function. Without a film it is adobe's.
+/// adobe's reference, its diffuse layered as the spec's non-reciprocal form ([`ViewLayered`]),
+/// with a thin film's reflectance averaged over each channel's color matching function.
 pub struct Spectral {
-    rgb: Reference,
-    /// adobe's at each of [`wavelength_weights`]' wavelengths, every channel at it.
-    runs: Vec<Reference>,
+    rgb: ViewLayered,
+    /// At each of [`wavelength_weights`]' wavelengths, every channel at it.
+    runs: Vec<ViewLayered>,
     weights: [(f32, V3); WAVELENGTHS],
     film: bool,
 }
@@ -91,8 +92,8 @@ pub struct Spectral {
 impl Spectral {
     pub fn new() -> Self {
         Self {
-            rgb: Reference::new(),
-            runs: (0..WAVELENGTHS).map(|_| Reference::new()).collect(),
+            rgb: ViewLayered::new(),
+            runs: (0..WAVELENGTHS).map(|_| ViewLayered::new()).collect(),
             weights: wavelength_weights(),
             film: false,
         }
@@ -191,7 +192,7 @@ pub struct FilmLayered {
     film: Spectral,
     /// Prepared for the albedos it integrates, with the film and without it.
     scratch: Spectral,
-    plain: Reference,
+    plain: ViewLayered,
     scale: V3,
 }
 
@@ -200,7 +201,7 @@ impl FilmLayered {
         Self {
             film: Spectral::new(),
             scratch: Spectral::new(),
-            plain: Reference::new(),
+            plain: ViewLayered::new(),
             scale: [1.0; 3],
         }
     }

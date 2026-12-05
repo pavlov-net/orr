@@ -1,6 +1,9 @@
 //! The OpenPBR spec's BSDF, built on adobe's reference: adobe's with these departures from the
 //! spec changed.
 //!
+//! - **The diffuse base** takes the specular layer's albedo complement at the view alone, the
+//!   spec's non-reciprocal albedo scaling, as Cycles, Karma and MaterialX's graph do. adobe's
+//!   diffuse lobes also take it toward the light over its average ([`crate::layering`]).
 //! - **A thin film** is averaged over the spectrum, as the spec recommends for RGB renderers, and
 //!   layered over a diffuse base as the spec says ([`FilmLayered`]).
 //! - **A rough coat widens the base's specular lobe** by the spec's coat "Roughening" formula,
@@ -46,8 +49,8 @@ const METAL_WALKS: usize = 1 << 18;
 /// (`OpenPBR_MinAlphaWithVisibleEnergyLoss`).
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
-/// adobe's reference with the spec's coat roughening, thin film, thin-walled subsurface and
-/// metal multiple scattering.
+/// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin-walled
+/// subsurface and metal multiple scattering.
 pub struct Spec {
     inner: FilmLayered,
     /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones

@@ -25,8 +25,10 @@
 // hundred nanometers thick; under a thin film the diffuse lobes take the complement of
 // the film's specular albedo at the view, not the plain dielectric's from the tables, because
 // OpenPBR's white furnace holds with a film and the reference's does not (`openpbr_ref::film`);
-// that weight depends on the view alone, so a film over a diffuse base is not reciprocal; and a
-// coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
+// the diffuse lobes take that complement at the view alone, OpenPBR's non-reciprocal albedo
+// scaling as Cycles, Karma and MaterialX's graph use it, where the reference's form also takes
+// it toward the light over its average, so it weighs light near the normal more and grazing
+// light less (`openpbr_ref::spec`); a coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
 // either side, where the reference adds a share by the coat's IOR and only seen from outside
 // (`openpbr_ref::spec`); and a metal's multiple-scattering lobe takes the Fresnel factor of
 // Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
@@ -92,9 +94,9 @@ static const uint FILM_POINTS = 16;
 // `FOLD_COAT_SLOPE` times the coat roughness, the fuzz's `FOLD_FUZZ`, each at most 1. Fitted
 // to the eval of the reference changed to follow the spec (`openpbr_ref::spec`) over the harness
 // grid (`bsdf-fit` in tests/lighting_math).
-public static const float FOLD_COAT = 0.5006257;
-public static const float FOLD_COAT_SLOPE = 2.669866;
-public static const float FOLD_FUZZ = 0.5117249;
+public static const float FOLD_COAT = 0.48744425;
+public static const float FOLD_COAT_SLOPE = 2.6950462;
+public static const float FOLD_FUZZ = 0.53082126;
 
 // A metal's multiple scattering. Light that has met one microfacet and not left meets another,
 // and leaves after each later hit with chance q, so it keeps F_v F_l q / (1 - F_m (1 - q)) of
@@ -1155,8 +1157,7 @@ public struct Bsdf : IDifferentiable
     [TreatAsDifferentiable]
     float3 eon(float3 rho, float3 l)
     {
-        return openpbr_f_EON(rho, diffuse_roughness, v, l, false) * diffuse_comp
-            * openpbr_look_up_opaque_dielectric_energy_complement(eta_opaque, alpha_iso, l.z);
+        return openpbr_f_EON(rho, diffuse_roughness, v, l, false) * diffuse_comp;
     }
 
     [TreatAsDifferentiable]
@@ -1820,12 +1821,13 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     }
     float metal_multiple = darkened_metal * s.mms_ec;
 
-    // Diffuse under the specular layer. The complement at the view multiplies the diffuse lobes
-    // alone. Their average is read without them too: the infinite ratio times 0 is not 0.
+    // Diffuse under the specular layer, scaled by the layer's albedo complement at the view
+    // alone: OpenPBR's non-reciprocal albedo scaling.
     s.diffuse_roughness = p.diffuse_roughness;
     s.diffuse = p.base_color * opaque + thin_reflect_diffuse;
+    // An index-matched layer reflects nothing, where the tables read a little below 1.
     float diffuse_ec = 1.0;
-    if (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0))
+    if (eta_o != 1.0 && (any(s.diffuse != 0.0) || any(s.thin_diffuse != 0.0)))
         diffuse_ec = openpbr_look_up_opaque_dielectric_energy_complement(eta_o, s.alpha_iso, mu);
     // The table's complement is the plain dielectric's, but a film changes how much the specular
     // layer reflects, and OpenPBR's white furnace holds with a film: the film only moves energy
@@ -1871,8 +1873,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         // A share of the light, which the quadrature's error can carry past 0 or 1.
         complement = saturate(diffuse_ec - s.film * (filmed - plain) / float(points));
     }
-    s.diffuse_comp = complement
-        / openpbr_clamp_average_energy_complement_above_zero(openpbr_look_up_opaque_dielectric_average_energy_complement(eta_o, s.alpha_iso));
+    s.diffuse_comp = complement;
 
     // Directional albedo estimates without the coat and fuzz: `finish` adds them, folded or
     // not, and turns the estimates into lobe probabilities.
