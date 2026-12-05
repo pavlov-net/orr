@@ -75,16 +75,6 @@ float3x3 linear_part(SceneRoot* s, uint group, uint index)
     return float3x3(m[0].xyz, m[1].xyz, m[2].xyz);
 }
 
-// Emission per channel of section material `material`, with its back's where it has one.
-float3 sides_emission(SceneRoot* s, uint material)
-{
-    MaterialGpu* m = s.materials + material;
-    float3 e = material_light_emission(m);
-    if ((m.flags & MATERIAL_HAS_BACK) != 0)
-        e += material_light_emission(s.materials + m.back);
-    return e;
-}
-
 // Writes the fixed-point CDF of instance entry `entry`'s gathered list over its clusters'
 // areas, and returns their sum in m^2, mesh space. A cluster of no area takes a step of 0, and
 // the CDF is 0xffffffff from the last cluster with area on.
@@ -157,7 +147,7 @@ void instances(uint3 id: SV_DispatchThreadID)
             // A fading copy shows its nearer step in part.
             area = total * pow(abs(determinant(m * size)), 2.0 / 3.0) / size / size * step_presence(st, chain_near(st));
             if (!caster)
-                power = sides_emission(s, section_material(s, inst, model, k.section)) * area;
+                power = sides_light_emission(s, section_material(s, inst, model, k.section)) * area;
         }
     }
     e.set = set;
@@ -229,8 +219,8 @@ void reduce(uint t)
     }
 }
 
-// One thread per cluster of the layout's blocks: its triangle areas, transformed by its entry's
-// transform, times its emission from both sides of a surface with a back, summed per block.
+// One thread per cluster of the layout's blocks: its light (`cluster_light`) through its entry's
+// transform, summed per block with the areas of the clusters that emit.
 [shader("compute")]
 [numthreads(BLOCK_CLUSTERS, 1, 1)]
 void sum_blocks(uint3 group: SV_GroupID, uint t: SV_GroupIndex)
@@ -248,11 +238,11 @@ void sum_blocks(uint3 group: SV_GroupID, uint t: SV_GroupIndex)
     if (c < emitted_clusters(batch))
     {
         ProducerClusterGpu k = batch.clusters[c];
-        float3 l = k.material < p.material_count ? sides_emission(s, p.materials[k.material]) : 0.0;
+        float a = 0.0;
+        float3 l = k.material < p.material_count ? cluster_light(s, batch, k, p.materials[k.material], linear_part(s, p.group, p.group_index), a) : 0.0;
         if (any(l != 0.0))
         {
-            float a = cluster_area(batch, k, linear_part(s, p.group, p.group_index));
-            sum = float4(l * a, a);
+            sum = float4(l, a);
             count = 1;
         }
     }

@@ -6,6 +6,7 @@ module producer;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_scene.scene_may;
 __exported import orr_scene.tessellation;
 
 // `ProducerClusterGpu.topology` of a directly built cluster.
@@ -53,7 +54,7 @@ public struct ProducerBatch
     public float3* previous;     // each vertex's position last frame; null unless ProducerDesc::previous_positions
     public uint3* attrs;         // normal oct 2x16 snorm, then uv 2x f32 (uv set 1 too where `uv1` is null)
     public float2* uv1;          // uv set 1; null but on a subdivision copy that carries it
-    public uint2* colors;        // the vertex color stream, 4x f16; null where it reads 1: only a colored subdivision copy's generated vertices hold it
+    public uint2* colors;        // the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
     public uint* vertex_user;    // null unless ProducerDesc::vertex_user
     public uint* cluster_count;
     public uint* vertex_count;
@@ -191,6 +192,13 @@ public float4 producer_color(uint2 word)
     return float4(unpack_half2x16(word.x), unpack_half2x16(word.y));
 }
 
+// The vertex color stream of vertex `v`: 1 where the batch has none, or where no material reads
+// one (MAY2_VERTEX_COLORS).
+public float4 producer_vertex_color(ProducerBatch b, uint v)
+{
+    return may2(MAY2_VERTEX_COLORS) && b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
+}
+
 uint emit(ProducerBatch b, ProducerClusterGpu c)
 {
     uint index;
@@ -292,10 +300,20 @@ public void cluster_triangle(ProducerBatch b, ProducerClusterGpu k, uint i, out 
     p2 = b.positions[k.first_vertex + c.z];
 }
 
-// Area of cluster `k` of batch `b` with its positions taken through `linear`, and in `centroid`
-// its centroid by that area, relative to the entry's transform, where the area is above 0. Each
-// triangle's edges scale by a power of two to unit size first, so the cross product of neither a
-// tiny nor a huge triangle leaves the float range.
+// Area of the triangle `p0 p1 p2` taken through `linear`. Its edges scale by a power of two to
+// unit size first, so the cross product of neither a tiny nor a huge triangle leaves the float
+// range.
+public float triangle_area(float3x3 linear, float3 p0, float3 p1, float3 p2)
+{
+    float3 e1 = mul(linear, p1 - p0);
+    float3 e2 = mul(linear, p2 - p0);
+    float size = unit_factor(max(abs(e1), abs(e2)));
+    return 0.5 * unit_length(cross(e1 * size, e2 * size)) / size / size;
+}
+
+// Area of cluster `k` of batch `b` with its positions taken through `linear` (`triangle_area`),
+// and in `centroid` its centroid by that area, relative to the entry's transform, where the area
+// is above 0.
 public float cluster_area(ProducerBatch b, ProducerClusterGpu k, float3x3 linear, out float3 centroid)
 {
     float area = 0.0;
@@ -304,10 +322,7 @@ public float cluster_area(ProducerBatch b, ProducerClusterGpu k, float3x3 linear
     {
         float3 p0, p1, p2;
         cluster_triangle(b, k, i, p0, p1, p2);
-        float3 e1 = mul(linear, p1 - p0);
-        float3 e2 = mul(linear, p2 - p0);
-        float size = unit_factor(max(abs(e1), abs(e2)));
-        float a = 0.5 * unit_length(cross(e1 * size, e2 * size)) / size / size;
+        float a = triangle_area(linear, p0, p1, p2);
         area += a;
         sum += a * (p0 + p1 + p2);
     }

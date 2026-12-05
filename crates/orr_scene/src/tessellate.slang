@@ -379,6 +379,17 @@ Surface undisplaced(Patch pt, float3 w, bool previous)
     return o;
 }
 
+// The vertex color stream at patch weights `w`: the patch triangle's interpolated, or a
+// subdivision copy's limit color.
+float4 patch_color(Patch pt, float3 w)
+{
+    SubdCopyGpu* c = root.tess.subd;
+    if (c != nullptr)
+        return subd_limit_color(c.cage, pt.base.patch, patch_st(pt, w));
+    float4 colors[3] = { pt.current.corners.attributes[0].color, pt.current.corners.attributes[1].color, pt.current.corners.attributes[2].color };
+    return interpolate(colors, w);
+}
+
 // What places the entry: last frame's with `previous`, this frame's where its group hid it then.
 float3x3 entry_linear(bool previous)
 {
@@ -530,7 +541,7 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     if (d.uv1 != nullptr)
         d.uv1[v] = base.uv[1];
     if (d.colors != nullptr)
-        d.colors[v] = producer_color_word(subd_limit_color(root.tess.subd.cage, pt.base.patch, patch_st(pt, w)));
+        d.colors[v] = producer_color_word(patch_color(pt, w));
     if (d.previous != nullptr)
     {
         Surface before;

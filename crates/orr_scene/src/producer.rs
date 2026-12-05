@@ -94,7 +94,8 @@ pub enum Opacity {
     Particle,
     /// Traced as [`Self::Particle`], but drawn for primary visibility by media apply. Inside the
     /// scene's `near_range` each triangle adds its opacity as extinction over the froxels it
-    /// covers, with its base color as scattering albedo and its emission, so smoke there looks
+    /// covers, with its base color as scattering albedo, its subsurface scatter anisotropy as
+    /// the Henyey-Greenstein parameter of that scattering and its emission, so smoke there looks
     /// soft, at the froxels' resolution, and a hook's blended particles behind it are fogged by
     /// it. Past `near_range` each pixel takes the triangles on its ray as one layer at their mean
     /// distance, lit at that point; a hook's particles there draw over it.
@@ -214,6 +215,18 @@ pub struct ProducerDesc<'a> {
     pub previous_positions: bool,
     /// The batch has one u32 user word per vertex.
     pub vertex_user: bool,
+    /// The batch has a vertex color stream, four f16 channels per vertex that the kernel writes
+    /// beside `positions` (`producer_color_word`): a producer's per-vertex look, such as a
+    /// particle's tint and fade. Its materials read it where a slot names a channel
+    /// ([`TextureBinding::vertex`](orr_pack::material::TextureBinding::vertex)), in every path
+    /// that sees the entry: the raster, ray hits, smoke, and the light that light sampling weighs
+    /// each cluster by. Four channels hold one color and one scalar apart from it, so slots that
+    /// read the same channels change together: a material that tints by the color and fades its
+    /// opacity by the fourth channel fades its emission only where its emission reads that
+    /// channel too. A strand entry's segments take it between their vertices; a tessellated
+    /// entry's patch batch holds it, interpolated over the patches into the vertices diced from
+    /// them. Without it the stream reads 1.
+    pub vertex_colors: bool,
     /// A tessellated entry's batch keeps a `GeneratedClusterGpu` per generated cluster: the
     /// subpatch the tessellator diced into it, for the CPU to read back. No kernel reads it.
     pub generated_records: bool,
@@ -250,6 +263,7 @@ impl Default for ProducerDesc<'_> {
             origin: OriginPolicy::Default,
             previous_positions: false,
             vertex_user: false,
+            vertex_colors: false,
             generated_records: false,
             flags: InstanceFlags::RASTER | InstanceFlags::RAY,
             drawn: 0,
@@ -668,7 +682,7 @@ pub(crate) fn build(
         desc.max_vertices,
         sentinels,
         uv1,
-        subd.is_some_and(|s| s.shape.colored),
+        desc.vertex_colors,
         &mut take,
     );
     let generated_at = (tessellated && desc.generated_records)
@@ -680,7 +694,8 @@ pub(crate) fn build(
             desc.max_patch_vertices,
             0,
             uv1,
-            false,
+            // A subdivision copy's generated vertices take theirs from its cage.
+            desc.vertex_colors && subd.is_none(),
             &mut take,
         );
         (at, take(16))

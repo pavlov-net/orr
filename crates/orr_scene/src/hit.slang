@@ -188,6 +188,64 @@ public uint producer_material(ProducerGpu p, ProducerClusterGpu k)
     return uint(k.material) < p.material_count ? p.materials[k.material] : MATERIAL_NONE;
 }
 
+// What section material `material` emits per channel as a light (`material_light_emission`),
+// with its back's where it has one.
+public float3 sides_light_emission(SceneRoot* s, uint material)
+{
+    MaterialGpu* m = s.materials + material;
+    float3 e = material_light_emission(m);
+    if ((m.flags & MATERIAL_HAS_BACK) != 0)
+        e += material_light_emission(s.materials + m.back);
+    return e;
+}
+
+// `sides_light_emission` at a point whose vertex color stream is `c` (`streamed_light_emission`).
+float3 sides_light_emission(SceneRoot* s, uint material, float4 c)
+{
+    MaterialGpu* m = s.materials + material;
+    float3 e = streamed_light_emission(m, c);
+    if ((m.flags & MATERIAL_HAS_BACK) != 0)
+        e += streamed_light_emission(s.materials + m.back, c);
+    return e;
+}
+
+// Whether a side of section material `material` reads the vertex color stream.
+bool sides_stream(SceneRoot* s, uint material)
+{
+    MaterialGpu* m = s.materials + material;
+    uint flags = m.flags | ((m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].flags : 0u);
+    return may2(MAY2_VERTEX_COLORS) && (flags & MATERIAL_VERTEX) != 0;
+}
+
+// The light that cluster `k` of batch `b`, of section material `material`, emits as light
+// sampling weighs it (`sides_light_emission`): per triangle its area through `linear` times the
+// mean over its corners of that light at their vertex colors, summed. Its area through `linear`
+// in `area`.
+public float3 cluster_light(SceneRoot* s, ProducerBatch b, ProducerClusterGpu k, uint material, float3x3 linear, out float area)
+{
+    area = 0.0;
+    float3 unit = sides_light_emission(s, material);
+    if (!any(unit != 0.0))
+        return float3(0.0);
+    if (!sides_stream(s, material))
+    {
+        area = cluster_area(b, k, linear);
+        return unit * area;
+    }
+    float3 light = float3(0.0);
+    for (uint i = 0; i < k.tri_count; i++)
+    {
+        uint3 c = cluster_corners(k, i) + k.first_vertex;
+        float a = triangle_area(linear, b.positions[c.x], b.positions[c.y], b.positions[c.z]);
+        area += a;
+        float3 mean = float3(0.0);
+        for (uint j = 0; j < 3; j++)
+            mean += sides_light_emission(s, material, producer_vertex_color(b, c[j]));
+        light += a * mean / 3.0;
+    }
+    return light;
+}
+
 // The material of a strand entry's segments: its first.
 public uint strand_material(ProducerGpu p)
 {
@@ -207,7 +265,8 @@ public uint strand_segment(uint cluster_id, uint primitive)
 // The geometry of `i` at the entry-relative point `object` on segment `segment` of strand
 // batch `b` placed by `pl`: the swept sphere's normal there, the tangent along the strand,
 // the uv along the segment and its steps across a footprint `width` m wide (along the
-// segment only), the segment's and its vertices' words, and in `barycentrics.x` where along
+// segment only), the segment's and its vertices' words, the vertex color stream between its
+// vertices, and in `barycentrics.x` where along
 // the segment the point lies. The point moves onto the swept surface along that normal: a ray's
 // hit point rounds with the ray's length, the surface's point with the segment's coordinates,
 // whose componentwise largest magnitude `vmax` gives. With `previous` the point moves with the
@@ -250,7 +309,7 @@ public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     i.primitive = 0;
     i.cluster_user = b.segment_user[segment];
     i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[g.vertex], b.vertex_user[g.vertex + 1], 0) : uint3(0);
-    i.vertex_color = float4(1.0);
+    i.vertex_color = lerp(producer_vertex_color(b, g.vertex), producer_vertex_color(b, g.vertex + 1), u);
     return true;
 }
 
@@ -297,7 +356,7 @@ public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k,
         a.uv[0] = producer_uv(b.attrs[v]);
         a.uv[1] = producer_uv1(b, v, a.uv[0]);
         a.tangent = float4(1.0, 0.0, 0.0, 1.0);
-        a.color = b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
+        a.color = producer_vertex_color(b, v);
         t.corners.attributes[j] = a;
         t.vertex_user[j] = b.vertex_user != nullptr ? b.vertex_user[v] : 0;
     }
@@ -1597,10 +1656,10 @@ public float resolve_coverage<S : ISurfaces>(SceneRoot* s, ViewConstants* v, flo
 
 // What a triangle candidate of a particle producer entry shows rays along `d` that take
 // particles by their emission alone: its section material, its unit render-space front-face
-// normal, the emission there in nits of the side `d` meets, unexposed (the emission texture
-// where bound; a back of its own where `d` meets the back of a material with one), and its
-// opacity (`material_opacity`, the section material's on both sides), both at the hit's uv from
-// the entry's batch. False for any other candidate.
+// normal, the emission there in nits of the side `d` meets, unexposed (`surface_emission`; a
+// back of its own where `d` meets the back of a material with one), and its opacity
+// (`material_opacity`, the section material's on both sides), both at the hit's uv and vertex
+// color stream from the entry's batch. False for any other candidate.
 public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, out uint material, out float3 normal, out float3 emission, out float opacity)
 {
     material = MATERIAL_NONE;
@@ -1614,13 +1673,13 @@ public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id,
         return false;
     MaterialGpu* m = s.materials + material;
     MaterialGpu* shown = (m.flags & MATERIAL_HAS_BACK) != 0 && dot(normal, d) >= 0.0 ? s.materials + m.back : m;
-    emission = material_emission_at(shown, i.uv);
+    emission = surface_emission(i, shown);
     opacity = material_opacity(i);
     return true;
 }
 
-// The material, unit render-space front-face normal, `coordinate_scale` and textures' input of a
-// triangle candidate of producer entry `entry`, from its batch. False unless the entry holds
+// The material, unit render-space front-face normal, `coordinate_scale` and surface input of a
+// triangle candidate of producer entry `entry` (`particle_input`), from its batch. False unless the entry holds
 // particles or smoke.
 bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitive, float2 bary, out uint material, out float3 normal, out float scale, out SurfaceInput i)
 {
@@ -1646,42 +1705,59 @@ bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitiv
     float size = unit_factor(max(abs(e1), abs(e2)));
     normal = unit_direction(cross(e1 * size, e2 * size)) * linear_mirror(pl.linear);
     scale = coordinate_scale(pl, max(abs(t.position[0]), max(abs(t.position[1]), abs(t.position[2]))));
-    float2 uv = (1.0 - bary.x - bary.y) * t.attributes[0].uv[0] + bary.x * t.attributes[1].uv[0] + bary.y * t.attributes[2].uv[0];
-    i = particle_input(s, material, uv);
+    float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
+    float2 uv = w.x * t.attributes[0].uv[0] + w.y * t.attributes[1].uv[0] + w.z * t.attributes[2].uv[0];
+    float4 color = float4(1.0);
+    if (may2(MAY2_VERTEX_COLORS) && (s.materials[material].flags & MATERIAL_VERTEX) != 0)
+        color = w.x * t.attributes[0].color + w.y * t.attributes[1].color + w.z * t.attributes[2].color;
+    i = particle_input(s, material, uv, color);
     i.uv[0].inward = (t.attributes[0].uv[0] + t.attributes[1].uv[0] + t.attributes[2].uv[0]) / 3.0 - uv;
     i.uv[1].inward = i.uv[0].inward;
     return true;
 }
 
-// What a particle material's textures read at `uv`, with no filter footprint.
-public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv)
+// What a particle's material reads at `uv`, with no filter footprint, and vertex color stream
+// value `color`.
+public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv, float4 color)
 {
     SurfaceInput i = SurfaceInput();
     i.scene = s;
     i.material = material;
-    i.vertex_color = float4(1.0);
+    i.vertex_color = color;
     i.uv[0].uv = uv;
     i.uv[0].tap = float2(-1.0);
     i.uv[1] = i.uv[0];
     return i;
 }
 
-// A smoke particle's base color, emission in nits and opacity at input `i`.
-public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, out float opacity)
+// A smoke particle's base color, emission in nits, opacity and Henyey-Greenstein anisotropy at
+// input `i`, as the standard surface reads them: the anisotropy is the material's subsurface
+// scatter anisotropy, the phase function's of the medium under its surface.
+public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, out float opacity, out float anisotropy)
 {
     MaterialGpu* m = i.scene.materials + i.material;
-    albedo = m.base_weight * material_color(m, TEXTURE_BASE_COLOR, i.uv, m.base_color);
-    emission = material_emission_at(m, i.uv);
+    // The base weight's and the anisotropy's texels, through one texture read.
+    float scales[2] = { 1.0, 1.0 };
+    if ((m.flags & MATERIAL_MORE_TEXTURES) != 0)
+    {
+        [loop]
+        for (uint k = 0; k < 2; k++)
+            scales[k] = material_texture(m, k == 0 ? TEXTURE_BASE_WEIGHT : TEXTURE_SUBSURFACE_ANISOTROPY, i.uv, float4(1.0)).x;
+    }
+    albedo = m.base_weight * scales[0] * surface_vertex(i, m, TEXTURE_BASE_WEIGHT).x * surface_color(i, m, TEXTURE_BASE_COLOR, m.base_color);
+    emission = surface_emission(i, m);
     opacity = saturate(material_opacity(i));
+    anisotropy = m.subsurface_scatter_anisotropy * scales[1];
 }
 
 // The look of a triangle candidate of a smoke entry at its hit, with the triangle's unit
 // render-space normal and `coordinate_scale`; false for any other candidate.
-public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity, out float3 normal, out float scale)
+public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity, out float anisotropy, out float3 normal, out float scale)
 {
     albedo = float3(0.0);
     emission = float3(0.0);
     opacity = 0.0;
+    anisotropy = 0.0;
     normal = float3(0.0);
     scale = 0.0;
     uint entry;
@@ -1691,7 +1767,7 @@ public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, ui
     SurfaceInput i;
     if (!particle_candidate(s, entry, cluster_id, primitive, bary, material, normal, scale, i))
         return false;
-    smoke_look(i, albedo, emission, opacity);
+    smoke_look(i, albedo, emission, opacity, anisotropy);
     return true;
 }
 

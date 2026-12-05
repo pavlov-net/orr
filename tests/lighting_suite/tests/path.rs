@@ -19,6 +19,7 @@ use lighting_suite::welch::{assert_mean, assert_same_mean};
 use lighting_suite::{
     assert_clean, device, pipeline, read, readback, render, run, texture, upload,
 };
+use orr_color::rec709_to_rec2020;
 use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::types::LocalLights;
@@ -1568,6 +1569,19 @@ fn traced_first_vertices_draw_from_the_local_samplers() {
     assert_clean();
 }
 
+/// The mean of the image's bottom 16 rows: the floor in front of the particle scenes' eye.
+fn floor_mean(a: &Accumulated) -> [f64; 3] {
+    let [w, h] = EXTENT;
+    let rows = &a.mean[((h - 16) * w) as usize..];
+    let mut sum = [0.0f64; 3];
+    for p in rows {
+        for c in 0..3 {
+            sum[c] += f64::from(p[c]);
+        }
+    }
+    sum.map(|s| s / rows.len() as f64)
+}
+
 /// The floor in front of an emissive particle of opacity 0.5 is lit as in front of an opaque
 /// emitter of half its emission: light sampling takes the particle's emission at its opacity,
 /// and the rays leaving the floor meet it there, weighted against light sampling.
@@ -1587,7 +1601,6 @@ fn an_emissive_particle_lights_as_an_emitter_of_its_opacity() {
         size: 0.5,
     }];
     let paths = paths(ViewLighting::default());
-    let [w, h] = EXTENT;
     let floor = |emission: f32, opacity: f32, class: Opacity| {
         let mut bed = Bed::with(spec.clone());
         let look = ParticleLook {
@@ -1597,19 +1610,78 @@ fn an_emissive_particle_lights_as_an_emitter_of_its_opacity() {
             anisotropy: 0.0,
         };
         bed.set_particles(&quad, look, class);
-        let a = render_paths(&mut bed, &paths, 32, 1);
-        let rows = &a.mean[((h - 16) * w) as usize..];
-        let mut sum = [0.0f64; 3];
-        for p in rows {
-            for c in 0..3 {
-                sum[c] += f64::from(p[c]);
-            }
-        }
-        sum.map(|s| s / rows.len() as f64)
+        floor_mean(&render_paths(&mut bed, &paths, 32, 1))
     };
     let particle = floor(2000.0, 0.5, Opacity::Particle);
     let opaque = floor(1000.0, 1.0, Opacity::Opaque);
     assert_close("floor", particle, opaque, 0.03);
+    assert_clean();
+}
+
+/// A particle tinted and faded by its vertex color shows and lights as one whose material holds
+/// that tint and fade, as a particle and as smoke: the stock draw's pixels on it, and the floor in
+/// front of it as light sampling and BSDF rays each light it, which read its emission and opacity
+/// at their own points, agree within 3%.
+#[test]
+fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
+    let spec = Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    };
+    let quad = [Particle {
+        center: Vec3::new(0.0, 0.6, -1.0),
+        size: 0.5,
+    }];
+    let (tint, fade) = ([0.5, 0.75, 1.0], 0.4);
+    let look = ParticleLook {
+        albedo: [0.6; 3],
+        emission: [2000.0; 3],
+        opacity: 1.0,
+        anisotropy: 0.0,
+    };
+    // The stream multiplies in linear Rec.709, and the look's white is white in both.
+    let tinted = |k: f32| {
+        let c = rec709_to_rec2020(DVec3::from_array(tint.map(f64::from)) * f64::from(k));
+        c.as_vec3().to_array()
+    };
+    let held = ParticleLook {
+        albedo: tinted(0.6),
+        emission: tinted(2000.0),
+        opacity: fade,
+        anisotropy: 0.0,
+    };
+    let shown_at = pixel_of(&spec, quad[0].center);
+    let shown = paths(ViewLighting::default());
+    let nee = paths(debug(LightingDebugView::NeeOnly, 1));
+    let bsdf = paths(debug(LightingDebugView::BsdfOnly, 1));
+    let measure = |set: &dyn Fn(&mut Bed)| {
+        let mut bed = Bed::with(spec.clone());
+        set(&mut bed);
+        let on = render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3);
+        [
+            on,
+            floor_mean(&render_paths(&mut bed, &nee, 64, 1)),
+            floor_mean(&render_paths(&mut bed, &bsdf, 256, 1)),
+        ]
+    };
+    for class in [Opacity::Particle, Opacity::Smoke] {
+        let faded = measure(&|bed| {
+            bed.set_faded_particles(&quad, look, class, [tint[0], tint[1], tint[2], fade]);
+        });
+        let material = measure(&|bed| bed.set_particles(&quad, held, class));
+        for (what, (a, b)) in ["shown", "next-event", "BSDF"]
+            .into_iter()
+            .zip(faded.into_iter().zip(material))
+        {
+            assert!(b[0] > 1.0, "{class:?} {what}: {b:?}");
+            assert_close(&format!("{class:?} {what}"), a, b, 0.03);
+        }
+    }
     assert_clean();
 }
 

@@ -942,12 +942,6 @@ public MediumParams material_medium(MaterialGpu* m, float4 point)
     return p;
 }
 
-// Emitted radiance of `m` in nits over footprints `uv`: `material_emission` through the emission
-// and luminance textures.
-public float3 material_emission_at(MaterialGpu* m, UvFootprint uv[2])
-{
-    return material_scale(m, TEXTURE_EMISSION_LUMINANCE, uv) * material_color(m, TEXTURE_EMISSION, uv, material_emission(m));
-}
 
 // Linear Rec.2020 `factor` times color slot `slot`'s texel over footprints `uv`, in linear
 // Rec.2020. The product is taken in the texture's primaries, so a factor tints a texel as it
