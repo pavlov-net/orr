@@ -17,6 +17,7 @@
 import orr_color.luminance;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_shaders.random;
 import orr_lighting.caustics;
 import orr_lighting.world_cache;
 
@@ -32,8 +33,8 @@ struct Root
 ORR_ROOT(Root);
 
 // The quantum before any deposit: small, so a frame's first photons keep their precision, which
-// the cells' 64-bit sums allow.
-static const float FIRST_QUANTUM = 1e-10;
+// the cells' signed 64-bit sums allow.
+static const float FIRST_QUANTUM = 2e-10;
 
 static const uint RESOLVE_GROUP = 256;
 static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
@@ -122,7 +123,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         uint2 r = g.resolved[i];
         uint life = r.y & 0xFF;
         float delta = caustic_delta(r);
-        float3 irradiance = unpack_rgb9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
+        float3 irradiance = unpack_signed9e5(r.x) * (1.0 / CAUSTIC_STORE_SCALE);
         float limit = max(root.max_temporal_samples, CACHE_RESPONSIVE_SAMPLES);
         float flux = frame_flux(g);
         // A frame without deposits estimates no light: it blends in as 0. A cell is made only
@@ -147,8 +148,8 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         }
         else
         {
-            float before = luminance_rec2020(irradiance);
-            float now = luminance_rec2020(frame);
+            float before = luminance_rec2020(abs(irradiance));
+            float now = luminance_rec2020(abs(frame));
             float change = clamp((now - before) / max(before, 1e-30), -1.0, CAUSTIC_CHANGE_MAX);
             delta = lerp(delta, change, CAUSTIC_DELTA_RATE);
             history = min(history, limit);
@@ -171,7 +172,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         else
         {
             uint state = life | (min(uint(ceil(history)), 255u) << 8) | (pack_half(delta) << 16);
-            g.resolved[i] = uint2(pack_rgb9e5(irradiance * CAUSTIC_STORE_SCALE), state);
+            // Rounded at random, so a dim cell's mean keeps creeping toward its frames.
+            float u = unit_float(hash_combine(g.frame, i));
+            g.resolved[i] = uint2(pack_signed9e5(irradiance * CAUSTIC_STORE_SCALE, u), state);
             g.photons[i] = photons;
             g.history[i] = history;
             occupied = true;

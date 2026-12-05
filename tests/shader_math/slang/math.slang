@@ -59,6 +59,7 @@ export __extern_cpp uint orr_pack_rgb9e5(float* c) { return pack_rgb9e5(load3(c)
 export __extern_cpp uint orr_pack_rgb9e5_by(float* c, float u) { return pack_rgb9e5(load3(c), u); }
 export __extern_cpp void orr_unpack_rgb9e5(uint p, float* out) { store3(out, unpack_rgb9e5(p)); }
 export __extern_cpp uint orr_pack_signed9e5(float* v) { return pack_signed9e5(load3(v)); }
+export __extern_cpp uint orr_pack_signed9e5_by(float* v, float u) { return pack_signed9e5(load3(v), u); }
 export __extern_cpp void orr_unpack_signed9e5(uint p, float* out) { store3(out, unpack_signed9e5(p)); }
 export __extern_cpp uint orr_pack_rgbe(float* c) { return pack_rgbe(load3(c)); }
 export __extern_cpp void orr_unpack_rgbe(uint p, float* out) { store3(out, unpack_rgbe(p)); }

@@ -353,6 +353,45 @@ fn signed_shared_exponent_vectors_round_trip() {
     );
 }
 
+/// Signed vectors rounded at random to a shared exponent keep their mean in every component,
+/// those whose largest component lies past its last step and those below the smallest exponent
+/// too.
+#[test]
+fn signed_shared_exponents_rounded_at_random_keep_the_mean() {
+    // 255 steps of the largest exponent, and the largest draw below 1.
+    let most = [130560.0, -130560.0, 0.0];
+    let last = 1.0 - f32::EPSILON / 2.0;
+    assert_eq!(unpack_signed9e5(pack_signed9e5_by(most, last)), most);
+    let mut rng = Rng::new(12);
+    for i in 0..2000u32 {
+        let top = if i.is_multiple_of(4) {
+            255.0 / 128.0 + rng.f32() / 128.0
+        } else {
+            1.0 + rng.f32()
+        };
+        let m = 2f32.powi((i % 32) as i32 - 18) * top;
+        let v = [m, rng.range(-1.0, 1.0) * m, rng.range(-1.0, 1.0) * m]
+            .map(|c| if rng.f32() < 0.5 { -c } else { c });
+        let n = 512;
+        let mut sum = [0.0f64; 3];
+        for k in 0..n {
+            let d = unpack_signed9e5(pack_signed9e5_by(v, (k as f32 + 0.5) / n as f32));
+            for (s, d) in sum.iter_mut().zip(d) {
+                *s += f64::from(d);
+            }
+        }
+        // The coarsest step `v` can take, no finer than the smallest exponent's.
+        let step = (f64::from(m) / 127.0).max(2f64.powi(-22));
+        for (s, c) in sum.iter().zip(v) {
+            let mean = s / f64::from(n);
+            assert!(
+                (mean - f64::from(c)).abs() <= 1.01 * step / f64::from(n),
+                "{v:?} has mean {mean:e} for {c:e}"
+            );
+        }
+    }
+}
+
 #[test]
 fn rgbe_colors_round_trip_over_every_float_magnitude() {
     let mut rng = Rng::new(6);
