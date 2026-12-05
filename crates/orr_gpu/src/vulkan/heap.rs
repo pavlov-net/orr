@@ -358,7 +358,7 @@ mod tests {
     use bytemuck::Zeroable;
 
     use super::SlotAllocator;
-    use crate::{StorageImageIndex, TextureIndex};
+    use crate::{FIRST_FREE_IMAGE_SLOT, StorageImageIndex, TextureIndex};
 
     #[test]
     fn zeroed_image_indices_name_a_slot_the_heap_never_hands_out() {
@@ -367,7 +367,8 @@ mod tests {
         let mut a = SlotAllocator::images();
         let run = a.take_run(3, 16).unwrap();
         let rest: Vec<u32> = std::iter::from_fn(|| a.take(16)).collect();
-        assert_eq!((run, rest), (9, vec![12, 13, 14, 15]));
+        let first = FIRST_FREE_IMAGE_SLOT;
+        assert_eq!((run, rest), (first, (first + 3..16).collect()));
     }
 
     #[test]
