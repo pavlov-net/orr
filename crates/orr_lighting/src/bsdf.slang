@@ -1237,19 +1237,19 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
 // translucent base). With `c` = 1 this is `openpbr_thin_wall_fresnel`. A tint above the
 // spec's range of 1 would make the sum diverge, so it counts as 1. The sum is 0 / 0 for an
 // untinted face that reflects everything, which enters nothing.
-float3 window_reflectance(float f, float3 c)
+float3 window_reflectance(float3 f, float3 c)
 {
     c = saturate(c);
     float3 cf = c * f;
-    return f + sq(1.0 - f) * c * cf / max(1.0 - cf * cf, 1e-20);
+    return f + (1.0 - f) * (1.0 - f) * c * cf / max(1.0 - cf * cf, 1e-20);
 }
 
 // The transmittance of the window of `window_reflectance`.
-float3 window_transmittance(float f, float3 c)
+float3 window_transmittance(float3 f, float3 c)
 {
     c = saturate(c);
     float3 cf = c * f;
-    return sq(1.0 - f) * c / max(1.0 - cf * cf, 1e-20);
+    return (1.0 - f) * (1.0 - f) * c / max(1.0 - cf * cf, 1e-20);
 }
 
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
@@ -1323,6 +1323,9 @@ public struct StraightSurface
     public float coat_ior;
     public float share;             // (1 - metalness) x transmission weight
     public uint flags;              // BSDF_THIN_WALLED of the surface's
+    public float film;              // the thin film's weight times its presence, 0 without one
+    public float film_ior;
+    public float film_thickness;    // nm
 }
 
 public StraightSurface straight_surface(BsdfParams p, float3 n, float3 wi)
@@ -1338,6 +1341,11 @@ public StraightSurface straight_surface(BsdfParams p, float3 n, float3 wi)
     r.coat_weight = (p.flags & BSDF_COAT) != 0 ? p.coat_weight : 0.0;
     r.coat_ior = p.coat_ior;
     r.flags = p.flags & BSDF_THIN_WALLED;
+    r.film = 0.0;
+    if (may(MAY_FILM) && (p.flags & (BSDF_THIN_FILM | BSDF_COLLAPSED)) == BSDF_THIN_FILM)
+        r.film = p.thin_film_weight * openpbr_thin_film_presence_multiplier(p.thin_film_thickness);
+    r.film_ior = p.thin_film_ior;
+    r.film_thickness = p.thin_film_thickness;
     return r;
 }
 
@@ -1348,7 +1356,8 @@ public StraightSurface straight_surface(BsdfParams p, float3 n, float3 wi)
 // so Fresnel is the exterior side's from either side and light at any angle gets in. With
 // `window`, for light from every direction outside, `wi` is its direction on the ray's own side:
 // light reaches a point inside only within the critical angle, 0 beyond it, and what reflects
-// there makes up the rest.
+// there makes up the rest. A thin film changes the interface's reflectance, on both faces of a
+// thin wall, as it does the transmission lobe's.
 public float3 straight_transmission(StraightSurface s, float exterior_ior, bool window = false)
 {
     bool thin = (s.flags & BSDF_THIN_WALLED) != 0;
@@ -1358,7 +1367,17 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
     float eta = inside ? exterior_ior / ior : ior / exterior_ior;
     float f = openpbr_fresnel(eta, mu);
     float3 tint = view_tint(s.color, thin, mu, eta);
-    float3 t = s.share * (thin ? window_transmittance(f, tint) : (1.0 - f) * tint);
+    float3 t = thin ? window_transmittance(f, tint) : (1.0 - f) * tint;
+    // The crossed surface's material decides this, not the kernel's, so the lobe classes don't
+    // gate it.
+    if (may(MAY_FILM) && s.film > 0.0)
+    {
+        float above = inside ? ior : exterior_ior;
+        float below = inside ? exterior_ior : ior;
+        float3 filmed = film_reflectance(mu, above, s.film_ior, below, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
+        t = lerp(t, thin ? window_transmittance(filmed, tint) : (1.0 - filmed) * tint, s.film);
+    }
+    t *= s.share;
     if (s.coat_weight > 0.0)
     {
         float coat_eta = max(s.coat_ior, MIN_IOR) / exterior_ior;
@@ -1655,8 +1674,19 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 thin_reflect_diffuse = float3(0.0);
     if (thin)
     {
-        s.reflect_const = p.specular_color * trans * window_reflectance(openpbr_fresnel(eta_t, mu), passage);
-        s.thin_specular = trans * window_transmittance(openpbr_fresnel(eta_r, mu), passage);
+        float3 window_r = window_reflectance(openpbr_fresnel(eta_t, mu), passage);
+        float3 window_t = window_transmittance(openpbr_fresnel(eta_r, mu), passage);
+        // A film on the sheet changes both faces' reflectance. It neither absorbs nor scatters,
+        // so it reflects the same from either side (Stokes' relations), and the back face's is
+        // the front's. Each face is the base against the exterior, as `eta_r` is.
+        if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0)
+        {
+            float3 filmed = film_reflectance(mu, exterior_ior, s.film_ior, specular_ior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
+            window_r = lerp(window_r, window_reflectance(filmed, passage), s.film);
+            window_t = lerp(window_t, window_transmittance(filmed, passage), s.film);
+        }
+        s.reflect_const = p.specular_color * trans * window_r;
+        s.thin_specular = trans * window_t;
         float forward = (p.subsurface_anisotropy + 1.0) * 0.5;
         float3 albedo = sss * p.subsurface_color;
         s.thin_diffuse = albedo * forward;
