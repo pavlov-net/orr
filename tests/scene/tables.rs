@@ -313,6 +313,36 @@ fn transforms_land_in_one_scatter_from_one_or_four_threads() {
 }
 
 #[test]
+fn scene_compute_uploads_a_slice_contiguously() {
+    const N: usize = 37;
+    let d = device();
+    let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let values: Vec<[f32; 3]> = (0..N).map(|i| [i as f32, -(i as f32), 0.5]).collect();
+    let bytes = size_of_val(values.as_slice()) as u64;
+    let out = d
+        .gpu_malloc::<[f32; 3]>(MemoryKind::Readback, N as u64, "slice")
+        .unwrap();
+    let list = [s];
+    let mut f = scenes.begin_frame(&frame(&list)).unwrap();
+    f.update_scenes(&mut |c| {
+        // A value before it leaves the window off a 16-byte boundary.
+        c.put(&7u32).unwrap();
+        let src = c.put_slice(&values).unwrap();
+        assert_eq!(src.address().0 % 16, 0);
+        c.cmd
+            .barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+        c.cmd.copy(out.gpu().cast(), src.cast(), bytes);
+        c.cmd
+            .barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+    })
+    .unwrap();
+    wait(f.end(&[]).unwrap());
+    assert_eq!(out.as_slice().unwrap(), values.as_slice());
+    assert_clean();
+}
+
+#[test]
 fn previous_transforms_follow_writes() {
     let d = device();
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();

@@ -435,6 +435,12 @@ impl<'a> SceneCompute<'a, '_> {
         self.window.put(self.device, value)
     }
 
+    /// `values` in this frame's upload window, one after another from a 16-byte aligned
+    /// first; the GPU can read them until the frame completes.
+    pub fn put_slice<T: bytemuck::Pod>(&self, values: &[T]) -> Result<GpuPtr<T>> {
+        self.window.put_slice(self.device, values)
+    }
+
     /// `root` in this frame's upload window at an address a dispatch can take as its root.
     pub fn put_root<T: bytemuck::Pod>(&self, root: &T) -> Result<GpuPtr<T>> {
         self.window.put_root(self.device, root)
@@ -2382,8 +2388,7 @@ impl<'a> Frame<'a> {
                 p.expanded = true;
                 p.entries_stale = false;
                 let layout = p.entry_layout();
-                let (entries, out) = window.slice(device, layout.len() as u32)?;
-                out.copy_from_slice(&layout);
+                let entries = window.put_slice(device, &layout)?;
                 expansions.push(instance_page::PageExpandRoot {
                     scene: root,
                     // SAFETY: the records stay resident through this frame: their eviction is
@@ -2412,8 +2417,7 @@ impl<'a> Frame<'a> {
             }
             if !cpu.entry_jobs.is_empty() {
                 let jobs = std::mem::take(&mut cpu.entry_jobs);
-                let (src, out) = window.slice::<[u32; 4]>(device, jobs.len() as u32)?;
-                out.copy_from_slice(&jobs);
+                let src = window.put_slice(device, &jobs)?;
                 entry_jobs.push(emissive::Root {
                     scene: root,
                     jobs: src.cast(),
@@ -3634,9 +3638,7 @@ fn seen_views(
     if views.is_empty() {
         return Ok((GpuPtr::NULL, 0));
     }
-    let (at, out) = window.slice::<SeenView>(device, views.len() as u32)?;
-    out.copy_from_slice(&views);
-    Ok((at, views.len() as u32))
+    Ok((window.put_slice(device, &views)?, views.len() as u32))
 }
 
 impl Drop for Scenes {

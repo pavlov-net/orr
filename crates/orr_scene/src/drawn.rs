@@ -34,6 +34,12 @@ impl OpaquePass<'_, '_> {
         self.window.put(self.device, value)
     }
 
+    /// `values` in this frame's upload window, one after another from a 16-byte aligned
+    /// first; the GPU can read them until the frame completes.
+    pub fn put_slice<T: bytemuck::Pod>(&self, values: &[T]) -> Result<GpuPtr<T>> {
+        self.window.put_slice(self.device, values)
+    }
+
     /// `root` in this frame's upload window at an address a draw can take as its root.
     pub fn put_root<T: bytemuck::Pod>(&self, root: &T) -> Result<GpuPtr<T>> {
         self.window.put_root(self.device, root)

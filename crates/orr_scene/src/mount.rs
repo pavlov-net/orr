@@ -2688,8 +2688,7 @@ impl Apply<'_> {
         if values.is_empty() {
             return Ok(());
         }
-        let (src, slot) = self.window.slice::<T>(self.device, values.len() as u32)?;
-        slot.copy_from_slice(values);
+        let src = self.window.put_slice(self.device, values)?;
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         self.records
             .push(Record::values(seq, dst, src, values.len() as u32));
