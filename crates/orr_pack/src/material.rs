@@ -64,8 +64,9 @@ pub mod filter {
 
 /// OpenPBR 1.1.2 parameters of one material, as authored: colors linear Rec.2020, lengths
 /// in world space meters, thin-film thickness in nanometers, emission luminance in nits, angles
-/// in radians. The displacement fields are the exception: lengths in mesh space, which a
-/// placement's scale stretches.
+/// in radians. The displacement fields are the exception: lengths of the space before the
+/// transform a mesh section or cage section bakes ([`crate::mesh::MeshInfo::frames`]), which a
+/// placement's scale also stretches.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Material {
@@ -146,15 +147,6 @@ pub struct Material {
     /// into its vertices: rows of its normal matrix, up to a positive scale, as their difference
     /// from the identity so that zero is the identity.
     pub object_frame: [[f32; 3]; 3],
-    /// Where an importer baked a transform `L` into the vertices that the displacement's space
-    /// stands before, and `L` stretches unevenly: the columns of `M = L / c`, as their difference
-    /// from the identity so that zero is none, `c` being at least the most `L` stretches a vector,
-    /// which the displacement's heights already carry. A height `h` along the normal `n` then
-    /// moves a point by `M unit(M^T n) h`, and one along a tangent `t` by `t h / |M^-1 t|`: `L`
-    /// applied to the move in the space before it. Neither is longer than `h`, so
-    /// [`Self::displacement_reach`] holds. Both are the same for `M R` with `R` any turn, so an
-    /// importer may store `L`'s symmetric stretch in its place.
-    pub displacement_frame: [[f32; 3]; 3],
     /// Indexed by the `slot` constants.
     pub textures: [TextureBinding; slot::COUNT],
     /// Per slot, the affine map from mesh uv to the uv its texture is sampled at, stored
@@ -381,7 +373,6 @@ impl Default for Material {
             object_normals: 0,
             back: AssetId::NONE,
             object_frame: [[0.0; 3]; 3],
-            displacement_frame: [[0.0; 3]; 3],
             textures: [TextureBinding::zeroed(); slot::COUNT],
             uv_transforms: [[0.0; 6]; slot::COUNT],
         }

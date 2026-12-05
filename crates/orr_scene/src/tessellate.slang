@@ -436,6 +436,13 @@ float3 displaced(Patch pt, PatchItem item, uint material, float3 w, bool previou
     i.normal = base.normal;
     i.material = material;
     i.linear = placing;
+    SubdCopyGpu* copy = root.tess.subd;
+    if (copy != nullptr && copy.cage.frames != nullptr)
+    {
+        float* f = copy.cage.frames + 9 * pt.cluster.material;
+        i.frame = float3x3(f[0], f[3], f[6], f[1], f[4], f[7], f[2], f[5], f[8]);
+        i.framed = 1;
+    }
     float3 e1 = tri.corners.position[1] - tri.corners.position[0];
     float3 e2 = tri.corners.position[2] - tri.corners.position[0];
     uint set = material_uv_set(m, TEXTURE_DISPLACEMENT);

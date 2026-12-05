@@ -6,12 +6,10 @@
 //! mean displacement of the baked vertices there, along their summed moves of a height of 1 over
 //! the size of their summed normals in the spaces the heights are lengths of, so seams and
 //! borders with other sections move alike; where those spaces differ, by no more than the
-//! longest of the moves. A vertex's move is its unit normal, the move
-//! [`MeshData::moves`](super::MeshData::moves) holds for it, or its normal through its section's
-//! displacement frame (`Material::displacement_frame`). A height
-//! across the surface moves it along the direction its uvs give there, which the frame stretches.
-//! Normals become the area-weighted face normals at each position. The baked sections are then
-//! simplified to `target_error`.
+//! longest of the moves. A vertex's move is its unit normal, or its normal through its section's
+//! frame ([`orr_pack::mesh::Frame`]). A height across the surface moves it along the direction its
+//! uvs give there, which the frame stretches. Normals become the area-weighted face normals at
+//! each position. The baked sections are then simplified to `target_error`.
 
 use orr_math::{DMat3, DVec3, Vec3};
 use rustc_hash::FxHashMap;
@@ -25,6 +23,7 @@ pub(super) fn bake(
     w: &mut Welded,
     parts: &mut Parts,
     maps: &[SectionMaps],
+    frames: &[Option<DMat3>],
     d: StaticDisplacement,
 ) -> Vec<bool> {
     let _z = crate::profile::zone!("mesh.displace");
@@ -45,14 +44,15 @@ pub(super) fn bake(
             d.as_ref()
                 .map(|d| d.vertex_heights(&w.uvs[d.uv_set], w.section_triangles(s)))
         });
-        let frames = (along_u.is_some() || along_v.is_some())
+        let uv_frames = (along_u.is_some() || along_v.is_some())
             .then(|| uv_frames(w, &w.indices[r], disp.uv_set));
-        let framed = maps[s].frame;
+        let framed = frames[s];
         let inverse = framed.map(|m| m.inverse());
-        let transposed = framed.map(|m| m.transpose());
+        // The space the section's normals are held in.
+        let space = framed.map(|m| m.to_cols_array().map(f64::to_bits));
         for &v in &w.indices[r] {
             let height = heights[&v];
-            let frame = frames.as_ref().and_then(|f| f.get(&v)).copied();
+            let frame = uv_frames.as_ref().and_then(|f| f.get(&v)).copied();
             let [u, t] = [&along_u, &along_v].map(|h| h.as_ref().map_or_default(|h| h[&v]));
             let v = v as usize;
             let e = at.entry(w.positions[v].map(f32::to_bits)).or_default();
@@ -61,17 +61,9 @@ pub(super) fn bake(
             }
             e.height += f64::from(height);
             let unit = Vec3::from(w.normals[v]).normalize_or_zero().as_dvec3();
-            let [normal, moved] = match (framed.zip(transposed), &w.moves) {
-                (Some((m, mt)), _) => {
-                    let before = (mt * unit).normalize_or_zero();
-                    [before, m * before]
-                }
-                (None, Some(moves)) => moves[v].map(|c| Vec3::from(c).as_dvec3()),
-                (None, None) => [unit; 2],
-            };
-            // The space the normal is held in: a frame's, the moves', or the vertices' own.
-            let space = framed.map(|m| m.to_cols_array().map(f64::to_bits));
-            let space = (space, framed.is_none() && w.moves.is_some());
+            // A symmetric frame `V` holds the space before's normal turned to stand as this one's.
+            let normal = framed.map_or(unit, |m| (m * unit).normalize_or_zero());
+            let moved = framed.map_or(normal, |m| m * normal);
             e.mixed |= e.count > 0 && e.space != space;
             e.space = space;
             e.most = e.most.max(moved.length());
@@ -110,14 +102,14 @@ struct At {
     normal: DVec3,
     moved: DVec3,
     most: f64,
-    space: (Option<[u64; 9]>, bool),
+    space: Option<[u64; 9]>,
     mixed: bool,
     count: u32,
     across: DVec3,
 }
 
-/// A height `h` along unit tangent `t`, under the inverse of the section's frame `M` where it has
-/// one: `t h / |M^-1 t|`, the move the height makes in the space before the frame taken through
+/// A height `h` along unit tangent `t`, under the inverse of the section's frame `V` where it has
+/// one: `t h / |V^-1 t|`, the move the height makes in the space before the frame taken through
 /// it. Uvs that span no surface leave `t` 0, which moves nothing, as does a frame that collapses
 /// an axis.
 fn tangent_move(inverse: Option<DMat3>, t: DVec3, h: f32) -> DVec3 {
@@ -235,16 +227,6 @@ fn midpoint(w: &mut Welded, a: u32, b: u32) -> u32 {
     if let Some(c) = &mut w.colors {
         let (ca, cb) = (c[a], c[b]);
         c.push(std::array::from_fn(|i| mid(ca[i], cb[i])));
-    }
-    if let Some(c) = &mut w.moves {
-        // A move is linear in its normal, and the midpoint's normal is the ends' unit sum.
-        let [na, ma] = c[a].map(Vec3::from);
-        let [nb, mb] = c[b].map(Vec3::from);
-        let unit = (na + nb).length_recip();
-        c.push(match unit.is_finite() {
-            true => [(na + nb) * unit, (ma + mb) * unit].map(<[f32; 3]>::from),
-            false => c[a],
-        });
     }
     if let Some(t) = &mut w.tangents {
         // A placed mesh's tangents are not unit, and the longer one would pull the midpoint.

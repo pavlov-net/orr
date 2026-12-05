@@ -46,7 +46,6 @@ pub mod material_flags {
     pub const VERTEX: u32 = 1 << 24;
     pub const OBJECT_NORMAL: u32 = 1 << 25;
     pub const OBJECT_COAT_NORMAL: u32 = 1 << 26;
-    pub const DISPLACEMENT_FRAMED: u32 = 1 << 27;
     /// `MaterialGpu::back` is the material of the surface's back.
     pub const HAS_BACK: u32 = 1 << 28;
     /// Light leaves the surface as a caustic where its roughness falls below
@@ -197,10 +196,6 @@ impl MaterialGpu {
         set(m.specular_anisotropy > 0.0, f::ANISOTROPY);
         set(m.textures.iter().any(|b| b.vertex != 0), f::VERTEX);
         set(
-            m.displacement_frame != [[0.0; 3]; 3],
-            f::DISPLACEMENT_FRAMED,
-        );
-        set(
             m.object_normals & Material::OBJECT_NORMAL != 0,
             f::OBJECT_NORMAL,
         );
@@ -254,11 +249,6 @@ impl MaterialGpu {
             displacement_scale: m.displacement_scale,
             displacement_offset: m.displacement_offset,
             object_frame: m.object_frame.concat().try_into().expect("nine entries"),
-            displacement_frame: m
-                .displacement_frame
-                .concat()
-                .try_into()
-                .expect("nine entries"),
             displacement_tangent: [
                 m.displacement_tangent[0][0],
                 m.displacement_tangent[0][1],
@@ -277,6 +267,7 @@ impl MaterialGpu {
             transmission_dispersion_abbe_number: m.transmission_dispersion_abbe_number,
             back: 0,
             lobes: 0,
+            _pad: 0,
             data: 0,
             texture_streams: GpuPtr::NULL,
             tiles: textures.map(|t| t.tiles),

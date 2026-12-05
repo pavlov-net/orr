@@ -217,8 +217,7 @@ pub enum Variant {
     DoubleSided,
     /// For meshes that differ in what its primvar readers fetch: `primvars/<k>`.
     Primvars(u32),
-    /// For meshes whose cook bakes another transform, which its object-space maps and its
-    /// displacement follow: `object/<n>`.
+    /// With another object space for its maps: `object/<n>`.
     Object(u32),
     /// Without its displacement, which a mesh holds: `static`.
     Static,

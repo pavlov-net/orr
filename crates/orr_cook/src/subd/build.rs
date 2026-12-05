@@ -5,7 +5,7 @@ use std::ops::{Add, Div, Mul, Sub};
 
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;
-use orr_pack::mesh::Section;
+use orr_pack::mesh::{Frame, Section};
 use orr_pack::subd::{
     Face, PAGE_MAX, Page, PageHeader, PageInfo, Part, Patch, PatchKind, PatchParam, SubdHeader,
     SubdInfo,
@@ -301,7 +301,13 @@ pub(super) fn build(
     let mut order: Vec<u32> = (0..cage.face_counts.len() as u32).collect();
     order.sort_by_key(|&f| (section_of(f), f));
 
-    let reach: Vec<f32> = materials.iter().map(Material::displacement_reach).collect();
+    // Heights pass through the section's frame, which stretches them by at most its largest
+    // singular value.
+    let reach: Vec<f32> = materials
+        .iter()
+        .enumerate()
+        .map(|(s, m)| m.displacement_reach() * data.stretch(s)[1])
+        .collect();
     let mut pages = Vec::new();
     let mut infos: Vec<PageInfo> = Vec::new();
     let mut page = PageBuilder::default();
@@ -440,12 +446,25 @@ pub(super) fn build(
         pages: infos,
         cage_faces,
         cage_corners,
+        frames: frames(&data.frames, materials.len()),
     };
     Ok(Cooked {
         info,
         pages,
         warnings: uv1_warnings(cage, materials),
     })
+}
+
+/// [`SubdInfo::frames`] of `count` sections from `frames`: the identity where a section has none,
+/// or none at all.
+fn frames(frames: &[Option<Frame>], count: usize) -> Vec<Frame> {
+    if frames.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let identity = orr_math::Mat3::IDENTITY.to_cols_array_2d();
+    (0..count)
+        .map(|s| frames.get(s).copied().flatten().unwrap_or(identity))
+        .collect()
 }
 
 /// A warning per section that reads uv set 1 on drawn faces no [`super::CageUv`] of the set
@@ -907,6 +926,7 @@ mod tests {
             let data = CageData {
                 cage: cage.clone(),
                 skin: None,
+                frames: Vec::new(),
             };
             cook(&data, &materials, &settings).unwrap()
         };
@@ -989,6 +1009,7 @@ mod tests {
         let data = CageData {
             cage: cage.clone(),
             skin: None,
+            frames: Vec::new(),
         };
         let cooked = cook(&data, &materials, &settings).unwrap();
         let info = &cooked.info;
@@ -1070,6 +1091,7 @@ mod tests {
         let data = CageData {
             cage: test_cage(),
             skin: None,
+            frames: Vec::new(),
         };
         let cooked = cook(&data, &[Material::default(); 2], &SubdSettings::default()).unwrap();
         // Dyadic samples and step keep every u ± h exact in f32.

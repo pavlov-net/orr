@@ -29,12 +29,12 @@ use std::sync::Arc;
 
 use crate::par::prelude::*;
 use meshopt::VertexDataAdapter;
-use orr_math::{DMat3, DVec3, Vec2, Vec3};
+use orr_math::{DMat3, DVec3, Mat3, Vec2, Vec3};
 use orr_pack::instance::MAX_HIDDEN_SECTION;
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{
-    Cluster, ClusterSets, FLAT_NORMAL, LOCAL_LOW_MAX, Level, MAX_SECTIONS, MeshHeader, MeshInfo,
-    OMM_ALIGN, PAGE_MAX, PageHeader, PageInfo, Part, PartLevel, Section, SurfaceClass,
+    Cluster, ClusterSets, FLAT_NORMAL, Frame, LOCAL_LOW_MAX, Level, MAX_SECTIONS, MeshHeader,
+    MeshInfo, OMM_ALIGN, PAGE_MAX, PageHeader, PageInfo, Part, PartLevel, Section, SurfaceClass,
     cluster_resident_len, oct_encode, oct_encode_tangent,
 };
 use orr_pack::{Aabb, AssetId, EncodedBlob, GDeflate, Hash32, Span, Sphere};
@@ -191,11 +191,6 @@ pub(crate) struct MeshData {
     pub(crate) uvs: Vec<Vec<[f32; 2]>>,
     /// The vertex color stream.
     pub(crate) colors: Option<Vec<[f32; 4]>>,
-    /// Per vertex where a displacement is a length of a space the vertices have left: the unit
-    /// normal there, turned as the transform to the vertices' space turns it past its symmetric
-    /// stretch, then what a displacement of 1 moves the vertex by, which is that normal taken to
-    /// the vertices' space as a position is.
-    pub(crate) moves: Option<Vec<[[f32; 3]; 2]>>,
     pub(crate) indices: Vec<u32>,
     pub(crate) sections: Vec<SectionData>,
     pub(crate) skin: Option<Skin>,
@@ -212,6 +207,9 @@ fn sections_hash(geometry: Hash32, sections: &[SectionData]) -> Hash32 {
         h.update(&(s.indices.start as u64).to_le_bytes());
         h.update(&(s.indices.end as u64).to_le_bytes());
         h.update(&[s.flags, s.subsurface.into()]);
+        h.update(bytemuck::cast_slice(
+            s.frame.as_ref().map_or(&[][..], |f| f.as_slice()),
+        ));
         let f = s.maps.fingerprint();
         h.update(&(f.len() as u64).to_le_bytes());
         h.update(f.as_bytes());
@@ -340,6 +338,9 @@ pub(crate) struct SectionData {
     /// The material scatters below the surface (not thin-walled, no transmission).
     pub(crate) subsurface: bool,
     pub(crate) maps: MapSpec,
+    /// What the section's displacement passes through, where the importer baked into its
+    /// vertices a transform that is not a turn.
+    pub(crate) frame: Option<Frame>,
 }
 
 /// Whether material `m` binds a texture on uv set 1.
@@ -424,8 +425,59 @@ impl SectionData {
                 && m.thin_walled == 0
                 && m.transmission_weight == 0.0,
             maps,
+            frame: None,
         }
     }
+
+    /// The least and most a height of 1 moves a vertex: its frame's least and largest singular
+    /// values, or 1 without a frame.
+    pub(crate) fn stretch(&self) -> [f32; 2] {
+        self.frame.map_or([1.0; 2], |f| {
+            let (least, most) = crate::skin::singular_values(frame_matrix(&f));
+            [least as f32, most as f32]
+        })
+    }
+}
+
+/// What the displacement of a mesh whose points `linear` takes to its vertices passes through:
+/// `linear`'s symmetric stretch ([`crate::skin::left_stretch`]), none where `linear` is a turn or
+/// collapses more than one axis. Its entries lie on a grid of 2^-20 of the largest, so prims that
+/// only rounding parts share one.
+pub(crate) fn section_frame(linear: DMat3) -> Option<Frame> {
+    let stretch = crate::skin::left_stretch(linear);
+    let largest = stretch
+        .to_cols_array()
+        .into_iter()
+        .map(f64::abs)
+        .fold(0.0, f64::max);
+    if !stretch.is_finite() || largest == 0.0 {
+        return None;
+    }
+    let step = 2f64.powi(largest.log2().floor() as i32 - 20);
+    // Adding zero turns -0.0 into 0.0.
+    let on_grid = stretch
+        .to_cols_array()
+        .map(|x| (x / step).round() * step + 0.0);
+    let on_grid = DMat3::from_cols_array(&on_grid);
+    (on_grid != DMat3::IDENTITY).then(|| on_grid.as_mat3().to_cols_array_2d())
+}
+
+/// A [`Frame`] as a matrix.
+pub(crate) fn frame_matrix(f: &Frame) -> DMat3 {
+    DMat3::from_cols_array_2d(&f.map(|c| c.map(f64::from)))
+}
+
+/// [`MeshInfo::frames`] of `sections`: one per section, the identity where it has none, or none
+/// at all.
+pub(crate) fn section_frames(sections: &[SectionData]) -> Vec<Frame> {
+    if sections.iter().all(|s| s.frame.is_none()) {
+        return Vec::new();
+    }
+    let identity = Mat3::IDENTITY.to_cols_array_2d();
+    sections
+        .iter()
+        .map(|s| s.frame.unwrap_or(identity))
+        .collect()
 }
 
 /// The cooked textures a section's clusters depend on.
@@ -438,8 +490,6 @@ pub(crate) struct MapSpec {
     pub(crate) normal: NormalSpec,
     pub(crate) emission: Option<EmissionSpec>,
     pub(crate) uv1: bool,
-    /// `M` of the material's `displacement_frame`, where it has one.
-    pub(crate) displacement_frame: Option<DMat3>,
 }
 
 /// A cooked texture or tile set a material slot binds.
@@ -612,11 +662,8 @@ impl MapSpec {
             .emission
             .as_ref()
             .map(|e| (e.texture.key, e.read, e.uv_set));
-        let frame = self
-            .displacement_frame
-            .map(|f| f.to_cols_array().map(f64::to_bits));
         format!(
-            "{opacity} {displacement:?} {tangents:?} {normal} {emission:?} {} {frame:?}",
+            "{opacity} {displacement:?} {tangents:?} {normal} {emission:?} {}",
             self.uv1
         )
     }
@@ -632,8 +679,6 @@ pub(crate) struct SectionMaps {
     /// Mip 0 of the [`NormalSpec::Texture`] map, stored x and y.
     pub(crate) normal: Option<Map<[Raster; 2]>>,
     pub(crate) emission: Option<Emission>,
-    /// `M` of the material's `displacement_frame`, where it has one.
-    pub(crate) frame: Option<DMat3>,
 }
 
 impl SectionMaps {
@@ -692,21 +737,9 @@ pub(crate) fn cook(
     }
     let maps = maps.as_slice();
     let stretch_zone = crate::profile::zone!("mesh.stretch");
-    let stretch: Vec<[f32; 2]> = m
-        .sections
-        .iter()
-        .zip(maps)
-        .map(|(sec, sm)| {
-            let [lo, hi] = m.stretch(&m.indices[sec.indices]);
-            // A frame takes a normal move of 1 to between its least singular value and 1.
-            let least = sm
-                .frame
-                .map_or(lo, |f| lo.min(crate::skin::singular_values(f).0 as f32));
-            [least, hi]
-        })
-        .collect();
+    let stretch: Vec<[f32; 2]> = m.sections.iter().map(SectionData::stretch).collect();
     drop(stretch_zone);
-    let mut w = lod::Welded::new(&m, !tangent_check.derive, bakes);
+    let mut w = lod::Welded::new(&m, !tangent_check.derive);
     let min_exponent = m.min_exponent;
     let source_grid = Grid::new(&w.positions, s.position_step_log2, min_exponent);
     let mut parts = lod::Parts::new(&w, &m, &source_grid).map_err(fail)?;
@@ -735,7 +768,11 @@ pub(crate) fn cook(
     let mut baked = vec![false; sections.len()];
     let mut grid = match s.displace_static {
         Some(d) => {
-            baked = displace::bake(&mut w, &mut parts, maps, d);
+            let frames: Vec<Option<DMat3>> = sections
+                .iter()
+                .map(|s| s.frame.as_ref().map(frame_matrix))
+                .collect();
+            baked = displace::bake(&mut w, &mut parts, maps, &frames, d);
             if baked.iter().any(|&b| b) {
                 drop(source_grid);
                 let mut grid = Grid::new(&w.positions, s.position_step_log2, min_exponent);
@@ -865,6 +902,7 @@ pub(crate) fn cook(
             _pad: 0,
         })
         .collect();
+    built.info.frames = section_frames(&sections);
     let h = &mut built.info.header;
     for (i, sec) in built.info.sections.iter().enumerate() {
         let bit = 1u32 << i.min(MAX_HIDDEN_SECTION);
@@ -905,8 +943,7 @@ struct Ctx<'a> {
     omm_alpha: &'a [Option<Map<OmmRead<'a>>>],
     /// Sections whose displacement is in their geometry: no displacement bounds.
     baked: &'a [bool],
-    /// Per section, the least and most a height of 1 moves a vertex: by `MeshData::moves`, by the
-    /// section's displacement frame, or by 1 as a run time displacement does.
+    /// Per section, the least and most a height of 1 moves a vertex ([`SectionData::stretch`]).
     stretch: &'a [[f32; 2]],
     s: &'a MeshSettings,
     compress: Compress<'a>,
@@ -1248,6 +1285,7 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         cut_rows: Vec::new(),
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
+        frames: Vec::new(),
     };
     Ok(Built {
         info,
@@ -1341,7 +1379,6 @@ pub(crate) fn check(m: &MeshData, s: &MeshSettings) -> Result<(), String> {
         || m.uvs.iter().any(|u| u.len() != n)
         || m.tangents.as_ref().is_some_and(|t| t.len() != n)
         || m.colors.as_ref().is_some_and(|c| c.len() != n)
-        || m.moves.as_ref().is_some_and(|c| c.len() != n)
         || m.skin
             .as_ref()
             .is_some_and(|k| k.joints.len() != n || k.weights.len() != n)
@@ -1381,7 +1418,11 @@ pub(crate) fn check(m: &MeshData, s: &MeshSettings) -> Result<(), String> {
         || !m.uvs.iter().flatten().all(|p| finite(p))
         || !m.tangents.iter().flatten().all(|p| finite(p))
         || !m.colors.iter().flatten().all(|p| finite(p))
-        || !m.moves.iter().flatten().flatten().all(|p| finite(p))
+        || !m
+            .sections
+            .iter()
+            .flat_map(|s| s.frame.iter().flatten())
+            .all(|c| finite(c))
     {
         return Err("non-finite vertex attribute".into());
     }
@@ -2140,16 +2181,6 @@ fn write_page(clusters: &[&ClusterData], stride: usize) -> Vec<u8> {
 }
 
 impl MeshData {
-    /// The least and most a height of 1 moves one of `vertices`: by [`Self::moves`], or by 1 as a
-    /// run time displacement does.
-    pub(crate) fn stretch(&self, vertices: &[u32]) -> [f32; 2] {
-        let moved = self.moves.iter().flat_map(|moves| {
-            let at = |&v: &u32| Vec3::from(moves[v as usize][1]).length();
-            vertices.iter().map(at)
-        });
-        moved.fold([1.0f32; 2], |[lo, hi], l| [lo.min(l), hi.max(l)])
-    }
-
     /// Gives what a section reads of a uv set the mesh lacks the reading the shaders give it, a
     /// uv of zero. Returns a warning per such section.
     pub(crate) fn pad_uv_sets(&mut self) -> Vec<String> {
@@ -2225,9 +2256,6 @@ impl MeshData {
         if let Some(c) = &mut self.colors {
             copy(c, &copies);
         }
-        if let Some(c) = &mut self.moves {
-            copy(c, &copies);
-        }
         if let Some(k) = &mut self.skin {
             copy(&mut k.joints, &copies);
             copy(&mut k.weights, &copies);
@@ -2256,7 +2284,6 @@ impl MeshData {
                 .map_or_default(bytemuck::cast_slice),
         );
         part(self.colors.as_deref().map_or_default(bytemuck::cast_slice));
-        part(self.moves.as_deref().map_or_default(bytemuck::cast_slice));
         for u in &self.uvs {
             part(bytemuck::cast_slice(u));
         }

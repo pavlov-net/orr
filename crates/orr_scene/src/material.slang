@@ -42,9 +42,6 @@ public static const uint MATERIAL_VERTEX = 1 << 24;
 // The normal map, or the coat's, holds mesh space directions (`object_normal_decode`).
 public static const uint MATERIAL_OBJECT_NORMAL = 1 << 25;
 public static const uint MATERIAL_OBJECT_COAT_NORMAL = 1 << 26;
-// `MaterialGpu.displacement_frame` turns the displacement: the mesh stretches unevenly past the
-// space its lengths are in.
-public static const uint MATERIAL_DISPLACEMENT_FRAMED = 1 << 27;
 // `MaterialGpu.back` is the material of the surface's back.
 public static const uint MATERIAL_HAS_BACK = 1 << 28;
 // Light leaves the surface as a caustic where its roughness falls below CHAIN_ROUGHNESS.
@@ -224,10 +221,9 @@ public struct MaterialGpu
     public float geometry_opacity;
     public float alpha_cutoff;
     public uint flags;                      // MATERIAL_*
-    public float displacement_scale;        // m of mesh space
+    public float displacement_scale;        // m
     public float displacement_offset;
     public float object_frame[9];           // rows, from the identity: mesh space from an object space map's
-    public float displacement_frame[9];     // columns, from the identity: orr_pack Material::displacement_frame
     public float displacement_tangent[4];   // scale and offset along u, then along v, as above
     public TextureIndex textures[TEXTURE_SLOTS];
     public TextureSamplerGpu samplers[TEXTURE_SLOTS];
@@ -238,18 +234,12 @@ public struct MaterialGpu
     public float transmission_dispersion_abbe_number;
     public uint coat_tangent_set;           // what the coat's normal map and tangent follow, as `tangent_set`
     public uint lobes;                      // MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
+    public uint _pad;
     public uint64_t data;                   // consumer data for the linked surface; 0 = the scene's
     public TextureStreamGpu** texture_streams; // by heap index, null where it neither streams nor has a neural set; orr sets it
     public uint* tiles[TEXTURE_SLOTS];                  // per slot of TEXTURE_TILED, its table: `texture_tile`
     public float uv_transforms[TEXTURE_SLOTS * 6];      // per slot a-1 b c d e-1 f: u' = a u + b v + c, v' = d u + e v + f; 0 = identity
     public float outside[TEXTURE_SLOTS * 4];            // per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
-}
-
-// A 3 x 3 matrix whose rows are `f` in threes, plus the identity: the material's frames store
-// their difference from it.
-public float3x3 identity_plus(float f[9])
-{
-    return float3x3(1.0 + f[0], f[1], f[2], f[3], 1.0 + f[4], f[5], f[6], f[7], 1.0 + f[8]);
 }
 
 // Whether taps report the level they want to the texture feedback. A kernel whose taps drive

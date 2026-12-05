@@ -18,13 +18,14 @@ public struct DisplacementInput
     public float3 normal;        // unit: interpolated from the patch's corners, or a subdivision copy's limit normal
     public uint material;        // MaterialId
     public float3x3 linear;      // what places the entry, last frame with `previous`
+    public float3x3 frame;       // with `framed`: what the heights pass through, orr_pack's mesh::Frame (symmetric)
     public float3 tangent;       // unit: where u of the set the displacement texture reads grows, in the surface
     public float3 bitangent;     // unit: where that set's t grows, in the surface
     public UvFootprint uv[2];    // per uv set: uv and its change over one generated vertex step; hardware filtering
     public uint user;            // the patch's cluster word
     public uint user_tag;        // the entry's
     public uint previous;        // 1: last frame's surface, for motion
-    public uint _pad;
+    public uint framed;          // 1: the cook baked a transform into the points, `frame`
     public SceneRoot* scene;
     public uint64_t data;        // the material's consumer data, else the scene's
 }
@@ -38,9 +39,8 @@ public interface IDisplacement
 // The material's displacement texture along the normal: `displacement_scale` x texel +
 // `displacement_offset`, nothing for materials without DISPLACED. MATERIAL_DISPLACED_TANGENT adds
 // a height along the tangent and one along the bitangent, read the same way. Heights are lengths
-// of the entry's space. With MATERIAL_DISPLACEMENT_FRAMED they are lengths of the space before a
-// transform an importer baked into the mesh, which `displacement_frame` turns them through
-// (orr_pack's `Material::displacement_frame`).
+// of the entry's space, or with `framed` of the space before the transform the cook baked into
+// its points, which they pass through `frame` from.
 public struct TextureDisplacement : IDisplacement
 {
     public static float3 displace(DisplacementInput i)
@@ -58,14 +58,13 @@ public struct TextureDisplacement : IDisplacement
             u = m.displacement_tangent[0] * material_texture(m, TEXTURE_DISPLACEMENT_U, i.uv, float4(0.0)).x + m.displacement_tangent[1];
             v = m.displacement_tangent[2] * material_texture(m, TEXTURE_DISPLACEMENT_V, i.uv, float4(0.0)).x + m.displacement_tangent[3];
         }
-        if ((m.flags & MATERIAL_DISPLACEMENT_FRAMED) == 0)
+        if (i.framed == 0)
             return i.normal * height + i.tangent * u + i.bitangent * v;
-        // Rows of M's transpose: the frame holds M's columns less the identity.
-        float3x3 mt = identity_plus(m.displacement_frame);
-        float3 move = mul(unit_direction(mul(mt, i.normal), float3(0.0)), mt) * height;
+        // `V unit(V n) h`; `V` is symmetric, so its rows are its columns.
+        float3 move = mul(i.frame, unit_direction(mul(i.frame, i.normal), float3(0.0))) * height;
         if (across)
         {
-            float3x3 inverse = linear_inverse(transpose(mt));
+            float3x3 inverse = linear_inverse(i.frame);
             move += framed_tangent(inverse, i.tangent, u) + framed_tangent(inverse, i.bitangent, v);
         }
         return move;

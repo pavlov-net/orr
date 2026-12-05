@@ -3863,7 +3863,7 @@ impl<'f> SceneWriter<'f> {
             max_patch_clusters: cage.shape.clusters,
             max_patch_vertices: cage.shape.vertices,
             displacement: d.displacement,
-            displacement_reach: d.displacement_reach + cage.shape.deviation,
+            displacement_reach: d.displacement_reach * cage.shape.stretch + cage.shape.deviation,
             opacity: Opacity::Sections,
             materials,
             transform: d.transform,

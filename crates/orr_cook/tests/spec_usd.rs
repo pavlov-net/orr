@@ -17,7 +17,7 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, Manifest, NodeSelect, Source, StaticDisplacement, Subdivision,
     UsdSettings,
 };
-use orr_math::{Affine3, Mat4, Quat, Vec3};
+use orr_math::{Affine3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::clip::Clip;
 use orr_pack::instance::{
     InstancePageInfo, decode, motion_interval, motion_rows, motion_transform,
@@ -25,7 +25,7 @@ use orr_pack::instance::{
 use orr_pack::material::{Material, slot, wrap};
 use orr_pack::mesh::{MeshInfo, PageView};
 use orr_pack::model::ModelInfo;
-use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName, Variant};
+use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::texture::TextureInfo;
 use orr_pack::tiles::TextureTiles;
@@ -3296,23 +3296,28 @@ fn open_pbr_lengths_read_in_centimeters_on_any_stage() {
 }
 
 /// PS `displacement` under the `metrics.h` metric: a height is a length of the mesh's space, in
-/// stage units, which the stage's `metersPerUnit` takes to meters with the mesh's points. The copy
-/// of the material the mesh reads in scene space holds meters, and the range the cook measures and
-/// declares follows its scale and offset.
+/// stage units, which the stage's `metersPerUnit` takes to meters with the mesh's points. The
+/// material holds stage units, the mesh's section the stage's scale as its frame, and the range
+/// the cook measures and declares follows the material's scale and offset.
 #[test]
 fn displacement_reads_in_the_stage_metric() {
-    let material = |a: &Archive| {
-        let name = MaterialName::new(MaterialBase::Path("/M".into())).with(Variant::Object(0));
-        Material::from_bytes(&blob(a, &name.entry("u"), 0)).unwrap()
-    };
     let a = cook_centimeters(
         "stage-constant-displacement",
         &previewed("float inputs:displacement = 25", "", ""),
         &[],
     );
     let m = material(&a);
-    assert!(near(m.displacement_offset, 0.25), "{m:?}");
-    assert!(near(m.displacement_min, 0.25) && near(m.displacement_max, 0.25));
+    assert!(near(m.displacement_offset, 25.0), "{m:?}");
+    assert!(near(m.displacement_min, 25.0) && near(m.displacement_max, 25.0));
+    let mesh = MeshInfo::parse(&blob(&a, "u/mesh", 0)).unwrap();
+    let [frame] = mesh.frames[..] else {
+        panic!("{:?}", mesh.frames)
+    };
+    let centimeter = Mat3::from_diagonal(Vec3::splat(0.01));
+    assert!(
+        Mat3::from_cols_array_2d(&frame).abs_diff_eq(centimeter, 1e-7),
+        "{frame:?}"
+    );
 
     let gradient = png(4, 1, |x, _| {
         let v = [0, 85, 170, 255][x as usize];
@@ -3327,11 +3332,11 @@ fn displacement_reads_in_the_stage_metric() {
     );
     let m = material(&cook_centimeters("stage-displacement", &body, &gradient));
     // The range widens by under a code so that a height of 0 falls on one.
-    let code = |a: f32, b: f32| (a - b).abs() <= 0.4 / 65535.0;
-    assert!(code(m.displacement_scale, 0.4), "{m:?}");
-    assert!(code(m.displacement_offset, -0.1), "{m:?}");
+    let code = |a: f32, b: f32| (a - b).abs() <= 40.0 / 65535.0;
+    assert!(code(m.displacement_scale, 40.0), "{m:?}");
+    assert!(code(m.displacement_offset, -10.0), "{m:?}");
     assert!(
-        code(m.displacement_min, -0.1) && code(m.displacement_max, 0.3),
+        code(m.displacement_min, -10.0) && code(m.displacement_max, 30.0),
         "{m:?}"
     );
 
@@ -3360,8 +3365,8 @@ fn displacement_reads_in_the_stage_metric() {
         &body,
         &gradient,
     ));
-    assert!(near(m.displacement_scale, 0.2), "{m:?}");
-    assert!(near(m.displacement_offset, 0.1), "{m:?}");
+    assert!(near(m.displacement_scale, 20.0), "{m:?}");
+    assert!(near(m.displacement_offset, 10.0), "{m:?}");
 }
 
 /// PS `fallback`: "Fallback value used when texture can not be read", default (0, 0, 0, 1), with

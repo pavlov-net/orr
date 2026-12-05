@@ -52,8 +52,8 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
   light's transform applied.
 - **Displacement.** UsdPreviewSurface and MaterialX heights are lengths of the mesh prim's own
   space, in stage units, so they scale with every transform above the mesh. Where the cook bakes a
-  transform into a mesh's vertices, the mesh's material gets a copy carrying it
-  (`Material::displacement_frame`), as object space normal maps do.
+  transform into a mesh's vertices, the mesh's section, or a cage's, carries it as its frame
+  (`orr_pack::mesh::Frame`) and the material keeps the heights as stated.
 - **Axes.** Stage space turns into scene space (Y up, meters) through `upAxis` and
   `metersPerUnit`. A camera looks down its own −Z with +Y up, whatever `upAxis` says.
 - **uv origin.** USD's `st` has its origin at the bottom left and the cook's is at the top left, so

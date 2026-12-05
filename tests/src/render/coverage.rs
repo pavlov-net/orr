@@ -301,7 +301,6 @@ pub fn table() -> Vec<(String, Cover)> {
             _pad: Uncovered("padding"),
             back: Uncovered(NO_SCENE),
             object_frame: Uncovered(PLACEMENT),
-            displacement_frame: Uncovered(NO_SCENE),
             textures: By(&[
                 "geometry/alpha",
                 "glass/window_texture",

@@ -625,7 +625,8 @@ public float3 material_texel_normal(SurfaceInput i, MaterialGpu* m, uint slot, f
         float3x3 c = normal_matrix(i.object_to_render);
         float side = dot(mul(c, i.object_normal), i.normal) < 0.0 ? -1.0 : 1.0;
         float3 v = object_normal_decode(texel.xyz);
-        float3 baked = mul(identity_plus(m.object_frame), v);
+        float3x3 frame = float3x3(m.object_frame[0], m.object_frame[1], m.object_frame[2], m.object_frame[3], m.object_frame[4], m.object_frame[5], m.object_frame[6], m.object_frame[7], m.object_frame[8]);
+        float3 baked = v + mul(frame, v);
         return safe_normalize(mul(c, baked) * side, i.normal);
     }
     float3 v = material_normal_frame(m, slot, normal_decode(texel.xy));

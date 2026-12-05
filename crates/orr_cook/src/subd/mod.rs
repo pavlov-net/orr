@@ -18,7 +18,7 @@ mod osd;
 
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;
-use orr_pack::mesh::MAX_SECTIONS;
+use orr_pack::mesh::{Frame, MAX_SECTIONS};
 use orr_pack::subd::{Influence, SubdInfo};
 use serde::Deserialize;
 
@@ -165,11 +165,28 @@ impl Default for SubdSettings {
 pub(crate) struct CageData {
     pub(crate) cage: CageInput,
     pub(crate) skin: Option<Vec<Influence>>,
+    /// Per section, what its displacement passes through where the importer baked into its
+    /// points a transform that is not a turn; empty where no section has one.
+    pub(crate) frames: Vec<Option<Frame>>,
 }
 
 impl CageData {
     pub(crate) fn hash(&self) -> orr_pack::Hash32 {
-        orr_pack::Hash32::of(format!("{:?} {:?}", self.cage, self.skin).as_bytes())
+        let frames = self
+            .frames
+            .iter()
+            .map(|f| f.map(|f| f.map(|c| c.map(f32::to_bits))));
+        let frames: Vec<_> = frames.collect();
+        orr_pack::Hash32::of(format!("{:?} {:?} {frames:?}", self.cage, self.skin).as_bytes())
+    }
+
+    /// The least and most a height of 1 moves a point of section `s`
+    /// ([`SectionData::stretch`](crate::mesh::SectionData::stretch)).
+    pub(crate) fn stretch(&self, s: usize) -> [f32; 2] {
+        self.frames.get(s).copied().flatten().map_or([1.0; 2], |f| {
+            let (least, most) = crate::skin::singular_values(crate::mesh::frame_matrix(&f));
+            [least as f32, most as f32]
+        })
     }
 
     pub(crate) fn faces(&self) -> u64 {

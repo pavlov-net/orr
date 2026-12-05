@@ -86,8 +86,8 @@
 //! `displacement` node names a space for them. They are lengths of the mesh's own space, in the
 //! scene's length unit ([`Host::meters_per_unit`]), to which a stated unit converts, so they scale
 //! with the object, as Cycles, Karma, RenderMan and Blender read them; Hydra Storm reads a world
-//! length instead. An importer that bakes a transform into a mesh gives its material a copy that
-//! carries it ([`Material::displacement_frame`]).
+//! length instead. An importer that bakes a transform into a mesh gives the mesh's section its
+//! frame ([`orr_pack::mesh::Frame`]), which the heights pass through.
 //!
 //! A texture whose file can't be read, or which names none, reads what its node states for that
 //! everywhere: `UsdUVTexture` `fallback`, default (0, 0, 0, 1), taking the texture's place in

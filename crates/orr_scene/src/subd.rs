@@ -42,9 +42,10 @@ pub struct SubdDesc<'a> {
     /// The linked `IDisplacement` id the limit surface displaces through; 0 is the
     /// material's displacement texture.
     pub displacement: u8,
-    /// The most the displacement moves a point, in m of the copy's space. It must cover what the
-    /// copy's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
-    /// changes them.
+    /// The most the displacement moves a point, in m of the copy's space before the frames of the
+    /// cage's sections ([`orr_pack::mesh::Frame`]), which stretch it as they stretch the heights.
+    /// It must cover what the copy's materials displace as
+    /// [`MaterialWriter::update`](crate::MaterialWriter::update) changes them.
     pub displacement_reach: f32,
     pub origin: OriginPolicy,
     pub flags: InstanceFlags,
@@ -87,6 +88,8 @@ pub(crate) struct CageShape {
     pub(crate) uv1: bool,
     /// The farthest the limit surface lies from its base triangles at rest, m.
     pub(crate) deviation: f32,
+    /// At least the most a height of 1 moves a point through a section's frame.
+    pub(crate) stretch: f32,
 }
 
 /// A model's cage as its copies take it.
@@ -230,6 +233,8 @@ pub(crate) struct CageTables {
     parts: Vec<SubdPartGpu>,
     part_cvs: Vec<u32>,
     value_points: Vec<[f32; 4]>,
+    /// Per section, its frame's columns; empty where no section has one.
+    frames: Vec<[f32; 9]>,
     pub(crate) shape: CageShape,
 }
 
@@ -284,7 +289,19 @@ impl CageTables {
             parts: Vec::new(),
             part_cvs: Vec::new(),
             value_points: Vec::new(),
+            frames: info
+                .frames
+                .iter()
+                .map(|f| *f.as_flattened().as_array().expect("nine"))
+                .collect(),
             shape: CageShape {
+                // A frame is symmetric, so its largest row sum bounds its largest singular value.
+                stretch: info
+                    .frames
+                    .iter()
+                    .flatten()
+                    .map(|c| c.iter().map(|x| x.abs()).sum())
+                    .fold(1.0, f32::max),
                 cage_points: info.points.len() as u32,
                 sections: info.sections.len() as u32,
                 skinned,
@@ -442,7 +459,7 @@ impl CageTables {
         Ok(t)
     }
 
-    fn arrays(&self) -> [&[u8]; 15] {
+    fn arrays(&self) -> [&[u8]; 16] {
         use bytemuck::cast_slice as b;
         [
             b(&self.patches),
@@ -460,6 +477,7 @@ impl CageTables {
             b(&self.parts),
             b(&self.part_cvs),
             b(&self.value_points),
+            b(&self.frames),
         ]
     }
 
@@ -508,6 +526,10 @@ impl CageTables {
             parts: at(12).cast(),
             part_cvs: at(13).cast(),
             value_points: at(14).cast(),
+            frames: match self.frames.is_empty() {
+                true => GpuPtr::NULL,
+                false => at(15).cast(),
+            },
             point_count: self.shape.points,
             cage_point_count: self.shape.cage_points,
             vertex_count: self.shape.vertices,

@@ -25,7 +25,7 @@ use std::thread::Scope;
 use std::time::Instant;
 
 use ctt::Quality;
-use orr_math::{DMat3, DVec3, Mat3, Vec2, Vec3, Vec4};
+use orr_math::{DVec3, Mat3, Vec2, Vec3, Vec4};
 
 use orr_pack::layout::{self, LayoutInfo};
 use orr_pack::material::{Material, slot};
@@ -2457,7 +2457,10 @@ fn plan_scene(
             let cooked = &materials[mi].2;
             let back = src.materials[mi].back.map(|b| &materials[b].2);
             // Packing binds the textures that decide a section's class and emission.
-            *sec = section_data(sec.indices, cooked, back.map(|b| (b, &textures)), &textures);
+            *sec = SectionData {
+                frame: sec.frame,
+                ..section_data(sec.indices, cooked, back.map(|b| (b, &textures)), &textures)
+            };
             deps.extend(sec.maps.units().map(str::to_string));
             model_materials.push(if bakes_displacement(&model.settings, &sec.maps) {
                 *baked.entry(mi).or_insert_with(|| {
@@ -2674,7 +2677,6 @@ fn static_material_unit(name: String, m: &Material) -> NewUnit<'static> {
     m.displacement_offset = 0.0;
     m.displacement_min = 0.0;
     m.displacement_max = 0.0;
-    m.displacement_frame = [[0.0; 3]; 3];
     material_unit(name, &m)
 }
 
@@ -2783,10 +2785,6 @@ fn map_spec(m: &Material, textures: &HashMap<AssetId, MapTexture>) -> MapSpec {
         normal,
         emission,
         uv1: mesh::reads_uv1(m),
-        displacement_frame: (m.displacement_frame != [[0.0; 3]; 3]).then(|| {
-            DMat3::from_cols_array_2d(&m.displacement_frame.map(|c| c.map(f64::from)))
-                + DMat3::IDENTITY
-        }),
     }
 }
 
@@ -2841,7 +2839,6 @@ fn mesh_units(
     deps.dedup();
     let n = input.positions.len();
     let mesh = MeshData {
-        moves: None,
         colors: input
             .colors
             .as_ref()
@@ -3080,6 +3077,7 @@ fn subd_units(
         cage: CageData {
             cage: cage.clone(),
             skin: None,
+            frames: Vec::new(),
         },
         materials: materials.to_vec(),
         settings: settings.clone(),
@@ -3381,7 +3379,6 @@ fn section_maps(
             tangent_displacement,
             normal,
             emission,
-            frame: s.maps.displacement_frame,
         });
     }
     Ok(out)

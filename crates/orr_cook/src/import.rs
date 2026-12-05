@@ -255,21 +255,18 @@ impl Scene {
     }
 
     /// The farthest displacement can move a point of model `m`, in its space: the most any of
-    /// its mesh's and cage's materials declares, the mesh's times the most a height of 1 moves
-    /// one of its vertices ([`MeshData::stretch`](crate::mesh::MeshData::stretch)).
+    /// its mesh's and cage's sections declares, through the section's frame.
     fn lift(&self, m: &SceneModel) -> f64 {
-        let reach = |materials: &[usize]| {
-            let reach = materials
-                .iter()
-                .map(|&i| self.materials[i].material.displacement_reach());
-            reach.map(f64::from).fold(0.0, f64::max)
+        let reach = |i: usize, stretch: [f32; 2]| {
+            f64::from(self.materials[i].material.displacement_reach() * stretch[1])
         };
-        let stretch = match &m.mesh {
-            MeshSource::Data(d) => f64::from(d.stretch(&d.indices)[1]),
-            MeshSource::Lazy(_) => 1.0,
-        };
-        let cage = m.subd.as_ref().map_or(0.0, |c| reach(&c.materials));
-        (reach(&m.materials) * stretch).max(cage)
+        let sections = m.mesh.sections().iter().zip(&m.materials);
+        let mesh = sections.map(|(s, &i)| reach(i, s.stretch()));
+        let cage = m.subd.iter().flat_map(|c| {
+            let sections = c.materials.iter().enumerate();
+            sections.map(|(s, &i)| reach(i, c.cage.stretch(s)))
+        });
+        mesh.chain(cage).fold(0.0, f64::max)
     }
 }
 
