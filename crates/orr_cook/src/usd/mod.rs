@@ -3663,9 +3663,10 @@ fn on_grid(rows: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
 }
 
 /// Takes the heights of `m`, lengths of the space before `baked`, to lengths of the space after
-/// it: times `c`, the most `baked` stretches a vector, and with the frame `baked / c` where it
-/// stretches unevenly ([`Material::displacement_frame`]). Under a rotation and an even scale the
-/// heights move along the vertices' normal and tangents as they do along the prim's.
+/// it: times `c`, the most `baked` stretches a vector on a grid of 2^-20 of its size, and with the
+/// frame of `baked`'s symmetric stretch over `c` where it stretches unevenly
+/// ([`Material::displacement_frame`]). Under a rotation and an even scale the heights move along
+/// the vertices' normal and tangents as they do along the prim's.
 fn baked_displacement(m: &mut Material, baked: DMat3) {
     let (least, mut c) = skin::singular_values(baked);
     let framed = least < c * (1.0 - 1e-5);

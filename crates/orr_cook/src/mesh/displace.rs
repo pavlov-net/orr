@@ -68,6 +68,13 @@ pub(super) fn bake(
                 (None, Some(moves)) => moves[v].map(|c| Vec3::from(c).as_dvec3()),
                 (None, None) => [unit; 2],
             };
+            // A frame moves by at most 1; a held move is the most known of its own.
+            let most = if framed.is_none() && w.moves.is_some() {
+                moved.length()
+            } else {
+                1.0
+            };
+            e.most = e.most.max(most);
             e.normal += normal;
             e.moved += moved;
             e.count += 1;
@@ -76,10 +83,11 @@ pub(super) fn bake(
     for p in &mut w.positions {
         if let Some(e) = at.get(&p.map(f32::to_bits)) {
             // A move is linear in its normal, so the unit mean normal's is the sum's over its
-            // size.
+            // size. Normals of different spaces (sections of different frames or moves) can sum
+            // short, so no move goes further than the most a height of 1 moves one of them.
             let unit = e.normal.length_recip();
             let along = if unit.is_finite() {
-                e.moved * unit
+                (e.moved * unit).clamp_length_max(e.most)
             } else {
                 DVec3::ZERO
             };
@@ -92,12 +100,14 @@ pub(super) fn bake(
 }
 
 /// What the baked vertices at a position sum: displacement, normals in the spaces their heights
-/// are lengths of and what a height of 1 moves them by, and moves across the surface.
+/// are lengths of and what a height of 1 moves them by, the most that moves one of them, and
+/// moves across the surface.
 #[derive(Default)]
 struct At {
     height: f64,
     normal: DVec3,
     moved: DVec3,
+    most: f64,
     count: u32,
     across: DVec3,
 }

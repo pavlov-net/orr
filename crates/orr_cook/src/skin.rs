@@ -1139,7 +1139,8 @@ fn squared_singular_values(m: DMat3) -> [f64; 3] {
     let largest = q + 2.0 * p * phi.cos();
     // Rounding can take the least eigenvalue of a singular `m` below 0.
     let least = (q + 2.0 * p * (phi + std::f64::consts::TAU / 3.0).cos()).max(0.0);
-    let middle = (3.0 * q - largest - least).clamp(least, largest);
+    // Not `clamp`, which panics on the NaN a non-finite `m` gives.
+    let middle = (3.0 * q - largest - least).max(least).min(largest);
     [least, middle, largest]
 }
 
