@@ -319,12 +319,9 @@ void charge_write(uint p, bool mandatory)
     mandatory = mandatory || (root.flags & PTLAS_REBUILD) != 0;
     uint prev;
     InterlockedOr(t.partition_state[p], PS_TOUCHED | (mandatory ? PS_MANDATORY : 0), prev);
-    if ((prev & PS_MANDATORY) != 0 || ((prev & PS_TOUCHED) != 0 && !mandatory))
+    if ((prev & PS_TOUCHED) != 0)
         return;
     uint cost = partition_cost(p);
-    // One charged as optional before moves its cost from its bucket.
-    if ((prev & PS_TOUCHED) != 0)
-        InterlockedAdd(t.buckets[partition_bucket(p)], uint(-int(cost)));
     if (mandatory)
         InterlockedAdd(t.counters[COUNTER_MANDATORY], cost);
     else

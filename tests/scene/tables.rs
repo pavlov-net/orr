@@ -563,12 +563,13 @@ fn a_moved_gpu_group_finds_last_frames_transforms_relative_to_its_new_anchor() {
         },
         None,
     );
-    // Its buffers swap each frame; this one's current is next frame's previous.
+    // Its buffers swap each frame: a frame's previous is the next one's current.
     let first = run(&mut scenes, &mut |_| {}, None);
     let next = record(&first, g).previous;
     let held = [transform(0, 2.0), transform(1, 2.0), transform(2, 2.0)];
     run(&mut scenes, &mut |_| {}, Some((next, &held)));
-    let moved = record(&first, g).current;
+    // Read after the frame that writes `held`, the previous is the moved frame's current.
+    let moved = record(&first, g).previous;
     let now = [transform(0, 3.0), transform(1, 3.0), transform(2, 3.0)];
     let root = run(
         &mut scenes,
