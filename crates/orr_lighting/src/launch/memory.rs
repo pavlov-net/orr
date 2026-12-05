@@ -67,23 +67,22 @@ pub(crate) struct SourceMemory {
 }
 
 /// The list of a view's companion wavelengths (`CompanionList`): the list itself, an empty one
-/// a frame copies over it before its paths, the entries and the heroes' snapshots, none until a
-/// frame asks for them. Per frame slot, `asked` holds the snapshots the frame before the slot's
-/// last asked for, where `recorded` says its last frame copied them there.
+/// a frame copies over it before its paths, the entries and the heroes' snapshots, which grow to
+/// what frames ask for. Per frame slot, `asked` holds the snapshots the slot's last frame asked
+/// for, 0 before one does.
 struct Companions {
+    name: String,
     list: Allocation<CompanionList>,
     empty: Allocation<CompanionList>,
     entries: Allocation<[u32; 2]>,
     capacity: u32,
     slots: u32,
-    _snapshots: Option<Allocation<[u32; 4]>>,
+    _snapshots: Allocation<[u32; 4]>,
     snapshot_capacity: u32,
-    /// Heroes a frame has at most: one a path.
-    heroes: u32,
+    /// Snapshots a frame can use at most: one a path, and no more than the list can hold heroes
+    /// (each lists one entry at least). Lowered to what it holds where growing fails.
+    most: u32,
     asked: Allocation<u32>,
-    recorded: [bool; FRAME_SLOTS],
-    /// Whether a frame has emptied the list, which then holds what that frame asked for.
-    emptied: bool,
 }
 
 impl SourceMemory {
@@ -159,42 +158,49 @@ impl SourceMemory {
 
     /// Empties its companions' list for the paths of a frame in frame slot `slot`, where it
     /// keeps one, ordered before launches that read or append to it: the extents of the launches
-    /// over them and how many there are. Fails without device memory for the snapshots the
-    /// frames before asked for.
-    fn clear_companions(
+    /// over them and how many there are. The snapshots first grow to what the slot's last frame
+    /// asked for (`read_back_companions`).
+    pub(crate) fn clear_companions(
         &mut self,
         device: &Device,
         list: &mut CommandList<'_>,
         slot: usize,
-    ) -> Result<Option<(GpuPtr<RayList>, u32)>, Error> {
-        let Some(c) = self.companions.as_mut() else {
-            return Ok(None);
-        };
-        c.grow(device, slot)?;
-        list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
-        // The list holds what the frame before asked for until it is emptied.
-        if c.emptied {
-            let count = std::mem::offset_of!(CompanionList, snapshot_count) as u64;
-            list.copy(
-                c.asked.gpu().offset(slot as u64).cast(),
-                c.list.gpu().cast::<u8>().offset(count).cast(),
-                size_of::<u32>() as u64,
-            );
-            list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
-        }
-        c.recorded[slot] = c.emptied;
+    ) -> Option<(GpuPtr<RayList>, u32)> {
+        let c = self.companions.as_mut()?;
+        c.grow(device, slot);
+        // After the frame before read back what it asked for.
+        list.barrier(
+            Stages::RAY | Stages::TRANSFER,
+            Stages::TRANSFER,
+            Hazards::empty(),
+        );
         list.copy(
             c.list.gpu().cast(),
             c.empty.gpu().cast(),
             size_of::<CompanionList>() as u64,
         );
-        c.emptied = true;
         list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
         let extents = std::mem::offset_of!(CompanionList, extents) as u64;
-        Ok(Some((
+        Some((
             c.list.gpu().cast::<u8>().offset(extents).cast(),
             c.capacity.div_ceil(self.slots),
-        )))
+        ))
+    }
+
+    /// Reads back the snapshots the companions' heroes asked for in a frame in frame slot `slot`,
+    /// after its companions' launches, for the slot's next frame to grow them to.
+    pub(crate) fn read_back_companions(&self, list: &mut CommandList<'_>, slot: usize) {
+        let Some(c) = self.companions.as_ref() else {
+            return;
+        };
+        list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
+        let count = std::mem::offset_of!(CompanionList, snapshot_count) as u64;
+        list.copy(
+            c.asked.gpu().offset(slot as u64).cast(),
+            c.list.gpu().cast::<u8>().offset(count).cast(),
+            size_of::<u32>() as u64,
+        );
+        list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     }
 
     /// Its launch header, which places its slots.
@@ -240,8 +246,9 @@ impl SourceMemory {
 
 impl Companions {
     /// The list of the companions of `items` paths that may split into four wavelengths, three
-    /// entries a path, in launches of `slots`, at most COMPANION_LAUNCHES, with no snapshots yet.
-    /// A path that splits where the list or the snapshots are full goes on alone.
+    /// entries a path, in launches of `slots`, at most COMPANION_LAUNCHES, with snapshots for a
+    /// sixty-fourth of them until frames ask for more. A path that splits where the list or the
+    /// snapshots are full goes on alone.
     fn new(device: &Device, items: u32, slots: u32, name: &str) -> Result<Self, Error> {
         let capacity = companion_capacity(items, slots);
         let entries = device.gpu_malloc::<[u32; 2]>(
@@ -254,59 +261,95 @@ impl Companions {
             1,
             &format!("{name} companion list"),
         )?;
-        let asked = device.gpu_malloc::<u32>(
+        let mut asked = device.gpu_malloc::<u32>(
             MemoryKind::Readback,
             FRAME_SLOTS as u64,
             &format!("{name} companion snapshots asked"),
         )?;
-        let empty = empty_list(device, capacity, slots, entries.gpu(), None, 0)?;
+        asked.as_mut_slice().expect("mapped").fill(0);
+        // Some to start with, so a view's first frames split before what they ask for lands.
+        let most = items.min(capacity);
+        let start = (items / 64).max(1).next_power_of_two().min(most);
+        let snapshots = snapshot_pool(device, start, name)?;
+        let empty = empty_list(
+            device,
+            capacity,
+            slots,
+            entries.gpu(),
+            &snapshots,
+            start,
+            name,
+        )?;
         Ok(Self {
+            name: name.to_owned(),
             list,
             empty,
             entries,
             capacity,
             slots,
-            _snapshots: None,
-            snapshot_capacity: 0,
-            heroes: items,
+            _snapshots: snapshots,
+            snapshot_capacity: start,
+            most,
             asked,
-            recorded: [false; FRAME_SLOTS],
-            emptied: false,
         })
     }
 
-    /// Grows the snapshots to what the frame before `slot`'s last asked for, rounded up to a
-    /// power of two, before a frame in `slot` records anything that reads them. The frames in
-    /// flight hold the snapshots and the empty list they replace until they complete.
-    fn grow(&mut self, device: &Device, slot: usize) -> Result<(), Error> {
-        // The slot's last frame has completed, so its copy of what was asked has landed.
-        if !self.recorded[slot] {
-            return Ok(());
-        }
-        let asked = self.asked.as_slice().expect("mapped")[slot];
+    /// Grows the snapshots to what `slot`'s last frame asked for, rounded up to a power of two,
+    /// before a frame in `slot` records anything that reads them: that frame has completed. The
+    /// frames in flight hold the snapshots and the empty list they replace until they complete.
+    fn grow(&mut self, device: &Device, slot: usize) {
+        // Heroes count where the list is full too, so it may ask for more than it can use.
+        let asked = self.asked.as_slice().expect("mapped")[slot].min(self.most);
         if asked <= self.snapshot_capacity {
-            return Ok(());
+            return;
         }
-        let capacity = asked
+        let mut want = asked
             .checked_next_power_of_two()
-            .map_or(self.heroes, |n| n.min(self.heroes));
-        let snapshots = device.gpu_malloc::<[u32; 4]>(
-            MemoryKind::DeviceLocal,
-            u64::from(SNAPSHOT_WORDS) * u64::from(capacity),
-            "companion snapshots",
-        )?;
+            .map_or(self.most, |n| n.min(self.most));
+        // Where the memory fails it tries what was asked, then halves, and never asks for as many
+        // again; paths past what it holds go on alone.
+        while want > self.snapshot_capacity {
+            match self.resize(device, want) {
+                Ok(()) => return,
+                Err(e) => {
+                    log::warn!("{}: no room for {want} companion snapshots: {e}", self.name);
+                    self.most = want - 1;
+                    want = if want > asked { asked } else { want / 2 };
+                }
+            }
+        }
+    }
+
+    /// Replaces the snapshots with `capacity` of them, and the empty list with one that holds
+    /// them.
+    fn resize(&mut self, device: &Device, capacity: u32) -> Result<(), Error> {
+        let snapshots = snapshot_pool(device, capacity, &self.name)?;
         self.empty = empty_list(
             device,
             self.capacity,
             self.slots,
             self.entries.gpu(),
-            Some(&snapshots),
+            &snapshots,
             capacity,
+            &self.name,
         )?;
-        self._snapshots = Some(snapshots);
+        self._snapshots = snapshots;
         self.snapshot_capacity = capacity;
         Ok(())
     }
+}
+
+/// Device memory for `capacity` heroes' snapshots.
+fn snapshot_pool(
+    device: &Device,
+    capacity: u32,
+    name: &str,
+) -> Result<Allocation<[u32; 4]>, Error> {
+    Ok(device.gpu_malloc::<[u32; 4]>(
+        MemoryKind::DeviceLocal,
+        u64::from(SNAPSHOT_WORDS) * u64::from(capacity),
+        &format!("{name} companion snapshots"),
+    )?)
 }
 
 /// The empty companion list a frame starts from: `capacity` entries at `entries`, in launches of
@@ -316,11 +359,15 @@ fn empty_list(
     capacity: u32,
     slots: u32,
     entries: GpuPtr<[u32; 2]>,
-    snapshots: Option<&Allocation<[u32; 4]>>,
+    snapshots: &Allocation<[u32; 4]>,
     snapshot_capacity: u32,
+    name: &str,
 ) -> Result<Allocation<CompanionList>, Error> {
-    let mut empty =
-        device.gpu_malloc::<CompanionList>(MemoryKind::Upload, 1, "empty companion list")?;
+    let mut empty = device.gpu_malloc::<CompanionList>(
+        MemoryKind::Upload,
+        1,
+        &format!("{name} empty companion list"),
+    )?;
     let none = RayList {
         groups_x: 0,
         groups_y: 1,
@@ -334,7 +381,7 @@ fn empty_list(
         snapshot_count: 0,
         extents: [none; COMPANION_LAUNCHES as usize],
         entries,
-        snapshots: snapshots.map_or(GpuPtr::NULL, Allocation::gpu),
+        snapshots: snapshots.gpu(),
         snapshot_capacity,
         _pad: 0,
     };
@@ -385,7 +432,7 @@ impl LaunchMemory {
         device: &Device,
         pixels: u32,
         parts: SlotParts,
-    ) -> Result<&SourceMemory, Error> {
+    ) -> Result<&mut SourceMemory, Error> {
         fitted(
             &mut self.view,
             device,
@@ -412,19 +459,14 @@ impl LaunchMemory {
             parts,
             "launched update",
         )
+        .map(|m| &*m)
     }
 
-    /// Empties the view's companion list for the paths of a frame in frame slot `slot`, where its
-    /// slots keep one (`SourceMemory::clear_companions`).
-    pub(crate) fn clear_companions(
-        &mut self,
-        device: &Device,
-        list: &mut CommandList<'_>,
-        slot: usize,
-    ) -> Result<Option<(GpuPtr<RayList>, u32)>, Error> {
-        match self.view.as_mut() {
-            Some(view) => view.clear_companions(device, list, slot),
-            None => Ok(None),
+    /// Reads back what the view's companions asked for in a frame in frame slot `slot`
+    /// (`SourceMemory::read_back_companions`).
+    pub(crate) fn read_back_companions(&self, list: &mut CommandList<'_>, slot: usize) {
+        if let Some(view) = self.view.as_ref() {
+            view.read_back_companions(list, slot);
         }
     }
 
@@ -443,7 +485,7 @@ fn fitted<'a>(
     layout: SlotLayout,
     parts: SlotParts,
     name: &str,
-) -> Result<&'a SourceMemory, Error> {
+) -> Result<&'a mut SourceMemory, Error> {
     if !memory
         .as_ref()
         .is_some_and(|m| m.fits(items, layout, parts))
@@ -457,5 +499,5 @@ fn fitted<'a>(
         );
         *memory = Some(made);
     }
-    Ok(memory.as_ref().expect("made above"))
+    Ok(memory.as_mut().expect("made above"))
 }

@@ -421,6 +421,18 @@ public struct PathSpectral
         return on && any(density.yzw > 0.0);
     }
 
+    // Goes on as one wavelength drawn at `sample`, of `value`, at `density`, as a path that has
+    // split goes on.
+    [mutating]
+    public void alone(float sample, float3 value, float density)
+    {
+        this.sample = sample;
+        this.value = float3x4(float4(value.x, 0.0, 0.0, 0.0), float4(value.y, 0.0, 0.0, 0.0), float4(value.z, 0.0, 0.0, 0.0));
+        this.density = float4(density, 0.0, 0.0, 0.0);
+        splits = false;
+        update();
+    }
+
     // The transfer of the values and densities.
     [mutating]
     public void update()

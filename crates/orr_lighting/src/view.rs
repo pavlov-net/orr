@@ -2518,13 +2518,13 @@ impl LightingKernels {
             companions: parts.spectral && disperses(features, lighting) && !reference,
             ..parts
         };
-        view.launched.view(&view.device, pixels, view_parts)?;
+        let memory = view.launched.view(&view.device, pixels, view_parts)?;
         let extents = if view_parts.companions {
-            view.launched.clear_companions(&view.device, list, slot)?
+            memory.clear_companions(&view.device, list, slot)
         } else {
             None
         };
-        let memory = view.launched.view(&view.device, pixels, view_parts)?;
+        let memory = &*memory;
         let companions = extents.map(|extents| (extents, memory.header(), memory.slots()));
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
         if update > 0 && lighting.stage_passes {
@@ -2581,6 +2581,7 @@ impl LightingKernels {
                 )?;
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
+            view.launched.read_back_companions(list, slot);
         }
         list.end_pass();
         if pass.dof_background.is_some() {

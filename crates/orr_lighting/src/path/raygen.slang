@@ -183,45 +183,25 @@ void start_companion(PathRoot r, uint slot, uint4* at, uint start)
     float3 wi = oct_decode_snorm16(companion.x);
     float3 point = asfloat(surface.xyz);
     float3 origin = asfloat(w0.xyz);
+    // Near grazing its own line runs far from the hero's offset, so it keeps the hero's origin.
     if (surface.w != 0)
     {
         float3 n = asfloat(shot[SNAPSHOT_NORMAL].xyz);
-        origin = point + wi * (dot(origin - point, n) / dot(wi, n));
+        float3 off = origin - point;
+        if (abs(dot(off, n)) <= 8.0 * abs(dot(wi, n)) * length(off))
+            origin = own_line_origin(point, n, origin, wi);
     }
     if (may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
         w2.z = pack_signed9e5(origin - point);
     store_coherent(at, uint4(asuint(origin), w0.w));
     store_coherent(at + 1, uint4(companion.x, w1.yzw));
     store_coherent(at + 2, w2);
-    [loop]
-    for (uint i = 3; i < PATH_HOT_WORDS; i++)
-        store_coherent(at + i, shot[SNAPSHOT_HOT + i]);
-    if (r.launch.chain != nullptr)
-        store_coherent(path_chain(r, slot), shot[SNAPSHOT_CHAIN]);
-    if (r.launch.cold != nullptr)
-    {
-        uint4* cold = path_cold(r, slot);
-        [loop]
-        for (uint i = 0; i < PATH_COLD_WORDS; i++)
-            store_coherent(cold + i, shot[SNAPSHOT_COLD + i]);
-    }
-    if (may2(MAY2_MANIFOLDS) && r.launch.manifold != nullptr)
-    {
-        uint4* track = path_manifold(r, slot) + MANIFOLD_TRACK_WORD;
-        [loop]
-        for (uint i = 0; i < MANIFOLD_TRACK_WORDS; i++)
-            store_coherent(track + i, shot[SNAPSHOT_TRACK + i]);
-    }
+    copy_snapshot(r, slot, shot, 3, false);
     float4 spectral = asfloat(shot[SNAPSHOT_SPECTRAL]);
-    float3 value = asfloat(companion.yzw);
     PathSpectral p;
     p.on = true;
-    p.sample = companion_sample(spectral.x, k);
-    p.value = float3x4(float4(value.x, 0.0, 0.0, 0.0), float4(value.y, 0.0, 0.0, 0.0), float4(value.z, 0.0, 0.0, 0.0));
-    p.density = float4(spectral.y, 0.0, 0.0, 0.0);
     p.committed = float3(0.0);
-    p.splits = false;
-    p.update();
+    p.alone(companion_sample(spectral.x, k), asfloat(companion.yzw), spectral.y);
     store_spectral(path_spectral(r, slot), p);
 }
 
