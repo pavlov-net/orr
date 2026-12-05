@@ -28,14 +28,14 @@ use crate::media::{
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
 use crate::shaders::consts::{
     HOT_DEPTH_MASK, PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON,
-    PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
+    PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW, REPLAYS_NONE, REPLAYS_RESOLVE, REPLAYS_RUN,
 };
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
 use crate::shaders::light_sampling::local;
 use crate::shaders::types::{
     CausticsGpu, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights, OverlayFrontRoot,
-    ParticleLighting, PathRoot,
+    ParticleLighting, PathRoot, RayList,
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
@@ -1486,7 +1486,7 @@ fn froxel_walk_root(
         width: extent[0],
         width_multiplier,
         width_shift,
-        _pad: 0,
+        replays: REPLAYS_NONE,
     }
 }
 
@@ -1786,6 +1786,7 @@ fn slot_parts(may: u64) -> SlotParts {
         chain: may & MAY_CAUSTICS != 0,
         spectral: may & MAY_DISPERSION != 0,
         debug: may & MAY_DEBUG != 0,
+        companions: false,
     }
 }
 
@@ -1914,6 +1915,43 @@ impl Paths {
         let (pipeline, groups) = launch.hit_pipeline();
         let table = hits.table(list, pipeline, groups)?;
         launch.record(list, &table, root, memory, items);
+        ran.held.push(Arc::clone(set));
+        Ok(())
+    }
+
+    /// [`Self::record`] over `launches` slices of `memory`'s slots, each as wide as the first
+    /// word of `extents[k]` on the GPU says.
+    #[allow(clippy::too_many_arguments)]
+    fn record_indirect(
+        &self,
+        list: &mut CommandList<'_>,
+        hits: &HitTableWriter<'_>,
+        ran: &mut LaunchedRan,
+        features: SceneFeatures,
+        root: &PathRoot,
+        may: u64,
+        set: &Arc<MaskSet<PathPipeline>>,
+        memory: &SourceMemory,
+        extents: GpuPtr<RayList>,
+        launches: u32,
+    ) -> Result<(), Error> {
+        let asks = scene_may(features) | root_may(root);
+        assert!(
+            asks & !may == 0,
+            "a path root asks for {asks:#x}, beyond the {may:#x} its pipeline holds"
+        );
+        let launch = set.member(0).get().expect("the set's pipeline is ready");
+        let (pipeline, groups) = launch.hit_pipeline();
+        let table = hits.table(list, pipeline, groups)?;
+        launch.record_indirect(
+            list,
+            &table,
+            root,
+            memory.header(),
+            memory.slots(),
+            extents,
+            launches,
+        );
         ran.held.push(Arc::clone(set));
         Ok(())
     }
@@ -2430,7 +2468,7 @@ impl LightingKernels {
             width: view.extent[0],
             width_multiplier,
             width_shift,
-            _pad: 0,
+            replays: REPLAYS_NONE,
         };
         let paths = &*self.paths;
         let needs = PathNeeds {
@@ -2483,17 +2521,41 @@ impl LightingKernels {
         );
         let features = pass.scene_features;
         let ran = &mut view.launched_ran;
-        paths.record(
-            list,
-            hits,
-            ran,
-            features,
-            &root,
-            may,
-            &set,
-            view.launched.view(&view.device, pixels, parts)?,
-            pixels,
-        )?;
+        // A real-time view's paths that may split by wavelength list their companions, which run
+        // after them.
+        let view_parts = SlotParts {
+            companions: parts.spectral && lighting.dispersion && !reference,
+            ..parts
+        };
+        let memory = view.launched.view(&view.device, pixels, view_parts)?;
+        let companions = memory.companion_extents().filter(|_| view_parts.companions);
+        if companions.is_some() {
+            memory.clear_companions(list);
+        }
+        paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
+        if let Some((extents, launches)) = companions {
+            if lighting.stage_passes {
+                list.end_pass();
+                list.begin_pass("companion wavelengths", false);
+            }
+            list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
+            for replays in [REPLAYS_RUN, REPLAYS_RESOLVE] {
+                let replay_root = PathRoot { replays, ..root };
+                paths.record_indirect(
+                    list,
+                    hits,
+                    ran,
+                    features,
+                    &replay_root,
+                    may,
+                    &set,
+                    memory,
+                    extents,
+                    launches,
+                )?;
+                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+            }
+        }
         if update > 0 && lighting.stage_passes {
             list.end_pass();
             list.begin_pass("update paths", false);

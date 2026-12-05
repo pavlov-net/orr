@@ -2,14 +2,15 @@
 //! lays them out: [`PATH_HOT_WORDS`] words of every slot and a record by the source, which the
 //! launch's header (`LaunchHeader`) places.
 
-use orr_scene::orr_gpu::{Allocation, Device, GpuPtr, MemoryKind};
+use orr_scene::orr_gpu::{Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, Stages};
 
 use crate::Error;
 use crate::shaders::consts::{
-    PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS, PATH_PHOTON_RECORD_WORDS,
-    PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS,
+    COMPANION_LAUNCHES, PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS,
+    PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
+    PATH_VIEW_RECORD_WORDS,
 };
-use crate::shaders::types::LaunchHeader;
+use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 
 /// Paths of a source one launch runs at most, which bounds the memory a view's paths keep: a
 /// source with more runs them in slices.
@@ -60,7 +61,18 @@ pub(crate) struct SourceMemory {
     chain: Option<Allocation<[u32; 4]>>,
     spectral: Option<Allocation<[u32; 4]>>,
     debug: Option<Allocation<[u32; 4]>>,
+    companions: Option<Companions>,
     _records: Allocation<[u32; 4]>,
+}
+
+/// The list of a view's companion wavelengths (`CompanionList`): the list itself, an empty one
+/// a frame copies over it before its paths, and the entries.
+struct Companions {
+    list: Allocation<CompanionList>,
+    empty: Allocation<CompanionList>,
+    _entries: Allocation<[u32; 2]>,
+    capacity: u32,
+    launches: u32,
 }
 
 impl SourceMemory {
@@ -81,6 +93,7 @@ impl SourceMemory {
             chain,
             spectral,
             debug,
+            companions,
         } = parts;
         let slots = slots(items);
         let n = u64::from(slots);
@@ -104,6 +117,9 @@ impl SourceMemory {
             .transpose()?;
         let debug = debug.then(|| words(1, "path debug views")).transpose()?;
         let records = words(layout.record_words, "path records")?;
+        let companions = companions
+            .then(|| Companions::new(device, items, slots, name))
+            .transpose()?;
         let mut header = device.gpu_malloc::<LaunchHeader>(MemoryKind::Upload, 1, name)?;
         header.as_mut_slice().expect("mapped")[0] = LaunchHeader {
             hot: hot.gpu(),
@@ -113,6 +129,7 @@ impl SourceMemory {
             chain: chain.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             spectral: spectral.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             debug: debug.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
+            companions: companions.as_ref().map_or(GpuPtr::NULL, |c| c.list.gpu()),
         };
         Ok(Self {
             slots,
@@ -124,7 +141,32 @@ impl SourceMemory {
             chain,
             spectral,
             debug,
+            companions,
             _records: records,
+        })
+    }
+
+    /// Empties its companions' list for a frame's paths, where it keeps one, ordered before
+    /// launches that read or append to it. A launch over them takes its extents from the list
+    /// ([`Self::companion_extents`]).
+    pub(crate) fn clear_companions(&self, list: &mut CommandList<'_>) {
+        if let Some(c) = &self.companions {
+            list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
+            list.copy(
+                c.list.gpu().cast(),
+                c.empty.gpu().cast(),
+                size_of::<CompanionList>() as u64,
+            );
+            list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
+        }
+    }
+
+    /// The extents of the launches over its companions and how many there are, where it keeps
+    /// them.
+    pub(crate) fn companion_extents(&self) -> Option<(GpuPtr<RayList>, u32)> {
+        self.companions.as_ref().map(|c| {
+            let extents = std::mem::offset_of!(CompanionList, extents) as u64;
+            (c.list.gpu().cast::<u8>().offset(extents).cast(), c.launches)
         })
     }
 
@@ -139,9 +181,22 @@ impl SourceMemory {
     }
 
     /// Whether it holds the slots [`Self::new`] makes of `items` paths laid out as `layout` with
-    /// `parts`.
+    /// `parts`; slots that keep a companion list also serve launches that need none.
     pub(crate) fn fits(&self, items: u32, layout: SlotLayout, parts: SlotParts) -> bool {
-        self.slots == slots(items) && self.layout == layout && self.parts() == parts
+        let held = self.parts();
+        let listed = self
+            .companions
+            .as_ref()
+            .is_none_or(|c| c.capacity == companion_capacity(items, self.slots));
+        listed
+            && self.slots == slots(items)
+            && self.layout == layout
+            && (held == parts
+                || held
+                    == SlotParts {
+                        companions: true,
+                        ..parts
+                    })
     }
 
     fn parts(&self) -> SlotParts {
@@ -151,7 +206,53 @@ impl SourceMemory {
             chain: self.chain.is_some(),
             spectral: self.spectral.is_some(),
             debug: self.debug.is_some(),
+            companions: self.companions.is_some(),
         }
+    }
+}
+
+impl Companions {
+    /// The list of the companions of `items` paths that may split into four wavelengths, three
+    /// entries a path, in launches of `slots`, at most COMPANION_LAUNCHES. A path that splits
+    /// where the list is full goes on alone.
+    fn new(device: &Device, items: u32, slots: u32, name: &str) -> Result<Self, Error> {
+        let capacity = companion_capacity(items, slots);
+        let entries = device.gpu_malloc::<[u32; 2]>(
+            MemoryKind::DeviceLocal,
+            u64::from(capacity),
+            &format!("{name} companions"),
+        )?;
+        let list = device.gpu_malloc::<CompanionList>(
+            MemoryKind::DeviceLocal,
+            1,
+            &format!("{name} companion list"),
+        )?;
+        let mut empty = device.gpu_malloc::<CompanionList>(
+            MemoryKind::Upload,
+            1,
+            &format!("{name} empty companion list"),
+        )?;
+        let none = RayList {
+            groups_x: 0,
+            groups_y: 1,
+            groups_z: 1,
+            count: 0,
+        };
+        empty.as_mut_slice().expect("mapped")[0] = CompanionList {
+            count: 0,
+            capacity,
+            slots,
+            _pad: 0,
+            extents: [none; COMPANION_LAUNCHES as usize],
+            entries: entries.gpu(),
+        };
+        Ok(Self {
+            list,
+            empty,
+            _entries: entries,
+            capacity,
+            launches: capacity.div_ceil(slots),
+        })
     }
 }
 
@@ -160,7 +261,8 @@ impl SourceMemory {
 /// paths that a directional light may reach through the surfaces of solid glass keep; the chain
 /// word, which paths that may gather caustic photons keep; the spectral words, which paths that
 /// may split by wavelength keep; and the debug word, which paths whose pipeline may show a debug
-/// view keep.
+/// view keep; and the list of companion wavelengths, which a view's real-time paths that may split
+/// keep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SlotParts {
     pub(crate) cold: bool,
@@ -168,6 +270,14 @@ pub(crate) struct SlotParts {
     pub(crate) chain: bool,
     pub(crate) spectral: bool,
     pub(crate) debug: bool,
+    pub(crate) companions: bool,
+}
+
+/// Entries of the companion list of `items` paths in launches of `slots`: three a path, in at most
+/// COMPANION_LAUNCHES launches.
+fn companion_capacity(items: u32, slots: u32) -> u32 {
+    let most = u64::from(COMPANION_LAUNCHES) * u64::from(slots);
+    u32::try_from((3 * u64::from(items)).min(most)).unwrap_or(u32::MAX)
 }
 
 fn slots(items: u32) -> u32 {

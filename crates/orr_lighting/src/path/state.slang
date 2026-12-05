@@ -387,8 +387,9 @@ public void store_chain(uint4* at, PathChain after, PathChain before)
 // A real-time view path's split at its first ideal refraction by a dispersive layer, where its
 // companions would leave it: a pixel whose estimate held one wavelength there would hand ray
 // reconstruction a fully saturated color, which it does not average back. Each live companion
-// then goes on along its own refraction in a pass of its own, which replays the hero's path
-// to that vertex: the same sampler, so the same draws, dropping the light it gathered before.
+// then goes on along its own refraction in a launch of its own (`CompanionList`), which replays
+// the hero's path to that vertex: the same sampler, so the same draws, dropping the light it
+// gathered before.
 // The hero holds SPLIT_MAY until it splits, then SPLIT_DONE with the live companions (bits 5-7)
 // and its sampler's dimension there mod 2^16 (bits 16-31), which a replay checks it reached the
 // same vertex by. A companion `k`'s replay holds SPLIT_REPLAY with `k` in bits 3-4 and the same
