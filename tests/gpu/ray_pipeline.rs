@@ -76,10 +76,10 @@ type CallData = [u32; 2];
 /// `HitData`: the custom index and geometry index, then `tag`'s low and high words.
 type HitData = [u32; 4];
 
-fn stages(salt: &[u8; 4]) -> Vec<ShaderStage<'_>> {
+fn stages(salt_bytes: &[u8; 4]) -> Vec<ShaderStage<'_>> {
     let spec = SpecData {
         entries: ray_pipeline::Spec::ENTRIES,
-        bytes: salt,
+        bytes: salt_bytes,
     };
     STAGES
         .iter()
@@ -87,10 +87,10 @@ fn stages(salt: &[u8; 4]) -> Vec<ShaderStage<'_>> {
         .collect()
 }
 
-/// The suite's pipeline, its closest-hit shaders salted with `salt`.
-fn create(salt: u32, threads: CompileThreads<'_>, flags: RayPipelineFlags) -> RayPipeline {
-    let salt = salt.to_le_bytes();
-    let stages = stages(&salt);
+/// The suite's pipeline, its closest-hit shaders salted with `salt_word`.
+fn create(salt_word: u32, threads: CompileThreads<'_>, flags: RayPipelineFlags) -> RayPipeline {
+    let salt_bytes = salt_word.to_le_bytes();
+    let stages = stages(&salt_bytes);
     let misses: Vec<MissData> = MISS_VALUES.iter().map(|&value| [value, 0]).collect();
     let call: CallData = [CALL_ADD, CALL_SCALE];
     let desc = RayPipelineDesc {

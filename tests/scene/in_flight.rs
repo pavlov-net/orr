@@ -12,9 +12,9 @@ use orr_scene::{
     TransformGroupDesc, TransformGroupId,
 };
 
-fn filled(salt: f32) -> AffineRows {
+fn filled(value: f32) -> AffineRows {
     AffineRows {
-        rows: [[salt; 4]; 3],
+        rows: [[value; 4]; 3],
     }
 }
 
@@ -53,13 +53,13 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
     // Frame N waits for a gate the CPU opens, so it cannot start until then.
     let gate = d.create_host_timeline("gate").unwrap();
 
-    let write = |scenes: &mut Scenes, g: TransformGroupId, salt: f32, wait: &[TimelinePoint]| {
+    let write = |scenes: &mut Scenes, g: TransformGroupId, value: f32, wait: &[TimelinePoint]| {
         let mut f = scenes.begin_frame(&desc).unwrap();
         f.scene(s)
             .unwrap()
             .transforms(g, 0, 1024)
             .unwrap()
-            .fill(filled(salt));
+            .fill(filled(value));
         let written = Instant::now();
         f.update_scenes(&mut |_| {}).unwrap();
         (f.end(wait).unwrap(), written)
@@ -92,9 +92,9 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
     // Each frame's data came from its own window.
     let root: SceneRoot = read_buffer(root, 1)[0];
     let records = read_buffer(root.groups, 4);
-    for (g, salt) in groups.iter().zip([1.0, 2.0, 3.0]) {
+    for (g, value) in groups.iter().zip([1.0, 2.0, 3.0]) {
         let t = read_buffer::<AffineRows>(records[g.0 as usize].current.cast(), 1024);
-        assert!(t.iter().all(|t| *t == filled(salt)), "{g:?}");
+        assert!(t.iter().all(|t| *t == filled(value)), "{g:?}");
     }
 
     // The GPU timestamps of frame N start after the CPU wrote frame N + 1.
