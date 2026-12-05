@@ -30,10 +30,10 @@ use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, 
 use orr::orr_pack::{AssetId, Target};
 use orr::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, FrameDesc,
-    FrameTime, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light, LitView,
-    LocalExposure, MeterWeights, PackSource, Projection, ReferenceSettings, Renderer, RendererDesc,
-    SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, UiPass,
-    ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    FrameTime, GroupKind, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light,
+    LitView, LocalExposure, MeterWeights, PackSource, Projection, ReferenceSettings, Renderer,
+    RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, TextureFilter,
+    TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
@@ -342,6 +342,7 @@ fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");

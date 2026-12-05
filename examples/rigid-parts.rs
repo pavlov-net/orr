@@ -16,9 +16,9 @@ use orr::orr_gpu::{MemoryKind, QueueKind, SpecData, TimelinePoint};
 use orr::orr_pack::Target;
 use orr::orr_pack::material::Material;
 use orr::{
-    Display, DisplayRequest, FrameDesc, FrameTime, GroupWriter, InstanceFlags, InstancesDesc, Lens,
-    LoadState, PackSource, Pose, Projection, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
+    Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstancesDesc, Lens, LoadState, PackSource, Pose, Projection, Renderer, RendererDesc,
+    SceneDesc, SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshSettings, Source};
 use orr_examples::mesh::MeshBuilder;
@@ -138,6 +138,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: copies + 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");
@@ -146,6 +147,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: copies * parts,
             writer: GroupWriter::Gpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .expect("pose group");

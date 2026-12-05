@@ -20,10 +20,10 @@ use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
 use orr::{
     AccumulatedImage, Accumulator, DirectionalLight, Display, DisplayRequest, FrameDesc, FrameTime,
-    GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light, LightId, LitView, PackSource,
-    Projection, ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings,
-    ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput,
-    ViewTarget,
+    GroupKind, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light, LightId, LitView,
+    PackSource, Projection, ReferenceSettings, Renderer, RendererDesc, SceneDesc,
+    SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks,
+    ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_atmosphere::presets::{LUNAR_ANGULAR_RADIUS, lunar_albedo, lunar_disc, solar_disc};
 use orr_atmosphere::{Atmosphere, AtmosphereState, HeightFog};
@@ -200,6 +200,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");

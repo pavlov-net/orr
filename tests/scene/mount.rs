@@ -34,7 +34,7 @@ use orr_scene::testing::{
 };
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
-    GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Light, LightId, LoadState,
+    GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Light, LightId, LoadState,
     MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId, NeuralTextures, PackSource,
     PoolSize, ProducerDesc, ProducerId, RendererDesc, ResidencyClass, SceneDesc, SceneId,
     SceneRoot, SceneWriter, Scenes, TransformGroupDesc, TransformGroupId, material_flags,
@@ -801,6 +801,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
                 .create_transform_group(&TransformGroupDesc {
                     count: COPIES,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -1005,6 +1006,7 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::new(0.0, 0.0, -20.0),
                 })
                 .unwrap();
@@ -1248,6 +1250,7 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -1427,6 +1430,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
             .create_transform_group(&TransformGroupDesc {
                 count: 2,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2104,6 +2108,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2904,6 +2909,7 @@ fn mirror_feedback(
             .create_transform_group(&TransformGroupDesc {
                 count: 2,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -3126,6 +3132,7 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -3219,6 +3226,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -4010,6 +4018,7 @@ fn place_copies_as(
         .create_transform_group(&TransformGroupDesc {
             count: models.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -6027,6 +6036,7 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();

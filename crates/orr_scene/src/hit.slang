@@ -46,11 +46,7 @@ public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 
     if (all(m[0] == 0.0) && all(m[1] == 0.0) && all(m[2] == 0.0))
         return false;
     p.linear = affine_linear(m);
-    float3 e0, e1, e2;
-    float3 s = two_sum(float3((g.anchor_cell - cell) << cell_log2), affine_translation(m), e0);
-    s = two_sum(s, g.anchor_offset, e1);
-    s = two_sum(s, -offset, e2);
-    p.translation = s + ((e0 + e1) + e2);
+    p.translation = rebased(affine_translation(m), g.anchor_cell - cell, cell_log2, g.anchor_offset, offset);
     p.scale = largest_scale(p.linear);
     p.frame = max_component(abs(g.anchor_offset + affine_translation(m)));
     return true;

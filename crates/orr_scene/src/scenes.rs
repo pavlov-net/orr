@@ -51,7 +51,9 @@ use crate::scene::{
     GroupWriter, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId, SceneWriter,
 };
 use crate::shaders::transparency::CompositeRoot;
-use crate::shaders::{animation, emissive, instance_page, page_motion, world as world_kernel};
+use crate::shaders::{
+    animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
+};
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::stream::pool_block;
 use crate::subd::ModelCage;
@@ -2045,6 +2047,7 @@ impl<'a> Frame<'a> {
         let mut list = self.list.take().expect("frame list");
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
         let mut copies = Vec::new();
+        let mut shifts = Vec::new();
         let mut rebased = Vec::new();
         let mut roots = Vec::new();
         let mut traced = Vec::new();
@@ -2144,16 +2147,24 @@ impl<'a> Frame<'a> {
                 let Some(g) = g else { continue };
                 let before = g.record(index as u32);
                 let fresh = g.created_frame == self.id;
+                // `before` already holds a move's new anchor: a moved group's record goes up
+                // whatever the comparison below finds.
+                let moved_from = g.moved_from.take();
+                // Last frame's transforms, relative to the anchor before a move this frame; a
+                // group made this frame has none.
+                let moved = moved_from.filter(|&from| from != g.anchor && !fresh);
                 match g.writer {
                     GroupWriter::Cpu => {
-                        if g.written && !fresh {
+                        // A moved group's previous transforms are last frame's, shifted.
+                        let kept = (g.written || moved.is_some()) && !fresh;
+                        if kept {
                             copies.push((
                                 g.buffers[1].gpu(),
                                 g.buffers[0].gpu(),
                                 g.buffers[0].size(),
                             ));
                         }
-                        g.previous_is_current = !g.written || fresh;
+                        g.previous_is_current = !kept;
                     }
                     GroupWriter::Gpu if !fresh => {
                         g.current = 1 - g.current;
@@ -2161,13 +2172,27 @@ impl<'a> Frame<'a> {
                     }
                     GroupWriter::Page | GroupWriter::Gpu => {}
                 }
+                if let Some(from) = moved.filter(|_| g.count > 0) {
+                    let to = g.anchor;
+                    shifts.push(group_shift::Root {
+                        entries: g.previous().gpu().cast(),
+                        count: g.count,
+                        _pad0: 0,
+                        cells: (from.cell - to.cell)
+                            .extend(core.cell_log2 as i32)
+                            .to_array(),
+                        from: from.offset.extend(0.0).to_array(),
+                        to: to.offset.extend(0.0).to_array(),
+                    });
+                }
                 g.written = false;
                 let after = g.record(index as u32);
                 let landed = g
                     .page
                     .as_mut()
                     .is_some_and(|p| std::mem::take(&mut p.changed));
-                if landed || bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after) {
+                let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
+                if landed || moved_from.is_some() || changed {
                     let src = window.put(device, &after)?;
                     let dst = scene.tables.groups.entry(index as u32);
                     records.push(Record::values(core.next_seq(), dst, src, 1));
@@ -2336,6 +2361,18 @@ impl<'a> Frame<'a> {
             list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
         }
         let own = &self.pipelines.own;
+        // Moved groups' previous transforms, before the scatter writes entries over them.
+        for r in &shifts {
+            let ptr = window.put_root(device, r)?;
+            list.dispatch(
+                self.pipelines.get(own.shift_group),
+                ptr,
+                [r.count.div_ceil(64), 1, 1],
+            );
+        }
+        if !shifts.is_empty() {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        }
         let scatter_pipeline = self.pipelines.get(own.scatter);
         self.scatter = scatter(device, window, &mut list, scatter_pipeline, records)?;
         list.end_pass();

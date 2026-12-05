@@ -44,9 +44,9 @@ use orr_scene::testing::{
 };
 use orr_scene::{
     AffineRows, BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
-    DecalGpu, EditDesc, EditId, EditRef, FrameDesc, FrameTime, GroupWriter, InstanceFlags,
-    InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu,
-    ModelId, MountId, PackSource, Pose, Projection, RasterGpu, RasterView, RendererDesc,
+    DecalGpu, EditDesc, EditId, EditRef, FrameDesc, FrameTime, GroupKind, GroupWriter,
+    InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MeshGpu,
+    ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu, RasterView, RendererDesc,
     SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
     SkinnedGpu, SkinnedPageRef, SlotCutGpu, SlotStateGpu, TextureFilter, TransformGroupDesc,
     TransformGroupId, ViewDesc, ViewHistoryId,
@@ -1626,6 +1626,7 @@ fn place_copies(
         .create_transform_group(&TransformGroupDesc {
             count: copies.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor,
         })
         .unwrap();
@@ -4303,6 +4304,7 @@ impl Starved {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::new(240.0, 0.0, 0.0),
                 })
                 .unwrap();
@@ -4713,45 +4715,67 @@ fn moving_the_scene_and_camera_far_from_the_origin_changes_nothing() {
     assert_clean();
 }
 
+/// A ground and a ball, placed by [`ride`].
+const RIDERS: [Item; 2] = [
+    Item {
+        model: "ground",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    },
+    Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    },
+];
+
+/// Frame `i` of a camera riding 40 m a frame beside [`RIDERS`]: the eye, the target and the
+/// riders' transforms.
+fn ride(i: u32) -> (DVec3, DVec3, Vec<(u32, Affine3)>) {
+    let x = 40.0 * f64::from(i);
+    let wobble = (f64::from(i) * 0.7).sin();
+    let eye = DVec3::new(x, 2.0 + 0.1 * wobble, 4.0);
+    let moved = vec![
+        (0, Affine3::from_translation(Vec3::new(x as f32, 0.0, 0.0))),
+        (
+            1,
+            Affine3::from_mat3_translation(
+                Mat3::from_rotation_y(0.1 * i as f32),
+                Vec3::new(x as f32 - 1.0 + 0.2 * wobble as f32, 0.9, -0.5),
+            ),
+        ),
+    ];
+    (eye, DVec3::new(x, 0.5, 0.0), moved)
+}
+
+/// The largest difference between two frames' motion, in units of the larger of 1e-3 px and
+/// one f16 step: motion is stored as f16, so two runs may round one value to neighboring steps.
+fn motion_in_f16_steps(a: &[[f32; 2]], b: &[[f32; 2]]) -> f32 {
+    let step = |v: f32| {
+        let e = v.abs().max(6.1e-5).log2().floor();
+        2f32.powf(e - 10.0)
+    };
+    let mut worst = 0f32;
+    for (m, n) in a.iter().zip(b) {
+        for c in 0..2 {
+            let px = (m[c] - n[c]).abs() * EXTENT[c] as f32;
+            worst = worst.max(px / (step(m[c]) * EXTENT[c] as f32).max(1e-3));
+        }
+    }
+    worst
+}
+
 #[test]
 fn motion_vectors_do_not_change_when_the_render_origin_moves() {
     let _serial = serial();
     let mut w = finest_world();
-    let items = [
-        Item {
-            model: "ground",
-            linear: Mat3::IDENTITY,
-            at: Vec3::ZERO,
-        },
-        Item {
-            model: "ball",
-            linear: Mat3::IDENTITY,
-            at: Vec3::ZERO,
-        },
-    ];
-    let path = |i: u32| {
-        let x = 40.0 * f64::from(i);
-        let wobble = (f64::from(i) * 0.7).sin();
-        let eye = DVec3::new(x, 2.0 + 0.1 * wobble, 4.0);
-        let moved = vec![
-            (0, Affine3::from_translation(Vec3::new(x as f32, 0.0, 0.0))),
-            (
-                1,
-                Affine3::from_mat3_translation(
-                    Mat3::from_rotation_y(0.1 * i as f32),
-                    Vec3::new(x as f32 - 1.0 + 0.2 * wobble as f32, 0.9, -0.5),
-                ),
-            ),
-        ];
-        (eye, DVec3::new(x, 0.5, 0.0), moved)
-    };
     let mut runs = Vec::new();
     for rebase in [true, false] {
-        let placed = place(&mut w, &items);
+        let placed = place(&mut w, &RIDERS);
         let mut motion = Vec::new();
         let mut origins = Vec::new();
         for i in 1..30 {
-            let (eye, target, moved) = path(i);
+            let (eye, target, moved) = ride(i);
             let shot = Shot {
                 eye,
                 target,
@@ -4777,25 +4801,85 @@ fn motion_vectors_do_not_change_when_the_render_origin_moves() {
         "two rebases: render origin cells {origins:?}"
     );
     assert_eq!(runs[1].1.len(), 1, "no rebase without a focus");
-    // Motion is stored as f16: two runs may round one value to neighboring steps.
-    let step = |v: f32| {
-        let e = v.abs().max(6.1e-5).log2().floor();
-        2f32.powf(e - 10.0)
-    };
-    let mut worst = 0f32;
-    for (a, b) in with.iter().zip(&runs[1].0).skip(1) {
-        for (m, n) in a.iter().zip(b) {
-            for c in 0..2 {
-                let px = (m[c] - n[c]).abs() * EXTENT[c] as f32;
-                let allowed = (step(m[c]) * EXTENT[c] as f32).max(1e-3);
-                worst = worst.max(px / allowed);
-            }
-        }
-    }
+    let worst = with
+        .iter()
+        .zip(&runs[1].0)
+        .skip(1)
+        .map(|(a, b)| motion_in_f16_steps(a, b))
+        .fold(0f32, f32::max);
     assert!(
         worst <= 1.0,
         "motion differs by {worst} times the larger of 1e-3 px and one f16 step"
     );
+    assert_clean();
+}
+
+/// A group whose anchor follows its copies, across cells and within one, draws and traces
+/// them as one that stays put, with the same motion.
+#[test]
+fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
+    let _serial = serial();
+    let mut w = finest_world();
+    // In 64 m steps, off the grid, so moves cross 256 m cells every few frames.
+    let anchor = |i: u32| {
+        DVec3::new(
+            (40.0 * f64::from(i) / 64.0).round() * 64.0 + 0.375,
+            0.0,
+            0.0,
+        )
+    };
+    let mut runs = Vec::new();
+    for follow in [false, true] {
+        let placed = place(&mut w, &RIDERS);
+        let mut frames = Vec::new();
+        for i in 1..16 {
+            let (eye, target, moved) = ride(i);
+            let to = if follow { anchor(i) } else { DVec3::ZERO };
+            let back = Affine3::from_translation(-to.as_vec3());
+            let shot = Shot {
+                eye,
+                target,
+                focus: Some(eye),
+                moved: moved.into_iter().map(|(k, t)| (k, back * t)).collect(),
+                reset: i == 1,
+                frame: i,
+                jitter: Vec2::new(0.25, -0.125),
+                mip_bias: 0.0,
+            };
+            let g = shoot_with(&mut w, &placed, &shot, |s| {
+                if follow {
+                    s.move_transform_group(placed.group, to).unwrap();
+                }
+            });
+            let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+            let (matched, _) = parity(&g, &r, 1e-4);
+            assert!(
+                matched as f64 >= 0.999 * r.traced.len() as f64,
+                "frame {i}, following {follow}: {matched} of {} pixels trace what the raster drew",
+                r.traced.len()
+            );
+            frames.push(g);
+        }
+        runs.push(frames);
+    }
+    for (i, (a, b)) in runs[0].iter().zip(&runs[1]).enumerate() {
+        let same = a.ids.iter().zip(&b.ids).filter(|(x, y)| x == y).count();
+        assert!(
+            same as f64 >= 0.999 * a.ids.len() as f64,
+            "frame {}: {same} of {} pixels show the same copy",
+            i + 1,
+            a.ids.len()
+        );
+        if i == 0 {
+            continue;
+        }
+        let worst = motion_in_f16_steps(&a.motion, &b.motion);
+        assert!(
+            worst <= 1.0,
+            "frame {}: motion differs by {worst} times the larger of 1e-3 px and one f16 step",
+            i + 1
+        );
+    }
     assert_clean();
 }
 
@@ -4832,6 +4916,7 @@ fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
                     .create_transform_group(&TransformGroupDesc {
                         count: 40,
                         writer: GroupWriter::Cpu,
+                        kind: GroupKind::Placements,
                         anchor: DVec3::new(cell * 256.0 + 10.0, 0.0, 10.0),
                     })
                     .unwrap();
@@ -4980,6 +5065,7 @@ fn place_rigs_of(
         .create_transform_group(&TransformGroupDesc {
             count,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -4987,6 +5073,7 @@ fn place_rigs_of(
         .create_transform_group(&TransformGroupDesc {
             count: blocks * RIG_PARTS,
             writer: GroupWriter::Gpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5405,6 +5492,7 @@ fn place_door(w: &mut World, x: f32) -> Placed {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5412,6 +5500,7 @@ fn place_door(w: &mut World, x: f32) -> Placed {
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5491,6 +5580,7 @@ fn place_page(w: &mut World, asset: &str, x: f32) -> Placed {
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -5605,6 +5695,7 @@ fn the_group_table_grows_under_frames_in_flight_and_a_hung_page_keeps_its_joint(
                 s.create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -6184,6 +6275,7 @@ fn rigs_behind(
         .create_transform_group(&TransformGroupDesc {
             count,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -6600,6 +6692,7 @@ fn rewriting_a_material_set_changes_only_the_copies_that_name_it() {
         .create_transform_group(&TransformGroupDesc {
             count: 3,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -10125,6 +10218,7 @@ fn place_crowd_of(w: &mut World, asset: &str) -> Worms {
         .create_transform_group(&TransformGroupDesc {
             count: n * joints,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -10213,6 +10307,7 @@ fn place_worms_in(
         .create_transform_group(&TransformGroupDesc {
             count: n,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -10224,6 +10319,7 @@ fn place_worms_in(
             } else {
                 GroupWriter::Cpu
             },
+            kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -10601,6 +10697,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
                 .create_transform_group(&TransformGroupDesc {
                     count: CROWD.len() as u32 * joints,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Poses,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -10742,6 +10839,7 @@ fn a_frame_in_flight_reads_nothing_of_a_scene_made_after_it() {
             .create_transform_group(&TransformGroupDesc {
                 count: CROWD.len() as u32 * worm_rig().0.joint_count() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Poses,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -10801,14 +10899,17 @@ fn skinned_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
             if more == 0 {
                 return;
             }
-            let desc = |count| TransformGroupDesc {
+            let desc = |count, kind| TransformGroupDesc {
                 count,
                 writer: GroupWriter::Cpu,
+                kind,
                 anchor: DVec3::ZERO,
             };
-            let group = s.create_transform_group(&desc(more)).unwrap();
+            let group = s
+                .create_transform_group(&desc(more, GroupKind::Placements))
+                .unwrap();
             let palette = s
-                .create_transform_group(&desc(more * worms.joints))
+                .create_transform_group(&desc(more * worms.joints, GroupKind::Poses))
                 .unwrap();
             for (i, t) in s.transforms(group, 0, more).unwrap().iter_mut().enumerate() {
                 *t = Affine3::from_translation(Vec3::new(i as f32, 0.0, 30.0)).into();
@@ -12174,6 +12275,7 @@ fn place_models(w: &mut World, models: &[ModelId]) -> Placed {
         .create_transform_group(&TransformGroupDesc {
             count: models.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -13113,6 +13215,7 @@ fn empty_placed(w: &mut World, write: impl FnOnce(&mut SceneWriter<'_>)) -> Plac
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -13161,6 +13264,7 @@ fn a_cooked_page_draws_and_traces_like_its_placements() {
             .create_transform_group(&TransformGroupDesc {
                 count: near_records.len() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();

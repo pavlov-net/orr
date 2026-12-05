@@ -21,7 +21,7 @@ use orr_lighting::{
 use orr_math::{Affine3, DVec3, Mat3, Vec3};
 use orr_pack::texture::octahedral;
 use orr_scene::{
-    ClusterTopology, EmissiveGpu, EnvironmentData, FrameDesc, FrameTime, GroupWriter,
+    ClusterTopology, EmissiveGpu, EnvironmentData, FrameDesc, FrameTime, GroupKind, GroupWriter,
     InstanceFlags, LightTables, MaterialGpu, MaterialId, MaterialWriter, Opacity, ProducerBatch,
     ProducerClusterGpu, ProducerDesc, ProducerId, ProducerUpdate, SceneCompute, SceneDesc,
     SceneWriter, Shaping, TransformGroupDesc, material_flags,
@@ -593,6 +593,7 @@ fn set_producers_of(
         .create_transform_group(&TransformGroupDesc {
             count: transforms.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor,
         })
         .unwrap();
@@ -1520,6 +1521,7 @@ fn producer_cluster_cdfs_step_by_each_cluster_across_blocks() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -1992,6 +1994,7 @@ fn cooked_emitter_tiles_match_the_hit_side_density() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();

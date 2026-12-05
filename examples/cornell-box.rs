@@ -25,9 +25,10 @@ use orr::orr_pack::layout::CameraSource;
 use orr::orr_pack::{AssetId, Target, names};
 use orr::{
     AccumulatedImage, Accumulator, CausticSettings, Display, DisplayRequest, FrameDesc, FrameTime,
-    GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, LitView, PackSource, Projection,
-    ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest,
-    TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    GroupKind, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, LitView, PackSource,
+    Projection, ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings,
+    ScreenshotRequest, TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting,
+    ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
@@ -274,6 +275,7 @@ fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");

@@ -813,32 +813,85 @@ impl Ptlas {
     pub(crate) fn place(&mut self, first: u32, count: u32, cell: IVec3, cost: u32) -> Vec<u32> {
         self.high_water = self.high_water.max(first + count);
         (first..first + count)
-            .map(|slot| {
-                self.slot_cost[slot as usize] = cost;
-                let open = self.open.get(&cell).copied().filter(|&p| {
-                    self.partitions[p as usize].count + cost <= self.max_per_partition
-                });
-                let fits = cost <= self.max_per_partition;
-                let free = || {
-                    self.free
-                        .pop()
-                        .expect("reserve_place made the partitions free")
-                };
-                let Some(p) = open.or_else(|| fits.then(free)) else {
-                    self.unplaced += 1;
-                    self.slot_partition[slot as usize] = PARTITION_NONE;
-                    return PARTITION_NONE;
-                };
-                let part = &mut self.partitions[p as usize];
-                if part.count == 0 {
-                    part.cell = cell;
-                    self.assigned.insert(p);
-                }
-                part.count += cost;
-                self.open.insert(cell, p);
-                self.changed.insert(p);
-                self.slot_partition[slot as usize] = p;
-                p
+            .map(|slot| self.place_one(slot, cell, cost))
+            .collect()
+    }
+
+    /// Puts slot `slot`'s copy, counting `cost` instances, into a partition of `cell`;
+    /// returns its partition.
+    fn place_one(&mut self, slot: u32, cell: IVec3, cost: u32) -> u32 {
+        self.slot_cost[slot as usize] = cost;
+        let open = self
+            .open
+            .get(&cell)
+            .copied()
+            .filter(|&p| self.partitions[p as usize].count + cost <= self.max_per_partition);
+        let fits = cost <= self.max_per_partition;
+        let free = || {
+            self.free
+                .pop()
+                .expect("reserve_place made the partitions free")
+        };
+        let Some(p) = open.or_else(|| fits.then(free)) else {
+            self.unplaced += 1;
+            self.slot_partition[slot as usize] = PARTITION_NONE;
+            return PARTITION_NONE;
+        };
+        let part = &mut self.partitions[p as usize];
+        if part.count == 0 {
+            part.cell = cell;
+            self.assigned.insert(p);
+        }
+        part.count += cost;
+        self.open.insert(cell, p);
+        self.changed.insert(p);
+        self.slot_partition[slot as usize] = p;
+        p
+    }
+
+    /// Whether slot `slot` sits in a cell partition, or would were there room: not a skinned
+    /// copy's.
+    pub(crate) fn in_cells(&self, slot: u32) -> bool {
+        self.slot_partition[slot as usize] != PARTITION_SKINNED
+    }
+
+    /// Makes room for [`Self::replace`] of `slots` into `cell`, so it cannot fail.
+    pub(crate) fn reserve_replace(
+        &mut self,
+        device: &Device,
+        slots: &[u32],
+        cell: IVec3,
+    ) -> Result<()> {
+        // The partitions `place` would open, taking them in order.
+        let max = self.max_per_partition;
+        let mut room = self
+            .open
+            .get(&cell)
+            .map_or(0, |&p| max - self.partitions[p as usize].count);
+        let mut needed = 0;
+        for &slot in slots {
+            let cost = self.slot_cost[slot as usize];
+            if cost > max {
+                continue;
+            }
+            if cost > room {
+                needed += 1;
+                room = max;
+            }
+            room -= cost;
+        }
+        self.free_partitions(device, needed)
+    }
+
+    /// Moves `slots`, each in [`Self::in_cells`], into partitions of `cell` in `frame`, in
+    /// order and at their cost, as [`Self::place`] puts copies; returns each one's partition.
+    pub(crate) fn replace(&mut self, slots: &[u32], cell: IVec3, frame: u64) -> Vec<u32> {
+        slots
+            .iter()
+            .map(|&slot| {
+                let cost = self.slot_cost[slot as usize];
+                self.remove(slot, 1, frame);
+                self.place_one(slot, cell, cost)
             })
             .collect()
     }

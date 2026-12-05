@@ -1,6 +1,6 @@
 //! A scene's GPU tables, its CPU bookkeeping and the writer consumers fill it through.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -159,10 +159,23 @@ pub enum GroupWriter {
     Page,
 }
 
+/// How a group's entries are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    /// Copies' and producer entries' transforms, relative to the group's anchor
+    /// ([`InstancesDesc::transforms`], [`SkinnedDesc::transforms`], `ProducerDesc::transform`,
+    /// `SubdDesc::transform`). [`SceneWriter::move_transform_group`] moves its anchor.
+    Placements,
+    /// Mesh-space transforms: part poses ([`Pose`]), skinning palettes and the joints pages
+    /// hang from. The anchor places only the space of the pages that hang from its joints.
+    Poses,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransformGroupDesc {
     pub count: u32,
     pub writer: GroupWriter,
+    pub kind: GroupKind,
     /// The group's transforms are relative to this world position.
     pub anchor: DVec3,
 }
@@ -375,8 +388,17 @@ pub(crate) struct Tables {
 
 pub(crate) struct Group {
     pub(crate) writer: GroupWriter,
-    count: u32,
-    anchor: WorldPos,
+    /// The kind [`SceneWriter::create_transform_group`] made it as; none for orr's own groups.
+    kind: Option<GroupKind>,
+    pub(crate) count: u32,
+    pub(crate) anchor: WorldPos,
+    /// The anchor before this frame's moves, from its first move this frame until the frame's
+    /// update.
+    pub(crate) moved_from: Option<WorldPos>,
+    /// Runs of instance slots whose copies it places or poses, as counts by first slot.
+    slots: BTreeMap<u32, u32>,
+    /// Producer entries, pages and hung groups that read it.
+    users: u32,
     /// `current` and the other buffer; GPU groups swap them every updated frame.
     pub(crate) buffers: Vec<Allocation<u8>>,
     pub(crate) current: usize,
@@ -466,11 +488,45 @@ pub(crate) struct PageGroup {
 }
 
 impl Group {
+    /// The buffer last frame's transforms are in.
+    pub(crate) fn previous(&self) -> &Allocation<u8> {
+        let previous = if self.previous_is_current {
+            self.current
+        } else {
+            1 - self.current
+        };
+        &self.buffers[previous]
+    }
+
+    /// Drops slots `first..end` from the runs it places or poses.
+    fn leave_slots(&mut self, first: u32, end: u32) {
+        let before = self.slots.range(..first).next_back();
+        let reaching = before.filter(|&(&a, &n)| a + n > first);
+        let cut: Vec<(u32, u32)> = reaching
+            .into_iter()
+            .chain(self.slots.range(first..end))
+            .map(|(&a, &n)| (a, n))
+            .collect();
+        for (a, n) in cut {
+            self.slots.remove(&a);
+            if a < first {
+                self.slots.insert(a, first - a);
+            }
+            if a + n > end {
+                self.slots.insert(end, a + n - end);
+            }
+        }
+    }
+
     /// The group of `page`'s records.
     fn of_page(id: PageId, page: &InstancePage, frame: u64) -> Self {
         let header = page.info.header;
         Self {
             writer: GroupWriter::Page,
+            kind: None,
+            moved_from: None,
+            slots: BTreeMap::new(),
+            users: 0,
             count: u32::from(header.record_count),
             anchor: WorldPos {
                 cell: IVec3::from_array(header.cell),
@@ -523,15 +579,9 @@ impl Group {
                 log2_scale_step: p.log2_scale_step,
             };
         }
-        let current = self.buffers[self.current].gpu();
-        let previous = if self.previous_is_current {
-            current
-        } else {
-            self.buffers[1 - self.current].gpu()
-        };
         GroupGpu {
-            current,
-            previous,
+            current: self.buffers[self.current].gpu(),
+            previous: self.previous().gpu(),
             count: self.count,
             format: 0,
             anchor_cell: self.anchor.cell.to_array(),
@@ -611,6 +661,8 @@ pub(crate) struct PagePlacement {
     pub(crate) runs: Vec<(u32, u32, Option<u8>)>,
     /// The set rows its prototypes with a material set show.
     pub(crate) rows: Vec<SetKey>,
+    /// The groups its copies take their part poses from.
+    pub(crate) poses: Vec<u32>,
 }
 
 impl PagePlacement {
@@ -709,6 +761,8 @@ struct SlotHold {
     /// set row it holds.
     material_base: u32,
     set: u8,
+    /// The groups its copy reads its transform and its pose or palette from; 0 for none.
+    groups: [u32; 2],
 }
 
 impl SlotHold {
@@ -722,6 +776,7 @@ impl SlotHold {
             entries: 0,
             material_base: NO_MATERIAL_SET,
             set: 0,
+            groups: [0; 2],
         }
     }
 
@@ -1159,6 +1214,28 @@ impl SceneCpu {
         self.slot_holds.len() as u32
     }
 
+    /// Counts `delta` more producer entries, pages or hung groups reading each group of
+    /// `groups`; 0 names none.
+    fn count_users(&mut self, groups: impl IntoIterator<Item = u32>, delta: i32) {
+        for id in groups {
+            if let Some(g) = self.groups.get_mut(id as usize).and_then(Option::as_mut) {
+                g.users = g.users.checked_add_signed(delta).expect("counted users");
+            }
+        }
+    }
+
+    /// Notes that the copies in slots `first..first + n` read `groups`; 0 names none.
+    fn hold_slots(&mut self, groups: [u32; 2], first: u32, n: u32) {
+        if n == 0 {
+            return;
+        }
+        for id in groups {
+            if let Some(g) = self.groups.get_mut(id as usize).and_then(Option::as_mut) {
+                g.slots.insert(first, n);
+            }
+        }
+    }
+
     /// The focus and the pixels per radian of the scene's per-frame work.
     pub(crate) fn focus_detail(&self) -> Option<(DVec3, f32)> {
         self.focus.map(|f| (f, self.pixels_per_radian))
@@ -1223,6 +1300,7 @@ impl Scene {
     fn put_group(&self, cpu: &mut SceneCpu, room: GroupRoom, group: Group) {
         self.tables.groups.grow(room.table, room.capacity);
         cpu.hung |= group.frame.is_some();
+        cpu.count_users(group.frame.map(|f| f.palette.0), 1);
         let id = room.id as usize;
         if id == cpu.groups.len() {
             cpu.groups.push(Some(group));
@@ -1547,6 +1625,10 @@ impl Scene {
     /// Empties group `id` and its record.
     fn clear_group(&self, cpu: &mut SceneCpu, frame: u64, id: TransformGroupId, seq: u64) {
         let group = cpu.groups[id.0 as usize].take();
+        cpu.count_users(
+            group.as_ref().and_then(|g| g.frame).map(|f| f.palette.0),
+            -1,
+        );
         cpu.groups_removed.extend(group.map(|g| (frame, g)));
         let at = self.tables.groups.gpu().offset(u64::from(id.0));
         let n = words(size_of::<GroupGpu>());
@@ -1571,6 +1653,7 @@ impl Scene {
                 self.release_set_row(cpu, seq, key, 1);
             }
             self.clear_group(cpu, frame, p.group, seq);
+            cpu.count_users(p.poses.iter().copied(), -1);
             let n = page_entries(&p.entries);
             if n > 0 {
                 entries.push((p.first_entry, n));
@@ -1614,7 +1697,9 @@ impl Scene {
         }
         let mut rows: FxHashMap<SetKey, u32> = FxHashMap::default();
         let holds = &mut cpu.slot_holds[range.first as usize..end as usize];
+        let mut left: FxHashSet<u32> = FxHashSet::default();
         for hold in holds {
+            left.extend(hold.groups);
             if let Some(key) = hold.row() {
                 *rows.entry(key).or_default() += 1;
             }
@@ -1626,6 +1711,11 @@ impl Scene {
                 _ => {}
             }
             *hold = SlotHold::FREE;
+        }
+        for id in left {
+            if let Some(g) = cpu.groups.get_mut(id as usize).and_then(Option::as_mut) {
+                g.leave_slots(range.first, end);
+            }
         }
         for (entry, count) in entries {
             let at = self.emissive_entry(entry).address().0;
@@ -1919,6 +2009,7 @@ impl Scene {
         let Some(old) = cpu.producers[i].take() else {
             return;
         };
+        cpu.count_users(old.groups, -1);
         self.free_runs(cpu, seq, old.runs.0, old.runs.1);
         let t = &self.tables;
         let at = i as u32;
@@ -2336,13 +2427,15 @@ impl<'f> SceneWriter<'f> {
         &mut self,
         desc: &TransformGroupDesc,
     ) -> Result<TransformGroupId> {
-        self.create_group(desc, None)
+        self.create_group(desc, None, Some(desc.kind))
     }
 
+    /// A new group, hung from `frame`'s joint if any; `kind` for one the consumer made.
     fn create_group(
         &self,
         desc: &TransformGroupDesc,
         frame: Option<GroupFrame>,
+        kind: Option<GroupKind>,
     ) -> Result<TransformGroupId> {
         let bytes = u64::from(desc.count.max(1)) * size_of::<AffineRows>() as u64;
         let buffers = [0, 1].map(|_| {
@@ -2352,6 +2445,10 @@ impl<'f> SceneWriter<'f> {
         let [a, b] = buffers;
         let group = Group {
             writer: desc.writer,
+            kind,
+            moved_from: None,
+            slots: BTreeMap::new(),
+            users: 0,
             count: desc.count,
             anchor: WorldPos::new(desc.anchor, self.cell_log2),
             buffers: vec![a?, b?],
@@ -2404,6 +2501,97 @@ impl<'f> SceneWriter<'f> {
         count: u32,
     ) -> Result<&'f mut [AffineRows]> {
         self.write_transforms(group, first, count, true)
+    }
+
+    /// Moves `group`'s anchor to `anchor` from this frame on. Its transforms are relative to
+    /// the new anchor, both those written from now on and those it holds, and last frame's
+    /// keep their place in the world: an entry left as it was moves with the anchor and shows
+    /// that as motion, one written with [`transforms`](Self::transforms) shows its motion from
+    /// where it was, and one written with
+    /// [`transforms_without_motion`](Self::transforms_without_motion) shows none. A GPU writer's
+    /// kernels find last frame's entries in `previous` relative to the new anchor. Its copies
+    /// in the PTLAS's cell partitions move to partitions of the new anchor's cell; that fails
+    /// past what the PTLAS can take, leaving the group as it was.
+    ///
+    /// Panics unless `group` is a [`GroupKind::Placements`] group from `create_transform_group`.
+    pub fn move_transform_group(&mut self, group: TransformGroupId, anchor: DVec3) -> Result<()> {
+        assert_ne!(group.0, 0, "the null group has no anchor");
+        self.check_groups([(group, GroupKind::Placements)]);
+        let to = WorldPos::new(anchor, self.cell_log2);
+        let cpu = &mut *self.scene.cpu.lock().unwrap();
+        let g = cpu.groups[group.0 as usize].as_ref().expect("checked");
+        let from = g.anchor;
+        if to.cell != from.cell {
+            let slots: Vec<u32> = g
+                .slots
+                .iter()
+                .flat_map(|(&first, &n)| first..first + n)
+                .filter(|&i| cpu.ptlas.in_cells(i))
+                .collect();
+            cpu.ptlas.reserve_replace(self.device, &slots, to.cell)?;
+            // Runs of consecutive slots, a record each.
+            let mut runs: Vec<(u32, u32)> = Vec::new();
+            for &slot in &slots {
+                match runs.last_mut() {
+                    Some((first, n)) if *first + *n == slot => *n += 1,
+                    _ => runs.push((slot, 1)),
+                }
+            }
+            let rooms = runs
+                .iter()
+                .map(|&(_, n)| self.window.slice::<u32>(self.device, n))
+                .collect::<Result<Vec<_>>>()?;
+            let partitions = cpu.ptlas.replace(&slots, to.cell, self.frame);
+            let table = cpu.ptlas.slot_table.gpu();
+            let mut at = 0;
+            for (&(first, n), (src, out)) in runs.iter().zip(rooms) {
+                out.copy_from_slice(&partitions[at..at + n as usize]);
+                at += n as usize;
+                cpu.records.push(Record::values(
+                    self.next_seq(),
+                    table.offset(u64::from(first)),
+                    src,
+                    n,
+                ));
+            }
+        }
+        let g = cpu.groups[group.0 as usize].as_mut().expect("checked");
+        g.moved_from.get_or_insert(from);
+        g.anchor = to;
+        Ok(())
+    }
+
+    /// Removes `group`: its id names nothing from this frame on, and a group created later may
+    /// take it. Its memory is freed once this frame has completed; kernels write it no more
+    /// from this frame on.
+    ///
+    /// Panics unless `group` is one from `create_transform_group` that no copy, producer entry
+    /// or page reads: remove those first.
+    pub fn remove_transform_group(&mut self, group: TransformGroupId) {
+        let seq = self.next_seq();
+        // Found under the lock and raised after it, so a refused call leaves the scene usable.
+        let refused = {
+            let cpu = &mut *self.scene.cpu.lock().unwrap();
+            let held = cpu.groups.get(group.0 as usize).and_then(Option::as_ref);
+            match held {
+                Some(g) if g.kind.is_some() && (g.users > 0 || !g.slots.is_empty()) => {
+                    let copies: u32 = g.slots.values().sum();
+                    Some(format!(
+                        "{group:?} is read by {copies} copies and {} producer entries, pages or \
+                         hung groups",
+                        g.users
+                    ))
+                }
+                Some(g) if g.kind.is_some() => {
+                    self.scene.clear_group(cpu, self.frame, group, seq);
+                    None
+                }
+                _ => Some(format!("{group:?} is not a group the consumer made")),
+            }
+        };
+        if let Some(why) = refused {
+            panic!("{why}");
+        }
     }
 
     fn write_transforms(
@@ -2465,7 +2653,8 @@ impl<'f> SceneWriter<'f> {
     /// Panics if `desc.transforms` or the pose's group is neither the null group nor one from
     /// `create_transform_group`.
     pub fn add_instances(&mut self, desc: &InstancesDesc) -> Result<InstanceRange> {
-        self.check_groups(std::iter::once(desc.transforms).chain(desc.pose.map(|p| p.group)));
+        let pose = desc.pose.map(|p| (p.group, GroupKind::Poses));
+        self.check_groups(std::iter::once((desc.transforms, GroupKind::Placements)).chain(pose));
         self.placeable(desc.model)?;
         if let Some(base) = desc.material_set {
             self.hold_material_set(desc.model, base, 0)?;
@@ -2522,6 +2711,7 @@ impl<'f> SceneWriter<'f> {
             cpu.slot_runs[slots.clone()].fill((desc.model.0, body));
             cpu.hold_copies(desc.model.0, model.chained, body, desc.copies);
             let holds = &mut cpu.slot_holds[slots];
+            let groups = [desc.transforms.0, desc.pose.map_or(0, |p| p.group.0)];
             for (hold, copy) in holds.iter_mut().zip(0..) {
                 *hold = SlotHold {
                     model: desc.model.0,
@@ -2529,8 +2719,10 @@ impl<'f> SceneWriter<'f> {
                     entries: ranks,
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
                     set: 0,
+                    groups,
                 };
             }
+            cpu.hold_slots(groups, first, desc.copies);
             let partitions = cpu.ptlas.place(first, desc.copies, cell, cost);
             (first, entry, partitions, cpu.ptlas.slot_table.gpu(), run)
         };
@@ -2604,7 +2796,9 @@ impl<'f> SceneWriter<'f> {
     /// Panics if `r.material_sets` names a prototype the page lacks or one prototype twice, or
     /// if a group in `r.poses` is neither the null group nor one from `create_transform_group`.
     pub fn add_instance_page(&mut self, r: &InstancePageRef<'_>) -> Result<InstanceRange> {
-        self.check_groups(r.poses.iter().map(|(_, pose)| pose.group));
+        let poses = r.poses.iter().map(|(_, pose)| pose.group);
+        let frame = r.frame.map(|f| f.0);
+        self.check_groups(poses.chain(frame).map(|g| (g, GroupKind::Poses)));
         let page = page_prototypes(self.mounts, self.model_cpu, r.page)?;
         let protos = &page.1;
         let mut named = vec![None; protos.len()];
@@ -2829,6 +3023,7 @@ impl<'f> SceneWriter<'f> {
         cpu.records
             .push(Record::fill(seq, self.instance_word(first, 0), n, 0));
         let slot_table = cpu.ptlas.slot_table.gpu();
+        let poses: Vec<u32> = r.poses.iter().map(|(_, pose)| pose.group.0).collect();
         cpu.pages.push(PagePlacement {
             range,
             group: TransformGroupId(group_id),
@@ -2843,7 +3038,9 @@ impl<'f> SceneWriter<'f> {
             sets: (set_base, set_entries),
             runs: part_runs,
             rows,
+            poses: poses.clone(),
         });
+        cpu.count_users(poses, 1);
         slots_out.copy_from_slice(&partitions);
         cpu.records.push(Record::values(
             self.next_seq(),
@@ -2907,9 +3104,10 @@ impl<'f> SceneWriter<'f> {
         let desc = TransformGroupDesc {
             count: u32::from(header.record_count),
             writer: GroupWriter::Gpu,
+            kind: GroupKind::Placements,
             anchor: cell.as_dvec3() * edge,
         };
-        self.create_group(&desc, hung).map(Some)
+        self.create_group(&desc, hung, None).map(Some)
     }
 
     /// Lists the animated page just placed, or frees its group if that failed. `placed` is the
@@ -2974,7 +3172,12 @@ impl<'f> SceneWriter<'f> {
     ///
     /// Panics if `r.palette` is neither the null group nor one from `create_transform_group`.
     pub fn add_skinned_page(&mut self, r: &SkinnedPageRef) -> Result<InstanceRange> {
-        self.check_groups([r.palette]);
+        let frame = r.frame.map(|f| f.0);
+        self.check_groups(
+            std::iter::once(r.palette)
+                .chain(frame)
+                .map(|g| (g, GroupKind::Poses)),
+        );
         let protos = self.mounts.page_prototypes(r.page)?;
         let [proto] = protos.as_slice() else {
             return Err(Error::NotSkinnedPage(r.page));
@@ -3125,7 +3328,10 @@ impl<'f> SceneWriter<'f> {
     /// model's mesh has no skin or the model no skeleton, or if `desc.transforms` or
     /// `desc.palette` is neither the null group nor one from `create_transform_group`.
     pub fn add_skinned(&mut self, desc: &SkinnedDesc) -> Result<InstanceRange> {
-        self.check_groups([desc.transforms, desc.palette]);
+        self.check_groups([
+            (desc.transforms, GroupKind::Placements),
+            (desc.palette, GroupKind::Poses),
+        ]);
         self.placeable(desc.model)?;
         if let Some(base) = desc.material_set {
             self.hold_material_set(desc.model, base, 0)?;
@@ -3190,6 +3396,7 @@ impl<'f> SceneWriter<'f> {
             };
             cpu.skinned_high_water = cpu.skinned_high_water.max(entry + desc.copies);
             cpu.skinned_sections = cpu.skinned_sections.max(model.sections);
+            let groups = [desc.transforms.0, desc.palette.0];
             let holds = &mut cpu.slot_holds[first as usize..(first + desc.copies) as usize];
             for (hold, copy) in holds.iter_mut().zip(0..) {
                 *hold = SlotHold {
@@ -3198,8 +3405,10 @@ impl<'f> SceneWriter<'f> {
                     entries: ranks,
                     material_base: desc.material_set.unwrap_or(NO_MATERIAL_SET),
                     set: 0,
+                    groups,
                 };
             }
+            cpu.hold_slots(groups, first, desc.copies);
             if section_mask != 0 {
                 cpu.masks.insert((desc.model, section_mask));
             }
@@ -3308,24 +3517,29 @@ impl<'f> SceneWriter<'f> {
         self.scene.reserve_material_sets(self.device, end)
     }
 
-    /// Panics unless each group is the null group or one the consumer made. Kernels index the
-    /// group table by it unbounded, and a group created later can take an id no group holds. A
-    /// page's group is orr's, and holds records where a pose or palette reads matrices.
-    fn check_groups(&self, groups: impl IntoIterator<Item = TransformGroupId>) {
+    /// Panics unless each group is the null group or one the consumer made of the kind it is
+    /// named as. Kernels index the group table by it unbounded, and a group created later can
+    /// take an id no group holds. orr's own groups hold a page's records or what it poses, and
+    /// a group read as the other kind holds transforms in another space.
+    fn check_groups(&self, groups: impl IntoIterator<Item = (TransformGroupId, GroupKind)>) {
         // Found under the lock and raised after it, so a refused call leaves the scene usable.
         let refused = {
             let cpu = self.scene.cpu.lock().unwrap();
-            groups.into_iter().find(|group| {
-                group.0 != 0
-                    && !cpu
-                        .groups
-                        .get(group.0 as usize)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|g| g.page.is_none())
+            groups.into_iter().find_map(|(group, kind)| {
+                if group.0 == 0 {
+                    return None;
+                }
+                match cpu.groups.get(group.0 as usize).and_then(Option::as_ref) {
+                    Some(g) if g.kind == Some(kind) => None,
+                    Some(Group { kind: Some(k), .. }) => {
+                        Some(format!("{group:?} is a {k:?} group, not {kind:?}"))
+                    }
+                    _ => Some(format!("{group:?} is not a group the consumer made")),
+                }
             })
         };
-        if let Some(group) = refused {
-            panic!("{group:?} is not a group the consumer made");
+        if let Some(why) = refused {
+            panic!("{why}");
         }
     }
 
@@ -3593,7 +3807,7 @@ impl<'f> SceneWriter<'f> {
         let Some(d) = desc else {
             return self.set_entry(id, None, None);
         };
-        self.check_groups(d.palette.map(|(palette, _)| palette));
+        self.check_groups(d.palette.map(|(palette, _)| (palette, GroupKind::Poses)));
         let cage = self.cages.get(d.model.0 as usize).and_then(Option::as_ref);
         let joints = self
             .model_cpu
@@ -3651,7 +3865,7 @@ impl<'f> SceneWriter<'f> {
         desc: Option<&ProducerDesc<'_>>,
         subd: Option<&SubdBuild>,
     ) -> Result<()> {
-        self.check_groups(desc.map(|d| d.transform.0));
+        self.check_groups(desc.map(|d| (d.transform.0, GroupKind::Placements)));
         let Some(d) = desc else {
             let seq = self.next_seq();
             let cpu = &mut *self.scene.cpu.lock().unwrap();
@@ -3805,7 +4019,9 @@ impl<'f> SceneWriter<'f> {
             cpu.records
                 .push(Record::fill(self.next_seq(), dst, words, 0));
         }
+        cpu.count_users(producer.groups, 1);
         if let Some(old) = cpu.producers[index as usize].replace(producer) {
+            cpu.count_users(old.groups, -1);
             cpu.retired.push((self.frame, old));
         }
         Ok(())

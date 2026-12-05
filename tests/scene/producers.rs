@@ -36,13 +36,13 @@ use orr_scene::testing::{
     visible_clusters, wait, wait_on,
 };
 use orr_scene::{
-    AffineRows, ClusterTopology, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupWriter,
-    InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, ModelId, MountId,
-    Opacity, OpaquePass, PackSource, ProducerBatch, ProducerClusterGpu, ProducerDesc, ProducerId,
-    ProducerStateGpu, ProducerStats, ProducerUpdate, Projection, RasterView, RendererDesc,
-    SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc, TessellationStats, TextureFilter,
-    TransformGroupDesc, TransformGroupId, TransparencyPass, ViewDesc, ViewHistoryId,
-    material_flags, tessellation,
+    AffineRows, ClusterTopology, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupKind,
+    GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, ModelId,
+    MountId, Opacity, OpaquePass, PackSource, ProducerBatch, ProducerClusterGpu, ProducerDesc,
+    ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection, RasterView,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
+    TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass,
+    ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::scene::shaders::types::BladeField;
@@ -170,6 +170,31 @@ struct Field {
     material: MaterialId,
     triangles: orr_gpu::Allocation<u8>,
     frame: u32,
+    /// Where `group` is anchored from the next frame on, and where it is now.
+    anchor: DVec3,
+    anchored: DVec3,
+}
+
+/// Dispatches `blades.slang` for each of `emits` at the scene compute point.
+fn emit_blades(c: &mut SceneCompute<'_, '_>, triangles: GpuPtr<u8>, emits: &[Emit]) {
+    let p = pipeline(&blades::MODULE, "main");
+    for e in emits {
+        let r = c
+            .put_root(&blades::Root {
+                scene: c.root,
+                triangles,
+                producer: c.producer_entry(e.id).unwrap(),
+                count: e.count,
+                time: e.time,
+                previous_time: e.time,
+                base: e.base,
+                z: e.z,
+                _pad0: 0,
+                _pad1: 0,
+            })
+            .unwrap();
+        c.cmd.dispatch(&p, r, [e.count.div_ceil(64).max(1), 1, 1]);
+    }
 }
 
 impl Field {
@@ -209,6 +234,7 @@ impl Field {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -223,6 +249,8 @@ impl Field {
             material,
             triangles,
             frame: 1,
+            anchor: DVec3::ZERO,
+            anchored: DVec3::ZERO,
         }
     }
 
@@ -232,8 +260,13 @@ impl Field {
     }
 
     fn set(&mut self, id: ProducerId, desc: &ProducerDesc<'_>) {
+        self.set_emitting(id, desc, &[]);
+    }
+
+    /// [`Self::set`], with `emits` emitting in the same frame.
+    fn set_emitting(&mut self, id: ProducerId, desc: &ProducerDesc<'_>, emits: &[Emit]) {
         let list = [self.scene];
-        let f = self
+        let mut f = self
             .scenes
             .begin_frame(&FrameDesc {
                 time: time(self.frame),
@@ -244,6 +277,9 @@ impl Field {
         f.scene(self.scene)
             .unwrap()
             .set_producer(id, Some(desc))
+            .unwrap();
+        let triangles = self.triangles.gpu();
+        f.update_scenes(&mut |c| emit_blades(c, triangles, emits))
             .unwrap();
         self.frame += 1;
         wait(f.end(&[]).unwrap());
@@ -262,7 +298,6 @@ impl Field {
         drawn: Option<Drawn<'_>>,
         hook: Option<Hook<'_>>,
     ) -> RasterView {
-        let p = pipeline(&blades::MODULE, "main");
         let list = [self.scene];
         let desc = self.view();
         let mut f = self
@@ -274,31 +309,18 @@ impl Field {
             })
             .unwrap();
         let triangles = self.triangles.gpu();
-        if let Some(d) = &drawn {
-            f.scene(self.scene)
-                .unwrap()
-                .set_surface_data(d.field.address());
-        }
-        f.update_scenes(&mut |c| {
-            for e in emits {
-                let r = c
-                    .put_root(&blades::Root {
-                        scene: c.root,
-                        triangles,
-                        producer: c.producer_entry(e.id).unwrap(),
-                        count: e.count,
-                        time: e.time,
-                        previous_time: e.time,
-                        base: e.base,
-                        z: e.z,
-                        _pad0: 0,
-                        _pad1: 0,
-                    })
-                    .unwrap();
-                c.cmd.dispatch(&p, r, [e.count.div_ceil(64).max(1), 1, 1]);
+        {
+            let mut w = f.scene(self.scene).unwrap();
+            if let Some(d) = &drawn {
+                w.set_surface_data(d.field.address());
             }
-        })
-        .unwrap();
+            if self.anchor != self.anchored {
+                w.move_transform_group(self.group, self.anchor).unwrap();
+                self.anchored = self.anchor;
+            }
+        }
+        f.update_scenes(&mut |c| emit_blades(c, triangles, emits))
+            .unwrap();
         let mut draw = |pass: &mut OpaquePass<'_, '_>| {
             let d = drawn.as_ref().expect("a hook only with blades to draw");
             let root = pass
@@ -589,6 +611,64 @@ fn grass_changes_cluster_count_every_frame_and_draws_and_traces_only_this_frames
         let stats = field.stats();
         assert_eq!(stats.entries, 1);
         assert_eq!(stats.cluster_capacity, MAX_BLADES);
+    }
+    assert_clean();
+}
+
+/// A static entry, emitted once, moves with its group's anchor in rays as in the raster while
+/// its transform stays as it was.
+#[test]
+fn a_static_entry_follows_its_group_s_moved_anchor_in_rays_and_the_raster() {
+    if !traced(true) {
+        return;
+    }
+    let mut field = Field::new(0.0);
+    let topology = [ClusterTopology {
+        vertex_count: 5,
+        triangles: &BLADE,
+    }];
+    let materials = [field.material];
+    let desc = ProducerDesc {
+        update: ProducerUpdate::Static,
+        ..blade_desc(field.group, &topology, &materials)
+    };
+    let (count, t) = (200, 2.1);
+    let emit = Emit {
+        id: FIELD,
+        count,
+        time: t,
+        z: -1.0,
+        base: FIELD_WORD,
+    };
+    field.set_emitting(FIELD, &desc, &[emit]);
+    let entry = field.entry(FIELD) + 1;
+    // Off the rows' spacing, so a stale place shows other blades.
+    for (n, back) in [0.0, 0.4, 0.4].into_iter().enumerate() {
+        field.anchor = DVec3::new(0.0, 0.0, -back);
+        let view = field.frame(&[], None);
+        let seen = rays(&view, 0, MASK_OPAQUE);
+        let want: Vec<Option<[f32; 4]>> = seen
+            .iter()
+            .map(|s| {
+                let ray = (Vec3::from(s.origin), Vec3::from(s.direction));
+                cast(ray.0, ray.1, &[(count, t, -1.0 - back as f32)])
+                    .map(|(i, tri, _)| words(FIELD_WORD, i, tri))
+            })
+            .collect();
+        let raster = seen
+            .iter()
+            .map(|s| (s.raster_entry == entry).then(|| raster_words(s)));
+        let (bad, covered) = disagree(&want, raster);
+        assert!(
+            covered > 100,
+            "frame {n}: the blades cover {covered} pixels"
+        );
+        assert!(bad * 50 <= covered, "frame {n}: raster {bad} of {covered}");
+        let traced = seen
+            .iter()
+            .map(|s| (s.traced_entry == entry && s.traced_valid == 1).then(|| traced_words(s)));
+        let (bad, covered) = disagree(&want, traced);
+        assert!(bad * 50 <= covered, "frame {n}: traced {bad} of {covered}");
     }
     assert_clean();
 }
@@ -1191,6 +1271,7 @@ impl Plane {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2923,6 +3004,7 @@ fn a_subdivision_copy_ends_with_its_pack() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -2964,6 +3046,7 @@ fn cage_from_above(
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3059,6 +3142,7 @@ fn subdivision_cages_dice_closed_at_mixed_rates_on_their_limit_surface_in_raster
                 .create_transform_group(&TransformGroupDesc {
                     count: 2,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3227,6 +3311,7 @@ fn a_cage_carries_its_colors_across_a_crease_and_a_seam_to_what_the_raster_shows
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3360,6 +3445,7 @@ fn every_section_of_a_model_past_256_gives_its_hits_its_material() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -3439,15 +3525,19 @@ fn a_skinned_cage_poses_before_it_dices_and_moves_from_last_frames_pose() {
     let angles = [0.2, 0.5];
     s.frame(
         |w| {
-            let make = |w: &mut SceneWriter<'_>, count| {
+            let make = |w: &mut SceneWriter<'_>, count, kind| {
                 w.create_transform_group(&TransformGroupDesc {
                     count,
                     writer: GroupWriter::Cpu,
+                    kind,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap()
             };
-            ids = (make(w, 1), make(w, 2));
+            ids = (
+                make(w, 1, GroupKind::Placements),
+                make(w, 2, GroupKind::Poses),
+            );
             w.transforms(ids.0, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
             w.transforms(ids.1, 0, 2)
                 .unwrap()
@@ -3564,6 +3654,7 @@ impl<'d> Strands<'d> {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();

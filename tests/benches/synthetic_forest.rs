@@ -21,10 +21,10 @@ use orr::orr_gpu::{
     QueueKind, QueueRequest, ShaderStage, SpecData, Stages, TimelinePoint,
 };
 use orr::{
-    Budgets, FrameDesc, FrameStats, FrameTime, GroupWriter, InstanceFlags, InstanceRange,
-    InstancesDesc, Lens, LoadState, Loading, ModelId, MountId, PackSource, Projection, RasterView,
-    Renderer, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewDesc,
-    ViewHistoryId,
+    Budgets, FrameDesc, FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstanceRange, InstancesDesc, Lens, LoadState, Loading, ModelId, MountId, PackSource,
+    Projection, RasterView, Renderer, RendererDesc, SceneDesc, SceneId, TextureFilter,
+    TransformGroupDesc, ViewDesc, ViewHistoryId,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshParts, MeshSettings, Source,
@@ -729,6 +729,7 @@ impl Forest {
                     .create_transform_group(&TransformGroupDesc {
                         count: cell.len() as u32,
                         writer: GroupWriter::Cpu,
+                        kind: GroupKind::Placements,
                         anchor: anchor(cell[0].cell),
                     })
                     .unwrap();
