@@ -18,6 +18,7 @@ use orr_math::{DVec3, Vec3};
 use orr_pack::AssetId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::AffineRows;
 use crate::accel::{AccelKernels, AccelLimits, AccelShared};
 use crate::arena::{ArenaReport, ArenaRequest, ViewArena, ViewStep};
 use crate::clusters::ClusterTable;
@@ -2048,6 +2049,9 @@ impl<'a> Frame<'a> {
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
+        // Entries written without motion: their final transforms, copied to the previous
+        // buffer after the frame's writes and a move's shift.
+        let mut stills = Vec::new();
         let mut rebased = Vec::new();
         let mut roots = Vec::new();
         let mut traced = Vec::new();
@@ -2163,7 +2167,17 @@ impl<'a> Frame<'a> {
                                 g.buffers[0].gpu(),
                                 g.buffers[0].size(),
                             ));
+                            let entry = size_of::<AffineRows>() as u64;
+                            for &(first, count) in &g.still {
+                                let at = u64::from(first) * entry;
+                                stills.push((
+                                    g.buffers[1].gpu().offset(at),
+                                    g.buffers[0].gpu().offset(at),
+                                    u64::from(count) * entry,
+                                ));
+                            }
                         }
+                        g.still.clear();
                         g.previous_is_current = !kept;
                     }
                     GroupWriter::Gpu if !fresh => {
@@ -2375,6 +2389,13 @@ impl<'a> Frame<'a> {
         }
         let scatter_pipeline = self.pipelines.get(own.scatter);
         self.scatter = scatter(device, window, &mut list, scatter_pipeline, records)?;
+        if !stills.is_empty() {
+            let scattered = Stages::COMPUTE | Stages::TRANSFER;
+            list.barrier(scattered, Stages::TRANSFER, Hazards::empty());
+            for &(dst, src, bytes) in &stills {
+                list.copy(dst, src, bytes);
+            }
+        }
         list.end_pass();
         drop(upload);
         list.barrier(

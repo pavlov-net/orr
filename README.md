@@ -44,6 +44,8 @@ world.
 - Opacity micromaps for alpha tested geometry
 - GPU skinning through cluster templates, Catmull-Clark subdivision and displacement as tessellated
   clusters, and strands as linear swept spheres
+- Skeletal animation playback in `orr_animation`: clips with nested crossfades, two-bone IK, and
+  pools of skinned copies posed on the GPU or the CPU
 - Projected decals evaluated in both raster and ray tracing, runtime GPU mesh edits, and procedural
   geometry from your own GPU code
 - Large world precision with automatic render origin rebasing
