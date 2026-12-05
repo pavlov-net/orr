@@ -108,7 +108,7 @@ bool layer_record(Traced h)
 // which its cold words `cold` take: true where those are not empty and its camera ray takes their
 // medium, which it does where the frame has no froxels to hold the ray's segment. A path `behind`
 // the layers starts on the G-buffer's surface inside the interiors there.
-bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, float throughput, bool layers, bool behind)
+bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, float throughput, bool layers, bool behind, uint split = SPLIT_NONE)
 {
     PathStart s = pinhole_start(r.view, r.gbuffer, pixel, true);
     RayCone cone = camera_cone(r.view);
@@ -146,7 +146,7 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
     store_hot(at, p);
     // Its wavelengths are drawn at the first dispersive layer it meets.
     if (path_disperses(r))
-        store_coherent(path_spectral(r, slot) + 3, uint4(0));
+        reset_spectral(path_spectral(r, slot), split);
     if (carried)
     {
         Payload eye;
@@ -2005,10 +2005,26 @@ public void view_paths(PathRoot r)
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     if (own && path_layer_view(r))
         store_coherent(path_debug(r, slot), uint4(0));
-    uint passes = two ? 2u : 1u;
+    // A real-time view's path splits by wavelength at its first ideal refraction by a dispersive
+    // layer (SPLIT_*): each companion that lives past it then runs a pass of its own after the
+    // hero's, which replays the hero's path to there, and the pixel takes their sum. The
+    // frosted-glass term's pass runs last. The light feedback, the first distance and the layer
+    // view follow the hero's path. A thin lens's background layer does not split.
+    bool splits = may(MAY_DISPERSION) && path_disperses(r) && !path_reference(r) && !path_layer_view(r);
+    uint split = SPLIT_NONE;
+    uint companions = 0;
+    uint own_passes = two ? 2u : 1u;
+    uint passes = own_passes;
     for (uint pass = 0; UNIFORM_REORDER ? group_any(pass < passes) : pass < passes; pass++)
     {
-        bool second = pass == 1;
+        bool second = two && pass == passes - 1;
+        bool branch = pass > 0 && !second;
+        uint k = 0;
+        if (branch && companions != 0)
+        {
+            k = firstbitlow(companions) + 1;
+            companions &= companions - 1;
+        }
         // Under UNIFORM_REORDER a thread past its own passes runs its group's with no path.
         bool here = !UNIFORM_REORDER || pass < passes;
         bool live = runs && here;
@@ -2017,7 +2033,8 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!UNIFORM_REORDER || live)
             {
-                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second);
+                uint start = !splits || second ? SPLIT_NONE : pass == 0 ? SPLIT_MAY : split_replay(split, k);
+                starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, start);
                 if (lens)
                 {
                     Sampler rng = path_sampler(r, pixel);
@@ -2028,24 +2045,35 @@ public void view_paths(PathRoot r)
                     starts_inside = may(MAY_INTERIORS) && (load_coherent(at).w & HOT_INTERIOR) != 0;
                 }
             }
-            rays = run_path(r, slot, at, surface && (second || !layers) ? NEXT_FIRST : NEXT_RAY, live);
+            uint path_rays = run_path(r, slot, at, surface && (second || !layers) ? NEXT_FIRST : NEXT_RAY, live);
             if (!UNIFORM_REORDER || live)
             {
-                radiance = path_radiance(r, slot, at);
-                if (!second)
+                float3 light = path_radiance(r, slot, at);
+                if (second)
+                    r.layers[index].background = guide_luminance(pre_exposure * light);
+                else
+                    rays += path_rays;
+                if (pass == 0)
                 {
+                    radiance = light;
                     carried = starts_inside;
                     lights = reinterpret<StoredViewLights>(load_coherent(record));
+                    if (splits)
+                    {
+                        split = load_split(path_spectral(r, slot));
+                        companions = split_companions(split);
+                        passes += countbits(companions);
+                    }
                 }
+                // A replay that ended before the hero's split vertex holds only the light the
+                // hero's estimate holds.
+                else if (branch && split_state(load_split(path_spectral(r, slot))) == SPLIT_GONE)
+                    radiance += light;
             }
         }
-        if (second)
-        {
-            if (here)
-                r.layers[index].background = guide_luminance(pre_exposure * radiance);
-            break;
-        }
-        if (!own)
+        // The texel waits for the last companion's pass, ahead of the frosted-glass term's. Under
+        // UNIFORM_REORDER a thread stays in the loop until its group's passes end.
+        if (!own || pass + own_passes != passes)
             continue;
         float2 uv = (float2(pixel) + 0.5) / float2(v.extent);
         // The layer a layered pixel's camera ray met first, as far from the eye as the record says.

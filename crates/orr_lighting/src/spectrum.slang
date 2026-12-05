@@ -57,13 +57,19 @@ public struct Wavelengths
     public float4 pdf;
 }
 
+// The sample that draws wavelength `i` of those `u` draws: `u` offset by `i` quarters.
+public float companion_sample(float u, uint i)
+{
+    return frac(u + float(i) / float(WAVELENGTHS));
+}
+
 // The hero wavelength from `u` and companions at `u` offset by quarters.
 public Wavelengths sample_wavelengths(float u)
 {
     Wavelengths w;
     for (uint i = 0; i < WAVELENGTHS; i++)
     {
-        float ui = frac(u + float(i) / float(WAVELENGTHS));
+        float ui = companion_sample(u, i);
         w.nm[i] = clamp(sample_wavelength(ui), WAVELENGTH_MIN, WAVELENGTH_MAX);
         w.pdf[i] = wavelength_pdf(w.nm[i]);
     }

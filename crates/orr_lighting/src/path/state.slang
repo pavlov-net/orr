@@ -379,9 +379,32 @@ public void store_chain(uint4* at, PathChain after, PathChain before)
 // Where a path may split by wavelength, its spectral words (`PathSpectral`), apart from its hot
 // and cold ones: per wavelength its BSDF values and densities over the hero's, the transfer that
 // takes its light to Rec.2020 through them with the sample that draws them and whether they are
-// drawn, and the light it gathered before the transfer last changed, already through it. The hot
-// words' radiance is what the path gathered since, which goes through the transfer it has now.
+// drawn, the light it gathered before the transfer last changed, already through it, and its
+// split (SPLIT_*). The hot words' radiance is what the path gathered since, which goes through
+// the transfer it has now.
 [Host] public static const uint PATH_SPECTRAL_WORDS = 6;
+
+// A real-time view path's split at its first ideal refraction by a dispersive layer, where its
+// companions would leave it: a pixel whose estimate held one wavelength there would hand ray
+// reconstruction a fully saturated color, which it does not average back. Each live companion
+// then goes on along its own refraction in a pass of its own, which replays the hero's path
+// to that vertex: the same sampler, so the same draws, dropping the light it gathered before.
+// The hero holds SPLIT_MAY until it splits, then SPLIT_DONE with the live companions (bits 5-7)
+// and its sampler's dimension there mod 2^16 (bits 16-31), which a replay checks it reached the
+// same vertex by. A companion `k`'s replay holds SPLIT_REPLAY with `k` in bits 3-4 and the same
+// dimension, then SPLIT_GONE past the vertex; one that ends before it adds nothing.
+public static const uint SPLIT_NONE = 0;
+public static const uint SPLIT_MAY = 1;
+public static const uint SPLIT_DONE = 2;
+public static const uint SPLIT_REPLAY = 3;
+public static const uint SPLIT_GONE = 4;
+
+public uint split_state(uint split) { return split & 0x7; }
+public uint split_companion(uint split) { return (split >> 3) & 0x3; }
+public uint split_companions(uint split) { return (split >> 5) & 0x7; }
+public uint split_dimension(uint split) { return split >> 16; }
+public uint split_done(uint companions, uint dimension) { return SPLIT_DONE | (companions << 5) | ((dimension & 0xFFFFu) << 16); }
+public uint split_replay(uint done, uint k) { return SPLIT_REPLAY | (k << 3) | (done & 0xFFFF0000u); }
 
 public struct PathSpectral
 {
@@ -391,6 +414,7 @@ public struct PathSpectral
     public float4 density;
     public float3x3 transfer;
     public float3 committed;
+    public uint split;              // SPLIT_*
 
     // The hero's wavelength, 0 before the path disperses.
     public float hero()
@@ -419,6 +443,18 @@ public struct PathSpectral
     }
 }
 
+// Starts the spectral words at `at` with no wavelengths drawn and `split` (SPLIT_*).
+public void reset_spectral(uint4* at, uint split)
+{
+    store_coherent(at + 3, uint4(0));
+    store_coherent(at + 5, uint4(0, 0, 0, split));
+}
+
+public uint load_split(uint4* at)
+{
+    return load_coherent(at + 5).w;
+}
+
 // Whether the spectral words at `at` hold drawn wavelengths: a path starts with them undrawn.
 public bool spectral_on(uint4* at)
 {
@@ -436,7 +472,9 @@ public PathSpectral load_spectral(uint4* at)
     p.sample = r0.w;
     p.on = r1.w != 0;
     p.transfer = float3x3(r0.xyz, asfloat(r1.xyz), r2.xyz);
-    p.committed = asfloat(load_coherent(at + 5).xyz);
+    uint4 r3 = load_coherent(at + 5);
+    p.committed = asfloat(r3.xyz);
+    p.split = r3.w;
     return p;
 }
 
@@ -447,7 +485,7 @@ public void store_spectral(uint4* at, PathSpectral p)
     store_coherent(at + 2, asuint(float4(p.transfer[0], p.sample)));
     store_coherent(at + 3, uint4(asuint(p.transfer[1]), p.on ? 1 : 0));
     store_coherent(at + 4, asuint(float4(p.transfer[2], 0.0)));
-    store_coherent(at + 5, uint4(asuint(p.committed), 0));
+    store_coherent(at + 5, uint4(asuint(p.committed), p.split));
 }
 
 // What a path whose hot words gathered `pending` since its transfer last changed gathered in all.

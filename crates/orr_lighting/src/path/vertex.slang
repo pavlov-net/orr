@@ -1397,9 +1397,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                 slope = face_slope(x, b, s.wi);
         }
         // The companions' BSDFs toward the hero's draw weigh them, with the interiors the path
-        // arrived in.
+        // arrived in. A companion's replay goes on along its own refraction where it splits, or
+        // ends there.
+        bool replay_ends = false;
         if (LAYER && may(MAY_DISPERSION) && split)
-            call_disperse(disperse_call(on, r, x, cold, inside, s));
+        {
+            DisperseCall d = disperse_call(on, r, x, cold, inside, s, rng.dimension);
+            call_disperse(d);
+            // A replay's own refraction may leave by the side the hero's did not.
+            replay_ends = (d.flags & DISPERSE_ENDS) != 0 || !sides_agree(g.normal, g.geometric_normal, d.wi);
+            s.wi = d.wi;
+        }
         uint left_normal = oct_encode_snorm16(g.normal);
         if (may2(MAY2_MANIFOLDS))
         {
@@ -1419,7 +1427,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         bool delta = (s.lobe & LOBE_SPECULAR) != 0;
         bool diffuse = (s.lobe & LOBE_DIFFUSE) != 0;
         cone.y += s.spread;
-        flags |= HOT_RAY | (any_side ? HOT_ANY_SIDE : 0);
+        flags |= (replay_ends ? 0 : HOT_RAY) | (any_side ? HOT_ANY_SIDE : 0);
         flags = diffuse ? flags | HOT_DIFFUSE : flags & ~HOT_DIFFUSE;
         uint4 w1 = load_coherent(at + 1);
         float ray_run = ray_run_word(count_nee && !split ? run : 0.0, k.local);
@@ -1508,8 +1516,10 @@ PathSpectral start_spectral(PathRoot r, uint slot, uint4* at, uint2 pixel)
 
 // What a dispersive layer hands the callable that weighs its companions (`path_disperse`): the
 // parameters its hero's BSDF was prepared from but its IORs, its shading normal, its section, the
-// view, where its section's medium is read, and the hero's draw: its direction, its lobe's
-// component, its value x cos and its density.
+// view, where its section's medium is read, the hero's draw (its direction, its lobe's component,
+// its value x cos and its density) and the path's sampler dimension. A companion's replay that
+// goes on past the vertex gets its own direction back in `wi`, and one that ends there
+// DISPERSE_ENDS.
 public struct DisperseCall
 {
     public BsdfParams p;
@@ -1522,13 +1532,16 @@ public struct DisperseCall
     public float3 hero_f;
     public float hero_pdf;
     public float4 medium_point;
+    public uint dimension;
 }
 
 static const uint DISPERSE_DELTA = 1 << 0;
 static const uint DISPERSE_ADJOINT = 1 << 1;
 static const uint DISPERSE_INSIDE = 1 << 2;
+static const uint DISPERSE_REFRACTS = 1 << 3;
+static const uint DISPERSE_ENDS = 1 << 4;
 
-DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint4* cold, bool inside, BsdfSample s)
+DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint4* cold, bool inside, BsdfSample s, uint dimension)
 {
     DisperseCall c;
     float exterior;
@@ -1537,16 +1550,17 @@ DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint
     c.section = on.section();
     c.view = x.view;
     bool delta = (s.lobe & LOBE_SPECULAR) != 0;
-    c.flags = (delta ? DISPERSE_DELTA : 0) | (from_photon(r) ? DISPERSE_ADJOINT : 0) | (inside ? DISPERSE_INSIDE : 0);
+    c.flags = (delta ? DISPERSE_DELTA : 0) | (ideal_refraction(s) ? DISPERSE_REFRACTS : 0) | (from_photon(r) ? DISPERSE_ADJOINT : 0) | (inside ? DISPERSE_INSIDE : 0);
     c.wi = s.wi;
     c.component = s.component;
     c.hero_f = s.weight * s.pdf;
     c.hero_pdf = s.pdf;
     c.medium_point = x.surface.medium_point;
+    c.dimension = dimension;
     return c;
 }
 
-void call_disperse(DisperseCall c)
+void call_disperse(inout DisperseCall c)
 {
     call(CALL_DISPERSE, c);
 }
@@ -1555,11 +1569,25 @@ void call_disperse(DisperseCall c)
 // live companion's BSDF, prepared as `prepare_vertex` prepares it at the companion's wavelength,
 // toward the hero's draw, against the hero's value and density. What the path gathered under the
 // transfer so far is committed through it before the transfer changes.
-public void path_disperse(PathRoot r, uint slot, DisperseCall c)
+//
+// Where the path splits (`PathSpectral.split`), at an ideal refraction, each companion is weighed
+// along its own refraction instead: its value over the hero's, and its density over the hero's by
+// the chance of the hero's component at each wavelength, which leaves a companion that reflects
+// whole out and keeps the others' sum whole. The hero then goes on alone at the mean density of
+// all four, and each live companion's replay goes on from here alone at the same mean, with the
+// light it gathered before dropped: the hero's estimate holds that light.
+public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
 {
     SceneRoot* s = r.scene;
     uint4* words = path_spectral(r, slot);
     PathSpectral p = load_spectral(words);
+    // Only a view's raygen starts a path that may split (SPLIT_MAY or a replay's SPLIT_REPLAY).
+    bool replay = split_state(p.split) == SPLIT_REPLAY;
+    bool splits = (c.flags & DISPERSE_REFRACTS) != 0 && (replay || split_state(p.split) == SPLIT_MAY);
+    // The wavelength the path goes on as past a split, the hero's or a replay's companion, and
+    // its direction.
+    uint chosen = replay ? split_companion(p.split) : 0u;
+    float3 chosen_wi = c.wi;
     Interior interior = (c.flags & DISPERSE_INSIDE) != 0 ? load_interior(path_cold(r, slot)) : Interior();
     uint m = c.section;
     uint outside = interior.outside(m, m);
@@ -1575,10 +1603,17 @@ public void path_disperse(PathRoot r, uint slot, DisperseCall c)
         BsdfParams q = c.p;
         q.specular_ior = dispersed_material_ior(s, m, q.specular_ior, nm, point);
         Bsdf bk = bsdf_prepare(q, c.normal, c.view, dispersed_material_ior(s, outside, exterior, nm, interior.point(outside)), (c.flags & DISPERSE_ADJOINT) != 0);
-        float pk;
+        float pk = 0.0;
         float3 fk;
+        float3 wk = c.wi;
+        if (splits)
+        {
+            bk.refraction(wk);
+            if (k == chosen)
+                chosen_wi = wk;
+        }
         if ((c.flags & DISPERSE_DELTA) != 0)
-            fk = bk.delta_value(c.component, c.wi, pk);
+            fk = any(wk != 0.0) ? bk.delta_value(c.component, wk, pk) : float3(0.0);
         else
         {
             float3 unused;
@@ -1595,10 +1630,27 @@ public void path_disperse(PathRoot r, uint slot, DisperseCall c)
             p.density[k] = 0.0;
         }
     }
+    // A replay that did not reach its hero's split vertex, or whose companion died there, ends.
+    if (splits && replay && (split_dimension(p.split) != (c.dimension & 0xFFFFu) || !(p.density[chosen] > 0.0)))
+    {
+        c.flags |= DISPERSE_ENDS;
+        return;
+    }
     uint4* at = path_hot(r, slot);
     float4 w3 = asfloat(load_coherent(at + 3));
-    p.committed += mul(p.transfer, w3.xyz);
+    p.committed = splits && replay ? float3(0.0) : p.committed + mul(p.transfer, w3.xyz);
     store_coherent(at + 3, asuint(float4(0.0, 0.0, 0.0, w3.w)));
+    if (splits)
+    {
+        uint companions = 0;
+        for (uint k = 1; k < WAVELENGTHS; k++)
+            companions |= p.density[k] > 0.0 ? 1u << (k - 1) : 0u;
+        p.sample = companion_sample(p.sample, chosen);
+        p.value = float4(p.value[chosen], 0.0, 0.0, 0.0);
+        p.density = float4(dot(p.density, float4(1.0)), 0.0, 0.0, 0.0);
+        p.split = replay ? SPLIT_GONE : split_done(companions, c.dimension);
+        c.wi = chosen_wi;
+    }
     p.update();
     store_spectral(words, p);
 }
@@ -1988,7 +2040,7 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
     bool unshadowed = may2(MAY2_UNSHADOWED_LIGHTS) && (c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0;
     store_coherent(at + 5, uint4(asuint(light.dir), unshadowed ? PHOTON_UNSHADOWED : 0));
     if (path_disperses(r))
-        store_coherent(path_spectral(r, slot) + 3, uint4(0));
+        reset_spectral(path_spectral(r, slot), SPLIT_NONE);
     return true;
 }
 
