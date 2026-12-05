@@ -76,7 +76,7 @@ fn main() -> ExitCode {
             return watch.end();
         }
     };
-    let picked: Vec<&Scene> = all
+    let mut picked: Vec<&Scene> = all
         .iter()
         .filter(|s| args.takes(&s.name(), |f, exact| s.picked_by(f, exact)))
         .collect();
@@ -121,6 +121,13 @@ fn main() -> ExitCode {
         let _ = std::fs::remove_dir_all(records(&out, path));
     }
     let mut scene_reports = Vec::new();
+    picked.retain(|s| match coverage::waiting(&s.path) {
+        Some(why) => {
+            not_run(&watch, &[*s], why, &mut scene_reports);
+            false
+        }
+        None => true,
+    });
     for b in &broken {
         let outcome = Outcome::Failed(b.error.clone());
         watch.add(&b.path, &outcome);

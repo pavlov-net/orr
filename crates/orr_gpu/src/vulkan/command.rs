@@ -2,8 +2,8 @@
 
 use std::ffi::CString;
 
-use ash::vk;
 use bytemuck::Pod;
+use lye::vk;
 
 use super::diagnostics::next_pass_id;
 use super::garbage::Item;
@@ -149,7 +149,7 @@ impl<'q> CommandList<'q> {
         };
     }
 
-    fn device(&self) -> &ash::Device {
+    fn device(&self) -> &lye::Device {
         &self.queue.shared.device
     }
 
@@ -764,7 +764,7 @@ impl<'q> CommandList<'q> {
                 .dst_flags(ADDRESS_FLAGS)];
             let info = vk::CopyDeviceMemoryInfoKHR::default().regions(&region);
             // SAFETY: recording; both ranges are the caller's live allocations.
-            unsafe { dac.cmd_copy_memory(self.cmd(), &info) };
+            unsafe { dac.cmd_copy_memory(self.cmd(), Some(&info)) };
             return;
         }
         let (s, so) = shared.locate(src.address(), bytes);
@@ -826,9 +826,9 @@ impl<'q> CommandList<'q> {
             // caller's live allocation.
             unsafe {
                 if to_texture {
-                    dac.cmd_copy_memory_to_image(cmd, &info);
+                    dac.cmd_copy_memory_to_image(cmd, Some(&info));
                 } else {
-                    dac.cmd_copy_image_to_memory(cmd, &info);
+                    dac.cmd_copy_image_to_memory(cmd, Some(&info));
                 }
             }
             return;
@@ -913,7 +913,7 @@ impl<'q> CommandList<'q> {
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
         // addresses are the caller's live allocations.
         unsafe {
-            (f.fp().cmd_decompress_memory_indirect_count_ext)(
+            f.cmd_decompress_memory_indirect_count(
                 self.cmd(),
                 vk::MemoryDecompressionMethodFlagsEXT::GDEFLATE_1_0,
                 regions.address().0,
@@ -944,7 +944,7 @@ impl<'q> CommandList<'q> {
             });
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
         // list is the caller's live allocation.
-        unsafe { (f.fp().cmd_copy_memory_indirect_khr)(self.cmd(), &raw const info) };
+        unsafe { f.cmd_copy_memory_indirect(self.cmd(), &info) };
     }
 
     /// Copies the regions listed at `regions` into `dst`, one per entry of `layers`, which
@@ -989,10 +989,10 @@ impl<'q> CommandList<'q> {
             .image_subresources(&subresources);
         // SAFETY: recording on a graphics or compute queue with the extension enabled; the
         // texture is in GENERAL and the list is the caller's live allocation.
-        unsafe { (f.fp().cmd_copy_memory_to_image_indirect_khr)(self.cmd(), &raw const info) };
+        unsafe { f.cmd_copy_memory_to_image_indirect(self.cmd(), &info) };
     }
 
-    fn indirect_copy_fn(&self) -> &'q ash::khr::copy_memory_indirect::Device {
+    fn indirect_copy_fn(&self) -> &'q lye::khr::copy_memory_indirect::Device {
         let shared = &self.queue.shared;
         let f = shared
             .indirect_copy_fn
@@ -1024,7 +1024,7 @@ impl<'q> CommandList<'q> {
             .occupancy_priority(priority)
             .occupancy_throttling(throttling);
         // SAFETY: recording on a compute queue with the extension enabled.
-        unsafe { (f.fp().cmd_set_compute_occupancy_priority_nv)(self.cmd(), &raw const params) };
+        unsafe { f.cmd_set_compute_occupancy_priority(self.cmd(), &params) };
     }
 
     /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader

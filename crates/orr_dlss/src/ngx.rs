@@ -1,7 +1,7 @@
 use crate::raw::{FgInputs, Image, RrInputs, SrInputs, Upscaler, Vulkan};
 use crate::sys::*;
 use crate::{DlssError, Mode, Support, Uuid};
-use ash::vk::{self, Handle, TaggedStructure};
+use lye::vk::{self, Handle, TaggedStructure};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::DropGuard;
 use std::path::PathBuf;
@@ -207,7 +207,7 @@ pub(crate) fn instance_extensions(project_id: Uuid) -> Result<Vec<CString>, Dlss
 static DEVICE_EXTENSIONS: Mutex<Vec<([u8; 16], Vec<CString>)>> = Mutex::new(Vec::new());
 
 pub(crate) unsafe fn device_extensions(
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     physical_device: vk::PhysicalDevice,
     project_id: Uuid,
 ) -> Result<Vec<CString>, DlssError> {
@@ -278,7 +278,7 @@ impl Ngx {
     pub(crate) unsafe fn new(vulkan: Vulkan<'_>, project_id: Uuid) -> Result<Self, DlssError> {
         let setup = Setup::new(project_id);
         let common = setup.common_info();
-        // SAFETY: ash's function pointers have the C signatures NGX's typedefs name.
+        // SAFETY: lye's function pointers have the C signatures NGX's typedefs name.
         let (gipa, gdpa): (PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr) = unsafe {
             (
                 std::mem::transmute::<vk::PFN_vkGetInstanceProcAddr, PFN_vkGetInstanceProcAddr>(

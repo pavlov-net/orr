@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::command::{CommandList, Finished, PassRecord};
 use super::debug::name_object;
@@ -69,7 +69,7 @@ impl Queries {
 
     /// The pool and index in it of query `index`, after creating and resetting the pools up to
     /// it. Panics when the device cannot create a pool.
-    pub(super) fn slot(&mut self, d: &ash::Device, index: u32) -> (vk::QueryPool, u32) {
+    pub(super) fn slot(&mut self, d: &lye::Device, index: u32) -> (vk::QueryPool, u32) {
         let pool = (index / POOL_QUERIES) as usize;
         while self.ready <= pool {
             if self.ready == self.pools.len() {
@@ -99,7 +99,7 @@ impl Queries {
     }
 
     /// Results of queries `0..out.len()`, which a completed submit wrote.
-    fn read(&self, d: &ash::Device, out: &mut [u64]) {
+    fn read(&self, d: &lye::Device, out: &mut [u64]) {
         for (pool, chunk) in self.pools.iter().zip(out.chunks_mut(POOL_QUERIES as usize)) {
             // SAFETY: every query in range was written by the completed submit.
             let _ =
@@ -113,7 +113,7 @@ impl Queries {
         self.ready = 0;
     }
 
-    fn destroy(self, d: &ash::Device) {
+    fn destroy(self, d: &lye::Device) {
         for pool in self.pools {
             // SAFETY: the pool is idle and owned by these resources alone.
             unsafe { d.destroy_query_pool(pool, None) };

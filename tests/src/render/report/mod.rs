@@ -1733,11 +1733,7 @@ impl CoverageVm {
                         Cover::Every => {
                             let chips: Vec<SceneChipVm> =
                                 scenes.iter().map(|s| chip_of(s)).collect();
-                            let cls = match scenes.iter().map(|s| outcome_rank(&s.outcome)).min() {
-                                Some(0) => "fail",
-                                Some(1) | None => "unassessed",
-                                Some(_) => "pass",
-                            };
+                            let cls = rating(scenes.iter().copied());
                             let note = chips.is_empty().then(|| "no scenes in run".into());
                             CoverageRowVm {
                                 cls,
@@ -1748,13 +1744,9 @@ impl CoverageVm {
                             }
                         }
                         Cover::By(paths) => {
-                            let mut worst = 2u8;
-                            let mut ran_any = false;
                             let mut chips = Vec::with_capacity(paths.len());
                             for path in paths {
                                 if let Some(s) = by_path.get(path) {
-                                    ran_any = true;
-                                    worst = worst.min(outcome_rank(&s.outcome));
                                     chips.push(chip_of(s));
                                 } else {
                                     chips.push(SceneChipVm {
@@ -1765,15 +1757,7 @@ impl CoverageVm {
                                     });
                                 }
                             }
-                            let cls = if !ran_any {
-                                "unassessed"
-                            } else if worst == 0 {
-                                "fail"
-                            } else if worst == 1 {
-                                "unassessed"
-                            } else {
-                                "pass"
-                            };
+                            let cls = rating(paths.iter().filter_map(|p| by_path.get(p).copied()));
                             CoverageRowVm {
                                 cls,
                                 field: field.to_owned(),
@@ -1869,6 +1853,17 @@ fn chip_of(s: &SceneReport) -> SceneChipVm {
         anchor: Some(scene_anchor(&s.path)),
         path: s.path.clone(),
         verdict: outcome_label(&s.outcome),
+    }
+}
+
+/// A covered field's rating over the scenes that cover it: a scene that didn't run, such as one
+/// waiting on a feature or too noisy to judge, assesses nothing.
+fn rating<'a>(scenes: impl Iterator<Item = &'a SceneReport>) -> &'static str {
+    let assessed = scenes.filter(|s| !matches!(s.outcome, Outcome::Ignored(_)));
+    match assessed.map(|s| outcome_rank(&s.outcome)).min() {
+        Some(0) => "fail",
+        None => "unassessed",
+        Some(_) => "pass",
     }
 }
 

@@ -1,7 +1,7 @@
 //! Cooperative-vector weight matrices: their sizes, and conversion into the layouts kernels
 //! multiply with.
 
-use ash::vk;
+use lye::vk;
 
 use super::command::CommandList;
 use super::device::{Device, Shared};
@@ -105,7 +105,7 @@ fn info(
 }
 
 impl Shared {
-    fn coop_fn(&self) -> &ash::nv::cooperative_vector::Device {
+    fn coop_fn(&self) -> &lye::nv::cooperative_vector::Device {
         self.coop_fn
             .as_ref()
             .expect("matrix conversion needs cooperative vectors (Caps::cooperative_vector)")

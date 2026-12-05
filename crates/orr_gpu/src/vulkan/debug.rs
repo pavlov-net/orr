@@ -1,7 +1,7 @@
 use std::ffi::{CStr, CString, c_void};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ash::vk;
+use lye::vk;
 
 /// Counts validation warnings and errors and logs each one.
 #[derive(Default)]
@@ -30,7 +30,7 @@ pub(super) fn messenger_info(count: &MessageCount) -> vk::DebugUtilsMessengerCre
 }
 
 unsafe extern "system" fn callback(
-    severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+    severity: vk::DebugUtilsMessageSeverityFlagBitsEXT,
     types: vk::DebugUtilsMessageTypeFlagsEXT,
     data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     user: *mut c_void,
@@ -68,7 +68,7 @@ unsafe extern "system" fn callback(
         log::debug!("{id}: {message}");
         return vk::FALSE;
     }
-    if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+    if severity == vk::DebugUtilsMessageSeverityFlagBitsEXT::ERROR {
         log::error!("{id}: {message}");
     } else {
         log::warn!("{id}: {message}");
@@ -93,7 +93,7 @@ unsafe fn slice<'a, T>(p: *const T, n: u32) -> &'a [T] {
 }
 
 pub(super) fn name_object<H: vk::Handle>(
-    debug: &ash::ext::debug_utils::Device,
+    debug: &lye::ext::debug_utils::Device,
     handle: H,
     name: &str,
 ) {

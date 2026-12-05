@@ -1,10 +1,11 @@
-//! Which scenes exercise each field of what orr cooks from a scene: its lights, domes, cameras
-//! and materials, by scene path. Each type is destructured without `..`, so a field added to one
-//! fails to build here until it is placed, with the scenes that set it away from its default or
-//! the reason none does.
+//! Which scenes exercise each field of what orr cooks from a scene: its models, lights, domes,
+//! cameras and materials, by scene path. Each type is destructured without `..`, so a field added
+//! to one fails to build here until it is placed, with the scenes that set it away from its
+//! default or the reason none does.
 
 use orr::orr_pack::layout::{CameraFrame, EnvironmentSource, LightSource, ShapingSource};
 use orr::orr_pack::material::Material;
+use orr::orr_pack::model::ModelHeader;
 
 /// What covers a field.
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +32,29 @@ macro_rules! fields {
 }
 
 const NO_SCENE: &str = "no scene sets it yet";
+/// Why the subdivision scene renders nothing of its own yet.
+const HULLS: &str = "the cook gives geometry/subdivision's cages as their hulls until orr draws \
+                     cages as ordinary instances";
+/// The scenes whose materials displace their meshes. The render area's cook bakes their
+/// displacement into the meshes, so these scenes check the fields the bake reads.
+const DISPLACED: &[&str] = &[
+    "geometry/displacement",
+    "geometry/displacement_scale",
+    "geometry/displacement_seams",
+    "geometry/displacement_vector",
+    "temporal/displacement_range",
+];
+
+/// Scenes the render area doesn't render yet, each with why. A run counts them not assessed.
+pub const WAITING: &[(&str, &str)] = &[("geometry/subdivision", HULLS)];
+
+/// Why the render area doesn't render the scene at `path` yet, if it doesn't.
+pub fn waiting(path: &str) -> Option<&'static str> {
+    WAITING
+        .iter()
+        .find(|(p, _)| *p == path)
+        .map(|(_, why)| *why)
+}
 const UNSHAPED: &str = "no scene shapes a light";
 const NO_EMITTER: &str = "scenes light by UsdLux lights alone";
 const SHADOWED: &str = "no scene turns a light's shadows off";
@@ -101,6 +125,15 @@ pub fn table() -> Vec<(String, Cover)> {
         CameraFrame::Fov { .. } | CameraFrame::Film { .. } => {}
     };
     [
+        fields!(ModelHeader {
+            kind: Uncovered("a model is the only kind"),
+            _pad: Uncovered("padding"),
+            bounds: Every,
+            mesh: Every,
+            subd: Uncovered(HULLS),
+            skeleton: Uncovered(NO_SCENE),
+            materials: Every,
+        }),
         fields!(LightSource::Directional {
             direction_to_light: By(SUN),
             illuminance: By(SUN),
@@ -274,11 +307,11 @@ pub fn table() -> Vec<(String, Cover)> {
             alpha_cutoff: Uncovered("geometry/alpha cuts at the default"),
             transmission_dispersion_scale: Uncovered(NO_SCENE),
             transmission_dispersion_abbe_number: Uncovered(NO_SCENE),
-            displacement_scale: Uncovered(NO_SCENE),
-            displacement_offset: Uncovered(NO_SCENE),
-            displacement_min: Uncovered(NO_SCENE),
-            displacement_max: Uncovered(NO_SCENE),
-            displacement_tangent: Uncovered(NO_SCENE),
+            displacement_scale: By(DISPLACED),
+            displacement_offset: By(&["geometry/displacement"]),
+            displacement_min: By(DISPLACED),
+            displacement_max: By(DISPLACED),
+            displacement_tangent: By(&["geometry/displacement_vector"]),
             alpha_mode: By(&["geometry/alpha", "glass/windows"]),
             double_sided: By(&[
                 "geometry/alpha",

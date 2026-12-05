@@ -6,8 +6,8 @@ use std::mem::DropGuard;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::debug::name_object;
 use super::device::{Device, Shared};
@@ -100,7 +100,7 @@ pub(super) fn usage() -> vk::BufferUsageFlags {
 /// The alignment of imports: `min_pointer` (`minImportedHostPointerAlignment`) and the
 /// memory alignment an import's buffer asks, both powers of two, so the larger is their least
 /// common multiple.
-pub(super) fn import_align(device: &ash::Device, families: &[u32], min_pointer: u64) -> u64 {
+pub(super) fn import_align(device: &lye::Device, families: &[u32], min_pointer: u64) -> u64 {
     let (sharing_mode, families) = sharing(families);
     let mut external = vk::ExternalMemoryBufferCreateInfo::default()
         .handle_types(vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT);
@@ -138,21 +138,13 @@ fn refused(name: &str, call: &'static str) -> impl FnOnce(vk::Result) -> Error {
 ///
 /// `ptr` is host memory aligned to `minImportedHostPointerAlignment`.
 unsafe fn pointer_types(
-    f: &ash::ext::external_memory_host::Device,
+    f: &lye::ext::external_memory_host::Device,
     ptr: NonNull<u8>,
 ) -> Result<vk::MemoryHostPointerPropertiesEXT<'static>, vk::Result> {
     let mut out = vk::MemoryHostPointerPropertiesEXT::default();
-    let handle = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+    let handle = vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT;
     // SAFETY: the caller's contract; `out` is written only during the call.
-    unsafe {
-        (f.fp().get_memory_host_pointer_properties_ext)(
-            f.device(),
-            handle,
-            ptr.as_ptr().cast(),
-            &raw mut out,
-        )
-    }
-    .result()?;
+    unsafe { f.get_memory_host_pointer_properties(handle, ptr.as_ptr().cast(), &mut out) }?;
     Ok(out)
 }
 
@@ -224,13 +216,14 @@ impl Device {
                 s.max_allocation
             )));
         }
-        let handle = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let handle = vk::ExternalMemoryHandleTypeFlagBits::HOST_ALLOCATION_EXT;
         // SAFETY: `ptr` is a host allocation the caller keeps, aligned as the device asks.
         let pointer = unsafe { pointer_types(f, ptr) }
             .map_err(refused(name, "vkGetMemoryHostPointerPropertiesEXT"))?;
         let d = &s.device;
         let (sharing_mode, families) = sharing(&s.families);
-        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
+        let mut external =
+            vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle.bitmask());
         let info = vk::BufferCreateInfo::default()
             .size(len)
             .usage(usage())

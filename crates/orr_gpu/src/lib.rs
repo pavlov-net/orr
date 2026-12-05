@@ -56,8 +56,8 @@ cfg_select! {
 #[cfg(not(target_vendor = "apple"))]
 pub mod interop {
     pub use crate::vulkan::{
-        Features, ImageHandles, RawCommandBuffer, RawDevice, ash, buffer_handle,
-        defer_after_submitted, image_handles, raw_device,
+        Features, ImageHandles, RawCommandBuffer, RawDevice, buffer_handle, defer_after_submitted,
+        image_handles, lye, raw_device,
     };
 }
 

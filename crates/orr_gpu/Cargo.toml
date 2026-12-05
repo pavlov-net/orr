@@ -29,7 +29,7 @@ tracy-client-sys = { workspace = true, optional = true }
 
 # The Vulkan backend; Apple targets have none.
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
-ash.workspace = true
+lye.workspace = true
 libloading.workspace = true
 
 [target.'cfg(windows)'.dependencies]

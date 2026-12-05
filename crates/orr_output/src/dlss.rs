@@ -263,7 +263,7 @@ impl FrameGenerationFeature for FrameGeneration {
 fn hardware_scheduling(gpu: &Device) -> Option<bool> {
     cfg_select! {
         windows => {
-            use orr_scene::orr_gpu::interop::{self, ash::vk};
+            use orr_scene::orr_gpu::interop::{self, lye::vk};
             use vk::TaggedStructure as _;
 
             let raw = interop::raw_device(gpu);
