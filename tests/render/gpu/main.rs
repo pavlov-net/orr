@@ -76,14 +76,14 @@ fn main() -> ExitCode {
             return watch.end();
         }
     };
-    let (waiting, picked): (Vec<&Scene>, Vec<&Scene>) = all
+    let mut picked: Vec<&Scene> = all
         .iter()
         .filter(|s| args.takes(&s.name(), |f, exact| s.picked_by(f, exact)))
-        .partition(|s| coverage::waiting(&s.path).is_some());
+        .collect();
     let broken: Vec<_> = broken.iter().filter(|b| args.takes_name(&b.path)).collect();
     let union = args.takes_name(masks::NAME);
     if args.list {
-        for s in picked.iter().chain(&waiting) {
+        for s in &picked {
             Tally::list(&s.name());
         }
         for b in &broken {
@@ -115,17 +115,19 @@ fn main() -> ExitCode {
     // A test that ends before its record leaves none, not the last run's.
     let paths = picked
         .iter()
-        .chain(&waiting)
         .map(|s| &s.path)
         .chain(broken.iter().map(|b| &b.path));
     for path in paths {
         let _ = std::fs::remove_dir_all(records(&out, path));
     }
     let mut scene_reports = Vec::new();
-    for scene in &waiting {
-        let why = coverage::waiting(&scene.path).unwrap_or_default();
-        not_run(&watch, &[scene], why, &mut scene_reports);
-    }
+    picked.retain(|s| match coverage::waiting(&s.path) {
+        Some(why) => {
+            not_run(&watch, &[*s], why, &mut scene_reports);
+            false
+        }
+        None => true,
+    });
     for b in &broken {
         let outcome = Outcome::Failed(b.error.clone());
         watch.add(&b.path, &outcome);

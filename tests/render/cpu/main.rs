@@ -123,6 +123,7 @@ fn coverage_names_real_scenes() -> Outcome {
         Ok(None) => return Outcome::Ignored("nothing pinned".into()),
         Err(e) => return Outcome::Failed(e),
     };
+    let absent = |path: &str| !scenes.iter().any(|s| s.path == path);
     let missing: Vec<String> = coverage::table()
         .into_iter()
         .filter_map(|(field, cover)| match cover {
@@ -132,13 +133,13 @@ fn coverage_names_real_scenes() -> Outcome {
         .flat_map(|(field, paths)| {
             paths
                 .iter()
-                .filter(|path| !scenes.iter().any(|s| s.path == **path))
+                .filter(|path| absent(path))
                 .map(move |path| format!("{field}: {path}"))
         })
         .chain(
             coverage::WAITING
                 .iter()
-                .filter(|(path, _)| !scenes.iter().any(|s| s.path == *path))
+                .filter(|(path, _)| absent(path))
                 .map(|(path, _)| format!("waiting: {path}")),
         )
         .collect();
