@@ -2511,15 +2511,21 @@ impl<'f> SceneWriter<'f> {
     /// [`transforms_without_motion`](Self::transforms_without_motion) shows none. A GPU writer's
     /// kernels find last frame's entries in `previous` relative to the new anchor. Its copies
     /// in the PTLAS's cell partitions move to partitions of the new anchor's cell; that fails
-    /// past what the PTLAS can take, leaving the group as it was.
+    /// past what the PTLAS can take, leaving the group as it was. Pages hung from a joint stand
+    /// at their palette group's anchor, so they stay where they are.
     ///
-    /// Panics unless `group` is a [`GroupKind::Placements`] group from `create_transform_group`.
+    /// Panics unless `group` is a [`GroupKind::Placements`] group from `create_transform_group`
+    /// written by [`GroupWriter::Cpu`] or [`GroupWriter::Gpu`].
     pub fn move_transform_group(&mut self, group: TransformGroupId, anchor: DVec3) -> Result<()> {
         assert_ne!(group.0, 0, "the null group has no anchor");
         self.check_groups([(group, GroupKind::Placements)]);
         let to = WorldPos::new(anchor, self.cell_log2);
         let cpu = &mut *self.scene.cpu.lock().unwrap();
         let g = cpu.groups[group.0 as usize].as_ref().expect("checked");
+        assert!(
+            !matches!(g.writer, GroupWriter::Page),
+            "{group:?} holds page records, which have no anchor to move"
+        );
         let from = g.anchor;
         if to.cell != from.cell {
             let slots: Vec<u32> = g

@@ -636,7 +636,7 @@ impl EditRecorder<'_> {
             if t.edited {
                 list.dispatch(&self.kernels.edit_bounds, root, [n.div_ceil(64), 1, 1]);
             }
-            debug_assert_eq!(b.batch.jobs.len(), b.jobs.len(), "a CLAS job per edit job");
+            assert_eq!(b.batch.jobs.len(), b.jobs.len(), "a CLAS job per edit job");
             let clas_jobs = self.window.put_slice(d, &b.batch.jobs)?;
             let clas = self.window.put_root(
                 d,

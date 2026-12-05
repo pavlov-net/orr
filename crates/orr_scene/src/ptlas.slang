@@ -321,9 +321,8 @@ void charge_write(uint p, bool mandatory)
     InterlockedOr(t.partition_state[p], PS_TOUCHED | (mandatory ? PS_MANDATORY : 0), prev);
     if ((prev & PS_MANDATORY) != 0 || ((prev & PS_TOUCHED) != 0 && !mandatory))
         return;
-    // One charged as optional before keeps that charge in its bucket too: the global
-    // partition's cost grows during the pass, so taking it back could wrap the bucket, and
-    // counting it twice only defers optional work.
+    // One charged as optional before keeps that charge in its bucket too: counting it twice
+    // only defers optional work.
     uint cost = partition_cost(p);
     if (mandatory)
         InterlockedAdd(t.counters[COUNTER_MANDATORY], cost);
