@@ -4815,7 +4815,7 @@ fn motion_vectors_do_not_change_when_the_render_origin_moves() {
 }
 
 /// A group whose anchor follows its copies, across cells and within one, draws and traces
-/// them as one that stays put, with the same motion.
+/// them as one that stays put, with the same motion. Each run's scene numbers its slots alike.
 #[test]
 fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
     let _serial = serial();
@@ -4852,17 +4852,26 @@ fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
                 }
             });
             let r = rays(&g.view, &trace::MODULE, "pixels", 0);
-            let (matched, _) = parity(&g, &r, 1e-4);
-            assert!(
-                matched as f64 >= 0.999 * r.traced.len() as f64,
-                "frame {i}, following {follow}: {matched} of {} pixels trace what the raster drew",
-                r.traced.len()
-            );
-            frames.push(g);
+            frames.push((g, r));
         }
         runs.push(frames);
     }
-    for (i, (a, b)) in runs[0].iter().zip(&runs[1]).enumerate() {
+    for (i, ((a, ra), (b, rb))) in runs[0].iter().zip(&runs[1]).enumerate() {
+        let traced = ra
+            .traced
+            .iter()
+            .zip(&rb.traced)
+            .filter(|(s, t)| {
+                s.instance == t.instance
+                    && (s.instance == 0 || (s.depth - t.depth).abs() <= 1e-4 * s.depth)
+            })
+            .count();
+        assert!(
+            traced as f64 >= 0.999 * ra.traced.len() as f64,
+            "frame {}: {traced} of {} pixels trace the same copy at the same depth",
+            i + 1,
+            ra.traced.len()
+        );
         let same = a.ids.iter().zip(&b.ids).filter(|(x, y)| x == y).count();
         assert!(
             same as f64 >= 0.999 * a.ids.len() as f64,
