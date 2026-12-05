@@ -20,6 +20,16 @@
 //!   its separable Smith term, and a thin film over the metal stays out of the factor as it does
 //!   out of adobe's lobe.
 //!
+//! - **A thin wall's subsurface** is diffuse reflection and transmission under the specular
+//!   layer, which takes the complement of the specular albedo, so a white one reflects and
+//!   transmits everything. adobe also gives the subsurface share its dielectric
+//!   multiple-scattering lobe (`openpbr_bsdf.h` weighs it by `tinted_trans_including_sss`, not
+//!   the thin-wall-aware weight its specular lobe takes), which adds up to 45% at roughness 1.
+//!   [`Spec`] takes the rest of the lobes from adobe with that share made opaque, whose specular
+//!   reflection is the same lobe and IOR and which has no such lobe. Coat darkening reads the
+//!   base's albedo, which that copy changes, so [`Spec`] takes no such sheet under a darkening
+//!   coat.
+//!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
 
@@ -36,9 +46,14 @@ const METAL_WALKS: usize = 1 << 18;
 /// (`OpenPBR_MinAlphaWithVisibleEnergyLoss`).
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
-/// adobe's reference with the spec's coat roughening, thin film and metal multiple scattering.
+/// adobe's reference with the spec's coat roughening, thin film, thin-walled subsurface and
+/// metal multiple scattering.
 pub struct Spec {
     inner: FilmLayered,
+    /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
+    /// stand in for the inner one's, while `thin_subsurface`.
+    opaque: FilmLayered,
+    thin_subsurface: bool,
     /// `inner` without the metal's multiple-scattering lobe, where `metal` is set.
     without_metal: FilmLayered,
     /// The walk's Fresnel factor where the metal has a multiple-scattering lobe.
@@ -49,14 +64,16 @@ impl Spec {
     pub fn new() -> Self {
         Self {
             inner: FilmLayered::new(),
+            opaque: FilmLayered::new(),
+            thin_subsurface: false,
             without_metal: FilmLayered::new(),
             metal: None,
         }
     }
 
-    /// The eval of `inner` with the metal's multiple-scattering lobe scaled toward `wi`.
-    fn eval_toward(&self, wi: V3) -> Eval {
-        let mut e = self.inner.eval(wi);
+    /// `e`, the inner BSDF's value toward `wi`, with the metal's multiple-scattering lobe scaled
+    /// toward `wi`.
+    fn toward(&self, mut e: Eval, wi: V3) -> Eval {
         let Some(walk) = &self.metal else { return e };
         let toward = walk.toward(f64::from(wi[2]).abs());
         let without = self.without_metal.eval(wi);
@@ -71,6 +88,27 @@ impl Spec {
             e.specular[c] = without.specular[c] + (e.specular[c] - without.specular[c]) * k;
         }
         e
+    }
+
+    /// `e`, the inner BSDF's value toward `wi`, with its lobes but the diffuse ones the opaque
+    /// copy's.
+    fn layered(&self, mut e: Eval, wi: V3) -> Eval {
+        if self.thin_subsurface {
+            e.specular = self.opaque.eval(wi).specular;
+        }
+        e
+    }
+
+    /// The spec's value toward `wi`. The opaque copy's metal lobe is the inner one's, so the
+    /// change the walk makes to the inner one carries over.
+    fn value(&self, wi: V3) -> Eval {
+        let e = self.inner.eval(wi);
+        let (mut v, toward) = (self.layered(e, wi), self.toward(e, wi));
+        for c in 0..3 {
+            v.diffuse[c] += toward.diffuse[c] - e.diffuse[c];
+            v.specular[c] += toward.specular[c] - e.specular[c];
+        }
+        v
     }
 }
 
@@ -189,11 +227,28 @@ impl Bsdf for Spec {
             ..*inputs
         };
         self.inner.prepare(&spec, view);
+        self.thin_subsurface = spec.geometry_thin_walled != 0 && spec.subsurface_weight > 0.0;
+        if self.thin_subsurface {
+            assert!(
+                spec.coat_weight * spec.coat_darkening == 0.0,
+                "Spec takes no thin-walled subsurface under a darkening coat: {inputs:?}"
+            );
+            self.opaque.prepare(
+                &Inputs {
+                    subsurface_weight: 0.0,
+                    ..spec
+                },
+                view,
+            );
+        }
         self.metal = None;
         if inputs.base_metalness > 0.0
             && let Some((walk, scale)) = metal_multiple_scattering(inputs, view)
         {
             self.inner.scale_metal_multiple_scattering(scale);
+            if self.thin_subsurface {
+                self.opaque.scale_metal_multiple_scattering(scale);
+            }
             self.without_metal.prepare(&spec, view);
             self.without_metal.scale_metal_multiple_scattering([0.0; 3]);
             self.metal = Some(walk);
@@ -201,7 +256,7 @@ impl Bsdf for Spec {
     }
 
     fn eval(&self, wi: V3) -> Eval {
-        self.eval_toward(wi)
+        self.value(wi)
     }
 
     fn pdf(&self, wi: V3) -> f32 {
@@ -210,12 +265,12 @@ impl Bsdf for Spec {
 
     fn sample(&self, u: V3) -> Option<Sample> {
         let mut s = self.inner.sample(u)?;
-        // The weight is the eval over the density, whose change the delta lobes take no part in.
-        if self.metal.is_some() && !s.lobe.is(Lobe::SPECULAR) {
-            let (from, to) = (self.inner.eval(s.wi), self.eval_toward(s.wi));
+        // The inner BSDF's density still draws it; only the value changes, and the delta lobes
+        // take no part in that.
+        if (self.thin_subsurface || self.metal.is_some()) && !s.lobe.is(Lobe::SPECULAR) {
+            let (from, to) = (self.inner.eval(s.wi).total(), self.value(s.wi).total());
             for c in 0..3 {
-                s.weight[c] +=
-                    (to.diffuse[c] + to.specular[c] - from.diffuse[c] - from.specular[c]) / s.pdf;
+                s.weight[c] = (s.weight[c] + (to[c] - from[c]) / s.pdf).max(0.0);
             }
         }
         Some(s)
