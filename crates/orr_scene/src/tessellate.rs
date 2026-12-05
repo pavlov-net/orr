@@ -37,8 +37,6 @@ const ARGS_PATCHES: u64 = 0;
 const ARGS_SPLIT: u64 = 3;
 const ARGS_DICE: u64 = 6;
 const ARGS_WELD: u64 = 9;
-/// `TessRoot.flags`.
-const TESS_FOCUS: u32 = 1;
 
 /// The fixed-point edge factors packed in `GeneratedClusterGpu::factors`.
 pub fn unpack_factors(packed: [u32; 2]) -> [u32; 3] {
@@ -380,11 +378,9 @@ pub(crate) struct Job {
     pub(crate) entry: u32,
     pub(crate) tess: EntryTess,
     pub(crate) state: GpuPtr<TessStateGpu>,
-    /// The scene focus as a cell, an offset and pixels per radian.
-    pub(crate) focus: Option<([i32; 4], [f32; 4])>,
-    /// Last frame's first view of the scene, which edge factors test for what it saw; its
-    /// null HZB tests the frustum alone.
-    pub(crate) seen: Option<SeenView>,
+    /// Each view's last render of the scene and their count (the traversal's), which edge
+    /// factors test for what they saw; a null HZB tests the frustum alone.
+    pub(crate) views: (GpuPtr<SeenView>, u32),
     /// A subdivision copy's record and its cage's sizes.
     pub(crate) subd: Option<(GpuPtr<SubdCopyGpu>, CageShape)>,
 }
@@ -412,7 +408,6 @@ pub(crate) fn record(
     let roots = |level: u32| -> Result<Vec<GpuPtr<TessRoot>>> {
         jobs.iter()
             .map(|j| {
-                let (focus_cell, focus_offset) = j.focus.unwrap_or(([0; 4], [0.0; 4]));
                 window.put_root(
                     device,
                     &TessRoot {
@@ -420,14 +415,12 @@ pub(crate) fn record(
                         tess: j.tess.record,
                         state: j.state,
                         patterns: patterns.table,
-                        view: j.seen.map_or(GpuPtr::NULL, |s| s.view),
-                        raster: j.seen.map_or(GpuPtr::NULL, |s| s.raster),
-                        focus_cell,
-                        focus_offset,
+                        views: j.views.0,
+                        view_count: j.views.1,
                         entry: j.entry,
                         level,
                         dice_pixels,
-                        flags: if j.focus.is_some() { TESS_FOCUS } else { 0 },
+                        _pad: 0,
                     },
                 )
             })
@@ -556,8 +549,8 @@ pub struct TessellationStats {
     pub dice_dropped: u32,
     /// Vertices on patch edges past the weld table, left unwelded.
     pub weld_dropped: u32,
-    /// Edges last frame's view saw, where they were then, neither in its frustum nor in front
-    /// of its HZB, diced at the coarse rate.
+    /// Edges that no view's last render of the scene saw, where they were then, in its frustum
+    /// and in front of its HZB, diced at the coarse rate.
     pub unseen_edges: u32,
     /// Vertices on patch edges that took another's displaced position.
     pub welded: u32,

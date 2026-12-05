@@ -1,7 +1,7 @@
 // The pixel probe: what one pixel of a view drew and why, read from the buffers the frame's
 // raster, resolve and traversal wrote. `probe` runs one thread after the material resolve and
 // writes a `ProbeGpu`; `lists` then finds the visible cluster in the raster's lists, which say
-// which path drew it. The projected errors are the traversal's at the scene focus, with the
+// which path drew it. The projected errors are the traversal's over the focus set, with the
 // thresholds the frame's traversal ran with.
 #include "orr_root.h"
 import orr_shaders.abi;
@@ -17,7 +17,7 @@ import orr_scene.visibility;
 public static const uint PROBE_GEOMETRY = 1;   // the pixel shows geometry
 public static const uint PROBE_PRODUCER = 2;   // a producer entry's cluster
 public static const uint PROBE_FOCUS = 4;      // the scene has a focus
-public static const uint PROBE_PLACED = 8;     // the copy has a placement at the focus
+public static const uint PROBE_PLACED = 8;     // the copy has a placement at the first focus
 public static const uint PROBE_EDIT = 16;      // the copy's mesh is an edit
 public static const uint PROBE_DAG = 32;       // the mesh is a cluster DAG, not discrete levels
 public static const uint PROBE_FROM_GROUP = 64; // the cluster was simplified from a group
@@ -91,7 +91,7 @@ public struct ProbeGpu
     public uint level_count;
     public float self_error;        // m, mesh space
     public float parent_error;
-    public float self_pixels;       // at the focus, debug scale in
+    public float self_pixels;       // the largest over the foci, debug scale in
     public float parent_pixels;
     public float merged_pixels;     // the merged stage's error over the model sphere, likewise
     public float placement_scale;
@@ -120,12 +120,13 @@ public struct ProbeGpu
     public uint admitted;           // CUT_ADMITTED
     public uint nodes_dropped;      // CUT_NODES_DROPPED
     public float rt_cut_error;      // m, mesh space: the chosen cached cut's
-    public float rt_cut_pixels;     // px at the focus
+    public float rt_cut_pixels;     // px at the detail distance
     public float held_cut_error;    // the cut the PTLAS instance holds
+    public uint _pad0;
     public uint64_t rt_cut_blas;
     public uint64_t far_cut_blas;
     public float merge_error;       // m, mesh space
-    public float model_pixels;      // px: the nearer step's model's bounding radius at the focus
+    public float model_pixels;      // px: the nearer step's model's bounding radius, the largest over the foci
     public float merge_pixels;      // px: below it a copy traces its model's merged cut
     public float gather_scale;
     // The ray-tracing fields from `cut` on describe the slot's nearer step, as the traversal
@@ -138,9 +139,9 @@ public struct ProbeGpu
     public uint far_cut_count;
     public uint far_held_cut;       // the cut its far part instance holds
     public float far_cut_error;     // m, mesh space: this frame's far cut's
-    public float far_cut_pixels;    // px at the focus
+    public float far_cut_pixels;    // px at `far_distance`
     public float far_held_error;
-    public float far_distance;      // m from the focus to the far model's bounds
+    public float far_distance;      // the far model's bounds' detail distance from the focus set (`focus_distances`)
     // The G-buffer.
     public uint4 a;
     public uint4 x;
@@ -175,8 +176,6 @@ public struct ProbeRoot
     public ViewConstants* view;
     public RasterGpu* raster;
     public ProbeGpu* out;
-    public int4 focus_cell;        // w: 1 with a focus
-    public float4 focus_offset;    // w: pixels per radian
     public uint pixel_x;
     public uint pixel_y;
     public float raster_pixels;
@@ -192,16 +191,29 @@ ORR_ROOT(ProbeRoot);
 
 bool has_focus()
 {
-    return root.focus_cell.w != 0;
+    return root.scene.focus_count != 0;
 }
 
-// `error` (m, mesh space) over `sphere` placed by `p`, in pixels at the focus: the traversal's
-// `focus_error`.
-float focus_error(Placement p, float4 sphere, float error)
+// `error` (m, mesh space) over `sphere` of copy `copy` (record `inst`), placed as its cluster
+// `cl` with `posed`, else unposed, in pixels: the traversal's `focus_error`, the largest over
+// the foci.
+float focus_error(uint copy, InstanceGpu inst, Cluster cl, bool posed, float4 sphere, float error)
 {
+    SceneRoot* s = root.scene;
     if (!has_focus())
         return error > 0.0 ? asfloat(0x7f800000u) : 0.0;
-    return focus_pixels(p, sphere, error, root.focus_offset.w);
+    float e = 0.0;
+    for (uint k = 0; k < s.focus_count; k++)
+    {
+        Placement placed;
+        if (!focus_placement(s, s.groups + inst.group, inst.group_index, k, placed))
+            continue;
+        Placement p = placed;
+        if (posed && !cluster_placement(s, copy, inst, cl, placed, false, p))
+            continue;
+        e = max(e, focus_pixels(p, sphere, error, s.foci[k].offset.w));
+    }
+    return e;
 }
 
 uint page_bits(CutGpu* cut, uint entry, bool streams)
@@ -277,15 +289,15 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.flags |= PROBE_FOCUS;
     Placement p = Placement();
     // Every chain step of a copy takes its transform.
-    bool at_focus = placement(g, false, inst.group_index, root.focus_cell.xyz, root.focus_offset.xyz, uint(s.origin_cell.w), placed);
+    bool at_focus = focus_placement(s, g, inst.group_index, 0, placed);
     if (at_focus && cluster_placement(s, vc.instance, inst, cl, placed, false, p))
     {
         o.flags |= PROBE_PLACED;
         o.placement_scale = p.scale;
-        o.self_pixels = focus_error(p, cl.self_sphere, cl.self_error * o.debug_scale);
-        o.parent_pixels = focus_error(p, cl.parent_sphere, cl.parent_error * o.debug_scale);
+        o.self_pixels = focus_error(vc.instance, inst, cl, true, cl.self_sphere, cl.self_error * o.debug_scale);
+        o.parent_pixels = focus_error(vc.instance, inst, cl, true, cl.parent_sphere, cl.parent_error * o.debug_scale);
         float4 sphere = model_sphere(model);
-        o.merged_pixels = focus_error(placed, sphere, mesh.merge_error * o.debug_scale);
+        o.merged_pixels = focus_error(vc.instance, inst, cl, false, sphere, mesh.merge_error * o.debug_scale);
         if (staged && o.debug_level < 0 && o.merged_pixels <= o.raster_threshold)
             o.flags |= PROBE_MERGED_RASTER;
     }
@@ -302,7 +314,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.from_address = mesh_page(s, mesh, from.page);
         o.from_error = from.error;
         if ((o.flags & PROBE_PLACED) != 0)
-            o.from_pixels = focus_error(p, from.simplified, from.error * o.debug_scale);
+            o.from_pixels = focus_error(vc.instance, inst, cl, true, from.simplified, from.error * o.debug_scale);
         uint entry = mesh.pages + from.page;
         o.page_bits |= page_bits(cut, entry, streams && from.page >= mesh.pinned_pages) << 4;
         o.page_wanted_error = asfloat(cut.wanted_errors[entry]);
@@ -334,8 +346,8 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
     if (at_focus && has_focus())
     {
         float4 sphere = model_sphere(rt_model);
-        float distance = max(length(place(placed, sphere.xyz)) - sphere.w * placed.scale, FOCUS_NEAR);
-        o.model_pixels = sphere.w * placed.scale * root.focus_offset.w / distance;
+        float distance = max(focus_distances(s, place(placed, sphere.xyz), sphere.w * placed.scale).y, FOCUS_NEAR);
+        o.model_pixels = sphere.w * placed.scale * s.focus_pixels / distance;
     }
     if (rt_mesh.rt_cut_count > 0 && o.cut.rt_cut != RT_CUT_BUILT)
     {
@@ -343,7 +355,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.rt_cut_error = c.error;
         o.rt_cut_blas = c.blas;
         if (has_focus())
-            o.rt_cut_pixels = c.error * o.cut.rt_scale / max(o.cut.rt_distance, 1e-3) * root.focus_offset.w;
+            o.rt_cut_pixels = c.error * o.cut.rt_scale / max(o.cut.rt_detail, 1e-3) * s.focus_pixels;
     }
     // An instance whose update waits (`rt_age`) can hold a step or a model the copy has since
     // left.
@@ -362,7 +374,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         if (at_focus && has_focus())
         {
             float4 sphere = model_sphere(far_model);
-            o.far_distance = max(length(place(placed, sphere.xyz)) - sphere.w * placed.scale, 0.0);
+            o.far_distance = focus_distances(s, place(placed, sphere.xyz), sphere.w * placed.scale).y;
         }
         if (far_mesh.rt_cut_count > 0)
         {
@@ -370,7 +382,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
             o.far_cut_error = c.error;
             o.far_cut_blas = c.blas;
             if (has_focus())
-                o.far_cut_pixels = c.error * o.cut.rt_scale / max(o.far_distance, 1e-3) * root.focus_offset.w;
+                o.far_cut_pixels = c.error * o.cut.rt_scale / max(o.far_distance, 1e-3) * s.focus_pixels;
         }
         if (st.far_part != 0)
             o.far_held_error = s.meshes[s.models[st.far_model].mesh].rt_cuts[o.far_held_cut].error;

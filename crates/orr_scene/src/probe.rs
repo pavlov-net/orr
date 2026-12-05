@@ -13,7 +13,7 @@ use orr_pack::mesh::Group;
 use crate::material::material_flags as mf;
 use crate::mount::Mounts;
 use crate::shaders::pixel_probe::{ProbeGpu, ProbeTexture};
-use crate::{DetailStats, MountId, ResidencyStats};
+use crate::{DetailStats, FocusPoint, MountId, ResidencyStats};
 
 /// `PROBE_*` in `pixel_probe.slang`.
 const GEOMETRY: u32 = 1;
@@ -219,7 +219,7 @@ pub(crate) struct ProbeContext {
     pub(crate) detail: DetailStats,
     pub(crate) residency: ResidencyStats,
     pub(crate) settings: ProbeSettings,
-    pub(crate) focus: Option<(DVec3, f32)>,
+    pub(crate) foci: Vec<FocusPoint>,
 }
 
 /// A probe recorded into a frame, read once the frame completes.
@@ -244,8 +244,8 @@ pub struct PixelProbe {
     /// The residency figures of the probed frame's step 1.
     pub residency: ResidencyStats,
     pub settings: ProbeSettings,
-    /// The scene focus and the render pixels per radian the traversal took.
-    pub focus: Option<(DVec3, f32)>,
+    /// The scene's focus set the traversal took.
+    pub foci: Vec<FocusPoint>,
     pub gpu: ProbeGpu,
     pub mount: Option<MountId>,
     pub model_name: Option<String>,
@@ -278,7 +278,7 @@ impl PixelProbe {
     }
 
     /// Whether the cluster stands in for a finer group whose page is not resident: its own
-    /// error is over the threshold at the focus.
+    /// error is over the threshold at some focus.
     pub fn stands_in(&self) -> bool {
         let g = &self.gpu;
         g.flags & PLACED != 0
@@ -302,7 +302,7 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
         detail: c.detail,
         residency: c.residency,
         settings: c.settings,
-        focus: c.focus,
+        foci: c.foci.clone(),
         gpu,
         mount: None,
         model_name: None,
@@ -460,13 +460,16 @@ impl fmt::Display for PixelProbe {
         )?;
         let s = &self.settings;
         let d = &self.detail;
-        match self.focus {
-            Some((p, ppr)) => writeln!(
+        if self.foci.is_empty() {
+            writeln!(f, "no focus: every error above 0 projects to infinity")?;
+        }
+        for (i, focus) in self.foci.iter().enumerate() {
+            let p = focus.position;
+            writeln!(
                 f,
-                "focus ({:.3}, {:.3}, {:.3}) at {ppr:.1} px/rad",
-                p.x, p.y, p.z
-            )?,
-            None => writeln!(f, "no focus: every error above 0 projects to infinity")?,
+                "focus {i} ({:.3}, {:.3}, {:.3}) at {:.1} px/rad",
+                p.x, p.y, p.z, focus.pixels_per_radian
+            )?;
         }
         writeln!(
             f,
@@ -690,7 +693,7 @@ impl PixelProbe {
         if g.flags & PLACED == 0 {
             writeln!(
                 f,
-                "  the copy has no placement at the focus: no projected errors"
+                "  the copy has no placement at the first focus: no projected errors"
             )?;
         } else {
             let source = self.group.is_some_and(|(_, gr)| gr.depth == 0);
@@ -736,7 +739,7 @@ impl PixelProbe {
             };
             writeln!(
                 f,
-                "  at the focus (placement scale {:.4}): parent {:.3} px, self {:.3} px, threshold {t:.3} px: {why}",
+                "  over the foci (placement scale {:.4}): parent {:.3} px, self {:.3} px, threshold {t:.3} px: {why}",
                 g.placement_scale, g.parent_pixels, g.self_pixels
             )?;
         }
@@ -769,7 +772,7 @@ impl PixelProbe {
             };
             writeln!(
                 f,
-                "  stage: merge error {:.6} m = {:.3} px at the focus, threshold {t:.3} px{held}: the raster cut takes the {taken} stage",
+                "  stage: merge error {:.6} m = {:.3} px over the foci, threshold {t:.3} px{held}: the raster cut takes the {taken} stage",
                 g.merge_error, g.merged_pixels
             )?;
         }
@@ -872,7 +875,7 @@ impl PixelProbe {
             "the BLAS its skinning built this frame, if its skinning took it in range".to_owned()
         } else if !in_range {
             format!(
-                "out of its rt range ({:.1} m from the focus, range {:.1} m)",
+                "out of its rt range ({:.1} m from the nearest focus, range {:.1} m)",
                 c.rt_distance, rt_range
             )
         } else if c.rt_cut == RT_CUT_BUILT {
@@ -958,7 +961,7 @@ impl PixelProbe {
         writeln!(f, "ray tracing ({near}): traces {kind}")?;
         writeln!(
             f,
-            "  thresholds: cached {:.3} px{}, gathered {:.3} px (x{:.4}); {:.1} m from the focus, scale {:.4}",
+            "  thresholds: cached {:.3} px{}, gathered {:.3} px (x{:.4}); {:.1} m from the nearest focus, detail distance {:.1} m, scale {:.4}",
             g.rt_cached,
             if g.seen == 0 {
                 " (no view drew it last frame)"
@@ -968,12 +971,13 @@ impl PixelProbe {
             g.rt_gathered,
             g.gather_scale,
             c.rt_distance,
+            c.rt_detail,
             c.rt_scale
         )?;
         if !skinned && in_range && c.rt_cut != RT_CUT_BUILT {
             writeln!(
                 f,
-                "  cut {}: error {:.6} m = {:.3} px at the focus, BLAS {:#x}{}",
+                "  cut {}: error {:.6} m = {:.3} px at the detail distance, BLAS {:#x}{}",
                 c.rt_cut,
                 g.rt_cut_error,
                 g.rt_cut_pixels,
@@ -1030,7 +1034,7 @@ impl PixelProbe {
         if in_range {
             writeln!(
                 f,
-                "{far}: cut {}, error {:.6} m = {:.3} px at {:.1} m from the focus, BLAS {:#x}",
+                "{far}: cut {}, error {:.6} m = {:.3} px at a detail distance of {:.1} m, BLAS {:#x}",
                 c.far_cut, g.far_cut_error, g.far_cut_pixels, g.far_distance, g.far_cut_blas
             )?;
         } else {

@@ -5,7 +5,7 @@
 // emitted clusters, an instance's caster set at the row its copy traces or the list its
 // traversal gathered), and the lists' clusters in blocks, `lists_weigh`, `lists_place` and
 // `lists_finish` write those lists' CDFs (`cluster_lists`) over the clusters whose material
-// casts, each by its area, its falloff from the focus and the share of its aim cell's photons
+// casts, each by its area, its falloff from the nearest focus and the share of its aim cell's photons
 // that deposited where the view reads, `weigh` weighs every entry by its list's weight, builds
 // the entry CDF and sizes the frame's photons, and `interiors` walks each light out to find the
 // interiors that hold it.
@@ -59,8 +59,8 @@ struct Root
     // The aim cells' checks (`slot_find`), and the cells (`PhotonSourceGpu.aim`).
     uint* aim_checks;
     uint4* aim;
-    // The focus in render space, and in w the m over which a caster's weight falls with the
-    // square of its distance from the focus.
+    // The focus in render space before the scene has one, and in w the m over which a caster's
+    // weight falls with the square of its distance from the nearest focus.
     float4 focus;
     uint clear;                     // 1: forget the aim cells, the photons' yield and the grid's level
     int base_cell_log2;             // the grid's level 0, as for `CausticsGpu`
@@ -81,7 +81,7 @@ ORR_ROOT(Root);
 // density above 0.
 static const float AIM_EXPLORE = 0.1;
 
-// Aim cells: a cluster's center at distance d m from the focus takes the voxel of edge
+// Aim cells: a cluster's center at distance d m from the nearest focus takes the voxel of edge
 // 2^(AIM_BASE_LOG2 + level) m, level = floor(log2(d)), from 1/16 to 1/8 of d, at least 1/8 m.
 // A plane through the focus then takes about 600 cells per doubling of distance, so AIM_CELLS
 // hold casters at every distance the levels reach; a cluster that finds no room weighs as a new
@@ -218,7 +218,7 @@ void aim_sweep(uint3 id: SV_DispatchThreadID)
 // the voxels lie offset by AIM_OFFSET of their edge, which no such grid takes.
 uint2 aim_key(SceneRoot* s, float3 p)
 {
-    float d = length(p - root.focus.xyz);
+    float d = nearest_focus(s, p, root.focus.xyz);
     float top = float(clamp(s.origin_cell.w - AIM_BASE_LOG2, 0, int(CACHE_MAX_LEVEL)));
     uint level = uint(clamp(floor(log2(d)), 0.0, top));
     int e = AIM_BASE_LOG2 + int(level);
@@ -403,7 +403,7 @@ float cooked_weight(SceneRoot* s, uint i, float aimed, out float2 mass)
         || !placement(s.groups + inst.group, false, inst.group_index, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
     ModelGpu* model = s.models + inst.model;
-    float d = length(place(pl, 0.5 * (model.bounds_min + model.bounds_max)) - root.focus.xyz) / root.focus.w;
+    float d = nearest_focus(s, place(pl, 0.5 * (model.bounds_min + model.bounds_max)), root.focus.xyz) / root.focus.w;
     mass.x = s.emissive[i].area / (1.0 + d * d);
     mass.y = mass.x * aimed;
     return mass.x * aimed * (1.0 + AIM_EXPLORE);
@@ -455,7 +455,7 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         uint cell = AIM_NONE;
         if (area > 0.0)
         {
-            float d = length(center - root.focus.xyz) / root.focus.w;
+            float d = nearest_focus(s, center, root.focus.xyz) / root.focus.w;
             float y = -1.0;
             if (slot_insert(root.aim_checks, AIM_CELLS - 1, aim_key(s, center), cell))
             {

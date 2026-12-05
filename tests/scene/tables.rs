@@ -13,7 +13,7 @@ use orr_scene::{
     WorldPos,
 };
 use tests::scene::shaders::{placement, reconstruct};
-use tests::scene::{mount_quad, pipeline};
+use tests::scene::{focus, mount_quad, pipeline};
 
 fn frame<'a>(scenes: &'a [SceneId]) -> FrameDesc<'a> {
     FrameDesc {
@@ -43,18 +43,32 @@ fn run_frame(
     scene: SceneId,
     write: impl FnOnce(&mut orr_scene::SceneWriter<'_>),
 ) -> SceneRoot {
-    run_frame_with(scenes, scene, write, |_| {})
+    run_frame_with(scenes, scene, None, write, |_| {})
 }
 
-/// [`run_frame`] with `compute` at the scene compute point.
+/// [`run_frame`] with the scene's focus set at `at`.
+fn run_frame_at(
+    scenes: &mut Scenes,
+    scene: SceneId,
+    at: DVec3,
+    write: impl FnOnce(&mut orr_scene::SceneWriter<'_>),
+) -> SceneRoot {
+    run_frame_with(scenes, scene, Some(at), write, |_| {})
+}
+
+/// [`run_frame`] with a focus at `at`, if any, and `compute` at the scene compute point.
 fn run_frame_with(
     scenes: &mut Scenes,
     scene: SceneId,
+    at: Option<DVec3>,
     write: impl FnOnce(&mut orr_scene::SceneWriter<'_>),
     mut compute: impl FnMut(&mut SceneCompute<'_, '_>),
 ) -> SceneRoot {
     let list = [scene];
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
+    if let Some(at) = at {
+        f.add_focus(scene, focus(at)).unwrap();
+    }
     write(&mut f.scene(scene).unwrap());
     let mut root = GpuPtr::NULL;
     f.update_scenes(&mut |c| {
@@ -534,7 +548,7 @@ fn a_moved_gpu_group_finds_last_frames_transforms_relative_to_its_new_anchor() {
     let run = |scenes: &mut Scenes,
                write: &mut dyn FnMut(&mut orr_scene::SceneWriter<'_>),
                current: Option<(GpuPtr<u8>, &[AffineRows])>| {
-        run_frame_with(scenes, s, write, |c| {
+        run_frame_with(scenes, s, None, write, |c| {
             if let Some((dst, values)) = current {
                 let src = c.put_slice(values).unwrap();
                 c.cmd
@@ -715,18 +729,15 @@ fn lights_move_with_the_render_origin() {
         assert_eq!(l[2].position, [0.0; 3]);
     };
     // The lights are written against the old origin and the focus moves in the same frame.
-    let root = run_frame(&mut scenes, s, |w| {
+    let root = run_frame_at(&mut scenes, s, far + DVec3::new(10.0, 0.0, 0.0), |w| {
         for l in [&light, &rect, &sun] {
             w.add_light(l).unwrap();
         }
-        w.set_focus(far + DVec3::new(10.0, 0.0, 0.0));
     });
     assert_eq!(origin_of(&root), DVec3::new(19_968.0, 0.0, -9_216.0));
     check(&root);
     // A focus 2 km away moves the origin and the lights without rewriting them.
-    let root = run_frame(&mut scenes, s, |w| {
-        w.set_focus(far + DVec3::new(2000.0, 0.0, 0.0));
-    });
+    let root = run_frame_at(&mut scenes, s, far + DVec3::new(2000.0, 0.0, 0.0), |_| {});
     assert_eq!(origin_of(&root).x, 22_016.0);
     check(&root);
     assert_clean();
@@ -745,7 +756,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
     let jitter = Vec2::new(0.3, -0.4);
     let list = [s];
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
-    f.scene(s).unwrap().set_focus(camera);
+    f.add_focus(s, focus(camera)).unwrap();
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f
         .raster_view(&ViewDesc {
@@ -938,7 +949,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
             user_tag: 0,
         })
         .unwrap();
-        w.set_focus(camera);
+        f.add_focus(s, focus(camera)).unwrap();
     }
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f

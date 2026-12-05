@@ -10,6 +10,7 @@ use orr_math::{DVec3, IVec3};
 use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::FocusPoint;
 use crate::decals::{Bins, Decal, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::lights::{
@@ -29,7 +30,7 @@ use crate::shaders::consts::{
 };
 use crate::shaders::emissive::EmissiveBlock;
 use crate::shaders::instance_page::{PageEntriesGpu, PagePrototypeGpu};
-use crate::shaders::types::RunGpu;
+use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::subd::{self, ModelCage, SubdBuild, SubdDesc};
 use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
@@ -89,7 +90,7 @@ pub struct SceneDesc {
     pub global_instances: u32,
     /// Clusters all skinned copies skin and instantiate in one frame until they ask for more:
     /// the room then grows to what they asked, and in the frames before it has, the copies
-    /// farthest from the focus are refused.
+    /// farthest from the foci are refused.
     pub skinned_clusters: u32,
 }
 
@@ -276,9 +277,9 @@ pub struct InstancePageRef<'a> {
     pub material_sets: &'a [(u16, u32)],
     /// A copy's flags are its prototype's and these; a prototype's flags of 0 take these.
     pub flags: InstanceFlags,
-    /// m from the scene focus within which the copies are traced.
+    /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
-    /// m from the scene focus within which the copies take their pose.
+    /// m from the nearest focus within which the copies take their pose.
     pub animation_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
@@ -297,7 +298,7 @@ pub struct SkinnedPageRef {
     /// Base in the scene's material-set table; None: the model's own materials.
     pub material_set: Option<u32>,
     pub flags: InstanceFlags,
-    /// m from the scene focus within which the copies are traced.
+    /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
     /// Never read by orr.
     pub user_tag: u32,
@@ -333,9 +334,9 @@ pub struct InstancesDesc {
     /// set that makes another section emit leaves it to BSDF rays, at full weight.
     pub material_set: Option<u32>,
     pub flags: InstanceFlags,
-    /// m from the scene focus within which the copies are traced.
+    /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
-    /// m from the scene focus within which the copies take their pose; beyond it they take
+    /// m from the nearest focus within which the copies take their pose; beyond it they take
     /// the rest pose in raster and ray tracing.
     pub animation_range: f32,
     /// Never read by orr.
@@ -708,7 +709,8 @@ struct SkinRange {
     live: u32,
 }
 
-/// What a scene chooses geometry for before any view has asked ([`crate::Frame::request_detail`]).
+/// The detail a scene's work lists are sized for before its first focus
+/// ([`crate::Frame::add_focus`]).
 const DEFAULT_PIXELS_PER_RADIAN: f32 = 1000.0;
 
 /// Emissive list ranges taken for a chain that grows `model`'s copies to `stride` entries:
@@ -912,12 +914,13 @@ pub(crate) struct SceneCpu {
     /// Index = TransformGroupId; entry 0 is the null group.
     pub(crate) groups: Vec<Option<Group>>,
     pub(crate) records: Vec<Record>,
-    pub(crate) focus: Option<DVec3>,
-    /// What the scene's per-frame work chooses geometry for, from the requests the last
-    /// update took.
-    pub(crate) pixels_per_radian: f32,
-    /// The largest request since the last update.
-    pub(crate) requested_detail: Option<f32>,
+    /// The focus set the last update took, the render origin's anchor first.
+    pub(crate) foci: Vec<FocusPoint>,
+    /// The foci added since the last update, each with its place in the next update's set
+    /// ([`crate::scenes::focus_rank`]) and the frame that added it.
+    pub(crate) pending_foci: Vec<(u8, u64, FocusPoint)>,
+    /// `foci` as kernels read them (`SceneRoot::foci`).
+    pub(crate) focus_table: Allocation<FocusGpu>,
     pub(crate) origin_cell: IVec3,
     /// `None` until `set_environment`: a data-free type's call sets null.
     pub(crate) environment: Option<u64>,
@@ -1236,9 +1239,24 @@ impl SceneCpu {
         }
     }
 
-    /// The focus and the pixels per radian of the scene's per-frame work.
-    pub(crate) fn focus_detail(&self) -> Option<(DVec3, f32)> {
-        self.focus.map(|f| (f, self.pixels_per_radian))
+    /// The pixels per radian of each focus, or before the first focus the detail the work
+    /// lists are sized for.
+    pub(crate) fn detail(&self) -> impl Iterator<Item = f32> + '_ {
+        let default = self.foci.is_empty().then_some(DEFAULT_PIXELS_PER_RADIAN);
+        self.foci.iter().map(|f| f.pixels_per_radian).chain(default)
+    }
+
+    /// The largest of [`Self::detail`].
+    pub(crate) fn pixels_per_radian(&self) -> f32 {
+        self.detail().fold(0.0, f32::max)
+    }
+
+    /// Makes the focus table hold `foci` entries.
+    pub(crate) fn fit_foci(&mut self, device: &Device, foci: usize) -> Result<()> {
+        if let Some(table) = larger(device, &self.focus_table, foci, "foci")? {
+            self.focus_table = table;
+        }
+        Ok(())
     }
 }
 
@@ -2278,9 +2296,9 @@ impl Scene {
                 producer_readback: None,
                 groups: vec![None],
                 records,
-                focus: None,
-                pixels_per_radian: DEFAULT_PIXELS_PER_RADIAN,
-                requested_detail: None,
+                foci: Vec::new(),
+                pending_foci: Vec::new(),
+                focus_table: device.gpu_malloc(dl, 1, "foci")?,
                 origin_cell: IVec3::ZERO,
                 environment: None,
                 environment_drawn: false,
@@ -2793,7 +2811,7 @@ impl<'f> SceneWriter<'f> {
 
     /// One slot per record of a cooked instance page, partitioned as the cook laid them out,
     /// in a transform group of its own over the page's records. The page's records load on
-    /// the loading side: the scene wants them every frame, nearest the focus first, within
+    /// the loading side: the scene wants them every frame, nearest a focus first, within
     /// the instance page budget, and its copies are hidden while they are not resident. The
     /// range stays valid as the page leaves and returns. Its slots take their records from the
     /// page's prototypes the first time the records land, so their variants, flags and other
@@ -3801,7 +3819,7 @@ impl<'f> SceneWriter<'f> {
     /// Sets or clears producer entry `id` as one copy of a model's subdivision cage. Every
     /// frame the scene is updated, the copy evaluates its cage's base patches on the limit
     /// surface (skinned copies after posing the cage by their palette entries) and orr's
-    /// tessellator dices them at rates from the scene focus, displaced through
+    /// tessellator dices them at rates from the scene's foci, displaced through
     /// `desc.displacement`, into the clusters raster and ray tracing draw. Faces near
     /// extraordinary vertices and creases were refined to the cage's isolation level when
     /// it cooked; each patch dices like any other. Each diced cluster takes the class and alpha
@@ -4260,11 +4278,6 @@ impl<'f> SceneWriter<'f> {
     /// Consumer data for linked surfaces whose material names none (`MaterialGpu::data`).
     pub fn set_surface_data(&mut self, data: GpuAddress) {
         self.scene.cpu.lock().unwrap().surface_data = data.0;
-    }
-
-    /// The eye of the scene's per-frame work and the anchor of its render origin.
-    pub fn set_focus(&mut self, focus: DVec3) {
-        self.scene.cpu.lock().unwrap().focus = Some(focus);
     }
 }
 

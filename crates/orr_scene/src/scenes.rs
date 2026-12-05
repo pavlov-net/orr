@@ -14,7 +14,7 @@ use orr_gpu::{
     RayPipeline, Rendering, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages,
     StorageImageIndex, TextureIndex, TimelinePoint,
 };
-use orr_math::{DVec3, Vec3};
+use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::AssetId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -67,6 +67,7 @@ use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
 mod probe;
 
+use crate::shaders::types::FocusGpu;
 use crate::{
     BlobId, BlobTarget, DomeGpu, EditDesc, EditId, EditRef, Error, ExposureState, ProducerBatch,
     Result, SceneRoot, SeenView, TextureStreamGpu,
@@ -121,8 +122,8 @@ impl PoolBytes {
 /// cluster to cover the square of the error it is drawn at,
 /// [`RendererDesc::raster_error_pixels`] on a side: a view's visible clusters over the pixels
 /// of its render extent, 2^25 at most, the clusters a visibility buffer word can name; a
-/// scene's traversal over the pixels of the sphere of directions around its focus at the
-/// detail its views ask for, since it chooses geometry whatever they face, beside the roots
+/// scene's traversal over the pixels of the spheres of directions around its foci, each at its
+/// own detail, since it chooses geometry whatever the views face, beside the roots
 /// and the one candidate item every copy asks however coarse it draws; texture feedback a
 /// raise for each pixel that reported in the frame before.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,13 +136,13 @@ pub struct Budgets {
     pub traversal_requests: u32,
     /// Render pixels, at the scene's detail and an error of one pixel, to each CLAS the
     /// tables of a scene's built ray-tracing cuts hold room for before the frames have told
-    /// what they want, over the sphere of directions around its focus; a scene whose copies
+    /// what they want, over the spheres of directions around its foci; a scene whose copies
     /// can gather fewer holds those. The BLAS they hold room for are the copies that tile
-    /// that sphere at [`RendererDesc::rt_merge_pixels`], under which a copy gathers no cut.
+    /// those spheres at [`RendererDesc::rt_merge_pixels`], under which a copy gathers no cut.
     /// Above 0.
     ///
     /// The gathered cuts hold far fewer clusters than the raster's candidates, by a factor
-    /// the scene sets and nothing the renderer holds gives: only copies near the focus gather,
+    /// the scene sets and nothing the renderer holds gives: only copies near a focus gather,
     /// and copies with equal cuts share one. A CLAS and the BLAS over it take many times the
     /// device memory of a candidate, so the tables do not start at the raster's estimate of a
     /// cluster to the error's square either. This value stands in for that factor. Lower it
@@ -149,10 +150,10 @@ pub struct Budgets {
     /// ([`CutStats::rt_fallback`]) for want of CLAS ([`CutStats::rt_wanted_clas`] over
     /// `rt_clas_capacity`).
     ///
-    /// While a frame wants more than the tables hold, its cuts build nearest the focus first,
+    /// While a frame wants more than the tables hold, its cuts build nearest a focus first,
     /// up to the first whose CLAS or BLAS find no room left: the copies of that cut and of the
     /// cuts after it trace cached cuts. A copy is as far as its model's bounds, so every copy
-    /// whose bounds hold the focus is at distance 0; cuts equally far go in the order of their
+    /// whose bounds hold a focus is at distance 0; cuts equally far go in the order of their
     /// first copies' instance slots. The same copies build every frame of a still view.
     pub rt_cut_pixels: f32,
     /// Device memory a scene's tables of built ray-tracing cuts and their BLAS arenas grow
@@ -254,10 +255,10 @@ pub struct RendererDesc {
     /// Archive reads are positioned reads on workers even where the system's completion
     /// ring (IoRing, io_uring) is available.
     pub positioned_reads: bool,
-    /// Raster LOD: the largest cluster error drawn, in render pixels at the scene focus, times
+    /// Raster LOD: the largest cluster error drawn, in render pixels at each focus, times
     /// [`DetailStats::visible_scale`].
     pub raster_error_pixels: f32,
-    /// Ray-tracing LOD: the largest cluster error traced, in render pixels at the scene focus,
+    /// Ray-tracing LOD: the largest cluster error traced, in render pixels at each focus,
     /// times [`DetailStats::visible_scale`] and, in a gathered cut, its scene's
     /// [`DetailStats::rt_scale`].
     pub rt_error_pixels: f32,
@@ -286,7 +287,7 @@ pub struct RendererDesc {
     /// skips empty bins, on devices with `Caps::generated_commands`; off, or without them,
     /// it records one indirect dispatch per bin.
     pub generated_resolve: bool,
-    /// Tessellation: the longest generated edge, in render pixels at the scene focus.
+    /// Tessellation: the longest generated edge, in render pixels at each focus.
     pub dice_pixels: f32,
     /// Whether textures that a pack's neural texture sets stand in for decode from the sets.
     pub neural_textures: NeuralTextures,
@@ -399,6 +400,60 @@ pub struct DetailStats {
     pub mesh_shortfall: u64,
 }
 
+/// A point a scene chooses geometry for, and the detail of the view there
+/// ([`Frame::add_focus`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FocusPoint {
+    pub position: DVec3,
+    /// Render pixels per radian ([`crate::Projection::pixels_per_radian`]), above 0.
+    pub pixels_per_radian: f32,
+}
+
+/// Where a focus added to a scene goes in the next update's set: a view's before the others,
+/// and of each those added before that update before those added after the last.
+pub(crate) fn focus_rank(view: bool, after_update: bool) -> u8 {
+    u8::from(!view) * 2 + u8::from(after_update)
+}
+
+/// The focus set of the update of frame `frame` from `pending`: the foci that frame added
+/// before it and the last frame after its own, older ones dropped, in rank order. One focus
+/// per position, at the most pixels per radian asked there, where its first stands: one at
+/// less adds nothing to what the set chooses.
+fn take_foci(pending: &mut Vec<(u8, u64, FocusPoint)>, frame: u64) -> Vec<FocusPoint> {
+    let mut pending = std::mem::take(pending);
+    pending.retain(|&(_, added, _)| added + 1 >= frame);
+    pending.sort_by_key(|&(rank, ..)| rank);
+    let mut foci: Vec<FocusPoint> = Vec::new();
+    for (.., f) in pending {
+        match foci.iter_mut().find(|g| g.position == f.position) {
+            Some(g) => g.pixels_per_radian = g.pixels_per_radian.max(f.pixels_per_radian),
+            None => foci.push(f),
+        }
+    }
+    foci
+}
+
+/// `foci` as kernels read them, with `largest` their largest pixels per radian, relative to a
+/// render origin at `origin_cell`.
+fn focus_gpu(
+    foci: &[FocusPoint],
+    largest: f32,
+    origin_cell: IVec3,
+    cell_log2: u32,
+) -> Vec<FocusGpu> {
+    foci.iter()
+        .map(|f| {
+            let w = WorldPos::new(f.position, cell_log2);
+            let render = crate::world::render_position(f.position, origin_cell, cell_log2);
+            FocusGpu {
+                cell: w.cell.extend(0).to_array(),
+                offset: w.offset.extend(f.pixels_per_radian).to_array(),
+                render: render.extend(largest / f.pixels_per_radian).to_array(),
+            }
+        })
+        .collect()
+}
+
 /// Scene compute: a listed scene's turn in `update_scenes`, after its uploads have landed.
 pub struct SceneCompute<'a, 'q> {
     pub cmd: &'a mut CommandList<'q>,
@@ -407,8 +462,8 @@ pub struct SceneCompute<'a, 'q> {
     /// The scene's producer batches, by producer entry ([`Self::producer_entry`]).
     pub batches: GpuPtr<ProducerBatch>,
     pub time: FrameTime,
-    /// The scene focus and the render pixels per radian this update chooses geometry for.
-    pub focus: Option<(DVec3, f32)>,
+    /// The focus set this update chooses geometry for, the render origin's anchor first.
+    pub foci: &'a [FocusPoint],
     /// What `root` says the scene's light tables hold.
     pub light_tables: LightTables,
     /// What the scene may hold this frame.
@@ -1089,7 +1144,7 @@ impl Scenes {
     }
 
     /// Wants every streamed unit of `model` resident from the next step 1 on, `cell_distance`
-    /// world cells from the focus. Requests last one step: call it every frame while the
+    /// world cells from the nearest focus. Requests last one step: call it every frame while the
     /// model should load or stay.
     pub fn prefetch(&mut self, model: ModelId, cell_distance: u32) {
         self.core.mounts.prefetch(model, cell_distance);
@@ -1791,10 +1846,15 @@ impl Core {
                     || cpu.groups[group.0 as usize]
                         .as_ref()
                         .is_some_and(|g| g.frame.is_some());
-                let distance = cpu
-                    .focus
-                    .filter(|_| !hung)
-                    .map_or_default(|f| (f.distance(center) - radius).max(0.0));
+                let distance = if hung {
+                    0.0
+                } else {
+                    cpu.foci
+                        .iter()
+                        .map(|f| (f.position.distance(center) - radius).max(0.0))
+                        .reduce(f64::min)
+                        .unwrap_or(0.0)
+                };
                 let e = wanted.entry(page).or_insert(f64::INFINITY);
                 *e = e.min(distance / edge);
             }
@@ -1955,17 +2015,41 @@ impl<'a> Frame<'a> {
         &self.reloads
     }
 
-    /// Asks `update_scenes` to choose the scene's geometry for a view of this many render
-    /// pixels per radian ([`crate::Projection::pixels_per_radian`]); once this frame's update
-    /// has run, the next frame's. The largest request wins; an update without a request keeps
-    /// the value of the one before it, at first 1000.
-    pub fn request_detail(&self, id: SceneId, pixels_per_radian: f32) -> Result<()> {
+    /// Adds `focus` to the set of points `update_scenes` chooses listed scene `id`'s geometry
+    /// for; once this frame's update has run, to the next frame's set. Every choice takes the
+    /// finest result over the set: an error test its largest projected error, a range its
+    /// nearest focus. The first focus of a set anchors the render origin, so a view far from it
+    /// traces with coarser float steps; a second scene holds such a view at full precision. A
+    /// set takes the views' foci ([`Self::add_view_focus`]) first, then the others, each in
+    /// the order added, those before its update ahead of those after the last; foci added
+    /// earlier are dropped. An update without a focus keeps the set of the one before it. A set
+    /// holds one focus per position, at the most pixels per radian asked there.
+    pub fn add_focus(&self, id: SceneId, focus: FocusPoint) -> Result<()> {
+        self.push_focus(id, focus, false)
+    }
+
+    /// [`Self::add_focus`] for a view's own focus, which comes before the others in the set,
+    /// so a view rather than another focus anchors the render origin.
+    pub fn add_view_focus(&self, id: SceneId, focus: FocusPoint) -> Result<()> {
+        self.push_focus(id, focus, true)
+    }
+
+    fn push_focus(&self, id: SceneId, focus: FocusPoint, view: bool) -> Result<()> {
+        if !self.listed.contains(&id) {
+            return Err(Error::NotListed(id));
+        }
+        let detail = focus.pixels_per_radian;
+        if !(focus.position.is_finite() && detail.is_finite() && detail > 0.0) {
+            return Err(Error::InvalidFocus(focus));
+        }
         let scene = self.core.scene(id)?;
-        let mut cpu = scene.cpu.lock().unwrap();
-        let largest = cpu
-            .requested_detail
-            .map_or(pixels_per_radian, |r| r.max(pixels_per_radian));
-        cpu.requested_detail = Some(largest);
+        let rank = focus_rank(view, self.updated);
+        scene
+            .cpu
+            .lock()
+            .unwrap()
+            .pending_foci
+            .push((rank, self.id, focus));
         Ok(())
     }
 
@@ -2077,14 +2161,15 @@ impl<'a> Frame<'a> {
                     records.push(Record::fill(core.next_seq(), at, 4, 0));
                 }
             }
-            if let Some(detail) = cpu.requested_detail.take() {
-                cpu.pixels_per_radian = detail;
+            let foci = take_foci(&mut cpu.pending_foci, self.id);
+            if !foci.is_empty() {
+                cpu.foci = foci;
             }
             let mut rebase = false;
-            if let Some(focus) = cpu.focus
-                && needs_rebase(cpu.origin_cell, focus, core.cell_log2)
+            if let Some(first) = cpu.foci.first()
+                && needs_rebase(cpu.origin_cell, first.position, core.cell_log2)
             {
-                cpu.origin_cell = origin_for(focus, core.cell_log2);
+                cpu.origin_cell = origin_for(first.position, core.cell_log2);
                 rebased.push((scene.tables.root.gpu(), scene.tables.lights.capacity()));
                 rebase = true;
             }
@@ -2093,7 +2178,7 @@ impl<'a> Frame<'a> {
             let layout = cpu.ptlas.layout();
             let work = cpu.work(&core.model_cpu, &core.chains, |m| core.mounts.is_live(m));
             let detail = DetailTarget {
-                pixels_per_radian: cpu.pixels_per_radian,
+                sphere_pixels: DetailTarget::spheres(cpu.detail()),
                 raster_pixels: core.raster_error_pixels,
                 rt_pixels: core.rt_error_pixels,
                 merge_pixels: core.rt_merge_pixels,
@@ -2219,6 +2304,20 @@ impl<'a> Frame<'a> {
                 cpu.decal_globals = bins.globals;
                 cpu.decals_changed = false;
             }
+            let foci = focus_gpu(
+                &cpu.foci,
+                cpu.pixels_per_radian(),
+                cpu.origin_cell,
+                core.cell_log2,
+            );
+            if !foci.is_empty() {
+                // As the bins: window room, then the table's.
+                let (src, out) = window.slice::<FocusGpu>(device, foci.len() as u32)?;
+                cpu.fit_foci(device, foci.len())?;
+                out.copy_from_slice(&foci);
+                let dst = cpu.focus_table.gpu();
+                records.push(Record::values(core.next_seq(), dst, src, foci.len() as u32));
+            }
             if cpu.domes_changed {
                 let domes: Vec<DomeGpu> = cpu
                     .domes
@@ -2302,6 +2401,9 @@ impl<'a> Frame<'a> {
                 model_runs: t.model_runs.gpu(),
                 domes: cpu.dome_table.gpu(),
                 dome_count: cpu.dome_count,
+                focus_count: foci.len() as u32,
+                foci: cpu.focus_table.gpu(),
+                focus_pixels: cpu.pixels_per_radian(),
                 _pad: 0,
             };
             let src = window.put(device, &root)?;
@@ -2309,13 +2411,23 @@ impl<'a> Frame<'a> {
             if tlas.is_some() {
                 traced.push((id, rebase));
             }
+            // What the traversal's hidden test and the tessellator's seen test read.
+            let views = seen_views(
+                device,
+                &core.histories,
+                window,
+                id,
+                &mut cpu.seen_by,
+                self.id,
+            )?;
             roots.push((
                 id,
                 t.root.gpu(),
                 t.batches.gpu(),
-                cpu.focus_detail(),
+                cpu.foci.clone(),
                 scene.light_tables(cpu),
                 core.scene_features(cpu, self.kernels.environment),
+                views,
             ));
         }
         for e in &short {
@@ -2535,7 +2647,7 @@ impl<'a> Frame<'a> {
         }
         drop(pages);
         core.mounts.record_edit_history(&mut list);
-        for &(scene, root, batches, focus, light_tables, features) in &roots {
+        for &(scene, root, batches, ref foci, light_tables, features, _) in &roots {
             let entries = core.scene(scene)?;
             let mut sc = SceneCompute {
                 cmd: &mut list,
@@ -2543,7 +2655,7 @@ impl<'a> Frame<'a> {
                 root,
                 batches,
                 time: self.time,
-                focus,
+                foci,
                 light_tables,
                 features,
                 device,
@@ -2558,10 +2670,11 @@ impl<'a> Frame<'a> {
         }
         let edits = orr_gpu::zone!("edits and producers");
         core.mounts.record_edits(device, window, &mut list)?;
+        let views: Vec<_> = roots.iter().map(|r| (r.0, r.6)).collect();
         record_producers(
             device,
             core,
-            &self.listed,
+            &views,
             window,
             &mut list,
             self.pipelines,
@@ -2570,26 +2683,15 @@ impl<'a> Frame<'a> {
         drop(edits);
         let animate = orr_gpu::zone!("animate and skin");
         list.begin_pass("animate", false);
-        for &(id, root, _, focus, ..) in &roots {
+        for &(id, root, ..) in &roots {
             let slots = core.scene(id)?.cpu.lock().unwrap().ptlas.high_water;
             if slots == 0 {
                 continue;
             }
-            let (focus_cell, focus_offset) = match focus {
-                Some((f, _)) => {
-                    let w = WorldPos::new(f, core.cell_log2);
-                    (w.cell.extend(1).to_array(), w.offset.extend(0.0).to_array())
-                }
-                None => ([0; 4], [0.0; 4]),
-            };
             let r = animation::AnimationRoot {
                 scene: root,
-                _pad0: 0,
-                focus_cell,
-                focus_offset,
                 slots,
-                _pad1: 0,
-                _pad2: 0,
+                _pad: 0,
             };
             let ptr = window.put_root(device, &r)?;
             list.dispatch(
@@ -2600,15 +2702,11 @@ impl<'a> Frame<'a> {
         }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-        for &(id, root, _, focus, ..) in &roots {
+        for &(id, root, ..) in &roots {
             let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
             let Some(skin) = &mut cpu.skin_frame else {
                 continue;
             };
-            let focus = focus.map(|(f, ppr)| {
-                let w = WorldPos::new(f, core.cell_log2);
-                (w.cell.extend(1).to_array(), w.offset.extend(ppr).to_array())
-            });
             skin.record(
                 device,
                 window,
@@ -2616,7 +2714,6 @@ impl<'a> Frame<'a> {
                 self.pipelines,
                 &core.skin,
                 root,
-                focus,
                 core.raster_error_pixels * core.detail_scales().0,
                 cpu.skinned_high_water,
                 self.id,
@@ -2625,25 +2722,12 @@ impl<'a> Frame<'a> {
         drop(animate);
         let cuts = orr_gpu::zone!("cuts");
         let hierarchy = core.mounts.hierarchy();
-        for &(id, root, _, focus, ..) in &roots {
+        for &(id, root, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
-            let focus = focus.map(|(f, ppr)| {
-                let w = WorldPos::new(f, core.cell_log2);
-                (w.cell.extend(1).to_array(), w.offset.extend(ppr).to_array())
-            });
             let (visible, hidden) = core.detail_scales();
-            let views = seen_views(
-                device,
-                &core.histories,
-                window,
-                id,
-                &mut cpu.seen_by,
-                self.id,
-            )?;
             let inputs = CutInputs {
                 scene: root,
-                focus,
                 raster_pixels: core.raster_error_pixels * visible,
                 rt_pixels: core.rt_error_pixels * visible,
                 visible_scale: visible,
@@ -2698,17 +2782,8 @@ impl<'a> Frame<'a> {
             for &(id, rebased) in &traced {
                 let scene = core.scene(id)?;
                 let cpu = &mut *scene.cpu.lock().unwrap();
-                let (focus_cell, focus_offset) = match cpu.focus_detail() {
-                    Some((f, ppr)) => {
-                        let w = WorldPos::new(f, core.cell_log2);
-                        (w.cell.extend(1).to_array(), w.offset.extend(ppr).to_array())
-                    }
-                    None => ([0; 4], [0.0; 4]),
-                };
                 let inputs = FrameInputs {
                     scene: scene.tables.root.gpu(),
-                    focus_cell,
-                    focus_offset,
                     origin_cell: cpu.origin_cell,
                     cell_log2: core.cell_log2,
                     rebased,
@@ -2736,7 +2811,7 @@ impl<'a> Frame<'a> {
             let _zone = orr_gpu::zone!("emissive");
             list.begin_pass("emissive", false);
             let mut producers = Vec::new();
-            for &(id, scene, _, _, tables, _) in &roots {
+            for &(id, scene, _, _, tables, ..) in &roots {
                 let mut r = emissive::Root {
                     scene,
                     jobs: GpuPtr::NULL,
@@ -3047,7 +3122,8 @@ impl<'a> Frame<'a> {
         let scene = core.scene(view.scene)?;
         let (origin, focus) = {
             let cpu = scene.cpu.lock().unwrap();
-            (cpu.origin_cell, cpu.focus.unwrap_or(view.position))
+            let first = cpu.foci.first().map(|f| f.position);
+            (cpu.origin_cell, first.unwrap_or(view.position))
         };
         let root = scene.tables.root.gpu();
         let sky_stats = scene.tables.sky_stats.gpu();
@@ -3483,36 +3559,28 @@ fn frame_list(queue: &orr_gpu::Queue, exact: bool) -> Result<CommandList<'_>> {
     Ok(list)
 }
 
-/// Builds the producer entries of the listed scenes that build this frame, then sums each
-/// scene's producer figures and copies them back for [`FrameStats::producers`].
+/// Builds the producer entries that build this frame of the listed scenes, each with the
+/// views its traversal tests, then sums each scene's producer figures and copies them back for
+/// [`FrameStats::producers`].
 fn record_producers(
     device: &Device,
     core: &Core,
-    listed: &[SceneId],
+    listed: &[(SceneId, (GpuPtr<SeenView>, u32))],
     window: &UploadWindow,
     list: &mut CommandList<'_>,
     pipelines: &Pipelines,
     frame: u64,
 ) -> Result<()> {
     let mut scenes = Vec::with_capacity(listed.len());
-    for &id in listed {
+    for &(id, views) in listed {
         let scene = core.scene(id)?;
-        scenes.push((scene, scene.cpu.lock().unwrap()));
+        scenes.push((views, scene, scene.cpu.lock().unwrap()));
     }
     let mut tess_jobs = Vec::new();
-    for (&id, (scene, cpu)) in listed.iter().zip(&scenes) {
+    for &(views, scene, ref cpu) in &scenes {
         if !cpu.producers.iter().flatten().any(|p| p.tess.is_some()) {
             continue;
         }
-        let focus = cpu.focus_detail().map(|(f, ppr)| {
-            let w = WorldPos::new(f, core.cell_log2);
-            (w.cell.extend(1).to_array(), w.offset.extend(ppr).to_array())
-        });
-        // Last frame's first view of the scene.
-        let seen = match cpu.seen_by.iter().find(|s| s.frame + 1 == frame) {
-            Some(s) => seen_view(device, &core.histories, window, id, s)?,
-            None => None,
-        };
         for (i, p) in cpu.producers.iter().enumerate() {
             let Some(tess) = p.as_ref().and_then(|p| p.tess) else {
                 continue;
@@ -3522,15 +3590,14 @@ fn record_producers(
                 entry: i as u32,
                 tess,
                 state: scene.tables.tess_state.entry(i as u32),
-                focus,
-                seen,
+                views,
                 subd: p.as_ref().and_then(|p| p.subd),
             });
         }
     }
     let jobs: Vec<Job<'_>> = scenes
         .iter()
-        .flat_map(|(scene, cpu)| {
+        .flat_map(|(_, scene, cpu)| {
             cpu.producers
                 .iter()
                 .enumerate()
@@ -3585,7 +3652,7 @@ fn record_producers(
     }
     drop(jobs);
     let mut summed = Vec::new();
-    for (scene, cpu) in &mut scenes {
+    for (_, scene, cpu) in &mut scenes {
         if scene.tables.producers.capacity() == 0 {
             continue;
         }

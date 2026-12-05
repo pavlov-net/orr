@@ -6,11 +6,13 @@ use std::thread::JoinHandle;
 
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
 use orr_gpu::{ComputePipeline, ShaderModule, ShaderStage, SpecData};
-use orr_math::{Vec2, Vec3};
+use orr_math::{DVec3, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{device, mount_pending};
-use orr_scene::{FrameDesc, FrameTime, LoadState, Loading, ModelId, PackSource, Scenes};
+use orr_scene::{
+    FocusPoint, FrameDesc, FrameTime, LoadState, Loading, ModelId, PackSource, Scenes,
+};
 
 pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/scene/orr_shaders.rs"));
@@ -27,6 +29,14 @@ pub const HOT_SRC: &str = concat!(env!("OUT_DIR"), "/scene/hot-src");
 /// orr_scene's kernels with `scene/surfaces/parallax.slang` linked as surface 1.
 pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/scene/linked/orr_kernels.rs"));
+}
+
+/// A focus at `position` at the detail of a view 1000 render pixels per radian.
+pub fn focus(position: DVec3) -> FocusPoint {
+    FocusPoint {
+        position,
+        pixels_per_radian: 1000.0,
+    }
 }
 
 /// Threads lent to the loading side until dropped.

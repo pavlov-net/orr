@@ -23,7 +23,7 @@ public struct SkyStats
     public float dome_luminance;
     public float2 dome_xy;
     public float _pad;
-    public float4 directional;   // rgb: sum of directional illuminance at the focus
+    public float4 directional;   // rgb: sum of directional illuminance at the first focus
 }
 
 public struct ViewConstants

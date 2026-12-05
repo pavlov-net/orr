@@ -1304,7 +1304,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // ray misses, within the reach of the cell it reads.
         float pad = 0.0;
         if (may2(MAY2_MANIFOLDS) && walks && !through && (gathers || places))
-            pad = cell_reach(r.caustics, g.position);
+            pad = cell_reach(r.caustics, r.scene, g.position);
         if (may2(MAY2_MANIFOLDS) && walks && (seeds || any((bends || through ? walk_light_weight : e) > 0.0) && (through || glass_along(r, origin, k.dir, pad))))
         {
             walk_light = through ? MANIFOLD_JOB_INSIDE : MANIFOLD_JOB_OUTSIDE;

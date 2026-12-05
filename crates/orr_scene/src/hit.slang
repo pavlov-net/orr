@@ -176,6 +176,48 @@ public bool producer_placement(SceneRoot* s, ProducerGpu p, bool previous, int3 
     return placed;
 }
 
+// The current placement of entry `index` of `g` relative to the scene's focus `k`; false when the
+// group hides it. Relative to each focus it rounds as a scene with only that focus places it.
+public bool focus_placement(SceneRoot* s, GroupGpu* g, uint index, uint k, out Placement p)
+{
+    FocusGpu f = scene_focus(s, k);
+    return placement(g, false, index, f.cell.xyz, f.offset.xyz, uint(s.origin_cell.w), p);
+}
+
+// The translation `focus_placement` gives entry `index` of `g` relative to focus `k`: the only
+// part of its placement that changes from one focus to another.
+public float3 focus_translation(SceneRoot* s, GroupGpu* g, uint index, uint k)
+{
+    FocusGpu f = scene_focus(s, k);
+    float3 t = affine_translation(group_entry(g, false, index));
+    return rebased(t, g.anchor_cell - f.cell.xyz, uint(s.origin_cell.w), g.anchor_offset, f.offset.xyz);
+}
+
+// How far a sphere of `radius` m around `center`, relative to the scene's first focus, lies from
+// the focus set, 0 where a focus is inside: x the m to the nearest focus, y the least over the
+// foci of that focus's distance times its `FocusGpu.render.w`, the distance at which the set's
+// largest pixels per radian (`SceneRoot.focus_pixels`) projects the sphere as large as its
+// largest projection at any focus. Both 0 without a focus; for one focus both are its distance.
+// Unlike the error tests, which place each copy relative to each focus, these take the other foci
+// in the first focus's render space and through the detail scale, so a choice they make (a range,
+// a merge, a cached or skinned cut's level, an admission key) can differ from a scene with only
+// that focus where it is within float rounding of its threshold.
+public float2 focus_distances(SceneRoot* s, float3 center, float radius)
+{
+    if (s.focus_count == 0)
+        return float2(0.0);
+    float d = max(length(center) - radius, 0.0);
+    float2 o = float2(d, d * s.foci[0].render.w);
+    float3 first = s.foci[0].render.xyz;
+    for (uint k = 1; k < s.focus_count; k++)
+    {
+        FocusGpu f = s.foci[k];
+        d = max(length(center + (first - f.render.xyz)) - radius, 0.0);
+        o = min(o, float2(d, d * f.render.w));
+    }
+    return o;
+}
+
 // Whether a cluster of entry `p` with material `m` takes the alpha test.
 public bool producer_tested(ProducerGpu p, MaterialGpu* m)
 {

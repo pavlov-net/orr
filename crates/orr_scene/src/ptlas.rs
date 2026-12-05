@@ -4,7 +4,7 @@
 //! posed copy counting its body and its part run; movers without animated parts sit in the
 //! global partition until their transform has rested for 30 frames. The `ptlas` kernels
 //! decide each frame's writes, null writes, BLAS updates and part runs on the GPU and spend
-//! the frame's budget of rebuilt instances from the focus outward, mandatory work first.
+//! the frame's budget of rebuilt instances from the foci outward, mandatory work first.
 //! Producer entries, medium proxies (from `proxy_base`) and light proxies (from `light_base`)
 //! sit in the global partition and their writes are mandatory; the PTLAS reserves an instance
 //! for each entry of the three tables up to the highest in use.
@@ -1275,8 +1275,6 @@ impl Ptlas {
         let root = PtlasRoot {
             scene: f.scene,
             ptlas,
-            focus_cell: f.focus_cell,
-            focus_offset: f.focus_offset,
             slots: self.high_water,
             budget: f.budget,
             flags,
@@ -1371,8 +1369,6 @@ impl Ptlas {
 /// What one frame's PTLAS work reads from the frame.
 pub(crate) struct FrameInputs {
     pub(crate) scene: GpuPtr<crate::SceneRoot>,
-    pub(crate) focus_cell: [i32; 4],
-    pub(crate) focus_offset: [f32; 4],
     pub(crate) origin_cell: IVec3,
     pub(crate) cell_log2: u32,
     pub(crate) rebased: bool,

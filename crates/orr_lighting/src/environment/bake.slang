@@ -1,4 +1,4 @@
-// Bakes the linked environment at the scene focus into lighting's map.
+// Bakes the linked environment at the scene's first focus into lighting's map.
 #include "orr_root.h"
 import orr_lighting.environment;
 

@@ -88,7 +88,7 @@ public struct DirectionalState
 {
     // Multiplies the disc profile's shape to give its radiance.
     public float3 radiance_scale;
-    // Luminance of the illuminance at the scene focus after the medium: the light's selection
+    // Luminance of the illuminance at the scene's first focus after the medium: the light's selection
     // weight before n.l.
     public float weight;
     // `DISC_TEXTURED`: `textured_disc_integral`; 0 otherwise.
@@ -186,7 +186,7 @@ public struct LightSetGpu
     public float candidate_total;
     // Probability that a tile sample comes from the environment.
     public float environment_probability;
-    // rgb: the summed illuminance at the scene focus, after the medium, of every directional
+    // rgb: the summed illuminance at the scene's first focus, after the medium, of every directional
     // light.
     public float4 directional_illuminance;
     public uint frame;
@@ -286,7 +286,7 @@ public struct ResolvedLightSample
     // Distance to the light's surface; +inf for the environment and directional lights.
     public float distance;
     // Incident radiance along `dir`: 0 when the light faces away; a directional light's
-    // carries the medium's transmittance at the scene focus. A point light's is its illuminance
+    // carries the medium's transmittance at the scene's first focus. A point light's is its illuminance
     // on a surface facing it.
     public float3 radiance;
     // Density per sr of this candidate in the vertex's mixture, or a point light's probability
@@ -315,7 +315,7 @@ public struct DirectionalRoot
     public uint* ids;
     // The pass writes `directional_count` and `directional_illuminance`.
     public LightSetGpu* set;
-    // The scene focus in render space.
+    // The scene's first focus in render space.
     public float4 focus;
 }
 

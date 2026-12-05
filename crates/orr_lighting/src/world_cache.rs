@@ -40,7 +40,7 @@ pub struct WorldCacheStats {
     /// The scale the resolve applied to every cell for a fall of the global light; 1 when it
     /// did not fall.
     pub rescale: f32,
-    /// Directional illuminance at the focus plus the dome's irradiance, lux.
+    /// Directional illuminance at the first focus plus the dome's irradiance, lux.
     pub light_estimate: f32,
 }
 

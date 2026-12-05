@@ -7,8 +7,9 @@
 // change cross-fades over CHAIN_FADE_FRAMES frames, and one back to the step it fades from
 // reverses the fade. A fade from a step its chain loses ends at once.
 //
-// A copy with animated parts inside its `animation_range` of the focus (15% hysteresis)
-// takes its pose, every such copy without a focus, skinned copies aside, and only while its
+// Both distances are from the nearest focus of the scene's set. A copy with animated parts
+// inside its `animation_range` of it (15% hysteresis) takes its pose, every such copy without
+// a focus, skinned copies aside, and only while its
 // nearer step is the model itself. The raster poses the clusters of animated parts of these
 // copies; the PTLAS kernels give the traced ones part runs.
 #include "orr_root.h"
@@ -20,12 +21,8 @@ public static const float ANIMATION_HYSTERESIS = 1.15;
 struct AnimationRoot
 {
     SceneRoot* scene;
-    uint64_t _pad0;
-    int4 focus_cell;       // w: 1 with a focus
-    float4 focus_offset;
     uint slots;            // slots to walk
-    uint _pad1;
-    uint64_t _pad2;
+    uint _pad;
 }
 ORR_ROOT(AnimationRoot);
 
@@ -106,16 +103,16 @@ void animate(uint3 id: SV_DispatchThreadID)
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
     GroupGpu* g = s.groups + inst.group;
-    bool focus = root.focus_cell.w != 0;
+    bool focus = s.focus_count != 0;
     Placement pl;
     bool placed = inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
-        && placement(g, false, inst.group_index, root.focus_cell.xyz, root.focus_offset.xyz, uint(s.origin_cell.w), pl);
+        && focus_placement(s, g, inst.group_index, 0, pl);
     float distance = 0.0;
-    if (placed && focus)
+    if (placed)
     {
         float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
         float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
-        distance = max(length(center) - radius, 0.0);
+        distance = focus_distances(s, center, radius).x;
     }
 
     uint step = st.chain_step;

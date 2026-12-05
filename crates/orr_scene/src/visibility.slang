@@ -267,7 +267,7 @@ public float exact_length(float3 x)
     return sqrt(q);
 }
 
-// Distances from the focus clamp here, so a sphere around the focus takes its finest
+// Distances from a focus clamp here, so a sphere around a focus takes its finest
 // clusters.
 public static const float FOCUS_NEAR = 0.01;
 
@@ -284,7 +284,7 @@ public bool mesh_has_merged_stage(MeshGpu* mesh)
     return mesh.root_count > mesh.part_count * mesh.section_count;
 }
 
-// `error` (m, mesh space) over `sphere` placed by `p` relative to the focus, the sphere taken
+// `error` (m, mesh space) over `sphere` placed by `p` relative to a focus, the sphere taken
 // `slack` m nearer, in pixels at `pixels_per_radian`: the projection the traversal tests its
 // thresholds with.
 public float focus_pixels(Placement p, float4 sphere, float error, float pixels_per_radian, float slack = 0.0)

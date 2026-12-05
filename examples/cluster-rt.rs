@@ -204,9 +204,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 }
             }
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
         let view = f
             .raster_view(&ViewDesc {
                 scene,

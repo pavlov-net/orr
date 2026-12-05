@@ -13,8 +13,8 @@ use orr_gpu::{
 };
 use orr_lighting::{SceneLighting, SceneLightingSettings, ScenePass};
 use orr_scene::{
-    EnvironmentData, FrameDesc, FrameTime, Light, LightGpu, LightId, LightTables, LoadState,
-    Loading, MaterialWriter, MountId, PackSource, RendererDesc, SceneCompute, SceneDesc,
+    EnvironmentData, FocusPoint, FrameDesc, FrameTime, Light, LightGpu, LightId, LightTables,
+    LoadState, Loading, MaterialWriter, MountId, PackSource, RendererDesc, SceneCompute, SceneDesc,
     SceneFeatures, SceneId, SceneRoot, SceneWriter, Scenes,
 };
 
@@ -238,6 +238,8 @@ pub struct TestScene {
     pub features: SceneFeatures,
     /// The last frame run.
     pub frame: u64,
+    /// Foci the next frame adds to the scene's focus set.
+    foci: Vec<FocusPoint>,
     /// Loads mounts, from the first [`Self::mount`].
     workers: Option<Workers>,
     _permit: ScenePermit,
@@ -284,6 +286,7 @@ impl TestScene {
             tables: LightTables::default(),
             features: SceneFeatures::NONE,
             frame: 0,
+            foci: Vec::new(),
             workers: None,
         }
     }
@@ -331,6 +334,9 @@ impl TestScene {
         self.frame = f.id();
         {
             let mut materials = f.materials();
+            for focus in self.foci.drain(..) {
+                f.add_focus(self.id, focus).unwrap();
+            }
             let mut w = f.scene(self.id).unwrap();
             if let Some(linked) = self.linked.take() {
                 linked(&mut w);
@@ -354,6 +360,12 @@ impl TestScene {
         self.root = root;
         self.tables = tables;
         self.features = features;
+    }
+
+    /// Adds `focus` to the scene's focus set at the next frame; the set holds it until a frame
+    /// adds another.
+    pub fn add_focus(&mut self, focus: FocusPoint) {
+        self.foci.push(focus);
     }
 
     /// A frame that only writes the scene.
