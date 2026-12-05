@@ -3,10 +3,10 @@
 
 [[playlist]]
 name = "quick"
-tag = "render-2026.12.05"
+tag = "render-2026.12.05.1"
 sha256 = "835ff5ba554a83ed1a1e312d332416dac24e16d276e2fd9e51721468e81e4259"
 
 [[playlist]]
 name = "complete"
-tag = "render-2026.12.05"
-sha256 = "853ffbf470d258d2663a1bc874af3298f644c753c255530e8dc48e466beb2be8"
+tag = "render-2026.12.05.1"
+sha256 = "406ef860327185d4239132c1169a90f6cd500a7ba1c568a3e3ee28bfb412d673"
