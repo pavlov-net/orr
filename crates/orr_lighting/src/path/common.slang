@@ -55,6 +55,13 @@ public uint companion_item(uint word) { return word & 0x1FFFFFFFu; }
 public bool companion_first(uint word) { return (word & (1u << 29)) != 0; }
 public uint companion_count(uint word) { return (word >> 30) + 1; }
 
+// Whether `list` holds an entry `item`.
+public bool companion_listed(CompanionList* list, uint item) { return item < min(list.count, list.capacity); }
+
+// Whether `pixel`, whose path starts on a G-buffer surface where `surface`, runs a second path for
+// the frosted-glass term behind its layers. Every other pixel keeps its own luminance there.
+public bool frosted_twice(PathRoot r, uint2 pixel, bool surface) { return surface && frost_pass(r) && two_passes(r, pixel); }
+
 // `r.mode`, which is PATH_FULL in a pipeline that shows no debug view.
 public uint path_mode(PathRoot r)
 {
@@ -90,11 +97,14 @@ public bool from_update(PathRoot r) { return may(MAY_UPDATE) && (sole_source(MAY
 public bool from_photon(PathRoot r) { return may(MAY_PHOTON) && (sole_source(MAY_PHOTON) || r.source == PATH_SOURCE_PHOTON); }
 public bool from_froxel(PathRoot r) { return froxel_source_may() && r.source == PATH_SOURCE_FROXEL; }
 
+// Whether `r`'s launch replays a view's companions (`CompanionList`).
+public bool replaying(PathRoot r) { return may(MAY_DISPERSION) && r.replays == REPLAYS_RUN; }
+
 // The pixel of `slot`'s path: its item's, or in a launch over a view's companions its hero's.
 public uint2 slot_pixel(PathRoot r, uint slot)
 {
     uint item = r.slice_base + slot;
-    if (may(MAY_DISPERSION) && r.replays == REPLAYS_RUN)
+    if (replaying(r))
     {
         CompanionList* list = r.launch.companions;
         item = companion_item(list.entries[min(item, list.capacity - 1)].x);

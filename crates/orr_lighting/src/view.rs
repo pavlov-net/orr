@@ -7,8 +7,8 @@ use std::sync::Arc;
 use orr_math::{DVec3, Quat};
 use orr_scene::orr_gpu::{
     self, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
-    MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureUsage,
+    HitTable, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureUsage,
 };
 use orr_scene::{
     ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
@@ -35,7 +35,7 @@ use crate::shaders::guides::{frost, overlay_front};
 use crate::shaders::light_sampling::local;
 use crate::shaders::types::{
     CausticsGpu, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights, OverlayFrontRoot,
-    ParticleLighting, PathRoot, RayList,
+    ParticleLighting, PathRoot,
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
@@ -1905,6 +1905,34 @@ impl Paths {
         memory: &SourceMemory,
         items: u32,
     ) -> Result<(), Error> {
+        self.launch(
+            list,
+            hits,
+            ran,
+            features,
+            root,
+            may,
+            set,
+            |launch, list, table| {
+                launch.record(list, table, root, memory, items);
+            },
+        )
+    }
+
+    /// Records `root`'s paths as `record` launches them through pipeline `set`, as
+    /// [`Self::record`] does.
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &self,
+        list: &mut CommandList<'_>,
+        hits: &HitTableWriter<'_>,
+        ran: &mut LaunchedRan,
+        features: SceneFeatures,
+        root: &PathRoot,
+        may: u64,
+        set: &Arc<MaskSet<PathPipeline>>,
+        record: impl FnOnce(&PathPipeline, &mut CommandList<'_>, &HitTable),
+    ) -> Result<(), Error> {
         // A pipeline leaves out what its mask rules out whatever a root says.
         let asks = scene_may(features) | root_may(root);
         assert!(
@@ -1914,44 +1942,7 @@ impl Paths {
         let launch = set.member(0).get().expect("the set's pipeline is ready");
         let (pipeline, groups) = launch.hit_pipeline();
         let table = hits.table(list, pipeline, groups)?;
-        launch.record(list, &table, root, memory, items);
-        ran.held.push(Arc::clone(set));
-        Ok(())
-    }
-
-    /// [`Self::record`] over `launches` slices of `memory`'s slots, each as wide as the first
-    /// word of `extents[k]` on the GPU says.
-    #[allow(clippy::too_many_arguments)]
-    fn record_indirect(
-        &self,
-        list: &mut CommandList<'_>,
-        hits: &HitTableWriter<'_>,
-        ran: &mut LaunchedRan,
-        features: SceneFeatures,
-        root: &PathRoot,
-        may: u64,
-        set: &Arc<MaskSet<PathPipeline>>,
-        memory: &SourceMemory,
-        extents: GpuPtr<RayList>,
-        launches: u32,
-    ) -> Result<(), Error> {
-        let asks = scene_may(features) | root_may(root);
-        assert!(
-            asks & !may == 0,
-            "a path root asks for {asks:#x}, beyond the {may:#x} its pipeline holds"
-        );
-        let launch = set.member(0).get().expect("the set's pipeline is ready");
-        let (pipeline, groups) = launch.hit_pipeline();
-        let table = hits.table(list, pipeline, groups)?;
-        launch.record_indirect(
-            list,
-            &table,
-            root,
-            memory.header(),
-            memory.slots(),
-            extents,
-            launches,
-        );
+        record(launch, list, &table);
         ran.held.push(Arc::clone(set));
         Ok(())
     }
@@ -2524,38 +2515,18 @@ impl LightingKernels {
         // A real-time view's paths that may split by wavelength list their companions, which run
         // after them.
         let view_parts = SlotParts {
-            companions: parts.spectral && lighting.dispersion && !reference,
+            companions: parts.spectral && disperses(features, lighting) && !reference,
             ..parts
         };
         let memory = view.launched.view(&view.device, pixels, view_parts)?;
-        let companions = memory.companion_extents().filter(|_| view_parts.companions);
-        if companions.is_some() {
-            memory.clear_companions(list);
-        }
+        let companions = if view_parts.companions {
+            memory
+                .clear_companions(list)
+                .map(|extents| (extents, memory.header(), memory.slots()))
+        } else {
+            None
+        };
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
-        if let Some((extents, launches)) = companions {
-            if lighting.stage_passes {
-                list.end_pass();
-                list.begin_pass("companion wavelengths", false);
-            }
-            list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
-            for replays in [REPLAYS_RUN, REPLAYS_RESOLVE] {
-                let replay_root = PathRoot { replays, ..root };
-                paths.record_indirect(
-                    list,
-                    hits,
-                    ran,
-                    features,
-                    &replay_root,
-                    may,
-                    &set,
-                    memory,
-                    extents,
-                    launches,
-                )?;
-                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
-            }
-        }
         if update > 0 && lighting.stage_passes {
             list.end_pass();
             list.begin_pass("update paths", false);
@@ -2576,6 +2547,31 @@ impl LightingKernels {
                 view.launched.update(&view.device, update, parts)?,
                 update,
             )?;
+        }
+        // The companions run after the update paths, which need nothing of theirs.
+        if let Some(((extents, launches), header, slots)) = companions {
+            if lighting.stage_passes {
+                list.end_pass();
+                list.begin_pass("companion wavelengths", false);
+            }
+            list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
+            for replays in [REPLAYS_RUN, REPLAYS_RESOLVE] {
+                let replay_root = PathRoot { replays, ..root };
+                let record =
+                    |launch: &PathPipeline, list: &mut CommandList<'_>, table: &HitTable| {
+                        launch.record_indirect(
+                            list,
+                            table,
+                            &replay_root,
+                            header,
+                            slots,
+                            extents,
+                            launches,
+                        );
+                    };
+                paths.launch(list, hits, ran, features, &replay_root, may, &set, record)?;
+                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
+            }
         }
         list.end_pass();
         if pass.dof_background.is_some() {

@@ -1956,7 +1956,7 @@ void resolve_companions(PathRoot r, uint slot)
 {
     CompanionList* list = r.launch.companions;
     uint item = r.slice_base + slot;
-    if (slot >= r.slice_count || item >= min(list.count, list.capacity))
+    if (slot >= r.slice_count || !companion_listed(list, item))
         return;
     uint word = list.entries[item].x;
     if (!companion_first(word))
@@ -1969,11 +1969,12 @@ void resolve_companions(PathRoot r, uint slot)
     float4 texel = target[pixel];
     texel.rgb = quantize_half(apply_hdr_ceiling(texel.rgb + lit), 0.5);
     target[pixel] = texel;
-    // A pixel with no frosted-glass pass keeps its own luminance in the layer memory.
+    // A pixel with no frosted-glass pass keeps its own luminance in the layer memory. A split
+    // path's camera ray is never a thin lens's, which runs only in the reference.
     if (frost_pass(r))
     {
         float depth = traces_primary(r) ? 0.0 : r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
-        if (!(depth > 0.0 && two_passes(r, pixel)))
+        if (!frosted_twice(r, pixel, depth > 0.0))
             r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background = guide_luminance(texel.rgb);
     }
 }
@@ -1989,20 +1990,19 @@ public void view_paths(PathRoot r)
         return;
     }
     // A launch over the view's companions runs an entry's replay a thread (`CompanionList`).
-    bool replays = may(MAY_DISPERSION) && r.replays == REPLAYS_RUN;
+    bool replays = replaying(r);
     CompanionList* list = r.launch.companions;
     uint item = r.slice_base + slot;
     // Under UNIFORM_REORDER a thread past the slice runs its group's loops with no path of its
     // own, where it would return.
     bool own = slot < r.slice_count;
     if (replays && own)
-        own = item < min(list.count, list.capacity);
+        own = companion_listed(list, item);
     if (!own && !UNIFORM_REORDER)
         return;
-    uint2 entry = uint2(0);
-    if (replays && own)
-        entry = list.entries[item];
-    uint2 pixel = item_pixel(r, replays ? companion_item(entry.x) : item);
+    // A replay starts at the split its entry holds.
+    uint replay = replays && own ? list.entries[item].y : SPLIT_NONE;
+    uint2 pixel = slot_pixel(r, slot);
     // A debug view of the first vertex alone runs no path; its callable writes the pixel.
     if (may(MAY_DEBUG) && first_vertex_mode(r) && !traces_primary(r))
     {
@@ -2038,7 +2038,7 @@ public void view_paths(PathRoot r)
     // A frosted pixel runs a second path, from the G-buffer's surface behind its layers, for what
     // the frosted-glass term blurs: its luminance, which the layer memory keeps. Every other pixel
     // keeps its own there.
-    bool two = !replays && runs && surface && frost_pass(r) && two_passes(r, pixel);
+    bool two = !replays && runs && frosted_twice(r, pixel, surface);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     if (own && path_layer_view(r))
@@ -2062,7 +2062,7 @@ public void view_paths(PathRoot r)
             bool starts_inside = false;
             if (!UNIFORM_REORDER || live)
             {
-                uint split = !splits || second ? SPLIT_NONE : replays ? entry.y : SPLIT_MAY;
+                uint split = !splits || second ? SPLIT_NONE : replays ? replay : SPLIT_MAY;
                 starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, split);
                 if (lens)
                 {

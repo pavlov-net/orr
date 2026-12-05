@@ -72,7 +72,6 @@ struct Companions {
     empty: Allocation<CompanionList>,
     _entries: Allocation<[u32; 2]>,
     capacity: u32,
-    launches: u32,
 }
 
 impl SourceMemory {
@@ -147,27 +146,25 @@ impl SourceMemory {
     }
 
     /// Empties its companions' list for a frame's paths, where it keeps one, ordered before
-    /// launches that read or append to it. A launch over them takes its extents from the list
-    /// ([`Self::companion_extents`]).
-    pub(crate) fn clear_companions(&self, list: &mut CommandList<'_>) {
-        if let Some(c) = &self.companions {
-            list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
-            list.copy(
-                c.list.gpu().cast(),
-                c.empty.gpu().cast(),
-                size_of::<CompanionList>() as u64,
-            );
-            list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
-        }
-    }
-
-    /// The extents of the launches over its companions and how many there are, where it keeps
-    /// them.
-    pub(crate) fn companion_extents(&self) -> Option<(GpuPtr<RayList>, u32)> {
-        self.companions.as_ref().map(|c| {
-            let extents = std::mem::offset_of!(CompanionList, extents) as u64;
-            (c.list.gpu().cast::<u8>().offset(extents).cast(), c.launches)
-        })
+    /// launches that read or append to it: the extents of the launches over them and how many
+    /// there are.
+    pub(crate) fn clear_companions(
+        &self,
+        list: &mut CommandList<'_>,
+    ) -> Option<(GpuPtr<RayList>, u32)> {
+        let c = self.companions.as_ref()?;
+        list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
+        list.copy(
+            c.list.gpu().cast(),
+            c.empty.gpu().cast(),
+            size_of::<CompanionList>() as u64,
+        );
+        list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
+        let extents = std::mem::offset_of!(CompanionList, extents) as u64;
+        Some((
+            c.list.gpu().cast::<u8>().offset(extents).cast(),
+            c.capacity.div_ceil(self.slots),
+        ))
     }
 
     /// Its launch header, which places its slots.
@@ -251,7 +248,6 @@ impl Companions {
             empty,
             _entries: entries,
             capacity,
-            launches: capacity.div_ceil(slots),
         })
     }
 }

@@ -1405,8 +1405,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             DisperseCall d = disperse_call(on, r, x, cold, inside, s, rng.dimension);
             call_disperse(d);
-            // A replay's own refraction may leave by the side the hero's did not.
-            replay_ends = (d.flags & DISPERSE_ENDS) != 0 || !sides_agree(g.normal, g.geometric_normal, d.wi);
+            replay_ends = (d.flags & DISPERSE_ENDS) != 0;
             s.wi = d.wi;
         }
         uint left_normal = oct_encode_snorm16(g.normal);
@@ -1534,6 +1533,7 @@ public struct DisperseCall
     public float hero_pdf;
     public float4 medium_point;
     public uint dimension;
+    public float3 geometric;        // the geometric normal
 }
 
 static const uint DISPERSE_DELTA = 1 << 0;
@@ -1558,6 +1558,7 @@ DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint
     c.hero_pdf = s.pdf;
     c.medium_point = x.surface.medium_point;
     c.dimension = dimension;
+    c.geometric = x.surface.geometric_normal;
     return c;
 }
 
@@ -1575,8 +1576,6 @@ bool list_companions(PathRoot r, uint slot, uint done)
     if (companions == 0)
         return true;
     CompanionList* list = r.launch.companions;
-    if (list == nullptr)
-        return false;
     uint n = countbits(companions);
     uint at;
     InterlockedAdd(list.count, n, at);
@@ -1639,7 +1638,11 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
         float3 wk = c.wi;
         if (splits)
         {
+            // A companion whose refraction leaves by the side its geometry does not dies, as
+            // the hero's path would end there.
             bk.refraction(wk);
+            if (!sides_agree(c.normal, c.geometric, wk))
+                wk = float3(0.0);
             if (k == chosen)
                 chosen_wi = wk;
         }
@@ -3519,8 +3522,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
         payload.xyz = asuint(through);
         return;
     }
-    // A view that traces its camera rays marks them by their context.
-    if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r))
+    // A view that traces its camera rays marks them by their context; its hero's wrote a replay's.
+    if (may(MAY_TRACED) && !LAYER && c.context.kind == HIT_PRIMARY && traces_primary(r) && !replaying(r))
         write_primary(r, slot, pixel, sh);
     float2 footprint = float2(cone_width(cone, t), cone.spread);
     PathVertex x;
@@ -3828,7 +3831,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     if (may(MAY_INTERIORS) && (p.flags & HOT_INTERIOR) != 0)
         p.throughput *= beer(interior_sigma(path_cold(r, slot)), positive_infinity());
     p.flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA);
-    if (camera && traces_primary(r))
+    if (camera && traces_primary(r) && !replaying(r))
         write_primary_sky(r, slot_pixel(r, slot), p.dir);
     bool tracked = false;
     if (may2(MAY2_MANIFOLDS))
