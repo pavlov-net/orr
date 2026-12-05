@@ -624,7 +624,8 @@ mod tests {
             m.lobes = record_lobes(&m, &declares);
             F::of_material(&m, &declares)
         };
-        let linked = F::LINKED_SURFACES;
+        // A linked type may read the vertex color stream itself.
+        let linked = F::LINKED_SURFACES | F::VERTEX_COLORS;
         assert_eq!(features(1, |_| {}), linked);
         // A type that may leave a hit to the standard surface shows its record's weights there.
         assert_eq!(
