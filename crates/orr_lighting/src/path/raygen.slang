@@ -146,7 +146,7 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
     store_hot(at, p);
     // Its wavelengths are drawn at the first dispersive layer it meets.
     if (path_disperses(r))
-        store_coherent(path_spectral(r, slot) + 3, uint4(0));
+        reset_spectral(path_spectral(r, slot));
     if (carried)
     {
         Payload eye;

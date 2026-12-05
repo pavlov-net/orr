@@ -96,12 +96,14 @@ export __extern_cpp void lighting_film_reflectance(float cos_i, float eta_exteri
     store3(out + 3, r.metal);
 }
 
-// `spectral_transfer` of the wavelengths drawn from `u` with weights `weight` (4), row-major.
+// `spectral_transfer` of the wavelengths drawn from `u` with weights `weight`, a row of 4 per
+// channel.
 export __extern_cpp void lighting_spectral_transfer(float u, float* weight, float* out)
 {
-    float3x3 m = spectral_transfer(sample_wavelengths(u), float4(weight[0], weight[1], weight[2], weight[3]));
-    for (uint r = 0; r < 3; r++)
-        store3(out + 3 * r, m[r]);
+    float3x4 w;
+    for (uint c = 0; c < 3; c++)
+        w[c] = float4(weight[4 * c], weight[4 * c + 1], weight[4 * c + 2], weight[4 * c + 3]);
+    store3(out, spectral_transfer(sample_wavelengths(u), w));
 }
 
 export __extern_cpp void lighting_bsdf_subsurface_entry(Bsdf* p, float* u, float* wi, float* weight, float* pdf, uint* lobe)
