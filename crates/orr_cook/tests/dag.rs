@@ -1139,6 +1139,9 @@ fn abutting_meshes_stay_closed_at_every_cut() {
 
 fn halves_stay_closed(halves: &[Dag; 2]) {
     let step = 2f32.powi(-11);
+    // A half's border is one loop over 4 m long: at an error past that the loop may go, and
+    // so may the half, so the cuts below it stay closed.
+    let outline = 4.0;
     let rim = |p: [f32; 3]| p[0].abs() > 1.99 || p[2].abs() > 1.99;
     let cut = |d: &Dag, t: f32| -> Vec<[[f32; 3]; 3]> {
         d.select(Cut::Uniform(t), |_| true)
@@ -1150,7 +1153,7 @@ fn halves_stay_closed(halves: &[Dag; 2]) {
     for (a, b) in [(0, 1), (1, 0)] {
         let (da, db) = (&halves[a], &halves[b]);
         check_structure(da);
-        let ta = da.thresholds(f32::MAX);
+        let ta = da.thresholds(outline);
         assert!(ta.len() >= 4, "{ta:?}");
         levels = levels.max(ta.len());
         for &t in &ta {
@@ -1173,7 +1176,7 @@ fn halves_stay_closed(halves: &[Dag; 2]) {
                 .filter(|&(p, q)| !(rim(p) && rim(q)))
                 .collect();
             assert!(!shared.is_empty());
-            for &u in &db.thresholds(f32::MAX) {
+            for &u in &db.thresholds(outline) {
                 let other: Vec<[[f32; 3]; 3]> = cut(db, u)
                     .into_iter()
                     .filter(|tri| tri.iter().any(|p| p[0].abs() < 0.5))
@@ -1195,6 +1198,133 @@ fn halves_stay_closed(halves: &[Dag; 2]) {
         }
     }
     assert!(levels >= 4);
+}
+
+/// Open pieces as vegetation has them, 8 x 8 of them 0.3 m apart in x and y: twigs, open tubes
+/// 4 cm across along z from 0 to 0.5 m of 16 x 8 quads with their uv seam where u wraps, or
+/// with `cards`, flat square cards 5 cm a side of 4 x 4 quads.
+fn open_pieces(cards: bool) -> MeshInput {
+    let (w, h) = if cards { (4, 4) } else { (16, 8) };
+    let mut m = MeshInput::default();
+    let mut uvs = Vec::new();
+    for t in 0..64 {
+        let base = Vec3::new((t % 8) as f32, (t / 8) as f32, 0.0) * 0.3;
+        let first = m.positions.len() as u32;
+        for j in 0..=h {
+            for i in 0..=w {
+                let (p, n) = if cards {
+                    (Vec3::new(i as f32, j as f32, 0.0) * (0.05 / 4.0), Vec3::Z)
+                } else {
+                    let a = i as f32 / 16.0 * std::f32::consts::TAU;
+                    let n = Vec3::new(a.cos(), a.sin(), 0.0);
+                    (n * 0.02 + Vec3::Z * (0.5 * j as f32 / 8.0), n)
+                };
+                m.positions.push(base + p);
+                m.normals.push(n);
+                uvs.push(Vec2::new(i as f32 / w as f32, j as f32 / h as f32));
+            }
+        }
+        for j in 0..h {
+            for i in 0..w {
+                let c = first + j * (w + 1) + i;
+                m.indices
+                    .extend([c, c + 1, c + w + 1, c + 1, c + w + 2, c + w + 1]);
+            }
+        }
+    }
+    m.uvs = Some(uvs);
+    m.sections = vec![Span {
+        first: 0,
+        count: m.indices.len() as u32,
+    }];
+    m
+}
+
+#[test]
+fn small_open_loops_go_only_past_their_size() {
+    // Twig ends 4 cm across and card rims 7 cm across stay where the source has them until
+    // the error passes their size; the step that moves them reports at least that size, which
+    // for a flat card is more than the simplifier's own error.
+    let discrete = MeshSettings {
+        lod: LodMode::Discrete {
+            errors: vec![0.01, 0.03, 0.05, 0.1],
+        },
+        ..MeshSettings::default()
+    };
+    for (settings, cards) in [dag(), discrete]
+        .into_iter()
+        .flat_map(|s| [(s.clone(), false), (s, true)])
+    {
+        let lod = settings.lod.clone();
+        let d = load(&cook(open_pieces(cards), &[0], settings), "m/mesh");
+        if lod == LodMode::Dag {
+            check_structure(&d);
+        }
+        // The loop points of a cut: twig ends, or card corners, as the inner points of a
+        // card's straight side may collapse along it.
+        let loops = |t: f32| -> HashSet<[u32; 3]> {
+            // Where a point lies on its card, to within the mesh grid.
+            let on = |v: f32| (v + 0.1).rem_euclid(0.3) - 0.1;
+            let corner = |v: f32| on(v).abs() < 1e-3 || (on(v) - 0.05).abs() < 1e-3;
+            let end = |p: &[f32; 3]| p[2].abs() < 1e-4 || (p[2] - 0.5).abs() < 1e-4;
+            d.select(Cut::Uniform(t), |_| true)
+                .into_iter()
+                .flat_map(|c| d.clusters[c].tris.iter().flatten().copied())
+                .filter(|p| {
+                    if cards {
+                        corner(p[0]) && corner(p[1])
+                    } else {
+                        end(p)
+                    }
+                })
+                .map(|p| p.map(f32::to_bits))
+                .collect()
+        };
+        let (count, extent, most) = if cards {
+            (64 * 4, 0.05 * std::f32::consts::SQRT_2, 128)
+        } else {
+            (64 * 32, 0.04, 512)
+        };
+        let source = loops(0.0);
+        assert_eq!(source.len(), count, "{lod:?}");
+        // Each cut and the error of the step that made it: a DAG group's error covers its
+        // own step, a discrete level's adds its step to the level before.
+        let cuts: Vec<(f32, f32)> = if lod == LodMode::Dag {
+            d.thresholds(f32::MAX).into_iter().map(|t| (t, t)).collect()
+        } else {
+            let mut errors: Vec<f32> = d
+                .clusters
+                .iter()
+                .flat_map(|c| [c.record.self_error, c.record.parent_error])
+                .filter(|e| e.is_finite())
+                .collect();
+            errors.sort_by(f32::total_cmp);
+            errors.dedup();
+            errors
+                .windows(2)
+                .map(|e| (e[1] * 1.0001, e[1] - e[0]))
+                .collect()
+        };
+        let (t, step) = *cuts
+            .iter()
+            .find(|c| loops(c.0) != source)
+            .unwrap_or_else(|| panic!("{lod:?} {cards}: the loops stay"));
+        assert!(
+            step >= extent * 0.999,
+            "{lod:?} {cards}: the loops move at {t} m, a {step} m step"
+        );
+        // Twig rings alone are 2048 triangles, and cards past their insides 128.
+        let (coarsest, _) = *cuts.last().expect("a cut");
+        let tris: usize = d
+            .select(Cut::Uniform(coarsest), |_| true)
+            .into_iter()
+            .map(|c| d.clusters[c].tris.len())
+            .sum();
+        assert!(
+            tris < most,
+            "{lod:?} {cards}: {tris} triangles at {coarsest} m"
+        );
+    }
 }
 
 /// Distance from `p` to the triangle `t`.

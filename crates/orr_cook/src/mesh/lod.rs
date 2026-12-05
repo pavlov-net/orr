@@ -538,16 +538,18 @@ impl SurfaceTriangle {
     }
 }
 
+/// The root of `i` in the union-find forest `parent`, halving the path to it.
+fn root(parent: &mut [u32], mut i: u32) -> u32 {
+    while parent[i as usize] != i {
+        let up = parent[parent[i as usize] as usize];
+        parent[i as usize] = up;
+        i = up;
+    }
+    i
+}
+
 impl Surface {
     fn new(input: &[u32], vx: &FitVertices<'_>) -> Self {
-        fn root(parent: &mut [u32], mut i: u32) -> u32 {
-            while parent[i as usize] != i {
-                let up = parent[parent[i as usize] as usize];
-                parent[i as usize] = up;
-                i = up;
-            }
-            i
-        }
         let mut vertices = input.to_vec();
         vertices.sort_unstable();
         vertices.dedup();
@@ -987,6 +989,7 @@ pub(crate) fn levels(
                     target,
                     sloppy: true,
                     keep_borders: keep_borders[usize::from(p.section)],
+                    free_loops: true,
                 };
                 let (indices, e) = simplify(&p.indices, w, grid, &shared, &seams, how);
                 step_error = step_error.max(e);
@@ -1120,11 +1123,17 @@ pub(super) const KEEP: u8 = 2;
 /// the loop. Such a triangle has no area, so its edges close none: a source can join two
 /// borders with them across a slit the simplifier would otherwise widen. Vertex `v` is at
 /// position `pos[v]`, itself a vertex, whose grid cell is `cell(pos[v])`.
+///
+/// Also gives the border loops, the positions open edges join, but those on a triangle with
+/// two corners at one position. A simplification may free a loop whole where it reports an
+/// error no smaller than the loop's [`Loop::extent`]: the opening it can leave to geometry the
+/// cook does not see lies within the loop, so it is no larger than that error. The surface
+/// the loop bounds may recede farther, as a closed spike shortens, by the simplifier's error.
 pub(super) fn open_borders(
     indices: &[u32],
     pos: &[u32],
     cell: impl Fn(u32) -> [i32; 3],
-) -> Vec<u8> {
+) -> Borders {
     let _z = crate::profile::zone!("mesh.open_borders");
     const SEEN: u8 = 4;
     let n = pos.len();
@@ -1233,7 +1242,143 @@ pub(super) fn open_borders(
     for m in &mut marks {
         *m &= !SEEN;
     }
-    marks
+    // Border positions joined by open edges, by their root.
+    let mut parent: Vec<u32> = (0..n as u32).collect();
+    for &(a, b) in &open {
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        parent[ra.max(rb) as usize] = ra.min(rb);
+    }
+    let mut of_root = vec![u32::MAX; n];
+    let mut loops: Vec<Vec<u32>> = Vec::new();
+    for p in 0..n as u32 {
+        if marks[p as usize] & BORDER != 0 {
+            let l = &mut of_root[root(&mut parent, p) as usize];
+            if *l == u32::MAX {
+                *l = loops.len() as u32;
+                loops.push(Vec::new());
+            }
+            loops[*l as usize].push(p);
+        }
+    }
+    loops.retain(|l| !l.iter().any(|&p| degenerate[p as usize]));
+    Borders { marks, loops }
+}
+
+/// What [`open_borders`] finds.
+pub(super) struct Borders {
+    /// Per position, its marks.
+    pub(super) marks: Vec<u8>,
+    /// The border loops, each its positions.
+    pub(super) loops: Vec<Vec<u32>>,
+}
+
+/// A border loop ([`open_borders`]): its positions, and the largest distance between two
+/// of them, meters.
+pub(super) struct Loop {
+    pub(super) positions: Vec<u32>,
+    pub(super) extent: f32,
+}
+
+impl Loop {
+    /// The loop of `positions`, position `p` at `at(p)`.
+    pub(super) fn new(positions: Vec<u32>, at: impl Fn(u32) -> DVec3) -> Self {
+        let points: Vec<DVec3> = positions.iter().map(|&p| at(p)).collect();
+        let e = extent(&points);
+        // Rounded up, so the extent stays a bound.
+        let mut extent = e as f32;
+        if f64::from(extent) < e {
+            extent = extent.next_up();
+        }
+        Self { positions, extent }
+    }
+}
+
+/// `error` raised to the extent of each of `freed` that lost a position, one `kept` does not
+/// hold: the opening it can leave is no larger ([`open_borders`]).
+pub(super) fn cover_freed<'a>(
+    error: f32,
+    freed: impl IntoIterator<Item = &'a Loop>,
+    kept: impl Fn(u32) -> bool,
+) -> f32 {
+    freed
+        .into_iter()
+        .filter(|l| !l.positions.iter().all(|&p| kept(p)))
+        .fold(error, |e, l| e.max(l.extent))
+}
+
+/// The largest distance between two of `points`, of which there is one at least.
+fn extent(points: &[DVec3]) -> f64 {
+    let farthest = |from: DVec3| {
+        points
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                a.distance_squared(from)
+                    .total_cmp(&b.distance_squared(from))
+            })
+            .expect("a point")
+    };
+    let c = points.iter().copied().sum::<DVec3>() / points.len() as f64;
+    let r = points.iter().map(|p| p.distance(c)).fold(0.0, f64::max);
+    let a = farthest(c);
+    let b = farthest(a);
+    let mut best = a.distance(b);
+    let m = (a + b) / 2.0;
+    let rm = points.iter().map(|p| p.distance(m)).fold(0.0, f64::max);
+    // Two points lie farther apart than `best` only if both lie more than `best - r` from `c`,
+    // and `best - rm` from `m`.
+    let far: Vec<DVec3> = points
+        .iter()
+        .copied()
+        .filter(|p| p.distance(c) + r > best && p.distance(m) + rm > best)
+        .collect();
+    // Where thousands do, as on a large round loop, the extent is at most twice the distance
+    // from either center to its farthest point, which a round loop's nearly reaches.
+    if far.len() > 4096 {
+        return 2.0 * r.min(rm);
+    }
+    for (i, a) in far.iter().enumerate() {
+        for b in &far[i + 1..] {
+            best = best.max(a.distance(*b));
+        }
+    }
+    best
+}
+
+/// Corners over a compact vertex buffer: per corner its local vertex, per local vertex the
+/// vertex it is and the first local vertex at its position, and per vertex its local one.
+pub(super) struct Compact {
+    pub(super) local: Vec<u32>,
+    pub(super) global: Vec<u32>,
+    pub(super) pos: Vec<u32>,
+    pub(super) local_of: FxHashMap<u32, u32>,
+}
+
+impl Compact {
+    /// The corners `indices`, vertex `v` at position `position(v)`.
+    pub(super) fn new(indices: &[u32], position: impl Fn(u32) -> u32) -> Self {
+        let mut local_of: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut global = Vec::new();
+        let local = indices
+            .iter()
+            .map(|&v| {
+                *local_of.entry(v).or_insert_with(|| {
+                    global.push(v);
+                    global.len() as u32 - 1
+                })
+            })
+            .collect();
+        let mut first: FxHashMap<u32, u32> = FxHashMap::default();
+        let pos = (0..global.len() as u32)
+            .map(|l| *first.entry(position(global[l as usize])).or_insert(l))
+            .collect();
+        Self {
+            local,
+            global,
+            pos,
+            local_of,
+        }
+    }
 }
 
 /// Simplifier flags of a vertex at position id `id`: locked on a shared position, protected
@@ -1258,6 +1403,10 @@ pub(super) struct Simplify {
     pub(super) sloppy: bool,
     /// The open borders stay where [`open_borders`] keeps them.
     pub(super) keep_borders: bool,
+    /// With `keep_borders`, border loops no larger than `target` that no other piece shares a
+    /// position of collapse freely, and the error reached is at least the extent of each that
+    /// lost a position ([`open_borders`]).
+    pub(super) free_loops: bool,
 }
 
 /// Simplifies one piece as `how` says; returns its indices and the error reached. A corner
@@ -1275,39 +1424,52 @@ pub(super) fn simplify(
         target,
         sloppy,
         keep_borders,
+        free_loops,
     } = how;
     // A compact vertex buffer of the piece, so the simplifier's work follows its size, over
     // the vertices the piece's stand for: those added for earlier corners constrain no
     // collapse ([`fit`]).
-    let mut local_of: FxHashMap<u32, u32> = FxHashMap::default();
-    let mut global = Vec::new();
-    let local: Vec<u32> = indices
-        .iter()
-        .map(|&v| {
-            let v = w.base(v);
-            *local_of.entry(v).or_insert_with(|| {
-                global.push(v);
-                global.len() as u32 - 1
-            })
-        })
-        .collect();
+    let bases: Vec<u32> = indices.iter().map(|&v| w.base(v)).collect();
+    let Compact {
+        local,
+        global,
+        pos,
+        local_of,
+    } = Compact::new(&bases, |v| grid.reps[v as usize]);
     let positions: Vec<[f32; 3]> = global.iter().map(|&v| grid.floats[v as usize]).collect();
     let normals: Vec<f32> = global.iter().flat_map(|&v| w.normals[v as usize]).collect();
     let mut locks: Vec<SimplifyVertex> = global
         .iter()
         .map(|&v| vertex_flags(grid.reps[v as usize], shared, seams))
         .collect();
-    // Per local vertex, the marks of its position, which the first local vertex there names.
+    let at = |l: u32| Vec3::from(grid.floats[global[l as usize] as usize]).as_dvec3();
+    // Per local vertex, the marks of its position; and with `free_loops`, the loops no larger
+    // than the target that no other piece shares a position of, which collapse freely.
+    let mut freed: Vec<Loop> = Vec::new();
     let borders: Option<Vec<u8>> = keep_borders.then(|| {
-        let mut first: FxHashMap<u32, u32> = FxHashMap::default();
-        let pos: Vec<u32> = (0..global.len() as u32)
-            .map(|i| {
-                *first
-                    .entry(grid.reps[global[i as usize] as usize])
-                    .or_insert(i)
-            })
-            .collect();
-        let marks = open_borders(&local, &pos, |p| grid.cells[global[p as usize] as usize]);
+        let Borders { mut marks, loops } =
+            open_borders(&local, &pos, |p| grid.cells[global[p as usize] as usize]);
+        if free_loops {
+            for l in loops {
+                let shared = |p: &u32| locks[*p as usize].contains(SimplifyVertex::Lock);
+                // A loop is at least as large as its box is along any axis.
+                let (lo, hi) = l
+                    .iter()
+                    .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |b, &p| {
+                        (b.0.min(at(p)), b.1.max(at(p)))
+                    });
+                if l.iter().any(shared) || (hi - lo).max_element() > f64::from(target) {
+                    continue;
+                }
+                let l = Loop::new(l, at);
+                if l.extent <= target {
+                    for &p in &l.positions {
+                        marks[p as usize] &= !(BORDER | KEEP);
+                    }
+                    freed.push(l);
+                }
+            }
+        }
         pos.iter().map(|&p| marks[p as usize]).collect()
     });
     for (l, &m) in locks.iter_mut().zip(borders.iter().flatten()) {
@@ -1357,8 +1519,13 @@ pub(super) fn simplify(
             fell_back = true;
         }
     }
+    if !freed.is_empty() {
+        let mut kept = vec![false; global.len()];
+        out.iter()
+            .for_each(|&v| kept[pos[v as usize] as usize] = true);
+        error = cover_freed(error, &freed, |p| kept[p as usize]);
+    }
     let mut out: Vec<u32> = out.into_iter().map(|v| global[v as usize]).collect();
-    let bases: Vec<u32> = local.iter().map(|&l| global[l as usize]).collect();
     let fit = {
         let at = |v: u32| Vec3::from(grid.floats[v as usize]).as_dvec3();
         let normal = |v: u32| Vec3::from(w.normals[v as usize]).as_dvec3();

@@ -58,8 +58,10 @@ pub(super) struct Mesh<'a> {
     /// a corner an earlier build gave another normal or attributes ([`lod::fit`]).
     pub(super) base: Option<Vec<u32>>,
     /// The open borders stay where `lock` leaves them: the sloppy fallback, which does not
-    /// keep to border loops, locks every vertex on one.
+    /// keep to border loops, locks every vertex on one but on loops a group frees.
     pub(super) keep_borders: bool,
+    /// The border loops a group may free whole, each its positions ([`release_loops`]).
+    pub(super) loops: Vec<Vec<u32>>,
 }
 
 /// The mesh vertices each vertex of `build` takes after: a mesh vertex itself, and a wedge
@@ -504,7 +506,8 @@ fn simplify_fallback(
     positions: &[f32],
     indices: &[u32],
     locks: &[u8],
-    keep_borders: Option<&[u32]>,
+    remap: &[u32],
+    keep_borders: Option<&dyn Fn(u32) -> bool>,
     target: usize,
     error: &mut f32,
 ) -> Vec<u32> {
@@ -516,10 +519,10 @@ fn simplify_fallback(
         })
         .collect();
     let mut subset_locks: Vec<u8> = indices.iter().map(|&v| locks[v as usize]).collect();
-    // `keep_borders` is the position remap when open borders stay: every corner at a position
-    // on an open edge of the group locks, as sloppy simplification moves any vertex it does
-    // not lock. A triangle with two corners at one position has no area and closes no edge.
-    if let Some(remap) = keep_borders {
+    // With `keep_borders`, every corner at a position on an open edge of the group locks but
+    // at positions it calls free, as sloppy simplification moves any vertex it does not lock.
+    // A triangle with two corners at one position has no area and closes no edge.
+    if let Some(free) = keep_borders {
         let tris: Vec<[u32; 3]> = indices
             .as_chunks::<3>()
             .0
@@ -537,7 +540,7 @@ fn simplify_fallback(
             for e in 0..3 {
                 let (a, b) = edge(t, e);
                 if !edges.contains(&(b, a)) {
-                    border.extend([a, b]);
+                    border.extend([a, b].into_iter().filter(|&p| !free(p)));
                 }
             }
         }
@@ -571,12 +574,13 @@ fn simplify_fallback(
 }
 
 /// `indices` simplified toward `target` indices, with the error reached in `error` and
-/// whether the sloppy fallback made them in `sloppy`.
+/// whether the sloppy fallback made them in `sloppy`. With `keep_borders`, the sloppy fallback
+/// keeps the open borders but at the positions it calls free.
 #[allow(clippy::too_many_arguments)]
 fn simplify(
     c: &ffi::clodConfig,
     weights: &[f32],
-    keep_borders: bool,
+    keep_borders: Option<&dyn Fn(u32) -> bool>,
     normals: &[f32],
     remap: &[u32],
     positions: &[f32],
@@ -622,8 +626,15 @@ fn simplify(
         lod = run(options | SimplifyOptions::Permissive, error);
     }
     if lod.len() > target && c.simplify_fallback_sloppy {
-        let keep = keep_borders.then_some(remap);
-        lod = simplify_fallback(positions, indices, locks, keep, target, error);
+        lod = simplify_fallback(
+            positions,
+            indices,
+            locks,
+            remap,
+            keep_borders,
+            target,
+            error,
+        );
         *error *= c.simplify_error_factor_sloppy;
         *sloppy = true;
     }
@@ -631,6 +642,143 @@ fn simplify(
         lod.extend_from_slice(&indices[..3]);
     }
     lod
+}
+
+/// A group of a level as [`release_loops`] reads it: the mesh's positions, normals and
+/// position remap, the group's corners by the vertices they stand for, the level's locks and
+/// [`lock_boundary`]'s marks.
+struct Group<'a> {
+    positions: &'a [f32],
+    normals: &'a [f32],
+    remap: &'a [u32],
+    indices: &'a [u32],
+    locks: &'a [u8],
+    marks: &'a [u8],
+}
+
+/// Simplifies the group again toward `target` indices with the fewest of the loops it holds
+/// whole freed, smallest first, that reach it, or all where none do, and where that keeps
+/// fewer than `lod` does, takes it in `lod`, `error` and `sloppy` with the error at least the
+/// extent of each freed loop that lost a position; returns the freed loops' positions. A loop
+/// is held whole where no terminal group holds it (`pinned`), and every position of it some
+/// group of the level uses is the group's alone.
+#[allow(clippy::too_many_arguments)]
+fn release_loops(
+    c: &ffi::clodConfig,
+    weights: &[f32],
+    g: &Group<'_>,
+    loops: &[Vec<u32>],
+    loop_of: &[u32],
+    pinned: &[bool],
+    target: usize,
+    (lod, error, sloppy): (&mut Vec<u32>, &mut f32, &mut bool),
+) -> FxHashSet<u32> {
+    let _z = crate::profile::zone!("clod.release");
+    let held: FxHashSet<u32> = g.indices.iter().map(|&v| g.remap[v as usize]).collect();
+    let mut whole: Vec<u32> = held.iter().map(|&p| loop_of[p as usize]).collect();
+    whole.sort_unstable();
+    whole.dedup();
+    whole.retain(|&l| {
+        l != u32::MAX
+            && !pinned[l as usize]
+            && loops[l as usize].iter().all(|&p| {
+                let m = g.marks[p as usize];
+                m & USED == 0 || held.contains(&p) && m & LOCK == 0
+            })
+    });
+    if whole.is_empty() {
+        return FxHashSet::default();
+    }
+    let at = |p: u32| Vec3::from_slice(&g.positions[3 * p as usize..]).as_dvec3();
+    let mut whole: Vec<(u32, lod::Loop)> = whole
+        .into_iter()
+        .map(|l| (l, lod::Loop::new(loops[l as usize].clone(), at)))
+        .collect();
+    whole.sort_by(|a, b| a.1.extent.total_cmp(&b.1.extent));
+    // The group's own vertex buffer, so a run unlocks the loops it frees in its own locks.
+    let lod::Compact {
+        local: indices,
+        global,
+        pos: remap,
+        ..
+    } = lod::Compact::new(g.indices, |v| g.remap[v as usize]);
+    let gather = |from: &[f32]| -> Vec<f32> {
+        global
+            .iter()
+            .flat_map(|&v| from[3 * v as usize..3 * v as usize + 3].iter().copied())
+            .collect()
+    };
+    let (positions, normals) = (gather(g.positions), gather(g.normals));
+    // Per local vertex, the place in `whole` of the loop it lies on, or `u32::MAX`.
+    let rank: Vec<u32> = global
+        .iter()
+        .map(|&v| {
+            let l = loop_of[g.remap[v as usize] as usize];
+            whole
+                .iter()
+                .position(|w| w.0 == l)
+                .map_or(u32::MAX, |i| i as u32)
+        })
+        .collect();
+    // Simplifies with the first `k` loops of `whole` free.
+    let run = |k: usize| {
+        let free = |l: u32| (rank[l as usize] as usize) < k;
+        let locks: Vec<u8> = global
+            .iter()
+            .zip(0..)
+            .map(|(&v, l)| {
+                let lock = g.locks[v as usize];
+                if free(l) { lock & !LOCK } else { lock }
+            })
+            .collect();
+        let (mut error, mut sloppy) = (0.0f32, false);
+        let out = simplify(
+            c,
+            weights,
+            Some(&free),
+            &normals,
+            &remap,
+            &positions,
+            &indices,
+            &locks,
+            target,
+            &mut error,
+            &mut sloppy,
+        );
+        (out, error, sloppy)
+    };
+    // The locked run fell short, so the fewest that reach the target lie past none.
+    let mut k = whole.len();
+    let mut best = run(k);
+    if best.0.len() <= target {
+        let mut lo = 0;
+        while k - lo > 1 {
+            let mid = (lo + k) / 2;
+            let r = run(mid);
+            if r.0.len() <= target {
+                (k, best) = (mid, r);
+            } else {
+                lo = mid;
+            }
+        }
+    }
+    if best.0.len() >= lod.len() {
+        return FxHashSet::default();
+    }
+    let kept: FxHashSet<u32> = best
+        .0
+        .iter()
+        .map(|&l| g.remap[global[l as usize] as usize])
+        .collect();
+    // A position the group does not hold went before it.
+    let freed = whole[..k].iter().map(|w| &w.1);
+    *error = lod::cover_freed(best.1, freed, |p| kept.contains(&p) || !held.contains(&p));
+    *lod = best.0.iter().map(|&l| global[l as usize]).collect();
+    *sloppy = best.2;
+    whole[..k]
+        .iter()
+        .flat_map(|w| w.1.positions.iter().copied())
+        .collect()
 }
 
 /// Area of the triangles of `indices` with an unlocked open edge.
@@ -796,6 +944,7 @@ pub(super) fn build<G: Send>(
         sections,
         base,
         keep_borders,
+        loops,
     } = mesh;
     let vertex_count = positions.len() / 3;
     assert_eq!(
@@ -820,6 +969,16 @@ pub(super) fn build<G: Send>(
         base: base.unwrap_or_else(|| (0..vertex_count as u32).collect()),
     };
     assert_eq!(vx.base.len(), vertex_count, "a base vertex per vertex");
+    // Per position, the loop it lies on, or `u32::MAX`.
+    let mut loop_of = vec![u32::MAX; vertex_count];
+    for (i, l) in loops.iter().enumerate() {
+        for &p in l {
+            loop_of[p as usize] = i as u32;
+        }
+    }
+    // Per loop, whether a terminal group holds a position of it: that group's clusters stay
+    // in every coarser cut.
+    let mut pinned = vec![false; loops.len()];
     let (mut locks, mut marks) = (Vec::new(), Vec::new());
     let mut out = Vec::new();
 
@@ -877,10 +1036,11 @@ pub(super) fn build<G: Send>(
                 let mut bounds = bounds_merge(group);
                 let mut error = 0.0f32;
                 let mut sloppy = false;
-                let simplified = simplify(
+                let none = |_: u32| false;
+                let mut simplified = simplify(
                     c,
                     weights,
-                    keep_borders,
+                    keep_borders.then_some(&none),
                     normals,
                     remap,
                     positions.read(),
@@ -890,6 +1050,23 @@ pub(super) fn build<G: Send>(
                     &mut error,
                     &mut sloppy,
                 );
+                // Where the locks leave the group too fine to replace, its loops may go, at an
+                // error past each that does.
+                let stuck = |s: &[u32]| s.len() as f32 > merged.len() as f32 * c.simplify_threshold;
+                let freed = if stuck(&simplified) && !loops.is_empty() {
+                    let group = Group {
+                        positions: positions.read(),
+                        normals,
+                        remap,
+                        indices: &merged_bases,
+                        locks: &locks,
+                        marks: &marks,
+                    };
+                    let into = (&mut simplified, &mut error, &mut sloppy);
+                    release_loops(c, weights, &group, &loops, &loop_of, &pinned, target, into)
+                } else {
+                    FxHashSet::default()
+                };
                 let emitted = |bounds: Bounds| {
                     let _z = crate::profile::zone!("clod.emit");
                     emit(Emitted {
@@ -904,7 +1081,7 @@ pub(super) fn build<G: Send>(
                         base: bases,
                     })
                 };
-                if simplified.len() as f32 > merged.len() as f32 * c.simplify_threshold {
+                if stuck(&simplified) {
                     bounds.error = f32::MAX;
                     return (emitted(bounds), None);
                 }
@@ -930,7 +1107,10 @@ pub(super) fn build<G: Send>(
                 let uv = |v: u32| shading.of(v).1;
                 let section = |v: u32| sections[sources.shading(v) as usize];
                 let position = |v: u32| remap[v as usize];
-                let locked = |v: u32| locks[v as usize] & LOCK != 0;
+                let locked = |v: u32| {
+                    let freed = !freed.is_empty() && freed.contains(&remap[v as usize]);
+                    locks[v as usize] & LOCK != 0 && !freed
+                };
                 let moved = |v: u32| moved.contains(&remap[v as usize]);
                 let vertices = lod::FitVertices {
                     at: &at,
@@ -955,6 +1135,13 @@ pub(super) fn build<G: Send>(
         for (gi, (g, simplified)) in groups.into_iter().enumerate() {
             out.push(g);
             let Some((mut simplified, bounds, fit)) = simplified else {
+                let group = &clusters[offsets[gi] as usize..offsets[gi + 1] as usize];
+                for &v in group.iter().flat_map(|k| k.corners(&cluster_indices)) {
+                    if let Some(p) = pinned.get_mut(loop_of[vx.remap[v as usize] as usize] as usize)
+                    {
+                        *p = true;
+                    }
+                }
                 continue;
             };
             let mut made: FxHashMap<(u32, u32, u32, [u32; 4]), u32> = FxHashMap::default();

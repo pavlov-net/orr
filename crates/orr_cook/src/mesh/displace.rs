@@ -278,6 +278,8 @@ pub(super) fn simplify(
                 target,
                 sloppy: false,
                 keep_borders: keep_borders[usize::from(p.section)],
+                // The baked mesh is level 0, whose error is none to raise.
+                free_loops: false,
             };
             p.indices = lod::simplify(&p.indices, w, grid, &shared, &seams, how).0;
         }
