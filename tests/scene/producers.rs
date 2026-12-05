@@ -3140,7 +3140,8 @@ const CORNER_REACH: f32 = 0.25;
 /// it raises the top twice as far as the sides, as the prim's transform would take it.
 #[test]
 fn a_cage_displaces_through_the_stretch_its_cook_baked_into_it() {
-    let mut s = CageScene::new(1.5);
+    // Coarse dicing keeps the whole box under the copy's cluster cap.
+    let mut s = CageScene::new(8.0);
     let whole = orr_pack::names::ModelName::WHOLE;
     let model = s.model(&whole.entry("stretched"));
     let (info, pages) = cage_entry(&whole.subd("stretched"));
