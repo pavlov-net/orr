@@ -1880,7 +1880,7 @@ public void path_deposit(PathRoot r, uint slot, bool owned)
     uint4 photon = load_coherent(record);
     float3 flux = asfloat(photon.xyz) * float3(halves(b.x), halves(b.y).x);
     // A photon that split by wavelength deposits through its transfer, which can leave every
-    // channel negative (a red light at a blue wavelength); the grid and map sum signed flux.
+    // channel negative (a red light at a cyan wavelength); the grid and map sum signed flux.
     if (path_disperses(r))
         flux *= load_transfer(path_spectral(r, slot));
     if (!any(flux != 0.0) || !all(isfinite(flux)))
