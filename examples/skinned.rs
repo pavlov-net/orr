@@ -1,10 +1,11 @@
-//! A field of 100 skinned tentacles swaying through their cooked `wave` clip. The creature
-//! is cooked from glTF with its skeleton and clip; the example's pose kernel samples the clip
-//! in scene compute for every copy at its own phase and writes the copies' skinning matrices
-//! into a GPU-written palette group. orr skins each copy at one cut chosen by its distance
-//! from the camera, rasters it and traces it through a cluster BLAS built from the cut's
-//! cluster templates, so the tentacles cast and receive the sun's traced shadows as they
-//! bend. The camera orbits the field.
+//! A field of 100 skinned tentacles that sway through their cooked `wave` clip and now and
+//! then crossfade to their `curl` clip and back. The creature is cooked from glTF with its
+//! skeleton and clips. Each tentacle is a slot of an `orr_animation` skinned pool with an
+//! animator of its own, started at its own phase; the pool's pose kernel samples each slot's
+//! blend in scene compute and writes the copies' skinning matrices. orr skins each copy at one
+//! cut chosen by its distance from the camera, rasters it and traces it through a cluster BLAS
+//! built from the cut's cluster templates, so the tentacles cast and receive the sun's traced
+//! shadows as they bend. The camera orbits the field.
 //!
 //! `skinned [--frames N] [--headless] [--out file.png]`: headless runs render 480 x 270 for
 //! 120 frames unless told otherwise and write the last frame as a PNG.
@@ -13,24 +14,29 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{QueueKind, SpecData, TimelinePoint};
+use orr::orr_gpu::{QueueKind, TimelinePoint};
 use orr::orr_pack::material::Material;
 use orr::orr_pack::names::ModelName;
-use orr::orr_pack::{AssetId, Target};
+use orr::orr_pack::skeleton::SkeletonInfo;
+use orr::orr_pack::{Archive, AssetId, Target};
 use orr::{
     Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
     InstancesDesc, Lens, PackSource, Projection, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, SkinnedDesc, TextureFilter, TransformGroupDesc, ViewDesc,
+    SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
+};
+use orr_animation::{
+    Animator, ClipSource, PieceDesc, Playback, PoolDesc, PoseKernels, Rig, Sample, SkinnedPool,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, LodMode, Manifest, MeshInput, MeshSettings, Source,
 };
 use orr_examples::creature;
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::shaders::pose;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{
+    Capture, Options, Workers, assert_clean, device, entry_head, fixed_time, mount_at,
+};
 use orr_math::camera::rh::view;
 use orr_math::{Affine3, DVec3, Mat3, UVec2, Vec2, Vec3};
 
@@ -49,6 +55,9 @@ const SIDE: u32 = 10;
 const SPACING: f32 = 1.6;
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.12;
+/// s between a tentacle's changes of clip, and s each crossfade takes.
+const CHANGE: f32 = 3.0;
+const FADE: f32 = 0.8;
 
 fn main() {
     let options = Options::from_args();
@@ -77,10 +86,14 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::new(renderer.loading(), 2);
-    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
+    let pack = cook();
+    let (mount, mut frame) = mount_at(
+        &mut renderer,
+        PackSource::Memory(Arc::clone(&pack)),
+        FIRST_FRAME,
+    );
 
     let copies = SIDE * SIDE;
-    let joints = creature::JOINTS as u32;
     let scene = renderer
         .create_scene(
             &SceneDesc {
@@ -98,13 +111,21 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .model(mount, id(name))
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     });
+    let skeleton_name = ModelName::WHOLE.skeleton(CREATURE);
     let skeleton = renderer
-        .skeleton(mount, id(&ModelName::WHOLE.skeleton(CREATURE)))
+        .skeleton(mount, id(&skeleton_name))
         .expect("skeleton");
-    let clip = renderer
-        .clip(mount, id(&ModelName::WHOLE.clip(CREATURE, "wave")))
-        .expect("clip");
-    assert_eq!(skeleton.joint_count, joints);
+    let mut rig = Rig::new(skeleton_info(&pack, &skeleton_name));
+    let clips = creature::CLIPS.map(|name| {
+        let clip = renderer
+            .clip(mount, id(&ModelName::WHOLE.clip(CREATURE, name)))
+            .unwrap_or_else(|e| panic!("clip {name}: {e}"));
+        rig.add_clip(ClipSource {
+            cpu: None,
+            gpu: Some(clip),
+        })
+    });
+    let kernels = PoseKernels::new(&mut renderer).expect("pose kernels");
 
     frame += 1;
     let listed = [scene];
@@ -116,58 +137,65 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         })
         .expect("begin frame");
     let mut w = f.scene(scene).expect("scene writer");
+    let mut pool = SkinnedPool::new(
+        gpu,
+        &mut w,
+        &PoolDesc {
+            scene,
+            rig: &rig,
+            skeleton,
+            pieces: &[PieceDesc {
+                model: tentacle,
+                skeleton,
+                remap: None,
+                material_set: None,
+                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                rt_range: 1000.0,
+            }],
+            capacity: copies,
+            anchor: DVec3::ZERO,
+        },
+    )
+    .expect("skinned pool");
+    // Each tentacle starts its wave at its own phase and changes clip at its own times.
+    let mut tentacles = Vec::from_fn(copies as usize, |i| {
+        let slot = pool.alloc().expect("a slot per tentacle");
+        let h = (i as u32).wrapping_mul(2_654_435_761);
+        let jitter = |shift: u32| ((h >> shift) & 255) as f32 / 255.0 - 0.5;
+        let (x, z) = ((i as u32 % SIDE) as f32, (i as u32 / SIDE) as f32);
+        let at = DVec3::new(
+            f64::from((x - (SIDE - 1) as f32 * 0.5 + 0.6 * jitter(0)) * SPACING),
+            0.0,
+            f64::from((z - (SIDE - 1) as f32 * 0.5 + 0.6 * jitter(8)) * SPACING),
+        );
+        let scale = 0.8 + 0.4 * (jitter(24) + 0.5);
+        pool.set_transform(slot, at, Mat3::from_rotation_y(jitter(16) * 6.0) * scale);
+        let mut animator = Animator::new();
+        let phase = jitter(4) + 0.5;
+        animator.play(
+            Playback {
+                time: phase * rig.duration(clips[0]),
+                ..Playback::looping(clips[0])
+            },
+            0.0,
+        );
+        // The clip playing, and s to its next change.
+        (slot, animator, 0, phase * CHANGE)
+    });
     let group = w
         .create_transform_group(&TransformGroupDesc {
-            count: copies + 1,
+            count: 1,
             writer: GroupWriter::Cpu,
             kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");
-    let palette = w
-        .create_transform_group(&TransformGroupDesc {
-            count: copies * joints,
-            writer: GroupWriter::Gpu,
-            kind: GroupKind::Poses,
-            anchor: DVec3::ZERO,
-        })
-        .expect("palette group");
-    let transforms = w.transforms(group, 0, copies + 1).expect("transforms");
-    // The creature's mesh and palettes stand in its skeleton's space.
-    let origin = Affine3::from_translation(skeleton.origin.as_vec3());
-    for (i, t) in transforms.iter_mut().take(copies as usize).enumerate() {
-        let (x, z) = ((i as u32 % SIDE) as f32, (i as u32 / SIDE) as f32);
-        let h = (i as u32).wrapping_mul(2_654_435_761);
-        let jitter = |shift: u32| ((h >> shift) & 255) as f32 / 255.0 - 0.5;
-        let at = Vec3::new(
-            (x - (SIDE - 1) as f32 * 0.5 + 0.6 * jitter(0)) * SPACING,
-            0.0,
-            (z - (SIDE - 1) as f32 * 0.5 + 0.6 * jitter(8)) * SPACING,
-        );
-        let scale = 0.8 + 0.4 * (jitter(24) + 0.5);
-        let place =
-            Affine3::from_mat3_translation(Mat3::from_rotation_y(jitter(16) * 6.0) * scale, at);
-        *t = (place * origin).into();
-    }
-    transforms[copies as usize] = Affine3::IDENTITY.into();
-    w.add_skinned(&SkinnedDesc {
-        model: tentacle,
-        copies,
-        transforms: group,
-        first: 0,
-        palette,
-        palette_first: 0,
-        material_set: None,
-        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-        rt_range: 1000.0,
-        user_tag: 0,
-    })
-    .expect("tentacles");
+    w.transforms(group, 0, 1).expect("transforms")[0] = Affine3::IDENTITY.into();
     w.add_instances(&InstancesDesc {
         model: ground,
         copies: 1,
         transforms: group,
-        first: copies,
+        first: 0,
         pose: None,
         material_set: None,
         flags: InstanceFlags::RASTER | InstanceFlags::RAY,
@@ -179,9 +207,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     drop(w);
     f.end().expect("end frame");
 
-    let poser = renderer
-        .compute_pipeline(&pose::MODULE, "main", SpecData::default())
-        .expect("pose pipeline");
     let mut shading = SunShade::new(
         &mut renderer,
         "skinned",
@@ -194,6 +219,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .frames
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
     let started = Instant::now();
+    let mut samples: Vec<Sample> = Vec::new();
     let mut previous = 0.0;
     let mut last: Option<TimelinePoint> = None;
     for i in 0.. {
@@ -239,9 +265,21 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 }
             }
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
+        for (slot, animator, playing, change) in &mut tentacles {
+            *change -= time.delta;
+            if *change <= 0.0 {
+                *change += CHANGE;
+                *playing ^= 1;
+                animator.play(Playback::looping(clips[*playing]), FADE);
+            }
+            animator.advance(&rig, time.delta);
+            animator.samples(&mut samples);
+            pool.pose_gpu(*slot, &samples);
+        }
+        let mut w = f.scene(scene).expect("scene writer");
+        w.set_focus(eye.as_dvec3());
+        pool.write(&mut w).expect("pool transforms");
+        drop(w);
         let desc = ViewDesc {
             scene,
             history,
@@ -262,23 +300,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             seed: 0,
         };
         f.prepare_raster_view(&desc).expect("prepare view");
-        f.update_scenes(&mut |c| {
-            let root = c
-                .put_root(&pose::Root {
-                    scene: c.root,
-                    skeleton: skeleton.blob,
-                    clip_header: clip.header,
-                    clip_samples: clip.samples,
-                    group: palette.0,
-                    copies,
-                    time: t as f32,
-                    _pad: 0,
-                })
-                .expect("pose root");
-            c.cmd
-                .dispatch(c.pipeline(poser), root, [copies.div_ceil(64), 1, 1]);
-        })
-        .expect("update scenes");
+        f.update_scenes(&mut |c| pool.record(c, &kernels).expect("pose"))
+            .expect("update scenes");
         let view = f.raster_view(&desc).expect("raster view");
 
         shading.record(&mut f, &view, extent, 0, final_frame);
@@ -296,10 +319,18 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = shading.capture().filter(|_| last.is_some());
     drop(display);
+    drop(pool);
     drop(renderer);
     drop(window);
     gpu.collect_garbage();
     captured
+}
+
+/// The skeleton `name` in `pack`, decoded.
+fn skeleton_info(pack: &Arc<[u8]>, name: &str) -> SkeletonInfo {
+    let archive = Archive::from_memory(Arc::clone(pack)).expect("archive");
+    let head = entry_head(&archive, AssetId::from_name(name)).expect("skeleton entry");
+    SkeletonInfo::parse(&head).expect("skeleton")
 }
 
 /// The creature, cooked from the glTF the example writes to a temp directory, and the

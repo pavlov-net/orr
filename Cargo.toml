@@ -35,6 +35,7 @@ repository = "https://github.com/pavlov-net/orr"
 # Default features off, so a member that doesn't name `dlss` doesn't turn it back on under
 # `--no-default-features`.
 orr = { path = "crates/orr", default-features = false }
+orr_animation = { path = "crates/orr_animation" }
 orr_atmosphere = { path = "crates/orr_atmosphere" }
 orr_color = { path = "crates/orr_color", version = "0.0.1" }
 orr_cook = { path = "crates/orr_cook" }
