@@ -6,6 +6,7 @@ pub mod coverage;
 pub mod flip;
 pub mod gates;
 pub mod image;
+pub mod known;
 pub mod masks;
 pub mod playlist;
 pub mod reference;

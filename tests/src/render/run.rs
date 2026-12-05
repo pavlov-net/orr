@@ -71,6 +71,8 @@ impl Args {
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Ok,
+    /// Passed, at a known difference, which it lists.
+    Known(String),
     Failed(String),
     /// Not assessed, and why.
     Ignored(String),
@@ -107,6 +109,10 @@ impl Tally {
             Outcome::Ok => {
                 self.passed += 1;
                 println!("test {name} ... ok");
+            }
+            Outcome::Known(what) => {
+                self.passed += 1;
+                println!("test {name} ... ok, {what}");
             }
             Outcome::Failed(why) => {
                 self.failed.push(name.to_owned());

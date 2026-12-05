@@ -134,6 +134,26 @@ pub fn grid() -> Vec<Material> {
             true,
         ),
         m(
+            "metal colored 0.7",
+            Inputs {
+                base_color: [0.9, 0.6, 0.3],
+                specular_roughness: 0.7,
+                ..metal
+            },
+            false,
+            true,
+        ),
+        m(
+            "metal colored 1.0",
+            Inputs {
+                base_color: [0.9, 0.6, 0.3],
+                specular_roughness: 1.0,
+                ..metal
+            },
+            false,
+            true,
+        ),
+        m(
             "metal anisotropic",
             Inputs {
                 specular_roughness: 0.5,

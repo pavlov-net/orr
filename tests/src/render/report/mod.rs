@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use super::compare::Then;
 use super::coverage::Cover;
-use super::gates::{Gate, GateState, Measured, Region, Thresholds, Verdict};
+use super::gates::{FlipGate, Gate, GateState, Measured, Region, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::playlist::workspace_root;
@@ -121,6 +121,8 @@ pub struct ModeReport {
     pub provisional: bool,
     pub thresholds: Thresholds,
     pub override_reason: Option<String>,
+    /// The scene's known difference, if it has one: its reason, and whether it is stale.
+    pub known: Option<KnownNote>,
     pub measured: Option<Measured>,
     pub settle_frames: Option<u32>,
     pub ms_per_frame: Option<f64>,
@@ -130,6 +132,16 @@ pub struct ModeReport {
     pub single_frame: Option<Result<SingleFrame, String>>,
     /// An earlier run's single-frame figures, or why they don't compare.
     pub earlier: Option<Result<Then, String>>,
+}
+
+/// A scene's known difference as the report shows it ([`super::known`]).
+#[derive(Clone, Debug)]
+pub struct KnownNote {
+    pub reason: String,
+    /// The renderer it was measured against.
+    pub renderer: String,
+    /// Measured against other reference renders than this run's, so not applied.
+    pub stale: bool,
 }
 
 /// One scene card in the report.
@@ -169,6 +181,23 @@ impl SceneReport {
             .into_iter()
             .flatten()
             .any(|m| m.provisional && matches!(m.verdict, Verdict::Fail(_)))
+    }
+
+    /// Whether any gate reads known, though another gate may fail the scene.
+    fn has_known_gate(&self) -> bool {
+        [self.reference.as_ref(), self.real_time.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|m| {
+                let t = m.thresholds;
+                m.measured.as_ref().is_some_and(|me| {
+                    me.flip.state(t.flip_p99) == GateState::Known
+                        || me
+                            .regions
+                            .iter()
+                            .any(|g| g.state(t.region_tolerance) == GateState::Known)
+                })
+            })
     }
 }
 
@@ -452,6 +481,7 @@ struct PageContext {
     total_cards: usize,
     total_failed: usize,
     total_unassessed: usize,
+    total_known: usize,
     total_passed: usize,
     scenes: Vec<SceneVm>,
     shots: Vec<ShotVm>,
@@ -495,6 +525,8 @@ struct SceneVm {
     cook: Option<String>,
     tags: Vec<String>,
     provisional_fail: bool,
+    /// Some gate reads known, though another may fail the scene.
+    has_known: bool,
     /// The oracles disagree where the spec leaves the answer open.
     ambiguous: bool,
     error: Option<String>,
@@ -520,6 +552,8 @@ struct ModeVm {
     /// The gates that pass, in one line.
     passing: Option<String>,
     override_reason: Option<String>,
+    /// The scene's known difference: why its gates are judged against expected figures.
+    known: Option<String>,
     /// Real time's single-frame figures, which gate nothing.
     single_frame: Vec<InfoVm>,
     viewer: Option<ViewerVm>,
@@ -738,7 +772,8 @@ impl PageContext {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let (mut total_failed, mut total_unassessed, mut total_passed) = (0, 0, 0);
+        let (mut total_failed, mut total_unassessed, mut total_known, mut total_passed) =
+            (0, 0, 0, 0);
         for o in sorted_scenes
             .iter()
             .map(|s| &s.outcome)
@@ -747,9 +782,15 @@ impl PageContext {
             match o {
                 Outcome::Failed(_) => total_failed += 1,
                 Outcome::Ignored(_) => total_unassessed += 1,
+                Outcome::Known(_) => total_known += 1,
                 Outcome::Ok => total_passed += 1,
             }
         }
+        // The known filter also shows scenes another gate fails.
+        total_known += sorted_scenes
+            .iter()
+            .filter(|s| !matches!(s.outcome, Outcome::Known(_)) && s.has_known_gate())
+            .count();
 
         let startup = match (report.device_seconds, report.startup_seconds) {
             (Some(d), Some(s)) => Some(StartupVm {
@@ -762,7 +803,9 @@ impl PageContext {
             cls: outcome_class(u),
             label: outcome_label(u),
             detail: match u {
-                Outcome::Failed(why) | Outcome::Ignored(why) => Some(why.clone()),
+                Outcome::Failed(why) | Outcome::Ignored(why) | Outcome::Known(why) => {
+                    Some(why.clone())
+                }
                 Outcome::Ok => None,
             },
         });
@@ -798,6 +841,7 @@ impl PageContext {
             total_cards: sorted_scenes.len() + sorted_shots.len(),
             total_failed,
             total_unassessed,
+            total_known,
             total_passed,
             scenes,
             shots,
@@ -891,6 +935,7 @@ impl SceneVm {
             cook: scene.cook_seconds.map(|c| format!("{c:.3}s")),
             tags: scene.tags.clone(),
             provisional_fail: scene.has_provisional_fail(),
+            has_known: scene.has_known_gate(),
             ambiguous,
             error: scene.error.clone(),
             modes,
@@ -984,14 +1029,16 @@ impl Kind {
     fn value(self, g: &Gate) -> String {
         match self {
             Self::Color => format!("ΔE {:.2}", g.error),
-            Self::Tile | Self::Authored => fmt_pct(g.bias, g.error),
+            Self::Tile | Self::Authored => fmt_gate(g),
         }
     }
 
+    /// The noise of what the gate is judged on: against a known difference, the channel that
+    /// strays furthest from its figure.
     fn noise(self, g: &Gate) -> String {
         match self {
             Self::Color => format!("±{:.2}", g.noise),
-            Self::Tile | Self::Authored => format!("±{:.2}%", g.noise * 100.0),
+            Self::Tile | Self::Authored => format!("±{:.2}%", g.judged_with_noise().1 * 100.0),
         }
     }
 }
@@ -1117,6 +1164,18 @@ impl ModeVm {
             problems,
             passing,
             override_reason: mode.override_reason.clone(),
+            known: mode.known.as_ref().map(|k| {
+                let reason = k.reason.split_whitespace().collect::<Vec<_>>().join(" ");
+                if k.stale {
+                    format!(
+                        "A known difference for this scene was measured against other reference \
+                         renders ({}), so its gates are judged as any other's: {reason}",
+                        k.renderer
+                    )
+                } else {
+                    format!("Measured against {}: {reason}", k.renderer)
+                }
+            }),
             single_frame,
             viewer,
             data,
@@ -1131,8 +1190,9 @@ impl ModeVm {
 fn region_data(k: Kind, g: &Gate, rect: [u32; 4], t: Thresholds) -> RegionDataVm {
     let st = g.state(k.limit(t));
     let heat = (k == Kind::Tile).then(|| {
-        let signed = g.bias.unwrap_or(g.error);
-        let alpha = ((g.error / (t.region_tolerance * 4.0)).clamp(0.0, 1.0) * 0.55) as f32;
+        // A known tile shades by how far it strays from its figure.
+        let signed = g.judged_signed();
+        let alpha = ((signed.abs() / (t.region_tolerance * 4.0)).clamp(0.0, 1.0) * 0.55) as f32;
         if signed >= 0.0 {
             format!("rgba(220, 68, 55, {alpha:.2})")
         } else {
@@ -1157,10 +1217,12 @@ fn region_data(k: Kind, g: &Gate, rect: [u32; 4], t: Thresholds) -> RegionDataVm
 }
 
 /// How many standard errors `g` lies past `limit`, infinite either way where it measured no noise.
+/// Against a known difference, its distance from its figure is what lies past.
 fn sigmas_past(g: &Gate, limit: f64) -> f64 {
-    let over = g.error - limit;
-    if g.noise > 0.0 {
-        over / g.noise
+    let (error, noise) = g.judged_with_noise();
+    let over = error - limit;
+    if noise > 0.0 {
+        over / noise
     } else if over == 0.0 {
         0.0
     } else {
@@ -1182,8 +1244,10 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
                 cls: gate_state_class(flip_state),
                 status: gate_state_label(flip_state),
                 name: "HDR-FLIP p99".into(),
-                value: format!("{:.4}", m.flip.error),
-                detail: if flip_state == GateState::Fail {
+                value: fmt_flip(&m.flip),
+                detail: if flip_state == GateState::Known {
+                    format!("within {:.3} of the known difference's figure", t.flip_p99)
+                } else if flip_state == GateState::Fail {
                     format!(
                         "fails past {bound:.4}: limit {:.3} over a noise floor of {:.4}",
                         t.flip_p99, m.flip.floor
@@ -1206,7 +1270,7 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
             cls: gate_state_class(flip_state),
             kind: "HDR-FLIP",
             name: "p99".into(),
-            value: format!("{:.4} (mean {:.4})", m.flip.error, m.flip_mean),
+            value: format!("{} (mean {:.4})", fmt_flip(&m.flip), m.flip_mean),
             noise: format!("floor {:.4}, up to {:.4}", m.flip.floor, m.flip.floor_high),
             limit: format!("≤ {:.3}", t.flip_p99),
             status: gate_state_label(flip_state),
@@ -1239,12 +1303,20 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
         if st == GateState::Pass {
             continue;
         }
-        let direction = match (k, g.bias) {
-            (Kind::Color, _) | (_, None) => "",
-            (_, Some(b)) if b >= 0.0 => "brighter; ",
+        let known = g.expected.is_some();
+        let direction = match (k, g.bias, known) {
+            (Kind::Color, ..) | (_, None, _) => "",
+            (.., true) if g.judged_signed() >= 0.0 => "brighter than its known figure; ",
+            (.., true) => "darker than its known figure; ",
+            (_, Some(b), _) if b >= 0.0 => "brighter; ",
             _ => "darker; ",
         };
-        let detail = if st == GateState::Fail && !sigmas.is_finite() {
+        let detail = if st == GateState::Known {
+            format!(
+                "a known difference: within {} of its expected figure",
+                k.limit_text(t)
+            )
+        } else if st == GateState::Fail && !sigmas.is_finite() {
             format!(
                 "{direction}past the limit {} with no measured noise",
                 k.limit_text(t)
@@ -1254,7 +1326,7 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
                 "{direction}{sigmas:.1} standard errors past the limit {}",
                 k.limit_text(t)
             )
-        } else if g.error > limit {
+        } else if g.judged() > limit {
             format!(
                 "{direction}over the limit {} by less than its noise can explain",
                 k.limit_text(t)
@@ -1272,7 +1344,16 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
                 cls: gate_state_class(st),
                 status: gate_state_label(st),
                 name: g.name.clone(),
-                value: format!("{} {}", k.value(g), k.noise(g)),
+                // A known gate's channels are in the table; here, how far it strays.
+                value: if st == GateState::Known {
+                    format!(
+                        "{:+.2}% from known {}",
+                        g.judged_signed() * 100.0,
+                        k.noise(g)
+                    )
+                } else {
+                    format!("{} {}", k.value(g), k.noise(g))
+                },
                 detail,
                 target: g.name.clone(),
             },
@@ -1287,6 +1368,9 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
             "HDR-FLIP p99 {:.4} ≤ {:.3}",
             m.flip.error, t.flip_p99
         ));
+    }
+    if flip_state == GateState::Known {
+        passing.push(format!("HDR-FLIP p99 {} known", fmt_flip(&m.flip)));
     }
     for (k, pass, all) in pass_counts.into_iter().filter(|(_, pass, _)| *pass > 0) {
         let noun = match k {
@@ -1307,7 +1391,7 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
     )
 }
 
-/// Fails first, then underpowered, then passes; within each, the most standard errors past its
+/// Fails first, then underpowered, then known, then passes; within each, the most standard errors past its
 /// limit first.
 fn by_severity(a: (GateState, f64), b: (GateState, f64)) -> std::cmp::Ordering {
     state_rank(a.0)
@@ -1319,7 +1403,8 @@ fn state_rank(s: GateState) -> u8 {
     match s {
         GateState::Fail => 0,
         GateState::Underpowered => 1,
-        GateState::Pass => 2,
+        GateState::Known => 2,
+        GateState::Pass => 3,
     }
 }
 
@@ -1327,7 +1412,8 @@ fn class_rank(cls: &str) -> u8 {
     match cls {
         "fail" => 0,
         "unassessed" => 1,
-        _ => 2,
+        "known" => 2,
+        _ => 3,
     }
 }
 
@@ -1505,7 +1591,9 @@ impl ShotVm {
             control_arm: shot.control_arm.clone(),
             preset: shot.preset.clone(),
             reason: match &shot.outcome {
-                Outcome::Failed(why) | Outcome::Ignored(why) => Some(why.clone()),
+                Outcome::Failed(why) | Outcome::Ignored(why) | Outcome::Known(why) => {
+                    Some(why.clone())
+                }
                 Outcome::Ok => None,
             },
             event_frame: sr.event_frame,
@@ -1788,7 +1876,8 @@ fn outcome_rank(outcome: &Outcome) -> u8 {
     match outcome {
         Outcome::Failed(_) => 0,
         Outcome::Ignored(_) => 1,
-        Outcome::Ok => 2,
+        Outcome::Known(_) => 2,
+        Outcome::Ok => 3,
     }
 }
 
@@ -1796,6 +1885,7 @@ fn outcome_class(outcome: &Outcome) -> &'static str {
     match outcome {
         Outcome::Failed(_) => "fail",
         Outcome::Ignored(_) => "unassessed",
+        Outcome::Known(_) => "known",
         Outcome::Ok => "pass",
     }
 }
@@ -1804,6 +1894,7 @@ fn outcome_label(outcome: &Outcome) -> &'static str {
     match outcome {
         Outcome::Failed(_) => "FAIL",
         Outcome::Ignored(_) => "NOT ASSESSED",
+        Outcome::Known(_) => "KNOWN",
         Outcome::Ok => "PASS",
     }
 }
@@ -1812,6 +1903,7 @@ fn verdict_class(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Fail(_) => "fail",
         Verdict::NotAssessed(_) => "unassessed",
+        Verdict::Known(_) => "known",
         Verdict::Pass => "pass",
     }
 }
@@ -1820,6 +1912,7 @@ fn verdict_label(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Fail(_) => "FAIL",
         Verdict::NotAssessed(_) => "NOT ASSESSED",
+        Verdict::Known(_) => "KNOWN",
         Verdict::Pass => "PASS",
     }
 }
@@ -1828,6 +1921,7 @@ fn gate_state_class(s: GateState) -> &'static str {
     match s {
         GateState::Fail => "fail",
         GateState::Underpowered => "unassessed",
+        GateState::Known => "known",
         GateState::Pass => "pass",
     }
 }
@@ -1836,6 +1930,7 @@ fn gate_state_label(s: GateState) -> &'static str {
     match s {
         GateState::Fail => "fail",
         GateState::Underpowered => "underpowered",
+        GateState::Known => "known",
         GateState::Pass => "pass",
     }
 }
@@ -1844,6 +1939,36 @@ fn fmt_pct(bias: Option<f64>, error: f64) -> String {
     match bias {
         Some(b) => format!("{:+.2}%", b * 100.0),
         None => format!("{:.2}%", error * 100.0),
+    }
+}
+
+/// A region gate's error, and the figure a known difference expects of it, if one does.
+fn fmt_gate(g: &Gate) -> String {
+    match (g.expected, g.channels) {
+        (Some(x), Some(c)) => format!(
+            "{} (known {})",
+            fmt_channels(c.map(|c| c.bias)),
+            fmt_channels(x)
+        ),
+        _ => fmt_pct(g.bias, g.error),
+    }
+}
+
+/// Three channels' signed shares, as percentages.
+fn fmt_channels(x: [f64; 3]) -> String {
+    format!(
+        "{:+.2}/{:+.2}/{:+.2}%",
+        x[0] * 100.0,
+        x[1] * 100.0,
+        x[2] * 100.0
+    )
+}
+
+/// HDR-FLIP's p99, and the figure a known difference expects of it, if one does.
+fn fmt_flip(f: &FlipGate) -> String {
+    match f.expected {
+        Some(x) => format!("{:.4} (known {x:.4})", f.error),
+        None => format!("{:.4}", f.error),
     }
 }
 

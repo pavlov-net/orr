@@ -1,7 +1,7 @@
-//! Fits the coefficients of orr_lighting's real-time BSDF (`FOLD_*` in `bsdf.slang`) to
-//! adobe/openpbr-bsdf's eval changed to follow the OpenPBR spec (`openpbr_ref::spec`) over the
-//! harness grid from [`START`], and writes the coefficients and the error report to the path given,
-//! or to stdout. Exits 1 if the fit is worse than the start at any material and view.
+//! Fits the coefficients of orr_lighting's real-time BSDF (`FOLD_*` and `METAL_*` in
+//! `bsdf.slang`) to adobe/openpbr-bsdf's eval changed to follow the OpenPBR spec
+//! (`openpbr_ref::spec`) over the harness grid from [`START`], and writes the coefficients and the
+//! error report to the path given, or to stdout. Exits 1 if the fit is worse than the start at any material and view.
 
 use lighting_math::{COEFFICIENT_NAMES, Fitting, START, fitted_constants};
 use openpbr_ref::fit::{Settings, fit};

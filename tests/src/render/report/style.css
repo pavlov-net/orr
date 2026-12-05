@@ -12,6 +12,8 @@
   --warn-bg: rgba(210, 153, 34, 0.16);
   --pass: #3fb950;
   --pass-bg: rgba(63, 185, 80, 0.14);
+  --known: #a371f7;
+  --known-bg: rgba(163, 113, 247, 0.14);
   --accent: #58a6ff;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -938,4 +940,50 @@ details.more .data {
 
 .leg-ref {
   color: #3fb950;
+}
+
+/* Known differences: gates within their threshold of a known figure. */
+.filter.known .n {
+  color: var(--known);
+}
+
+.known > .dot {
+  background: var(--known);
+}
+
+.m.known {
+  background: var(--known-bg);
+  color: var(--known);
+}
+
+.badge.known {
+  background: var(--known-bg);
+  color: var(--known);
+  border-color: rgba(163, 113, 247, 0.4);
+}
+
+.problem.known .p-status {
+  color: var(--known);
+}
+
+.cell.known {
+  outline: 2px solid var(--known);
+  outline-offset: -2px;
+}
+
+.cell.named.known {
+  outline: 2px solid var(--known);
+}
+
+tr.known td.status {
+  color: var(--known);
+}
+
+.chip.known {
+  border-color: rgba(163, 113, 247, 0.5);
+  color: var(--known);
+}
+
+.note.known {
+  color: var(--known);
 }

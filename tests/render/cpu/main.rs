@@ -12,13 +12,15 @@ use orr::orr_scene::path_may2;
 use orr_color::luminance;
 use tests::render::compare::Then;
 use tests::render::gates::{
-    FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict, cielab,
-    mean_over, measure, noise,
+    Channel, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict,
+    cielab, mean_over, measure, noise,
 };
 use tests::render::image::Image;
+use tests::render::known;
+use tests::render::playlist::Lock;
 use tests::render::report::{
-    ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
-    StepResponse, StepSample, render_html, write_mode_images,
+    KnownNote, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
+    ShotReport, StepResponse, StepSample, render_html, write_mode_images,
 };
 use tests::render::run::{Args, Outcome, Tally};
 use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
@@ -29,9 +31,17 @@ type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 11] = [
+    let checks: [(&str, Check); 13] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
+        (
+            "known_differences_name_real_scenes_and_gates",
+            known_differences_name_real_scenes_and_gates,
+        ),
+        (
+            "a_known_difference_holds_at_its_figure_and_fails_off_it",
+            a_known_difference_holds_at_its_figure_and_fails_off_it,
+        ),
         (
             "region_noise_reads_a_known_variance_and_fails_a_biased_tile",
             region_noise_reads_a_known_variance_and_fails_a_biased_tile,
@@ -129,6 +139,136 @@ fn coverage_names_real_scenes() -> Outcome {
         Outcome::Ok
     } else {
         Outcome::Failed(format!("no such scene for {}", missing.join(", ")))
+    }
+}
+
+/// Every known difference is written whole, once per scene, and names a scene of the complete
+/// playlist that its reference renders gate, and gates that scene has. Each was measured
+/// against the pinned reference renders, and each figure is far enough past the threshold that
+/// the difference vanishing would fail.
+fn known_differences_name_real_scenes_and_gates() -> Outcome {
+    let differences = match known::differences() {
+        Ok(d) => d,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let scenes = match scenes(true, Files::Headers) {
+        Ok(Some((s, _))) => s,
+        Ok(None) => return Outcome::Ignored("nothing pinned".into()),
+        Err(e) => return Outcome::Failed(e),
+    };
+    let pinned = match Lock::load().and_then(|lock| match lock.pin("complete") {
+        Some(pin) => pin.fetch(),
+        None => Err("complete is not pinned".into()),
+    }) {
+        Ok(p) => p,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let mut wrong = Vec::new();
+    for (i, d) in differences.iter().enumerate() {
+        wrong.extend(known::check(d));
+        if differences[..i].iter().any(|e| e.scene == d.scene) {
+            wrong.push(format!("{}: listed twice", d.scene));
+        }
+        let Some(scene) = scenes.iter().find(|s| s.path == d.scene) else {
+            wrong.push(format!("{}: no such scene", d.scene));
+            continue;
+        };
+        let sidecar = pinned
+            .scenes
+            .iter()
+            .find(|e| e.name == d.scene)
+            .and_then(|e| e.sidecar.as_ref())
+            .and_then(|s| pinned.sha256.get(s));
+        if sidecar != Some(&d.reference) {
+            wrong.push(format!(
+                "{}: measured against other reference renders than the pinned ones; measure it \
+                 again or remove it",
+                d.scene
+            ));
+        }
+        let h = &scene.header;
+        if !matches!(h.oracle, tests::render::scene::Oracle::Rendered) {
+            wrong.push(format!("{}: compares with a closed form", d.scene));
+        }
+        let [t, _] = h.gates.thresholds();
+        let regions = Region::all(&h.regions, h.extent);
+        for (name, figure) in &d.expected {
+            let plain = regions.iter().any(|r| &r.name == name && r.white.is_none());
+            let (size, limit) = if name == known::FLIP {
+                (figure.channels()[0], t.flip_p99)
+            } else if plain {
+                let x = figure.channels().map(f64::abs);
+                (x[0].max(x[1]).max(x[2]), t.region_tolerance)
+            } else {
+                wrong.push(format!("{}: no gate {name}", d.scene));
+                continue;
+            };
+            // Within twice the threshold, a vanished difference can read underpowered, not failed.
+            if size < 2.0 * limit {
+                wrong.push(format!(
+                    "{}: {name} expects {size}, within twice its threshold {limit}",
+                    d.scene
+                ));
+            }
+        }
+    }
+    if wrong.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed(wrong.join("; "))
+    }
+}
+
+/// A gate at a known difference's figures reads known, and the verdict lists it; the same gate
+/// with the difference gone, grown past the threshold, or moved in one channel only, fails.
+fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
+    let expected = [0.08, 0.06, 0.02];
+    let gate = |bias: [f64; 3]| Gate {
+        expected: Some(expected),
+        ..Gate::of_channels(
+            "tile 2,3".into(),
+            bias.map(|bias| Channel { bias, noise: 0.001 }),
+        )
+    };
+    let measured = |g: Gate| Measured {
+        flip_mean: 0.01,
+        flip: FlipGate {
+            error: 0.02,
+            floor: 0.001,
+            floor_high: 0.0011,
+            expected: None,
+        },
+        regions: vec![g],
+        colors: Vec::new(),
+    };
+    let t = REFERENCE.region_tolerance;
+    let cases = [
+        ([0.083, 0.058, 0.021], GateState::Known),
+        ([0.0; 3], GateState::Fail),
+        (expected.map(|x| x + 3.0 * t), GateState::Fail),
+        (expected.map(|x| -x), GateState::Fail),
+        // Red, the worst channel, holds while green strays.
+        ([0.08, 0.06 - 3.0 * t, 0.02], GateState::Fail),
+    ];
+    let mut wrong = Vec::new();
+    for (bias, want) in cases {
+        let g = gate(bias);
+        let state = g.state(t);
+        let verdict = tests::render::gates::judge(&measured(g), &REFERENCE);
+        let agrees = match want {
+            GateState::Known => matches!(&verdict, Verdict::Known(why) if why.contains("tile 2,3")),
+            _ => matches!(verdict, Verdict::Fail(_)),
+        };
+        if state != want || !agrees {
+            wrong.push(format!(
+                "bias {bias:?} expecting {expected:?}: {state:?}, {verdict:?}, not {want:?}"
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Outcome::Ok
+    } else {
+        Outcome::Failed(wrong.join("; "))
     }
 }
 
@@ -626,24 +766,30 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: Some(Measured {
                 flip_mean: 0.005,
                 flip: FlipGate {
                     error: 0.012,
                     floor: 0.003,
                     floor_high: 0.0033,
+                    expected: None,
                 },
                 regions: vec![Gate {
                     name: "tile 0,0".into(),
                     error: 0.002,
                     bias: Some(-0.002),
                     noise: 0.0005,
+                    channels: None,
+                    expected: None,
                 }],
                 colors: vec![Gate {
                     name: "dark_skin".into(),
                     error: 0.25,
                     bias: None,
                     noise: 0.05,
+                    channels: None,
+                    expected: None,
                 }],
             }),
             settle_frames: Some(9),
@@ -690,6 +836,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: None,
             settle_frames: Some(9),
             ms_per_frame: Some(0.6),
@@ -725,12 +872,18 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: true,
             thresholds: REFERENCE,
             override_reason: None,
+            known: Some(KnownNote {
+                reason: "Karma loses energy on\nrough metal.".into(),
+                renderer: "Karma".into(),
+                stale: false,
+            }),
             measured: Some(Measured {
                 flip_mean: 0.03,
                 flip: FlipGate {
                     error: 0.11,
                     floor: 0.02,
                     floor_high: 0.022,
+                    expected: None,
                 },
                 regions: vec![
                     Gate {
@@ -738,12 +891,23 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                         error: 0.02,
                         bias: Some(0.02),
                         noise: 0.002,
+                        channels: None,
+                        expected: None,
                     },
                     Gate {
                         name: "tile 1,5".into(),
                         error: 0.0375,
                         bias: Some(-0.0375),
                         noise: 0.002,
+                        channels: None,
+                        expected: None,
+                    },
+                    Gate {
+                        expected: Some([0.05; 3]),
+                        ..Gate::of_channels(
+                            "tile 2,3".into(),
+                            [0.051, 0.05, 0.049].map(|bias| Channel { bias, noise: 0.001 }),
+                        )
                     },
                 ],
                 colors: Vec::new(),
@@ -768,6 +932,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: false,
             thresholds: REAL_TIME,
             override_reason: None,
+            known: None,
             measured: None,
             settle_frames: Some(8),
             ms_per_frame: Some(0.7),
@@ -801,18 +966,22 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             provisional: false,
             thresholds: REFERENCE,
             override_reason: None,
+            known: None,
             measured: Some(Measured {
                 flip_mean: 0.01,
                 flip: FlipGate {
                     error: 0.02,
                     floor: 0.001,
                     floor_high: 0.0011,
+                    expected: None,
                 },
                 regions: vec![Gate {
                     name: "Film".into(),
                     error: 0.0192,
                     bias: Some(-0.0192),
                     noise: 0.0003,
+                    channels: None,
+                    expected: None,
                 }],
                 colors: Vec::new(),
             }),
@@ -983,6 +1152,20 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                 return Err(format!("S07 card is missing {needle:?}"));
             }
         }
+
+        // A known tile reads known with its figures, and the scene shows under the known filter
+        // though another gate fails it.
+        for needle in [
+            "has known differences",
+            "Known difference: Measured against Karma: Karma loses energy on rough metal.",
+            "+5.10/+5.00/+4.90% (known +5.00/+5.00/+5.00%)",
+            "data-known=\"true\"",
+        ] {
+            if !s07_card.contains(needle) && !html.contains(needle) {
+                return Err(format!("S07's known difference is missing {needle:?}"));
+            }
+        }
+        find("data-filter=\"known\">Known differences <span class=\"n\">1</span>")?;
 
         // 4. HTML escaping prevents raw <script> injection.
         if html.contains("<script>alert(1)</script>") {

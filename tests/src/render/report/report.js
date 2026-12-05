@@ -1,7 +1,7 @@
 (() => {
   const items = [...document.querySelectorAll('.sb-item')];
   const tests = new Map([...document.querySelectorAll('.test')].map((t) => [t.id, t]));
-  const rank = { fail: 0, unassessed: 1, pass: 2 };
+  const rank = { fail: 0, unassessed: 1, known: 2, pass: 3 };
   // A tab the reader picked, which the next test opens where it has it.
   let pickedMode = null;
   let current = null;
@@ -13,7 +13,7 @@
     return e;
   };
   const testItems = () => items.filter((a) => a.dataset.status && !a.classList.contains('hidden'));
-  const statusOf = (e) => ['fail', 'unassessed', 'pass'].find((c) => e.classList.contains(c));
+  const statusOf = (e) => ['fail', 'unassessed', 'known', 'pass'].find((c) => e.classList.contains(c));
   const activeMode = () => current?.querySelector('.mode[data-mode]:not([hidden])');
 
   const showMode = (test, slug) => {
@@ -63,7 +63,9 @@
       document.querySelectorAll('.filter').forEach((b) => b.classList.toggle('active', b === btn));
       const want = btn.dataset.filter;
       items.forEach((a) => {
-        if (a.dataset.status) a.classList.toggle('hidden', want !== 'all' && a.dataset.status !== want);
+        // The known filter also keeps tests that another gate fails.
+        const known = want === 'known' && a.dataset.known === 'true';
+        if (a.dataset.status) a.classList.toggle('hidden', want !== 'all' && a.dataset.status !== want && !known);
       });
       document.querySelectorAll('.sb-group').forEach((g) => {
         let e = g.nextElementSibling;

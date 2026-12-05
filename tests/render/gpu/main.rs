@@ -26,11 +26,13 @@ use serde_json::json;
 use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
 use tests::render::gates::{GateState, Region, Truth, Verdict, judge, measure, noise, unusable};
 use tests::render::image::Image;
+use tests::render::known::{self, Applies};
 use tests::render::playlist::workspace_root;
 use tests::render::reference::{Missing, Reference};
 use tests::render::report::{
-    ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport, StepResponse,
-    StepSample, git_rev, report_dir, write_mode_images, write_orr_only_image, write_report,
+    KnownNote, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
+    StepResponse, StepSample, git_rev, report_dir, write_mode_images, write_orr_only_image,
+    write_report,
 };
 use tests::render::run::{Args, Outcome, Tally};
 use tests::render::scene::{Oracle, Scene};
@@ -551,7 +553,9 @@ fn shot_references(scene: &Scene) -> Result<Vec<Frozen>, Outcome> {
     let reference = load_reference(scene).map_err(|v| match v {
         Verdict::NotAssessed(why) => Outcome::Ignored(why),
         Verdict::Fail(why) => Outcome::Failed(why),
-        Verdict::Pass => unreachable!("a reference that can't load passes nothing"),
+        Verdict::Pass | Verdict::Known(_) => {
+            unreachable!("a reference that can't load passes nothing")
+        }
     })?;
     let refs = reference.state_halves();
     Ok(refs.iter().map(|[a, b]| Frozen::new([a, b])).collect())
@@ -583,7 +587,7 @@ fn judge_shot(
         match r.state() {
             GateState::Fail => fails.push(what),
             GateState::Underpowered => noisy.push(what),
-            GateState::Pass => {}
+            GateState::Pass | GateState::Known => {}
         }
     }
     report.outcome = if !fails.is_empty() {
@@ -793,6 +797,15 @@ fn judge_scene(
         Ok((_, _, OracleAgreement::ClosedForm { .. })) => "Closed form".to_owned(),
         Ok(_) | Err(_) => RENDERED.to_owned(),
     };
+    // A known difference applies to rendered references alone.
+    let differences = match h.oracle {
+        Oracle::Rendered => Some(known::differences()),
+        _ => None,
+    };
+    let known = match &differences {
+        Some(Ok(d)) => known::lookup(d, &scene.path, scene.sidecar.as_deref()),
+        _ => Applies::None,
+    };
     // A run orr renders black or with NaN fails as it is, before anything measures it.
     let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
     let runs = [("reference", ra, &orr_mean), ("reference", rb, &orr_mean)]
@@ -834,6 +847,7 @@ fn judge_scene(
                     provisional: false,
                     thresholds: reference_thresholds,
                     override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
+                    known: None,
                     measured: None,
                     settle_frames: Some(rendered.reference.settle_frames),
                     ms_per_frame: Some(rendered.reference.ms_per_frame),
@@ -851,6 +865,7 @@ fn judge_scene(
                     provisional: false,
                     thresholds: reference_thresholds,
                     override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
+                    known: None,
                     measured: None,
                     settle_frames: Some(rendered.reference.settle_frames),
                     ms_per_frame: Some(rendered.reference.ms_per_frame),
@@ -867,6 +882,7 @@ fn judge_scene(
                     provisional: false,
                     thresholds: real_time_thresholds,
                     override_reason: h.gates.real_time.as_ref().map(|o| o.reason.clone()),
+                    known: None,
                     measured: None,
                     settle_frames: real_time.map(|r| r.settle_frames),
                     ms_per_frame: real_time.map(|r| r.ms_per_frame),
@@ -883,7 +899,7 @@ fn judge_scene(
     let mut image_errors = Vec::new();
     let (oracle_agreement, reference_measured, reference_verdict, reference_images) = match oracle {
         Ok((truth, halves, agreement)) => {
-            let (measured, heatmap) = measure(
+            let (mut measured, heatmap) = measure(
                 [ra, rb],
                 &Truth {
                     image: &truth,
@@ -891,7 +907,31 @@ fn judge_scene(
                 },
                 &regions,
             );
-            let verdict = judge(&measured, &reference_thresholds);
+            let missing = match known {
+                Applies::Current(d) => known::apply(&mut measured, d),
+                Applies::None | Applies::Stale(_) => Vec::new(),
+            };
+            let mut verdict = judge(&measured, &reference_thresholds);
+            let unusable = match &differences {
+                Some(Err(e)) => Some(e.clone()),
+                _ if !missing.is_empty() => Some(format!(
+                    "the known difference names gates the scene doesn't have: {}",
+                    missing.join(", ")
+                )),
+                _ => None,
+            };
+            if let Some(why) = unusable {
+                verdict = match verdict {
+                    Verdict::Fail(fails) => Verdict::Fail(format!("{fails}; {why}")),
+                    Verdict::NotAssessed(noisy) => Verdict::Fail(format!("{why}; {noisy}")),
+                    Verdict::Pass | Verdict::Known(_) => Verdict::Fail(why),
+                };
+            } else if let (Applies::Stale(d), Verdict::Fail(why)) = (&known, &mut verdict) {
+                why.push_str(&format!(
+                    "; its known difference was measured against other reference renders ({})",
+                    d.renderer
+                ));
+            }
             let images = match write_mode_images(
                 report_root,
                 &scene.path,
@@ -1043,6 +1083,14 @@ fn judge_scene(
             provisional: provisional_oracle,
             thresholds: reference_thresholds,
             override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
+            known: match known {
+                Applies::None => None,
+                Applies::Current(d) | Applies::Stale(d) => Some(KnownNote {
+                    reason: d.reason.clone(),
+                    renderer: d.renderer.clone(),
+                    stale: matches!(known, Applies::Stale(_)),
+                }),
+            },
             measured: reference_measured,
             settle_frames: Some(rendered.reference.settle_frames),
             ms_per_frame: Some(rendered.reference.ms_per_frame),
@@ -1059,6 +1107,7 @@ fn judge_scene(
             provisional: false,
             thresholds: real_time_thresholds,
             override_reason: h.gates.real_time.as_ref().map(|o| o.reason.clone()),
+            known: None,
             measured: real_time_measured,
             settle_frames: real_time.map(|r| r.settle_frames),
             ms_per_frame: real_time.map(|r| r.ms_per_frame),
@@ -1123,16 +1172,22 @@ fn rendered_reference(scene: &Scene) -> Result<Renders, Verdict> {
 fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
     let mut failed = Vec::new();
     let mut unassessed = Vec::new();
+    let mut known = Vec::new();
     for (mode, v) in verdicts {
         match v {
             Verdict::Fail(why) => failed.push(format!("{mode}: {why}")),
             Verdict::NotAssessed(why) => unassessed.push((*mode, why)),
+            Verdict::Known(why) => known.push(format!("{mode}: {why}")),
             Verdict::Pass => {}
         }
     }
     if failed.is_empty() {
         if unassessed.is_empty() {
-            return Outcome::Ok;
+            return if known.is_empty() {
+                Outcome::Ok
+            } else {
+                Outcome::Known(listed(known))
+            };
         }
         let unassessed = unassessed.iter().map(|(m, why)| format!("{m}: {why}"));
         return Outcome::Ignored(listed(unassessed));
@@ -1153,7 +1208,7 @@ fn failing(outcome: Outcome, failure: String) -> Outcome {
     match outcome {
         Outcome::Failed(why) => Outcome::Failed(listed([why, failure])),
         Outcome::Ignored(why) => Outcome::Failed(listed([failure, format!("not assessed, {why}")])),
-        Outcome::Ok => Outcome::Failed(failure),
+        Outcome::Ok | Outcome::Known(_) => Outcome::Failed(failure),
     }
 }
 

@@ -15,13 +15,14 @@
       <button type="button" class="filter active" data-filter="all">All <span class="n">{{ total_cards }}</span></button>
       <button type="button" class="filter fail" data-filter="fail">Failed <span class="n">{{ total_failed }}</span></button>
       <button type="button" class="filter unassessed" data-filter="unassessed">Not assessed <span class="n">{{ total_unassessed }}</span></button>
+      <button type="button" class="filter known" data-filter="known">Known differences <span class="n">{{ total_known }}</span></button>
       <button type="button" class="filter pass" data-filter="pass">Passed <span class="n">{{ total_passed }}</span></button>
     </div>
   </div>
   <nav class="sb-list">
     {% if scenes %}<div class="sb-group">Scenes</div>{% endif %}
     {% for s in scenes %}
-    <a class="sb-item {{ s.cls }}" href="#{{ s.anchor }}" data-status="{{ s.cls }}">
+    <a class="sb-item {{ s.cls }}" href="#{{ s.anchor }}" data-status="{{ s.cls }}" data-known="{{ 'true' if s.has_known else 'false' }}">
       <span class="dot"></span><span class="sb-name">{{ s.name }}</span>
       <span class="sb-modes">{% for m in s.modes %}<span class="m {{ m.cls }}" title="{{ m.label }}: {{ m.verdict_label }}">{{ m.short }}</span>{% endfor %}</span>
       {% if s.headline %}<span class="sb-sub" title="{{ s.headline }}">{{ s.headline }}</span>{% endif %}
@@ -53,6 +54,7 @@
       <h1>{{ s.name }}</h1>
       {% if s.provisional_fail %}<span class="badge provisional">check the reference first</span>{% endif %}
       {% if s.ambiguous %}<span class="badge provisional">spec-ambiguous</span>{% endif %}
+      {% if s.has_known and s.cls != "known" %}<span class="badge known">has known differences</span>{% endif %}
     </div>
     {% if s.doc_lead %}
     <p class="doc">{{ s.doc_lead }}</p>
@@ -115,6 +117,7 @@
         {% endif %}
         {% if m.passing %}<p class="passing">{{ m.passing }}</p>{% endif %}
         {% if m.override_reason %}<p class="note">Thresholds overridden: {{ m.override_reason }}</p>{% endif %}
+        {% if m.known %}<p class="note known">Known difference: {{ m.known }}</p>{% endif %}
         {% if m.single_frame %}
         <dl class="facts info">
           {% for i in m.single_frame %}<dt>{{ i.name }}</dt><dd class="{{ i.cls }}">{{ i.value }}{% if i.detail %} <span class="muted">{{ i.detail }}</span>{% endif %}</dd>{% endfor %}

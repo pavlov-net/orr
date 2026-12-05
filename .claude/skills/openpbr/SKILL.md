@@ -41,8 +41,9 @@ and adobe's energy-compensation tables. The file's header lists every deliberate
 the reference. A new difference goes in that list with its reason, and any other difference is a
 bug.
 
-The coat and fuzz fold shares are fitted with forward-mode autodiff (`BsdfFit`) to the reference
-changed to follow the spec (`openpbr_ref::spec`).
+The coat and fuzz fold shares and the metal's multiple-scattering Fresnel factor are fitted with
+forward-mode autodiff (`BsdfFit`) to the reference changed to follow the spec
+(`openpbr_ref::spec`), whose metal takes that factor from Heitz et al.'s random walk.
 A change to the layer code changes what they fit, so refit them with it.
 
 ## Checking a BSDF change

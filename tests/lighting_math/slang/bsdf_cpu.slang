@@ -140,11 +140,11 @@ export __extern_cpp void lighting_bsdf_volume(Inputs* m, float* extinction, floa
 
 // The fitting harness: `prepare` split at `Bsdf.finish`, then eval and pdf with the
 // coefficients `fit` and their forward derivatives along each coefficient.
-static const uint FIT_COEFFICIENTS = 3;
+static const uint FIT_COEFFICIENTS = 9;
 
 BsdfFit load_fit(float* p)
 {
-    BsdfFit f = { p[0], p[1], p[2] };
+    BsdfFit f = { p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] };
     return f;
 }
 
@@ -173,6 +173,12 @@ export __extern_cpp void lighting_bsdf_fit_constants(float* out)
     out[0] = FOLD_COAT;
     out[1] = FOLD_COAT_SLOPE;
     out[2] = FOLD_FUZZ;
+    out[3] = METAL_COS;
+    out[4] = METAL_COS_ROUGH;
+    out[5] = METAL_COS_VIEW;
+    out[6] = METAL_COS_VIEW_ROUGH;
+    out[7] = METAL_ESCAPE;
+    out[8] = METAL_ESCAPE_KNEE;
 }
 
 export __extern_cpp void lighting_bsdf_fit_prepare(Inputs* m, float* view, Bsdf* out, BsdfLayers* layers)
@@ -191,7 +197,7 @@ export __extern_cpp void lighting_bsdf_fit_eval(Bsdf* layered, BsdfLayers* layer
     *pdf = r.w;
     for (uint k = 0; k < FIT_COEFFICIENTS; k++)
     {
-        float unit[FIT_COEFFICIENTS] = { 0.0, 0.0, 0.0 };
+        float unit[FIT_COEFFICIENTS] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
         unit[k] = 1.0;
         DifferentialPair<float4> d = fwd_diff(fitted)(*layered, *layers, diffPair(f, load_fit(&unit[0])), w);
         store3(d_eval + 3 * k, d.d.xyz);
@@ -199,7 +205,7 @@ export __extern_cpp void lighting_bsdf_fit_eval(Bsdf* layered, BsdfLayers* layer
     }
 }
 
-// Collapsed `prepare` with the coefficients `fit` in place of the `FOLD_*` constants.
+// Collapsed `prepare` with the coefficients `fit` in place of the fitted constants.
 export __extern_cpp void lighting_bsdf_prepare_fit(Inputs* m, float* view, float* fit, Bsdf* out)
 {
     BsdfLayers layers;
