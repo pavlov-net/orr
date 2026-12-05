@@ -115,7 +115,8 @@ fn playlists_load() -> Outcome {
     }
 }
 
-/// Every scene the coverage table names is in the complete playlist.
+/// Every scene the coverage table names, and every scene waiting to render, is in the complete
+/// playlist.
 fn coverage_names_real_scenes() -> Outcome {
     let scenes = match scenes(true, Files::Headers) {
         Ok(Some((s, _))) => s,
@@ -134,6 +135,12 @@ fn coverage_names_real_scenes() -> Outcome {
                 .filter(|path| !scenes.iter().any(|s| s.path == **path))
                 .map(move |path| format!("{field}: {path}"))
         })
+        .chain(
+            coverage::WAITING
+                .iter()
+                .filter(|(path, _)| !scenes.iter().any(|s| s.path == *path))
+                .map(|(path, _)| format!("waiting: {path}")),
+        )
         .collect();
     if missing.is_empty() {
         Outcome::Ok

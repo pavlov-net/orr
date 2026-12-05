@@ -1733,9 +1733,12 @@ impl CoverageVm {
                         Cover::Every => {
                             let chips: Vec<SceneChipVm> =
                                 scenes.iter().map(|s| chip_of(s)).collect();
-                            let cls = match scenes.iter().map(|s| outcome_rank(&s.outcome)).min() {
+                            // A scene that didn't run, such as one waiting on a feature,
+                            // assesses nothing.
+                            let ranks = scenes.iter().map(|s| outcome_rank(&s.outcome));
+                            let cls = match ranks.filter(|&r| r != 1).min() {
                                 Some(0) => "fail",
-                                Some(1) | None => "unassessed",
+                                None => "unassessed",
                                 Some(_) => "pass",
                             };
                             let note = chips.is_empty().then(|| "no scenes in run".into());
