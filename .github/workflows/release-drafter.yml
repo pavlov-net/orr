@@ -7,9 +7,8 @@ on:
     branches:
       - main
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
+cache-mode: none
 
 # One run at a time, so a queued run sees the previous run's version-bump commit.
 concurrency:
@@ -21,6 +20,9 @@ jobs:
     name: Release Drafter
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-drafter
+    permissions:
+      contents: write
+      pull-requests: read
     steps:
       - uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7
         id: drafter
@@ -41,7 +43,7 @@ jobs:
           # There is no prebuilt cargo-edit; it is built from source with stable.
           RUSTUP_TOOLCHAIN: stable
         with:
-          tool: cargo-edit
+          tool: cargo-edit@0.13.14
 
       - name: Bump version
         env:

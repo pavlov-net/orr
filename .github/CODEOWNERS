@@ -1,0 +1,17 @@
+# Owners review the CI and release workflows, the scripts that fetch tools, the dependency
+# manifests, the licenses and the instructions agents follow here.
+
+/.github/                @stuartparmenter
+/tools/                  @stuartparmenter
+/renovate.json           @stuartparmenter
+/rust-toolchain.toml     @stuartparmenter
+/.cargo/                 @stuartparmenter
+Cargo.toml               @stuartparmenter
+/Cargo.lock              @stuartparmenter
+/LICENSE-*               @stuartparmenter
+/THIRD_PARTY_LICENSES.md @stuartparmenter
+/SECURITY.md             @stuartparmenter
+/.claude/                @stuartparmenter
+AGENTS.md                @stuartparmenter
+CLAUDE.md                @stuartparmenter
+REVIEW.md                @stuartparmenter
