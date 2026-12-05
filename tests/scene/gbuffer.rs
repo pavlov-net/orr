@@ -4900,6 +4900,92 @@ fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
     assert_clean();
 }
 
+/// Copies settled in their cell's partition, their group moved to another cell with their
+/// transforms rewritten to stay put, trace where the raster draws them on a budget that defers
+/// optional PTLAS work; and the partition they left traces none of them once another cell's
+/// copies take it.
+#[test]
+fn copies_moved_to_another_cell_leave_nothing_in_the_partition_they_left() {
+    let _serial = serial();
+    let mut w = World::with(&RendererDesc {
+        raster_error_pixels: 1e-3,
+        rt_error_pixels: 1e-3,
+        budgets: Budgets {
+            ptlas_rebuilt: 1,
+            ..Budgets::default()
+        },
+        ..RendererDesc::default()
+    });
+    let items = showcase();
+    let (from, to) = (DVec3::new(0.375, 0.0, 0.0), DVec3::new(300.375, 0.0, 0.0));
+    let placed = place_at(&mut w, &items, from, 100.0);
+    let (eye, target) = (DVec3::new(0.3, 2.6, 5.5), DVec3::new(0.0, 0.6, 0.0));
+    let agree = |g: &Frame, what: &str| {
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let (matched, _) = parity(g, &r, 1e-4);
+        assert!(
+            matched as f64 >= 0.999 * r.traced.len() as f64,
+            "{what}: {matched} of {} pixels trace what the raster drew",
+            r.traced.len()
+        );
+    };
+    // Still past MOVER_FRAMES, so the copies sit in cell 0's partition.
+    let mut frame = 1;
+    while frame <= 40 {
+        let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
+        if frame == 40 {
+            agree(&g, "settled");
+        }
+        frame += 1;
+    }
+    let back = (from - to).as_vec3();
+    for k in 0..4 {
+        let g = shoot_with(&mut w, &placed, &Shot::at(eye, target, frame), |s| {
+            if k == 0 {
+                s.move_transform_group(placed.group, to).unwrap();
+                let n = items.len() as u32;
+                let ts = s.transforms_without_motion(placed.group, 0, n).unwrap();
+                for (t, c) in ts.iter_mut().zip(&items) {
+                    *t = Affine3::from_mat3_translation(c.linear, c.at + back).into();
+                }
+            }
+        });
+        agree(&g, &format!("{k} frames after the move"));
+        frame += 1;
+    }
+    // A ball in cell 2 takes a free partition, perhaps the one cell 0's copies left; a copy left
+    // behind there would trace beside it, offset by two cells.
+    let ball = w.model("ball");
+    let far = DVec3::new(512.0, 0.0, 0.0);
+    let solo = [Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::new(0.0, 0.6, 0.0),
+    }];
+    for k in 0..6 {
+        let g = shoot_with(
+            &mut w,
+            &placed,
+            &Shot::at(eye + far, target + far, frame),
+            |s| {
+                if k == 0 {
+                    place_copies(s, &solo, &[ball], far + from, 100.0, None, None);
+                }
+            },
+        );
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let ghosts = (0..r.traced.len())
+            .filter(|&i| g.ids[i] == 0 && r.traced[i].instance != 0)
+            .count();
+        assert_eq!(
+            ghosts, 0,
+            "{k} frames after the ball: pixels tracing a copy the raster did not draw"
+        );
+        frame += 1;
+    }
+    assert_clean();
+}
+
 #[test]
 fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
     let _serial = serial();
