@@ -49,12 +49,13 @@ use orr::orr_pack::model::ModelInfo;
 use orr::orr_pack::{Archive, AssetId, Target};
 use orr::{
     AffineRows, BoundTexture, ClusterTopology, CopyVariant, DirectionalLight, DiscProfile, Display,
-    DisplayRequest, FrameDesc, FrameStats, FrameTime, GroupWriter, InstanceFlags, InstancesDesc,
-    Lens, Light, LightId, LightingStats, LitView, LoadState, MaterialGpu, MediaSettings, ModelId,
-    MountId, Opacity, OpaquePass, PackSource, PipelineId, Pose, ProducerDesc, ProducerId,
-    ProducerUpdate, Projection, Renderer, RendererDesc, SceneCompute, SceneDesc, SceneId,
-    SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, TransformGroupId,
-    TransparencyPass, ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+    DisplayRequest, FrameDesc, FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstancesDesc, Lens, Light, LightId, LightingStats, LitView, LoadState, MaterialGpu,
+    MediaSettings, ModelId, MountId, Opacity, OpaquePass, PackSource, PipelineId, Pose,
+    ProducerDesc, ProducerId, ProducerUpdate, Projection, Renderer, RendererDesc, SceneCompute,
+    SceneDesc, SceneId, SceneLightingSettings, ScreenshotRequest, TextureFilter,
+    TransformGroupDesc, TransformGroupId, TransparencyPass, ViewHistoryId, ViewHooks, ViewLighting,
+    ViewOutput, ViewTarget,
 };
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, MAX_SKY_LIGHTS};
@@ -1236,6 +1237,7 @@ impl DenseVegetation {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .expect("transform group");
@@ -1252,6 +1254,7 @@ impl DenseVegetation {
                     w.create_transform_group(&TransformGroupDesc {
                         count: (blocks * t.parts).max(1),
                         writer: GroupWriter::Gpu,
+                        kind: GroupKind::Poses,
                         anchor: DVec3::ZERO,
                     })
                     .expect("pose group")
@@ -1280,6 +1283,7 @@ impl DenseVegetation {
                     .create_transform_group(&TransformGroupDesc {
                         count: n,
                         writer: GroupWriter::Cpu,
+                        kind: GroupKind::Placements,
                         anchor: anchor(s.cell).as_dvec3(),
                     })
                     .expect("transform group");

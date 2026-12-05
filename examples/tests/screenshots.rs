@@ -42,7 +42,7 @@ use orr::orr_gpu::{QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
 use orr::{
-    AccumulatedImage, Accumulator, Exposure, FrameDesc, Glare, GroupWriter, HookPass,
+    AccumulatedImage, Accumulator, Exposure, FrameDesc, Glare, GroupKind, GroupWriter, HookPass,
     InstanceFlags, InstancesDesc, Lens, LensDistortion, LightingDebugView, LitView, OutputDebug,
     PackSource, Projection, Reconstruction, ReconstructionMode, ReferenceSettings, Renderer,
     RendererDesc, SceneDesc, SceneId, Screenshot, ScreenshotRequest, TextureFilter,
@@ -482,6 +482,7 @@ impl StillShowcase {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .expect("transform group");
@@ -925,6 +926,7 @@ impl Lamp {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .expect("transform group");

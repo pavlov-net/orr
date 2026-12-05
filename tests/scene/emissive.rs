@@ -15,10 +15,11 @@ use orr_pack::{Archive, AssetId, Class, Span, Target};
 use orr_scene::testing::{assert_clean, device, mount_pending, read_buffer, wait};
 use orr_scene::{
     Budgets, ClusterRef, ClusterTopology, CopyVariant, EditDesc, EmissiveGpu, FrameDesc, FrameTime,
-    GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef, InstanceRange, InstancesDesc,
-    LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId, PackSource, PoolSize,
-    ProducerDesc, ProducerId, ProducerUpdate, RendererDesc, RtCutGpu, SceneCompute, SceneDesc,
-    SceneId, SceneRoot, Scenes, SlotStateGpu, TransformGroupDesc, TransformGroupId, material_flags,
+    GroupKind, GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef, InstanceRange,
+    InstancesDesc, LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId,
+    PackSource, PoolSize, ProducerDesc, ProducerId, ProducerUpdate, RendererDesc, RtCutGpu,
+    SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TransformGroupDesc,
+    TransformGroupId, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::scene::shaders::emit;
@@ -204,6 +205,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
         .create_transform_group(&TransformGroupDesc {
             count: 8,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::new(5000.0, 0.0, 0.0),
         })
         .unwrap();
@@ -391,6 +393,7 @@ fn material_sets_hold_every_entry_a_write_or_a_copy_names() {
         .create_transform_group(&TransformGroupDesc {
             count: 3,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -487,6 +490,7 @@ fn an_edit_of_a_dag_mesh_takes_the_sets_of_level_0() {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -561,6 +565,7 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -715,6 +720,7 @@ fn producer_power_follows_emitted_clusters_every_frame() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 2,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::new(-3000.0, 10.0, 7000.0),
                 })
                 .unwrap();
@@ -913,6 +919,7 @@ fn place(
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -1478,6 +1485,7 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();

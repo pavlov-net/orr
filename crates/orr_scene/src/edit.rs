@@ -27,7 +27,7 @@ use crate::memory::{Block, UploadWindow};
 use crate::mount::{StagedCopy, page_infos, submit_copies};
 use crate::producer::scratch_align;
 use crate::scene::ModelId;
-use crate::shaders::accel::{AccelRoot, ClasJob};
+use crate::shaders::accel::AccelRoot;
 use crate::shaders::edit::{EditJob, EditRoot};
 use crate::stream::StreamedPage;
 use crate::{ClusterRef, EditGpu, EditGroupGpu, Error, PartGpu, Result, SkinMeshGpu};
@@ -619,8 +619,7 @@ impl EditRecorder<'_> {
         for t in &todo {
             let (b, r) = (t.build, &t.regions);
             let n = b.jobs.len() as u32;
-            let (jobs, out) = self.window.slice::<EditJob>(d, n)?;
-            out.copy_from_slice(&b.jobs);
+            let jobs = self.window.put_slice(d, &b.jobs)?;
             let (addresses, _) = self.window.slice::<u64>(d, n)?;
             let root = self.window.put_root(
                 d,
@@ -637,8 +636,8 @@ impl EditRecorder<'_> {
             if t.edited {
                 list.dispatch(&self.kernels.edit_bounds, root, [n.div_ceil(64), 1, 1]);
             }
-            let (clas_jobs, out) = self.window.slice::<ClasJob>(d, n)?;
-            out.copy_from_slice(&b.batch.jobs);
+            assert_eq!(b.batch.jobs.len(), b.jobs.len(), "a CLAS job per edit job");
+            let clas_jobs = self.window.put_slice(d, &b.batch.jobs)?;
             let clas = self.window.put_root(
                 d,
                 &AccelRoot {

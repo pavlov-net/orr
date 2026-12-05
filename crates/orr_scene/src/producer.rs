@@ -394,6 +394,8 @@ pub(crate) struct Producer {
     pub(crate) runs: (u32, u32),
     /// The consumer's name for it.
     pub(crate) id: Option<ProducerId>,
+    /// The groups of its transform and of a subdivision copy's palette; 0 for none.
+    pub(crate) groups: [u32; 2],
     accel: Option<Accel>,
     /// Held while the entry is set.
     _memory: Allocation<u8>,
@@ -1026,6 +1028,10 @@ pub(crate) fn build(
             emissive: 0,
             runs: (0, desc.materials.len() as u32),
             id: None,
+            groups: [
+                desc.transform.0.0,
+                subd.and_then(|s| s.palette).map_or(0, |p| p.0),
+            ],
             accel,
             _memory: memory,
         },

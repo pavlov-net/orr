@@ -124,7 +124,7 @@ pub use producer_blocks::{BLOCK_CLUSTERS, ClusterBlocks};
 pub use ptlas::RtStats;
 pub use residency::{ClassStats, RequestSource, ResidencyClass, ResidencyStats};
 pub use scene::{
-    AffineRows, CopyVariant, DebugLod, EnvironmentData, GroupWriter, InstanceFlags,
+    AffineRows, CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter, InstanceFlags,
     InstancePageRef, InstanceRange, InstancesDesc, MediumData, ModelId, Pose, SceneDesc, SceneId,
     SceneWriter, SkinnedPageRef, TransformGroupDesc, TransformGroupId,
 };

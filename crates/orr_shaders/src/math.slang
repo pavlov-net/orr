@@ -28,6 +28,19 @@ public float3 two_sum(float3 a, float3 b, out float3 e)
     return s;
 }
 
+// Translation `t`, relative to an anchor at `anchor_offset` in a cell `cells` cells (each
+// 2^`cell_log2` m on an edge) from the cell holding `offset`, made relative to `offset`. The
+// terms cancel where `t` lies near `offset` however far the anchor is: summed exactly and rounded
+// once, the result rounds at its own magnitude.
+public float3 rebased(float3 t, int3 cells, uint cell_log2, float3 anchor_offset, float3 offset)
+{
+    float3 e0, e1, e2;
+    float3 s = two_sum(float3(cells << cell_log2), t, e0);
+    s = two_sum(s, anchor_offset, e1);
+    s = two_sum(s, -offset, e2);
+    return s + ((e0 + e1) + e2);
+}
+
 // Standard normal CDF approximation from Abramowitz and Stegun 26.2.17.
 public float standard_normal_cdf(float x)
 {

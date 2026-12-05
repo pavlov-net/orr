@@ -19,11 +19,11 @@ use orr::orr_output::{
 };
 use orr::{
     ArenaReport, AutoExposure, DirectionalLight, DiscProfile, Exposure, FrameDesc, FrameTime,
-    Glare, GlareMethod, GroupWriter, HookPass, InstanceFlags, InstancePageRef, InstancesDesc, Lens,
-    Light, LightId, LitView, LoadState, MountId, OutputDebug, PackSource, PageId, PipelineId,
-    PostQuality, Projection, ReferenceSettings, ReloadReport, Renderer, RendererDesc, SceneDesc,
-    SceneId, TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks,
-    ViewLighting, ViewOutput, ViewTarget,
+    Glare, GlareMethod, GroupKind, GroupWriter, HookPass, InstanceFlags, InstancePageRef,
+    InstancesDesc, Lens, Light, LightId, LitView, LoadState, MountId, OutputDebug, PackSource,
+    PageId, PipelineId, PostQuality, Projection, ReferenceSettings, ReloadReport, Renderer,
+    RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, TransparencyPass,
+    ViewDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, Manifest, MeshInput, MeshSettings, Placement,
@@ -427,6 +427,7 @@ fn place_floor_and_box(f: &orr::Frame<'_>, scene: SceneId, models: [orr::ModelId
         .create_transform_group(&TransformGroupDesc {
             count: 2,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();
@@ -876,6 +877,7 @@ fn a_material_set_over_glass_marks_its_scene_for_thin_dielectrics() {
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
                     writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
                     anchor: DVec3::ZERO,
                 })
                 .unwrap();
@@ -1246,6 +1248,7 @@ fn place_lamp(f: &orr::Frame<'_>, scene: SceneId, lamp: orr::ModelId) {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();

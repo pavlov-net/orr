@@ -25,7 +25,7 @@ use orr_gpu::{
 use orr_lighting::Light;
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec3};
 use orr_scene::{
-    GroupWriter, HitGroups, InstanceFlags, InstanceRange, InstancesDesc, MediumProxy,
+    GroupKind, GroupWriter, HitGroups, InstanceFlags, InstanceRange, InstancesDesc, MediumProxy,
     MediumProxyId, ModelId, Opacity, ProxyDensity, SceneWriter, TransformGroupDesc,
 };
 
@@ -515,6 +515,7 @@ fn add_with_sets(
         .create_transform_group(&TransformGroupDesc {
             count: at.len() as u32,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .unwrap();

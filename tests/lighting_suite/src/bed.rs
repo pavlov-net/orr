@@ -31,11 +31,11 @@ use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
 use orr_scene::{
-    AffineRows, ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime, GroupWriter,
-    HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu,
-    MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc,
-    ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc,
-    SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu,
+    AffineRows, ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime, GroupKind,
+    GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens, LoadState,
+    MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource,
+    ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute,
+    SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu,
     TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
     ViewHistoryId, VolumeRef, material_flags,
 };
@@ -2526,6 +2526,7 @@ impl Bed {
             .create_transform_group(&TransformGroupDesc {
                 count: spec.copies.len() as u32,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2550,6 +2551,7 @@ impl Bed {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();
@@ -2645,11 +2647,12 @@ impl Bed {
             .unwrap();
         {
             let mut w = f.scene(self.scene).unwrap();
-            let group = |w: &mut SceneWriter<'_>, transforms: &[Affine3]| {
+            let group = |w: &mut SceneWriter<'_>, transforms: &[Affine3], kind| {
                 let g = w
                     .create_transform_group(&TransformGroupDesc {
                         count: transforms.len() as u32,
                         writer: GroupWriter::Cpu,
+                        kind,
                         anchor: DVec3::ZERO,
                     })
                     .unwrap();
@@ -2659,8 +2662,8 @@ impl Bed {
                 }
                 g
             };
-            let transforms = group(&mut w, &[place]);
-            let palette = group(&mut w, palette);
+            let transforms = group(&mut w, &[place], GroupKind::Placements);
+            let palette = group(&mut w, palette, GroupKind::Poses);
             w.add_skinned(&SkinnedDesc {
                 model,
                 copies: 1,
@@ -2850,6 +2853,7 @@ impl Bed {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
             })
             .unwrap();

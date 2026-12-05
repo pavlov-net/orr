@@ -13,7 +13,7 @@ use orr_gpu::{
     ROOT_ALIGN, TimelinePoint,
 };
 
-use crate::Result;
+use crate::{Error, Result};
 
 pub use orr_io::RangeAllocator;
 
@@ -900,8 +900,17 @@ impl UploadWindow {
 
     /// `value` in the window.
     pub(crate) fn put<T: Pod>(&self, device: &Device, value: &T) -> Result<GpuPtr<T>> {
-        let (gpu, slot) = self.slice::<T>(device, 1)?;
-        slot[0] = *value;
+        self.put_slice(device, std::slice::from_ref(value))
+    }
+
+    /// `values` in the window, one after another.
+    pub(crate) fn put_slice<T: Pod>(&self, device: &Device, values: &[T]) -> Result<GpuPtr<T>> {
+        let count = u32::try_from(values.len()).map_err(|_| Error::Capacity {
+            what: "values in one upload",
+            capacity: u32::MAX,
+        })?;
+        let (gpu, slot) = self.slice::<T>(device, count)?;
+        slot.copy_from_slice(values);
         Ok(gpu)
     }
 

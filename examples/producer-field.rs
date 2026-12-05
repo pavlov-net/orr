@@ -15,8 +15,8 @@ use orr::orr_gpu::{Format, Hazards, MemoryKind, QueueKind, SpecData, Stages, Tim
 use orr::orr_output::Image;
 use orr::orr_pack::material::{Material, slot};
 use orr::{
-    BoundTexture, ClusterTopology, Display, DisplayRequest, FrameDesc, FrameTime, GroupWriter,
-    Lens, MaterialGpu, ProducerId, Projection, Renderer, RendererDesc, SceneDesc,
+    BoundTexture, ClusterTopology, Display, DisplayRequest, FrameDesc, FrameTime, GroupKind,
+    GroupWriter, Lens, MaterialGpu, ProducerId, Projection, Renderer, RendererDesc, SceneDesc,
     SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
 };
 use orr_examples::field::{Grass, Heights, Slab, Terrain, blade_triangles, patch_triangles};
@@ -186,6 +186,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .create_transform_group(&TransformGroupDesc {
             count: 1,
             writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         })
         .expect("transform group");

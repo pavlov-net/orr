@@ -29,8 +29,8 @@ use orr_lighting::{
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_scene::{
-    Dome, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId, Opacity,
-    Projection, ProxyDensity, RendererDesc, SceneFeatures, TransformGroupDesc,
+    Dome, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId,
+    Opacity, Projection, ProxyDensity, RendererDesc, SceneFeatures, TransformGroupDesc,
 };
 
 fn paths(settings: ViewLighting) -> Paths {
@@ -913,6 +913,7 @@ fn grazing_rays_cast_no_self_shadow_speckle_across_scales() {
             .create_transform_group(&TransformGroupDesc {
                 count: 1,
                 writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
                 anchor,
             })
             .unwrap();

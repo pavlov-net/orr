@@ -219,13 +219,18 @@ uint mix(uint h, uint v)
     return h ^ (h >> 15);
 }
 
-// A hash of what a write puts in the PTLAS besides the BLAS: transform, model and shown sections,
-// which set its mask.
+// A hash of what a write puts in the PTLAS besides the BLAS: transform and the anchor it is
+// relative to, model and shown sections, which set its mask.
 uint2 instance_key(GroupGpu* g, InstanceGpu inst)
 {
     float3x4 m = group_transform(g, inst.group_index);
     uint a = 0x811c9dc5u;
     uint b = 0x01000193u;
+    for (uint k = 0; k < 3; k++)
+    {
+        a = mix(a, asuint(g.anchor_cell[k]));
+        b = mix(b, asuint(g.anchor_offset[k]) + 0x632be5abu);
+    }
     for (uint r = 0; r < 3; r++)
     {
         for (uint c = 0; c < 4; c++)
@@ -314,8 +319,10 @@ void charge_write(uint p, bool mandatory)
     mandatory = mandatory || (root.flags & PTLAS_REBUILD) != 0;
     uint prev;
     InterlockedOr(t.partition_state[p], PS_TOUCHED | (mandatory ? PS_MANDATORY : 0), prev);
-    if ((prev & PS_TOUCHED) != 0)
+    if ((prev & PS_MANDATORY) != 0 || ((prev & PS_TOUCHED) != 0 && !mandatory))
         return;
+    // One charged as optional before keeps that charge in its bucket too: counting it twice
+    // only defers optional work.
     uint cost = partition_cost(p);
     if (mandatory)
         InterlockedAdd(t.counters[COUNTER_MANDATORY], cost);
@@ -528,12 +535,16 @@ void want(uint3 id: SV_DispatchThreadID)
     bool release = held != 0 && (!posed || held != mesh.animated_parts);
     bool take = posed && (held == 0 || release);
 
+    // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
+    // leaves one that may be handed to another cell once this frame has completed.
+    bool recelled = written && st.rt_partition < global_partition() && st.rt_partition != root.slot_partition[slot];
+
     if (!active || !in_range)
     {
         // A removed slot's instances go now: its slot may be handed out again. So does one
         // holding another chain step than the copy's, whose hits resolve through the copy's,
-        // and one whose contribution names another row's hit records.
-        bool mandatory = inst.flags == 0 || held_built || stepped || rerun || st.far_part != 0 || interior;
+        // one whose contribution names another row's hit records, and one recelled.
+        bool mandatory = inst.flags == 0 || held_built || stepped || rerun || st.far_part != 0 || interior || recelled;
         if (written)
             op.op = OP_WRITE | OP_NULL;
         if (release)
@@ -573,11 +584,12 @@ void want(uint3 id: SV_DispatchThreadID)
     bool update = false;
     if (!placed || (target == global_partition() && rebased))
     {
-        bool mandatory = (in_global && target == global_partition() && rebased) || held_built || restep || interior;
+        bool mandatory = (in_global && target == global_partition() && rebased) || held_built || restep || interior || recelled;
         op.op = OP_WRITE | (mandatory ? OP_MANDATORY : 0);
         charge_write(target, mandatory);
+        // The write takes the instance out of the partition it leaves.
         if (written && st.rt_partition != target)
-            charge_write(st.rt_partition, false);
+            charge_write(st.rt_partition, mandatory);
     }
     else if (st.rt_blas != op.blas || built)
     {
@@ -1019,13 +1031,18 @@ static const uint PRODUCER_RT_NULL = 8;
 // Its instance may show dielectric-class geometry (MASK_INTERIOR).
 static const uint PRODUCER_RT_INTERIOR = 16;
 
-// What a producer instance is written with besides its BLAS address: transform, class and the
-// first run of its hit records.
+// What a producer instance is written with besides its BLAS address: transform and the anchor
+// it is relative to, class and the first run of its hit records.
 uint2 producer_key(GroupGpu* g, ProducerGpu p, uint run)
 {
     float3x4 m = group_transform(g, p.group_index);
     uint a = 0x811c9dc5u;
     uint b = 0x01000193u;
+    for (uint k = 0; k < 3; k++)
+    {
+        a = mix(a, asuint(g.anchor_cell[k]));
+        b = mix(b, asuint(g.anchor_offset[k]) + 0x632be5abu);
+    }
     for (uint r = 0; r < 3; r++)
     {
         for (uint c = 0; c < 4; c++)
