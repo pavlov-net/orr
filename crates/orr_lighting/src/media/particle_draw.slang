@@ -16,9 +16,6 @@ public struct ParticleRoot
     public ViewConstants* view;
     public RasterGpu* raster;
     public ParticleLighting* lighting;
-    public float anisotropy;
-    public uint _pad0;
-    public uint64_t _pad1;
 }
 
 ORR_ROOT(ParticleRoot);
@@ -80,5 +77,5 @@ float4 particle_pixel(Vertex v, int primitive: SV_PrimitiveID) : SV_Target0
 #endif
 {
     ORR_OMM(particle_pixel);
-    return particle_fragment<Surface, Medium>(root.lighting, root.raster, v.visible, uint(primitive), v.position.xy, root.anisotropy);
+    return particle_fragment<Surface, Medium>(root.lighting, root.raster, v.visible, uint(primitive), v.position.xy);
 }

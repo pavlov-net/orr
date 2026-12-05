@@ -1,11 +1,12 @@
 // Adds the view's visible smoke clusters to the froxels, and notes whether any reaches past them
 // for media apply: one workgroup per cluster. Each triangle adds to the froxel of each column cell
 // it covers, at the distance of the part it covers, an optical depth that keeps the mean
-// transmittance of the cell: -ln(1 - coverage x opacity), with opacity, base color and emission
-// read at the triangle's uv centroid. A cluster of two triangles on a shared edge counts as one
+// transmittance of the cell: -ln(1 - coverage x opacity), with its look (`smoke_look`) read at
+// the triangle's uv and vertex color centroid. A cluster of two triangles on a shared edge counts as one
 // quad, since two disjoint parts of a cell let through 1 - (c1 + c2) x opacity, not
 // (1 - c1 x opacity) x (1 - c2 x opacity).
 #include "orr_root.h"
+import orr_color.luminance;
 import orr_lighting.media;
 import orr_lighting.froxels;
 import orr_scene.particles;
@@ -22,7 +23,7 @@ static const uint POLYGON_CORNERS = 9;
 // The most opacity a cell takes from one triangle, so its optical depth stays finite.
 static const float SMOKE_MAX_OPACITY = 0.999;
 
-void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float depth)
+void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float anisotropy, float depth)
 {
     uint first = smoke_index(r, f);
     float3 scatter = tint * depth * SMOKE_DEPTH_SCALE;
@@ -33,6 +34,7 @@ void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float depth)
         InterlockedAdd(r.smoke[first + 1 + c], uint(scatter[c] + 0.5));
         InterlockedAdd(r.smoke[first + 4 + c], uint(light[c] + 0.5));
     }
+    InterlockedAdd(r.smoke[first + 7], uint(luminance_rec2020(scatter) * 0.5 * (1.0 + anisotropy) + 0.5));
 }
 
 // Adds to the froxels the planar polygon with view-space corners `q`, `count` of them in order
@@ -40,7 +42,7 @@ void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float depth)
 // as a polygon struct with clip, area and center methods, this kernel came out of Metal's
 // compiler with every corner past the first wrong, so a polygon covered at most one cell. The
 // same struct in a small kernel compiles right.
-void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 albedo, float3 emission)
+void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 albedo, float3 emission, float anisotropy)
 {
     // The polygon in column coordinates, clipped to the near plane; `lo` bounds its distances
     // from the eye from below, `hi` from above.
@@ -131,7 +133,7 @@ void splat_polygon(FroxelRoot r, float3 q[4], uint count, float opacity, float3 
                 continue;
             uint slice = min(uint(froxel_slice(t, r.slices, near_range)), r.slices - 1);
             float depth = -log(1.0 - min(saturate(coverage) * opacity, SMOKE_MAX_OPACITY));
-            add_smoke(r, uint3(x, y, slice), albedo, emission, depth);
+            add_smoke(r, uint3(x, y, slice), albedo, emission, anisotropy, depth);
         }
     }
 }
@@ -157,22 +159,24 @@ bool quad_outline(ProducerClusterGpu k, out uint4 outline)
 }
 
 // Splats the polygon over the cluster-local corners `corners`, `count` of them, with the look at
-// their uv centroid.
+// their uv and vertex color centroid.
 void splat_corners(ParticleDraw d, uint4 corners, uint count)
 {
     float3 q[4];
     float2 uv = float2(0.0);
+    float4 color = float4(0.0);
     for (uint i = 0; i < count; i++)
     {
         uint vertex = d.cluster.first_vertex + corners[i];
         q[i] = view_from_relative(root.view, place(d.placement, d.batch.positions[vertex]));
         uv += producer_uv(d.batch.attrs[vertex]);
+        color += producer_vertex_color(d.batch, vertex);
     }
     float3 albedo, emission;
-    float opacity;
-    smoke_look(particle_input(root.scene, d.vc.material, uv / float(count)), albedo, emission, opacity);
+    float opacity, anisotropy;
+    smoke_look(particle_input(root.scene, d.vc.material, uv / float(count), color / float(count)), albedo, emission, opacity, anisotropy);
     if (opacity > 0.0)
-        splat_polygon(root, q, count, opacity, albedo, emission);
+        splat_polygon(root, q, count, opacity, albedo, emission, anisotropy);
 }
 
 [shader("compute")]
