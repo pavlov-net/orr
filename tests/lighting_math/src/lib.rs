@@ -37,8 +37,8 @@ pub struct LobeAlbedo {
 }
 
 /// The OpenPBR harness's gates on `candidate` against adobe's reference changed to follow the spec
-/// ([`Spec`]). The spec's layering of a thin film over a diffuse base weights the base by the view
-/// alone, so materials with it are not held to reciprocity.
+/// ([`Spec`]). The spec's layering weights a diffuse base under a specular layer or a thin film by
+/// the view alone, so materials with one are not held to reciprocity.
 pub fn evaluate_against_spec<C: Bsdf>(
     name: &str,
     candidate: impl Fn() -> C + Sync,
@@ -47,11 +47,11 @@ pub fn evaluate_against_spec<C: Bsdf>(
     let mut results = evaluate(name, candidate, Spec::new, false, counts);
     for m in &mut results.materials {
         let i = &m.material.inputs;
-        if i.thin_film_weight > 0.0
-            && i.base_metalness < 1.0
-            && i.base_weight > 0.0
-            && i.base_color != [0.0; 3]
-        {
+        let diffuse = i.base_metalness < 1.0
+            && i.transmission_weight < 1.0
+            && (i.base_weight > 0.0 && i.base_color != [0.0; 3]
+                || i.geometry_thin_walled != 0 && i.subsurface_weight > 0.0);
+        if diffuse && (i.specular_weight > 0.0 || i.thin_film_weight > 0.0) {
             m.material.reciprocal = false;
         }
     }

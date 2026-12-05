@@ -21,6 +21,7 @@ use std::thread;
 pub mod film;
 pub mod fit;
 pub mod harness;
+pub mod layering;
 pub mod materials;
 pub mod microsurface;
 pub mod report;
@@ -329,6 +330,15 @@ impl Reference {
         }
     }
 
+    /// What scales the prepared diffuse lobes toward `wi` to the spec's non-reciprocal albedo
+    /// scaling ([`layering`]).
+    pub fn diffuse_view_side_scale(&self, wi: V3) -> f32 {
+        // SAFETY: `prepared` holds a prepared BSDF; `wi` is 3 floats.
+        unsafe {
+            ffi::ref_openpbr_diffuse_view_side_scale(self.prepared.as_ptr().cast(), wi.as_ptr())
+        }
+    }
+
     /// [`Bsdf::prepare`] with channel c at wavelength `nm[c]` instead of adobe's
     /// `OpenPBR_BaseRgbWavelengths_nm`: what a thin film reflects there.
     pub fn prepare_at(&mut self, inputs: &Inputs, view: V3, nm: V3) {
@@ -433,5 +443,6 @@ mod ffi {
 
     unsafe extern "C" {
         pub(crate) fn ref_openpbr_scale_metal_multiple_scattering(p: *mut c_void, k: *const f32);
+        pub(crate) fn ref_openpbr_diffuse_view_side_scale(p: *const c_void, wi: *const f32) -> f32;
     }
 }
