@@ -17,7 +17,10 @@ use orr::{
     ViewLighting, ViewOutput, ViewTarget,
 };
 use orr_color::luminance;
-use orr_cook::{ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, UsdSettings};
+use orr_cook::{
+    ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, StaticDisplacement,
+    UsdSettings,
+};
 use sha2::{Digest, Sha256};
 use tests::render::gates::mean_over;
 use tests::render::image::Image;
@@ -605,7 +608,6 @@ impl Stage {
         let id = f.id();
         {
             let mut w = f.scene(view.scene).map_err(fail("scene writer"))?;
-            w.set_focus(view.camera.position);
             if reset {
                 w.reset_lighting_history();
             }
@@ -857,6 +859,14 @@ pub(crate) fn output(ev100: f32) -> ViewOutput {
 /// clusters under a meter across keep 16-bit offsets.
 const POSITION_STEP_LOG2: i8 = -16;
 
+/// How scenes bake displacement into their meshes: split to edges of 4 mm, half a pixel where a
+/// displaced scene comes nearest its camera (about 2 m away, where a pixel is 8 mm), then
+/// simplified to 0.5 mm, under a tenth of one. The oracles dice to a quarter of a pixel.
+const DISPLACE_STATIC: StaticDisplacement = StaticDisplacement {
+    max_edge: 0.004,
+    target_error: 0.0005,
+};
+
 /// Cooks the scene's stage to a pack in memory, with the files the cook read or looked for. A
 /// cook warning fails the scene, since the scene then renders something other than what its
 /// oracle did.
@@ -871,6 +881,7 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
                     settings: UsdSettings {
                         mesh: MeshSettings {
                             position_step_log2: POSITION_STEP_LOG2,
+                            displace_static: Some(DISPLACE_STATIC),
                             ..MeshSettings::default()
                         },
                         ..UsdSettings::default()

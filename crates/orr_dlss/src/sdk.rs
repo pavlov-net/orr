@@ -6,7 +6,7 @@ use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ash::vk;
+use lye::vk;
 use orr_gpu::interop::{self, Features};
 use orr_gpu::{
     Allocation, CommandList, Device, DeviceHooks, Format, Hazards, MemoryKind, QueueKind, Stages,
@@ -44,7 +44,7 @@ pub struct DlssDeviceHooks {
 }
 
 impl DeviceHooks for DlssDeviceHooks {
-    fn instance_extensions(&self, _entry: &ash::Entry) -> Vec<CString> {
+    fn instance_extensions(&self, _entry: &lye::Entry) -> Vec<CString> {
         let _ngx = ngx_lock();
         raw::instance_extensions(self.project_id).unwrap_or_else(|e| {
             log::warn!("NGX instance extensions: {e}");
@@ -54,7 +54,7 @@ impl DeviceHooks for DlssDeviceHooks {
 
     fn device_extensions(
         &self,
-        instance: &ash::Instance,
+        instance: &lye::Instance,
         adapter: vk::PhysicalDevice,
     ) -> Vec<CString> {
         let _ngx = ngx_lock();

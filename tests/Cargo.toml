@@ -61,7 +61,7 @@ objc2-app-kit.workspace = true
 
 # The targets' own.
 [dev-dependencies]
-ash.workspace = true
+lye.workspace = true
 blake3.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 egui_demo_lib = "0.38"

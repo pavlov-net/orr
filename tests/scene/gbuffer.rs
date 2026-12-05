@@ -44,7 +44,7 @@ use orr_scene::testing::{
 };
 use orr_scene::{
     AffineRows, BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
-    DecalGpu, EditDesc, EditId, EditRef, FrameDesc, FrameTime, GroupKind, GroupWriter,
+    DecalGpu, EditDesc, EditId, EditRef, FocusPoint, FrameDesc, FrameTime, GroupKind, GroupWriter,
     InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MeshGpu,
     ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu, RasterView, RendererDesc,
     SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
@@ -58,7 +58,7 @@ use tests::scene::shaders::{
     codec, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params, trace,
     triangle_at, triangle_point,
 };
-use tests::scene::{Workers, linked, pipeline};
+use tests::scene::{Workers, focus, linked, pipeline};
 
 use crate::paged;
 
@@ -1780,9 +1780,14 @@ fn render(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        s.set_focus(eye.as_dvec3());
-        f.request_detail(placed.scene, VIEW_PIXELS_PER_RADIAN)
-            .unwrap();
+        f.add_focus(
+            placed.scene,
+            FocusPoint {
+                position: eye.as_dvec3(),
+                pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
+            },
+        )
+        .unwrap();
         for (i, c) in moved.iter().enumerate() {
             s.transforms(placed.group, i as u32, 1).unwrap()[0] =
                 Affine3::from_mat3_translation(c.linear, c.at).into();
@@ -2118,7 +2123,7 @@ fn a_change_of_aspect_adds_no_motion() {
                 low_latency: None,
             })
             .unwrap();
-        f.scene(placed.scene).unwrap().set_focus(eye.as_dvec3());
+        f.add_focus(placed.scene, focus(eye.as_dvec3())).unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene: placed.scene,
@@ -2533,12 +2538,14 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
                         low_latency: None,
                     })
                     .unwrap();
-                {
-                    let mut w = f.scene(placed.scene).unwrap();
-                    w.set_focus(eye.as_dvec3());
-                    f.request_detail(placed.scene, VIEW_PIXELS_PER_RADIAN)
-                        .unwrap();
-                }
+                f.add_focus(
+                    placed.scene,
+                    FocusPoint {
+                        position: eye.as_dvec3(),
+                        pixels_per_radian: VIEW_PIXELS_PER_RADIAN,
+                    },
+                )
+                .unwrap();
                 let view = f
                     .raster_view(&ViewDesc {
                         scene: placed.scene,
@@ -2676,8 +2683,14 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
                             low_latency: None,
                         })
                         .unwrap();
-                    f.scene(placed.scene).unwrap().set_focus(eye.as_dvec3());
-                    f.request_detail(placed.scene, detail).unwrap();
+                    f.add_focus(
+                        placed.scene,
+                        FocusPoint {
+                            position: eye.as_dvec3(),
+                            pixels_per_radian: detail,
+                        },
+                    )
+                    .unwrap();
                     view = Some(
                         f.raster_view(&ViewDesc {
                             scene: placed.scene,
@@ -2745,11 +2758,22 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
 /// The focus's pixels per radian: render height over the vertical field of view.
 const PIXELS_PER_RADIAN: f32 = EXTENT[1] as f32 / 0.9;
 
+/// A focus at `position` at the tests' detail.
+fn focus_at(position: DVec3) -> FocusPoint {
+    FocusPoint {
+        position,
+        pixels_per_radian: PIXELS_PER_RADIAN,
+    }
+}
+
 /// One frame of a placed scene: the camera, the scene focus and the copies moved.
 struct Shot {
     eye: DVec3,
     target: DVec3,
+    /// The frame's focus; none keeps the last frame's foci.
     focus: Option<DVec3>,
+    /// Foci the frame adds after `focus`.
+    more: Vec<DVec3>,
     moved: Vec<(u32, Affine3)>,
     reset: bool,
     frame: u32,
@@ -2763,6 +2787,7 @@ impl Shot {
             eye,
             target,
             focus: Some(eye),
+            more: Vec::new(),
             moved: Vec::new(),
             reset: frame <= 1,
             frame,
@@ -2817,9 +2842,8 @@ fn shoot_probed(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        if let Some(focus) = shot.focus {
-            s.set_focus(focus);
-            f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
+        for &position in shot.focus.iter().chain(&shot.more) {
+            f.add_focus(placed.scene, focus_at(position)).unwrap();
         }
         for &(i, t) in &shot.moved {
             s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
@@ -4780,6 +4804,7 @@ fn motion_vectors_do_not_change_when_the_render_origin_moves() {
                 eye,
                 target,
                 focus: rebase.then_some(eye),
+                more: Vec::new(),
                 moved,
                 reset: i == 1,
                 frame: i,
@@ -4840,6 +4865,7 @@ fn moving_a_group_s_anchor_changes_nothing_a_frame_shows() {
                 eye,
                 target,
                 focus: Some(eye),
+                more: Vec::new(),
                 moved: moved.into_iter().map(|(k, t)| (k, back * t)).collect(),
                 reset: i == 1,
                 frame: i,
@@ -5011,8 +5037,8 @@ fn ptlas_work_past_the_budget_waits_and_lands_nearest_first() {
             .unwrap();
         if frame == 1 {
             let mut s = f.scene(scene).unwrap();
-            s.set_focus(DVec3::new(5.0, 1.0, 5.0));
-            f.request_detail(scene, PIXELS_PER_RADIAN).unwrap();
+            f.add_focus(scene, focus_at(DVec3::new(5.0, 1.0, 5.0)))
+                .unwrap();
             // Three cells of 40 copies, 0, 2 and 5 cells from the focus.
             for cell in [0.0, 2.0, 5.0] {
                 let g = s
@@ -5162,8 +5188,7 @@ fn place_rigs_of(
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    s.set_focus(DVec3::ZERO);
-    f.request_detail(scene, PIXELS_PER_RADIAN).unwrap();
+    f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
             count,
@@ -5269,9 +5294,7 @@ fn shoot_rigs_edited(
     {
         let mut s = f.scene(rigs.placed.scene).unwrap();
         if let Some(focus) = shot.focus {
-            s.set_focus(focus);
-            f.request_detail(rigs.placed.scene, PIXELS_PER_RADIAN)
-                .unwrap();
+            f.add_focus(rigs.placed.scene, focus_at(focus)).unwrap();
         }
         for &(i, m) in &shot.moved {
             s.transforms(rigs.placed.group, i, 1).unwrap()[0] = m.into();
@@ -5590,7 +5613,7 @@ fn place_door(w: &mut World, x: f32) -> Placed {
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    s.set_focus(DVec3::ZERO);
+    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
             count: 1,
@@ -5678,7 +5701,7 @@ fn place_page(w: &mut World, asset: &str, x: f32) -> Placed {
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    s.set_focus(DVec3::ZERO);
+    f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
     let palette = s
         .create_transform_group(&TransformGroupDesc {
             count: 2,
@@ -6316,11 +6339,9 @@ fn shoot_rigs_later(
         .unwrap();
     {
         let mut s = f.scene(rigs.placed.scene).unwrap();
-        s.set_focus(shot.eye);
+        f.add_focus(rigs.placed.scene, focus_at(shot.eye)).unwrap();
         write(&mut s);
     }
-    f.request_detail(rigs.placed.scene, PIXELS_PER_RADIAN)
-        .unwrap();
     let mut scene = GpuPtr::NULL;
     f.update_scenes(&mut |c| {
         scene = c.root;
@@ -7509,6 +7530,80 @@ fn the_traversal_takes_the_cluster_rule_over_every_cluster() {
     assert_clean();
 }
 
+/// [`dag_items`], and their copies a kilometer along x.
+fn dag_items_twice() -> (Vec<Item>, Vec3) {
+    let apart = Vec3::new(1000.0, 0.0, 0.0);
+    let near = dag_items();
+    let far = near.iter().map(|i| Item {
+        at: i.at + apart,
+        ..*i
+    });
+    (near.iter().copied().chain(far).collect(), apart)
+}
+
+/// The cut tables of the second frame of a new scene of `items` that the view at `eye`
+/// looking at `target` renders, each frame adding the foci `foci`, and the copies' slots.
+fn cut_at_foci(
+    w: &mut World,
+    items: &[Item],
+    eye: DVec3,
+    target: DVec3,
+    foci: &[DVec3],
+) -> (CutRead, Vec<u32>) {
+    let placed = place(w, items);
+    let mut last = None;
+    for frame in 1..=2 {
+        let shot = Shot {
+            focus: Some(foci[0]),
+            more: foci[1..].to_vec(),
+            ..Shot::at(eye, target, frame)
+        };
+        last = Some(shoot(w, &placed, &shot));
+    }
+    let slots = placed.ranges.iter().map(|r| r.first).collect();
+    (read_cut(&last.unwrap().view, placed.count), slots)
+}
+
+#[test]
+fn two_foci_a_kilometer_apart_cut_each_copy_as_a_scene_with_its_nearer_focus_alone() {
+    let _serial = serial();
+    let mut w = traversed_world();
+    let (items, apart) = dag_items_twice();
+    let half = items.len() / 2;
+    let apart = apart.as_dvec3();
+    let (eye, target) = (DVec3::new(0.3, 1.2, 4.0), DVec3::new(0.0, 0.0, -10.0));
+    let near = cut_at_foci(&mut w, &items, eye, target, &[eye]);
+    let far = cut_at_foci(&mut w, &items, eye + apart, target + apart, &[eye + apart]);
+    // The far focus first anchors the render origin a kilometer from the view.
+    for foci in [[eye, eye + apart], [eye + apart, eye]] {
+        let (both, slots) = cut_at_foci(&mut w, &items, eye, target, &foci);
+        assert_eq!(both.counters[8], 0, "foci {foci:?}: no node dropped");
+        for (i, item) in items.iter().enumerate() {
+            let (alone, alone_slots) = if i < half { &near } else { &far };
+            let (slot, alone_slot) = (slots[i] as usize, alone_slots[i] as usize);
+            let (s, a) = (both.slots[slot], alone.slots[alone_slot]);
+            assert_eq!(
+                (s.rt_hash, s.rt_count, s.flags & CUT_FELL_BACK),
+                (a.rt_hash, a.rt_count, 0),
+                "foci {foci:?}: {} {i}'s ray-tracing cut",
+                item.model
+            );
+            // The raster culls in the view's render space, which the first focus anchors: the
+            // near copies' raster cut is the near scene's where the view's focus anchors it.
+            if i < half && foci[0] == eye {
+                let m = CpuMesh::of(item.model);
+                assert_eq!(
+                    both.raster(&m, slots[i]),
+                    alone.raster(&m, alone_slots[i]),
+                    "foci {foci:?}: {} {i}'s raster cut",
+                    item.model
+                );
+            }
+        }
+    }
+    assert_clean();
+}
+
 #[test]
 fn traced_dag_cuts_hit_what_the_raster_drew_and_close_without_cracks() {
     let _serial = serial();
@@ -7578,8 +7673,7 @@ fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
             low_latency: None,
         })
         .unwrap();
-    f.scene(placed.scene).unwrap().set_focus(eye);
-    f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
+    f.add_focus(placed.scene, focus_at(eye)).unwrap();
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f
         .raster_view(&ViewDesc {
@@ -9253,10 +9347,9 @@ fn shoot_later_with(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        s.set_focus(shot.eye);
+        f.add_focus(placed.scene, focus_at(shot.eye)).unwrap();
         write(&mut s);
     }
-    f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
     f.update_scenes(&mut |_| {}).unwrap();
     let view = f
         .raster_view(&ViewDesc {
@@ -12291,8 +12384,9 @@ fn shoot_dirty(
         .unwrap();
     {
         let mut s = f.scene(placed.scene).unwrap();
-        s.set_focus(shot.focus.unwrap_or(shot.eye));
-        f.request_detail(placed.scene, PIXELS_PER_RADIAN).unwrap();
+        for &position in [shot.focus.unwrap_or(shot.eye)].iter().chain(&shot.more) {
+            f.add_focus(placed.scene, focus_at(position)).unwrap();
+        }
         for &(i, t) in &shot.moved {
             s.transforms(placed.group, i, 1).unwrap()[0] = t.into();
         }

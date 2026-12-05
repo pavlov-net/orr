@@ -5,7 +5,7 @@ use std::any::Any;
 use std::ffi::{CStr, CString};
 use std::fmt;
 
-use ash::vk;
+use lye::vk;
 
 use super::command::CommandList;
 use super::debug::name_object;
@@ -18,7 +18,7 @@ use crate::{Error, QueueKind, ViewDesc};
 /// Additions to device creation. Every method has a no-op default.
 pub trait DeviceHooks {
     /// Instance extensions to enable besides orr's.
-    fn instance_extensions(&self, entry: &ash::Entry) -> Vec<CString> {
+    fn instance_extensions(&self, entry: &lye::Entry) -> Vec<CString> {
         let _ = entry;
         Vec::new()
     }
@@ -26,7 +26,7 @@ pub trait DeviceHooks {
     /// Device extensions to enable on `adapter`, the GPU orr picked, besides orr's.
     fn device_extensions(
         &self,
-        instance: &ash::Instance,
+        instance: &lye::Instance,
         adapter: vk::PhysicalDevice,
     ) -> Vec<CString> {
         let _ = (instance, adapter);
@@ -84,10 +84,10 @@ impl Features<'_> {
 ///
 /// The queue is for queries only: orr's [`crate::Queue`] owns every submit to it.
 pub struct RawDevice<'a> {
-    pub entry: &'a ash::Entry,
-    pub instance: &'a ash::Instance,
+    pub entry: &'a lye::Entry,
+    pub instance: &'a lye::Instance,
     pub physical_device: vk::PhysicalDevice,
-    pub device: &'a ash::Device,
+    pub device: &'a lye::Device,
     pub queue: vk::Queue,
     pub queue_family: u32,
     /// Every enabled device extension, orr's and the hooks'.
@@ -123,7 +123,7 @@ impl Shared {
 /// A command list's buffer, for recording raw Vulkan commands. Heap-mode commands recorded
 /// on the list afterwards rebind the heaps, the pipeline and the root first.
 pub struct RawCommandBuffer<'a> {
-    pub device: &'a ash::Device,
+    pub device: &'a lye::Device,
     pub buffer: vk::CommandBuffer,
     pub queue_family: u32,
 }
@@ -223,7 +223,7 @@ pub(super) struct ClassicBind {
 }
 
 impl ClassicBind {
-    pub(crate) fn new(device: &ash::Device) -> Result<Self, Error> {
+    pub(crate) fn new(device: &lye::Device) -> Result<Self, Error> {
         let mut this = Self {
             sampler: vk::Sampler::null(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -242,7 +242,7 @@ impl ClassicBind {
         Ok(this)
     }
 
-    unsafe fn create(&mut self, device: &ash::Device) -> Result<(), Error> {
+    unsafe fn create(&mut self, device: &lye::Device) -> Result<(), Error> {
         // SAFETY: valid create infos on a live device (caller).
         unsafe {
             self.sampler = device
@@ -291,7 +291,7 @@ impl ClassicBind {
         Ok(())
     }
 
-    fn record(&self, device: &ash::Device, cmd: vk::CommandBuffer) {
+    fn record(&self, device: &lye::Device, cmd: vk::CommandBuffer) {
         // SAFETY: `cmd` is recording on a compute-capable queue of the device the set was
         // made on.
         unsafe {
@@ -309,7 +309,7 @@ impl ClassicBind {
     /// # Safety
     ///
     /// No pending command buffer uses the set.
-    pub(super) unsafe fn destroy(&self, device: &ash::Device) {
+    pub(super) unsafe fn destroy(&self, device: &lye::Device) {
         // SAFETY: forwarded from the caller; destroying null handles is a no-op.
         unsafe {
             device.destroy_descriptor_pool(self.pool, None);

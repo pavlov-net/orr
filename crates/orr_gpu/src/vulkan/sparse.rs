@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ash::vk;
+use lye::vk;
 
 use super::device::{Device, Shared};
 use super::garbage::Item;

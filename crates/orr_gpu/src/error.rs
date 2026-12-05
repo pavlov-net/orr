@@ -86,7 +86,7 @@ pub struct VkResult(pub i32);
 #[cfg(not(target_vendor = "apple"))]
 impl fmt::Display for VkResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&ash::vk::Result::from_raw(self.0), f)
+        fmt::Debug::fmt(&lye::vk::Result::from_raw(self.0), f)
     }
 }
 
@@ -99,17 +99,17 @@ impl fmt::Debug for VkResult {
 
 #[cfg(not(target_vendor = "apple"))]
 impl Error {
-    pub(crate) fn vk(call: &'static str) -> impl FnOnce(ash::vk::Result) -> Error {
+    pub(crate) fn vk(call: &'static str) -> impl FnOnce(lye::vk::Result) -> Error {
         move |r| match r {
-            ash::vk::Result::ERROR_DEVICE_LOST => Error::DeviceLost,
-            ash::vk::Result::TIMEOUT => Error::Timeout,
-            ash::vk::Result::PIPELINE_COMPILE_REQUIRED => Error::CompileRequired,
-            ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Error::OutOfMemory {
+            lye::vk::Result::ERROR_DEVICE_LOST => Error::DeviceLost,
+            lye::vk::Result::TIMEOUT => Error::Timeout,
+            lye::vk::Result::PIPELINE_COMPILE_REQUIRED => Error::CompileRequired,
+            lye::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Error::OutOfMemory {
                 call,
                 device: true,
                 kind: None,
             },
-            ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY => Error::OutOfMemory {
+            lye::vk::Result::ERROR_OUT_OF_HOST_MEMORY => Error::OutOfMemory {
                 call,
                 device: false,
                 kind: None,

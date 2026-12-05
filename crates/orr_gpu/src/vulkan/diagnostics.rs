@@ -7,7 +7,7 @@ use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ash::vk;
+use lye::vk;
 
 use super::device::{Device, Shared};
 use super::garbage::{MAX_TIMELINES, RawBuffer};
@@ -65,7 +65,7 @@ pub(super) fn unmarker(token: usize) -> (u32, bool) {
 pub(super) struct Breadcrumbs {
     pub(super) raw: RawBuffer,
     words: NonNull<u32>,
-    marker_fn: ash::amd::buffer_marker::Device,
+    marker_fn: lye::amd::buffer_marker::Device,
 }
 
 // SAFETY: the mapping is plain memory the GPU writes and the CPU only reads.
@@ -76,7 +76,7 @@ unsafe impl Sync for Breadcrumbs {}
 impl Breadcrumbs {
     pub(crate) fn new(
         shared: &Shared,
-        marker_fn: ash::amd::buffer_marker::Device,
+        marker_fn: lye::amd::buffer_marker::Device,
     ) -> Result<Self, Error> {
         let (raw, mapped) = shared.create_buffer(
             MemoryKind::Readback,
@@ -142,8 +142,8 @@ impl Trail {
 
 /// Device fault entry points, KHR where offered.
 pub(super) enum FaultFns {
-    Khr(ash::khr::device_fault::Device),
-    Ext(ash::ext::device_fault::Device),
+    Khr(lye::khr::device_fault::Device),
+    Ext(lye::ext::device_fault::Device),
 }
 
 impl From<vk::DeviceFaultAddressTypeKHR> for FaultAccess {
@@ -394,29 +394,18 @@ impl Shared {
         };
         match fns {
             FaultFns::Khr(f) => {
-                let get = f.fp().get_device_fault_reports_khr;
-                let mut count = 0u32;
                 // SAFETY: a count query on a lost device.
-                let _ = unsafe {
-                    get(
-                        self.device.handle(),
-                        FAULT_TIMEOUT_NS,
-                        &raw mut count,
-                        std::ptr::null_mut(),
-                    )
-                };
-                let mut infos = vec![vk::DeviceFaultInfoKHR::default(); count as usize];
+                let count =
+                    unsafe { f.get_device_fault_reports_len(FAULT_TIMEOUT_NS) }.unwrap_or(0);
+                let mut infos = vec![vk::DeviceFaultInfoKHR::default(); count];
                 if count > 0 {
                     // SAFETY: room for `count` reports.
-                    let _ = unsafe {
-                        get(
-                            self.device.handle(),
-                            FAULT_TIMEOUT_NS,
-                            &raw mut count,
-                            infos.as_mut_ptr(),
-                        )
-                    };
-                    infos.truncate(count as usize);
+                    let r = unsafe { f.get_device_fault_reports(FAULT_TIMEOUT_NS, &mut infos) };
+                    if let Err(e) = r
+                        && e != vk::Result::INCOMPLETE
+                    {
+                        infos.clear();
+                    }
                 }
                 let faults = infos
                     .iter()
@@ -450,10 +439,9 @@ impl Shared {
                 (faults, abort)
             }
             FaultFns::Ext(f) => {
-                let get = f.fp().get_device_fault_info_ext;
                 let mut counts = vk::DeviceFaultCountsEXT::default();
                 // SAFETY: a count query on a lost device.
-                let _ = unsafe { get(self.device.handle(), &raw mut counts, std::ptr::null_mut()) };
+                let _ = unsafe { f.get_device_fault_info(&mut counts, None) };
                 let mut addresses = vec![
                     vk::DeviceFaultAddressInfoKHR::default();
                     counts.address_info_count as usize
@@ -469,8 +457,10 @@ impl Shared {
                     ..Default::default()
                 };
                 // SAFETY: the arrays hold the counted entries; no vendor binary is asked for.
-                let r = unsafe { get(self.device.handle(), &raw mut counts, &raw mut info) };
-                if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
+                let r = unsafe { f.get_device_fault_info(&mut counts, Some(&mut info)) };
+                if let Err(e) = r
+                    && e != vk::Result::INCOMPLETE
+                {
                     return (Vec::new(), None);
                 }
                 addresses.truncate(counts.address_info_count as usize);
@@ -486,15 +476,14 @@ impl Shared {
         }
     }
 
-    fn abort_message(&self, f: &ash::khr::device_fault::Device) -> Option<String> {
-        let get = f.fp().get_device_fault_debug_info_khr;
+    fn abort_message(&self, f: &lye::khr::device_fault::Device) -> Option<String> {
         let mut message = vk::DeviceFaultShaderAbortMessageInfoKHR::default();
         let mut info = vk::DeviceFaultDebugInfoKHR {
             p_next: std::ptr::from_mut(&mut message).cast(),
             ..Default::default()
         };
         // SAFETY: a size query on a lost device.
-        let r = unsafe { get(self.device.handle(), &raw mut info) };
+        let r = unsafe { f.get_device_fault_debug_info(&mut info) };
         let size = message.message_data_size as usize;
         if size == 0 {
             log::debug!("vkGetDeviceFaultDebugInfoKHR: {r:?}, no abort message");
@@ -505,8 +494,10 @@ impl Shared {
         info.vendor_binary_size = 0;
         info.p_vendor_binary_data = std::ptr::null_mut();
         // SAFETY: the message buffer holds `size` bytes; no vendor binary is asked for.
-        let r = unsafe { get(self.device.handle(), &raw mut info) };
-        if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
+        let r = unsafe { f.get_device_fault_debug_info(&mut info) };
+        if let Err(e) = r
+            && e != vk::Result::INCOMPLETE
+        {
             return None;
         }
         data.truncate(message.message_data_size as usize);

@@ -39,7 +39,7 @@ use orr_scene::{
     PoolSize, ProducerDesc, ProducerId, RendererDesc, ResidencyClass, SceneDesc, SceneId,
     SceneRoot, SceneWriter, Scenes, TransformGroupDesc, TransformGroupId, material_flags,
 };
-use tests::scene::Workers;
+use tests::scene::{Workers, focus};
 
 mod paged;
 
@@ -787,7 +787,7 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
                 })
                 .unwrap();
             let mut w = f.scene(s).unwrap();
-            w.set_focus(DVec3::ZERO);
+            f.add_focus(s, focus(DVec3::ZERO)).unwrap();
             write(&mut w);
             drop(w);
             let mut root = GpuPtr::NULL;
@@ -918,7 +918,7 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
                 })
                 .unwrap();
             let mut w = f.scene(s).unwrap();
-            w.set_focus(DVec3::ZERO);
+            f.add_focus(s, focus(DVec3::ZERO)).unwrap();
             write(&mut w);
             drop(w);
             let mut root = GpuPtr::NULL;
@@ -1594,7 +1594,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
             .unwrap();
         {
             let mut w = f.scene(s).unwrap();
-            w.set_focus(DVec3::new(3.0, 3.0, 3.0));
+            f.add_focus(s, focus(DVec3::new(3.0, 3.0, 3.0))).unwrap();
             write(&mut w);
         }
         let mut root = GpuPtr::NULL;
@@ -2069,7 +2069,8 @@ fn traverse_frame(
         .unwrap();
     {
         let mut s = f.scene(scene).unwrap();
-        s.set_focus(DVec3::new(0.0, 3.0, 0.0));
+        f.add_focus(scene, focus(DVec3::new(0.0, 3.0, 0.0)))
+            .unwrap();
         write(&mut s);
     }
     f.end(&[]).unwrap();
@@ -2958,7 +2959,7 @@ fn mirror_feedback(
     // many reached the wall.
     let mut mirrored = |scenes: &mut Scenes, report: bool| -> usize {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene).unwrap().set_focus(DVec3::ZERO);
+        f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene,
@@ -3156,7 +3157,7 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
     }
     let viewed = |scenes: &mut Scenes| {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene).unwrap().set_focus(DVec3::ZERO);
+        f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         f.raster_view(&ViewDesc {
             scene,
             history,
@@ -3250,7 +3251,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
     }
     let probed = |scenes: &mut Scenes| {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene).unwrap().set_focus(DVec3::ZERO);
+        f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene,
@@ -3994,7 +3995,8 @@ fn streamed_frame(
         .unwrap();
     {
         let mut s = f.scene(scene).unwrap();
-        s.set_focus(DVec3::new(0.0, 3.0, 0.0));
+        f.add_focus(scene, focus(DVec3::new(0.0, 3.0, 0.0)))
+            .unwrap();
         write(&mut s);
     }
     let mut root = GpuPtr::NULL;
@@ -6080,9 +6082,8 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
     let start = Instant::now();
     loop {
         let mut f = scenes.begin_frame(&desc).unwrap();
-        f.scene(scene)
-            .unwrap()
-            .set_focus(DVec3::new(0.0, 0.0, f64::from(eye)));
+        f.add_focus(scene, focus(DVec3::new(0.0, 0.0, f64::from(eye))))
+            .unwrap();
         let view = f
             .raster_view(&ViewDesc {
                 scene,

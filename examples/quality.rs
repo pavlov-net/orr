@@ -110,7 +110,6 @@ impl Bench {
             .expect("begin frame");
         let id = f.id();
         let mut writer = f.scene(self.showcase.scene).expect("scene writer");
-        writer.set_focus(eye.as_dvec3());
         match shot.step_light {
             Some(true) => {
                 let light = Light::Sphere {

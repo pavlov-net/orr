@@ -31,13 +31,13 @@ use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
 use orr_scene::{
-    AffineRows, BoundTexture, ClusterTopology, Decal, DecalChannels, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
-    LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity,
-    PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc,
-    SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
-    SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena,
-    ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    AffineRows, BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc,
+    FrameTime, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc,
+    Lens, LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId,
+    Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
+    SkinnedDesc, SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency,
+    ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 
@@ -2587,8 +2587,14 @@ impl Bed {
             w.add_decal(decal).unwrap();
         }
         if let Some((at, pixels_per_radian)) = spec.focus {
-            w.set_focus(at.as_dvec3());
-            f.request_detail(scene, pixels_per_radian).unwrap();
+            f.add_focus(
+                scene,
+                FocusPoint {
+                    position: at.as_dvec3(),
+                    pixels_per_radian,
+                },
+            )
+            .unwrap();
         }
         drop(w);
         let point = f.end(&[]).unwrap();

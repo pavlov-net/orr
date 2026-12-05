@@ -1,4 +1,4 @@
-//! A scene's DAG traversal: once a frame, from the scene focus, it writes the raster
+//! A scene's DAG traversal: once a frame, from the scene's focus set, it writes the raster
 //! candidate cut every view culls and the ray-tracing cut of each traced copy.
 //!
 //! The `traverse` kernels walk each mesh's hierarchy one level a pass (multipass, no
@@ -15,7 +15,7 @@
 //! stand-ins. Ray-tracing cuts of distant copies are their model's merged
 //! cut; the cuts of near copies are counted and hashed, matched against their mesh's cached
 //! cuts, shared between copies with equal cuts, and otherwise built as cluster BLAS: those the
-//! frame's capacity holds, taken nearest the focus first and among equally near ones by
+//! frame's capacity holds, taken nearest a focus first and among equally near ones by
 //! instance slot, which a second walk of the built cuts fills in. Copies tracing a cached cut
 //! of a streaming mesh, those past the capacity among them, ask for the finer cut that would
 //! serve them; an edit's copies always gather, with what it touches held at level 0, split
@@ -80,9 +80,8 @@ const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
 const ARGS_JOBS: u64 = ARGS_GATHER + 3;
 const ARGS_ADMIT: u64 = ARGS_JOBS + 3;
 const ARGS_TOTAL: u64 = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
-const TRAVERSE_FOCUS: u32 = 1;
-const TRAVERSE_ERRORS: u32 = 2;
-const TRAVERSE_FILL: u32 = 4;
+const TRAVERSE_ERRORS: u32 = 1;
+const TRAVERSE_FILL: u32 = 2;
 /// `cut.slang` `FEEDBACK_BUCKETS`, `ADMIT_LEVELS`, `ADMIT_BITS`, `ADMIT_BUCKETS` and
 /// `ADMIT_WORDS`.
 const FEEDBACK_BUCKETS: u32 = 4096;
@@ -120,7 +119,7 @@ pub struct CutStats {
     pub rt_gathered: u32,
     pub rt_cached: u32,
     pub rt_shared: u32,
-    /// Of the gathering copies, those tracing a cached cut: past the cuts nearest the focus
+    /// Of the gathering copies, those tracing a cached cut: past the cuts nearest a focus
     /// that fit the tables of the frame's built cuts; all of them in a frame whose traversal
     /// dropped nodes; and those whose cut holds no cluster.
     pub rt_fallback: u32,
@@ -607,7 +606,6 @@ struct Ran {
 /// What one frame's traversal of a scene reads.
 pub(crate) struct CutInputs {
     pub(crate) scene: GpuPtr<SceneRoot>,
-    pub(crate) focus: Option<([i32; 4], [f32; 4])>,
     /// The thresholds, each with `visible_scale` in it.
     pub(crate) raster_pixels: f32,
     pub(crate) rt_pixels: f32,
@@ -1035,11 +1033,11 @@ impl Cuts {
         k: &CutPipelines,
         f: &CutInputs,
     ) -> Result<()> {
-        let (focus_cell, focus_offset) = f.focus.unwrap_or(([0; 4], [0.0; 4]));
-        let mut flags = if f.focus.is_some() { TRAVERSE_FOCUS } else { 0 };
-        if self.errors_unset {
-            flags |= TRAVERSE_ERRORS;
-        }
+        let flags = if self.errors_unset {
+            TRAVERSE_ERRORS
+        } else {
+            0
+        };
         let words = self.sizes.feedback_words();
         let slot = self.written.slot(f.frame);
         // The frame that used the slot before has completed and been read.
@@ -1057,8 +1055,6 @@ impl Cuts {
         let base = TraverseRoot {
             scene: f.scene,
             cut: self.record.gpu(),
-            focus_cell,
-            focus_offset,
             raster_pixels: f.raster_pixels,
             rt_pixels: f.rt_pixels,
             culled_scale: f.culled_scale,

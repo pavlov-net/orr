@@ -1,4 +1,4 @@
-//! The baked environment: each frame the linked environment is evaluated at the scene focus
+//! The baked environment: each frame the linked environment is evaluated at the scene's first focus
 //! into an equal-area octahedral map, then reduced to its mean and an importance pyramid for
 //! sampling.
 

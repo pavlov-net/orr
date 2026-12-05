@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 
 use super::debug::name_object;
 use super::device::{Device, Shared};
@@ -266,7 +266,7 @@ pub(super) fn image_info<'a>(
         })
         .mip_levels(desc.mips)
         .array_layers(desc.layers)
-        .samples(vk::SampleCountFlags::TYPE_1)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
         .tiling(vk::ImageTiling::OPTIMAL)
         .usage(usage)
         .sharing_mode(sharing)

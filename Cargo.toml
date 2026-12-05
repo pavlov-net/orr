@@ -57,10 +57,8 @@ lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
-# crates.io ash is stuck on Vulkan 1.3.281; master carries 1.4 headers
-# with descriptor heap, cluster acceleration structures and cooperative
-# vectors.
-ash = { git = "https://github.com/ash-rs/ash", rev = "8844f6b4eefb16d08cd73c8f3d340e1ac12deb16" }
+# lye, ash's successor, has no crates.io release yet, so it is pinned by git rev.
+lye = { git = "https://tangled.org/lye-rs.tngl.sh/lye", rev = "dc219ebe383a7d749f039225f5944eb89b990e2b" }
 raw-window-handle = "0.6"
 thiserror = "2"
 log = "0.4"

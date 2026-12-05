@@ -314,7 +314,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         };
         {
             let mut w = f.scene(scene).expect("scene writer");
-            w.set_focus(EYE.as_dvec3());
             let [sun, second] = suns(degrees);
             let lit_moon = moon([(lights[0], &sun), (lights[1], &second)], moon_albedo);
             for (id, light) in lights.into_iter().zip([sun, second, lit_moon]) {

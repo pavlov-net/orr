@@ -1239,7 +1239,6 @@ fn run(options: &Options) -> Option<Capture> {
             }
         };
         let position = camera.position.as_dvec3();
-        f.scene(scene).expect("scene writer").set_focus(position);
         let view = LitView {
             scene,
             history,

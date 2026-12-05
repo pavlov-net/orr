@@ -6,7 +6,7 @@
 // vertices gather what was deposited around them by their diffuse albedo.
 //
 // Real time keeps one grid per scene: cells on the world cache's absolute voxel keys, finer
-// (levels of 2^(base_cell_log2 + j) m by distance to the focus, from a finest level that grows
+// (levels of 2^(base_cell_log2 + j) m by distance to the nearest focus, from a finest level that grows
 // coarser while the grid runs full), each normal bucket its own cell. A bucket's cell is the
 // voxel column across its axis together with the voxel of where the receiver's tangent plane,
 // moved a third of the voxel along its normal, crosses the column's center line, so a flat
@@ -237,7 +237,7 @@ public struct CausticsGpu
     public uint* counters;              // CAUSTIC_*
     public PhotonGpu* map;              // map: this frame's photons
     public uint* heads;                 // map: per hashed cell, its first photon
-    public float3 focus;                // render space
+    public float3 focus;                // render space: the levels' focus before the scene has one
     public float lod_scale;
     public uint capacity_mask;          // grid cells or map heads, less 1
     public int base_cell_log2;
@@ -251,7 +251,7 @@ public struct CausticsGpu
     public uint _pad1;
 }
 
-// The grid levels a point `distance` m from the focus reads: the first and, in `blend`, the
+// The grid levels a point `distance` m from the nearest focus reads: the first and, in `blend`, the
 // share of the next coarser, which its reads take with that probability. None is finer than
 // the frame's finest level.
 public uint caustic_level(CausticsGpu* g, float distance, out float blend)
@@ -356,7 +356,7 @@ public float3 wide_sum(uint3 low, uint3 high)
 public bool grid_deposit(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 flux, float4 u)
 {
     float blend;
-    uint level = caustic_level(g, length(p - g.focus), blend);
+    uint level = caustic_level(g, nearest_focus(s, p, g.focus), blend);
     uint top = g.source.top;
     float3 a = abs(n);
     uint first = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
@@ -468,7 +468,7 @@ public struct GridRead
 public float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float width, float4 u, out GridRead read)
 {
     float blend;
-    uint level = caustic_level(g, length(p - g.focus), blend);
+    uint level = caustic_level(g, nearest_focus(s, p, g.focus), blend);
     uint top = g.source.top;
     uint bucket = read_bucket(n, u.y);
     uint axis = (bucket - 1) / 2;
@@ -546,10 +546,10 @@ public float3 cell_point(GridRead read, float2 v)
 // lie: the coarser of the two levels' cells (`caustic_level`), its probe's jitter, the column's
 // edge across its axis and, along the axis, the plane's rise over that edge, which the bucket's
 // blend (`read_bucket`) bounds.
-public float cell_reach(CausticsGpu* g, float3 p)
+public float cell_reach(CausticsGpu* g, SceneRoot* s, float3 p)
 {
     float blend;
-    uint level = caustic_level(g, length(p - g.focus), blend);
+    uint level = caustic_level(g, nearest_focus(s, p, g.focus), blend);
     uint coarser = level >= g.source.top ? level : level + 1;
     float size = exp2(float(g.base_cell_log2 + int(coarser)));
     // Across the axis 4/3 of the edge each way, so under 1.5 x 4/3 in the plane across it; along

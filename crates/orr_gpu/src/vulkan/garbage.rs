@@ -1,7 +1,7 @@
 //! Deferred destruction: objects freed while the GPU may still use them wait for timeline
 //! points, then `Device::collect_garbage` destroys them.
 
-use ash::vk;
+use lye::vk;
 
 use super::device::Shared;
 use crate::MemoryKind;
@@ -92,14 +92,14 @@ pub(super) struct Waiting<T> {
     /// [`crate::queue::OpenLists`]), its memory of its own and the item.
     entries: Vec<(After, u64, Option<Own>, T)>,
     /// Per heap, the bytes of the entries' device memory of their own.
-    own_bytes: [u64; vk::MAX_MEMORY_HEAPS],
+    own_bytes: [u64; vk::MAX_MEMORY_HEAPS as usize],
 }
 
 impl<T> Default for Waiting<T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            own_bytes: [0; vk::MAX_MEMORY_HEAPS],
+            own_bytes: [0; vk::MAX_MEMORY_HEAPS as usize],
         }
     }
 }
@@ -153,7 +153,7 @@ impl<T> Waiting<T> {
     }
 
     pub(super) fn take_all(&mut self) -> Vec<T> {
-        self.own_bytes = [0; vk::MAX_MEMORY_HEAPS];
+        self.own_bytes = [0; vk::MAX_MEMORY_HEAPS as usize];
         self.entries.drain(..).map(|(_, _, _, item)| item).collect()
     }
 }

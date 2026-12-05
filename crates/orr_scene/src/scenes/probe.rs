@@ -7,7 +7,6 @@ use crate::probe::{self, PendingProbe, PixelProbe, ProbeContext, ProbeSettings, 
 use crate::raster::GRID_X;
 use crate::shaders::pixel_probe::{MODULE, ProbeGpu, ProbeRoot};
 use crate::view::{RasterView, ViewHistoryId};
-use crate::world::WorldPos;
 use crate::{DetailStats, Error, Result};
 
 impl Core {
@@ -47,22 +46,18 @@ impl Frame<'_> {
             .and_then(Option::as_ref)
             .and_then(|h| h.previous)
             .ok_or(Error::UnknownViewHistory(view.history))?;
-        let (focus, rt_scale) = {
+        let (foci, rt_scale) = {
             let cpu = core.scene(desc.scene)?.cpu.lock().unwrap();
-            let focus = cpu.focus.map(|f| (f, cpu.pixels_per_radian));
+            let foci = cpu.foci.clone();
             let rt_scale = cpu
                 .cuts
                 .as_ref()
                 .and_then(|c| c.rt_scale(frame))
                 .ok_or(Error::NotListed(desc.scene))?;
-            (focus, rt_scale)
+            (foci, rt_scale)
         };
         let memory_scale = core.memory.scale();
         let (visible_scale, hidden_scale) = core.detail_scales();
-        let (focus_cell, focus_offset) = focus.map_or(([0; 4], [0.0; 4]), |(f, ppr)| {
-            let w = WorldPos::new(f, core.cell_log2);
-            (w.cell.extend(1).to_array(), w.offset.extend(ppr).to_array())
-        });
         let pools = PoolBytes::new(device, &core.budgets);
         let context = ProbeContext {
             frame,
@@ -93,7 +88,7 @@ impl Frame<'_> {
                 mesh_pool: pools.mesh,
                 texture_pool: pools.textures,
             },
-            focus,
+            foci,
         };
         let readback = device.gpu_malloc::<ProbeGpu>(MemoryKind::Readback, 1, "pixel probe")?;
         let root = core.windows[self.window].put_root(
@@ -103,8 +98,6 @@ impl Frame<'_> {
                 view: view.view,
                 raster: view.raster,
                 out: readback.gpu(),
-                focus_cell,
-                focus_offset,
                 pixel_x: pixel[0],
                 pixel_y: pixel[1],
                 // The thresholds the frame's traversal takes (`CutInputs`).
