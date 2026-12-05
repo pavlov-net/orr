@@ -1,12 +1,6 @@
 # Owners review the CI and release workflows, the scripts that fetch tools, the dependency
 # manifests, the licenses and the instructions agents follow here. Other paths have no owner, so
-# they need no owner review. A later line overrides an earlier one, so the Metal lines come first
-# and the manifest lines below win over them.
-
-/crates/orr_gpu/src/metal/                     @mate-h @stuartparmenter
-/crates/orr_metalfx/                           @mate-h @stuartparmenter
-/crates/orr_shaders/src/build/metal.rs         @mate-h @stuartparmenter
-/crates/orr_shaders/src/build/metal_pipeline.rs @mate-h @stuartparmenter
+# they need no owner review.
 
 /.github/                @stuartparmenter
 /tools/                  @stuartparmenter
