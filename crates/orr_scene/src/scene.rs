@@ -3868,8 +3868,7 @@ impl<'f> SceneWriter<'f> {
             materials,
             transform: d.transform,
             origin: d.origin,
-            // A world length is another entry space length once the placement's scale changes.
-            previous_positions: d.palette.is_some() || self.materials.any_world_length(materials),
+            previous_positions: d.palette.is_some(),
             vertex_user: false,
             vertex_colors: cage.shape.colored,
             generated_records: false,

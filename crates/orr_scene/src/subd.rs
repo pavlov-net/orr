@@ -42,8 +42,7 @@ pub struct SubdDesc<'a> {
     /// The linked `IDisplacement` id the limit surface displaces through; 0 is the
     /// material's displacement texture.
     pub displacement: u8,
-    /// The most the displacement moves a point, in m of the copy's space. A material's world
-    /// length counts here over the smallest scale the placement takes. It must cover what the
+    /// The most the displacement moves a point, in m of the copy's space. It must cover what the
     /// copy's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
     /// changes them.
     pub displacement_reach: f32,

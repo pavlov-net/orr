@@ -1117,7 +1117,7 @@ pub(crate) fn spectral_norm(m: DMat3) -> f64 {
 /// The least and largest singular values of `m`: the roots of the least and largest eigenvalues
 /// of `m^T m`, from the closed form of a symmetric 3 x 3 matrix's (Smith, 1961). The least keeps
 /// its digits down to about 1e-8 of the largest.
-fn singular_values(m: DMat3) -> (f64, f64) {
+pub(crate) fn singular_values(m: DMat3) -> (f64, f64) {
     let s = m.transpose() * m;
     let diagonal = DVec3::new(s.x_axis.x, s.y_axis.y, s.z_axis.z);
     let q = diagonal.element_sum() / 3.0;

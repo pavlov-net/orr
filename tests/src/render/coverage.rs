@@ -297,11 +297,11 @@ pub fn table() -> Vec<(String, Cover)> {
             surface: Uncovered("only the standard surface exists"),
             frame_uv: Uncovered(PLACEMENT),
             object_normals: Uncovered(PLACEMENT),
-            displacement_world: Uncovered(NO_SCENE),
             coat_frame_uv: Uncovered(PLACEMENT),
             _pad: Uncovered("padding"),
             back: Uncovered(NO_SCENE),
             object_frame: Uncovered(PLACEMENT),
+            displacement_frame: Uncovered(NO_SCENE),
             textures: By(&[
                 "geometry/alpha",
                 "glass/window_texture",

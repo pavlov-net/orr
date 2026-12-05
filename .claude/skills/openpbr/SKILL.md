@@ -21,8 +21,8 @@ parameters, and the GPU shades only OpenPBR.
 - `open_pbr_surface` inputs map by name, with the renames listed in the module doc.
   `thin_film_thickness` is micrometers in, nanometers stored.
 - **Units.** A length with no `unit` is in centimeters, OpenPBR's unit, not scene units. This
-  covers `transmission_depth` and `subsurface_radius`. Displacement from USD is in the stage's
-  `metersPerUnit`, and from glTF in the mesh's space. A connected input's `unit`
+  covers `transmission_depth` and `subsurface_radius`. Displacement is a length of the mesh's
+  own space, in stage units from USD, so it scales with the object. A connected input's `unit`
   states nothing. MaterialX values convert to meters and degrees.
 - **Color.** Values read in their `colorspace`, inherited by scope, "data" where none is named.
   Convert them where the color skill says.

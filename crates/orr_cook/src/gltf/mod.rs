@@ -1116,7 +1116,7 @@ impl Imported<'_> {
         frame: Option<(usize, u16)>,
     ) -> Result<()> {
         let (direct, baked) =
-            placements(transforms, false).map_err(|m| self.fail(format!("model {name}: {m}")))?;
+            placements(transforms).map_err(|m| self.fail(format!("model {name}: {m}")))?;
         let hung = frame.is_some();
         if !direct.is_empty() {
             self.lazy_model(name, mesh, weights, DMat4::IDENTITY, hung)?;
@@ -1665,7 +1665,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         let name = instanced_name(doc, n);
         let locals = instance_locals(&inst, n).map_err(fail)?;
         let (direct, baked) =
-            placements(&locals, false).map_err(|m| fail(format!("model {name}: {m}")))?;
+            placements(&locals).map_err(|m| fail(format!("model {name}: {m}")))?;
         let baked = baked
             .into_iter()
             .enumerate()
@@ -1742,7 +1742,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
             }
             None => (graph.world[f], None),
         };
-        let (direct, baked) = placements(&[transform], false).map_err(fail)?;
+        let (direct, baked) = placements(&[transform]).map_err(fail)?;
         let (model, placed) = match direct.first() {
             Some(&p) => (m, p),
             None => {

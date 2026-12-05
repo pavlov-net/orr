@@ -25,7 +25,7 @@ use std::thread::Scope;
 use std::time::Instant;
 
 use ctt::Quality;
-use orr_math::{DVec3, Mat3, Vec2, Vec3, Vec4};
+use orr_math::{DMat3, DVec3, Mat3, Vec2, Vec3, Vec4};
 
 use orr_pack::layout::{self, LayoutInfo};
 use orr_pack::material::{Material, slot};
@@ -2674,7 +2674,7 @@ fn static_material_unit(name: String, m: &Material) -> NewUnit<'static> {
     m.displacement_offset = 0.0;
     m.displacement_min = 0.0;
     m.displacement_max = 0.0;
-    m.displacement_world = 0;
+    m.displacement_frame = [[0.0; 3]; 3];
     material_unit(name, &m)
 }
 
@@ -2783,6 +2783,10 @@ fn map_spec(m: &Material, textures: &HashMap<AssetId, MapTexture>) -> MapSpec {
         normal,
         emission,
         uv1: mesh::reads_uv1(m),
+        displacement_frame: (m.displacement_frame != [[0.0; 3]; 3]).then(|| {
+            DMat3::from_cols_array_2d(&m.displacement_frame.map(|c| c.map(f64::from)))
+                + DMat3::IDENTITY
+        }),
     }
 }
 
@@ -3377,6 +3381,7 @@ fn section_maps(
             tangent_displacement,
             normal,
             emission,
+            frame: s.maps.displacement_frame,
         });
     }
     Ok(out)

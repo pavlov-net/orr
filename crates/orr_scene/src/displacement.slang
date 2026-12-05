@@ -37,9 +37,10 @@ public interface IDisplacement
 
 // The material's displacement texture along the normal: `displacement_scale` x texel +
 // `displacement_offset`, nothing for materials without DISPLACED. MATERIAL_DISPLACED_TANGENT adds
-// a height along the tangent and one along the bitangent, read the same way. With
-// MATERIAL_DISPLACEMENT_WORLD each is a world length along that direction in the world, whatever
-// places the entry.
+// a height along the tangent and one along the bitangent, read the same way. Heights are lengths
+// of the entry's space. With MATERIAL_DISPLACEMENT_FRAMED they are lengths of the space before a
+// transform an importer baked into the mesh, which `displacement_frame` turns them through
+// (orr_pack's `Material::displacement_frame`).
 public struct TextureDisplacement : IDisplacement
 {
     public static float3 displace(DisplacementInput i)
@@ -57,15 +58,26 @@ public struct TextureDisplacement : IDisplacement
             u = m.displacement_tangent[0] * material_texture(m, TEXTURE_DISPLACEMENT_U, i.uv, float4(0.0)).x + m.displacement_tangent[1];
             v = m.displacement_tangent[2] * material_texture(m, TEXTURE_DISPLACEMENT_V, i.uv, float4(0.0)).x + m.displacement_tangent[3];
         }
-        float3 entry = i.normal * height + i.tangent * u + i.bitangent * v;
-        if ((m.flags & MATERIAL_DISPLACEMENT_WORLD) == 0)
-            return entry;
-        float3 world = unit_direction(mul(normal_matrix(i.linear), i.normal)) * height;
-        // Uvs that span no surface leave a direction of 0, which moves nothing.
+        if ((m.flags & MATERIAL_DISPLACEMENT_FRAMED) == 0)
+            return i.normal * height + i.tangent * u + i.bitangent * v;
+        // Rows of M's transpose: the frame holds M's columns less the identity.
+        float3x3 mt = identity_plus(m.displacement_frame);
+        float3 move = mul(unit_direction(mul(mt, i.normal), float3(0.0)), mt) * height;
         if (across)
-            world += unit_direction(mul(i.linear, i.tangent), float3(0.0)) * u + unit_direction(mul(i.linear, i.bitangent), float3(0.0)) * v;
-        float3 move = mul(linear_inverse(i.linear), world);
-        // A placement that collapses an axis has no inverse, and no length of its own to keep.
-        return all(isfinite(move)) ? move : entry;
+        {
+            float3x3 inverse = linear_inverse(transpose(mt));
+            move += framed_tangent(inverse, i.tangent, u) + framed_tangent(inverse, i.bitangent, v);
+        }
+        return move;
     }
+}
+
+// A height `h` along unit tangent `t` under a frame of inverse `inverse`: `t h / |inverse t|`.
+// Uvs that span no surface leave `t` 0, which moves nothing, as does a frame that collapses an
+// axis, which has no inverse.
+float3 framed_tangent(float3x3 inverse, float3 t, float h)
+{
+    float k = length(mul(inverse, t));
+    float3 move = t * (h / k);
+    return k > 0.0 && all(isfinite(move)) ? move : float3(0.0);
 }

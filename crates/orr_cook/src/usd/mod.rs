@@ -90,13 +90,7 @@
 //!   prototype is placed by each copy of it. Prims under an instancer are cooked only as
 //!   prototypes; one elsewhere that is defined also draws where it stands. A transform that
 //!   collapses an axis is not a placement: the prototype is cooked once per such linear
-//!   transform with it applied, as a model [`Derived::Baked`] of it, placed by translation alone. A
-//!   displacement is a world length, so one that bakes into a mesh makes any transform that
-//!   changes lengths no placement of it either. Moving copies of such a mesh follow the same
-//!   rule while what stretches them stands still between samples ([`crate::import::kept_lengths`]):
-//!   each stretch cooks its own baked model, and the rows move that rigidly. One that
-//!   changes between samples has no mesh to go into, as only run-time displacement keeps a length
-//!   through it: those copies stay on the model, with a warning, and the height stretches.
+//!   transform with it applied, as a model [`Derived::Baked`] of it, placed by translation alone.
 //! - Without [`UsdSettings::models`], the rest of the stage is one model per partition
 //!   ([`UsdSettings::groups`]), in scene space. Every other model in scene space that no
 //!   instancer places belongs to a partition too: a `SkelRoot`'s model to its prim's, a rig's
@@ -157,7 +151,7 @@ use serde::Deserialize;
 use crate::import::SceneSubd;
 use crate::import::{
     NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneMaterial, SceneModel, ScenePartition,
-    SceneSkeleton, collapses, kept_lengths, placements,
+    SceneSkeleton, collapses, placements,
 };
 use crate::instances::InstanceMotion;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
@@ -687,10 +681,9 @@ struct Copies {
     motion: Option<Arc<InstanceMotion>>,
 }
 
-/// Moving copies of `model`, which instancer `instancer` places.
+/// Moving copies of `model`.
 struct Animated {
     model: usize,
-    instancer: usize,
     dest: Dest,
     placed: Vec<Placed>,
     motion: Arc<InstanceMotion>,
@@ -803,9 +796,8 @@ struct Importer<'s> {
     images: Vec<ImageFile>,
     image_of: HashMap<String, usize>,
     materials: Vec<SceneMaterial>,
-    /// Copies of materials whose object space maps read through a baked transform, by material
-    /// and the bits of the frame.
-    object_frames: HashMap<(usize, [[u32; 3]; 3]), usize>,
+    /// Copies of materials for meshes a baked transform moved, by material and the copy's bytes.
+    baked: HashMap<(usize, Vec<u8>), usize>,
     /// Per scene material, the primvars of its tangent frame.
     frames: Vec<Frame>,
     /// Scene material by material prim path, double-sided, and what the mesh holds for the
@@ -895,7 +887,7 @@ impl<'s> Importer<'s> {
             material_of: HashMap::new(),
             warnings: Vec::new(),
             networks: HashMap::new(),
-            object_frames: HashMap::new(),
+            baked: HashMap::new(),
             copies_of: HashMap::new(),
             groups: Vec::new(),
             partitions: Vec::new(),
@@ -1221,31 +1213,21 @@ impl<'s> Importer<'s> {
         let (lights, domes) = self.lights(&instancing.lights)?;
         let domes = self.domes(domes)?;
         let cameras = self.cameras()?;
-        // What each mesh binds and whether it is a cage, and the models that bake a height into a
-        // mesh of theirs.
+        // What each mesh binds and whether it is a cage.
         let mut bindings = Vec::with_capacity(meshes.len());
-        let mut baking = std::collections::HashSet::new();
-        for &(i, o) in &meshes {
+        for &(i, _) in &meshes {
             let prim = self.nodes[i].prim.clone();
             let facts = MeshFacts::read(&self.reader(&prim))?;
             let as_cage = !facts.polygonal && self.settings.subdivision == Subdivision::Cage;
-            let bound_here = self.bindings(i, facts.double_sided)?;
-            let displaced = bound_here
-                .materials()
-                .any(|m| self.materials[m].textures.displacement.is_some());
-            let settings = || self.mesh_settings(&models[o].name);
-            if !as_cage && displaced && settings().displace_static.is_some() {
-                baking.insert(o);
-            }
-            bindings.push((bound_here, as_cage));
+            bindings.push((self.bindings(i, facts.double_sided)?, as_cage));
         }
 
         // Per instanced model its placements by where they go.
         let mut placed: HashMap<usize, Vec<Copies>> = HashMap::new();
         let mut bakes = Bakes::default();
         for ((m, dest), transforms) in instancing.copies {
-            let (direct, baked) = placements(&transforms, baking.contains(&m))
-                .map_err(|e| format!("{}: {e}", models[m].name))?;
+            let (direct, baked) =
+                placements(&transforms).map_err(|e| format!("{}: {e}", models[m].name))?;
             placed.entry(m).or_default().push(Copies {
                 dest,
                 placed: direct,
@@ -1261,39 +1243,11 @@ impl<'s> Importer<'s> {
             }
         }
         for a in instancing.animated {
-            let (m, dest) = (a.model, a.dest);
-            if !baking.contains(&m) {
-                placed.entry(m).or_default().push(Copies {
-                    dest,
-                    placed: a.placed,
-                    motion: Some(a.motion),
-                });
-                continue;
-            }
-            let kept = kept_lengths(&a.placed, &a.motion);
-            if kept.stretched {
-                let r = self.reader(&self.nodes[a.instancer].prim);
-                self.warnings.push(format!(
-                    "{}: a copy's scale changes over time, so the height baked into {} \
-                     stretches with it, not a world length",
-                    r.path(),
-                    models[m].name
-                ));
-            }
-            let (direct, motion) = kept.direct.unzip();
-            placed.entry(m).or_default().push(Copies {
-                dest,
-                placed: direct.unwrap_or_default(),
-                motion,
+            placed.entry(a.model).or_default().push(Copies {
+                dest: a.dest,
+                placed: a.placed,
+                motion: Some(a.motion),
             });
-            for (linear, copies, motion) in kept.baked {
-                let b = bakes.model(&mut models, &mut holders, m, dest.frame, linear);
-                placed.entry(b).or_default().push(Copies {
-                    dest,
-                    placed: copies,
-                    motion: Some(motion),
-                });
-            }
         }
         // Models that bake them hold all of a prototype's copies; a selected model stays.
         for (&m, lists) in &placed {
@@ -1573,16 +1527,16 @@ impl<'s> Importer<'s> {
                     "{path}: its object space normal maps don't turn with its skeleton's pose"
                 ));
             }
-            // A map states directions in the prim's space, which a model's vertices left.
+            // Maps state directions, and displacements lengths, of the prim's space, which a model's
+            // vertices left.
             let mut turned = Vec::with_capacity(holders[o].len());
             for &(_, linear) in &holders[o] {
                 let baked = DMat3::from_mat4(applied(linear));
-                let mut copies = HashMap::new();
-                for &m in &used {
-                    if self.materials[m].material.object_normals != 0 {
-                        copies.insert(m, self.object_frame_material(m, baked));
-                    }
-                }
+                let copies: HashMap<usize, usize> = used
+                    .iter()
+                    .map(|&m| (m, self.baked_material(m, baked)))
+                    .filter(|(m, copy)| m != copy)
+                    .collect();
                 turned.push(copies);
             }
             let color = |face: usize, corner: usize, point: usize| {
@@ -2765,7 +2719,6 @@ impl<'s> Importer<'s> {
                 models[m].first_copy.get_or_insert((ins, rest[0]));
                 instancing.animated.push(Animated {
                     model: m,
-                    instancer: ins,
                     dest: Dest { frame, partition },
                     placed: placed.clone(),
                     motion: Arc::clone(&table),
@@ -3145,35 +3098,38 @@ impl<'s> Importer<'s> {
         under.and_then(|p| p.strip_prefix('/')).unwrap_or(path)
     }
 
-    /// Material `m`, or its copy whose object space maps read through `baked`.
-    fn object_frame_material(&mut self, m: usize, baked: DMat3) -> usize {
-        let rows = crate::import::normal_matrix(baked)
-            .transpose()
-            .as_mat3()
-            .to_cols_array_2d();
-        // On a grid far finer than a map's texels, turns that only rounding parts share a copy: a
-        // cosine of 90 degrees reads 6e-17 where another prim states 0. Adding zero turns -0.0
-        // into 0.0.
-        let step = 2f32.powi(20);
-        let frame: [[f32; 3]; 3] = std::array::from_fn(|r| {
-            std::array::from_fn(|c| ((rows[r][c] - f32::from(r == c)) * step).round() / step + 0.0)
-        });
-        if frame == [[0.0; 3]; 3] {
+    /// Material `m`, or its copy for a mesh whose points `baked` takes to its model's vertices:
+    /// its object space maps read through the transform's normal matrix, and its displacement,
+    /// a length of the prim's space, through the transform itself ([`baked_displacement`]).
+    fn baked_material(&mut self, m: usize, baked: DMat3) -> usize {
+        let displaced = self.materials[m].textures.displacement.is_some();
+        if baked == DMat3::IDENTITY
+            || (self.materials[m].material.object_normals == 0 && !displaced)
+        {
             return m;
         }
-        let key = (m, frame.map(|row| row.map(f32::to_bits)));
-        if let Some(&turned) = self.object_frames.get(&key) {
-            return turned;
+        let mut turned = self.materials[m].material;
+        if turned.object_normals != 0 {
+            let rows = crate::import::normal_matrix(baked).transpose().as_mat3();
+            turned.object_frame = on_grid(rows.to_cols_array_2d());
+        }
+        if displaced {
+            baked_displacement(&mut turned, baked);
+        }
+        if turned == self.materials[m].material {
+            return m;
+        }
+        let key = (m, bytemuck::bytes_of(&turned).to_vec());
+        if let Some(&copy) = self.baked.get(&key) {
+            return copy;
         }
         let mut copy = self.materials[m].clone();
-        copy.name = copy
-            .name
-            .with(Variant::Object(self.object_frames.len() as u32));
-        copy.material.object_frame = frame;
+        copy.name = copy.name.with(Variant::Object(self.baked.len() as u32));
+        copy.material = turned;
         self.materials.push(copy);
         self.frames.push(self.frames[m].clone());
         let turned = self.materials.len() - 1;
-        self.object_frames.insert(key, turned);
+        self.baked.insert(key, turned);
         turned
     }
 
@@ -3694,4 +3650,35 @@ fn load_image(
     images.push(image);
     image_of.insert(key, images.len() - 1);
     images.len() - 1
+}
+
+/// `rows`, less the identity, on a grid far finer than a map's texels or a displacement's heights,
+/// so that transforms only rounding parts share a copy: a cosine of 90 degrees reads 6e-17 where
+/// another prim states 0. Adding zero turns -0.0 into 0.0.
+fn on_grid(rows: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let step = 2f32.powi(20);
+    std::array::from_fn(|r| {
+        std::array::from_fn(|c| ((rows[r][c] - f32::from(r == c)) * step).round() / step + 0.0)
+    })
+}
+
+/// Takes the heights of `m`, lengths of the space before `baked`, to lengths of the space after
+/// it: times `c`, the most `baked` stretches a vector, and with the frame `baked / c` where it
+/// stretches unevenly ([`Material::displacement_frame`]). Under a rotation and an even scale the
+/// heights move along the vertices' normal and tangents as they do along the prim's.
+fn baked_displacement(m: &mut Material, baked: DMat3) {
+    let (least, mut c) = skin::singular_values(baked);
+    if least < c * (1.0 - 1e-5) {
+        // `c` grows past the largest singular value by more than the grid and the f32 sum with
+        // the identity move a frame's entries, so the frame stretches by less than 1 and the
+        // heights still bound the move.
+        c *= 1.0 + 2f64.powi(-18);
+        m.displacement_frame = on_grid((baked / c).as_mat3().to_cols_array_2d());
+    }
+    let height = |h: &mut f32| *h = (f64::from(*h) * c) as f32;
+    height(&mut m.displacement_scale);
+    height(&mut m.displacement_offset);
+    height(&mut m.displacement_min);
+    height(&mut m.displacement_max);
+    m.displacement_tangent.iter_mut().flatten().for_each(height);
 }

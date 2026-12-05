@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::mesh::SurfaceClass;
 use crate::{AssetId, Error, Result};
 
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 6;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
 pub const CHAIN_ROUGHNESS: f32 = 0.1;
@@ -64,8 +64,8 @@ pub mod filter {
 
 /// OpenPBR 1.1.2 parameters of one material, as authored: colors linear Rec.2020, lengths
 /// in world space meters, thin-film thickness in nanometers, emission luminance in nits, angles
-/// in radians. The displacement fields are the exception: lengths in mesh space, unless
-/// [`Self::displacement_world`] says otherwise.
+/// in radians. The displacement fields are the exception: lengths in mesh space, which a
+/// placement's scale stretches.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Material {
@@ -135,13 +135,10 @@ pub struct Material {
     /// its first three channels as `texture::object_normal` says, and the mesh's tangents have
     /// no part in it.
     pub object_normals: u8,
-    /// Nonzero: the displacement fields are world lengths along the world normal, whatever scale
-    /// places the mesh, not mesh space lengths that scale with it.
-    pub displacement_world: u8,
     /// What the coat's normal map and tangent follow where they part from the tangent frame:
     /// [`Self::FRAME_UV0`] or [`Self::FRAME_UV1`]. [`Self::FRAME_NORMAL_MAP`] shares the frame.
     pub coat_frame_uv: u8,
-    pub _pad: [u8; 4],
+    pub _pad: [u8; 5],
     /// The material of the surface's back, double-sided as this one is; [`AssetId::NONE`] where
     /// both sides read this one.
     pub back: AssetId,
@@ -149,6 +146,14 @@ pub struct Material {
     /// into its vertices: rows of its normal matrix, up to a positive scale, as their difference
     /// from the identity so that zero is the identity.
     pub object_frame: [[f32; 3]; 3],
+    /// Where an importer baked a transform `L` into the vertices that the displacement's space
+    /// stands before, and `L` stretches unevenly: the columns of `M = L / c`, as their difference
+    /// from the identity so that zero is none, `c` being at least the most `L` stretches a vector,
+    /// which the displacement's heights already carry. A height `h` along the normal `n` then
+    /// moves a point by `M unit(M^T n) h`, and one along a tangent `t` by `t h / |M^-1 t|`: `L`
+    /// applied to the move in the space before it. Neither is longer than `h`, so
+    /// [`Self::displacement_reach`] holds.
+    pub displacement_frame: [[f32; 3]; 3],
     /// Indexed by the `slot` constants.
     pub textures: [TextureBinding; slot::COUNT],
     /// Per slot, the affine map from mesh uv to the uv its texture is sampled at, stored
@@ -371,11 +376,11 @@ impl Default for Material {
             surface: 0,
             frame_uv: Self::FRAME_NORMAL_MAP,
             coat_frame_uv: Self::FRAME_NORMAL_MAP,
-            _pad: [0; 4],
+            _pad: [0; 5],
             object_normals: 0,
-            displacement_world: 0,
             back: AssetId::NONE,
             object_frame: [[0.0; 3]; 3],
+            displacement_frame: [[0.0; 3]; 3],
             textures: [TextureBinding::zeroed(); slot::COUNT],
             uv_transforms: [[0.0; 6]; slot::COUNT],
         }

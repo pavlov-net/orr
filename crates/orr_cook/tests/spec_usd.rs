@@ -14,8 +14,8 @@ mod tangent_quads;
 use std::path::PathBuf;
 
 use orr_cook::{
-    ArchiveSpec, AssetSpec, Manifest, MeshPatch, NodeSelect, Source, StaticDisplacement,
-    Subdivision, UsdSettings,
+    ArchiveSpec, AssetSpec, Manifest, NodeSelect, Source, StaticDisplacement, Subdivision,
+    UsdSettings,
 };
 use orr_math::{Affine3, Mat4, Quat, Vec3};
 use orr_pack::clip::Clip;
@@ -25,7 +25,7 @@ use orr_pack::instance::{
 use orr_pack::material::{Material, slot, wrap};
 use orr_pack::mesh::{MeshInfo, PageView};
 use orr_pack::model::ModelInfo;
-use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
+use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName, Variant};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::texture::TextureInfo;
 use orr_pack::tiles::TextureTiles;
@@ -3295,11 +3295,16 @@ fn open_pbr_lengths_read_in_centimeters_on_any_stage() {
     assert!(near(m.subsurface_radius, 0.03), "{}", m.subsurface_radius);
 }
 
-/// PS `displacement` under the `metrics.h` metric: Storm's `displacementShader` adds
-/// `Neye * displacement` to the eye space point, so the input is a world space length in stage
-/// units. The range the cook measures and declares follows the converted scale and offset.
+/// PS `displacement` under the `metrics.h` metric: a height is a length of the mesh's space, in
+/// stage units, which the stage's `metersPerUnit` takes to meters with the mesh's points. The copy
+/// of the material the mesh reads in scene space holds meters, and the range the cook measures and
+/// declares follows its scale and offset.
 #[test]
 fn displacement_reads_in_the_stage_metric() {
+    let material = |a: &Archive| {
+        let name = MaterialName::new(MaterialBase::Path("/M".into())).with(Variant::Object(0));
+        Material::from_bytes(&blob(a, &name.entry("u"), 0)).unwrap()
+    };
     let a = cook_centimeters(
         "stage-constant-displacement",
         &previewed("float inputs:displacement = 25", "", ""),
@@ -3754,14 +3759,62 @@ fn baking() -> UsdSettings {
     s
 }
 
-/// PS `displacement` is a world length, so a copy that scales keeps the height it states: it cooks
-/// with its scale applied, and a copy that doesn't stays a placement of the model.
+/// Neither PS `displacement` ("displacement in the direction of the normal") nor MaterialX's
+/// node names a space: a height is a length of the mesh's own space, which scales with it, as
+/// Cycles, Karma and RenderMan read it. A transform the cook bakes into the vertices takes the
+/// height with them, along the normal of the prim's space: twice as tall under a scale of 2, as
+/// tall under a stretch along the surface, and three times under one of 3 across it. A height that
+/// states no unit is in the stage's. A copy that scales stays a placement of the model, whose mesh
+/// holds the height as stated.
 #[test]
-fn a_baked_height_holds_under_a_placement_scale() {
-    let d = dir("displaced-copies");
+fn a_height_is_a_length_of_the_meshs_space() {
+    let d = dir("displaced-scales");
     let surface = previewed("float inputs:displacement = 0.25", "", "");
     let material = &surface[surface.find("def Material").unwrap()..];
-    let stage = format!(
+    let mesh = |name: &str, x: f32, scale: [f32; 3]| {
+        format!(
+            r#"def Mesh "{name}"
+{{
+    {TRIANGLE}
+    rel material:binding = </M>
+    double3 xformOp:translate = ({x}, 0, 0)
+    float3 xformOp:scale = ({}, {}, {})
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+}}"#,
+            scale[0], scale[1], scale[2]
+        )
+    };
+    let meshes = [
+        mesh("Even", 0.0, [2.0; 3]),
+        mesh("Along", 10.0, [2.0, 1.0, 1.0]),
+        mesh("Across", 20.0, [1.0, 1.0, 3.0]),
+    ];
+    let a = cook_at(
+        &d,
+        &format!("{}\n\n{material}", meshes.join("\n\n")),
+        baking(),
+    )
+    .unwrap();
+    let points = corners(&a, "u/mesh");
+    for (from, want) in [(0.0, 0.5), (10.0, 0.25), (20.0, 0.75)] {
+        let on = points
+            .iter()
+            .filter(|c| (from..from + 5.0).contains(&c.0.x));
+        let height = on.map(|c| c.0.z).fold(f32::MIN, f32::max);
+        assert!((height - want).abs() < 1e-3, "at {from}: {height}");
+    }
+    // A height that states no unit is in the stage's, as its points are.
+    let centimeters = HEAD.replace("metersPerUnit = 1", "metersPerUnit = 0.01");
+    let mut fine = baking();
+    fine.mesh.position_step_log2 = -16;
+    let a = cook_stage(&d, &centimeters, &surface, fine).unwrap();
+    let height = corners(&a, "u/mesh")
+        .iter()
+        .map(|c| c.0.z)
+        .fold(f32::MIN, f32::max);
+    assert!((height - 0.0025).abs() < 1e-5, "{height}");
+
+    let copies = format!(
         r#"def PointInstancer "I"
 {{
     rel prototypes = [</I/Protos/P>]
@@ -3780,34 +3833,21 @@ fn a_baked_height_holds_under_a_placement_scale() {
 
 {material}"#
     );
-    // Baking for every model, or for this one alone.
-    let overridden = UsdSettings {
-        mesh_overrides: vec![(
-            "P".into(),
-            MeshPatch {
-                displace_static: Some(baking().mesh.displace_static),
-                ..Default::default()
-            },
-        )],
-        ..Default::default()
-    };
-    for settings in [baking(), overridden] {
-        let a = cook_at(&d, &stage, settings).unwrap();
-        let height = |name: &str| {
-            corners(&a, name)
-                .iter()
-                .map(|c| c.0.z)
-                .fold(f32::MIN, f32::max)
-        };
-        assert!((height(&ModelName::source("P").mesh("u")) - 0.25).abs() < 1e-3);
-        assert!(
-            (height(&ModelName::source("P").with(Derived::Baked(0)).mesh("u")) - 0.25).abs() < 1e-3
-        );
-    }
+    let a = cook_at(&d, &copies, baking()).unwrap();
+    let height = corners(&a, &ModelName::source("P").mesh("u"))
+        .iter()
+        .map(|c| c.0.z)
+        .fold(f32::MIN, f32::max);
+    assert!((height - 0.25).abs() < 1e-3, "{height}");
+    assert!(!has(
+        &a,
+        &ModelName::source("P").with(Derived::Baked(0)).mesh("u")
+    ));
 }
 
 /// Nodes `displacement`: "the vector signature allows displacement in tangent/normal space using
-/// (dPdu, dPdv, N) coordinates": x along u, y along t, and z along the normal.
+/// (dPdu, dPdv, N) coordinates": x along u, y along t, and z along the normal. Each is a length of
+/// the prim's space, which a stretch along u doubles in x alone.
 #[test]
 fn a_vector_displacement_bakes_along_the_uvs_and_the_normal() {
     let d = dir("vector-displacement");
@@ -3823,16 +3863,22 @@ fn a_vector_displacement_bakes_along_the_uvs_and_the_normal() {
     }}"#,
         open_pbr("")
     );
-    let a = cook_at(&d, &mtlx_material(outputs, &prims), baking()).unwrap();
-    let lowest = |axis: usize| {
-        let points = corners(&a, "u/mesh");
-        points.iter().map(|c| c.0[axis]).fold(f32::MAX, f32::min)
-    };
-    let moved = [lowest(0), lowest(1), lowest(2)];
-    assert!(
-        Vec3::from(moved).abs_diff_eq(Vec3::new(0.25, 0.5, 0.125), 1e-3),
-        "{moved:?}"
+    let stage = mtlx_material(outputs, &prims);
+    let stretched = stage.replace(
+        "rel material:binding = </M>",
+        r#"rel material:binding = </M>
+    float3 xformOp:scale = (2, 1, 1)
+    uniform token[] xformOpOrder = ["xformOp:scale"]"#,
     );
+    for (stage, want) in [(stage, [0.25, 0.5, 0.125]), (stretched, [0.5, 0.5, 0.125])] {
+        let a = cook_at(&d, &stage, baking()).unwrap();
+        let lowest = |axis: usize| {
+            let points = corners(&a, "u/mesh");
+            points.iter().map(|c| c.0[axis]).fold(f32::MAX, f32::min)
+        };
+        let moved = Vec3::new(lowest(0), lowest(1), lowest(2));
+        assert!(moved.abs_diff_eq(Vec3::from(want), 1e-3), "{moved:?}");
+    }
 }
 
 /// `Version.cpp` reads a 1.38 `space` of `object`, so directions in the prim's own space, and a
@@ -6282,215 +6328,6 @@ fn a_bad_sample_loses_its_instances_there_and_nothing_else() {
         [[1000, 0, 0]]
     );
     assert!(warnings.iter().any(|w| w.contains("not finite")));
-}
-
-/// As `a_baked_height_holds_under_a_placement_scale`, for copies that move: a scale that stands
-/// still between samples cooks into a mesh and the rows move it rigidly, so the height keeps its
-/// world length. A scale that grows has no mesh to go into, and says so.
-#[test]
-fn a_baked_height_holds_under_a_moving_copy() {
-    let d = dir("displaced-moving-copies");
-    let surface = previewed("float inputs:displacement = 0.25", "", "");
-    let material = &surface[surface.find("def Material").unwrap()..];
-    let stage = |attributes: &str| {
-        format!(
-            r#"def PointInstancer "I"
-{{
-    rel prototypes = [</I/Protos/P>]
-    {attributes}
-    def Scope "Protos"
-    {{
-        def Mesh "P"
-        {{
-            {TRIANGLE}
-            rel material:binding = </M>
-        }}
-    }}
-}}
-
-{material}"#
-        )
-    };
-    let height = |a: &Archive, name: &str| {
-        corners(a, name)
-            .iter()
-            .map(|c| c.0.z)
-            .fold(f32::MIN, f32::max)
-    };
-    let a = cook_at(
-        &d,
-        &stage(
-            r#"int[] protoIndices = [0, 0]
-    point3f[] positions.timeSamples = { 0: [(0, 0, 0), (5, 0, 0)], 10: [(0, 2, 0), (5, 2, 0)] }
-    quath[] orientations.timeSamples = { 0: [(1, 0, 0, 0), (1, 0, 0, 0)], 10: [(0.70710678, 0, 0, 0.70710678), (1, 0, 0, 0)] }
-    float3[] scales = [(1, 1, 1), (2, 2, 2)]"#,
-        ),
-        baking(),
-    )
-    .unwrap();
-    assert!((height(&a, &ModelName::source("P").mesh("u")) - 0.25).abs() < 1e-3);
-    assert!(
-        (height(
-            &a,
-            &ModelName::source("P").with(Derived::Baked(0)).mesh("u")
-        ) - 0.25)
-            .abs()
-            < 1e-3
-    );
-    let plain = transforms_at(&a, &ModelName::source("P").entry("u"), 0.5);
-    let scaled = transforms_at(
-        &a,
-        &ModelName::source("P").with(Derived::Baked(0)).entry("u"),
-        0.5,
-    );
-    assert_eq!((plain.len(), scaled.len()), (1, 1));
-    let at = scaled[0].transform_point3(Vec3::ZERO);
-    assert!(at.abs_diff_eq(Vec3::new(5.0, 1.0, 0.0), 1e-3), "{at}");
-    let det = scaled[0].determinant();
-    assert!((det - 1.0).abs() < 1e-3, "the rows stretch by {det}");
-    // The stretch is in the mesh: a corner stands twice as far out.
-    let far = corners(
-        &a,
-        &ModelName::source("P").with(Derived::Baked(0)).mesh("u"),
-    )
-    .iter()
-    .map(|c| c.0.x)
-    .fold(f32::MIN, f32::max);
-    assert!((far - 2.0).abs() < 1e-3, "{far}");
-
-    // A scale that steps at a sample stands in one mesh, then another.
-    let stepped = cook_at(
-        &d,
-        &stage(
-            r#"int[] protoIndices = [0]
-    point3f[] positions.timeSamples = { 0: [(0, 0, 0)], 10: [(0, 2, 0)], 20: [(0, 4, 0)] }
-    vector3f[] velocities.timeSamples = { 0: [(0, 2, 0)], 10: [(0, 2, 0)], 20: [(0, 2, 0)] }
-    float3[] scales.timeSamples = { 0: [(2, 2, 2)], 10: [(3, 3, 3)] }"#,
-        ),
-        baking(),
-    )
-    .unwrap();
-    assert_eq!(
-        transforms_at(
-            &stepped,
-            &ModelName::source("P").with(Derived::Baked(0)).entry("u"),
-            0.5
-        )
-        .len(),
-        1
-    );
-    assert_eq!(
-        transforms_at(
-            &stepped,
-            &ModelName::source("P").with(Derived::Baked(1)).entry("u"),
-            0.5
-        )
-        .len(),
-        0
-    );
-    assert_eq!(
-        transforms_at(
-            &stepped,
-            &ModelName::source("P").with(Derived::Baked(0)).entry("u"),
-            1.5
-        )
-        .len(),
-        0
-    );
-    assert_eq!(
-        transforms_at(
-            &stepped,
-            &ModelName::source("P").with(Derived::Baked(1)).entry("u"),
-            1.5
-        )
-        .len(),
-        1
-    );
-    assert!(
-        (height(
-            &stepped,
-            &ModelName::source("P").with(Derived::Baked(1)).mesh("u")
-        ) - 0.25)
-            .abs()
-            < 1e-3
-    );
-
-    // A stretch above the instancer doesn't commute with a turn, so what holds it holds the turn
-    // too, and the rows only carry the copy.
-    let instancer = stage(
-        r#"int[] protoIndices = [0]
-    point3f[] positions.timeSamples = { 0: [(1, 0, 0)], 10: [(1, 2, 0)] }"#,
-    )
-    .replace("</I/Protos/P>", "</W/I/Protos/P>");
-    let (instancer, material) = instancer.split_at(instancer.find("def Material").unwrap());
-    let under = format!(
-        r#"def Xform "W"
-{{
-    double3 xformOp:scale = (2, 1, 1)
-    uniform token[] xformOpOrder = ["xformOp:scale"]
-    {instancer}
-}}
-
-{material}"#
-    );
-    let stretched = cook_at(&d, &under, baking()).unwrap();
-    assert!(
-        (height(
-            &stretched,
-            &ModelName::source("P").with(Derived::Baked(0)).mesh("u")
-        ) - 0.25)
-            .abs()
-            < 1e-3
-    );
-    let at = transforms_at(
-        &stretched,
-        &ModelName::source("P").with(Derived::Baked(0)).entry("u"),
-        0.5,
-    );
-    let origin = at[0].transform_point3(Vec3::ZERO);
-    assert!(
-        origin.abs_diff_eq(Vec3::new(2.0, 1.0, 0.0), 1e-3),
-        "{origin}"
-    );
-    assert!((at[0].determinant() - 1.0).abs() < 1e-3);
-
-    let path = d.join("stage.usda");
-    let grows = stage(
-        r#"int[] protoIndices = [0]
-    point3f[] positions = [(0, 0, 0)]
-    float3[] scales.timeSamples = { 0: [(1, 1, 1)], 10: [(2, 2, 2)] }"#,
-    );
-    std::fs::write(&path, format!("{HEAD}\n{grows}")).unwrap();
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(
-            Target::Memory,
-            vec![AssetSpec {
-                name: "u".into(),
-                source: Source::Usd {
-                    path,
-                    settings: baking(),
-                },
-            }],
-        )],
-    };
-    let mut cooked = orr_cook::cook(&manifest, &Default::default()).unwrap();
-    let warnings: Vec<&String> = cooked
-        .report
-        .assets
-        .iter()
-        .flat_map(|a| &a.warnings)
-        .collect();
-    let told = |w: &&String| w.contains("/I") && w.contains("stretches");
-    assert!(warnings.iter().any(told), "{warnings:?}");
-    let a = Archive::from_memory(cooked.memory.remove(0)).unwrap();
-    assert_eq!(
-        transforms_at(&a, &ModelName::source("P").entry("u"), 0.5).len(),
-        1
-    );
-    assert!(!has(
-        &a,
-        &ModelName::source("P").with(Derived::Baked(0)).mesh("u")
-    ));
 }
 
 /// usdLux `schema.usda`: `MeshLightAPI` applies `LightAPI` and overrides `light:materialSyncMode`

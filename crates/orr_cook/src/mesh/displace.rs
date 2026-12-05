@@ -5,11 +5,12 @@
 //! same positions, so the split mesh stays watertight. Every vertex at a position moves
 //! along the mean normal of the baked vertices there, by their mean displacement, so seams
 //! and borders with other sections move alike. [`MeshData::moves`](super::MeshData::moves) takes
-//! that normal to the vertices' space where it is held. A height across the surface moves it
-//! along the direction its uvs give there. Normals become the area-weighted face
+//! that normal to the vertices' space where it is held, and a section's displacement frame
+//! (`Material::displacement_frame`) where its material has one. A height across the surface moves
+//! it along the direction its uvs give there, which the frame stretches. Normals become the area-weighted face
 //! normals at each position. The baked sections are then simplified to `target_error`.
 
-use orr_math::{DVec3, Vec3};
+use orr_math::{DMat3, DVec3, Vec3};
 use rustc_hash::FxHashMap;
 
 use super::lod::{self, Parts, Welded};
@@ -44,6 +45,9 @@ pub(super) fn bake(
         });
         let frames = (along_u.is_some() || along_v.is_some())
             .then(|| uv_frames(w, &w.indices[r], disp.uv_set));
+        let framed = maps[s].frame;
+        let inverse = framed.map(|m| m.inverse());
+        let transposed = framed.map(|m| m.transpose());
         for &v in &w.indices[r] {
             let height = heights[&v];
             let frame = frames.as_ref().and_then(|f| f.get(&v)).copied();
@@ -57,13 +61,20 @@ pub(super) fn bake(
                 DVec3::ZERO,
             ));
             if let Some([tangent, bitangent]) = frame {
-                e.4 += tangent * f64::from(u) + bitangent * f64::from(t);
+                e.4 += tangent_move(inverse, tangent, u) + tangent_move(inverse, bitangent, t);
             }
             e.0 += f64::from(height);
-            let unit = Vec3::from(w.normals[v]).normalize_or_zero().to_array();
-            let [normal, moved] = w.moves.as_ref().map_or([unit; 2], |m| m[v]);
-            e.1 += Vec3::from(normal).as_dvec3();
-            e.2 += Vec3::from(moved).as_dvec3();
+            let unit = Vec3::from(w.normals[v]).normalize_or_zero();
+            let [normal, moved] = match (framed.zip(transposed), &w.moves) {
+                (Some((m, mt)), _) => {
+                    let before = (mt * unit.as_dvec3()).normalize_or_zero();
+                    [before, m * before]
+                }
+                (None, Some(moves)) => moves[v].map(|c| Vec3::from(c).as_dvec3()),
+                (None, None) => [unit.as_dvec3(); 2],
+            };
+            e.1 += normal;
+            e.2 += moved;
             e.3 += 1;
         }
     }
@@ -82,6 +93,20 @@ pub(super) fn bake(
     }
     smooth_normals(w, &baked);
     baked
+}
+
+/// A height `h` along unit tangent `t`, under the inverse of the section's frame `M` where it has
+/// one: `t h / |M^-1 t|`, the move the height makes in the space before the frame taken through
+/// it. Uvs that span no surface leave `t` 0, which moves nothing, as does a frame that collapses
+/// an axis.
+fn tangent_move(inverse: Option<DMat3>, t: DVec3, h: f32) -> DVec3 {
+    let k = inverse.map_or(1.0, |inverse| (inverse * t).length());
+    let step = t * (f64::from(h) / k);
+    if k > 0.0 && step.is_finite() {
+        step
+    } else {
+        DVec3::ZERO
+    }
 }
 
 /// Per vertex of triangle list `indices`, unit directions in the surface where u grows and where

@@ -1966,35 +1966,33 @@ fn an_edge_only_the_second_of_two_views_saw_dices_at_the_full_rate() {
 #[test]
 fn texture_displacement_moves_patches_along_the_normal_by_the_materials_texture() {
     let double = Mat3::from_diagonal(Vec3::splat(2.0));
-    textured_heights(Mat3::IDENTITY, 0, 1.0);
+    textured_heights(Mat3::IDENTITY, None, 1.0);
     // A mesh space length scales with the entry, in whose space a generated point stands.
-    textured_heights(double, 0, 1.0);
-    // A world length holds whatever scales the entry.
-    let world = material_flags::DISPLACEMENT_WORLD;
-    textured_heights(double, world, 0.5);
-    // Shear leans the world normal off the mesh's, to (-0.75, 1, 0) / 1.25, which the inverse
-    // takes to 1.25 along y.
+    textured_heights(double, None, 1.0);
+    // A frame takes the height through what an importer baked into the mesh: shear leans the
+    // normal before it to (0.6, 0.8, 0), which the frame takes to 1.25 along y.
     let shear = Mat3::from_cols(Vec3::new(1.0, 0.75, 0.0), Vec3::Y, Vec3::Z);
-    textured_heights(shear, world, 1.25);
-    // Nothing inverts a collapsed axis, and the height stays finite along the mesh's normal.
+    textured_heights(Mat3::IDENTITY, Some(shear), 1.25);
+    // One that collapses the normal's axis leaves the height nowhere to go.
     let flat = Mat3::from_diagonal(Vec3::new(1.0, 0.0, 1.0));
-    textured_heights(flat, world, 1.0);
+    textured_heights(Mat3::IDENTITY, Some(flat), 0.0);
     // Heights across the surface follow its uvs: u up x, and t, against the cook's v, down z.
-    moved_patches(Mat3::IDENTITY, 0, 1.0, [0.3, -0.2], true);
-    moved_patches(double, world, 0.5, [0.3, -0.2], true);
+    moved_patches(Mat3::IDENTITY, None, 1.0, [0.3, -0.2], true);
+    let half = Some(Mat3::from_diagonal(Vec3::splat(0.5)));
+    moved_patches(double, half, 0.5, [0.3, -0.2], true);
     // Uvs that span no surface give those heights no direction.
-    moved_patches(double, world, 0.5, [0.3, -0.2], false);
+    moved_patches(double, half, 0.5, [0.3, -0.2], false);
 }
 
-/// A plane placed by `linear`, of a material with `flags`, displaces by the texture's height times
-/// `share` along y in the entry's space.
-fn textured_heights(linear: Mat3, flags: u32, share: f32) {
-    moved_patches(linear, flags, share, [0.0; 2], true);
+/// A plane placed by `linear`, of a material with displacement frame `frame`, displaces by the
+/// texture's height times `share` along y in the entry's space.
+fn textured_heights(linear: Mat3, frame: Option<Mat3>, share: f32) {
+    moved_patches(linear, frame, share, [0.0; 2], true);
 }
 
 /// [`textured_heights`] with heights of `across` along u and t, which `share` scales too, on a
 /// plane of one uv everywhere unless `uvs`.
-fn moved_patches(linear: Mat3, flags: u32, share: f32, across: [f32; 2], uvs: bool) {
+fn moved_patches(linear: Mat3, frame: Option<Mat3>, share: f32, across: [f32; 2], uvs: bool) {
     let d = device();
     // Halves an exact shift of uv apart, so the directions their uvs give agree to the bit.
     let seam = Vec2::new(0.375, 0.125);
@@ -2030,7 +2028,11 @@ fn moved_patches(linear: Mat3, flags: u32, share: f32, across: [f32; 2], uvs: bo
     let mut m = MaterialGpu::zeroed();
     m.base_color = [0.5; 3];
     m.base_weight = 1.0;
-    m.flags = material_flags::DOUBLE_SIDED | material_flags::DISPLACED | flags;
+    m.flags = material_flags::DOUBLE_SIDED | material_flags::DISPLACED;
+    if let Some(f) = frame {
+        m.flags |= material_flags::DISPLACEMENT_FRAMED;
+        m.displacement_frame = (f - Mat3::IDENTITY).to_cols_array();
+    }
     m.textures = [TextureIndex::NONE; orr_pack::material::slot::COUNT];
     m.textures[orr_pack::material::slot::DISPLACEMENT] =
         d.write_sampled(slot, &texture, &orr_gpu::ViewDesc::default());

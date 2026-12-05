@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use crate::par::prelude::*;
 use meshopt::VertexDataAdapter;
-use orr_math::{DVec3, Vec2, Vec3};
+use orr_math::{DMat3, DVec3, Vec2, Vec3};
 use orr_pack::instance::MAX_HIDDEN_SECTION;
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{
@@ -437,6 +437,8 @@ pub(crate) struct MapSpec {
     pub(crate) normal: NormalSpec,
     pub(crate) emission: Option<EmissionSpec>,
     pub(crate) uv1: bool,
+    /// `M` of the material's `displacement_frame`, where it has one.
+    pub(crate) displacement_frame: Option<DMat3>,
 }
 
 /// A cooked texture or tile set a material slot binds.
@@ -626,6 +628,8 @@ pub(crate) struct SectionMaps {
     /// Mip 0 of the [`NormalSpec::Texture`] map, stored x and y.
     pub(crate) normal: Option<Map<[Raster; 2]>>,
     pub(crate) emission: Option<Emission>,
+    /// `M` of the material's `displacement_frame`, where it has one.
+    pub(crate) frame: Option<DMat3>,
 }
 
 impl SectionMaps {
@@ -687,13 +691,7 @@ pub(crate) fn cook(
     let stretch: Vec<[f32; 2]> = m
         .sections
         .iter()
-        .map(|sec| {
-            let vertices = m.moves.iter().flat_map(|moves| {
-                let at = |&v: &u32| Vec3::from(moves[v as usize][1]).length();
-                m.indices[sec.indices].iter().map(at)
-            });
-            vertices.fold([1.0f32; 2], |[lo, hi], l| [lo.min(l), hi.max(l)])
-        })
+        .map(|sec| m.stretch(&m.indices[sec.indices]))
         .collect();
     drop(stretch_zone);
     let mut w = lod::Welded::new(&m, !tangent_check.derive, bakes);
@@ -2130,6 +2128,16 @@ fn write_page(clusters: &[&ClusterData], stride: usize) -> Vec<u8> {
 }
 
 impl MeshData {
+    /// The least and most a height of 1 moves one of `vertices`: by [`Self::moves`], or by 1 as a
+    /// run time displacement does.
+    pub(crate) fn stretch(&self, vertices: &[u32]) -> [f32; 2] {
+        let moved = self.moves.iter().flat_map(|moves| {
+            let at = |&v: &u32| Vec3::from(moves[v as usize][1]).length();
+            vertices.iter().map(at)
+        });
+        moved.fold([1.0f32; 2], |[lo, hi], l| [lo.min(l), hi.max(l)])
+    }
+
     /// Gives what a section reads of a uv set the mesh lacks the reading the shaders give it, a
     /// uv of zero. Returns a warning per such section.
     pub(crate) fn pad_uv_sets(&mut self) -> Vec<String> {
