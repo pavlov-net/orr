@@ -128,8 +128,8 @@ name = "zorah"
 path = "zorah.rs"
 
 [[example]]
-name = "usd-viewer"
-path = "usd-viewer.rs"
+name = "scene-viewer"
+path = "scene-viewer.rs"
 
 [[example]]
 name = "gpui-overlay"
