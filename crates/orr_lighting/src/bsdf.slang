@@ -1368,11 +1368,13 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
     float f = openpbr_fresnel(eta, mu);
     float3 tint = view_tint(s.color, thin, mu, eta);
     float3 t = thin ? window_transmittance(f, tint) : (1.0 - f) * tint;
+    // The crossed surface's material decides this, not the kernel's, so the lobe classes don't
+    // gate it.
     if (may(MAY_FILM) && s.film > 0.0)
     {
-        float3 filmed = inside
-            ? film_reflectance(mu, ior, s.film_ior, exterior_ior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric
-            : film_reflectance(mu, exterior_ior, s.film_ior, ior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
+        float above = inside ? ior : exterior_ior;
+        float below = inside ? exterior_ior : ior;
+        float3 filmed = film_reflectance(mu, above, s.film_ior, below, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
         t = lerp(t, thin ? window_transmittance(filmed, tint) : (1.0 - filmed) * tint, s.film);
     }
     t *= s.share;
@@ -1676,10 +1678,10 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         float3 window_t = window_transmittance(openpbr_fresnel(eta_r, mu), passage);
         // A film on the sheet changes both faces' reflectance. It neither absorbs nor scatters,
         // so it reflects the same from either side (Stokes' relations), and the back face's is
-        // the front's.
+        // the front's. Each face is the base against the exterior, as `eta_r` is.
         if (class_has(CLASS_FILM) && may(MAY_FILM) && s.film > 0.0)
         {
-            float3 filmed = film_reflectance(mu, s.film_exterior, s.film_ior, s.film_interior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
+            float3 filmed = film_reflectance(mu, exterior_ior, s.film_ior, specular_ior, float3(0.0), float3(0.0), true, false, s.film_thickness).dielectric;
             window_r = lerp(window_r, window_reflectance(filmed, passage), s.film);
             window_t = lerp(window_t, window_transmittance(filmed, passage), s.film);
         }

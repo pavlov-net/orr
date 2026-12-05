@@ -1118,6 +1118,39 @@ fn a_film_on_a_thin_wall_colors_both_faces() {
     }
 }
 
+/// A film over solid glass passes what its reflectance leaves, as the transmission lobe and a ray
+/// straight through the interface both take it.
+#[test]
+fn a_film_on_solid_glass_passes_its_complement() {
+    let mut bsdf = RealTime::new();
+    let glass = Inputs {
+        base_color: [1.0; 3],
+        transmission_weight: 1.0,
+        specular_roughness: 0.0,
+        specular_ior: 1.5,
+        thin_film_weight: 1.0,
+        thin_film_ior: 1.3,
+        thin_film_thickness: 0.4,
+        ..Inputs::default()
+    };
+    for c in [1.0f32, 0.8, 0.5, 0.2] {
+        let [film, _] = film_reflectance(c, 1.0, 1.3, 1.5, [[0.0; 3]; 2], 400.0);
+        let view = [(1.0 - c * c).sqrt(), 0.0, c];
+        bsdf.prepare(&glass, view);
+        let lobe = bsdf.albedo().transmission;
+        let straight = straight_transmission(&glass, view.map(|x| -x));
+        for k in 0..3 {
+            let expect = 1.0 - film[k];
+            for (part, got) in [("straight", straight[k]), ("in the lobe", lobe[k])] {
+                assert!(
+                    (got - expect).abs() < 2e-3,
+                    "cos {c}, channel {k}: {got} {part}, {expect} expected"
+                );
+            }
+        }
+    }
+}
+
 /// A smooth dielectric seen from either side at several angles, in air and in water:
 /// reflection mirrors the view, refraction follows Snell's law, and the reflection and
 /// transmission albedos are the Fresnel reflectance and its complement, transmission 0
