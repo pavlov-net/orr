@@ -15,7 +15,8 @@
 //! draws one stage or the other as a whole, so the stages need no crack-free join.
 //!
 //! A stage's open borders stay on their source curve ([`lod::open_borders`]), so a mesh or
-//! copy that meets one stays closed at every cut, except in a class whose borders dilate.
+//! copy that meets one stays closed at every cut, except in a class whose borders dilate, or
+//! at a border loop a group frees at an error no smaller than the loop's extent.
 //!
 //! Each DAG is `clodBuild` as ported in [`super::clod`], one level's groups in parallel.
 //! Border dilation moves positions in place, so each group's clusters take their positions
@@ -720,10 +721,11 @@ fn build(input: &Input, w: &Welded, snap: &Snap, o: Options) -> Vec<DagGroup> {
     config.simplify_regularize = o.regularize;
     config.optimize_clusters = false;
     let max_indices = usize::from(o.limits.max_triangles) * 3;
-    let lock = if o.dilate {
-        Cow::Borrowed(&input.lock)
+    let (lock, loops) = if o.dilate {
+        (Cow::Borrowed(&input.lock), Vec::new())
     } else {
-        Cow::Owned(lock_open_borders(input))
+        let (lock, loops) = lock_open_borders(input);
+        (Cow::Owned(lock), loops)
     };
     let mesh = super::clod::Mesh {
         indices: &input.indices,
@@ -735,6 +737,7 @@ fn build(input: &Input, w: &Welded, snap: &Snap, o: Options) -> Vec<DagGroup> {
         sections: &input.sections,
         base: (!input.base.is_empty()).then(|| input.base.clone()),
         keep_borders: !o.dilate,
+        loops,
     };
     let mut groups = super::clod::build(&config, mesh, positions, |e| {
         group_of(&e, input, w, snap, max_indices)
@@ -743,16 +746,20 @@ fn build(input: &Input, w: &Welded, snap: &Snap, o: Options) -> Vec<DagGroup> {
     groups
 }
 
-/// `input`'s locks, with the positions [`lod::open_borders`] keeps locked.
-fn lock_open_borders(input: &Input) -> Vec<u8> {
-    let marks = lod::open_borders(&input.indices, &input.remap, |p| input.cells[p as usize]);
+/// `input`'s locks, with the positions [`lod::open_borders`] keeps locked, and the border
+/// loops a group may free whole, those with no position `input` locks.
+fn lock_open_borders(input: &Input) -> (Vec<u8>, Vec<Vec<u32>>) {
+    let borders = lod::open_borders(&input.indices, &input.remap, |p| input.cells[p as usize]);
     let mut lock = input.lock.clone();
-    for (l, m) in lock.iter_mut().zip(marks) {
+    for (l, m) in lock.iter_mut().zip(borders.marks) {
         if m & lod::KEEP != 0 {
             *l |= SimplifyVertex::Lock.bits();
         }
     }
-    lock
+    let locked = |p: &u32| input.lock[*p as usize] & SimplifyVertex::Lock.bits() != 0;
+    let mut loops = borders.loops;
+    loops.retain(|l| !l.iter().any(locked));
+    (lock, loops)
 }
 
 /// Grows each group's sphere about its center to hold the stored positions of its clusters
