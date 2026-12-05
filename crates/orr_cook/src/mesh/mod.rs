@@ -694,7 +694,15 @@ pub(crate) fn cook(
     let stretch: Vec<[f32; 2]> = m
         .sections
         .iter()
-        .map(|sec| m.stretch(&m.indices[sec.indices]))
+        .zip(maps)
+        .map(|(sec, sm)| {
+            let [lo, hi] = m.stretch(&m.indices[sec.indices]);
+            // A frame takes a normal move of 1 to between its least singular value and 1.
+            let least = sm
+                .frame
+                .map_or(lo, |f| lo.min(crate::skin::singular_values(f).0 as f32));
+            [least, hi]
+        })
         .collect();
     drop(stretch_zone);
     let mut w = lod::Welded::new(&m, !tangent_check.derive, bakes);
@@ -896,8 +904,8 @@ struct Ctx<'a> {
     omm_alpha: &'a [Option<Map<OmmRead<'a>>>],
     /// Sections whose displacement is in their geometry: no displacement bounds.
     baked: &'a [bool],
-    /// Per section, the least and most a height of 1 moves a vertex: by `MeshData::moves`, or by 1
-    /// as a run time displacement does.
+    /// Per section, the least and most a height of 1 moves a vertex: by `MeshData::moves`, by the
+    /// section's displacement frame, or by 1 as a run time displacement does.
     stretch: &'a [[f32; 2]],
     s: &'a MeshSettings,
     compress: Compress<'a>,
