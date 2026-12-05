@@ -36,11 +36,11 @@ use orr_scene::testing::{
     visible_clusters, wait, wait_on,
 };
 use orr_scene::{
-    AffineRows, ClusterTopology, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupKind,
-    GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, ModelId,
-    MountId, Opacity, OpaquePass, PackSource, ProducerBatch, ProducerClusterGpu, ProducerDesc,
-    ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection, RasterView,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
+    AffineRows, ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu,
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId,
+    ModelId, MountId, Opacity, OpaquePass, PackSource, ProducerBatch, ProducerClusterGpu,
+    ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection,
+    RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
     TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass,
     ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
@@ -1205,6 +1205,10 @@ struct Plane {
     /// Positions, attributes, triangles and cluster records of `mesh`, for `patches.slang`.
     gpu: [orr_gpu::Allocation<u8>; 4],
     frame: u32,
+    /// Foci each frame adds before its own.
+    before: Vec<Vec3>,
+    /// A second view each frame renders after its own: its history, eye and target.
+    second: Option<(ViewHistoryId, Vec3, Vec3)>,
 }
 
 impl Plane {
@@ -1290,6 +1294,8 @@ impl Plane {
             mesh,
             gpu,
             frame: 1,
+            before: Vec::new(),
+            second: None,
         }
     }
 
@@ -1315,8 +1321,8 @@ impl Plane {
         }
     }
 
-    /// One frame with the camera at `eye` looking at `target` and the focus at `focus`;
-    /// with `desc` the entry is set and its patches emitted this frame.
+    /// One frame with the camera at `eye` looking at `target` and the focus at `focus`, after
+    /// the foci of `before`; with `desc` the entry is set and its patches emitted this frame.
     fn frame(
         &mut self,
         desc: Option<&ProducerDesc<'_>>,
@@ -1345,9 +1351,16 @@ impl Plane {
             if let Some(desc) = desc {
                 w.set_producer(PLANE, Some(desc)).unwrap();
             }
-            w.set_focus(focus.as_dvec3());
-            f.request_detail(self.scene, EXTENT[1] as f32 / fov_y)
+            for &at in self.before.iter().chain([&focus]) {
+                f.add_focus(
+                    self.scene,
+                    FocusPoint {
+                        position: at.as_dvec3(),
+                        pixels_per_radian: EXTENT[1] as f32 / fov_y,
+                    },
+                )
                 .unwrap();
+            }
         }
         let emit = desc.is_some();
         let g = self.gpu.each_ref().map(orr_gpu::Allocation::gpu);
@@ -1370,24 +1383,28 @@ impl Plane {
             c.cmd.dispatch(&p, r, [1, 1, 1]);
         })
         .unwrap();
+        let view_desc = |history, eye: Vec3, target| ViewDesc {
+            scene: self.scene,
+            history,
+            position: eye.as_dvec3(),
+            rotation: look(eye, target),
+            projection: Projection { fov_y, near: 0.05 },
+            lens: Lens::default(),
+            render_extent: UVec2::from(EXTENT),
+            output_extent: UVec2::from(EXTENT),
+            jitter: Vec2::ZERO,
+            camera_cut: self.frame <= 2,
+            mip_bias: 0.0,
+            texture_filter: TextureFilter::Hardware,
+            sample_index: self.frame,
+            seed: 0,
+        };
         let view = f
-            .raster_view(&ViewDesc {
-                scene: self.scene,
-                history: self.history,
-                position: eye.as_dvec3(),
-                rotation: look(eye, target),
-                projection: Projection { fov_y, near: 0.05 },
-                lens: Lens::default(),
-                render_extent: UVec2::from(EXTENT),
-                output_extent: UVec2::from(EXTENT),
-                jitter: Vec2::ZERO,
-                camera_cut: self.frame <= 2,
-                mip_bias: 0.0,
-                texture_filter: TextureFilter::Hardware,
-                sample_index: self.frame,
-                seed: 0,
-            })
+            .raster_view(&view_desc(self.history, eye, target))
             .unwrap();
+        if let Some((history, eye, target)) = self.second {
+            f.raster_view(&view_desc(history, eye, target)).unwrap();
+        }
         self.frame += 1;
         wait(f.end(&[]).unwrap());
         view
@@ -1861,6 +1878,88 @@ fn an_entry_moving_away_from_last_frames_view_keeps_the_rate_of_what_it_saw() {
     assert_eq!(still, 0, "edges unseen on the still plane");
     let receding = unseen_after_move(Vec3::ZERO, end);
     assert_eq!(receding, still, "edges unseen on the receding plane");
+    assert_clean();
+}
+
+/// A generated subpatch's record: its patch, corners, factors and zero weights.
+type Subpatch = (u32, [u32; 6], [u32; 2], u32);
+
+/// The plane's subpatches after frames of a view at `eye` looking at `target`, each frame adding
+/// the foci `foci` and then `eye`, and rendering `second`, an eye and target, after the view:
+/// their records, sorted, and the last frame's tessellation figures.
+fn diced(
+    eye: Vec3,
+    target: Vec3,
+    foci: &[Vec3],
+    second: Option<(Vec3, Vec3)>,
+) -> (Vec<Subpatch>, TessellationStats) {
+    let mut plane = Plane::new(1.0);
+    let materials = [plane.material];
+    let desc = plane.desc(&materials, 0, 8192);
+    plane.before = foci.to_vec();
+    plane.second = second.map(|(eye, target)| {
+        let history = plane.scenes.create_view_history().unwrap();
+        (history, eye, target)
+    });
+    let mut view = plane.frame(Some(&desc), eye, target, eye);
+    for _ in 0..3 {
+        view = plane.frame(None, eye, target, eye);
+    }
+    let g = generated(&view, entry(&plane.scenes, plane.scene, PLANE));
+    let mut records: Vec<_> = g
+        .records
+        .iter()
+        .map(|r| (r.patch, r.corners, r.factors, r.zeros))
+        .collect();
+    records.sort_unstable();
+    let stats = plane.stats();
+    assert_eq!(stats.dice_dropped + stats.split_dropped, 0, "{stats:?}");
+    assert_eq!(stats.lowest_rate_scale, 1.0, "{stats:?}");
+    (records, stats)
+}
+
+#[test]
+fn a_focus_a_kilometer_away_leaves_the_plane_diced_as_its_view_alone_dices_it() {
+    // High above the plane, which the view holds whole.
+    let (eye, target) = (Vec3::new(0.0, 5.0, 2.5), Vec3::new(0.0, -0.5, -3.0));
+    let far = eye + Vec3::new(1000.0, 0.0, 0.0);
+    let (alone, stats) = diced(eye, target, &[], None);
+    assert!(stats.subpatches > 4 * stats.patches, "{stats:?}");
+    assert_eq!(stats.unseen_edges, 0, "{stats:?}");
+    // The far focus first anchors the render origin a kilometer from the plane.
+    for foci in [[eye, far], [far, eye]] {
+        let (both, stats) = diced(eye, target, &foci, None);
+        assert_eq!(stats.unseen_edges, 0, "foci {foci:?}: {stats:?}");
+        assert!(
+            both == alone,
+            "foci {foci:?}: {} subpatches against {} for the view's focus alone",
+            both.len(),
+            alone.len()
+        );
+    }
+    assert_clean();
+}
+
+#[test]
+fn an_edge_only_the_second_of_two_views_saw_dices_at_the_full_rate() {
+    let eye = Vec3::new(0.0, 5.0, 2.5);
+    // At the plane, which it holds whole, and away from it.
+    let (toward, away) = (Vec3::new(0.0, -0.5, -3.0), Vec3::new(0.0, 5.0, 10.0));
+    let (seen, _) = diced(eye, toward, &[], None);
+    let (unseen, stats) = diced(eye, away, &[], None);
+    assert!(stats.unseen_edges > 0, "{stats:?}");
+    assert!(
+        unseen.len() < seen.len(),
+        "the unseen plane dices as finely"
+    );
+    let (second, stats) = diced(eye, away, &[], Some((eye, toward)));
+    assert_eq!(stats.unseen_edges, 0, "{stats:?}");
+    assert!(
+        second == seen,
+        "{} subpatches against {} for the second view alone",
+        second.len(),
+        seen.len()
+    );
     assert_clean();
 }
 
@@ -2925,9 +3024,14 @@ impl CageScene {
         {
             let mut w = f.scene(self.scene).unwrap();
             write(&mut w);
-            w.set_focus(focus.as_dvec3());
-            f.request_detail(self.scene, EXTENT[1] as f32 / fov_y)
-                .unwrap();
+            f.add_focus(
+                self.scene,
+                FocusPoint {
+                    position: focus.as_dvec3(),
+                    pixels_per_radian: EXTENT[1] as f32 / fov_y,
+                },
+            )
+            .unwrap();
         }
         f.update_scenes(&mut |_| {}).unwrap();
         let view = f

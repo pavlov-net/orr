@@ -9,9 +9,9 @@
 //! The estimate takes a cluster to cover the area of the error it is drawn at, a square of the
 //! detail target's pixels: more clusters than that cannot each show in a visibility buffer. A
 //! view's visible clusters take its extent's pixels. The traversal chooses a scene's cuts
-//! around its focus whatever the views face, so the scene's lists take the pixels of the whole
-//! sphere of directions at the scene's detail, each list the share of its bound that the
-//! clusters estimated are of the clusters the content holds. The queues and the candidate cut
+//! around its foci whatever the views face, so the scene's lists take the pixels of the whole
+//! sphere of directions around each focus at its detail, each list the share of its bound that
+//! the clusters estimated are of the clusters the content holds. The queues and the candidate cut
 //! take beside it what every copy asks however coarse it draws, which no detail takes away:
 //! its hierarchy's roots and an item of candidates.
 
@@ -96,8 +96,9 @@ impl Work {
 /// What the estimates read of a scene's detail.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DetailTarget {
-    /// The scene's detail: render pixels per radian at its focus.
-    pub(crate) pixels_per_radian: f32,
+    /// The scene's detail: the pixels of the sphere of directions around each focus at its
+    /// render pixels per radian, summed over the focus set.
+    pub(crate) sphere_pixels: f64,
     /// The largest errors drawn and traced, in pixels.
     pub(crate) raster_pixels: f32,
     pub(crate) rt_pixels: f32,
@@ -133,15 +134,17 @@ fn clusters_of(pixels: f64, error: f32) -> f64 {
 }
 
 impl DetailTarget {
-    /// Pixels of the sphere of directions around the focus.
-    fn sphere_pixels(&self) -> f64 {
-        let ppr = f64::from(self.pixels_per_radian);
-        4.0 * PI * ppr * ppr
+    /// [`Self::sphere_pixels`] of foci at these pixels per radian.
+    pub(crate) fn spheres(pixels_per_radian: impl IntoIterator<Item = f32>) -> f64 {
+        pixels_per_radian
+            .into_iter()
+            .map(|ppr| 4.0 * PI * f64::from(ppr) * f64::from(ppr))
+            .sum()
     }
 
     /// The floors of the lists of a scene whose copies ask `work` at most.
     pub(crate) fn floors(&self, work: &Work) -> Floors {
-        let sphere = self.sphere_pixels();
+        let sphere = self.sphere_pixels;
         let clusters = clusters_of(sphere, self.raster_pixels);
         // The share of what the content holds that the estimate takes, beside what the copies
         // ask at their coarsest.
@@ -187,7 +190,7 @@ mod tests {
 
     fn target() -> DetailTarget {
         DetailTarget {
-            pixels_per_radian: 100.0,
+            sphere_pixels: DetailTarget::spheres([100.0]),
             raster_pixels: 1.0,
             rt_pixels: 2.0,
             merge_pixels: 50.0,

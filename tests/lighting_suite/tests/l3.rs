@@ -1988,8 +1988,8 @@ fn cooked_emitter_tiles_match_the_hit_side_density() {
         .model(m, orr_pack::AssetId::from_name("lamp"))
         .unwrap();
     let linear = Mat3::from_rotation_x(0.3) * Mat3::from_diagonal(Vec3::new(1.5, 1.0, 0.8));
+    scene.add_focus(tests::scene::focus(DVec3::ZERO));
     scene.write(|w, _| {
-        w.set_focus(DVec3::ZERO);
         let g = w
             .create_transform_group(&TransformGroupDesc {
                 count: 1,

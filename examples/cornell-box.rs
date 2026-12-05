@@ -413,7 +413,6 @@ fn run(options: &Options) -> Option<Capture> {
             }
         };
         let position = camera.position;
-        f.scene(scene).expect("scene writer").set_focus(position);
         let view = LitView {
             scene,
             history,

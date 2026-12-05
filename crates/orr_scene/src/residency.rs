@@ -322,7 +322,7 @@ impl Release {
 pub(crate) struct Priority {
     /// Projected error in pixels that the unit would remove; 0 for hints.
     pub(crate) error: f32,
-    /// Integer world-cell distance from the focus.
+    /// Integer world-cell distance from the nearest focus.
     pub(crate) cell_distance: u32,
 }
 

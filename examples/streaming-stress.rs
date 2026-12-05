@@ -424,9 +424,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        f.scene(scene)
-            .expect("scene writer")
-            .set_focus(eye.as_dvec3());
         f.render_view(
             &LitView {
                 scene,

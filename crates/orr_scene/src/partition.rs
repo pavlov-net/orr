@@ -67,9 +67,9 @@ pub struct PartitionRef<'a> {
     /// Index into [`Layout::partitions`].
     pub partition: usize,
     pub flags: InstanceFlags,
-    /// m from the scene focus within which the copies are traced.
+    /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
-    /// m from the scene focus within which the copies take their pose.
+    /// m from the nearest focus within which the copies take their pose.
     pub animation_range: f32,
     /// Never read by orr.
     pub user_tag: u32,

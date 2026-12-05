@@ -277,7 +277,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             pool.pose_gpu(*slot, &samples);
         }
         let mut w = f.scene(scene).expect("scene writer");
-        w.set_focus(eye.as_dvec3());
         pool.write(&mut w).expect("pool transforms");
         drop(w);
         let desc = ViewDesc {
