@@ -1,10 +1,10 @@
-//! NGX on ash handles: device requirements, initialization, and ray reconstruction, super
+//! NGX on lye handles: device requirements, initialization, and ray reconstruction, super
 //! resolution and frame generation recorded into the caller's command buffers.
 //!
 //! Images passed to NGX stay in `GENERAL`; NGX needs no layout transitions around its calls.
 
 use crate::{DlssError, Mode, Quality, Support, Uuid};
-use ash::vk;
+use lye::vk;
 use std::ffi::CString;
 
 #[cfg(not(ngx))]
@@ -15,10 +15,10 @@ use crate::ngx as imp;
 /// The Vulkan objects NGX runs on.
 #[derive(Clone, Copy)]
 pub struct Vulkan<'a> {
-    pub entry: &'a ash::Entry,
-    pub instance: &'a ash::Instance,
+    pub entry: &'a lye::Entry,
+    pub instance: &'a lye::Instance,
     pub physical_device: vk::PhysicalDevice,
-    pub device: &'a ash::Device,
+    pub device: &'a lye::Device,
 }
 
 /// Instance extensions NGX needs for ray reconstruction, super resolution and frame
@@ -38,13 +38,13 @@ pub fn instance_extensions(project_id: Uuid) -> Result<Vec<CString>, DlssError> 
 ///
 /// `physical_device` belongs to `instance`.
 pub unsafe fn device_extensions(
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     physical_device: vk::PhysicalDevice,
     project_id: Uuid,
 ) -> Result<Vec<CString>, DlssError> {
     // SAFETY: forwarded from the caller.
     let mut list = unsafe { imp::device_extensions(instance, physical_device, project_id)? };
-    list.retain(|e| e.as_c_str() != ash::ext::buffer_device_address::NAME);
+    list.retain(|e| e.as_c_str() != lye::ext::buffer_device_address::NAME);
     Ok(list)
 }
 
@@ -571,7 +571,7 @@ pub struct ClassicBind {
 }
 
 impl ClassicBind {
-    pub fn new(device: &ash::Device) -> Result<Self, DlssError> {
+    pub fn new(device: &lye::Device) -> Result<Self, DlssError> {
         let vk_err = |call| move |result| DlssError::Vulkan { call, result };
         // SAFETY: plain object creation on a live device; every object is destroyed in
         // `destroy` or here on failure.
@@ -643,7 +643,7 @@ impl ClassicBind {
     /// # Safety
     ///
     /// `cmd` is recording on `device`, the device this was created on.
-    pub unsafe fn record(&self, device: &ash::Device, cmd: vk::CommandBuffer) {
+    pub unsafe fn record(&self, device: &lye::Device, cmd: vk::CommandBuffer) {
         // SAFETY: forwarded from the caller.
         unsafe {
             device.cmd_bind_descriptor_sets(
@@ -660,7 +660,7 @@ impl ClassicBind {
     /// # Safety
     ///
     /// `device` is the device this was created on, and no pending command buffer uses it.
-    pub unsafe fn destroy(self, device: &ash::Device) {
+    pub unsafe fn destroy(self, device: &lye::Device) {
         // SAFETY: forwarded from the caller; destroying null handles is a no-op.
         unsafe {
             device.destroy_descriptor_pool(self.pool, None);

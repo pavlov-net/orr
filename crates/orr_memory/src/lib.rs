@@ -44,7 +44,7 @@ cfg_select! {
             PoolStats,
         };
 
-        use ash::vk;
+        use lye::vk;
 
         /// A failure.
         #[derive(Debug, thiserror::Error)]

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use ash::vk::{self, Handle as _};
+use lye::vk::{self, Handle as _};
 
 use super::load_reason;
 use super::queue::Queue;
@@ -138,14 +138,14 @@ impl Library {
     /// warning) when the SDK or the Vulkan loader cannot provide them.
     pub(crate) fn load(
         desc: &CounterDesc<'_>,
-        entry: &ash::Entry,
+        entry: &lye::Entry,
     ) -> Option<(Library, Vec<CString>)> {
         Library::open(desc, entry)
             .inspect_err(|e| log::warn!("Nsight Perf SDK unavailable: {e}"))
             .ok()
     }
 
-    fn open(desc: &CounterDesc<'_>, entry: &ash::Entry) -> Result<(Library, Vec<CString>), String> {
+    fn open(desc: &CounterDesc<'_>, entry: &lye::Entry) -> Result<(Library, Vec<CString>), String> {
         let path = match desc.sdk {
             Some(sdk) => library_path(sdk)?,
             None => PathBuf::from(LIBRARY),
@@ -216,8 +216,8 @@ impl Library {
     /// accept; `None` (with a warning) otherwise.
     pub(crate) fn device_extensions(
         self,
-        entry: &ash::Entry,
-        instance: &ash::Instance,
+        entry: &lye::Entry,
+        instance: &lye::Instance,
         physical: vk::PhysicalDevice,
         offers: impl Fn(&CStr) -> bool,
     ) -> Option<(Library, Vec<CString>)> {
@@ -471,10 +471,10 @@ impl Drop for CounterSession<'_> {
 impl Perf {
     pub(crate) fn new(
         library: Library,
-        entry: &ash::Entry,
-        instance: &ash::Instance,
+        entry: &lye::Entry,
+        instance: &lye::Instance,
         physical: vk::PhysicalDevice,
-        device: &ash::Device,
+        device: &lye::Device,
     ) -> Option<Perf> {
         Perf::create(library, entry, instance, physical, device)
             .inspect_err(|e| log::warn!("Nsight Perf SDK unavailable: {e}"))
@@ -483,10 +483,10 @@ impl Perf {
 
     fn create(
         library: Library,
-        entry: &ash::Entry,
-        instance: &ash::Instance,
+        entry: &lye::Entry,
+        instance: &lye::Instance,
         physical: vk::PhysicalDevice,
-        device: &ash::Device,
+        device: &lye::Device,
     ) -> Result<Perf, String> {
         let lib = &library;
         let get_instance_proc_addr = entry.static_fn().get_instance_proc_addr;

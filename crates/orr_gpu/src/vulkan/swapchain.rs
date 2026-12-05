@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ash::vk;
-use ash::vk::TaggedStructure as _;
+use lye::vk;
+use lye::vk::TaggedStructure as _;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use super::debug::name_object;
@@ -151,7 +151,7 @@ impl Lock {
             .expect("a presenting device")
     }
 
-    fn latency_fn(&self) -> &ash::nv::low_latency2::Device {
+    fn latency_fn(&self) -> &lye::nv::low_latency2::Device {
         self.fns().latency.as_ref().expect("low latency is on")
     }
 
@@ -162,7 +162,7 @@ impl Lock {
             .low_latency_boost(mode.boost)
             .minimum_interval_us(mode.min_interval_us);
         // SAFETY: `raw` is live and the lock is held.
-        if let Err(e) = unsafe { self.latency_fn().set_latency_sleep_mode(raw, Some(&info)) } {
+        if let Err(e) = unsafe { self.latency_fn().set_latency_sleep_mode(raw, &info) } {
             log::warn!("vkSetLatencySleepModeNV failed: {e}");
         }
     }
@@ -604,17 +604,9 @@ impl Swapchain {
             return unknown;
         }
         let mut props = vk::SwapchainTimingPropertiesEXT::default();
-        let mut counter = 0u64;
         // SAFETY: the swapchain was created with present timing and the lock is held.
-        let r = unsafe {
-            (timing.fp().get_swapchain_timing_properties_ext)(
-                self.shared().device.handle(),
-                locked.raw,
-                &raw mut props,
-                &raw mut counter,
-            )
-        };
-        if r != vk::Result::SUCCESS {
+        let r = unsafe { timing.get_swapchain_timing_properties(locked.raw, &mut props, None) };
+        if r.is_err() {
             return unknown;
         }
         Refresh {
@@ -930,8 +922,8 @@ impl Swapchain {
             .image_array_layers(1)
             .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
-            .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            .pre_transform(vk::SurfaceTransformFlagBitsKHR::IDENTITY)
+            .composite_alpha(vk::CompositeAlphaFlagBitsKHR::OPAQUE)
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old)
@@ -1153,7 +1145,7 @@ impl Drop for Swapchain {
     }
 }
 
-fn signaled(d: &ash::Device, fence: vk::Fence) -> bool {
+fn signaled(d: &lye::Device, fence: vk::Fence) -> bool {
     // SAFETY: the caller's fence is live.
     let status = unsafe { d.get_fence_status(fence) };
     status == Ok(true)
@@ -1203,7 +1195,7 @@ mod tests {
         let got = negotiate(&recorded());
         assert_eq!(
             got,
-            vec![
+            [
                 (OutputFormat::Sdr, f(F::B8G8R8A8_UNORM, C::SRGB_NONLINEAR)),
                 (
                     OutputFormat::Hdr10Pq,
@@ -1224,7 +1216,7 @@ mod tests {
         ];
         assert_eq!(
             negotiate(&sdr_only),
-            vec![(OutputFormat::Sdr, f(F::R8G8B8A8_UNORM, C::SRGB_NONLINEAR))]
+            [(OutputFormat::Sdr, f(F::R8G8B8A8_UNORM, C::SRGB_NONLINEAR))]
         );
         assert!(negotiate(&[f(F::B8G8R8A8_SRGB, C::SRGB_NONLINEAR)]).is_empty());
     }

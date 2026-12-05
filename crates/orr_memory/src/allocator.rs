@@ -3,7 +3,7 @@ use std::ptr::{self, NonNull};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ash::vk;
+use lye::vk;
 
 use crate::{Result, check, sys};
 
@@ -14,10 +14,10 @@ const LARGE_HEAP_BLOCK: u64 = 256 << 20;
 /// on them.
 #[derive(Clone, Copy)]
 pub struct AllocatorDesc<'a> {
-    pub entry: &'a ash::Entry,
-    pub instance: &'a ash::Instance,
+    pub entry: &'a lye::Entry,
+    pub instance: &'a lye::Instance,
     pub physical: vk::PhysicalDevice,
-    pub device: &'a ash::Device,
+    pub device: &'a lye::Device,
     /// The API version the instance and device were created with, Vulkan 1.4 at most.
     pub api_version: u32,
     /// `VK_EXT_memory_priority` is enabled with `memoryPriority`: pools pass their priority.
@@ -408,7 +408,7 @@ impl Allocator {
             sys::vmaGetMemoryProperties(self.raw, &raw mut props);
             (*props).memoryHeapCount as usize
         };
-        let mut budgets: [sys::VmaBudget; vk::MAX_MEMORY_HEAPS] =
+        let mut budgets: [sys::VmaBudget; vk::MAX_MEMORY_HEAPS as usize] =
             std::array::from_fn(|_| sys::VmaBudget::default());
         // SAFETY: room for every heap.
         unsafe { sys::vmaGetHeapBudgets(self.raw, budgets.as_mut_ptr()) };
