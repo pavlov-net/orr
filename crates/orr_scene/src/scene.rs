@@ -3863,10 +3863,11 @@ impl<'f> SceneWriter<'f> {
             max_patch_clusters: cage.shape.clusters,
             max_patch_vertices: cage.shape.vertices,
             displacement: d.displacement,
-            // Only the texture displacement passes its heights through the frames.
+            // The texture displacement, which also serves ids nothing links, passes its heights
+            // through the frames; a linked one may or may not, so its reach only grows.
             displacement_reach: match d.displacement {
                 0 => d.displacement_reach * cage.shape.stretch,
-                _ => d.displacement_reach,
+                _ => d.displacement_reach * cage.shape.stretch.max(1.0),
             } + cage.shape.deviation,
             opacity: Opacity::Sections,
             materials,

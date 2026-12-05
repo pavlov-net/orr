@@ -42,9 +42,11 @@ pub struct SubdDesc<'a> {
     /// The linked `IDisplacement` id the limit surface displaces through; 0 is the
     /// material's displacement texture.
     pub displacement: u8,
-    /// The most the displacement moves a point, in the copy's space. For the material's texture
-    /// that is a length before the frames of the cage's sections ([`orr_pack::mesh::Frame`]),
-    /// which stretch it as they stretch the heights. It must cover what the copy's materials displace as
+    /// The most the displacement moves a point, as a length before the frames of the cage's
+    /// sections ([`orr_pack::mesh::Frame`]), which stretch it as they stretch the heights. A
+    /// linked displacement's reach is stretched too but never shrunk, so it covers one that
+    /// ignores `DisplacementInput::frame` as well as one that passes heights through it. It must
+    /// cover what the copy's materials displace as
     /// [`MaterialWriter::update`](crate::MaterialWriter::update) changes them.
     pub displacement_reach: f32,
     pub origin: OriginPolicy,
