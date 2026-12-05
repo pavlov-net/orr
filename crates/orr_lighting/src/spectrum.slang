@@ -11,7 +11,8 @@ public static const float WAVELENGTH_MAX = 830.0;
 
 // The spectral table's texels: `orr_color::d65_rec2020_density` every 5 nm over the visible
 // range, in the heap (`orr_lighting.tables`), or compiled in from `ORR_SPECTRAL_TABLE`, their
-// values in order as float4s, where the OpenPBR tables are too.
+// values in order as float4s, where the OpenPBR tables are too. orr_lighting's build script checks
+// this count and the range above against the CIE tables.
 static const int SPECTRAL_TEXELS = 95;
 #ifdef ORR_OPENPBR_ARRAY_LUTS
 static const float4 SPECTRAL[SPECTRAL_TEXELS] = { ORR_SPECTRAL_TABLE };

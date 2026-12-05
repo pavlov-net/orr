@@ -18,10 +18,11 @@ use crate::Error;
 static SPECTRAL: Lut = Lut {
     id: crate::shaders::consts::SPECTRAL_TABLE,
     name: "spectral",
-    extent: [95, 1, 1],
+    extent: [(SPECTRAL_BYTES.len() / 16) as u32, 1, 1],
     format: LutFormat::Rgba32Float,
-    bytes: include_bytes!(concat!(env!("OUT_DIR"), "/spectral.bin")),
+    bytes: SPECTRAL_BYTES,
 };
+const SPECTRAL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/spectral.bin"));
 
 /// How long to wait for the GPU before giving up on the tables.
 const WAIT: Duration = Duration::from_secs(60);

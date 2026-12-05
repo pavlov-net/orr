@@ -46,6 +46,15 @@ fn main() {
 
 /// `orr_color::d65_rec2020_density` at each row of the CIE tables, as RGBA `f32` texels.
 fn spectral_table() {
+    // spectrum.slang's SPECTRAL_TEXELS, WAVELENGTH_MIN and WAVELENGTH_MAX.
+    let rows = orr_color::CIE_D65.len();
+    let last =
+        orr_color::CIE_1931_CMF_FIRST_NM + orr_color::CIE_1931_CMF_STEP_NM * (rows - 1) as f64;
+    assert_eq!(
+        (rows, orr_color::CIE_1931_CMF_FIRST_NM, last),
+        (95, 360.0, 830.0),
+        "spectrum.slang's table range"
+    );
     let mut bytes = Vec::new();
     for i in 0..orr_color::CIE_D65.len() {
         let nm = orr_color::CIE_1931_CMF_FIRST_NM + orr_color::CIE_1931_CMF_STEP_NM * i as f64;
