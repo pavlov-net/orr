@@ -26,7 +26,7 @@ tracy = ["orr/tracy", "orr_cook/tracy", "dep:tracy-client"]
 orr.workspace = true
 gpui = { workspace = true, optional = true }
 orr_gpui = { workspace = true, optional = true }
-orr_cook.workspace = true
+orr_cook = { workspace = true, features = ["subd"] }
 orr_math.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
@@ -126,6 +126,10 @@ path = "sponza.rs"
 [[example]]
 name = "zorah"
 path = "zorah.rs"
+
+[[example]]
+name = "usd-viewer"
+path = "usd-viewer.rs"
 
 [[example]]
 name = "gpui-overlay"
