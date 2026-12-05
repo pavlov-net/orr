@@ -1231,6 +1231,27 @@ float3 view_tint(float3 tint, bool thin, float c, float eta)
     return pow(max(tint, 0.0), float3(rsqrt(1.0 - s2)));
 }
 
+// A smooth thin window's reflectance, from `f` the Fresnel reflectance of each of its faces and
+// `c` the tint of one passage between them: the front face's reflection, then the light that
+// enters and bounces between the faces, tinted on every passage (OpenPBR's thin-walled
+// translucent base). With `c` = 1 this is `openpbr_thin_wall_fresnel`. A tint above the
+// spec's range of 1 would make the sum diverge, so it counts as 1. The sum is 0 / 0 for an
+// untinted face that reflects everything, which enters nothing.
+float3 window_reflectance(float f, float3 c)
+{
+    c = saturate(c);
+    float3 cf = c * f;
+    return f + sq(1.0 - f) * c * cf / max(1.0 - cf * cf, 1e-20);
+}
+
+// The transmittance of the window of `window_reflectance`.
+float3 window_transmittance(float f, float3 c)
+{
+    c = saturate(c);
+    float3 cf = c * f;
+    return sq(1.0 - f) * c / max(1.0 - cf * cf, 1e-20);
+}
+
 // Energy a GGX dielectric interface at relative IOR `eta` reflects, seen at cosine `mu`.
 float dielectric_energy(float eta, float alpha, float mu)
 {
@@ -1335,8 +1356,9 @@ public float3 straight_transmission(StraightSurface s, float exterior_ior, bool 
     float mu = max(abs(s.c), MIN_COS);
     float ior = exterior_ior * openpbr_apply_specular_weight_to_ior(s.specular_ior / exterior_ior, s.specular_weight);
     float eta = inside ? exterior_ior / ior : ior / exterior_ior;
-    float f = thin ? openpbr_thin_wall_fresnel(eta, mu) : openpbr_fresnel(eta, mu);
-    float3 t = s.share * (1.0 - f) * view_tint(s.color, thin, mu, eta);
+    float f = openpbr_fresnel(eta, mu);
+    float3 tint = view_tint(s.color, thin, mu, eta);
+    float3 t = s.share * (thin ? window_transmittance(f, tint) : (1.0 - f) * tint);
     if (s.coat_weight > 0.0)
     {
         float coat_eta = max(s.coat_ior, MIN_IOR) / exterior_ior;
@@ -1611,7 +1633,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 specular_tint = p.specular_color;
     s.reflect_transparent = s.inside ? float3(trans + sss) : specular_tint * (thin ? sss : trans + sss);
     s.reflect_opaque = specular_tint * opaque;
-    float3 tinted = trans * view_tint(p.transmission_color, thin, mu, eta_r);
+    float3 passage = view_tint(p.transmission_color, thin, mu, eta_r);
+    float3 tinted = trans * passage;
     bool walk_on = !s.inside && !thin && sss > 0.0;
     s.transmit = thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
     s.walk = float3(walk_on ? sss : 0.0);
@@ -1632,8 +1655,8 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     float3 thin_reflect_diffuse = float3(0.0);
     if (thin)
     {
-        s.reflect_const = p.specular_color * trans * openpbr_thin_wall_fresnel(eta_t, mu);
-        s.thin_specular = tinted * (1.0 - openpbr_thin_wall_fresnel(eta_r, mu));
+        s.reflect_const = p.specular_color * trans * window_reflectance(openpbr_fresnel(eta_t, mu), passage);
+        s.thin_specular = trans * window_transmittance(openpbr_fresnel(eta_r, mu), passage);
         float forward = (p.subsurface_anisotropy + 1.0) * 0.5;
         float3 albedo = sss * p.subsurface_color;
         s.thin_diffuse = albedo * forward;
@@ -1648,8 +1671,12 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.dms_average_above = 1.0;
     s.dms_average_below = 1.0;
     s.g1v = openpbr_eval_aniso_smith_g1(s.v, s.alpha);
-    s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + sss);
-    s.dms_transmit = tinted + (walk_on ? 0.0 : sss);
+    // A thin wall's subsurface is diffuse under the specular layer, which takes the complement of
+    // its whole albedo (OpenPBR's thin-walled subsurface), so no lobe returns its scattering
+    // between microfacets again.
+    float layered_sss = thin ? 0.0 : sss;
+    s.dms_reflect = s.inside ? float3(trans + sss) : specular_tint * (trans + layered_sss);
+    s.dms_transmit = tinted + (walk_on ? 0.0 : layered_sss);
     float metal_ec = openpbr_look_up_ideal_metal_energy_complement(s.alpha_iso, mu);
     if (s.alpha_iso >= MIN_MS_ALPHA)
     {

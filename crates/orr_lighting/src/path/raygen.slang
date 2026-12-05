@@ -1220,7 +1220,10 @@ bool check_starts(PathRoot r, uint slot, uint depth)
         }
         // A start with a normal draws a directional light by n.l at the light's center
         // (`directional_weight`), so never one behind it, and makes a job only toward a direction
-        // its shading and geometric normals agree on (`sides_agree`).
+        // its shading and geometric normals agree on (`sides_agree`). One that drew with none
+        // takes a light on either side: inside an interior along the direction its walk bends it
+        // to, and on a thin wall (`two_sided_nee`) where those normals agree, which a start off
+        // every face a walk crosses keeps no geometric normal to test.
         if (!point && (k.w & (TRACK_MEDIUM | TRACK_ANY_SIDE)) == 0)
         {
             float3 n = oct_decode_snorm16(k.y);

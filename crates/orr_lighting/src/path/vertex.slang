@@ -257,9 +257,28 @@ float3 left_normal(uint flags, uint4 w1)
 {
     if (may_scatter() && (flags & HOT_MEDIUM) != 0)
         return float3(0.0);
-    if (may2(MAY2_MANIFOLDS) && (flags & HOT_ANY_SIDE) != 0)
+    if (any_side_may() && (flags & HOT_ANY_SIDE) != 0)
         return float3(0.0);
     return oct_decode_snorm16(w1.y);
+}
+
+// Whether a vertex may draw its directional lights with no normal (HOT_ANY_SIDE): inside an
+// interior (`any_side_nee`) or on a thin wall that passes light through (`two_sided_nee`).
+bool any_side_may()
+{
+    return may2(MAY2_MANIFOLDS) || may(MAY_SUBSURFACE);
+}
+
+// Whether a vertex on `g`, `inside` an interior or not, draws its directional lights with no
+// normal because its BSDF may pass light diffusely through a thin wall: a light behind the wall
+// lights it as one in front does. With its normal, a light behind would get no weight
+// (`directional_weight`) and reach the vertex only where a BSDF ray meets the light's disc. Inside
+// an interior a walk may bend a directional light toward either side, as `any_side_nee` says.
+bool two_sided_nee(GSurface g, bool inside)
+{
+    BsdfParams p = g.bsdf;
+    return may(MAY_SUBSURFACE) && class_has(CLASS_SUBSURFACE | CLASS_THIN) && !inside && thin_walled(g)
+        && (1.0 - p.metalness) * (1.0 - p.transmission_weight) * p.subsurface_weight > 0.0;
 }
 
 // Whether a view's vertex where a photon deposits, of a stage that runs a `LAYER` or not and
@@ -1131,7 +1150,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     {
         photon_chains = load_coherent(at + 2).w;
         if (photon_chains > 0 && any(photon_albedo(b) > 0.0))
-            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), rng);
+            flags |= leave_deposit(r, slot, at, x, throughput, any_side_nee_at(inside, LAYER), two_sided_nee(g, inside), rng);
     }
     // What the vertex hands the gather of the caustic photons' grid. A view of the direct light
     // alone gathers nothing, but where the vertex's job walks its gather still draws the point the
@@ -1155,7 +1174,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
 
     // One light, resampled from the vertex's candidates, as a pending shadow job. A chain vertex
     // on a solid's back sees lights from inside it, which BSDF rays carry.
-    bool any_side = any_side_nee(r, inside, LAYER);
+    bool bending = any_side_nee(r, inside, LAYER);
+    bool any_side = bending || two_sided_nee(g, inside);
     float3 nee_normal = any_side ? float3(0.0) : g.normal;
     float run = chains && on.behind_solid(r) ? 0.0 : nee_probability(r.set, g, nee_normal);
     float u_run = rng.next();
@@ -1215,7 +1235,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // A surface takes light only from a side its shading and geometric normals agree on, where
     // its BSDF rays leave too; a directional light its walk bends, from the side the bent direction
     // reaches it on (`bent_add`).
-    bool bends = any_side && k.kind == LIGHT_SAMPLE_DIRECTIONAL && walks_kind(k.kind);
+    bool bends = bending && k.kind == LIGHT_SAMPLE_DIRECTIONAL && walks_kind(k.kind);
     bool straight = sides_agree(g.normal, g.geometric_normal, k.dir);
     // A surface a walk crosses that a ray reached which goes on tracked past it leaves its jobs
     // toward lights past it to that ray's track (`face_tracks`).
@@ -1774,8 +1794,10 @@ void add_radiance(uint4* at, float3 e)
 // geometric normal on the side it arrives from, the direction toward where it came from and the
 // sampler dimension the deposit draws from, four of `rng`'s. Where it crossed the surfaces of solid
 // glass from its directional light, its manifold words take where the walk that asks whether an
-// estimate takes that light leaves the vertex (`start_photon_check`).
-uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throughput, bool any_side, inout Sampler rng)
+// estimate takes that light leaves the vertex (`start_photon_check`). The view's estimate there
+// draws its directional lights with no normal where it `bending` (`any_side_nee`) or `two_sided`
+// (`two_sided_nee`), and only the first bends them.
+uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throughput, bool bending, bool two_sided, inout Sampler rng)
 {
     GSurface g = x.surface;
     float3 n = dot(g.geometric_normal, x.view) < 0.0 ? -g.geometric_normal : g.geometric_normal;
@@ -1795,7 +1817,7 @@ uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throug
         uint crossed = last.w == TRACK_PHOTON ? track_crossed(load_coherent(track + 1)) : 0;
         // An estimate there takes no light from a side its shading and geometric normals disagree
         // on, nor any where it runs no next-event estimation.
-        float run = nee_probability(r.set, g, any_side ? float3(0.0) : g.normal);
+        float run = nee_probability(r.set, g, bending || two_sided ? float3(0.0) : g.normal);
         if (!sides_agree(g.normal, g.geometric_normal, x.view) || !(run > 0.0))
             crossed = 0;
         if (crossed > 0)
@@ -1806,11 +1828,11 @@ uint leave_deposit(PathRoot r, uint slot, uint4* at, PathVertex x, float3 throug
             float3 toward = point ? normalize(asfloat(light.xyz) - g.position) : asfloat(light.xyz);
             store_coherent(words + WALK_START, uint4(asuint(vertex_origin(x, toward)), WALK_PROBE | (point ? WALK_POINT_TARGET : 0)));
             store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(g.position), MANIFOLD_LIST_COLD | (light.w << MANIFOLD_LIGHT_SHIFT)));
-            // An estimate that draws its directional lights with no normal bends them across planes
-            // facing the normal on the side the path reached it from, which a photon that lights it
-            // arrives on.
-            float3 n = any_side && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
-            store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(any_side ? WALK_MIRRORS : 1.0)));
+            // An estimate that bends its directional lights bends them across planes facing the
+            // normal on the side the path reached it from, which a photon that lights it arrives
+            // on; any other, on the light's side.
+            float3 n = bending && dot(g.normal, x.view) < 0.0 ? -g.normal : g.normal;
+            store_coherent(words + WALK_DIR, uint4(asuint(n), asuint(bending ? WALK_MIRRORS : 1.0)));
             store_coherent(words + MANIFOLD_START_NEE, uint4(asuint(run), 0, 0, 0));
         }
         store_coherent(words + MANIFOLD_THROUGH_WORD, uint4(asuint(x.view), crossed));
@@ -3705,7 +3727,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
     uint4 pending = uint4(0);
     uint4* at = path_hot(r, slot);
     PathHot p = load_hot(at);
-    if ((may_scatter() && (p.flags & HOT_MEDIUM) != 0) || (may2(MAY2_MANIFOLDS) && (p.flags & HOT_ANY_SIDE) != 0))
+    if ((may_scatter() && (p.flags & HOT_MEDIUM) != 0) || (any_side_may() && (p.flags & HOT_ANY_SIDE) != 0))
         p.normal = float3(0.0);
     LightSetGpu* set = r.set;
     ModeCounts mode = mode_counts(r);

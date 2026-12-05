@@ -162,7 +162,8 @@ public static const uint HOT_MEDIUM = 1 << 6;       // the ray left a point in a
 public static const uint HOT_ARRIVED = 1 << 7;      // an update path's hit left its vertex for the raygen to record
 // The ray's vertex drew its directional lights with no normal, as a point in a medium does, which
 // light along the ray is weighed against: an opaque vertex inside an interior, whose estimate takes
-// a directional light by the direction its walk bends it to (`any_side_nee`).
+// a directional light by the direction its walk bends it to (`any_side_nee`), or a thin wall that
+// passes light through diffusely (`two_sided_nee`).
 public static const uint HOT_ANY_SIDE = 1 << 15;
 public static const uint HOT_INTERIOR = 1 << 16;    // the path lies in an interior, which its cold words list
 // The path lies in an interior, which its cold words list, but its camera ray takes none of the
