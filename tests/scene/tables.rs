@@ -26,13 +26,13 @@ fn frame<'a>(scenes: &'a [SceneId]) -> FrameDesc<'a> {
     }
 }
 
-fn transform(i: u32, salt: f32) -> AffineRows {
+fn transform(i: u32, variant: f32) -> AffineRows {
     let f = i as f32;
     AffineRows {
         rows: [
-            [1.0, 0.0, salt, f * 0.5],
+            [1.0, 0.0, variant, f * 0.5],
             [0.0, 1.0, 0.0, -f],
-            [0.0, 0.0, 1.0, salt + f * 0.25],
+            [0.0, 0.0, 1.0, variant + f * 0.25],
         ],
     }
 }
@@ -366,9 +366,9 @@ fn previous_transforms_follow_writes() {
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
     let mut g = TransformGroupId(0);
-    let write = |w: &mut orr_scene::SceneWriter<'_>, g: TransformGroupId, salt: f32| {
+    let write = |w: &mut orr_scene::SceneWriter<'_>, g: TransformGroupId, variant: f32| {
         for (i, t) in w.transforms(g, 0, 4).unwrap().iter_mut().enumerate() {
-            *t = transform(i as u32, salt);
+            *t = transform(i as u32, variant);
         }
     };
     let read = |root: &SceneRoot, g: TransformGroupId| {
@@ -377,7 +377,7 @@ fn previous_transforms_follow_writes() {
         let prev = read_buffer::<AffineRows>(r.previous.cast(), 4);
         (r.current == r.previous, cur, prev)
     };
-    let expect = |salt: f32| (0..4).map(|i| transform(i, salt)).collect::<Vec<_>>();
+    let expect = |variant: f32| (0..4).map(|i| transform(i, variant)).collect::<Vec<_>>();
 
     let root = run_frame(&mut scenes, s, |w| {
         g = w
