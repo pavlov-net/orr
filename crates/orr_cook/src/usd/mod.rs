@@ -3103,7 +3103,9 @@ impl<'s> Importer<'s> {
     /// a length of the prim's space, through the transform itself ([`baked_displacement`]).
     fn baked_material(&mut self, m: usize, baked: DMat3) -> usize {
         let displaced = self.materials[m].textures.displacement.is_some();
+        // A transform that is not finite leaves points the mesh check rejects.
         if baked == DMat3::IDENTITY
+            || !baked.is_finite()
             || (self.materials[m].material.object_normals == 0 && !displaced)
         {
             return m;

@@ -5,7 +5,8 @@
 //! same positions, so the split mesh stays watertight. Every vertex at a position moves by the
 //! mean displacement of the baked vertices there, along their summed moves of a height of 1 over
 //! the size of their summed normals in the spaces the heights are lengths of, so seams and
-//! borders with other sections move alike. A vertex's move is its unit normal, the move
+//! borders with other sections move alike; where those spaces differ, by no more than the
+//! longest of the moves. A vertex's move is its unit normal, the move
 //! [`MeshData::moves`](super::MeshData::moves) holds for it, or its normal through its section's
 //! displacement frame (`Material::displacement_frame`). A height
 //! across the surface moves it along the direction its uvs give there, which the frame stretches.
@@ -68,13 +69,12 @@ pub(super) fn bake(
                 (None, Some(moves)) => moves[v].map(|c| Vec3::from(c).as_dvec3()),
                 (None, None) => [unit; 2],
             };
-            // A frame moves by at most 1; a held move is the most known of its own.
-            let most = if framed.is_none() && w.moves.is_some() {
-                moved.length()
-            } else {
-                1.0
-            };
-            e.most = e.most.max(most);
+            // The space the normal is held in: a frame's, the moves', or the vertices' own.
+            let space = framed.map(|m| m.to_cols_array().map(f64::to_bits));
+            let space = (space, framed.is_none() && w.moves.is_some());
+            e.mixed |= e.count > 0 && e.space != space;
+            e.space = space;
+            e.most = e.most.max(moved.length());
             e.normal += normal;
             e.moved += moved;
             e.count += 1;
@@ -83,13 +83,15 @@ pub(super) fn bake(
     for p in &mut w.positions {
         if let Some(e) = at.get(&p.map(f32::to_bits)) {
             // A move is linear in its normal, so the unit mean normal's is the sum's over its
-            // size. Normals of different spaces (sections of different frames or moves) can sum
-            // short, so no move goes further than the most a height of 1 moves one of them.
+            // size. Normals of different spaces (sections of different frames) can sum short, so
+            // there no move goes further than the most a height of 1 moves one of them.
             let unit = e.normal.length_recip();
-            let along = if unit.is_finite() {
+            let along = if !unit.is_finite() {
+                DVec3::ZERO
+            } else if e.mixed {
                 (e.moved * unit).clamp_length_max(e.most)
             } else {
-                DVec3::ZERO
+                e.moved * unit
             };
             let offset = (along * e.height + e.across) / f64::from(e.count);
             *p = (Vec3::from(*p).as_dvec3() + offset).as_vec3().to_array();
@@ -100,14 +102,16 @@ pub(super) fn bake(
 }
 
 /// What the baked vertices at a position sum: displacement, normals in the spaces their heights
-/// are lengths of and what a height of 1 moves them by, the most that moves one of them, and
-/// moves across the surface.
+/// are lengths of and what a height of 1 moves them by, the most that moves one of them, the space
+/// the last one's normal is held in and whether others differ, and moves across the surface.
 #[derive(Default)]
 struct At {
     height: f64,
     normal: DVec3,
     moved: DVec3,
     most: f64,
+    space: (Option<[u64; 9]>, bool),
+    mixed: bool,
     count: u32,
     across: DVec3,
 }
