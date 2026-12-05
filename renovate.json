@@ -32,6 +32,14 @@
     },
     {
       "customType": "regex",
+      "description": "Tools that taiki-e/install-action installs, one per step, each under a `# renovate:` comment",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*tool: [\\w-]+@(?<currentValue>\\S+)\\n"
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "Pins in build code, each under a `// renovate:` comment",
       "managerFilePatterns": ["/^crates/orr_shaders/src/build/locate\\.rs$/", "/^crates/orr_cook/build\\.rs$/"],
       "matchStrings": [

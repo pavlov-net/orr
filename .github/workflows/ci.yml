@@ -29,7 +29,12 @@ jobs:
         run: rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: prek@0.6.0,typos@1.52.0
+          # renovate: datasource=crate depName=prek
+          tool: prek@0.6.0
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          # renovate: datasource=crate depName=typos-cli
+          tool: typos@1.52.0
       - name: typos
         run: prek run typos --all-files
       - name: fmt
@@ -75,6 +80,7 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
+          # renovate: datasource=crate depName=prek
           tool: prek@0.6.0
       - name: clippy
         run: prek run cargo-clippy --all-files
