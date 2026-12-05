@@ -87,6 +87,36 @@ public static const uint CALL_PROXY_MARCH = 8;
 // holds.
 public static const uint CALL_EYE_LENS = 9;
 
+// Which coherence hint the path stages' reorders pass, beside the hit object (an experiment):
+// 0 none, 1 whether the path likely ends at the hit, 2 the low HINT_MATERIAL_BITS bits of the
+// hit's material, 3 both, the ending bit the more significant.
+static const uint REORDER_HINT = 0;
+static const uint HINT_MATERIAL_BITS = 4;
+
+// The coherence hint of a path whose ray, with hot flags `flags`, met `h`, and in `bits` how many
+// of its bits count. A path likely ends at a hit past its last bounce, or, where `cache` ends
+// paths, at the hit of a ray that left a diffuse lobe (`path_vertex`); a guess that is wrong costs
+// time alone.
+uint path_hint(PathRoot r, Traced h, uint flags, bool cache, out uint bits)
+{
+    bits = 0;
+    uint hint = 0;
+    if (REORDER_HINT == 2 || REORDER_HINT == 3)
+    {
+        uint material = h.hit() ? h.record<HitData>().material : 0;
+        hint = material & ((1u << HINT_MATERIAL_BITS) - 1);
+        bits = HINT_MATERIAL_BITS;
+    }
+    if (REORDER_HINT == 1 || REORDER_HINT == 3)
+    {
+        uint scattered = (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
+        bool ends = scattered >= r.max_bounces + 1 || cache && (flags & HOT_DIFFUSE) != 0;
+        hint |= (ends ? 1u : 0u) << bits;
+        bits += 1;
+    }
+    return hint;
+}
+
 // Whether `pixel` lies on a tile whose layers the layer guides traced, which a camera ray meets
 // before the G-buffer's surface.
 bool layered(PathRoot r, uint2 pixel)
@@ -1399,6 +1429,17 @@ void invoke_path<let REORDER : bool>(Traced h, uint mode, inout Payload p)
         h.invoke(p);
 }
 
+// As `invoke_path<true>` for INVOKE_VERTEX, with `hint`'s low `bits` bits (`path_hint`).
+[ForceInline]
+void invoke_vertex(Traced h, uint hint, uint bits, inout Payload p)
+{
+    p.words.y = 0;
+    if (REORDER_HINT == 0)
+        reorder_invoke(h, p);
+    else
+        reorder_invoke(h, hint, bits, p);
+}
+
 // Ends `slot`'s path in hot words `at`: its ray and shadow job gone.
 void end_path(uint4* at)
 {
@@ -1910,7 +1951,9 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             h = traced_nothing();
             p.words = uint4(0);
         }
-        invoke_path<true>(h, INVOKE_VERTEX, p);
+        uint bits;
+        uint hint = path_hint(r, h, w0.w, mode_counts(r).cache, bits);
+        invoke_vertex(h, hint, bits, p);
         if (UNIFORM_REORDER && !invokes)
             continue;
         bool hit = h.hit();
@@ -2340,7 +2383,9 @@ public void photon_paths(PathRoot r)
             h = traced_nothing();
             p.words = uint4(0);
         }
-        invoke_path<true>(h, INVOKE_VERTEX, p);
+        uint bits;
+        uint hint = path_hint(r, h, 0, false, bits);
+        invoke_vertex(h, hint, bits, p);
         if (live)
         {
             if (p.words.x != 0)
@@ -2401,7 +2446,9 @@ public void photon_paths(PathRoot r)
             h = traced_nothing();
             p.words = uint4(0);
         }
-        invoke_path<true>(h, INVOKE_VERTEX, p);
+        uint bits;
+        uint hint = path_hint(r, h, w0.w, false, bits);
+        invoke_vertex(h, hint, bits, p);
         if (!live)
             continue;
         if (p.words.x != 0)
@@ -2519,7 +2566,9 @@ public void update_paths(PathRoot r)
             h = traced_nothing();
             p.words = uint4(0);
         }
-        invoke_path<true>(h, INVOKE_VERTEX, p);
+        uint bits;
+        uint hint = path_hint(r, h, w0.w, mode_counts(r).cache, bits);
+        invoke_vertex(h, hint, bits, p);
         if (UNIFORM_REORDER && !invokes)
             continue;
         if (h.hit() && p.words.x != 0)
