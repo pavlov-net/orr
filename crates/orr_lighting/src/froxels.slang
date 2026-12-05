@@ -625,10 +625,10 @@ bool eye_holds(EyeColumn c, uint k, uint slices, float near_range)
 
 // The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
 // and its anisotropy word: 0 for no scatter. The words round apart, so the ratio can stray past
-// 1 by their rounding.
+// ±1 by their rounding; it is kept in a particle's range (`particle_anisotropy`).
 public float smoke_anisotropy(float scatter, uint word)
 {
-    return scatter > 0.0 ? clamp(2.0 * float(word) / scatter - 1.0, -1.0, 1.0) : 0.0;
+    return scatter > 0.0 ? particle_anisotropy(2.0 * float(word) / scatter - 1.0) : 0.0;
 }
 
 // The first of froxel `f`'s words in `FroxelRoot.smoke`.

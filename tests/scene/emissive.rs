@@ -904,8 +904,9 @@ fn quad_color(c: u32, k: u32) -> [f64; 4] {
 
 /// An entry with a vertex color stream weighs each cluster's light by the stream where its
 /// material reads it: a presence layer tinted by the color and faded by the fourth channel gives
-/// each triangle its area times the mean of that light over its corners, so light sampling
-/// weighs a faded particle as rays see it. A material that reads no channel keeps its own light.
+/// each triangle its area times the mean of that light over its edge midpoints, which for this
+/// product of two interpolated channels is its exact integral, so light sampling weighs a faded
+/// particle as rays see it. A material that reads no channel keeps its own light.
 #[test]
 fn producer_power_follows_the_vertex_color_stream() {
     const COUNT: u32 = 9;
@@ -999,8 +1000,9 @@ fn producer_power_follows_the_vertex_color_stream() {
     let root: SceneRoot = read_buffer(root, 1)[0];
 
     let m = linear.as_dmat3();
-    let corner_light = |c: u32, k: u32| {
-        let q = quad_color(c, k);
+    let midpoint_light = |c: u32, k: u32, l: u32| {
+        let (a, b) = (quad_color(c, k), quad_color(c, l));
+        let q: [f64; 4] = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
         rec709_to_rec2020(DVec3::new(q[0], q[1], q[2])) * 50.0 * (0.8 * q[3]).min(1.0)
     };
     let (mut power, mut area_sum, mut clusters) = (DVec3::ZERO, 0.0, 0);
@@ -1010,7 +1012,10 @@ fn producer_power_follows_the_vertex_color_stream() {
             let a = area(m, q[t[0]], q[t[1]], q[t[2]]);
             area_sum += a;
             power += a * if c % 3 == 0 {
-                t.iter().map(|&k| corner_light(c, k as u32)).sum::<DVec3>() / 3.0
+                (0..3)
+                    .map(|j| midpoint_light(c, t[j] as u32, t[(j + 1) % 3] as u32))
+                    .sum::<DVec3>()
+                    / 3.0
             } else {
                 DVec3::new(0.25, 0.5, 1.0) * 4.0
             };

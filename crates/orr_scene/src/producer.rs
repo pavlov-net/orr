@@ -237,7 +237,8 @@ pub struct ProducerDesc<'a> {
     /// (`drawn_raster.slang`), and the material resolve derives every visible triangle again
     /// through the linked type, so nothing is stored per triangle. Rays trace the clusters its
     /// kernel emits, which may be none and need not be the triangles it draws. It is `Opaque`
-    /// or `AlphaTested`, which is how its clusters trace, and neither strands nor tessellated.
+    /// or `AlphaTested`, which is how its clusters trace, neither strands nor tessellated, and has
+    /// no vertex color stream.
     pub drawn: u8,
     /// Read by linked surfaces and hit shading through `SurfaceInput`, never by orr.
     pub user_tag: u32,
@@ -582,6 +583,10 @@ pub(crate) fn build(
             desc.opacity,
             Opacity::Opaque | Opacity::AlphaTested,
             "a drawn entry is opaque or alpha-tested"
+        );
+        assert!(
+            !desc.vertex_colors,
+            "a drawn entry has no vertex color stream"
         );
     }
     let caps = device.caps();

@@ -942,7 +942,6 @@ public MediumParams material_medium(MaterialGpu* m, float4 point)
     return p;
 }
 
-
 // Linear Rec.2020 `factor` times color slot `slot`'s texel over footprints `uv`, in linear
 // Rec.2020. The product is taken in the texture's primaries, so a factor tints a texel as it
 // would in the space the texel was authored in. An unbound slot returns `factor`.

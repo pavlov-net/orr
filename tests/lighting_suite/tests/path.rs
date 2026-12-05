@@ -1619,9 +1619,10 @@ fn an_emissive_particle_lights_as_an_emitter_of_its_opacity() {
 }
 
 /// A particle tinted and faded by its vertex color shows and lights as one whose material holds
-/// that tint and fade, as a particle and as smoke: the stock draw's pixels on it, and the floor in
-/// front of it as light sampling and BSDF rays each light it, which read its emission and opacity
-/// at their own points, agree within 3%.
+/// that tint and fade, as a particle and as smoke: the stock draw's pixels on it under a sun, so
+/// its albedo shows as well as its emission, and the floor in front of it as light sampling and
+/// BSDF rays each light it, which read its emission and opacity at their own points, agree
+/// within 3%.
 #[test]
 fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
     let spec = Spec {
@@ -1655,14 +1656,21 @@ fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
         opacity: fade,
         anisotropy: 0.0,
     };
+    // A sun from behind the eye about as bright on the particle as its emission.
+    let lit = Spec {
+        lights: vec![directional(Vec3::new(0.0, 1.0, 2.0), 40_000.0, 4.65e-3)],
+        ..spec.clone()
+    };
     let shown_at = pixel_of(&spec, quad[0].center);
     let shown = paths(ViewLighting::default());
     let nee = paths(debug(LightingDebugView::NeeOnly, 1));
     let bsdf = paths(debug(LightingDebugView::BsdfOnly, 1));
     let measure = |set: &dyn Fn(&mut Bed)| {
-        let mut bed = Bed::with(spec.clone());
+        let mut bed = Bed::with(lit.clone());
         set(&mut bed);
         let on = render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3);
+        let mut bed = Bed::with(spec.clone());
+        set(&mut bed);
         [
             on,
             floor_mean(&render_paths(&mut bed, &nee, 64, 1)),
@@ -1681,6 +1689,47 @@ fn a_particle_faded_by_its_vertex_color_looks_and_lights_as_its_material() {
             assert!(b[0] > 1.0, "{class:?} {what}: {b:?}");
             assert_close(&format!("{class:?} {what}"), a, b, 0.03);
         }
+    }
+    assert_clean();
+}
+
+/// A particle scatters a light by its material's subsurface scatter anisotropy, as a particle
+/// and as smoke: lit from behind toward the eye, a forward-scattering one shows far brighter than
+/// a back-scattering one.
+#[test]
+fn a_particle_scatters_by_its_material_anisotropy() {
+    let spec = Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: vec![directional(Vec3::new(0.0, 0.2, -1.0), 10_000.0, 4.65e-3)],
+        environment: None,
+        eye: Vec3::new(0.0, 0.6, 4.0),
+        target: Vec3::new(0.0, 0.6, -1.0),
+        fov_y: 0.8,
+        focus: None,
+    };
+    let quad = [Particle {
+        center: Vec3::new(0.0, 0.6, -1.0),
+        size: 0.5,
+    }];
+    let shown_at = pixel_of(&spec, quad[0].center);
+    let shown = paths(ViewLighting::default());
+    for class in [Opacity::Particle, Opacity::Smoke] {
+        let [forward, backward] = [0.6, -0.6].map(|anisotropy| {
+            let mut bed = Bed::with(spec.clone());
+            let look = ParticleLook {
+                albedo: [0.8; 3],
+                emission: [0.0; 3],
+                opacity: 0.5,
+                anisotropy,
+            };
+            bed.set_particles(&quad, look, class);
+            render_paths(&mut bed, &shown, 16, 1).around(shown_at, 3)
+        });
+        // Henyey-Greenstein about 11 degrees off forward: g = 0.6 gives some 50 times g = -0.6.
+        assert!(
+            forward[1] > 4.0 * backward[1] && backward[1] > 0.0,
+            "{class:?}: {forward:?} against {backward:?}"
+        );
     }
     assert_clean();
 }

@@ -39,7 +39,7 @@ pub const MAX_FROXEL_SHADOWED_LIGHTS: u32 = 4;
 pub const MAX_PROXY_RAYS: u32 = 8;
 
 /// `froxels`' `SMOKE_WORDS`.
-const SMOKE_WORDS: u32 = 7;
+const SMOKE_WORDS: u32 = 8;
 
 /// `froxels`' `EYE_CROSSING_SLOTS`.
 const EYE_CROSSING_SLOTS: u32 = 9;

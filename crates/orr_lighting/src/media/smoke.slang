@@ -26,8 +26,10 @@ static const float SMOKE_MAX_OPACITY = 0.999;
 void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float anisotropy, float depth)
 {
     uint first = smoke_index(r, f);
-    float3 scatter = tint * depth * SMOKE_DEPTH_SCALE;
-    float3 light = emission * depth * SMOKE_EMISSION_SCALE;
+    // A stream outside the material color's gamut, or a negative one, can make either negative,
+    // and the words only add.
+    float3 scatter = max(tint, 0.0) * depth * SMOKE_DEPTH_SCALE;
+    float3 light = max(emission, 0.0) * depth * SMOKE_EMISSION_SCALE;
     InterlockedAdd(r.smoke[first], uint(depth * SMOKE_DEPTH_SCALE + 0.5));
     for (uint c = 0; c < 3; c++)
     {

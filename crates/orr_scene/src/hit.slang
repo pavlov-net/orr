@@ -219,8 +219,10 @@ bool sides_stream(SceneRoot* s, uint material)
 
 // The light that cluster `k` of batch `b`, of section material `material`, emits as light
 // sampling weighs it (`sides_light_emission`): per triangle its area through `linear` times the
-// mean over its corners of that light at their vertex colors, summed. Its area through `linear`
-// in `area`.
+// mean over its edge midpoints of that light at their interpolated vertex colors, summed. The
+// midpoint rule is exact for a light that is the product of two interpolated channels (a tint
+// faded by another channel), and a triangle whose inside emits rarely weighs 0. Its area
+// through `linear` in `area`.
 public float3 cluster_light(SceneRoot* s, ProducerBatch b, ProducerClusterGpu k, uint material, float3x3 linear, out float area)
 {
     area = 0.0;
@@ -238,9 +240,12 @@ public float3 cluster_light(SceneRoot* s, ProducerBatch b, ProducerClusterGpu k,
         uint3 c = cluster_corners(k, i) + k.first_vertex;
         float a = triangle_area(linear, b.positions[c.x], b.positions[c.y], b.positions[c.z]);
         area += a;
+        float4 color[3];
+        for (uint j = 0; j < 3; j++)
+            color[j] = producer_vertex_color(b, c[j]);
         float3 mean = float3(0.0);
         for (uint j = 0; j < 3; j++)
-            mean += sides_light_emission(s, material, producer_vertex_color(b, c[j]));
+            mean += sides_light_emission(s, material, 0.5 * (color[j] + color[(j + 1) % 3]));
         light += a * mean / 3.0;
     }
     return light;
@@ -1707,9 +1712,7 @@ bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitiv
     scale = coordinate_scale(pl, max(abs(t.position[0]), max(abs(t.position[1]), abs(t.position[2]))));
     float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
     float2 uv = w.x * t.attributes[0].uv[0] + w.y * t.attributes[1].uv[0] + w.z * t.attributes[2].uv[0];
-    float4 color = float4(1.0);
-    if (may2(MAY2_VERTEX_COLORS) && (s.materials[material].flags & MATERIAL_VERTEX) != 0)
-        color = w.x * t.attributes[0].color + w.y * t.attributes[1].color + w.z * t.attributes[2].color;
+    float4 color = w.x * t.attributes[0].color + w.y * t.attributes[1].color + w.z * t.attributes[2].color;
     i = particle_input(s, material, uv, color);
     i.uv[0].inward = (t.attributes[0].uv[0] + t.attributes[1].uv[0] + t.attributes[2].uv[0]) / 3.0 - uv;
     i.uv[1].inward = i.uv[0].inward;
@@ -1747,7 +1750,15 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
     albedo = m.base_weight * scales[0] * surface_vertex(i, m, TEXTURE_BASE_WEIGHT).x * surface_color(i, m, TEXTURE_BASE_COLOR, m.base_color);
     emission = surface_emission(i, m);
     opacity = saturate(material_opacity(i));
-    anisotropy = m.subsurface_scatter_anisotropy * scales[1];
+    anisotropy = particle_anisotropy(m.subsurface_scatter_anisotropy * scales[1]);
+}
+
+// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off ±1, where the
+// phase function is a delta (0/0 at its peak). OpenPBR allows the whole range, and a texture
+// factor can leave it.
+public float particle_anisotropy(float g)
+{
+    return clamp(g, -0.99, 0.99);
 }
 
 // The look of a triangle candidate of a smoke entry at its hit, with the triangle's unit

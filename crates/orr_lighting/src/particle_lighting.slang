@@ -289,7 +289,7 @@ public float4 particle_fragment<S : ISurfaces, M : IMedium>(ParticleLighting* l,
     GSurface g = S.surface(i, offset, false);
     bool presence = (l.scene.materials[i.material].flags & MATERIAL_PRESENCE) != 0;
     float opacity = S.coverage(i, presence, false);
-    float4 shaded = particle_shade<S, M>(l, p, i.position, particle_clearance(hit), g.bsdf.base_color, g.bsdf.emission, opacity, g.bsdf.subsurface_anisotropy);
+    float4 shaded = particle_shade<S, M>(l, p, i.position, particle_clearance(hit), g.bsdf.base_color, g.bsdf.emission, opacity, particle_anisotropy(g.bsdf.subsurface_anisotropy));
     particle_front(l, vc, hit, primitive, p, shaded.a);
     return shaded;
 }
