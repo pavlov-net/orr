@@ -55,6 +55,7 @@ import orr_lighting.shadow;
 import orr_lighting.openpbr;
 import orr_lighting.interiors;
 import orr_lighting.froxels;
+import orr_lighting.rays;
 import orr_lighting.spectrum;
 import orr_lighting.caustics;
 import orr_lighting.specialize;
@@ -138,7 +139,8 @@ public static const float NEE_METAL_ROUGHNESS = 0.3;
 // its manifold words (PATH_MANIFOLD_WORDS) where they may walk one, a word a slot (`PathChain`) where
 // they may gather caustic photons, its spectral words (`PathSpectral`) where they may split by
 // wavelength, and a word a slot for what a debug view of the path's first vertex shows where its
-// pipeline may show one; null elsewhere.
+// pipeline may show one; null elsewhere. A view's real-time paths that may split by wavelength
+// also list their companions (`CompanionList`).
 public struct LaunchHeader
 {
     public uint4* hot;
@@ -148,6 +150,32 @@ public struct LaunchHeader
     public uint4* chain;
     public uint4* spectral;
     public uint4* debug;
+    public CompanionList* companions;
+}
+
+// Launches over a view's companions at most, of a launch's slots each.
+[Host] public static const uint COMPANION_LAUNCHES = 32;
+
+// The companion wavelengths of a view's pixels whose paths split (`PathSpectral.splits`), which
+// run in launches of their own after the view's paths (COMPANIONS_*), so a split pixel's four
+// wavelengths trace side by side and not one after another: `count` taken of `capacity` entries,
+// and the extent of each launch over them, `slots` entries apiece. An entry holds its hero's
+// item and its place among its pixel's companions (`companion_word`), which take entries one
+// after another, then its start (`companion_start`), which its run replaces with the pre-exposed
+// light it gathered (`pack_signed9e5`). The heroes take `snapshot_count` of `snapshot_capacity`
+// snapshots (`SNAPSHOT_*`) for their companions to start from; one past them goes on without its
+// companions, and the view grows them to the count a frame asked for.
+public struct CompanionList
+{
+    public uint count;
+    public uint capacity;
+    public uint slots;
+    public uint snapshot_count;
+    public RayList extents[COMPANION_LAUNCHES];
+    public uint2* entries;
+    public uint4* snapshots;
+    public uint snapshot_capacity;
+    public uint _pad;
 }
 
 public struct PathRoot
@@ -225,7 +253,7 @@ public struct PathRoot
     public uint width;
     public uint width_multiplier;
     public uint width_shift;
-    public uint _pad;
+    public uint companions;         // COMPANIONS_*: a view root's launch over its companions
 }
 
 // A pixel's front layer over the G-buffer: the top 24 bits of the reverse-Z device depth, so
