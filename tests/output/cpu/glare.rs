@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use orr_color::{CIE_1931_CMF_FIRST_NM, CIE_1931_CMF_STEP_NM, CIE_D65};
 use tests::output::glare_model::pyramid::{self, Plane};
-use tests::output::glare_model::spectral_weights::{D65, SPECTRAL_WEIGHTS};
 use tests::output::glare_model::{TABLES, encircled_rgb, fft, fft_kernel, fit, psf};
 
 /// `cargo run -p xtask -- regen` rewrites orr_output's `src/glare_tables.rs`.
@@ -33,8 +33,8 @@ fn the_d65_samples_match_the_fetched_file() {
             Some((nm.trim().parse().ok()?, v.trim().parse().ok()?))
         })
         .collect();
-    for (&(lambda, _), &d65) in SPECTRAL_WEIGHTS.iter().zip(&D65) {
-        let nm = (lambda * 1000.0).round();
+    for (i, &d65) in CIE_D65.iter().enumerate() {
+        let nm = CIE_1931_CMF_FIRST_NM + CIE_1931_CMF_STEP_NM * i as f64;
         let &(_, want) = fetched
             .iter()
             .find(|&&(n, _)| n == nm)

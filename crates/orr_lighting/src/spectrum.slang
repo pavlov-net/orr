@@ -1,39 +1,44 @@
-// Hero-wavelength sampling for dispersion. Colors stay linear Rec.2020: a color's value at a
-// wavelength is its dot product with `spectrum_basis` there, and a wavelength's value returns
-// to Rec.2020 through the CIE 1931 2-deg observer (Wyman, Sloan and Shirley's multi-lobe fit)
-// and `SPECTRUM_TO_REC2020`, so that a color sent through sampled wavelengths and back keeps
-// its value on average.
+// Hero-wavelength sampling for dispersion. Colors stay linear Rec.2020: at a wavelength a color
+// keeps its channels, each weighed by that channel's share of a D65 white there
+// (`d65_rec2020_density`), so that a single wavelength of white light has that wavelength's hue
+// and a color sent through sampled wavelengths and back keeps its value on average.
 module spectrum;
 
-import orr_color.chromaticity;
-import orr_color.primaries;
 import orr_lighting.openpbr;
 
 public static const float WAVELENGTH_MIN = 360.0;   // nm
 public static const float WAVELENGTH_MAX = 830.0;
+
+// The spectral table's texels: `orr_color::d65_rec2020_density` every 5 nm over the visible
+// range, in the heap (`orr_lighting.tables`), or compiled in from `ORR_SPECTRAL_TABLE`, their
+// values in order as float4s, where the OpenPBR tables are too.
+static const int SPECTRAL_TEXELS = 95;
+#ifdef ORR_OPENPBR_ARRAY_LUTS
+static const float4 SPECTRAL[SPECTRAL_TEXELS] = { ORR_SPECTRAL_TABLE };
+float3 spectral_texel(int i)
+{
+    return SPECTRAL[i].xyz;
+}
+#else
+import orr_lighting.tables;
+float3 spectral_texel(int i)
+{
+    return table_texel_2d(SPECTRAL_TABLE, int2(i, 0)).xyz;
+}
+#endif
+
+// Each Rec.2020 channel's share of a D65 white per nm at `nm`, linear between the spectral
+// table's texels, and 0 outside the visible range.
+public float3 d65_rec2020_density(float nm)
+{
+    float t = (nm - WAVELENGTH_MIN) * (float(SPECTRAL_TEXELS - 1) / (WAVELENGTH_MAX - WAVELENGTH_MIN));
+    if (!(t >= 0.0) || !(t <= float(SPECTRAL_TEXELS - 1)))
+        return float3(0.0);
+    int i = min(int(t), SPECTRAL_TEXELS - 2);
+    return lerp(spectral_texel(i), spectral_texel(i + 1), t - float(i));
+}
 // Wavelengths a dispersive path carries: the hero and its stratified companions.
 public static const uint WAVELENGTHS = 4;
-
-// Takes the sum of `spectrum_rec2020(l) * dot(rgb, spectrum_basis(l))` over the visible range
-// back to `rgb`: the inverse of that integral's matrix, over each channel's integral.
-public static const float3x3 SPECTRUM_TO_REC2020 = float3x3(
-    1.151455483e-02, -3.223699765e-03, -2.811293073e-04,
-    -3.931714443e-03, 1.422114913e-02, -5.150260166e-05,
-    -3.080867227e-04, -8.290504610e-04, 1.145013428e-02);
-
-// The Rec.2020 color matching functions at `nm`.
-public float3 spectrum_rec2020(float nm)
-{
-    return mul(XYZ_TO_REC2020, cie_xyz(nm));
-}
-
-// The weights of a color's channels at `nm`: the positive parts of the Rec.2020 color matching
-// functions there, summing to 1, so gray is flat.
-public float3 spectrum_basis(float nm)
-{
-    float3 c = max(spectrum_rec2020(nm), 0.0);
-    return c / max(c.x + c.y + c.z, 1e-12);
-}
 
 // The density `sample_wavelength` draws with, per nm, over the visible range (Radziszewski,
 // Boryczko and Alda's fit to the luminance response, as pbrt uses it).
@@ -70,20 +75,19 @@ public Wavelengths sample_wavelengths(float u)
     return w;
 }
 
-// The matrix that takes a path's contribution, a color, to Rec.2020 through wavelengths `w`,
-// each wavelength's estimate scaled by `weight`.
-public float3x3 spectral_transfer(Wavelengths w, float4 weight)
+// The weights that take each channel of a path's contribution to Rec.2020 through wavelengths
+// `w`, each wavelength's estimate scaled per channel by `weight`'s column for it.
+public float3 spectral_transfer(Wavelengths w, float3x4 weight)
 {
-    float3x3 m = float3x3(0.0);
+    float3 t = float3(0.0);
     for (uint i = 0; i < WAVELENGTHS; i++)
     {
-        if (!(weight[i] != 0.0) || !(w.pdf[i] > 0.0))
+        float3 wi = float3(weight[0][i], weight[1][i], weight[2][i]);
+        if (!any(wi != 0.0) || !(w.pdf[i] > 0.0))
             continue;
-        float3 c = spectrum_rec2020(w.nm[i]) * (weight[i] / (float(WAVELENGTHS) * w.pdf[i]));
-        float3 b = spectrum_basis(w.nm[i]);
-        m += float3x3(c.x * b, c.y * b, c.z * b);
+        t += d65_rec2020_density(w.nm[i]) * wi / (float(WAVELENGTHS) * w.pdf[i]);
     }
-    return mul(SPECTRUM_TO_REC2020, m);
+    return t;
 }
 
 // OpenPBR's IOR at `nm` for IOR `ior` at 587.6 nm and Abbe number `abbe` over `scale`: the

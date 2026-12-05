@@ -1390,21 +1390,14 @@ fn dispersed_iors_follow_the_abbe_number() {
 #[test]
 fn sampled_wavelengths_return_colors_unchanged() {
     let n = 4096;
-    let mut mean = [[0.0f64; 3]; 3];
+    let mut mean = [0.0f64; 3];
     for i in 0..n {
-        let m = spectral_transfer((i as f32 + 0.5) / n as f32, [1.0; 4]);
-        for r in 0..3 {
-            for c in 0..3 {
-                mean[r][c] += f64::from(m[r][c]) / f64::from(n);
-            }
-        }
-    }
-    for r in 0..3 {
+        let t = spectral_transfer((i as f32 + 0.5) / n as f32, [[1.0; 4]; 3]);
         for c in 0..3 {
-            let wanted = if r == c { 1.0 } else { 0.0 };
-            assert!((mean[r][c] - wanted).abs() < 2e-3, "{mean:?}");
+            mean[c] += f64::from(t[c]) / f64::from(n);
         }
     }
+    assert!(mean.iter().all(|m| (m - 1.0).abs() < 2e-3), "{mean:?}");
 }
 
 /// Where a dense interior's rough way out weighs a light by the walk's last scatter, it draws the

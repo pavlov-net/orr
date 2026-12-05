@@ -198,7 +198,7 @@ fn context() -> &'static Context {
         .expect("Vulkan device");
         let luts = Luts::upload(&device);
         let spec = Spec {
-            openpbr_lut_slot: luts.first_slot,
+            lighting_table_slot: luts.first_slot,
             ..Spec::default()
         };
         let bytes = spec.bytes();
@@ -248,7 +248,7 @@ fn malloc<T: Pod>(device: &Device, kind: MemoryKind, count: usize, name: &str) -
 /// [`LUTS`] as textures with sampled views in consecutive heap slots, the layout
 /// `orr_lighting.openpbr` reads in heap mode.
 pub struct Luts {
-    /// The value of specialization constant `openpbr_lut_slot`.
+    /// The value of specialization constant `lighting_table_slot`.
     pub first_slot: u32,
     device: Device,
     _textures: Vec<Texture>,

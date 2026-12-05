@@ -1,23 +1,34 @@
-//! The tables the `orr_lighting.bsdf` module reads on the GPU.
+//! The tables `orr_lighting.bsdf` and `orr_lighting.spectrum` read on the GPU.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use crate::openpbr::{LUTS, LutFormat};
+use crate::openpbr::{LUTS, Lut, LutFormat};
 use orr_scene::orr_gpu::{
-    self, Device, FIRST_FREE_IMAGE_SLOT, Format, Hazards, MemoryKind, OPENPBR_LUT_SLOT, QueueKind,
-    Stages, Texture, TextureDesc, TextureKind, TextureMemory, TextureRegion, TextureUsage,
-    ViewDesc,
+    self, Device, FIRST_FREE_IMAGE_SLOT, Format, Hazards, LIGHTING_TABLE_SLOT, MemoryKind,
+    QueueKind, Stages, Texture, TextureDesc, TextureKind, TextureMemory, TextureRegion,
+    TextureUsage, ViewDesc,
 };
 
 use crate::Error;
 
+/// Each Rec.2020 channel's share of a D65 white per nm, every 5 nm from 360 to 830 nm
+/// (`orr_color::d65_rec2020_density`), which `orr_lighting.spectrum` interpolates. Derived from
+/// CIE illuminant D65, under CC BY-SA 4.0: see `THIRD_PARTY_LICENSES.md`.
+static SPECTRAL: Lut = Lut {
+    id: crate::shaders::consts::SPECTRAL_TABLE,
+    name: "spectral",
+    extent: [95, 1, 1],
+    format: LutFormat::Rgba32Float,
+    bytes: include_bytes!(concat!(env!("OUT_DIR"), "/spectral.bin")),
+};
+
 /// How long to wait for the GPU before giving up on the tables.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// [`LUTS`] as textures with sampled views in the reserved heap slots from
-/// `OPENPBR_LUT_SLOT`, the layout `orr_lighting.bsdf` (through `orr_lighting.openpbr`) reads, and
-/// where specialization constant `openpbr_lut_slot` (104) points by default. Keep a set alive while
+/// [`LUTS`] and the spectral table as textures with sampled views in the reserved heap slots from
+/// `LIGHTING_TABLE_SLOT`, the layout `orr_lighting.tables` reads, and where specialization
+/// constant `lighting_table_slot` (104) points by default. Keep a set alive while
 /// kernels that import `orr_lighting.bsdf` run. Every set on a device shares one upload, freed once
 /// everything submitted before the last set's drop has completed.
 #[derive(Clone)]
@@ -68,13 +79,14 @@ fn upload(device: &Device) -> Result<Vec<Texture>, Error> {
     device.wait_submitted(WAIT)?;
     let queue = device.queue(QueueKind::Render).expect("render queue");
     let mut list = queue.command_list()?;
-    let total: usize = LUTS.iter().map(|l| l.bytes.len()).sum();
+    let tables = || LUTS.iter().chain([&SPECTRAL]);
+    let total: usize = tables().map(|l| l.bytes.len()).sum();
     let mut staging = device.gpu_malloc::<u8>(MemoryKind::Upload, total as u64, "bsdf tables")?;
     let base = staging.gpu();
     let mapped = staging.as_mut_slice().expect("upload memory is mapped");
-    let mut textures = Vec::with_capacity(LUTS.len());
+    let mut textures = Vec::new();
     let mut offset = 0;
-    for lut in &LUTS {
+    for lut in tables() {
         let [w, h, d] = lut.extent;
         let desc = TextureDesc {
             kind: if d > 1 {
@@ -99,7 +111,7 @@ fn upload(device: &Device) -> Result<Vec<Texture>, Error> {
             &TextureRegion::whole_mip(&desc, 0),
             base.offset(offset as u64),
         );
-        device.write_sampled(OPENPBR_LUT_SLOT + lut.id, &texture, &ViewDesc::default());
+        device.write_sampled(LIGHTING_TABLE_SLOT + lut.id, &texture, &ViewDesc::default());
         offset += lut.bytes.len();
         textures.push(texture);
     }
@@ -111,11 +123,21 @@ fn upload(device: &Device) -> Result<Vec<Texture>, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::OPENPBR_LUT_SLOT;
+    use super::{LIGHTING_TABLE_SLOT, LUTS, SPECTRAL};
     use crate::shaders::path::plain;
+    use orr_scene::orr_gpu::LIGHTING_TABLE_SLOTS;
 
     #[test]
     fn kernels_default_to_the_reserved_table_slot() {
-        assert_eq!(plain::Spec::default().openpbr_lut_slot, OPENPBR_LUT_SLOT);
+        assert_eq!(
+            plain::Spec::default().lighting_table_slot,
+            LIGHTING_TABLE_SLOT
+        );
+    }
+
+    #[test]
+    fn tables_fill_the_reserved_slots() {
+        let ids: Vec<u32> = LUTS.iter().chain([&SPECTRAL]).map(|l| l.id).collect();
+        assert_eq!(ids, (0..LIGHTING_TABLE_SLOTS).collect::<Vec<_>>());
     }
 }

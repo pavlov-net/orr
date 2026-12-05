@@ -3534,6 +3534,7 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "log",
+ "orr_color",
  "orr_math",
  "orr_scene",
  "orr_shaders",

@@ -504,11 +504,12 @@ pub fn film_reflectance(
 }
 
 /// `spectral_transfer` of the wavelengths `sample_wavelengths` draws from `u`, each
-/// wavelength's estimate scaled by `weight`; rows of the matrix.
-pub fn spectral_transfer(u: f32, weight: [f32; 4]) -> [V3; 3] {
-    let mut out = [[0.0f32; 3]; 3];
-    // SAFETY: `weight` holds 4 floats and `out` 9, as the entry point reads and writes.
-    unsafe { ffi::lighting_spectral_transfer(u, weight.as_ptr(), out.as_mut_ptr().cast()) };
+/// wavelength's estimate scaled per channel by `weight`, a row of 4 per channel: the weight of
+/// each channel.
+pub fn spectral_transfer(u: f32, weight: [[f32; 4]; 3]) -> V3 {
+    let mut out = [0.0f32; 3];
+    // SAFETY: `weight` holds 12 floats and `out` 3, as the entry point reads and writes.
+    unsafe { ffi::lighting_spectral_transfer(u, weight.as_ptr().cast(), out.as_mut_ptr()) };
     out
 }
 

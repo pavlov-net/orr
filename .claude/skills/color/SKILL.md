@@ -23,7 +23,9 @@ color through the existing one.
   `orr_lighting/src/environment.slang`, and the vertex color stream in
   `orr_scene/src/surface.slang`. A new tagged reader goes through one of these.
 - **Spectra into Rec.2020** go through the CIE matching functions and orr_color's primaries:
-  `orr_lighting/src/spectrum.slang` for wavelength sampling, and orr_atmosphere's spectral bins.
+  `d65_rec2020_density` for a single wavelength of a color, which orr_lighting uploads as its
+  spectral table for `orr_lighting/src/spectrum.slang`'s wavelength sampling, and
+  orr_atmosphere's spectral bins.
 - **Display: orr_output.** Compose and display convert to the output's primaries (Rec.2020 for
   PQ, Rec.709 for SDR and scRGB), and bring hook and UI images in Rec.709 or Display P3 into
   them (`display_from` in `display.slang`). Hooks are told their image's primaries.
@@ -45,14 +47,14 @@ orr_color is the only copy of color math. In Rust:
 
 - `RgbPrimaries` / `Primaries` and `matrix_to` for primaries matrices, derived in f64
 - `srgb8_encode` / `srgb8_decode` (and the `_fixed` forms): exact 8-bit sRGB tables, never `pow`
-- the transfer functions (sRGB, PQ, HLG), `luminance`, chromaticity, `cie_xyz`, CAT16, and the
-  CIE 1931 color matching functions
+- the transfer functions (sRGB, PQ, HLG), `luminance`, chromaticity, `cie_xyz`, CAT16, the
+  CIE 1931 color matching functions and CIE illuminant D65
 
 In Slang, import `orr_color.primaries`, `.luminance`, `.transfer`, `.chromaticity`, `.gamut`,
-`.ictcp`, `.oklab` and `.alpha`. Tests check them against the Rust. A primaries matrix or transfer
-curve written out anywhere else is a copy to delete. A matrix derived from orr_color's data for
-one integral, such as `SPECTRUM_TO_REC2020`, lives beside the code it serves and is rederived
-when that data changes.
+`.ictcp`, `.oklab` and `.alpha`. Tests check them against the Rust. A primaries matrix, transfer
+curve or spectral table written out anywhere else is a copy to delete: a kernel that needs a
+table of orr_color's data reads one a build script made from the Rust, as orr_lighting's spectral
+table is.
 
 ## Units
 
