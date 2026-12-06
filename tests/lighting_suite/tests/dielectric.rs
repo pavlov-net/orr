@@ -2,10 +2,10 @@
 //! rough refraction, the glass furnace and a diffuse sphere beside glass in one, single scattering against a CPU integral, an albedo-1
 //! medium, presence layers, a camera inside water, layer guides under camera rotation,
 //! a textured floor through an ideal window against the floor seen directly, the frosted-glass
-//! term of rough glass, dispersion: a white line through a prism against a
-//! CPU model, a dispersive furnace, and paths without dispersive hits, the layer tiles
-//! against tracing every tile, the dielectric layer view, an emissive particle seen through
-//! glass, and each pixel's front layer.
+//! term of rough glass, dispersion: a white line through a prism against a CPU model, a
+//! dispersive furnace in the reference and in real time, and paths without dispersive hits, the
+//! layer tiles against tracing every tile, the dielectric layer view, an emissive particle seen
+//! through glass, and each pixel's front layer.
 
 use lighting_suite::bed::{
     Accumulated, Analytic, BLACK_SPHERE, Bed, CHECKER_FLOOR, CLOUD_SPHERE, Capture,
@@ -942,11 +942,9 @@ fn the_frosted_glass_term_takes_the_water_behind_the_glass() {
     assert_clean();
 }
 
-/// A clear dispersive glass sphere in a uniform environment keeps its energy and its color:
-/// the wavelengths a path splits into return to white on average.
-#[test]
-fn a_dispersive_sphere_in_a_furnace_stays_white() {
-    let spec = Spec {
+/// A clear dispersive glass sphere in a uniform environment, filling most of the view.
+fn dispersive_furnace() -> Spec {
+    Spec {
         copies: vec![at(DISPERSIVE_SPHERE, Vec3::ZERO)],
         lights: Vec::new(),
         environment: Some(FURNACE_RADIANCE),
@@ -954,20 +952,62 @@ fn a_dispersive_sphere_in_a_furnace_stays_white() {
         target: Vec3::ZERO,
         fov_y: 0.6,
         focus: None,
-    };
+    }
+}
+
+/// Checks each channel of `mean` is within `range` of the furnace's.
+fn assert_furnace_white(mean: [f64; 3], range: std::ops::RangeInclusive<f64>) {
+    for c in 0..3 {
+        let ratio = mean[c] / f64::from(FURNACE_RADIANCE[c]);
+        assert!(
+            range.contains(&ratio),
+            "channel {c}: {ratio} of the environment"
+        );
+    }
+}
+
+/// A clear dispersive glass sphere in a uniform environment keeps its energy and its color:
+/// the wavelengths a path splits into return to white on average.
+#[test]
+fn a_dispersive_sphere_in_a_furnace_stays_white() {
     let settings = ViewLighting {
         dielectric_depth: 8,
         ..reference(4)
     };
-    let image = render_paths(&mut Bed::with(spec), &paths(settings), 64);
-    let mean = surface_mean(&image);
-    for c in 0..3 {
-        let ratio = mean[c] / f64::from(FURNACE_RADIANCE[c]);
-        assert!(
-            (0.97..=1.02).contains(&ratio),
-            "channel {c}: {ratio} of the environment"
-        );
-    }
+    let image = render_paths(&mut Bed::with(dispersive_furnace()), &paths(settings), 64);
+    assert_furnace_white(surface_mean(&image), 0.97..=1.02);
+    assert_clean();
+}
+
+/// In real time a pixel seen through clear dispersive glass holds all four of its path's
+/// wavelengths in each frame, not one: a single wavelength's Rec.2020 color has a negative
+/// channel, which ray reconstruction does not average back. In a furnace each frame's pixels on
+/// the sphere stay clear of negative channels, once the view holds the snapshots the frames
+/// before asked for, and their mean over frames stays white.
+#[test]
+fn a_real_time_frame_through_dispersive_glass_holds_every_wavelength() {
+    let realtime = paths(ViewLighting {
+        dielectric_depth: 8,
+        ..ViewLighting::default()
+    });
+    let mut bed = Bed::with(dispersive_furnace());
+    render_paths(&mut bed, &realtime, 8);
+    let frame = render_paths(&mut bed, &realtime, 1);
+    let sphere: Vec<_> = frame.mean.iter().filter(|p| p[3] > 0.5).collect();
+    assert!(!sphere.is_empty(), "nothing drawn");
+    let negative = sphere
+        .iter()
+        .filter(|p| p[..3].iter().any(|&c| c < 0.0))
+        .count();
+    let share = negative as f64 / sphere.len() as f64;
+    assert!(
+        share < 0.1,
+        "{share} of the sphere's pixels have a negative channel in one frame"
+    );
+    assert_furnace_white(
+        surface_mean(&render_paths(&mut bed, &realtime, 32)),
+        0.95..=1.03,
+    );
     assert_clean();
 }
 

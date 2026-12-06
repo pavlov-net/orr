@@ -1966,35 +1966,25 @@ fn an_edge_only_the_second_of_two_views_saw_dices_at_the_full_rate() {
 #[test]
 fn texture_displacement_moves_patches_along_the_normal_by_the_materials_texture() {
     let double = Mat3::from_diagonal(Vec3::splat(2.0));
-    textured_heights(Mat3::IDENTITY, 0, 1.0);
+    textured_heights(Mat3::IDENTITY, 1.0);
     // A mesh space length scales with the entry, in whose space a generated point stands.
-    textured_heights(double, 0, 1.0);
-    // A world length holds whatever scales the entry.
-    let world = material_flags::DISPLACEMENT_WORLD;
-    textured_heights(double, world, 0.5);
-    // Shear leans the world normal off the mesh's, to (-0.75, 1, 0) / 1.25, which the inverse
-    // takes to 1.25 along y.
-    let shear = Mat3::from_cols(Vec3::new(1.0, 0.75, 0.0), Vec3::Y, Vec3::Z);
-    textured_heights(shear, world, 1.25);
-    // Nothing inverts a collapsed axis, and the height stays finite along the mesh's normal.
-    let flat = Mat3::from_diagonal(Vec3::new(1.0, 0.0, 1.0));
-    textured_heights(flat, world, 1.0);
+    textured_heights(double, 1.0);
     // Heights across the surface follow its uvs: u up x, and t, against the cook's v, down z.
-    moved_patches(Mat3::IDENTITY, 0, 1.0, [0.3, -0.2], true);
-    moved_patches(double, world, 0.5, [0.3, -0.2], true);
+    moved_patches(Mat3::IDENTITY, 1.0, [0.3, -0.2], true);
+    moved_patches(double, 1.0, [0.3, -0.2], true);
     // Uvs that span no surface give those heights no direction.
-    moved_patches(double, world, 0.5, [0.3, -0.2], false);
+    moved_patches(double, 1.0, [0.3, -0.2], false);
 }
 
-/// A plane placed by `linear`, of a material with `flags`, displaces by the texture's height times
-/// `share` along y in the entry's space.
-fn textured_heights(linear: Mat3, flags: u32, share: f32) {
-    moved_patches(linear, flags, share, [0.0; 2], true);
+/// A plane placed by `linear` displaces by the texture's height times `share` along y in the
+/// entry's space.
+fn textured_heights(linear: Mat3, share: f32) {
+    moved_patches(linear, share, [0.0; 2], true);
 }
 
 /// [`textured_heights`] with heights of `across` along u and t, which `share` scales too, on a
 /// plane of one uv everywhere unless `uvs`.
-fn moved_patches(linear: Mat3, flags: u32, share: f32, across: [f32; 2], uvs: bool) {
+fn moved_patches(linear: Mat3, share: f32, across: [f32; 2], uvs: bool) {
     let d = device();
     // Halves an exact shift of uv apart, so the directions their uvs give agree to the bit.
     let seam = Vec2::new(0.375, 0.125);
@@ -2030,7 +2020,7 @@ fn moved_patches(linear: Mat3, flags: u32, share: f32, across: [f32; 2], uvs: bo
     let mut m = MaterialGpu::zeroed();
     m.base_color = [0.5; 3];
     m.base_weight = 1.0;
-    m.flags = material_flags::DOUBLE_SIDED | material_flags::DISPLACED | flags;
+    m.flags = material_flags::DOUBLE_SIDED | material_flags::DISPLACED;
     m.textures = [TextureIndex::NONE; orr_pack::material::slot::COUNT];
     m.textures[orr_pack::material::slot::DISPLACEMENT] =
         d.write_sampled(slot, &texture, &orr_gpu::ViewDesc::default());
@@ -2373,6 +2363,46 @@ def Xform "World"
 }
 "#;
 
+/// A cube cage stretched to twice its height, of a material that raises it by [`RAISED`].
+const STRETCHED: &str = r#"#usda 1.0
+(
+    upAxis = "Y"
+    metersPerUnit = 1
+)
+
+def Mesh "Box" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    uniform token subdivisionScheme = "catmullClark"
+    int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+    int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 3, 7, 6, 2, 0, 4, 7, 3, 1, 2, 6, 5]
+    point3f[] points = [(-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5), (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5)]
+    float3 xformOp:scale = (1, 2, 1)
+    uniform token[] xformOpOrder = ["xformOp:scale"]
+    rel material:binding = </Looks/Raised>
+}
+
+def Scope "Looks"
+{
+    def Material "Raised"
+    {
+        token outputs:surface.connect = </Looks/Raised/S.outputs:surface>
+        token outputs:displacement.connect = </Looks/Raised/S.outputs:displacement>
+        def Shader "S"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.6, 0.5, 0.4)
+            float inputs:displacement = 0.05
+            token outputs:surface
+            token outputs:displacement
+        }
+    }
+}
+"#;
+/// The height [`STRETCHED`]'s material states, m.
+const RAISED: f32 = 0.05;
+
 /// Quads of the painted cage along x and along z, and the row and column its features lie on.
 const PAINTED_QUADS: u32 = 6;
 const PAINTED_MIDDLE: u32 = 3;
@@ -2578,13 +2608,14 @@ fn lidded_cage() -> CageInput {
 
 /// The cages: `cages` (cage only), `painted`, `lidded` of an opaque cube under a glass lid (cage
 /// only), `cube` of the same cube all opaque (cage only), the skinned `arm/Arm` from USD, and a
-/// mesh and a cage past 256 sections, `quilt mesh` and `quilt cage`.
+/// mesh and a cage past 256 sections, `quilt mesh` and `quilt cage`, and [`STRETCHED`].
 fn cage_pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
     PACK.get_or_init(|| {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("subd-arm");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("arm.usda"), ARM).unwrap();
+        std::fs::write(dir.join("stretched.usda"), STRETCHED).unwrap();
         let material = orr_pack::material::Material {
             double_sided: 1,
             ..Default::default()
@@ -2648,6 +2679,16 @@ fn cage_pack() -> &'static Arc<[u8]> {
                             cage: quilt_cage(),
                             materials: quilt_materials(),
                             settings: SubdSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: "stretched".into(),
+                        source: Source::Usd {
+                            path: dir.join("stretched.usda"),
+                            settings: UsdSettings {
+                                subdivision: Subdivision::Cage,
+                                ..UsdSettings::default()
+                            },
                         },
                     },
                     AssetSpec {
@@ -3094,6 +3135,68 @@ const SHARP: f32 = 0.01;
 /// differences resolve, the dice's (0.017 rad) and the CPU's (0.04 rad between the faces
 /// at the corner).
 const CORNER_REACH: f32 = 0.25;
+
+/// A height is a length of the cage prim's space, which the cook baked a stretch of 2 along y into:
+/// it raises the top twice as far as the sides, as the prim's transform would take it.
+#[test]
+fn a_cage_displaces_through_the_stretch_its_cook_baked_into_it() {
+    // Coarse dicing keeps the whole box under the copy's cluster cap.
+    let mut s = CageScene::new(8.0);
+    let whole = orr_pack::names::ModelName::WHOLE;
+    let model = s.model(&whole.entry("stretched"));
+    let (info, pages) = cage_entry(&whole.subd("stretched"));
+    assert_eq!(info.frames.len(), info.sections.len());
+    let limit = LimitSurface::new(&info, &pages, &info.points);
+    let (eye, target) = (Vec3::new(1.6, 2.4, 1.8), Vec3::ZERO);
+    s.frame(
+        |w| {
+            let group = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: 1,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: DVec3::ZERO,
+                })
+                .unwrap();
+            w.transforms(group, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
+            let desc = SubdDesc {
+                model,
+                transform: (group, 0),
+                max_clusters: 16_384,
+                max_vertices: 16_384 * 78,
+                displacement_reach: RAISED,
+                ..SubdDesc::default()
+            };
+            w.set_subd(SMOOTH, Some(&desc)).unwrap();
+        },
+        eye,
+        target,
+        target,
+    );
+    for _ in 0..2 {
+        s.frame(|_| {}, eye, target, target);
+    }
+    let view = s.frame(|_| {}, eye, target, target);
+    let raised = generated(&view, entry(&s.scenes, s.scene, SMOOTH));
+    let stats = s.stats();
+    assert_eq!(
+        stats.dice_dropped + stats.split_dropped + stats.weld_dropped,
+        0,
+        "{stats:?}"
+    );
+    let most = |points: &mut dyn Iterator<Item = Vec3>, axis: Vec3| {
+        points.map(|p| p.dot(axis)).fold(f32::MIN, f32::max)
+    };
+    let rest = || limit.cells.values().flatten().map(|&(p, _)| p);
+    for (axis, want) in [(Vec3::Y, 2.0 * RAISED), (Vec3::X, RAISED)] {
+        let moved = most(&mut raised.positions.iter().copied(), axis) - most(&mut rest(), axis);
+        assert!(
+            (moved - want).abs() < 2e-3,
+            "{moved} along {axis}, not {want}"
+        );
+    }
+    assert_clean();
+}
 
 /// A subdivision copy reads its cage every frame, so it ends with its pack; its entry stays the
 /// consumer's to clear or set again.

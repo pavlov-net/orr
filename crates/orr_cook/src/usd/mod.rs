@@ -90,13 +90,7 @@
 //!   prototype is placed by each copy of it. Prims under an instancer are cooked only as
 //!   prototypes; one elsewhere that is defined also draws where it stands. A transform that
 //!   collapses an axis is not a placement: the prototype is cooked once per such linear
-//!   transform with it applied, as a model [`Derived::Baked`] of it, placed by translation alone. A
-//!   displacement is a world length, so one that bakes into a mesh makes any transform that
-//!   changes lengths no placement of it either. Moving copies of such a mesh follow the same
-//!   rule while what stretches them stands still between samples ([`crate::import::kept_lengths`]):
-//!   each stretch cooks its own baked model, and the rows move that rigidly. One that
-//!   changes between samples has no mesh to go into, as only run-time displacement keeps a length
-//!   through it: those copies stay on the model, with a warning, and the height stretches.
+//!   transform with it applied, as a model [`Derived::Baked`] of it, placed by translation alone.
 //! - Without [`UsdSettings::models`], the rest of the stage is one model per partition
 //!   ([`UsdSettings::groups`]), in scene space. Every other model in scene space that no
 //!   instancer places belongs to a partition too: a `SkelRoot`'s model to its prim's, a rig's
@@ -157,7 +151,7 @@ use serde::Deserialize;
 use crate::import::SceneSubd;
 use crate::import::{
     NodeSelect, Placed, PlacedModel, Scene, SceneDome, SceneMaterial, SceneModel, ScenePartition,
-    SceneSkeleton, collapses, kept_lengths, placements,
+    SceneSkeleton, collapses, placements,
 };
 use crate::instances::InstanceMotion;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
@@ -687,10 +681,9 @@ struct Copies {
     motion: Option<Arc<InstanceMotion>>,
 }
 
-/// Moving copies of `model`, which instancer `instancer` places.
+/// Moving copies of `model`.
 struct Animated {
     model: usize,
-    instancer: usize,
     dest: Dest,
     placed: Vec<Placed>,
     motion: Arc<InstanceMotion>,
@@ -1221,31 +1214,21 @@ impl<'s> Importer<'s> {
         let (lights, domes) = self.lights(&instancing.lights)?;
         let domes = self.domes(domes)?;
         let cameras = self.cameras()?;
-        // What each mesh binds and whether it is a cage, and the models that bake a height into a
-        // mesh of theirs.
+        // What each mesh binds and whether it is a cage.
         let mut bindings = Vec::with_capacity(meshes.len());
-        let mut baking = std::collections::HashSet::new();
-        for &(i, o) in &meshes {
+        for &(i, _) in &meshes {
             let prim = self.nodes[i].prim.clone();
             let facts = MeshFacts::read(&self.reader(&prim))?;
             let as_cage = !facts.polygonal && self.settings.subdivision == Subdivision::Cage;
-            let bound_here = self.bindings(i, facts.double_sided)?;
-            let displaced = bound_here
-                .materials()
-                .any(|m| self.materials[m].textures.displacement.is_some());
-            let settings = || self.mesh_settings(&models[o].name);
-            if !as_cage && displaced && settings().displace_static.is_some() {
-                baking.insert(o);
-            }
-            bindings.push((bound_here, as_cage));
+            bindings.push((self.bindings(i, facts.double_sided)?, as_cage));
         }
 
         // Per instanced model its placements by where they go.
         let mut placed: HashMap<usize, Vec<Copies>> = HashMap::new();
         let mut bakes = Bakes::default();
         for ((m, dest), transforms) in instancing.copies {
-            let (direct, baked) = placements(&transforms, baking.contains(&m))
-                .map_err(|e| format!("{}: {e}", models[m].name))?;
+            let (direct, baked) =
+                placements(&transforms).map_err(|e| format!("{}: {e}", models[m].name))?;
             placed.entry(m).or_default().push(Copies {
                 dest,
                 placed: direct,
@@ -1261,39 +1244,11 @@ impl<'s> Importer<'s> {
             }
         }
         for a in instancing.animated {
-            let (m, dest) = (a.model, a.dest);
-            if !baking.contains(&m) {
-                placed.entry(m).or_default().push(Copies {
-                    dest,
-                    placed: a.placed,
-                    motion: Some(a.motion),
-                });
-                continue;
-            }
-            let kept = kept_lengths(&a.placed, &a.motion);
-            if kept.stretched {
-                let r = self.reader(&self.nodes[a.instancer].prim);
-                self.warnings.push(format!(
-                    "{}: a copy's scale changes over time, so the height baked into {} \
-                     stretches with it, not a world length",
-                    r.path(),
-                    models[m].name
-                ));
-            }
-            let (direct, motion) = kept.direct.unzip();
-            placed.entry(m).or_default().push(Copies {
-                dest,
-                placed: direct.unwrap_or_default(),
-                motion,
+            placed.entry(a.model).or_default().push(Copies {
+                dest: a.dest,
+                placed: a.placed,
+                motion: Some(a.motion),
             });
-            for (linear, copies, motion) in kept.baked {
-                let b = bakes.model(&mut models, &mut holders, m, dest.frame, linear);
-                placed.entry(b).or_default().push(Copies {
-                    dest,
-                    placed: copies,
-                    motion: Some(motion),
-                });
-            }
         }
         // Models that bake them hold all of a prototype's copies; a selected model stays.
         for (&m, lists) in &placed {
@@ -1573,7 +1528,8 @@ impl<'s> Importer<'s> {
                     "{path}: its object space normal maps don't turn with its skeleton's pose"
                 ));
             }
-            // A map states directions in the prim's space, which a model's vertices left.
+            // A map states directions in the prim's space, which a model's vertices left, and a
+            // displacement lengths of it ([`orr_pack::mesh::Frame`]).
             let mut turned = Vec::with_capacity(holders[o].len());
             for &(_, linear) in &holders[o] {
                 let baked = DMat3::from_mat4(applied(linear));
@@ -1583,8 +1539,13 @@ impl<'s> Importer<'s> {
                         copies.insert(m, self.object_frame_material(m, baked));
                     }
                 }
-                turned.push(copies);
+                turned.push((copies, crate::mesh::section_frame(baked)));
             }
+            let displaced: std::collections::HashSet<usize> = used
+                .iter()
+                .copied()
+                .filter(|&m| self.materials[m].textures.displacement.is_some())
+                .collect();
             let color = |face: usize, corner: usize, point: usize| {
                 let mut c = [1.0; 4];
                 for read in &self.frames[faces[face]].vertex {
@@ -1609,14 +1570,16 @@ impl<'s> Importer<'s> {
                 }
             }
             let placed = holders[o].iter().zip(&turned).zip(&spaces);
-            for ((&(m, linear), turned), space) in placed {
+            for ((&(m, linear), (turned, frame)), space) in placed {
                 let turned_material = |f: usize| {
                     let m = face_material(f);
                     turned.get(&m).copied().unwrap_or(m)
                 };
+                let face_frame = |f: usize| frame.filter(|_| displaced.contains(&face_material(f)));
                 let placing = Placing {
                     transform: from_model(space) * applied(linear),
                     face_material: &turned_material,
+                    face_frame: &face_frame,
                     skin: skin.as_deref(),
                     part,
                     color: &color,
@@ -1746,17 +1709,19 @@ impl<'s> Importer<'s> {
         s
     }
 
-    /// A built model's mesh, one section per scene material.
+    /// A built model's mesh, one section per scene material and frame.
     fn model(&mut self, b: Building) -> Result<SceneModel, String> {
         let settings = self.mesh_settings(&b.name);
         let w = b.welder;
         let mut indices = Vec::new();
         let mut sections = Vec::new();
         let mut slots = Vec::new();
-        for (&m, tris) in &w.groups {
+        let mut warned = std::collections::HashSet::new();
+        for (section, tris) in &w.groups {
             if tris.is_empty() {
                 continue;
             }
+            let m = section.0;
             // PS `UsdPrimvarReader`: `fallback` is "returned if geometry fetch failed".
             let material = &self.materials[m];
             let frame = material.tangent_set().is_some()
@@ -1764,29 +1729,29 @@ impl<'s> Importer<'s> {
                     || material.material.coat_frame_uv == Material::FRAME_UV1);
             if w.missing_uv1.contains(&m)
                 && (frame || material.textures.refs().any(|r| r.uv_set == 1))
+                && warned.insert(m)
             {
                 self.warnings.push(format!(
                     "material {m} reads uv set 1, which a mesh drawn with it does not author; \
                      it reads uv 0"
                 ));
             }
-            sections.push(SectionData::new(
-                (indices.len()..indices.len() + tris.len()).into(),
-                &self.materials[m].material,
-                None,
-                Default::default(),
-            ));
+            let range = (indices.len()..indices.len() + tris.len()).into();
+            sections.push(SectionData {
+                frame: mesh::slot_frame(section),
+                ..SectionData::new(range, &self.materials[m].material, None, Default::default())
+            });
             indices.extend_from_slice(tris);
             slots.push(m);
         }
         let subd = (!b.cage.is_empty()).then(|| {
-            let mut slots: Vec<usize> = b.cage.materials.clone();
+            let mut slots = b.cage.slots.clone();
             slots.sort_unstable();
             slots.dedup();
             let mut cage = b.cage.cage;
             cage.face_sections = b
                 .cage
-                .materials
+                .slots
                 .iter()
                 .map(|m| slots.binary_search(m).expect("listed") as u16)
                 .collect();
@@ -1794,8 +1759,9 @@ impl<'s> Importer<'s> {
                 cage: crate::subd::CageData {
                     cage,
                     skin: b.skinned.then_some(b.cage.skin),
+                    frames: slots.iter().map(mesh::slot_frame).collect(),
                 },
-                materials: slots,
+                materials: slots.iter().map(|s| s.0).collect(),
                 settings: self.settings.subd.clone(),
             }
         });
@@ -1816,7 +1782,6 @@ impl<'s> Importer<'s> {
                     .chain(self.settings.uv1.is_some().then_some(w.uvs1))
                     .collect(),
                 colors: w.carries_colors.then_some(w.colors),
-                moves: None,
                 indices,
                 sections,
                 skin: b.skinned.then_some(Skin {
@@ -2765,7 +2730,6 @@ impl<'s> Importer<'s> {
                 models[m].first_copy.get_or_insert((ins, rest[0]));
                 instancing.animated.push(Animated {
                     model: m,
-                    instancer: ins,
                     dest: Dest { frame, partition },
                     placed: placed.clone(),
                     motion: Arc::clone(&table),

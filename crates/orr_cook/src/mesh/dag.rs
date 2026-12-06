@@ -1414,6 +1414,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         cut_rows: Vec::new(),
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
+        frames: Vec::new(),
     };
     let _free = crate::profile::zone!("dag.free");
     drop(stages);

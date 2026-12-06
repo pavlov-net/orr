@@ -17,6 +17,7 @@ use orr_math::{DMat3, DQuat, DVec3, Quat, Vec3};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
+use crate::import::largest;
 use crate::instances::{Instances, Linear, Placement, PrototypeSpec, SectionSpec};
 use crate::mesh::{MeshData, PartData, Pivots, SectionData, grid_exponent};
 use crate::{Error, Result};
@@ -439,8 +440,8 @@ fn refine(a: &Piece, b: &Piece, grid: &PointGrid<'_>, r: &mut DQuat) -> bool {
 }
 
 /// Whether every triangle of `a` under `r` lands on its own triangle of `b`: corners within
-/// `tol`, the same section, uvs within 1e-4, normals, tangents and moves within 0.9995, moves
-/// of one length.
+/// `tol`, the same section, uvs within 1e-4, normals and tangents within 0.9995, in a section
+/// whose displacement frame `r` leaves as it is.
 fn matches(m: &MeshData, a: &Piece, b: &Piece, r: DQuat, tol: f64) -> bool {
     let cell = 2.0 * tol;
     let pos = |v: u32| point(m, v);
@@ -471,12 +472,20 @@ fn matches(m: &MeshData, a: &Piece, b: &Piece, r: DQuat, tol: f64) -> bool {
                     Vec3::new(tb[0], tb[1], tb[2]),
                 )
         });
-        let moves = m.moves.as_ref().is_none_or(|c| {
-            let (ma, mb) = (Vec3::from(c[va][1]), Vec3::from(c[vb][1]));
-            dir_ok(rf * ma, mb) && (ma.length() - mb.length()).abs() <= 1e-3 * mb.length()
-        });
-        uv && normal && tangent && moves
+        uv && normal && tangent
     };
+    // A copy holds its section's frame as the source does, which turns it by `r`.
+    let rm = DMat3::from_quat(r);
+    let framed: Vec<bool> = m
+        .sections
+        .iter()
+        .map(|s| {
+            s.frame.is_none_or(|f| {
+                let v = crate::mesh::frame_matrix(&f);
+                largest(rm * v * rm.transpose() - v) <= 1e-4 * largest(v)
+            })
+        })
+        .collect();
     let mut used = vec![false; b.tris.len()];
     a.tris.iter().all(|ta| {
         let p = ta.v.map(|v| r * (pos(v) - a.center) + b.center);
@@ -485,7 +494,8 @@ fn matches(m: &MeshData, a: &Piece, b: &Piece, r: DQuat, tol: f64) -> bool {
             let k = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
             for &j in map.get(&k).into_iter().flatten() {
                 let tb = &b.tris[j as usize];
-                if used[j as usize] || tb.section != ta.section {
+                if used[j as usize] || tb.section != ta.section || !framed[usize::from(ta.section)]
+                {
                     continue;
                 }
                 let on = (0..3).find(|&s| {
@@ -514,7 +524,6 @@ fn unit_mesh(m: &MeshData, p: &Piece) -> (MeshData, Vec<u16>) {
         tangents: m.tangents.as_ref().map(|_| Vec::new()),
         uvs: vec![Vec::new(); m.uvs.len()],
         colors: m.colors.as_ref().map(|_| Vec::new()),
-        moves: m.moves.as_ref().map(|_| Vec::new()),
         indices: Vec::with_capacity(3 * p.tris.len()),
         sections: Vec::new(),
         skin: None,
@@ -541,9 +550,6 @@ fn unit_mesh(m: &MeshData, p: &Piece) -> (MeshData, Vec<u16>) {
                     dst.push(src[i]);
                 }
                 if let (Some(dst), Some(src)) = (&mut out.tangents, &m.tangents) {
-                    dst.push(src[i]);
-                }
-                if let (Some(dst), Some(src)) = (&mut out.moves, &m.moves) {
                     dst.push(src[i]);
                 }
                 if let (Some(dst), Some(src)) = (&mut out.colors, &m.colors) {
@@ -602,10 +608,6 @@ fn remainder(m: &MeshData, mut removed: Vec<Vec<[u32; 3]>>) -> MeshData {
             .collect(),
         colors: m
             .colors
-            .as_ref()
-            .map(|c| order.iter().map(|&v| c[v]).collect()),
-        moves: m
-            .moves
             .as_ref()
             .map(|c| order.iter().map(|&v| c[v]).collect()),
         indices,
@@ -749,6 +751,7 @@ mod tests {
                     flags: 0,
                     subsurface: false,
                     maps: MapSpec::default(),
+                    frame: None,
                 });
             }
             MeshData {
@@ -757,7 +760,6 @@ mod tests {
                 tangents: None,
                 uvs: vec![self.uvs.clone()],
                 colors: None,
-                moves: None,
                 indices,
                 sections: out,
                 skin: None,

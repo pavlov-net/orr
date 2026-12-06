@@ -301,7 +301,13 @@ pub(super) fn build(
     let mut order: Vec<u32> = (0..cage.face_counts.len() as u32).collect();
     order.sort_by_key(|&f| (section_of(f), f));
 
-    let reach: Vec<f32> = materials.iter().map(Material::displacement_reach).collect();
+    // Heights pass through the section's frame, which stretches them by at most its largest
+    // singular value.
+    let reach: Vec<f32> = materials
+        .iter()
+        .enumerate()
+        .map(|(s, m)| m.displacement_reach() * data.stretch(s)[1])
+        .collect();
     let mut pages = Vec::new();
     let mut infos: Vec<PageInfo> = Vec::new();
     let mut page = PageBuilder::default();
@@ -440,6 +446,9 @@ pub(super) fn build(
         pages: infos,
         cage_faces,
         cage_corners,
+        frames: crate::mesh::packed_frames(
+            (0..materials.len()).map(|s| data.frames.get(s).copied().flatten()),
+        ),
     };
     Ok(Cooked {
         info,
@@ -907,6 +916,7 @@ mod tests {
             let data = CageData {
                 cage: cage.clone(),
                 skin: None,
+                frames: Vec::new(),
             };
             cook(&data, &materials, &settings).unwrap()
         };
@@ -989,6 +999,7 @@ mod tests {
         let data = CageData {
             cage: cage.clone(),
             skin: None,
+            frames: Vec::new(),
         };
         let cooked = cook(&data, &materials, &settings).unwrap();
         let info = &cooked.info;
@@ -1070,6 +1081,7 @@ mod tests {
         let data = CageData {
             cage: test_cage(),
             skin: None,
+            frames: Vec::new(),
         };
         let cooked = cook(&data, &[Material::default(); 2], &SubdSettings::default()).unwrap();
         // Dyadic samples and step keep every u ± h exact in f32.

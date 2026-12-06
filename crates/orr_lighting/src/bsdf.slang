@@ -240,6 +240,13 @@ static const uint THIN_SPECULAR = 7;
 static const uint THIN_DIFFUSE = 8;
 static const uint LOBES = 9;
 
+// Whether `s` drew the base's ideal refraction, which bends each wavelength its own way
+// (`Bsdf.refraction`); a thin wall's passes them all straight on.
+public bool ideal_refraction(BsdfSample s)
+{
+    return (s.lobe & (LOBE_SPECULAR | LOBE_TRANSMISSION)) == (LOBE_SPECULAR | LOBE_TRANSMISSION) && s.component == SPECULAR;
+}
+
 static const float MIRROR_ALPHA = MIRROR_ROUGHNESS * MIRROR_ROUGHNESS;
 // adobe's floors: the microfacet alpha, and the alpha below which no energy is visibly lost.
 static const float MIN_ALPHA = 1e-6;

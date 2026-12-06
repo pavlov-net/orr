@@ -40,7 +40,7 @@ pub use omm::*;
 use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
-pub const SCHEMA: u16 = 12;
+pub const SCHEMA: u16 = 13;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -121,7 +121,18 @@ pub struct MeshHeader {
     pub emissive: SetSpans,
     /// The sections light bends or mirrors off into a caustic.
     pub casters: SetSpans,
+    /// [`Frame`] per section, or none where no section's vertices left a displacement's space.
+    pub frames: Span,
 }
+
+/// What a section's displacement heights pass through: the symmetric stretch `V` of the linear
+/// transform the cook baked into its vertices, as columns, heights being lengths of the space
+/// before it. A height `h` along unit normal `n` moves a point by `V unit(V n) h`, and one along
+/// a unit tangent `t` by `t h / |V^-1 t|`: the move in the space before, taken through the
+/// transform, which `V` does to lengths and angles as the transform does without its turn. A move
+/// is never longer than `h` times `V`'s largest singular value. An axis `V` collapses takes no
+/// tangent move.
+pub type Frame = [[f32; 3]; 3];
 
 impl MeshHeader {
     pub const TANGENT: u8 = 1;
@@ -601,6 +612,9 @@ pub struct MeshInfo {
     pub cut_rows: Vec<f32>,
     pub emissive: ClusterSets,
     pub casters: ClusterSets,
+    /// A [`Frame`] per section, or none. The cook's static bake has applied them; a consumer that
+    /// displaces the cooked mesh at run time passes its heights through them.
+    pub frames: Vec<Frame>,
 }
 
 impl MeshInfo {
@@ -624,8 +638,12 @@ impl MeshInfo {
             cut_rows: table(blob, header.cut_rows)?,
             emissive: ClusterSets::parse(blob, header.emissive)?,
             casters: ClusterSets::parse(blob, header.casters)?,
+            frames: table(blob, header.frames)?,
             header,
         };
+        if !info.frames.is_empty() && info.frames.len() != info.sections.len() {
+            return Err(Error::Malformed("mesh frames"));
+        }
         info.check_dag()?;
         Ok(info)
     }
@@ -683,6 +701,7 @@ impl MeshInfo {
         h.cut_rows = put_table(&mut out, &self.cut_rows);
         h.emissive = self.emissive.put(&mut out);
         h.casters = self.casters.put(&mut out);
+        h.frames = put_table(&mut out, &self.frames);
         out[..size_of::<MeshHeader>()].copy_from_slice(bytemuck::bytes_of(&h));
         out
     }
