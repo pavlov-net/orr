@@ -9,6 +9,7 @@ use std::{fs, ptr};
 
 use super::compile::{self, Manifest, Settings, Unit};
 use super::link::LinkModule;
+use super::roots::Target;
 use super::slang::{GlobalSession, Library};
 use super::{Error, toolchain};
 use crate::ShaderModule;
@@ -180,21 +181,22 @@ fn recompile(
 ) -> Result<Option<Reload>, String> {
     let manifest = &*w.manifest;
     let entry = &manifest.modules[w.index];
-    let (mut options, roots, metal_options) = if entry.linked {
+    let (mut options, mounts, metal_options) = if entry.linked {
         (
             manifest.linked_options.clone(),
-            &manifest.linked_roots,
+            &manifest.linked_mounts,
             &manifest.linked_metal_options,
         )
     } else {
         (
             manifest.options.clone(),
-            &manifest.roots,
+            &manifest.mounts,
             &manifest.metal_options,
         )
     };
+    let mounts = Arc::new(mounts.clone());
     options.retain(|o| o != "-separate-debug-info");
-    let session = global.session(&options)?;
+    let session = global.session(&options, &mounts, Target::Spirv)?;
     let read = |path: &Path| compile::read(path).map_err(|e| e.to_string());
     let source = read(&entry.kernel)?;
     let links = entry
@@ -223,7 +225,7 @@ fn recompile(
             .any(|w| w[0] == "-fp-mode" && w[1] == "precise"),
         omm: manifest.omm,
         neural: manifest.neural,
-        roots,
+        mounts: &mounts,
     };
     let unit = Unit {
         name: &entry.name,
@@ -276,7 +278,7 @@ fn recompile(
     }
     let (metallib, metallib_fragment, metallib_stages) = match settings.metal {
         Some(metal_options) => {
-            let session = global.session(metal_options)?;
+            let session = global.session(metal_options, &mounts, Target::Metal)?;
             // Beside the build's own MSL and libraries, which the binary embeds.
             let spv = entry.spv.with_extension("reload.spv");
             let (issues, libs) = compile::metal_issues(

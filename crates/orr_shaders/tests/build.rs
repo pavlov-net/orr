@@ -833,9 +833,6 @@ fn orr_assert_aborts_with_its_location_only_when_asserts_are_linked() {
     let fields = value(message[1]);
     let text: Vec<u32> = value(fields[0]).iter().map(|&id| value(id)[0]).collect();
     let text = literal(&text);
-    let kernel_path = dir.join("src/k.slang").canonicalize().unwrap();
-    let file = text
-        .strip_suffix(":6: thread %u past %u")
-        .unwrap_or_else(|| panic!("{text}"));
-    assert_eq!(Path::new(file).canonicalize().unwrap(), kernel_path);
+    // The location is the kernel's virtual path, under its root's prefix, and no machine's.
+    assert_eq!(text, "/fixture/k.slang:6: thread %u past %u");
 }

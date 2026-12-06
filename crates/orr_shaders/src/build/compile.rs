@@ -14,7 +14,7 @@ use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
 use super::model::{self, HostConst, Model, StructDef, Ty};
-use super::roots::{self, Root, Target};
+use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library, Session};
 use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal, metal_pipeline, spirv};
 
@@ -352,6 +352,7 @@ impl Build {
         }
         let shader_dirs = roots::format_list(&roots);
         roots.extend(roots::library()?);
+        let mounts = Arc::new(Mounts::new(&roots, &[("out", &out_dir)])?);
         let mut lint_roots = roots.clone();
 
         let links = link::resolve(&self.links, &roots)?;
@@ -396,11 +397,12 @@ impl Build {
         let Run {
             modules,
             mut compiled,
-        } = self.run(&tool, &roots, jobs)?;
+        } = self.run(&tool, &mounts, jobs)?;
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
         let mut linked_roots = roots.clone();
+        let mut linked_mounts = Arc::clone(&mounts);
         if !links.is_empty() {
             let jobs = linked_jobs(&links, &listed, &out_dir)?;
             let module_dirs = link::module_dirs(&links);
@@ -415,7 +417,8 @@ impl Build {
                     lint_roots.push(root);
                 }
             }
-            let run = self.run(&tool, &linked_roots, jobs)?;
+            linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
+            let run = self.run(&tool, &linked_mounts, jobs)?;
             linked_modules = run.modules;
             compiled.extend(run.compiled.into_iter().map(|n| format!("linked/{n}")));
         }
@@ -608,16 +611,16 @@ impl Build {
         // Reloads build Metal libraries as the build did, when it did.
         let metal_sdk = self.metal_sdk.filter(|_| self.metal_check);
         let metal_options =
-            |roots: &[Root]| metal_sdk.map(|_| metal_session_options(&include_dirs(roots)));
+            |mounts: &Mounts| metal_sdk.map(|_| metal_session_options(&mounts.search_paths()));
         let (metal_options, linked_metal_options) =
-            (metal_options(&roots), metal_options(&linked_roots));
+            (metal_options(&mounts), metal_options(&linked_mounts));
         let manifest = Manifest {
             slang: SLANG_VERSION.to_owned(),
             library: self.lib.path.clone(),
-            options: self.options(&include_dirs(&roots)),
-            linked_options: self.options(&include_dirs(&linked_roots)),
-            roots: roots.clone(),
-            linked_roots,
+            options: self.options(&mounts.search_paths()),
+            linked_options: self.options(&linked_mounts.search_paths()),
+            mounts: Mounts::clone(&mounts),
+            linked_mounts: Mounts::clone(&linked_mounts),
             asserts: self.asserts,
             debug: self.debug_info != DebugInfo::Off,
             omm: self.omm,
@@ -718,12 +721,10 @@ impl Build {
     }
 
     /// Loads up-to-date records and compiles the rest.
-    fn run(&self, tool: &str, roots: &[Root], jobs: Vec<Job>) -> Result<Run, Error> {
-        let include_dirs = include_dirs(roots);
-        let options = self.options(&include_dirs);
-        let metal_options = self
-            .metal_check
-            .then(|| metal_session_options(&include_dirs));
+    fn run(&self, tool: &str, mounts: &Arc<Mounts>, jobs: Vec<Job>) -> Result<Run, Error> {
+        let search = mounts.search_paths();
+        let options = self.options(&search);
+        let metal_options = self.metal_check.then(|| metal_session_options(&search));
         let settings = Settings {
             tool,
             options: &options,
@@ -735,7 +736,7 @@ impl Build {
             fp_precise: self.fp_precise,
             omm: self.omm,
             neural: self.neural,
-            roots,
+            mounts,
         };
         let mut modules = BTreeMap::new();
         let mut todo = Vec::new();
@@ -752,12 +753,11 @@ impl Build {
         Ok(Run { modules, compiled })
     }
 
-    /// The session options for kernels that import from `include_dirs`.
-    fn options(&self, include_dirs: &[PathBuf]) -> Vec<String> {
+    /// The session options for kernels whose sessions search `search`.
+    fn options(&self, search: &[String]) -> Vec<String> {
         let mut options: Vec<String> = SLANGC_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
-        for dir in include_dirs {
-            options.push("-I".into());
-            options.push(dir.display().to_string());
+        for path in search {
+            options.extend(["-I".to_owned(), path.clone()]);
         }
         match self.debug_info {
             DebugInfo::Off => {}
@@ -774,24 +774,15 @@ impl Build {
     }
 }
 
-/// The search paths of `roots`: those without a prefix.
-fn include_dirs(roots: &[Root]) -> Vec<PathBuf> {
-    roots
-        .iter()
-        .filter(|r| r.prefix.is_none())
-        .map(|r| r.dir.clone())
-        .collect()
-}
-
 /// The environment variable that holds what the dependency with `links = "<links>"` published.
 fn dep_var(links: &str, what: &str) -> String {
     format!("DEP_{}_{what}", links.to_uppercase().replace('-', "_"))
 }
 
-fn metal_session_options(include_dirs: &[PathBuf]) -> Vec<String> {
+fn metal_session_options(search: &[String]) -> Vec<String> {
     let mut o: Vec<String> = metal::OPTIONS.iter().map(|s| (*s).to_owned()).collect();
-    for dir in include_dirs {
-        o.extend(["-I".to_owned(), dir.display().to_string()]);
+    for path in search {
+        o.extend(["-I".to_owned(), path.clone()]);
     }
     o
 }
@@ -870,10 +861,10 @@ pub(super) struct Manifest {
     pub(super) options: Vec<String>,
     /// The source options of the linked kernels.
     pub(super) linked_options: Vec<String>,
-    /// The import roots of the crate's own kernels.
-    pub(super) roots: Vec<Root>,
-    /// The import roots of the linked kernels.
-    pub(super) linked_roots: Vec<Root>,
+    /// What the sessions of the crate's own kernels read sources through.
+    pub(super) mounts: Mounts,
+    /// What the sessions of the linked kernels read sources through.
+    pub(super) linked_mounts: Mounts,
     pub(super) asserts: bool,
     /// The build has debug info ([`Settings::debug`]).
     pub(super) debug: bool,
@@ -975,8 +966,8 @@ pub(super) struct Settings<'a> {
     pub(super) omm: bool,
     /// SPIR-V links `orr_shaders.features`' `COOPERATIVE_VECTORS = true`.
     pub(super) neural: bool,
-    /// The import roots.
-    pub(super) roots: &'a [Root],
+    /// What the sessions read sources through.
+    pub(super) mounts: &'a Arc<Mounts>,
 }
 
 impl Settings<'_> {
@@ -1111,7 +1102,7 @@ fn find_kernels(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "slang") {
+            } else if path.extension().is_some_and(|e| e == "slang") && !roots::is_form(&path) {
                 let src = fs::read_to_string(&path).map_err(|source| Error::Io {
                     path: path.clone(),
                     source,
@@ -1148,19 +1139,20 @@ fn cache_key(settings: &Settings<'_>, job: &Job, inputs: &[PathBuf]) -> Option<S
         h.update(o.as_bytes());
         h.update(&[0]);
     }
-    // Prefixed roots are in no option, and an import's file depends on them.
-    for root in settings.roots {
-        h.update(root.entry().as_bytes());
+    // Prefixed mounts are in no option, and an import's file depends on them. Paths are
+    // virtual, so a key does not depend on where the sources are.
+    for at in settings.mounts.layout() {
+        h.update(at.as_bytes());
         h.update(&[0]);
     }
-    h.update(job.path.to_string_lossy().as_bytes());
+    h.update(settings.mounts.virtual_path(&job.path)?.as_bytes());
     for l in &job.links {
         h.update(&[0]);
         h.update(l.module.as_bytes());
     }
     h.update(&[1]);
     for input in inputs {
-        h.update(input.to_string_lossy().as_bytes());
+        h.update(settings.mounts.virtual_path(input)?.as_bytes());
         h.update(&[0]);
         h.update(&fs::read(input).ok()?);
     }
@@ -1319,8 +1311,11 @@ impl Sessions {
     fn new(lib: &Arc<Library>, settings: &Settings<'_>) -> Result<Self, String> {
         let global = GlobalSession::new(Arc::clone(lib))?;
         Ok(Self {
-            spirv: global.session(settings.options)?,
-            metal: settings.metal.map(|o| global.session(o)).transpose()?,
+            spirv: global.session(settings.options, settings.mounts, Target::Spirv)?,
+            metal: settings
+                .metal
+                .map(|o| global.session(o, settings.mounts, Target::Metal))
+                .transpose()?,
             _global: global,
         })
     }
@@ -1450,13 +1445,6 @@ pub(super) fn compile_kernel(
         module: unit.name.to_owned(),
         diagnostics,
     };
-    let mut sources = vec![(unit.path, unit.source)];
-    sources.extend(
-        unit.links
-            .iter()
-            .map(|l| (l.path.as_path(), l.source.as_str())),
-    );
-    roots::load_prefixed(session, settings.roots, &sources, Target::Spirv).map_err(compile_err)?;
     let module = session
         .load(&unit.name.replace('/', "."), unit.path, unit.source)
         .map_err(compile_err)?;
@@ -1530,9 +1518,9 @@ fn link_modules(
     let mut out = Vec::new();
     for (name, constant, on) in exports {
         if on {
-            out.push(session.load(
+            out.push(session.load_at(
                 name,
-                Path::new(&format!("{name}.slang")),
+                &format!("/@orr_shaders/{name}.slang"),
                 &format!("export static const bool {constant} = true;\n"),
             )?);
         }
@@ -1607,18 +1595,16 @@ pub(super) fn metal_issues(
     if let Some(g) = &generated {
         text.push_str(&g.slang);
     }
-    let mut sources = vec![(unit.path, text.as_ref())];
-    sources.extend(
-        unit.links
-            .iter()
-            .map(|l| (l.path.as_path(), l.source.as_str())),
-    );
-    let reached = roots::reach(settings.roots, &sources, Target::Metal);
-    inputs.extend(reached.files.iter().cloned());
     let compiled = (|| {
-        roots::load(session, &reached)?;
         let module = session.load(&unit.name.replace('/', "."), unit.path, &text)?;
         let extra = link_modules(session, settings, false, unit.links)?;
+        let links = &extra[extra.len() - unit.links.len()..];
+        inputs.extend(
+            std::iter::once(&module)
+                .chain(links)
+                .flat_map(super::slang::Module::dependencies)
+                .map(|p| canonical_lossy(&p)),
+        );
         groups
             .iter()
             .map(|(extension, entries)| {
@@ -1642,16 +1628,18 @@ pub(super) fn metal_issues(
     let mut declared = Vec::new();
     let mut libs = MetalLibs::default();
     let mut precise = metal::PreciseBlocks::new();
+    // `#line` directives name virtual paths; the kernel's text is the one the session loaded.
+    let mounts = settings.mounts;
     let mut in_memory = |path: &str| {
-        let path = Path::new(path);
-        if path == unit.path {
+        let real = mounts.real_path(path, Target::Metal)?;
+        if real == unit.path {
             return Some(text.clone());
         }
         unit.links
             .iter()
-            .find(|l| l.path == path)
+            .find(|l| l.path == real)
             .map(|l| l.source.clone())
-            .or_else(|| fs::read_to_string(path).ok())
+            .or_else(|| fs::read_to_string(&real).ok())
     };
     for (extension, msl, _) in &programs {
         let msl = match metal::multi_level(msl).and_then(|msl| {
@@ -1783,13 +1771,19 @@ pub(super) fn hash64(bytes: &[u8]) -> u64 {
 }
 
 /// `dir`, else `OUT_DIR`.
+/// The build's output directory, created, as a canonical path: sessions mount it.
 pub(super) fn out_dir(dir: Option<&Path>) -> Result<PathBuf, Error> {
-    match dir {
-        Some(d) => Ok(d.to_path_buf()),
+    let dir = match dir {
+        Some(d) => d.to_path_buf(),
         None => env::var_os("OUT_DIR")
             .map(PathBuf::from)
-            .ok_or(Error::NoOutDir),
-    }
+            .ok_or(Error::NoOutDir)?,
+    };
+    fs::create_dir_all(&dir).map_err(|source| Error::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    canonical(&dir)
 }
 
 pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), Error> {

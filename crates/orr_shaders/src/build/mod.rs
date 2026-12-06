@@ -18,6 +18,7 @@ mod slang;
 mod spirv;
 mod sys;
 mod toolchain;
+mod vfs;
 
 pub use compile::{Build, DebugInfo, Output, concurrently, publish_union};
 pub use cpu::CpuLibrary;
@@ -128,6 +129,13 @@ pub enum Error {
     /// The `link` calls or a link-points file are invalid.
     #[error("{message}")]
     Link { message: String },
+    /// Two directories are mounted at one virtual path: two roots have one prefix.
+    #[error("{at} is both {} and {}", first.display(), second.display())]
+    Mount {
+        at: String,
+        first: PathBuf,
+        second: PathBuf,
+    },
     /// A build manifest could not be read, or does not list a module.
     #[error("{}: {message}", path.display())]
     Manifest { path: PathBuf, message: String },

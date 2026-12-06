@@ -1,22 +1,21 @@
-//! Import roots: where a dotted Slang module name is found.
+//! Import roots: where a dotted Slang module name is found, and where sessions see them.
 //!
-//! Slang only maps a name to a path under a search path, so a root with a prefix stays off the
-//! search paths: its modules that a compile reaches load by name, before the code that imports
-//! them, from their real files. Diagnostics, debug info and dependency lists keep those paths.
+//! Sessions read every source through a file system that mounts each root at a virtual path:
+//! a root with a prefix at the prefix's path (`a.b` at `/a/b`), so that `/`, a search path,
+//! names its modules by their full names, and a root without one at `/@<its directory's name>`,
+//! itself a search path. Kernels, diagnostics' keys, debug info and cache keys carry those
+//! paths and no machine's.
 //!
-//! Such a module can have a form per target: `<path>.<target>.slang` beside `<path>.slang`
-//! takes its place in that target's sessions, for a module whose types or intrinsics differ by
-//! target, as `orr_shaders.pipeline`'s do.
+//! A module can have a form per target: `<path>.<target>.slang` beside `<path>.slang` takes its
+//! place in that target's sessions, for a module whose types or intrinsics differ by target, as
+//! `orr_shaders.pipeline`'s do.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
 use super::Error;
 use super::compile::{canonical, canonical_lossy};
-use super::slang::Session;
 
 /// What a session compiles to, which picks the form of a module that has one per target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,8 +26,10 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    const ALL: [Self; 3] = [Self::Spirv, Self::Metal, Self::Cpu];
+
     /// The extension of a module's form for this target.
-    fn extension(self) -> &'static str {
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Spirv => "spirv.slang",
             Self::Metal => "metal.slang",
@@ -96,11 +97,13 @@ impl Root {
             Some(prefix) => name.strip_prefix(prefix.as_str())?.strip_prefix('.')?,
             None => name,
         };
-        let base = self.dir.join(PathBuf::from_iter(rest.split('.')));
-        [target.extension(), "slang"]
-            .into_iter()
-            .map(|e| base.with_extension(e))
-            .find(|p| p.is_file())
+        form(
+            &self
+                .dir
+                .join(PathBuf::from_iter(rest.split('.')))
+                .with_extension("slang"),
+            target,
+        )
     }
 
     /// The module name of the file at `path` under this root, when it has a prefix.
@@ -112,6 +115,206 @@ impl Root {
             .map(|c| c.as_os_str().to_string_lossy())
             .collect();
         Some(format!("{prefix}.{}", parts.join(".")))
+    }
+}
+
+/// The file that `path`, a `.slang` file, is in `target`'s sessions: its form for the target
+/// when it has one, else itself, if that exists.
+pub(crate) fn form(path: &Path, target: Target) -> Option<PathBuf> {
+    let own = path
+        .extension()
+        .is_some_and(|e| e == "slang")
+        .then(|| path.with_extension(target.extension()))
+        .filter(|p| p.is_file());
+    own.or_else(|| path.is_file().then(|| path.to_path_buf()))
+}
+
+/// Whether `path` is a module's form for a target, not a module of its own.
+pub(crate) fn is_form(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy();
+        Target::ALL
+            .iter()
+            .any(|t| n.ends_with(&format!(".{}", t.extension())))
+    })
+}
+
+/// A directory as sessions see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Mount {
+    /// The virtual path: `/` and `/`-separated names.
+    pub(crate) at: String,
+    pub(crate) dir: PathBuf,
+    /// A search path of the sessions.
+    pub(crate) search: bool,
+}
+
+/// The virtual file system of a build's sessions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Mounts(Vec<Mount>);
+
+impl Mounts {
+    /// `/@<name>` for each of `extra`, directories the build loads modules from by path, then
+    /// the mounts of `roots`. Directories are canonical.
+    pub(crate) fn new(roots: &[Root], extra: &[(&str, &Path)]) -> Result<Self, Error> {
+        fn add(mounts: &mut Vec<Mount>, at: String, dir: &Path, search: bool) -> Result<(), Error> {
+            match mounts.iter().find(|m| m.at == at) {
+                Some(m) if m.dir == dir => Ok(()),
+                Some(m) => Err(Error::Mount {
+                    at,
+                    first: m.dir.clone(),
+                    second: dir.to_path_buf(),
+                }),
+                None => {
+                    mounts.push(Mount {
+                        at,
+                        dir: dir.to_path_buf(),
+                        search,
+                    });
+                    Ok(())
+                }
+            }
+        }
+        let mut mounts = Vec::new();
+        for (name, dir) in extra {
+            add(&mut mounts, format!("/@{name}"), dir, false)?;
+        }
+        for root in roots {
+            match &root.prefix {
+                Some(prefix) => add(
+                    &mut mounts,
+                    format!("/{}", prefix.replace('.', "/")),
+                    &root.dir,
+                    false,
+                )?,
+                None => {
+                    let name = root.dir.file_name().map_or_default(|n| n.to_string_lossy());
+                    let taken = |at: &str| mounts.iter().any(|m| m.at == at && m.dir != root.dir);
+                    let at = (1..)
+                        .map(|n| match n {
+                            1 => format!("/@{name}"),
+                            n => format!("/@{name}~{n}"),
+                        })
+                        .find(|at| !taken(at))
+                        .expect("some suffix is free");
+                    add(&mut mounts, at, &root.dir, true)?;
+                }
+            }
+        }
+        Ok(Self(mounts))
+    }
+
+    /// The virtual paths of the mounts and whether each is searched, which with the files
+    /// under them decide what every import loads.
+    pub(crate) fn layout(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|m| format!("{}{}", m.at, if m.search { " +search" } else { "" }))
+            .collect()
+    }
+
+    /// The sessions' search paths: `/` when a root has a prefix, then the mounts of the roots
+    /// without one.
+    pub(crate) fn search_paths(&self) -> Vec<String> {
+        let prefixed = self.0.iter().any(|m| !m.at.starts_with("/@"));
+        prefixed
+            .then(|| "/".to_owned())
+            .into_iter()
+            .chain(self.0.iter().filter(|m| m.search).map(|m| m.at.clone()))
+            .collect()
+    }
+
+    /// The virtual path of the file at `path`, under the mount of the longest directory that
+    /// holds it.
+    pub(crate) fn virtual_path(&self, path: &Path) -> Option<String> {
+        let path = canonical_lossy(path);
+        let (m, rest) = self
+            .0
+            .iter()
+            .filter_map(|m| Some((m, path.strip_prefix(&m.dir).ok()?)))
+            .max_by_key(|(m, _)| m.dir.as_os_str().len())?;
+        let mut at = m.at.clone();
+        for c in rest.components() {
+            at.push('/');
+            at.push_str(&c.as_os_str().to_string_lossy());
+        }
+        Some(at)
+    }
+
+    /// The mount and the rest of the simplified virtual `path` under it, longest mount first.
+    fn split<'a>(&'a self, path: &'a str) -> Option<(&'a Mount, &'a str)> {
+        self.0
+            .iter()
+            .filter_map(|m| {
+                let rest = path.strip_prefix(m.at.as_str())?;
+                (rest.is_empty() || rest.starts_with('/')).then_some((m, rest))
+            })
+            .max_by_key(|(m, _)| m.at.len())
+    }
+
+    /// The real file or directory at the virtual `path` for `target`'s sessions, when it exists.
+    pub(crate) fn real_path(&self, path: &str, target: Target) -> Option<PathBuf> {
+        let path = simplify(path);
+        let (m, rest) = self.split(&path)?;
+        let real = m.dir.join(rest.trim_start_matches('/'));
+        if real.is_dir() {
+            Some(real)
+        } else {
+            form(&real, target).or_else(|| real.is_file().then_some(real))
+        }
+    }
+
+    /// Whether the virtual `path` is a directory that holds mounts but is none itself.
+    pub(crate) fn holds_mounts(&self, path: &str) -> bool {
+        let path = simplify(path);
+        let dir = path.trim_end_matches('/');
+        self.0
+            .iter()
+            .any(|m| m.at.strip_prefix(dir).is_some_and(|r| r.starts_with('/')))
+    }
+
+    /// `text` with each line that starts with a virtual path to a file, as Slang's diagnostics
+    /// do, starting with its real path instead.
+    pub(crate) fn realize_text(&self, text: &str, target: Target) -> String {
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            let path = line.split(['(', ':']).next().unwrap_or_default();
+            match self
+                .real_path(path, target)
+                .filter(|_| path.starts_with('/'))
+            {
+                Some(real) => {
+                    out.push_str(&real.display().to_string());
+                    out.push_str(&line[path.len()..]);
+                }
+                None => out.push_str(line),
+            }
+        }
+        out
+    }
+}
+
+/// `path` with `/` separators and `.` and `x/..` segments collapsed, as Slang's
+/// `PathKind::Simplified` spells paths: `.` when nothing is left of a relative path.
+pub(crate) fn simplify(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|l| *l != "..") => {
+                parts.pop();
+            }
+            ".." if absolute => {}
+            s => parts.push(s),
+        }
+    }
+    let joined = parts.join("/");
+    match (absolute, joined.is_empty()) {
+        (true, _) => format!("/{joined}"),
+        (false, true) => ".".to_owned(),
+        (false, false) => joined,
     }
 }
 
@@ -153,134 +356,9 @@ pub fn module_file(list: &str, name: &str) -> Option<PathBuf> {
     find(&parse_list(list).collect::<Vec<_>>(), name)
 }
 
-/// What sources reach through imports in a session for one target.
-pub(crate) struct Reached {
-    /// Every module file read, under a prefixed root or not.
-    pub(crate) files: Vec<PathBuf>,
-    /// The modules under prefixed roots, each after those it imports, with its text.
-    prefixed: Vec<(String, PathBuf, io::Result<String>)>,
-}
-
-/// What `sources` (path and text) reach through imports for `target`.
-pub(crate) fn reach(roots: &[Root], sources: &[(&Path, &str)], target: Target) -> Reached {
-    fn visit(
-        roots: &[Root],
-        target: Target,
-        dir: Option<&Path>,
-        text: &str,
-        seen: &mut BTreeSet<String>,
-        out: &mut Reached,
-    ) {
-        for name in imports(text) {
-            if !seen.insert(name.to_owned()) {
-                continue;
-            }
-            let found = roots
-                .iter()
-                .find_map(|r| Some((r.prefix.is_some(), r.file(name, target)?)))
-                .or_else(|| Some((false, beside(dir, name)?)));
-            let Some((prefixed, file)) = found else {
-                continue;
-            };
-            let file = canonical_lossy(&file);
-            let read = fs::read_to_string(&file);
-            if let Ok(text) = &read {
-                visit(roots, target, file.parent(), text, seen, out);
-            }
-            out.files.push(file.clone());
-            if prefixed {
-                out.prefixed.push((name.to_owned(), file, read));
-            }
-        }
-    }
-    let mut seen = BTreeSet::new();
-    let mut out = Reached {
-        files: Vec::new(),
-        prefixed: Vec::new(),
-    };
-    for (path, text) in sources {
-        visit(roots, target, path.parent(), text, &mut seen, &mut out);
-    }
-    out
-}
-
-/// Loads the modules under prefixed roots that `reached` holds into `session`. Errors carry
-/// Slang's diagnostics.
-pub(crate) fn load(session: &Session, reached: &Reached) -> Result<(), String> {
-    for (name, file, text) in &reached.prefixed {
-        let text = text
-            .as_ref()
-            .map_err(|e| format!("{}: {e}", file.display()))?;
-        // The name an import looks a module up by has `/` where the source has `.`.
-        session.load(&name.replace('.', "/"), file, text)?;
-    }
-    Ok(())
-}
-
-/// Loads the modules under prefixed roots that `sources` (path and text) reach for `target` into
-/// `session`. Errors carry Slang's diagnostics.
-pub(crate) fn load_prefixed(
-    session: &Session,
-    roots: &[Root],
-    sources: &[(&Path, &str)],
-    target: Target,
-) -> Result<(), String> {
-    load(session, &reach(roots, sources, target))
-}
-
-/// The file an import of `name` loads from the importer's directory, if any.
-pub(crate) fn beside(importer_dir: Option<&Path>, name: &str) -> Option<PathBuf> {
-    let mut rel = PathBuf::from_iter(name.split('.'));
-    rel.set_extension("slang");
-    let path = importer_dir?.join(rel);
-    path.is_file().then(|| canonical_lossy(&path))
-}
-
-/// The dotted module names of a source's `import` declarations.
-pub(crate) fn imports(text: &str) -> Vec<&str> {
-    text.lines()
-        .flat_map(|line| {
-            let code = line.split("//").next().unwrap_or_default();
-            // What follows the last `;` is no whole statement.
-            let mut statements: Vec<&str> = code.split(';').collect();
-            statements.pop();
-            statements
-        })
-        .filter_map(|statement| {
-            let statement = statement.trim();
-            let statement = statement
-                .strip_prefix("__exported ")
-                .or_else(|| statement.strip_prefix("public "))
-                .unwrap_or(statement)
-                .trim_start();
-            let name = statement.strip_prefix("import ")?.trim();
-            name.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-                .then_some(name)
-                .filter(|n| !n.is_empty())
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn import_declarations() {
-        let text = "import orr_shaders.abi;\n  __exported import orr_lighting.openpbr_bsdf;\npublic import lights; // x\n\
-            // import gone;\nimport \"orr/path\";\nimport a.b; import c;\nimplementing x;\n";
-        assert_eq!(
-            imports(text),
-            [
-                "orr_shaders.abi",
-                "orr_lighting.openpbr_bsdf",
-                "lights",
-                "a.b",
-                "c"
-            ]
-        );
-    }
 
     #[test]
     fn root_entries_round_trip() {
