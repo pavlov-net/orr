@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::compile::canonical_lossy;
 use super::layout::Plan;
-use super::model::{Model, Scalar, Ty};
+use super::model::{Emitted, Model, Scalar, Ty};
 use super::roots::{LIB_DIR, Root};
 use crate::Stage;
 use crate::abi::MAX_INLINE_ROOT_BYTES;
@@ -362,16 +362,29 @@ pub(super) fn model_lints(
             }
         }
     }
-    if model.negative_steps > 0 {
+    out
+}
+
+/// The lints on what only a module's generated code says.
+pub(super) fn emitted_lints(module: &str, emitted: &Emitted) -> Vec<LintError> {
+    let mut out = Vec::new();
+    let mut push = |lint, message: String| {
+        out.push(LintError {
+            lint,
+            module: module.to_owned(),
+            message,
+        });
+    };
+    if emitted.negative_steps > 0 {
         push(
             Lint::PointerStep,
             format!(
                 "{} pointers stepped back by a constant; fold the constants first, as in `p + (N - 1)`",
-                model.negative_steps
+                emitted.negative_steps
             ),
         );
     }
-    for op in &model.bad_atomics {
+    for op in &emitted.bad_atomics {
         push(
             Lint::Atomic64,
             format!(

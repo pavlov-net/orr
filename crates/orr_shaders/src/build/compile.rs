@@ -13,7 +13,7 @@ use super::codegen::{self, Kernel, Owner, Shared};
 use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
-use super::model::{self, HostConst, Model, StructDef, Ty};
+use super::model::{self, Emitted, HostConst, Model, StructDef, Ty};
 use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library, Session};
 use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal, metal_pipeline, spirv};
@@ -521,6 +521,7 @@ impl Build {
             }
             let module_plans = plan(name, &model)?;
             lints.extend(lint::model_lints(name, &model, &module_plans));
+            lints.extend(lint::emitted_lints(name, &record.emitted));
             plans.insert(name.clone(), module_plans);
             models.insert(name.clone(), model);
         }
@@ -528,6 +529,7 @@ impl Build {
         for (name, record) in &linked_modules {
             let module_plans = plan(name, &record.model)?;
             lints.extend(lint::model_lints(name, &record.model, &module_plans));
+            lints.extend(lint::emitted_lints(name, &record.emitted));
             linked_plans.insert(name.clone(), module_plans);
         }
 
@@ -582,6 +584,7 @@ impl Build {
                 interface: interface_hash(&record.model),
                 metallib: &record.metallib,
                 model,
+                emitted: &record.emitted,
                 owners: &owners[name],
                 plans: &plans[name],
             });
@@ -601,6 +604,7 @@ impl Build {
                 interface: interface_hash(&record.model),
                 metallib: &record.metallib,
                 model: &record.model,
+                emitted: &record.emitted,
                 owners: &no_owners,
                 plans: &linked_plans[name],
             })
@@ -917,6 +921,7 @@ struct Record {
     hash: u64,
     links: Vec<LinkFile>,
     model: Model,
+    emitted: Emitted,
     /// MSL check failures; empty when the check passed or did not run.
     metal: Vec<String>,
     /// The Metal libraries and entry names; empty when no library was compiled.
@@ -1408,6 +1413,7 @@ fn compile_one(
             })
             .collect(),
         model: compiled.model,
+        emitted: compiled.emitted,
         metal,
         metallib,
     })
@@ -1430,7 +1436,9 @@ pub(super) struct Compiled {
     pub(super) words: Vec<u32>,
     /// The separated debug info, when `settings.separate_debug` is set.
     debug: Option<Vec<u32>>,
+    /// The interface, which the SPIR-V agrees with.
     pub(super) model: Model,
+    pub(super) emitted: Emitted,
     /// Every file the kernel and its link modules read.
     pub(super) inputs: Vec<PathBuf>,
 }
@@ -1471,11 +1479,13 @@ pub(super) fn compile_kernel(
     }
     session.lib.validate_spirv(&words).map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
-    let named = debug.as_deref().unwrap_or(&words);
-    let model = model::extract(session, layout, named).map_err(|message| Error::Reflection {
+    let reflection = |message| Error::Reflection {
         module: unit.name.to_owned(),
         message,
-    })?;
+    };
+    let model = model::interface(session, layout).map_err(reflection)?;
+    let named = debug.as_deref().unwrap_or(&words);
+    let emitted = model::check(session, layout, named, &model).map_err(reflection)?;
 
     let mut inputs: Vec<PathBuf> = module
         .dependencies()
@@ -1493,6 +1503,7 @@ pub(super) fn compile_kernel(
         words,
         debug,
         model,
+        emitted,
         inputs,
     })
 }

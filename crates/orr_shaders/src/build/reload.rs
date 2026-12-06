@@ -266,7 +266,7 @@ fn recompile(
             module.name, e.name
         ));
     }
-    if compiled.model.omm != module.omm {
+    if compiled.emitted.omm != module.omm {
         return Err(format!(
             "{}: rebuild required: whether it uses opacity micromaps changed",
             module.name

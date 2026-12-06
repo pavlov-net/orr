@@ -91,8 +91,9 @@ static const uint hit_surface = ANY_SURFACE;
 // material's hit records): what a material of an id nothing links shows is id 0's. A pipeline
 // made with an id runs only on hits whose material's id is that one, or with id 0 on those of a
 // linked type that declares nothing the shader calls, so the linked surface switch keeps that id's
-// case alone.
-[vk::constant_id(112)] const uint hit_surface = ANY_SURFACE;
+// case alone. Its default is `ANY_SURFACE`, spelled as a literal: the build reads a specialization
+// constant's default only from one.
+[vk::constant_id(112)] const uint hit_surface = 0xffffffffu;
 #endif
 
 // The linked surface id a hit on a material of id `id` shades by.

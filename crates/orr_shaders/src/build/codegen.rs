@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::compile::{MetalLibs, entry_symbol};
 use super::layout::{Plan, Slot};
 use super::link::{self, Link, LinkPoint};
-use super::model::{HostConst, Model, Scalar, SpecConstant, StructDef, Ty};
+use super::model::{Emitted, HostConst, Model, Scalar, SpecConstant, StructDef, Ty};
 
 /// Where a struct's Rust type lives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub(super) struct Kernel<'a> {
     pub(super) interface: u64,
     pub(super) metallib: &'a MetalLibs,
     pub(super) model: &'a Model,
+    pub(super) emitted: &'a Emitted,
     pub(super) owners: &'a HashMap<String, Owner>,
     pub(super) plans: &'a HashMap<String, Plan>,
 }
@@ -209,7 +210,7 @@ fn emit_module(out: &mut String, item: &str, k: &Kernel<'_>, manifest: &Path) {
         metallib = lib(&k.metallib.lib),
         metallib_fragment = lib(&k.metallib.fragment),
         metallib_stages = lib(&k.metallib.stages),
-        omm = k.model.omm,
+        omm = k.emitted.omm,
         inline_root_bytes = match &k.model.root {
             Some(root) if k.model.inline_root => k.plans[root].size,
             _ => 0,
