@@ -533,7 +533,7 @@ pub(crate) struct ComposeKernel(ComputePipeline);
 
 impl ComposeKernel {
     pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let stage = ShaderStage::new(&compose::MODULE, "main", SpecData::default())?;
+        let stage = ShaderStage::new(gpu, &compose::MODULE, "main", SpecData::default())?;
         Ok(Self(gpu.create_compute_pipeline(&stage, "compose")?))
     }
 
@@ -560,7 +560,7 @@ impl ComposeKernel {
 impl OutputKernels {
     pub fn new(gpu: &Device) -> Result<Self> {
         let pipeline = |module, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(module, "main", SpecData::default())?;
+            let stage = ShaderStage::new(gpu, module, "main", SpecData::default())?;
             Ok(gpu.create_compute_pipeline(&stage, name)?)
         };
         Ok(Self {
@@ -574,12 +574,17 @@ impl OutputKernels {
             fft_glare: FftGlareKernels::new(gpu)?,
             tonemap: pipeline(&tonemap::MODULE, "tonemap")?,
             tonemap_hook_source: gpu.create_compute_pipeline(
-                &ShaderStage::new(&tonemap::MODULE, "copy_hook_source", SpecData::default())?,
+                &ShaderStage::new(
+                    gpu,
+                    &tonemap::MODULE,
+                    "copy_hook_source",
+                    SpecData::default(),
+                )?,
                 "tonemap_hook_source",
             )?,
             compose: ComposeKernel::new(gpu)?,
             scene_referred: gpu.create_compute_pipeline(
-                &ShaderStage::new(&compose::MODULE, "scene_referred", SpecData::default())?,
+                &ShaderStage::new(gpu, &compose::MODULE, "scene_referred", SpecData::default())?,
                 "screenshot_scene_referred",
             )?,
         })

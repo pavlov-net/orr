@@ -339,7 +339,11 @@ impl Device {
             // SAFETY: nothing else uses the messenger.
             unsafe { d.destroy_debug_utils_messenger(m, None) }
         });
-        let (physical, selection) = pick_device(&instance, desc)?;
+        let requested = match desc.kernels {
+            Some(v) => v,
+            None => orr_shaders::Variant::requested()?,
+        };
+        let (physical, selection) = pick_device(&instance, desc, requested)?;
         #[cfg(feature = "nsight-perf")]
         let (perf_library, perf_device) = perf_library
             .and_then(|l| l.device_extensions(&entry, &instance, physical, |e| selection.offers(e)))
@@ -454,6 +458,12 @@ impl Device {
         );
         let p = &heap_props;
         let caps = Caps {
+            kernels: orr_shaders::Variant {
+                micromaps: optional.omm,
+                cooperative_vectors: requested.cooperative_vectors && !coop.is_empty(),
+                asserts: requested.asserts && optional.shader_abort,
+                debug: requested.debug,
+            },
             device_name,
             vendor_id: props.vendor_id,
             device_id: props.device_id,
@@ -1010,6 +1020,7 @@ fn require_validation_layer(entry: &lye::Entry) -> Result<(), Error> {
 fn pick_device(
     instance: &lye::Instance,
     desc: &DeviceDesc<'_>,
+    requested: orr_shaders::Variant,
 ) -> Result<(vk::PhysicalDevice, Selection), Error> {
     // SAFETY: plain query.
     let mut devices = unsafe { instance.enumerate_physical_devices() }
@@ -1020,7 +1031,7 @@ fn pick_device(
     devices.sort_by_key(|&p| props(p).device_type != vk::PhysicalDeviceType::DISCRETE_GPU);
     let mut first_failure = None;
     for p in devices {
-        match features::select(instance, p, desc) {
+        match features::select(instance, p, desc, requested) {
             Ok(selection) => return Ok((p, selection)),
             Err(missing) => {
                 first_failure.get_or_insert_with(|| {

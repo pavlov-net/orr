@@ -159,7 +159,7 @@ fn volume_tiles(size: [u32; 3]) -> [u32; 3] {
 }
 
 fn pipeline(device: &Device, entry: &str) -> Result<ComputePipeline> {
-    let stage = ShaderStage::new(&MODULE, entry, SpecData::default())?;
+    let stage = ShaderStage::new(device, &MODULE, entry, SpecData::default())?;
     Ok(device.create_compute_pipeline(&stage, entry)?)
 }
 

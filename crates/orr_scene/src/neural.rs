@@ -36,13 +36,14 @@ pub(crate) enum Precision {
 }
 
 /// The precision `device` decodes sets at under `mode`, or none when textures sample their
-/// BC entries: the shaders were built without neural decoding (`ORR_SHADER_NEURAL=0`) or
-/// the device lacks the cooperative-vector combinations the decoder multiplies with.
+/// BC entries: the device's kernel code has no neural decoding ([`orr_gpu::Variant`]'s
+/// `cooperative_vectors`), or the device lacks the cooperative-vector combinations the decoder
+/// multiplies with.
 pub(crate) fn precision(device: &Device, mode: NeuralTextures) -> Option<Precision> {
-    if !cfg!(orr_neural) || mode == NeuralTextures::Off {
+    let caps = device.caps();
+    if !caps.kernels.cooperative_vectors || mode == NeuralTextures::Off {
         return None;
     }
-    let caps = device.caps();
     let has = |m: ComponentType| {
         caps.cooperative_vector.iter().any(|c| {
             c.input == ComponentType::F16

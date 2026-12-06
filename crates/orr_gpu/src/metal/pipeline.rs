@@ -14,24 +14,17 @@ use objc2_metal::{
 
 use super::device::{Device, Shared, metal_error};
 use super::{Obj, lock};
-use crate::{EntryPoint, Error, ShaderModule, SpecData};
+use crate::{Code, EntryPoint, Error, ShaderModule, SpecData};
 
-/// One shader stage of a pipeline: the module's Metal library, the entry point and
-/// specialization data. The SPIR-V fields mirror the Vulkan backend's and go unused.
+/// One shader stage of a pipeline: the module's code, the entry point and specialization data.
+/// The SPIR-V fields mirror the Vulkan backend's and go unused.
 #[derive(Clone, Copy, Debug)]
 pub struct ShaderStage<'a> {
+    /// The module's code of the device's variant, or a hot reload's: its Metal libraries.
+    pub code: &'a Code,
     pub spirv: &'a [u32],
-    /// The Metal library of the compute, task and mesh entries: the module's, or a hot
-    /// reload's.
-    pub metallib: &'a [u8],
-    /// The Metal library of the pixel entries.
-    pub metallib_fragment: &'a [u8],
-    /// The Metal library of the ray tracing stages but the raygens.
-    pub metallib_stages: &'a [u8],
-    pub omm: bool,
     /// The size of the root the kernel holds inline; 0 for a root in GPU memory.
     pub inline_root_bytes: u32,
-    pub debug_info: &'a str,
     pub entry: &'a EntryPoint,
     pub spec: SpecData<'a>,
     /// The name a ray tracing pipeline's tools show the stage by; unused here.
@@ -42,19 +35,33 @@ pub struct ShaderStage<'a> {
 }
 
 impl<'a> ShaderStage<'a> {
-    /// The entry point `entry` of `module`.
-    pub fn new(module: &'a ShaderModule, entry: &str, spec: SpecData<'a>) -> Result<Self, Error> {
+    /// The entry point `entry` of `module`, in the code of the device's variant
+    /// ([`crate::Caps::kernels`]). Blocking while the code compiles, if no pack or the kernel
+    /// store has it.
+    pub fn new(
+        device: &Device,
+        module: &'static ShaderModule,
+        entry: &str,
+        spec: SpecData<'a>,
+    ) -> Result<Self, Error> {
+        let code = module.code(device.caps().kernels)?;
+        Self::with_code(module, code, entry, spec)
+    }
+
+    /// The entry point `entry` of `module`, in `code`: of another variant, or a hot reload's.
+    pub fn with_code(
+        module: &'a ShaderModule,
+        code: &'a Code,
+        entry: &str,
+        spec: SpecData<'a>,
+    ) -> Result<Self, Error> {
         let entry = module
             .entry_point(entry)
             .ok_or_else(|| Error::Shader(format!("{} has no entry point {entry}", module.name)))?;
         Ok(Self {
-            spirv: module.spirv,
-            metallib: module.metallib,
-            metallib_fragment: module.metallib_fragment,
-            metallib_stages: module.metallib_stages,
-            omm: module.omm,
+            code,
+            spirv: &code.spirv,
             inline_root_bytes: module.inline_root_bytes,
-            debug_info: module.debug_info,
             entry,
             spec,
             label: c"",
@@ -105,22 +112,13 @@ impl<'a> ShaderStage<'a> {
         }
     }
 
-    /// The stage's library of `kind`: the module's own, named by the module's hash, or a
-    /// reload's, named by its contents.
-    fn library(&self, kind: LibraryKind) -> Library<'a> {
-        let (bytes, own) = match kind {
-            LibraryKind::Main => (self.metallib, self.module.metallib),
-            LibraryKind::Fragment => (self.metallib_fragment, self.module.metallib_fragment),
-            LibraryKind::Stages => (self.metallib_stages, self.module.metallib_stages),
-        };
-        if std::ptr::eq(bytes, own) {
-            return Library::Module(self.module.hash, own);
+    /// The stage's library of `kind`.
+    fn library(&self, kind: LibraryKind) -> &'a [u8] {
+        match kind {
+            LibraryKind::Main => &self.code.metallib,
+            LibraryKind::Fragment => &self.code.metallib_fragment,
+            LibraryKind::Stages => &self.code.metallib_stages,
         }
-        let digest = blake3::hash(bytes);
-        Library::Reload(
-            u64::from_le_bytes(*digest.as_bytes().first_chunk().unwrap()),
-            bytes,
-        )
     }
 
     /// The Metal function descriptor of the entry: its name in the module's library, the
@@ -134,11 +132,11 @@ impl<'a> ShaderStage<'a> {
         self.function_named(shared, name)
     }
 
-    /// The entry's Metal function name, which the build records.
+    /// The entry's Metal function name, which compiling the code records.
     pub(super) fn metal_name(&self) -> Result<&'a str, Error> {
-        match self.entry.metal_name.to_str() {
-            Ok(name) if !name.is_empty() => Ok(name),
-            _ => Err(Error::Shader(format!(
+        match self.code.metal_name(self.entry.name) {
+            Some(name) => Ok(name),
+            None => Err(Error::Shader(format!(
                 "{} entry {:?} has no Metal function",
                 self.module.name, self.entry.name
             ))),
@@ -153,7 +151,7 @@ impl<'a> ShaderStage<'a> {
         name: &str,
     ) -> Result<Retained<MTL4FunctionDescriptor>, Error> {
         let kind = self.library_kind();
-        let library = shared.library(self.module.name, kind, self.library(kind))?;
+        let library = shared.library(self.module.name, kind, self.code.id, self.library(kind))?;
         let f = MTL4LibraryFunctionDescriptor::new();
         f.setName(Some(&NSString::from_str(name)));
         f.setLibrary(Some(&library));
@@ -180,8 +178,8 @@ impl<'a> ShaderStage<'a> {
     pub(super) fn key(&self, hasher: &mut blake3::Hasher) {
         let kind = self.library_kind();
         hasher.update(&[kind as u8]);
-        hasher.update(&self.library(kind).hash().to_le_bytes());
-        hasher.update(self.entry.metal_name.to_bytes_with_nul());
+        hasher.update(&self.code.id.to_le_bytes());
+        hasher.update(self.entry.name.to_bytes_with_nul());
         hasher.update(&(self.spec.bytes.len() as u64).to_le_bytes());
         hasher.update(self.spec.bytes);
         for e in self.spec.entries {
@@ -262,29 +260,26 @@ impl Shared {
             .map_err(|e| super::cache::named(metal_error("newComputePipelineState", &e), name))
     }
 
-    /// The Metal library `library` of kind `kind` of the module `module`. Loaded once per
-    /// hash and kind.
+    /// The Metal library `bytes` of kind `kind` of the code `code` (its [`Code::id`]) of the
+    /// module `module`. Loaded once per code and kind.
     fn library(
         &self,
         module: &str,
         kind: LibraryKind,
-        library: Library<'_>,
+        code: u64,
+        bytes: &[u8],
     ) -> Result<Obj<ProtocolObject<dyn MTLLibrary>>, Error> {
-        let key = (library.hash(), kind);
+        let key = (code, kind);
         let mut libraries = lock(&self.libraries);
         if let Some(l) = libraries.get(&key) {
             return Ok(l.clone());
         }
-        let (Library::Module(_, bytes) | Library::Reload(_, bytes)) = library;
         if bytes.is_empty() {
             return Err(Error::Shader(format!(
                 "{module} has no Metal library: build it for an Apple target with the MSL check on"
             )));
         }
-        let data = match library {
-            Library::Module(_, bytes) => dispatch2::DispatchData::from_static_bytes(bytes),
-            Library::Reload(_, bytes) => dispatch2::DispatchData::from_bytes(bytes),
-        };
+        let data = dispatch2::DispatchData::from_bytes(bytes);
         let library = self
             .device
             .newLibraryWithData_error(&data)
@@ -297,30 +292,13 @@ impl Shared {
 }
 
 /// Which of a module's Metal libraries: Metal needs pixel entries apart from the others, and
-/// the ray tracing stages but the raygens apart from the launch kernels (`orr_shaders`'
-/// `ShaderModule::metallib_stages`).
+/// the ray tracing stages but the raygens apart from the launch kernels
+/// ([`Code::metallib_stages`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum LibraryKind {
     Main,
     Fragment,
     Stages,
-}
-
-/// A stage's Metal library and the hash that names it.
-#[derive(Clone, Copy)]
-enum Library<'a> {
-    /// The module's own, embedded in the binary.
-    Module(u64, &'static [u8]),
-    /// A hot reload's.
-    Reload(u64, &'a [u8]),
-}
-
-impl Library<'_> {
-    fn hash(self) -> u64 {
-        match self {
-            Library::Module(hash, _) | Library::Reload(hash, _) => hash,
-        }
-    }
 }
 
 /// The descriptor of a compute pipeline over `function` with threadgroups of `workgroup`.

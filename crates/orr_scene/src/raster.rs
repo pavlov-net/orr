@@ -10,18 +10,19 @@ use std::time::{Duration, Instant};
 
 use bytemuck::Zeroable;
 use orr_gpu::{
-    Allocation, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment, DepthLoad,
-    DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards, KernelSet,
-    MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc, ROOT_ALIGN, RasterState,
-    Rendering, Sequence, ShaderModule, ShaderStage, SpecData, SpecEntry, Stages, StorageImageIndex,
-    StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    Allocation, Code, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment,
+    DepthLoad, DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards,
+    KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc, ROOT_ALIGN,
+    RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, SpecEntry, Stages,
+    StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
+    ViewDesc,
 };
 
 use crate::arena::{ArenaBuffer, ArenaRequest, ArenaTexture, Span, ViewArena, ViewStep};
 use crate::drawn::{OpaqueHook, OpaquePass};
 use crate::loading::{JobResult, Loading, Urgency};
 use crate::memory::UploadWindow;
-use crate::pipelines::{Code, Made, PipelineId, Pipelines, Recipe};
+use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
 use crate::shaders::{cull, hzb, raster, resolve};
 use crate::transparency::ParticleDraws;
 use crate::{
@@ -170,7 +171,7 @@ impl RasterPipelines {
         generated: bool,
     ) -> Result<Self> {
         let module = kernels.module(&raster::MODULE)?;
-        let stage = |entry| ShaderStage::new(module, entry, SpecData::default());
+        let stage = |entry| ShaderStage::new(device, module, entry, SpecData::default());
         let mesh = |mesh: &'static str, pixel: &'static str, depth: Option<DepthTarget>| {
             let desc = MeshPipelineDesc {
                 task: None,

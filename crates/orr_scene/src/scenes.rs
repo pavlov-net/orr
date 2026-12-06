@@ -665,7 +665,7 @@ impl Scenes {
         let tess = TessKernels::new(device, desc.kernels, &mut pipelines)?;
         let patterns = Patterns::new(device)?;
         #[cfg(feature = "hot-reload")]
-        let mut reloader = Reloader::new();
+        let mut reloader = Reloader::new(device.caps().kernels);
         #[cfg(feature = "hot-reload")]
         for r in &pipelines.recipes {
             reloader.watch(r.module);

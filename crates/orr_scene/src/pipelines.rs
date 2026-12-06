@@ -5,7 +5,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use orr_gpu::{
-    ColorTarget, ComputePipeline, DepthTarget, Device, ExecutionSet, KernelSet, MeshPipeline,
+    Code, ColorTarget, ComputePipeline, DepthTarget, Device, ExecutionSet, KernelSet, MeshPipeline,
     MeshPipelineDesc, RasterState, ShaderModule, ShaderStage, SpecData, SpecEntry,
 };
 
@@ -68,13 +68,6 @@ pub enum ReloadReport {
     },
 }
 
-/// A module's SPIR-V and Metal libraries from a reload.
-pub(crate) struct Code {
-    pub(crate) spirv: Arc<[u32]>,
-    pub(crate) metallib: Arc<[u8]>,
-    pub(crate) metallib_fragment: Arc<[u8]>,
-}
-
 /// What a recipe makes: a compute pipeline, an execution set holding the pipeline alone, which
 /// device-generated sequences run, or a mesh pipeline.
 pub(crate) enum Made {
@@ -128,18 +121,13 @@ impl Recipe {
         }
     }
 
-    /// The pipeline or set, from `code` in place of the module's SPIR-V when given.
+    /// The pipeline or set, from a reload's `code` in place of the module's when given.
     pub(crate) fn create(&self, device: &Device, code: Option<&Code>) -> Result<Made> {
         let stage = |entry: &str, spec| -> Result<ShaderStage<'_>> {
-            let mut stage = ShaderStage::new(self.module, entry, spec)?;
-            if let Some(code) = code {
-                stage.spirv = &code.spirv;
-                stage.metallib = &code.metallib;
-                stage.metallib_fragment = &code.metallib_fragment;
-                // The module's sidecar describes the build's SPIR-V; a reload embeds its own.
-                stage.debug_info = "";
-            }
-            Ok(stage)
+            Ok(match code {
+                Some(code) => ShaderStage::with_code(self.module, code, entry, spec)?,
+                None => ShaderStage::new(device, self.module, entry, spec)?,
+            })
         };
         let name = self.module.name;
         Ok(match &self.kind {

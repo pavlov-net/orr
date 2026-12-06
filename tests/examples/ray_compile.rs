@@ -30,8 +30,9 @@ fn create(d: &Device, size: &str, salt: u32, callables: u32, threads: u32) -> (R
     let specs: Vec<[u8; 4]> = (0..callables + 1)
         .map(|i| (salt.wrapping_add(i)).to_le_bytes())
         .collect();
-    fn stage<'a>(entry: &str, spec: &'a [u8; 4]) -> ShaderStage<'a> {
+    fn stage<'a>(d: &Device, entry: &str, spec: &'a [u8; 4]) -> ShaderStage<'a> {
         ShaderStage::new(
+            d,
             &ray_compile::MODULE,
             entry,
             SpecData {
@@ -42,11 +43,11 @@ fn create(d: &Device, size: &str, salt: u32, callables: u32, threads: u32) -> (R
         .unwrap()
     }
     let mut stages = vec![
-        stage("raygen", &specs[0]),
-        stage("miss", &specs[0]),
-        stage("hit", &specs[0]),
+        stage(d, "raygen", &specs[0]),
+        stage(d, "miss", &specs[0]),
+        stage(d, "hit", &specs[0]),
     ];
-    stages.extend(specs[1..].iter().map(|s| stage(size, s)));
+    stages.extend(specs[1..].iter().map(|s| stage(d, size, s)));
     let calls: Vec<_> = (0..callables)
         .map(|i| Some(ShaderRecord::new(3 + i)))
         .collect();

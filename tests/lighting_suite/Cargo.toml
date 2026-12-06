@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-orr_gpu.workspace = true
+orr_gpu = { workspace = true, features = ["compile-kernels"] }
 orr_shaders.workspace = true
 orr_lighting.workspace = true
 orr_scene = { workspace = true, features = ["testing"] }

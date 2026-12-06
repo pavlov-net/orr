@@ -1,13 +1,34 @@
-//! Kernels built with asserts lose the device when an assert fails.
+//! Kernels whose code has asserts lose the device when an assert fails.
 
 use std::assert_matches;
 use std::path::Path;
 use std::time::Duration;
 
-use orr_gpu::{Diagnostics, Error, Hazards, QueueKind, Stages, Tlas};
-use tests::gpu::{
-    assert_clean, device, device_with, fault_allowed, pipeline, readback, render, require, upload,
+use orr_gpu::{
+    ComputePipeline, DebugInfo, Device, Diagnostics, Error, Hazards, QueueKind, ShaderModule,
+    ShaderStage, SpecData, Stages, Tlas, Variant,
 };
+use tests::gpu::{
+    assert_clean, device, device_with, fault_allowed, readback, render, require, upload,
+};
+
+/// The compute pipeline of `module`'s `entry` on `d`, in the device's code with asserts and the
+/// debug info `debug`.
+fn asserted(
+    d: &Device,
+    module: &'static ShaderModule,
+    entry: &str,
+    debug: DebugInfo,
+) -> ComputePipeline {
+    let variant = Variant {
+        asserts: true,
+        debug,
+        ..d.caps().kernels
+    };
+    let code = module.code(variant).unwrap();
+    let stage = ShaderStage::with_code(module, code, entry, SpecData::default()).unwrap();
+    d.create_compute_pipeline(&stage, module.name).unwrap()
+}
 use tests::shaders::abi::asserts::{forced, null_tlas};
 
 /// `Tlas.get()` on address 0 aborts.
@@ -28,7 +49,7 @@ fn null_tlas_aborts_with_asserts() {
         }],
         "null tlas root",
     );
-    let p = pipeline(&null_tlas::MODULE, "main");
+    let p = asserted(device(), &null_tlas::MODULE, "main", DebugInfo::Off);
     let queue = render();
     let mut list = queue.command_list().unwrap();
     list.dispatch(&p, root.gpu(), [1, 1, 1]);
@@ -44,7 +65,7 @@ fn null_tlas_aborts_with_asserts() {
     assert_clean();
 }
 
-/// A failed `orr_assert` in a kernel with separate debug info: the report names the pass, and
+/// A failed `orr_assert` in code with separate debug info: the report names the pass, and
 /// Aftermath's dump maps the abort to source lines through the sidecar. Instructions expanded
 /// from a macro carry the macro's lines, so the mapping names `orr_debug.h`.
 #[test]
@@ -66,7 +87,6 @@ fn failed_assert_dumps_with_source_lines() {
     ) {
         return;
     }
-    assert!(!forced::MODULE.debug_info.is_empty());
     let flag = upload(&[0u32], "assert flag");
     let out = readback::<u32>(1, "assert out");
     let root = upload(
@@ -76,7 +96,7 @@ fn failed_assert_dumps_with_source_lines() {
         }],
         "assert root",
     );
-    let p = pipeline(&forced::MODULE, "main");
+    let p = asserted(d, &forced::MODULE, "main", DebugInfo::Separate);
     let queue = render();
     let mut list = queue.command_list().unwrap();
     list.begin_pass("forced assert", false);

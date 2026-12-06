@@ -62,7 +62,7 @@ impl AccelKernels {
     pub(crate) fn new(device: &Device, kernels: &KernelSet) -> Result<Self> {
         let pipeline = |m, entry| -> Result<ComputePipeline> {
             let module = kernels.module(m)?;
-            let stage = ShaderStage::new(module, entry, SpecData::default())?;
+            let stage = ShaderStage::new(device, module, entry, SpecData::default())?;
             Ok(device.create_compute_pipeline(&stage, module.name)?)
         };
         Ok(Self {

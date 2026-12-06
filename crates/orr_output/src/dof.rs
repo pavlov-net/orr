@@ -107,7 +107,7 @@ pub(crate) struct DofKernels {
 
 impl DofKernels {
     pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let stage = |entry| ShaderStage::new(&dof::MODULE, entry, SpecData::default());
+        let stage = |entry| ShaderStage::new(gpu, &dof::MODULE, entry, SpecData::default());
         let pipeline = |entry, name| -> Result<ComputePipeline> {
             Ok(gpu.create_compute_pipeline(&stage(entry)?, name)?)
         };

@@ -69,7 +69,7 @@ fn rgba16f_bytes(c: &[[f32; 4]]) -> Vec<u8> {
 }
 
 fn pipeline(module: &'static orr_shaders::ShaderModule, name: &str) -> ComputePipeline {
-    let stage = ShaderStage::new(module, "main", SpecData::default()).unwrap();
+    let stage = ShaderStage::new(device(), module, "main", SpecData::default()).unwrap();
     device().create_compute_pipeline(&stage, name).unwrap()
 }
 

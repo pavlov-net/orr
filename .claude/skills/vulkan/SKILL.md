@@ -80,8 +80,9 @@ required. Check `Caps` before using an optional one.
 
 `orr_assert` and checks such as `Tlas.get()` on address 0 abort the device with a message, which
 the device's report carries when the device has `VK_KHR_device_fault`. Asserts are built in by
-default outside release builds and need `shaderAbort`. `ORR_SHADER_ASSERTS=1` builds them in
-and `0` leaves them out.
+default outside release builds and need `shaderAbort`: the device's kernel variant
+(`Caps::kernels`) has them when asked for and the device has it. `ORR_SHADER_ASSERTS=1` asks for
+them at run time and `0` leaves them out.
 
 ### When a device is lost
 
@@ -100,9 +101,9 @@ and `0` leaves them out.
 
 ### Captures
 
-`Diagnostics::Capture` leaves off the extensions Nsight Graphics can't capture, and needs shaders
-built with `ORR_SHADER_CAPTURE=1`, which leaves out asserts and micromaps. The GPU suite creates
-its device that way with `ORR_CAPTURE=1`.
+`Diagnostics::Capture` leaves off the extensions Nsight Graphics can't capture, so the device's
+kernel variant has no asserts or micromaps. The GPU suite creates its device that way with
+`ORR_CAPTURE=1`.
 
 ### CI
 

@@ -78,7 +78,8 @@ impl Blur {
             linear_store: gpu.write_storage(slot(), &linear, &view),
         };
         let pipeline = |entry, name| {
-            let stage = ShaderStage::new(&blur_scene::MODULE, entry, SpecData::default()).unwrap();
+            let stage =
+                ShaderStage::new(gpu, &blur_scene::MODULE, entry, SpecData::default()).unwrap();
             gpu.create_compute_pipeline(&stage, name).unwrap()
         };
         let mut constants = gpu.gpu_malloc(MemoryKind::Upload, 1, "view").unwrap();
@@ -463,7 +464,7 @@ mod depth_of_field {
             };
             let pipeline = |entry, name| {
                 let stage =
-                    ShaderStage::new(&dof_scene::MODULE, entry, SpecData::default()).unwrap();
+                    ShaderStage::new(gpu, &dof_scene::MODULE, entry, SpecData::default()).unwrap();
                 gpu.create_compute_pipeline(&stage, name).unwrap()
             };
             let mut constants = gpu.gpu_malloc(MemoryKind::Upload, 1, "view").unwrap();

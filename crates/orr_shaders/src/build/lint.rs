@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use super::compile::canonical_lossy;
 use super::layout::Plan;
 use super::model::{Emitted, Model, Scalar, Ty};
@@ -11,7 +13,7 @@ use crate::abi::MAX_INLINE_ROOT_BYTES;
 
 /// A rule the build checks on every module. [`Build::allow`](super::Build::allow) turns
 /// one off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Lint {
     /// `root` is the only shader parameter besides specialization constants and the Metal
@@ -63,6 +65,14 @@ pub enum Lint {
     /// fetch atomics, a ray query inside a struct, a kernel parameter without a binding.
     /// Checked only with [`Build::metal_check`](super::Build::metal_check).
     Metal,
+}
+
+impl Lint {
+    /// A lint on a module's code, which compiling a variant of it checks, not the build: a
+    /// build that allows one gives its modules other keys.
+    pub fn on_code(self) -> bool {
+        matches!(self, Self::Atomic64 | Self::PointerStep | Self::Metal)
+    }
 }
 
 impl fmt::Display for Lint {

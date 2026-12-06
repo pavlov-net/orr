@@ -1,6 +1,7 @@
-//! Build-script support: compiles a crate's Slang kernels with the pinned Slang release in
-//! process, checks layouts and lints, and generates Rust.
+//! Build-script support: reads a crate's Slang kernels with the pinned Slang release in process,
+//! checks layouts and lints, and generates Rust; and compiles the kernels' code.
 
+mod code;
 mod codegen;
 mod compile;
 mod cpu;
@@ -20,7 +21,8 @@ mod sys;
 mod toolchain;
 mod vfs;
 
-pub use compile::{Build, DebugInfo, Output, concurrently, publish_union};
+pub(crate) use code::compile_variant;
+pub use compile::{Build, Manifest, ManifestModule, Output, concurrently, publish_union};
 pub use cpu::CpuLibrary;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
@@ -82,10 +84,9 @@ pub enum Error {
         path.display()
     )]
     SlangVersion { path: PathBuf, found: String },
-    /// `ORR_SHADER_DEBUG_INFO` is set to something other than `off`, `lines`, `embedded` or
-    /// `separate`.
-    #[error("ORR_SHADER_DEBUG_INFO is {0:?}; expected off, lines, embedded or separate")]
-    DebugInfoVar(String),
+    /// The Metal compiler of the target's SDK did not report its version.
+    #[error("{0}")]
+    MetalCompiler(String),
     /// The build runs outside cargo: `CARGO_MANIFEST_DIR` is unset.
     #[error(
         "CARGO_MANIFEST_DIR is unset; orr_shaders::build runs from a cargo build script or test"

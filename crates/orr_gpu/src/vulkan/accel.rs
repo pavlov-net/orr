@@ -570,7 +570,7 @@ pub(super) fn build_empty_tlas(device: &Device) -> Result<EmptyTlas, Error> {
     // SAFETY: the pool is new and idle.
     unsafe { shared.device.reset_query_pool(query, 0, 1) };
     let mut compacted = [0u64];
-    let built = (|| {
+    let built: Result<_, Error> = (|| {
         let mut list = queue.command_list()?;
         list.begin_pass("orr empty TLAS", false);
         list.build_classic(&ClassicBuild {

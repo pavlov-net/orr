@@ -42,7 +42,7 @@ fn deferred_free_waits_for_its_point() {
         flag: flag.gpu(),
         out: out.gpu(),
     };
-    let stage = ShaderStage::new(&gate::MODULE, "main", SpecData::default()).unwrap();
+    let stage = ShaderStage::new(d, &gate::MODULE, "main", SpecData::default()).unwrap();
     let p = d.create_compute_pipeline(&stage, "gate").unwrap();
 
     let victim = d

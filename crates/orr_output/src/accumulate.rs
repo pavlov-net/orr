@@ -64,7 +64,7 @@ impl Accumulator {
         skip: u32,
         image: AccumulatedImage,
     ) -> Result<Self> {
-        let stage = ShaderStage::new(&accumulate::MODULE, "main", SpecData::default())?;
+        let stage = ShaderStage::new(gpu, &accumulate::MODULE, "main", SpecData::default())?;
         let pipeline = gpu.create_compute_pipeline(&stage, "accumulate")?;
         let slots = u64::from(frames_in_flight.max(1));
         let roots = gpu.gpu_malloc(MemoryKind::Upload, slots, "accumulate roots")?;

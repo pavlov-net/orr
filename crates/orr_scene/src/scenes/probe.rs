@@ -20,7 +20,7 @@ impl Core {
         if self.probe.is_none() {
             let module = kernels.module(&MODULE)?;
             let make = |entry: &str| -> Result<orr_gpu::ComputePipeline> {
-                let stage = ShaderStage::new(module, entry, SpecData::default())?;
+                let stage = ShaderStage::new(device, module, entry, SpecData::default())?;
                 Ok(device.create_compute_pipeline(&stage, module.name)?)
             };
             self.probe = Some([make("probe")?, make("lists")?]);

@@ -289,7 +289,8 @@ fn trace_wrong(m: &Mesh, selected: &[(usize, u32)], sq: Square) -> (usize, usize
 
 /// Draws and traces every cut; at least one mixes levels.
 fn check_cuts(m: &Mesh, cuts: &[Cut], sq: Square) {
-    let stage = |entry| ShaderStage::new(&crack::MODULE, entry, SpecData::default()).unwrap();
+    let stage =
+        |entry| ShaderStage::new(device(), &crack::MODULE, entry, SpecData::default()).unwrap();
     let pipeline = device()
         .create_mesh_pipeline(
             &MeshPipelineDesc {

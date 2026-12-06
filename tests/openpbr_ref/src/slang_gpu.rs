@@ -203,6 +203,7 @@ fn context() -> &'static Context {
         };
         let bytes = spec.bytes();
         let stage = ShaderStage::new(
+            &device,
             &MODULE,
             "main",
             SpecData {

@@ -1,6 +1,10 @@
 /// What the device offers beyond orr's required set, and its limits.
 #[derive(Clone, Debug)]
 pub struct Caps {
+    /// The kernel code the device's pipelines run: the variant [`crate::DeviceDesc::kernels`]
+    /// asks for, without micromaps, cooperative vectors or asserts where the device lacks
+    /// `omm`, `cooperative_vector` or `shader_abort`.
+    pub kernels: orr_shaders::Variant,
     pub device_name: String,
     pub vendor_id: u32,
     pub device_id: u32,
@@ -47,9 +51,9 @@ pub struct Caps {
     /// triangle BLAS. Their hits commit with a status that is neither triangle nor
     /// procedural, and report cluster id -1.
     pub lss: bool,
-    /// Opacity micromaps (`VK_KHR_opacity_micromap` with device address commands). On exactly
-    /// when the shaders were built with micromaps (`ORR_SHADER_OMM`, on by default), which
-    /// then require them. Builds without micromaps alpha-test in the candidate loop.
+    /// Opacity micromaps (`VK_KHR_opacity_micromap` with device address commands), when the
+    /// kernel variant asks for them ([`Self::kernels`]). Code without micromaps alpha-tests in
+    /// the candidate loop.
     pub omm: bool,
     /// Device address commands (`VK_KHR_device_address_commands`).
     pub device_address_commands: bool,

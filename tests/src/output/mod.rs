@@ -117,7 +117,7 @@ impl Harness {
             .gpu_malloc::<SkyStats>(MemoryKind::Upload, 1, "sky stats")
             .unwrap();
         sky.as_mut_slice().unwrap()[0] = bytemuck::Zeroable::zeroed();
-        let stage = ShaderStage::new(&synth::MODULE, "main", SpecData::default()).unwrap();
+        let stage = ShaderStage::new(gpu, &synth::MODULE, "main", SpecData::default()).unwrap();
         let pixels = u64::from(width * height);
         Self {
             kernels: OutputKernels::new(gpu).unwrap(),

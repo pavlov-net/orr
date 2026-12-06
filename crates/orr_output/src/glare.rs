@@ -107,7 +107,7 @@ pub(crate) struct GlareKernels {
 impl GlareKernels {
     pub(crate) fn new(gpu: &Device) -> Result<Self> {
         let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(&glare::MODULE, entry, SpecData::default())?;
+            let stage = ShaderStage::new(gpu, &glare::MODULE, entry, SpecData::default())?;
             Ok(gpu.create_compute_pipeline(&stage, name)?)
         };
         let weights: Vec<[f32; 4]> = GLARE_TABLES

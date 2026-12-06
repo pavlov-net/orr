@@ -369,6 +369,11 @@ fn real_time_paths_converge_through_linked_types_geometry_kinds_and_rich_materia
 /// feature sets. Only the pipeline that may meet everything has that one.
 const SCENE_MOST: u64 = u64::MAX >> 1;
 
+/// The kernel variant a device asks for by default.
+fn requested() -> orr_shaders::Variant {
+    orr_shaders::Variant::requested().unwrap()
+}
+
 /// The largest pipeline a scene's own mask makes, from the kernels that link the suite's surface
 /// types: a stage made for one linked type holds that type's code alone. One that shades its own
 /// hits is the smaller for the standard surface it leaves out. One that only covers shades with the
@@ -378,7 +383,7 @@ const SCENE_MOST: u64 = u64::MAX >> 1;
 #[test]
 fn each_linked_type_gets_stages_of_its_own_code() {
     use linked::surface::{CONTEXT, RINGS};
-    let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, SCENE_MOST)
+    let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, SCENE_MOST, requested())
         .unwrap()
         .stages;
     let own = |entry: &str, surface: u8| {
@@ -422,7 +427,7 @@ fn each_linked_type_gets_stages_of_its_own_code() {
 /// however many types link: it holds no stage made for one type.
 #[test]
 fn the_pipeline_that_may_meet_everything_holds_no_stage_per_linked_type() {
-    let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, u64::MAX)
+    let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, u64::MAX, requested())
         .unwrap()
         .stages;
     let shaded = |s: &&orr_lighting::StageSize| !s.geometry.is_empty();
@@ -432,7 +437,7 @@ fn the_pipeline_that_may_meet_everything_holds_no_stage_per_linked_type() {
             .filter(shaded)
             .all(|s| s.hit_surface == u32::MAX)
     );
-    let scene = orr_lighting::path_stage_sizes(&linked::KERNELS, SCENE_MOST)
+    let scene = orr_lighting::path_stage_sizes(&linked::KERNELS, SCENE_MOST, requested())
         .unwrap()
         .stages;
     assert!(

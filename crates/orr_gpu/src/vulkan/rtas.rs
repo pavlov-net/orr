@@ -405,8 +405,10 @@ unsafe impl Sync for RtasCheck {}
 
 impl RtasCheck {
     fn new(shared: &Shared) -> Result<Self, Error> {
-        let stage = ShaderStage::new(
-            &crate::shaders::vulkan::rtas_check::MODULE,
+        let module = &crate::shaders::vulkan::rtas_check::MODULE;
+        let stage = ShaderStage::with_code(
+            module,
+            module.code(shared.caps.kernels)?,
             "main",
             SpecData::default(),
         )?;

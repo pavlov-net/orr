@@ -66,7 +66,7 @@ blake3.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 egui_demo_lib = "0.38"
 gpui.workspace = true
-orr = { workspace = true, features = ["hot-reload"] }
+orr = { workspace = true, features = ["compile-kernels", "hot-reload"] }
 orr_animation.workspace = true
 orr_egui.workspace = true
 orr_gpui.workspace = true

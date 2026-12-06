@@ -245,7 +245,11 @@ impl Device {
         let timelines = std::array::from_fn(|_| {
             Timeline::new(Obj(device.newSharedEvent().expect("newSharedEvent")))
         });
-        let caps = caps(&device, desc);
+        let requested = match desc.kernels {
+            Some(v) => v,
+            None => orr_shaders::Variant::requested()?,
+        };
+        let caps = caps(&device, desc, requested);
         let timestamps = TimestampRing::new(&device)?;
         let device = Obj(device);
         let bindings = Bindings::new(&device, desc)?;
@@ -380,12 +384,23 @@ pub(super) fn metal_error(call: &'static str, e: &objc2_foundation::NSError) -> 
     }
 }
 
-fn caps(device: &ProtocolObject<dyn MTLDevice>, desc: &DeviceDesc<'_>) -> Caps {
+fn caps(
+    device: &ProtocolObject<dyn MTLDevice>,
+    desc: &DeviceDesc<'_>,
+    requested: orr_shaders::Variant,
+) -> Caps {
     let threads = device.maxThreadsPerThreadgroup();
     let working_set = device.recommendedMaxWorkingSetSize();
     // Intersection function buffers, which ray tracing pipelines trace through, are Apple9's.
     let rays = device.supportsFamily(MTLGPUFamily::Apple9);
     Caps {
+        // Metal has no micromaps, cooperative vectors or shader aborts.
+        kernels: orr_shaders::Variant {
+            micromaps: false,
+            cooperative_vectors: false,
+            asserts: false,
+            debug: requested.debug,
+        },
         device_name: device.name().to_string(),
         vendor_id: 0x106b,
         device_id: device.registryID() as u32,

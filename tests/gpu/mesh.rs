@@ -106,6 +106,7 @@ fn gbuffer_matches_cpu_reference() {
     let spec = gbuffer::Spec { salt: SALT }.bytes();
     let stage = |entry| {
         ShaderStage::new(
+            d,
             &gbuffer::MODULE,
             entry,
             SpecData {
@@ -276,7 +277,7 @@ fn blend_mask_and_scissor() {
     let d = device();
     let tex = target(Format::Rgba16Float, TextureUsage::COLOR, "blend target");
     let pipeline = |blend: Blend, write: ColorMask| {
-        let stage = |e| ShaderStage::new(&blend::MODULE, e, SpecData::default()).unwrap();
+        let stage = |e| ShaderStage::new(d, &blend::MODULE, e, SpecData::default()).unwrap();
         d.create_mesh_pipeline(
             &MeshPipelineDesc {
                 pixel: Some(stage("pixel_main")),
@@ -368,7 +369,7 @@ fn generated_draws_match_recorded_draws() {
             entries: tiles::Spec::ENTRIES,
             bytes,
         };
-        ShaderStage::new(&tiles::MODULE, e, spec).unwrap()
+        ShaderStage::new(d, &tiles::MODULE, e, spec).unwrap()
     };
     let colors = [ColorTarget::new(Format::R32Uint)];
     let descs: Vec<_> = specs

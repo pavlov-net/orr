@@ -73,7 +73,8 @@ fn half_helpers_match_the_host_bit_for_bit_on_the_device() {
         ..DeviceDesc::default()
     })
     .expect("Vulkan device");
-    let stage = ShaderStage::new(&MODULE, "main", SpecData::default()).expect("halves stage");
+    let stage =
+        ShaderStage::new(&device, &MODULE, "main", SpecData::default()).expect("halves stage");
     let pipeline = device
         .create_compute_pipeline(&stage, "halves")
         .expect("halves pipeline");

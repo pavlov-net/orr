@@ -71,5 +71,4 @@ fn entry_points_and_variants() {
             (Stage::Pixel, [1, 1, 1])
         ]
     );
-    assert_eq!(root::MODULE.spirv[0], 0x0723_0203);
 }

@@ -9,7 +9,7 @@ use tests::gpu::{assert_clean, device, readback, render, run, upload};
 #[test]
 fn draws_lists_and_strips_with_vertex_and_instance_ids() {
     let gpu = device();
-    let stage = |name| ShaderStage::new(&vertex::MODULE, name, SpecData::default()).unwrap();
+    let stage = |name| ShaderStage::new(gpu, &vertex::MODULE, name, SpecData::default()).unwrap();
     let colors = [ColorTarget::new(Format::R32Uint)];
     let pipeline = |topology| {
         gpu.create_vertex_pipeline(

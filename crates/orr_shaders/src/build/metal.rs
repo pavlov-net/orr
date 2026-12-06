@@ -1,7 +1,7 @@
 //! The MSL emission check: a module's compute and mesh-pipeline entries compiled for Metal,
 //! their root and pointee layouts compared with the SPIR-V, and the MSL searched for
-//! constructs Metal rejects. Builds for Apple targets also compile the MSL into Metal
-//! libraries ([`compile_library`]), which the modules embed.
+//! constructs Metal rejects. For Apple targets the MSL is also compiled into Metal libraries
+//! ([`compile_library`]), which the modules' code holds.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -592,6 +592,37 @@ pub(super) fn target_sdk() -> Option<&'static str> {
 /// expression to the same bits everywhere (tessellated edges two patches share). With `lines` the library carries
 /// line tables and the MSL, which a capture's shader profile maps its samples to source lines
 /// with.
+/// What `xcrun metal --version` reports for `sdk`, read once per process: Metal libraries
+/// change with the compiler, and the store keys them by it.
+pub(super) fn compiler_version(sdk: &str) -> Result<String, String> {
+    static SEEN: std::sync::Mutex<Vec<(String, Result<String, String>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().expect("versions");
+    if let Some((_, v)) = seen.iter().find(|(s, _)| s == sdk) {
+        return v.clone();
+    }
+    let version = Command::new("xcrun")
+        .args(["-sdk", sdk, "metal", "--version"])
+        .output()
+        .map_err(|e| {
+            format!(
+                "cannot run `xcrun metal` ({e}): install Xcode 27 or later and its Metal toolchain"
+            )
+        })
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            } else {
+                Err(format!(
+                    "`xcrun -sdk {sdk} metal --version` failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        });
+    seen.push((sdk.to_owned(), version.clone()));
+    version
+}
+
 pub(super) fn compile_library(
     metal: &Path,
     out: &Path,

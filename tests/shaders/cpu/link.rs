@@ -102,7 +102,7 @@ fn kernel_set_holds_the_kernels_that_declare_a_linked_point() {
         if own.kernel == "plain" {
             assert!(core::ptr::eq(m, own));
         } else {
-            assert_ne!(m.spirv, own.spirv, "{}", own.kernel);
+            assert_ne!(m.key, own.key, "{}", own.kernel);
         }
     }
 }
@@ -136,7 +136,8 @@ fn kernel_set_names_its_linked_types() {
 fn a_large_surface_linked_into_orr_gets_its_own_stage() {
     use orr::orr_lighting::path_stage_sizes;
     const SCENE_MOST: u64 = u64::MAX >> 1;
-    let sizes = path_stage_sizes(&orr_strata::KERNELS, SCENE_MOST).unwrap();
+    let variant = orr_shaders::Variant::requested().unwrap();
+    let sizes = path_stage_sizes(&orr_strata::KERNELS, SCENE_MOST, variant).unwrap();
     let hit = sizes.stages.iter().find(|s| {
         (s.entry, s.geometry) == ("surface_hit", ".copies") && s.surface_type == Some("Strata")
     });
@@ -156,7 +157,7 @@ mod hot_reload {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use orr_shaders::{Reload, Watcher};
+    use orr_shaders::{DebugInfo, Reload, Variant, Watcher};
     use tests::shaders::link::{HOT_CONSUMER, hot_linked};
 
     /// An edit of a consumer module copy, undone when dropped.
@@ -197,7 +198,12 @@ mod hot_reload {
 
     #[test]
     fn editing_a_linked_consumer_module_reloads_the_kernels_it_links_into() {
-        let mut w = Watcher::new();
+        let mut w = Watcher::new(Variant {
+            micromaps: false,
+            cooperative_vectors: false,
+            asserts: false,
+            debug: DebugInfo::Off,
+        });
         for m in hot_linked::KERNELS.modules {
             w.watch(m).unwrap();
         }

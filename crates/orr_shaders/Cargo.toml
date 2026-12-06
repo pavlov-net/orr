@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-build = ["dep:orr_color", "dep:thiserror", "dep:libloading", "dep:serde", "dep:serde_json", "dep:blake3", "dep:cc", "dep:jobserver"]
+build = ["dep:orr_color", "dep:thiserror", "dep:libloading", "dep:serde", "dep:serde_json", "dep:cc", "dep:jobserver"]
 # `Watcher`: recompiles compiled-in modules from source at run time, for dev builds.
 hot-reload = ["build"]
 
@@ -17,11 +17,14 @@ bytemuck.workspace = true
 orr_color = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 libloading = { workspace = true, optional = true }
-serde = { workspace = true, features = ["derive"], optional = true }
+serde = { workspace = true, features = ["derive", "rc"], optional = true }
 serde_json = { workspace = true, optional = true }
-blake3 = { workspace = true, optional = true }
+blake3.workspace = true
 cc = { workspace = true, optional = true }
 jobserver = { version = "0.1.35", optional = true }
+
+[build-dependencies]
+blake3.workspace = true
 
 [[test]]
 name = "build"

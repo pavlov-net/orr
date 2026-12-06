@@ -16,7 +16,7 @@ use tests::shaders::link::renderer::{resolve, sky, tessellate};
 use tests::shaders::link::{AirData, linked, orr_edited, orr_linked, unlinked};
 
 fn pipeline(module: &'static ShaderModule) -> ComputePipeline {
-    let stage = ShaderStage::new(module, "main", SpecData::default()).unwrap();
+    let stage = ShaderStage::new(device(), module, "main", SpecData::default()).unwrap();
     device()
         .create_compute_pipeline(&stage, module.name)
         .unwrap()
@@ -265,7 +265,7 @@ fn renderer_accepts_a_set_built_against_its_kernels() {
     for &m in orr_linked::KERNELS.modules {
         for e in m.entry_points.iter().filter(|e| e.stage == Stage::Compute) {
             let name = e.name.to_str().unwrap();
-            let stage = ShaderStage::new(m, name, SpecData::default()).unwrap();
+            let stage = ShaderStage::new(device(), m, name, SpecData::default()).unwrap();
             device().create_compute_pipeline(&stage, m.name).unwrap();
         }
     }

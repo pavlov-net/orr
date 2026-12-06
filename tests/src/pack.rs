@@ -22,7 +22,7 @@ pub fn dispatch<R>(module: &'static ShaderModule, root: GpuPtr<R>, groups: u32) 
 
 /// Runs `module`'s `entry` once over `groups` workgroups with `root` and waits for it.
 pub fn dispatch_entry<R>(module: &'static ShaderModule, entry: &str, root: GpuPtr<R>, groups: u32) {
-    let stage = ShaderStage::new(module, entry, SpecData::default()).unwrap();
+    let stage = ShaderStage::new(device(), module, entry, SpecData::default()).unwrap();
     let p = device()
         .create_compute_pipeline(&stage, module.name)
         .unwrap();
@@ -103,7 +103,7 @@ pub fn decode_stored(stored: &[Vec<u8>]) -> StoredDecode {
         status: status.gpu(),
     };
     let pipeline = |entry| {
-        let stage = ShaderStage::new(&MODULE, entry, SpecData::default()).unwrap();
+        let stage = ShaderStage::new(d, &MODULE, entry, SpecData::default()).unwrap();
         d.create_compute_pipeline(&stage, entry).unwrap()
     };
     let (copy, decode) = (pipeline("copy"), pipeline("decode"));

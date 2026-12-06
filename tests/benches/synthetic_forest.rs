@@ -839,7 +839,8 @@ struct Tracer {
 
 impl Tracer {
     fn new(device: &Device, extent: [u32; 2]) -> Self {
-        let stage = ShaderStage::new(&trace::MODULE, "pixels", SpecData::default()).unwrap();
+        let stage =
+            ShaderStage::new(device, &trace::MODULE, "pixels", SpecData::default()).unwrap();
         let pipeline = device
             .create_compute_pipeline(&stage, trace::MODULE.name)
             .unwrap();

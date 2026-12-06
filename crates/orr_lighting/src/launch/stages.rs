@@ -10,7 +10,7 @@ use orr_scene::orr_gpu::{
     ShaderStage, SpecData, SpecEntry, handed_instructions,
 };
 use orr_scene::{HitGroups, Loading, SceneFeatures, Urgency};
-use orr_shaders::surface_declares;
+use orr_shaders::{Variant, surface_declares};
 
 use crate::mask_sets::{Members, driver_cost};
 use crate::shaders::consts::{
@@ -853,9 +853,14 @@ struct Folded {
 }
 
 impl Folded {
-    /// Folds every stage the sizes need on `threads`: the table's, and those they are measured
-    /// against.
-    fn new(kernels: &KernelSet, may: u64, threads: CompileThreads<'_>) -> Result<Self, Error> {
+    /// Folds every stage the sizes need on `threads`, in the code of `variant`: the table's, and
+    /// those they are measured against.
+    fn new(
+        kernels: &KernelSet,
+        may: u64,
+        variant: Variant,
+        threads: CompileThreads<'_>,
+    ) -> Result<Self, Error> {
         let table = Table::new(may, kernels);
         let specs = &table.specs;
         let modules: Vec<&'static orr_shaders::ShaderModule> = specs
@@ -912,7 +917,10 @@ impl Folded {
             .iter()
             .zip(&constants)
             .map(|(&(module, spec), (bytes, entries))| {
-                ShaderStage::new(module, spec.entry, SpecData { entries, bytes })
+                let code = module
+                    .code(variant)
+                    .map_err(orr_scene::orr_gpu::Error::from)?;
+                ShaderStage::with_code(module, code, spec.entry, SpecData { entries, bytes })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut code = threads.map(stages.len(), |i| stages[i].fold());
@@ -972,9 +980,14 @@ impl PathStageSizes {
 }
 
 /// What each stage of the pipeline of paths that may meet `may` hands the driver, from
-/// `kernels`, and what of it is orr's own.
-pub fn path_stage_sizes(kernels: &KernelSet, may: u64) -> Result<PathStageSizes, Error> {
-    Folded::new(kernels, may, CompileThreads::default()).map(|f| PathStageSizes::new(f.sizes))
+/// `kernels`' code of `variant`, and what of it is orr's own.
+pub fn path_stage_sizes(
+    kernels: &KernelSet,
+    may: u64,
+    variant: Variant,
+) -> Result<PathStageSizes, Error> {
+    Folded::new(kernels, may, variant, CompileThreads::default())
+        .map(|f| PathStageSizes::new(f.sizes))
 }
 
 /// A ray tracing pipeline of the path tracer, made for what its paths may meet, and the groups a
@@ -1001,7 +1014,8 @@ impl PathPipeline {
         may: u64,
     ) -> Result<Self, Error> {
         let started = Instant::now();
-        let Folded { table, code, sizes } = Folded::new(kernels, may, threads)?;
+        let Folded { table, code, sizes } =
+            Folded::new(kernels, may, device.caps().kernels, threads)?;
         let sizes = PathStageSizes::new(sizes);
         let folded = started.elapsed().as_secs_f64();
         let name = format!("path pipeline {may:#x}");
@@ -1032,9 +1046,10 @@ impl PathPipeline {
             .zip(&code)
             .map(|(((spec, (bytes, entries)), label), code)| {
                 let m = module(kernels, spec.kernel.own())?;
-                let stage = ShaderStage::new(m, spec.entry, SpecData { entries, bytes })?;
+                let stage = ShaderStage::new(device, m, spec.entry, SpecData { entries, bytes })?;
+                let spirv = stage.spirv;
                 Ok(stage
-                    .folded(code.as_deref().unwrap_or(m.spirv))
+                    .folded(code.as_deref().unwrap_or(spirv))
                     .labeled(label))
             })
             .collect::<Result<Vec<_>, Error>>()?;

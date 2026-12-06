@@ -26,7 +26,7 @@ pub(crate) struct LocalKernels {
 impl LocalKernels {
     pub(crate) fn new(gpu: &Device) -> Result<Self> {
         let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(&local_grid::MODULE, entry, SpecData::default())?;
+            let stage = ShaderStage::new(gpu, &local_grid::MODULE, entry, SpecData::default())?;
             Ok(gpu.create_compute_pipeline(&stage, name)?)
         };
         Ok(Self {
