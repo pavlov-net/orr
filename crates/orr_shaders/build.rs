@@ -1,15 +1,18 @@
 //! Names the compiler by its sources, so a kernel store entry's key changes with the code that
-//! made it, on every machine alike, and records the profile's default kernel variant.
+//! made it, on every machine alike, and records the profile's default kernel variant. The
+//! compiler is `src/build` and `src/abi.rs`, whose constants it writes into MSL; the Slang
+//! library is in every key that reads it as an input.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let src = root.join("src");
-    println!("cargo::rerun-if-changed={}", src.display());
     let mut files = Vec::new();
-    walk(&src, &mut files);
+    for path in [root.join("src/build"), root.join("src/abi.rs")] {
+        println!("cargo::rerun-if-changed={}", path.display());
+        walk(&path, &mut files);
+    }
     files.sort();
     let mut h = blake3::Hasher::new();
     for path in &files {
@@ -41,13 +44,13 @@ fn main() {
     );
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-        let path = entry.expect("a directory entry").path();
-        if path.is_dir() {
-            walk(&path, out);
-        } else {
-            out.push(path);
-        }
+/// `path`, or every file under it.
+fn walk(path: &Path, out: &mut Vec<PathBuf>) {
+    if path.is_file() {
+        out.push(path.to_path_buf());
+        return;
+    }
+    for entry in fs::read_dir(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())) {
+        walk(&entry.expect("a directory entry").path(), out);
     }
 }

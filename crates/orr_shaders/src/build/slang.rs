@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use super::roots::{Mounts, Target};
 use super::sys;
-use super::vfs::{self, View};
+use super::vfs::{self, Reads, View};
 
 type Result_ = sys::SlangResult;
 
@@ -466,9 +466,11 @@ impl GlobalSession {
                 }
                 desc.targets = targets.as_ptr();
             }
+            let reads = Arc::default();
             let view = View {
                 mounts: Arc::clone(mounts),
                 target,
+                reads: Arc::clone(&reads),
             };
             // The session takes its own reference.
             let file_system = Com::from_raw(vfs::file_system(view)).expect("a new object");
@@ -478,6 +480,7 @@ impl GlobalSession {
             match Com::from_raw(out) {
                 Some(com) if !failed(r) => Ok(Session {
                     com,
+                    reads,
                     lib: Arc::clone(&self.lib),
                     paths: Arc::new(Paths {
                         mounts: Arc::clone(mounts),
@@ -495,6 +498,8 @@ impl GlobalSession {
 /// without parsing them again.
 pub(super) struct Session {
     com: Com,
+    /// What its file system read, and what this loaded from files.
+    reads: Arc<Mutex<Reads>>,
     pub(super) lib: Arc<Library>,
     paths: Arc<Paths>,
     /// By name, with the virtual path and source each was loaded from.
@@ -542,10 +547,42 @@ pub(crate) struct Program {
 }
 
 impl Session {
-    /// Loads a module from the source of the file at `path`, which must be under a mount, or
-    /// returns the one this session loaded under `name`, which must have come from the same
-    /// path and source. Errors carry Slang's diagnostics.
+    pub(super) fn reads(&self) -> MutexGuard<'_, Reads> {
+        self.reads.lock().expect("reads")
+    }
+
+    /// Whether the modules this holds are what parsing the sources now would give.
+    pub(super) fn current(&self) -> bool {
+        self.reads().current(&self.paths.mounts, self.paths.target)
+    }
+
+    /// Each virtual path this asked its file system about, with its target and what it
+    /// resolved to.
+    pub(super) fn resolved(&self) -> Vec<(Target, String, Option<PathBuf>)> {
+        let target = self.paths.target;
+        self.reads()
+            .resolved()
+            .map(|(path, real)| (target, path.clone(), real.clone()))
+            .collect()
+    }
+
+    /// Loads a module from `source`, the text of the file at `path`, which must be under a
+    /// mount, or returns the one this session loaded under `name`, which must have come from
+    /// the same path and source. Errors carry Slang's diagnostics.
     pub(super) fn load(&self, name: &str, path: &Path, source: &str) -> Result<Module, String> {
+        self.load_as(name, path, source, source)
+    }
+
+    /// [`load`](Self::load) from `source`, a text made from `file`, the text of the file at
+    /// `path`.
+    pub(super) fn load_as(
+        &self,
+        name: &str,
+        path: &Path,
+        file: &str,
+        source: &str,
+    ) -> Result<Module, String> {
+        self.reads().serve(path, file.as_bytes());
         let at = self.paths.mounts.virtual_path(path).ok_or_else(|| {
             format!(
                 "{} is in no directory the build reads modules from",

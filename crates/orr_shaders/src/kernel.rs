@@ -1,7 +1,7 @@
 //! A module's code. The build names it by content: [`ShaderModule::key`] hashes everything
 //! compiling the module reads. Each [`Variant`] of the code is found by that key and the
-//! variant in a pack, else in the store, else compiled from the module's sources (with the
-//! `build` feature) into the store.
+//! variant in the stores [`add_store`] adds, else in the kernel store ([`kernel_store`]), else
+//! compiled from the module's sources (with the `build` feature) into the kernel store.
 
 use std::collections::HashMap;
 use std::ffi::CStr;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::ShaderModule;
-use crate::store::{self, Key, Pack};
+use crate::store::{self, Entry, Key};
 
 /// How much debug info a module's SPIR-V carries, and where.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -182,16 +182,13 @@ impl Code {
 /// Why a module's code is not to be had.
 #[derive(Clone, Debug)]
 pub enum KernelError {
-    /// No pack holds the variant, the store has none, and the process cannot compile it.
+    /// No store has the variant, and the process cannot compile it.
     Missing { module: String, variant: Variant },
     /// Neither `ORR_KERNEL_STORE` nor a user cache directory is set.
     NoStore,
-    /// A store entry or pack could not be read or written.
+    /// A store entry could not be read or written, or one that cannot be replaced is damaged.
     Io { path: PathBuf, message: String },
-    /// The module's sources changed since the build made its interface, which its Rust code is
-    /// built against.
-    Stale { module: String },
-    /// Compiling the variant failed, or it broke a lint.
+    /// Compiling the variant failed, it broke a lint, or its interface is not the build's.
     Compile { module: String, message: String },
     /// An `ORR_SHADER_*` variable holds a value it does not take.
     Variable { var: String, value: String },
@@ -202,17 +199,13 @@ impl fmt::Display for KernelError {
         match self {
             Self::Missing { module, variant } => write!(
                 f,
-                "kernel {module} ({variant}) is in no kernel pack and not in the kernel store, and this process does not compile kernels: add a pack that holds it (`add_pack` or ORR_KERNEL_PACKS), or enable orr_gpu's compile-kernels feature"
+                "kernel {module} ({variant}) is in no kernel store, and this process does not compile kernels: add a store that holds it (`orr_shaders::add_store`), or build with orr_gpu's compile-kernels feature on the machine that built this program"
             ),
             Self::NoStore => write!(
                 f,
                 "no kernel store: set ORR_KERNEL_STORE, or HOME (LOCALAPPDATA on Windows)"
             ),
             Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
-            Self::Stale { module } => write!(
-                f,
-                "kernel {module}: its sources changed since the build; rebuild"
-            ),
             Self::Compile { module, message } => write!(f, "kernel {module}: {message}"),
             Self::Variable { var, value } => {
                 write!(f, "{var} is {value:?}, which it does not take")
@@ -228,23 +221,24 @@ type Slot = Arc<OnceLock<Result<&'static Code, KernelError>>>;
 /// Every variant this process has asked for, by variant key.
 static CODE: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
 
-/// The packs [`add_pack`] and `ORR_KERNEL_PACKS` add, searched in order.
-static PACKS: RwLock<Vec<Pack>> = RwLock::new(Vec::new());
-static ENV_PACKS: OnceLock<Result<(), KernelError>> = OnceLock::new();
+/// The stores [`add_store`] adds, searched in order.
+static STORES: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 
-/// Searches the pack at `path` for code before the store.
-pub fn add_pack(path: &Path) -> Result<(), KernelError> {
-    let pack = Pack::open(path).map_err(|message| KernelError::Io {
-        path: path.to_path_buf(),
-        message,
-    })?;
-    PACKS.write().expect("packs").push(pack);
-    Ok(())
+/// Searches the store in `dir` for code before the kernel store, and never writes to it: code
+/// a program ships with, which `xtask kernels --store` compiles.
+pub fn add_store(dir: &Path) {
+    STORES.write().expect("stores").push(dir.to_path_buf());
+}
+
+/// The kernel store, which code compiles into: `ORR_KERNEL_STORE`, else `orr/kernels` in the
+/// user's cache directory.
+pub fn kernel_store() -> Result<PathBuf, KernelError> {
+    store::dir()
 }
 
 impl ShaderModule {
-    /// The module's code of `variant`, from a pack, the store or a compile. Blocking; a compile
-    /// takes seconds to minutes.
+    /// The module's code of `variant`, from a store or a compile. Blocking; a compile takes
+    /// seconds to minutes.
     pub fn code(&'static self, variant: Variant) -> Result<&'static Code, KernelError> {
         let key = variant.key(self.key);
         let slot = Arc::clone(
@@ -261,69 +255,45 @@ impl ShaderModule {
 
 fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Code, KernelError> {
     let id = store::id(key);
-    ENV_PACKS
-        .get_or_init(|| {
-            let list = std::env::var_os("ORR_KERNEL_PACKS").unwrap_or_default();
-            std::env::split_paths(&list)
-                .filter(|p| !p.as_os_str().is_empty())
-                .try_for_each(|p| add_pack(&p))
-        })
-        .clone()?;
-    for pack in PACKS.read().expect("packs").iter() {
-        if let Some(bytes) = pack.get(key) {
-            return bytes
-                .and_then(|bytes| store::decode(&bytes, id))
-                .map_err(|message| KernelError::Io {
-                    path: pack.path.clone(),
-                    message: format!("entry {}: {message}", store::hex(key)),
-                });
+    for dir in STORES.read().expect("stores").iter() {
+        let path = store::entry_path(dir, key);
+        match store::read_entry(&path, id)? {
+            Entry::Code(code) => return Ok(code),
+            Entry::None => {}
+            Entry::Damaged(message) => return Err(KernelError::Io { path, message }),
         }
     }
-    #[cfg(feature = "build")]
-    {
-        stored(key, || crate::build::compile_variant(module, variant))
-    }
-    #[cfg(not(feature = "build"))]
-    {
-        match read_entry(&store::entry_path(&store::dir()?, key), id)? {
-            Some(code) => Ok(code),
-            None => Err(KernelError::Missing {
-                module: module.name.to_owned(),
-                variant,
-            }),
-        }
+    let dir = store::dir()?;
+    let path = store::entry_path(&dir, key);
+    match store::read_entry(&path, id)? {
+        Entry::Code(code) => Ok(code),
+        #[cfg(feature = "build")]
+        Entry::None | Entry::Damaged(_) => crate::build::compile_variant(&dir, module, variant),
+        #[cfg(not(feature = "build"))]
+        Entry::None => Err(KernelError::Missing {
+            module: module.name.to_owned(),
+            variant,
+        }),
+        #[cfg(not(feature = "build"))]
+        Entry::Damaged(message) => Err(KernelError::Io { path, message }),
     }
 }
 
-/// The store entry at `path`, if there is one.
-fn read_entry(path: &Path, id: u64) -> Result<Option<Code>, KernelError> {
-    let io = |message: String| KernelError::Io {
-        path: path.to_path_buf(),
-        message,
-    };
-    match std::fs::read(path) {
-        Ok(bytes) => store::decode(&bytes, id)
-            .map(Some)
-            .map_err(|m| io(format!("{m}; delete it to compile it again"))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io(e.to_string())),
-    }
-}
-
-/// The code of variant key `key` from the store, else from `compile`, which this writes to the
-/// store unless another process did while this one waited for the entry's lock.
+/// The code of variant key `key` from the store in `dir`, else from `compile`, which gives the
+/// variant key of what it compiled, under which this writes it, unless another process wrote
+/// `key` while this one waited for its lock.
 #[cfg(feature = "build")]
 pub(crate) fn stored(
+    dir: &Path,
     key: &Key,
-    compile: impl FnOnce() -> Result<Code, KernelError>,
+    compile: impl FnOnce() -> Result<(Code, Key), KernelError>,
 ) -> Result<Code, KernelError> {
     let io = |p: &Path, e: std::io::Error| KernelError::Io {
         path: p.to_path_buf(),
         message: e.to_string(),
     };
-    let path = store::entry_path(&store::dir()?, key);
-    let id = store::id(key);
-    if let Some(code) = read_entry(&path, id)? {
+    let path = store::entry_path(dir, key);
+    if let Entry::Code(code) = store::read_entry(&path, store::id(key))? {
         return Ok(code);
     }
     let lock_path = path.with_extension("lock");
@@ -331,10 +301,13 @@ pub(crate) fn stored(
         .map_err(|e| io(&lock_path, e))?;
     let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
     lock.lock().map_err(|e| io(&lock_path, e))?;
-    if let Some(code) = read_entry(&path, id)? {
+    // A damaged entry is compiled again and replaced.
+    if let Entry::Code(code) = store::read_entry(&path, store::id(key))? {
         return Ok(code);
     }
-    let code = compile()?;
+    let (mut code, compiled) = compile()?;
+    code.id = store::id(&compiled);
+    let path = store::entry_path(dir, &compiled);
     store::write_entry(&path, &store::encode(&code)).map_err(|e| io(&path, e))?;
     Ok(code)
 }

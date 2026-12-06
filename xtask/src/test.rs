@@ -1061,7 +1061,8 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
         let manifests: Vec<PathBuf> = manifests.into_iter().collect();
         let requested = orr_shaders::Variant::requested().map_err(|e| e.to_string())?;
         let jobs = crate::kernels::default_jobs();
-        crate::kernels::precompile(&manifests, &[requested], jobs, None)?;
+        let store = orr_shaders::kernel_store().map_err(|e| e.to_string())?;
+        crate::kernels::precompile(&manifests, &[requested], jobs, &store)?;
     }
     let build_time = start.elapsed();
 

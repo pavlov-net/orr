@@ -585,13 +585,6 @@ pub(super) fn target_sdk() -> Option<&'static str> {
     })
 }
 
-/// Compiles the MSL at `metal` into the library `out` with the Metal compiler of Xcode's
-/// `sdk` ([`target_sdk`]). The error holds the compiler's error lines. Math is `safe`, as
-/// SPIR-V's: Metal's default `fast` assumes no NaNs or infinities and reassociates. Contractions
-/// follow the pragmas [`precise_scopes`] writes: kernels rely on `precise` code evaluating one
-/// expression to the same bits everywhere (tessellated edges two patches share). With `lines` the library carries
-/// line tables and the MSL, which a capture's shader profile maps its samples to source lines
-/// with.
 /// What `xcrun metal --version` reports for `sdk`, read once per process: Metal libraries
 /// change with the compiler, and the store keys them by it.
 pub(super) fn compiler_version(sdk: &str) -> Result<String, String> {
@@ -623,6 +616,13 @@ pub(super) fn compiler_version(sdk: &str) -> Result<String, String> {
     version
 }
 
+/// Compiles the MSL at `metal` into the library `out` with the Metal compiler of Xcode's
+/// `sdk` ([`target_sdk`]). The error holds the compiler's error lines. Math is `safe`, as
+/// SPIR-V's: Metal's default `fast` assumes no NaNs or infinities and reassociates. Contractions
+/// follow the pragmas [`precise_scopes`] writes: kernels rely on `precise` code evaluating one
+/// expression to the same bits everywhere (tessellated edges two patches share). With `lines` the library carries
+/// line tables and the MSL, which a capture's shader profile maps its samples to source lines
+/// with.
 pub(super) fn compile_library(
     metal: &Path,
     out: &Path,

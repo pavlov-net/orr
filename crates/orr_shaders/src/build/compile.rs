@@ -15,7 +15,7 @@ use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
 use super::model::{HostConst, Model, StructDef, Ty};
-use super::roots::{self, Mounts, Root};
+use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library};
 use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal};
 use crate::{Code, DebugInfo, KernelError, ShaderModule, Variant};
@@ -319,7 +319,11 @@ impl Build {
         let Run {
             modules,
             mut compiled,
-        } = self.run(&self.recipe(&mounts)?, jobs)?;
+        } = self.run(
+            &self.recipe(&mounts)?,
+            jobs,
+            &out_dir.join("orr_shaders.resolved.json"),
+        )?;
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
@@ -340,7 +344,11 @@ impl Build {
                 }
             }
             linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
-            let run = self.run(&self.recipe(&linked_mounts)?, jobs)?;
+            let run = self.run(
+                &self.recipe(&linked_mounts)?,
+                jobs,
+                &out_dir.join("linked.resolved.json"),
+            )?;
             linked_modules = run.modules;
             compiled.extend(run.compiled.into_iter().map(|n| format!("linked/{n}")));
         }
@@ -619,12 +627,25 @@ impl Build {
         })
     }
 
-    /// Loads up-to-date records and reads the interfaces of the rest.
-    fn run(&self, recipe: &Recipe, jobs: Vec<Job>) -> Result<Run, Error> {
+    /// Loads up-to-date records and reads the interfaces of the rest. `resolved` holds what
+    /// every path the sessions that made the records asked about resolved to. Records keep
+    /// their inputs, not the paths an import tried before the file it found, so while one of
+    /// those resolves otherwise, as when a new file is a module's form for a target, every
+    /// record is read again.
+    fn run(&self, recipe: &Recipe, jobs: Vec<Job>, resolved: &Path) -> Result<Run, Error> {
+        let last: Option<Vec<Resolved>> = fs::read(resolved)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .filter(|r: &Vec<Resolved>| {
+                r.iter()
+                    .all(|(target, path, real)| recipe.mounts.real_path(path, *target) == *real)
+            });
+        let current = last.is_some();
+        let mut paths = last.unwrap_or_default();
         let mut modules = BTreeMap::new();
         let mut todo = Vec::new();
         for job in jobs {
-            match load_record(recipe, &job) {
+            match load_record(recipe, &job).filter(|_| current) {
                 Some(record) => {
                     modules.insert(job.name, record);
                 }
@@ -632,7 +653,17 @@ impl Build {
             }
         }
         let compiled = todo.iter().map(|j| j.name.clone()).collect();
-        modules.extend(read_all(&self.lib, recipe, todo)?);
+        if !todo.is_empty() {
+            let (records, read) = read_all(&self.lib, recipe, todo)?;
+            modules.extend(records);
+            paths.extend(read);
+            paths.sort();
+            paths.dedup();
+            write(
+                resolved,
+                &serde_json::to_vec(&paths).expect("paths serialize"),
+            )?;
+        }
         Ok(Run { modules, compiled })
     }
 
@@ -771,19 +802,33 @@ impl Manifest {
         &self.modules
     }
 
-    /// Compiles `variant` of `module`, one of [`Self::modules`], from its sources, which must
-    /// be the ones the build read ([`KernelError::Stale`] otherwise). Its [`Code::id`] is the
-    /// first bytes of [`Variant::key`].
+    /// Compiles `variant` of `module`, one of [`Self::modules`], from its sources as they are
+    /// now, which must have the interface the build read. Its [`Code::id`] is the first bytes
+    /// of the [`Variant::key`] of what it compiled.
     ///
     /// [`Code::id`]: crate::Code::id
     pub fn compile(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
-        code::compile_listed(self, module, variant)
+        let fresh =
+            code::compile_code(self, module, variant).map_err(|message| KernelError::Compile {
+                module: module.name.clone(),
+                message,
+            })?;
+        Ok(Code {
+            id: crate::store::id(&variant.key(&fresh.key)),
+            ..fresh.code
+        })
     }
 
-    /// The code of `variant` of `module` from the kernel store, else as [`Self::compile`]
-    /// makes it, which this writes to the store: what a program does with code no pack holds.
-    pub fn code(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
-        crate::kernel::stored(&variant.key(&module.key), || self.compile(module, variant))
+    /// The code of `variant` of `module` from the kernel store in `dir`, else as
+    /// [`Self::compile`] makes it, which this writes there: what a program does with code no
+    /// store has.
+    pub fn code(
+        &self,
+        dir: &Path,
+        module: &ManifestModule,
+        variant: Variant,
+    ) -> Result<Code, KernelError> {
+        code::stored_code(dir, self, module, variant)
     }
 
     /// The entry of `module`, by its name and key: a build can list a kernel both as its own
@@ -801,25 +846,6 @@ impl Manifest {
             &self.recipe
         }
     }
-}
-
-/// Writes a kernel pack of `codes`, each a variant of a module's code, to `path`. A program
-/// looks for code in the packs it is given ([`crate::add_pack`], `ORR_KERNEL_PACKS`) before the
-/// kernel store.
-pub fn write_pack(
-    path: &Path,
-    codes: &[(&ManifestModule, Variant, &Code)],
-) -> Result<(), KernelError> {
-    let mut entries: Vec<_> = codes
-        .iter()
-        .map(|(module, variant, code)| (variant.key(&module.key), crate::store::encode(code)))
-        .collect();
-    entries.sort_by_key(|e| e.0);
-    entries.dedup_by(|a, b| a.0 == b.0);
-    crate::store::write_pack(path, &entries).map_err(|e| KernelError::Io {
-        path: path.to_path_buf(),
-        message: e.to_string(),
-    })
 }
 
 /// A module of a [`Manifest`].
@@ -1060,23 +1086,31 @@ fn find_kernels(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
 
 /// What compiling a module reads, hashed: [`ShaderModule::key`]. `None` when an input is
 /// missing or in no mounted directory.
-pub(super) fn module_key(recipe: &Recipe, module: &ManifestModule) -> Option<String> {
+/// The key of `module` with `inputs`, each file's content hashed by `hash`.
+pub(super) fn module_key(
+    recipe: &Recipe,
+    module: &ManifestModule,
+    inputs: &[PathBuf],
+    hash: impl Fn(&Path) -> Option<blake3::Hash>,
+) -> Option<String> {
     let links: Vec<&str> = module.links.iter().map(|l| l.module.as_str()).collect();
-    key(
-        recipe,
-        &module.kernel,
-        &module.module,
-        &links,
-        &module.inputs,
-    )
+    key(recipe, &module.kernel, &module.module, &links, inputs, hash)
 }
 
+/// The hash of the file at `path` as it is now.
+pub(super) fn file_hash(path: &Path) -> Option<blake3::Hash> {
+    fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
+}
+
+/// Names a module's code by everything compiling it reads: the compiler, the recipe, the
+/// kernel, its links and, by virtual path, each file of `inputs` as `hash` gives its content.
 fn key(
     recipe: &Recipe,
     kernel: &Path,
     module: &str,
     links: &[&str],
     inputs: &[PathBuf],
+    hash: impl Fn(&Path) -> Option<blake3::Hash>,
 ) -> Option<String> {
     let mut h = blake3::Hasher::new();
     let mut part = |bytes: &[u8]| {
@@ -1115,31 +1149,40 @@ fn key(
     part(b"inputs");
     for input in inputs {
         part(recipe.mounts.virtual_path(input)?.as_bytes());
-        part(&fs::read(input).ok()?);
+        part(hash(input)?.as_bytes());
     }
     Some(h.finalize().to_hex().to_string())
 }
 
+/// A virtual path a session asked about, by target, and the file or directory it resolved to.
+type Resolved = (Target, String, Option<PathBuf>);
+
 fn load_record(recipe: &Recipe, job: &Job) -> Option<Record> {
     let record: Record = serde_json::from_slice(&fs::read(&job.record).ok()?).ok()?;
     let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
-    let key = key(recipe, &job.path, &job.module, &links, &record.inputs)?;
+    let key = key(
+        recipe,
+        &job.path,
+        &job.module,
+        &links,
+        &record.inputs,
+        file_hash,
+    )?;
     (record.key == key && record.kernel == job.path && record.module == job.module)
         .then_some(record)
 }
 
-/// Reads the interfaces of `jobs` in parallel.
+/// Reads the interfaces of `jobs` in parallel, and what every path the sessions asked about
+/// resolved to.
 fn read_all(
     lib: &Arc<Library>,
     recipe: &Recipe,
     jobs: Vec<Job>,
-) -> Result<BTreeMap<String, Record>, Error> {
-    if jobs.is_empty() {
-        return Ok(BTreeMap::new());
-    }
+) -> Result<(BTreeMap<String, Record>, Vec<Resolved>), Error> {
     let max = jobs.len();
     let queue = Mutex::new(jobs);
     let results = Mutex::new(Vec::new());
+    let resolved = Mutex::new(Vec::new());
     let work = || {
         // Sessions hold the global session's objects, so they go first.
         let mut sessions: Option<(Sessions, GlobalSession)> = None;
@@ -1147,7 +1190,7 @@ fn read_all(
             let Some(job) = queue.lock().expect("queue").pop() else {
                 break;
             };
-            let result = read_one(lib, &mut sessions, recipe, &job).and_then(|record| {
+            let result = read_one(lib, &mut sessions, &resolved, recipe, &job).and_then(|record| {
                 write(
                     &job.record,
                     &serde_json::to_vec(&record).expect("records serialize"),
@@ -1156,6 +1199,7 @@ fn read_all(
             });
             results.lock().expect("results").push((job.name, result));
         }
+        retire(&mut sessions, &resolved);
     };
     thread::scope(|scope| match parallelism() {
         Parallelism::Threads(n) => {
@@ -1171,7 +1215,7 @@ fn read_all(
     for (name, result) in results {
         out.insert(name, result?);
     }
-    Ok(out)
+    Ok((out, resolved.into_inner().expect("resolved")))
 }
 
 /// Runs `tasks` at once, as many as cargo's jobserver allows, and returns their results in
@@ -1259,9 +1303,20 @@ fn spawn_with_tokens<'scope>(
     }
 }
 
+/// Drops the thread's sessions, keeping what the paths they asked about resolved to.
+fn retire(sessions: &mut Option<(Sessions, GlobalSession)>, resolved: &Mutex<Vec<Resolved>>) {
+    if let Some((sessions, _)) = sessions.take() {
+        let mut resolved = resolved.lock().expect("resolved");
+        for s in sessions.all() {
+            resolved.extend(s.resolved());
+        }
+    }
+}
+
 fn read_one(
     lib: &Arc<Library>,
-    sessions: &mut Option<(Sessions, GlobalSession)>,
+    slot: &mut Option<(Sessions, GlobalSession)>,
+    resolved: &Mutex<Vec<Resolved>>,
     recipe: &Recipe,
     job: &Job,
 ) -> Result<Record, Error> {
@@ -1270,22 +1325,41 @@ fn read_one(
         module: name.to_owned(),
         message,
     };
-    if sessions.is_none() {
-        let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
-        let s = Sessions::new(&global, recipe, INTERFACE).map_err(slang_err)?;
-        *sessions = Some((s, global));
-    }
-    let (sessions, _) = sessions.as_ref().expect("created above");
-    let source = read(path)?;
-    let unit = Unit {
-        name,
-        module: &job.module,
-        path,
-        source: &source,
-        links: &job.links,
-    };
     let started = Instant::now();
-    let (model, inputs, metal) = code::interface(sessions, &unit)?;
+    let ((model, inputs, metal), key) = loop {
+        if slot.is_none() {
+            let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
+            let s = Sessions::new(&global, recipe, INTERFACE).map_err(slang_err)?;
+            *slot = Some((s, global));
+        }
+        let (sessions, _) = slot.as_ref().expect("created above");
+        let source = read(path)?;
+        let unit = Unit {
+            name,
+            module: &job.module,
+            path,
+            source: &source,
+            links: &job.links,
+        };
+        let read = code::interface(sessions, &unit)?;
+        // A file that changed while the sessions read it leaves them with modules of both
+        // texts, which no key names.
+        if sessions.all().any(|s| s.reads().mixed()) {
+            retire(slot, resolved);
+            continue;
+        }
+        let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
+        let key = key(recipe, path, &job.module, &links, &read.1, |p| {
+            sessions.served(p)
+        })
+        .ok_or_else(|| Error::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::other(
+                "an input is under no mount, or the sessions never read it",
+            ),
+        })?;
+        break (read, key);
+    };
     if env::var_os("ORR_SHADER_TIMINGS").is_some() {
         #[allow(clippy::print_stdout)]
         {
@@ -1296,11 +1370,6 @@ fn read_one(
             );
         }
     }
-    let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
-    let key = key(recipe, path, &job.module, &links, &inputs).ok_or_else(|| Error::Io {
-        path: path.to_path_buf(),
-        source: std::io::Error::other("an input vanished during the build"),
-    })?;
     Ok(Record {
         key,
         kernel: path.to_path_buf(),

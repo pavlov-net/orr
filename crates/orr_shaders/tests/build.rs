@@ -84,12 +84,13 @@ fn kernel(body: &str) -> String {
 fn clean_kernel_passes_every_lint() {
     let src = "[vk::constant_id(0)] const uint STEPS = 4;\n\
         struct Rec { float3 p; uint id; uint64_t key; }\n\
-        struct Root { Rec* recs; uint64_t* vbuf; float4x4 m; uint4 v; uint count; uint pad0; uint pad1; uint pad2; }\n\
+        enum Mode : uint { Add, Max }\n\
+        struct Root { Rec* recs; uint64_t* vbuf; float4x4 m; uint4 v; uint count; uint pad0; uint pad1; Mode mode; }\n\
         [[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
         [shader(\"compute\")] [numthreads(32, 1, 1)]\n\
         void main(uint3 id: SV_DispatchThreadID) {\n\
             Rec r = root.recs[id.x];\n\
-            InterlockedMax(root.vbuf[id.x], r.key);\n\
+            if (root.mode == Mode.Max) { InterlockedMax(root.vbuf[id.x], r.key); }\n\
             root.recs[id.x].p = mul(root.m, float4(r.p, float(root.v.x + STEPS))).xyz;\n\
         }\n";
     let dir = fixture("clean", &[("src/k.slang", src)]);
@@ -97,7 +98,8 @@ fn clean_kernel_passes_every_lint() {
     assert_eq!(out.compiled, ["k"]);
     let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
     assert!(
-        rust.contains("pub recs: ::orr_shaders::abi::GpuPtr<Rec>"),
+        rust.contains("pub recs: ::orr_shaders::abi::GpuPtr<Rec>")
+            && rust.contains("pub mode: u32"),
         "{rust}"
     );
 }
@@ -281,6 +283,14 @@ fn editing_one_input_recompiles_only_its_modules() {
     )
     .unwrap();
     assert_eq!(compiled(&dir), ["a"]);
+    // A new form of an import changes the file the import loads without touching an input.
+    fs::write(
+        dir.join("src/common.spirv.slang"),
+        "public float scale() { return 5; }\n",
+    )
+    .unwrap();
+    assert_eq!(compiled(&dir), ["a", "b"]);
+    assert!(compiled(&dir).is_empty());
 }
 
 #[test]

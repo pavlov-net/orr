@@ -96,8 +96,8 @@ impl<'a> ShaderStage<'a> {
     }
 
     /// The entry point `entry` of `module`, in the code of the device's variant
-    /// ([`crate::Caps::kernels`]). Blocking while the code compiles, if no pack or the kernel
-    /// store has it.
+    /// ([`crate::Caps::kernels`]). Blocking while the code compiles, if no kernel store has
+    /// it.
     pub fn new(
         device: &Device,
         module: &'static ShaderModule,

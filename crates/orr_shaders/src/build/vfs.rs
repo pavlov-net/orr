@@ -1,12 +1,15 @@
 //! The file system a session reads sources through: [`Mounts`] for one target, as the
 //! `ISlangFileSystemExt` that Slang calls. Every path it gives or takes is virtual.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
+use std::sync::{Arc, Mutex};
 
+use super::compile::canonical_lossy;
 use super::roots::{Mounts, Target, simplify};
 use super::sys;
 
@@ -240,10 +243,84 @@ struct FileSystemVtbl {
     get_os_path_kind: unsafe extern "system" fn(*mut c_void) -> u8,
 }
 
-/// The mounts as one target's sessions see them.
+/// The mounts as one target's sessions see them, and what the session read through them.
 pub(super) struct View {
     pub(super) mounts: Arc<Mounts>,
     pub(super) target: Target,
+    pub(super) reads: Arc<Mutex<Reads>>,
+}
+
+impl View {
+    /// The real file or directory at the virtual `path`, which this records.
+    fn resolve(&self, path: &str) -> Option<PathBuf> {
+        let real = self.mounts.real_path(path, self.target);
+        self.reads
+            .lock()
+            .expect("reads")
+            .resolved
+            .insert(simplify(path), real.clone());
+        real
+    }
+}
+
+/// What a session read: what each virtual path it asked about resolved to, and a hash of
+/// each file it was given. A module it holds was parsed from those files as they were, and an
+/// import it holds resolved as these paths did.
+#[derive(Default)]
+pub(super) struct Reads {
+    resolved: HashMap<String, Option<PathBuf>>,
+    served: HashMap<PathBuf, (blake3::Hash, Arc<[u8]>)>,
+    /// A file was given twice with other content, so the modules hold both.
+    mixed: bool,
+}
+
+impl Reads {
+    /// Records that the session was given `bytes` as the file at `path`.
+    pub(super) fn serve(&mut self, path: &Path, bytes: &[u8]) {
+        let hash = blake3::hash(bytes);
+        let (first, _) = self
+            .served
+            .entry(canonical_lossy(path))
+            .or_insert_with(|| (hash, bytes.into()));
+        if *first != hash {
+            self.mixed = true;
+        }
+    }
+
+    /// The hash of what the session was given as the file at `path`.
+    pub(super) fn served(&self, path: &Path) -> Option<blake3::Hash> {
+        self.served.get(&canonical_lossy(path)).map(|(h, _)| *h)
+    }
+
+    /// The text the session was given as the file at `path`.
+    pub(super) fn text(&self, path: &Path) -> Option<String> {
+        let (_, bytes) = self.served.get(&canonical_lossy(path))?;
+        String::from_utf8(bytes.to_vec()).ok()
+    }
+
+    /// A file was given twice with other content while the session held modules of both.
+    pub(super) fn mixed(&self) -> bool {
+        self.mixed
+    }
+
+    /// Whether every path resolves, and every file holds, what the session read, so its
+    /// modules are what parsing the sources now would give.
+    pub(super) fn current(&self, mounts: &Mounts, target: Target) -> bool {
+        !self.mixed
+            && self
+                .resolved
+                .iter()
+                .all(|(path, real)| mounts.real_path(path, target) == *real)
+            && self
+                .served
+                .iter()
+                .all(|(path, (hash, _))| fs::read(path).is_ok_and(|b| blake3::hash(&b) == *hash))
+    }
+
+    /// Each virtual path the session asked about and what it resolved to.
+    pub(super) fn resolved(&self) -> impl Iterator<Item = (&String, &Option<PathBuf>)> {
+        self.resolved.iter()
+    }
 }
 
 type FileSystem = Object<FileSystemVtbl, View>;
@@ -309,11 +386,14 @@ unsafe extern "system" fn fs_load_file(
     unsafe {
         *out = ptr::null_mut();
         let view = FileSystem::value(this);
-        let Some(real) = text(path).and_then(|p| view.mounts.real_path(p, view.target)) else {
+        let Some(real) = text(path).and_then(|p| view.resolve(p)) else {
             return E_NOT_FOUND;
         };
-        match fs::read(real) {
-            Ok(bytes) => give_bytes(bytes, out),
+        match fs::read(&real) {
+            Ok(bytes) => {
+                view.reads.lock().expect("reads").serve(&real, &bytes);
+                give_bytes(bytes, out)
+            }
             Err(_) => E_NOT_FOUND,
         }
     }
@@ -376,7 +456,7 @@ unsafe extern "system" fn fs_path_type(
         let kind = if view.mounts.holds_mounts(path) {
             sys::SlangPathType::SLANG_PATH_TYPE_DIRECTORY
         } else {
-            match view.mounts.real_path(path, view.target) {
+            match view.resolve(path) {
                 Some(real) if real.is_dir() => sys::SlangPathType::SLANG_PATH_TYPE_DIRECTORY,
                 Some(_) => sys::SlangPathType::SLANG_PATH_TYPE_FILE,
                 None => return E_NOT_FOUND,

@@ -18,7 +18,7 @@ use super::Error;
 use super::compile::{canonical, canonical_lossy};
 
 /// What a session compiles to, which picks the form of a module that has one per target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Target {
     Spirv,
     Metal,

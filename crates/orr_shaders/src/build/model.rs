@@ -711,7 +711,7 @@ impl Extract<'_> {
                     .ok_or_else(|| format!("{context}: unsupported scalar type"))
             };
             Ok(match api.spReflectionType_GetKind(rt) {
-                K::SLANG_TYPE_KIND_SCALAR => Ty::Scalar(scalar_of(rt)?),
+                K::SLANG_TYPE_KIND_SCALAR | K::SLANG_TYPE_KIND_ENUM => Ty::Scalar(scalar_of(rt)?),
                 K::SLANG_TYPE_KIND_VECTOR => Ty::Vector(
                     scalar_of(api.spReflectionType_GetElementType(rt))?,
                     api.spReflectionType_GetElementCount(rt) as u32,

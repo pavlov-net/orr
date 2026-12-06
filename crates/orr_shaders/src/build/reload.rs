@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use std::{fs, ptr};
 
 use super::code;
-use super::compile::{Manifest, hash64};
+use super::compile::Manifest;
 use crate::{Code, KernelError, ShaderModule, Variant};
 
 /// Watches the inputs of modules and compiles a module's code of one variant again when one of
@@ -28,7 +28,7 @@ struct Watched {
     inputs: Vec<PathBuf>,
     /// The write time of each input when it was last compiled or first watched.
     stamps: Vec<Option<SystemTime>>,
-    /// A hash of the SPIR-V the module's pipelines run.
+    /// The [`content_id`] of the code the module's pipelines run.
     hash: u64,
 }
 
@@ -80,12 +80,15 @@ impl Watcher {
     }
 
     /// Watches every input of `module` as its build manifest lists them, from its code of the
-    /// watcher's variant, which this compiles if no pack or the kernel store has it. Idempotent.
+    /// watcher's variant, which this compiles if no kernel store has it. Idempotent.
     pub fn watch(&mut self, module: &'static ShaderModule) -> Result<(), KernelError> {
         if self.modules.iter().any(|w| ptr::eq(w.module, module)) {
             return Ok(());
         }
-        let manifest = code::manifest(module.manifest)?;
+        let manifest = code::manifest(module.manifest).map_err(|e| KernelError::Io {
+            path: module.manifest.into(),
+            message: e.to_string(),
+        })?;
         let index = manifest
             .modules
             .iter()
@@ -97,7 +100,7 @@ impl Watcher {
                     module.manifest
                 ),
             })?;
-        let hash = hash64(bytemuck::cast_slice(&module.code(self.variant)?.spirv));
+        let hash = content_id(module.code(self.variant)?);
         let inputs = manifest.modules[index].inputs.clone();
         self.modules.push(Watched {
             module,
@@ -141,7 +144,7 @@ impl Watcher {
         out
     }
 
-    /// Compiles the `i`th module again from source. `None` when the SPIR-V is what its pipelines
+    /// Compiles the `i`th module again from source. `None` when the code is what its pipelines
     /// run.
     fn recompile(
         &mut self,
@@ -152,7 +155,12 @@ impl Watcher {
         let w = &mut self.modules[i];
         let manifest = Arc::clone(&w.manifest);
         let entry = &manifest.modules[w.index];
-        let (mut code, inputs, model) = code::compile_code(&manifest, entry, variant)?;
+        let code::Fresh {
+            mut code,
+            inputs,
+            model,
+            ..
+        } = code::compile_code(&manifest, entry, variant)?;
         w.stamps = inputs.iter().map(|p| now(p)).collect();
         w.inputs = inputs;
 
@@ -171,24 +179,29 @@ impl Watcher {
                 module.name
             ));
         }
-        let hash = hash64(bytemuck::cast_slice(&code.spirv));
+        let hash = content_id(&code);
         if hash == w.hash {
             return Ok(None);
         }
         w.hash = hash;
-        let mut id = blake3::Hasher::new();
-        for bytes in [
-            bytemuck::cast_slice(&code.spirv),
-            &*code.metallib,
-            &*code.metallib_fragment,
-            &*code.metallib_stages,
-        ] {
-            id.update(&(bytes.len() as u64).to_le_bytes());
-            id.update(bytes);
-        }
-        code.id = u64::from_le_bytes(id.finalize().as_bytes()[..8].try_into().expect("8 bytes"));
+        code.id = hash;
         Ok(Some(Arc::new(code)))
     }
+}
+
+/// A hash of what pipelines run of `code`: its SPIR-V and Metal libraries.
+fn content_id(code: &Code) -> u64 {
+    let mut id = blake3::Hasher::new();
+    for bytes in [
+        bytemuck::cast_slice(&code.spirv),
+        &*code.metallib,
+        &*code.metallib_fragment,
+        &*code.metallib_stages,
+    ] {
+        id.update(&(bytes.len() as u64).to_le_bytes());
+        id.update(bytes);
+    }
+    u64::from_le_bytes(id.finalize().as_bytes()[..8].try_into().expect("8 bytes"))
 }
 
 fn stamp(path: &Path) -> Option<SystemTime> {

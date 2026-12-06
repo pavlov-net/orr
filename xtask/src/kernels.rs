@@ -1,5 +1,5 @@
-//! `kernels`: compiles the code of every module the workspace's build scripts list, into the
-//! kernel store and optionally a pack.
+//! `kernels`: compiles the code of every module the workspace's build scripts list into a kernel
+//! store.
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, BufReader};
@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 use std::{env, thread};
 
-use orr_shaders::build::{MANIFEST_VAR_PREFIX, Manifest, write_pack};
-use orr_shaders::{Code, DebugInfo, Variant};
+use orr_shaders::build::{MANIFEST_VAR_PREFIX, Manifest};
+use orr_shaders::{DebugInfo, Variant};
 use serde_json::Value;
 
 use crate::test::cargo;
@@ -28,19 +28,20 @@ usage: cargo run -p xtask -- kernels [OPTIONS] [-- CARGO_ARGS...]
                   ORR_SHADER_ variables override)
   --narrowed      also every variant a device can narrow these to, with some of omm, cv and
                   asserts left out
-  --pack FILE     also write every variant compiled or found to a kernel pack, which a program
-                  given it (ORR_KERNEL_PACKS or orr_shaders::add_pack) reads before the store
+  --store DIR     compile into the store in DIR, which a program given it
+                  (orr_shaders::add_store, or ORR_KERNEL_STORE) reads code from
   --jobs N        modules compiled at once (default CARGO_BUILD_JOBS, else the CPUs)
   CARGO_ARGS      passed to cargo check, such as --target or --release
 
-The kernel store is ORR_KERNEL_STORE, else orr/kernels in the user's cache directory. Exits 0
+The store is otherwise the kernel store: ORR_KERNEL_STORE, else orr/kernels in the user's cache
+directory. Exits 0
 when every module compiles, 1 when one fails, and 2 when the build scripts fail.
 ";
 
 struct Options {
     variants: Vec<Variant>,
     narrowed: bool,
-    pack: Option<PathBuf>,
+    store: Option<PathBuf>,
     jobs: usize,
     cargo_args: Vec<String>,
 }
@@ -68,7 +69,14 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
     if options.narrowed {
         variants = narrowings(&variants);
     }
-    match precompile(&manifests, &variants, options.jobs, options.pack.as_deref()) {
+    let store = match options.store.map_or_else(orr_shaders::kernel_store, Ok) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match precompile(&manifests, &variants, options.jobs, &store) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -81,7 +89,7 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut options = Options {
         variants: Vec::new(),
         narrowed: false,
-        pack: None,
+        store: None,
         jobs: default_jobs(),
         cargo_args: Vec::new(),
     };
@@ -94,7 +102,9 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
                 let spec = args.next().ok_or("--variant needs a variant")?;
                 options.variants.push(variant(&spec)?);
             }
-            "--pack" => options.pack = Some(args.next().ok_or("--pack needs a file")?.into()),
+            "--store" => {
+                options.store = Some(args.next().ok_or("--store needs a directory")?.into());
+            }
             "--jobs" => {
                 options.jobs = args
                     .next()
@@ -216,13 +226,13 @@ pub(crate) fn manifests_of(message: &Value) -> impl Iterator<Item = PathBuf> {
         })
 }
 
-/// Makes sure the kernel store holds `variants` of every module of `manifests`, compiling
-/// `jobs` at once, and with `pack` writes them all to that pack.
+/// Makes sure the store in `store` holds `variants` of every module of `manifests`, compiling
+/// `jobs` at once.
 pub(crate) fn precompile(
     manifests: &[PathBuf],
     variants: &[Variant],
     jobs: usize,
-    pack: Option<&Path>,
+    store: &Path,
 ) -> Result<(), String> {
     let started = Instant::now();
     let read: Vec<Manifest> = manifests
@@ -233,35 +243,34 @@ pub(crate) fn precompile(
     let mut seen = HashSet::new();
     let mut work = Vec::new();
     for (i, manifest) in read.iter().enumerate() {
-        for (j, module) in manifest.modules().iter().enumerate() {
-            for &variant in variants {
+        for (v, variant) in variants.iter().enumerate() {
+            for (j, module) in manifest.modules().iter().enumerate() {
                 if seen.insert(variant.key(module.key())) {
-                    work.push((i, j, variant));
+                    work.push((i, module.linked(), v, j));
                 }
             }
         }
     }
+    // A thread keeps the sessions of one recipe and variant, which modules taken in this order
+    // share.
+    work.sort_unstable();
     let total = work.len();
     let work = Mutex::new(work);
-    let done: Mutex<Vec<(usize, usize, Variant, Code)>> = Mutex::new(Vec::new());
     let failed: Mutex<Vec<String>> = Mutex::new(Vec::new());
     thread::scope(|s| {
         for _ in 0..jobs.min(total) {
             s.spawn(|| {
                 loop {
-                    let Some((i, j, variant)) = work.lock().expect("work").pop() else {
+                    let Some((i, _, v, j)) = work.lock().expect("work").pop() else {
                         break;
                     };
+                    let variant = variants[v];
                     let module = &read[i].modules()[j];
-                    match read[i].code(module, variant) {
-                        Ok(code) if pack.is_some() => {
-                            done.lock().expect("done").push((i, j, variant, code));
-                        }
-                        Ok(_) => {}
-                        Err(e) => failed
+                    if let Err(e) = read[i].code(store, module, variant) {
+                        failed
                             .lock()
                             .expect("failed")
-                            .push(format!("{} ({variant}): {e}", module.name())),
+                            .push(format!("{} ({variant}): {e}", module.name()));
                     }
                 }
             });
@@ -269,21 +278,14 @@ pub(crate) fn precompile(
     });
     let failed = failed.into_inner().expect("failed");
     println!(
-        "kernels: {} of {total} module variants in the store, {:.0} s",
+        "kernels: {} of {total} module variants in {}, {:.0} s",
         total - failed.len(),
+        store.display(),
         started.elapsed().as_secs_f64()
     );
-    if !failed.is_empty() {
-        return Err(failed.join("\n"));
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
     }
-    if let Some(pack) = pack {
-        let done = done.into_inner().expect("done");
-        let codes: Vec<_> = done
-            .iter()
-            .map(|(i, j, variant, code)| (&read[*i].modules()[*j], *variant, code))
-            .collect();
-        write_pack(pack, &codes).map_err(|e| e.to_string())?;
-        println!("kernels: wrote {} to {}", codes.len(), pack.display());
-    }
-    Ok(())
 }

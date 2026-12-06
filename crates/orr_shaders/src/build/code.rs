@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::{env, fs};
 
 use super::compile::{
-    LinkFile, Manifest, ManifestModule, Recipe, canonical_lossy, entry_symbol, interface_hash,
-    module_key, read,
+    LinkFile, Manifest, ManifestModule, Recipe, canonical_lossy, entry_symbol, file_hash,
+    interface_hash, module_key, read,
 };
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
@@ -43,7 +43,7 @@ pub(super) struct Unit<'a> {
 
 impl Unit<'_> {
     fn load(&self, session: &Session, source: &str) -> Result<Module, String> {
-        session.load(&self.name.replace('/', "."), self.path, source)
+        session.load_as(&self.name.replace('/', "."), self.path, self.source, source)
     }
 }
 
@@ -68,6 +68,20 @@ impl Sessions {
                 .map(|o| global.session(o, &recipe.mounts, Target::Metal))
                 .transpose()?,
         })
+    }
+
+    pub(super) fn all(&self) -> impl Iterator<Item = &Session> {
+        std::iter::once(&self.spirv).chain(&self.metal)
+    }
+
+    /// Whether the modules the sessions hold are what parsing the sources now would give.
+    fn current(&self) -> bool {
+        self.all().all(Session::current)
+    }
+
+    /// The hash of what the sessions were given as the file at `path`.
+    pub(super) fn served(&self, path: &Path) -> Option<blake3::Hash> {
+        self.all().find_map(|s| s.reads().served(path))
     }
 }
 
@@ -319,7 +333,9 @@ pub(super) struct MetalLibs {
 /// (`abi::METAL_INTERSECTION_TAGS`) and `ORR_HIT_PREFIX` (`abi::METAL_HIT_PREFIX`) first. A
 /// fragment function that reads a global gets every global of its program, `groupshared` ones
 /// too, which Metal rejects there; and the stages, which Metal runs as functions without
-/// threadgroup memory, are kept apart from the launch kernels, whose reorders use it.
+/// threadgroup memory, are kept apart from the launch kernels, whose reorders use it. `inputs`
+/// gets the files the Metal session reads, which can be Metal forms the kernel's own compile
+/// never reads.
 pub(super) fn metal_issues(
     session: &Session,
     recipe: &Recipe,
@@ -327,6 +343,7 @@ pub(super) fn metal_issues(
     model: &Model,
     unit: &Unit<'_>,
     scratch: &Path,
+    inputs: &mut Vec<PathBuf>,
 ) -> Result<(Vec<String>, MetalLibs), Error> {
     let plan = match MetalPlan::new(model) {
         Ok(Some(plan)) => plan,
@@ -337,6 +354,7 @@ pub(super) fn metal_issues(
     let compiled = (|| {
         let module = unit.load(session, &text)?;
         let extra = link_modules(session, variant, false, unit.links)?;
+        inputs.extend(dependencies(&module, &extra, unit));
         plan.groups
             .iter()
             .map(|(extension, entries)| {
@@ -367,11 +385,7 @@ pub(super) fn metal_issues(
         if real == unit.path {
             return Some(text.clone());
         }
-        unit.links
-            .iter()
-            .find(|l| l.path == real)
-            .map(|l| l.source.clone())
-            .or_else(|| fs::read_to_string(&real).ok())
+        session.reads().text(&real)
     };
     let msl_path = |extension: &str| scratch.join(format!("kernel.{extension}"));
     for (extension, msl, _) in &programs {
@@ -455,89 +469,81 @@ pub(super) fn metal_issues(
     Ok((issues, libs))
 }
 
-/// A global session over a Slang library and the sessions of each recipe and variant one
-/// thread compiles with. Sessions hold the global session's objects, so they go first.
+/// A global session over a Slang library and the sessions of the recipe and variant the thread
+/// compiled with last. Sessions hold the global session's objects, so they go first.
 pub(super) struct Compiler {
-    sessions: HashMap<([u8; 32], Variant), Cached>,
+    sessions: Option<(([u8; 32], Variant), Sessions)>,
     global: GlobalSession,
 }
 
-/// Sessions and a hash of every file whose modules they hold: a session keeps a module it
-/// parsed, so it is dropped when one of them changes.
-struct Cached {
-    sessions: Sessions,
-    files: HashMap<PathBuf, Option<blake3::Hash>>,
+/// A module's code compiled from its sources.
+pub(super) struct Fresh {
+    pub(super) code: Code,
+    /// Every file compiling it read.
+    #[cfg_attr(
+        not(feature = "hot-reload"),
+        expect(dead_code, reason = "hot reload reads it")
+    )]
+    pub(super) inputs: Vec<PathBuf>,
+    #[cfg_attr(
+        not(feature = "hot-reload"),
+        expect(dead_code, reason = "hot reload reads it")
+    )]
+    pub(super) model: Model,
+    /// The module key of what it compiled: the files as the sessions read them.
+    pub(super) key: String,
 }
 
 impl Compiler {
     pub(super) fn new(lib: Arc<Library>) -> Result<Self, String> {
         Ok(Self {
-            sessions: HashMap::new(),
+            sessions: None,
             global: GlobalSession::new(lib)?,
         })
     }
 
-    /// Compiles `variant` of `entry` with `recipe`, in the sessions of both unless a file
-    /// they parsed has changed since.
+    /// Compiles `variant` of `entry` with `recipe`, in the thread's sessions while they hold
+    /// what parsing the sources now would give.
     fn compile(
         &mut self,
         recipe: &Recipe,
         entry: &ManifestModule,
         variant: Variant,
-    ) -> Result<(Code, Vec<PathBuf>, Model), String> {
+    ) -> Result<Fresh, String> {
         let json = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
-        let key = (*blake3::hash(&json).as_bytes(), variant);
-        let mut files: HashMap<PathBuf, Option<blake3::Hash>> = entry
-            .inputs
-            .iter()
-            .map(|p| (p.clone(), file_hash(p)))
-            .collect();
-        if self.sessions.get(&key).is_some_and(|c| {
-            files
-                .iter()
-                .any(|(p, h)| c.files.get(p).is_some_and(|seen| seen != h))
-        }) {
-            self.sessions.remove(&key);
-        }
-        if !self.sessions.contains_key(&key) {
-            let sessions = Sessions::new(&self.global, recipe, variant)?;
-            let files = HashMap::new();
-            self.sessions.insert(key, Cached { sessions, files });
-        }
-        let compiled = compile_in(&self.sessions[&key].sessions, recipe, entry, variant);
-        match &compiled {
-            Ok((_, inputs, _)) => {
-                for p in inputs {
-                    files.entry(p.clone()).or_insert_with(|| file_hash(p));
-                }
-                self.sessions
-                    .get_mut(&key)
-                    .expect("inserted above")
-                    .files
-                    .extend(files);
+        let id = (*blake3::hash(&json).as_bytes(), variant);
+        loop {
+            if self
+                .sessions
+                .as_ref()
+                .is_none_or(|(i, s)| *i != id || !s.current())
+            {
+                self.sessions = None;
+                self.sessions = Some((id, Sessions::new(&self.global, recipe, variant)?));
             }
-            // Which files a failed compile parsed is unknown.
-            Err(_) => {
-                self.sessions.remove(&key);
+            let (_, sessions) = self.sessions.as_ref().expect("set above");
+            let compiled = compile_in(sessions, recipe, entry, variant);
+            // A failed compile can leave a module half loaded. A file that changed while the
+            // sessions read it leaves them with modules of both texts, which no key names.
+            let mixed = sessions.all().any(|s| s.reads().mixed());
+            if compiled.is_err() || mixed {
+                self.sessions = None;
+            }
+            if !mixed {
+                return compiled;
             }
         }
-        compiled
     }
 }
 
-fn file_hash(path: &Path) -> Option<blake3::Hash> {
-    fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
-}
-
 /// `variant` of `manifest`'s module `entry`, compiled from its sources as they are now on the
-/// thread's compiler; the files compiling it reads, those this compile read and those the build
-/// listed; and its interface. Fails on any lint of the code the
-/// recipe does not allow, and when the interface differs from the build's.
+/// thread's compiler. Fails on any lint of the code the recipe does not allow, and when the
+/// interface differs from the build's.
 pub(super) fn compile_code(
     manifest: &Manifest,
     entry: &ManifestModule,
     variant: Variant,
-) -> Result<(Code, Vec<PathBuf>, Model), String> {
+) -> Result<Fresh, String> {
     COMPILER.with_borrow_mut(|slot| {
         if slot
             .as_ref()
@@ -557,7 +563,7 @@ fn compile_in(
     recipe: &Recipe,
     entry: &ManifestModule,
     variant: Variant,
-) -> Result<(Code, Vec<PathBuf>, Model), String> {
+) -> Result<Fresh, String> {
     let source = read(&entry.kernel).map_err(|e| e.to_string())?;
     let links = entry
         .links
@@ -585,11 +591,20 @@ fn compile_in(
             "its interface with {variant} differs from the build's; rebuild"
         ));
     }
+    let mut inputs = compiled.inputs;
     let mut lints = lint::emitted_lints(&entry.name, &compiled.emitted);
     let mut libs = MetalLibs::default();
     if let Some(metal) = &sessions.metal {
         let scratch = scratch_dir().map_err(|e| e.to_string())?;
-        let checked = metal_issues(metal, recipe, variant, &compiled.model, &unit, &scratch);
+        let checked = metal_issues(
+            metal,
+            recipe,
+            variant,
+            &compiled.model,
+            &unit,
+            &scratch,
+            &mut inputs,
+        );
         // The MSL and libraries are read; a failed removal leaves files in the temp directory.
         let _ = fs::remove_dir_all(&scratch);
         let (issues, metal_libs) = checked.map_err(|e| e.to_string())?;
@@ -604,6 +619,10 @@ fn compile_in(
     if !lints.is_empty() {
         return Err(Error::Lints(lints).to_string());
     }
+    inputs.sort();
+    inputs.dedup();
+    let key = module_key(recipe, entry, &inputs, |p| sessions.served(p))
+        .ok_or("an input is under no mount, or the sessions never read it")?;
     let code = Code {
         spirv: compiled.words.into(),
         debug: compiled.debug.unwrap_or_default().into(),
@@ -614,11 +633,12 @@ fn compile_in(
         omm: compiled.emitted.omm,
         id: 0,
     };
-    let mut inputs = compiled.inputs;
-    inputs.extend(entry.inputs.iter().cloned());
-    inputs.sort();
-    inputs.dedup();
-    Ok((code, inputs, compiled.model))
+    Ok(Fresh {
+        code,
+        inputs,
+        model: compiled.model,
+        key,
+    })
 }
 
 /// A new directory for one compile's MSL and Metal libraries.
@@ -642,28 +662,37 @@ thread_local! {
 }
 
 /// The manifest at `path`, read once.
-pub(super) fn manifest(path: &str) -> Result<Arc<Manifest>, KernelError> {
+pub(super) fn manifest(path: &str) -> Result<Arc<Manifest>, Error> {
     let mut manifests = MANIFESTS.lock().expect("manifests");
     let manifests = manifests.get_or_insert_default();
     if let Some(m) = manifests.get(path) {
         return Ok(Arc::clone(m));
     }
-    let m = Arc::new(
-        Manifest::read(Path::new(path)).map_err(|e| KernelError::Io {
-            path: path.into(),
-            message: e.to_string(),
-        })?,
-    );
+    let m = Arc::new(Manifest::read(Path::new(path))?);
     manifests.insert(path.to_owned(), Arc::clone(&m));
     Ok(m)
 }
 
-/// Compiles `variant` of `module` from its sources, which must be the ones its build read.
+/// `variant` of `module`, which the kernel store in `dir` lacks from the build's sources,
+/// compiled into it. A program moved from where it was built has no manifest, and compiles
+/// nothing.
 pub(crate) fn compile_variant(
+    dir: &Path,
     module: &'static ShaderModule,
     variant: Variant,
 ) -> Result<Code, KernelError> {
-    let manifest = manifest(module.manifest)?;
+    let manifest = manifest(module.manifest).map_err(|e| match e {
+        Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+            KernelError::Missing {
+                module: module.name.to_owned(),
+                variant,
+            }
+        }
+        e => KernelError::Io {
+            path: module.manifest.into(),
+            message: e.to_string(),
+        },
+    })?;
     let entry = manifest
         .module(module)
         .ok_or_else(|| KernelError::Compile {
@@ -673,26 +702,27 @@ pub(crate) fn compile_variant(
                 module.manifest
             ),
         })?;
-    compile_listed(&manifest, entry, variant)
+    stored_code(dir, &manifest, entry, variant)
 }
 
-/// Compiles `variant` of `entry`, a module of `manifest`, on the thread's compiler.
-pub(super) fn compile_listed(
+/// `variant` of `entry`, a module of `manifest`, from the kernel store in `dir`, else compiled
+/// into it. Found by the module's key while its sources are the build's, else by the key of the
+/// sources as they are now; stored by the key of the sources the compile read.
+pub(super) fn stored_code(
+    dir: &Path,
     manifest: &Manifest,
     entry: &ManifestModule,
     variant: Variant,
 ) -> Result<Code, KernelError> {
-    let compile_err = |message: String| KernelError::Compile {
-        module: entry.name.clone(),
-        message,
-    };
-    let recipe = manifest.recipe(entry);
-    if module_key(recipe, entry).as_deref() != Some(&*entry.key) {
-        return Err(KernelError::Stale {
-            module: entry.name.clone(),
-        });
-    }
-    let (mut code, ..) = compile_code(manifest, entry, variant).map_err(compile_err)?;
-    code.id = crate::store::id(&variant.key(&entry.key));
-    Ok(code)
+    // With an input gone there is no key of the sources now, and the build's names the lock.
+    let key = module_key(manifest.recipe(entry), entry, &entry.inputs, file_hash)
+        .unwrap_or_else(|| entry.key.clone());
+    crate::kernel::stored(dir, &variant.key(&key), || {
+        let fresh =
+            compile_code(manifest, entry, variant).map_err(|message| KernelError::Compile {
+                module: entry.name.clone(),
+                message,
+            })?;
+        Ok((fresh.code, variant.key(&fresh.key)))
+    })
 }

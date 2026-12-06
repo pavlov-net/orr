@@ -1,5 +1,5 @@
-//! The container a variant of a module's code is kept in, in the store and in packs: a header,
-//! the sections' tags and lengths, the sections, and a blake3 hash of all of it before.
+//! The container a variant of a module's code is kept in, in a kernel store: a header, the
+//! sections' tags and lengths, the sections, and a blake3 hash of all of it before.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -7,7 +7,6 @@ use std::{env, fs};
 use crate::kernel::{Code, KernelError};
 
 const ENTRY_MAGIC: &[u8; 4] = b"ORRK";
-const PACK_MAGIC: &[u8; 4] = b"ORRP";
 const VERSION: u32 = 1;
 
 const SPIRV: u32 = 1;
@@ -173,181 +172,91 @@ pub(crate) fn entry_path(dir: &Path, key: &Key) -> PathBuf {
     dir.join(&name[..2]).join(format!("{name}.orrk"))
 }
 
-#[cfg(feature = "build")]
-/// Writes `bytes` to `path` whole: to a file beside it, then renamed over it. Creates the
-/// directory.
-pub(crate) fn write_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_whole(path, |file| std::io::Write::write_all(file, bytes))
+/// What a store holds for a variant key.
+pub(crate) enum Entry {
+    None,
+    Code(Code),
+    /// An entry that does not decode, and why.
+    Damaged(String),
 }
 
-/// Writes `path` with `write`: to a file beside it, then renamed over it. Creates the directory.
+/// The entry at `path`, which `id` names.
+pub(crate) fn read_entry(path: &Path, id: u64) -> Result<Entry, KernelError> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(decode(&bytes, id).map_or_else(Entry::Damaged, Entry::Code)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entry::None),
+        Err(e) => Err(KernelError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        }),
+    }
+}
+
+/// Writes `bytes` to `path` whole: to a file beside it, then renamed over it. Creates the
+/// directory.
 #[cfg(feature = "build")]
-fn write_whole(
-    path: &Path,
-    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    let dir = path.parent().expect("a file is in a directory");
+pub(crate) fn write_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().expect("an entry is in a directory");
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
         path.file_name().expect("a file").to_string_lossy(),
         std::process::id()
     ));
-    let mut file = std::io::BufWriter::new(fs::File::create(&tmp)?);
-    write(&mut file)?;
-    std::io::Write::flush(&mut file)?;
-    drop(file);
+    fs::write(&tmp, bytes)?;
     fs::rename(&tmp, path)
-}
-
-/// A pack: store entries by key, in one file. Reads its index when opened and each entry when
-/// asked for it.
-pub(crate) struct Pack {
-    pub(crate) path: PathBuf,
-    file: std::sync::Mutex<fs::File>,
-    index: std::collections::HashMap<Key, (u64, u64)>,
-}
-
-/// The pack header: magic, version and entry count.
-const PACK_HEADER: usize = 4 + 4 + 8;
-/// An index row: a variant key, then its entry's offset and length.
-const PACK_ROW: usize = 32 + 8 + 8;
-
-impl Pack {
-    pub(crate) fn open(path: &Path) -> Result<Self, String> {
-        use std::io::Read;
-        let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-        let size = file.metadata().map_err(|e| e.to_string())?.len();
-        let mut header = [0; PACK_HEADER];
-        file.read_exact(&mut header)
-            .map_err(|_| "not a kernel pack".to_owned())?;
-        if &header[..4] != PACK_MAGIC {
-            return Err("not a kernel pack".into());
-        }
-        let version = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
-        if version != VERSION {
-            return Err(format!("format {version}, not {VERSION}"));
-        }
-        let count = u64::from_le_bytes(header[8..16].try_into().expect("8 bytes"));
-        let rows = count
-            .checked_mul(PACK_ROW as u64)
-            .filter(|&n| n <= size - PACK_HEADER as u64)
-            .ok_or("its index is truncated")?;
-        let mut rows = vec![0; rows as usize];
-        file.read_exact(&mut rows)
-            .map_err(|_| "its index is truncated".to_owned())?;
-        let mut index = std::collections::HashMap::with_capacity(rows.len() / PACK_ROW);
-        for r in rows.as_chunks::<PACK_ROW>().0 {
-            let key: Key = r[..32].try_into().expect("32 bytes");
-            let offset = u64::from_le_bytes(r[32..40].try_into().expect("8 bytes"));
-            let len = u64::from_le_bytes(r[40..48].try_into().expect("8 bytes"));
-            if offset.checked_add(len).is_none_or(|end| end > size) {
-                return Err(format!("entry {} is past its end", hex(&key)));
-            }
-            index.insert(key, (offset, len));
-        }
-        Ok(Self {
-            path: path.to_path_buf(),
-            file: std::sync::Mutex::new(file),
-            index,
-        })
-    }
-
-    /// The entry of `key`, if the pack holds one.
-    pub(crate) fn get(&self, key: &Key) -> Option<Result<Vec<u8>, String>> {
-        use std::io::{Read, Seek, SeekFrom};
-        let &(offset, len) = self.index.get(key)?;
-        let mut file = self.file.lock().expect("pack");
-        let mut bytes = vec![0; len as usize];
-        Some(
-            file.seek(SeekFrom::Start(offset))
-                .and_then(|_| file.read_exact(&mut bytes))
-                .map(|()| bytes)
-                .map_err(|e| e.to_string()),
-        )
-    }
-}
-
-/// Writes a pack of `entries`, each a variant key and its container, to `path`.
-#[cfg(feature = "build")]
-pub(crate) fn write_pack(path: &Path, entries: &[(Key, Vec<u8>)]) -> std::io::Result<()> {
-    use std::io::Write;
-    write_whole(path, |out| {
-        out.write_all(PACK_MAGIC)?;
-        out.write_all(&VERSION.to_le_bytes())?;
-        out.write_all(&(entries.len() as u64).to_le_bytes())?;
-        let mut offset = (PACK_HEADER + entries.len() * PACK_ROW) as u64;
-        for (key, bytes) in entries {
-            out.write_all(key)?;
-            out.write_all(&offset.to_le_bytes())?;
-            out.write_all(&(bytes.len() as u64).to_le_bytes())?;
-            offset += bytes.len() as u64;
-        }
-        entries
-            .iter()
-            .try_for_each(|(_, bytes)| out.write_all(bytes))
-    })
 }
 
 #[cfg(all(test, feature = "build"))]
 mod tests {
     use super::*;
 
-    fn code(seed: u32) -> Code {
-        Code {
-            spirv: vec![0x0723_0203, seed, 7].into(),
-            debug: vec![seed; 3].into(),
+    /// Code written to the store comes back whole, and a damaged entry is refused.
+    #[test]
+    fn entries_round_trip_and_refuse_damage() {
+        let code = Code {
+            spirv: vec![0x0723_0203, 1, 7].into(),
+            debug: vec![1; 3].into(),
             metallib: vec![1, 2, 3].into(),
             metallib_fragment: Box::new([]),
             metallib_stages: vec![9; 5].into(),
             metal_names: vec![("main".into(), "fixture_main".into())],
-            omm: seed % 2 == 1,
+            omm: true,
             id: 0,
-        }
-    }
-
-    /// Codes written to a pack come back whole by key, and a damaged entry is refused.
-    #[test]
-    fn packs_round_trip_and_refuse_damage() {
-        let dir = env::temp_dir().join(format!("orr-store-pack-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("k.pack");
-        let entries: Vec<(Key, Vec<u8>)> = (0..3u8)
-            .map(|i| ([i; 32], encode(&code(i.into()))))
-            .collect();
-        write_pack(&path, &entries).unwrap();
-        let pack = Pack::open(&path).unwrap();
-        for (i, (key, _)) in entries.iter().enumerate() {
-            let got = decode(&pack.get(key).unwrap().unwrap(), 5).unwrap();
-            let want = code(i as u32);
-            assert_eq!(
-                (
-                    &got.spirv,
-                    &got.debug,
-                    &got.metallib,
-                    &got.metallib_fragment,
-                    &got.metallib_stages
-                ),
-                (
-                    &want.spirv,
-                    &want.debug,
-                    &want.metallib,
-                    &want.metallib_fragment,
-                    &want.metallib_stages
-                )
-            );
-            assert_eq!(
-                (got.metal_names, got.omm, got.id),
-                (want.metal_names, want.omm, 5)
-            );
-        }
-        assert!(pack.get(&[9; 32]).is_none());
-
-        let mut bytes = entries[1].1.clone();
-        bytes[30] ^= 1;
+        };
+        let dir = env::temp_dir().join(format!("orr-store-{}", std::process::id()));
+        let path = entry_path(&dir, &[3; 32]);
+        let mut bytes = encode(&code);
+        write_entry(&path, &bytes).unwrap();
+        let Entry::Code(got) = read_entry(&path, 5).unwrap() else {
+            panic!("no entry");
+        };
         assert_eq!(
-            decode(&bytes, 0).unwrap_err(),
-            "its checksum does not match"
+            (
+                &got.spirv,
+                &got.debug,
+                &got.metallib,
+                &got.metallib_fragment,
+                &got.metallib_stages
+            ),
+            (
+                &code.spirv,
+                &code.debug,
+                &code.metallib,
+                &code.metallib_fragment,
+                &code.metallib_stages
+            )
         );
+        assert_eq!(
+            (got.metal_names, got.omm, got.id),
+            (code.metal_names, code.omm, 5)
+        );
+
+        bytes[30] ^= 1;
+        write_entry(&path, &bytes).unwrap();
+        assert!(
+            matches!(read_entry(&path, 5).unwrap(), Entry::Damaged(m) if m == "its checksum does not match")
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
