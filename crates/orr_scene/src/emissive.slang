@@ -10,6 +10,7 @@ import orr_scene.lights;
 import orr_scene.material;
 import orr_scene.producer;
 import orr_scene.producer_blocks;
+import orr_scene.scene_may;
 import orr_scene.visibility;
 import orr_scene.tables;
 
@@ -162,8 +163,8 @@ groupshared uint scan[LAYOUT_GROUP];
 groupshared float4 sums[BLOCK_CLUSTERS];
 groupshared uint counts[BLOCK_CLUSTERS];
 
-// The clusters of producer entry `p` that light sampling weighs: none of an entry rays do not
-// trace, nor of one without an emissive list entry.
+// The clusters of producer entry `p` that light sampling weighs, or a point entry's points: none of
+// an entry rays do not trace, nor of one without an emissive list entry.
 uint traced_clusters(SceneRoot* s, uint p)
 {
     uint held;
@@ -172,7 +173,7 @@ uint traced_clusters(SceneRoot* s, uint p)
     ProducerGpu q = s.producers[p];
     if ((q.flags & INSTANCE_RAY) == 0 || (s.producer_state[p].rt_flags & PRODUCER_RT_WRITTEN) == 0)
         return 0;
-    return emitted_clusters(s.batches[p]);
+    return emitted_lights(s.batches[p]);
 }
 
 // The layout of the traced producer entries' clusters in blocks, one workgroup.
@@ -220,7 +221,7 @@ void reduce(uint t)
 }
 
 // One thread per cluster of the layout's blocks: its light (`cluster_light`) through its entry's
-// transform, summed per block with the areas of the clusters that emit.
+// transform, or a point's (`point_light`), summed per block with the areas of those that emit.
 [shader("compute")]
 [numthreads(BLOCK_CLUSTERS, 1, 1)]
 void sum_blocks(uint3 group: SV_GroupID, uint t: SV_GroupIndex)
@@ -235,7 +236,17 @@ void sum_blocks(uint3 group: SV_GroupID, uint t: SV_GroupIndex)
     uint c = j * BLOCK_CLUSTERS + t;
     float4 sum = 0.0;
     uint count = 0;
-    if (c < emitted_clusters(batch))
+    if (may2(MAY2_POINTS) && batch.points != 0)
+    {
+        float a;
+        float3 l = point_light(s, id, c, a);
+        if (any(l != 0.0))
+        {
+            sum = float4(l, a);
+            count = 1;
+        }
+    }
+    else if (c < emitted_clusters(batch))
     {
         ProducerClusterGpu k = batch.clusters[c];
         float a = 0.0;

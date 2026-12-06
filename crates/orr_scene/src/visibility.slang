@@ -7,6 +7,7 @@ import orr_shaders.math;
 import orr_shaders.packing;
 import orr_pack.mesh;
 import orr_scene.producer;
+import orr_scene.scene_may;
 __exported import orr_scene.drawn;
 __exported import orr_scene.hit;
 
@@ -589,6 +590,9 @@ public struct PrimaryHit
     public float3 previous[3]; // a drawn triangle's corners last frame, in the entry's space
     public uint origin;        // a producer entry's origin policy, else ORIGIN_DEFAULT
     public float origin_scale; // m: `coordinate_scale` of the triangle or strand segment
+    // What of the pixel the hit covers, which a particle draw multiplies its opacity by: 1 but on
+    // a point's disc (`point_coverage`).
+    public float coverage;
 }
 
 // The producer entry a visible cluster names, by a cluster of its batch or a drawn record;
@@ -651,6 +655,75 @@ Corners drawn_corners(DrawnTriangle t)
     return c;
 }
 
+// The smallest radius the raster draws a point's disc at, in render pixels: about a pixel across.
+public static const float POINT_MIN_PIXELS = 0.5;
+
+// The point of a point entry's raster cluster `cluster` that disc triangle `triangle` draws.
+public uint disc_point(uint cluster, uint triangle)
+{
+    return cluster * POINT_GROUP + triangle / 2;
+}
+
+// How the raster draws a point: the point as its entry holds it, its eye-relative render-space
+// center, the unit direction to it, the angle its sphere subtends and the one it is drawn at, at
+// least POINT_MIN_PIXELS, in render pixels at `pixels` per radian, and the sine of the half angle
+// it is drawn at. False where the eye is inside it.
+public struct PointDraw
+{
+    public Point point;
+    public float3 center;
+    public float3 axis;
+    public float true_pixels;
+    public float drawn_pixels;
+    public float drawn_sin;
+}
+
+public bool point_draw(ProducerBatch b, Placement pl, uint point, float pixels, out PointDraw p)
+{
+    p = PointDraw();
+    if (!load_point(b, point, false, p.point))
+        return false;
+    float radius = placed_point(pl, p.point, p.center);
+    PointCone k;
+    if (!point_cone(p.center, radius, float3(0.0), k))
+        return false;
+    p.axis = k.axis;
+    p.true_pixels = asin(k.sin_max) * pixels;
+    p.drawn_pixels = max(p.true_pixels, POINT_MIN_PIXELS);
+    p.drawn_sin = sin(p.drawn_pixels / pixels);
+    return true;
+}
+
+// The eye-relative corner `corner` (0 to 3, counter-clockwise) of the square that holds the disc
+// a point is drawn as: in the plane through its center at right angles to the view of it, wide
+// enough for the drawn angle and the half pixel its edge's ramp reaches past it
+// (`point_coverage`). Corners 0, 1, 2 and 0, 2, 3 are its two triangles.
+public float3 point_corner(PointDraw p, float pixels, uint corner)
+{
+    float3 u, w;
+    orthonormal_basis(p.axis, u, w);
+    float angle = min((p.drawn_pixels + 0.5) / pixels, 1.5);
+    float h = length(p.center) * tan(angle);
+    float2 at = float2(corner == 1 || corner == 2 ? 1.0 : -1.0, corner >= 2 ? 1.0 : -1.0);
+    return p.center + h * (at.x * u + at.y * w);
+}
+
+// What the pixel ray along unit `d` covers of point `p`'s drawn disc at `pixels` per radian: a
+// ramp one pixel wide across its edge, scaled so the disc's total over the image is the sphere's
+// projected area at any size: true² / (drawn² + 1/12), with the ramp's total π (drawn² + 1/12).
+// In `q` the ray's place in the drawn disc, kept inside it, which the point's look reads.
+public float point_coverage(PointDraw p, float3 d, float pixels, out float2 q)
+{
+    float3 u, w;
+    orthonormal_basis(p.axis, u, w);
+    float2 s = float2(dot(d, u), dot(d, w));
+    float off = dot(d, p.axis) > 0.0 ? asin(min(length(s), 1.0)) * pixels : p.drawn_pixels + 1.0;
+    q = s / p.drawn_sin;
+    q /= max(length(q), 1.0);
+    float scale = p.true_pixels * p.true_pixels / (p.drawn_pixels * p.drawn_pixels + 1.0 / 12.0);
+    return saturate(p.drawn_pixels - off + 0.5) * scale;
+}
+
 // The segment of a strand entry's raster cluster `cluster` that ribbon triangle `triangle`
 // draws.
 public uint ribbon_segment(uint cluster, uint triangle)
@@ -692,7 +765,9 @@ float strand_ray(ProducerBatch b, Placement pl, float3 d, inout uint segment)
 // tangent frame in render space (back faces turned to the viewer, as `triangle_geometry`
 // turns them), and the world cell. Without mesh tangents the tangent follows the triangle's uv.
 // On a strand entry's ribbon the ray meets the strand's swept spheres instead
-// (`strand_ray`); the input is a strand hit's (`strand_geometry`). A drawn record's triangle is
+// (`strand_ray`); the input is a strand hit's (`strand_geometry`). On a point entry's disc the
+// hit is at the ray's nearest approach to the point's center and the input faces the eye, with
+// the uv and coverage of the drawn disc (`point_coverage`). A drawn record's triangle is
 // the one `D` derives, and the hit's error and previous corners that triangle's.
 public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float2 pixel_center)
 {
@@ -706,7 +781,47 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     float bias = exp2(v.mip_bias);
     uint entry;
     bool producer = visible_producer(s, vc, entry);
-    if (producer && s.producers[entry].strands != 0)
+    hit.coverage = 1.0;
+    if (may2(MAY2_POINTS) && producer && s.batches[entry].points != 0)
+    {
+        ProducerBatch b = s.batches[entry];
+        uint point = disc_point(vc.cluster, triangle);
+        float pixels = pixels_per_radian(v);
+        PointDraw p;
+        float2 q = float2(0.0);
+        hit.coverage = 0.0;
+        if (point_draw(b, pl, point, pixels, p))
+            hit.coverage = point_coverage(p, d, pixels, q);
+        hit.distance = max(dot(p.center, d), 0.0);
+        hit.relative = hit.distance * d;
+        hit.object = mul(linear_inverse(pl.linear), hit.relative - pl.translation);
+        hit.origin_scale = coordinate_scale(pl, abs(p.point.center) + p.point.radius);
+        // The drawn disc's uv steps over a pixel, the same along both of its axes.
+        float step = 0.5 * spread / max(p.drawn_sin, 1e-30) * bias;
+        i.uv[0].uv = point_uv(q);
+        i.uv[0].dx = float2(step, 0.0);
+        i.uv[0].dy = float2(0.0, step);
+        i.uv[0].inward = float2(0.0);
+        i.uv[1] = i.uv[0];
+        float3 t, w;
+        orthonormal_basis(-d, t, w);
+        i.geometric_normal = -d;
+        i.normal = -d;
+        i.frame_normal = -d;
+        i.tangent = float4(t, 1.0);
+        i.coat_frame_normal = -d;
+        i.coat_tangent = i.tangent;
+        i.object_position = hit.object;
+        i.object_normal = unit_direction(mul(transpose(pl.linear), -d));
+        i.object_to_render = pl.linear;
+        i.vertex_color = producer_vertex_color(b, point);
+        i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[point], 0, 0) : uint3(0);
+        i.cluster = vc.cluster;
+        i.primitive = triangle;
+        i.user_tag = s.producers[entry].user_tag;
+        hit.origin = s.producers[entry].origin;
+    }
+    else if (producer && s.producers[entry].strands != 0)
     {
         ProducerBatch b = s.batches[entry];
         uint segment = ribbon_segment(vc.cluster, triangle);
@@ -830,7 +945,15 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
     Corners c = Corners();
     SkinnedGpu k;
     bool producer = visible_producer(s, vc, entry);
-    if (producer && s.producers[entry].strands != 0)
+    if (may2(MAY2_POINTS) && producer && s.batches[entry].points != 0)
+    {
+        ProducerBatch pb = s.batches[entry];
+        uint point = disc_point(vc.cluster, triangle);
+        Point now, last;
+        if (pb.previous != nullptr && load_point(pb, point, false, now) && load_point(pb, point, true, last))
+            object += last.center - now.center;
+    }
+    else if (producer && s.producers[entry].strands != 0)
     {
         object += strand_motion(s.batches[entry], hit.input.cluster, hit.input.barycentrics.x);
     }

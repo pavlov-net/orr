@@ -82,6 +82,11 @@ public static const uint LIGHT_SAMPLE_VIEW = 8;
 // sphere, point or rect light (LIGHT_UNSHADOWED), so no ray meets it and no shadow ray is traced
 // toward it.
 public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
+// `LightSample.bits` of an emissive sample: a point's (`ProducerDesc::points`), a sphere whose
+// center is `point`, whose render-space radius `normal` holds as f32 bits and whose place in the
+// disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
+// resolve, where the disc faces the vertex.
+public static const uint LIGHT_SAMPLE_ROUND = 32;
 
 // What lighting's scene pass derives per directional light each frame.
 public struct DirectionalState
@@ -127,28 +132,31 @@ public struct EmissiveSelection
 // One presampled light sample, 40 B, in render space. Its density includes the selection
 // probability: per m² of the light for rect and emissive samples, per sr (stored negated)
 // for the environment; a sphere sample holds the sphere, whose point is drawn at resolve, or a
-// point light.
+// point light, and an emissive point's (LIGHT_SAMPLE_ROUND) its sphere and its place in the disc.
 public struct LightSample
 {
-    // Environment: unit direction. Sphere, point: center. Rect, emissive: a point on the light.
+    // Environment: unit direction. Sphere, point: center. Rect, emissive: a point on the light;
+    // an emissive point's center.
     public float3 point;
-    // Octahedral 2x16 snorm: the normal of the side that emits (rect, emissive).
+    // Octahedral 2x16 snorm: the normal of the side that emits (rect, emissive); an emissive
+    // point's render-space radius as f32 bits.
     public uint normal;
     // Emitted radiance, nits, or a point light's intensity, cd: shared-exponent rgb
     // (`pack_rgb9e5`), times 2^(bits 8-15 - 128). A sphere's, point's or rect's unshaped.
     public uint radiance;
-    // Environment: -(probability per sr). Rect, emissive: probability per m². Sphere, point:
-    // the light's selection probability. 0: no sample.
+    // Environment: -(probability per sr). Rect, emissive: probability per m². Sphere, point,
+    // emissive point: the light's selection probability. 0: no sample.
     public float pdf;
     // The light's feedback id (`feedback_environment`).
     public uint light;
     // Bits 0-1: LIGHT_SAMPLE_*. Bit 2: LIGHT_SAMPLE_TWO_SIDED. Bit 3: LIGHT_SAMPLE_VIEW. Bit 4:
-    // LIGHT_SAMPLE_UNSHADOWED.
+    // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND.
     // Bits 8-15: the radiance exponent + 128. A sphere's radius is its light's.
     public uint bits;
     // Emissive: the position drawn in its entry's list; 0 for other lights.
     public uint position;
-    // Emissive: the triangle drawn in the position's cluster; 0 for other lights.
+    // Emissive: the triangle drawn in the position's cluster, or an emissive point's place in its
+    // disc as 2x16 snorm; 0 for other lights.
     public uint triangle;
 }
 
@@ -698,11 +706,18 @@ public float below(float x, float total)
 }
 
 // The luminance of the light cluster `c` of producer entry `producer`'s batch emits
-// (`cluster_light`) through the entry's render-space placement; 0 where its group hides it.
+// (`cluster_light`) through the entry's render-space placement, or point `c` of a point entry
+// (`point_light`); 0 where its group hides it.
 public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
 {
     ProducerGpu p = s.producers[producer];
     ProducerBatch b = s.batches[producer];
+    if (may2(MAY2_POINTS) && b.points != 0)
+    {
+        float area;
+        float y = luminance_rec2020(point_light(s, producer, c, area));
+        return y > 0.0 ? y : 0.0;
+    }
     ProducerClusterGpu k = b.clusters[c];
     uint material = producer_material(p, k);
     Placement pl;
@@ -837,6 +852,12 @@ LightSample emissive_sample<S : ISurfaces>(LightSetGpu* set, uint entry, uint fi
     if (mass == 0)
         return none;
     uint p = first + upper_bound(e.cdf + first, count, base + mulhi(bits.x, mass));
+    if (may2(MAY2_POINTS))
+    {
+        EmissiveGpu owner = s.emissive[entry];
+        if (owner.kind == EMISSIVE_PRODUCER && s.batches[owner.source].points != 0)
+            return point_sample(set, entry, owner.source, p, u, probability * list_step(e, p));
+    }
     uint instance_index, cluster_id, triangles, alpha_first;
     if (!list_cluster(s, e, entry, p, instance_index, cluster_id, triangles, alpha_first) || triangles == 0)
         return none;
@@ -893,6 +914,59 @@ LightSample emissive_sample<S : ISurfaces>(LightSetGpu* set, uint entry, uint fi
     if (may2(MAY2_COATED_EMITTERS) && (shown.lobes & (MATERIAL_LOBE_COAT | MATERIAL_LOBE_FUZZ)) != 0)
         r.bits |= LIGHT_SAMPLE_VIEW;
     return r;
+}
+
+// Sample of point `v` of point entry `producer`, of emissive entry `entry`, drawn with
+// `probability`: its place in the disc that will face the vertex, uniform from `u`, and what a ray
+// sees there (`point_look`): its emission times its opacity. The density per sr is drawn at
+// resolve (LIGHT_SAMPLE_ROUND).
+LightSample point_sample(LightSetGpu* set, uint entry, uint producer, uint v, float2 u, float probability)
+{
+    SceneRoot* s = set.scene;
+    LightSample none = {};
+    float3 center;
+    float radius;
+    if (!render_point(s, producer, v, false, center, radius))
+        return none;
+    float2 q = sample_disk_concentric(u);
+    float3 emission;
+    float opacity;
+    point_look(s, producer, v, q, emission, opacity);
+    LightSample r = light_sample(LIGHT_SAMPLE_EMISSIVE, s.light_capacity + entry, center, float3(0.0, 0.0, 1.0), emission * opacity, probability, u);
+    r.normal = asuint(radius);
+    r.position = v;
+    r.triangle = pack_snorm2x16(q);
+    r.bits |= LIGHT_SAMPLE_ROUND;
+    return r;
+}
+
+// The emitter hit a ray from `from` along unit `dir` finds on point `v` of point entry `producer`:
+// facing the ray at the center's distance, its density such that `nee_emissive_pdf` gives the
+// density per sr `point_sample` draws `dir` with, the point's step times cos / (π sin²) over the
+// cone toward the sphere, with cos the angle `dir` makes with the cone's axis and sin its half
+// angle's sine. No emitter where light sampling never draws the point or `dir` leaves its cone.
+public EmitterHit point_emitter_hit(LightSetGpu* set, uint producer, uint v, float3 from, float3 dir)
+{
+    SceneRoot* s = set.scene;
+    uint entry = s.producers[producer].emissive;
+    float3 center;
+    float radius;
+    if (v >= set.emissive[entry].count || !render_point(s, producer, v, false, center, radius))
+        return no_emitter();
+    PointCone k;
+    if (!point_cone(center, radius, from, k))
+        return no_emitter();
+    float cos_axis = dot(dir, k.axis);
+    if (!(cos_axis > 0.0) || cos_axis * cos_axis < 1.0 - k.sin_max * k.sin_max)
+        return no_emitter();
+    EmitterHit h;
+    h.light = s.light_capacity + entry;
+    h.position = v;
+    h.point = from + dir * k.distance;
+    h.normal = -dir;
+    // Per unit area at the hit, which `nee_emissive_pdf` turns back to per sr.
+    h.density = list_step(set.emissive[entry], v) * point_cone_density(k, cos_axis) / (k.distance * k.distance);
+    return h;
 }
 
 // What the coat and fuzz of emissive candidate `c`'s side pass of its emission toward the
@@ -1297,6 +1371,21 @@ public ResolvedLightSample resolve_light_sample(LightSetGpu* set, LightSample s,
         r.point = x + r.dir * r.distance;
         r.radiance = l * light_shaping(light, -r.dir);
         r.pdf = s.pdf * cone_pdf(one_minus_cos);
+        return r;
+    }
+    if (may2(MAY2_POINTS) && (s.bits & LIGHT_SAMPLE_ROUND) != 0)
+    {
+        // The point's place in the disc facing `x`, at the ray's nearest approach to its center.
+        PointCone k;
+        if (!point_cone(s.point, asfloat(s.normal), x, k))
+            return no_candidate();
+        float cos_axis;
+        r.dir = point_direction(k, unpack_snorm2x16(s.triangle), cos_axis);
+        r.distance = k.distance * cos_axis;
+        r.point = x + r.dir * r.distance;
+        r.radiance = l;
+        r.pdf = s.pdf * point_cone_density(k, cos_axis);
+        r.triangle = 0;
         return r;
     }
     float3 v = s.point - x;

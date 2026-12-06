@@ -29,6 +29,7 @@ export __extern_cpp void orr_transform_point(float* m, float* p, float* out) { s
 export __extern_cpp void orr_transform_vector(float* m, float* v, float* out) { store3(out, transform_vector(load3x4(m), load3(v))); }
 export __extern_cpp void orr_transform_normal(float* m, float* n, float* out) { store3(out, transform_normal(load3x4(m), load3(n))); }
 export __extern_cpp float orr_largest_scale(float* m) { return largest_scale(load3x3(m)); }
+export __extern_cpp float orr_sphere_scale(float* m) { return sphere_scale(load3x3(m)); }
 export __extern_cpp void orr_linear_inverse(float* m, float* out) { store3x3(out, linear_inverse(load3x3(m))); }
 
 // packing

@@ -222,6 +222,26 @@ pub struct ParticleLook {
     pub anisotropy: f32,
 }
 
+/// What the bed's particle entry emits per [`Particle`]: a square facing the eye, `size` its half
+/// edge, or a point, `size` its radius.
+#[derive(Clone, Copy)]
+enum Emit<'a> {
+    Quads(&'a [Particle]),
+    Points(&'a [Particle]),
+}
+
+/// `particles` as the emit kernel reads them: center and size.
+fn particle_list(particles: &[Particle]) -> Allocation<[f32; 4]> {
+    let count = particles.len().max(1) as u64;
+    let mut list = device()
+        .gpu_malloc::<[f32; 4]>(MemoryKind::Upload, count, "bed particles")
+        .unwrap();
+    for (o, p) in list.as_mut_slice().unwrap().iter_mut().zip(particles) {
+        *o = [p.center.x, p.center.y, p.center.z, p.size];
+    }
+    list
+}
+
 /// The double-sided material of a particle of `look`.
 fn particle_material(look: &ParticleLook) -> MaterialGpu {
     let mut m = MaterialGpu::zeroed();
@@ -2757,7 +2777,7 @@ impl Bed {
     /// the frame's kernel, lit by the lighting view's particle lighting of that frame, where it
     /// wrote one.
     pub fn set_particles(&mut self, particles: &[Particle], look: ParticleLook, opacity: Opacity) {
-        self.set_looked_quads(particles, look, opacity, None);
+        self.set_looked_quads(Emit::Quads(particles), look, opacity, None);
     }
 
     /// As [`Self::set_particles`], but each particle's vertices hold the vertex color `color`,
@@ -2770,14 +2790,22 @@ impl Bed {
         opacity: Opacity,
         color: [f32; 4],
     ) {
-        self.set_looked_quads(particles, look, opacity, Some(color));
+        self.set_looked_quads(Emit::Quads(particles), look, opacity, Some(color));
+    }
+
+    /// Gives the bed's particle entry points of `look` from the next frame on, as
+    /// [`Self::set_particles`] gives it squares: a sphere of radius `size` m around each
+    /// particle's center, which looks and lights the same from every side; of vertex color
+    /// `color` where they have the stream.
+    pub fn set_points(&mut self, points: &[Particle], look: ParticleLook, color: Option<[f32; 4]>) {
+        self.set_looked_quads(Emit::Points(points), look, Opacity::Particle, color);
     }
 
     /// Quads of `look`, a presence layer for particles and smoke, and of vertex color `color`
     /// where they have the stream.
     fn set_looked_quads(
         &mut self,
-        particles: &[Particle],
+        emit: Emit<'_>,
         look: ParticleLook,
         opacity: Opacity,
         color: Option<[f32; 4]>,
@@ -2789,7 +2817,7 @@ impl Bed {
         if matches!(opacity, Opacity::Particle | Opacity::Smoke) {
             m.flags |= material_flags::PRESENCE;
         }
-        self.set_quads(particles, m, None, Affine3::IDENTITY, color, opacity);
+        self.set_quads(emit, m, None, Affine3::IDENTITY, color, opacity);
     }
 
     /// As [`Self::set_particles`], but opaque squares showing `front` on their front and `back`
@@ -2803,7 +2831,7 @@ impl Bed {
     ) {
         let (front, back) = (particle_material(&front), particle_material(&back));
         self.set_quads(
-            particles,
+            Emit::Quads(particles),
             front,
             Some(back),
             transform,
@@ -2824,7 +2852,14 @@ impl Bed {
         m.metalness = 1.0;
         m.geometry_opacity = 1.0;
         m.flags = material_flags::DOUBLE_SIDED | material_flags::CASTER;
-        self.set_quads(particles, m, None, transform, None, Opacity::Opaque);
+        self.set_quads(
+            Emit::Quads(particles),
+            m,
+            None,
+            transform,
+            None,
+            Opacity::Opaque,
+        );
     }
 
     /// Clears the bed's particle entry from the next frame on.
@@ -2933,7 +2968,7 @@ impl Bed {
 
     fn set_quads(
         &mut self,
-        particles: &[Particle],
+        emit: Emit<'_>,
         mut m: MaterialGpu,
         back: Option<MaterialGpu>,
         transform: Affine3,
@@ -2955,26 +2990,38 @@ impl Bed {
             m.flags |= material_flags::HAS_BACK;
         }
         let material = f.materials().create(&m).unwrap();
+        let (Emit::Quads(particles) | Emit::Points(particles)) = emit;
         let count = particles.len() as u32;
         let topology = [ClusterTopology {
             vertex_count: 4,
             triangles: &PARTICLE_QUAD,
         }];
+        let shape = if matches!(emit, Emit::Points(_)) {
+            ProducerDesc {
+                max_vertices: count.max(1),
+                points: true,
+                ..ProducerDesc::default()
+            }
+        } else {
+            ProducerDesc {
+                max_clusters: count.max(1),
+                max_vertices: 4 * count.max(1),
+                topologies: &topology,
+                ..ProducerDesc::default()
+            }
+        };
         {
             let mut w = f.scene(self.scene).unwrap();
             w.transforms(self.particle_group, 0, 1).unwrap()[0] = transform.into();
             w.set_producer(
                 PARTICLES,
                 Some(&ProducerDesc {
-                    max_clusters: count.max(1),
-                    max_vertices: 4 * count.max(1),
                     update: ProducerUpdate::EveryFrame,
-                    topologies: &topology,
                     materials: &[material],
                     transform: (self.particle_group, 0),
                     opacity,
                     vertex_colors: color.is_some(),
-                    ..ProducerDesc::default()
+                    ..shape
                 }),
             )
             .unwrap();
@@ -2983,14 +3030,8 @@ impl Bed {
         render()
             .wait_while_completing(point, Duration::from_secs(10))
             .unwrap();
-        let mut list = device()
-            .gpu_malloc::<[f32; 4]>(MemoryKind::Upload, u64::from(count.max(1)), "bed particles")
-            .unwrap();
-        for (o, p) in list.as_mut_slice().unwrap().iter_mut().zip(particles) {
-            *o = [p.center.x, p.center.y, p.center.z, p.size];
-        }
         self.particles = Some(Particles {
-            list,
+            list: particle_list(particles),
             count,
             color,
             emit: pipeline(&particle_quads::MODULE, "main"),
@@ -3773,6 +3814,33 @@ pub fn particle_bed() -> Bed {
         anisotropy: 0.0,
     };
     bed.set_particles(&stack, look, Opacity::Particle);
+    bed
+}
+
+/// A floor under three emissive points of a particle entry.
+pub fn point_bed() -> Bed {
+    let mut bed = Bed::with(Spec {
+        copies: vec![item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: Some(SKY.map(|c| c / 2000.0)),
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    });
+    let points: Vec<Particle> = (0..3)
+        .map(|k| Particle {
+            center: Vec3::new(0.5 * k as f32 - 0.5, 0.5, -1.0),
+            size: 0.2,
+        })
+        .collect();
+    let look = ParticleLook {
+        albedo: [0.0; 3],
+        emission: [400.0, 300.0, 200.0],
+        opacity: 0.4,
+        anisotropy: 0.0,
+    };
+    bed.set_points(&points, look, None);
     bed
 }
 

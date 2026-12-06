@@ -1725,6 +1725,98 @@ public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id,
     return true;
 }
 
+// Point `v` of point entry `entry` in render space, its center and radius, with last frame's
+// position and transform where `previous` (`placed_point`). False for an entry that is not
+// points, a point it does not hold, or one its group hides.
+public bool render_point(SceneRoot* s, uint entry, uint v, bool previous, out float3 center, out float radius)
+{
+    center = float3(0.0);
+    radius = 0.0;
+    ProducerBatch b = s.batches[entry];
+    Point p;
+    Placement pl;
+    if (!may2(MAY2_POINTS) || b.points == 0 || !load_point(b, v, previous, p)
+        || !producer_placement(s, s.producers[entry], previous, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
+        return false;
+    radius = placed_point(pl, p, center);
+    return radius > 0.0;
+}
+
+// The render-space radius of point `p` placed by `pl`, its center in `center`: the entry-space
+// radius times the transform's `sphere_scale`, so the sphere lies in the image of the entry-space
+// ball its box holds.
+public float placed_point(Placement pl, Point p, out float3 center)
+{
+    center = place(pl, p.center);
+    return p.radius * sphere_scale(pl.linear);
+}
+
+// Where the render-space ray from `o` along unit `d` meets point `v` of the point entry of PTLAS
+// instance `instance_index`: its distance `t` to the ray's nearest approach to the center and its
+// place `q` in the disc facing the ray (`point_disc`); in `entry` the entry. False on a miss, for an
+// origin inside the sphere and for any other instance.
+public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, out uint entry, out float t, out float2 q)
+{
+    t = 0.0;
+    q = float2(0.0);
+    float3 c;
+    float r;
+    return hit_producer(s, instance_index, entry) && render_point(s, entry, v, false, c, r) && point_disc(c, r, o, d, t, q);
+}
+
+// As `point_box` for a shadow ray that ends at `t_max`, which meets a point before that end and
+// not where its sphere holds the end: a point shadows nothing inside it, as it shadows no ray from
+// inside it. A shadow ray toward a point's own light sample ends inside it, at the sample's place
+// in the disc facing the surface, but starts off the surface, so it meets that disc a little early.
+public bool point_shadow_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, out uint entry, out float t, out float2 q)
+{
+    t = 0.0;
+    q = float2(0.0);
+    float3 c;
+    float r;
+    if (!hit_producer(s, instance_index, entry) || !render_point(s, entry, v, false, c, r))
+        return false;
+    // A shadow ray ends short of its sample, which may sit on the sphere, by 1e-4 of its length
+    // or the sample's rounding, whichever is more (`trace_shadow`).
+    float3 end = o + d * t_max;
+    float shortened = max(2e-4 * t_max, 2.0 * max(abs(end.x), max(abs(end.y), abs(end.z))) * F32_PRECISION);
+    if (isfinite(t_max) && length(end - c) <= r + shortened)
+        return false;
+    return point_disc(c, r, o, d, t, q) && t < t_max;
+}
+
+// What point `v` of point entry `entry` shows at place `q` of its disc: the emission in nits of its
+// front, unexposed (`surface_emission`), and its opacity (`material_opacity`), at `point_uv(q)` and
+// the point's vertex color stream. A point looks the same from every side, so its material's back
+// takes no part.
+public void point_look(SceneRoot* s, uint entry, uint v, float2 q, out float3 emission, out float opacity)
+{
+    uint material = strand_material(s.producers[entry]);
+    emission = float3(0.0);
+    opacity = 0.0;
+    if (material == MATERIAL_NONE)
+        return;
+    SurfaceInput i = particle_input(s, material, point_uv(q), producer_vertex_color(s.batches[entry], v));
+    emission = surface_emission(i, s.materials + material);
+    opacity = saturate(material_opacity(i));
+}
+
+// The light point `v` of point entry `entry` sends out, as light sampling weighs it, and in `area`
+// its sphere's render-space area: its front's light emission (`streamed_light_emission`) over that
+// area, as a surface's over its own, as `cluster_light` gives a cluster's. 0 for a point it does
+// not hold or its group hides.
+public float3 point_light(SceneRoot* s, uint entry, uint v, out float area)
+{
+    area = 0.0;
+    uint material = strand_material(s.producers[entry]);
+    float3 center;
+    float radius;
+    if (material == MATERIAL_NONE || !render_point(s, entry, v, false, center, radius))
+        return float3(0.0);
+    area = 4.0 * PI * radius * radius;
+    return streamed_light_emission(s.materials + material, producer_vertex_color(s.batches[entry], v)) * area;
+}
+
 // The material, unit render-space front-face normal, `coordinate_scale` and surface input of a
 // triangle candidate of producer entry `entry` (`particle_input`), from its batch. False unless the entry holds
 // particles or smoke.

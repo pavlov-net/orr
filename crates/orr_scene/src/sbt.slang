@@ -21,7 +21,9 @@ import orr_scene.tables;
 [Host] public static const uint KIND_MEDIUM_SHADOW = 0;
 [Host] public static const uint KIND_FRONT = 1;         // particles under path rays
 [Host] public static const uint KIND_LIGHT_FRONT = 2;   // light proxies under path rays
-[Host] public static const uint FIXED_KINDS = 3;
+[Host] public static const uint KIND_POINT_FRONT = 3;   // a point entry's points under path rays
+[Host] public static const uint KIND_POINT_SHADOW = 4;  // and under shadow rays
+[Host] public static const uint FIXED_KINDS = 5;
 // The groups it holds `pins` of after those: one for any surface id, then, where surfaces link,
 // one per pin from id 0 on.
 [Host] public static const uint KIND_PATH = 0;          // a copy's clusters
@@ -138,6 +140,12 @@ void write_records(SceneRoot* s, uint run)
         material = p.materials[g.word >> ROW_SLOT_SHIFT];
         class_id = p.opacity == PRODUCER_SECTIONS ? material_class(s.materials + material) : p.class_id;
         path = p.strands != 0 ? KIND_STRAND_PATH : KIND_PRODUCER_PATH;
+        // A point is a box each, whose intersection tests its sphere.
+        if (s.batches[g.source].points != 0)
+        {
+            write_run(run, uint2(KIND_POINT_FRONT, KIND_POINT_SHADOW), hit_data(s, material, class_id, false, 0));
+            return;
+        }
     }
     else
     {

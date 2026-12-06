@@ -185,6 +185,8 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
         counted = false;
         if (!c.triangle)
         {
+            if (may(MAY_PARTICLES) && c.class_id == CLASS_PARTICLE)
+                return point_shadow(scene, c.instance_index, c.primitive_index, origin, dir, t_max, counted);
             if (c.class_id != CLASS_MEDIUM)
                 return float3(1.0);
             counted = true;

@@ -209,6 +209,18 @@ public float largest_scale(float3x3 m)
     return sqrt(max_component(abs(a[0]) + abs(a[1]) + abs(a[2]))) / k;
 }
 
+// A radius scale that keeps a sphere inside its preimage's bound: a sphere of radius r times this
+// around the image of a point lies in the image of the ball of radius r around it. At most the
+// smallest singular value, |det| / σ1² ≤ σ2 σ3 / σ1 by `largest_scale`; exact where the columns
+// are orthogonal and of one length, a rotation and a uniform scale.
+public float sphere_scale(float3x3 m)
+{
+    float k = unit_factor(m);
+    float3x3 n = m * k;
+    float l = largest_scale(n);
+    return l > 0.0 ? abs(determinant(n)) / (l * l) / k : 0.0;
+}
+
 // The cofactor matrix: the inverse transpose times the determinant.
 public float3x3 cofactors(float3x3 m)
 {

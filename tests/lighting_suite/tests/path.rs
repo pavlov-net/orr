@@ -1735,6 +1735,177 @@ fn a_particle_scatters_by_its_material_anisotropy() {
     assert_clean();
 }
 
+/// An emissive point of opacity 0.5 lights the floor as a sphere light of its radius and half
+/// its emission does, by light sampling, by BSDF rays and by both: each takes it as a sphere,
+/// whose light is the same from every side. Under the point, where BSDF rays carry much of what
+/// both give, the two techniques' weights must agree too.
+#[test]
+fn an_emissive_point_lights_as_a_sphere_of_its_radius() {
+    let (center, radius) = (Vec3::new(0.0, 0.6, -1.0), 0.25);
+    let spec = Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    };
+    let sphere = Spec {
+        lights: vec![Light::Sphere {
+            position: center.as_dvec3(),
+            radius,
+            intensity: Vec3::splat(1000.0 * std::f32::consts::PI * radius * radius),
+            shaping: None,
+            shadows: true,
+        }],
+        ..spec.clone()
+    };
+    let under = pixel_of(&spec, Vec3::new(center.x, 0.0, center.z));
+    let lit = |a: &Accumulated| [floor_mean(a), a.around(under, 3)];
+    let full = paths(ViewLighting::default());
+    let want = lit(&render_paths(&mut Bed::with(sphere), &full, 32, 1));
+    let mut bed = Bed::with(spec);
+    let look = ParticleLook {
+        albedo: [0.0; 3],
+        emission: [2000.0; 3],
+        opacity: 0.5,
+        anisotropy: 0.0,
+    };
+    bed.set_points(
+        &[Particle {
+            center,
+            size: radius,
+        }],
+        look,
+        None,
+    );
+    for (what, paths, frames) in [
+        ("both", &full, 32),
+        (
+            "next-event",
+            &paths(debug(LightingDebugView::NeeOnly, 1)),
+            64,
+        ),
+        ("BSDF", &paths(debug(LightingDebugView::BsdfOnly, 1)), 256),
+    ] {
+        let [floor, below] = lit(&render_paths(&mut bed, paths, frames, 1));
+        assert!(floor[0] > 1.0, "{what}: {floor:?}");
+        assert_close(what, floor, want[0], 0.03);
+        // BSDF rays alone are too noisy under the point for the tolerance.
+        if what != "BSDF" {
+            assert_close(&format!("{what} under the point"), below, want[1], 0.04);
+        }
+    }
+    assert_clean();
+}
+
+/// A point's pixels add up to its sphere's: the radiance of its emission at its opacity over
+/// the solid angle the sphere subtends, for a point some 6 pixels across and one a tenth of a
+/// pixel across, drawn at about a pixel with its opacity scaled down. The points step over a
+/// grid of sixteen places within a pixel, as jitter moves them, since one place alone rounds
+/// the smaller one's pixels by up to 5%.
+#[test]
+fn a_points_pixels_add_up_to_its_sphere_at_any_size() {
+    let spec = Spec {
+        copies: Vec::new(),
+        lights: Vec::new(),
+        environment: None,
+        eye: Vec3::new(0.0, 0.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    };
+    // Pixels per radian on the view axis, and the render-space size of a pixel 4 m away.
+    let ppr = Projection {
+        fov_y: spec.fov_y,
+        near: NEAR,
+    }
+    .pixels_per_radian(EXTENT[1]);
+    let step = 4.0 / ppr;
+    let look = ParticleLook {
+        albedo: [0.0; 3],
+        emission: [2000.0; 3],
+        opacity: 0.5,
+        anisotropy: 0.0,
+    };
+    // A point 5.7 pixels in radius, and one of 0.11.
+    let points = [
+        Particle {
+            center: Vec3::new(-0.3, 0.0, 0.0),
+            size: 0.2,
+        },
+        Particle {
+            center: Vec3::new(0.3, 0.0, 0.0),
+            size: 0.004,
+        },
+    ];
+    let windows = [8u32, 3];
+    let shown = paths(ViewLighting::default());
+    let mut totals = [[0.0f64; 3]; 2];
+    let grid = 4;
+    let mut bed = Bed::with(spec.clone());
+    for i in 0..grid {
+        for j in 0..grid {
+            let shift = Vec3::new(i as f32 + 0.5, j as f32 + 0.5, 0.0) * (step / grid as f32);
+            let placed = points.map(|p| Particle {
+                center: p.center + shift,
+                ..p
+            });
+            bed.set_points(&placed, look, None);
+            let a = render_paths(&mut bed, &shown, 2, 1);
+            for ((total, p), half) in totals.iter_mut().zip(&points).zip(windows) {
+                let mean = a.around(pixel_of(&spec, p.center), half);
+                let pixels = f64::from(4 * half * half);
+                for c in 0..3 {
+                    total[c] += mean[c] * pixels / f64::from(grid * grid);
+                }
+            }
+        }
+    }
+    for (total, p) in totals.into_iter().zip(&points) {
+        let to = p.center - spec.eye;
+        let sin = f64::from(p.size / to.length());
+        let solid_angle = 2.0 * std::f64::consts::PI * (1.0 - (1.0 - sin * sin).sqrt());
+        // A pixel's solid angle shrinks by the cube of the cosine off the view axis.
+        let cos = f64::from(-to.z / to.length());
+        let pixel = cos.powi(3) / f64::from(ppr * ppr);
+        let want = 1000.0 * solid_angle / pixel;
+        assert_close(&format!("radius {}", p.size), total, [want; 3], 0.02);
+    }
+    assert_clean();
+}
+
+/// A point of opacity 0.5 shadows a sun to half on the floor under it: a shadow ray takes the
+/// sphere's light through it, as a path does.
+#[test]
+fn a_points_shadow_passes_its_transparency() {
+    let center = Vec3::new(0.0, 0.6, -1.0);
+    let spec = Spec {
+        copies: vec![at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)],
+        lights: vec![directional(Vec3::new(0.0, 1.0, 0.0), 10_000.0, 4.65e-3)],
+        environment: None,
+        eye: Vec3::new(0.0, 2.0, 4.0),
+        target: Vec3::ZERO,
+        fov_y: 0.8,
+        focus: None,
+    };
+    let mut bed = Bed::with(spec.clone());
+    let look = ParticleLook {
+        albedo: [0.0; 3],
+        emission: [0.0; 3],
+        opacity: 0.5,
+        anisotropy: 0.0,
+    };
+    bed.set_points(&[Particle { center, size: 0.4 }], look, None);
+    let a = render_paths(&mut bed, &paths(ViewLighting::default()), 16, 1);
+    let under = a.around(pixel_of(&spec, Vec3::new(center.x, 0.0, center.z)), 1);
+    let beside = a.around(pixel_of(&spec, Vec3::new(1.5, 0.0, center.z)), 1);
+    assert!(beside[0] > 1.0, "the lit floor: {beside:?}");
+    assert_close("under the point", under, beside.map(|c| 0.5 * c), 0.03);
+    assert_clean();
+}
+
 /// A quad with a back of its own lights the floor on each side by both techniques: light
 /// sampling takes each side by its emission and reads what that side shows, and BSDF rays weigh
 /// what they meet against it, so a black back leaves the floor behind dark to both. A mirrored
