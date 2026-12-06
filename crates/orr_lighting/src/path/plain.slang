@@ -240,7 +240,7 @@ void point_box_hit()
     uint entry;
     float t;
     float2 q;
-    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), positive_infinity(), entry, t, q) && t >= r.t_min() && t <= r.t())
+    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), positive_infinity(), false, entry, t, q) && t >= r.t_min() && t <= r.t())
     {
         SpanAttributes a = { q };
         report_hit(t, 0, a);
@@ -255,7 +255,7 @@ void point_shadow_box_hit()
     uint entry;
     float t;
     float2 q;
-    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), r.t(), entry, t, q) && t >= r.t_min())
+    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), r.t(), true, entry, t, q) && t >= r.t_min())
     {
         SpanAttributes a = { q };
         report_hit(t, 0, a);

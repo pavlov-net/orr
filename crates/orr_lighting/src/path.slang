@@ -604,7 +604,7 @@ public struct PathEmission : ITranslucent
         uint entry;
         float t;
         float2 q;
-        if (!point_box(scene, c.instance_index, c.primitive_index, origin, dir, t_max, entry, t, q))
+        if (!point_box(scene, c.instance_index, c.primitive_index, origin, dir, t_max, false, entry, t, q))
             return float4(0.0);
         c.t = t;
         float3 e;

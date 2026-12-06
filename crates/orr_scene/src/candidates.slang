@@ -416,7 +416,7 @@ public float3 point_shadow(SceneRoot* s, uint instance_index, uint v, float3 o, 
     uint entry;
     float t;
     float2 q;
-    if (!may2(MAY2_POINTS) || !point_box(s, instance_index, v, o, d, t_max, entry, t, q))
+    if (!may2(MAY2_POINTS) || !point_box(s, instance_index, v, o, d, t_max, true, entry, t, q))
         return float3(1.0);
     counted = true;
     return float3(1.0 - point_opacity(s, entry, v, q));

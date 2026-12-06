@@ -1757,8 +1757,10 @@ public float placed_point(Placement pl, Point p, out float3 center)
 // `entry` the entry. False on a miss, for an origin inside the sphere, for a finite end inside it
 // and for any other instance: a point covers nothing inside it, as it covers no ray from inside it.
 // A shadow ray toward a point's own light sample ends inside it, at the sample's place in the disc
-// facing the surface, but starts off the surface, so it meets that disc a little early.
-public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, out uint entry, out float t, out float2 q)
+// facing the surface, but starts off the surface, so it meets that disc a little early. Where
+// `shadow`, the ray ends short of its target as `trace_shadow` stops it, and the end stands for
+// the target.
+public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, bool shadow, out uint entry, out float t, out float2 q)
 {
     t = 0.0;
     q = float2(0.0);
@@ -1766,11 +1768,12 @@ public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float
     float r;
     if (!hit_producer(s, instance_index, entry) || !render_point(s, entry, v, false, c, r))
         return false;
-    // A shadow ray ends short of its sample, which may sit on the sphere, by 1e-4 of its length
-    // or the sample's rounding, whichever is more (`trace_shadow`).
+    // The end's rounding, and a shadow ray's shortening: 1e-4 of its length or its target's
+    // rounding, whichever is more (`trace_shadow`).
     float3 end = o + d * t_max;
-    float shortened = max(2e-4 * t_max, 2.0 * max(abs(end.x), max(abs(end.y), abs(end.z))) * F32_PRECISION);
-    if (isfinite(t_max) && length(end - c) <= r + shortened)
+    float rounding = 2.0 * max(abs(end.x), max(abs(end.y), abs(end.z))) * F32_PRECISION;
+    float slack = shadow ? max(1.001e-4 * t_max, rounding) : rounding;
+    if (isfinite(t_max) && length(end - c) <= r + slack)
         return false;
     return point_disc(c, r, o, d, t, q) && t < t_max;
 }
