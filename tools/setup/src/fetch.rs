@@ -13,9 +13,16 @@ use crate::Result;
 /// How long one download may take.
 const TIMEOUT: Duration = Duration::from_secs(600);
 
+/// An agent that trusts the operating system's certificate store, so that downloads work behind
+/// a proxy that signs with its own CA.
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .new_agent()
 }
