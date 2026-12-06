@@ -113,7 +113,7 @@ pub use queue::{PassResult, PipelineStats, QueueKind, QueueRequest};
 pub use raster::{
     Blend, BlendEquation, BlendFactor, BlendOp, ClearColor, ColorAttachment, ColorLoad, ColorMask,
     ColorTarget, Cull, DepthAttachment, DepthBias, DepthLoad, DepthTarget, Fill, FrontFace,
-    MeshPipelineDesc, PrimitiveTopology, RasterState, Rendering, VertexPipelineDesc,
+    MeshPipelineDesc, PrimitiveTopology, RasterState, Rendering, StoreOp, VertexPipelineDesc,
 };
 pub use ray::{
     CompileThreads, HitGroup, HitTable, RayPipelineDesc, RayPipelineFlags, ShaderRecord,

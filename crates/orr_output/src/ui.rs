@@ -2,7 +2,7 @@
 
 use orr_scene::orr_gpu::{
     ClearColor, ColorAttachment, ColorLoad, CommandList, Device, Format, Hazards, Rendering,
-    Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    Stages, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
 };
 
 use crate::Result;
@@ -72,7 +72,7 @@ impl UiLayer {
             colors: &[ColorAttachment {
                 texture: &self.texture,
                 load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });

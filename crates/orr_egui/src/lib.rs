@@ -18,8 +18,8 @@ use egui::{
 use orr_gpu::{
     AddressMode, Allocation, Blend, ColorAttachment, ColorLoad, ColorTarget, CommandList, Device,
     Error, Filter, Format, GpuPtr, Hazards, MemoryKind, ROOT_ALIGN, Rendering, SamplerDesc,
-    SamplerIndex, ShaderStage, SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
+    SamplerIndex, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
 };
 
 mod shaders {
@@ -240,7 +240,7 @@ impl Painter {
             colors: &[ColorAttachment {
                 texture: ui_layer,
                 load: ColorLoad::Keep,
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });

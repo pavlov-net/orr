@@ -6,7 +6,7 @@ use orr_scene::orr_gpu::{
     AddressMode, Allocation, Blend, ColorAttachment, ColorLoad, ColorMask, ColorTarget,
     CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, MemoryKind, MeshArgs,
     MeshPipeline, MeshPipelineDesc, Rendering, SamplerDesc, SamplerIndex, ShaderStage, SpecData,
-    Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
+    Stages, StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
 };
 use orr_scene::{DepthOfField, Focus, Lens, Projection, ViewConstants};
 
@@ -291,7 +291,7 @@ impl DofKernels {
         let keep = |texture| ColorAttachment {
             texture,
             load: ColorLoad::Keep,
-            store: true,
+            store: StoreOp::Store,
         };
         list.begin_rendering(&Rendering {
             extent: half,

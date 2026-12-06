@@ -4,7 +4,7 @@ use orr_scene::TransparencyPass;
 use orr_scene::orr_gpu::{
     Blend, ColorAttachment, ColorLoad, ColorMask, ColorTarget, CompareOp, DepthAttachment,
     DepthLoad, DepthTarget, Device, Format, GpuPtr, MeshPipeline, MeshPipelineDesc, RasterState,
-    Rendering, ShaderStage, SpecData,
+    Rendering, ShaderStage, SpecData, StoreOp,
 };
 
 use crate::shaders::media::particle_draw;
@@ -67,12 +67,12 @@ impl ParticleDraw {
             colors: &[ColorAttachment {
                 texture: pass.overlay,
                 load: ColorLoad::Keep,
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: Some(DepthAttachment {
                 texture: pass.depth,
                 load: DepthLoad::Keep,
-                store: true,
+                store: StoreOp::None,
             }),
         });
         pass.draw_particles(&self.pipeline, |raster| particle_draw::Root {

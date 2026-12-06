@@ -37,7 +37,7 @@ mod viewer;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use orr::orr_gpu::{ClearColor, ColorAttachment, ColorLoad, Format, Rendering};
+use orr::orr_gpu::{ClearColor, ColorAttachment, ColorLoad, Format, Rendering, StoreOp};
 use orr::orr_gpu::{QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
@@ -405,7 +405,7 @@ impl StillShowcase {
                         load: ColorLoad::Clear(ClearColor::Float(
                             settings.overlay.expect("overlay"),
                         )),
-                        store: true,
+                        store: StoreOp::Store,
                     }],
                     depth: None,
                 });

@@ -3,8 +3,8 @@
 use orr_gpu::{
     Blend, ClearColor, ColorAttachment, ColorLoad, ColorMask, ColorTarget, CompareOp,
     DepthAttachment, DepthLoad, DepthTarget, Format, Generated, Hazards, MeshArgs,
-    MeshPipelineDesc, Rendering, Sequence, ShaderStage, SpecData, Stages, Texture, TextureDesc,
-    TextureMemory, TextureRegion, TextureUsage,
+    MeshPipelineDesc, Rendering, Sequence, ShaderStage, SpecData, Stages, StoreOp, Texture,
+    TextureDesc, TextureMemory, TextureRegion, TextureUsage,
 };
 use tests::gpu::shaders::{blend, gbuffer, tiles};
 use tests::gpu::{assert_clean, device, readback, render, run, upload};
@@ -184,23 +184,23 @@ fn gbuffer_matches_cpu_reference() {
             ColorAttachment {
                 texture: &gbuf_a,
                 load: ColorLoad::Clear(ClearColor::Uint([0; 4])),
-                store: true,
+                store: StoreOp::Store,
             },
             ColorAttachment {
                 texture: &gbuf_b,
                 load: ColorLoad::Clear(ClearColor::Uint([7, 7, 0, 0])),
-                store: true,
+                store: StoreOp::Store,
             },
             ColorAttachment {
                 texture: &motion,
                 load: ColorLoad::Clear(ClearColor::Float([0.5, -0.5, 0.0, 0.0])),
-                store: true,
+                store: StoreOp::Store,
             },
         ],
         depth: Some(DepthAttachment {
             texture: &depth,
             load: DepthLoad::Clear(0.0),
-            store: true,
+            store: StoreOp::Store,
         }),
     });
     list.draw_mesh_tasks_indirect_count(&p, root.gpu(), args.gpu(), count.gpu(), 4);
@@ -314,7 +314,7 @@ fn blend_mask_and_scissor() {
         colors: &[ColorAttachment {
             texture: &tex,
             load: ColorLoad::Clear(ClearColor::Float([0.25, 0.5, 0.75, 1.0])),
-            store: true,
+            store: StoreOp::Store,
         }],
         depth: None,
     });
@@ -430,7 +430,7 @@ fn generated_draws_match_recorded_draws() {
             colors: &[ColorAttachment {
                 texture: t,
                 load: ColorLoad::Clear(ClearColor::Uint([0; 4])),
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });

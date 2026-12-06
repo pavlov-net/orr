@@ -14,7 +14,7 @@ use orr_gpu::{
     DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards, KernelSet,
     MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc, ROOT_ALIGN, RasterState,
     Rendering, Sequence, ShaderModule, ShaderStage, SpecData, SpecEntry, Stages, StorageImageIndex,
-    Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
 };
 
 use crate::arena::{ArenaBuffer, ArenaRequest, ArenaTexture, Span, ViewArena, ViewStep};
@@ -1158,7 +1158,7 @@ pub(crate) fn record(
         depth: Some(DepthAttachment {
             texture: &targets.depth.texture,
             load: DepthLoad::Discard,
-            store: true,
+            store: StoreOp::Store,
         }),
     });
     list.draw_mesh_tasks(&p.depth, r0, [1, 1, 1]);
@@ -1207,7 +1207,7 @@ pub(crate) fn finish_traced(
         depth: Some(DepthAttachment {
             texture: &targets.depth.texture,
             load: DepthLoad::Discard,
-            store: true,
+            store: StoreOp::Store,
         }),
     });
     list.draw_mesh_tasks(&p.depth, root(0)?, [1, 1, 1]);
