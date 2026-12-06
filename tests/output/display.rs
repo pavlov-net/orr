@@ -12,8 +12,8 @@ mod windowed {
         OutputFormat, OutputKernels, ResolvedDisplay,
     };
     use orr_scene::orr_gpu::{
-        ClearColor, ColorAttachment, ColorLoad, Format, QueueKind, Rendering, Texture, TextureDesc,
-        TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+        ClearColor, ColorAttachment, ColorLoad, Format, QueueKind, Rendering, StoreOp, Texture,
+        TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
     };
     use orr_scene::testing::{assert_clean, device, wait};
     use tests::gpu::window::Window;
@@ -65,7 +65,7 @@ mod windowed {
                 colors: &[ColorAttachment {
                     texture: &texture,
                     load: ColorLoad::Clear(ClearColor::Float([0.18, 0.18, 0.18, 1.0])),
-                    store: true,
+                    store: StoreOp::Store,
                 }],
                 depth: None,
             });

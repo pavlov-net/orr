@@ -869,7 +869,9 @@ fn address_commands_match_buffer_commands() {
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn full_validation_reports_a_missing_barrier() {
-    use orr_gpu::{ClearColor, ColorAttachment, ColorLoad, QueueKind, Rendering, Validation};
+    use orr_gpu::{
+        ClearColor, ColorAttachment, ColorLoad, QueueKind, Rendering, StoreOp, Validation,
+    };
     let d = match Device::new(&DeviceDesc {
         name: "tests full validation",
         validation: Validation::Full,
@@ -899,7 +901,7 @@ fn full_validation_reports_a_missing_barrier() {
             colors: &[ColorAttachment {
                 texture: &t,
                 load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });

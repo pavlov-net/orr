@@ -41,7 +41,7 @@ use orr::orr_gpu::{
     Allocation, Blend, ColorAttachment, ColorLoad, ColorMask, ColorTarget, CompareOp,
     DepthAttachment, DepthLoad, DepthTarget, Device, Format, GpuPtr, Hazards, MemoryKind,
     MeshPipeline, MeshPipelineDesc, QueueKind, RasterState, Rendering, ShaderStage, SpecData,
-    Stages, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
+    Stages, StoreOp, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
 use orr::orr_pack::material::{Material, slot};
 use orr::orr_pack::mesh::MeshInfo;
@@ -1908,12 +1908,12 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                         colors: &[ColorAttachment {
                             texture: pass.overlay,
                             load: ColorLoad::Keep,
-                            store: true,
+                            store: StoreOp::Store,
                         }],
                         depth: Some(DepthAttachment {
                             texture: pass.depth,
                             load: DepthLoad::Keep,
-                            store: true,
+                            store: StoreOp::None,
                         }),
                     });
                     pass.draw_particles(glow, |raster| glow::Root {

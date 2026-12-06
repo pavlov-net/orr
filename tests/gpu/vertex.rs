@@ -1,7 +1,7 @@
 use orr_gpu::{
     ClearColor, ColorAttachment, ColorLoad, ColorTarget, Format, Hazards, MemoryKind,
-    PrimitiveTopology, Rendering, ShaderStage, SpecData, Stages, TextureDesc, TextureMemory,
-    TextureRegion, TextureUsage, VertexPipelineDesc,
+    PrimitiveTopology, Rendering, ShaderStage, SpecData, Stages, StoreOp, TextureDesc,
+    TextureMemory, TextureRegion, TextureUsage, VertexPipelineDesc,
 };
 use tests::gpu::shaders::vertex;
 use tests::gpu::{assert_clean, device, readback, render, run, upload};
@@ -67,7 +67,7 @@ fn draws_lists_and_strips_with_vertex_and_instance_ids() {
         colors: &[ColorAttachment {
             texture: &target,
             load: ColorLoad::Clear(ClearColor::Uint([0; 4])),
-            store: true,
+            store: StoreOp::Store,
         }],
         depth: None,
     });

@@ -12,7 +12,7 @@ use orr_gpu::{
     DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, Device, Filter, GpuAddress, GpuPtr, Hazards, HitTable,
     KernelSet, LatencyMarker, LowLatency, MemoryKind, MeshPipeline, PassResult, QueueKind,
     RayPipeline, Rendering, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages,
-    StorageImageIndex, TextureIndex, TimelinePoint,
+    StorageImageIndex, StoreOp, TextureIndex, TimelinePoint,
 };
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::AssetId;
@@ -3403,7 +3403,7 @@ impl<'a> Frame<'a> {
             colors: &[ColorAttachment {
                 texture: &overlay_texture,
                 load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });

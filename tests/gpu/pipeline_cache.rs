@@ -9,7 +9,7 @@ use orr_gpu::{
     ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompileThreads, ComputePipeline, Cull,
     Device, DeviceDesc, Error, Format, Hazards, HitGroup, HitTable, MemoryKind, MeshPipeline,
     MeshPipelineDesc, QueueKind, RasterState, RayPipeline, RayPipelineDesc, RayPipelineFlags,
-    Rendering, ShaderRecord, ShaderStage, SpecData, Stages, TextureDesc, TextureMemory,
+    Rendering, ShaderRecord, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
     TextureRegion, TextureUsage,
 };
 use tests::gpu::shaders::{cached, cached_rays};
@@ -202,7 +202,7 @@ impl Set {
             colors: &[ColorAttachment {
                 texture: &tex,
                 load: ColorLoad::Clear(ClearColor::Uint([0; 4])),
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });

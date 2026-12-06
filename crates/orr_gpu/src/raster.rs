@@ -190,13 +190,24 @@ pub enum DepthLoad {
     Discard,
 }
 
+/// What happens to an attachment's contents when rendering ends.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum StoreOp {
+    /// Keep what rendering wrote.
+    Store,
+    /// Contents are undefined afterwards.
+    Discard,
+    /// Rendering does not write the attachment; skip the store while keeping its earlier
+    /// contents. If rendering writes it, the contents are undefined afterwards.
+    None,
+}
+
 /// A color attachment of [`Rendering`]: mip 0, layer 0 of a texture with `COLOR` usage.
 #[derive(Clone, Copy)]
 pub struct ColorAttachment<'a> {
     pub texture: &'a Texture,
     pub load: ColorLoad,
-    /// Keep what rendering wrote; otherwise the contents are undefined afterwards.
-    pub store: bool,
+    pub store: StoreOp,
 }
 
 /// The depth attachment of [`Rendering`]: mip 0, layer 0 of a texture with `DEPTH` usage.
@@ -205,7 +216,7 @@ pub struct ColorAttachment<'a> {
 pub struct DepthAttachment<'a> {
     pub texture: &'a Texture,
     pub load: DepthLoad,
-    pub store: bool,
+    pub store: StoreOp,
 }
 
 /// What [`CommandList::begin_rendering`](crate::CommandList::begin_rendering) draws into. With no attachments the extent

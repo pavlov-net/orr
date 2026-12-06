@@ -18,7 +18,7 @@ use gpui::{PlatformAtlas, Scene};
 use orr_gpu::{
     Blend, ColorAttachment, ColorLoad, ColorTarget, CommandList, Device, Error, Format, Hazards,
     MemoryKind, PrimitiveTopology, QueueKind, ROOT_ALIGN, Rendering, SamplerDesc, SamplerIndex,
-    ShaderStage, SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory,
+    ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory,
     TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
     interop::defer_after_submitted,
 };
@@ -154,7 +154,7 @@ impl Painter {
             colors: &[ColorAttachment {
                 texture: layer,
                 load: ColorLoad::Keep,
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });

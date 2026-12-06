@@ -24,7 +24,7 @@ use crate::raster::RasterTargets;
 use crate::{
     BlendFactor, BlendOp, ClearColor, ColorLoad, ColorMask, ColorTarget, Cull, DepthLoad, Error,
     Fill, FrontFace, GpuPtr, Hazards, MeshArgs, MeshPipelineDesc, PrimitiveTopology, RasterState,
-    Rendering, Stage, Stages, VertexPipelineDesc,
+    Rendering, Stage, Stages, StoreOp, VertexPipelineDesc,
 };
 
 /// Object payload bytes a task stage may write: Metal's limit, since the build does not
@@ -555,11 +555,12 @@ fn encode_draw(
     }
 }
 
-fn store_action(store: bool) -> MTLStoreAction {
-    if store {
-        MTLStoreAction::Store
-    } else {
-        MTLStoreAction::DontCare
+fn store_action(store: StoreOp) -> MTLStoreAction {
+    // Metal has no store action that skips the store while preserving earlier contents;
+    // DontCare leaves the texture undefined.
+    match store {
+        StoreOp::Store | StoreOp::None => MTLStoreAction::Store,
+        StoreOp::Discard => MTLStoreAction::DontCare,
     }
 }
 

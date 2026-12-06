@@ -15,7 +15,7 @@ use super::texture::{Texture, indirect_copy_format, vk_extent, vk_offset};
 use crate::{
     Caps, ClearColor, ColorLoad, DecompressRegion, DepthLoad, DispatchArgs, Error, GpuAddress,
     GpuPtr, Hazards, HitTable, MAX_INLINE_ROOT_BYTES, MemoryCopy, MemoryKind, MeshArgs, Rendering,
-    Stages, TextureCopy, TextureLayers, TextureRegion, TextureUsage,
+    Stages, StoreOp, TextureCopy, TextureLayers, TextureRegion, TextureUsage,
 };
 
 /// What device address commands are told about every `gpu_malloc` and sparse range: their
@@ -1180,11 +1180,11 @@ impl Drop for CommandList<'_> {
     }
 }
 
-fn store_op(store: bool) -> vk::AttachmentStoreOp {
-    if store {
-        vk::AttachmentStoreOp::STORE
-    } else {
-        vk::AttachmentStoreOp::DONT_CARE
+fn store_op(store: StoreOp) -> vk::AttachmentStoreOp {
+    match store {
+        StoreOp::Store => vk::AttachmentStoreOp::STORE,
+        StoreOp::Discard => vk::AttachmentStoreOp::DONT_CARE,
+        StoreOp::None => vk::AttachmentStoreOp::NONE,
     }
 }
 

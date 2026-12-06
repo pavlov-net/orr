@@ -8,7 +8,7 @@ use orr_gpu::{
     Allocation, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, ClearColor,
     ColorAttachment, ColorLoad, ColorTarget, ComputePipeline, Filter, Format, Hazards, MemoryKind,
     MeshPipelineDesc, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat, Rendering,
-    RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages, TextureDesc, TextureMemory,
+    RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
     TextureRegion, TextureUsage, Tlas,
 };
 use orr_math::Vec2;
@@ -709,7 +709,7 @@ fn task_mesh_pixel_two_targets() {
     let attachments = targets.each_ref().map(|texture| ColorAttachment {
         texture,
         load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
-        store: true,
+        store: StoreOp::Store,
     });
     list.begin_rendering(&Rendering {
         extent: [W, H],

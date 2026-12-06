@@ -25,8 +25,8 @@ use orr_cook::{
 use orr_gpu::{
     Blend, ClearColor, ColorAttachment, ColorLoad, ColorMask, ColorTarget, ComputePipeline, Device,
     DeviceDesc, Format, GpuPtr, Hazards, MemoryKind, MeshPipelineDesc, QueueKind, QueueRequest,
-    RasterState, Rendering, SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture,
-    TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage,
+    RasterState, Rendering, SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, StoreOp,
+    Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3, Vec4};
 use orr_pack::AssetId;
@@ -1040,7 +1040,7 @@ fn particles_are_drawn_only_at_the_transparency_point_and_traced_only_under_thei
             colors: &[ColorAttachment {
                 texture: pass.overlay,
                 load: ColorLoad::Keep,
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: None,
         });
@@ -1119,7 +1119,7 @@ fn clear(t: &Texture) {
         colors: &[ColorAttachment {
             texture: t,
             load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
-            store: true,
+            store: StoreOp::Store,
         }],
         depth: None,
     });

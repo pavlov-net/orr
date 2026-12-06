@@ -11,7 +11,7 @@ use orr::orr_gpu::{
     ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompareOp, Cull, DepthAttachment,
     DepthLoad, DepthTarget, Filter, Format, FrontFace, Hazards, MemoryKind, MeshPipelineDesc,
     QueueKind, RasterState, Rendering, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
-    TextureDesc, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    StoreOp, TextureDesc, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
 };
 use orr_examples::shaders::basics;
 use orr_examples::{Capture, Options, assert_clean, device};
@@ -198,12 +198,12 @@ pub(crate) fn run(options: &Options) -> Capture {
             colors: &[ColorAttachment {
                 texture: &color,
                 load: ColorLoad::Clear(ClearColor::Float([0.02, 0.025, 0.035, 1.0])),
-                store: true,
+                store: StoreOp::Store,
             }],
             depth: Some(DepthAttachment {
                 texture: &depth,
                 load: DepthLoad::Clear(0.0),
-                store: false,
+                store: StoreOp::Discard,
             }),
         });
         list.draw_mesh_tasks(&cube_pipeline, root, [1, 1, 1]);
