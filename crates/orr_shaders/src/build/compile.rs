@@ -321,7 +321,7 @@ impl Build {
         let Run {
             modules,
             mut compiled,
-        } = self.run(&recipe, jobs, &out_dir.join("orr_shaders.resolved.json"))?;
+        } = self.run(&recipe, jobs, &out_dir.join(RESOLVED[0]))?;
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
@@ -343,7 +343,7 @@ impl Build {
             }
             let linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
             linked_recipe = self.recipe(&linked_mounts)?;
-            let run = self.run(&linked_recipe, jobs, &out_dir.join("linked.resolved.json"))?;
+            let run = self.run(&linked_recipe, jobs, &out_dir.join(RESOLVED[1]))?;
             linked_modules = run.modules;
             compiled.extend(run.compiled.into_iter().map(|n| format!("linked/{n}")));
         }
@@ -694,6 +694,25 @@ impl Build {
                 .collect(),
         })
     }
+}
+
+/// The files beside the manifest that hold what every path the build's sessions asked about
+/// resolved to: for its own modules, then for the linked ones.
+const RESOLVED: [&str; 2] = ["orr_shaders.resolved.json", "linked.resolved.json"];
+
+/// What every path the sessions of the build that wrote the manifest at `manifest` asked about
+/// resolved to, for its `linked` modules or its own.
+#[cfg(feature = "hot-reload")]
+pub(super) fn build_resolutions(manifest: &Path, linked: bool) -> Result<Vec<Resolved>, Error> {
+    let path = manifest.with_file_name(RESOLVED[usize::from(linked)]);
+    let bytes = fs::read(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| Error::Io {
+        path,
+        source: std::io::Error::other(e),
+    })
 }
 
 /// The environment variable that holds what the dependency with `links = "<links>"` published.

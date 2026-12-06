@@ -1,5 +1,6 @@
-//! Hot reload: compiles watched modules again from source when their inputs change, as a
-//! program compiles a module the store lacks, into the kernel store.
+//! Hot reload: compiles watched modules again from source when their inputs change, or when a
+//! path their compiles asked about resolves to another file, as a program compiles a module the
+//! store lacks, into the kernel store.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -9,7 +10,8 @@ use std::time::SystemTime;
 use std::{fs, ptr};
 
 use super::code;
-use super::compile::Manifest;
+use super::compile::{self, Manifest};
+use super::roots::{Mounts, Target};
 use crate::{Code, KernelError, ShaderModule, Variant};
 
 /// Watches the inputs of modules and compiles a module's code of one variant again when one of
@@ -19,6 +21,32 @@ use crate::{Code, KernelError, ShaderModule, Variant};
 pub struct Watcher {
     variant: Variant,
     modules: Vec<Watched>,
+    lookups: Vec<Lookups>,
+}
+
+/// What the paths the compiles of one build's own or linked modules asked about resolve to.
+/// Their sessions are shared, so a module's compile can ask about paths only another module's
+/// reads: a change recompiles every module of the build.
+struct Lookups {
+    manifest: &'static str,
+    linked: bool,
+    mounts: Arc<Mounts>,
+    resolved: HashMap<(Target, String), Option<PathBuf>>,
+}
+
+impl Lookups {
+    /// Resolves every path again. Whether one resolves to another file than it did.
+    fn changed(&mut self) -> bool {
+        let mut changed = false;
+        for ((target, path), real) in &mut self.resolved {
+            let now = self.mounts.real_path(path, *target);
+            if now != *real {
+                *real = now;
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 struct Watched {
@@ -26,6 +54,8 @@ struct Watched {
     manifest: Arc<Manifest>,
     /// The module's entry in `manifest.modules`.
     index: usize,
+    /// Its build's [`Lookups`] in the watcher's.
+    lookups: usize,
     inputs: Vec<PathBuf>,
     /// The write time of each input when it was last compiled or first watched.
     stamps: Vec<Option<SystemTime>>,
@@ -79,6 +109,7 @@ impl Watcher {
         Self {
             variant,
             modules: Vec::new(),
+            lookups: Vec::new(),
         }
     }
 
@@ -90,30 +121,58 @@ impl Watcher {
         }
         let (manifest, index) = Manifest::of(module, self.variant)?;
         let built = module.code(self.variant)?;
-        let inputs = manifest.modules[index].inputs.clone();
+        let entry = &manifest.modules[index];
+        let lookups = match self
+            .lookups
+            .iter()
+            .position(|l| l.manifest == module.manifest && l.linked == entry.linked)
+        {
+            Some(at) => at,
+            None => {
+                let resolved = compile::build_resolutions(module.manifest.as_ref(), entry.linked)
+                    .map_err(|e| KernelError::Io {
+                    path: module.manifest.into(),
+                    message: e.to_string(),
+                })?;
+                self.lookups.push(Lookups {
+                    manifest: module.manifest,
+                    linked: entry.linked,
+                    mounts: Arc::clone(&manifest.recipe(entry).mounts),
+                    resolved: resolved
+                        .into_iter()
+                        .map(|(target, path, real)| ((target, path), real))
+                        .collect(),
+                });
+                self.lookups.len() - 1
+            }
+        };
+        let inputs = entry.inputs.clone();
         self.modules.push(Watched {
             module,
             stamps: inputs.iter().map(|p| stamp(p)).collect(),
             inputs,
             manifest,
             index,
+            lookups,
             built,
             reloaded: None,
         });
         Ok(())
     }
 
-    /// Blocking. Reads the write time of every watched input, compiles the modules whose
-    /// inputs changed and returns one result per module that compiled to new code or was
+    /// Blocking. Reads the write time of every watched input and resolves every path the
+    /// compiles asked about, compiles the modules whose inputs changed or whose paths resolve
+    /// to other files and returns one result per module that compiled to new code or was
     /// rejected. Runs as a loading job, never on the render thread.
     pub fn scan(&mut self) -> Vec<Reload> {
+        let moved: Vec<bool> = self.lookups.iter_mut().map(Lookups::changed).collect();
         let mut seen: HashMap<PathBuf, Option<SystemTime>> = HashMap::new();
         let mut now = |p: &Path| *seen.entry(p.to_path_buf()).or_insert_with(|| stamp(p));
         let mut out = Vec::new();
         for i in 0..self.modules.len() {
             let w = &mut self.modules[i];
             let stamps: Vec<_> = w.inputs.iter().map(|p| now(p)).collect();
-            if stamps == w.stamps {
+            if stamps == w.stamps && !moved[w.lookups] {
                 continue;
             }
             w.stamps = stamps;
@@ -138,6 +197,12 @@ impl Watcher {
         let w = &mut self.modules[i];
         let manifest = Arc::clone(&w.manifest);
         let fresh = code::compile_code(&manifest, &manifest.modules[w.index], variant)?;
+        self.lookups[w.lookups].resolved.extend(
+            fresh
+                .resolved
+                .into_iter()
+                .map(|(target, path, real)| ((target, path), real)),
+        );
         w.stamps = fresh.inputs.iter().map(|p| now(p)).collect();
         w.inputs = fresh.inputs;
         if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {

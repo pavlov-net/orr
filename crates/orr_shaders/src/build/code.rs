@@ -512,6 +512,9 @@ pub(super) struct Fresh {
     pub(super) inputs: Vec<PathBuf>,
     /// The variant key of what it compiled: the files as the sessions read them.
     pub(super) key: Key,
+    /// What every path the sessions asked about resolved to.
+    #[cfg(feature = "hot-reload")]
+    pub(super) resolved: Vec<super::vfs::Resolved>,
 }
 
 impl Compiler {
@@ -652,7 +655,13 @@ fn compile_in(
         omm: compiled.emitted.omm,
         id: crate::store::id(&key),
     };
-    Ok(Fresh { code, inputs, key })
+    Ok(Fresh {
+        code,
+        inputs,
+        key,
+        #[cfg(feature = "hot-reload")]
+        resolved: reads.resolved().collect(),
+    })
 }
 
 /// A new directory for one compile's MSL and Metal libraries.

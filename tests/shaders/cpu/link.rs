@@ -183,6 +183,23 @@ mod hot_reload {
         }
     }
 
+    /// A new file in the consumer module copy, removed when dropped.
+    struct NewFile(PathBuf);
+
+    impl NewFile {
+        fn new(file: &str, text: &str) -> Self {
+            let path = Path::new(HOT_CONSUMER).join(file);
+            fs::write(&path, text).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for NewFile {
+        fn drop(&mut self) {
+            fs::remove_file(&self.0).unwrap();
+        }
+    }
+
     fn reloaded(w: &mut Watcher) -> Vec<&'static str> {
         let mut names: Vec<_> = w
             .scan()
@@ -206,8 +223,18 @@ mod hot_reload {
         {
             let _ground = Edit::new(
                 "ground.slang",
-                "depth_offset = 0.125;",
+                "depth_offset = GROUND_DEPTH_OFFSET;",
                 "depth_offset = 0.25;",
+            );
+            assert_eq!(reloaded(&mut w), ["resolve"]);
+            assert!(reloaded(&mut w).is_empty());
+        }
+        assert_eq!(reloaded(&mut w), ["resolve"]);
+        {
+            // The import of `ground_offset` finds the SPIR-V form, which no compile read.
+            let _form = NewFile::new(
+                "ground_offset.spirv.slang",
+                "public static const float GROUND_DEPTH_OFFSET = 0.375;\n",
             );
             assert_eq!(reloaded(&mut w), ["resolve"]);
             assert!(reloaded(&mut w).is_empty());
