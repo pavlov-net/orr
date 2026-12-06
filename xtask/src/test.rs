@@ -1,4 +1,5 @@
-//! Builds the tests once, then runs the test executables directly, a few at a time.
+//! Builds the tests once, then runs the targets that need no GPU under cargo-nextest, a process
+//! per test, and the rest directly, a few at a time.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -18,7 +19,8 @@ use crate::compiles::{self, Records};
 use crate::load;
 
 const HELP: &str = "\
-Builds the tests once, then runs the test executables directly, a few at a time.
+Builds the tests once, then runs the targets that need no GPU under cargo-nextest, a process
+per test with .config/nextest.toml's settings, and then the rest directly, a few at a time.
 
 usage: cargo run -p xtask -- test [OPTIONS] [FILTER...] [-- TEST_ARGS...]
 
@@ -28,22 +30,30 @@ usage: cargo run -p xtask -- test [OPTIONS] [FILTER...] [-- TEST_ARGS...]
   --skip FILTER  leave out the targets FILTER would run; repeatable
   --fast         leave out the slow targets
   --no-gpu       leave out the targets that need a GPU or a display
-  --jobs N       targets to run at once (default 3)
+  --complete     run the render area's complete playlist with its budget, not the quick one
+  --jobs N       targets to run directly at once (default 3)
   --list         print the selected targets and stop
-  TEST_ARGS      passed to every test executable
+  TEST_ARGS      passed to every test executable and to nextest, which takes only libtest's
+                 test filters, --ignored, --include-ignored and --nocapture
 
-ORR_TEST_WRAPPER is a command, split on spaces, that every test executable runs under.
-It is the place for a time limit: the runner sets none. Doc tests run without it.
+nextest reads its settings from .config/nextest.toml and its NEXTEST_ variables:
+NEXTEST_PROFILE=ci also writes target/nextest/ci/junit.xml, and NEXTEST_TEST_THREADS sets how
+many tests run at once.
+
+ORR_TEST_WRAPPER is a command, split on spaces, that every test executable runs under,
+under nextest as the host's target runner. It is the place for a time limit: the runner
+sets none. Doc tests run without it.
 
 ORR_TEST_PIPELINE_STORE is the directory where test devices keep compiled pipelines, shared
 by targets, worktrees and commits. It defaults to target/test-pipelines in the main checkout.
 
-Each target's output goes to target/test-logs/<target>.log, and a line for each pipeline its
-test devices create, compiled or from a cache, in orr_gpu::CompileRecord's format, to
-target/test-logs/<target>.compiles, which ORR_TEST_COMPILE_RECORDS names to them. The summary
-lists the costliest of the run's compiles and how busy the machine was. Exits 0 when every
-selected target passes, 1 when one fails, and 2 when the tests can't be built or run; compile
-times never fail a run.
+nextest prints its tests' results as they finish. Each target run directly writes its output
+to target/test-logs/<target>.log, and a line for each pipeline its test devices create,
+compiled or from a cache, in orr_gpu::CompileRecord's format, to
+target/test-logs/<target>.compiles, which ORR_TEST_COMPILE_RECORDS names to them. The
+summary lists the costliest of the run's compiles and how busy the machine was. Exits 0 when
+every selected target passes, 1 when one fails, and 2 when the tests can't be built or run;
+compile times never fail a run.
 ";
 
 /// More GPU runs at once have coincided with device resets, and gain little: the driver's
@@ -99,6 +109,18 @@ fn needs_gpu(name: &str) -> bool {
         })
 }
 
+/// Whether nextest runs the target: it needs no GPU, and the workspace pass builds it. Run a
+/// process per test, a GPU target would create a device and merge the pipeline store for every
+/// test, so those run directly, a process per target.
+fn under_nextest(name: &str) -> bool {
+    !needs_gpu(name) && workspace_pass_builds(name)
+}
+
+/// Whether the workspace pass builds the target, not a pass of its own.
+fn workspace_pass_builds(name: &str) -> bool {
+    PASSES.iter().all(|p| p.only != Some(name))
+}
+
 /// The package whose test targets are grouped into areas, one directory each.
 const AREA_PACKAGE: &str = "tests";
 
@@ -142,6 +164,8 @@ struct Options {
     /// The area of each [`AREA_PACKAGE`] target, by target name.
     areas: BTreeMap<String, String>,
     fast: bool,
+    /// The render area's complete playlist.
+    complete: bool,
     no_gpu: bool,
     jobs: usize,
     list: bool,
@@ -155,6 +179,7 @@ impl Options {
             skips: Vec::new(),
             areas: BTreeMap::new(),
             fast: false,
+            complete: false,
             no_gpu: false,
             jobs: DEFAULT_JOBS,
             list: false,
@@ -165,6 +190,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => return Ok(None),
                 "--fast" => options.fast = true,
+                "--complete" => options.complete = true,
                 "--no-gpu" => options.no_gpu = true,
                 "--list" => options.list = true,
                 "--skip" => options
@@ -227,6 +253,21 @@ struct Target {
     dir: PathBuf,
     required_features: Vec<String>,
     exe: Option<PathBuf>,
+}
+
+impl Target {
+    /// nextest's name for the target's test binary; build scripts have none.
+    fn binary_id(&self) -> Option<String> {
+        let (package, name) = (&self.package, &self.cargo_name);
+        Some(match self.kind {
+            Kind::Lib => package.clone(),
+            Kind::Test => format!("{package}::{name}"),
+            Kind::Bin => format!("{package}::bin/{name}"),
+            Kind::Example => format!("{package}::example/{name}"),
+            Kind::Bench => format!("{package}::bench/{name}"),
+            Kind::BuildScript => return None,
+        })
+    }
 }
 
 struct Workspace {
@@ -427,7 +468,7 @@ fn build(
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let shared: Vec<&Target> = ws
         .selected(options)
-        .filter(|t| PASSES.iter().all(|p| p.only != Some(t.name.as_str())))
+        .filter(|t| workspace_pass_builds(&t.name))
         .collect();
     // With every target selected cargo chooses, so the build also covers what `cargo test`
     // builds without running, such as examples. A named target whose required features the
@@ -509,10 +550,94 @@ fn build(
     Ok(features)
 }
 
+/// Fails unless cargo-nextest is installed and as new as `.config/nextest.toml` requires,
+/// before the build rather than after it.
+fn check_nextest(ws: &Workspace) -> Result<(), String> {
+    let status = cargo()
+        .args(["nextest", "show-config", "version"])
+        .current_dir(&ws.root)
+        .stdout(Stdio::null())
+        .status()
+        .map_err(|e| format!("cargo nextest: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("cargo-nextest is missing or too old: cargo install --locked cargo-nextest".to_owned())
+    }
+}
+
+/// Cargo's runner variable for the host, which nextest runs the tests it builds under.
+fn host_runner_var(ws: &Workspace) -> Result<String, String> {
+    let output = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--print", "host-tuple"])
+        .current_dir(&ws.root)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("rustc: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("rustc --print host-tuple: {}", output.status));
+    }
+    let host = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .to_uppercase()
+        .replace(['-', '.'], "_");
+    Ok(format!("CARGO_TARGET_{host}_RUNNER"))
+}
+
+/// nextest's exit code when its tests ran and some failed.
+const NEXTEST_FAILED: i32 = 100;
+
+/// Runs `targets` under nextest, after the build: with the workspace pass's arguments, cargo
+/// finds them built. Whether every test passed, or why they didn't all run.
+fn run_nextest(
+    ws: &Workspace,
+    targets: &[&Target],
+    test_args: &[String],
+    wrapper: &str,
+) -> Result<bool, String> {
+    // The binaries' filter keeps out the targets cargo's `--lib` selects beyond these.
+    let filterset = targets
+        .iter()
+        .filter_map(|t| t.binary_id())
+        .map(|id| format!("binary_id(={id})"))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let mut command = cargo();
+    command
+        .args([
+            "nextest",
+            "run",
+            "--locked",
+            "--cargo-quiet",
+            "--no-tests=pass",
+        ])
+        .args(WORKSPACE)
+        .args(selection(targets))
+        .args(["-E", &filterset])
+        .arg("--")
+        .args(test_args)
+        .current_dir(&ws.root)
+        .stdin(Stdio::null());
+    if !wrapper.is_empty() {
+        command.env(host_runner_var(ws)?, wrapper);
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("cargo nextest: {e}"))?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(NEXTEST_FAILED) => Ok(false),
+        _ => Err(format!("its tests didn't all run: {status}")),
+    }
+}
+
 struct Job {
     name: String,
     command: Command,
 }
+
+/// Asks the render area for its complete playlist: `tests::render::run::COMPLETE_VAR`.
+const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
 
 /// Names the directory of the pipeline store to test devices.
 const STORE_VAR: &str = "ORR_TEST_PIPELINE_STORE";
@@ -782,13 +907,16 @@ fn skipped(
 
 fn report(
     outcomes: &mut [Outcome],
+    nextest: Option<&Result<bool, String>>,
     skipped: &[String],
     build: Duration,
     wall: Duration,
     load: Option<&load::Load>,
 ) {
     outcomes.sort_by_key(|outcome| Reverse(outcome.time));
-    println!("\nslowest:");
+    if !outcomes.is_empty() {
+        println!("\nslowest run directly:");
+    }
     for outcome in outcomes.iter().take(10) {
         println!("  {:>7.1} s  {}", outcome.time.as_secs_f64(), outcome.name);
     }
@@ -799,37 +927,52 @@ fn report(
         }
     }
     let failed: Vec<&Outcome> = outcomes.iter().filter(|o| !o.ok()).collect();
-    if !failed.is_empty() {
+    let nextest_failed = match nextest {
+        Some(Ok(false)) => Some("tests failed, listed above".to_owned()),
+        Some(Err(e)) => Some(e.clone()),
+        Some(Ok(true)) | None => None,
+    };
+    if !failed.is_empty() || nextest_failed.is_some() {
         println!("\nfailed:");
-        for outcome in &failed {
-            println!(
-                "  {}: {}, log {}",
-                outcome.name,
-                outcome.describe_status(),
-                outcome.log.display()
-            );
-            for test in &outcome.summary.failed_tests {
-                println!("    {test}");
-            }
+    }
+    if let Some(why) = nextest_failed {
+        println!("  under nextest: {why}");
+    }
+    for outcome in &failed {
+        println!(
+            "  {}: {}, log {}",
+            outcome.name,
+            outcome.describe_status(),
+            outcome.log.display()
+        );
+        for test in &outcome.summary.failed_tests {
+            println!("    {test}");
         }
     }
     let count = |f: fn(&LogSummary) -> u64| outcomes.iter().map(|o| f(&o.summary)).sum::<u64>();
     let total: Duration = outcomes.iter().map(|o| o.time).sum();
-    println!(
-        "\n{} targets: {} ok, {} failed. Tests: {} passed, {} failed, {} ignored.",
-        outcomes.len(),
-        outcomes.len() - failed.len(),
-        failed.len(),
-        count(|s| s.passed),
-        count(|s| s.failed),
-        count(|s| s.ignored),
-    );
-    println!(
-        "Build {:.0} s, run {:.0} s, {:.0} s summed over targets.",
-        build.as_secs_f64(),
-        wall.as_secs_f64(),
-        total.as_secs_f64(),
-    );
+    println!();
+    if !outcomes.is_empty() {
+        println!(
+            "{} targets run directly: {} ok, {} failed. Tests: {} passed, {} failed, {} ignored.",
+            outcomes.len(),
+            outcomes.len() - failed.len(),
+            failed.len(),
+            count(|s| s.passed),
+            count(|s| s.failed),
+            count(|s| s.ignored),
+        );
+    }
+    if outcomes.is_empty() {
+        println!("Build {:.0} s.", build.as_secs_f64());
+    } else {
+        println!(
+            "Build {:.0} s, run directly {:.0} s, {:.0} s summed over those targets.",
+            build.as_secs_f64(),
+            wall.as_secs_f64(),
+            total.as_secs_f64(),
+        );
+    }
     let mut unread = 0;
     let mut loaded = 0;
     let mut compiled = Vec::new();
@@ -871,16 +1014,28 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
         return Err("no target matches".to_owned());
     }
 
+    if ws.selected(&options).any(|t| under_nextest(&t.name)) {
+        check_nextest(&ws)?;
+    }
+
     let start = Instant::now();
     let features = build(&mut ws, &options)?;
     let build_time = start.elapsed();
 
     let wrapper = env::var("ORR_TEST_WRAPPER").unwrap_or_default();
+    let (nextest_targets, direct): (Vec<&Target>, Vec<&Target>) = ws
+        .selected(&options)
+        .filter(|t| t.exe.is_some())
+        .partition(|t| under_nextest(&t.name));
+    let nextest = (!nextest_targets.is_empty())
+        .then(|| run_nextest(&ws, &nextest_targets, &options.test_args, &wrapper));
+
     let wrapper: Vec<String> = wrapper.split_whitespace().map(str::to_owned).collect();
+
     let store = pipeline_store(&ws)?;
     orr_gpu::trim_pipeline_store(&store, STORE_BYTES).map_err(|e| e.to_string())?;
-    let mut jobs: Vec<Job> = ws
-        .selected(&options)
+    let mut jobs: Vec<Job> = direct
+        .iter()
         .filter_map(|t| {
             let exe = t.exe.as_ref()?;
             Some(test_job(t, exe, &store, &wrapper, &options.test_args))
@@ -888,6 +1043,11 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
         .collect();
     if doc {
         jobs.push(doc_job(&ws, &options.test_args));
+    }
+    if options.complete {
+        for job in &mut jobs {
+            job.command.env(COMPLETE_VAR, "1");
+        }
     }
     schedule(&mut jobs);
 
@@ -899,14 +1059,23 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     let load = load.load();
 
     let not_run = skipped(&ws, &options, &features);
-    report(&mut outcomes, &not_run, build_time, wall, load.as_ref());
+    report(
+        &mut outcomes,
+        nextest.as_ref(),
+        &not_run,
+        build_time,
+        wall,
+        load.as_ref(),
+    );
     let unbuilt = ws
         .selected(&options)
         .any(|t| t.exe.is_none() && t.required_features.is_empty());
     let not_started = outcomes.iter().any(|o| o.status.is_err());
-    Ok(if unbuilt || not_started || outcomes.is_empty() {
+    let nextest_unrun = nextest.as_ref().is_some_and(Result::is_err);
+    let nothing_ran = outcomes.is_empty() && nextest.is_none();
+    Ok(if unbuilt || not_started || nextest_unrun || nothing_ran {
         ExitCode::from(2)
-    } else if outcomes.iter().all(Outcome::ok) {
+    } else if outcomes.iter().all(Outcome::ok) && nextest.as_ref().is_none_or(|r| r == &Ok(true)) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

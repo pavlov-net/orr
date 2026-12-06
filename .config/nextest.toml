@@ -1,0 +1,19 @@
+# cargo-nextest runs the test targets that need no GPU, a process per test, for
+# `cargo run -p xtask -- test`. xtask runs the rest itself.
+
+nextest-version = { required = "0.9.152" }
+
+[profile.default]
+fail-fast = false
+# Agents read this output: show the tests that fail or run slow, not every one that passes.
+status-level = "slow"
+failure-output = "immediate-final"
+
+# These spread one test's work over every core themselves: openpbr_ref's harness, which
+# lighting_math's tests run through, and the atmosphere's spectral reference.
+[[profile.default.overrides]]
+filter = "package(=openpbr_ref) | package(=lighting_math) | binary_id(=orr_atmosphere::reference)"
+threads-required = "num-cpus"
+
+[profile.ci.junit]
+path = "junit.xml"

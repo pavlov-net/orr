@@ -32,7 +32,9 @@ fn varying(x: u32, y: u32) -> [u8; 4] {
 fn fixture() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("spec_materialx_{n}"));
+    // Each test may run in its own process, whose count starts again at 0.
+    let pid = std::process::id();
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("spec_materialx_{pid}_{n}"));
     let _ = std::fs::remove_dir_all(&d);
     let files: [(&str, Vec<u8>); 18] = [
         ("v.png", png(varying)),

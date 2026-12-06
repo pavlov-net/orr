@@ -82,22 +82,30 @@ jobs:
         with:
           # renovate: datasource=crate depName=prek
           tool: prek@0.6.0
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          # renovate: datasource=crate depName=cargo-nextest
+          tool: cargo-nextest@0.9.152
       - name: clippy
         run: prek run cargo-clippy --all-files
       # groups_match_spectral_color takes minutes on 32 threads, and CI runners have far fewer.
       # Temporarily off on macOS: the tests there take too long.
       - name: Run the tests that need no GPU
         if: matrix.os != 'macos'
+        env:
+          NEXTEST_PROFILE: ci
         run: cargo run --locked -p xtask -- test --no-gpu -- --skip groups_match_spectral_color
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: test-logs-${{ matrix.os }}
-          path: target/test-logs
+          path: |
+            target/test-logs
+            target/nextest/ci/junit.xml
       - name: Drop what the next run doesn't need
         if: github.ref == 'refs/heads/main' && env.TARGET_HIT != 'true'
         shell: bash
-        run: rm -rf target/test-logs target/tmp
+        run: rm -rf target/test-logs target/tmp target/nextest
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && env.TARGET_HIT != 'true'
         with:

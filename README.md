@@ -129,10 +129,11 @@ start with those examples and the `orr` crate.
 
 ## Contributing
 
-Install the pre-commit hook, which runs fmt, clippy and typos:
+Install the pre-commit hook, which runs fmt, clippy and typos, and cargo-nextest, which runs
+the tests that need no GPU:
 
 ```sh
-cargo install --locked prek typos-cli
+cargo install --locked prek typos-cli cargo-nextest
 prek install
 ```
 

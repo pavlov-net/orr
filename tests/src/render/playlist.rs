@@ -29,10 +29,9 @@
 //! sha256 = "<the sha256 of quick.toml>"
 //! ```
 //!
-//! A released playlist and its files download on demand into `.tools/render/blobs/`, each
-//! checked against its sha256, and its tree is made of links to them under
-//! `.tools/render/<playlist sha256>/`, at their paths, so a stage's relative references resolve
-//! as they do in the release.
+//! A released playlist downloads on demand to `.tools/render/<playlist sha256>.toml`, and the
+//! files a run takes to `.tools/render/<playlist sha256>/`, at their paths, so a stage's
+//! relative references resolve as they do in the release. Each is checked against its sha256.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -176,8 +175,9 @@ impl Pin {
             ));
         }
         let asset = format!("{}.toml", self.name);
-        let playlist = Playlist::read(&blob(&self.tag, &asset, &self.sha256)?)
-            .map_err(|e| format!("playlist {}: {e}", self.name))?;
+        let file = tools().join(format!("{}.toml", self.sha256));
+        download(&self.tag, &asset, &self.sha256, &file)?;
+        let playlist = Playlist::read(&file).map_err(|e| format!("playlist {}: {e}", self.name))?;
         let listed = playlist.sha256.keys().map(String::as_str);
         let named = playlist
             .scenes
@@ -192,7 +192,7 @@ impl Pin {
             }
             match playlist.sha256.get(path) {
                 None => return Err(format!("playlist {} has no sha256 for {path}", self.name)),
-                // It names a file under .tools/render/blobs/ and a release asset.
+                // It names a release asset.
                 Some(sha256) if !is_sha256(sha256) => {
                     return Err(format!(
                         "playlist {} has sha256 {sha256:?} for {path}",
@@ -214,32 +214,17 @@ impl Pin {
     ) -> Result<PathBuf, String> {
         let root = tools().join(&self.sha256);
         for (path, sha256) in playlist.sha256.iter().filter(|(p, _)| wanted(p)) {
-            let to = root.join(path);
-            if to.exists() {
-                continue;
-            }
-            let from = blob(&self.tag, sha256, sha256)?;
-            if let Some(dir) = to.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            // render_cpu and render_gpu run at once and may both link a file.
-            match std::fs::hard_link(&from, &to) {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-                    return Err(format!("{}: {e}", to.display()));
-                }
-                _ => {}
-            }
+            download(&self.tag, sha256, sha256, &root.join(path))?;
         }
         Ok(root)
     }
 }
 
-/// The file of release `tag`'s asset `asset`, whose sha256 is `sha256`, downloaded and checked
-/// if it isn't yet.
-fn blob(tag: &str, asset: &str, sha256: &str) -> Result<PathBuf, String> {
-    let path = tools().join("blobs").join(sha256);
-    if path.exists() {
-        return Ok(path);
+/// Downloads release `tag`'s asset `asset`, whose sha256 is `sha256`, to `to`, unless it is
+/// there.
+fn download(tag: &str, asset: &str, sha256: &str, to: &Path) -> Result<(), String> {
+    if to.exists() {
+        return Ok(());
     }
     let url = format!("{RELEASES}/{tag}/{asset}");
     // One agent, so that downloads reuse their connections.
@@ -260,19 +245,21 @@ fn blob(tag: &str, asset: &str, sha256: &str) -> Result<PathBuf, String> {
     if got != sha256 {
         return Err(format!("{url} has sha256 {got}"));
     }
-    let dir = path.parent().expect("blobs directory");
+    let dir = to.parent().expect("a file in a directory");
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // Another process may fetch the same blob: each writes its own file and renames it.
-    let partial = dir.join(format!("{sha256}.{}", std::process::id()));
+    // Test processes run at once and may download the same file: each writes its own and
+    // renames it into place, so none reads a file half written.
+    let name = to.file_name().expect("a file name").to_string_lossy();
+    let partial = dir.join(format!("{name}.{}.partial", std::process::id()));
     std::fs::write(&partial, &bytes).map_err(|e| format!("{}: {e}", partial.display()))?;
-    if let Err(e) = std::fs::rename(&partial, &path) {
-        // On Windows a rename fails onto a file another process holds open: the blob it wrote.
+    if let Err(e) = std::fs::rename(&partial, to) {
+        // On Windows a rename fails onto a file another process holds open: the one it wrote.
         let _ = std::fs::remove_file(&partial);
-        if !path.exists() {
-            return Err(format!("{}: {e}", path.display()));
+        if !to.exists() {
+            return Err(format!("{}: {e}", to.display()));
         }
     }
-    Ok(path)
+    Ok(())
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

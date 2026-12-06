@@ -1,70 +1,15 @@
-//! The arguments the render area's mains take, as xtask passes them to every test target, and
-//! the libtest-style lines its summary counts.
+//! The render area's choice of playlist and the libtest-style lines its mains print.
 
 use std::process::ExitCode;
 use std::time::Instant;
 
-/// libtest options that take a value as the next argument.
-const VALUED: &[&str] = &[
-    "--test-threads",
-    "--format",
-    "--color",
-    "--logfile",
-    "--shuffle-seed",
-    "-Z",
-];
+/// The environment variable that, set to `1`, runs the complete playlist with its budget
+/// instead of the quick ones. xtask's `--complete` sets it.
+pub const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
 
-#[derive(Debug, Default)]
-pub struct Args {
-    pub filters: Vec<String>,
-    pub skips: Vec<String>,
-    pub exact: bool,
-    pub list: bool,
-    /// The complete playlist and budget, instead of the quick ones.
-    pub complete: bool,
-}
-
-impl Args {
-    pub fn from_env() -> Self {
-        let mut a = Self::default();
-        let mut args = std::env::args().skip(1);
-        while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--exact" => a.exact = true,
-                "--list" => a.list = true,
-                "--complete" => a.complete = true,
-                "--skip" => a.skips.extend(args.next()),
-                s if s.starts_with("--skip=") => a.skips.push(s["--skip=".len()..].to_owned()),
-                s if VALUED.contains(&s) => {
-                    args.next();
-                }
-                s if s.starts_with('-') => {}
-                _ => a.filters.push(arg),
-            }
-        }
-        a
-    }
-
-    /// Whether the run takes the test `name`, by libtest's rules or by `picked`, which a
-    /// scene's tags also satisfy.
-    pub fn takes(&self, name: &str, picked: impl Fn(&str, bool) -> bool) -> bool {
-        (self.filters.is_empty() || self.filters.iter().any(|f| picked(f, self.exact)))
-            && !self.skips.iter().any(|s| {
-                if self.exact {
-                    name == s
-                } else {
-                    name.contains(s.as_str())
-                }
-            })
-    }
-
-    /// [`Self::takes`] for a test with no tags.
-    pub fn takes_name(&self, name: &str) -> bool {
-        self.takes(
-            name,
-            |f, exact| if exact { name == f } else { name.contains(f) },
-        )
-    }
+/// Whether [`COMPLETE_VAR`] asks for the complete playlist.
+pub fn complete() -> bool {
+    std::env::var_os(COMPLETE_VAR).is_some_and(|v| v == "1")
 }
 
 /// A test's outcome.
