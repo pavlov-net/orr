@@ -596,14 +596,15 @@ public struct PathEmission : ITranslucent
         return float4(e * (a * w), a);
     }
 
-    // A point the ray meets before its hit: a layer of its emission at its opacity, at the ray's
-    // nearest approach to its center, which lights every side alike.
+    // A point the ray meets before its hit, and not around it (`point_box`), as shadow rays meet
+    // it: a layer of its emission at its opacity, at the ray's nearest approach to its center,
+    // which lights every side alike.
     float4 point_layer(inout Candidate c)
     {
         uint entry;
         float t;
         float2 q;
-        if (!point_box(scene, c.instance_index, c.primitive_index, origin, dir, entry, t, q) || !(t < t_max))
+        if (!point_box(scene, c.instance_index, c.primitive_index, origin, dir, t_max, entry, t, q))
             return float4(0.0);
         c.t = t;
         float3 e;

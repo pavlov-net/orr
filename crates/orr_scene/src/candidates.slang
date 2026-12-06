@@ -409,14 +409,14 @@ public uint proxy_shadow(SceneRoot* s, inout ShadowCover p, uint instance_index,
 // What a shadow ray from render-space `o` along unit `d` up to `t_max` passes at procedural
 // candidate `v` of PTLAS instance `instance_index`: 1 minus the opacity of the point it meets
 // before `t_max` at its place in the disc facing the ray, counted, as a particle's triangle passes
-// 1 minus its presence; 1 where it meets none (`point_shadow_box`).
+// 1 minus its presence; 1 where it meets none (`point_box`).
 public float3 point_shadow(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, out bool counted)
 {
     counted = false;
     uint entry;
     float t;
     float2 q;
-    if (!may2(MAY2_POINTS) || !point_shadow_box(s, instance_index, v, o, d, t_max, entry, t, q))
+    if (!may2(MAY2_POINTS) || !point_box(s, instance_index, v, o, d, t_max, entry, t, q))
         return float3(1.0);
     counted = true;
     return float3(1.0 - point_opacity(s, entry, v, q));

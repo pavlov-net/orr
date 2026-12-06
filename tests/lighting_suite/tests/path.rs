@@ -1765,6 +1765,7 @@ fn an_emissive_point_lights_as_a_sphere_of_its_radius() {
     let lit = |a: &Accumulated| [floor_mean(a), a.around(under, 3)];
     let full = paths(ViewLighting::default());
     let want = lit(&render_paths(&mut Bed::with(sphere), &full, 32, 1));
+    assert!(want[0][0] > 0.1, "the sphere light: {want:?}");
     let mut bed = Bed::with(spec);
     let look = ParticleLook {
         albedo: [0.0; 3],
@@ -1790,7 +1791,6 @@ fn an_emissive_point_lights_as_a_sphere_of_its_radius() {
         ("BSDF", &paths(debug(LightingDebugView::BsdfOnly, 1)), 256),
     ] {
         let [floor, below] = lit(&render_paths(&mut bed, paths, frames, 1));
-        assert!(floor[0] > 1.0, "{what}: {floor:?}");
         assert_close(what, floor, want[0], 0.03);
         // BSDF rays alone are too noisy under the point for the tolerance.
         if what != "BSDF" {

@@ -227,9 +227,11 @@ void light_met_hit(inout Payload p, SpanAttributes a)
     ignore_hit();
 }
 
-// A point of a point entry under a path ray: its box reports where the ray meets its sphere, at
-// the ray's nearest approach to its center, with its place in the disc facing the ray, and the
-// ray marks its payload there (`light_met_hit`).
+// A point of a point entry: its box reports where the ray meets its sphere, at the ray's nearest
+// approach to its center, with its place in the disc facing the ray. A path ray marks its payload
+// there (`light_met_hit`), and its layer leaves out a point around its hit; a shadow ray takes what
+// the point lets through, and leaves out one around its end (`point_box`), which is its own: a
+// shadow ray commits only a hit that blocks it whole, past which what it passes no longer counts.
 [shader("intersection")]
 void point_box_hit()
 {
@@ -238,17 +240,13 @@ void point_box_hit()
     uint entry;
     float t;
     float2 q;
-    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), entry, t, q) && t >= r.t_min() && t <= r.t())
+    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), positive_infinity(), entry, t, q) && t >= r.t_min() && t <= r.t())
     {
         SpanAttributes a = { q };
         report_hit(t, 0, a);
     }
 }
 
-// A point under a shadow ray: as `point_box_hit`, but where `point_shadow_box` meets it, before
-// the ray's end and not around it; there the ray takes what the point lets through. A shadow ray
-// commits only a hit that blocks it whole, past which what it passes no longer counts, so the
-// current end stands for its own.
 [shader("intersection")]
 void point_shadow_box_hit()
 {
@@ -257,7 +255,7 @@ void point_shadow_box_hit()
     uint entry;
     float t;
     float2 q;
-    if (point_shadow_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), r.t(), entry, t, q) && t >= r.t_min())
+    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), r.t(), entry, t, q) && t >= r.t_min())
     {
         SpanAttributes a = { q };
         report_hit(t, 0, a);

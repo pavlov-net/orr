@@ -203,9 +203,11 @@ fn sphere_scale_keeps_a_sphere_inside_the_image_of_its_ball() {
         );
     }
     assert_eq!(sphere_scale([0.0; 9]), 0.0);
-    // A rotation and a uniform scale, mirrored or not, keeps the radius's scale.
+    // A rotation and a scale along the axes, mirrored or not, scales the radius by the least
+    // scale.
     for _ in 0..1000 {
         let s = rng.range(0.01, 100.0);
+        let stretch = [rng.range(1.0, 10.0), rng.range(1.0, 10.0)];
         let mirror = if rng.f32() < 0.5 { -1.0 } else { 1.0 };
         let q = Quat::from_array([
             rng.range(-1.0, 1.0),
@@ -214,7 +216,8 @@ fn sphere_scale_keeps_a_sphere_inside_the_image_of_its_ball() {
             rng.range(-1.0, 1.0),
         ])
         .normalize();
-        let m = Mat3::from_quat(q) * Mat3::from_diagonal(Vec3::new(s, s, mirror * s));
+        let m = Mat3::from_quat(q)
+            * Mat3::from_diagonal(Vec3::new(s * stretch[0], s * stretch[1], mirror * s));
         let got = sphere_scale(row_major(m));
         assert!((got / s - 1.0).abs() < 1e-5, "{m}: {got} against {s}");
     }

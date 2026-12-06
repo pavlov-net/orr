@@ -1751,24 +1751,14 @@ public float placed_point(Placement pl, Point p, out float3 center)
     return p.radius * sphere_scale(pl.linear);
 }
 
-// Where the render-space ray from `o` along unit `d` meets point `v` of the point entry of PTLAS
-// instance `instance_index`: its distance `t` to the ray's nearest approach to the center and its
-// place `q` in the disc facing the ray (`point_disc`); in `entry` the entry. False on a miss, for an
-// origin inside the sphere and for any other instance.
-public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, out uint entry, out float t, out float2 q)
-{
-    t = 0.0;
-    q = float2(0.0);
-    float3 c;
-    float r;
-    return hit_producer(s, instance_index, entry) && render_point(s, entry, v, false, c, r) && point_disc(c, r, o, d, t, q);
-}
-
-// As `point_box` for a shadow ray that ends at `t_max`, which meets a point before that end and
-// not where its sphere holds the end: a point shadows nothing inside it, as it shadows no ray from
-// inside it. A shadow ray toward a point's own light sample ends inside it, at the sample's place
-// in the disc facing the surface, but starts off the surface, so it meets that disc a little early.
-public bool point_shadow_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, out uint entry, out float t, out float2 q)
+// Where the render-space ray from `o` along unit `d` that ends at `t_max` meets point `v` of the
+// point entry of PTLAS instance `instance_index`: its distance `t` to the ray's nearest approach to
+// the center, before the end, and its place `q` in the disc facing the ray (`point_disc`); in
+// `entry` the entry. False on a miss, for an origin inside the sphere, for a finite end inside it
+// and for any other instance: a point covers nothing inside it, as it covers no ray from inside it.
+// A shadow ray toward a point's own light sample ends inside it, at the sample's place in the disc
+// facing the surface, but starts off the surface, so it meets that disc a little early.
+public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, out uint entry, out float t, out float2 q)
 {
     t = 0.0;
     q = float2(0.0);
