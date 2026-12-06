@@ -14,7 +14,7 @@ use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
 use super::model::{self, HostConst, Model, StructDef, Ty};
-use super::roots::{self, Root};
+use super::roots::{self, Root, Target};
 use super::slang::{GlobalSession, Library, Session};
 use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal, metal_pipeline, spirv};
 
@@ -1354,14 +1354,25 @@ fn compile_one(
     };
     let bytes: &[u8] = bytemuck::cast_slice(&compiled.words);
     write(&job.spv, bytes)?;
+    let mut inputs = compiled.inputs;
     let (metal, metallib) = match settings.metal {
         Some(metal_options) => {
             let session = global.session(metal_options).map_err(slang_err)?;
-            metal_issues(&session, settings, &compiled.model, &unit, &job.spv)?
+            let (issues, libs) = metal_issues(
+                &session,
+                settings,
+                &compiled.model,
+                &unit,
+                &job.spv,
+                &mut inputs,
+            )?;
+            inputs.sort();
+            inputs.dedup();
+            (issues, libs)
         }
         None => (Vec::new(), MetalLibs::default()),
     };
-    let key = cache_key(settings, job, &compiled.inputs).ok_or_else(|| Error::Io {
+    let key = cache_key(settings, job, &inputs).ok_or_else(|| Error::Io {
         path: path.to_path_buf(),
         source: std::io::Error::other("an input vanished during the build"),
     })?;
@@ -1369,7 +1380,7 @@ fn compile_one(
         key,
         kernel: path.to_path_buf(),
         module: job.module.clone(),
-        inputs: compiled.inputs,
+        inputs,
         spv: job.spv.clone(),
         debug_info,
         hash: hash64(bytes),
@@ -1427,7 +1438,7 @@ pub(super) fn compile_kernel(
             .iter()
             .map(|l| (l.path.as_path(), l.source.as_str())),
     );
-    roots::load_prefixed(session, settings.roots, &sources).map_err(compile_err)?;
+    roots::load_prefixed(session, settings.roots, &sources, Target::Spirv).map_err(compile_err)?;
     let module = session
         .load(&unit.name.replace('/', "."), unit.path, unit.source)
         .map_err(compile_err)?;
@@ -1523,13 +1534,15 @@ fn link_modules(
 /// (`abi::METAL_HIT_PREFIX`) first. A fragment function that
 /// reads a global gets every global of its program, `groupshared` ones too, which Metal rejects
 /// there; and the stages, which Metal runs as functions without threadgroup memory, are kept
-/// apart from the launch kernels, whose reorders use it.
+/// apart from the launch kernels, whose reorders use it. `inputs` gets the module files the
+/// Metal session reads, which can be Metal forms the kernel's own compile never reads.
 pub(super) fn metal_issues(
     session: &Session,
     settings: &Settings<'_>,
     model: &Model,
     unit: &Unit<'_>,
     spv: &Path,
+    inputs: &mut Vec<PathBuf>,
 ) -> Result<(Vec<String>, MetalLibs), Error> {
     let generated = match metal_pipeline::generate(model) {
         Ok(g) => g,
@@ -1576,14 +1589,16 @@ pub(super) fn metal_issues(
     if let Some(g) = &generated {
         text.push_str(&g.slang);
     }
+    let mut sources = vec![(unit.path, text.as_ref())];
+    sources.extend(
+        unit.links
+            .iter()
+            .map(|l| (l.path.as_path(), l.source.as_str())),
+    );
+    let reached = roots::reach(settings.roots, &sources, Target::Metal);
+    inputs.extend(reached.files.iter().cloned());
     let compiled = (|| {
-        let mut sources = vec![(unit.path, text.as_ref())];
-        sources.extend(
-            unit.links
-                .iter()
-                .map(|l| (l.path.as_path(), l.source.as_str())),
-        );
-        roots::load_prefixed(session, settings.roots, &sources)?;
+        roots::load(session, &reached)?;
         let module = session.load(&unit.name.replace('/', "."), unit.path, &text)?;
         let extra = link_modules(session, settings, false, unit.links)?;
         groups

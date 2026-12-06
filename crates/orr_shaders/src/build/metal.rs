@@ -10,8 +10,7 @@ use std::process::Command;
 use super::model::{Model, Ty, text};
 use super::sys;
 
-/// Options of the Metal session; include roots follow. `ORR_PIPELINE_COMPUTE` selects
-/// `orr_shaders.pipeline`'s compute form.
+/// Options of the Metal session; include roots follow.
 pub(super) const OPTIONS: &[&str] = &[
     "-std",
     "2026",
@@ -25,7 +24,6 @@ pub(super) const OPTIONS: &[&str] = &[
     "-target",
     "metal",
     "-matrix-layout-row-major",
-    "-DORR_PIPELINE_COMPUTE=1",
 ];
 
 /// Every difference between the Metal layout of the root and its pointees and the SPIR-V

@@ -3,6 +3,10 @@
 //! Slang only maps a name to a path under a search path, so a root with a prefix stays off the
 //! search paths: its modules that a compile reaches load by name, before the code that imports
 //! them, from their real files. Diagnostics, debug info and dependency lists keep those paths.
+//!
+//! Such a module can have a form per target: `<path>.<target>.slang` beside `<path>.slang`
+//! takes its place in that target's sessions, for a module whose types or intrinsics differ by
+//! target, as `orr_shaders.pipeline`'s do.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -13,6 +17,25 @@ use serde::{Deserialize, Serialize};
 use super::Error;
 use super::compile::{canonical, canonical_lossy};
 use super::slang::Session;
+
+/// What a session compiles to, which picks the form of a module that has one per target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Spirv,
+    Metal,
+    Cpu,
+}
+
+impl Target {
+    /// The extension of a module's form for this target.
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Spirv => "spirv.slang",
+            Self::Metal => "metal.slang",
+            Self::Cpu => "cpu.slang",
+        }
+    }
+}
 
 /// A directory of Slang modules. With a prefix, `<prefix>.<path>` names `<dir>/<path>.slang`;
 /// without, `<path>` does.
@@ -67,15 +90,17 @@ impl Root {
         }
     }
 
-    /// The file this root gives `name`, if it exists.
-    fn file(&self, name: &str) -> Option<PathBuf> {
+    /// The file this root gives `name` for `target`, if it exists.
+    fn file(&self, name: &str, target: Target) -> Option<PathBuf> {
         let rest = match &self.prefix {
             Some(prefix) => name.strip_prefix(prefix.as_str())?.strip_prefix('.')?,
             None => name,
         };
-        let mut path = self.dir.join(PathBuf::from_iter(rest.split('.')));
-        path.set_extension("slang");
-        path.is_file().then_some(path)
+        let base = self.dir.join(PathBuf::from_iter(rest.split('.')));
+        [target.extension(), "slang"]
+            .into_iter()
+            .map(|e| base.with_extension(e))
+            .find(|p| p.is_file())
     }
 
     /// The module name of the file at `path` under this root, when it has a prefix.
@@ -113,11 +138,12 @@ pub(crate) fn format_list(roots: &[Root]) -> String {
     roots.iter().map(Root::entry).collect::<Vec<_>>().join(";")
 }
 
-/// The file an import of `name` loads when nothing beside the importer has it.
+/// The file an import of `name` loads in a SPIR-V session when nothing beside the importer has
+/// it.
 pub(crate) fn find(roots: &[Root], name: &str) -> Option<PathBuf> {
     roots
         .iter()
-        .find_map(|r| r.file(name))
+        .find_map(|r| r.file(name, Target::Spirv))
         .map(|p| canonical_lossy(&p))
 }
 
@@ -127,18 +153,23 @@ pub fn module_file(list: &str, name: &str) -> Option<PathBuf> {
     find(&parse_list(list).collect::<Vec<_>>(), name)
 }
 
-/// The modules under prefixed roots that `sources` (path and text) reach through imports, each
-/// after those it imports, with its text, for [`load_prefixed`].
-fn prefixed_modules(
-    roots: &[Root],
-    sources: &[(&Path, &str)],
-) -> Vec<(String, PathBuf, io::Result<String>)> {
+/// What sources reach through imports in a session for one target.
+pub(crate) struct Reached {
+    /// Every module file read, under a prefixed root or not.
+    pub(crate) files: Vec<PathBuf>,
+    /// The modules under prefixed roots, each after those it imports, with its text.
+    prefixed: Vec<(String, PathBuf, io::Result<String>)>,
+}
+
+/// What `sources` (path and text) reach through imports for `target`.
+pub(crate) fn reach(roots: &[Root], sources: &[(&Path, &str)], target: Target) -> Reached {
     fn visit(
         roots: &[Root],
+        target: Target,
         dir: Option<&Path>,
         text: &str,
         seen: &mut BTreeSet<String>,
-        out: &mut Vec<(String, PathBuf, io::Result<String>)>,
+        out: &mut Reached,
     ) {
         for name in imports(text) {
             if !seen.insert(name.to_owned()) {
@@ -146,41 +177,55 @@ fn prefixed_modules(
             }
             let found = roots
                 .iter()
-                .find_map(|r| Some((r.prefix.is_some(), r.file(name)?)))
+                .find_map(|r| Some((r.prefix.is_some(), r.file(name, target)?)))
                 .or_else(|| Some((false, beside(dir, name)?)));
             let Some((prefixed, file)) = found else {
                 continue;
             };
+            let file = canonical_lossy(&file);
             let read = fs::read_to_string(&file);
             if let Ok(text) = &read {
-                visit(roots, file.parent(), text, seen, out);
+                visit(roots, target, file.parent(), text, seen, out);
             }
+            out.files.push(file.clone());
             if prefixed {
-                out.push((name.to_owned(), canonical_lossy(&file), read));
+                out.prefixed.push((name.to_owned(), file, read));
             }
         }
     }
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
+    let mut out = Reached {
+        files: Vec::new(),
+        prefixed: Vec::new(),
+    };
     for (path, text) in sources {
-        visit(roots, path.parent(), text, &mut seen, &mut out);
+        visit(roots, target, path.parent(), text, &mut seen, &mut out);
     }
     out
 }
 
-/// Loads the modules under prefixed roots that `sources` (path and text) reach into `session`.
-/// Errors carry Slang's diagnostics.
+/// Loads the modules under prefixed roots that `reached` holds into `session`. Errors carry
+/// Slang's diagnostics.
+pub(crate) fn load(session: &Session, reached: &Reached) -> Result<(), String> {
+    for (name, file, text) in &reached.prefixed {
+        let text = text
+            .as_ref()
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        // The name an import looks a module up by has `/` where the source has `.`.
+        session.load(&name.replace('.', "/"), file, text)?;
+    }
+    Ok(())
+}
+
+/// Loads the modules under prefixed roots that `sources` (path and text) reach for `target` into
+/// `session`. Errors carry Slang's diagnostics.
 pub(crate) fn load_prefixed(
     session: &Session,
     roots: &[Root],
     sources: &[(&Path, &str)],
+    target: Target,
 ) -> Result<(), String> {
-    for (name, file, text) in prefixed_modules(roots, sources) {
-        let text = text.map_err(|e| format!("{}: {e}", file.display()))?;
-        // The name an import looks a module up by has `/` where the source has `.`.
-        session.load(&name.replace('.', "/"), &file, &text)?;
-    }
-    Ok(())
+    load(session, &reach(roots, sources, target))
 }
 
 /// The file an import of `name` loads from the importer's directory, if any.

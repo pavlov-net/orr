@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::Error;
 use super::compile::{canonical, out_dir, read, write};
 use super::link::{self, Link, LinkPoint};
-use super::roots::{self, Root};
+use super::roots::{self, Root, Target};
 use super::slang::{GlobalSession, Library};
 
 /// Options of the C++ session; include roots follow.
@@ -140,7 +140,7 @@ impl CpuLibrary {
         for source in &self.sources {
             let path = canonical(&manifest.join(source))?;
             let text = read(&path)?;
-            roots::load_prefixed(&session, &import_roots, &[(&path, &text)])
+            roots::load_prefixed(&session, &import_roots, &[(&path, &text)], Target::Cpu)
                 .map_err(compile_err)?;
             let stem = path
                 .file_stem()
@@ -157,8 +157,13 @@ impl CpuLibrary {
             else {
                 continue;
             };
-            roots::load_prefixed(&session, &import_roots, &[(&m.path, &m.source)])
-                .map_err(compile_err)?;
+            roots::load_prefixed(
+                &session,
+                &import_roots,
+                &[(&m.path, &m.source)],
+                Target::Cpu,
+            )
+            .map_err(compile_err)?;
             let module = session
                 .load(&m.module, &m.path, &m.source)
                 .map_err(compile_err)?;

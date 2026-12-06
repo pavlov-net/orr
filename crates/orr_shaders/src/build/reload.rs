@@ -279,9 +279,15 @@ fn recompile(
             let session = global.session(metal_options)?;
             // Beside the build's own MSL and libraries, which the binary embeds.
             let spv = entry.spv.with_extension("reload.spv");
-            let (issues, libs) =
-                compile::metal_issues(&session, &settings, &compiled.model, &unit, &spv)
-                    .map_err(|e| e.to_string())?;
+            let (issues, libs) = compile::metal_issues(
+                &session,
+                &settings,
+                &compiled.model,
+                &unit,
+                &spv,
+                &mut Vec::new(),
+            )
+            .map_err(|e| e.to_string())?;
             if !issues.is_empty() {
                 return Err(format!("{}: {}", module.name, issues.join("\n")));
             }
