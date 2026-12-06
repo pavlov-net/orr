@@ -1,5 +1,7 @@
 //! A winit window driven by the example's own frame loop: [`Window::pump`] handles pending
-//! events between frames. One per process, since winit allows one event loop.
+//! events between frames. One per process, since winit allows one event loop. An egui context
+//! attached with [`Window::attach_egui`] takes the window's input first; what it takes reaches
+//! neither the keys nor the look.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -31,6 +33,7 @@ struct App {
     look: [f64; 2],
     /// The pointer in the client area, in physical pixels; none outside it.
     cursor: Option<[f64; 2]>,
+    egui: Option<egui_winit::State>,
 }
 
 impl ApplicationHandler for App {
@@ -41,13 +44,17 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let taken = match (&mut self.egui, &self.window) {
+            (Some(egui), Some(window)) => egui.on_window_event(window, &event).consumed,
+            _ => false,
+        };
         match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => self.closed = true,
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
-            } => {
+            } if !taken || event.state == ElementState::Released => {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if event.state == ElementState::Released {
                         self.held.remove(&key);
@@ -61,7 +68,9 @@ impl ApplicationHandler for App {
                 state,
                 button: MouseButton::Right,
                 ..
-            } => self.looking = state == ElementState::Pressed,
+            } if !taken || state == ElementState::Released => {
+                self.looking = state == ElementState::Pressed;
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some([position.x, position.y]);
             }
@@ -128,6 +137,7 @@ impl Window {
                 looking: false,
                 look: [0.0; 2],
                 cursor: None,
+                egui: None,
             },
             event_loop,
             title: title.to_owned(),
@@ -190,6 +200,29 @@ impl Window {
     pub fn cursor(&self) -> Option<[u32; 2]> {
         let [x, y] = self.app.cursor?;
         (x >= 0.0 && y >= 0.0).then_some([x as u32, y as u32])
+    }
+
+    /// Passes the window's input to `ctx` from the next [`Window::pump`] on.
+    pub fn attach_egui(&mut self, ctx: egui::Context) {
+        let window = self.window();
+        let state = egui_winit::State::new(
+            ctx,
+            egui::ViewportId::ROOT,
+            window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            None,
+        );
+        self.app.egui = Some(state);
+    }
+
+    /// Runs `ui` on the input the attached egui context has had since the last call, and
+    /// applies what it asks of the window, such as its cursor.
+    pub fn run_egui(&mut self, ui: impl FnOnce(egui::RawInput) -> egui::PlatformOutput) {
+        let window = self.app.window.as_ref().expect("window");
+        let egui = self.app.egui.as_mut().expect("an attached egui context");
+        let output = ui(egui.take_egui_input(window));
+        egui.handle_platform_output(window, output);
     }
 
     /// [`Window::pump`], saying in the title how many path tracing kernels are still compiling
