@@ -38,10 +38,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::orr_gpu::{
-    Allocation, Blend, ColorAttachment, ColorLoad, ColorMask, ColorTarget, CompareOp,
-    DepthAttachment, DepthLoad, DepthTarget, Device, Format, GpuPtr, Hazards, MemoryKind,
-    MeshPipeline, MeshPipelineDesc, QueueKind, RasterState, Rendering, ShaderStage, SpecData,
-    Stages, StoreOp, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
+    Allocation, Blend, ColorMask, ColorTarget, CompareOp, DepthAttachment, DepthLoad, DepthTarget,
+    Device, Format, GpuPtr, Hazards, MemoryKind, MeshPipeline, MeshPipelineDesc, QueueKind,
+    RasterState, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureMemory,
+    TextureUsage, TimelinePoint,
 };
 use orr::orr_pack::material::{Material, slot};
 use orr::orr_pack::mesh::MeshInfo;
@@ -1903,19 +1903,14 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 let glow = &scene.glow;
                 let mut particles = |pass: &mut TransparencyPass<'_, '_>, _| {
                     let (scene, view) = (pass.scene, pass.view);
-                    pass.cmd.begin_rendering(&Rendering {
-                        extent: pass.extent,
-                        colors: &[ColorAttachment {
-                            texture: pass.overlay,
-                            load: ColorLoad::Keep,
-                            store: StoreOp::Store,
-                        }],
-                        depth: Some(DepthAttachment {
+                    pass.overlay.begin_rendering(
+                        pass.cmd,
+                        Some(DepthAttachment {
                             texture: pass.depth,
                             load: DepthLoad::Keep,
                             store: StoreOp::None,
                         }),
-                    });
+                    );
                     pass.draw_particles(glow, |raster| glow::Root {
                         scene,
                         view,

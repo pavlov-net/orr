@@ -1870,12 +1870,12 @@ impl<'a> Frame<'a> {
         if let Some(hook) = hooks.transparency.as_mut() {
             let particles = paths.particle_lighting(id);
             let mut hook = |pass: &mut TransparencyPass<'_, '_>| hook(pass, particles);
-            overlay = Some(if reconstructed {
-                self.scenes.transparency_overlay(&raster, &mut hook)?
+            overlay = if reconstructed {
+                Some(self.scenes.transparency_overlay(&raster, &mut hook)?)
             } else {
                 let store = paths.radiance_storage();
                 self.scenes.transparency(&raster, store, &mut hook)?
-            });
+            };
         }
         let list = self.scenes.list()?;
         if pass.overlay_front {
@@ -2490,9 +2490,11 @@ fn finish_view(
     let ui = match (frame.as_deref_mut(), ui) {
         (Some(frame), Some(hook)) => {
             let list = scenes.list()?;
-            let index = paint_ui(list, frame, delta, hook);
-            list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-            Some(index)
+            let (index, any_drawn) = paint_ui(list, frame, delta, hook);
+            if any_drawn {
+                list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+            }
+            index
         }
         _ => None,
     };
@@ -2538,27 +2540,25 @@ fn finish_view(
 
 /// Runs `hook` once per UI layer of `frame`, each inside a [`UI_PASS`] pass with its
 /// presented image's index and time offset, and returns the sampled view of the frame's own
-/// image's layer.
+/// image's layer when drawn plus whether any layer drew.
 fn paint_ui(
     list: &mut CommandList<'_>,
     frame: &mut DisplayFrame<'_>,
     delta: f32,
     hook: &mut dyn FnMut(&mut UiPass<'_, '_>),
-) -> TextureIndex {
-    let mut index = TextureIndex::NONE;
+) -> (Option<TextureIndex>, bool) {
+    let mut index = None;
+    let mut any_drawn = false;
     for presented in 0..frame.ui_layers() {
         let time_offset = frame.ui_time_offset(presented, delta);
-        let layer = frame.ui_layer(list, presented);
-        index = layer.index();
-        list.begin_pass(UI_PASS, false);
-        let _zone = orr_gpu::zone!("ui hook");
-        hook(&mut UiPass {
-            cmd: list,
-            layer: layer.texture(),
-            presented,
-            time_offset,
+        let (drawn, ()) = frame.ui_pass(list, presented, time_offset, |pass| {
+            pass.cmd.begin_pass(UI_PASS, false);
+            let _zone = orr_gpu::zone!("ui hook");
+            hook(pass);
+            pass.cmd.end_pass();
         });
-        list.end_pass();
+        any_drawn |= drawn.is_some();
+        index = drawn;
     }
-    index
+    (index, any_drawn)
 }

@@ -3,7 +3,9 @@
 //! radiance. Particle producer entries are drawn only here for primary visibility; the
 //! view's culling lists their visible clusters for the hook's mesh draws (`particles.slang`).
 
-use orr_gpu::{CommandList, Device, GpuPtr, MeshArgs, MeshPipeline, Texture, TextureIndex};
+use orr_gpu::{
+    ClearTarget, CommandList, Device, GpuPtr, MeshArgs, MeshPipeline, Texture, TextureIndex,
+};
 
 use crate::memory::UploadWindow;
 use crate::{RasterGpu, Result, SceneRoot, ViewConstants};
@@ -11,9 +13,10 @@ use crate::{RasterGpu, Result, SceneRoot, ViewConstants};
 /// What a transparency hook draws with.
 pub struct TransparencyPass<'a, 'q> {
     pub cmd: &'a mut CommandList<'q>,
-    /// RGBA16F at `extent`, cleared to 0, a color target: premultiplied pre-exposed radiance,
-    /// alpha = coverage, blended over front to back or sorted back to front by the hook.
-    pub overlay: &'a Texture,
+    /// RGBA16F at `extent`, cleared to 0 on its first render pass: premultiplied pre-exposed
+    /// radiance, alpha = coverage, blended over front to back or sorted back to front by the
+    /// hook.
+    pub overlay: ClearTarget<'a>,
     /// The view's D32 reverse-Z depth, for a read-only depth test against the opaque surface.
     pub depth: &'a Texture,
     /// Sampled view of `depth`, for soft fades.

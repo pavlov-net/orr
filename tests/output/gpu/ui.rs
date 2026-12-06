@@ -229,25 +229,24 @@ impl UiFrames {
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
         list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
-        self.layer.clear(&mut list);
         self.painter
             .update_textures(&mut list, self.frame, delta)
             .unwrap();
+        let mut target = self.layer.target(&mut list);
         for primitives in paints {
             self.painter
                 .paint(
                     &mut list,
                     self.frame,
-                    self.layer.texture(),
+                    &mut target,
                     primitives,
                     pixels_per_point,
                 )
                 .unwrap();
-            list.barrier(
-                Stages::COLOR_OUT,
-                Stages::COLOR_OUT | Stages::COMPUTE,
-                Hazards::empty(),
-            );
+        }
+        let drawn = target.is_written();
+        if drawn {
+            list.barrier(Stages::COLOR_OUT, Stages::COMPUTE, Hazards::empty());
         }
         for (&(display, target), root) in present.iter().zip(&mut self.roots) {
             self.kernels.compose(
@@ -255,7 +254,7 @@ impl UiFrames {
                 root,
                 &ComposePass {
                     source: ComposeSource::Black,
-                    ui: Some(self.layer.index()),
+                    ui: drawn.then_some(self.layer.index()),
                     target: target.store,
                     extent: self.layer.extent(),
                     display,

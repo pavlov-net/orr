@@ -205,10 +205,17 @@ pub(super) fn main() {
         painter
             .update_textures(&mut list, frame, textures_delta)
             .unwrap();
-        let layer = f.ui_layer(&mut list, 0).texture();
-        painter
-            .paint(&mut list, frame, layer, &primitives, pixels_per_point)
-            .unwrap();
+        f.ui_pass(&mut list, 0, 0.0, |pass| {
+            painter
+                .paint(
+                    pass.cmd,
+                    frame,
+                    &mut pass.layer,
+                    &primitives,
+                    pixels_per_point,
+                )
+                .unwrap();
+        });
 
         let point = render.submit(vec![list], wait_for.as_slice()).unwrap();
         display.present(&[point], false).unwrap();

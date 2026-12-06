@@ -301,7 +301,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
                 .update_textures(pass.cmd, id, std::mem::take(&mut pending))
                 .unwrap();
             painter
-                .paint(pass.cmd, id, pass.layer, &primitives, pixels_per_point)
+                .paint(pass.cmd, id, &mut pass.layer, &primitives, pixels_per_point)
                 .unwrap();
             let x = (time.absolute + f64::from(pass.time_offset)) * CURSOR_SPEED;
             let center = Pos2::new((x % f64::from(extent[0])) as f32, 24.0);
@@ -313,7 +313,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
                 pixels_per_point,
             );
             painter
-                .paint(pass.cmd, id, pass.layer, &cursor, pixels_per_point)
+                .paint(pass.cmd, id, &mut pass.layer, &cursor, pixels_per_point)
                 .unwrap();
             paints.push((pass.presented, pass.time_offset, x));
         })

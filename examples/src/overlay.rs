@@ -65,7 +65,7 @@ impl Overlay {
     pub fn paint_cursor(&mut self, pass: &mut UiPass<'_, '_>, frame: u64, x: f32) {
         use egui::epaint::ClippedShape;
         use egui::{Color32, Pos2, Rect, Shape};
-        let [_, h, _] = pass.layer.desc().extent;
+        let [_, h] = pass.layer.extent();
         let center = Pos2::new(x, h as f32 / self.pixels_per_point - 24.0);
         let dot = self.ctx.tessellate(
             vec![ClippedShape::new(
@@ -75,7 +75,13 @@ impl Overlay {
             self.pixels_per_point,
         );
         self.painter
-            .paint(pass.cmd, frame, pass.layer, &dot, self.pixels_per_point)
+            .paint(
+                pass.cmd,
+                frame,
+                &mut pass.layer,
+                &dot,
+                self.pixels_per_point,
+            )
             .expect("egui paint");
     }
 
@@ -88,7 +94,7 @@ impl Overlay {
             .paint(
                 pass.cmd,
                 frame,
-                pass.layer,
+                &mut pass.layer,
                 &self.primitives,
                 self.pixels_per_point,
             )

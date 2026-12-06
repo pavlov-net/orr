@@ -111,7 +111,9 @@ mod windowed {
                 );
             }
             if ui {
-                f.ui_layer(&mut list, 0);
+                f.ui_pass(&mut list, 0, 0.0, |pass| {
+                    pass.layer.clear(pass.cmd);
+                });
             }
             let (resolved, extent, wait_for) = (f.display, f.extent, f.wait);
             let point = queue.submit(vec![list], wait_for.as_slice()).unwrap();

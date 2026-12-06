@@ -1035,15 +1035,7 @@ fn particles_are_drawn_only_at_the_transparency_point_and_traced_only_under_thei
     ];
     let mut hook = |pass: &mut TransparencyPass<'_, '_>| {
         let (scene, view) = (pass.scene, pass.view);
-        pass.cmd.begin_rendering(&Rendering {
-            extent: pass.extent,
-            colors: &[ColorAttachment {
-                texture: pass.overlay,
-                load: ColorLoad::Keep,
-                store: StoreOp::Store,
-            }],
-            depth: None,
-        });
+        pass.overlay.begin_rendering(pass.cmd, None);
         pass.draw_particles(&draw, |raster| particle_draw::Root {
             scene,
             view,
