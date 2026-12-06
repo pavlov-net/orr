@@ -25,7 +25,6 @@ pub(super) struct Welded {
     /// Per uv set, a uv per vertex.
     pub(super) uvs: Vec<Vec<[f32; 2]>>,
     pub(super) colors: Option<Vec<[f32; 4]>>,
-    pub(super) moves: Option<Vec<[[f32; 3]; 2]>>,
     pub(super) skin: Option<Skin>,
     pub(super) values: Option<Vec<u16>>,
     pub(super) pivots: Option<Vec<[f32; 3]>>,
@@ -37,12 +36,11 @@ pub(super) struct Welded {
 }
 
 impl Welded {
-    /// Welds `m`, without its tangents unless `tangents` and its moves unless `moves`.
-    pub(super) fn new(m: &MeshData, tangents: bool, moves: bool) -> Self {
+    /// Welds `m`, without its tangents unless `tangents`.
+    pub(super) fn new(m: &MeshData, tangents: bool) -> Self {
         let _z = crate::profile::zone!("mesh.weld");
         let n = m.positions.len();
         let stored = m.tangents.as_ref().filter(|_| tangents);
-        let moves = m.moves.as_ref().filter(|_| moves);
         let mut streams = vec![
             VertexStream::new(m.positions.as_ptr()),
             VertexStream::new(m.normals.as_ptr()),
@@ -52,9 +50,6 @@ impl Welded {
             streams.push(VertexStream::new(t.as_ptr()));
         }
         if let Some(c) = &m.colors {
-            streams.push(VertexStream::new(c.as_ptr()));
-        }
-        if let Some(c) = moves {
             streams.push(VertexStream::new(c.as_ptr()));
         }
         if let Some(k) = &m.skin {
@@ -88,7 +83,6 @@ impl Welded {
                 .colors
                 .as_ref()
                 .map(|c| meshopt::remap_vertex_buffer(c, count, &remap)),
-            moves: moves.map(|c| meshopt::remap_vertex_buffer(c, count, &remap)),
             skin: m.skin.as_ref().map(|k| Skin {
                 joints: meshopt::remap_vertex_buffer(&k.joints, count, &remap),
                 weights: meshopt::remap_vertex_buffer(&k.weights, count, &remap),
@@ -121,7 +115,7 @@ impl Welded {
         self.stands_for.get(&v).copied().unwrap_or(v)
     }
 
-    /// Adds a vertex placed as `at` is, by its position, moves, skin, part value and pivot,
+    /// Adds a vertex placed as `at` is, by its position, skin, part value and pivot,
     /// with normal `normal`, uvs `uvs` and the tangent, colors and normal class of `from`;
     /// returns it. It stands for the vertex `at` does.
     pub(super) fn wedge(&mut self, at: u32, from: u32, normal: [f32; 3], uvs: Uvs) -> u32 {
@@ -131,7 +125,6 @@ impl Welded {
         let new = self.positions.len() as u32;
         self.stands_for.insert(new, self.base(at));
         copy(&mut self.positions, at);
-        self.moves.iter_mut().for_each(|m| copy(m, at));
         if let Some(k) = &mut self.skin {
             copy(&mut k.joints, at);
             copy(&mut k.weights, at);

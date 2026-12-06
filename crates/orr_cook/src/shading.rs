@@ -80,10 +80,14 @@
 //!
 //! A value that states a [`Unit`] converts to meters or degrees. Without one, `transmission_depth`
 //! and `subsurface_radius` are in centimeters and `thin_film_thickness` in micrometers, as OpenPBR
-//! states them, whatever the scene's unit. Both kinds of `displacement` are not OpenPBR inputs:
-//! without a unit they are in the scene's length unit ([`Host::meters_per_unit`]). Depths, radii
-//! and displacements are world space lengths, so no object scale enters them, and a displacement
-//! keeps its length under a placement's scale ([`Material::displacement_world`]).
+//! states them, whatever the scene's unit. Depths and radii are world space lengths, so no object
+//! scale enters them. Both kinds of `displacement` are not OpenPBR inputs, and neither
+//! UsdPreviewSurface ("Displacement in the direction of the normal") nor MaterialX's
+//! `displacement` node names a space for them. They are lengths of the mesh's own space, in the
+//! scene's length unit ([`Host::meters_per_unit`]), to which a stated unit converts, so they scale
+//! with the object, as Cycles, Karma, RenderMan and Blender read them; Hydra Storm reads a world
+//! length instead. An importer that bakes a transform into a mesh gives the mesh's section its
+//! frame ([`orr_pack::mesh::Frame`]), which the heights pass through.
 //!
 //! A texture whose file can't be read, or which names none, reads what its node states for that
 //! everywhere: `UsdUVTexture` `fallback`, default (0, 0, 0, 1), taking the texture's place in
@@ -405,7 +409,7 @@ pub(crate) fn fold_stream_scales(m: &mut Material, reads: &[VertexRead]) {
 
 /// What mapping asks of the scene a material lands in.
 pub(crate) struct Host<'a> {
-    /// The scene's length unit, which a displacement that states none is in.
+    /// The scene's length unit, which displacements are lengths of.
     pub(crate) meters_per_unit: f64,
     /// The mesh primvar of each uv set, which geometric properties name.
     pub(crate) primvars: &'a [&'a str],
@@ -2453,7 +2457,6 @@ impl Mapper<'_, '_> {
     fn normal_height(&mut self, n: usize, height: Value, scale: f32) -> Result<(), String> {
         let (t, [scale, offset, lo, hi]) = self.height(n, height, scale)?;
         let m = &mut self.material;
-        m.displacement_world = 1;
         m.displacement_scale = scale;
         m.displacement_offset = offset;
         m.displacement_min = lo;
@@ -2462,8 +2465,8 @@ impl Mapper<'_, '_> {
         Ok(())
     }
 
-    /// Sets the displacement of node `n` to `height` times `scale`, in meters. A constant height
-    /// reads a solid image at the offset.
+    /// Sets the displacement of node `n` to `height` times `scale`, in the scene's length unit. A
+    /// constant height reads a solid image at the offset.
     fn displaced(&mut self, n: usize, height: Value, scale: f32) -> Result<(), String> {
         match height {
             Value::Constant(v, _) if v[0] == 0.0 => Ok(()),
@@ -2471,8 +2474,8 @@ impl Mapper<'_, '_> {
         }
     }
 
-    /// What reads `height` times `scale`, in meters: its texture, and the texture's scale and
-    /// offset, then the lowest and highest it reaches.
+    /// What reads `height` times `scale`, in the scene's length unit: its texture, and the
+    /// texture's scale and offset, then the lowest and highest it reaches.
     fn height(&mut self, n: usize, height: Value, scale: f32) -> Result<(Tex, [f32; 4]), String> {
         let (t, unit, heights) = match height {
             Value::Constant(v, unit) => (self.solid([0.0; 3]), unit, (0.0, v[0])),
@@ -2482,8 +2485,9 @@ impl Mapper<'_, '_> {
             }
             Value::Vertex { .. } => return Err(self.no_slot(n, "displacement")),
         };
-        let meters = f64::from(scale) * self.meters(n, "displacement", unit)?;
-        let (scale, offset) = (scaled(heights.0, meters), scaled(heights.1, meters));
+        let units = self.meters(n, "displacement", unit)? / self.host.meters_per_unit;
+        let length = f64::from(scale) * units;
+        let (scale, offset) = (scaled(heights.0, length), scaled(heights.1, length));
         let (lo, hi) = (offset.min(offset + scale), offset.max(offset + scale));
         Ok((t, [scale, offset, lo, hi]))
     }

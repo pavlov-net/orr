@@ -46,7 +46,6 @@ pub mod material_flags {
     pub const VERTEX: u32 = 1 << 24;
     pub const OBJECT_NORMAL: u32 = 1 << 25;
     pub const OBJECT_COAT_NORMAL: u32 = 1 << 26;
-    pub const DISPLACEMENT_WORLD: u32 = 1 << 27;
     /// `MaterialGpu::back` is the material of the surface's back.
     pub const HAS_BACK: u32 = 1 << 28;
     /// Light leaves the surface as a caustic where its roughness falls below
@@ -196,7 +195,6 @@ impl MaterialGpu {
         set(m.thin_film_weight > 0.0, f::THIN_FILM);
         set(m.specular_anisotropy > 0.0, f::ANISOTROPY);
         set(m.textures.iter().any(|b| b.vertex != 0), f::VERTEX);
-        set(m.displacement_world != 0, f::DISPLACEMENT_WORLD);
         set(
             m.object_normals & Material::OBJECT_NORMAL != 0,
             f::OBJECT_NORMAL,
@@ -288,8 +286,6 @@ pub(crate) struct MaterialTable {
     extended: Mutex<HashSet<u32>>,
     /// What each record may show a path.
     features: Mutex<MaterialFeatures>,
-    /// Materials whose displacement is a world length.
-    world_lengths: Mutex<HashSet<u32>>,
     /// What each record gives the hit records of the runs that show it (`hit_key`).
     hit_keys: Mutex<HashMap<u32, [u32; 4]>>,
     /// Counts the records whose `hit_key` changed: a hit table written before then is rewritten
@@ -411,7 +407,6 @@ impl MaterialTable {
             )?,
             extended: Mutex::new(HashSet::new()),
             features: Mutex::new(MaterialFeatures::default()),
-            world_lengths: Mutex::new(HashSet::new()),
             hit_keys: Mutex::new(HashMap::new()),
             hit_epoch: AtomicU64::new(0),
         })
@@ -496,10 +491,6 @@ impl MaterialTable {
             .lock()
             .unwrap()
             .set(id.0, SceneFeatures::of_material(m, self.declares));
-        mark(
-            &self.world_lengths,
-            m.flags & material_flags::DISPLACEMENT_WORLD != 0,
-        );
         let key = hit_key(m);
         let was = self.hit_keys.lock().unwrap().insert(id.0, key);
         let back = |k: [u32; 4]| (k[0] & material_flags::HAS_BACK != 0).then_some(k[1]);
@@ -535,12 +526,6 @@ impl MaterialTable {
         features.casts() && ids.into_iter().any(|id| features.casting(id.0))
     }
 
-    /// Whether any of `ids` displaces by a world length.
-    pub(crate) fn any_world_length(&self, ids: &[MaterialId]) -> bool {
-        let set = self.world_lengths.lock().unwrap();
-        ids.iter().any(|id| set.contains(&id.0))
-    }
-
     pub(crate) fn alloc(&self, device: &Device) -> Result<MaterialId> {
         self.table.alloc(device, 1).map(MaterialId)
     }
@@ -549,7 +534,6 @@ impl MaterialTable {
     pub(crate) fn free(&self, id: MaterialId) {
         self.extended.lock().unwrap().remove(&id.0);
         self.features.lock().unwrap().free(id.0);
-        self.world_lengths.lock().unwrap().remove(&id.0);
         let was = self.hit_keys.lock().unwrap().remove(&id.0);
         let back = |k: [u32; 4]| (k[0] & material_flags::HAS_BACK != 0).then_some(k[1]);
         self.note_back(id.0, was.and_then(back), None);
@@ -579,9 +563,8 @@ impl MaterialWriter<'_> {
 
     /// Replaces material `id` from this frame on. Its triangles stay as opaque or
     /// micromapped in traversal as their mount cooked them: coverage that changes at run time
-    /// goes through a linked surface's `coverage`. A subdivision copy keeps last frame's positions
-    /// by whether its materials displaced by a world length when it was set. A tessellated
-    /// entry's `displacement_reach` must cover what its materials displace as updated.
+    /// goes through a linked surface's `coverage`. A tessellated entry's `displacement_reach` must
+    /// cover what its materials displace as updated.
     pub fn update(&mut self, id: MaterialId, m: &MaterialGpu) -> Result<()> {
         assert!(
             id.0 < self.table.table.capacity(),

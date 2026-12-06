@@ -44,8 +44,9 @@
 //! of skins, so a copy's placement is the instance's transform alone.
 //!
 //! A displacement is a mesh space length along the mesh's normal, as `KHR_materials_volume` has
-//! thickness, so a transform moves it with the mesh, placed or applied. Only a static bake holds
-//! that of a transform applied to the vertices: at run time such a height keeps its stated length.
+//! thickness, so a transform moves it with the mesh, placed or applied. A transform applied to the
+//! vertices goes to their section as its frame ([`orr_pack::mesh::Frame`]), which displaces them
+//! as the placement would.
 //!
 //! A placement keeps the whole transform, mirrored or sheared. A transform that collapses an
 //! axis is not a placement: the mesh is cooked once per such linear transform with it
@@ -87,6 +88,7 @@ use gltf::mesh::{Mode, Semantic};
 use orr_math::{DMat3, DMat4, DVec3, Mat3, Quat, Vec3};
 use orr_pack::Hash32;
 use orr_pack::material::slot;
+use orr_pack::mesh::Frame;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelBase, ModelName};
 use serde::Deserialize;
 
@@ -166,18 +168,15 @@ impl Building {
     }
 
     /// The model's mesh without sections, and the glTF material and index range of each
-    /// non-empty triangle group, in material order.
-    fn finish(
-        mut self,
-        parts: Option<&PartAttribute>,
-        skinned: bool,
-    ) -> (MeshData, Vec<(usize, Range<usize>)>) {
+    /// non-empty triangle group, in material order, with the frame its primitives share.
+    fn finish(mut self, parts: Option<&PartAttribute>, skinned: bool) -> (MeshData, Vec<Group>) {
         let ps = &mut self.parts;
         // A stable sort keeps each material's primitives in order.
         let mut order: Vec<usize> = (0..ps.len()).collect();
-        order.sort_by_key(|&i| ps[i].material);
+        let bits = mesh::frame_key;
+        order.sort_by_key(|&i| (ps[i].material, bits(ps[i].frame)));
         let mut indices = Vec::with_capacity(ps.iter().map(|p| p.indices.len()).sum());
-        let mut groups: Vec<(usize, Range<usize>)> = Vec::new();
+        let mut groups: Vec<Group> = Vec::new();
         for i in order {
             let p = &mut ps[i];
             if p.indices.is_empty() {
@@ -186,14 +185,15 @@ impl Building {
             let start = indices.len();
             indices.extend(std::mem::take(&mut p.indices));
             match groups.last_mut() {
-                Some((m, range)) if *m == p.material => range.end = indices.len(),
-                _ => groups.push((p.material, (start..indices.len()).into())),
+                Some((m, f, range)) if *m == p.material && bits(*f) == bits(p.frame) => {
+                    range.end = indices.len();
+                }
+                _ => groups.push((p.material, p.frame, (start..indices.len()).into())),
             }
         }
         let counts: Vec<usize> = ps.iter().map(|p| p.positions.len()).collect();
         let uv1 = ps.iter().any(|p| p.uvs1.is_some());
         let colors = ps.iter().any(|p| p.colors.is_some());
-        let moves = ps.iter().any(|p| p.moves.is_some());
         let jp = &self.joint_pivots;
         let mesh_parts = parts.map(|pa| PartData {
             values: joined(ps, |p| &mut p.values),
@@ -218,7 +218,6 @@ impl Building {
                 .chain(uv1.then(|| joined_or(ps, &counts, |p| &mut p.uvs1, [0.0; 2])))
                 .collect(),
             colors: colors.then(|| joined_or(ps, &counts, |p| &mut p.colors, [1.0; 4])),
-            moves: moves.then(|| joined_or(ps, &counts, |p| &mut p.moves, [[0.0; 3]; 2])),
             indices,
             sections: Vec::new(),
             skin: skinned.then(|| Skin {
@@ -441,6 +440,9 @@ fn tangents_set(prim: &gltf::Primitive<'_>, at: &Placing<'_>, carries: bool) -> 
         .filter(|_| !stated)
 }
 
+/// A model's triangle group: its glTF material, frame and index range.
+type Group = (usize, Option<Frame>, Range<usize>);
+
 /// A primitive's vertices and triangles as its model takes them ([`Building::append`]). The
 /// streams a primitive may lack are `None`, and the model fills them as it does without them.
 struct Part {
@@ -450,7 +452,9 @@ struct Part {
     uvs: Vec<[f32; 2]>,
     uvs1: Option<Vec<[f32; 2]>>,
     colors: Option<Vec<[f32; 4]>>,
-    moves: Option<Vec<[[f32; 3]; 2]>>,
+    /// What the part's displacement passes through, where its node's transform goes into the
+    /// vertices and is not a turn.
+    frame: Option<Frame>,
     /// Empty without a binding.
     joints: Vec<[u8; 4]>,
     weights: Vec<[u16; 4]>,
@@ -479,6 +483,7 @@ fn read_primitive(
     let (world, weights, binding) = (at.world, at.weights, at.binding);
     let (linear, flip) = placing_linear(world);
     let normal_m = normal_matrix(linear).as_mat3();
+    let frame = at.displaced.then(|| mesh::section_frame(linear)).flatten();
     let linear = linear.as_mat3();
     let place = |p: [f32; 3]| {
         let p = world.transform_point3(Vec3::from(p).as_dvec3());
@@ -561,13 +566,9 @@ fn read_primitive(
                 .for_each(|t| t.swap(1, 2));
         }
     }
-    let moved = |n: Vec3| {
-        let unit = n.normalize_or_zero();
-        [unit.to_array(), (linear * unit).to_array()]
-    };
     // Per vertex: tangents and the copies corners of differing tangents move to; without
-    // normals, the corners' own tangents and the moves of their faces.
-    let (tangents, copies, face_moves) = match &normals {
+    // normals, the corners' own tangents.
+    let (tangents, copies) = match &normals {
         Some(_) => {
             let (tangents, copies) = match computed.take() {
                 Some(c) => {
@@ -576,25 +577,9 @@ fn read_primitive(
                 }
                 None => (stated, Vec::new()),
             };
-            (tangents, copies, None)
+            (tangents, copies)
         }
-        None => {
-            // `t` winds as the placed triangle does, against the mesh's under a mirror.
-            let moves = at.displaced.then(|| {
-                let faces = indices.as_chunks::<3>().0.iter();
-                faces
-                    .map(|t| {
-                        let n = tangents::face_normal(t.map(|i| Vec3::from(positions[i as usize])));
-                        moved(if flip { -n } else { n })
-                    })
-                    .collect::<Vec<_>>()
-            });
-            (computed.take(), Vec::new(), moves)
-        }
-    };
-    let moves = match &normals {
-        Some(ns) if at.displaced => Some(ns.iter().map(|&n| moved(Vec3::from(n))).collect()),
-        _ => None,
+        None => (computed.take(), Vec::new()),
     };
     simd::update(&mut positions, |p| *p = place(*p));
     if let Some(ns) = &mut normals {
@@ -715,7 +700,7 @@ fn read_primitive(
             uvs: per_corner(&uvs, &indices),
             uvs1: uvs1.map(|u| per_corner(&u, &indices)),
             colors: colors.map(|c| per_corner(&c, &indices)),
-            moves: face_moves.map(|m| m.iter().flat_map(|&m| [m; 3]).collect()),
+            frame,
             joints: per_corner(&joints, &indices),
             weights: per_corner(&weights, &indices),
             values: per_corner(&values, &indices),
@@ -733,7 +718,7 @@ fn read_primitive(
         uvs: tangents::with_copies(uvs, c),
         uvs1: uvs1.map(|u| tangents::with_copies(u, c)),
         colors: colors.map(|v| tangents::with_copies(v, c)),
-        moves: moves.map(|m| tangents::with_copies(m, c)),
+        frame,
         joints: tangents::with_copies(joints, c),
         weights: tangents::with_copies(weights, c),
         values: tangents::with_copies(values, c),
@@ -1116,7 +1101,7 @@ impl Imported<'_> {
         frame: Option<(usize, u16)>,
     ) -> Result<()> {
         let (direct, baked) =
-            placements(transforms, false).map_err(|m| self.fail(format!("model {name}: {m}")))?;
+            placements(transforms).map_err(|m| self.fail(format!("model {name}: {m}")))?;
         let hung = frame.is_some();
         if !direct.is_empty() {
             self.lazy_model(name, mesh, weights, DMat4::IDENTITY, hung)?;
@@ -1189,6 +1174,7 @@ impl Imported<'_> {
             } as u64;
             *groups.entry(material_index(&prim)).or_default() += count as u64;
         }
+        let frame = mesh::section_frame(DMat3::from_mat4(linear));
         let checked = self.record(&mut views)?;
         let mut sections = Vec::new();
         let mut materials = Vec::new();
@@ -1198,12 +1184,16 @@ impl Imported<'_> {
                 continue;
             }
             let end = at + corners as usize;
-            sections.push(SectionData::new(
-                (at..end).into(),
-                &self.materials[&index].material,
-                None,
-                Default::default(),
-            ));
+            let material = &self.materials[&index];
+            sections.push(SectionData {
+                frame: frame.filter(|_| material.textures.displacement.is_some()),
+                ..SectionData::new(
+                    (at..end).into(),
+                    &material.material,
+                    None,
+                    Default::default(),
+                )
+            });
             materials.push(index);
             at = end;
         }
@@ -1665,7 +1655,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         let name = instanced_name(doc, n);
         let locals = instance_locals(&inst, n).map_err(fail)?;
         let (direct, baked) =
-            placements(&locals, false).map_err(|m| fail(format!("model {name}: {m}")))?;
+            placements(&locals).map_err(|m| fail(format!("model {name}: {m}")))?;
         let baked = baked
             .into_iter()
             .enumerate()
@@ -1742,7 +1732,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
             }
             None => (graph.world[f], None),
         };
-        let (direct, baked) = placements(&[transform], false).map_err(fail)?;
+        let (direct, baked) = placements(&[transform]).map_err(fail)?;
         let (model, placed) = match direct.first() {
             Some(&p) => (m, p),
             None => {
@@ -1878,10 +1868,11 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         }
         mesh.sections = groups
             .iter()
-            .map(|(index, range)| {
-                SectionData::new(
-                    *range,
-                    &b.materials[index].material,
+            .map(|&(index, frame, range)| SectionData {
+                frame,
+                ..SectionData::new(
+                    range,
+                    &b.materials[&index].material,
                     None,
                     Default::default(),
                 )
@@ -2260,7 +2251,6 @@ mod tests {
         assert_eq!(a.normals, b.normals);
         assert_eq!(a.tangents, b.tangents);
         assert_eq!(a.uvs, b.uvs);
-        assert_eq!(a.moves, b.moves);
         assert_eq!(a.indices, b.indices);
         assert_eq!(ga, gb);
     }

@@ -15,11 +15,11 @@ pub(crate) const GDEFLATE_LEVEL: i32 = 12;
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
-    (Class::Mesh, 41),
+    (Class::Mesh, 42),
     (Class::Texture, 15),
-    (Class::Material, 18),
-    (Class::Model, 7),
-    (Class::InstancePage, 14),
+    (Class::Material, 19),
+    (Class::Model, 8),
+    (Class::InstancePage, 15),
     (Class::RasterSet, 5),
     (Class::Skeleton, 5),
     (Class::Clip, 6),
