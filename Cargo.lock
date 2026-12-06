@@ -6344,6 +6344,7 @@ version = "0.0.1"
 dependencies = [
  "libc",
  "orr_gpu",
+ "orr_shaders",
  "serde_json",
  "setup",
  "windows-link 0.101.0",

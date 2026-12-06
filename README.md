@@ -127,6 +127,13 @@ checks the tools below. Run it again after a pin in `Cargo.toml` changes. `--dls
 the DLSS SDK's headers and libraries and the Vulkan headers, into `.tools/DLSS` and
 `.tools/vulkan-headers`, for `DLSS_SDK` and `VULKAN_SDK`.
 
+Build scripts read only the interfaces of the Slang kernels, so builds and clippy stay quick. A
+program compiles a kernel the first time it needs one, for the features its device has, and keeps
+the code in a store shared by every build: `ORR_KERNEL_STORE`, else `orr/kernels` in your cache
+directory. `cargo run -p xtask -- kernels` compiles them all ahead, on every core, and with
+`--pack FILE` also writes them to a pack, which `ORR_KERNEL_PACKS` or `orr_shaders::add_pack`
+hands to a program built without `orr`'s `compile-kernels` feature, or on another machine.
+
 The other programs in `examples/` show one feature each: try `sky`, `dielectrics` for glass,
 `skinned` for animated characters, `dense-vegetation` for a large scene, `reconstruction` for
 DLSS or MetalFX, and `gpui-overlay` (`--features gpui`) for GPUI. When you're ready to read code,

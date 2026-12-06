@@ -234,7 +234,7 @@ static ENV_PACKS: OnceLock<Result<(), KernelError>> = OnceLock::new();
 
 /// Searches the pack at `path` for code before the store.
 pub fn add_pack(path: &Path) -> Result<(), KernelError> {
-    let pack = Pack::read(path).map_err(|message| KernelError::Io {
+    let pack = Pack::open(path).map_err(|message| KernelError::Io {
         path: path.to_path_buf(),
         message,
     })?;
@@ -271,17 +271,28 @@ fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Co
         .clone()?;
     for pack in PACKS.read().expect("packs").iter() {
         if let Some(bytes) = pack.get(key) {
-            return store::decode(bytes, id).map_err(|message| KernelError::Io {
-                path: pack.path.clone(),
-                message: format!("entry {}: {message}", store::hex(key)),
-            });
+            return bytes
+                .and_then(|bytes| store::decode(&bytes, id))
+                .map_err(|message| KernelError::Io {
+                    path: pack.path.clone(),
+                    message: format!("entry {}: {message}", store::hex(key)),
+                });
         }
     }
-    let path = store::entry_path(&store::dir()?, key);
-    if let Some(code) = read_entry(&path, id)? {
-        return Ok(code);
+    #[cfg(feature = "build")]
+    {
+        stored(key, || crate::build::compile_variant(module, variant))
     }
-    compile_into(module, variant, &path, id)
+    #[cfg(not(feature = "build"))]
+    {
+        match read_entry(&store::entry_path(&store::dir()?, key), id)? {
+            Some(code) => Ok(code),
+            None => Err(KernelError::Missing {
+                module: module.name.to_owned(),
+                variant,
+            }),
+        }
+    }
 }
 
 /// The store entry at `path`, if there is one.
@@ -299,38 +310,31 @@ fn read_entry(path: &Path, id: u64) -> Result<Option<Code>, KernelError> {
     }
 }
 
-/// Compiles `variant` of `module` into the store entry at `path`, unless another process did
-/// while this one waited for the entry's lock.
-fn compile_into(
-    module: &'static ShaderModule,
-    variant: Variant,
-    path: &Path,
-    id: u64,
+/// The code of variant key `key` from the store, else from `compile`, which this writes to the
+/// store unless another process did while this one waited for the entry's lock.
+#[cfg(feature = "build")]
+pub(crate) fn stored(
+    key: &Key,
+    compile: impl FnOnce() -> Result<Code, KernelError>,
 ) -> Result<Code, KernelError> {
-    #[cfg(not(feature = "build"))]
-    {
-        let _ = (path, id);
-        Err(KernelError::Missing {
-            module: module.name.to_owned(),
-            variant,
-        })
+    let io = |p: &Path, e: std::io::Error| KernelError::Io {
+        path: p.to_path_buf(),
+        message: e.to_string(),
+    };
+    let path = store::entry_path(&store::dir()?, key);
+    let id = store::id(key);
+    if let Some(code) = read_entry(&path, id)? {
+        return Ok(code);
     }
-    #[cfg(feature = "build")]
-    {
-        let io = |p: &Path, e: std::io::Error| KernelError::Io {
-            path: p.to_path_buf(),
-            message: e.to_string(),
-        };
-        let lock_path = path.with_extension("lock");
-        std::fs::create_dir_all(lock_path.parent().expect("an entry is in a directory"))
-            .map_err(|e| io(&lock_path, e))?;
-        let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
-        lock.lock().map_err(|e| io(&lock_path, e))?;
-        if let Some(code) = read_entry(path, id)? {
-            return Ok(code);
-        }
-        let code = crate::build::compile_variant(module, variant)?;
-        store::write_entry(path, &store::encode(&code)).map_err(|e| io(path, e))?;
-        Ok(code)
+    let lock_path = path.with_extension("lock");
+    std::fs::create_dir_all(lock_path.parent().expect("an entry is in a directory"))
+        .map_err(|e| io(&lock_path, e))?;
+    let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
+    lock.lock().map_err(|e| io(&lock_path, e))?;
+    if let Some(code) = read_entry(&path, id)? {
+        return Ok(code);
     }
+    let code = compile()?;
+    store::write_entry(&path, &store::encode(&code)).map_err(|e| io(&path, e))?;
+    Ok(code)
 }

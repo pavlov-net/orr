@@ -597,6 +597,7 @@ impl Build {
             modules.values().chain(linked_modules.values()),
             &link_points_path,
             types_path.as_deref(),
+            &manifest_path,
         );
         if env::var_os("ORR_SHADER_TIMINGS").is_some() {
             #[allow(clippy::print_stdout)]
@@ -779,6 +780,12 @@ impl Manifest {
         code::compile_listed(self, module, variant)
     }
 
+    /// The code of `variant` of `module` from the kernel store, else as [`Self::compile`]
+    /// makes it, which this writes to the store: what a program does with code no pack holds.
+    pub fn code(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
+        crate::kernel::stored(&variant.key(&module.key), || self.compile(module, variant))
+    }
+
     /// The entry of `module`, by its name and key: a build can list a kernel both as its own
     /// and linked.
     pub(super) fn module(&self, module: &ShaderModule) -> Option<&ManifestModule> {
@@ -794,6 +801,25 @@ impl Manifest {
             &self.recipe
         }
     }
+}
+
+/// Writes a kernel pack of `codes`, each a variant of a module's code, to `path`. A program
+/// looks for code in the packs it is given ([`crate::add_pack`], `ORR_KERNEL_PACKS`) before the
+/// kernel store.
+pub fn write_pack(
+    path: &Path,
+    codes: &[(&ManifestModule, Variant, &Code)],
+) -> Result<(), KernelError> {
+    let mut entries: Vec<_> = codes
+        .iter()
+        .map(|(module, variant, code)| (variant.key(&module.key), crate::store::encode(code)))
+        .collect();
+    entries.sort_by_key(|e| e.0);
+    entries.dedup_by(|a, b| a.0 == b.0);
+    crate::store::write_pack(path, &entries).map_err(|e| KernelError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })
 }
 
 /// A module of a [`Manifest`].
@@ -929,12 +955,18 @@ struct Job {
     links: Vec<LinkModule>,
 }
 
+/// The prefix of the variables that name a build script's manifests to tools reading cargo's
+/// JSON messages, which list them as the script's `env`: one per [`Build::compile`] the script
+/// runs.
+pub const MANIFEST_VAR_PREFIX: &str = "ORR_KERNEL_MANIFEST_";
+
 fn print_cargo<'a>(
     shader_dirs: &str,
     watched: &[PathBuf],
     modules: impl Iterator<Item = &'a Record>,
     link_points: &Path,
     types: Option<&Path>,
+    manifest: &Path,
 ) {
     let mut lines: BTreeSet<PathBuf> = watched.iter().cloned().collect();
     for m in modules {
@@ -944,6 +976,9 @@ fn print_cargo<'a>(
     {
         println!("cargo::metadata=shader_dirs={shader_dirs}");
         println!("cargo::metadata=link_points={}", link_points.display());
+        let path = manifest.to_string_lossy();
+        let id = &blake3::hash(path.as_bytes()).to_hex()[..16];
+        println!("cargo::rustc-env={MANIFEST_VAR_PREFIX}{id}={path}");
         if let Some(types) = types {
             println!("cargo::metadata=types={}", types.display());
         }

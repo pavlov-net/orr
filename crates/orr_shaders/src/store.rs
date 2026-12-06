@@ -174,63 +174,180 @@ pub(crate) fn entry_path(dir: &Path, key: &Key) -> PathBuf {
 }
 
 #[cfg(feature = "build")]
-/// Writes `bytes` to `path` whole: to a file beside it, then renamed over it.
+/// Writes `bytes` to `path` whole: to a file beside it, then renamed over it. Creates the
+/// directory.
 pub(crate) fn write_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().expect("an entry is in a directory");
+    write_whole(path, |file| std::io::Write::write_all(file, bytes))
+}
+
+/// Writes `path` with `write`: to a file beside it, then renamed over it. Creates the directory.
+#[cfg(feature = "build")]
+fn write_whole(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let dir = path.parent().expect("a file is in a directory");
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
         ".{}.{}.tmp",
         path.file_name().expect("a file").to_string_lossy(),
         std::process::id()
     ));
-    fs::write(&tmp, bytes)?;
+    let mut file = std::io::BufWriter::new(fs::File::create(&tmp)?);
+    write(&mut file)?;
+    std::io::Write::flush(&mut file)?;
+    drop(file);
     fs::rename(&tmp, path)
 }
 
-/// A pack: store entries by key, in one file.
+/// A pack: store entries by key, in one file. Reads its index when opened and each entry when
+/// asked for it.
 pub(crate) struct Pack {
     pub(crate) path: PathBuf,
-    bytes: Vec<u8>,
-    index: std::collections::HashMap<Key, (usize, usize)>,
+    file: std::sync::Mutex<fs::File>,
+    index: std::collections::HashMap<Key, (u64, u64)>,
 }
 
+/// The pack header: magic, version and entry count.
+const PACK_HEADER: usize = 4 + 4 + 8;
+/// An index row: a variant key, then its entry's offset and length.
+const PACK_ROW: usize = 32 + 8 + 8;
+
 impl Pack {
-    pub(crate) fn read(path: &Path) -> Result<Self, String> {
-        let bytes = fs::read(path).map_err(|e| e.to_string())?;
-        let header = 4 + 4 + 8;
-        if bytes.len() < header || &bytes[..4] != PACK_MAGIC {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        use std::io::Read;
+        let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let mut header = [0; PACK_HEADER];
+        file.read_exact(&mut header)
+            .map_err(|_| "not a kernel pack".to_owned())?;
+        if &header[..4] != PACK_MAGIC {
             return Err("not a kernel pack".into());
         }
-        let version = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
+        let version = u32::from_le_bytes(header[4..8].try_into().expect("4 bytes"));
         if version != VERSION {
             return Err(format!("format {version}, not {VERSION}"));
         }
-        let count = u64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes"));
-        let count = usize::try_from(count).map_err(|_| "too many entries")?;
-        let row = 32 + 8 + 8;
-        let rows = bytes
-            .get(header..header + count * row)
+        let count = u64::from_le_bytes(header[8..16].try_into().expect("8 bytes"));
+        let rows = count
+            .checked_mul(PACK_ROW as u64)
+            .filter(|&n| n <= size - PACK_HEADER as u64)
             .ok_or("its index is truncated")?;
-        let mut index = std::collections::HashMap::with_capacity(count);
-        for r in rows.chunks_exact(row) {
+        let mut rows = vec![0; rows as usize];
+        file.read_exact(&mut rows)
+            .map_err(|_| "its index is truncated".to_owned())?;
+        let mut index = std::collections::HashMap::with_capacity(rows.len() / PACK_ROW);
+        for r in rows.as_chunks::<PACK_ROW>().0 {
             let key: Key = r[..32].try_into().expect("32 bytes");
             let offset = u64::from_le_bytes(r[32..40].try_into().expect("8 bytes"));
             let len = u64::from_le_bytes(r[40..48].try_into().expect("8 bytes"));
-            let (offset, len) = (offset as usize, len as usize);
-            if offset.checked_add(len).is_none_or(|end| end > bytes.len()) {
+            if offset.checked_add(len).is_none_or(|end| end > size) {
                 return Err(format!("entry {} is past its end", hex(&key)));
             }
             index.insert(key, (offset, len));
         }
         Ok(Self {
             path: path.to_path_buf(),
-            bytes,
+            file: std::sync::Mutex::new(file),
             index,
         })
     }
 
-    pub(crate) fn get(&self, key: &Key) -> Option<&[u8]> {
+    /// The entry of `key`, if the pack holds one.
+    pub(crate) fn get(&self, key: &Key) -> Option<Result<Vec<u8>, String>> {
+        use std::io::{Read, Seek, SeekFrom};
         let &(offset, len) = self.index.get(key)?;
-        Some(&self.bytes[offset..offset + len])
+        let mut file = self.file.lock().expect("pack");
+        let mut bytes = vec![0; len as usize];
+        Some(
+            file.seek(SeekFrom::Start(offset))
+                .and_then(|_| file.read_exact(&mut bytes))
+                .map(|()| bytes)
+                .map_err(|e| e.to_string()),
+        )
+    }
+}
+
+/// Writes a pack of `entries`, each a variant key and its container, to `path`.
+#[cfg(feature = "build")]
+pub(crate) fn write_pack(path: &Path, entries: &[(Key, Vec<u8>)]) -> std::io::Result<()> {
+    use std::io::Write;
+    write_whole(path, |out| {
+        out.write_all(PACK_MAGIC)?;
+        out.write_all(&VERSION.to_le_bytes())?;
+        out.write_all(&(entries.len() as u64).to_le_bytes())?;
+        let mut offset = (PACK_HEADER + entries.len() * PACK_ROW) as u64;
+        for (key, bytes) in entries {
+            out.write_all(key)?;
+            out.write_all(&offset.to_le_bytes())?;
+            out.write_all(&(bytes.len() as u64).to_le_bytes())?;
+            offset += bytes.len() as u64;
+        }
+        entries
+            .iter()
+            .try_for_each(|(_, bytes)| out.write_all(bytes))
+    })
+}
+
+#[cfg(all(test, feature = "build"))]
+mod tests {
+    use super::*;
+
+    fn code(seed: u32) -> Code {
+        Code {
+            spirv: vec![0x0723_0203, seed, 7].into(),
+            debug: vec![seed; 3].into(),
+            metallib: vec![1, 2, 3].into(),
+            metallib_fragment: Box::new([]),
+            metallib_stages: vec![9; 5].into(),
+            metal_names: vec![("main".into(), "fixture_main".into())],
+            omm: seed % 2 == 1,
+            id: 0,
+        }
+    }
+
+    /// Codes written to a pack come back whole by key, and a damaged entry is refused.
+    #[test]
+    fn packs_round_trip_and_refuse_damage() {
+        let dir = env::temp_dir().join(format!("orr-store-pack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("k.pack");
+        let entries: Vec<(Key, Vec<u8>)> = (0..3u8)
+            .map(|i| ([i; 32], encode(&code(i.into()))))
+            .collect();
+        write_pack(&path, &entries).unwrap();
+        let pack = Pack::open(&path).unwrap();
+        for (i, (key, _)) in entries.iter().enumerate() {
+            let got = decode(&pack.get(key).unwrap().unwrap(), 5).unwrap();
+            let want = code(i as u32);
+            assert_eq!(
+                (
+                    &got.spirv,
+                    &got.debug,
+                    &got.metallib,
+                    &got.metallib_fragment,
+                    &got.metallib_stages
+                ),
+                (
+                    &want.spirv,
+                    &want.debug,
+                    &want.metallib,
+                    &want.metallib_fragment,
+                    &want.metallib_stages
+                )
+            );
+            assert_eq!(
+                (got.metal_names, got.omm, got.id),
+                (want.metal_names, want.omm, 5)
+            );
+        }
+        assert!(pack.get(&[9; 32]).is_none());
+
+        let mut bytes = entries[1].1.clone();
+        bytes[30] ^= 1;
+        assert_eq!(
+            decode(&bytes, 0).unwrap_err(),
+            "its checksum does not match"
+        );
     }
 }

@@ -22,7 +22,10 @@ mod toolchain;
 mod vfs;
 
 pub(crate) use code::compile_variant;
-pub use compile::{Build, Manifest, ManifestModule, Output, concurrently, publish_union};
+pub use compile::{
+    Build, MANIFEST_VAR_PREFIX, Manifest, ManifestModule, Output, concurrently, publish_union,
+    write_pack,
+};
 pub use cpu::CpuLibrary;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
