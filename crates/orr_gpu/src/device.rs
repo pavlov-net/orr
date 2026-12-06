@@ -63,6 +63,16 @@ pub struct DeviceDesc<'a> {
     pub kernels: Option<orr_shaders::Variant>,
 }
 
+impl DeviceDesc<'_> {
+    /// The kernel code to ask for: [`Self::kernels`], else what the environment asks for.
+    pub(crate) fn requested_kernels(
+        &self,
+    ) -> Result<orr_shaders::Variant, orr_shaders::KernelError> {
+        self.kernels
+            .map_or_else(orr_shaders::Variant::requested, Ok)
+    }
+}
+
 impl Default for DeviceDesc<'_> {
     fn default() -> Self {
         Self {

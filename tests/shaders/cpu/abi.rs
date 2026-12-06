@@ -20,13 +20,7 @@ fn aborts(spirv: &[u32]) -> bool {
     false
 }
 
-/// Code with nothing a device must support and no debug info.
-const PLAIN: Variant = Variant {
-    micromaps: false,
-    cooperative_vectors: false,
-    asserts: false,
-    debug: DebugInfo::Off,
-};
+const PLAIN: Variant = Variant::PLAIN;
 
 #[test]
 fn asserts_abort_only_when_linked() {

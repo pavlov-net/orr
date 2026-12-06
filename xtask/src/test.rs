@@ -1060,9 +1060,17 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     if ws.selected(&options).any(|t| needs_gpu(&t.name)) {
         let manifests: Vec<PathBuf> = manifests.into_iter().collect();
         let requested = orr_shaders::Variant::requested().map_err(|e| e.to_string())?;
+        // Metal devices have no micromaps, cooperative vectors or shader aborts. A Vulkan
+        // device's features are unknown until one is made: this compiles what a device with
+        // all of them runs.
+        let variant = if cfg!(target_vendor = "apple") {
+            requested.narrowed(false, false, false)
+        } else {
+            requested
+        };
         let jobs = crate::kernels::default_jobs();
         let store = orr_shaders::kernel_store().map_err(|e| e.to_string())?;
-        crate::kernels::precompile(&manifests, &[requested], jobs, &store)?;
+        crate::kernels::precompile(&manifests, &[variant], jobs, &store)?;
     }
     let build_time = start.elapsed();
 

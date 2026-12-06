@@ -1,7 +1,7 @@
 //! Reads orr_gpu's own kernels, publishes its shader root, which holds the `rtas` and
 //! `sequence` libraries, and the Rust types of the `rtas` records, and with the `nsight-perf`
-//! feature generates the Nsight Perf SDK bindings that counter frames use. Publishes `vulkan` for targets with the Vulkan
-//! backend, for crates built on its interop.
+//! feature generates the Nsight Perf SDK bindings that counter frames use. Publishes `vulkan`
+//! for targets with the Vulkan backend, for crates built on its interop.
 
 use std::env;
 use std::path::PathBuf;

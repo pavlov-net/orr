@@ -14,21 +14,21 @@ use super::roots::{Mounts, Target};
 use super::sys;
 use super::vfs::{self, Reads, View};
 
-type Result_ = sys::SlangResult;
+pub(super) type Result_ = sys::SlangResult;
 
 #[repr(C)]
-struct UnknownVtbl {
-    query_interface:
+pub(super) struct UnknownVtbl {
+    pub(super) query_interface:
         unsafe extern "system" fn(*mut c_void, *const sys::SlangUUID, *mut *mut c_void) -> Result_,
-    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    pub(super) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    pub(super) release: unsafe extern "system" fn(*mut c_void) -> u32,
 }
 
 #[repr(C)]
-struct BlobVtbl {
-    unknown: UnknownVtbl,
-    get_buffer_pointer: unsafe extern "system" fn(*mut c_void) -> *const c_void,
-    get_buffer_size: unsafe extern "system" fn(*mut c_void) -> usize,
+pub(super) struct BlobVtbl {
+    pub(super) unknown: UnknownVtbl,
+    pub(super) get_buffer_pointer: unsafe extern "system" fn(*mut c_void) -> *const c_void,
+    pub(super) get_buffer_size: unsafe extern "system" fn(*mut c_void) -> usize,
 }
 
 #[repr(C)]
@@ -401,14 +401,16 @@ impl GlobalSession {
     }
 
     /// A session configured by slangc command-line options that reads sources through
-    /// `mounts` for `target`, whose search paths the options name.
+    /// `mounts` for `target`, whose search paths the options name, and records what it reads
+    /// in `reads`.
     pub(super) fn session(
         &self,
         args: &[String],
         mounts: &Arc<Mounts>,
         target: Target,
+        reads: &Arc<Mutex<Reads>>,
     ) -> Result<Session, String> {
-        self.session_with(args, mounts, target, false)
+        self.session_with(args, mounts, target, false, Arc::clone(reads))
     }
 
     /// A session whose targets emit every `export`ed function, entry point or not: what
@@ -419,7 +421,7 @@ impl GlobalSession {
         mounts: &Arc<Mounts>,
         target: Target,
     ) -> Result<Session, String> {
-        self.session_with(args, mounts, target, true)
+        self.session_with(args, mounts, target, true, Arc::default())
     }
 
     fn session_with(
@@ -428,6 +430,7 @@ impl GlobalSession {
         mounts: &Arc<Mounts>,
         target: Target,
         whole_program: bool,
+        reads: Arc<Mutex<Reads>>,
     ) -> Result<Session, String> {
         let args: Vec<CString> = args
             .iter()
@@ -466,7 +469,6 @@ impl GlobalSession {
                 }
                 desc.targets = targets.as_ptr();
             }
-            let reads = Arc::default();
             let view = View {
                 mounts: Arc::clone(mounts),
                 target,
@@ -498,7 +500,7 @@ impl GlobalSession {
 /// without parsing them again.
 pub(super) struct Session {
     com: Com,
-    /// What its file system read, and what this loaded from files.
+    /// What its file system read.
     reads: Arc<Mutex<Reads>>,
     pub(super) lib: Arc<Library>,
     paths: Arc<Paths>,
@@ -547,42 +549,15 @@ pub(crate) struct Program {
 }
 
 impl Session {
+    /// What the session read, which the sessions it was made with share.
     pub(super) fn reads(&self) -> MutexGuard<'_, Reads> {
         self.reads.lock().expect("reads")
     }
 
-    /// Whether the modules this holds are what parsing the sources now would give.
-    pub(super) fn current(&self) -> bool {
-        self.reads().current(&self.paths.mounts, self.paths.target)
-    }
-
-    /// Each virtual path this asked its file system about, with its target and what it
-    /// resolved to.
-    pub(super) fn resolved(&self) -> Vec<(Target, String, Option<PathBuf>)> {
-        let target = self.paths.target;
-        self.reads()
-            .resolved()
-            .map(|(path, real)| (target, path.clone(), real.clone()))
-            .collect()
-    }
-
-    /// Loads a module from `source`, the text of the file at `path`, which must be under a
-    /// mount, or returns the one this session loaded under `name`, which must have come from
-    /// the same path and source. Errors carry Slang's diagnostics.
+    /// Loads a module from `source`, the text of the file at `path` or one made from it, which
+    /// must be under a mount, or returns the one this session loaded under `name`, which must
+    /// have come from the same path and source. Errors carry Slang's diagnostics.
     pub(super) fn load(&self, name: &str, path: &Path, source: &str) -> Result<Module, String> {
-        self.load_as(name, path, source, source)
-    }
-
-    /// [`load`](Self::load) from `source`, a text made from `file`, the text of the file at
-    /// `path`.
-    pub(super) fn load_as(
-        &self,
-        name: &str,
-        path: &Path,
-        file: &str,
-        source: &str,
-    ) -> Result<Module, String> {
-        self.reads().serve(path, file.as_bytes());
         let at = self.paths.mounts.virtual_path(path).ok_or_else(|| {
             format!(
                 "{} is in no directory the build reads modules from",

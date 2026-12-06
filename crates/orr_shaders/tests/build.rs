@@ -28,13 +28,7 @@ fn build(dir: &Path) -> Build {
         .out_dir(dir.join("out"))
 }
 
-/// Code with nothing a device must support and no debug info.
-const PLAIN: Variant = Variant {
-    micromaps: false,
-    cooperative_vectors: false,
-    asserts: false,
-    debug: DebugInfo::Off,
-};
+const PLAIN: Variant = Variant::PLAIN;
 
 /// `variant` of the build's own module `name`.
 fn code(out: &Output, name: &str, variant: Variant) -> Code {

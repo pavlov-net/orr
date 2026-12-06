@@ -339,10 +339,7 @@ impl Device {
             // SAFETY: nothing else uses the messenger.
             unsafe { d.destroy_debug_utils_messenger(m, None) }
         });
-        let requested = match desc.kernels {
-            Some(v) => v,
-            None => orr_shaders::Variant::requested()?,
-        };
+        let requested = desc.requested_kernels()?;
         let (physical, selection) = pick_device(&instance, desc, requested)?;
         #[cfg(feature = "nsight-perf")]
         let (perf_library, perf_device) = perf_library
@@ -458,12 +455,7 @@ impl Device {
         );
         let p = &heap_props;
         let caps = Caps {
-            kernels: orr_shaders::Variant {
-                micromaps: optional.omm,
-                cooperative_vectors: requested.cooperative_vectors && !coop.is_empty(),
-                asserts: requested.asserts && optional.shader_abort,
-                debug: requested.debug,
-            },
+            kernels: requested.narrowed(optional.omm, !coop.is_empty(), optional.shader_abort),
             device_name,
             vendor_id: props.vendor_id,
             device_id: props.device_id,

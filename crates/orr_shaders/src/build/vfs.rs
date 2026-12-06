@@ -9,11 +9,10 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
 use std::sync::{Arc, Mutex};
 
-use super::compile::canonical_lossy;
+use super::compile::{canonical_lossy, file_hash};
 use super::roots::{Mounts, Target, simplify};
+use super::slang::{BlobVtbl, Result_, UnknownVtbl};
 use super::sys;
-
-type Result_ = sys::SlangResult;
 
 const OK: Result_ = 0;
 const E_NOT_IMPLEMENTED: Result_ = 0x8000_4001_u32 as i32;
@@ -127,21 +126,6 @@ impl<V, T> Object<V, T> {
     }
 }
 
-#[repr(C)]
-struct UnknownVtbl {
-    query_interface:
-        unsafe extern "system" fn(*mut c_void, *const sys::SlangUUID, *mut *mut c_void) -> Result_,
-    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
-}
-
-#[repr(C)]
-struct BlobVtbl {
-    unknown: UnknownVtbl,
-    get_buffer_pointer: unsafe extern "system" fn(*mut c_void) -> *const c_void,
-    get_buffer_size: unsafe extern "system" fn(*mut c_void) -> usize,
-}
-
 /// A blob's bytes, and how many of them it reports: a string's blob holds a nul after them.
 struct Bytes {
     bytes: Box<[u8]>,
@@ -243,7 +227,7 @@ struct FileSystemVtbl {
     get_os_path_kind: unsafe extern "system" fn(*mut c_void) -> u8,
 }
 
-/// The mounts as one target's sessions see them, and what the session read through them.
+/// The mounts as one target's sessions see them, and what the sessions read through them.
 pub(super) struct View {
     pub(super) mounts: Arc<Mounts>,
     pub(super) target: Target,
@@ -258,68 +242,66 @@ impl View {
             .lock()
             .expect("reads")
             .resolved
-            .insert(simplify(path), real.clone());
+            .insert((self.target, simplify(path)), real.clone());
         real
     }
 }
 
-/// What a session read: what each virtual path it asked about resolved to, and a hash of
-/// each file it was given. A module it holds was parsed from those files as they were, and an
-/// import it holds resolved as these paths did.
+/// A virtual path a session asked about, by target, and the file or directory it resolved to.
+pub(super) type Resolved = (Target, String, Option<PathBuf>);
+
+/// What sessions read: what each virtual path they asked about resolved to, and each file as
+/// they first read it, which they are given every time after. The modules they hold were
+/// parsed from those files, and their imports resolved as those paths did.
 #[derive(Default)]
 pub(super) struct Reads {
-    resolved: HashMap<String, Option<PathBuf>>,
-    served: HashMap<PathBuf, (blake3::Hash, Arc<[u8]>)>,
-    /// A file was given twice with other content, so the modules hold both.
-    mixed: bool,
+    resolved: HashMap<(Target, String), Option<PathBuf>>,
+    files: HashMap<PathBuf, (blake3::Hash, Arc<[u8]>)>,
 }
 
 impl Reads {
-    /// Records that the session was given `bytes` as the file at `path`.
-    pub(super) fn serve(&mut self, path: &Path, bytes: &[u8]) {
-        let hash = blake3::hash(bytes);
-        let (first, _) = self
-            .served
-            .entry(canonical_lossy(path))
-            .or_insert_with(|| (hash, bytes.into()));
-        if *first != hash {
-            self.mixed = true;
+    /// The file at `path` as the sessions first read it.
+    pub(super) fn file(&mut self, path: &Path) -> std::io::Result<Arc<[u8]>> {
+        let path = canonical_lossy(path);
+        if let Some((_, bytes)) = self.files.get(&path) {
+            return Ok(Arc::clone(bytes));
         }
+        let bytes: Arc<[u8]> = fs::read(&path)?.into();
+        self.files
+            .insert(path, (blake3::hash(&bytes), Arc::clone(&bytes)));
+        Ok(bytes)
     }
 
-    /// The hash of what the session was given as the file at `path`.
-    pub(super) fn served(&self, path: &Path) -> Option<blake3::Hash> {
-        self.served.get(&canonical_lossy(path)).map(|(h, _)| *h)
+    /// The text of the file at `path` as the sessions first read it.
+    pub(super) fn text(&mut self, path: &Path) -> Result<String, String> {
+        let bytes = self
+            .file(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        String::from_utf8(bytes.to_vec()).map_err(|_| format!("{} is not UTF-8", path.display()))
     }
 
-    /// The text the session was given as the file at `path`.
-    pub(super) fn text(&self, path: &Path) -> Option<String> {
-        let (_, bytes) = self.served.get(&canonical_lossy(path))?;
-        String::from_utf8(bytes.to_vec()).ok()
+    /// The hash of the file at `path` as the sessions read it, if they did.
+    pub(super) fn hash(&self, path: &Path) -> Option<blake3::Hash> {
+        self.files.get(&canonical_lossy(path)).map(|(h, _)| *h)
     }
 
-    /// A file was given twice with other content while the session held modules of both.
-    pub(super) fn mixed(&self) -> bool {
-        self.mixed
-    }
-
-    /// Whether every path resolves, and every file holds, what the session read, so its
+    /// Whether every path resolves, and every file holds, what the sessions read, so their
     /// modules are what parsing the sources now would give.
-    pub(super) fn current(&self, mounts: &Mounts, target: Target) -> bool {
-        !self.mixed
+    pub(super) fn current(&self, mounts: &Mounts) -> bool {
+        self.resolved
+            .iter()
+            .all(|((target, path), real)| mounts.real_path(path, *target) == *real)
             && self
-                .resolved
+                .files
                 .iter()
-                .all(|(path, real)| mounts.real_path(path, target) == *real)
-            && self
-                .served
-                .iter()
-                .all(|(path, (hash, _))| fs::read(path).is_ok_and(|b| blake3::hash(&b) == *hash))
+                .all(|(path, (hash, _))| file_hash(path) == Some(*hash))
     }
 
-    /// Each virtual path the session asked about and what it resolved to.
-    pub(super) fn resolved(&self) -> impl Iterator<Item = (&String, &Option<PathBuf>)> {
-        self.resolved.iter()
+    /// Each virtual path the sessions asked about and what it resolved to.
+    pub(super) fn resolved(&self) -> impl Iterator<Item = Resolved> {
+        self.resolved
+            .iter()
+            .map(|((target, path), real)| (*target, path.clone(), real.clone()))
     }
 }
 
@@ -389,11 +371,8 @@ unsafe extern "system" fn fs_load_file(
         let Some(real) = text(path).and_then(|p| view.resolve(p)) else {
             return E_NOT_FOUND;
         };
-        match fs::read(&real) {
-            Ok(bytes) => {
-                view.reads.lock().expect("reads").serve(&real, &bytes);
-                give_bytes(bytes, out)
-            }
+        match view.reads.lock().expect("reads").file(&real) {
+            Ok(bytes) => give_bytes(bytes.to_vec(), out),
             Err(_) => E_NOT_FOUND,
         }
     }

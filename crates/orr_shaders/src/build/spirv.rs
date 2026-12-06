@@ -164,8 +164,6 @@ pub(super) struct Module {
     /// Result type and literal words of spec constants; booleans carry one word, 0 or 1.
     spec_constants: HashMap<u32, (u32, Vec<u32>)>,
     variables: Vec<(u32, u32, u32)>,
-    /// Entry point function ids and names.
-    pub(super) entries: Vec<(u32, String)>,
     /// The module declares a micromap capability: its ray flags or its execution modes.
     pub(super) micromaps: bool,
     pub(crate) atomics64: Vec<Atomic64>,
@@ -189,9 +187,7 @@ impl Module {
                     m.names.insert(a[0], string(&a[1..]).0);
                 }
                 op::ENTRY_POINT => {
-                    let (name, interface) = string(&a[2..]);
-                    uses.extend(interface);
-                    m.entries.push((a[1], name));
+                    uses.extend(string(&a[2..]).1);
                 }
                 op::CAPABILITY => {
                     m.micromaps |= matches!(a[0], CAPABILITY_OMM | CAPABILITY_OMM_MODE);

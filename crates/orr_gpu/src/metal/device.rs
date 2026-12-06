@@ -245,10 +245,7 @@ impl Device {
         let timelines = std::array::from_fn(|_| {
             Timeline::new(Obj(device.newSharedEvent().expect("newSharedEvent")))
         });
-        let requested = match desc.kernels {
-            Some(v) => v,
-            None => orr_shaders::Variant::requested()?,
-        };
+        let requested = desc.requested_kernels()?;
         let caps = caps(&device, desc, requested);
         let timestamps = TimestampRing::new(&device)?;
         let device = Obj(device);
@@ -395,12 +392,7 @@ fn caps(
     let rays = device.supportsFamily(MTLGPUFamily::Apple9);
     Caps {
         // Metal has no micromaps, cooperative vectors or shader aborts.
-        kernels: orr_shaders::Variant {
-            micromaps: false,
-            cooperative_vectors: false,
-            asserts: false,
-            debug: requested.debug,
-        },
+        kernels: requested.narrowed(false, false, false),
         device_name: device.name().to_string(),
         vendor_id: 0x106b,
         device_id: device.registryID() as u32,

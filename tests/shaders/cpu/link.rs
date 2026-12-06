@@ -157,7 +157,7 @@ mod hot_reload {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use orr_shaders::{DebugInfo, Reload, Variant, Watcher};
+    use orr_shaders::{Reload, Variant, Watcher};
     use tests::shaders::link::{HOT_CONSUMER, hot_linked};
 
     /// An edit of a consumer module copy, undone when dropped.
@@ -198,12 +198,7 @@ mod hot_reload {
 
     #[test]
     fn editing_a_linked_consumer_module_reloads_the_kernels_it_links_into() {
-        let mut w = Watcher::new(Variant {
-            micromaps: false,
-            cooperative_vectors: false,
-            asserts: false,
-            debug: DebugInfo::Off,
-        });
+        let mut w = Watcher::new(Variant::PLAIN);
         for m in hot_linked::KERNELS.modules {
             w.watch(m).unwrap();
         }

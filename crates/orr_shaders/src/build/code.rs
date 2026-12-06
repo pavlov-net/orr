@@ -10,25 +10,18 @@ use std::sync::{Arc, Mutex};
 use std::{env, fs};
 
 use super::compile::{
-    LinkFile, Manifest, ManifestModule, Recipe, canonical_lossy, entry_symbol, file_hash,
-    interface_hash, module_key, read,
+    LinkFile, Manifest, ManifestModule, Recipe, canonical_lossy, entries_hash, entry_symbol,
+    file_hash, interface_hash, module_key,
 };
 use super::link::{self, LinkModule};
 use super::lint::{self, Lint};
 use super::model::{self, Emitted, Model};
-use super::roots::Target;
+use super::roots::{Mounts, Target};
 use super::slang::{GlobalSession, Library, Module, Session};
+use super::vfs::Reads;
 use super::{Error, metal, metal_pipeline, spirv, toolchain};
+use crate::store::Key;
 use crate::{Code, DebugInfo, KernelError, ShaderModule, Variant};
-
-/// The variant a build script reads interfaces with: every variant has the same interface, and
-/// this one links no constant.
-pub(super) const INTERFACE: Variant = Variant {
-    micromaps: false,
-    cooperative_vectors: false,
-    asserts: false,
-    debug: DebugInfo::Off,
-};
 
 /// One kernel file: its source and the link modules composed with it.
 pub(super) struct Unit<'a> {
@@ -43,7 +36,7 @@ pub(super) struct Unit<'a> {
 
 impl Unit<'_> {
     fn load(&self, session: &Session, source: &str) -> Result<Module, String> {
-        session.load_as(&self.name.replace('/', "."), self.path, self.source, source)
+        session.load(&self.name.replace('/', "."), self.path, source)
     }
 }
 
@@ -52,6 +45,7 @@ impl Unit<'_> {
 pub(super) struct Sessions {
     pub(super) spirv: Session,
     pub(super) metal: Option<Session>,
+    mounts: Arc<Mounts>,
 }
 
 impl Sessions {
@@ -60,28 +54,30 @@ impl Sessions {
         recipe: &Recipe,
         variant: Variant,
     ) -> Result<Self, String> {
+        let reads = Arc::default();
         Ok(Self {
-            spirv: global.session(&recipe.options(variant), &recipe.mounts, Target::Spirv)?,
+            spirv: global.session(
+                &recipe.options(variant),
+                &recipe.mounts,
+                Target::Spirv,
+                &reads,
+            )?,
             metal: recipe
                 .metal
                 .as_ref()
-                .map(|o| global.session(o, &recipe.mounts, Target::Metal))
+                .map(|o| global.session(o, &recipe.mounts, Target::Metal, &reads))
                 .transpose()?,
+            mounts: Arc::clone(&recipe.mounts),
         })
     }
 
-    pub(super) fn all(&self) -> impl Iterator<Item = &Session> {
-        std::iter::once(&self.spirv).chain(&self.metal)
+    pub(super) fn reads(&self) -> std::sync::MutexGuard<'_, Reads> {
+        self.spirv.reads()
     }
 
     /// Whether the modules the sessions hold are what parsing the sources now would give.
     fn current(&self) -> bool {
-        self.all().all(Session::current)
-    }
-
-    /// The hash of what the sessions were given as the file at `path`.
-    pub(super) fn served(&self, path: &Path) -> Option<blake3::Hash> {
-        self.all().find_map(|s| s.reads().served(path))
+        self.reads().current(&self.mounts)
     }
 }
 
@@ -97,7 +93,7 @@ pub(super) fn interface(
         diagnostics,
     };
     let module = unit.load(session, unit.source).map_err(compile_err)?;
-    let extra = link_modules(session, INTERFACE, true, unit.links).map_err(compile_err)?;
+    let extra = link_modules(session, Variant::PLAIN, true, unit.links).map_err(compile_err)?;
     for l in unit.links {
         link::check_overrides(session, l).map_err(|message| Error::Link { message })?;
     }
@@ -115,23 +111,14 @@ pub(super) fn interface(
         // The Metal session reads Metal forms the kernel's own compile never reads. A plan or
         // load that fails fails alike in every compile, which then makes no Metal code.
         match MetalPlan::new(&model) {
-            Ok(Some(plan)) => {
-                let text = plan.text(unit.source);
-                let loaded = unit.load(metal, &text).and_then(|module| {
-                    let extra = link_modules(metal, INTERFACE, false, unit.links)?;
-                    Ok(dependencies(&module, &extra, unit))
-                });
-                match loaded {
-                    Ok(deps) => {
-                        inputs.extend(deps);
-                        inputs.sort();
-                        inputs.dedup();
-                    }
-                    Err(diagnostics) => {
-                        issues.push(format!("Metal emission failed:\n{diagnostics}"));
-                    }
+            Ok(Some(plan)) => match MetalUnit::load(metal, &plan, Variant::PLAIN, unit) {
+                Ok(loaded) => {
+                    inputs.extend(loaded.inputs);
+                    inputs.sort();
+                    inputs.dedup();
                 }
-            }
+                Err(issue) => issues.push(issue),
+            },
             Ok(None) => {}
             Err(e) => issues.push(e),
         }
@@ -247,7 +234,8 @@ fn link_modules(
         }
     }
     for l in links {
-        out.push(session.load(&l.module, &l.path, &l.source)?);
+        let source = session.reads().text(&l.path)?;
+        out.push(session.load(&l.module, &l.path, &source)?);
     }
     Ok(out)
 }
@@ -311,6 +299,41 @@ impl MetalPlan {
     }
 }
 
+/// A kernel loaded into a Metal session in the form a [`MetalPlan`] gives it.
+struct MetalUnit {
+    /// The source the session loaded.
+    text: String,
+    module: Module,
+    /// The modules linked with it ([`link_modules`]).
+    extra: Vec<Module>,
+    /// Every file they read.
+    inputs: Vec<PathBuf>,
+}
+
+impl MetalUnit {
+    /// Fails with the issue a failed load is.
+    fn load(
+        session: &Session,
+        plan: &MetalPlan,
+        variant: Variant,
+        unit: &Unit<'_>,
+    ) -> Result<Self, String> {
+        let text = plan.text(unit.source);
+        let loaded = unit.load(session, &text).and_then(|module| {
+            let extra = link_modules(session, variant, false, unit.links)?;
+            Ok((module, extra))
+        });
+        let (module, extra) =
+            loaded.map_err(|diagnostics| format!("Metal emission failed:\n{diagnostics}"))?;
+        Ok(Self {
+            inputs: dependencies(&module, &extra, unit),
+            text,
+            module,
+            extra,
+        })
+    }
+}
+
 /// A module's Metal libraries and its entries' Metal function names.
 #[derive(Default)]
 pub(super) struct MetalLibs {
@@ -325,18 +348,17 @@ pub(super) struct MetalLibs {
     pub(super) names: BTreeMap<String, String>,
 }
 
-/// Loads `unit` once more into the Metal `session`, with the compute form of its ray tracing
-/// entries, compiles it to MSL and returns what the MSL check finds, with the Metal libraries
-/// when the recipe makes them and nothing was found. Writes the MSL into `scratch`: `.metal` for
-/// the compute, mesh and launch kernels, `.fragment.metal` for the pixel entries and
-/// `.stages.metal` for the other ray tracing stages, each defining `ORR_INTERSECTION_TAGS`
-/// (`abi::METAL_INTERSECTION_TAGS`) and `ORR_HIT_PREFIX` (`abi::METAL_HIT_PREFIX`) first. A
-/// fragment function that reads a global gets every global of its program, `groupshared` ones
-/// too, which Metal rejects there; and the stages, which Metal runs as functions without
-/// threadgroup memory, are kept apart from the launch kernels, whose reorders use it. `inputs`
-/// gets the files the Metal session reads, which can be Metal forms the kernel's own compile
-/// never reads.
-pub(super) fn metal_issues(
+/// The Metal libraries of `unit` when the recipe makes them, else none, or the issues the MSL
+/// check finds. Loads `unit` once more into the Metal `session`, with the compute form of its ray
+/// tracing entries, and compiles it to MSL in `scratch`: `.metal` for the compute, mesh and
+/// launch kernels, `.fragment.metal` for the pixel entries and `.stages.metal` for the other ray
+/// tracing stages, each defining `ORR_INTERSECTION_TAGS` (`abi::METAL_INTERSECTION_TAGS`) and
+/// `ORR_HIT_PREFIX` (`abi::METAL_HIT_PREFIX`) first. A fragment function that reads a global
+/// gets every global of its program, `groupshared` ones too, which Metal rejects there; and the
+/// stages, which Metal runs as functions without threadgroup memory, are kept apart from the
+/// launch kernels, whose reorders use it. `inputs` gets the files the Metal session reads, which
+/// can be Metal forms the kernel's own compile never reads.
+fn metal_code(
     session: &Session,
     recipe: &Recipe,
     variant: Variant,
@@ -344,36 +366,38 @@ pub(super) fn metal_issues(
     unit: &Unit<'_>,
     scratch: &Path,
     inputs: &mut Vec<PathBuf>,
-) -> Result<(Vec<String>, MetalLibs), Error> {
+) -> Result<Result<MetalLibs, Vec<String>>, Error> {
     let plan = match MetalPlan::new(model) {
         Ok(Some(plan)) => plan,
-        Ok(None) => return Ok((Vec::new(), MetalLibs::default())),
-        Err(e) => return Ok((vec![e], MetalLibs::default())),
+        Ok(None) => return Ok(Ok(MetalLibs::default())),
+        Err(e) => return Ok(Err(vec![e])),
     };
-    let text = plan.text(unit.source);
-    let compiled = (|| {
-        let module = unit.load(session, &text)?;
-        let extra = link_modules(session, variant, false, unit.links)?;
-        inputs.extend(dependencies(&module, &extra, unit));
-        plan.groups
+    let loaded = MetalUnit::load(session, &plan, variant, unit).and_then(|loaded| {
+        let programs = plan
+            .groups
             .iter()
             .map(|(extension, entries)| {
-                let program = session.link(&module, &extra, |e| {
+                let program = session.link(&loaded.module, &loaded.extra, |e| {
                     entries
                         .contains(e)
                         .then(|| metal::symbol(&entry_symbol(unit.module, e)))
                 })?;
-                Ok::<_, String>((*extension, program.text()?, program))
+                Ok((*extension, program.text()?, program))
             })
             .collect::<Result<Vec<_>, String>>()
-    })();
-    let programs = match compiled {
+            .map_err(|diagnostics| format!("Metal emission failed:\n{diagnostics}"))?;
+        Ok((loaded, programs))
+    });
+    let (
+        MetalUnit {
+            text, inputs: read, ..
+        },
+        programs,
+    ) = match loaded {
         Ok(r) => r,
-        Err(diagnostics) => {
-            let issue = format!("Metal emission failed:\n{diagnostics}");
-            return Ok((vec![issue], MetalLibs::default()));
-        }
+        Err(issue) => return Ok(Err(vec![issue])),
     };
+    inputs.extend(read);
     let mut issues = Vec::new();
     let mut declared = Vec::new();
     let mut libs = MetalLibs::default();
@@ -385,7 +409,7 @@ pub(super) fn metal_issues(
         if real == unit.path {
             return Some(text.clone());
         }
-        session.reads().text(&real)
+        session.reads().text(&real).ok()
     };
     let msl_path = |extension: &str| scratch.join(format!("kernel.{extension}"));
     for (extension, msl, _) in &programs {
@@ -446,10 +470,10 @@ pub(super) fn metal_issues(
         }
     }
     if !issues.is_empty() {
-        return Ok((issues, MetalLibs::default()));
+        return Ok(Err(issues));
     }
     let Some(sdk) = &recipe.metal_sdk else {
-        return Ok((issues, libs));
+        return Ok(Ok(libs));
     };
     for (extension, _, _) in &programs {
         let msl = msl_path(extension);
@@ -464,9 +488,9 @@ pub(super) fn metal_issues(
         }
     }
     if !issues.is_empty() {
-        return Ok((issues, MetalLibs::default()));
+        return Ok(Err(issues));
     }
-    Ok((issues, libs))
+    Ok(Ok(libs))
 }
 
 /// A global session over a Slang library and the sessions of the recipe and variant the thread
@@ -478,6 +502,7 @@ pub(super) struct Compiler {
 
 /// A module's code compiled from its sources.
 pub(super) struct Fresh {
+    /// Named by its variant key ([`Code::id`]).
     pub(super) code: Code,
     /// Every file compiling it read.
     #[cfg_attr(
@@ -485,13 +510,8 @@ pub(super) struct Fresh {
         expect(dead_code, reason = "hot reload reads it")
     )]
     pub(super) inputs: Vec<PathBuf>,
-    #[cfg_attr(
-        not(feature = "hot-reload"),
-        expect(dead_code, reason = "hot reload reads it")
-    )]
-    pub(super) model: Model,
-    /// The module key of what it compiled: the files as the sessions read them.
-    pub(super) key: String,
+    /// The variant key of what it compiled: the files as the sessions read them.
+    pub(super) key: Key,
 }
 
 impl Compiler {
@@ -512,27 +532,21 @@ impl Compiler {
     ) -> Result<Fresh, String> {
         let json = serde_json::to_vec(recipe).map_err(|e| e.to_string())?;
         let id = (*blake3::hash(&json).as_bytes(), variant);
-        loop {
-            if self
-                .sessions
-                .as_ref()
-                .is_none_or(|(i, s)| *i != id || !s.current())
-            {
-                self.sessions = None;
-                self.sessions = Some((id, Sessions::new(&self.global, recipe, variant)?));
-            }
-            let (_, sessions) = self.sessions.as_ref().expect("set above");
-            let compiled = compile_in(sessions, recipe, entry, variant);
-            // A failed compile can leave a module half loaded. A file that changed while the
-            // sessions read it leaves them with modules of both texts, which no key names.
-            let mixed = sessions.all().any(|s| s.reads().mixed());
-            if compiled.is_err() || mixed {
-                self.sessions = None;
-            }
-            if !mixed {
-                return compiled;
-            }
+        if self
+            .sessions
+            .as_ref()
+            .is_none_or(|(i, s)| *i != id || !s.current())
+        {
+            self.sessions = None;
+            self.sessions = Some((id, Sessions::new(&self.global, recipe, variant)?));
         }
+        let (_, sessions) = self.sessions.as_ref().expect("set above");
+        let compiled = compile_in(sessions, recipe, entry, variant);
+        // A failed compile can leave a module half loaded.
+        if compiled.is_err() {
+            self.sessions = None;
+        }
+        compiled
     }
 }
 
@@ -564,7 +578,7 @@ fn compile_in(
     entry: &ManifestModule,
     variant: Variant,
 ) -> Result<Fresh, String> {
-    let source = read(&entry.kernel).map_err(|e| e.to_string())?;
+    let source = sessions.reads().text(&entry.kernel)?;
     let links = entry
         .links
         .iter()
@@ -572,7 +586,7 @@ fn compile_in(
             Ok(LinkModule {
                 module: l.module.clone(),
                 path: l.path.clone(),
-                source: read(&l.path).map_err(|e| e.to_string())?,
+                source: sessions.reads().text(&l.path)?,
                 point: l.point,
                 types: l.types.clone(),
             })
@@ -586,9 +600,11 @@ fn compile_in(
         links: &links,
     };
     let compiled = compile_kernel(&sessions.spirv, variant, &unit).map_err(|e| e.to_string())?;
-    if interface_hash(&compiled.model) != entry.interface {
+    if interface_hash(&compiled.model) != entry.interface
+        || entries_hash(&compiled.model) != entry.entries
+    {
         return Err(format!(
-            "its interface with {variant} differs from the build's; rebuild"
+            "its interface or entry points with {variant} differ from the build's; rebuild"
         ));
     }
     let mut inputs = compiled.inputs;
@@ -596,7 +612,7 @@ fn compile_in(
     let mut libs = MetalLibs::default();
     if let Some(metal) = &sessions.metal {
         let scratch = scratch_dir().map_err(|e| e.to_string())?;
-        let checked = metal_issues(
+        let checked = metal_code(
             metal,
             recipe,
             variant,
@@ -607,13 +623,14 @@ fn compile_in(
         );
         // The MSL and libraries are read; a failed removal leaves files in the temp directory.
         let _ = fs::remove_dir_all(&scratch);
-        let (issues, metal_libs) = checked.map_err(|e| e.to_string())?;
-        lints.extend(issues.into_iter().map(|message| lint::LintError {
-            lint: Lint::Metal,
-            module: entry.name.clone(),
-            message,
-        }));
-        libs = metal_libs;
+        match checked.map_err(|e| e.to_string())? {
+            Ok(metal_libs) => libs = metal_libs,
+            Err(issues) => lints.extend(issues.into_iter().map(|message| lint::LintError {
+                lint: Lint::Metal,
+                module: entry.name.clone(),
+                message,
+            })),
+        }
     }
     lints.retain(|l| !recipe.allowed.contains(&l.lint));
     if !lints.is_empty() {
@@ -621,24 +638,21 @@ fn compile_in(
     }
     inputs.sort();
     inputs.dedup();
-    let key = module_key(recipe, entry, &inputs, |p| sessions.served(p))
+    let reads = sessions.reads();
+    let key = module_key(recipe, entry, &inputs, |p| reads.hash(p))
         .ok_or("an input is under no mount, or the sessions never read it")?;
+    let key = variant.key(&key);
     let code = Code {
         spirv: compiled.words.into(),
         debug: compiled.debug.unwrap_or_default().into(),
         metallib: libs.lib.into(),
         metallib_fragment: libs.fragment.into(),
         metallib_stages: libs.stages.into(),
-        metal_names: libs.names.into_iter().collect(),
+        metal_names: libs.names,
         omm: compiled.emitted.omm,
-        id: 0,
+        id: crate::store::id(&key),
     };
-    Ok(Fresh {
-        code,
-        inputs,
-        model: compiled.model,
-        key,
-    })
+    Ok(Fresh { code, inputs, key })
 }
 
 /// A new directory for one compile's MSL and Metal libraries.
@@ -674,35 +688,14 @@ pub(super) fn manifest(path: &str) -> Result<Arc<Manifest>, Error> {
 }
 
 /// `variant` of `module`, which the kernel store in `dir` lacks from the build's sources,
-/// compiled into it. A program moved from where it was built has no manifest, and compiles
-/// nothing.
+/// compiled into it.
 pub(crate) fn compile_variant(
     dir: &Path,
     module: &'static ShaderModule,
     variant: Variant,
 ) -> Result<Code, KernelError> {
-    let manifest = manifest(module.manifest).map_err(|e| match e {
-        Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
-            KernelError::Missing {
-                module: module.name.to_owned(),
-                variant,
-            }
-        }
-        e => KernelError::Io {
-            path: module.manifest.into(),
-            message: e.to_string(),
-        },
-    })?;
-    let entry = manifest
-        .module(module)
-        .ok_or_else(|| KernelError::Compile {
-            module: module.name.to_owned(),
-            message: format!(
-                "the build manifest {} lists no such module; rebuild",
-                module.manifest
-            ),
-        })?;
-    stored_code(dir, &manifest, entry, variant)
+    let (manifest, index) = Manifest::of(module, variant)?;
+    stored_code(dir, &manifest, &manifest.modules[index], variant)
 }
 
 /// `variant` of `entry`, a module of `manifest`, from the kernel store in `dir`, else compiled
@@ -723,6 +716,6 @@ pub(super) fn stored_code(
                 module: entry.name.clone(),
                 message,
             })?;
-        Ok((fresh.code, variant.key(&fresh.key)))
+        Ok((fresh.code, fresh.key))
     })
 }

@@ -1,6 +1,7 @@
 //! Hot reload: compiles watched modules again from source when their inputs change, as a
-//! program compiles a module the store lacks, but from the sources as they are now.
+//! program compiles a module the store lacks, into the kernel store.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,8 +29,10 @@ struct Watched {
     inputs: Vec<PathBuf>,
     /// The write time of each input when it was last compiled or first watched.
     stamps: Vec<Option<SystemTime>>,
-    /// The [`content_id`] of the code the module's pipelines run.
-    hash: u64,
+    /// The code the module's pipelines run until a reload replaces it.
+    built: &'static Code,
+    /// The code of the last reload.
+    reloaded: Option<Arc<Code>>,
 }
 
 /// One recompiled module.
@@ -85,22 +88,8 @@ impl Watcher {
         if self.modules.iter().any(|w| ptr::eq(w.module, module)) {
             return Ok(());
         }
-        let manifest = code::manifest(module.manifest).map_err(|e| KernelError::Io {
-            path: module.manifest.into(),
-            message: e.to_string(),
-        })?;
-        let index = manifest
-            .modules
-            .iter()
-            .position(|m| m.name == module.name && m.key == module.key)
-            .ok_or_else(|| KernelError::Compile {
-                module: module.name.to_owned(),
-                message: format!(
-                    "the build manifest {} lists no such module; rebuild",
-                    module.manifest
-                ),
-            })?;
-        let hash = content_id(module.code(self.variant)?);
+        let (manifest, index) = Manifest::of(module, self.variant)?;
+        let built = module.code(self.variant)?;
         let inputs = manifest.modules[index].inputs.clone();
         self.modules.push(Watched {
             module,
@@ -108,7 +97,8 @@ impl Watcher {
             inputs,
             manifest,
             index,
-            hash,
+            built,
+            reloaded: None,
         });
         Ok(())
     }
@@ -117,15 +107,8 @@ impl Watcher {
     /// inputs changed and returns one result per module that compiled to new code or was
     /// rejected. Runs as a loading job, never on the render thread.
     pub fn scan(&mut self) -> Vec<Reload> {
-        let mut seen: Vec<(PathBuf, Option<SystemTime>)> = Vec::new();
-        let mut now = |p: &Path| match seen.iter().find(|(s, _)| s == p) {
-            Some((_, t)) => *t,
-            None => {
-                let t = stamp(p);
-                seen.push((p.to_path_buf(), t));
-                t
-            }
-        };
+        let mut seen: HashMap<PathBuf, Option<SystemTime>> = HashMap::new();
+        let mut now = |p: &Path| *seen.entry(p.to_path_buf()).or_insert_with(|| stamp(p));
         let mut out = Vec::new();
         for i in 0..self.modules.len() {
             let w = &mut self.modules[i];
@@ -144,8 +127,8 @@ impl Watcher {
         out
     }
 
-    /// Compiles the `i`th module again from source. `None` when the code is what its pipelines
-    /// run.
+    /// Compiles the `i`th module again from source into the kernel store. `None` when the code
+    /// is what its pipelines run.
     fn recompile(
         &mut self,
         i: usize,
@@ -154,54 +137,26 @@ impl Watcher {
         let variant = self.variant;
         let w = &mut self.modules[i];
         let manifest = Arc::clone(&w.manifest);
-        let entry = &manifest.modules[w.index];
-        let code::Fresh {
-            mut code,
-            inputs,
-            model,
-            ..
-        } = code::compile_code(&manifest, entry, variant)?;
-        w.stamps = inputs.iter().map(|p| now(p)).collect();
-        w.inputs = inputs;
-
-        let module = w.module;
-        let same_entries = model.entries.len() == module.entry_points.len()
-            && module.entry_points.iter().all(|e| {
-                model.entries.iter().any(|n| {
-                    n.name.as_bytes() == e.name.to_bytes()
-                        && n.stage == e.stage
-                        && n.workgroup == e.workgroup
-                })
-            });
-        if !same_entries {
-            return Err(format!(
-                "{}: rebuild required: its entry points, stages or workgroup sizes changed",
-                module.name
-            ));
-        }
-        let hash = content_id(&code);
-        if hash == w.hash {
+        let fresh = code::compile_code(&manifest, &manifest.modules[w.index], variant)?;
+        w.stamps = fresh.inputs.iter().map(|p| now(p)).collect();
+        w.inputs = fresh.inputs;
+        if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {
             return Ok(None);
         }
-        w.hash = hash;
-        code.id = hash;
-        Ok(Some(Arc::new(code)))
+        let store = crate::kernel_store().map_err(|e| e.to_string())?;
+        crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
+        let code = Arc::new(fresh.code);
+        w.reloaded = Some(Arc::clone(&code));
+        Ok(Some(code))
     }
 }
 
-/// A hash of what pipelines run of `code`: its SPIR-V and Metal libraries.
-fn content_id(code: &Code) -> u64 {
-    let mut id = blake3::Hasher::new();
-    for bytes in [
-        bytemuck::cast_slice(&code.spirv),
-        &*code.metallib,
-        &*code.metallib_fragment,
-        &*code.metallib_stages,
-    ] {
-        id.update(&(bytes.len() as u64).to_le_bytes());
-        id.update(bytes);
-    }
-    u64::from_le_bytes(id.finalize().as_bytes()[..8].try_into().expect("8 bytes"))
+/// Whether pipelines from `a` and `b` run the same: their SPIR-V and Metal libraries match.
+fn runs_alike(a: &Code, b: &Code) -> bool {
+    a.spirv == b.spirv
+        && a.metallib == b.metallib
+        && a.metallib_fragment == b.metallib_fragment
+        && a.metallib_stages == b.metallib_stages
 }
 
 fn stamp(path: &Path) -> Option<SystemTime> {

@@ -135,12 +135,7 @@ pub(crate) fn default_jobs() -> usize {
 
 /// The variant `spec` names.
 fn variant(spec: &str) -> Result<Variant, String> {
-    let mut v = Variant {
-        micromaps: false,
-        cooperative_vectors: false,
-        asserts: false,
-        debug: DebugInfo::Off,
-    };
+    let mut v = Variant::PLAIN;
     for part in spec.split(',').filter(|p| !p.is_empty()) {
         match part {
             "omm" => v.micromaps = true,
@@ -162,12 +157,7 @@ fn narrowings(variants: &[Variant]) -> Vec<Variant> {
     let mut out = Vec::new();
     for v in variants {
         for mask in 0..8u8 {
-            let n = Variant {
-                micromaps: v.micromaps && mask & 1 == 0,
-                cooperative_vectors: v.cooperative_vectors && mask & 2 == 0,
-                asserts: v.asserts && mask & 4 == 0,
-                debug: v.debug,
-            };
+            let n = v.narrowed(mask & 1 == 0, mask & 2 == 0, mask & 4 == 0);
             if !out.contains(&n) {
                 out.push(n);
             }

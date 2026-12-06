@@ -913,13 +913,25 @@ impl Folded {
             })
             .collect::<Result<_, Error>>()?;
         let constants: Vec<_> = folds.iter().map(|(_, spec)| spec.constants()).collect();
+        // The code of each module once, in parallel: a module no kernel store has compiles.
+        let mut unique: Vec<&'static orr_shaders::ShaderModule> = Vec::new();
+        for &(m, _) in &folds {
+            if !unique.iter().any(|&u| std::ptr::eq(u, m)) {
+                unique.push(m);
+            }
+        }
+        let codes = threads.map(unique.len(), |i| unique[i].code(variant));
         let stages = folds
             .iter()
             .zip(&constants)
             .map(|(&(module, spec), (bytes, entries))| {
-                let code = module
-                    .code(variant)
-                    .map_err(orr_scene::orr_gpu::Error::from)?;
+                let at = unique
+                    .iter()
+                    .position(|&u| std::ptr::eq(u, module))
+                    .expect("every fold's module is listed");
+                let code = codes[at]
+                    .as_ref()
+                    .map_err(|e| orr_scene::orr_gpu::Error::from(e.clone()))?;
                 ShaderStage::with_code(module, code, spec.entry, SpecData { entries, bytes })
             })
             .collect::<Result<Vec<_>, _>>()?;

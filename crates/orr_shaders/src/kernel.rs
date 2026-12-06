@@ -3,7 +3,7 @@
 //! variant in the stores [`add_store`] adds, else in the kernel store ([`kernel_store`]), else
 //! compiled from the module's sources (with the `build` feature) into the kernel store.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -73,6 +73,15 @@ pub struct Variant {
 }
 
 impl Variant {
+    /// Code with nothing a device must support and no debug info. Every variant has its
+    /// interface, which build scripts read with this one.
+    pub const PLAIN: Self = Self {
+        micromaps: false,
+        cooperative_vectors: false,
+        asserts: false,
+        debug: DebugInfo::Off,
+    };
+
     /// What the process asks for before a device leaves out what it lacks: micromaps and
     /// cooperative vectors, asserts unless the profile is `release`, and line tables when the
     /// Rust code has debug info, as in dev builds and the workspace's `profiling` profile.
@@ -104,6 +113,17 @@ impl Variant {
                 value: debug.to_owned(),
             })?,
         })
+    }
+
+    /// This variant on a device that has micromaps, cooperative vectors and shader aborts only
+    /// where they are true: the features it lacks left out.
+    pub fn narrowed(self, micromaps: bool, cooperative_vectors: bool, aborts: bool) -> Self {
+        Self {
+            micromaps: self.micromaps && micromaps,
+            cooperative_vectors: self.cooperative_vectors && cooperative_vectors,
+            asserts: self.asserts && aborts,
+            debug: self.debug,
+        }
     }
 
     /// The variant's part of a variant key.
@@ -161,7 +181,7 @@ pub struct Code {
     /// intersection function for an any-hit, and for an intersection a bounding-box one,
     /// beside which `<function>__<any-hit entry>` runs an any-hit of the module that takes no
     /// triangle attributes on its report. Empty without libraries.
-    pub metal_names: Vec<(String, String)>,
+    pub metal_names: BTreeMap<String, String>,
     /// The code declares a micromap capability, for the ray flag or the execution mode, so its
     /// pipelines need a device with micromaps.
     pub omm: bool,
@@ -173,9 +193,8 @@ impl Code {
     /// The Metal function of the entry named `entry`.
     pub fn metal_name(&self, entry: &CStr) -> Option<&str> {
         self.metal_names
-            .iter()
-            .find(|(e, _)| e.as_bytes() == entry.to_bytes())
-            .map(|(_, f)| f.as_str())
+            .get(entry.to_str().ok()?)
+            .map(String::as_str)
     }
 }
 
@@ -254,10 +273,9 @@ impl ShaderModule {
 }
 
 fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Code, KernelError> {
-    let id = store::id(key);
     for dir in STORES.read().expect("stores").iter() {
         let path = store::entry_path(dir, key);
-        match store::read_entry(&path, id)? {
+        match store::read_entry(&path, key)? {
             Entry::Code(code) => return Ok(code),
             Entry::None => {}
             Entry::Damaged(message) => return Err(KernelError::Io { path, message }),
@@ -265,7 +283,7 @@ fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Co
     }
     let dir = store::dir()?;
     let path = store::entry_path(&dir, key);
-    match store::read_entry(&path, id)? {
+    match store::read_entry(&path, key)? {
         Entry::Code(code) => Ok(code),
         #[cfg(feature = "build")]
         Entry::None | Entry::Damaged(_) => crate::build::compile_variant(&dir, module, variant),
@@ -293,7 +311,7 @@ pub(crate) fn stored(
         message: e.to_string(),
     };
     let path = store::entry_path(dir, key);
-    if let Entry::Code(code) = store::read_entry(&path, store::id(key))? {
+    if let Entry::Code(code) = store::read_entry(&path, key)? {
         return Ok(code);
     }
     let lock_path = path.with_extension("lock");
@@ -302,12 +320,20 @@ pub(crate) fn stored(
     let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
     lock.lock().map_err(|e| io(&lock_path, e))?;
     // A damaged entry is compiled again and replaced.
-    if let Entry::Code(code) = store::read_entry(&path, store::id(key))? {
+    if let Entry::Code(code) = store::read_entry(&path, key)? {
         return Ok(code);
     }
-    let (mut code, compiled) = compile()?;
-    code.id = store::id(&compiled);
-    let path = store::entry_path(dir, &compiled);
-    store::write_entry(&path, &store::encode(&code)).map_err(|e| io(&path, e))?;
+    let (code, compiled) = compile()?;
+    put(dir, &compiled, &code)?;
     Ok(code)
+}
+
+/// Writes `code`, the code of variant key `key`, to the store in `dir`.
+#[cfg(feature = "build")]
+pub(crate) fn put(dir: &Path, key: &Key, code: &Code) -> Result<(), KernelError> {
+    let path = store::entry_path(dir, key);
+    store::write_entry(&path, &store::encode(code)).map_err(|e| KernelError::Io {
+        path,
+        message: e.to_string(),
+    })
 }

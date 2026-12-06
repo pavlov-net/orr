@@ -255,7 +255,7 @@ pub(super) struct Model {
 }
 
 /// What only a module's generated code says.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub(crate) struct Emitted {
     /// 64-bit atomics other than a max whose result is unused, by opcode.
     pub(super) bad_atomics: Vec<u16>,

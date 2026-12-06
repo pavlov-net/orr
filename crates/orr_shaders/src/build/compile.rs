@@ -9,14 +9,15 @@ use std::{env, fs, thread};
 use jobserver::{Acquired, Client};
 use serde::{Deserialize, Serialize};
 
-use super::code::{self, INTERFACE, Sessions, Unit};
+use super::code::{self, Sessions, Unit};
 use super::codegen::{self, Kernel, Owner, Shared};
 use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
 use super::model::{HostConst, Model, StructDef, Ty};
-use super::roots::{self, Mounts, Root, Target};
+use super::roots::{self, Mounts, Root};
 use super::slang::{GlobalSession, Library};
+use super::vfs::Resolved;
 use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal};
 use crate::{Code, DebugInfo, KernelError, ShaderModule, Variant};
 
@@ -316,19 +317,16 @@ impl Build {
                 links: Vec::new(),
             })
             .collect();
+        let recipe = self.recipe(&mounts)?;
         let Run {
             modules,
             mut compiled,
-        } = self.run(
-            &self.recipe(&mounts)?,
-            jobs,
-            &out_dir.join("orr_shaders.resolved.json"),
-        )?;
+        } = self.run(&recipe, jobs, &out_dir.join("orr_shaders.resolved.json"))?;
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
         let mut linked_roots = roots.clone();
-        let mut linked_mounts = Arc::clone(&mounts);
+        let mut linked_recipe = recipe.clone();
         if !links.is_empty() {
             let jobs = linked_jobs(&links, &listed, &out_dir)?;
             let module_dirs = link::module_dirs(&links);
@@ -343,12 +341,9 @@ impl Build {
                     lint_roots.push(root);
                 }
             }
-            linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
-            let run = self.run(
-                &self.recipe(&linked_mounts)?,
-                jobs,
-                &out_dir.join("linked.resolved.json"),
-            )?;
+            let linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
+            linked_recipe = self.recipe(&linked_mounts)?;
+            let run = self.run(&linked_recipe, jobs, &out_dir.join("linked.resolved.json"))?;
             linked_modules = run.modules;
             compiled.extend(run.compiled.into_iter().map(|n| format!("linked/{n}")));
         }
@@ -535,8 +530,8 @@ impl Build {
         let manifest = Manifest {
             slang: SLANG_VERSION.to_owned(),
             library: self.lib.path.clone(),
-            recipe: self.recipe(&mounts)?,
-            linked_recipe: self.recipe(&linked_mounts)?,
+            recipe,
+            linked_recipe,
             modules: modules
                 .iter()
                 .map(|(name, r)| (name, r, false))
@@ -548,6 +543,7 @@ impl Build {
                     linked,
                     key: r.key.clone(),
                     interface: interface_hash(&r.model),
+                    entries: entries_hash(&r.model),
                     inputs: r.inputs.clone(),
                     links: r.links.clone(),
                 })
@@ -808,15 +804,12 @@ impl Manifest {
     ///
     /// [`Code::id`]: crate::Code::id
     pub fn compile(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
-        let fresh =
-            code::compile_code(self, module, variant).map_err(|message| KernelError::Compile {
+        code::compile_code(self, module, variant)
+            .map(|fresh| fresh.code)
+            .map_err(|message| KernelError::Compile {
                 module: module.name.clone(),
                 message,
-            })?;
-        Ok(Code {
-            id: crate::store::id(&variant.key(&fresh.key)),
-            ..fresh.code
-        })
+            })
     }
 
     /// The code of `variant` of `module` from the kernel store in `dir`, else as
@@ -831,12 +824,42 @@ impl Manifest {
         code::stored_code(dir, self, module, variant)
     }
 
-    /// The entry of `module`, by its name and key: a build can list a kernel both as its own
-    /// and linked.
-    pub(super) fn module(&self, module: &ShaderModule) -> Option<&ManifestModule> {
+    /// The index of `module`'s entry, by its name and key: a build can list a kernel both as
+    /// its own and linked.
+    fn position(&self, module: &ShaderModule) -> Option<usize> {
         self.modules
             .iter()
-            .find(|m| m.name == module.name && m.key == module.key)
+            .position(|m| m.name == module.name && m.key == module.key)
+    }
+
+    /// The manifest that lists `module`, read once, and the index of its entry. A program
+    /// moved from where it was built has none, and its code of `variant` is missing.
+    pub(super) fn of(
+        module: &'static ShaderModule,
+        variant: Variant,
+    ) -> Result<(Arc<Self>, usize), KernelError> {
+        let manifest = code::manifest(module.manifest).map_err(|e| match e {
+            Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+                KernelError::Missing {
+                    module: module.name.to_owned(),
+                    variant,
+                }
+            }
+            e => KernelError::Io {
+                path: module.manifest.into(),
+                message: e.to_string(),
+            },
+        })?;
+        let index = manifest
+            .position(module)
+            .ok_or_else(|| KernelError::Compile {
+                module: module.name.to_owned(),
+                message: format!(
+                    "the build manifest {} lists no such module; rebuild",
+                    module.manifest
+                ),
+            })?;
+        Ok((manifest, index))
     }
 
     pub(super) fn recipe(&self, module: &ManifestModule) -> &Recipe {
@@ -861,6 +884,8 @@ pub struct ManifestModule {
     pub(super) key: String,
     /// [`interface_hash`] of the module's interface, which every variant of its code has.
     pub(super) interface: u64,
+    /// [`entries_hash`] of the module's entry points.
+    pub(super) entries: u64,
     /// Every file compiling the module reads.
     pub(super) inputs: Vec<PathBuf>,
     /// The generated link modules composed with the kernel.
@@ -885,7 +910,7 @@ impl ManifestModule {
 }
 
 /// How a build compiles its modules' code, but the variant.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Recipe {
     /// The kernel session's options, without the debug info a variant adds.
     pub(super) options: Vec<String>,
@@ -1154,9 +1179,6 @@ fn key(
     Some(h.finalize().to_hex().to_string())
 }
 
-/// A virtual path a session asked about, by target, and the file or directory it resolved to.
-type Resolved = (Target, String, Option<PathBuf>);
-
 fn load_record(recipe: &Recipe, job: &Job) -> Option<Record> {
     let record: Record = serde_json::from_slice(&fs::read(&job.record).ok()?).ok()?;
     let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
@@ -1190,7 +1212,7 @@ fn read_all(
             let Some(job) = queue.lock().expect("queue").pop() else {
                 break;
             };
-            let result = read_one(lib, &mut sessions, &resolved, recipe, &job).and_then(|record| {
+            let result = read_one(lib, &mut sessions, recipe, &job).and_then(|record| {
                 write(
                     &job.record,
                     &serde_json::to_vec(&record).expect("records serialize"),
@@ -1199,7 +1221,12 @@ fn read_all(
             });
             results.lock().expect("results").push((job.name, result));
         }
-        retire(&mut sessions, &resolved);
+        if let Some((sessions, _)) = &sessions {
+            resolved
+                .lock()
+                .expect("resolved")
+                .extend(sessions.reads().resolved());
+        }
     };
     thread::scope(|scope| match parallelism() {
         Parallelism::Threads(n) => {
@@ -1303,20 +1330,9 @@ fn spawn_with_tokens<'scope>(
     }
 }
 
-/// Drops the thread's sessions, keeping what the paths they asked about resolved to.
-fn retire(sessions: &mut Option<(Sessions, GlobalSession)>, resolved: &Mutex<Vec<Resolved>>) {
-    if let Some((sessions, _)) = sessions.take() {
-        let mut resolved = resolved.lock().expect("resolved");
-        for s in sessions.all() {
-            resolved.extend(s.resolved());
-        }
-    }
-}
-
 fn read_one(
     lib: &Arc<Library>,
     slot: &mut Option<(Sessions, GlobalSession)>,
-    resolved: &Mutex<Vec<Resolved>>,
     recipe: &Recipe,
     job: &Job,
 ) -> Result<Record, Error> {
@@ -1325,41 +1341,28 @@ fn read_one(
         module: name.to_owned(),
         message,
     };
-    let started = Instant::now();
-    let ((model, inputs, metal), key) = loop {
-        if slot.is_none() {
-            let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
-            let s = Sessions::new(&global, recipe, INTERFACE).map_err(slang_err)?;
-            *slot = Some((s, global));
-        }
-        let (sessions, _) = slot.as_ref().expect("created above");
-        let source = read(path)?;
-        let unit = Unit {
-            name,
-            module: &job.module,
-            path,
-            source: &source,
-            links: &job.links,
-        };
-        let read = code::interface(sessions, &unit)?;
-        // A file that changed while the sessions read it leaves them with modules of both
-        // texts, which no key names.
-        if sessions.all().any(|s| s.reads().mixed()) {
-            retire(slot, resolved);
-            continue;
-        }
-        let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
-        let key = key(recipe, path, &job.module, &links, &read.1, |p| {
-            sessions.served(p)
-        })
-        .ok_or_else(|| Error::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::other(
-                "an input is under no mount, or the sessions never read it",
-            ),
-        })?;
-        break (read, key);
+    if slot.is_none() {
+        let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
+        let s = Sessions::new(&global, recipe, Variant::PLAIN).map_err(slang_err)?;
+        *slot = Some((s, global));
+    }
+    let (sessions, _) = slot.as_ref().expect("created above");
+    let source = sessions.reads().text(path).map_err(slang_err)?;
+    let unit = Unit {
+        name,
+        module: &job.module,
+        path,
+        source: &source,
+        links: &job.links,
     };
+    let started = Instant::now();
+    let (model, inputs, metal) = code::interface(sessions, &unit)?;
+    let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
+    let reads = sessions.reads();
+    let key = key(recipe, path, &job.module, &links, &inputs, |p| {
+        reads.hash(p)
+    })
+    .ok_or_else(|| slang_err("an input is under no mount, or no session read it".into()))?;
     if env::var_os("ORR_SHADER_TIMINGS").is_some() {
         #[allow(clippy::print_stdout)]
         {
@@ -1436,6 +1439,18 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
         text.push_str(&format!("|record {}", e.record_bytes));
     }
     hash64(text.as_bytes())
+}
+
+/// The names, stages and workgroup sizes of a module's entry points, which the Rust generated
+/// for the module names its pipelines by.
+pub(super) fn entries_hash(model: &Model) -> u64 {
+    let mut entries: Vec<String> = model
+        .entries
+        .iter()
+        .map(|e| format!("{} {:?} {:?}", e.name, e.stage, e.workgroup))
+        .collect();
+    entries.sort();
+    hash64(entries.join("|").as_bytes())
 }
 
 pub(super) fn hash64(bytes: &[u8]) -> u64 {

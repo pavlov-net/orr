@@ -1,6 +1,7 @@
 //! The container a variant of a module's code is kept in, in a kernel store: a header, the
 //! sections' tags and lengths, the sections, and a blake3 hash of all of it before.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
@@ -25,10 +26,6 @@ pub(crate) type Key = [u8; 32];
 /// The [`Code::id`] of the code of variant key `key`.
 pub(crate) fn id(key: &Key) -> u64 {
     u64::from_le_bytes(key[..8].try_into().expect("8 bytes"))
-}
-
-pub(crate) fn hex(key: &Key) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(feature = "build")]
@@ -66,8 +63,8 @@ pub(crate) fn encode(code: &Code) -> Vec<u8> {
     out
 }
 
-/// The code in the container `bytes`, which `id` names.
-pub(crate) fn decode(bytes: &[u8], id: u64) -> Result<Code, String> {
+/// The code in the container `bytes`, of variant key `key`.
+pub(crate) fn decode(bytes: &[u8], key: &Key) -> Result<Code, String> {
     let (body, hash) = bytes
         .split_last_chunk::<32>()
         .ok_or("shorter than its checksum")?;
@@ -105,9 +102,9 @@ pub(crate) fn decode(bytes: &[u8], id: u64) -> Result<Code, String> {
         metallib: Box::new([]),
         metallib_fragment: Box::new([]),
         metallib_stages: Box::new([]),
-        metal_names: Vec::new(),
+        metal_names: BTreeMap::new(),
         omm: flags & FLAG_OMM != 0,
-        id,
+        id: id(key),
     };
     let words = |b: &[u8]| -> Result<Box<[u32]>, String> {
         if !b.len().is_multiple_of(4) {
@@ -132,7 +129,7 @@ pub(crate) fn decode(bytes: &[u8], id: u64) -> Result<Code, String> {
                 let mut parts = text.split_terminator('\0');
                 while let (Some(entry), Some(function)) = (parts.next(), parts.next()) {
                     code.metal_names
-                        .push((entry.to_owned(), function.to_owned()));
+                        .insert(entry.to_owned(), function.to_owned());
                 }
             }
             other => return Err(format!("unknown section {other}")),
@@ -168,7 +165,7 @@ pub(crate) fn dir() -> Result<PathBuf, KernelError> {
 
 /// Where the store keeps the variant `key`.
 pub(crate) fn entry_path(dir: &Path, key: &Key) -> PathBuf {
-    let name = hex(key);
+    let name = blake3::Hash::from_bytes(*key).to_hex();
     dir.join(&name[..2]).join(format!("{name}.orrk"))
 }
 
@@ -180,10 +177,10 @@ pub(crate) enum Entry {
     Damaged(String),
 }
 
-/// The entry at `path`, which `id` names.
-pub(crate) fn read_entry(path: &Path, id: u64) -> Result<Entry, KernelError> {
+/// The entry of variant key `key` at `path`.
+pub(crate) fn read_entry(path: &Path, key: &Key) -> Result<Entry, KernelError> {
     match fs::read(path) {
-        Ok(bytes) => Ok(decode(&bytes, id).map_or_else(Entry::Damaged, Entry::Code)),
+        Ok(bytes) => Ok(decode(&bytes, key).map_or_else(Entry::Damaged, Entry::Code)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entry::None),
         Err(e) => Err(KernelError::Io {
             path: path.to_path_buf(),
@@ -203,8 +200,12 @@ pub(crate) fn write_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         path.file_name().expect("a file").to_string_lossy(),
         std::process::id()
     ));
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)
+    let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        // The write's error is the one to report.
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 #[cfg(all(test, feature = "build"))]
@@ -220,7 +221,7 @@ mod tests {
             metallib: vec![1, 2, 3].into(),
             metallib_fragment: Box::new([]),
             metallib_stages: vec![9; 5].into(),
-            metal_names: vec![("main".into(), "fixture_main".into())],
+            metal_names: BTreeMap::from([("main".into(), "fixture_main".into())]),
             omm: true,
             id: 0,
         };
@@ -228,7 +229,7 @@ mod tests {
         let path = entry_path(&dir, &[3; 32]);
         let mut bytes = encode(&code);
         write_entry(&path, &bytes).unwrap();
-        let Entry::Code(got) = read_entry(&path, 5).unwrap() else {
+        let Entry::Code(got) = read_entry(&path, &[3; 32]).unwrap() else {
             panic!("no entry");
         };
         assert_eq!(
@@ -249,13 +250,13 @@ mod tests {
         );
         assert_eq!(
             (got.metal_names, got.omm, got.id),
-            (code.metal_names, code.omm, 5)
+            (code.metal_names, code.omm, id(&[3; 32]))
         );
 
         bytes[30] ^= 1;
         write_entry(&path, &bytes).unwrap();
         assert!(
-            matches!(read_entry(&path, 5).unwrap(), Entry::Damaged(m) if m == "its checksum does not match")
+            matches!(read_entry(&path, &[3; 32]).unwrap(), Entry::Damaged(m) if m == "its checksum does not match")
         );
         fs::remove_dir_all(&dir).unwrap();
     }
