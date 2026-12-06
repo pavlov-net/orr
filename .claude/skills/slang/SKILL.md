@@ -6,11 +6,26 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 # Slang in orr
 
 orr compiles Slang in process with one pinned release, at its newest language version. Each crate's
-`build.rs` compiles its kernels through `orr_shaders`'s `build` feature, which runs spirv-val on
-Slang's output and on the final module it embeds, checks layouts and lints, and generates Rust for
-roots, records and modules. `crates/orr_shaders/src/build/lint.rs`
-lists what the build enforces. Fix what a lint reports; `Build::allow` needs a reason the lint
-can't see.
+`build.rs` reads its kernels' interfaces through `orr_shaders`'s `build` feature, checks layouts
+and generates Rust for roots, records and modules. It compiles no code.
+`crates/orr_shaders/src/build/lint.rs` lists what the build enforces. Fix what a lint reports;
+`Build::allow` needs a reason the lint can't see.
+
+## Where code compiles
+
+- A module's code (SPIR-V, debug info, Metal libraries) compiles the first time a program asks
+  for a variant of it (`ShaderModule::code`), from the sources its build manifest names. spirv-val,
+  spirv-opt, the lints on emitted code and the Metal check run then, not in `cargo check` or
+  clippy. To see whether a kernel change compiles and lints clean, run
+  `cargo run -p xtask -- kernels`: it compiles every module's code of the requested variant
+  (`Variant::requested`) on every core. `--variant` picks others, and `--narrowed` adds what a
+  device without micromaps, cooperative vectors or shader aborts runs.
+- Code is kept in the kernel store, under a key of the content of every file the compile read:
+  `ORR_KERNEL_STORE`, else `orr/kernels` in the user's cache directory. An edit needs no cleanup.
+  `xtask test` fills the store before GPU tests run.
+- A program that can't read its build's sources, such as a cross-built Windows executable or a
+  binary moved to another machine, reads a store filled with `xtask kernels --store DIR`, named
+  by `ORR_KERNEL_STORE` or added with `orr_shaders::add_store`.
 
 ## Language rules
 
