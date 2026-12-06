@@ -399,25 +399,23 @@ fn read_words(path: &Path) -> Vec<u32> {
 
 #[test]
 #[allow(clippy::print_stderr)]
-fn omm_builds_declare_the_mode_on_every_ray_query_entry() {
+fn omm_builds_declare_the_mode_on_the_entries_that_reach_a_ray_query() {
+    const OP_ENTRY_POINT: u32 = 15;
     const OP_CAPABILITY: u32 = 17;
     const OP_EXECUTION_MODE_ID: u32 = 331;
     const OMM: u32 = 5381;
     const OMM_MODE: u32 = 6032;
     const OMM_MODE_ID: u32 = 6031;
-    let src = |compute_mode: &str| {
-        format!(
-            "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\nimport orr_shaders.trace;\n\
-            struct Root {{ uint* out; Tlas scene; }}\nORR_ROOT_INLINE(Root);\n\
-            void body(uint2 i) {{\n\
+    let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\nimport orr_shaders.trace;\n\
+            struct Root { uint* out; Tlas scene; }\nORR_ROOT_INLINE(Root);\n\
+            void body(uint2 i) {\n\
             RayDesc r; r.Origin = float3(i, 0); r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1;\n\
             Hit h = trace_closest(opaque_clusters(root.scene), r, MASK_OPAQUE, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());\n\
-            root.out[i.x] = h.hit ? h.instance_index : 0; }}\n\
-            [shader(\"raygeneration\")] void main_rays() {{ ORR_OMM(main_rays); body(launch_index().xy); }}\n\
-            [shader(\"compute\")] [numthreads(8, 4, 1)] void main_compute(uint3 id: SV_DispatchThreadID) {{ {compute_mode} body(id.xy); }}\n"
-        )
-    };
-    let dir = fixture("omm", &[("src/k.slang", &src("ORR_OMM(main_compute);"))]);
+            root.out[i.x] = h.hit ? h.instance_index : 0; }\n\
+            [shader(\"raygeneration\")] void main_rays() { body(launch_index().xy); }\n\
+            [shader(\"compute\")] [numthreads(8, 4, 1)] void main_compute(uint3 id: SV_DispatchThreadID) { body(id.xy); }\n\
+            [shader(\"compute\")] [numthreads(8, 4, 1)] void main_clear(uint3 id: SV_DispatchThreadID) { root.out[id.x] = 0; }\n";
+    let dir = fixture("omm", &[("src/k.slang", src)]);
     // Builds the fixture with or without micromaps and keeps its module as `k.<on>.spv`.
     let omm_build = |on: bool| {
         build(&dir)
@@ -437,31 +435,34 @@ fn omm_builds_declare_the_mode_on_every_ray_query_entry() {
             .map(|(_, a)| a[0])
             .collect()
     };
-    let modes = |words: &[u32]| {
-        instructions(words)
-            .into_iter()
+    // The names of the entry points with the mode.
+    let modes = |words: &[u32]| -> Vec<String> {
+        let all = instructions(words);
+        let marked: Vec<u32> = all
+            .iter()
             .filter(|(op, a)| *op == OP_EXECUTION_MODE_ID && a[1] == OMM_MODE_ID)
-            .count()
+            .map(|(_, a)| a[0])
+            .collect();
+        let mut names: Vec<String> = all
+            .iter()
+            .filter(|(op, a)| *op == OP_ENTRY_POINT && marked.contains(&a[1]))
+            .map(|(_, a)| literal(&a[2..]))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), marked.len(), "one mode per entry");
+        names
     };
     let on = omm_build(true);
     let words = read_words(&on);
     assert!(capabilities(&words).contains(&OMM) && capabilities(&words).contains(&OMM_MODE));
-    assert_eq!(modes(&words), 2);
+    assert_eq!(
+        modes(&words),
+        ["fixture.k.main_compute", "fixture.k.main_rays"]
+    );
     let off = omm_build(false);
     let words = read_words(&off);
     assert!(!capabilities(&words).contains(&OMM) && !capabilities(&words).contains(&OMM_MODE));
-    assert_eq!(modes(&words), 0);
-
-    fs::write(dir.join("src/k.slang"), src("")).unwrap();
-    match build(&dir).omm(true).compile() {
-        Err(Error::Lints(l)) => {
-            assert_eq!(l.len(), 1, "{l:?}");
-            assert_eq!(l[0].lint, Lint::Micromap);
-            assert!(l[0].message.contains("ORR_OMM(main_compute);"), "{}", l[0]);
-        }
-        Err(e) => panic!("expected the micromap lint, got: {e}"),
-        Ok(_) => panic!("expected the micromap lint, the build passed"),
-    }
+    assert!(modes(&words).is_empty());
 
     // Only SPIRV-Tools v2026.4 or newer knows the mode (Vulkan SDK 1.4.363): ORR_SPIRV_TOOLS
     // names the directory holding that spirv-val.

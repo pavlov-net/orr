@@ -45,7 +45,6 @@ float3 distance_gray(float t)
 [numthreads(8, 8, 1)]
 void traced(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(traced);
     if (id.x >= root.width || id.y >= root.height)
         return;
     SceneRoot* s = root.scene;

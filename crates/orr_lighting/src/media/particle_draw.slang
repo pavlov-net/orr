@@ -41,7 +41,6 @@ void particle_mesh(
     out vertices Vertex vertices[256],
     out primitives Primitive primitives[128])
 {
-    ORR_OMM(particle_mesh);
     uint thread = lane.x;
     ParticleDraw d;
     if (!particle_draw(root.scene, root.view, root.raster, group, d))
@@ -68,14 +67,7 @@ void particle_mesh(
 
 [shader("pixel")]
 [earlydepthstencil]
-// Slang emits an `int` primitive ID as `ushort` for Metal, which Metal rejects, and passes a
-// `uint` one to a generic call by pointer in SPIR-V, which fails validation.
-#if defined(ORR_METAL)
 float4 particle_pixel(Vertex v, uint primitive: SV_PrimitiveID) : SV_Target0
-#else
-float4 particle_pixel(Vertex v, int primitive: SV_PrimitiveID) : SV_Target0
-#endif
 {
-    ORR_OMM(particle_pixel);
-    return particle_fragment<Surface, Medium>(root.lighting, root.raster, v.visible, uint(primitive), v.position.xy);
+    return particle_fragment<Surface, Medium>(root.lighting, root.raster, v.visible, primitive, v.position.xy);
 }

@@ -13,6 +13,5 @@ ORR_ROOT(ShadowTraceRoot);
 [numthreads(RAY_GROUP, 1, 1)]
 void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    ORR_OMM(main);
     trace_shadow_lane<Surface>(root, group, lane);
 }

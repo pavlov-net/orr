@@ -28,7 +28,6 @@ ORR_ROOT(Root);
 [numthreads(64, 1, 1)]
 void main(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(main);
     if (id.x >= root.count)
         return;
     RayCone cone = { 0.0, 0.0 };

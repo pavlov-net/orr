@@ -255,8 +255,6 @@ pub(super) struct Model {
     pub(super) omm: bool,
     /// The root is held in the push data (`ORR_ROOT_INLINE`).
     pub(super) inline_root: bool,
-    /// In a module that traces rays, the entry points without the opacity-micromap mode.
-    pub(super) no_omm_mode: Vec<String>,
 }
 
 /// # Safety
@@ -565,16 +563,6 @@ impl Extract<'_> {
                 .map(|a| a.op)
                 .collect();
 
-            let spv = &self.spv;
-            let no_omm_mode: Vec<String> = if spv.ray_query {
-                spv.entries
-                    .iter()
-                    .filter(|(id, _)| !spv.omm_entries.contains(id))
-                    .map(|(_, name)| name.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
             if !self.decls.errors.is_empty() {
                 return Err(self.decls.errors.join("\n"));
             }
@@ -587,9 +575,8 @@ impl Extract<'_> {
                 stray_params,
                 bad_atomics,
                 negative_steps: self.spv.negative_steps,
-                omm: !self.spv.omm_entries.is_empty(),
+                omm: self.spv.micromaps,
                 inline_root,
-                no_omm_mode,
             })
         }
     }

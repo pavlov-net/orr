@@ -270,13 +270,13 @@ impl Build {
         self
     }
 
-    /// Builds with opacity micromaps: `ORR_OMM(entry)` from `orr_root.h` declares the
-    /// micromap execution mode on the entry points of ray-query modules, and
-    /// `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` reaches the ray queries. Pipelines from
-    /// these modules need a device with micromaps. Without, both drop out and alpha-tested
-    /// geometry is tested in the candidate loop. On by default unless the build is for a
-    /// capture session (`ORR_SHADER_CAPTURE=1`), since captures do not support micromaps;
-    /// `ORR_SHADER_OMM=0` or `1` overrides the default. The Metal check builds without.
+    /// Builds with opacity micromaps: `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` reaches the
+    /// rays, and the build declares the micromap execution mode on every entry point that
+    /// reaches a ray query. Pipelines from modules that use either need a device with
+    /// micromaps. Without, both drop out and alpha-tested geometry is tested in the candidate
+    /// loop. On by default unless the build is for a capture session (`ORR_SHADER_CAPTURE=1`),
+    /// since captures do not support micromaps; `ORR_SHADER_OMM=0` or `1` overrides the default.
+    /// The Metal check builds without.
     pub fn omm(mut self, on: bool) -> Self {
         self.omm = on;
         self
@@ -434,13 +434,6 @@ impl Build {
                 module: name.clone(),
                 message: message.clone(),
             }));
-            if self.omm {
-                lints.extend(record.model.no_omm_mode.iter().map(|entry| LintError {
-                    lint: Lint::Micromap,
-                    module: name.clone(),
-                    message: no_omm_mode(entry),
-                }));
-            }
         }
         let mut seen_files = BTreeSet::new();
         for record in modules.values().chain(linked_modules.values()) {
@@ -746,6 +739,7 @@ impl Build {
             debug: self.debug_info != DebugInfo::Off,
             separate_debug: self.debug_info == DebugInfo::Separate,
             fp_precise: self.fp_precise,
+            omm: self.omm,
             roots,
         };
         let mut modules = BTreeMap::new();
@@ -986,6 +980,8 @@ pub(super) struct Settings<'a> {
     pub(super) separate_debug: bool,
     /// `options` hold `-fp-mode precise`, so Metal libraries contract nothing.
     pub(super) fp_precise: bool,
+    /// Entry points that reach a ray query get the opacity-micromap execution mode.
+    pub(super) omm: bool,
     /// The import roots.
     pub(super) roots: &'a [Root],
 }
@@ -997,6 +993,9 @@ impl Settings<'_> {
         parts.extend(self.options.iter().map(String::as_str));
         if self.asserts {
             parts.push("+asserts");
+        }
+        if self.omm {
+            parts.push("+omm");
         }
         if let Some(metal) = self.metal {
             parts.push("+metal");
@@ -1445,30 +1444,25 @@ pub(super) fn compile_kernel(
         .map_err(compile_err)?;
     // A stripped module has no names, which the model reads; the sidecar is the whole
     // module.
-    let (words, debug) = if settings.separate_debug {
+    let (words, mut debug) = if settings.separate_debug {
         let (stripped, debug) = program.spirv_separated().map_err(compile_err)?;
         (spirv::restore_strings(stripped, &debug), Some(debug))
     } else {
         (program.spirv().map_err(compile_err)?, None)
     };
-    let words = spirv::drop_opaque_undefs(spirv::mark_hit_object_records(words, debug.as_deref()));
+    let mut words =
+        spirv::drop_opaque_undefs(spirv::mark_hit_object_records(words, debug.as_deref()));
+    if settings.omm {
+        words = spirv::add_omm_mode(words);
+        debug = debug.map(spirv::add_omm_mode);
+    }
     session.lib.validate_spirv(&words).map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
     let named = debug.as_deref().unwrap_or(&words);
-    let mut model =
-        model::extract(session, layout, named).map_err(|message| Error::Reflection {
-            module: unit.name.to_owned(),
-            message,
-        })?;
-    // The SPIR-V names entries by their symbols; the lint names them as the source does.
-    for name in &mut model.no_omm_mode {
-        let e = model
-            .entries
-            .iter()
-            .find(|e| entry_symbol(unit.module, &e.name) == *name)
-            .expect("link names every entry by its symbol");
-        name.clone_from(&e.name);
-    }
+    let model = model::extract(session, layout, named).map_err(|message| Error::Reflection {
+        module: unit.name.to_owned(),
+        message,
+    })?;
 
     let mut inputs: Vec<PathBuf> = module
         .dependencies()
@@ -1691,13 +1685,6 @@ pub(super) fn metal_issues(
         return Ok((issues, MetalLibs::default()));
     }
     Ok((issues, libs))
-}
-
-/// The [`Lint::Micromap`] message for `entry`.
-pub(super) fn no_omm_mode(entry: &str) -> String {
-    format!(
-        "entry point {entry} traces rays without the opacity-micromap mode; begin it with `ORR_OMM({entry});` from orr_root.h"
-    )
 }
 
 /// The interface of a module's entry points: the root's layout, through pointees, the

@@ -16,8 +16,8 @@ pub struct ShaderModule {
     /// The Metal library of the ray tracing stages but the raygens: their `[[visible]]` and
     /// intersection functions, apart from the launch kernels in `metallib`.
     pub metallib_stages: &'static [u8],
-    /// Built with opacity micromaps: its entry points declare the micromap execution mode,
-    /// so its pipelines need a device with micromaps.
+    /// The module declares a micromap capability, for the ray flag or the execution mode of
+    /// a build with opacity micromaps, so its pipelines need a device with micromaps.
     pub omm: bool,
     /// The size of the root the kernel holds in the push data (`ORR_ROOT_INLINE`); 0 for a root
     /// in GPU memory (`ORR_ROOT`).

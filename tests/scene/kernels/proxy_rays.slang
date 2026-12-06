@@ -49,7 +49,6 @@ struct Count : ICandidate
 [numthreads(64, 1, 1)]
 void main(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(main);
     if (id.x >= root.count)
         return;
     RayDesc ray;

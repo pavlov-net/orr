@@ -19,7 +19,6 @@ ORR_ROOT_INLINE(HitRaysRoot);
 [numthreads(64, 1, 1)]
 void inline_paths(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(inline_paths);
     if (id.x >= root.count)
         return;
     SceneRoot* s = root.scene;
@@ -85,7 +84,6 @@ ShadowOut inline_shadow<let MODE : uint>(RayIn r)
 [numthreads(64, 1, 1)]
 void inline_shadows(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(inline_shadows);
     if (id.x >= root.count)
         return;
     RayIn r = root.rays[id.x];

@@ -58,10 +58,6 @@ pub enum Lint {
     /// kernels have only compute and ray tracing entries and a root of at most
     /// [`MAX_INLINE_ROOT_BYTES`](crate::abi::MAX_INLINE_ROOT_BYTES).
     InlineRoot,
-    /// In builds with micromaps ([`Build::omm`](super::Build::omm)), every entry point of a
-    /// module that traces rays declares the opacity-micromap execution mode with
-    /// `ORR_OMM(entry)` from `orr_root.h`.
-    Micromap,
     /// The module's compute and mesh-pipeline entries emit MSL, lay out roots and pointees
     /// as the SPIR-V does, and the MSL has none of the constructs Metal rejects: 64-bit
     /// fetch atomics, a ray query inside a struct, a kernel parameter without a binding.

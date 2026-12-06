@@ -221,6 +221,7 @@ fn recompile(
         fp_precise: options
             .windows(2)
             .any(|w| w[0] == "-fp-mode" && w[1] == "precise"),
+        omm: manifest.omm,
         roots,
     };
     let unit = Unit {
@@ -262,14 +263,9 @@ fn recompile(
             module.name, e.name
         ));
     }
-    if manifest.omm
-        && let Some(entry) = compiled.model.no_omm_mode.first()
-    {
-        return Err(format!("{}: {}", module.name, compile::no_omm_mode(entry)));
-    }
     if compiled.model.omm != module.omm {
         return Err(format!(
-            "{}: rebuild required: the opacity-micromap mode of its entry points changed",
+            "{}: rebuild required: whether it uses opacity micromaps changed",
             module.name
         ));
     }

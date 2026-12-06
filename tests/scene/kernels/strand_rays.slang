@@ -54,7 +54,6 @@ bool strand_hit(SceneRoot* s, Hit h)
 [numthreads(64, 1, 1)]
 void main(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(main);
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     Seen o = Seen();
