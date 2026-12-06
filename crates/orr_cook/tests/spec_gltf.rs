@@ -1001,7 +1001,7 @@ fn without_tangents(path: &Path, out: &Path) {
 /// L1821 over a whole published model: without its `TANGENT`, `NormalTangentMirrorTest`'s bowls
 /// and quads compute the tangents the file stores.
 #[test]
-#[ignore = "needs the Khronos sample: ORR_VALIDATION_DATA=1 tools/fetch-slang.sh"]
+#[ignore = "needs the Khronos sample: cargo run -p setup -- --validation-data"]
 fn a_published_model_computes_the_tangents_it_stores() {
     let rel = "gltf/NormalTangentMirrorTest.glb";
     let path = match std::env::var_os("ORR_TOOLS").filter(|p| !p.is_empty()) {
@@ -1010,7 +1010,7 @@ fn a_published_model_computes_the_tangents_it_stores() {
             .ancestors()
             .map(|d| d.join(".tools").join(rel))
             .find(|p| p.exists())
-            .expect("sample not fetched: ORR_VALIDATION_DATA=1 tools/fetch-slang.sh"),
+            .expect("sample not fetched: cargo run -p setup -- --validation-data"),
     };
     let stripped = dir("mikk-published").join("stripped.glb");
     without_tangents(&path, &stripped);

@@ -38,6 +38,7 @@ while IFS= read -r path; do
       fi
       ;;
     examples/*|xtask/*) dir=${path%%/*} ;;
+    tools/setup/*) dir=tools/setup ;;
     *) continue ;;
   esac
   [ -f "$dir/Cargo.toml" ] || continue

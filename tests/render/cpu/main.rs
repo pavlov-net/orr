@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use orr::orr_lighting::path_may;
 use orr::orr_scene::path_may2;
 use orr_color::luminance;
+use setup::Pins;
 use tests::libtest::Args;
 use tests::render::compare::Then;
 use tests::render::gates::{
@@ -18,7 +19,6 @@ use tests::render::gates::{
 };
 use tests::render::image::Image;
 use tests::render::known;
-use tests::render::playlist::Lock;
 use tests::render::report::{
     KnownNote, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
     ShotReport, StepResponse, StepSample, render_html, write_mode_images,
@@ -165,8 +165,8 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
         Ok(None) => return Outcome::Ignored("nothing pinned".into()),
         Err(e) => return Outcome::Failed(e),
     };
-    let pinned = match Lock::load().and_then(|lock| match lock.pin("complete") {
-        Some(pin) => pin.fetch(),
+    let pinned = match Pins::load().and_then(|pins| match pins.playlists.get("complete") {
+        Some(pin) => pin.playlist("complete"),
         None => Err("complete is not pinned".into()),
     }) {
         Ok(p) => p,

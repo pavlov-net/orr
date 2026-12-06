@@ -24,7 +24,6 @@ use orr_cook::{
 use sha2::{Digest, Sha256};
 use tests::render::gates::mean_over;
 use tests::render::image::Image;
-use tests::render::playlist::sha256_hex;
 use tests::render::scene::Scene;
 use tests::render::shot::RATE;
 use tests::render::single_frame;
@@ -916,8 +915,7 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
 
 /// The [`Rendered::content`] of the scene's stage and the cook's `inputs`: each file, or
 /// "absent" where the cook looked for one and found none, by its path from the canonical stage's
-/// directory, which holds wherever the playlist is: the USD resolver reports canonical paths,
-/// and a release's tree is hard links.
+/// directory, which holds wherever the playlist is: the USD resolver reports canonical paths.
 fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
     let hash = |f: &Path| -> std::io::Result<String> {
         use std::io::Read;
@@ -953,7 +951,7 @@ fn content(scene: &Scene, inputs: &[PathBuf]) -> Result<String, String> {
     files.sort();
     files.dedup();
     let listed: String = files.iter().map(|(p, h)| format!("{p}\0{h}\n")).collect();
-    Ok(sha256_hex(listed.as_bytes()))
+    Ok(setup::fetch::sha256_hex(listed.as_bytes()))
 }
 
 /// `path` canonical, or for an absent file, its nearest ancestor that exists canonical and the

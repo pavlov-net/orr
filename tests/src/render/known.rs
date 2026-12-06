@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use setup::fetch::sha256_hex;
 
 use super::gates::Measured;
 
@@ -110,20 +110,12 @@ pub fn lookup<'a>(
     };
     let sha = sidecar
         .and_then(|p| std::fs::read(p).ok())
-        .map(|bytes| sha256(&bytes));
+        .map(|bytes| sha256_hex(&bytes));
     if sha.as_deref() == Some(d.reference.as_str()) {
         Applies::Current(d)
     } else {
         Applies::Stale(d)
     }
-}
-
-/// The lowercase hex sha256 of `bytes`.
-pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// Sets each gate of `measured` that `d` names to expect its figure. Returns the names `d` has

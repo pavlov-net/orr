@@ -27,14 +27,12 @@ jobs:
           persist-credentials: false
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - name: Read the tool pins
+        id: pins
+        run: echo "tools=$(cargo metadata --no-deps --locked --format-version 1 | jq -rj '[.metadata.setup.tools | to_entries[] | "\(.key)@\(.value.version)"] | join(",")')" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          # renovate: datasource=crate depName=prek
-          tool: prek@0.6.0
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          # renovate: datasource=crate depName=typos-cli
-          tool: typos@1.52.0
+          tool: ${{ steps.pins.outputs.tools }}
       - name: typos
         run: prek run typos --all-files
       - name: fmt
@@ -78,14 +76,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          # renovate: datasource=crate depName=prek
-          tool: prek@0.6.0
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          # renovate: datasource=crate depName=cargo-nextest
-          tool: cargo-nextest@0.9.152
       - name: clippy
         run: prek run cargo-clippy --all-files
       # groups_match_spectral_color takes minutes on 32 threads, and CI runners have far fewer.

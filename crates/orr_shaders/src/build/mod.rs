@@ -44,7 +44,7 @@ fn load_reason(e: &libloading::Error) -> String {
 pub enum Error {
     /// `ORR_SLANGC` is unset and no `.tools` directory above the crate holds the release.
     #[error(
-        "Slang {SLANG_VERSION} not found: no {} in or above {}; run tools/fetch-slang.sh or set ORR_SLANGC to the slangc executable",
+        "Slang {SLANG_VERSION} not found: no {} in or above {}; run `cargo run -p setup` or set ORR_SLANGC to the slangc executable",
         locate::tools_slangc().display(),
         searched_from.display()
     )]
@@ -55,7 +55,7 @@ pub enum Error {
     /// A fetched tool or data file is in neither its `ORR_<ITEM>` variable, `ORR_TOOLS` nor
     /// a `.tools` directory above the crate.
     #[error(
-        "{} not found: set {var}, or run tools/fetch-slang.sh to put it in .tools (ORR_TOOLS, or the nearest .tools in or above {})",
+        "{} not found: set {var}, or run `cargo run -p setup` to put it in .tools (ORR_TOOLS, or the nearest .tools in or above {})",
         relative.display(),
         searched_from.display()
     )]
@@ -67,7 +67,7 @@ pub enum Error {
     /// The release's Slang library could not be loaded, or lacks a function of the release orr
     /// needs.
     #[error(
-        "cannot load the Slang library at {}: {}; orr needs exactly {SLANG_VERSION} (run tools/fetch-slang.sh or point ORR_SLANGC at a {SLANG_VERSION} release)",
+        "cannot load the Slang library at {}: {}; orr needs exactly {SLANG_VERSION} (run `cargo run -p setup` or point ORR_SLANGC at a {SLANG_VERSION} release)",
         path.display(),
         load_reason(source)
     )]
@@ -77,7 +77,7 @@ pub enum Error {
     },
     /// The Slang library reports a version other than the one orr needs.
     #[error(
-        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION} (run tools/fetch-slang.sh or point ORR_SLANGC at a {SLANG_VERSION} release)",
+        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION} (run `cargo run -p setup` or point ORR_SLANGC at a {SLANG_VERSION} release)",
         path.display()
     )]
     SlangVersion { path: PathBuf, found: String },
@@ -136,7 +136,7 @@ pub enum Error {
     Lints(Vec<LintError>),
 }
 
-/// A tool or data file that `tools/fetch-slang.sh` fetches: the path in `var` (`ORR_<ITEM>`)
+/// A tool or data file that `cargo run -p setup` fetches: the path in `var` (`ORR_<ITEM>`)
 /// when set, else `relative` under `ORR_TOOLS`, else under the nearest `.tools` in or above
 /// `CARGO_MANIFEST_DIR`. Prints the `rerun-if` lines for the variables and the path found.
 #[allow(clippy::print_stdout)]

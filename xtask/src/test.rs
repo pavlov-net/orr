@@ -40,6 +40,9 @@ nextest reads its settings from .config/nextest.toml and its NEXTEST_ variables:
 NEXTEST_PROFILE=ci also writes target/nextest/ci/junit.xml, and NEXTEST_TEST_THREADS sets how
 many tests run at once.
 
+Before it builds, it fetches the render playlists the selected render targets read, where they
+aren't yet; `cargo run -p setup` fetches everything else the build and tests read.
+
 ORR_TEST_WRAPPER is a command, split on spaces, that every test executable runs under,
 under nextest as the host's target runner. It is the place for a time limit: the runner
 sets none. Doc tests run without it.
@@ -552,18 +555,13 @@ fn build(
 
 /// Fails unless cargo-nextest is installed and as new as `.config/nextest.toml` requires,
 /// before the build rather than after it.
-fn check_nextest(ws: &Workspace) -> Result<(), String> {
-    let status = cargo()
-        .args(["nextest", "show-config", "version"])
-        .current_dir(&ws.root)
-        .stdout(Stdio::null())
-        .status()
-        .map_err(|e| format!("cargo nextest: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("cargo-nextest is missing or too old: cargo install --locked cargo-nextest".to_owned())
-    }
+fn check_nextest() -> Result<(), String> {
+    let pins = setup::Pins::load()?;
+    let nextest = pins
+        .tools
+        .get("cargo-nextest")
+        .ok_or("Cargo.toml pins no cargo-nextest")?;
+    nextest.check("cargo-nextest").map(drop)
 }
 
 /// Cargo's runner variable for the host, which nextest runs the tests it builds under.
@@ -582,6 +580,24 @@ fn host_runner_var(ws: &Workspace) -> Result<String, String> {
         .to_uppercase()
         .replace(['-', '.'], "_");
     Ok(format!("CARGO_TARGET_{host}_RUNNER"))
+}
+
+/// Fetches the pinned playlists where they aren't yet when a render target runs, so the tests
+/// never download and a pin bump needs no separate step.
+#[expect(clippy::print_stdout, reason = "it reports what it downloads")]
+fn fetch_playlists(ws: &Workspace, options: &Options) -> Result<(), String> {
+    let render = ws
+        .selected(options)
+        .any(|t| t.name.starts_with("tests.render_"));
+    if !render || env::var_os(setup::playlist::PLAYLISTS_VAR).is_some() {
+        return Ok(());
+    }
+    for (name, pin) in &setup::Pins::load()?.playlists {
+        if pin.fetch(name, setup::playlist::needs(name, options.complete))? {
+            println!("fetched playlist {name}");
+        }
+    }
+    Ok(())
 }
 
 /// nextest's exit code when its tests ran and some failed.
@@ -1015,8 +1031,9 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     }
 
     if ws.selected(&options).any(|t| under_nextest(&t.name)) {
-        check_nextest(&ws)?;
+        check_nextest()?;
     }
+    fetch_playlists(&ws, &options)?;
 
     let start = Instant::now();
     let features = build(&mut ws, &options)?;

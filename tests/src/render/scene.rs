@@ -37,8 +37,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::gates::{REAL_TIME, REFERENCE, Thresholds};
-use super::playlist::{Entry, Playlist};
 use super::shot::Shot;
+use setup::playlist::{Entry, Playlist};
 
 /// The `orr` dictionary of a scene's header.
 #[derive(Clone, Debug, Deserialize)]

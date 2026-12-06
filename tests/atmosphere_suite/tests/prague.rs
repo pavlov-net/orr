@@ -155,7 +155,7 @@ fn compare(mut sky: impl FnMut(&Atmosphere, f64, &[DVec3]) -> Vec<[f64; 3]>) -> 
 /// Delta u'v' 0.01, for the sky a view sees: the reference over [0, `near_range`] (where
 /// the froxels would be) composed with `AtmosphereSky` beyond.
 #[test]
-#[ignore = "needs the Prague dataset (ORR_VALIDATION_DATA=1 tools/fetch-slang.sh); about 30 s"]
+#[ignore = "needs the Prague dataset (cargo run -p setup -- --validation-data); about 30 s"]
 fn sky_against_prague() {
     let near = Precision {
         relative_error: 0.05,

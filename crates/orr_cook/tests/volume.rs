@@ -293,11 +293,11 @@ fn smoke_path() -> PathBuf {
         .ancestors()
         .map(|d| d.join(".tools").join(rel))
         .find(|p| p.exists())
-        .expect("smoke.vdb not fetched: ORR_VALIDATION_DATA=1 tools/fetch-slang.sh")
+        .expect("smoke.vdb not fetched: cargo run -p setup -- --validation-data")
 }
 
 #[test]
-#[ignore = "needs OpenVDB's smoke1 sample: ORR_VALIDATION_DATA=1 tools/fetch-slang.sh; run with --release"]
+#[ignore = "needs OpenVDB's smoke1 sample: cargo run -p setup -- --validation-data; run with --release"]
 fn smoke_vdb_matches_vdb_rs() {
     let path = smoke_path();
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("volume-smoke");

@@ -50,7 +50,7 @@ fn cpp_array(src: &str, name: &str) -> Vec<f64> {
         .collect()
 }
 
-/// Skipped when `tools/fetch-slang.sh` has not fetched the files (`ORR_VALIDATION_DATA=1`).
+/// Skipped unless `cargo run -p setup -- --validation-data` has fetched the files.
 #[test]
 fn committed_spectrum_data_matches_the_fetched_files() {
     let (Some(demo), Some(constants)) = (
