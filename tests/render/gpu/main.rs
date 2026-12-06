@@ -5,7 +5,7 @@
 //! timings to `target/render/run.json`, and the HTML report to
 //! `target/orr-reports/render-<rev>/`.
 //!
-//! `cargo run -p xtask -- test render -- [FILTER...] [--complete]`: a filter picks scenes by id,
+//! `cargo run -p xtask -- test render [--complete] -- [FILTER...]`: a filter picks scenes by id,
 //! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
 //! directory of local playlists to run instead of the pinned ones. `ORR_RENDER_COMPARE` names a
 //! copy of an earlier run's `target/render`, whose single-frame figures the report sets this
@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use orr::orr_gpu::{Device, DeviceDesc, QueueRequest};
 use orr::{Renderer, RendererDesc};
 use serde_json::json;
+use tests::libtest::Args;
 use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
 use tests::render::gates::{GateState, Region, Truth, Verdict, judge, measure, noise, unusable};
 use tests::render::image::Image;
@@ -34,7 +35,7 @@ use tests::render::report::{
     StepResponse, StepSample, git_rev, report_dir, write_mode_images, write_orr_only_image,
     write_report,
 };
-use tests::render::run::{Args, Outcome, Tally};
+use tests::render::run::{self, Outcome, Tally};
 use tests::render::scene::{Oracle, Scene};
 use tests::render::shot::{self as shots, Frozen, Shot};
 use tests::render::single_frame;
@@ -59,13 +60,14 @@ fn main() -> ExitCode {
         log::set_max_level(log::LevelFilter::Info);
     }
     let args = Args::from_env();
+    let complete = run::complete();
     let watch = Watchdog::start();
     let files = if args.list {
         Files::Headers
     } else {
         Files::All
     };
-    let (all, broken) = match scenes(args.complete, files) {
+    let (all, broken) = match scenes(complete, files) {
         Ok(Some(s)) => s,
         Ok(None) => {
             watch.done(PLAYLIST, &Outcome::Ignored("nothing pinned".into()));
@@ -155,7 +157,7 @@ fn main() -> ExitCode {
         .collect();
     let mut mask_union = None;
     let union = union && {
-        if args.complete {
+        if complete {
             let outcome = Outcome::Ignored("the quick playlist's run checks it".to_owned());
             watch.add(masks::NAME, &outcome);
             mask_union = Some(outcome);
@@ -164,9 +166,9 @@ fn main() -> ExitCode {
             watch.add(masks::NAME, &outcome);
             mask_union = Some(outcome);
         }
-        !args.complete && unpicked.is_empty()
+        !complete && unpicked.is_empty()
     };
-    let budget = if args.complete { COMPLETE } else { QUICK };
+    let budget = if complete { COMPLETE } else { QUICK };
     // The union is of the still scenes' masks.
     let quick: Vec<&Scene> = all.iter().filter(|s| s.header.shot.is_none()).collect();
     let union = union.then_some(quick.as_slice());
@@ -182,7 +184,7 @@ fn main() -> ExitCode {
             &picked,
             union,
             budget,
-            (&rev, args.complete),
+            (&rev, complete),
             &out,
             &report_root,
             &mut scene_reports,
@@ -220,7 +222,7 @@ fn main() -> ExitCode {
     });
     let run_report = RunReport {
         rev,
-        playlist: if args.complete { "complete" } else { "quick" }.into(),
+        playlist: if complete { "complete" } else { "quick" }.into(),
         local: local(),
         frames: budget.frames,
         warmup: budget.warmup,

@@ -2,17 +2,18 @@
 
 use std::path::PathBuf;
 
-/// A GLB with two sections (two quads, materials 0 and 1), written once per test run.
+/// A GLB with two sections (two quads, materials 0 and 1), written once per test process.
 pub(crate) fn block_glb() -> PathBuf {
     static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(write_block_glb).clone()
 }
 
 fn write_block_glb() -> PathBuf {
-    // Test targets share `CARGO_TARGET_TMPDIR` and can run at the same time.
+    // Test targets share `CARGO_TARGET_TMPDIR`, and nextest runs each test in a process of its
+    // own, so processes of one target would otherwise write and read the same file at once.
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(env!("CARGO_CRATE_NAME"));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("block.glb");
+    let path = dir.join(format!("block-{}.glb", std::process::id()));
     let pos: [[f32; 3]; 8] = [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],

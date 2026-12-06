@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use orr::orr_lighting::path_may;
 use orr::orr_scene::path_may2;
 use orr_color::luminance;
+use tests::libtest::Args;
 use tests::render::compare::Then;
 use tests::render::gates::{
     Channel, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth, Verdict,
@@ -22,7 +23,7 @@ use tests::render::report::{
     KnownNote, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
     ShotReport, StepResponse, StepSample, render_html, write_mode_images,
 };
-use tests::render::run::{Args, Outcome, Tally};
+use tests::render::run::{Outcome, Tally};
 use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
 use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
 use tests::render::{Files, coverage, masks, scenes};
