@@ -3,6 +3,7 @@
 module material;
 
 import orr_shaders.abi;
+import orr_shaders.features;
 import orr_shaders.trace;
 import orr_color.primaries;
 __exported import orr_scene.neural_texture;
@@ -633,11 +634,9 @@ float4 neural_footprint(NeuralTextureGpu* t, uint modes, UvFootprint f, TextureS
 // arrays take no initializer: one would write every entry at the start of every invocation.
 static const uint PREPARED_MAX = TEXTURE_SLOTS;
 static uint prepared_count = 0;
-#if defined(ORR_NEURAL_BUILD)
 static uint prepared_index[PREPARED_MAX];
 static float2 prepared_uv[PREPARED_MAX];
 static float4 prepared_value[PREPARED_MAX];
-#endif
 
 // Forgets what `texture_prepare` decoded.
 public void texture_unprepare()
@@ -645,20 +644,27 @@ public void texture_unprepare()
     prepared_count = 0;
 }
 
-// With `NEURAL_TEXTURES`, in builds with neural decoding: decodes `t` over `f` as `modes` says
+// With `NEURAL_TEXTURES`, in builds with cooperative vectors: decodes `t` over `f` as `modes` says
 // when a neural set stands in for it (`neural_footprint`), for this invocation's later
 // `texture_footprint` taps of `t` at `f.uv`, up to PREPARED_MAX textures.
 public void texture_prepare(TextureIndex t, uint modes, UvFootprint f, TextureStreamGpu** streams)
 {
-#if defined(ORR_NEURAL_BUILD)
-    TextureStreamGpu* record = texture_record(streams, t);
-    if (!NEURAL_TEXTURES || !may2(MAY2_NEURAL_TEXTURES) || record == nullptr || record.neural == nullptr || prepared_count == PREPARED_MAX)
+    if (!COOPERATIVE_VECTORS || !NEURAL_TEXTURES || !may2(MAY2_NEURAL_TEXTURES))
         return;
-    prepared_index[prepared_count] = t.index;
-    prepared_uv[prepared_count] = f.uv;
-    prepared_value[prepared_count] = neural_footprint(record.neural, modes, f, streams);
-    prepared_count++;
-#endif
+    // Only SPIR-V has cooperative vectors, and the decoder must type-check for every target.
+    __target_switch
+    {
+    case spirv:
+        TextureStreamGpu* record = texture_record(streams, t);
+        if (record == nullptr || record.neural == nullptr || prepared_count == PREPARED_MAX)
+            return;
+        prepared_index[prepared_count] = t.index;
+        prepared_uv[prepared_count] = f.uv;
+        prepared_value[prepared_count] = neural_footprint(record.neural, modes, f, streams);
+        prepared_count++;
+    default:
+        break;
+    }
 }
 
 // The level a read under `modes` over footprint `f` on a mip 0 of `size` texels wants of a
@@ -697,8 +703,7 @@ public void texture_feedback(TextureIndex t, TextureSamplerGpu s, UvFootprint f,
 // invocation prepared at `f.uv` (`texture_prepare`) reads its decoded value.
 public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint f, TextureStreamGpu** streams)
 {
-#if defined(ORR_NEURAL_BUILD)
-    if (NEURAL_TEXTURES && may2(MAY2_NEURAL_TEXTURES))
+    if (COOPERATIVE_VECTORS && NEURAL_TEXTURES && may2(MAY2_NEURAL_TEXTURES))
     {
         for (uint k = 0; k < prepared_count; k++)
         {
@@ -706,7 +711,6 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
                 return prepared_value[k];
         }
     }
-#endif
     TextureStreamGpu* stream = texture_stream(streams, t);
     Texture2D<float4> texture = t.get_nonuniform<Texture2D<float4>>();
     bool one_mip = (s.modes & TEXTURE_ONE_MIP) != 0;

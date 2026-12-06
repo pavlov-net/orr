@@ -7,6 +7,7 @@
 module trace;
 
 import orr_shaders.abi;
+import orr_shaders.features;
 
 // TLAS instance mask bits.
 [Host] public static const uint MASK_OPAQUE = 0x01;     // opaque and alpha-tested geometry, as the rays a path scatters see it
@@ -471,16 +472,17 @@ void begin(inout RayQuery<RAY_FLAG_NONE> q, Tlas tlas, RayDesc ray, uint mask, u
     case metal:
         metal_begin(q, tlas.get(), ray.Origin, ray.Direction, ray.TMin, ray.TMax, mask, flags);
     default:
-#if defined(ORR_OMM_BUILD)
-        spirv_asm
+        if (MICROMAPS)
         {
-            OpCapability RayTracingOpacityMicromapKHR;
-            OpExtension "SPV_KHR_opacity_micromap"
-        };
-        q.TraceRayInline(tlas.get(), flags, mask, ray);
-#else
-        q.TraceRayInline(tlas.get(), flags & ~RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, ray);
-#endif
+            spirv_asm
+            {
+                OpCapability RayTracingOpacityMicromapKHR;
+                OpExtension "SPV_KHR_opacity_micromap"
+            };
+            q.TraceRayInline(tlas.get(), flags, mask, ray);
+        }
+        else
+            q.TraceRayInline(tlas.get(), flags & ~RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, ray);
     }
 }
 

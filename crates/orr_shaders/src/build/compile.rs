@@ -74,14 +74,6 @@ pub enum DebugInfo {
     Separate,
 }
 
-/// The session option of builds with micromaps, which `orr_root.h` and
-/// `orr_shaders.trace` test.
-const OMM_OPTION: &str = "-DORR_OMM_BUILD";
-
-/// The session option of builds with neural texture decoding, which `orr_scene.material`
-/// tests.
-const NEURAL_OPTION: &str = "-DORR_NEURAL_BUILD";
-
 /// What [`Build::compile`] produced.
 #[derive(Debug)]
 pub struct Output {
@@ -270,8 +262,8 @@ impl Build {
         self
     }
 
-    /// Builds with opacity micromaps: `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` reaches the
-    /// rays, and the build declares the micromap execution mode on every entry point that
+    /// Builds with opacity micromaps: links `orr_shaders.features`' `MICROMAPS = true`, so
+    /// `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` reaches the rays, and the build declares the micromap execution mode on every entry point that
     /// reaches a ray query. Pipelines from modules that use either need a device with
     /// micromaps. Without, both drop out and alpha-tested geometry is tested in the candidate
     /// loop. On by default unless the build is for a capture session (`ORR_SHADER_CAPTURE=1`),
@@ -282,8 +274,9 @@ impl Build {
         self
     }
 
-    /// Builds with neural texture decoding: kernels that sample materials decode neural
-    /// texture sets with cooperative vectors, so pipelines from them need a device with
+    /// Builds with neural texture decoding: links `orr_shaders.features`'
+    /// `COOPERATIVE_VECTORS = true`, so kernels that sample materials decode neural texture
+    /// sets with cooperative vectors, so pipelines from them need a device with
     /// cooperative vectors. On by default; `ORR_SHADER_NEURAL=0` or `1` overrides it. The
     /// Metal check builds without.
     pub fn neural(mut self, on: bool) -> Self {
@@ -628,6 +621,7 @@ impl Build {
             asserts: self.asserts,
             debug: self.debug_info != DebugInfo::Off,
             omm: self.omm,
+            neural: self.neural,
             metal_options,
             linked_metal_options,
             metal_sdk: metal_sdk.map(str::to_owned),
@@ -740,6 +734,7 @@ impl Build {
             separate_debug: self.debug_info == DebugInfo::Separate,
             fp_precise: self.fp_precise,
             omm: self.omm,
+            neural: self.neural,
             roots,
         };
         let mut modules = BTreeMap::new();
@@ -774,12 +769,6 @@ impl Build {
         }
         if self.fp_precise {
             options.extend(["-fp-mode".into(), "precise".into()]);
-        }
-        if self.omm {
-            options.push(OMM_OPTION.into());
-        }
-        if self.neural {
-            options.push(NEURAL_OPTION.into());
         }
         options
     }
@@ -889,6 +878,7 @@ pub(super) struct Manifest {
     /// The build has debug info ([`Settings::debug`]).
     pub(super) debug: bool,
     pub(super) omm: bool,
+    pub(super) neural: bool,
     /// The Metal session options of the crate's own and the linked kernels, and the SDK
     /// their Metal libraries are built with, when the build makes them.
     pub(super) metal_options: Option<Vec<String>>,
@@ -980,8 +970,11 @@ pub(super) struct Settings<'a> {
     pub(super) separate_debug: bool,
     /// `options` hold `-fp-mode precise`, so Metal libraries contract nothing.
     pub(super) fp_precise: bool,
-    /// Entry points that reach a ray query get the opacity-micromap execution mode.
+    /// SPIR-V links `orr_shaders.features`' `MICROMAPS = true`, and entry points that reach a
+    /// ray query get the opacity-micromap execution mode.
     pub(super) omm: bool,
+    /// SPIR-V links `orr_shaders.features`' `COOPERATIVE_VECTORS = true`.
+    pub(super) neural: bool,
     /// The import roots.
     pub(super) roots: &'a [Root],
 }
@@ -996,6 +989,9 @@ impl Settings<'_> {
         }
         if self.omm {
             parts.push("+omm");
+        }
+        if self.neural {
+            parts.push("+neural");
         }
         if let Some(metal) = self.metal {
             parts.push("+metal");
@@ -1435,7 +1431,7 @@ pub(super) fn compile_kernel(
     let module = session
         .load(&unit.name.replace('/', "."), unit.path, unit.source)
         .map_err(compile_err)?;
-    let extra = link_modules(session, settings, unit.links).map_err(compile_err)?;
+    let extra = link_modules(session, settings, true, unit.links).map_err(compile_err)?;
     for l in unit.links {
         link::check_overrides(session, l).map_err(|message| Error::Link { message })?;
     }
@@ -1485,19 +1481,32 @@ pub(super) fn compile_kernel(
 }
 
 /// The modules composed with a kernel besides its own: `ASSERTS = true` when asserts are
-/// on, and the job's link modules.
+/// on; for `spirv`, `MICROMAPS = true` and `COOPERATIVE_VECTORS = true` when the build has
+/// them, which Metal never does; and the job's link modules.
 fn link_modules(
     session: &Session,
     settings: &Settings<'_>,
+    spirv: bool,
     links: &[LinkModule],
 ) -> Result<Vec<super::slang::Module>, String> {
+    let exports = [
+        ("orr_asserts", "ASSERTS", settings.asserts),
+        ("orr_micromaps", "MICROMAPS", spirv && settings.omm),
+        (
+            "orr_cooperative_vectors",
+            "COOPERATIVE_VECTORS",
+            spirv && settings.neural,
+        ),
+    ];
     let mut out = Vec::new();
-    if settings.asserts {
-        out.push(session.load(
-            "orr_asserts",
-            Path::new("orr_asserts.slang"),
-            "export static const bool ASSERTS = true;\n",
-        )?);
+    for (name, constant, on) in exports {
+        if on {
+            out.push(session.load(
+                name,
+                Path::new(&format!("{name}.slang")),
+                &format!("export static const bool {constant} = true;\n"),
+            )?);
+        }
     }
     for l in links {
         out.push(session.load(&l.module, &l.path, &l.source)?);
@@ -1576,7 +1585,7 @@ pub(super) fn metal_issues(
         );
         roots::load_prefixed(session, settings.roots, &sources)?;
         let module = session.load(&unit.name.replace('/', "."), unit.path, &text)?;
-        let extra = link_modules(session, settings, unit.links)?;
+        let extra = link_modules(session, settings, false, unit.links)?;
         groups
             .iter()
             .map(|(extension, entries)| {

@@ -222,6 +222,7 @@ fn recompile(
             .windows(2)
             .any(|w| w[0] == "-fp-mode" && w[1] == "precise"),
         omm: manifest.omm,
+        neural: manifest.neural,
         roots,
     };
     let unit = Unit {

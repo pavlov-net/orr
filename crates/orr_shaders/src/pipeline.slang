@@ -21,6 +21,7 @@ module pipeline;
 
 import orr_shaders.abi;
 import orr_shaders.debug;
+import orr_shaders.features;
 import orr_shaders.math;
 import orr_shaders.trace;
 __exported import orr_shaders.hits;
@@ -73,7 +74,8 @@ public void store_coherent<T>(T* p, T v)
 [ForceInline]
 uint ray_flags(uint flags)
 {
-#if defined(ORR_OMM_BUILD)
+    if (!MICROMAPS)
+        return flags & ~RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
     if ((flags & RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE) != 0)
     {
         spirv_asm
@@ -83,9 +85,6 @@ uint ray_flags(uint flags)
         };
     }
     return flags;
-#else
-    return flags & ~RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
-#endif
 }
 
 // The thread's index in the launch, in any shader of the pipeline.
