@@ -96,7 +96,7 @@ fn ntc() {
         .unwrap_or_else(|e| {
             panic!(
                 "the ntc feature needs an RTXNTC-Library checkout, which only \
-                 `ORR_FETCH_NTC=1 tools/fetch-slang.sh` fetches: {e}"
+                 `cargo run -p setup -- --ntc` fetches: {e}"
             )
         });
     let header = sdk.join("include/libntc/ntc.h");

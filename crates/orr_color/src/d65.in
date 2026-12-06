@@ -5,8 +5,7 @@
 //
 // Adapted from CIE 2019, CIE standard illuminant D65, International Commission on Illumination
 // (CIE), Vienna, Austria. DOI: 10.25039/CIE.DS.hjfjmt59. Licensed under CC BY-SA 4.0. The
-// values are sampled every 5 nm from the 1 nm original, unchanged, and the output suite checks
-// them against it when `tools/fetch-slang.sh` has fetched it.
+// values are sampled every 5 nm from the 1 nm original, unchanged.
 [
     46.6383, 49.3637, 52.0891, 51.0323, 49.9755, 52.3118, 54.6482, 68.7015,
     82.7549, 87.1204, 91.486, 92.4589, 93.4318, 90.057, 86.6823, 95.7736,

@@ -3,7 +3,7 @@
 //! 40 nm channel, interpolated between visibility and solar-elevation nodes.
 //!
 //! The dataset and the model's source (for its solar radiance table) are test-only fetches:
-//! `ORR_VALIDATION_DATA=1 tools/fetch-slang.sh` puts them under `.tools/sky`, found from
+//! `cargo run -p setup -- --validation-data` puts them under `.tools/sky`, found from
 //! `ORR_TOOLS` or the nearest `.tools` above this crate.
 
 use std::path::{Path, PathBuf};
@@ -74,13 +74,13 @@ fn data_dir() -> PathBuf {
         .ancestors()
         .map(|d| d.join(".tools/sky"))
         .find(|d| d.is_dir())
-        .expect("no .tools/sky: run ORR_VALIDATION_DATA=1 tools/fetch-slang.sh")
+        .expect("no .tools/sky: run cargo run -p setup -- --validation-data")
 }
 
 fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|e| {
         panic!(
-            "{}: {e}; run ORR_VALIDATION_DATA=1 tools/fetch-slang.sh",
+            "{}: {e}; run cargo run -p setup -- --validation-data",
             path.display()
         )
     })

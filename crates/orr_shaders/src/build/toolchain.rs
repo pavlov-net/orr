@@ -38,7 +38,7 @@ pub(super) const SLANGC_OPTIONS: &[&str] = &[
 ///
 /// `ORR_SLANGC` (absolute path to the slangc executable) wins when set. Otherwise the
 /// directories from `CARGO_MANIFEST_DIR` upward are searched for
-/// `.tools/slang-<SLANG_VERSION>/bin/slangc`, where `tools/fetch-slang.sh` puts it. The library is
+/// `.tools/slang-<SLANG_VERSION>/bin/slangc`, where `cargo run -p setup` puts it. The library is
 /// loaded from the same release: `bin/` on Windows, `lib/` elsewhere.
 pub(super) fn load() -> Result<Arc<Library>, Error> {
     let start = env::var_os("CARGO_MANIFEST_DIR")

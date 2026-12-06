@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::playlist::workspace_root;
 use super::single_frame::SingleFrame;
+use setup::workspace_root;
 
 /// The variable naming the earlier run's directory.
 pub const COMPARE_VAR: &str = "ORR_RENDER_COMPARE";

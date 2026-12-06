@@ -1,5 +1,5 @@
 name: setup
-description: Installs the pinned Rust toolchain and tools, and restores the build caches.
+description: Installs the pinned Rust toolchain and tools, fetches what Cargo.toml pins into .tools, and restores the build caches.
 
 runs:
   using: composite
@@ -15,15 +15,20 @@ runs:
           ~/.cargo/git/db
         key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
         restore-keys: cargo-${{ runner.os }}-
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .tools/dl
-        key: tools-dl-${{ runner.os }}-${{ hashFiles('tools/fetch-slang.sh') }}
-    - name: Fetch pinned tools
+    - name: Read the pins
+      id: pins
       shell: bash
-      env:
-        ORR_FETCH_DLSS: ${{ runner.os == 'Windows' && '1' || '0' }}
-      run: bash tools/fetch-slang.sh
+      # -j writes no newline, which jq on Windows would end with a carriage return.
+      run: |
+        setup=$(cargo metadata --no-deps --locked --format-version 1 | jq -c '.metadata.setup')
+        {
+          echo "tools=$(jq -rj '[.tools | to_entries[] | "\(.key)@\(.value.version)"] | join(",")' <<<"$setup")"
+          echo "fetched=$(jq -cSj 'del(.tools)' <<<"$setup" | sha256sum | cut -c1-16)"
+          echo "build=$(jq -cSj 'del(.tools, .playlists)' <<<"$setup" | sha256sum | cut -c1-16)"
+        } >> "$GITHUB_OUTPUT"
+    - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      with:
+        tool: ${{ steps.pins.outputs.tools }}
     # Apple targets compile every kernel into Metal libraries, and Xcode ships the Metal
     # compiler as a separate component.
     - name: Install the Metal toolchain
@@ -37,7 +42,7 @@ runs:
         "DLSS_SDK=${{ github.workspace }}\.tools\DLSS" >> $env:GITHUB_ENV
         "VULKAN_SDK=${{ github.workspace }}\.tools\vulkan-headers" >> $env:GITHUB_ENV
         "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
-    # Cargo tracks rustc but not these, nor the pins in fetch-slang.sh, so a change to any of
+    # Cargo tracks rustc but not these, nor the pins setup fetches, so a change to any of
     # them must not restore an older target/. The week forces a full build as a backstop, and
     # the 6 hour bucket limits how often a busy main uploads one.
     - name: Name the target cache
@@ -56,7 +61,7 @@ runs:
         } | tee compilers.txt
         compilers=$(sha256sum compilers.txt | cut -c1-16)
         rm compilers.txt
-        prefix="target-$RUNNER_OS-$(date -u +%G-%V)-$compilers-${{ hashFiles('.github/**', 'tools/fetch-slang.sh', 'tools/ci-target.sh', 'rust-toolchain.toml') }}"
+        prefix="target-$RUNNER_OS-$(date -u +%G-%V)-$compilers-${{ steps.pins.outputs.build }}-${{ hashFiles('.github/**', 'tools/ci-target.sh', 'rust-toolchain.toml') }}"
         echo "TARGET_PREFIX=$prefix" >> "$GITHUB_ENV"
         echo "TARGET_KEY=$prefix-$(date -u +%j)-$((10#$(date -u +%H) / 6))" >> "$GITHUB_ENV"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -72,3 +77,15 @@ runs:
       run: |
         bash tools/ci-target.sh
         echo "TARGET_HIT=$HIT" >> "$GITHUB_ENV"
+    # On a pin change the nearest cache restores, and setup fetches only what changed. GitHub
+    # sometimes turns away anonymous fetches, which this keeps rare.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: fetched
+      with:
+        path: .tools
+        key: tools-${{ runner.os }}-${{ steps.pins.outputs.fetched }}
+        restore-keys: tools-${{ runner.os }}-
+    - name: Fetch what Cargo.toml pins
+      if: steps.fetched.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo run --locked -p setup -- ${{ runner.os == 'Windows' && '--dlss' || '' }}

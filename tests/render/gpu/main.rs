@@ -23,12 +23,12 @@ use std::time::{Duration, Instant};
 use orr::orr_gpu::{Device, DeviceDesc, QueueRequest};
 use orr::{Renderer, RendererDesc};
 use serde_json::json;
+use setup::workspace_root;
 use tests::libtest::Args;
 use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
 use tests::render::gates::{GateState, Region, Truth, Verdict, judge, measure, noise, unusable};
 use tests::render::image::Image;
 use tests::render::known::{self, Applies};
-use tests::render::playlist::workspace_root;
 use tests::render::reference::{Missing, Reference};
 use tests::render::report::{
     KnownNote, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,

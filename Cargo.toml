@@ -10,6 +10,7 @@ members = [
     "tests/openpbr_ref",
     "tests/shader_math",
     "examples",
+    "tools/setup",
     "xtask",
 ]
 default-members = [
@@ -57,6 +58,7 @@ lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
+setup = { path = "tools/setup" }
 # lye, ash's successor, has no crates.io release yet, so it is pinned by git rev.
 lye = { git = "https://tangled.org/lye-rs.tngl.sh/lye", rev = "dc219ebe383a7d749f039225f5944eb89b990e2b" }
 raw-window-handle = "0.6"
@@ -81,6 +83,7 @@ meshopt = "=0.7.0"
 rustc-hash = "2.1.3"
 png = "0.18"
 serde_json = "1.0.154"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 egui = { version = "0.38", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 io-uring = "0.7.15"
@@ -211,3 +214,85 @@ hooks = [
     { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all --check", language = "system", types = ["rust"], pass_filenames = false },
     { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --workspace --all-targets --locked --features lighting_math/gpu,openpbr_ref/gpu --config 'build.warnings=\"deny\"'", language = "system", files = '\.(rs|slang)$|Cargo\.(toml|lock)$', pass_filenames = false },
 ]
+
+# What `cargo run -p setup` checks and fetches into .tools/ (ignored by git). Renovate bumps each
+# pin under a `# renovate:` comment, so every entry stays on one line. Some SDKs come only from
+# NVIDIA's developer site, which Renovate can't watch: check the Nsight Perf SDK
+# (NVPERF_SDK_PATH) and the Reflex SDK (REFLEX_SDK) by hand.
+
+# The tools a contributor installs, each at least this version: the crate, when it isn't the
+# tool's name, and the command that prints the installed version.
+[workspace.metadata.setup.tools]
+# renovate: datasource=crate depName=cargo-nextest
+cargo-nextest = { version = "0.9.152", command = "cargo nextest --version" }
+# renovate: datasource=crate depName=prek
+prek = { version = "0.6.0", command = "prek --version" }
+# renovate: datasource=crate depName=typos-cli
+typos = { version = "1.52.0", crate = "typos-cli", command = "typos --version" }
+
+# The Slang release the shaders build with, into .tools/slang-<version>, and its archive for each
+# host by sha256. `SLANG_ASSET=glibc-2.28` picks the Linux build for glibc older than 2.34.
+[workspace.metadata.setup.slang]
+# renovate: datasource=github-releases depName=shader-slang/slang
+version = "2026.23.1"
+
+[workspace.metadata.setup.slang.sha256]
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+"linux-x86_64.tar.gz" = "2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea"
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+"linux-x86_64-glibc-2.28.tar.gz" = "1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42"
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+"macos-aarch64.tar.gz" = "34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6"
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
+"windows-x86_64.zip" = "88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43"
+
+# Repositories at a commit, into .tools/<name>, or `dir` with `{tag}` replaced. Git checks every
+# object against its hash, so the commit is the digest. `paths` limits the checkout to those
+# paths; `submodules` checks those out with their own submodules. `set` names the option that
+# fetches it: `dlss`, `ntc` or `validation`.
+[workspace.metadata.setup.git]
+# renovate: datasource=git-refs depName=adobe/openpbr-bsdf packageName=https://github.com/adobe/openpbr-bsdf
+openpbr-bsdf = { repo = "https://github.com/adobe/openpbr-bsdf", branch = "main", commit = "c91aad1d1ce1693e803f039d7c92c2965c4eb013" }
+# renovate: datasource=github-releases depName=g-truc/glm
+glm = { repo = "https://github.com/g-truc/glm", tag = "1.0.3", commit = "8d1fd52e5ab5590e2c81768ace50c72bae28f2ed" }
+# NVIDIA/libdeflate's gdeflate branch (MIT and Apache-2.0): the GDeflate codec of orr_cook's
+# `gdeflate` feature.
+# renovate: datasource=git-refs depName=NVIDIA/libdeflate packageName=https://github.com/NVIDIA/libdeflate
+libdeflate-gdeflate = { repo = "https://github.com/NVIDIA/libdeflate", branch = "gdeflate", commit = "8ba9502fb30d2bf728592d121f0d402e40c8cb05" }
+# Tomorrow Open Source Technology License 1.0: the Far library of orr_cook's `subd` feature.
+# renovate: datasource=github-releases depName=PixarAnimationStudios/OpenSubdiv
+OpenSubdiv = { repo = "https://github.com/PixarAnimationStudios/OpenSubdiv", tag = "v3_8_0", commit = "1d90921ea32b9dcae31d30b907cbacefc0c616bf", dir = "OpenSubdiv-{tag}" }
+# Its headers and link libraries, for `DLSS_SDK`, without the DLLs that running needs.
+# renovate: datasource=github-releases depName=NVIDIA/DLSS
+DLSS = { repo = "https://github.com/NVIDIA/DLSS", tag = "v310.9.16", commit = "9981c6350dc58c0ce21f024fd65e31e851c31689", paths = ["include", "lib/Windows_x86_64/x64"], set = "dlss" }
+# For `VULKAN_SDK` where no Vulkan SDK is installed.
+# renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
+vulkan-headers = { repo = "https://github.com/KhronosGroup/Vulkan-Headers", tag = "vulkan-sdk-1.4.363.0", commit = "6802bb4733b63ed5efd3adb308a6c885ef180ea1", set = "dlss" }
+# LibNTC for orr_cook's `ntc` feature (NVIDIA RTX SDK license). The release pins the library
+# through its submodule; the sparse path leaves out its samples and other submodules.
+# renovate: datasource=github-releases depName=NVIDIA-RTX/RTXNTC
+RTXNTC = { repo = "https://github.com/NVIDIA-RTX/RTXNTC", tag = "v0.10.1-beta", commit = "8311b54b4ae6ff54e488799f18ffd12b40e7742d", paths = ["libraries/RTXNTC-Library"], submodules = ["libraries/RTXNTC-Library"], set = "ntc" }
+# ASTM G173 solar spectrum, ozone cross sections and CIE 1931 2-deg tables, which the committed
+# spectrum and glare tables are checked against.
+precomputed_atmospheric_scattering = { repo = "https://github.com/ebruneton/precomputed_atmospheric_scattering", commit = "34f14e745cff948f4ca3157d1b62a445ffa7286f", set = "validation" }
+# The Prague sky model's source, for its solar radiance table.
+pragueskymodel = { repo = "https://github.com/PetrVevoda/pragueskymodel", commit = "2385c912e9051c1258013ff8c3ce2e19e10fb917", dir = "sky/pragueskymodel", set = "validation" }
+
+# Files by sha256, into .tools/<path>; with `member`, that file of the zip `url` names. `host`
+# limits one to `windows`, `linux` or `macos`. The reference data is fixed and isn't tracked.
+[workspace.metadata.setup.files]
+# Renovate can't update this one: the zip's name doesn't carry RTXNTC's tag. Set it from the
+# release whenever RTXNTC's tag changes.
+libntc = { url = "https://github.com/NVIDIA-RTX/RTXNTC/releases/download/v0.10.1-beta/RTXNTC_windows_x64_v0.10.1b.zip", sha256 = "ce87104df62184fd035b4b56fe6ffea870faf82da86295ec5ee6b1909aed9eed", member = "bin/windows-x64/libntc.dll", path = "RTXNTC/libraries/RTXNTC-Library/bin/windows-x64/libntc.dll", host = "windows", set = "ntc" }
+# The Prague sky model's ground-level dataset (103 MB).
+prague-ground = { url = "https://drive.usercontent.google.com/download?id=1IflyFZTJxC_N298yXq_2GK4ycIsVJZk6&export=download&confirm=t", sha256 = "76bd619dc6dfcbc900c2996436dd6cf68197c03e3982fe5580f2b109ce1c71c2", path = "sky/prague/PragueSkyModelGround.dat", set = "validation" }
+# KhronosGroup/glTF-Sample-Assets' model (CC BY 4.0), whose tangents the cook computes again.
+tangent-test = { url = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/8f492390ddc7a2ae221a1369ef560589cf8c70fb/Models/NormalTangentMirrorTest/glTF-Binary/NormalTangentMirrorTest.glb", sha256 = "31ce5f3c873fc55531a17ccacf001e3d1d482a508695aa826fa79cc196e0ce78", path = "gltf/NormalTangentMirrorTest.glb", set = "validation" }
+# OpenVDB's smoke1 sample model from the ASWF artifacts.
+smoke = { url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0.0/smoke1.vdb-1.0.0.zip", sha256 = "dca7a0477e77fac197a969f5f418057fc3f89b12887c35d1fc9c1b0d2892f20f", member = "smoke.vdb", path = "volumes/smoke.vdb", set = "validation" }
+
+# The orr_assets playlists the render tests run, by their release's tag and their sha256, into
+# .tools/render/. orr_assets' tools/release.py publishes a release, and Renovate bumps both.
+[workspace.metadata.setup.playlists]
+quick = { tag = "render-2026.12.05.1", sha256 = "835ff5ba554a83ed1a1e312d332416dac24e16d276e2fd9e51721468e81e4259" }
+complete = { tag = "render-2026.12.05.1", sha256 = "406ef860327185d4239132c1169a90f6cd500a7ba1c568a3e3ee28bfb412d673" }

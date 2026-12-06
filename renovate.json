@@ -10,20 +10,28 @@
     {
       "customType": "regex",
       "description": "Pins in the tool scripts, each under a `# renovate:` comment",
-      "managerFilePatterns": ["/^tools/fetch-slang\\.sh$/", "/^tools/gen-slang-bindings\\.sh$/"],
+      "managerFilePatterns": ["/^tools/gen-slang-bindings\\.sh$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\w+_version=(?<currentValue>\\S+)\\n",
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\w+_tag=(?<currentValue>\\S+)\\n\\w+_commit=(?<currentDigest>[0-9a-f]{40})\\n",
-        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\n\\w+_commit=(?<currentDigest>[0-9a-f]{40})\\n",
-        "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\n\\s*\\w+=(?<currentDigest>[0-9a-f]{64})\\b"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\w+_version=(?<currentValue>\\S+)\\n"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "The pins `cargo run -p setup` fetches and checks, in Cargo.toml's [workspace.metadata.setup], each on one line under a `# renovate:` comment",
+      "managerFilePatterns": ["/^Cargo\\.toml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = (?:\\{ version = )?\"(?<currentValue>[^\"]+)\"",
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = \\{ repo = \"[^\"]+\", tag = \"(?<currentValue>[^\"]+)\", commit = \"(?<currentDigest>[0-9a-f]{40})\"",
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+)\\n[\\w-]+ = \\{ repo = \"[^\"]+\", branch = \"(?<currentValue>[^\"]+)\", commit = \"(?<currentDigest>[0-9a-f]{40})\"",
+        "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\n\"[^\"]+\" = \"(?<currentDigest>[0-9a-f]{64})\""
       ]
     },
     {
       "customType": "regex",
       "description": "The orr_assets playlists the render tests run, each pinned by its release's tag and its sha256",
-      "managerFilePatterns": ["/^tests/render/playlists\\.lock$/"],
+      "managerFilePatterns": ["/^Cargo\\.toml$/"],
       "matchStrings": [
-        "\\[\\[playlist\\]\\]\\nname = \"(?<playlist>[^\"]+)\"\\ntag = \"(?<currentValue>[^\"]+)\"\\nsha256 = \"(?<currentDigest>[0-9a-f]{64})\""
+        "\\n(?<playlist>quick|complete) = \\{ tag = \"(?<currentValue>[^\"]+)\", sha256 = \"(?<currentDigest>[0-9a-f]{64})\" \\}"
       ],
       "datasourceTemplate": "github-release-attachments",
       "packageNameTemplate": "pavlov-net/orr_assets",
@@ -77,7 +85,7 @@
       "extractVersion": "^v(?<version>.+)$"
     },
     {
-      "description": "The fetch script and the cook's version check land together",
+      "description": "The setup pin and the cook's version check land together",
       "matchDepNames": ["PixarAnimationStudios/OpenSubdiv"],
       "groupName": "OpenSubdiv",
       "versioning": "regex:^v(?<major>\\d+)_(?<minor>\\d+)_(?<patch>\\d+)$"
@@ -104,7 +112,7 @@
       "matchDepNames": ["NVIDIA-RTX/RTXNTC"],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-beta)?$",
       "prBodyNotes": [
-        "Renovate can't update `ntc_windows_zip` and `ntc_windows_sum` in `tools/fetch-slang.sh`: set them to this release's Windows x64 zip and its sha256, then check with `ORR_FETCH_NTC=1 bash tools/fetch-slang.sh` on Windows."
+        "Renovate can't update the `libntc` file pin in `Cargo.toml`: set its `url` and `sha256` to this release's Windows x64 zip, then check with `cargo run -p setup -- --ntc` on Windows."
       ]
     }
   ]

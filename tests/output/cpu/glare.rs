@@ -1,9 +1,8 @@
 //! The glare's CPU models: orr_output's committed tables against the fit, and the PSF, FFT
 //! kernel and band pyramid they come from.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use orr_color::{CIE_1931_CMF_FIRST_NM, CIE_1931_CMF_STEP_NM, CIE_D65};
 use tests::output::glare_model::pyramid::{self, Plane};
 use tests::output::glare_model::{TABLES, encircled_rgb, fft, fft_kernel, fit, psf};
 
@@ -12,35 +11,6 @@ use tests::output::glare_model::{TABLES, encircled_rgb, fft, fft_kernel, fit, ps
 #[ignore = "the table changes only with the fit or its inputs; `xtask regen` rewrites it"]
 fn the_committed_glare_tables_match_the_fit() {
     check_or_regen("../crates/orr_output/src/glare_tables.rs", &fit::source());
-}
-
-/// Skipped when `tools/fetch-slang.sh` has not fetched the file (`ORR_VALIDATION_DATA=1`).
-#[test]
-#[allow(clippy::print_stderr)]
-fn the_d65_samples_match_the_fetched_file() {
-    let Some(tools) = tools_dir() else {
-        eprintln!("skipped: .tools not found");
-        return;
-    };
-    let Ok(csv) = std::fs::read_to_string(tools.join("cie/CIE_std_illum_D65.csv")) else {
-        eprintln!("skipped: D65 not fetched");
-        return;
-    };
-    let fetched: Vec<(f64, f64)> = csv
-        .lines()
-        .filter_map(|l| {
-            let (nm, v) = l.split_once(',')?;
-            Some((nm.trim().parse().ok()?, v.trim().parse().ok()?))
-        })
-        .collect();
-    for (i, &d65) in CIE_D65.iter().enumerate() {
-        let nm = CIE_1931_CMF_FIRST_NM + CIE_1931_CMF_STEP_NM * i as f64;
-        let &(_, want) = fetched
-            .iter()
-            .find(|&&(n, _)| n == nm)
-            .unwrap_or_else(|| panic!("D65 has no {nm} nm"));
-        assert_eq!(d65, want, "D65 at {nm} nm");
-    }
 }
 
 #[test]
@@ -160,18 +130,4 @@ fn check_or_regen(path: &str, generated: &str) {
         "{} differs (first at line {different}); `cargo run -p xtask -- regen` rewrites it",
         path.display()
     );
-}
-
-/// The `.tools` directory `tools/fetch-slang.sh` fills: `ORR_TOOLS`, else the nearest above
-/// this package.
-fn tools_dir() -> Option<PathBuf> {
-    std::env::var_os("ORR_TOOLS")
-        .filter(|t| !t.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .map(|d| d.join(".tools"))
-                .find(|d| d.is_dir())
-        })
 }

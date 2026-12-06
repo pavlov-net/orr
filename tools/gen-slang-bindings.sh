@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates crates/orr_shaders/src/build/slang_sys.rs, the Rust bindings to the Slang API,
-# from the release tools/fetch-slang.sh puts in .tools (ORR_TOOLS, else the nearest .tools at
+# from the release `cargo run -p setup` puts in .tools (ORR_TOOLS, else the nearest .tools at
 # or above the repository).
 #
 # The committed file is generated on Windows x64 and works on every platform, and this script
@@ -34,10 +34,10 @@ if [ -z "$tools" ]; then
 fi
 out="$root/crates/orr_shaders/src/build/slang_sys.rs"
 
-slang_version="$(sed -n 's/^slang_version=//p' "$root/tools/fetch-slang.sh")"
+slang_version="$(sed -n '/^\[workspace\.metadata\.setup\.slang\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")"
 include="$tools/slang-$slang_version/include"
 if ! grep -q "SLANG_TAG_VERSION \"$slang_version\"" "$include/slang-tag-version.h" 2>/dev/null; then
-  echo "$tools/slang-$slang_version is not Slang $slang_version; run tools/fetch-slang.sh" >&2
+  echo "$tools/slang-$slang_version is not Slang $slang_version; run cargo run -p setup" >&2
   exit 1
 fi
 

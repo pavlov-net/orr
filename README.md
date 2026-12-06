@@ -118,9 +118,14 @@ You'll need:
 Then:
 
 ```sh
-bash tools/fetch-slang.sh
+cargo run -p setup
 cargo run -p orr_examples --example viewer
 ```
+
+`setup` fetches the pinned Slang release and the sources the build reads into `.tools/`, and
+checks the tools below. Run it again after a pin in `Cargo.toml` changes. `--dlss` also fetches
+the DLSS SDK's headers and libraries and the Vulkan headers, into `.tools/DLSS` and
+`.tools/vulkan-headers`, for `DLSS_SDK` and `VULKAN_SDK`.
 
 The other programs in `examples/` show one feature each: try `sky`, `dielectrics` for glass,
 `skinned` for animated characters, `dense-vegetation` for a large scene, `reconstruction` for
@@ -130,7 +135,8 @@ start with those examples and the `orr` crate.
 ## Contributing
 
 Install the pre-commit hook, which runs fmt, clippy and typos, and cargo-nextest, which runs
-the tests that need no GPU:
+the tests that need no GPU. `cargo run -p setup` reports any that are missing or older than
+`Cargo.toml` pins:
 
 ```sh
 cargo install --locked prek typos-cli cargo-nextest

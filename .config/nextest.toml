@@ -1,8 +1,6 @@
 # cargo-nextest runs the test targets that need no GPU, a process per test, for
 # `cargo run -p xtask -- test`. xtask runs the rest itself.
 
-nextest-version = { required = "0.9.152" }
-
 [profile.default]
 fail-fast = false
 # Agents read this output: show the tests that fail or run slow, not every one that passes.

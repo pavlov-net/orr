@@ -28,9 +28,9 @@ use super::coverage::Cover;
 use super::gates::{FlipGate, Gate, GateState, Measured, Region, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
-use super::playlist::workspace_root;
 use super::run::Outcome;
 use super::single_frame::{Figure, SingleFrame};
+use setup::workspace_root;
 
 const INDEX_HTML: &str = include_str!("index.html");
 const STYLE_CSS: &str = include_str!("style.css");

@@ -1,0 +1,20 @@
+[package]
+name = "setup"
+description = "Checks the tools a contributor installs and fetches the pinned dependencies, test data and render playlists"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+flate2 = "1.1.11"
+serde = { workspace = true, features = ["derive"] }
+sha2 = "0.11.3"
+tar = "0.4.46"
+toml = "1.2.3"
+ureq.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+[lints]
+workspace = true
