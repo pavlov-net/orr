@@ -10,7 +10,8 @@
 //!
 //! A strand entry's segments build a linear-swept-sphere BLAS where the device has them;
 //! elsewhere the `strands` kernel turns each segment into a tube of triangles in a tube
-//! batch of the entry's own, which builds through one template like any other entry.
+//! batch of the entry's own, which builds through one template like any other entry. A point
+//! entry's points build a BLAS of a box each, which rays test as spheres.
 
 use std::assert_matches;
 
@@ -57,6 +58,8 @@ const TUBE_SEGMENT_VERTICES: u32 = 2 * TUBE_SIDES;
 const TUBE_VERTICES: u32 = TUBE_SEGMENT_VERTICES * TUBE_SEGMENTS;
 /// `producer.slang` `STRAND_GROUP`: segments per raster cluster of a strand entry.
 const STRAND_GROUP: u32 = 64;
+/// `producer.slang` `POINT_GROUP`: points per raster cluster of a point entry.
+const POINT_GROUP: u32 = 64;
 /// Swept-sphere builds read two NaN vertices past a strand batch's maximum.
 const SENTINELS: u32 = 2;
 
@@ -171,6 +174,19 @@ pub struct ProducerDesc<'a> {
     /// six-sided tubes of triangles elsewhere; the raster draws each segment as a ribbon
     /// facing the eye whose pixels resolve where the ray meets the swept sphere.
     pub max_segments: u32,
+    /// Each vertex is a point: a sphere of its radius around its position, which looks and
+    /// lights the same from every side (soft particles: glows, dust, sparks). The kernel
+    /// allocates vertices (`alloc_vertices`) and writes their positions, radii, and colors,
+    /// previous positions and user words where the batch has them; a point with a position or
+    /// radius that is not finite, or a radius not above 0, is neither drawn nor traced. Its look
+    /// is its material's at uv across the disc that faces whatever sees it (`point_uv`), with
+    /// its emission times its opacity as its light. Rays trace a box per point with an exact
+    /// sphere test; light sampling takes each point as a sphere light of that light; the raster
+    /// draws a disc facing the eye, at least about a pixel across with its opacity scaled to
+    /// keep its total. A point entry has no clusters, topologies, segments or tessellation, one
+    /// material, is a [`Opacity::Particle`] entry and is not drawn; its radii are in m of entry
+    /// space, a sphere in render space of the radius the smallest scale of the transform gives.
+    pub points: bool,
     pub update: ProducerUpdate,
     /// Indexed by `emit_template_cluster`'s `topology`; at most 255. Their templates build
     /// in the frame of `set_producer`. Clusters may also build directly from their own
@@ -249,6 +265,7 @@ impl Default for ProducerDesc<'_> {
             max_clusters: 0,
             max_vertices: 0,
             max_segments: 0,
+            points: false,
             update: ProducerUpdate::EveryFrame,
             topologies: &[],
             max_direct_clusters: 0,
@@ -327,8 +344,9 @@ impl Op {
 }
 
 /// A strand entry's linear-swept-sphere BLAS, built over its whole segment capacity with
-/// the segments past the emitted count inactive.
-struct Swept {
+/// the segments past the emitted count inactive, or a point entry's BLAS of a box per point,
+/// built over its vertex capacity with the boxes of points it does not hold inactive.
+struct Classic {
     desc: ClassicDesc,
     scratch: u64,
     blas: ClassicAs,
@@ -336,14 +354,14 @@ struct Swept {
     _storage: Allocation<u8>,
 }
 
-impl Swept {
+impl Classic {
     fn new(device: &Device, desc: ClassicDesc) -> Result<Self> {
         let sizes = device.classic_sizes(&desc);
         let storage = device.gpu_malloc_with_priority(
             MemoryKind::DeviceLocal,
             MemoryPriority::High,
             sizes.result_max.max(256),
-            "producer swept spheres",
+            "producer classic BLAS",
         )?;
         let blas = device.create_classic_as(ClassicKind::Blas, sizes.result_max, &storage, 0)?;
         Ok(Self {
@@ -356,18 +374,19 @@ impl Swept {
 }
 
 /// An entry's acceleration-structure builds; none where the device has no cluster
-/// acceleration structures and for an entry without `RAY`. A swept-sphere entry has `swept`
-/// alone; a tube entry builds through its one template.
+/// acceleration structures and for an entry without `RAY`. A swept-sphere or point entry has
+/// `classic` alone; a tube entry builds through its one template.
 struct Accel {
     record: GpuPtr<ProducerBuildGpu>,
     /// The workgroups of the cluster kernels, which `begin` or `strands` writes.
     grid: GpuPtr<DispatchArgs>,
     strands: bool,
+    points: bool,
     templates: Option<Op>,
     instantiate: Option<Op>,
     direct: Option<Op>,
     blas: Option<Op>,
-    swept: Option<Swept>,
+    classic: Option<Classic>,
 }
 
 /// A set entry's GPU memory and what the frame needs of it.
@@ -376,10 +395,11 @@ pub(crate) struct Producer {
     pub(crate) smoke: bool,
     /// What its geometry may show a path.
     pub(crate) features: crate::SceneFeatures,
-    /// The clusters the raster culls of it at most: none of a drawn entry, and a strand
-    /// entry's ribbon clusters.
+    /// The clusters the raster culls of it at most: none of a drawn entry, a strand
+    /// entry's ribbon clusters and a point entry's disc clusters.
     pub(crate) raster_clusters: u32,
-    /// The clusters its batch holds at most.
+    /// The clusters its batch holds at most, as the lists kept per producer cluster count
+    /// them: a point entry's points, which light sampling lists one by one.
     pub(crate) max_clusters: u32,
     /// Its materials where rays trace its clusters, none where they do not: its clusters of
     /// one that casts are caustic casters.
@@ -561,10 +581,28 @@ pub(crate) fn build(
         desc.materials.len()
     );
     let strands = desc.max_segments > 0;
+    let points = desc.points;
     assert!(
         desc.max_direct_clusters == 0 || !(strands || desc.tessellated),
         "a strand or tessellated entry builds no clusters directly"
     );
+    if points {
+        assert!(
+            desc.max_clusters == 0
+                && desc.max_direct_clusters == 0
+                && desc.topologies.is_empty()
+                && !strands
+                && !desc.tessellated
+                && desc.drawn == 0,
+            "a point entry has no clusters, topologies, segments or tessellation and is not drawn"
+        );
+        assert_eq!(desc.materials.len(), 1, "a point entry has one material");
+        assert_eq!(
+            desc.opacity,
+            Opacity::Particle,
+            "a point entry is a particle entry"
+        );
+    }
     if strands {
         assert!(
             desc.max_clusters == 0 && desc.topologies.is_empty() && !desc.tessellated,
@@ -594,6 +632,7 @@ pub(crate) fn build(
         && desc.flags.0 & InstanceFlags::RAY.0 != 0;
     let swept = traced && strands && caps.lss;
     let tubes = traced && strands && !caps.lss;
+    let boxes = traced && points;
     let tube_triangles = if tubes { tube_triangles() } else { Vec::new() };
     let tube_topology = [ClusterTopology {
         vertex_count: TUBE_VERTICES,
@@ -708,8 +747,9 @@ pub(crate) fn build(
         tessellated.then(|| Layout::new(desc.max_clusters, desc.max_vertices, &mut take));
     let segments_at = take(4 * segments);
     let segment_user_at = take(4 * segments);
-    let radii_at = take(4 * only(strands, u64::from(desc.max_vertices + sentinels)));
+    let radii_at = take(4 * only(strands || points, u64::from(desc.max_vertices + sentinels)));
     let swept_indices_at = take(4 * only(swept, segments));
+    let boxes_at = take(24 * only(boxes, u64::from(desc.max_vertices)));
     let tube_positions_at = take(only(tubes, 12 * u64::from(TUBE_VERTICES) * clusters));
     let refs_at = take(only(traced, 4 * clusters));
     let counts_at = take(only(traced, 4 * BUILD_COUNTS));
@@ -757,7 +797,22 @@ pub(crate) fn build(
             opaque: true,
         },
     };
-    let swept = swept.then(|| Swept::new(device, swept_desc)).transpose()?;
+    let boxes_desc = ClassicDesc {
+        kind: ClassicKind::Blas,
+        flags: RtasFlags::FAST_TRACE,
+        geometry: ClassicGeometry::Aabbs {
+            boxes: at(boxes_at).cast(),
+            count: desc.max_vertices,
+            opaque: false,
+        },
+    };
+    let classic = if swept {
+        Some(Classic::new(device, swept_desc)?)
+    } else if boxes {
+        Some(Classic::new(device, boxes_desc)?)
+    } else {
+        None
+    };
     let build_record = traced.then(|| ProducerBuildGpu {
         template_records: at(template_records_at),
         instantiate_records: at(instantiate_records_at),
@@ -782,11 +837,12 @@ pub(crate) fn build(
         curve: at(curve_at).cast(),
         batch: tube_batch_at.map_or(GpuPtr::NULL, |o| at(o).cast()),
         swept_indices: at(swept_indices_at).cast(),
-        swept_blas: swept.as_ref().map_or_default(|s| s.blas.address().0),
+        boxes: at(boxes_at).cast(),
+        classic_blas: classic.as_ref().map_or_default(|s| s.blas.address().0),
         topology_count: built_topologies as u32,
         direct_capacity: direct_clusters,
         geometry_flags: GEOMETRY_NO_DUPLICATE_ANY_HIT | if opaque { GEOMETRY_OPAQUE } else { 0 },
-        strands: if swept.is_some() {
+        strands: if swept {
             STRANDS_SWEPT
         } else if tubes {
             STRANDS_TUBES
@@ -853,16 +909,17 @@ pub(crate) fn build(
         put(o, bytemuck::bytes_of(&tube_batch));
     }
 
-    let accel = if swept.is_some() {
+    let accel = if classic.is_some() {
         Some(Accel {
             record: at(build_at).cast(),
             grid: GpuPtr::NULL,
             strands,
+            points,
             templates: None,
             instantiate: None,
             direct: None,
             blas: None,
-            swept,
+            classic,
         })
     } else if traced {
         let count = |i: u64| counts_gpu.offset(i);
@@ -884,6 +941,7 @@ pub(crate) fn build(
             record: at(build_at).cast(),
             grid: count(BUILD_GRID).cast(),
             strands,
+            points,
             templates: own_templates
                 .then(|| {
                     op(
@@ -934,7 +992,7 @@ pub(crate) fn build(
                 blas_at,
                 "producer BLAS",
             )?),
-            swept: None,
+            classic: None,
         })
     } else {
         None
@@ -969,6 +1027,10 @@ pub(crate) fn build(
         drawn_batch.segment_count = counts.offset(2);
         drawn_batch.max_segments = desc.max_segments;
     }
+    if points {
+        drawn_batch.radii = at(radii_at).cast();
+        drawn_batch.points = 1;
+    }
     let (patches, emit_counts) = match &patch {
         Some((b, counts_at)) => {
             drawn_batch.topologies = patterns.topologies;
@@ -980,7 +1042,8 @@ pub(crate) fn build(
         }
         None => (ProducerBatch::zeroed(), counts.cast()),
     };
-    let casts = !strands && desc.flags.0 & InstanceFlags::RAY.0 != 0;
+    // Points cast no caustics: their light goes on through them.
+    let casts = !strands && !points && desc.flags.0 & InstanceFlags::RAY.0 != 0;
     Ok(Built {
         record: ProducerGpu {
             materials: at(materials_at).cast(),
@@ -1012,15 +1075,26 @@ pub(crate) fn build(
                     crate::SceneFeatures::STRANDS
                 } else {
                     crate::SceneFeatures::NONE
+                }
+                | if points {
+                    crate::SceneFeatures::POINTS
+                } else {
+                    crate::SceneFeatures::NONE
                 },
             raster_clusters: if desc.drawn != 0 {
                 0
             } else if strands {
                 desc.max_segments.div_ceil(STRAND_GROUP)
+            } else if points {
+                desc.max_vertices.div_ceil(POINT_GROUP)
             } else {
                 desc.max_clusters
             },
-            max_clusters: desc.max_clusters,
+            max_clusters: if points {
+                desc.max_vertices
+            } else {
+                desc.max_clusters
+            },
             traced_materials: if casts {
                 desc.materials.to_vec()
             } else {
@@ -1062,6 +1136,7 @@ pub(crate) struct ProducerKernels {
     templates: PipelineId,
     begin: PipelineId,
     strands: PipelineId,
+    points: PipelineId,
     records: PipelineId,
     gather: PipelineId,
     seal: PipelineId,
@@ -1081,6 +1156,7 @@ impl ProducerKernels {
             templates: c("templates")?,
             begin: c("begin")?,
             strands: c("strands")?,
+            points: c("points")?,
             records: c("records")?,
             gather: c("gather")?,
             seal: c("seal")?,
@@ -1150,17 +1226,17 @@ pub(crate) fn scratch_bytes(device: &Device, jobs: &[Job<'_>]) -> u64 {
         .iter()
         .flat_map(|j| j.accel().instantiate.iter().chain(&j.accel().direct)));
     let blas = sum(&mut jobs.iter().filter_map(|j| j.accel().blas.as_ref()));
-    let swept: u64 = jobs
+    let classic: u64 = jobs
         .iter()
-        .filter_map(|j| j.accel().swept.as_ref())
+        .filter_map(|j| j.accel().classic.as_ref())
         .map(|s| s.scratch.next_multiple_of(align))
         .sum();
-    templates.max(clas).max(blas + swept)
+    templates.max(clas).max(blas + classic)
 }
 
 /// Records the builds of `jobs` on `list`: templates of entries set this frame, then
-/// strand entries' segments, every job's CLAS, then its cluster or swept-sphere BLAS, each
-/// stage's builds side by side.
+/// strand entries' segments and point entries' boxes, every job's CLAS, then its cluster,
+/// swept-sphere or box BLAS, each stage's builds side by side.
 pub(crate) fn record(
     device: &Device,
     window: &UploadWindow,
@@ -1219,10 +1295,12 @@ pub(crate) fn record(
         list.dispatch(p.get(k.begin), r, [1, 1, 1]);
     }
     list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
-    if jobs.iter().any(|j| j.accel().strands) {
+    if jobs.iter().any(|j| j.accel().strands || j.accel().points) {
         for (j, &r) in jobs.iter().zip(&roots) {
             if j.accel().strands {
                 list.dispatch(p.get(k.strands), r, [1, 1, 1]);
+            } else if j.accel().points {
+                list.dispatch(p.get(k.points), r, [1, 1, 1]);
             }
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
@@ -1230,7 +1308,7 @@ pub(crate) fn record(
     let clustered = || {
         jobs.iter()
             .zip(&roots)
-            .filter(|(j, _)| j.accel().swept.is_none())
+            .filter(|(j, _)| j.accel().classic.is_none())
     };
     for (j, &r) in clustered() {
         list.dispatch_indirect(p.get(k.records), r, j.accel().grid);
@@ -1258,7 +1336,7 @@ pub(crate) fn record(
         if let Some(op) = &a.blas {
             op.record(list, s.take(op.scratch(device)));
         }
-        if let Some(w) = &a.swept {
+        if let Some(w) = &a.classic {
             list.build_classic(&ClassicBuild {
                 desc: &w.desc,
                 dst: &w.blas,
@@ -1299,11 +1377,13 @@ pub struct ProducerStats {
     /// Emitted clusters the builds of traced entries refused: more than 128 triangles or 256
     /// vertices, vertices outside the batch, an unknown topology or a material past the entry's;
     /// and emitted segments with a vertex outside the batch or a position or radius that is not
-    /// finite or a negative radius, which are neither drawn nor traced; and direct clusters past
+    /// finite or a negative radius, and points with a position or radius that is not finite or
+    /// a radius not above 0, which are neither drawn nor traced; and direct clusters past
     /// an entry's `max_direct_clusters` that its kernel wrote into the batch without
     /// `emit_direct_cluster`, which are drawn but not traced.
     pub refused: u32,
-    /// CLAS in the entries' BLAS, and segments of strand entries' BLAS.
+    /// CLAS in the entries' BLAS, segments of strand entries' BLAS and points of point
+    /// entries'.
     pub built: u32,
 }
 

@@ -66,6 +66,8 @@ impl SceneFeatures {
     /// The scene holds a producer entry, and one of strands.
     pub const PRODUCERS: Self = Self(1 << 19);
     pub const STRANDS: Self = Self(1 << 20);
+    /// The scene holds a point entry, whose points rays test as spheres.
+    pub const POINTS: Self = Self(1 << 43);
     /// The scene holds a skinned copy or a group hung from a palette's joint.
     pub const SKINNING: Self = Self(1 << 21);
     /// A material emits while one has a coat or fuzz: an emitter's light sample may pass the
@@ -147,6 +149,7 @@ impl SceneFeatures {
             (Self::UNSHADOWED_LIGHTS, 1 << 17),
             (Self::SHAPED_LIGHTS, 1 << 18),
             (Self::DOMES, 1 << 20),
+            (Self::POINTS, 1 << 21),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;

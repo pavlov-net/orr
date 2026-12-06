@@ -17,6 +17,7 @@ import orr_shaders.trace;
 import orr_pack.mesh;
 import orr_scene.gbuffer;
 import orr_scene.producer;
+import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.view;
 import orr_scene.visibility;
@@ -358,7 +359,8 @@ void clusters(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
 // cluster it may emit, over a workgroup grid. Opaque and alpha-tested entries join the raster
 // lists; particle entries the particle list; dielectric and presence entries the coverage
 // list. A strand entry's clusters are its segments in groups of STRAND_GROUP, drawn as
-// ribbons. A drawn entry's clusters are only traced.
+// ribbons, and a point entry's its points in groups of POINT_GROUP, drawn as discs. A drawn
+// entry's clusters are only traced.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
@@ -379,15 +381,22 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         return;
     ProducerBatch b = s.batches[entry];
     bool strands = p.strands != 0;
-    uint n = strands ? (emitted_segments(b) + STRAND_GROUP - 1) / STRAND_GROUP : emitted_clusters(b);
+    bool points = may2(MAY2_POINTS) && b.points != 0;
+    uint n = strands ? (emitted_segments(b) + STRAND_GROUP - 1) / STRAND_GROUP
+        : points ? (emitted_points(b) + POINT_GROUP - 1) / POINT_GROUP : emitted_clusters(b);
     uint c = 64 * grid_index(group) + thread;
     if (c >= n)
         return;
-    uint material = strands ? strand_material(p) : MATERIAL_NONE;
+    uint material = strands || points ? strand_material(p) : MATERIAL_NONE;
     float3 lo, hi;
     if (strands)
     {
         if (!strand_cluster_box(b, c, lo, hi))
+            return;
+    }
+    else if (points)
+    {
+        if (!point_cluster_box(b, c, lo, hi))
             return;
     }
     else

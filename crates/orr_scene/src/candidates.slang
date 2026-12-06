@@ -1,6 +1,6 @@
 // What ray tracing pipelines decide at a candidate of the standard coverage, as functions of the
-// candidate: `cover_path` for path rays, `cover_shadow` for shadow rays, and for a medium proxy
-// `box_medium`'s span and `proxy_shadow`.
+// candidate: `cover_path` for path rays, `cover_shadow` for shadow rays, for a medium proxy
+// `box_medium`'s span and `proxy_shadow`, and for a point `point_shadow`.
 // They decide as `orr_shaders.trace`'s inline loops and orr_lighting's handlers do (`Alpha`,
 // `LayerAccept`, `StackAccept`, `ShadowCandidates` up to the presence level), from the candidate's
 // hit record (`orr_scene.runs`' `HitData`): its class, the class its geometry traces as, and its
@@ -166,7 +166,8 @@ public uint shadow_any_hit<S : ISurfaces, H : IHit>(SceneRoot* s, ViewConstants*
     return decision;
 }
 
-// What a medium proxy's intersection reports: its span along the ray.
+// What a medium proxy's intersection reports: its span along the ray; a point's, its place in the
+// disc facing the ray (`point_box`).
 public struct SpanAttributes
 {
     public float2 span;
@@ -403,4 +404,41 @@ public uint proxy_shadow(SceneRoot* s, inout ShadowCover p, uint instance_index,
     if (span.y > span.x && !proxy_beer(scene_proxy(s, instance_index), span.x, span.y, t))
         p.word |= SHADOW_VOLUME;
     return p.take(t);
+}
+
+// What a shadow ray from render-space `o` along unit `d` up to `t_max` passes at procedural
+// candidate `v` of PTLAS instance `instance_index`: 1 minus the opacity of the point it meets
+// before `t_max` at its place in the disc facing the ray, counted, as a particle's triangle passes
+// 1 minus its presence; 1 where it meets none (`point_box`).
+public float3 point_shadow(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, out bool counted)
+{
+    counted = false;
+    uint entry;
+    float t;
+    float2 q;
+    if (!may2(MAY2_POINTS) || !point_box(s, instance_index, v, o, d, t_max, true, entry, t, q))
+        return float3(1.0);
+    counted = true;
+    return float3(1.0 - point_opacity(s, entry, v, q));
+}
+
+// A point's opacity at place `q` of its disc (`point_look`).
+public float point_opacity(SceneRoot* s, uint entry, uint v, float2 q)
+{
+    float3 emission;
+    float opacity;
+    point_look(s, entry, v, q, emission, opacity);
+    return opacity;
+}
+
+// A shadow ray's any-hit at point `v` of the point entry of PTLAS instance `instance`, which its
+// intersection (`point_box`) met at place `q` of its disc, the shadow's state in `payload`.
+public uint point_any_hit(SceneRoot* s, inout uint4 payload, uint instance, uint v, float2 q)
+{
+    ShadowCover c = ShadowCover.of_words(payload);
+    uint entry;
+    float opacity = hit_producer(s, instance, entry) ? point_opacity(s, entry, v, q) : 0.0;
+    uint d = c.take(float3(1.0 - opacity));
+    payload = c.words();
+    return d;
 }

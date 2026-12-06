@@ -2,7 +2,8 @@
 // compute. `templates` writes an entry's template builds the frame it is set; `begin`
 // clears what an entry's build counts and sizes the cluster kernels' grid to the batch they
 // read; `strands` checks a strand entry's segments, bounds them and writes either the index
-// list of its swept-sphere BLAS or its tube batch and that grid; `records` checks each
+// list of its swept-sphere BLAS or its tube batch and that grid; `points` checks a point
+// entry's points, bounds them and writes its box BLAS's boxes; `records` checks each
 // cluster of the batch the entry builds from, writes its box and the entry's, and writes an
 // instantiation of its topology's template or a direct CLAS build; `gather` lists the built
 // CLAS; `seal` writes the entry's cluster BLAS record; `finish` keeps the BLAS in the entry's
@@ -58,7 +59,8 @@ public struct ProducerBuildGpu
     public float3* curve;           // template positions: vertex i on the moment curve
     public ProducerBatch* batch;    // a strand entry's tube batch, which its cluster builds read; null: they read the entry's batch
     public uint* swept_indices;     // a swept-sphere entry's per-segment first vertex, the BLAS's index list
-    public uint64_t swept_blas;     // a swept-sphere entry's BLAS
+    public float* boxes;            // a point entry's box per vertex, min then max, the BLAS's boxes
+    public uint64_t classic_blas;   // a swept-sphere or point entry's BLAS; 0 for any other entry
     public uint topology_count;
     public uint direct_capacity;    // the direct records' room: clusters past it are refused
     public uint geometry_flags;     // rtas GEOMETRY_* of every triangle; PRODUCER_SECTIONS: of its non-opaque clusters
@@ -243,6 +245,67 @@ void strands(uint t: SV_GroupThreadID)
         tube_ring(ring, g.a, safe_normalize(t0, dir), g.ra);
         tube_ring(ring + TUBE_SIDES, g.b, safe_normalize(t1, dir), g.rb);
     }
+}
+
+// One thread per vertex of the batch's capacity. Each valid point's box holds its sphere in
+// entry space, its radius about it on every axis; the box of any other vertex is inactive.
+[shader("compute")]
+[numthreads(GROUP, 1, 1)]
+void points(uint t: SV_GroupThreadID)
+{
+    SceneRoot* s = root.scene;
+    ProducerBuildGpu* b = root.build;
+    ProducerBatch batch = s.batches[root.entry];
+    ProducerStateGpu* st = s.producer_state + root.entry;
+    uint n = emitted_points(batch);
+    // The thread's points' bounds and counts, added to the entry's once.
+    float3 all_lo = float3(1e30);
+    float3 all_hi = float3(-1e30);
+    uint built = 0;
+    uint refused = 0;
+    for (uint v = t; v < batch.max_vertices; v += GROUP)
+    {
+        Point p;
+        bool valid = load_point(batch, v, false, p);
+        if (!valid && v < n)
+            refused++;
+        float3 lo = p.center - p.radius;
+        float3 hi = p.center + p.radius;
+        if (valid)
+        {
+            all_lo = min(all_lo, lo);
+            all_hi = max(all_hi, hi);
+            built++;
+        }
+        else
+        {
+            // Vulkan leaves a box whose minimum x is NaN inactive; Metal names no such box, so
+            // there it is a box of no size at the entry's origin, which no ray meets in practice
+            // and whose point `point_box` refuses.
+            __target_switch
+            {
+            case metal:
+                lo = float3(0.0);
+            default:
+                lo = float3(asfloat(0x7fc00000u));
+            }
+            hi = float3(0.0);
+        }
+        float* box = b.boxes + 6 * v;
+        box[0] = lo.x;
+        box[1] = lo.y;
+        box[2] = lo.z;
+        box[3] = hi.x;
+        box[4] = hi.y;
+        box[5] = hi.z;
+    }
+    if (built != 0)
+    {
+        grow_bounds(st, all_lo, all_hi);
+        InterlockedAdd(st.clusters, built);
+    }
+    if (refused != 0)
+        InterlockedAdd(st.refused, refused);
 }
 
 // The workgroup's box of its clusters, as `ordered` bits, its refused clusters, and its
@@ -447,8 +510,8 @@ void finish(uint t: SV_GroupThreadID)
 {
     ProducerBuildGpu* b = root.build;
     ProducerStateGpu* st = root.scene.producer_state + root.entry;
-    if (b.strands == STRANDS_SWEPT)
-        st.blas = st.clusters > 0 ? b.swept_blas : 0;
+    if (b.classic_blas != 0)
+        st.blas = st.clusters > 0 ? b.classic_blas : 0;
     else
         st.blas = b.counts[BUILD_BLAS] != 0 ? b.blas[0] : 0;
     st.rt_flags |= PRODUCER_RT_BUILT;

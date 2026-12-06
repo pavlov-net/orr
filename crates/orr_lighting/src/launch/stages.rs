@@ -60,6 +60,9 @@ pub enum Role {
     /// and the intersection shader of a light's proxy under a path ray.
     FrontAnyHit,
     LightBox,
+    /// A point's intersection shaders, which test its sphere, and its any-hit under a shadow ray.
+    PointBox,
+    PointAnyHit,
     /// A medium proxy's intersection shader under a shadow ray, its any-hit there, and the
     /// callable of the marches of those with a volume that the ray passed.
     ProxyBox,
@@ -553,6 +556,8 @@ impl Table {
         };
         let producers = may & may2(SceneFeatures::PRODUCERS) != 0;
         let strands = producers && may & may2(SceneFeatures::STRANDS) != 0;
+        let points =
+            producers && may & may2(SceneFeatures::POINTS) != 0 && may & MAY_PARTICLES != 0;
         let mut hit_groups = Vec::new();
         let pins = groups.pins();
         // Each pinned kind's groups one after another by pin, the first named in `groups`.
@@ -773,6 +778,31 @@ impl Table {
                     &mut specs,
                     folded("light_box_hit", Role::LightBox),
                 )),
+            });
+        }
+        // A point is a box whose intersection tests its sphere: marked under path rays as a
+        // particle is, taken by its opacity under shadow rays.
+        if points {
+            let point_box = Self::stage(&mut specs, folded("point_box_hit", Role::PointBox));
+            groups.point_front = Some(hit_groups.len() as u32);
+            hit_groups.push(HitGroup {
+                closest_hit: None,
+                any_hit: Some(Self::stage(
+                    &mut specs,
+                    folded("light_met_hit", Role::FrontAnyHit),
+                )),
+                intersection: Some(point_box),
+            });
+            let point_shadow_box =
+                Self::stage(&mut specs, folded("point_shadow_box_hit", Role::PointBox));
+            groups.point_shadow = Some(hit_groups.len() as u32);
+            hit_groups.push(HitGroup {
+                closest_hit: None,
+                any_hit: Some(Self::stage(
+                    &mut specs,
+                    folded("point_shadow_hit", Role::PointAnyHit),
+                )),
+                intersection: Some(point_shadow_box),
             });
         }
         // A medium proxy is a box under shadow rays alone.

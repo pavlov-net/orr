@@ -138,7 +138,7 @@ void candidate(SceneRoot* s, uint i, out float w, out uint count, out uint poole
     if (g.kind == EMISSIVE_PRODUCER)
     {
         ProducerBatch b = s.batches[g.source];
-        count = emitted_clusters(b);
+        count = emitted_lights(b);
         pooled = count;
     }
     else if (g.kind == EMISSIVE_INSTANCE && g.set != NO_SET)
