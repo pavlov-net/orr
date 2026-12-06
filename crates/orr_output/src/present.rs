@@ -24,7 +24,7 @@ use crate::passes::ComposeKernel;
 use crate::{
     ComposePass, ComposeRoot, ComposeSource, DisplayFeed, DisplayRequest, DistortionField, Error,
     FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature, FrameGenerationInputs,
-    FrameGenerationMode, InterpolationCheck, ResolvedDisplay, Result, UiLayer,
+    FrameGenerationMode, InterpolationCheck, ResolvedDisplay, Result, UiLayer, UiPass,
 };
 
 /// How long the present thread waits for a compose root's previous submit, which is a frame
@@ -280,18 +280,38 @@ impl DisplayFrame<'_> {
         (presented.min(n) as f32 - n as f32) / (n + 1) as f32 * delta
     }
 
-    /// UI layer `presented` (below [`DisplayFrame::ui_layers`]; the last is the frame's own
-    /// image's), for UI renderers to draw into. The first call per layer records its clear
-    /// into `list`; a frame that never calls it presents no UI, and a layer left undrawn
-    /// presents its image without UI.
-    pub fn ui_layer(&mut self, list: &mut CommandList<'_>, presented: u32) -> &UiLayer {
+    /// Runs `f` with a [`UiPass`] for UI layer `presented` (below [`DisplayFrame::ui_layers`];
+    /// the last is the frame's own image's). The layer's first render pass in the frame clears
+    /// it to transparent black; if `f` writes to the layer, it is composed over its presented
+    /// image and its sampled view is returned, otherwise the layer is skipped and `None` is
+    /// returned.
+    pub fn ui_pass<R>(
+        &mut self,
+        list: &mut CommandList<'_>,
+        presented: u32,
+        time_offset: f32,
+        f: impl FnOnce(&mut UiPass<'_, '_>) -> R,
+    ) -> (Option<TextureIndex>, R) {
         let i = presented.min(self.ui_layers() - 1) as usize;
-        let ui = &self.slot.ui[i];
-        if !self.slot.ui_drawn[i] {
-            ui.clear(list);
+        let ui = &mut self.slot.ui[i];
+        let index = ui.index();
+        let layer = if self.slot.ui_drawn[i] {
+            ui.keep_target()
+        } else {
+            ui.target(list)
+        };
+        let mut pass = UiPass {
+            cmd: list,
+            layer,
+            presented,
+            time_offset,
+        };
+        let out = f(&mut pass);
+        let drawn = pass.layer.is_written();
+        if drawn {
             self.slot.ui_drawn[i] = true;
         }
-        ui
+        (drawn.then_some(index), out)
     }
 
     /// The view the backbuffer shows, for frame generation: its camera, its reverse-Z

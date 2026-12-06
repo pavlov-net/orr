@@ -16,10 +16,10 @@ use egui::{
     ClippedPrimitive, TextureFilter, TextureId, TextureOptions, TextureWrapMode, TexturesDelta,
 };
 use orr_gpu::{
-    AddressMode, Allocation, Blend, ColorAttachment, ColorLoad, ColorTarget, CommandList, Device,
-    Error, Filter, Format, GpuPtr, Hazards, MemoryKind, ROOT_ALIGN, Rendering, SamplerDesc,
-    SamplerIndex, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
+    AddressMode, Allocation, Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Filter,
+    Format, GpuPtr, Hazards, MemoryKind, ROOT_ALIGN, SamplerDesc, SamplerIndex, ShaderStage,
+    SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
+    TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
 };
 
 mod shaders {
@@ -174,19 +174,19 @@ impl Painter {
         Ok(())
     }
 
-    /// Draws `primitives` over what `ui_layer` holds, inside one rendering pass. Order the
-    /// layer's earlier writes before it; readers of what it draws need a barrier from
-    /// [`Stages::COLOR_OUT`].
+    /// Draws `primitives` into `ui_layer`, inside one rendering pass. Returns without opening
+    /// a pass when no primitive has drawable triangles or clears. Readers of what it draws need
+    /// a barrier from [`Stages::COLOR_OUT`].
     pub fn paint(
         &mut self,
         cmd: &mut CommandList<'_>,
         frame_id: u64,
-        ui_layer: &Texture,
+        ui_layer: &mut ClearTarget<'_>,
         primitives: &[ClippedPrimitive],
         pixels_per_point: f32,
     ) -> Result<(), Error> {
         self.begin(frame_id);
-        let [width, height, _] = ui_layer.desc().extent;
+        let [width, height] = ui_layer.extent();
         let pixel = |v: f32, max: u32| (v * pixels_per_point).round().clamp(0.0, max as f32) as u32;
         let mut draws = Vec::new();
         for p in primitives {
@@ -235,15 +235,10 @@ impl Painter {
                 draws.push((offset, extent, Some(root), (3 * triangles.len()) as u32));
             }
         }
-        cmd.begin_rendering(&Rendering {
-            extent: [width, height],
-            colors: &[ColorAttachment {
-                texture: ui_layer,
-                load: ColorLoad::Keep,
-                store: StoreOp::Store,
-            }],
-            depth: None,
-        });
+        if draws.is_empty() {
+            return Ok(());
+        }
+        ui_layer.begin_rendering(cmd, None);
         for (offset, extent, root, vertices) in draws {
             cmd.set_scissor(offset, extent);
             match root {

@@ -1,19 +1,19 @@
 //! The UI layer UI renderers draw into and compose blends over the image.
 
 use orr_scene::orr_gpu::{
-    ClearColor, ColorAttachment, ColorLoad, CommandList, Device, Format, Hazards, Rendering,
-    Stages, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    ClearColor, ClearTarget, CommandList, Device, Format, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureUsage, ViewDesc,
 };
 
 use crate::Result;
 
-/// What a UI hook draws with: the frame's command list and the UI layer, already cleared,
-/// to draw into as a color attachment.
+/// What a UI hook draws with: the frame's command list and the UI layer, whose first render
+/// pass clears it to transparent black.
 pub struct UiPass<'a, 'q> {
     pub cmd: &'a mut CommandList<'q>,
     /// RGBA8 UNORM at the display's extent. RGB uses Rec.709 primaries and the sRGB transfer
     /// function, with alpha multiplied into the encoded RGB.
-    pub layer: &'a Texture,
+    pub layer: ClearTarget<'a>,
     /// The presented image within the frame the UI is for: 0 unless the UI is drawn per
     /// presented image.
     pub presented: u32,
@@ -27,11 +27,12 @@ pub struct UiPass<'a, 'q> {
 pub struct UiLayer {
     texture: Texture,
     index: TextureIndex,
+    fresh: bool,
     device: Device,
 }
 
 impl UiLayer {
-    /// Creates the layer; [`UiLayer::clear`] it before each frame's UI draws into it.
+    /// Creates the layer. Call [`UiLayer::target`] before drawing into it for a frame.
     pub fn new(gpu: &Device, extent: [u32; 2]) -> Result<Self> {
         let desc = TextureDesc::d2(
             Format::Rgba8Unorm,
@@ -44,6 +45,7 @@ impl UiLayer {
         Ok(Self {
             texture,
             index,
+            fresh: true,
             device: gpu.clone(),
         })
     }
@@ -63,21 +65,18 @@ impl UiLayer {
         [w, h]
     }
 
-    /// Records clearing the layer to transparent. Order earlier reads of the layer before
-    /// it; it ends with a barrier, so UI draws may follow directly.
-    pub fn clear(&self, list: &mut CommandList<'_>) {
-        list.discard(&self.texture);
-        list.begin_rendering(&Rendering {
-            extent: self.extent(),
-            colors: &[ColorAttachment {
-                texture: &self.texture,
-                load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
-                store: StoreOp::Store,
-            }],
-            depth: None,
-        });
-        list.end_rendering();
-        list.barrier(Stages::COLOR_OUT, Stages::COLOR_OUT, Hazards::empty());
+    /// A [`ClearTarget`] over this layer whose first render pass clears it to transparent
+    /// black. Discards the texture once on its first use.
+    pub fn target(&mut self, list: &mut CommandList<'_>) -> ClearTarget<'_> {
+        if std::mem::take(&mut self.fresh) {
+            list.discard(&self.texture);
+        }
+        ClearTarget::new(&self.texture, ClearColor::Float([0.0; 4]))
+    }
+
+    /// A [`ClearTarget`] over this layer keeping what an earlier pass in the same frame drew.
+    pub(crate) fn keep_target(&self) -> ClearTarget<'_> {
+        ClearTarget::existing(&self.texture)
     }
 }
 

@@ -37,7 +37,7 @@ mod viewer;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use orr::orr_gpu::{ClearColor, ColorAttachment, ColorLoad, Format, Rendering, StoreOp};
+use orr::orr_gpu::{ClearColor, Format};
 use orr::orr_gpu::{QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::orr_pack::material::Material;
 use orr::orr_pack::{AssetId, Target};
@@ -398,18 +398,10 @@ impl StillShowcase {
                 .as_mut()
                 .map(|a| a.hook(id, extent, false).expect("accumulate hook"));
             let mut overlay = |pass: &mut TransparencyPass<'_, '_>, _| {
-                pass.cmd.begin_rendering(&Rendering {
-                    extent: pass.extent,
-                    colors: &[ColorAttachment {
-                        texture: pass.overlay,
-                        load: ColorLoad::Clear(ClearColor::Float(
-                            settings.overlay.expect("overlay"),
-                        )),
-                        store: StoreOp::Store,
-                    }],
-                    depth: None,
-                });
-                pass.cmd.end_rendering();
+                pass.overlay.clear_to(
+                    pass.cmd,
+                    ClearColor::Float(settings.overlay.expect("overlay")),
+                );
             };
             let mut hooks = ViewHooks {
                 scene_referred: sum

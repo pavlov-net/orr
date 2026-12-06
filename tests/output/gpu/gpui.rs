@@ -132,11 +132,11 @@ fn gpui_layer_preserves_order_clip_and_atlas_pixels() {
     next.finish();
     let _next = painter.prepare(&next).unwrap();
 
-    let layer = UiLayer::new(gpu, [32, 32]).unwrap();
+    let mut layer = UiLayer::new(gpu, [32, 32]).unwrap();
     let queue = gpu.queue(QueueKind::Render).unwrap();
     let mut cmd = queue.command_list().unwrap();
-    layer.clear(&mut cmd);
-    painter.paint(&mut cmd, layer.texture(), &prepared).unwrap();
+    let mut target = layer.target(&mut cmd);
+    painter.paint(&mut cmd, &mut target, &prepared).unwrap();
     cmd.barrier(Stages::COLOR_OUT, Stages::TRANSFER, Hazards::empty());
     wait(queue.submit(vec![cmd], &[]).unwrap());
     let bytes = read_texture(

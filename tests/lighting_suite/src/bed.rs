@@ -3446,12 +3446,12 @@ impl Bed {
         if let Some(p) = &self.particles {
             let lighting = self.target.particle_lighting(id);
             let radiance = self.target.radiance_storage();
-            let (_, overlay) = f
+            self.last_overlay = f
                 .transparency(&view, radiance, &mut |pass| {
                     p.draw.record(pass, lighting).unwrap();
                 })
-                .unwrap();
-            self.last_overlay = Some(overlay);
+                .unwrap()
+                .map(|(_, overlay)| overlay);
         }
         let list = f.list().unwrap();
         list.barrier(

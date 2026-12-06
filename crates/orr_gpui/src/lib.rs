@@ -16,11 +16,10 @@ use std::sync::Arc;
 
 use gpui::{PlatformAtlas, Scene};
 use orr_gpu::{
-    Blend, ColorAttachment, ColorLoad, ColorTarget, CommandList, Device, Error, Format, Hazards,
-    MemoryKind, PrimitiveTopology, QueueKind, ROOT_ALIGN, Rendering, SamplerDesc, SamplerIndex,
-    ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
-    interop::defer_after_submitted,
+    Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Format, Hazards, MemoryKind,
+    PrimitiveTopology, QueueKind, ROOT_ALIGN, SamplerDesc, SamplerIndex, ShaderStage, SpecData,
+    Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage,
+    VertexPipeline, VertexPipelineDesc, ViewDesc, interop::defer_after_submitted,
 };
 
 use atlas::{Atlas, Page, Tile};
@@ -111,13 +110,13 @@ impl Painter {
         Ok(PreparedFrame { scene, atlas })
     }
 
-    /// Record a prepared scene on the Render queue, over the layer's existing contents.
-    /// The layer is RGBA8 UNORM with premultiplied sRGB-encoded color. Order earlier writes to
-    /// the layer before this call and barrier from [Stages::COLOR_OUT] before consuming it.
+    /// Record a prepared scene on the Render queue into `layer`. Returns without opening a pass
+    /// when the scene has no batches. The layer is RGBA8 UNORM with premultiplied sRGB-encoded
+    /// color. Barrier from [Stages::COLOR_OUT] before consuming it.
     pub fn paint(
         &self,
         cmd: &mut CommandList<'_>,
-        layer: &Texture,
+        layer: &mut ClearTarget<'_>,
         frame: &PreparedFrame,
     ) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.atlas, &frame.atlas) {
@@ -129,7 +128,7 @@ impl Painter {
         if scene.batches.is_empty() {
             return Ok(());
         }
-        let [width, height, _] = layer.desc().extent;
+        let [width, height] = layer.extent();
         let instances = bytemuck::cast_slice(scene.instances.as_slice());
         let curves = bytemuck::cast_slice(scene.curves.as_slice());
         let curves_offset = (instances.len() as u64).next_multiple_of(16);
@@ -149,15 +148,7 @@ impl Painter {
         if !scene.tiles.is_empty() {
             cmd.barrier(Stages::TRANSFER, Stages::PIXEL, Hazards::empty());
         }
-        cmd.begin_rendering(&Rendering {
-            extent: [width, height],
-            colors: &[ColorAttachment {
-                texture: layer,
-                load: ColorLoad::Keep,
-                store: StoreOp::Store,
-            }],
-            depth: None,
-        });
+        layer.begin_rendering(cmd, None);
         for (i, batch) in scene.batches.iter().enumerate() {
             let texture = batch
                 .page

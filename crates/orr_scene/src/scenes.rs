@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use orr_color::Primaries;
 use orr_gpu::{
-    AddressMode, Allocation, ClearColor, ColorAttachment, ColorLoad, CommandList, ComputePipeline,
+    AddressMode, Allocation, ClearColor, ClearTarget, CommandList, ComputePipeline,
     DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, Device, Filter, GpuAddress, GpuPtr, Hazards, HitTable,
     KernelSet, LatencyMarker, LowLatency, MemoryKind, MeshPipeline, PassResult, QueueKind,
-    RayPipeline, Rendering, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages,
-    StorageImageIndex, StoreOp, TextureIndex, TimelinePoint,
+    RayPipeline, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages, StorageImageIndex,
+    TextureIndex, TimelinePoint,
 };
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::AssetId;
@@ -3345,28 +3345,32 @@ impl<'a> Frame<'a> {
     }
 
     /// Step 5's transparency point for a view `raster_view` rendered this frame: enters
-    /// [`ViewStep::Transparency`], clears the view's overlay, runs `hook` to draw into it,
-    /// then composites the overlay over `radiance` (RGBA16F or RGBA32F at the render extent,
-    /// pre-exposed) in place. Returns the overlay and its sampled view, premultiplied with
-    /// coverage in alpha, which holds its contents through [`ViewStep::Transparency`].
+    /// [`ViewStep::Transparency`], runs `hook` to draw into the view's overlay (whose first
+    /// render pass clears it to 0), and when the hook drew to the overlay composites it over
+    /// `radiance` (RGBA16F or RGBA32F at the render extent, pre-exposed) in place. Returns the
+    /// overlay and its sampled view when written, premultiplied with coverage in alpha, holding
+    /// its contents through [`ViewStep::Transparency`]; returns `None` when nothing drew.
     pub fn transparency(
         &mut self,
         view: &RasterView,
         radiance: StorageImageIndex,
         hook: &mut dyn FnMut(&mut TransparencyPass<'_, '_>),
-    ) -> Result<(Arc<orr_gpu::Texture>, TextureIndex)> {
-        self.transparency_point(view, Some(radiance), hook)
+    ) -> Result<Option<(Arc<orr_gpu::Texture>, TextureIndex)>> {
+        let (overlay, written) = self.transparency_point(view, Some(radiance), hook)?;
+        Ok(written.then_some(overlay))
     }
 
     /// [`Self::transparency`] without the composite: the overlay, RGBA16F at the render extent,
     /// is for ray reconstruction to composite after denoising, and holds its contents through
-    /// [`ViewStep::Rr`].
+    /// [`ViewStep::Rr`]. Always returns an initialized overlay (clearing it if `hook` drew
+    /// nothing) so reconstruction's input set stays steady across frames.
     pub fn transparency_overlay(
         &mut self,
         view: &RasterView,
         hook: &mut dyn FnMut(&mut TransparencyPass<'_, '_>),
     ) -> Result<(Arc<orr_gpu::Texture>, TextureIndex)> {
-        self.transparency_point(view, None, hook)
+        let (overlay, _) = self.transparency_point(view, None, hook)?;
+        Ok(overlay)
     }
 
     fn transparency_point(
@@ -3374,7 +3378,7 @@ impl<'a> Frame<'a> {
         view: &RasterView,
         radiance: Option<StorageImageIndex>,
         hook: &mut dyn FnMut(&mut TransparencyPass<'_, '_>),
-    ) -> Result<(Arc<orr_gpu::Texture>, TextureIndex)> {
+    ) -> Result<((Arc<orr_gpu::Texture>, TextureIndex), bool)> {
         self.ensure_updated()?;
         let _zone = orr_gpu::zone!("transparency");
         let device = self.device;
@@ -3397,22 +3401,11 @@ impl<'a> Frame<'a> {
         let depth_index = targets.depth.sampled;
         let overlay = targets.overlay();
         let (overlay_texture, overlay_index) = (Arc::clone(overlay.texture()), overlay.sampled());
-        list.barrier(Stages::ALL, Stages::COLOR_OUT, Hazards::empty());
-        list.begin_rendering(&Rendering {
-            extent,
-            colors: &[ColorAttachment {
-                texture: &overlay_texture,
-                load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
-                store: StoreOp::Store,
-            }],
-            depth: None,
-        });
-        list.end_rendering();
         list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
         let consumer = orr_gpu::zone!("transparency hook");
-        hook(&mut TransparencyPass {
+        let mut pass = TransparencyPass {
             cmd: list,
-            overlay: &overlay_texture,
+            overlay: ClearTarget::new(&overlay_texture, ClearColor::Float([0.0; 4])),
             depth: &depth,
             depth_index,
             extent,
@@ -3422,30 +3415,40 @@ impl<'a> Frame<'a> {
             particle_draws,
             device,
             window,
-        });
+        };
+        hook(&mut pass);
         drop(consumer);
+        let written = pass.overlay.is_written();
+        if radiance.is_none() {
+            pass.overlay.clear(pass.cmd);
+        }
+        drop(pass);
         if let Some(radiance) = radiance {
-            list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-            let root = window.put_root(
-                device,
-                &CompositeRoot {
-                    overlay: overlay_index,
-                    radiance,
-                    width: extent[0],
-                    height: extent[1],
-                },
-            )?;
-            list.dispatch(
-                composite,
-                root,
-                [extent[0].div_ceil(8), extent[1].div_ceil(8), 1],
-            );
-            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+            if written {
+                list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+                let root = window.put_root(
+                    device,
+                    &CompositeRoot {
+                        overlay: overlay_index,
+                        radiance,
+                        width: extent[0],
+                        height: extent[1],
+                    },
+                )?;
+                list.dispatch(
+                    composite,
+                    root,
+                    [extent[0].div_ceil(8), extent[1].div_ceil(8), 1],
+                );
+                list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+            } else {
+                list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+            }
         } else {
             list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
         }
         self.step("transparency");
-        Ok((overlay_texture, overlay_index))
+        Ok(((overlay_texture, overlay_index), written))
     }
 
     /// The frame's command list and the arena of view `history`, as its last

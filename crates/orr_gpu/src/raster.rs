@@ -1,4 +1,4 @@
-use crate::{CompareOp, Error, Format, ShaderStage, Texture};
+use crate::{CommandList, CompareOp, Error, Format, Hazards, ShaderStage, Stages, Texture};
 
 /// Which triangles the rasterizer drops.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -227,6 +227,103 @@ pub struct Rendering<'a> {
     pub extent: [u32; 2],
     pub colors: &'a [ColorAttachment<'a>],
     pub depth: Option<DepthAttachment<'a>>,
+}
+
+/// A color attachment cleared on its first render pass and kept on any later one.
+///
+/// Opening passes through [`Self::begin_rendering`] guarantees the target is cleared before
+/// anything blends over it, and tracks whether any pass wrote it.
+pub struct ClearTarget<'a> {
+    texture: &'a Texture,
+    /// `Some` until the first pass clears the target; `None` once written.
+    clear: Option<ClearColor>,
+}
+
+impl<'a> ClearTarget<'a> {
+    /// A target over `texture` whose first render pass clears it to `clear`.
+    pub fn new(texture: &'a Texture, clear: ClearColor) -> Self {
+        Self {
+            texture,
+            clear: Some(clear),
+        }
+    }
+
+    /// A target over `texture` whose contents are already initialized; later passes keep them.
+    pub fn existing(texture: &'a Texture) -> Self {
+        Self {
+            texture,
+            clear: None,
+        }
+    }
+
+    pub fn extent(&self) -> [u32; 2] {
+        let [w, h, _] = self.texture.desc().extent;
+        [w, h]
+    }
+
+    /// Whether a render pass has written this target.
+    pub fn is_written(&self) -> bool {
+        self.clear.is_none()
+    }
+
+    /// Opens a render pass on this target: clears it on the first pass and loads it (after a
+    /// `COLOR_OUT -> COLOR_OUT` barrier) on later passes. End the pass with
+    /// [`CommandList::end_rendering`].
+    pub fn begin_rendering(
+        &mut self,
+        cmd: &mut CommandList<'_>,
+        depth: Option<DepthAttachment<'_>>,
+    ) {
+        let load = match self.clear.take() {
+            Some(c) => ColorLoad::Clear(c),
+            None => {
+                cmd.barrier(Stages::COLOR_OUT, Stages::COLOR_OUT, Hazards::empty());
+                ColorLoad::Keep
+            }
+        };
+        cmd.begin_rendering(&Rendering {
+            extent: self.extent(),
+            colors: &[ColorAttachment {
+                texture: self.texture,
+                load,
+                store: StoreOp::Store,
+            }],
+            depth,
+        });
+    }
+
+    /// Clears the target to its stored clear color if no pass has written it yet.
+    pub fn clear(&mut self, cmd: &mut CommandList<'_>) {
+        if let Some(color) = self.clear.take() {
+            cmd.begin_rendering(&Rendering {
+                extent: self.extent(),
+                colors: &[ColorAttachment {
+                    texture: self.texture,
+                    load: ColorLoad::Clear(color),
+                    store: StoreOp::Store,
+                }],
+                depth: None,
+            });
+            cmd.end_rendering();
+        }
+    }
+
+    /// Runs a pass that clears the target to `color`, replacing any earlier contents.
+    pub fn clear_to(&mut self, cmd: &mut CommandList<'_>, color: ClearColor) {
+        if self.clear.take().is_none() {
+            cmd.barrier(Stages::COLOR_OUT, Stages::COLOR_OUT, Hazards::empty());
+        }
+        cmd.begin_rendering(&Rendering {
+            extent: self.extent(),
+            colors: &[ColorAttachment {
+                texture: self.texture,
+                load: ColorLoad::Clear(color),
+                store: StoreOp::Store,
+            }],
+            depth: None,
+        });
+        cmd.end_rendering();
+    }
 }
 
 /// How to build a mesh pipeline. Every stage reads the root pointer passed to the draw.

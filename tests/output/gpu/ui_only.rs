@@ -84,7 +84,7 @@ fn ui_only_frames_present_egui_over_black() {
                     .update_textures(pass.cmd, id, std::mem::take(&mut pending))
                     .unwrap();
                 painter
-                    .paint(pass.cmd, id, pass.layer, &primitives, pixels_per_point)
+                    .paint(pass.cmd, id, &mut pass.layer, &primitives, pixels_per_point)
                     .unwrap();
             })
             .unwrap();

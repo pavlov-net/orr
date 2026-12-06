@@ -198,7 +198,7 @@ mod run {
                     .update_textures(pass.cmd, id, std::mem::take(&mut pending))
                     .expect("egui textures");
                 painter
-                    .paint(pass.cmd, id, pass.layer, &primitives, pixels_per_point)
+                    .paint(pass.cmd, id, &mut pass.layer, &primitives, pixels_per_point)
                     .expect("egui paint");
             })
             .expect("ui");
