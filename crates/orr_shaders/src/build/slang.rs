@@ -3,6 +3,8 @@
 //! bindgen generates no vtables for interfaces that derive from another, so the methods the
 //! build calls are listed here in `slang.h` declaration order. Unused slots are padding.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
@@ -451,6 +453,7 @@ impl GlobalSession {
                 Some(com) if !failed(r) => Ok(Session {
                     com,
                     lib: Arc::clone(&self.lib),
+                    loaded: RefCell::default(),
                 }),
                 _ => Err(format!("createSession failed: {r:#x}")),
             }
@@ -458,14 +461,26 @@ impl GlobalSession {
     }
 }
 
+/// A session holds the modules loaded into it, which every later compile in it imports
+/// without parsing them again.
 pub(super) struct Session {
     com: Com,
     pub(super) lib: Arc<Library>,
+    /// By name, with the path and source each was loaded from.
+    loaded: RefCell<HashMap<String, (PathBuf, String, Module)>>,
 }
 
 /// A module loaded into a session.
 pub(super) struct Module {
     com: Com,
+}
+
+impl Clone for Module {
+    fn clone(&self) -> Self {
+        Self {
+            com: Com::borrowed(self.com.as_ptr()).expect("a loaded module is not null"),
+        }
+    }
 }
 
 /// A linked program: one module and all its entry points.
@@ -474,8 +489,28 @@ pub(crate) struct Program {
 }
 
 impl Session {
-    /// Loads a module from source. Errors carry Slang's diagnostics.
+    /// Loads a module from source, or returns the one this session loaded under `name`, which
+    /// must have come from the same path and source. Errors carry Slang's diagnostics.
     pub(super) fn load(&self, name: &str, path: &Path, source: &str) -> Result<Module, String> {
+        if let Some((p, s, module)) = self.loaded.borrow().get(name) {
+            if p != path || s != source {
+                return Err(format!(
+                    "module {name} loads from {} and from {} with other source in one session",
+                    p.display(),
+                    path.display()
+                ));
+            }
+            return Ok(module.clone());
+        }
+        let module = self.load_new(name, path, source)?;
+        self.loaded.borrow_mut().insert(
+            name.to_owned(),
+            (path.to_path_buf(), source.to_owned(), module.clone()),
+        );
+        Ok(module)
+    }
+
+    fn load_new(&self, name: &str, path: &Path, source: &str) -> Result<Module, String> {
         let name = CString::new(name).expect("module names have no nul");
         let path_c = CString::new(path.to_string_lossy().as_bytes()).expect("path has no nul");
         let source = CString::new(source).map_err(|_| "source contains a nul byte".to_owned())?;

@@ -1190,12 +1190,12 @@ fn compile_all(
     let queue = Mutex::new(jobs);
     let results = Mutex::new(Vec::new());
     let work = || {
-        let mut global: Option<GlobalSession> = None;
+        let mut sessions: Option<Sessions> = None;
         loop {
             let Some(job) = queue.lock().expect("queue").pop() else {
                 break;
             };
-            let result = compile_one(lib, &mut global, settings, &job).and_then(|record| {
+            let result = compile_one(lib, &mut sessions, settings, &job).and_then(|record| {
                 write(
                     &job.record,
                     &serde_json::to_vec(&record).expect("records serialize"),
@@ -1307,9 +1307,28 @@ fn spawn_with_tokens<'scope>(
     }
 }
 
+/// A worker thread's sessions, one per target, which every kernel it compiles shares: a module
+/// that kernels import parses once per thread, not once per kernel.
+struct Sessions {
+    spirv: Session,
+    metal: Option<Session>,
+    _global: GlobalSession,
+}
+
+impl Sessions {
+    fn new(lib: &Arc<Library>, settings: &Settings<'_>) -> Result<Self, String> {
+        let global = GlobalSession::new(Arc::clone(lib))?;
+        Ok(Self {
+            spirv: global.session(settings.options)?,
+            metal: settings.metal.map(|o| global.session(o)).transpose()?,
+            _global: global,
+        })
+    }
+}
+
 fn compile_one(
     lib: &Arc<Library>,
-    global: &mut Option<GlobalSession>,
+    sessions: &mut Option<Sessions>,
     settings: &Settings<'_>,
     job: &Job,
 ) -> Result<Record, Error> {
@@ -1318,11 +1337,11 @@ fn compile_one(
         module: name.to_owned(),
         message,
     };
-    if global.is_none() {
-        *global = Some(GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?);
+    if sessions.is_none() {
+        *sessions = Some(Sessions::new(lib, settings).map_err(slang_err)?);
     }
-    let global = global.as_ref().expect("created above");
-    let session = global.session(settings.options).map_err(slang_err)?;
+    let sessions = sessions.as_ref().expect("created above");
+    let session = &sessions.spirv;
     let source = read(path)?;
     let unit = Unit {
         name,
@@ -1332,7 +1351,7 @@ fn compile_one(
         links: &job.links,
     };
     let slang_started = Instant::now();
-    let compiled = compile_kernel(&session, settings, &unit)?;
+    let compiled = compile_kernel(session, settings, &unit)?;
     if env::var_os("ORR_SHADER_TIMINGS").is_some() {
         #[allow(clippy::print_stdout)]
         {
@@ -1355,11 +1374,10 @@ fn compile_one(
     let bytes: &[u8] = bytemuck::cast_slice(&compiled.words);
     write(&job.spv, bytes)?;
     let mut inputs = compiled.inputs;
-    let (metal, metallib) = match settings.metal {
-        Some(metal_options) => {
-            let session = global.session(metal_options).map_err(slang_err)?;
+    let (metal, metallib) = match &sessions.metal {
+        Some(session) => {
             let (issues, libs) = metal_issues(
-                &session,
+                session,
                 settings,
                 &compiled.model,
                 &unit,
