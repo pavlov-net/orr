@@ -37,8 +37,8 @@ usage: cargo run -p xtask -- test [OPTIONS] [FILTER...] [-- TEST_ARGS...]
                  test filters, --ignored, --include-ignored and --nocapture
 
 nextest reads its settings from .config/nextest.toml and its NEXTEST_ variables:
-NEXTEST_PROFILE=ci also writes target/nextest/ci/junit.xml, and NEXTEST_TEST_THREADS sets how
-many tests run at once.
+NEXTEST_PROFILE=ci also prints every test's time and writes target/nextest/ci/junit.xml, and
+NEXTEST_TEST_THREADS sets how many tests run at once.
 
 Before it builds, it fetches the render playlists the selected render targets read, where they
 aren't yet; `cargo run -p setup` fetches everything else the build and tests read.

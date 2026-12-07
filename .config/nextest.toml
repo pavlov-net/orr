@@ -6,12 +6,19 @@ fail-fast = false
 # Agents read this output: show the tests that fail or run slow, not every one that passes.
 status-level = "slow"
 failure-output = "immediate-final"
+# Few tests take this long on a desktop, so the ones that do stand out.
+slow-timeout = "5s"
 
 # These spread one test's work over every core themselves: openpbr_ref's harness, which
 # lighting_math's tests run through, and the atmosphere's spectral reference.
 [[profile.default.overrides]]
 filter = "package(=openpbr_ref) | package(=lighting_math) | binary_id(=orr_atmosphere::reference)"
 threads-required = "num-cpus"
+
+# CI's log shows every test's time, and lists the slow ones again at the end.
+[profile.ci]
+status-level = "pass"
+final-status-level = "slow"
 
 [profile.ci.junit]
 path = "junit.xml"
