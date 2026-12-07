@@ -178,6 +178,7 @@ fn sky_directions() -> [DVec3; 5] {
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 
 #[test]
+#[ignore = "too slow for every test run: run with --ignored"]
 fn groups_match_spectral_color() {
     groups_match_spectral_color_at(&[30.0, 10.0, 5.0, 2.0, 0.0, -2.0, -4.0, -6.0]);
 }

@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The target cache's key starts afresh each ISO week. This builds the new week's cache on
+  # main just after it starts, so no pull request does.
+  schedule:
+    - cron: "17 0 * * 1"
 
 permissions:
   contents: read
@@ -78,13 +82,10 @@ jobs:
       - uses: ./.github/actions/setup
       - name: clippy
         run: prek run cargo-clippy --all-files
-      # groups_match_spectral_color takes minutes on 32 threads, and CI runners have far fewer.
-      # Temporarily off on macOS: the tests there take too long.
       - name: Run the tests that need no GPU
-        if: matrix.os != 'macos'
         env:
           NEXTEST_PROFILE: ci
-        run: cargo run --locked -p xtask -- test --no-gpu -- --skip groups_match_spectral_color
+        run: cargo run --locked -p xtask -- test --no-gpu
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -101,3 +102,52 @@ jobs:
         with:
           path: target
           key: ${{ env.TARGET_KEY }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && env.REGISTRY_HIT != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ env.REGISTRY_KEY }}
+      # The tests too slow for every run, which #[ignore] keeps out of it. They check CPU
+      # references, so one platform is enough, and Windows' runner is the faster. They come after
+      # the saves, so a failure still leaves the new week's caches.
+      - name: Run the slow tests that need no GPU
+        if: github.event_name == 'schedule' && matrix.os == 'windows'
+        env:
+          NEXTEST_PROFILE: ci
+        run: >-
+          cargo run --locked -p xtask -- test --no-gpu lighting_math openpbr_ref
+          orr_atmosphere.reference -- --ignored --skip deep_twilight --skip rgb_bands_on_segments
+
+  # Every run restores the newest cache under its key's prefix, so older ones only take room
+  # under the repository's cache limit, which then evicts what was used least recently. This
+  # keeps the newest under each prefix, so main runs on two runner images, while GitHub rolls a
+  # new one out, keep a target cache each, and drops target caches from before the newest week.
+  # Caches pull requests saved age out on their own.
+  drop-caches:
+    needs: test
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Drop the caches newer ones replace
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt | jq -r '
+            map(select(.key | test("^(target|cargo|tools)-")) | . + {parts: (.key | split("-"))})
+            | map(. + {
+                group: (if .parts[0] == "target" then .parts[:-2] else .parts[:2] end | join("-")),
+                week: (if .parts[0] == "target" then .parts[2:4] | join("-") else null end)
+              })
+            | (map(select(.week)) | group_by(.parts[1])
+               | map({key: .[0].parts[1], value: (map(.week) | max)}) | from_entries) as $newest
+            | [(group_by(.group)[] | sort_by(.createdAt) | .[:-1][]),
+               (.[] | select(.week and .week != $newest[.parts[1]]))]
+            | unique_by(.id)[] | .id' |
+            while read -r id; do gh cache delete "$id"; done

@@ -53,6 +53,10 @@ A change to the layer code changes what they fit, so refit them with it.
   against the density and reciprocity over a material grid, and compares two BSDFs.
   `tests/lighting_math` runs the real-time `bsdf` through the same harness, against adobe's BSDF
   with the spec's departures from it (`openpbr_ref::spec`).
+- The slowest of those checks are `#[ignore]`, so a plain test run skips them: the harness gates,
+  the albedo grid, the white furnaces, the fit and the subsurface walks. After a BSDF change, run
+  them too with `cargo run -p xtask -- test lighting_math openpbr_ref -- --include-ignored`. CI
+  runs them only in its weekly scheduled run.
 - Render test scenes compare with a closed form their metadata names or with a third-party
   renderer's renders, which orr_assets makes and its playlists list. A third-party renderer has
   errors of its own (Karma, for one, loses energy on rough metal and rough glass in the white
