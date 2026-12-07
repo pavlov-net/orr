@@ -78,9 +78,7 @@ jobs:
       - uses: ./.github/actions/setup
       - name: clippy
         run: prek run cargo-clippy --all-files
-      # Temporarily off on macOS: the tests there take too long.
       - name: Run the tests that need no GPU
-        if: matrix.os != 'macos'
         env:
           NEXTEST_PROFILE: ci
         run: cargo run --locked -p xtask -- test --no-gpu
