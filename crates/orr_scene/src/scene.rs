@@ -3856,6 +3856,7 @@ impl<'f> SceneWriter<'f> {
             max_clusters: d.max_clusters,
             max_vertices: d.max_vertices,
             max_segments: 0,
+            points: false,
             update: ProducerUpdate::EveryFrame,
             topologies: &[],
             max_direct_clusters: 0,

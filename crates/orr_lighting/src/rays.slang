@@ -214,6 +214,7 @@ struct ThinShadow<S : ISurfaces> : ICandidate
 {
     SceneRoot* scene;
     ViewConstants* view;
+    float3 origin;
     float3 dir;
     float t_max;
     HitContext context;
@@ -231,6 +232,8 @@ struct ThinShadow<S : ISurfaces> : ICandidate
         counted = false;
         if (!c.triangle)
         {
+            if (may(MAY_PARTICLES) && c.class_id == CLASS_PARTICLE)
+                return point_shadow(scene, c.instance_index, c.primitive_index, origin, dir, t_max, counted);
             if (c.class_id != CLASS_MEDIUM)
                 return float3(1.0);
             counted = true;
@@ -261,7 +264,7 @@ public ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, 
 {
     uint mode = job_mode(job);
     HitContext context = job_context(job);
-    ThinShadow<S> h = { s, v, job.direction, job.t_max, context, mode, false };
+    ThinShadow<S> h = { s, v, job.origin, job.direction, job.t_max, context, mode, false };
     RayDesc ray;
     ray.Origin = job.origin;
     ray.Direction = job.direction;

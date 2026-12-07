@@ -202,6 +202,49 @@ void light_met_hit(inout Payload p, SpanAttributes a)
     ignore_hit();
 }
 
+// A point of a point entry: its box reports where the ray meets its sphere, at the ray's nearest
+// approach to its center, with its place in the disc facing the ray. A path ray marks its payload
+// there (`light_met_hit`), and its layer leaves out a point around its hit; a shadow ray takes what
+// the point lets through, and leaves out one around its end (`point_box`), which is its own: a
+// shadow ray commits only a hit that blocks it whole, past which what it passes no longer counts.
+[shader("intersection")]
+void point_box_hit()
+{
+    ORR_OMM(point_box_hit);
+    RayBuiltIns r = ray_builtins();
+    uint entry;
+    float t;
+    float2 q;
+    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), positive_infinity(), false, entry, t, q) && t >= r.t_min() && t <= r.t())
+    {
+        SpanAttributes a = { q };
+        report_hit(t, 0, a);
+    }
+}
+
+[shader("intersection")]
+void point_shadow_box_hit()
+{
+    ORR_OMM(point_shadow_box_hit);
+    RayBuiltIns r = ray_builtins();
+    uint entry;
+    float t;
+    float2 q;
+    if (point_box(root.scene, r.instance_index(), r.primitive_index(), r.world_origin(), r.world_direction(), r.t(), true, entry, t, q) && t >= r.t_min())
+    {
+        SpanAttributes a = { q };
+        report_hit(t, 0, a);
+    }
+}
+
+[shader("anyhit")]
+void point_shadow_hit(inout Payload p, SpanAttributes a)
+{
+    ORR_OMM(point_shadow_hit);
+    RayBuiltIns r = ray_builtins();
+    any_hit_decides(point_any_hit(root.scene, p.words, r.instance_index(), r.primitive_index(), a.span));
+}
+
 // A medium proxy under a shadow ray: its box reports the ray's span inside it, at the span's start,
 // and the any-hit takes Beer's law over the span, or marks a proxy with a volume for its march.
 [shader("intersection")]

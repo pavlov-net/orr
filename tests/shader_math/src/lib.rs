@@ -24,6 +24,7 @@ mod ffi {
         pub(crate) fn orr_transform_vector(m: *const f32, v: *const f32, out: *mut f32);
         pub(crate) fn orr_transform_normal(m: *const f32, n: *const f32, out: *mut f32);
         pub(crate) fn orr_largest_scale(m: *const f32) -> f32;
+        pub(crate) fn orr_sphere_scale(m: *const f32) -> f32;
         pub(crate) fn orr_linear_inverse(m: *const f32, out: *mut f32);
 
         pub(crate) fn orr_oct_encode_snorm16(n: *const f32) -> u32;
@@ -190,6 +191,10 @@ pub fn transform_normal(m: M34, n: V3) -> V3 {
 /// `m` row-major.
 pub fn largest_scale(m: [f32; 9]) -> f32 {
     call!(ffi::orr_largest_scale(m.as_ptr()))
+}
+/// `m` row-major.
+pub fn sphere_scale(m: [f32; 9]) -> f32 {
+    call!(ffi::orr_sphere_scale(m.as_ptr()))
 }
 /// `m` and the result row-major.
 pub fn linear_inverse(m: [f32; 9]) -> [f32; 9] {

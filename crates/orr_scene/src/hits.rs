@@ -11,10 +11,10 @@ use orr_gpu::{
 use crate::memory::UploadWindow;
 use crate::shaders::consts::{
     FIXED_KINDS, HIT_DATA_BYTES, KIND_EMISSIVE_PATH, KIND_FRONT, KIND_LAYER_PATH,
-    KIND_LAYER_SHADOW, KIND_LIGHT_FRONT, KIND_MEDIUM_SHADOW, KIND_PATH,
-    KIND_PRODUCER_EMISSIVE_PATH, KIND_PRODUCER_LAYER_PATH, KIND_PRODUCER_LAYER_SHADOW,
-    KIND_PRODUCER_PATH, KIND_PRODUCER_RICH_PATH, KIND_RICH_PATH, KIND_SHADOW, KIND_STRAND_PATH,
-    PINNED_KINDS, RAY_TYPES, RUNS_PER_GROUP,
+    KIND_LAYER_SHADOW, KIND_LIGHT_FRONT, KIND_MEDIUM_SHADOW, KIND_PATH, KIND_POINT_FRONT,
+    KIND_POINT_SHADOW, KIND_PRODUCER_EMISSIVE_PATH, KIND_PRODUCER_LAYER_PATH,
+    KIND_PRODUCER_LAYER_SHADOW, KIND_PRODUCER_PATH, KIND_PRODUCER_RICH_PATH, KIND_RICH_PATH,
+    KIND_SHADOW, KIND_STRAND_PATH, PINNED_KINDS, RAY_TYPES, RUNS_PER_GROUP,
 };
 use crate::shaders::sbt::HitTableRoot;
 use crate::{Result, SceneRoot};
@@ -65,6 +65,12 @@ pub struct HitGroups {
     pub front: Option<u32>,
     /// Sphere and rect light proxies under path rays.
     pub light_front: Option<u32>,
+    /// Points of point entries under path rays: a procedural group of `point_box_hit`, which
+    /// tests each box's sphere, and the any-hit of [`Self::light_front`], which marks them.
+    pub point_front: Option<u32>,
+    /// Points under shadow rays: a procedural group of `point_shadow_box_hit` and `point_shadow_hit`,
+    /// which takes what each lets through.
+    pub point_shadow: Option<u32>,
     /// Medium proxies under shadow rays: a procedural group of `box_medium` and `proxy_shadow`.
     pub medium_shadow: Option<u32>,
 }
@@ -88,6 +94,8 @@ impl HitGroups {
             (KIND_MEDIUM_SHADOW, self.medium_shadow),
             (KIND_FRONT, self.front),
             (KIND_LIGHT_FRONT, self.light_front),
+            (KIND_POINT_FRONT, self.point_front),
+            (KIND_POINT_SHADOW, self.point_shadow),
         ] {
             fixed[kind as usize] = group;
         }

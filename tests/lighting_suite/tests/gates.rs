@@ -5,8 +5,8 @@ use std::any::Any;
 
 use lighting_suite::bed::{
     Analytic, Bed, EXTENT, FrostGuide, GLOSSY_FLOOR, Gate, Item, NEAR, Paths, SUN, Spec, WATER_BOX,
-    assert_gate, glass_scene, light_bed, particle_bed, plume_bed, producer_slab_bed, reference,
-    shaped_bed, slab_spec, unshadowed_bed,
+    assert_gate, glass_scene, light_bed, particle_bed, plume_bed, point_bed, producer_slab_bed,
+    reference, shaped_bed, slab_spec, unshadowed_bed,
 };
 use lighting_suite::{assert_clean, texture, upload};
 use orr_gpu::KernelSet;
@@ -289,6 +289,13 @@ fn gates() -> Vec<Row> {
             dim,
             real_time,
         ),
+        row(
+            "points",
+            &[view | u64::from(MAY_PARTICLES) | may2(SceneFeatures::POINTS)],
+            point_bed,
+            plain,
+            real_time,
+        ),
     ]
 }
 
@@ -328,9 +335,9 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_layers() 
     gate_rows(16..20);
 }
 
-/// As above, through a producer entry's glass, and from a shaped light and a light surfaces
-/// cast no shadow from.
+/// As above, through a producer entry's glass, from a shaped light and a light surfaces cast no
+/// shadow from, and on a particle entry's points.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_glass() {
-    gate_rows(20..23);
+    gate_rows(20..24);
 }

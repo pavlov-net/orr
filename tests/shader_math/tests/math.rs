@@ -122,8 +122,7 @@ fn transform_normal_keeps_a_mirror_at_any_size() {
 }
 
 /// The largest singular value of `m`, by power iteration on `m^T m`.
-fn largest_singular_value(m: Mat3) -> f64 {
-    let m = m.as_dmat3();
+fn largest_singular_value(m: DMat3) -> f64 {
     let a: DMat3 = m.transpose() * m;
     let mut v = DVec3::new(0.6, 0.5, 0.62).normalize();
     for _ in 0..1000 {
@@ -155,7 +154,7 @@ fn largest_scale_bounds_the_stretch_of_a_matrix() {
     }
     for m in cases {
         let got = f64::from(largest_scale(row_major(m)));
-        let want = largest_singular_value(m);
+        let want = largest_singular_value(m.as_dmat3());
         assert!(
             got >= want * (1.0 - 1e-5) && got <= want * 1.32,
             "{m}: {got} against {want}"
@@ -163,7 +162,10 @@ fn largest_scale_bounds_the_stretch_of_a_matrix() {
     }
     assert_eq!(largest_scale([0.0; 9]), 0.0);
     let subnormal = shear(1.0, 1.0) * 1e-40;
-    assert!(f64::from(largest_scale(row_major(subnormal))) >= largest_singular_value(subnormal));
+    assert!(
+        f64::from(largest_scale(row_major(subnormal)))
+            >= largest_singular_value(subnormal.as_dmat3())
+    );
     // The columns of a copy that does not shear are orthogonal: the bound is the longest.
     for _ in 0..1000 {
         let a = random_affine(&mut rng).matrix3;
@@ -174,6 +176,50 @@ fn largest_scale_bounds_the_stretch_of_a_matrix() {
             .max(a.z_axis.length());
         let got = largest_scale(row_major(a));
         assert!((got / want - 1.0).abs() < 1e-5, "{a}: {got} against {want}");
+    }
+}
+
+#[test]
+fn sphere_scale_keeps_a_sphere_inside_the_image_of_its_ball() {
+    let mut rng = Rng::new(0x5ce1);
+    let shear =
+        |x: f32, y: f32| Mat3::from_cols(Vec3::X, Vec3::new(x, 1.0, 0.0), Vec3::new(0.0, y, 1.0));
+    let mut cases = vec![
+        shear(4.0, -3.0),
+        shear(1.0, 1.0) * 1e-25,
+        shear(1.0, 1.0) * 1e20,
+    ];
+    for _ in 0..1000 {
+        let a = random_affine(&mut rng).matrix3;
+        cases.push(a * shear(rng.range(-3.0, 3.0), rng.range(-3.0, 3.0)));
+    }
+    for m in cases {
+        // The smallest singular value: the image of the unit ball holds the ball of that radius.
+        let smallest = 1.0 / largest_singular_value(m.as_dmat3().inverse());
+        let got = f64::from(sphere_scale(row_major(m)));
+        assert!(
+            got > 0.0 && got <= smallest * (1.0 + 1e-5),
+            "{m}: {got} against {smallest}"
+        );
+    }
+    assert_eq!(sphere_scale([0.0; 9]), 0.0);
+    // A rotation and a scale along the axes, mirrored or not, scales the radius by the least
+    // scale.
+    for _ in 0..1000 {
+        let s = rng.range(0.01, 100.0);
+        let stretch = [rng.range(1.0, 10.0), rng.range(1.0, 10.0)];
+        let mirror = if rng.f32() < 0.5 { -1.0 } else { 1.0 };
+        let q = Quat::from_array([
+            rng.range(-1.0, 1.0),
+            rng.range(-1.0, 1.0),
+            rng.range(-1.0, 1.0),
+            rng.range(-1.0, 1.0),
+        ])
+        .normalize();
+        let m = Mat3::from_quat(q)
+            * Mat3::from_diagonal(Vec3::new(s * stretch[0], s * stretch[1], mirror * s));
+        let got = sphere_scale(row_major(m));
+        assert!((got / s - 1.0).abs() < 1e-5, "{m}: {got} against {s}");
     }
 }
 

@@ -62,7 +62,7 @@ public struct ProducerBatch
     public GeneratedClusterGpu* generated; // per cluster of a tessellated entry's batch; null unless ProducerDesc::generated_records
     public uint* segments;       // per segment: its first vertex, from which it runs to the next; null outside strand entries
     public uint* segment_user;   // per segment: the producer's word
-    public float* radii;         // per vertex of a strand entry: the strand's radius, m, relative to the entry's transform
+    public float* radii;         // per vertex of a strand or point entry: the strand's or point's radius, m, relative to the entry's transform
     public uint* segment_count;
     public uint* direct_count;   // clusters `emit_direct_cluster` asked for; null where it takes any number
     public uint max_clusters;
@@ -70,7 +70,7 @@ public struct ProducerBatch
     public uint topology_count;
     public uint max_segments;
     public uint max_direct_clusters; // of `max_clusters`, the most `emit_direct_cluster` takes
-    public uint _pad0;
+    public uint points;          // 1: a point entry, each of whose vertices is a point (`load_point`)
 }
 
 // A producer entry. An unset entry is all zero.
@@ -530,4 +530,126 @@ public float ray_axis_closest(float3 o, float3 d, float3 a, float3 b)
     float denom = bb - db * db;
     float u = denom > 1e-30 ? clamp((dot(w, ba) - db * dot(w, d)) / denom, 0.0, 1.0) : 0.0;
     return max(dot(a + u * ba - o, d), 0.0);
+}
+
+// Points per raster cluster of a point entry: raster cluster g draws points 64 g to 64 g + 63
+// as a quad of two triangles each.
+public static const uint POINT_GROUP = 64;
+
+// The points of the batch that count: a point entry's vertices below both the count and the
+// maximum.
+public uint emitted_points(ProducerBatch b)
+{
+    return b.points != 0 ? min(*b.vertex_count, b.max_vertices) : 0;
+}
+
+// What light sampling lists of the batch, a position each: a point entry's points, else its
+// clusters.
+public uint emitted_lights(ProducerBatch b)
+{
+    return b.points != 0 ? emitted_points(b) : emitted_clusters(b);
+}
+
+// One point of a point entry, relative to the entry's transform: a sphere around `center`.
+public struct Point
+{
+    public float3 center;
+    public float radius;
+}
+
+// Point `v` of `b`, at last frame's position with `previous` where the batch keeps them. False
+// when it is neither drawn nor traced: past the emitted count, or a position or radius that is not
+// finite, or a radius not above 0.
+public bool load_point(ProducerBatch b, uint v, bool previous, out Point p)
+{
+    p = Point();
+    if (v >= emitted_points(b))
+        return false;
+    float3* positions = previous && b.previous != nullptr ? b.previous : b.positions;
+    p.center = positions[v];
+    p.radius = b.radii[v];
+    return all(isfinite(p.center)) && isfinite(p.radius) && p.radius > 0.0;
+}
+
+// The entry-relative box of the valid points of point raster cluster `c`; false when it has
+// none.
+public bool point_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3 hi)
+{
+    lo = float3(1e30);
+    hi = float3(-1e30);
+    bool any = false;
+    for (uint j = 0; j < POINT_GROUP; j++)
+    {
+        Point p;
+        if (!load_point(b, c * POINT_GROUP + j, false, p))
+            continue;
+        lo = min(lo, p.center - p.radius);
+        hi = max(hi, p.center + p.radius);
+        any = true;
+    }
+    return any;
+}
+
+// The cone of directions from a place outside a point's sphere toward it: `axis` the unit
+// direction to the center, `distance` the distance to it and `sin_max` the sine of the cone's half
+// angle. A point looks and lights the same from every side: a disc facing whatever sees it, whose
+// places `q` in the unit circle are the sines of their directions' angles to the axis over
+// `sin_max`, in the frame `orthonormal_basis` gives the axis.
+public struct PointCone
+{
+    public float3 axis;
+    public float distance;
+    public float sin_max;
+}
+
+// The cone from `o` toward the sphere around `c` of radius `r`; false where `o` is not outside it.
+public bool point_cone(float3 c, float r, float3 o, out PointCone k)
+{
+    k = PointCone();
+    k.axis = unit_and_length(c - o, k.distance);
+    if (!(k.distance > r))
+        return false;
+    k.sin_max = r / k.distance;
+    return true;
+}
+
+// The density per sr of a direction at cosine `cos_axis` to cone `k`'s axis, drawn by a uniform
+// place in its disc (`point_direction`).
+public float point_cone_density(PointCone k, float cos_axis)
+{
+    return cos_axis / (PI * k.sin_max * k.sin_max);
+}
+
+// Where the ray from `o` along unit `d` meets the sphere around `c` of radius `r`: at `t`, the
+// distance along it to its nearest approach to the center, and at place `q` of the disc facing
+// it (`PointCone`), where it reads the point's look. False where `o` is not outside the sphere or
+// `d` misses it.
+public bool point_disc(float3 c, float r, float3 o, float3 d, out float t, out float2 q)
+{
+    t = 0.0;
+    q = float2(0.0);
+    PointCone k;
+    if (!point_cone(c, r, o, k))
+        return false;
+    float3 u, w;
+    orthonormal_basis(k.axis, u, w);
+    q = float2(dot(d, u), dot(d, w)) / k.sin_max;
+    t = k.distance * dot(k.axis, d);
+    return t > 0.0 && dot(q, q) <= 1.0;
+}
+
+// The unit direction toward place `q` of cone `k`'s disc; its cosine to the axis in `cos_axis`.
+public float3 point_direction(PointCone k, float2 q, out float cos_axis)
+{
+    float3 u, w;
+    orthonormal_basis(k.axis, u, w);
+    float2 s = q * k.sin_max;
+    cos_axis = sqrt(max(1.0 - dot(s, s), 0.0));
+    return cos_axis * k.axis + s.x * u + s.y * w;
+}
+
+// The uv a point's material reads at place `q` of its disc.
+public float2 point_uv(float2 q)
+{
+    return 0.5 + 0.5 * q;
 }

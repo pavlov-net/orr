@@ -545,6 +545,8 @@ public struct PathEmission : ITranslucent
 
     public float4 layer(inout Candidate c)
     {
+        if (may(MAY_PARTICLES) && may2(MAY2_POINTS) && !c.triangle && c.class_id == CLASS_PARTICLE)
+            return point_layer(c);
         if (!c.triangle)
         {
             float3 l;
@@ -589,6 +591,38 @@ public struct PathEmission : ITranslucent
                     float cos_light = distance > 0.0 ? dot(h.normal, v / distance) : 0.0;
                     w *= mis_balance(pdf, run * nee_emissive_pdf(set, local, normal, h, distance, cos_light));
                 }
+            }
+        }
+        return float4(e * (a * w), a);
+    }
+
+    // A point the ray meets before its hit, and not around it (`point_box`), as shadow rays meet
+    // it: a layer of its emission at its opacity, at the ray's nearest approach to its center,
+    // which lights every side alike.
+    float4 point_layer(inout Candidate c)
+    {
+        uint entry;
+        float t;
+        float2 q;
+        if (!point_box(scene, c.instance_index, c.primitive_index, origin, dir, t_max, false, entry, t, q))
+            return float4(0.0);
+        c.t = t;
+        float3 e;
+        float a;
+        point_look(scene, entry, c.primitive_index, q, e, a);
+        if (!adds || lights_only)
+            return float4(0.0, 0.0, 0.0, a);
+        float3 w = float3(1.0);
+        if ((pdf > 0.0 || any(own != 1.0)) && any(e > 0.0))
+        {
+            EmitterHit h = point_emitter_hit(set, entry, c.primitive_index, from, dir);
+            if (h.density > 0.0)
+            {
+                w = own;
+                // Light sampling's shadow rays stop at solid glass, so past it the ray's is the
+                // only estimate of the point's light.
+                if (pdf > 0.0 && !tracked)
+                    w *= mis_balance(pdf, run * nee_emissive_pdf(set, local, normal, h, distance(h.point, from), -1.0));
             }
         }
         return float4(e * (a * w), a);

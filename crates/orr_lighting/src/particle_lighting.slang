@@ -278,7 +278,7 @@ public void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hi
 // The stock particle draw's fragment at image point `p` of triangle `primitive` of the view's
 // visible cluster `visible` (`RasterGpu` `raster`'s): `particle_shade` with the surface's base
 // color as albedo, its emission, the material's opacity for presence materials, else the
-// surface's coverage, and its subsurface anisotropy as the directional response, as smoke takes
+// surface's coverage, times what of the pixel the hit covers, and its subsurface anisotropy as the directional response, as smoke takes
 // it (`smoke_look`). The fragment also enters `particle_front`.
 public float4 particle_fragment<S : ISurfaces, M : IMedium>(ParticleLighting* l, RasterGpu* raster, uint visible, uint primitive, float2 p)
 {
@@ -288,7 +288,7 @@ public float4 particle_fragment<S : ISurfaces, M : IMedium>(ParticleLighting* l,
     float offset;
     GSurface g = S.surface(i, offset, false);
     bool presence = (l.scene.materials[i.material].flags & MATERIAL_PRESENCE) != 0;
-    float opacity = S.coverage(i, presence, false);
+    float opacity = S.coverage(i, presence, false) * hit.coverage;
     float4 shaded = particle_shade<S, M>(l, p, i.position, particle_clearance(hit), g.bsdf.base_color, g.bsdf.emission, opacity, particle_anisotropy(g.bsdf.subsurface_anisotropy));
     particle_front(l, vc, hit, primitive, p, shaded.a);
     return shaded;

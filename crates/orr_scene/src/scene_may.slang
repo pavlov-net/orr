@@ -74,6 +74,8 @@ static const uint path_may2 = 0xffffffffu;
 // The scene may hold a dome (`SceneRoot.domes`), whose light orr_lighting's environment lookups
 // add to the linked environment's.
 [Host] public static const uint MAY2_DOMES = 1 << 20;
+// A producer entry may be points (`ProducerDesc::points`): boxes whose rays test spheres.
+[Host] public static const uint MAY2_POINTS = 1 << 21;
 
 public bool may2(uint bit)
 {
