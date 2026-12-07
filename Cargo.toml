@@ -35,25 +35,25 @@ repository = "https://github.com/pavlov-net/orr"
 [workspace.dependencies]
 # Default features off, so a member that doesn't name `dlss` doesn't turn it back on under
 # `--no-default-features`.
-orr = { path = "crates/orr", default-features = false }
-orr_animation = { path = "crates/orr_animation" }
-orr_atmosphere = { path = "crates/orr_atmosphere" }
+orr = { path = "crates/orr", version = "0.0.1", default-features = false }
+orr_animation = { path = "crates/orr_animation", version = "0.0.1" }
+orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.1" }
 orr_color = { path = "crates/orr_color", version = "0.0.1" }
-orr_cook = { path = "crates/orr_cook" }
+orr_cook = { path = "crates/orr_cook", version = "0.0.1" }
 orr_dlss = { path = "crates/orr_dlss", version = "0.0.1" }
-orr_egui = { path = "crates/orr_egui" }
-orr_gpui = { path = "crates/orr_gpui" }
-orr_gpu = { path = "crates/orr_gpu" }
+orr_egui = { path = "crates/orr_egui", version = "0.0.1" }
+orr_gpui = { path = "crates/orr_gpui", version = "0.0.1" }
+orr_gpu = { path = "crates/orr_gpu", version = "0.0.1" }
 orr_io = { path = "crates/orr_io", version = "0.0.1" }
-orr_lighting = { path = "crates/orr_lighting" }
+orr_lighting = { path = "crates/orr_lighting", version = "0.0.1" }
 orr_math = { path = "crates/orr_math", version = "0.0.1" }
-orr_output = { path = "crates/orr_output", default-features = false }
+orr_output = { path = "crates/orr_output", version = "0.0.1", default-features = false }
 orr_memory = { path = "crates/orr_memory", version = "0.0.1" }
-orr_metalfx = { path = "crates/orr_metalfx" }
-orr_pack = { path = "crates/orr_pack" }
-orr_scene = { path = "crates/orr_scene" }
-orr_shaders = { path = "crates/orr_shaders" }
-orr_window = { path = "crates/orr_window" }
+orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.1" }
+orr_pack = { path = "crates/orr_pack", version = "0.0.1" }
+orr_scene = { path = "crates/orr_scene", version = "0.0.1" }
+orr_shaders = { path = "crates/orr_shaders", version = "0.0.1" }
+orr_window = { path = "crates/orr_window", version = "0.0.1" }
 lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
@@ -212,6 +212,7 @@ repo = "local"
 hooks = [
     { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
     { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all --check", language = "system", types = ["rust"], pass_filenames = false },
+    { id = "cargo-deny", name = "cargo deny", entry = "cargo deny --locked check", language = "system", files = 'Cargo\.(toml|lock)$|^\.deny\.toml$', pass_filenames = false },
     { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --workspace --all-targets --locked --features lighting_math/gpu,openpbr_ref/gpu --config 'build.warnings=\"deny\"'", language = "system", files = '\.(rs|slang)$|Cargo\.(toml|lock)$', pass_filenames = false },
 ]
 
@@ -225,6 +226,8 @@ hooks = [
 [workspace.metadata.setup.tools]
 # renovate: datasource=crate depName=cargo-nextest
 cargo-nextest = { version = "0.9.152", command = "cargo nextest --version" }
+# renovate: datasource=crate depName=cargo-deny
+cargo-deny = { version = "0.22.3", command = "cargo deny --version" }
 # renovate: datasource=crate depName=prek
 prek = { version = "0.6.0", command = "prek --version" }
 # renovate: datasource=crate depName=typos-cli

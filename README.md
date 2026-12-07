@@ -134,12 +134,12 @@ start with those examples and the `orr` crate.
 
 ## Contributing
 
-Install the pre-commit hook, which runs fmt, clippy and typos, and cargo-nextest, which runs
-the tests that need no GPU. `cargo run -p setup` reports any that are missing or older than
-`Cargo.toml` pins:
+Install the pre-commit hook, which runs fmt, clippy, typos and cargo-deny, and cargo-nextest,
+which runs the tests that need no GPU. `cargo run -p setup` reports any that are missing or older
+than `Cargo.toml` pins:
 
 ```sh
-cargo install --locked prek typos-cli cargo-nextest
+cargo install --locked prek typos-cli cargo-deny cargo-nextest
 prek install
 ```
 
