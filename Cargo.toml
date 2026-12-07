@@ -85,7 +85,7 @@ png = "0.18"
 serde_json = "1.0.154"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 egui = { version = "0.38", default-features = false }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 io-uring = "0.7.15"
 libc = "0.2"
 # bindgen's generated dynamic loader calls this version's `Library::new`.

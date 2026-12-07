@@ -48,11 +48,17 @@ struct PageTexture {
 }
 
 impl PageTexture {
-    fn new(device: &Device, page: &Page) -> Result<Self, Error> {
+    fn desc(page: &Page) -> TextureDesc {
         let [width, height] = page.extent;
-        let desc = TextureDesc::d2(page.format, width, height, TextureUsage::SAMPLED);
-        let texture =
-            device.create_texture(&desc, TextureMemory::Dedicated, "GPUI sprite atlas")?;
+        TextureDesc::d2(page.format, width, height, TextureUsage::SAMPLED)
+    }
+
+    fn new(device: &Device, page: &Page) -> Result<Self, Error> {
+        let texture = device.create_texture(
+            &Self::desc(page),
+            TextureMemory::Dedicated,
+            "GPUI sprite atlas",
+        )?;
         let index =
             device.write_sampled(device.alloc_image_slot()?, &texture, &ViewDesc::default());
         Ok(Self {
@@ -215,8 +221,20 @@ impl Painter {
         }
         let mut new_pages = HashSet::new();
         for &(page, _, _) in &to_upload {
-            if let std::collections::hash_map::Entry::Vacant(entry) = self.textures.entry(page) {
-                entry.insert(PageTexture::new(&self.device, &pages[page as usize])?);
+            let page_desc = PageTexture::desc(&pages[page as usize]);
+            match self.textures.entry(page) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(PageTexture::new(&self.device, &pages[page as usize])?);
+                }
+                // The atlas gave an emptied page a new extent before collection freed its texture.
+                std::collections::hash_map::Entry::Occupied(mut entry)
+                    if *entry.get().texture.desc() != page_desc =>
+                {
+                    let texture = PageTexture::new(&self.device, &pages[page as usize])?;
+                    let old = entry.insert(texture);
+                    self.device.free_image_slot_after_submitted(old.index.0);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {}
             }
         }
         let queue = self
