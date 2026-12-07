@@ -11,6 +11,9 @@ use gpui::{
 use orr_gpu::Format;
 
 const PAGE_SIZE: i32 = 1024;
+/// GPUI's image cache charges a sprite larger than this on either side with its whole texture,
+/// so such a sprite gets a page of its own.
+const DEDICATED_SIZE: i32 = 512;
 
 pub(crate) struct Tile {
     pub(crate) bounds: [u32; 4],
@@ -21,6 +24,8 @@ pub(crate) struct Page {
     pub(crate) id: AtlasTextureId,
     pub(crate) extent: [u32; 2],
     pub(crate) format: Format,
+    images: bool,
+    dedicated: bool,
     allocator: AtlasAllocator,
     tiles: HashMap<u32, (AllocId, Arc<Tile>)>,
     retired: Vec<(AllocId, Weak<Tile>)>,
@@ -46,6 +51,11 @@ impl Page {
         self.allocator.allocate(size2(size.width.0, size.height.0))
     }
 
+    fn bytes(&self) -> usize {
+        let [width, height] = self.extent;
+        self.format.region_bytes([width, height, 1]) as usize
+    }
+
     pub(crate) fn tile(&self, tile: AtlasTile) -> Option<Arc<Tile>> {
         self.tiles
             .get(&tile.tile_id.0)
@@ -63,6 +73,7 @@ impl AtlasBackend for Pages {
     fn insert(
         &mut self,
         kind: AtlasTextureKind,
+        is_image: bool,
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
@@ -86,28 +97,57 @@ impl AtlasBackend for Pages {
         self.next_tile = tile_id
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("atlas tile IDs exhausted"))?;
-        let available = self
-            .pages
-            .iter_mut()
-            .filter(|page| page.id.kind == kind)
-            .find_map(|page| page.allocate(size).map(|rect| (page, rect)));
-        let (page, allocation) = match available {
+        // Images get pages apart from glyphs and SVGs, so a page's bytes are what GPUI's image
+        // cache frees by evicting the images on it.
+        let dedicated = width > DEDICATED_SIZE || height > DEDICATED_SIZE;
+        let shared = (!dedicated)
+            .then(|| {
+                self.pages
+                    .iter_mut()
+                    .filter(|page| {
+                        page.id.kind == kind && page.images == is_image && !page.dedicated
+                    })
+                    .find_map(|page| page.allocate(size).map(|rect| (page, rect)))
+            })
+            .flatten();
+        let (page, allocation) = match shared {
             Some(entry) => entry,
             None => {
-                let base = PAGE_SIZE.min(self.max_extent);
-                let extent = [width.max(base), height.max(base)];
-                let index = u32::try_from(self.pages.len())?;
-                let mut page = Page {
-                    id: AtlasTextureId { index, kind },
+                let extent = if dedicated {
+                    [width, height]
+                } else {
+                    let base = PAGE_SIZE.min(self.max_extent);
+                    [width.max(base), height.max(base)]
+                };
+                // An empty page of the same kind takes the new extent, so pages sized to past
+                // sprites don't pile up. Keeping the kind keeps the page's ID, under which a
+                // retained scene finds none of the new tiles.
+                let empty = self.pages.iter_mut().position(|page| {
+                    page.reclaim();
+                    page.id.kind == kind && page.is_empty()
+                });
+                let index = empty.unwrap_or(self.pages.len());
+                let fresh = Page {
+                    id: AtlasTextureId {
+                        index: u32::try_from(index)?,
+                        kind,
+                    },
                     extent: extent.map(|n| n as u32),
                     format,
+                    images: is_image,
+                    dedicated,
                     allocator: AtlasAllocator::new(size2(extent[0], extent[1])),
                     tiles: HashMap::new(),
                     retired: Vec::new(),
                 };
+                if empty.is_some() {
+                    self.pages[index] = fresh;
+                } else {
+                    self.pages.push(fresh);
+                }
+                let page = &mut self.pages[index];
                 let allocation = page.allocate(size).expect("empty page fits the sprite");
-                self.pages.push(page);
-                (self.pages.last_mut().unwrap(), allocation)
+                (page, allocation)
             }
         };
         let origin = allocation.rectangle.min;
@@ -155,6 +195,13 @@ impl AtlasBackend for Pages {
             .expect("GPUI tile is live");
         page.retired.push((id, Arc::downgrade(&pixels)));
     }
+
+    fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+        self.pages
+            .get(texture_id.index as usize)
+            .filter(|page| page.id == texture_id)
+            .map_or(0, Page::bytes)
+    }
 }
 
 pub(crate) struct Atlas(pub(crate) Mutex<AtlasState<Pages>>);
@@ -180,5 +227,13 @@ impl PlatformAtlas for Atlas {
 
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().unwrap().remove(key);
+    }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        self.0.lock().unwrap().remove_where(predicate);
+    }
+
+    fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+        self.0.lock().unwrap().texture_bytes(texture_id)
     }
 }
