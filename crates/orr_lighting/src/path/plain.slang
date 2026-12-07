@@ -210,7 +210,6 @@ void light_met_hit(inout Payload p, SpanAttributes a)
 [shader("intersection")]
 void point_box_hit()
 {
-    ORR_OMM(point_box_hit);
     RayBuiltIns r = ray_builtins();
     uint entry;
     float t;
@@ -225,7 +224,6 @@ void point_box_hit()
 [shader("intersection")]
 void point_shadow_box_hit()
 {
-    ORR_OMM(point_shadow_box_hit);
     RayBuiltIns r = ray_builtins();
     uint entry;
     float t;
@@ -240,7 +238,6 @@ void point_shadow_box_hit()
 [shader("anyhit")]
 void point_shadow_hit(inout Payload p, SpanAttributes a)
 {
-    ORR_OMM(point_shadow_hit);
     RayBuiltIns r = ray_builtins();
     any_hit_decides(point_any_hit(root.scene, p.words, r.instance_index(), r.primitive_index(), a.span));
 }
