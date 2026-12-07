@@ -7,14 +7,24 @@ runs:
     - name: Install the Rust toolchain
       shell: bash
       run: rustup toolchain install
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    # Only main saves a cache: one a pull request saves only that pull request can restore.
+    # The workflow saves this one after the build has fetched every crate, and drops the ones
+    # it replaces.
+    - name: Name the registry cache
+      shell: bash
+      run: echo "REGISTRY_KEY=cargo-$RUNNER_OS-${{ hashFiles('Cargo.lock') }}" >> "$GITHUB_ENV"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: registry
       with:
         path: |
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git/db
-        key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        key: ${{ env.REGISTRY_KEY }}
         restore-keys: cargo-${{ runner.os }}-
+    - name: Note whether the registry cache matched
+      shell: bash
+      run: echo "REGISTRY_HIT=${{ steps.registry.outputs.cache-hit }}" >> "$GITHUB_ENV"
     - name: Read the pins
       id: pins
       shell: bash
@@ -81,13 +91,21 @@ runs:
         echo "TARGET_HIT=$HIT" >> "$GITHUB_ENV"
     # On a pin change the nearest cache restores, and setup fetches only what changed. GitHub
     # sometimes turns away anonymous fetches, which this keeps rare.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - name: Name the tools cache
+      shell: bash
+      run: echo "TOOLS_KEY=tools-$RUNNER_OS-${{ steps.pins.outputs.fetched }}" >> "$GITHUB_ENV"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: fetched
       with:
         path: .tools
-        key: tools-${{ runner.os }}-${{ steps.pins.outputs.fetched }}
+        key: ${{ env.TOOLS_KEY }}
         restore-keys: tools-${{ runner.os }}-
     - name: Fetch what Cargo.toml pins
       if: steps.fetched.outputs.cache-hit != 'true'
       shell: bash
       run: cargo run --locked -p setup -- ${{ runner.os == 'Windows' && '--dlss' || '' }}
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.fetched.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      with:
+        path: .tools
+        key: ${{ env.TOOLS_KEY }}
