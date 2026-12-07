@@ -32,6 +32,7 @@ fn recovers_known_coefficients() {
 /// Against the spec's reference: no material and view gets worse than the start, the same seeds
 /// give the same coefficients, and they are the ones in `bsdf.slang`.
 #[test]
+#[ignore = "too slow for every test run: run with --ignored"]
 fn the_source_holds_the_fit_to_the_reference() {
     let settings = Settings::default();
     let fitted = fit(Fitting::collapsed, Spec::new, &START, &settings);

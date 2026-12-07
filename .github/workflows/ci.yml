@@ -78,13 +78,12 @@ jobs:
       - uses: ./.github/actions/setup
       - name: clippy
         run: prek run cargo-clippy --all-files
-      # groups_match_spectral_color takes minutes on 32 threads, and CI runners have far fewer.
       # Temporarily off on macOS: the tests there take too long.
       - name: Run the tests that need no GPU
         if: matrix.os != 'macos'
         env:
           NEXTEST_PROFILE: ci
-        run: cargo run --locked -p xtask -- test --no-gpu -- --skip groups_match_spectral_color
+        run: cargo run --locked -p xtask -- test --no-gpu
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
