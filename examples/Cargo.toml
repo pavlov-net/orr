@@ -38,7 +38,7 @@ log.workspace = true
 png.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true
-winit = "0.30.13"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
 egui-winit = { version = "0.38.0", default-features = false }
 orr_egui.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
