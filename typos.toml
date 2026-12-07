@@ -3,6 +3,8 @@ locale = "en-us"
 extend-ignore-re = [
     # NGX's own log text.
     "(?m)^.*NgxRayReconstruction::.*$",
+    # GitHub Actions' status check function.
+    "\\bcancelled\\(\\)",
 ]
 
 [default.extend-words]

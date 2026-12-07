@@ -128,7 +128,7 @@ jobs:
   # Caches pull requests saved age out on their own.
   drop-caches:
     needs: test
-    if: always() && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
