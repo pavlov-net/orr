@@ -83,7 +83,7 @@ fn stages(salt: &[u8; 4]) -> Vec<ShaderStage<'_>> {
     };
     STAGES
         .iter()
-        .map(|e| ShaderStage::new(&ray_pipeline::MODULE, e, spec).unwrap())
+        .map(|e| ShaderStage::new(device(), &ray_pipeline::MODULE, e, spec).unwrap())
         .collect()
 }
 

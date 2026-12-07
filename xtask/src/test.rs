@@ -43,6 +43,10 @@ many tests run at once.
 Before it builds, it fetches the render playlists the selected render targets read, where they
 aren't yet; `cargo run -p setup` fetches everything else the build and tests read.
 
+When a selected target needs a GPU, it then compiles into the kernel store the code of every
+module the build scripts list, in the variant a device asks for (see `kernels --help`), which
+the test processes would each compile on first use.
+
 ORR_TEST_WRAPPER is a command, split on spaces, that every test executable runs under,
 under nextest as the host's target runner. It is the place for a time limit: the runner
 sets none. Doc tests run without it.
@@ -463,12 +467,16 @@ fn selection(targets: &[&Target]) -> Vec<String> {
     args.into_iter().flatten().collect()
 }
 
-/// Builds the selected targets, fills in their executables and returns the features each
-/// package's tests built with.
-fn build(
-    ws: &mut Workspace,
-    options: &Options,
-) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+/// What [`build`] built besides the executables.
+struct Built {
+    /// The features each package's tests built with.
+    features: BTreeMap<String, BTreeSet<String>>,
+    /// The kernel manifests the build scripts wrote.
+    manifests: BTreeSet<PathBuf>,
+}
+
+/// Builds the selected targets and fills in their executables.
+fn build(ws: &mut Workspace, options: &Options) -> Result<Built, String> {
     let shared: Vec<&Target> = ws
         .selected(options)
         .filter(|t| workspace_pass_builds(&t.name))
@@ -493,6 +501,7 @@ fn build(
     };
     let mut exes = BTreeMap::new();
     let mut features: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut manifests = BTreeSet::new();
     for pass in PASSES {
         if pass
             .only
@@ -522,6 +531,9 @@ fn build(
                 Some("compiler-message") => {
                     eprint!("{}", message["message"]["rendered"].as_str().unwrap_or(""));
                 }
+                Some("build-script-executed") => {
+                    manifests.extend(crate::kernels::manifests_of(&message));
+                }
                 Some("compiler-artifact") if message["profile"]["test"] == true => {
                     let package = message["package_id"]
                         .as_str()
@@ -550,7 +562,10 @@ fn build(
     for target in &mut ws.targets {
         target.exe = exes.remove(&target.name);
     }
-    Ok(features)
+    Ok(Built {
+        features,
+        manifests,
+    })
 }
 
 /// Fails unless cargo-nextest is installed and as new as `.config/nextest.toml` requires,
@@ -1036,7 +1051,27 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     fetch_playlists(&ws, &options)?;
 
     let start = Instant::now();
-    let features = build(&mut ws, &options)?;
+    let Built {
+        features,
+        manifests,
+    } = build(&mut ws, &options)?;
+    // GPU test processes run apart, so the code they would each compile on first use compiles
+    // here, on every CPU, once. The others compile the few modules they read themselves.
+    if ws.selected(&options).any(|t| needs_gpu(&t.name)) {
+        let manifests: Vec<PathBuf> = manifests.into_iter().collect();
+        let requested = orr_shaders::Variant::requested().map_err(|e| e.to_string())?;
+        // Metal devices have no micromaps, cooperative vectors or shader aborts. A Vulkan
+        // device's features are unknown until one is made: this compiles what a device with
+        // all of them runs.
+        let variant = if cfg!(target_vendor = "apple") {
+            requested.narrowed(false, false, false)
+        } else {
+            requested
+        };
+        let jobs = crate::kernels::default_jobs();
+        let store = orr_shaders::kernel_store().map_err(|e| e.to_string())?;
+        crate::kernels::precompile(&manifests, &[variant], jobs, &store)?;
+    }
     let build_time = start.elapsed();
 
     let wrapper = env::var("ORR_TEST_WRAPPER").unwrap_or_default();

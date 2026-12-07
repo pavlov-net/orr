@@ -55,7 +55,7 @@ fn ray_pipeline() -> &'static (RayPipeline, HitGroups) {
 fn create_pipeline() -> (RayPipeline, HitGroups) {
     let stages: Vec<ShaderStage<'_>> = STAGES
         .iter()
-        .map(|e| ShaderStage::new(&hit_records::MODULE, e, SpecData::default()).unwrap())
+        .map(|e| ShaderStage::new(device(), &hit_records::MODULE, e, SpecData::default()).unwrap())
         .collect();
     let desc = RayPipelineDesc {
         stages: &stages,

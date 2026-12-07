@@ -56,7 +56,7 @@ impl Set {
             entries: cached::Spec::ENTRIES,
             bytes: &spec,
         };
-        let stage = |e| ShaderStage::new(&cached::MODULE, e, data).unwrap();
+        let stage = |e| ShaderStage::new(d, &cached::MODULE, e, data).unwrap();
         let hits = || d.pipeline_cache_report().hits;
         let before = hits();
         let compute = d
@@ -80,7 +80,7 @@ impl Set {
                 entries: cached_rays::Spec::ENTRIES,
                 bytes: &spec,
             };
-            let stage = ShaderStage::new(&cached_rays::MODULE, "raygen_main", data).unwrap();
+            let stage = ShaderStage::new(d, &cached_rays::MODULE, "raygen_main", data).unwrap();
             raygen_pipeline(d, &stage, "cached raygen").unwrap()
         });
         let after_raygen = hits();
@@ -100,7 +100,7 @@ impl Set {
                 "callable_main",
             ]
             .iter()
-            .map(|e| ShaderStage::new(&cached_rays::MODULE, e, data).unwrap())
+            .map(|e| ShaderStage::new(d, &cached_rays::MODULE, e, data).unwrap())
             .collect();
             d.create_ray_pipeline(
                 &RayPipelineDesc {
@@ -274,7 +274,7 @@ fn a_cached_only_handle_compiles_nothing() {
         entries: cached::Spec::ENTRIES,
         bytes: &spec,
     };
-    let stage = ShaderStage::new(&cached::MODULE, "compute_main", data).unwrap();
+    let stage = ShaderStage::new(&d, &cached::MODULE, "compute_main", data).unwrap();
     let only = d.cached_pipelines_only();
     assert_matches!(
         only.create_compute_pipeline(&stage, "cached compute").err(),
@@ -290,7 +290,7 @@ fn a_cached_only_handle_compiles_nothing() {
             entries: cached_rays::Spec::ENTRIES,
             bytes: &spec,
         };
-        let stage = ShaderStage::new(&cached_rays::MODULE, "raygen_main", data).unwrap();
+        let stage = ShaderStage::new(&d, &cached_rays::MODULE, "raygen_main", data).unwrap();
         assert_matches!(
             raygen_pipeline(&only, &stage, "cached raygen").err(),
             Some(Error::CompileRequired)
@@ -360,7 +360,7 @@ fn pipelines_first_made_after_a_save_compile() {
         entries: cached::Spec::ENTRIES,
         bytes: &spec,
     };
-    let stage = ShaderStage::new(&cached::MODULE, "compute_main", data).unwrap();
+    let stage = ShaderStage::new(&d, &cached::MODULE, "compute_main", data).unwrap();
     let compute = d.create_compute_pipeline(&stage, "cached compute").unwrap();
     d.save_pipeline_cache().unwrap();
     let set = Set::new(&d, 5);
@@ -548,7 +548,7 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
         entries: cached::Spec::ENTRIES,
         bytes: &spec,
     };
-    let stage = ShaderStage::new(&cached::MODULE, "compute_main", data).unwrap();
+    let stage = ShaderStage::new(&d, &cached::MODULE, "compute_main", data).unwrap();
     d.cached_pipelines_only()
         .create_compute_pipeline(&stage, "cached compute")
         .unwrap();
@@ -614,7 +614,7 @@ fn one_pipeline_requested_at_once_compiles_once() {
         entries: cached::Spec::ENTRIES,
         bytes: &spec,
     };
-    let stage = ShaderStage::new(&cached::MODULE, "compute_main", data).unwrap();
+    let stage = ShaderStage::new(&d, &cached::MODULE, "compute_main", data).unwrap();
     std::thread::scope(|s| {
         for _ in 0..8 {
             s.spawn(|| d.create_compute_pipeline(&stage, "at once").unwrap());
@@ -641,7 +641,7 @@ fn mesh_pipelines_that_differ_in_state_compile_apart() {
         entries: cached::Spec::ENTRIES,
         bytes: &spec,
     };
-    let stage = |e| ShaderStage::new(&cached::MODULE, e, data).unwrap();
+    let stage = |e| ShaderStage::new(&d, &cached::MODULE, e, data).unwrap();
     let colors = [ColorTarget::new(Format::R32Uint)];
     std::thread::scope(|s| {
         for cull in [Cull::None, Cull::Back] {

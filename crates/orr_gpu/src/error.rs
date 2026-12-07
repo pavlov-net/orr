@@ -48,6 +48,9 @@ pub enum Error {
     /// A shader stage does not fit the call.
     #[error("shader: {0}")]
     Shader(String),
+    /// A module's code could not be had, or the variant asked for is malformed.
+    #[error("{0}")]
+    Kernel(#[from] orr_shaders::KernelError),
     /// An argument breaks a documented rule.
     #[error("invalid argument: {0}")]
     Invalid(String),

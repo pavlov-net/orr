@@ -137,7 +137,7 @@ fn compile(
         bytes: &bytes,
     };
     let started = Instant::now();
-    let stage = ShaderStage::new(module(kernels, own)?, entry, spec)?;
+    let stage = ShaderStage::new(device, module(kernels, own)?, entry, spec)?;
     let pipeline = device.create_compute_pipeline(&stage, &format!("{name} {may:#x}"))?;
     log::debug!(
         "{name} for {may:#x} made in {:.1} s{}",

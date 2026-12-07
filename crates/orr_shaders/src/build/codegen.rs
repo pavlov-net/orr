@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use super::compile::{MetalLibs, entry_symbol};
+use super::compile::entry_symbol;
 use super::layout::{Plan, Slot};
 use super::link::{self, Link, LinkPoint};
 use super::model::{HostConst, Model, Scalar, SpecConstant, StructDef, Ty};
@@ -25,12 +25,10 @@ pub(super) struct Kernel<'a> {
     pub(crate) name: &'a str,
     /// The kernel's module name as dependents import it.
     pub(super) module: &'a str,
-    pub(super) spv: &'a Path,
-    pub(super) debug_info: Option<&'a Path>,
-    pub(super) hash: u64,
+    /// [`super::compile::module_key`] of its inputs.
+    pub(super) key: &'a str,
     /// Shared by every entry point: they share the root and the constants.
     pub(super) interface: u64,
-    pub(super) metallib: &'a MetalLibs,
     pub(super) model: &'a Model,
     pub(super) owners: &'a HashMap<String, Owner>,
     pub(super) plans: &'a HashMap<String, Plan>,
@@ -192,38 +190,23 @@ fn emit_kernel(out: &mut String, k: &Kernel<'_>, depth: usize, manifest: &Path) 
 
 /// The `ShaderModule` static of one kernel, declared as `item`.
 fn emit_module(out: &mut String, item: &str, k: &Kernel<'_>, manifest: &Path) {
-    let debug_info = k
-        .debug_info
-        .map_or_else(String::new, |p| p.display().to_string());
-    let lib = |p: &Option<PathBuf>| {
-        p.as_ref().map_or_else(
-            || "&[]".to_owned(),
-            |p| format!("include_bytes!({:?})", p.display().to_string()),
-        )
-    };
     let _ = writeln!(
         out,
-        "{item}: ::orr_shaders::ShaderModule = ::orr_shaders::ShaderModule {{\n    name: {name:?},\n    kernel: {name:?},\n    spirv: ::orr_shaders::aligned_spirv!({spv:?}),\n    metallib: {metallib},\n    metallib_fragment: {metallib_fragment},\n    metallib_stages: {metallib_stages},\n    omm: {omm},\n    inline_root_bytes: {inline_root_bytes},\n    debug_info: {debug_info:?},\n    hash: {hash:#018x},\n    manifest: {manifest:?},\n    entry_points: &[",
+        "{item}: ::orr_shaders::ShaderModule = ::orr_shaders::ShaderModule {{\n    name: {name:?},\n    kernel: {name:?},\n    key: {key:?},\n    inline_root_bytes: {inline_root_bytes},\n    manifest: {manifest:?},\n    entry_points: &[",
         name = k.name,
-        spv = k.spv.display().to_string(),
-        metallib = lib(&k.metallib.lib),
-        metallib_fragment = lib(&k.metallib.fragment),
-        metallib_stages = lib(&k.metallib.stages),
-        omm = k.model.omm,
+        key = k.key,
         inline_root_bytes = match &k.model.root {
             Some(root) if k.model.inline_root => k.plans[root].size,
             _ => 0,
         },
-        hash = k.hash,
         manifest = manifest.display().to_string(),
     );
     for e in &k.model.entries {
         let _ = writeln!(
             out,
-            "        ::orr_shaders::EntryPoint {{ name: c{:?}, spirv_name: c{:?}, metal_name: c{:?}, stage: ::orr_shaders::Stage::{:?}, workgroup: {:?}, record_bytes: {}, interface: {:#018x} }},",
+            "        ::orr_shaders::EntryPoint {{ name: c{:?}, spirv_name: c{:?}, stage: ::orr_shaders::Stage::{:?}, workgroup: {:?}, record_bytes: {}, interface: {:#018x} }},",
             e.name,
             entry_symbol(k.module, &e.name),
-            k.metallib.names.get(&e.name).map_or_default(String::as_str),
             e.stage,
             e.workgroup,
             e.record_bytes,

@@ -20,7 +20,6 @@ ORR_ROOT(FroxelRoot);
 [numthreads(FROXEL_LIGHT_GROUP, 1, 1)]
 void walk_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    ORR_OMM(walk_main);
     froxel_walk_lane<Surface>(root, group, lane);
 }
 
@@ -28,7 +27,6 @@ void walk_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 [numthreads(FROXEL_LIGHT_GROUP, 1, 1)]
 void sample_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    ORR_OMM(sample_main);
     froxel_sample_lane<Surface>(root, group, lane);
 }
 
@@ -36,7 +34,6 @@ void sample_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 [numthreads(FROXEL_LIGHT_GROUP, 1, 1)]
 void view_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    ORR_OMM(view_main);
     froxel_view_lane<Surface>(root, group, lane);
 }
 
@@ -44,7 +41,6 @@ void view_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 [numthreads(RAY_GROUP, 1, 1)]
 void retrace_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    ORR_OMM(retrace_main);
     froxel_retrace_lane<Surface, Medium>(root, group, lane);
 }
 
@@ -52,6 +48,5 @@ void retrace_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 [numthreads(FROXEL_LIGHT_GROUP, 1, 1)]
 void accumulate_main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    ORR_OMM(accumulate_main);
     froxel_accumulate_lane<Medium>(root, group, lane);
 }

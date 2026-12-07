@@ -50,7 +50,7 @@ pub(crate) struct MotionBlurKernels {
 impl MotionBlurKernels {
     pub(crate) fn new(gpu: &Device) -> Result<Self> {
         let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(&motion_blur::MODULE, entry, SpecData::default())?;
+            let stage = ShaderStage::new(gpu, &motion_blur::MODULE, entry, SpecData::default())?;
             Ok(gpu.create_compute_pipeline(&stage, name)?)
         };
         Ok(Self {

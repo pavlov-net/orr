@@ -171,7 +171,6 @@ float2 block_total(uint lane, float2 v)
 [numthreads(AIM_GROUP, 1, 1)]
 void aim(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(aim);
     uint i = id.x;
     if (root.clear != 0)
     {
@@ -206,7 +205,6 @@ void aim(uint3 id: SV_DispatchThreadID)
 [numthreads(AIM_GROUP, 1, 1)]
 void aim_sweep(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(aim_sweep);
     uint i = id.x;
     if (root.aim_checks[i] == CACHE_TOMBSTONE && sweeps(root.aim_checks, AIM_CELLS - 1, i))
         root.aim_checks[i] = 0;
@@ -297,7 +295,6 @@ EmissiveSelection caster_list(SceneRoot* s, uint i)
 [numthreads(GROUP, 1, 1)]
 void pool(uint lane: SV_GroupIndex)
 {
-    ORR_OMM(pool);
     SceneRoot* s = root.scene;
     uint n = s.emissive_capacity;
     uint carry_producers = 0;
@@ -436,7 +433,6 @@ struct CasterLists : IClusterLists
 [numthreads(BLOCK_CLUSTERS, 1, 1)]
 void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    ORR_OMM(lists_weigh);
     SceneRoot* s = root.scene;
     uint b = grid_index(group);
     uint i, j;
@@ -484,7 +480,6 @@ void lists_weigh(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 [numthreads(BLOCK_CLUSTERS, 1, 1)]
 void lists_place(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    ORR_OMM(lists_place);
     uint i = grid_index(group);
     if (i >= root.scene.emissive_capacity || root.entries[i].count == 0 || root.firsts[i] == AIM_NO_LIST)
         return;
@@ -509,7 +504,6 @@ void lists_place(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 [numthreads(BLOCK_CLUSTERS, 1, 1)]
 void lists_finish(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    ORR_OMM(lists_finish);
     CasterLists lists = { 0.0 };
     finish_blocks(lists, root.block_layout, root.blocks, root.scene.emissive_capacity, grid_index(group), lane);
 }
@@ -520,7 +514,6 @@ void lists_finish(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 [numthreads(GROUP, 1, 1)]
 void weigh(uint lane: SV_GroupIndex)
 {
-    ORR_OMM(weigh);
     SceneRoot* s = root.scene;
     uint n = s.emissive_capacity;
     float carry = 0.0;
@@ -640,7 +633,6 @@ bool light_point(SceneRoot* s, LightSetGpu* set, uint id, out float3 p, out floa
 [numthreads(64, 1, 1)]
 void interiors(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(interiors);
     SceneRoot* s = root.scene;
     uint n = s.light_capacity + s.emissive_capacity + 1;
     if (id.x >= n)

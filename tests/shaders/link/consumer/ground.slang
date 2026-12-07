@@ -1,11 +1,12 @@
 // A surface that replaces the standard one, has its own coverage and echoes its hit context.
 import orr_scene.surface;
+import ground_offset;
 
 public struct GroundBlend : ISurface
 {
     override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
     {
-        depth_offset = 0.125;
+        depth_offset = GROUND_DEPTH_OFFSET;
         s = { float4(1.0, float(i.context.kind), float(i.context.depth), i.context.cone_width) };
         return true;
     }

@@ -4,11 +4,11 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use orr_gpu::{Device, ShaderModule};
+use orr_gpu::{Code, Device, ShaderModule};
 use orr_shaders::{Reload, Watcher};
 
 use crate::loading::Loading;
-use crate::pipelines::{Code, Made, Pipelines, ReloadReport};
+use crate::pipelines::{Made, Pipelines, ReloadReport};
 
 /// The least time from one scan's start to the next.
 const SCAN_PERIOD: Duration = Duration::from_millis(250);
@@ -34,9 +34,10 @@ pub(crate) struct Reloader {
 }
 
 impl Reloader {
-    pub(crate) fn new() -> Self {
+    /// A reloader that compiles `variant`, the device's.
+    pub(crate) fn new(variant: orr_gpu::Variant) -> Self {
         Self {
-            watcher: Some(Watcher::new()),
+            watcher: Some(Watcher::new(variant)),
             unwatched: Vec::new(),
             scan: None,
             started: None,
@@ -99,20 +100,7 @@ impl Reloader {
                 for reload in watcher.scan() {
                     let kernel = reload.module().name;
                     let (module, new) = match reload {
-                        Reload::Module {
-                            module,
-                            spirv,
-                            metallib,
-                            metallib_fragment,
-                            ..
-                        } => (
-                            module,
-                            Arc::new(Code {
-                                spirv,
-                                metallib,
-                                metallib_fragment,
-                            }),
-                        ),
+                        Reload::Module { module, code } => (module, code),
                         Reload::Rejected { reason, .. } => {
                             log::warn!("hot reload of {kernel} rejected: {reason}");
                             reports.push(ReloadReport::Rejected { kernel, reason });

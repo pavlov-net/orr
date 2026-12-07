@@ -2,16 +2,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use super::compile::canonical_lossy;
 use super::layout::Plan;
-use super::model::{Model, Scalar, Ty};
+use super::model::{Emitted, Model, Scalar, Ty};
 use super::roots::{LIB_DIR, Root};
 use crate::Stage;
 use crate::abi::MAX_INLINE_ROOT_BYTES;
 
 /// A rule the build checks on every module. [`Build::allow`](super::Build::allow) turns
 /// one off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Lint {
     /// `root` is the only shader parameter besides specialization constants and the Metal
@@ -58,15 +60,19 @@ pub enum Lint {
     /// kernels have only compute and ray tracing entries and a root of at most
     /// [`MAX_INLINE_ROOT_BYTES`](crate::abi::MAX_INLINE_ROOT_BYTES).
     InlineRoot,
-    /// In builds with micromaps ([`Build::omm`](super::Build::omm)), every entry point of a
-    /// module that traces rays declares the opacity-micromap execution mode with
-    /// `ORR_OMM(entry)` from `orr_root.h`.
-    Micromap,
     /// The module's compute and mesh-pipeline entries emit MSL, lay out roots and pointees
     /// as the SPIR-V does, and the MSL has none of the constructs Metal rejects: 64-bit
     /// fetch atomics, a ray query inside a struct, a kernel parameter without a binding.
     /// Checked only with [`Build::metal_check`](super::Build::metal_check).
     Metal,
+}
+
+impl Lint {
+    /// A lint on a module's code, which compiling a variant of it checks, not the build: a
+    /// build that allows one gives its modules other keys.
+    pub fn on_code(self) -> bool {
+        matches!(self, Self::Atomic64 | Self::PointerStep | Self::Metal)
+    }
 }
 
 impl fmt::Display for Lint {
@@ -366,16 +372,29 @@ pub(super) fn model_lints(
             }
         }
     }
-    if model.negative_steps > 0 {
+    out
+}
+
+/// The lints on what only a module's generated code says.
+pub(super) fn emitted_lints(module: &str, emitted: &Emitted) -> Vec<LintError> {
+    let mut out = Vec::new();
+    let mut push = |lint, message: String| {
+        out.push(LintError {
+            lint,
+            module: module.to_owned(),
+            message,
+        });
+    };
+    if emitted.negative_steps > 0 {
         push(
             Lint::PointerStep,
             format!(
                 "{} pointers stepped back by a constant; fold the constants first, as in `p + (N - 1)`",
-                model.negative_steps
+                emitted.negative_steps
             ),
         );
     }
-    for op in &model.bad_atomics {
+    for op in &emitted.bad_atomics {
         push(
             Lint::Atomic64,
             format!(

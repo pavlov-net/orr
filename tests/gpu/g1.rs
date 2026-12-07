@@ -297,7 +297,7 @@ fn a_folded_mask_writes_what_a_root_mask_writes() {
             entries: fold::Spec::ENTRIES,
             bytes: &bytes,
         };
-        let stage = ShaderStage::new(&fold::MODULE, "main", spec).unwrap();
+        let stage = ShaderStage::new(d, &fold::MODULE, "main", spec).unwrap();
         let folded = d.create_compute_pipeline(&stage, "fold").unwrap();
         let wanted = write(&reference, mask);
         // The root's mask is another, so only the folded one can give these words.
@@ -729,7 +729,7 @@ fn address_command_workload(d: &Device) -> u64 {
         .gpu_malloc::<u32>(MemoryKind::Readback, 40 * 24, "workload texels")
         .unwrap();
 
-    let stage = ShaderStage::new(&pattern::MODULE, "main", SpecData::default()).unwrap();
+    let stage = ShaderStage::new(d, &pattern::MODULE, "main", SpecData::default()).unwrap();
     let p = d
         .create_compute_pipeline(&stage, "workload pattern")
         .unwrap();
@@ -987,7 +987,7 @@ fn generated_dispatches_match_recorded_dispatches() {
                 entries: bins::Spec::ENTRIES,
                 bytes,
             };
-            ShaderStage::new(&bins::MODULE, "main", spec).unwrap()
+            ShaderStage::new(d, &bins::MODULE, "main", spec).unwrap()
         })
         .collect();
     let set = d.create_compute_set(&stages, "bins").unwrap();

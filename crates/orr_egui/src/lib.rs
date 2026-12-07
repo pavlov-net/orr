@@ -75,7 +75,7 @@ impl Painter {
     /// `id` are reused by frame `id + frames_in_flight`, which must start only once frame
     /// `id` has completed.
     pub fn new(gpu: &Device, frames_in_flight: u32) -> Result<Self, Error> {
-        let stage = |entry| ShaderStage::new(&painter::MODULE, entry, SpecData::default());
+        let stage = |entry| ShaderStage::new(gpu, &painter::MODULE, entry, SpecData::default());
         let colors = [ColorTarget {
             blend: Some(Blend::PREMULTIPLIED),
             ..ColorTarget::new(Format::Rgba8Unorm)

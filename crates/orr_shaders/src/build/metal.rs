@@ -1,7 +1,7 @@
 //! The MSL emission check: a module's compute and mesh-pipeline entries compiled for Metal,
 //! their root and pointee layouts compared with the SPIR-V, and the MSL searched for
-//! constructs Metal rejects. Builds for Apple targets also compile the MSL into Metal
-//! libraries ([`compile_library`]), which the modules embed.
+//! constructs Metal rejects. For Apple targets the MSL is also compiled into Metal libraries
+//! ([`compile_library`]), which the modules' code holds.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -10,9 +10,7 @@ use std::process::Command;
 use super::model::{Model, Ty, text};
 use super::sys;
 
-/// Options of the Metal session; include roots follow. `ORR_METAL` (tested with `#if defined`) lets a kernel work around
-/// what a target's Slang backend gets wrong where `__target_switch` cannot reach, as in entry
-/// signatures. `ORR_PIPELINE_COMPUTE` selects `orr_shaders.pipeline`'s compute form.
+/// Options of the Metal session; include roots follow.
 pub(super) const OPTIONS: &[&str] = &[
     "-std",
     "2026",
@@ -26,8 +24,6 @@ pub(super) const OPTIONS: &[&str] = &[
     "-target",
     "metal",
     "-matrix-layout-row-major",
-    "-DORR_METAL=1",
-    "-DORR_PIPELINE_COMPUTE=1",
 ];
 
 /// Every difference between the Metal layout of the root and its pointees and the SPIR-V
@@ -587,6 +583,37 @@ pub(super) fn target_sdk() -> Option<&'static str> {
         "watchos" => "watchos",
         _ => "macosx",
     })
+}
+
+/// What `xcrun metal --version` reports for `sdk`, read once per process: Metal libraries
+/// change with the compiler, and the store keys them by it.
+pub(super) fn compiler_version(sdk: &str) -> Result<String, String> {
+    static SEEN: std::sync::Mutex<Vec<(String, Result<String, String>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().expect("versions");
+    if let Some((_, v)) = seen.iter().find(|(s, _)| s == sdk) {
+        return v.clone();
+    }
+    let version = Command::new("xcrun")
+        .args(["-sdk", sdk, "metal", "--version"])
+        .output()
+        .map_err(|e| {
+            format!(
+                "cannot run `xcrun metal` ({e}): install Xcode 27 or later and its Metal toolchain"
+            )
+        })
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            } else {
+                Err(format!(
+                    "`xcrun -sdk {sdk} metal --version` failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        });
+    seen.push((sdk.to_owned(), version.clone()));
+    version
 }
 
 /// Compiles the MSL at `metal` into the library `out` with the Metal compiler of Xcode's

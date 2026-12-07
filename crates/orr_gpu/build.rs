@@ -1,8 +1,7 @@
-//! Compiles orr_gpu's own kernels, publishes its shader root, which holds the `rtas` and
-//! `sequence` libraries, and the Rust types of the `rtas` records, sets `cfg(orr_omm)` when the
-//! shaders are built with micromaps, and with the `nsight-perf` feature generates the Nsight
-//! Perf SDK bindings that counter frames use. Publishes `vulkan` for targets with the Vulkan
-//! backend, for crates built on its interop.
+//! Reads orr_gpu's own kernels, publishes its shader root, which holds the `rtas` and
+//! `sequence` libraries, and the Rust types of the `rtas` records, and with the `nsight-perf`
+//! feature generates the Nsight Perf SDK bindings that counter frames use. Publishes `vulkan`
+//! for targets with the Vulkan backend, for crates built on its interop.
 
 use std::env;
 use std::path::PathBuf;
@@ -27,7 +26,6 @@ fn main() {
         println!("cargo::metadata=vulkan=1");
     }
     let src = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src");
-    println!("cargo::rustc-check-cfg=cfg(orr_omm)");
     let built = Build::new().and_then(|b| {
         RTAS_RECORDS
             .iter()
@@ -38,13 +36,8 @@ fn main() {
             .publish_types("::orr_gpu")
             .compile()
     });
-    match built {
-        Ok(out) => {
-            if out.omm {
-                println!("cargo::rustc-cfg=orr_omm");
-            }
-        }
-        Err(e) => panic!("{e}"),
+    if let Err(e) = built {
+        panic!("{e}");
     }
     #[cfg(feature = "nsight-perf")]
     perf_bindings();

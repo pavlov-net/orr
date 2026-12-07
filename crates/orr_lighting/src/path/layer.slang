@@ -32,7 +32,6 @@ ORR_ROOT_INLINE(PathRoot);
 [shader("closesthit")]
 void surface_hit(inout Payload p, TriangleAttributes a, uniform HitData data)
 {
-    ORR_OMM(surface_hit);
     TriangleHit h = { a };
     // A window's answer is the payload.
     bool question = is_question(p.words);
@@ -45,7 +44,6 @@ void surface_hit(inout Payload p, TriangleAttributes a, uniform HitData data)
 [shader("closesthit")]
 void face_hit(inout Payload p, TriangleAttributes a, uniform HitData data)
 {
-    ORR_OMM(face_hit);
     TriangleHit h = { a };
     path_face_hit<Surface, TriangleHit, SectionGiven>(root, launch_index().x, p.words, section_given(data.material), h);
 }
@@ -53,20 +51,17 @@ void face_hit(inout Payload p, TriangleAttributes a, uniform HitData data)
 [shader("callable")]
 void disperse(inout DisperseCall c)
 {
-    ORR_OMM(disperse);
     path_disperse(root, launch_index().x, c);
 }
 
 [shader("callable")]
 void walk_meets(inout WalkMeetCall c)
 {
-    ORR_OMM(walk_meets);
     path_walk_meets<Medium>(root, launch_index().x, c);
 }
 
 [shader("callable")]
 void manifold_face(inout FaceCall c)
 {
-    ORR_OMM(manifold_face);
     path_manifold_face<Medium>(root, launch_index().x, c);
 }

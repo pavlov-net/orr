@@ -9,16 +9,24 @@ use std::{env, fs, thread};
 use jobserver::{Acquired, Client};
 use serde::{Deserialize, Serialize};
 
+use super::code::{self, Sessions, Unit};
 use super::codegen::{self, Kernel, Owner, Shared};
 use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
-use super::model::{self, HostConst, Model, StructDef, Ty};
-use super::roots::{self, Root};
-use super::slang::{GlobalSession, Library, Session};
-use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal, metal_pipeline, spirv};
+use super::model::{HostConst, Model, StructDef, Ty};
+use super::roots::{self, Mounts, Root};
+use super::slang::{GlobalSession, Library};
+use super::vfs::Resolved;
+use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal};
+use crate::{Code, DebugInfo, KernelError, ShaderModule, Variant};
 
-/// Compiles a crate's Slang kernels and generates Rust for them. Used from `build.rs`.
+/// The compiler's sources, hashed: every key changes with them.
+const TOOL: &str = env!("ORR_SHADERS_TOOL");
+
+/// Reads a crate's Slang kernels and generates Rust for their interfaces. Used from `build.rs`.
+/// The kernels' code is compiled apart, per [`Variant`], when a program first asks for it
+/// ([`ShaderModule::code`]) or ahead by `xtask kernels`.
 ///
 /// ```no_run
 /// # fn main() -> Result<(), orr_shaders::build::Error> {
@@ -36,11 +44,7 @@ pub struct Build {
     includes: Vec<Root>,
     deps: Vec<String>,
     externs: BTreeMap<String, String>,
-    debug_info: DebugInfo,
     fp_precise: bool,
-    asserts: bool,
-    omm: bool,
-    neural: bool,
     metal_check: bool,
     /// The SDK of the Apple target, whose Metal compiler the MSL check also builds each
     /// module's Metal libraries with.
@@ -53,45 +57,16 @@ pub struct Build {
     publish_types: Option<String>,
 }
 
-/// How much debug info a build puts in the SPIR-V, and where. [`Build::debug_info`] sets it,
-/// else `ORR_SHADER_DEBUG_INFO` (`off`, `lines`, `embedded` or `separate`), else the profile:
-/// [`Lines`](Self::Lines) when the Rust code gets debug info (cargo's `DEBUG`), as in dev builds
-/// and the workspace's `profiling` profile, [`Off`](Self::Off) when it gets none, as in release.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DebugInfo {
-    Off,
-    /// Line tables (`-g1`) and the source text (`OpSource`), which a profiler maps samples to
-    /// source lines with; no variables, types or scopes. Slang optimizes less around the line
-    /// instructions and keeps some locals in memory, so the code differs slightly from an `Off`
-    /// build's.
-    Lines,
-    /// In the SPIR-V (`-g2`). The code differs from an `Off` build's, as with `Lines`.
-    Embedded,
-    /// In a sidecar beside each module (`-g2 -separate-debug-info`): the module is stripped
-    /// but keeps its `DebugBuildIdentifier`, and `<name>.dbg.spv` holds the debug info, the
-    /// form Aftermath maps crash dumps through. The code differs from an `Off` build's, as with
-    /// `Lines`.
-    Separate,
-}
-
-/// The session option of builds with micromaps, which `orr_root.h` and
-/// `orr_shaders.trace` test.
-const OMM_OPTION: &str = "-DORR_OMM_BUILD";
-
-/// The session option of builds with neural texture decoding, which `orr_scene.material`
-/// tests.
-const NEURAL_OPTION: &str = "-DORR_NEURAL_BUILD";
-
 /// What [`Build::compile`] produced.
 #[derive(Debug)]
 pub struct Output {
     /// The crate's shader root followed by every root it was given, `;`-separated, each
     /// `<prefix>=<dir>` or `<dir>`. `compile` prints it as `cargo::metadata=shader_dirs`.
     pub shader_dirs: String,
-    /// The modules compiled by this run, linked kernels as `linked/<kernel>`; the others
-    /// were up to date.
+    /// The modules whose interfaces this run read, linked kernels as `linked/<kernel>`; the
+    /// others were up to date.
     pub compiled: Vec<String>,
-    /// The build manifest: every module with its inputs, options and outputs.
+    /// The build manifest: every module with its key, its inputs and how to compile it.
     pub manifest: PathBuf,
     /// `link_points.json`: the kernels of this build and of every file given to
     /// [`Build::link_points`] that declare a link point. `compile` prints it as
@@ -100,19 +75,11 @@ pub struct Output {
     /// `types.json`, with [`Build::publish_types`]: the Rust type of every struct this
     /// build generated or mapped. `compile` prints it as `cargo::metadata=types`.
     pub types: Option<PathBuf>,
-    /// The build was with opacity micromaps ([`Build::omm`]).
-    pub omm: bool,
-    /// The build decodes neural textures ([`Build::neural`]).
-    pub neural: bool,
 }
 
 impl Build {
     /// Locates and version-checks the Slang release.
     pub fn new() -> Result<Self, Error> {
-        let release = env::var("PROFILE").is_ok_and(|p| p == "release");
-        // `1` or `0` from `var`, else `default`.
-        let flag = |var: &str, default: bool| env::var_os(var).map_or(default, |v| v == "1");
-        let capture = flag("ORR_SHADER_CAPTURE", false);
         let metal_sdk = metal::target_sdk();
         Ok(Self {
             lib: super::toolchain::load()?,
@@ -121,18 +88,7 @@ impl Build {
             includes: Vec::new(),
             deps: Vec::new(),
             externs: BTreeMap::new(),
-            debug_info: match env::var("ORR_SHADER_DEBUG_INFO").as_deref() {
-                Err(_) if env::var("DEBUG").is_ok_and(|d| d == "true") => DebugInfo::Lines,
-                Err(_) | Ok("off") => DebugInfo::Off,
-                Ok("lines") => DebugInfo::Lines,
-                Ok("embedded") => DebugInfo::Embedded,
-                Ok("separate") => DebugInfo::Separate,
-                Ok(other) => return Err(Error::DebugInfoVar(other.to_owned())),
-            },
             fp_precise: false,
-            asserts: flag("ORR_SHADER_ASSERTS", !release && !capture),
-            omm: flag("ORR_SHADER_OMM", !capture),
-            neural: flag("ORR_SHADER_NEURAL", true),
             metal_check: env::var_os("ORR_METAL_CHECK")
                 .map_or_else(|| metal_sdk.is_some(), |v| v == "1"),
             metal_sdk,
@@ -247,61 +203,23 @@ impl Build {
         self
     }
 
-    /// How much debug info the SPIR-V carries, overriding `ORR_SHADER_DEBUG_INFO` and the
-    /// profile ([`DebugInfo`]).
-    pub fn debug_info(mut self, debug_info: DebugInfo) -> Self {
-        self.debug_info = debug_info;
-        self
-    }
-
     /// `-fp-mode precise`, for entry-parity test kernels.
     pub fn fp_precise(mut self, on: bool) -> Self {
         self.fp_precise = on;
         self
     }
 
-    /// Links `orr_shaders.debug`'s `ASSERTS = true`, so `orr_assert` and checks such as `Tlas.get()`
-    /// on address 0 abort. Pipelines from modules that abort need a device with
-    /// `shaderAbort`. On by default unless the profile is `release` or the build is for a
-    /// capture session (`ORR_SHADER_CAPTURE=1`), whose devices leave `shaderAbort` off;
-    /// `ORR_SHADER_ASSERTS=0` or `1` overrides the default.
-    pub fn asserts(mut self, on: bool) -> Self {
-        self.asserts = on;
-        self
-    }
-
-    /// Builds with opacity micromaps: `ORR_OMM(entry)` from `orr_root.h` declares the
-    /// micromap execution mode on the entry points of ray-query modules, and
-    /// `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` reaches the ray queries. Pipelines from
-    /// these modules need a device with micromaps. Without, both drop out and alpha-tested
-    /// geometry is tested in the candidate loop. On by default unless the build is for a
-    /// capture session (`ORR_SHADER_CAPTURE=1`), since captures do not support micromaps;
-    /// `ORR_SHADER_OMM=0` or `1` overrides the default. The Metal check builds without.
-    pub fn omm(mut self, on: bool) -> Self {
-        self.omm = on;
-        self
-    }
-
-    /// Builds with neural texture decoding: kernels that sample materials decode neural
-    /// texture sets with cooperative vectors, so pipelines from them need a device with
-    /// cooperative vectors. On by default; `ORR_SHADER_NEURAL=0` or `1` overrides it. The
-    /// Metal check builds without.
-    pub fn neural(mut self, on: bool) -> Self {
-        self.neural = on;
-        self
-    }
-
     /// Also compiles each module's compute and graphics entries to MSL and checks them
-    /// ([`Lint::Metal`]). Defaults to on when `ORR_METAL_CHECK=1`, and for Apple targets unless
-    /// `ORR_METAL_CHECK=0`. The `.metal` files are written beside the SPIR-V; for Apple targets
-    /// Xcode's Metal compiler also builds them into the `.metallib` files the modules embed,
-    /// which modules built without the check lack.
+    /// ([`Lint::Metal`]) when compiling its code. Defaults to on when `ORR_METAL_CHECK=1`, and
+    /// for Apple targets unless `ORR_METAL_CHECK=0`. For Apple targets Xcode's Metal compiler
+    /// also builds the MSL into the Metal libraries of the code ([`crate::Code::metallib`]),
+    /// which code built without the check lacks.
     pub fn metal_check(mut self, on: bool) -> Self {
         self.metal_check = on;
         self
     }
 
-    /// Turns a lint off for this build.
+    /// Turns a lint off for this build, and for the code of its modules.
     pub fn allow(mut self, lint: Lint) -> Self {
         self.allowed.insert(lint);
         self
@@ -313,10 +231,10 @@ impl Build {
         self
     }
 
-    /// Compiles changed modules in parallel, checks layouts and lints, and writes
-    /// `orr_shaders.rs`, the `.spv` files, `shaders.manifest.json` and `link_points.json` to
-    /// the output directory. With [`link`](Self::link) calls it also compiles the linked
-    /// kernels under `linked/`; `orr_kernels.rs` holds their `KERNELS` set, empty without
+    /// Reads the interfaces of changed modules in parallel, checks layouts and the lints that
+    /// need no code, and writes `orr_shaders.rs`, `shaders.manifest.json` and
+    /// `link_points.json` to the output directory. With [`link`](Self::link) calls it also
+    /// reads the linked kernels; `orr_kernels.rs` holds their `KERNELS` set, empty without
     /// links. Prints `rerun-if-changed` lines and `cargo::metadata=link_points`.
     pub fn compile(mut self) -> Result<Output, Error> {
         let started = Instant::now();
@@ -359,6 +277,7 @@ impl Build {
         }
         let shader_dirs = roots::format_list(&roots);
         roots.extend(roots::library()?);
+        let mounts = Arc::new(Mounts::new(&roots, &[("out", &out_dir)])?);
         let mut lint_roots = roots.clone();
 
         let links = link::resolve(&self.links, &roots)?;
@@ -387,27 +306,27 @@ impl Build {
             }
         }
 
-        let tool = tool_hash();
         let records = out_dir.join("orr_shaders");
         let jobs = kernels
             .into_iter()
             .map(|(name, path)| Job {
                 record: records.join(format!("{name}.json")),
-                spv: out_dir.join(format!("{name}.spv")),
                 module: qualified(prefix.as_deref(), &name),
                 name,
                 path,
                 links: Vec::new(),
             })
             .collect();
+        let recipe = self.recipe(&mounts)?;
         let Run {
             modules,
             mut compiled,
-        } = self.run(&tool, &roots, jobs)?;
+        } = self.run(&recipe, jobs, &out_dir.join(RESOLVED[0]))?;
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
         let mut linked_roots = roots.clone();
+        let mut linked_recipe = recipe.clone();
         if !links.is_empty() {
             let jobs = linked_jobs(&links, &listed, &out_dir)?;
             let module_dirs = link::module_dirs(&links);
@@ -422,7 +341,9 @@ impl Build {
                     lint_roots.push(root);
                 }
             }
-            let run = self.run(&tool, &linked_roots, jobs)?;
+            let linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
+            linked_recipe = self.recipe(&linked_mounts)?;
+            let run = self.run(&linked_recipe, jobs, &out_dir.join(RESOLVED[1]))?;
             linked_modules = run.modules;
             compiled.extend(run.compiled.into_iter().map(|n| format!("linked/{n}")));
         }
@@ -434,13 +355,6 @@ impl Build {
                 module: name.clone(),
                 message: message.clone(),
             }));
-            if self.omm {
-                lints.extend(record.model.no_omm_mode.iter().map(|entry| LintError {
-                    lint: Lint::Micromap,
-                    module: name.clone(),
-                    message: no_omm_mode(entry),
-                }));
-            }
         }
         let mut seen_files = BTreeSet::new();
         for record in modules.values().chain(linked_modules.values()) {
@@ -586,12 +500,9 @@ impl Build {
             kernels_out.push(Kernel {
                 name,
                 module: &record.module,
-                spv: &record.spv,
-                debug_info: record.debug_info.as_deref(),
-                hash: record.hash,
-                // From the module's own model, as a reload of the module alone computes it.
+                key: &record.key,
+                // From the module's own model, as a compile of the module alone computes it.
                 interface: interface_hash(&record.model),
-                metallib: &record.metallib,
                 model,
                 owners: &owners[name],
                 plans: &plans[name],
@@ -606,11 +517,8 @@ impl Build {
             .map(|(name, record)| Kernel {
                 name,
                 module: &record.module,
-                spv: &record.spv,
-                debug_info: record.debug_info.as_deref(),
-                hash: record.hash,
+                key: &record.key,
                 interface: interface_hash(&record.model),
-                metallib: &record.metallib,
                 model: &record.model,
                 owners: &no_owners,
                 plans: &linked_plans[name],
@@ -619,25 +527,11 @@ impl Build {
         let rust = codegen::kernel_set(&linked_out, &links, &manifest_path);
         write(&out_dir.join("orr_kernels.rs"), rust.as_bytes())?;
 
-        // Reloads build Metal libraries as the build did, when it did.
-        let metal_sdk = self.metal_sdk.filter(|_| self.metal_check);
-        let metal_options =
-            |roots: &[Root]| metal_sdk.map(|_| metal_session_options(&include_dirs(roots)));
-        let (metal_options, linked_metal_options) =
-            (metal_options(&roots), metal_options(&linked_roots));
         let manifest = Manifest {
             slang: SLANG_VERSION.to_owned(),
             library: self.lib.path.clone(),
-            options: self.options(&include_dirs(&roots)),
-            linked_options: self.options(&include_dirs(&linked_roots)),
-            roots: roots.clone(),
-            linked_roots,
-            asserts: self.asserts,
-            debug: self.debug_info != DebugInfo::Off,
-            omm: self.omm,
-            metal_options,
-            linked_metal_options,
-            metal_sdk: metal_sdk.map(str::to_owned),
+            recipe,
+            linked_recipe,
             modules: modules
                 .iter()
                 .map(|(name, r)| (name, r, false))
@@ -647,9 +541,9 @@ impl Build {
                     module: r.module.clone(),
                     kernel: r.kernel.clone(),
                     linked,
-                    spv: r.spv.clone(),
-                    debug_info: r.debug_info.clone(),
-                    hash: r.hash,
+                    key: r.key.clone(),
+                    interface: interface_hash(&r.model),
+                    entries: entries_hash(&r.model),
                     inputs: r.inputs.clone(),
                     links: r.links.clone(),
                 })
@@ -707,6 +601,7 @@ impl Build {
             modules.values().chain(linked_modules.values()),
             &link_points_path,
             types_path.as_deref(),
+            &manifest_path,
         );
         if env::var_os("ORR_SHADER_TIMINGS").is_some() {
             #[allow(clippy::print_stdout)]
@@ -725,33 +620,28 @@ impl Build {
             manifest: manifest_path,
             link_points: link_points_path,
             types: types_path,
-            omm: self.omm,
-            neural: self.neural,
         })
     }
 
-    /// Loads up-to-date records and compiles the rest.
-    fn run(&self, tool: &str, roots: &[Root], jobs: Vec<Job>) -> Result<Run, Error> {
-        let include_dirs = include_dirs(roots);
-        let options = self.options(&include_dirs);
-        let metal_options = self
-            .metal_check
-            .then(|| metal_session_options(&include_dirs));
-        let settings = Settings {
-            tool,
-            options: &options,
-            metal: metal_options.as_deref(),
-            metal_sdk: self.metal_sdk,
-            asserts: self.asserts,
-            debug: self.debug_info != DebugInfo::Off,
-            separate_debug: self.debug_info == DebugInfo::Separate,
-            fp_precise: self.fp_precise,
-            roots,
-        };
+    /// Loads up-to-date records and reads the interfaces of the rest. `resolved` holds what
+    /// every path the sessions that made the records asked about resolved to. Records keep
+    /// their inputs, not the paths an import tried before the file it found, so while one of
+    /// those resolves otherwise, as when a new file is a module's form for a target, every
+    /// record is read again.
+    fn run(&self, recipe: &Recipe, jobs: Vec<Job>, resolved: &Path) -> Result<Run, Error> {
+        let last: Option<Vec<Resolved>> = fs::read(resolved)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .filter(|r: &Vec<Resolved>| {
+                r.iter()
+                    .all(|(target, path, real)| recipe.mounts.real_path(path, *target) == *real)
+            });
+        let current = last.is_some();
+        let mut paths = last.unwrap_or_default();
         let mut modules = BTreeMap::new();
         let mut todo = Vec::new();
         for job in jobs {
-            match load_record(&settings, &job) {
+            match load_record(recipe, &job).filter(|_| current) {
                 Some(record) => {
                     modules.insert(job.name, record);
                 }
@@ -759,45 +649,70 @@ impl Build {
             }
         }
         let compiled = todo.iter().map(|j| j.name.clone()).collect();
-        modules.extend(compile_all(&self.lib, &settings, todo)?);
+        if !todo.is_empty() {
+            let (records, read) = read_all(&self.lib, recipe, todo)?;
+            modules.extend(records);
+            paths.extend(read);
+            paths.sort();
+            paths.dedup();
+            write(
+                resolved,
+                &serde_json::to_vec(&paths).expect("paths serialize"),
+            )?;
+        }
         Ok(Run { modules, compiled })
     }
 
-    /// The session options for kernels that import from `include_dirs`.
-    fn options(&self, include_dirs: &[PathBuf]) -> Vec<String> {
+    /// How the build compiles the code of modules whose sessions read through `mounts`.
+    fn recipe(&self, mounts: &Arc<Mounts>) -> Result<Recipe, Error> {
+        let search = mounts.search_paths();
         let mut options: Vec<String> = SLANGC_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
-        for dir in include_dirs {
-            options.push("-I".into());
-            options.push(dir.display().to_string());
-        }
-        match self.debug_info {
-            DebugInfo::Off => {}
-            DebugInfo::Lines => options.extend(["-g1".into(), "-debug-info-include-source".into()]),
-            DebugInfo::Embedded => options.push("-g2".into()),
-            DebugInfo::Separate => {
-                options.extend(["-g2".into(), "-separate-debug-info".into()]);
-            }
+        for path in &search {
+            options.extend(["-I".to_owned(), path.clone()]);
         }
         if self.fp_precise {
             options.extend(["-fp-mode".into(), "precise".into()]);
         }
-        if self.omm {
-            options.push(OMM_OPTION.into());
-        }
-        if self.neural {
-            options.push(NEURAL_OPTION.into());
-        }
-        options
+        let metal_sdk = match self.metal_sdk.filter(|_| self.metal_check) {
+            Some(name) => Some(MetalSdk {
+                name: name.to_owned(),
+                compiler: metal::compiler_version(name).map_err(Error::MetalCompiler)?,
+            }),
+            None => None,
+        };
+        Ok(Recipe {
+            options,
+            metal: self.metal_check.then(|| metal_session_options(&search)),
+            metal_sdk,
+            fp_precise: self.fp_precise,
+            mounts: Arc::clone(mounts),
+            allowed: self
+                .allowed
+                .iter()
+                .copied()
+                .filter(|l| l.on_code())
+                .collect(),
+        })
     }
 }
 
-/// The search paths of `roots`: those without a prefix.
-fn include_dirs(roots: &[Root]) -> Vec<PathBuf> {
-    roots
-        .iter()
-        .filter(|r| r.prefix.is_none())
-        .map(|r| r.dir.clone())
-        .collect()
+/// The files beside the manifest that hold what every path the build's sessions asked about
+/// resolved to: for its own modules, then for the linked ones.
+const RESOLVED: [&str; 2] = ["orr_shaders.resolved.json", "linked.resolved.json"];
+
+/// What every path the sessions of the build that wrote the manifest at `manifest` asked about
+/// resolved to, for its `linked` modules or its own.
+#[cfg(feature = "hot-reload")]
+pub(super) fn build_resolutions(manifest: &Path, linked: bool) -> Result<Vec<Resolved>, Error> {
+    let path = manifest.with_file_name(RESOLVED[usize::from(linked)]);
+    let bytes = fs::read(&path).map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_slice(&bytes).map_err(|e| Error::Io {
+        path,
+        source: std::io::Error::other(e),
+    })
 }
 
 /// The environment variable that holds what the dependency with `links = "<links>"` published.
@@ -805,10 +720,10 @@ fn dep_var(links: &str, what: &str) -> String {
     format!("DEP_{}_{what}", links.to_uppercase().replace('-', "_"))
 }
 
-fn metal_session_options(include_dirs: &[PathBuf]) -> Vec<String> {
+fn metal_session_options(search: &[String]) -> Vec<String> {
     let mut o: Vec<String> = metal::OPTIONS.iter().map(|s| (*s).to_owned()).collect();
-    for dir in include_dirs {
-        o.extend(["-I".to_owned(), dir.display().to_string()]);
+    for path in search {
+        o.extend(["-I".to_owned(), path.clone()]);
     }
     o
 }
@@ -857,7 +772,6 @@ fn linked_jobs(links: &[Link], listed: &LinkPoints, out_dir: &Path) -> Result<Ve
             module: qualified(k.root.prefix.as_deref(), &k.name),
             path: k.path.clone(),
             record: records.join(format!("{}.json", k.name)),
-            spv: out_dir.join("linked").join(format!("{}.spv", k.name)),
             links: modules,
         });
     }
@@ -876,48 +790,182 @@ fn plan(name: &str, model: &Model) -> Result<HashMap<String, Plan>, Error> {
         })
 }
 
-/// `shaders.manifest.json`: every module of a build with what compiling it again from
-/// source takes.
+/// `shaders.manifest.json`: every module of a build with its key and what compiling its code
+/// takes. [`Output::manifest`] names it, and every [`ShaderModule::manifest`] of the build.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Manifest {
+pub struct Manifest {
     pub(super) slang: String,
     /// The Slang library the build loaded.
     pub(super) library: PathBuf,
-    /// The source options of the crate's own kernels.
-    pub(super) options: Vec<String>,
-    /// The source options of the linked kernels.
-    pub(super) linked_options: Vec<String>,
-    /// The import roots of the crate's own kernels.
-    pub(super) roots: Vec<Root>,
-    /// The import roots of the linked kernels.
-    pub(super) linked_roots: Vec<Root>,
-    pub(super) asserts: bool,
-    /// The build has debug info ([`Settings::debug`]).
-    pub(super) debug: bool,
-    pub(super) omm: bool,
-    /// The Metal session options of the crate's own and the linked kernels, and the SDK
-    /// their Metal libraries are built with, when the build makes them.
-    pub(super) metal_options: Option<Vec<String>>,
-    pub(super) linked_metal_options: Option<Vec<String>>,
-    pub(super) metal_sdk: Option<String>,
+    /// How the crate's own kernels compile.
+    pub(super) recipe: Recipe,
+    /// How the linked kernels compile.
+    pub(super) linked_recipe: Recipe,
     pub(super) modules: Vec<ManifestModule>,
 }
 
+impl Manifest {
+    pub fn read(path: &Path) -> Result<Self, Error> {
+        serde_json::from_str(&read(path)?).map_err(|e| Error::Manifest {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })
+    }
+
+    /// Every module of the build: its own kernels, then its linked kernels.
+    pub fn modules(&self) -> &[ManifestModule] {
+        &self.modules
+    }
+
+    /// Compiles `variant` of `module`, one of [`Self::modules`], from its sources as they are
+    /// now, which must have the interface the build read. Its [`Code::id`] is the first bytes
+    /// of the [`Variant::key`] of what it compiled.
+    ///
+    /// [`Code::id`]: crate::Code::id
+    pub fn compile(&self, module: &ManifestModule, variant: Variant) -> Result<Code, KernelError> {
+        code::compile_code(self, module, variant)
+            .map(|fresh| fresh.code)
+            .map_err(|message| KernelError::Compile {
+                module: module.name.clone(),
+                message,
+            })
+    }
+
+    /// The code of `variant` of `module` from the kernel store in `dir`, else as
+    /// [`Self::compile`] makes it, which this writes there: what a program does with code no
+    /// store has.
+    pub fn code(
+        &self,
+        dir: &Path,
+        module: &ManifestModule,
+        variant: Variant,
+    ) -> Result<Code, KernelError> {
+        code::stored_code(dir, self, module, variant)
+    }
+
+    /// The index of `module`'s entry, by its name and key: a build can list a kernel both as
+    /// its own and linked.
+    fn position(&self, module: &ShaderModule) -> Option<usize> {
+        self.modules
+            .iter()
+            .position(|m| m.name == module.name && m.key == module.key)
+    }
+
+    /// The manifest that lists `module`, read once, and the index of its entry. A program
+    /// moved from where it was built has none, and its code of `variant` is missing.
+    pub(super) fn of(
+        module: &'static ShaderModule,
+        variant: Variant,
+    ) -> Result<(Arc<Self>, usize), KernelError> {
+        let manifest = code::manifest(module.manifest).map_err(|e| match e {
+            Error::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
+                KernelError::Missing {
+                    module: module.name.to_owned(),
+                    variant,
+                }
+            }
+            e => KernelError::Io {
+                path: module.manifest.into(),
+                message: e.to_string(),
+            },
+        })?;
+        let index = manifest
+            .position(module)
+            .ok_or_else(|| KernelError::Compile {
+                module: module.name.to_owned(),
+                message: format!(
+                    "the build manifest {} lists no such module; rebuild",
+                    module.manifest
+                ),
+            })?;
+        Ok((manifest, index))
+    }
+
+    pub(super) fn recipe(&self, module: &ManifestModule) -> &Recipe {
+        if module.linked {
+            &self.linked_recipe
+        } else {
+            &self.recipe
+        }
+    }
+}
+
+/// A module of a [`Manifest`].
 #[derive(Serialize, Deserialize)]
-pub(super) struct ManifestModule {
+pub struct ManifestModule {
     pub(super) name: String,
     /// The kernel's module name as dependents import it.
     pub(super) module: String,
     pub(super) kernel: PathBuf,
     /// Compiled with this build's linked types; goes into `KERNELS`.
     pub(super) linked: bool,
-    pub(super) spv: PathBuf,
-    /// The separated debug info of `spv`.
-    debug_info: Option<PathBuf>,
-    pub(super) hash: u64,
+    /// [`module_key`] of the inputs.
+    pub(super) key: String,
+    /// [`interface_hash`] of the module's interface, which every variant of its code has.
+    pub(super) interface: u64,
+    /// [`entries_hash`] of the module's entry points.
+    pub(super) entries: u64,
+    /// Every file compiling the module reads.
     pub(super) inputs: Vec<PathBuf>,
     /// The generated link modules composed with the kernel.
     pub(super) links: Vec<LinkFile>,
+}
+
+impl ManifestModule {
+    /// The module's name, as [`ShaderModule::name`].
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The module's key, as [`ShaderModule::key`].
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// A kernel compiled with the build's linked types, which its `KERNELS` holds.
+    pub fn linked(&self) -> bool {
+        self.linked
+    }
+}
+
+/// How a build compiles its modules' code, but the variant.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Recipe {
+    /// The kernel session's options, without the debug info a variant adds.
+    pub(super) options: Vec<String>,
+    /// The Metal session's options when the MSL check runs.
+    pub(super) metal: Option<Vec<String>>,
+    /// The SDK whose Metal compiler also builds Metal libraries.
+    pub(super) metal_sdk: Option<MetalSdk>,
+    /// `options` hold `-fp-mode precise`, so Metal libraries contract nothing.
+    pub(super) fp_precise: bool,
+    /// What the sessions read sources through.
+    pub(super) mounts: Arc<Mounts>,
+    /// The lints on code ([`Lint::on_code`]) the build turns off.
+    pub(super) allowed: Vec<Lint>,
+}
+
+impl Recipe {
+    /// The kernel session's options for `variant`.
+    pub(super) fn options(&self, variant: Variant) -> Vec<String> {
+        let mut options = self.options.clone();
+        match variant.debug {
+            DebugInfo::Off => {}
+            DebugInfo::Lines => options.extend(["-g1".into(), "-debug-info-include-source".into()]),
+            DebugInfo::Embedded => options.push("-g2".into()),
+            DebugInfo::Separate => {
+                options.extend(["-g2".into(), "-separate-debug-info".into()]);
+            }
+        }
+        options
+    }
+}
+
+/// An Apple SDK and the version its Metal compiler reports.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct MetalSdk {
+    pub(super) name: String,
+    pub(super) compiler: String,
 }
 
 /// A generated link module as the manifest lists it.
@@ -930,83 +978,24 @@ pub(super) struct LinkFile {
     pub(super) types: Vec<(String, PathBuf, u32)>,
 }
 
-/// One compiled module as the build remembers it between runs.
+/// One module's interface as the build remembers it between runs.
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     key: String,
     kernel: PathBuf,
     module: String,
     inputs: Vec<PathBuf>,
-    spv: PathBuf,
-    debug_info: Option<PathBuf>,
-    hash: u64,
     links: Vec<LinkFile>,
     model: Model,
-    /// MSL check failures; empty when the check passed or did not run.
+    /// What the MSL check finds without code; empty when it passed or did not run.
     metal: Vec<String>,
-    /// The Metal libraries and entry names; empty when no library was compiled.
-    metallib: MetalLibs,
 }
 
-/// A module's compiled Metal libraries and its entries' Metal function names.
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub(super) struct MetalLibs {
-    /// The compute, task and mesh entries'.
-    pub(super) lib: Option<PathBuf>,
-    /// The pixel entries'.
-    pub(super) fragment: Option<PathBuf>,
-    /// The ray tracing stages' but the raygens', whose launch kernels are in `lib`.
-    pub(super) stages: Option<PathBuf>,
-    /// Entry name to Metal function name: a raygen's launch kernel, and the function of any
-    /// other ray tracing stage (`metal_pipeline::wrap`).
-    pub(super) names: BTreeMap<String, String>,
-}
-
-/// The modules of one option set.
+/// The modules of one recipe.
 struct Run {
     modules: BTreeMap<String, Record>,
-    /// The names of those compiled by this run; the others were up to date.
+    /// The names of those whose interfaces this run read; the others were up to date.
     compiled: Vec<String>,
-}
-
-/// What every module of one build is compiled with.
-pub(super) struct Settings<'a> {
-    /// A hash of the running build script, so a changed build invalidates every record.
-    pub(super) tool: &'a str,
-    /// The kernel session's options.
-    pub(super) options: &'a [String],
-    /// The Metal session's options when the MSL check runs.
-    pub(super) metal: Option<&'a [String]>,
-    /// The MSL check also compiles Metal libraries with this SDK's compiler.
-    pub(super) metal_sdk: Option<&'a str>,
-    pub(super) asserts: bool,
-    /// The build has debug info, so its Metal libraries carry line tables and source.
-    pub(super) debug: bool,
-    /// `options` hold `-separate-debug-info`.
-    pub(super) separate_debug: bool,
-    /// `options` hold `-fp-mode precise`, so Metal libraries contract nothing.
-    pub(super) fp_precise: bool,
-    /// The import roots.
-    pub(super) roots: &'a [Root],
-}
-
-impl Settings<'_> {
-    /// Everything besides the inputs that changes a module's outputs.
-    fn key_parts(&self) -> Vec<&str> {
-        let mut parts = vec![self.tool];
-        parts.extend(self.options.iter().map(String::as_str));
-        if self.asserts {
-            parts.push("+asserts");
-        }
-        if let Some(metal) = self.metal {
-            parts.push("+metal");
-            parts.extend(metal.iter().map(String::as_str));
-            if let Some(sdk) = self.metal_sdk {
-                parts.extend(["+metallib", sdk]);
-            }
-        }
-        parts
-    }
 }
 
 /// `name` (`a/b`) as a module name under `prefix`: `<prefix>.a.b`.
@@ -1032,10 +1021,14 @@ struct Job {
     module: String,
     path: PathBuf,
     record: PathBuf,
-    spv: PathBuf,
     /// Generated link modules composed with the kernel.
     links: Vec<LinkModule>,
 }
+
+/// The prefix of the variables that name a build script's manifests to tools reading cargo's
+/// JSON messages, which list them as the script's `env`: one per [`Build::compile`] the script
+/// runs.
+pub const MANIFEST_VAR_PREFIX: &str = "ORR_KERNEL_MANIFEST_";
 
 fn print_cargo<'a>(
     shader_dirs: &str,
@@ -1043,6 +1036,7 @@ fn print_cargo<'a>(
     modules: impl Iterator<Item = &'a Record>,
     link_points: &Path,
     types: Option<&Path>,
+    manifest: &Path,
 ) {
     let mut lines: BTreeSet<PathBuf> = watched.iter().cloned().collect();
     for m in modules {
@@ -1052,22 +1046,16 @@ fn print_cargo<'a>(
     {
         println!("cargo::metadata=shader_dirs={shader_dirs}");
         println!("cargo::metadata=link_points={}", link_points.display());
+        let path = manifest.to_string_lossy();
+        let id = &blake3::hash(path.as_bytes()).to_hex()[..16];
+        println!("cargo::rustc-env={MANIFEST_VAR_PREFIX}{id}={path}");
         if let Some(types) = types {
             println!("cargo::metadata=types={}", types.display());
         }
         for l in lines {
             println!("cargo::rerun-if-changed={}", l.display());
         }
-        for var in [
-            "ORR_SLANGC",
-            "ORR_METAL_CHECK",
-            "ORR_SHADER_TIMINGS",
-            "ORR_SHADER_ASSERTS",
-            "ORR_SHADER_DEBUG_INFO",
-            "ORR_SHADER_OMM",
-            "ORR_SHADER_NEURAL",
-            "ORR_SHADER_CAPTURE",
-        ] {
+        for var in ["ORR_SLANGC", "ORR_METAL_CHECK", "ORR_SHADER_TIMINGS"] {
             println!("cargo::rerun-if-env-changed={var}");
         }
     }
@@ -1116,7 +1104,7 @@ fn find_kernels(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "slang") {
+            } else if path.extension().is_some_and(|e| e == "slang") && !roots::is_form(&path) {
                 let src = fs::read_to_string(&path).map_err(|source| Error::Io {
                     path: path.clone(),
                     source,
@@ -1140,67 +1128,110 @@ fn find_kernels(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     Ok(out)
 }
 
-fn tool_hash() -> String {
-    env::current_exe()
-        .and_then(fs::read)
-        .map_or_default(|bytes| blake3::hash(&bytes).to_hex().to_string())
+/// What compiling a module reads, hashed: [`ShaderModule::key`]. `None` when an input is
+/// missing or in no mounted directory.
+/// The key of `module` with `inputs`, each file's content hashed by `hash`.
+pub(super) fn module_key(
+    recipe: &Recipe,
+    module: &ManifestModule,
+    inputs: &[PathBuf],
+    hash: impl Fn(&Path) -> Option<blake3::Hash>,
+) -> Option<String> {
+    let links: Vec<&str> = module.links.iter().map(|l| l.module.as_str()).collect();
+    key(recipe, &module.kernel, &module.module, &links, inputs, hash)
 }
 
-fn cache_key(settings: &Settings<'_>, job: &Job, inputs: &[PathBuf]) -> Option<String> {
+/// The hash of the file at `path` as it is now.
+pub(super) fn file_hash(path: &Path) -> Option<blake3::Hash> {
+    fs::read(path).ok().map(|bytes| blake3::hash(&bytes))
+}
+
+/// Names a module's code by everything compiling it reads: the compiler, the recipe, the
+/// kernel, its links and, by virtual path, each file of `inputs` as `hash` gives its content.
+fn key(
+    recipe: &Recipe,
+    kernel: &Path,
+    module: &str,
+    links: &[&str],
+    inputs: &[PathBuf],
+    hash: impl Fn(&Path) -> Option<blake3::Hash>,
+) -> Option<String> {
     let mut h = blake3::Hasher::new();
-    h.update(SLANG_VERSION.as_bytes());
-    for o in settings.key_parts() {
-        h.update(o.as_bytes());
-        h.update(&[0]);
+    let mut part = |bytes: &[u8]| {
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    part(TOOL.as_bytes());
+    part(SLANG_VERSION.as_bytes());
+    for o in &recipe.options {
+        part(o.as_bytes());
     }
-    // Prefixed roots are in no option, and an import's file depends on them.
-    for root in settings.roots {
-        h.update(root.entry().as_bytes());
-        h.update(&[0]);
+    if let Some(metal) = &recipe.metal {
+        part(b"+metal");
+        for o in metal {
+            part(o.as_bytes());
+        }
     }
-    h.update(job.path.to_string_lossy().as_bytes());
-    for l in &job.links {
-        h.update(&[0]);
-        h.update(l.module.as_bytes());
+    if let Some(sdk) = &recipe.metal_sdk {
+        part(b"+metallib");
+        part(sdk.name.as_bytes());
+        part(sdk.compiler.as_bytes());
     }
-    h.update(&[1]);
+    for lint in &recipe.allowed {
+        part(format!("-{lint:?}").as_bytes());
+    }
+    // Prefixed mounts are in no option, and an import's file depends on them. Paths are
+    // virtual, so a key does not depend on where the sources are.
+    for at in recipe.mounts.layout() {
+        part(at.as_bytes());
+    }
+    part(recipe.mounts.virtual_path(kernel)?.as_bytes());
+    part(module.as_bytes());
+    for l in links {
+        part(l.as_bytes());
+    }
+    part(b"inputs");
     for input in inputs {
-        h.update(input.to_string_lossy().as_bytes());
-        h.update(&[0]);
-        h.update(&fs::read(input).ok()?);
+        part(recipe.mounts.virtual_path(input)?.as_bytes());
+        part(hash(input)?.as_bytes());
     }
     Some(h.finalize().to_hex().to_string())
 }
 
-fn load_record(settings: &Settings<'_>, job: &Job) -> Option<Record> {
+fn load_record(recipe: &Recipe, job: &Job) -> Option<Record> {
     let record: Record = serde_json::from_slice(&fs::read(&job.record).ok()?).ok()?;
-    let key = cache_key(settings, job, &record.inputs)?;
-    let outputs_exist = [Some(&record.spv), record.debug_info.as_ref()]
-        .into_iter()
-        .flatten()
-        .all(|p| p.is_file());
-    (record.key == key && record.kernel == job.path && record.module == job.module && outputs_exist)
+    let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
+    let key = key(
+        recipe,
+        &job.path,
+        &job.module,
+        &links,
+        &record.inputs,
+        file_hash,
+    )?;
+    (record.key == key && record.kernel == job.path && record.module == job.module)
         .then_some(record)
 }
 
-fn compile_all(
+/// Reads the interfaces of `jobs` in parallel, and what every path the sessions asked about
+/// resolved to.
+fn read_all(
     lib: &Arc<Library>,
-    settings: &Settings<'_>,
+    recipe: &Recipe,
     jobs: Vec<Job>,
-) -> Result<BTreeMap<String, Record>, Error> {
-    if jobs.is_empty() {
-        return Ok(BTreeMap::new());
-    }
+) -> Result<(BTreeMap<String, Record>, Vec<Resolved>), Error> {
     let max = jobs.len();
     let queue = Mutex::new(jobs);
     let results = Mutex::new(Vec::new());
+    let resolved = Mutex::new(Vec::new());
     let work = || {
-        let mut global: Option<GlobalSession> = None;
+        // Sessions hold the global session's objects, so they go first.
+        let mut sessions: Option<(Sessions, GlobalSession)> = None;
         loop {
             let Some(job) = queue.lock().expect("queue").pop() else {
                 break;
             };
-            let result = compile_one(lib, &mut global, settings, &job).and_then(|record| {
+            let result = read_one(lib, &mut sessions, recipe, &job).and_then(|record| {
                 write(
                     &job.record,
                     &serde_json::to_vec(&record).expect("records serialize"),
@@ -1208,6 +1239,12 @@ fn compile_all(
                 Ok(record)
             });
             results.lock().expect("results").push((job.name, result));
+        }
+        if let Some((sessions, _)) = &sessions {
+            resolved
+                .lock()
+                .expect("resolved")
+                .extend(sessions.reads().resolved());
         }
     };
     thread::scope(|scope| match parallelism() {
@@ -1224,7 +1261,7 @@ fn compile_all(
     for (name, result) in results {
         out.insert(name, result?);
     }
-    Ok(out)
+    Ok((out, resolved.into_inner().expect("resolved")))
 }
 
 /// Runs `tasks` at once, as many as cargo's jobserver allows, and returns their results in
@@ -1312,10 +1349,10 @@ fn spawn_with_tokens<'scope>(
     }
 }
 
-fn compile_one(
+fn read_one(
     lib: &Arc<Library>,
-    global: &mut Option<GlobalSession>,
-    settings: &Settings<'_>,
+    slot: &mut Option<(Sessions, GlobalSession)>,
+    recipe: &Recipe,
     job: &Job,
 ) -> Result<Record, Error> {
     let (name, path) = (job.name.as_str(), job.path.as_path());
@@ -1323,12 +1360,13 @@ fn compile_one(
         module: name.to_owned(),
         message,
     };
-    if global.is_none() {
-        *global = Some(GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?);
+    if slot.is_none() {
+        let global = GlobalSession::new(Arc::clone(lib)).map_err(slang_err)?;
+        let s = Sessions::new(&global, recipe, Variant::PLAIN).map_err(slang_err)?;
+        *slot = Some((s, global));
     }
-    let global = global.as_ref().expect("created above");
-    let session = global.session(settings.options).map_err(slang_err)?;
-    let source = read(path)?;
+    let (sessions, _) = slot.as_ref().expect("created above");
+    let source = sessions.reads().text(path).map_err(slang_err)?;
     let unit = Unit {
         name,
         module: &job.module,
@@ -1336,48 +1374,29 @@ fn compile_one(
         source: &source,
         links: &job.links,
     };
-    let slang_started = Instant::now();
-    let compiled = compile_kernel(&session, settings, &unit)?;
+    let started = Instant::now();
+    let (model, inputs, metal) = code::interface(sessions, &unit)?;
+    let links: Vec<&str> = job.links.iter().map(|l| l.module.as_str()).collect();
+    let reads = sessions.reads();
+    let key = key(recipe, path, &job.module, &links, &inputs, |p| {
+        reads.hash(p)
+    })
+    .ok_or_else(|| slang_err("an input is under no mount, or no session read it".into()))?;
     if env::var_os("ORR_SHADER_TIMINGS").is_some() {
         #[allow(clippy::print_stdout)]
         {
             println!(
-                "cargo::warning=orr_shaders: {name} slang {:.2} s, {} words, {} links",
-                slang_started.elapsed().as_secs_f64(),
-                compiled.words.len(),
+                "cargo::warning=orr_shaders: {name} interface {:.2} s, {} links",
+                started.elapsed().as_secs_f64(),
                 job.links.len()
             );
         }
     }
-    let debug_info = match &compiled.debug {
-        Some(debug) => {
-            let path = job.spv.with_extension("dbg.spv");
-            write(&path, bytemuck::cast_slice(debug))?;
-            Some(path)
-        }
-        None => None,
-    };
-    let bytes: &[u8] = bytemuck::cast_slice(&compiled.words);
-    write(&job.spv, bytes)?;
-    let (metal, metallib) = match settings.metal {
-        Some(metal_options) => {
-            let session = global.session(metal_options).map_err(slang_err)?;
-            metal_issues(&session, settings, &compiled.model, &unit, &job.spv)?
-        }
-        None => (Vec::new(), MetalLibs::default()),
-    };
-    let key = cache_key(settings, job, &compiled.inputs).ok_or_else(|| Error::Io {
-        path: path.to_path_buf(),
-        source: std::io::Error::other("an input vanished during the build"),
-    })?;
     Ok(Record {
         key,
         kernel: path.to_path_buf(),
         module: job.module.clone(),
-        inputs: compiled.inputs,
-        spv: job.spv.clone(),
-        debug_info,
-        hash: hash64(bytes),
+        inputs,
         links: job
             .links
             .iter()
@@ -1388,316 +1407,9 @@ fn compile_one(
                 types: l.types.clone(),
             })
             .collect(),
-        model: compiled.model,
-        metal,
-        metallib,
-    })
-}
-
-/// One kernel file to compile: its source and the link modules composed with it.
-pub(super) struct Unit<'a> {
-    pub(super) name: &'a str,
-    /// The kernel's module name as dependents import it, which names its entry points in the
-    /// compiled code.
-    pub(super) module: &'a str,
-    pub(super) path: &'a Path,
-    pub(super) source: &'a str,
-    pub(super) links: &'a [LinkModule],
-}
-
-/// A compiled kernel, before anything is written.
-pub(super) struct Compiled {
-    /// With separated debug info: stripped, its strings restored.
-    pub(super) words: Vec<u32>,
-    /// The separated debug info, when `settings.separate_debug` is set.
-    debug: Option<Vec<u32>>,
-    pub(super) model: Model,
-    /// Every file the kernel and its link modules read.
-    pub(super) inputs: Vec<PathBuf>,
-}
-
-/// Compiles `unit` in `session`, which holds `settings.options`, and reads its model.
-pub(super) fn compile_kernel(
-    session: &Session,
-    settings: &Settings<'_>,
-    unit: &Unit<'_>,
-) -> Result<Compiled, Error> {
-    let compile_err = |diagnostics: String| Error::Compile {
-        module: unit.name.to_owned(),
-        diagnostics,
-    };
-    let mut sources = vec![(unit.path, unit.source)];
-    sources.extend(
-        unit.links
-            .iter()
-            .map(|l| (l.path.as_path(), l.source.as_str())),
-    );
-    roots::load_prefixed(session, settings.roots, &sources).map_err(compile_err)?;
-    let module = session
-        .load(&unit.name.replace('/', "."), unit.path, unit.source)
-        .map_err(compile_err)?;
-    let extra = link_modules(session, settings, unit.links).map_err(compile_err)?;
-    for l in unit.links {
-        link::check_overrides(session, l).map_err(|message| Error::Link { message })?;
-    }
-    let program = session
-        .link(&module, &extra, |e| Some(entry_symbol(unit.module, e)))
-        .map_err(compile_err)?;
-    // A stripped module has no names, which the model reads; the sidecar is the whole
-    // module.
-    let (words, debug) = if settings.separate_debug {
-        let (stripped, debug) = program.spirv_separated().map_err(compile_err)?;
-        (spirv::restore_strings(stripped, &debug), Some(debug))
-    } else {
-        (program.spirv().map_err(compile_err)?, None)
-    };
-    let words = spirv::drop_opaque_undefs(spirv::mark_hit_object_records(words, debug.as_deref()));
-    session.lib.validate_spirv(&words).map_err(compile_err)?;
-    let layout = program.layout().map_err(compile_err)?;
-    let named = debug.as_deref().unwrap_or(&words);
-    let mut model =
-        model::extract(session, layout, named).map_err(|message| Error::Reflection {
-            module: unit.name.to_owned(),
-            message,
-        })?;
-    // The SPIR-V names entries by their symbols; the lint names them as the source does.
-    for name in &mut model.no_omm_mode {
-        let e = model
-            .entries
-            .iter()
-            .find(|e| entry_symbol(unit.module, &e.name) == *name)
-            .expect("link names every entry by its symbol");
-        name.clone_from(&e.name);
-    }
-
-    let mut inputs: Vec<PathBuf> = module
-        .dependencies()
-        .into_iter()
-        .chain(
-            extra[extra.len() - unit.links.len()..]
-                .iter()
-                .flat_map(super::slang::Module::dependencies),
-        )
-        .map(|p| canonical_lossy(&p))
-        .collect();
-    inputs.sort();
-    inputs.dedup();
-    Ok(Compiled {
-        words,
-        debug,
         model,
-        inputs,
+        metal,
     })
-}
-
-/// The modules composed with a kernel besides its own: `ASSERTS = true` when asserts are
-/// on, and the job's link modules.
-fn link_modules(
-    session: &Session,
-    settings: &Settings<'_>,
-    links: &[LinkModule],
-) -> Result<Vec<super::slang::Module>, String> {
-    let mut out = Vec::new();
-    if settings.asserts {
-        out.push(session.load(
-            "orr_asserts",
-            Path::new("orr_asserts.slang"),
-            "export static const bool ASSERTS = true;\n",
-        )?);
-    }
-    for l in links {
-        out.push(session.load(&l.module, &l.path, &l.source)?);
-    }
-    Ok(out)
-}
-
-/// Loads `unit` once more into the Metal `session`, with the compute form of its ray tracing
-/// entries (`metal_pipeline`), compiles it to MSL and returns what the MSL check finds, with the
-/// Metal libraries when `settings.metal_sdk` asks for them and nothing was found. Writes the MSL
-/// beside `spv`: `.metal` for the compute, mesh and launch kernels, `.fragment.metal` for the
-/// pixel entries and `.stages.metal` for the other ray tracing stages, each defining
-/// `ORR_INTERSECTION_TAGS` (`abi::METAL_INTERSECTION_TAGS`) and `ORR_HIT_PREFIX`
-/// (`abi::METAL_HIT_PREFIX`) first. A fragment function that
-/// reads a global gets every global of its program, `groupshared` ones too, which Metal rejects
-/// there; and the stages, which Metal runs as functions without threadgroup memory, are kept
-/// apart from the launch kernels, whose reorders use it.
-pub(super) fn metal_issues(
-    session: &Session,
-    settings: &Settings<'_>,
-    model: &Model,
-    unit: &Unit<'_>,
-    spv: &Path,
-) -> Result<(Vec<String>, MetalLibs), Error> {
-    let generated = match metal_pipeline::generate(model) {
-        Ok(g) => g,
-        Err(e) => return Ok((vec![e], MetalLibs::default())),
-    };
-    let entries = |pixel: bool| -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = model
-            .entries
-            .iter()
-            .filter(|e| !e.stage.ray_tracing() && (e.stage == crate::Stage::Pixel) == pixel)
-            .map(|e| e.name.clone())
-            .collect();
-        if !pixel {
-            out.extend(
-                model
-                    .entries
-                    .iter()
-                    .filter(|e| e.stage == crate::Stage::RayGen)
-                    .map(|e| metal_pipeline::launch_kernel(&e.name)),
-            );
-        }
-        out
-    };
-    let stages = generated.as_ref().is_some_and(|g| g.stages);
-    let groups: Vec<(&str, BTreeSet<String>)> = [
-        ("metal", entries(false)),
-        ("fragment.metal", entries(true)),
-        (
-            "stages.metal",
-            if stages {
-                BTreeSet::from([metal_pipeline::KEEP_KERNEL.to_owned()])
-            } else {
-                BTreeSet::new()
-            },
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, e)| !e.is_empty())
-    .collect();
-    if groups.is_empty() {
-        return Ok((Vec::new(), MetalLibs::default()));
-    }
-    let mut text = metal::without_ray_tracing(unit.source);
-    if let Some(g) = &generated {
-        text.push_str(&g.slang);
-    }
-    let compiled = (|| {
-        let mut sources = vec![(unit.path, text.as_ref())];
-        sources.extend(
-            unit.links
-                .iter()
-                .map(|l| (l.path.as_path(), l.source.as_str())),
-        );
-        roots::load_prefixed(session, settings.roots, &sources)?;
-        let module = session.load(&unit.name.replace('/', "."), unit.path, &text)?;
-        let extra = link_modules(session, settings, unit.links)?;
-        groups
-            .iter()
-            .map(|(extension, entries)| {
-                let program = session.link(&module, &extra, |e| {
-                    entries
-                        .contains(e)
-                        .then(|| metal::symbol(&entry_symbol(unit.module, e)))
-                })?;
-                Ok::<_, String>((*extension, program.text()?, program))
-            })
-            .collect::<Result<Vec<_>, String>>()
-    })();
-    let programs = match compiled {
-        Ok(r) => r,
-        Err(diagnostics) => {
-            let issue = format!("Metal emission failed:\n{diagnostics}");
-            return Ok((vec![issue], MetalLibs::default()));
-        }
-    };
-    let mut issues = Vec::new();
-    let mut declared = Vec::new();
-    let mut libs = MetalLibs::default();
-    let mut precise = metal::PreciseBlocks::new();
-    let mut in_memory = |path: &str| {
-        let path = Path::new(path);
-        if path == unit.path {
-            return Some(text.clone());
-        }
-        unit.links
-            .iter()
-            .find(|l| l.path == path)
-            .map(|l| l.source.clone())
-            .or_else(|| fs::read_to_string(path).ok())
-    };
-    for (extension, msl, _) in &programs {
-        let msl = match metal::multi_level(msl).and_then(|msl| {
-            metal::precise_scopes(&msl, !settings.fp_precise, &mut precise, &mut in_memory)
-        }) {
-            Ok(msl) => metal::primitive_culled(&msl),
-            Err(e) => {
-                issues.push(format!("{} ({extension}): {e}", unit.name));
-                continue;
-            }
-        };
-        let msl = if *extension == "stages.metal" {
-            let symbol = |e: &str| metal::symbol(&entry_symbol(unit.module, e));
-            match metal_pipeline::wrap(&msl, model, symbol) {
-                Ok((msl, names)) => {
-                    libs.names.extend(names);
-                    msl
-                }
-                Err(e) => {
-                    issues.push(format!("{}: {e}", unit.name));
-                    continue;
-                }
-            }
-        } else {
-            msl
-        };
-        let msl = format!("{}{msl}", crate::abi::metal_defines());
-        write(&spv.with_extension(extension), msl.as_bytes())?;
-        issues.extend(metal::msl_issues(&msl));
-        declared.extend(metal::entry_names(&msl));
-    }
-    // The root and its pointees are the same in every program.
-    match programs[0].2.layout() {
-        Ok(layout) => issues.extend(metal::layout_issues(&session.lib.api, layout, model)),
-        Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
-    }
-    for e in &model.entries {
-        if e.stage.ray_tracing() && e.stage != crate::Stage::RayGen {
-            if !libs.names.contains_key(&e.name) && issues.is_empty() {
-                issues.push(format!("entry {} has no function in the MSL", e.name));
-            }
-            continue;
-        }
-        let kernel = if e.stage == crate::Stage::RayGen {
-            metal_pipeline::launch_kernel(&e.name)
-        } else {
-            e.name.clone()
-        };
-        match metal::metal_name(
-            &metal::symbol(&entry_symbol(unit.module, &kernel)),
-            &declared,
-        ) {
-            Some(name) => {
-                libs.names.insert(e.name.clone(), name.to_owned());
-            }
-            None => issues.push(format!("entry {} has no function in the MSL", e.name)),
-        }
-    }
-    let Some(sdk) = settings.metal_sdk.filter(|_| issues.is_empty()) else {
-        return Ok((issues, MetalLibs::default()));
-    };
-    for (extension, _, _) in &programs {
-        let msl = spv.with_extension(extension);
-        let lib = msl.with_extension("metallib");
-        match metal::compile_library(&msl, &lib, sdk, settings.debug) {
-            Ok(()) if *extension == "metal" => libs.lib = Some(lib),
-            Ok(()) if *extension == "stages.metal" => libs.stages = Some(lib),
-            Ok(()) => libs.fragment = Some(lib),
-            Err(e) => issues.push(e),
-        }
-    }
-    if !issues.is_empty() {
-        return Ok((issues, MetalLibs::default()));
-    }
-    Ok((issues, libs))
-}
-
-/// The [`Lint::Micromap`] message for `entry`.
-pub(super) fn no_omm_mode(entry: &str) -> String {
-    format!(
-        "entry point {entry} traces rays without the opacity-micromap mode; begin it with `ORR_OMM({entry});` from orr_root.h"
-    )
 }
 
 /// The interface of a module's entry points: the root's layout, through pointees, the
@@ -1748,19 +1460,37 @@ pub(super) fn interface_hash(model: &Model) -> u64 {
     hash64(text.as_bytes())
 }
 
+/// The names, stages and workgroup sizes of a module's entry points, which the Rust generated
+/// for the module names its pipelines by.
+pub(super) fn entries_hash(model: &Model) -> u64 {
+    let mut entries: Vec<String> = model
+        .entries
+        .iter()
+        .map(|e| format!("{} {:?} {:?}", e.name, e.stage, e.workgroup))
+        .collect();
+    entries.sort();
+    hash64(entries.join("|").as_bytes())
+}
+
 pub(super) fn hash64(bytes: &[u8]) -> u64 {
     let h = blake3::hash(bytes);
     u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
 }
 
 /// `dir`, else `OUT_DIR`.
+/// The build's output directory, created, as a canonical path: sessions mount it.
 pub(super) fn out_dir(dir: Option<&Path>) -> Result<PathBuf, Error> {
-    match dir {
-        Some(d) => Ok(d.to_path_buf()),
+    let dir = match dir {
+        Some(d) => d.to_path_buf(),
         None => env::var_os("OUT_DIR")
             .map(PathBuf::from)
-            .ok_or(Error::NoOutDir),
-    }
+            .ok_or(Error::NoOutDir)?,
+    };
+    fs::create_dir_all(&dir).map_err(|source| Error::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    canonical(&dir)
 }
 
 pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), Error> {

@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orr_shaders::build::{Build, DebugInfo, Error, LinkPoint, Lint, Output};
+use orr_shaders::build::{Build, Error, LinkPoint, Lint, Manifest, Output};
+use orr_shaders::{Code, DebugInfo, KernelError, Variant};
 
 /// Writes `files` under a fresh directory named for the test and returns it.
 fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -27,6 +28,36 @@ fn build(dir: &Path) -> Build {
         .out_dir(dir.join("out"))
 }
 
+const PLAIN: Variant = Variant::PLAIN;
+
+/// `variant` of the build's own module `name`.
+fn code(out: &Output, name: &str, variant: Variant) -> Code {
+    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+    let module = manifest
+        .modules()
+        .iter()
+        .find(|m| m.name() == name && !m.linked())
+        .unwrap_or_else(|| panic!("no module {name}"));
+    manifest
+        .compile(module, variant)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Why compiling the build's own module `name` with `variant` fails.
+fn code_error(out: &Output, name: &str, variant: Variant) -> String {
+    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+    let module = manifest
+        .modules()
+        .iter()
+        .find(|m| m.name() == name && !m.linked())
+        .unwrap_or_else(|| panic!("no module {name}"));
+    match manifest.compile(module, variant) {
+        Err(KernelError::Compile { message, .. }) => message,
+        Err(e) => panic!("{name}: {e}"),
+        Ok(_) => panic!("{name} compiled"),
+    }
+}
+
 fn lints(result: Result<Output, Error>) -> Vec<Lint> {
     match result {
         Err(Error::Lints(l)) => l.iter().map(|l| l.lint).collect(),
@@ -47,12 +78,13 @@ fn kernel(body: &str) -> String {
 fn clean_kernel_passes_every_lint() {
     let src = "[vk::constant_id(0)] const uint STEPS = 4;\n\
         struct Rec { float3 p; uint id; uint64_t key; }\n\
-        struct Root { Rec* recs; uint64_t* vbuf; float4x4 m; uint4 v; uint count; uint pad0; uint pad1; uint pad2; }\n\
+        enum Mode : uint { Add, Max }\n\
+        struct Root { Rec* recs; uint64_t* vbuf; float4x4 m; uint4 v; uint count; uint pad0; uint pad1; Mode mode; }\n\
         [[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
         [shader(\"compute\")] [numthreads(32, 1, 1)]\n\
         void main(uint3 id: SV_DispatchThreadID) {\n\
             Rec r = root.recs[id.x];\n\
-            InterlockedMax(root.vbuf[id.x], r.key);\n\
+            if (root.mode == Mode.Max) { InterlockedMax(root.vbuf[id.x], r.key); }\n\
             root.recs[id.x].p = mul(root.m, float4(r.p, float(root.v.x + STEPS))).xyz;\n\
         }\n";
     let dir = fixture("clean", &[("src/k.slang", src)]);
@@ -60,7 +92,8 @@ fn clean_kernel_passes_every_lint() {
     assert_eq!(out.compiled, ["k"]);
     let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
     assert!(
-        rust.contains("pub recs: ::orr_shaders::abi::GpuPtr<Rec>"),
+        rust.contains("pub recs: ::orr_shaders::abi::GpuPtr<Rec>")
+            && rust.contains("pub mode: u32"),
         "{rust}"
     );
 }
@@ -130,6 +163,20 @@ fn every_lint_has_a_failing_fixture() {
     ];
     for (lint, src) in cases {
         let dir = fixture(&format!("lint-{lint}"), &[("src/k.slang", &src)]);
+        if lint.on_code() {
+            // The build passes and compiling the code fails, until the build allows the lint.
+            let out = build(&dir)
+                .compile()
+                .unwrap_or_else(|e| panic!("{lint}: {e}"));
+            let message = code_error(&out, "k", PLAIN);
+            assert!(message.contains(&format!(" [{lint}]")), "{lint}: {message}");
+            let out = build(&dir)
+                .allow(lint)
+                .compile()
+                .unwrap_or_else(|e| panic!("{lint} allowed: {e}"));
+            code(&out, "k", PLAIN);
+            continue;
+        }
         let found = lints(build(&dir).compile());
         assert!(found.contains(&lint), "{lint}: found {found:?}");
         // Allowing the lint lets the same source through.
@@ -230,6 +277,14 @@ fn editing_one_input_recompiles_only_its_modules() {
     )
     .unwrap();
     assert_eq!(compiled(&dir), ["a"]);
+    // A new form of an import changes the file the import loads without touching an input.
+    fs::write(
+        dir.join("src/common.spirv.slang"),
+        "public float scale() { return 5; }\n",
+    )
+    .unwrap();
+    assert_eq!(compiled(&dir), ["a", "b"]);
+    assert!(compiled(&dir).is_empty());
 }
 
 #[test]
@@ -264,15 +319,12 @@ fn spirv_validation_runs_in_process() {
         "float a = root.count; float b = a; float r = spirv_asm { result:$$float = OpIAdd $a $b }; root.out[id.x] = r;",
     );
     let dir = fixture("validation", &[("src/k.slang", &src)]);
-    match build(&dir).compile() {
-        Err(Error::Compile { diagnostics, .. }) => {
-            assert!(
-                diagnostics.contains("Validation of generated SPIR-V failed"),
-                "{diagnostics}"
-            );
-        }
-        other => panic!("invalid SPIR-V passed: {other:?}"),
-    }
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let message = code_error(&out, "k", PLAIN);
+    assert!(
+        message.contains("Validation of generated SPIR-V failed"),
+        "{message}"
+    );
 }
 
 /// A root held in the push data is reflected like a bound one.
@@ -297,21 +349,17 @@ fn metal_check_compares_layouts_and_finds_invalid_msl() {
         P x = root.p[id.x]; x.a += root.v.xyz; x.b += uint(root.addr) + root.u2.x; x.h += 1; root.p[id.x + 1] = x; }\n";
     let dir = fixture("metal-layout", &[("src/k.slang", src)]);
     assert_eq!(lints(build(&dir).compile()), [Lint::RootLayout; 2]);
-    match build(&dir)
+    let out = build(&dir)
         .allow(Lint::RootLayout)
         .metal_check(true)
         .compile()
-    {
-        Err(Error::Lints(l)) => {
-            assert!(l.iter().all(|l| l.lint == Lint::Metal), "{l:?}");
-            assert!(
-                l[0].message
-                    .contains("struct Root field v is at offset 16 on Metal, 8 in SPIR-V"),
-                "{l:?}"
-            );
-        }
-        other => panic!("expected a Metal layout failure, got {other:?}"),
-    }
+        .unwrap_or_else(|e| panic!("{e}"));
+    let message = code_error(&out, "k", PLAIN);
+    assert!(
+        message.contains("struct Root field v is at offset 16 on Metal, 8 in SPIR-V [Metal]"),
+        "{message}"
+    );
+    assert!(!message.contains(" [RootLayout]"), "{message}");
 
     // A 64-bit max outside orr_shaders.atomic lowers to a fetch atomic Metal does not have.
     let src = "import orr_shaders.atomic;\n\
@@ -319,14 +367,13 @@ fn metal_check_compares_layouts_and_finds_invalid_msl() {
         [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) {\n\
         atomic_max_u64(root.v + id.x, id.x); InterlockedMax(root.v[id.x + 1], 1ull); }\n";
     let dir = fixture("metal-atomic", &[("src/k.slang", src)]);
-    let found = build(&dir).metal_check(true).compile();
-    match found {
-        Err(Error::Lints(l)) => {
-            assert_eq!(l.len(), 1, "{l:?}");
-            assert!(l[0].message.contains("64-bit fetch atomic"), "{l:?}");
-        }
-        other => panic!("expected a Metal failure, got {other:?}"),
-    }
+    let out = build(&dir)
+        .metal_check(true)
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let message = code_error(&out, "k", PLAIN);
+    assert_eq!(message.matches(" [Metal]").count(), 1, "{message}");
+    assert!(message.contains("64-bit fetch atomic"), "{message}");
 }
 
 #[test]
@@ -343,12 +390,12 @@ fn entry_points_are_named_for_their_module() {
             ("src/sub/b.slang", &two),
         ],
     );
-    build(&dir)
+    let out = build(&dir)
         .metal_check(true)
         .compile()
         .unwrap_or_else(|e| panic!("{e}"));
-    let entries = |spv: &str| {
-        let mut names: Vec<String> = instructions(&read_words(&dir.join("out").join(spv)))
+    let entries = |code: &Code| {
+        let mut names: Vec<String> = instructions(&code.spirv)
             .into_iter()
             .filter(|(op, _)| *op == OP_ENTRY_POINT)
             .map(|(_, a)| literal(&a[2..]))
@@ -356,23 +403,16 @@ fn entry_points_are_named_for_their_module() {
         names.sort();
         names
     };
-    assert_eq!(entries("a.spv"), ["fixture.a"]);
-    assert_eq!(
-        entries("sub/b.spv"),
-        ["fixture.sub.b", "fixture.sub.b.clear"]
-    );
+    assert_eq!(entries(&code(&out, "a", PLAIN)), ["fixture.a"]);
+    let b = code(&out, "sub/b", PLAIN);
+    assert_eq!(entries(&b), ["fixture.sub.b", "fixture.sub.b.clear"]);
     let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
     assert!(
         rust.contains("name: c\"clear\", spirv_name: c\"fixture.sub.b.clear\""),
         "{rust}"
     );
-    let msl = fs::read_to_string(dir.join("out/sub/b.metal")).unwrap();
-    for function in ["fixture_sub_b(", "fixture_sub_b_clear("] {
-        assert!(
-            msl.contains(&format!("[[kernel]] void {function}")),
-            "{msl}"
-        );
-    }
+    assert_eq!(b.metal_name(c"main"), Some("fixture_sub_b"));
+    assert_eq!(b.metal_name(c"clear"), Some("fixture_sub_b_clear"));
 }
 
 /// Instructions of a SPIR-V module as (opcode, operands).
@@ -387,48 +427,40 @@ fn instructions(words: &[u32]) -> Vec<(u32, &[u32])> {
     out
 }
 
-fn read_words(path: &Path) -> Vec<u32> {
-    fs::read(path)
-        .unwrap()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&w| u32::from_le_bytes(w))
-        .collect()
-}
-
 #[test]
 #[allow(clippy::print_stderr)]
-fn omm_builds_declare_the_mode_on_every_ray_query_entry() {
+fn omm_builds_declare_the_mode_on_the_entries_that_reach_a_ray_query() {
+    const OP_ENTRY_POINT: u32 = 15;
     const OP_CAPABILITY: u32 = 17;
     const OP_EXECUTION_MODE_ID: u32 = 331;
     const OMM: u32 = 5381;
     const OMM_MODE: u32 = 6032;
     const OMM_MODE_ID: u32 = 6031;
-    let src = |compute_mode: &str| {
-        format!(
-            "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\nimport orr_shaders.trace;\n\
-            struct Root {{ uint* out; Tlas scene; }}\nORR_ROOT_INLINE(Root);\n\
-            void body(uint2 i) {{\n\
+    let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\nimport orr_shaders.trace;\n\
+            struct Root { uint* out; Tlas scene; }\nORR_ROOT_INLINE(Root);\n\
+            void body(uint2 i) {\n\
             RayDesc r; r.Origin = float3(i, 0); r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1;\n\
             Hit h = trace_closest(opaque_clusters(root.scene), r, MASK_OPAQUE, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());\n\
-            root.out[i.x] = h.hit ? h.instance_index : 0; }}\n\
-            [shader(\"raygeneration\")] void main_rays() {{ ORR_OMM(main_rays); body(launch_index().xy); }}\n\
-            [shader(\"compute\")] [numthreads(8, 4, 1)] void main_compute(uint3 id: SV_DispatchThreadID) {{ {compute_mode} body(id.xy); }}\n"
-        )
-    };
-    let dir = fixture("omm", &[("src/k.slang", &src("ORR_OMM(main_compute);"))]);
-    // Builds the fixture with or without micromaps and keeps its module as `k.<on>.spv`.
+            root.out[i.x] = h.hit ? h.instance_index : 0; }\n\
+            [shader(\"raygeneration\")] void main_rays() { body(launch_index().xy); }\n\
+            [shader(\"compute\")] [numthreads(8, 4, 1)] void main_compute(uint3 id: SV_DispatchThreadID) { body(id.xy); }\n\
+            [shader(\"compute\")] [numthreads(8, 4, 1)] void main_clear(uint3 id: SV_DispatchThreadID) { root.out[id.x] = 0; }\n";
+    let dir = fixture("omm", &[("src/k.slang", src)]);
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    // Compiles the module with or without micromaps and keeps it as `k.<on>.spv`.
     let omm_build = |on: bool| {
-        build(&dir)
-            .omm(on)
-            .compile()
-            .unwrap_or_else(|e| panic!("{e}"));
-        let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
-        assert!(rust.contains(&format!("omm: {on},")), "{rust}");
+        let code = code(
+            &out,
+            "k",
+            Variant {
+                micromaps: on,
+                ..PLAIN
+            },
+        );
+        assert_eq!(code.omm, on);
         let kept = dir.join(format!("out/k.{on}.spv"));
-        fs::copy(dir.join("out/k.spv"), &kept).unwrap();
-        kept
+        fs::write(&kept, bytemuck::cast_slice::<u32, u8>(&code.spirv)).unwrap();
+        (kept, code.spirv)
     };
     let capabilities = |words: &[u32]| -> Vec<u32> {
         instructions(words)
@@ -437,31 +469,32 @@ fn omm_builds_declare_the_mode_on_every_ray_query_entry() {
             .map(|(_, a)| a[0])
             .collect()
     };
-    let modes = |words: &[u32]| {
-        instructions(words)
-            .into_iter()
+    // The names of the entry points with the mode.
+    let modes = |words: &[u32]| -> Vec<String> {
+        let all = instructions(words);
+        let marked: Vec<u32> = all
+            .iter()
             .filter(|(op, a)| *op == OP_EXECUTION_MODE_ID && a[1] == OMM_MODE_ID)
-            .count()
+            .map(|(_, a)| a[0])
+            .collect();
+        let mut names: Vec<String> = all
+            .iter()
+            .filter(|(op, a)| *op == OP_ENTRY_POINT && marked.contains(&a[1]))
+            .map(|(_, a)| literal(&a[2..]))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), marked.len(), "one mode per entry");
+        names
     };
-    let on = omm_build(true);
-    let words = read_words(&on);
+    let (on, words) = omm_build(true);
     assert!(capabilities(&words).contains(&OMM) && capabilities(&words).contains(&OMM_MODE));
-    assert_eq!(modes(&words), 2);
-    let off = omm_build(false);
-    let words = read_words(&off);
+    assert_eq!(
+        modes(&words),
+        ["fixture.k.main_compute", "fixture.k.main_rays"]
+    );
+    let (off, words) = omm_build(false);
     assert!(!capabilities(&words).contains(&OMM) && !capabilities(&words).contains(&OMM_MODE));
-    assert_eq!(modes(&words), 0);
-
-    fs::write(dir.join("src/k.slang"), src("")).unwrap();
-    match build(&dir).omm(true).compile() {
-        Err(Error::Lints(l)) => {
-            assert_eq!(l.len(), 1, "{l:?}");
-            assert_eq!(l[0].lint, Lint::Micromap);
-            assert!(l[0].message.contains("ORR_OMM(main_compute);"), "{}", l[0]);
-        }
-        Err(e) => panic!("expected the micromap lint, got: {e}"),
-        Ok(_) => panic!("expected the micromap lint, the build passed"),
-    }
+    assert!(modes(&words).is_empty());
 
     // Only SPIRV-Tools v2026.4 or newer knows the mode (Vulkan SDK 1.4.363): ORR_SPIRV_TOOLS
     // names the directory holding that spirv-val.
@@ -683,13 +716,15 @@ fn cooperative_vectors_stay_out_of_records() {
              [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) {{ {body} }}\n"
         );
         let dir = fixture(&format!("coopvec-{i}"), &[("src/k.slang", &src)]);
-        match build(&dir).allow(Lint::CoopVec).compile() {
-            Err(Error::Compile { diagnostics, .. }) => assert!(
-                diagnostics.contains("Validation of generated SPIR-V failed"),
-                "{diagnostics}"
-            ),
-            other => panic!("a cooperative vector in memory compiled: {other:?}"),
-        }
+        let out = build(&dir)
+            .allow(Lint::CoopVec)
+            .compile()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let message = code_error(&out, "k", PLAIN);
+        assert!(
+            message.contains("Validation of generated SPIR-V failed"),
+            "{message}"
+        );
     }
 }
 
@@ -743,20 +778,24 @@ fn separate_debug_info_strips_the_module_into_a_sidecar() {
             }\n\
         }\n";
     let dir = fixture("separate_debug", &[("src/k.slang", src)]);
-    let out = build(&dir)
-        .debug_info(DebugInfo::Separate)
-        .asserts(true)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let stripped = read_words(&dir.join("out/k.spv"));
-    let sidecar = dir.join("out/k.dbg.spv");
-    let kept = debug_instructions(&stripped);
-    let debug = debug_instructions(&read_words(&sidecar));
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let separate = code(
+        &out,
+        "k",
+        Variant {
+            asserts: true,
+            debug: DebugInfo::Separate,
+            ..PLAIN
+        },
+    );
+    let stripped = &separate.spirv;
+    let kept = debug_instructions(stripped);
+    let debug = debug_instructions(&separate.debug);
     assert!(kept.contains(&DEBUG_BUILD_IDENTIFIER), "{kept:?}");
     assert!(!kept.contains(&DEBUG_SOURCE) && !kept.contains(&DEBUG_LINE));
     assert!(debug.contains(&DEBUG_SOURCE) && debug.contains(&DEBUG_LINE));
     // The assert's printf format stays in the stripped module.
-    let strings: Vec<String> = instructions(&stripped)
+    let strings: Vec<String> = instructions(stripped)
         .into_iter()
         .filter(|(op, _)| *op == OP_STRING)
         .map(|(_, a)| literal(&a[1..]))
@@ -766,24 +805,16 @@ fn separate_debug_info_strips_the_module_into_a_sidecar() {
         "{strings:?}"
     );
 
-    let manifest: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&out.manifest).unwrap()).unwrap();
-    let listed = manifest["modules"][0]["debug_info"].as_str().unwrap();
-    assert_eq!(
-        Path::new(listed).canonicalize().unwrap(),
-        sidecar.canonicalize().unwrap()
+    let embedded = code(
+        &out,
+        "k",
+        Variant {
+            debug: DebugInfo::Embedded,
+            ..PLAIN
+        },
     );
-    let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
-    assert!(rust.contains(&format!("debug_info: {listed:?}")), "{rust}");
-
-    build(&dir)
-        .debug_info(DebugInfo::Embedded)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let embedded = debug_instructions(&read_words(&dir.join("out/k.spv")));
-    assert!(embedded.contains(&DEBUG_LINE));
-    let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
-    assert!(rust.contains("debug_info: \"\""), "{rust}");
+    assert!(debug_instructions(&embedded.spirv).contains(&DEBUG_LINE));
+    assert!(embedded.debug.is_empty());
 }
 
 #[test]
@@ -806,19 +837,20 @@ fn orr_assert_aborts_with_its_location_only_when_asserts_are_linked() {
             .collect()
     };
 
-    build(&dir)
-        .asserts(false)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let off = read_words(&dir.join("out/k.spv"));
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let off = code(&out, "k", PLAIN).spirv;
     assert!(!instructions(&off).iter().any(|(op, _)| *op == OP_ABORT));
     assert!(!imports(&off).iter().any(|i| i == "NonSemantic.DebugPrintf"));
 
-    build(&dir)
-        .asserts(true)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let on = read_words(&dir.join("out/k.spv"));
+    let on = code(
+        &out,
+        "k",
+        Variant {
+            asserts: true,
+            ..PLAIN
+        },
+    )
+    .spirv;
     assert!(imports(&on).iter().any(|i| i == "NonSemantic.DebugPrintf"));
     // The abort's message: a struct holding the text as a uint array.
     let ops = instructions(&on);
@@ -832,9 +864,6 @@ fn orr_assert_aborts_with_its_location_only_when_asserts_are_linked() {
     let fields = value(message[1]);
     let text: Vec<u32> = value(fields[0]).iter().map(|&id| value(id)[0]).collect();
     let text = literal(&text);
-    let kernel_path = dir.join("src/k.slang").canonicalize().unwrap();
-    let file = text
-        .strip_suffix(":6: thread %u past %u")
-        .unwrap_or_else(|| panic!("{text}"));
-    assert_eq!(Path::new(file).canonicalize().unwrap(), kernel_path);
+    // The location is the kernel's virtual path, under its root's prefix, and no machine's.
+    assert_eq!(text, "/fixture/k.slang:6: thread %u past %u");
 }

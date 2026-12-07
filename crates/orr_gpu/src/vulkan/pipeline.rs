@@ -16,25 +16,19 @@ use super::garbage::Item;
 use super::spirv;
 use crate::specialize;
 use crate::{
-    CodeStatistics, CompileCost, EntryPoint, Error, PipelineKind, RayShader, ShaderModule,
+    Code, CodeStatistics, CompileCost, EntryPoint, Error, PipelineKind, RayShader, ShaderModule,
     SpecData, Stage, StageEntry,
 };
 
-/// One shader stage of a pipeline: SPIR-V words, the entry point and specialization data.
+/// One shader stage of a pipeline: the module's code, the entry point and specialization data.
 #[derive(Clone, Copy, Debug)]
 pub struct ShaderStage<'a> {
+    /// The module's code of the device's variant, or a hot reload's.
+    pub code: &'a Code,
+    /// The SPIR-V the stage hands the driver: `code.spirv`, or what [`Self::fold`] made of it.
     pub spirv: &'a [u32],
-    /// The module's Metal libraries, or a hot reload's. Unused here; they mirror the Metal
-    /// backend's.
-    pub metallib: &'a [u8],
-    pub metallib_fragment: &'a [u8],
-    pub metallib_stages: &'a [u8],
-    /// `spirv` declares the opacity-micromap execution mode, which needs `Caps::omm`.
-    pub omm: bool,
     /// The size of the root the kernel holds in the push data; 0 for a root in GPU memory.
     pub inline_root_bytes: u32,
-    /// The path of `spirv`'s separated debug info, handed to Aftermath; empty for none.
-    pub debug_info: &'a str,
     pub entry: &'a EntryPoint,
     pub spec: SpecData<'a>,
     /// The name the stage's entry point takes in the code the driver is handed, which its tools
@@ -101,19 +95,33 @@ impl<'a> ShaderStage<'a> {
         })
     }
 
-    /// The entry point `entry` of `module`.
-    pub fn new(module: &'a ShaderModule, entry: &str, spec: SpecData<'a>) -> Result<Self, Error> {
+    /// The entry point `entry` of `module`, in the code of the device's variant
+    /// ([`crate::Caps::kernels`]). Blocking while the code compiles, if no kernel store has
+    /// it.
+    pub fn new(
+        device: &Device,
+        module: &'static ShaderModule,
+        entry: &str,
+        spec: SpecData<'a>,
+    ) -> Result<Self, Error> {
+        let code = module.code(device.caps().kernels)?;
+        Self::with_code(module, code, entry, spec)
+    }
+
+    /// The entry point `entry` of `module`, in `code`: of another variant, or a hot reload's.
+    pub fn with_code(
+        module: &'a ShaderModule,
+        code: &'a Code,
+        entry: &str,
+        spec: SpecData<'a>,
+    ) -> Result<Self, Error> {
         let entry = module
             .entry_point(entry)
             .ok_or_else(|| Error::Shader(format!("{} has no entry point {entry}", module.name)))?;
         Ok(Self {
-            spirv: module.spirv,
-            metallib: module.metallib,
-            metallib_fragment: module.metallib_fragment,
-            metallib_stages: module.metallib_stages,
-            omm: module.omm,
+            code,
+            spirv: &code.spirv,
             inline_root_bytes: module.inline_root_bytes,
-            debug_info: module.debug_info,
             entry,
             spec,
             label: c"",
@@ -318,9 +326,9 @@ impl<'a> StageParts<'a> {
                 "{name}: a {want:?} entry cannot use ORR_ROOT_INLINE"
             )));
         }
-        if s.omm && !shared.caps.omm {
+        if s.code.omm && !shared.caps.omm {
             return Err(Error::Shader(format!(
-                "{name}: the module was built with opacity micromaps, which the device has off; build the shaders with ORR_SHADER_OMM=0, or ORR_SHADER_CAPTURE=1 for a capture session"
+                "{name}: the code has opacity micromaps, which the device has off; create it with the device's variant (Caps::kernels)"
             )));
         }
         // A stage with no constants is still pruned to its entry: the driver and the validation
@@ -336,22 +344,19 @@ impl<'a> StageParts<'a> {
         };
         if shared.caps.cooperative_vector.is_empty() && spirv::cooperative_vectors(&code) {
             return Err(Error::Shader(format!(
-                "{name}: the module uses cooperative vectors, which the device has none of; build the shaders with ORR_SHADER_NEURAL=0"
+                "{name}: the code uses cooperative vectors, which the device has none of; create it with the device's variant (Caps::kernels)"
             )));
         }
         if !shared.caps.shader_abort && spirv::aborts(&code) {
             return Err(Error::Shader(format!(
-                "{name}: the module was built with asserts, which need shaderAbort, and the device has none; build the shaders with ORR_SHADER_ASSERTS=0, or ORR_SHADER_CAPTURE=1 for a capture session"
+                "{name}: the code has asserts, which need shaderAbort, and the device has none; create it with the device's variant (Caps::kernels)"
             )));
         }
         if shared.caps.aftermath {
-            // A sidecar that is not on this machine leaves the dump without source lines.
-            if !s.debug_info.is_empty()
-                && let Ok(sidecar) = std::fs::read(s.debug_info)
-            {
-                super::aftermath::add_sidecar(&code, &sidecar);
-            } else {
+            if s.code.debug.is_empty() {
                 super::aftermath::add_shader(&code);
+            } else {
+                super::aftermath::add_sidecar(&code, bytemuck::cast_slice(&s.code.debug));
             }
         }
         Ok(Self {

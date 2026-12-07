@@ -87,7 +87,6 @@ uint bin_of(float3 dir)
 [numthreads(64, 1, 1)]
 void histogram(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(histogram);
     LightSetGpu* set = root.set;
     uint4 h = pcg4d(uint4(id.x, root.frame, 0x7072u, 3u));
     ResolvedLightSample r = resolve_light_sample(set, set.tiles[id.x], root.receiver.xyz,
@@ -112,7 +111,6 @@ void histogram(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void integrate(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    ORR_OMM(integrate);
     uint bin = group.x;
     uint ring = bin / root.sectors;
     uint sector = bin % root.sectors;

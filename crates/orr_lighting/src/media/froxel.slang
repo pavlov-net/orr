@@ -19,7 +19,6 @@ ORR_ROOT(FroxelRoot);
 [numthreads(1, 1, 1)]
 void order()
 {
-    ORR_OMM(order);
     froxel_order(root);
 }
 
@@ -27,7 +26,6 @@ void order()
 [numthreads(RAY_GROUP, 1, 1)]
 void walk_append(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    ORR_OMM(walk_append);
     froxel_walk_append_lane(root, group, lane);
 }
 
@@ -35,7 +33,6 @@ void walk_append(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 [numthreads(1, 1, 1)]
 void walk_slices()
 {
-    ORR_OMM(walk_slices);
     froxel_walk_slices(root);
 }
 
@@ -43,7 +40,6 @@ void walk_slices()
 [numthreads(8, 8, 1)]
 void eye_column(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(eye_column);
     if (all(id.xy < uint2(root.columns, root.rows)))
         froxel_eye_column<Surface>(root, id.xy);
 }
@@ -52,7 +48,6 @@ void eye_column(uint3 id: SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void eye_reach(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(eye_reach);
     if (all(id.xy < uint2(root.columns, root.rows)))
         froxel_eye_reach(root, id.xy);
 }
@@ -61,7 +56,6 @@ void eye_reach(uint3 id: SV_DispatchThreadID)
 [numthreads(4, 4, 4)]
 void inject(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(inject);
     if (all(id < uint3(root.columns, root.rows, root.slices)))
         froxel_inject<Medium>(root, id);
 }
@@ -72,7 +66,6 @@ void inject(uint3 id: SV_DispatchThreadID)
 [numthreads(8, 4, 1)]
 void list(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(list);
     froxel_list(root, id, all(id < uint3(root.columns, root.rows, root.slices)));
 }
 
@@ -80,7 +73,6 @@ void list(uint3 id: SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void integrate(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(integrate);
     if (all(id.xy < uint2(root.columns, root.rows)))
         froxel_integrate<Medium>(root, id.xy);
 }

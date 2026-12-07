@@ -1,33 +1,21 @@
 use core::ffi::CStr;
 
-/// A compiled SPIR-V module with its entry points, and its Metal libraries.
+/// A kernel module's interface, and the key its code is found by ([`ShaderModule::code`]).
 #[derive(Debug)]
 pub struct ShaderModule {
     /// Unique within a build: the kernel path under its shader root, without extension.
     pub name: &'static str,
     /// The kernel file the module was compiled from, as a path under its shader root.
     pub kernel: &'static str,
-    pub spirv: &'static [u32],
-    /// The Metal library of the compute, task and mesh entries; empty unless the module was
-    /// built for an Apple target with the MSL check on.
-    pub metallib: &'static [u8],
-    /// The Metal library of the pixel entries, which Metal needs apart from the others.
-    pub metallib_fragment: &'static [u8],
-    /// The Metal library of the ray tracing stages but the raygens: their `[[visible]]` and
-    /// intersection functions, apart from the launch kernels in `metallib`.
-    pub metallib_stages: &'static [u8],
-    /// Built with opacity micromaps: its entry points declare the micromap execution mode,
-    /// so its pipelines need a device with micromaps.
-    pub omm: bool,
+    /// What compiling the module reads, hashed: the compiler, its options, the layout of the
+    /// shader roots, and the path and contents of every source file. Paths are as the compiler
+    /// sees them, under the roots' fixed mount points, so a key does not depend on where the
+    /// sources are.
+    pub key: &'static str,
     /// The size of the root the kernel holds in the push data (`ORR_ROOT_INLINE`); 0 for a root
     /// in GPU memory (`ORR_ROOT`).
     pub inline_root_bytes: u32,
-    /// The absolute path of `spirv`'s separated debug info (`<name>.dbg.spv`); empty when the
-    /// debug info is embedded or off.
-    pub debug_info: &'static str,
-    /// A hash of `spirv`.
-    pub hash: u64,
-    /// The absolute path of the build manifest that lists the module's inputs.
+    /// The absolute path of the build manifest, which says how to compile the module again.
     pub manifest: &'static str,
     pub entry_points: &'static [EntryPoint],
 }
@@ -46,18 +34,10 @@ impl ShaderModule {
 pub struct EntryPoint {
     /// The entry's function in the kernel source, which [`ShaderModule::entry_point`] finds it by.
     pub name: &'static CStr,
-    /// The entry's name in `spirv`, which pipelines select it by and profilers show for it: the
-    /// kernel's module name as dependents import it (`orr_lighting.path.staged.trace`) for
+    /// The entry's name in the SPIR-V, which pipelines select it by and profilers show for it:
+    /// the kernel's module name as dependents import it (`orr_lighting.path.staged.trace`) for
     /// `main`, followed by `.<name>` for any other entry.
     pub spirv_name: &'static CStr,
-    /// The entry's function in the module's Metal library: `spirv_name` with `_` for `.`, which
-    /// Slang may rename further (with a `_0` suffix); empty without a library. A raygen's is its
-    /// launch kernel's, in `metallib`; another ray tracing stage's is its function in
-    /// `metallib_stages`: `[[visible]]` for a closest-hit, miss or callable, a triangle
-    /// intersection function for an any-hit, and for an intersection a bounding-box one, beside
-    /// which `<metal_name>__<any-hit entry>` runs an any-hit of the module that takes no triangle
-    /// attributes on its report.
-    pub metal_name: &'static CStr,
     pub stage: Stage,
     /// The workgroup size; `[1, 1, 1]` for ray tracing and pixel entries.
     pub workgroup: [u32; 3],
@@ -269,19 +249,3 @@ impl core::fmt::Display for KernelMismatch {
 }
 
 impl std::error::Error for KernelMismatch {}
-
-/// Embeds a SPIR-V file as `&'static [u32]`, aligned to 4 bytes.
-#[macro_export]
-macro_rules! aligned_spirv {
-    ($path:expr) => {{
-        #[repr(C, align(4))]
-        struct Aligned<B: ?Sized>(B);
-        static ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!($path));
-        // SAFETY: the bytes are 4-aligned, their length is checked to be whole words, and
-        // the crate only builds for little-endian targets, the byte order of orr's SPIR-V.
-        unsafe {
-            assert!(ALIGNED.0.len().is_multiple_of(4));
-            ::core::slice::from_raw_parts(ALIGNED.0.as_ptr().cast::<u32>(), ALIGNED.0.len() / 4)
-        }
-    }};
-}

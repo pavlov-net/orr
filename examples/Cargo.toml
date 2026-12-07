@@ -23,7 +23,7 @@ nsight-perf = ["orr/nsight-perf"]
 tracy = ["orr/tracy", "orr_cook/tracy", "dep:tracy-client"]
 
 [dependencies]
-orr.workspace = true
+orr = { workspace = true, features = ["compile-kernels"] }
 gpui = { workspace = true, optional = true }
 orr_gpui = { workspace = true, optional = true }
 orr_cook = { workspace = true, features = ["subd"] }

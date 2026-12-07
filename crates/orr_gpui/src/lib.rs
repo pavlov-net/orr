@@ -65,7 +65,7 @@ impl PageTexture {
 
 impl Painter {
     pub fn new(device: &Device) -> Result<Self, Error> {
-        let stage = |entry| ShaderStage::new(&painter::MODULE, entry, SpecData::default());
+        let stage = |entry| ShaderStage::new(device, &painter::MODULE, entry, SpecData::default());
         let pipeline = device.create_vertex_pipeline(
             &VertexPipelineDesc {
                 topology: PrimitiveTopology::TriangleStrip,

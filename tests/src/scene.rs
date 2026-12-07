@@ -67,7 +67,7 @@ impl Drop for Workers {
 
 /// The compute pipeline of `module`'s `entry`.
 pub fn pipeline(module: &'static ShaderModule, entry: &str) -> ComputePipeline {
-    let stage = ShaderStage::new(module, entry, SpecData::default()).unwrap();
+    let stage = ShaderStage::new(device(), module, entry, SpecData::default()).unwrap();
     device()
         .create_compute_pipeline(&stage, module.name)
         .unwrap()

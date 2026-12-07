@@ -372,6 +372,7 @@ pub(super) fn select(
     instance: &lye::Instance,
     physical: vk::PhysicalDevice,
     desc: &DeviceDesc<'_>,
+    kernels: orr_shaders::Variant,
 ) -> Result<Selection, String> {
     let skip = desc.skip_extensions;
     let surface = desc.queues.present;
@@ -690,23 +691,8 @@ pub(super) fn select(
     opt.device_address_commands &= q.address_commands.device_address_commands != 0;
     // Micromap builds take their addresses through device address commands.
     opt.omm &= q.omm.micromap != 0 && opt.device_address_commands;
-    if cfg!(orr_omm) && !opt.omm {
-        let (why, fix) = if capture {
-            (
-                "capture sessions leave micromaps off",
-                "ORR_SHADER_CAPTURE=1 or ORR_SHADER_OMM=0",
-            )
-        } else {
-            (
-                "no VK_KHR_opacity_micromap with micromap, or no VK_KHR_device_address_commands",
-                "ORR_SHADER_OMM=0",
-            )
-        };
-        return Err(format!(
-            "micromap support ({why}), and the shaders were built with micromaps (ORR_SHADER_OMM, on by default); rebuild with {fix}"
-        ));
-    }
-    opt.omm &= cfg!(orr_omm);
+    // Code without micromaps tests alpha in the candidate loop and reads none.
+    opt.omm &= kernels.micromaps;
     opt.indirect_copy &= q.indirect_copy.indirect_memory_copy != 0
         && q.indirect_copy.indirect_memory_to_image_copy != 0;
     opt.unified_image_layouts &= q.unified.unified_image_layouts != 0;

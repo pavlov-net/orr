@@ -107,7 +107,7 @@ pub(crate) fn run(options: &Options) -> Capture {
         .create_texture(&depth_desc, placed(depth_offset), "depth")
         .unwrap();
 
-    let stage = |e| ShaderStage::new(&basics::MODULE, e, SpecData::default()).unwrap();
+    let stage = |e| ShaderStage::new(d, &basics::MODULE, e, SpecData::default()).unwrap();
     let paint_pipeline = d
         .create_compute_pipeline(&stage("paint_main"), "paint")
         .unwrap();

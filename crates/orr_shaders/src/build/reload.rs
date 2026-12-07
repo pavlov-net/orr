@@ -1,4 +1,6 @@
-//! Hot reload: recompiles watched modules from source when their inputs change.
+//! Hot reload: compiles watched modules again from source when their inputs change, or when a
+//! path their compiles asked about resolves to another file, as a program compiles a module the
+//! store lacks, into the kernel store.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -7,22 +9,44 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use std::{fs, ptr};
 
-use super::compile::{self, Manifest, Settings, Unit};
-use super::link::LinkModule;
-use super::slang::{GlobalSession, Library};
-use super::{Error, toolchain};
-use crate::ShaderModule;
+use super::code;
+use super::compile::{self, Manifest};
+use super::roots::{Mounts, Target};
+use crate::{Code, KernelError, ShaderModule, Variant};
 
-/// Watches the inputs of compiled-in modules and recompiles a module when one of them
-/// changes, with the options its build manifest records. Owns no thread: [`scan`] compiles
-/// on the calling thread.
+/// Watches the inputs of modules and compiles a module's code of one variant again when one of
+/// them changes. Owns no thread: [`scan`] compiles on the calling thread.
 ///
 /// [`scan`]: Self::scan
-#[derive(Default)]
 pub struct Watcher {
-    manifests: HashMap<&'static str, Arc<Manifest>>,
+    variant: Variant,
     modules: Vec<Watched>,
-    lib: Option<Arc<Library>>,
+    lookups: Vec<Lookups>,
+}
+
+/// What the paths the compiles of one build's own or linked modules asked about resolve to.
+/// Their sessions are shared, so a module's compile can ask about paths only another module's
+/// reads: a change recompiles every module of the build.
+struct Lookups {
+    manifest: &'static str,
+    linked: bool,
+    mounts: Arc<Mounts>,
+    resolved: HashMap<(Target, String), Option<PathBuf>>,
+}
+
+impl Lookups {
+    /// Resolves every path again. Whether one resolves to another file than it did.
+    fn changed(&mut self) -> bool {
+        let mut changed = false;
+        for ((target, path), real) in &mut self.resolved {
+            let now = self.mounts.real_path(path, *target);
+            if now != *real {
+                *real = now;
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 struct Watched {
@@ -30,29 +54,26 @@ struct Watched {
     manifest: Arc<Manifest>,
     /// The module's entry in `manifest.modules`.
     index: usize,
+    /// Its build's [`Lookups`] in the watcher's.
+    lookups: usize,
     inputs: Vec<PathBuf>,
     /// The write time of each input when it was last compiled or first watched.
     stamps: Vec<Option<SystemTime>>,
-    /// The hash of the SPIR-V the module's pipelines run.
-    hash: u64,
+    /// The code the module's pipelines run until a reload replaces it.
+    built: &'static Code,
+    /// The code of the last reload.
+    reloaded: Option<Arc<Code>>,
 }
 
 /// One recompiled module.
 pub enum Reload {
-    /// New SPIR-V for `module`, whose entry points and interface are unchanged. Its debug
-    /// info is embedded. With the Metal libraries built from it, as
-    /// [`ShaderModule::metallib`], [`ShaderModule::metallib_fragment`] and
-    /// [`ShaderModule::metallib_stages`], when the module's build made them; empty otherwise.
+    /// New code for `module`, whose entry points and interface are unchanged.
     Module {
         module: &'static ShaderModule,
-        spirv: Arc<[u32]>,
-        metallib: Arc<[u8]>,
-        metallib_fragment: Arc<[u8]>,
-        metallib_stages: Arc<[u8]>,
-        hash: u64,
+        code: Arc<Code>,
     },
     /// The module failed to compile, with Slang's file and line, or its entry points or
-    /// interface changed, which needs a rebuild. Its pipelines keep the old SPIR-V.
+    /// interface changed, which needs a rebuild. Its pipelines keep the old code.
     Rejected {
         module: &'static ShaderModule,
         reason: String,
@@ -70,16 +91,12 @@ impl Reload {
 impl fmt::Debug for Reload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Module {
-                module,
-                spirv,
-                hash,
-                ..
-            } => write!(
+            Self::Module { module, code } => write!(
                 f,
-                "Module({}, {} words, {hash:#018x})",
+                "Module({}, {} words, {:#018x})",
                 module.name,
-                spirv.len()
+                code.spirv.len(),
+                code.id
             ),
             Self::Rejected { module, reason } => write!(f, "Rejected({}: {reason})", module.name),
         }
@@ -87,265 +104,124 @@ impl fmt::Debug for Reload {
 }
 
 impl Watcher {
-    pub fn new() -> Self {
-        Self::default()
+    /// A watcher that compiles `variant`, the one the watched modules' pipelines run.
+    pub fn new(variant: Variant) -> Self {
+        Self {
+            variant,
+            modules: Vec::new(),
+            lookups: Vec::new(),
+        }
     }
 
-    /// Watches every input of `module` as its build manifest lists them. Idempotent.
-    pub fn watch(&mut self, module: &'static ShaderModule) -> Result<(), Error> {
+    /// Watches every input of `module` as its build manifest lists them, from its code of the
+    /// watcher's variant, which this compiles if no kernel store has it. Idempotent.
+    pub fn watch(&mut self, module: &'static ShaderModule) -> Result<(), KernelError> {
         if self.modules.iter().any(|w| ptr::eq(w.module, module)) {
             return Ok(());
         }
-        let manifest = match self.manifests.get(module.manifest) {
-            Some(m) => Arc::clone(m),
+        let (manifest, index) = Manifest::of(module, self.variant)?;
+        let built = module.code(self.variant)?;
+        let entry = &manifest.modules[index];
+        let lookups = match self
+            .lookups
+            .iter()
+            .position(|l| l.manifest == module.manifest && l.linked == entry.linked)
+        {
+            Some(at) => at,
             None => {
-                let m = Arc::new(read_manifest(Path::new(module.manifest))?);
-                self.manifests.insert(module.manifest, Arc::clone(&m));
-                m
+                let resolved = compile::build_resolutions(module.manifest.as_ref(), entry.linked)
+                    .map_err(|e| KernelError::Io {
+                    path: module.manifest.into(),
+                    message: e.to_string(),
+                })?;
+                self.lookups.push(Lookups {
+                    manifest: module.manifest,
+                    linked: entry.linked,
+                    mounts: Arc::clone(&manifest.recipe(entry).mounts),
+                    resolved: resolved
+                        .into_iter()
+                        .map(|(target, path, real)| ((target, path), real))
+                        .collect(),
+                });
+                self.lookups.len() - 1
             }
         };
-        let index = find(&manifest, module).ok_or_else(|| Error::Manifest {
-            path: module.manifest.into(),
-            message: format!("lists no module {}", module.name),
-        })?;
-        let inputs = manifest.modules[index].inputs.clone();
+        let inputs = entry.inputs.clone();
         self.modules.push(Watched {
             module,
             stamps: inputs.iter().map(|p| stamp(p)).collect(),
             inputs,
             manifest,
             index,
-            hash: module.hash,
+            lookups,
+            built,
+            reloaded: None,
         });
         Ok(())
     }
 
-    /// Blocking. Reads the write time of every watched input, recompiles the modules whose
-    /// inputs changed and returns one result per module that compiled to new SPIR-V or
-    /// was rejected. Runs as a loading job, never on the render thread.
+    /// Blocking. Reads the write time of every watched input and resolves every path the
+    /// compiles asked about, compiles the modules whose inputs changed or whose paths resolve
+    /// to other files and returns one result per module that compiled to new code or was
+    /// rejected. Runs as a loading job, never on the render thread.
     pub fn scan(&mut self) -> Vec<Reload> {
+        let moved: Vec<bool> = self.lookups.iter_mut().map(Lookups::changed).collect();
         let mut seen: HashMap<PathBuf, Option<SystemTime>> = HashMap::new();
         let mut now = |p: &Path| *seen.entry(p.to_path_buf()).or_insert_with(|| stamp(p));
-        let mut changed = Vec::new();
-        for (i, w) in self.modules.iter_mut().enumerate() {
-            let stamps: Vec<_> = w.inputs.iter().map(|p| now(p)).collect();
-            if stamps != w.stamps {
-                w.stamps = stamps;
-                changed.push(i);
-            }
-        }
-        if changed.is_empty() {
-            return Vec::new();
-        }
-        let library = self.modules[changed[0]].manifest.library.clone();
-        let global = self.session(&library);
         let mut out = Vec::new();
-        for i in changed {
+        for i in 0..self.modules.len() {
             let w = &mut self.modules[i];
-            let result = match &global {
-                Ok(global) => recompile(global, w, &mut now),
-                Err(reason) => Err(reason.clone()),
-            };
-            match result {
-                Ok(Some(reload)) => out.push(reload),
+            let stamps: Vec<_> = w.inputs.iter().map(|p| now(p)).collect();
+            if stamps == w.stamps && !moved[w.lookups] {
+                continue;
+            }
+            w.stamps = stamps;
+            let module = w.module;
+            match self.recompile(i, &mut now) {
+                Ok(Some(code)) => out.push(Reload::Module { module, code }),
                 Ok(None) => {}
-                Err(reason) => out.push(Reload::Rejected {
-                    module: w.module,
-                    reason,
-                }),
+                Err(reason) => out.push(Reload::Rejected { module, reason }),
             }
         }
         out
     }
 
-    /// A global session over the Slang library at `path`, loaded once.
-    fn session(&mut self, path: &Path) -> Result<GlobalSession, String> {
-        let lib = match &self.lib {
-            Some(lib) => Arc::clone(lib),
-            None => {
-                let lib = toolchain::load_library(path).map_err(|e| e.to_string())?;
-                self.lib = Some(Arc::clone(&lib));
-                lib
-            }
-        };
-        GlobalSession::new(lib)
-    }
-}
-
-/// Compiles `w` again from source. `None` when the SPIR-V is what its pipelines run.
-fn recompile(
-    global: &GlobalSession,
-    w: &mut Watched,
-    now: &mut impl FnMut(&Path) -> Option<SystemTime>,
-) -> Result<Option<Reload>, String> {
-    let manifest = &*w.manifest;
-    let entry = &manifest.modules[w.index];
-    let (mut options, roots, metal_options) = if entry.linked {
-        (
-            manifest.linked_options.clone(),
-            &manifest.linked_roots,
-            &manifest.linked_metal_options,
-        )
-    } else {
-        (
-            manifest.options.clone(),
-            &manifest.roots,
-            &manifest.metal_options,
-        )
-    };
-    options.retain(|o| o != "-separate-debug-info");
-    let session = global.session(&options)?;
-    let read = |path: &Path| compile::read(path).map_err(|e| e.to_string());
-    let source = read(&entry.kernel)?;
-    let links = entry
-        .links
-        .iter()
-        .map(|l| {
-            Ok(LinkModule {
-                module: l.module.clone(),
-                path: l.path.clone(),
-                source: read(&l.path)?,
-                point: l.point,
-                types: l.types.clone(),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let settings = Settings {
-        tool: "",
-        options: &options,
-        metal: metal_options.as_deref(),
-        metal_sdk: manifest.metal_sdk.as_deref(),
-        asserts: manifest.asserts,
-        debug: manifest.debug,
-        separate_debug: false,
-        fp_precise: options
-            .windows(2)
-            .any(|w| w[0] == "-fp-mode" && w[1] == "precise"),
-        roots,
-    };
-    let unit = Unit {
-        name: &entry.name,
-        module: &entry.module,
-        path: &entry.kernel,
-        source: &source,
-        links: &links,
-    };
-    let compiled =
-        compile::compile_kernel(&session, &settings, &unit).map_err(|e| e.to_string())?;
-    w.stamps = compiled.inputs.iter().map(|p| now(p)).collect();
-    w.inputs = compiled.inputs;
-
-    let module = w.module;
-    let entries = &compiled.model.entries;
-    let same_entries = entries.len() == module.entry_points.len()
-        && module.entry_points.iter().all(|e| {
-            entries.iter().any(|n| {
-                n.name.as_bytes() == e.name.to_bytes()
-                    && n.stage == e.stage
-                    && n.workgroup == e.workgroup
-            })
-        });
-    if !same_entries {
-        return Err(format!(
-            "{}: rebuild required: its entry points, stages or workgroup sizes changed",
-            module.name
-        ));
-    }
-    let interface = compile::interface_hash(&compiled.model);
-    if let Some(e) = module
-        .entry_points
-        .iter()
-        .find(|e| e.interface != interface)
-    {
-        return Err(format!(
-            "{}: rebuild required: the root layout or specialization constants of {:?} changed",
-            module.name, e.name
-        ));
-    }
-    if manifest.omm
-        && let Some(entry) = compiled.model.no_omm_mode.first()
-    {
-        return Err(format!("{}: {}", module.name, compile::no_omm_mode(entry)));
-    }
-    if compiled.model.omm != module.omm {
-        return Err(format!(
-            "{}: rebuild required: the opacity-micromap mode of its entry points changed",
-            module.name
-        ));
-    }
-    let hash = compile::hash64(bytemuck::cast_slice(&compiled.words));
-    if hash == w.hash {
-        return Ok(None);
-    }
-    let (metallib, metallib_fragment, metallib_stages) = match settings.metal {
-        Some(metal_options) => {
-            let session = global.session(metal_options)?;
-            // Beside the build's own MSL and libraries, which the binary embeds.
-            let spv = entry.spv.with_extension("reload.spv");
-            let (issues, libs) =
-                compile::metal_issues(&session, &settings, &compiled.model, &unit, &spv)
-                    .map_err(|e| e.to_string())?;
-            if !issues.is_empty() {
-                return Err(format!("{}: {}", module.name, issues.join("\n")));
-            }
-            let renamed = module.entry_points.iter().find(|e| {
-                let name = e.name.to_str().unwrap_or("");
-                libs.names
-                    .get(name)
-                    .map_or_default(String::as_str)
-                    .as_bytes()
-                    != e.metal_name.to_bytes()
-            });
-            if let Some(e) = renamed {
-                return Err(format!(
-                    "{}: rebuild required: the Metal function of {:?} changed",
-                    module.name, e.name
-                ));
-            }
-            let lib = |path: &Option<PathBuf>| match path {
-                Some(p) => fs::read(p)
-                    .map(Arc::from)
-                    .map_err(|e| format!("{}: {e}", p.display())),
-                None => Ok(Arc::from([])),
-            };
-            (lib(&libs.lib)?, lib(&libs.fragment)?, lib(&libs.stages)?)
+    /// Compiles the `i`th module again from source into the kernel store. `None` when the code
+    /// is what its pipelines run.
+    fn recompile(
+        &mut self,
+        i: usize,
+        now: &mut impl FnMut(&Path) -> Option<SystemTime>,
+    ) -> Result<Option<Arc<Code>>, String> {
+        let variant = self.variant;
+        let w = &mut self.modules[i];
+        let manifest = Arc::clone(&w.manifest);
+        let fresh = code::compile_code(&manifest, &manifest.modules[w.index], variant)?;
+        self.lookups[w.lookups].resolved.extend(
+            fresh
+                .resolved
+                .into_iter()
+                .map(|(target, path, real)| ((target, path), real)),
+        );
+        w.stamps = fresh.inputs.iter().map(|p| now(p)).collect();
+        w.inputs = fresh.inputs;
+        if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {
+            return Ok(None);
         }
-        None => (Arc::from([]), Arc::from([]), Arc::from([])),
-    };
-    w.hash = hash;
-    Ok(Some(Reload::Module {
-        module,
-        spirv: compiled.words.into(),
-        metallib,
-        metallib_fragment,
-        metallib_stages,
-        hash,
-    }))
-}
-
-fn read_manifest(path: &Path) -> Result<Manifest, Error> {
-    let bytes = fs::read(path).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    serde_json::from_slice(&bytes).map_err(|e| Error::Manifest {
-        path: path.to_path_buf(),
-        message: e.to_string(),
-    })
-}
-
-/// The manifest entry of `module`: by name, and by hash where a build lists a kernel
-/// both as its own and linked.
-fn find(manifest: &Manifest, module: &ShaderModule) -> Option<usize> {
-    let named: Vec<usize> = (0..manifest.modules.len())
-        .filter(|&i| manifest.modules[i].name == module.name)
-        .collect();
-    match named[..] {
-        [i] => Some(i),
-        _ => named
-            .into_iter()
-            .find(|&i| manifest.modules[i].hash == module.hash),
+        let store = crate::kernel_store().map_err(|e| e.to_string())?;
+        crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
+        let code = Arc::new(fresh.code);
+        w.reloaded = Some(Arc::clone(&code));
+        Ok(Some(code))
     }
+}
+
+/// Whether pipelines from `a` and `b` run the same: their SPIR-V and Metal libraries match.
+fn runs_alike(a: &Code, b: &Code) -> bool {
+    a.spirv == b.spirv
+        && a.metallib == b.metallib
+        && a.metallib_fragment == b.metallib_fragment
+        && a.metallib_stages == b.metallib_stages
 }
 
 fn stamp(path: &Path) -> Option<SystemTime> {

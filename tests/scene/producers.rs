@@ -700,7 +700,7 @@ fn a_drawn_entry_shows_its_hook_s_blades_among_stored_ones_with_their_words_dept
         },
     );
     let stage =
-        |entry| ShaderStage::new(&drawn_blades::MODULE, entry, SpecData::default()).unwrap();
+        |entry| ShaderStage::new(d, &drawn_blades::MODULE, entry, SpecData::default()).unwrap();
     let draw = d
         .create_mesh_pipeline(
             &MeshPipelineDesc {
@@ -998,10 +998,11 @@ fn particles_are_drawn_only_at_the_transparency_point_and_traced_only_under_thei
         .create_mesh_pipeline(
             &MeshPipelineDesc {
                 task: None,
-                mesh: ShaderStage::new(&particle_draw::MODULE, "mesh", SpecData::default())
+                mesh: ShaderStage::new(d, &particle_draw::MODULE, "mesh", SpecData::default())
                     .unwrap(),
                 pixel: Some(
-                    ShaderStage::new(&particle_draw::MODULE, "pixel", SpecData::default()).unwrap(),
+                    ShaderStage::new(d, &particle_draw::MODULE, "pixel", SpecData::default())
+                        .unwrap(),
                 ),
                 colors: &[ColorTarget {
                     format: Format::Rgba16Float,
@@ -3872,7 +3873,7 @@ impl<'d> Strands<'d> {
         drop(w);
         finish(d, f);
         let pipeline = |module, name| {
-            let stage = ShaderStage::new(module, "main", SpecData::default()).unwrap();
+            let stage = ShaderStage::new(d, module, "main", SpecData::default()).unwrap();
             d.create_compute_pipeline(&stage, name).unwrap()
         };
         Self {

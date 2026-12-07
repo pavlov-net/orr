@@ -57,6 +57,20 @@ pub struct DeviceDesc<'a> {
     /// the device does whenever Metal's capture layer is loaded, which can't link binary
     /// functions. Tests set it to run that path without a capture. Metal only.
     pub static_ray_linking: bool,
+    /// The kernel code to ask for ([`ShaderModule::code`](crate::ShaderModule::code)); the
+    /// device leaves out what it lacks ([`Caps::kernels`](crate::Caps::kernels)). `None`: what
+    /// the environment asks for ([`Variant::requested`](orr_shaders::Variant::requested)).
+    pub kernels: Option<orr_shaders::Variant>,
+}
+
+impl DeviceDesc<'_> {
+    /// The kernel code to ask for: [`Self::kernels`], else what the environment asks for.
+    pub(crate) fn requested_kernels(
+        &self,
+    ) -> Result<orr_shaders::Variant, orr_shaders::KernelError> {
+        self.kernels
+            .map_or_else(orr_shaders::Variant::requested, Ok)
+    }
 }
 
 impl Default for DeviceDesc<'_> {
@@ -78,6 +92,7 @@ impl Default for DeviceDesc<'_> {
             sampler_heap_slots: 1024,
             max_partitions: None,
             static_ray_linking: false,
+            kernels: None,
         }
     }
 }

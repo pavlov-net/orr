@@ -89,7 +89,6 @@ uint bin_of(float3 dir)
 [numthreads(64, 1, 1)]
 void candidates(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(candidates);
     LightSetGpu* set = root.set;
     NeeVertex v = nee_vertex(set, root.receiver.xyz, root.axis.xyz, uint2(id.x % 1024, id.x / 1024), root.local);
     Sampler rng = Sampler(v.pixel, root.frame);
@@ -110,7 +109,6 @@ void candidates(uint3 id: SV_DispatchThreadID)
 [numthreads(LOCAL_SAMPLES, 1, 1)]
 void draw(uint lane: SV_GroupIndex)
 {
-    ORR_OMM(draw);
     Sampler rng = Sampler(uint2(0, lane), root.frame, 0x6c6f6361u);
     uint pick = rng.next_bits();
     uint2 bits = uint2(rng.next_bits(), rng.next_bits());
@@ -124,7 +122,6 @@ void draw(uint lane: SV_GroupIndex)
 [numthreads(64, 1, 1)]
 void drawn_candidates(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(drawn_candidates);
     LightSetGpu* set = root.set;
     NeeVertex v = nee_vertex(set, root.receiver.xyz, root.axis.xyz, uint2(id.x % 1024, id.x / 1024), root.local);
     Sampler rng = Sampler(v.pixel, root.frame);
@@ -145,7 +142,6 @@ void drawn_candidates(uint3 id: SV_DispatchThreadID)
 [numthreads(64, 1, 1)]
 void integrate(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    ORR_OMM(integrate);
     uint bin = group.x;
     uint ring = bin / root.sectors;
     uint sector = bin % root.sectors;

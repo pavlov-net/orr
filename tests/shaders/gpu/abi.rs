@@ -347,7 +347,7 @@ fn alpha_test_on_classic_tlas() {
     instances.push(cl::instance([0.0; 3], 6, 1));
     let tlas = b.build_tlas(table, &instances);
 
-    let stage = ShaderStage::new(&alpha::MODULE, "main", SpecData::default()).unwrap();
+    let stage = ShaderStage::new(device(), &alpha::MODULE, "main", SpecData::default()).unwrap();
     let pipeline = device().create_compute_pipeline(&stage, "alpha").unwrap();
     let (out, root) = alpha_root(&mut b, tlas, SIZE, 0);
     traced(&mut b, &pipeline, root, SIZE);
@@ -678,7 +678,7 @@ fn task_mesh_pixel_two_targets() {
         )
         .unwrap()
     });
-    let stage = |e| ShaderStage::new(&mesh::MODULE, e, SpecData::default()).unwrap();
+    let stage = |e| ShaderStage::new(d, &mesh::MODULE, e, SpecData::default()).unwrap();
     let colors = [ColorTarget::new(Format::Rgba32Float); 2];
     let p = d
         .create_mesh_pipeline(

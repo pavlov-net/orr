@@ -1,9 +1,12 @@
-//! What the build knows about one compiled module: entry points, specialization constants
-//! and every type reachable from the root, with offsets and strides read from the SPIR-V.
+//! What the build knows about one module: entry points, specialization constants and every type
+//! reachable from the root, with offsets and strides.
 //!
-//! Reflection supplies source-level types (struct names, generic arguments, `bool`, matrix
-//! shapes, array lengths). It does not describe a pointer's pointee, but a pointer type's
-//! full name spells it (`Ptr<View, ...>`), and `FindTypeByName` resolves that name.
+//! [`interface`] reads it from reflection alone, before any code is generated, and lays the
+//! types out by the C layout rules kernels build with (`-fvk-use-c-layout`): Slang's reflected
+//! offsets leave out the tail padding of a struct reached through a pointer. [`check`] reads it
+//! again from the SPIR-V, with reflection supplying source-level types (struct names, generic
+//! arguments, `bool`, matrix shapes, array lengths), and fails when the two disagree; it also
+//! gives the facts only the code has ([`Emitted`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_char};
@@ -247,16 +250,19 @@ pub(super) struct Model {
     /// The `[Host]` constants of every module the program loads.
     pub(crate) consts: Vec<HostConst>,
     pub(crate) stray_params: Vec<StrayParam>,
+    /// The root is held in the push data (`ORR_ROOT_INLINE`).
+    pub(super) inline_root: bool,
+}
+
+/// What only a module's generated code says.
+#[derive(Clone, Debug)]
+pub(crate) struct Emitted {
     /// 64-bit atomics other than a max whose result is unused, by opcode.
     pub(super) bad_atomics: Vec<u16>,
     /// Pointers stepped by a negative constant.
     pub(super) negative_steps: u32,
-    /// An entry point declares the opacity-micromap execution mode.
+    /// The module declares a micromap capability.
     pub(super) omm: bool,
-    /// The root is held in the push data (`ORR_ROOT_INLINE`).
-    pub(super) inline_root: bool,
-    /// In a module that traces rays, the entry points without the opacity-micromap mode.
-    pub(super) no_omm_mode: Vec<String>,
 }
 
 /// # Safety
@@ -273,7 +279,8 @@ pub(crate) unsafe fn text(p: *const c_char) -> String {
 struct Extract<'a> {
     api: &'a sys::SlangLib,
     layout: *mut sys::SlangReflection,
-    spv: &'a spirv::Module,
+    /// The code to lay types out by; none for the interface, which C layout lays out.
+    spv: Option<&'a spirv::Module>,
     decls: &'a Decls,
     structs: BTreeMap<String, StructDef>,
 }
@@ -289,24 +296,99 @@ struct Decls {
     errors: Vec<String>,
 }
 
-/// Reads the model of a linked program. `layout` must stay alive for the call.
-pub(super) fn extract(
+/// Reads the interface of a linked program from reflection. `layout` must stay alive for the
+/// call.
+pub(super) fn interface(
     session: &Session,
     layout: *mut sys::SlangReflection,
-    words: &[u32],
 ) -> Result<Model, String> {
-    let spv = spirv::Module::parse(words)?;
     let decls = declarations(session);
-    let api = &session.lib.api;
     let mut x = Extract {
-        api,
+        api: &session.lib.api,
         layout,
-        spv: &spv,
+        spv: None,
         decls: &decls,
         structs: BTreeMap::new(),
     };
     // SAFETY: `layout` is the live program layout of the session's linked program.
     unsafe { x.run() }
+}
+
+/// Reads the model of a linked program from its SPIR-V `words`, fails when it differs from
+/// `interface`, and returns what only the code says. `layout` must stay alive for the call.
+pub(super) fn check(
+    session: &Session,
+    layout: *mut sys::SlangReflection,
+    words: &[u32],
+    interface: &Model,
+) -> Result<Emitted, String> {
+    let spv = spirv::Module::parse(words)?;
+    let decls = declarations(session);
+    let mut x = Extract {
+        api: &session.lib.api,
+        layout,
+        spv: Some(&spv),
+        decls: &decls,
+        structs: BTreeMap::new(),
+    };
+    // SAFETY: `layout` is the live program layout of the session's linked program.
+    let code = unsafe { x.run() }?;
+    let mismatch = |what: String| {
+        Err(format!(
+            "the code and the interface the build generated Rust from disagree: {what}"
+        ))
+    };
+    if code.entries != interface.entries
+        || code.root != interface.root
+        || code.inline_root != interface.inline_root
+    {
+        return mismatch("entry points or root".to_owned());
+    }
+    for (name, def) in &code.structs {
+        let Some(own) = interface.structs.get(name) else {
+            return mismatch(format!("struct {name} is not in the interface"));
+        };
+        if def.fields != own.fields {
+            return mismatch(format!(
+                "struct {name}: fields {:?} in the code, {:?} in the interface",
+                def.fields, own.fields
+            ));
+        }
+        if def.size.is_some_and(|size| Some(size) != own.size) {
+            return mismatch(format!(
+                "struct {name} is {:?} bytes in the code, {:?} in the interface",
+                def.size, own.size
+            ));
+        }
+    }
+    let defaults = spv.spec_defaults();
+    if code.spec.len() != interface.spec.len() {
+        return mismatch("specialization constants".to_owned());
+    }
+    for (c, i) in code.spec.iter().zip(&interface.spec) {
+        // The code keeps a default only for a constant it reads.
+        let read = defaults.contains_key(&c.id);
+        if (c.name.as_str(), c.id, c.scalar) != (i.name.as_str(), i.id, i.scalar)
+            || read && c.default != i.default
+        {
+            return mismatch(format!(
+                "specialization constant {}: {c:?} in the code, {i:?} in the interface",
+                c.name
+            ));
+        }
+    }
+    Ok(Emitted {
+        bad_atomics: spv
+            .atomics64
+            .iter()
+            .filter(|a| {
+                !matches!(a.op, spirv::op::ATOMIC_UMAX | spirv::op::ATOMIC_SMAX) || a.result_used
+            })
+            .map(|a| a.op)
+            .collect(),
+        negative_steps: spv.negative_steps,
+        omm: spv.micromaps,
+    })
 }
 
 /// Every struct and module-scope variable declared in a module loaded into the session.
@@ -408,7 +490,7 @@ impl Extract<'_> {
         unsafe {
             let api = self.api;
             let l = self.layout;
-            let spec_defaults = self.spv.spec_defaults();
+            let spec_defaults = self.spv.map(spirv::Module::spec_defaults);
             let mut root = None;
             let mut inline_root = false;
             let mut spec = Vec::new();
@@ -426,9 +508,12 @@ impl Extract<'_> {
                     let id = api.spReflectionVariableLayout_GetOffset(vl, category) as u32;
                     let scalar = Scalar::from_slang(api.spReflectionType_GetScalarType(ty))
                         .ok_or_else(|| format!("specialization constant {name} is not a scalar"))?;
-                    let default = spec_defaults.get(&id).map_or_default(|(_, w)| {
-                        u64::from(w[0]) | w.get(1).map_or_default(|&h| u64::from(h) << 32)
-                    });
+                    let default = match &spec_defaults {
+                        Some(defaults) => defaults.get(&id).map_or_default(|(_, w)| {
+                            u64::from(w[0]) | w.get(1).map_or_default(|&h| u64::from(h) << 32)
+                        }),
+                        None => reflected_default(api, var, scalar, &name)?,
+                    };
                     spec.push(SpecConstant {
                         name,
                         id,
@@ -443,12 +528,19 @@ impl Extract<'_> {
                             && api.spReflectionVariableLayout_GetSpace(vl, category) == 0)
                 {
                     inline_root = category == C::SLANG_PARAMETER_CATEGORY_PUSH_CONSTANT_BUFFER;
-                    let element = api.spReflectionType_GetElementType(ty);
-                    let block = self
-                        .spv
-                        .root_block(inline_root)
-                        .ok_or_else(|| format!("root {name} is unused by every entry point, so the SPIR-V has no layout for it"))?;
-                    match self.reflected(element, block, None, &name)? {
+                    let root_ty = match self.spv {
+                        Some(spv) => {
+                            let block = spv.root_block(inline_root).ok_or_else(|| {
+                                format!("root {name} is unused by every entry point, so the SPIR-V has no layout for it")
+                            })?;
+                            let element = api.spReflectionType_GetElementType(ty);
+                            self.reflected(element, block, None, &name)?
+                        }
+                        None => {
+                            self.c_type(api.spReflectionTypeLayout_GetElementTypeLayout(tl), &name)?
+                        }
+                    };
+                    match root_ty {
                         Ty::Struct(s) => root = Some(s),
                         _ => return Err(format!("the root {name} is not a struct")),
                     }
@@ -554,27 +646,6 @@ impl Extract<'_> {
                 });
             }
 
-            let bad_atomics = self
-                .spv
-                .atomics64
-                .iter()
-                .filter(|a| {
-                    !matches!(a.op, spirv::op::ATOMIC_UMAX | spirv::op::ATOMIC_SMAX)
-                        || a.result_used
-                })
-                .map(|a| a.op)
-                .collect();
-
-            let spv = &self.spv;
-            let no_omm_mode: Vec<String> = if spv.ray_query {
-                spv.entries
-                    .iter()
-                    .filter(|(id, _)| !spv.omm_entries.contains(id))
-                    .map(|(_, name)| name.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
             if !self.decls.errors.is_empty() {
                 return Err(self.decls.errors.join("\n"));
             }
@@ -585,17 +656,18 @@ impl Extract<'_> {
                 spec,
                 consts: self.decls.consts.clone(),
                 stray_params,
-                bad_atomics,
-                negative_steps: self.spv.negative_steps,
-                omm: !self.spv.omm_entries.is_empty(),
                 inline_root,
-                no_omm_mode,
             })
         }
     }
 
+    /// The code the SPIR-V walk reads; only [`check`] walks it.
+    fn code(&self) -> &spirv::Module {
+        self.spv.expect("only the SPIR-V walk reads the code")
+    }
+
     fn spirv(&self, id: u32) -> Result<&Type, String> {
-        self.spv
+        self.code()
             .types
             .get(&id)
             .ok_or_else(|| format!("SPIR-V type %{id} is not declared"))
@@ -603,10 +675,10 @@ impl Extract<'_> {
 
     /// The SPIR-V struct behind `id`: itself, or the `data` member of a layout wrapper.
     fn unwrap_storage(&self, id: u32) -> u32 {
-        match self.spv.types.get(&id) {
+        match self.code().types.get(&id) {
             Some(Type::Struct { members }) if members.len() == 1 => {
                 let wrapper =
-                    self.spv.names.get(&id).is_some_and(|n| {
+                    self.code().names.get(&id).is_some_and(|n| {
                         n.starts_with("_MatrixStorage_") || n.starts_with("_Array_")
                     });
                 if wrapper { members[0] } else { id }
@@ -616,10 +688,197 @@ impl Extract<'_> {
     }
 
     fn is_column_major_storage(&self, id: u32) -> bool {
-        self.spv
+        self.code()
             .names
             .get(&id)
             .is_some_and(|n| n.starts_with("_MatrixStorage_") && n.contains("ColMajor"))
+    }
+
+    /// A type of the interface, from its reflected layout `tl`, with every struct it reaches
+    /// laid out by C rules.
+    unsafe fn c_type(
+        &mut self,
+        tl: *mut sys::SlangReflectionTypeLayout,
+        context: &str,
+    ) -> Result<Ty, String> {
+        // SAFETY: `tl` comes from the live program layout.
+        unsafe {
+            let api = self.api;
+            use sys::SlangTypeKind as K;
+            let rt = api.spReflectionTypeLayout_GetType(tl);
+            let scalar_of = |rt| {
+                Scalar::from_slang(api.spReflectionType_GetScalarType(rt))
+                    .ok_or_else(|| format!("{context}: unsupported scalar type"))
+            };
+            Ok(match api.spReflectionType_GetKind(rt) {
+                K::SLANG_TYPE_KIND_SCALAR | K::SLANG_TYPE_KIND_ENUM => Ty::Scalar(scalar_of(rt)?),
+                K::SLANG_TYPE_KIND_VECTOR => Ty::Vector(
+                    scalar_of(api.spReflectionType_GetElementType(rt))?,
+                    api.spReflectionType_GetElementCount(rt) as u32,
+                ),
+                K::SLANG_TYPE_KIND_MATRIX => {
+                    let scalar = scalar_of(api.spReflectionType_GetElementType(rt))?;
+                    let (rows, cols) = (
+                        api.spReflectionType_GetRowCount(rt),
+                        api.spReflectionType_GetColumnCount(rt),
+                    );
+                    // Slang's row-major is the source's: rows are the vectors in memory.
+                    let column_major = api.spReflectionTypeLayout_GetMatrixLayoutMode(tl)
+                        == sys::SlangMatrixLayoutMode::SLANG_MATRIX_LAYOUT_COLUMN_MAJOR;
+                    Ty::Matrix {
+                        scalar,
+                        rows,
+                        cols,
+                        stride: scalar.size() * if column_major { rows } else { cols },
+                        column_major,
+                    }
+                }
+                K::SLANG_TYPE_KIND_ARRAY => {
+                    let len = api.spReflectionType_GetElementCount(rt) as u32;
+                    if len == 0 {
+                        return Err(format!("{context}: an array without a length"));
+                    }
+                    let element =
+                        self.c_type(api.spReflectionTypeLayout_GetElementTypeLayout(tl), context)?;
+                    let (size, align) = self.c_layout(&element);
+                    Ty::Array {
+                        element: Box::new(element),
+                        len,
+                        stride: size.next_multiple_of(align),
+                    }
+                }
+                K::SLANG_TYPE_KIND_STRUCT => self.c_struct(tl, context)?,
+                K::SLANG_TYPE_KIND_POINTER => {
+                    let mut pointee = api.spReflectionTypeLayout_GetElementTypeLayout(tl);
+                    if pointee.is_null() {
+                        return Err(format!("{context}: reflection has no pointee layout"));
+                    }
+                    // A pointer to `T[]` points at a `T`.
+                    let pointee_type = api.spReflectionTypeLayout_GetType(pointee);
+                    if api.spReflectionType_GetKind(pointee_type) == K::SLANG_TYPE_KIND_ARRAY
+                        && api.spReflectionType_GetElementCount(pointee_type) == 0
+                    {
+                        pointee = api.spReflectionTypeLayout_GetElementTypeLayout(pointee);
+                    }
+                    Ty::Pointer(Box::new(self.c_type(pointee, context)?))
+                }
+                other => {
+                    return Err(format!(
+                        "{context}: type kind {} is not allowed in roots or records",
+                        other.0
+                    ));
+                }
+            })
+        }
+    }
+
+    /// A struct of the interface, laid out by C rules: each field at the next multiple of its
+    /// alignment, the size a multiple of the largest.
+    unsafe fn c_struct(
+        &mut self,
+        tl: *mut sys::SlangReflectionTypeLayout,
+        context: &str,
+    ) -> Result<Ty, String> {
+        // SAFETY: `tl` comes from the live program layout.
+        unsafe {
+            let api = self.api;
+            let rt = api.spReflectionTypeLayout_GetType(tl);
+            let name = self.full_name(rt);
+            let short = text(api.spReflectionType_GetName(rt));
+            let count = api.spReflectionTypeLayout_GetFieldCount(tl);
+            if let Some(h) = Handle::from_name(&short) {
+                let one = (count == 1).then(|| {
+                    let field = api.spReflectionTypeLayout_GetFieldByIndex(tl, 0);
+                    let ty = api.spReflectionTypeLayout_GetType(
+                        api.spReflectionVariableLayout_GetTypeLayout(field),
+                    );
+                    Scalar::from_slang(api.spReflectionType_GetScalarType(ty))
+                });
+                return match one.flatten() {
+                    Some(s)
+                        if s == h.scalar() || (h.scalar() == Scalar::U32 && s == Scalar::I32) =>
+                    {
+                        Ok(Ty::Handle(h))
+                    }
+                    _ => Err(format!(
+                        "{context}: {h:?} must be a struct of one {:?}",
+                        h.scalar()
+                    )),
+                };
+            }
+            if self.structs.contains_key(&name) {
+                return Ok(Ty::Struct(name));
+            }
+            // In the map before its fields, for a field that points back at it.
+            self.structs.insert(
+                name.clone(),
+                StructDef {
+                    name: name.clone(),
+                    fields: Vec::new(),
+                    size: None,
+                    file: self.decls.structs.get(&short).cloned(),
+                },
+            );
+            let mut fields = Vec::new();
+            let (mut end, mut align) = (0u32, 1u32);
+            for i in 0..count {
+                let vl = api.spReflectionTypeLayout_GetFieldByIndex(tl, i);
+                let field =
+                    text(api.spReflectionVariable_GetName(
+                        api.spReflectionVariableLayout_GetVariable(vl),
+                    ));
+                let ty = self.c_type(
+                    api.spReflectionVariableLayout_GetTypeLayout(vl),
+                    &format!("{name}.{field}"),
+                )?;
+                let (size, field_align) = self.c_layout(&ty);
+                let offset = end.next_multiple_of(field_align);
+                end = offset + size;
+                align = align.max(field_align);
+                fields.push(Field {
+                    name: field,
+                    ty,
+                    offset,
+                });
+            }
+            let def = self.structs.get_mut(&name).expect("inserted above");
+            def.fields = fields;
+            def.size = Some(end.next_multiple_of(align));
+            Ok(Ty::Struct(name))
+        }
+    }
+
+    /// The C layout (size, alignment) of an interface type. A struct's is complete: only a
+    /// pointer reaches a struct whose fields are still being read, and a pointer's layout does
+    /// not depend on what it points at.
+    fn c_layout(&self, ty: &Ty) -> (u32, u32) {
+        match ty {
+            Ty::Scalar(s) => (s.size(), s.size()),
+            Ty::Vector(s, n) => (s.size() * n, s.size()),
+            Ty::Matrix {
+                scalar, rows, cols, ..
+            } => (scalar.size() * rows * cols, scalar.size()),
+            Ty::Array {
+                element,
+                len,
+                stride,
+            } => (stride * len, self.c_layout(element).1),
+            Ty::Struct(name) => {
+                let def = &self.structs[name];
+                let align = def
+                    .fields
+                    .iter()
+                    .map(|f| self.c_layout(&f.ty).1)
+                    .max()
+                    .unwrap_or(1);
+                (
+                    def.size.expect("a struct reached by value is complete"),
+                    align,
+                )
+            }
+            Ty::Pointer(_) => (8, 8),
+            Ty::Handle(h) => (h.scalar().size(), h.scalar().size()),
+        }
     }
 
     fn record_size(&mut self, ty: &Ty, size: Option<u32>) {
@@ -704,7 +963,7 @@ impl Extract<'_> {
                         ));
                     }
                     let stride = self
-                        .spv
+                        .code()
                         .decoration(array, decoration::ARRAY_STRIDE)
                         .and_then(|d| d.first().copied())
                         .ok_or_else(|| format!("{context}: array has no stride"))?;
@@ -743,7 +1002,7 @@ impl Extract<'_> {
         member: Option<(u32, u32)>,
         context: &str,
     ) -> Result<(u32, u32, u32, bool), String> {
-        let vector_len = |v: u32| match self.spv.types.get(&v) {
+        let vector_len = |v: u32| match self.code().types.get(&v) {
             Some(Type::Vector { count, .. }) => Ok(*count),
             other => Err(format!("{context}: matrix vector is {other:?}")),
         };
@@ -752,11 +1011,11 @@ impl Extract<'_> {
                 let (parent, index) =
                     member.ok_or_else(|| format!("{context}: matrix outside a struct"))?;
                 let stride = self
-                    .spv
+                    .code()
                     .member_decoration(parent, index, decoration::MATRIX_STRIDE)
                     .ok_or_else(|| format!("{context}: matrix has no stride"))?;
                 let len = vector_len(*column)?;
-                if self.spv.member_has(parent, index, decoration::ROW_MAJOR) {
+                if self.code().member_has(parent, index, decoration::ROW_MAJOR) {
                     // Slang's column-major matrices are SPIR-V row-major.
                     Ok((len, *count, stride, true))
                 } else {
@@ -769,7 +1028,7 @@ impl Extract<'_> {
                     return Err(format!("{context}: matrix storage without a data array"));
                 };
                 let stride = self
-                    .spv
+                    .code()
                     .decoration(data, decoration::ARRAY_STRIDE)
                     .and_then(|d| d.first().copied())
                     .ok_or_else(|| format!("{context}: matrix rows have no stride"))?;
@@ -855,7 +1114,7 @@ impl Extract<'_> {
 
     fn field(&self, id: u32, index: u32, name: String, ty: Ty) -> Result<Field, String> {
         let offset = self
-            .spv
+            .code()
             .member_decoration(id, index, decoration::OFFSET)
             .ok_or_else(|| format!("field {name} has no offset in the SPIR-V"))?;
         Ok(Field { name, ty, offset })
@@ -864,7 +1123,7 @@ impl Extract<'_> {
     fn handle(&self, h: Handle, id: u32, context: &str) -> Result<Ty, String> {
         let ok = match self.spirv(id)? {
             Type::Struct { members } if members.len() == 1 => self
-                .spv
+                .code()
                 .types
                 .get(&members[0])
                 .and_then(Scalar::from_spirv)
@@ -902,7 +1161,7 @@ impl Extract<'_> {
             ));
         }
         let size = self
-            .spv
+            .code()
             .decoration(id, decoration::ARRAY_STRIDE)
             .and_then(|d| d.first().copied());
         // SAFETY: `rt` comes from the live program layout.
@@ -928,6 +1187,52 @@ impl Extract<'_> {
         let ty = unsafe { self.reflected(prt, pointee, None, context)? };
         self.record_size(&ty, size);
         Ok(Ty::Pointer(Box::new(ty)))
+    }
+}
+
+/// The bits of a specialization constant's declared default, which reflection reads only from a
+/// literal.
+///
+/// # Safety
+/// `var` comes from a live program layout.
+unsafe fn reflected_default(
+    api: &sys::SlangLib,
+    var: *mut sys::SlangReflectionVariable,
+    scalar: Scalar,
+    name: &str,
+) -> Result<u64, String> {
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        if !api.spReflectionVariable_HasDefaultValue(var) {
+            return Ok(0);
+        }
+        let not_literal = || {
+            format!(
+                "specialization constant {name}: its default is no {scalar:?} literal, which the interface needs to read it"
+            )
+        };
+        match scalar {
+            Scalar::F32 => {
+                let mut value = 0f32;
+                if api.spReflectionVariable_GetDefaultValueFloat(var, &raw mut value) < 0 {
+                    return Err(not_literal());
+                }
+                Ok(u64::from(value.to_bits()))
+            }
+            Scalar::F16 | Scalar::F64 => Err(not_literal()),
+            _ => {
+                let mut value = 0i64;
+                if api.spReflectionVariable_GetDefaultValueInt(var, &raw mut value) < 0 {
+                    return Err(not_literal());
+                }
+                let bits = scalar.size() * 8;
+                Ok(match scalar {
+                    Scalar::Bool => u64::from(value != 0),
+                    _ if bits == 64 => value as u64,
+                    _ => value as u64 & ((1 << bits) - 1),
+                })
+            }
+        }
     }
 }
 

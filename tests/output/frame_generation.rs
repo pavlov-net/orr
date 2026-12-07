@@ -477,7 +477,7 @@ mod lens_distortion {
     impl Pan {
         fn new(gpu: &Device) -> Self {
             let stage =
-                ShaderStage::new(&blur_scene::MODULE, "frame", SpecData::default()).unwrap();
+                ShaderStage::new(gpu, &blur_scene::MODULE, "frame", SpecData::default()).unwrap();
             let mut exposure = gpu.gpu_malloc(MemoryKind::Upload, 2, "exposure").unwrap();
             exposure.as_mut_slice().unwrap().fill(ExposureState {
                 pre_exposure: 1.0,

@@ -9,7 +9,9 @@ repository.workspace = true
 links = "orr"
 
 [features]
-default = ["dlss", "metalfx"]
+default = ["compile-kernels", "dlss", "metalfx"]
+# orr_gpu's `compile-kernels`: compiles kernel code the packs and the kernel store lack.
+compile-kernels = ["orr_gpu/compile-kernels"]
 # orr_output's `dlss`: DLSS ray reconstruction and frame generation where the target has Vulkan.
 dlss = ["orr_output/dlss"]
 # orr_output's `dlss-debug-overlay`: `dlss` with the DLSS debug overlay drawn.

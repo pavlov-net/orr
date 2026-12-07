@@ -104,7 +104,8 @@ pub use memory::{
 };
 pub use orr_shaders::abi::*;
 pub use orr_shaders::{
-    DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, EntryPoint, KernelSet, ShaderModule, Stage,
+    Code, DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, DebugInfo, EntryPoint, KernelError, KernelSet,
+    ShaderModule, Stage, Variant,
 };
 pub use present::{
     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,

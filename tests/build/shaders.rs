@@ -1,7 +1,7 @@
 //! The shaders area's three kernel sets.
 //!
-//! `abi`: the kernels under `abi/kernels` without asserts and those under `abi/asserts` with
-//! asserts linked and their debug info in sidecars.
+//! `abi`: the kernels under `abi/kernels`, and those under `abi/asserts`, which the tests run
+//! with asserts linked.
 //!
 //! `corpus`: the probe corpus. It probes compiler behavior, so it uses the tokens and layouts
 //! the lints and the MSL check keep out of real kernels.
@@ -19,7 +19,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use orr_shaders::build::{Build, CpuLibrary, DebugInfo, Error, LinkPoint, Lint, Output};
+use orr_shaders::build::{Build, CpuLibrary, Error, LinkPoint, Lint, Output};
 
 pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
     abi(&dir.join("abi"), out)?;
@@ -33,14 +33,11 @@ fn abi(dir: &Path, out: &Path) -> Result<(), Error> {
         .prefix("shaders_abi")
         .out_dir(out.join("abi"))
         .fp_precise(true)
-        .asserts(false)
         .compile()?;
     Build::new()?
         .kernels(dir.join("asserts"))
         .prefix("shaders_abi")
         .out_dir(out.join("abi-asserts"))
-        .asserts(true)
-        .debug_info(DebugInfo::Separate)
         .compile()?;
     Ok(())
 }

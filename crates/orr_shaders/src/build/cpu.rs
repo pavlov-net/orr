@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::Error;
 use super::compile::{canonical, out_dir, read, write};
 use super::link::{self, Link, LinkPoint};
-use super::roots::{self, Root};
+use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library};
 
 /// Options of the C++ session; include roots follow.
@@ -117,9 +117,14 @@ impl CpuLibrary {
         import_roots.extend(roots::library()?);
         let links = link::resolve(&self.links, &import_roots)?;
         import_roots.extend(link::module_dirs(&links));
+        let crate_dir = canonical(&manifest)?;
+        let mounts = Arc::new(Mounts::new(
+            &import_roots,
+            &[("crate", &crate_dir), ("out", &out_dir)],
+        )?);
         let mut options: Vec<String> = OPTIONS.iter().map(|s| (*s).to_owned()).collect();
-        for root in import_roots.iter().filter(|r| r.prefix.is_none()) {
-            options.extend(["-I".to_owned(), root.dir.display().to_string()]);
+        for path in mounts.search_paths() {
+            options.extend(["-I".to_owned(), path]);
         }
         for define in &self.defines {
             options.extend(["-D".to_owned(), define.clone()]);
@@ -133,15 +138,15 @@ impl CpuLibrary {
             diagnostics,
         };
         let global = GlobalSession::new(Arc::clone(&self.lib)).map_err(slang_err)?;
-        let session = global.whole_program_session(&options).map_err(slang_err)?;
+        let session = global
+            .whole_program_session(&options, &mounts, Target::Cpu)
+            .map_err(slang_err)?;
         let mut modules = Vec::new();
         let mut inputs = Vec::new();
         let mut declared = Vec::new();
         for source in &self.sources {
             let path = canonical(&manifest.join(source))?;
             let text = read(&path)?;
-            roots::load_prefixed(&session, &import_roots, &[(&path, &text)])
-                .map_err(compile_err)?;
             let stem = path
                 .file_stem()
                 .map_or_default(|s| s.to_string_lossy().into_owned());
@@ -157,8 +162,6 @@ impl CpuLibrary {
             else {
                 continue;
             };
-            roots::load_prefixed(&session, &import_roots, &[(&m.path, &m.source)])
-                .map_err(compile_err)?;
             let module = session
                 .load(&m.module, &m.path, &m.source)
                 .map_err(compile_err)?;

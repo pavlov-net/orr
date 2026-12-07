@@ -34,8 +34,8 @@ pub enum Diagnostics<'a> {
     Aftermath { dump_dir: &'a Path },
     /// For Nsight Graphics captures: leaves off the optional extensions captures do not
     /// support (device address commands, KHR device fault, opacity micromaps, shader abort,
-    /// shader constant data). Needs shaders built for captures (`ORR_SHADER_CAPTURE=1`), which
-    /// leaves out asserts and micromaps.
+    /// shader constant data), so the device's kernel code has no asserts or micromaps
+    /// ([`crate::Caps::kernels`]).
     Capture,
 }
 

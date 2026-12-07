@@ -214,6 +214,7 @@ fn context() -> &'static Context {
         let tables = BsdfTables::new(&device).expect("BSDF tables");
         let bytes = Spec::default().bytes();
         let stage = ShaderStage::new(
+            &device,
             &MODULE,
             "main",
             SpecData {

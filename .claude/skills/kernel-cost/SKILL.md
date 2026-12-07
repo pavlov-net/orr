@@ -72,9 +72,9 @@ the driver sees the module; specialization constants alone leave the driver to r
 
 ## Measuring
 
-Measure what ships (release, or a dev build with `ORR_SHADER_DEBUG_INFO=off` and
-`ORR_SHADER_ASSERTS=0`), before and after, on the same machine, scene, mask and build, and
-report those with the GPU and driver beside every number.
+Measure what ships (release, or a dev build run with `ORR_SHADER_DEBUG_INFO=off` and
+`ORR_SHADER_ASSERTS=0`, which pick the kernel variant), before and after, on the same machine,
+scene, mask and build, and report those with the GPU and driver beside every number.
 
 - **Registers, spill, code size, compile time.** With `RUST_LOG=orr_gpu=debug`, orr_gpu logs
   each pipeline it creates: its name (a path stage's carries its mask), the creation time and

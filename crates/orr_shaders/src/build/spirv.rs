@@ -33,16 +33,26 @@ pub(super) mod op {
     pub(crate) const TYPE_RUNTIME_ARRAY: u16 = 29;
     pub(crate) const TYPE_STRUCT: u16 = 30;
     pub(crate) const TYPE_POINTER: u16 = 32;
+    pub(crate) const CONSTANT_TRUE: u16 = 41;
     pub(crate) const CONSTANT: u16 = 43;
     pub(crate) const SPEC_CONSTANT_TRUE: u16 = 48;
     pub(crate) const SPEC_CONSTANT_FALSE: u16 = 49;
     pub(crate) const SPEC_CONSTANT: u16 = 50;
+    pub(crate) const FUNCTION: u16 = 54;
+    pub(crate) const FUNCTION_END: u16 = 56;
+    pub(crate) const FUNCTION_CALL: u16 = 57;
     pub(crate) const VARIABLE: u16 = 59;
     pub(crate) const PTR_ACCESS_CHAIN: u16 = 67;
     pub(crate) const DECORATE: u16 = 71;
     pub(crate) const MEMBER_DECORATE: u16 = 72;
+    pub(crate) const DECORATION_GROUP: u16 = 73;
+    pub(crate) const GROUP_DECORATE: u16 = 74;
+    pub(crate) const GROUP_MEMBER_DECORATE: u16 = 75;
     pub(crate) const MODULE_PROCESSED: u16 = 330;
     pub(crate) const EXECUTION_MODE_ID: u16 = 331;
+    pub(crate) const DECORATE_ID: u16 = 332;
+    pub(crate) const DECORATE_STRING: u16 = 5632;
+    pub(crate) const MEMBER_DECORATE_STRING: u16 = 5633;
     pub(crate) const ATOMIC_LOAD: u16 = 227;
     pub(crate) const ATOMIC_STORE: u16 = 228;
     pub(crate) const ATOMIC_XOR: u16 = 242;
@@ -76,6 +86,9 @@ const STORAGE_UNIFORM: u32 = 2;
 const STORAGE_PUSH_CONSTANT: u32 = 9;
 pub(super) const STORAGE_PHYSICAL: u32 = 5349;
 const EXECUTION_MODE_OMM_ID: u32 = 6031;
+const CAPABILITY_OMM: u32 = 5381;
+const CAPABILITY_OMM_MODE: u32 = 6032;
+const OMM_EXTENSION: &str = "SPV_KHR_opacity_micromap";
 
 /// (decoration, literal operands) pairs.
 type Decorations = Vec<(u32, Vec<u32>)>;
@@ -151,14 +164,11 @@ pub(super) struct Module {
     /// Result type and literal words of spec constants; booleans carry one word, 0 or 1.
     spec_constants: HashMap<u32, (u32, Vec<u32>)>,
     variables: Vec<(u32, u32, u32)>,
-    /// Entry point function ids and names.
-    pub(super) entries: Vec<(u32, String)>,
-    /// Entry points with the opacity-micromap execution mode.
-    pub(super) omm_entries: HashSet<u32>,
+    /// The module declares a micromap capability: its ray flags or its execution modes.
+    pub(super) micromaps: bool,
     pub(crate) atomics64: Vec<Atomic64>,
     /// Pointers stepped by a negative constant.
     pub(crate) negative_steps: u32,
-    pub(super) ray_query: bool,
 }
 
 impl Module {
@@ -177,12 +187,10 @@ impl Module {
                     m.names.insert(a[0], string(&a[1..]).0);
                 }
                 op::ENTRY_POINT => {
-                    let (name, interface) = string(&a[2..]);
-                    uses.extend(interface);
-                    m.entries.push((a[1], name));
+                    uses.extend(string(&a[2..]).1);
                 }
-                op::EXECUTION_MODE_ID if a[1] == EXECUTION_MODE_OMM_ID => {
-                    m.omm_entries.insert(a[0]);
+                op::CAPABILITY => {
+                    m.micromaps |= matches!(a[0], CAPABILITY_OMM | CAPABILITY_OMM_MODE);
                 }
                 op::TYPE_BOOL => {
                     m.types.insert(a[0], Type::Bool);
@@ -274,10 +282,6 @@ impl Module {
                         .entry((a[0], a[1]))
                         .or_default()
                         .push((a[2], a[3..].to_vec()));
-                }
-                op::RAY_QUERY_PROCEED_KHR => {
-                    m.ray_query = true;
-                    uses.extend(&a[2..]);
                 }
                 op::COMPOSITE_EXTRACT => {
                     uses.insert(a[2]);
@@ -455,37 +459,171 @@ pub(super) fn mark_hit_object_records(words: Vec<u32>, debug: Option<&[u32]>) ->
             }
         }
     }
-    // Annotations open the section after the debug instructions.
-    let at = instructions(&words)
-        .find(|(_, i)| {
-            !matches!(
-                i.op,
-                op::CAPABILITY
-                    | op::EXTENSION
-                    | op::EXT_INST_IMPORT
-                    | op::MEMORY_MODEL
-                    | op::ENTRY_POINT
-                    | op::EXECUTION_MODE
-                    | op::EXECUTION_MODE_ID
-                    | op::SOURCE_CONTINUED
-                    | op::SOURCE
-                    | op::SOURCE_EXTENSION
-                    | op::NAME
-                    | op::MEMBER_NAME
-                    | op::STRING
-                    | op::MODULE_PROCESSED
-            )
-        })
-        .map_or(words.len(), |(at, _)| at);
-    let mut out = Vec::with_capacity(words.len() + added.len());
-    out.extend_from_slice(&words[..at]);
-    out.extend(added);
-    out.extend_from_slice(&words[at..]);
-    out
+    splice(
+        &words,
+        &[(section_start(&words, Section::Annotations), &added[..])],
+    )
 }
 
 const SHADER_DEBUG_INFO: &str = "NonSemantic.Shader.DebugInfo.100";
 const DEBUG_VALUE: u32 = 29;
+
+/// `words` with the opacity-micromap execution mode, enabled, on every entry point whose calls
+/// reach a ray query's traversal: when only `VK_KHR_opacity_micromap` is enabled, a ray query
+/// that meets micromaps without it is undefined (`SPV_KHR_opacity_micromap`).
+pub(super) fn add_omm_mode(mut words: Vec<u32>) -> Vec<u32> {
+    let mut entries = Vec::new();
+    let mut calls: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut traverses: HashSet<u32> = HashSet::new();
+    let mut function = None;
+    let mut extension = false;
+    let (mut bool_type, mut true_const) = (None, None);
+    for (_, i) in instructions(&words) {
+        match i.op {
+            op::EXTENSION => extension |= string(i.args).0 == OMM_EXTENSION,
+            op::ENTRY_POINT => entries.push(i.args[1]),
+            op::TYPE_BOOL => bool_type = Some(i.args[0]),
+            op::CONSTANT_TRUE if Some(i.args[0]) == bool_type => true_const = Some(i.args[1]),
+            op::FUNCTION => function = Some(i.args[1]),
+            op::FUNCTION_END => function = None,
+            op::FUNCTION_CALL => {
+                if let Some(f) = function {
+                    calls.entry(f).or_default().push(i.args[2]);
+                }
+            }
+            op::RAY_QUERY_PROCEED_KHR => traverses.extend(function),
+            _ => {}
+        }
+    }
+    let reaches = |entry: u32| {
+        let mut seen = HashSet::from([entry]);
+        let mut stack = vec![entry];
+        while let Some(f) = stack.pop() {
+            if traverses.contains(&f) {
+                return true;
+            }
+            for &callee in calls.get(&f).into_iter().flatten() {
+                if seen.insert(callee) {
+                    stack.push(callee);
+                }
+            }
+        }
+        false
+    };
+    let marked: Vec<u32> = entries.into_iter().filter(|&e| reaches(e)).collect();
+    if marked.is_empty() {
+        return words;
+    }
+
+    // The traversal's result is a bool.
+    let bool_type = bool_type.expect("a module with a ray query has a bool type");
+    let mut declarations = Vec::new();
+    let true_const = true_const.unwrap_or_else(|| {
+        let id = words[3];
+        words[3] += 1;
+        declarations.extend([(3 << 16) | u32::from(op::CONSTANT_TRUE), bool_type, id]);
+        id
+    });
+    let mut header = vec![(2 << 16) | u32::from(op::CAPABILITY), CAPABILITY_OMM_MODE];
+    if !extension {
+        let name = literal(OMM_EXTENSION);
+        header.push(((1 + name.len() as u32) << 16) | u32::from(op::EXTENSION));
+        header.extend(name);
+    }
+    let modes: Vec<u32> = marked
+        .iter()
+        .flat_map(|&e| {
+            [
+                (4 << 16) | u32::from(op::EXECUTION_MODE_ID),
+                e,
+                EXECUTION_MODE_OMM_ID,
+                true_const,
+            ]
+        })
+        .collect();
+    // The capability ends the capabilities, and the extension follows it. A constant may
+    // follow its use in an execution mode.
+    splice(
+        &words,
+        &[
+            (section_start(&words, Section::Extensions), &header[..]),
+            (section_start(&words, Section::ExecutionModes), &modes[..]),
+            (section_start(&words, Section::Functions), &declarations[..]),
+        ],
+    )
+}
+
+/// `s` as a nul-terminated literal string.
+fn literal(s: &str) -> Vec<u32> {
+    bytemuck::pod_collect_to_vec(&[s.as_bytes(), &[0]].concat())
+}
+
+/// The sections of a module's logical layout, in order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Section {
+    Capabilities,
+    Extensions,
+    Imports,
+    MemoryModel,
+    EntryPoints,
+    ExecutionModes,
+    Debug,
+    Annotations,
+    Globals,
+    Functions,
+}
+
+impl Section {
+    /// The section of an instruction outside a function body.
+    fn of(o: u16) -> Self {
+        match o {
+            op::CAPABILITY => Self::Capabilities,
+            op::EXTENSION => Self::Extensions,
+            op::EXT_INST_IMPORT => Self::Imports,
+            op::MEMORY_MODEL => Self::MemoryModel,
+            op::ENTRY_POINT => Self::EntryPoints,
+            op::EXECUTION_MODE | op::EXECUTION_MODE_ID => Self::ExecutionModes,
+            op::SOURCE_CONTINUED
+            | op::SOURCE
+            | op::SOURCE_EXTENSION
+            | op::NAME
+            | op::MEMBER_NAME
+            | op::STRING
+            | op::MODULE_PROCESSED => Self::Debug,
+            op::DECORATE
+            | op::MEMBER_DECORATE
+            | op::DECORATION_GROUP
+            | op::GROUP_DECORATE
+            | op::GROUP_MEMBER_DECORATE
+            | op::DECORATE_ID
+            | op::DECORATE_STRING
+            | op::MEMBER_DECORATE_STRING => Self::Annotations,
+            op::FUNCTION => Self::Functions,
+            _ => Self::Globals,
+        }
+    }
+}
+
+/// Where `section` starts in `words`, or would if it is empty.
+fn section_start(words: &[u32], section: Section) -> usize {
+    instructions(words)
+        .find(|(_, i)| Section::of(i.op) >= section)
+        .map_or(words.len(), |(at, _)| at)
+}
+
+/// `words` with each `(at, added)` inserted before word `at`, in increasing `at`.
+fn splice(words: &[u32], inserts: &[(usize, &[u32])]) -> Vec<u32> {
+    let added: usize = inserts.iter().map(|(_, a)| a.len()).sum();
+    let mut out = Vec::with_capacity(words.len() + added);
+    let mut kept = 0;
+    for &(at, a) in inserts {
+        out.extend_from_slice(&words[kept..at]);
+        out.extend_from_slice(a);
+        kept = at;
+    }
+    out.extend_from_slice(&words[kept..]);
+    out
+}
 
 /// `words` without the `OpUndef`s of opaque types that Vulkan forbids
 /// (VUID-StandaloneSpirv-OpUndef-12464), nor the `DebugValue`s that use them. Slang hands a
@@ -558,24 +696,9 @@ pub(super) fn restore_strings(stripped: Vec<u32>, full: &[u32]) -> Vec<u32> {
     if missing.is_empty() {
         return stripped;
     }
-    // Strings open the debug section, which follows the execution modes.
-    let at = instructions(&stripped)
-        .find(|(_, i)| {
-            !matches!(
-                i.op,
-                op::CAPABILITY
-                    | op::EXTENSION
-                    | op::EXT_INST_IMPORT
-                    | op::MEMORY_MODEL
-                    | op::ENTRY_POINT
-                    | op::EXECUTION_MODE
-                    | op::EXECUTION_MODE_ID
-            )
-        })
-        .map_or(stripped.len(), |(at, _)| at);
-    let mut out = Vec::with_capacity(stripped.len() + missing.len());
-    out.extend_from_slice(&stripped[..at]);
-    out.extend(missing);
-    out.extend_from_slice(&stripped[at..]);
-    out
+    // Strings open the debug section.
+    splice(
+        &stripped,
+        &[(section_start(&stripped, Section::Debug), &missing[..])],
+    )
 }

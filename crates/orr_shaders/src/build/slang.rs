@@ -3,28 +3,32 @@
 //! bindgen generates no vtables for interfaces that derive from another, so the methods the
 //! build calls are listed here in `slang.h` declaration order. Unused slots are padding.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use super::roots::{Mounts, Target};
 use super::sys;
+use super::vfs::{self, Reads, View};
 
-type Result_ = sys::SlangResult;
+pub(super) type Result_ = sys::SlangResult;
 
 #[repr(C)]
-struct UnknownVtbl {
-    query_interface:
+pub(super) struct UnknownVtbl {
+    pub(super) query_interface:
         unsafe extern "system" fn(*mut c_void, *const sys::SlangUUID, *mut *mut c_void) -> Result_,
-    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
-    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    pub(super) add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    pub(super) release: unsafe extern "system" fn(*mut c_void) -> u32,
 }
 
 #[repr(C)]
-struct BlobVtbl {
-    unknown: UnknownVtbl,
-    get_buffer_pointer: unsafe extern "system" fn(*mut c_void) -> *const c_void,
-    get_buffer_size: unsafe extern "system" fn(*mut c_void) -> usize,
+pub(super) struct BlobVtbl {
+    pub(super) unknown: UnknownVtbl,
+    pub(super) get_buffer_pointer: unsafe extern "system" fn(*mut c_void) -> *const c_void,
+    pub(super) get_buffer_size: unsafe extern "system" fn(*mut c_void) -> usize,
 }
 
 #[repr(C)]
@@ -396,18 +400,38 @@ impl GlobalSession {
         Ok(Self { com, lib })
     }
 
-    /// A session configured by slangc command-line options.
-    pub(super) fn session(&self, args: &[String]) -> Result<Session, String> {
-        self.session_with(args, false)
+    /// A session configured by slangc command-line options that reads sources through
+    /// `mounts` for `target`, whose search paths the options name, and records what it reads
+    /// in `reads`.
+    pub(super) fn session(
+        &self,
+        args: &[String],
+        mounts: &Arc<Mounts>,
+        target: Target,
+        reads: &Arc<Mutex<Reads>>,
+    ) -> Result<Session, String> {
+        self.session_with(args, mounts, target, false, Arc::clone(reads))
     }
 
     /// A session whose targets emit every `export`ed function, entry point or not: what
     /// slangc does for a source target given no entry points.
-    pub(super) fn whole_program_session(&self, args: &[String]) -> Result<Session, String> {
-        self.session_with(args, true)
+    pub(super) fn whole_program_session(
+        &self,
+        args: &[String],
+        mounts: &Arc<Mounts>,
+        target: Target,
+    ) -> Result<Session, String> {
+        self.session_with(args, mounts, target, true, Arc::default())
     }
 
-    fn session_with(&self, args: &[String], whole_program: bool) -> Result<Session, String> {
+    fn session_with(
+        &self,
+        args: &[String],
+        mounts: &Arc<Mounts>,
+        target: Target,
+        whole_program: bool,
+        reads: Arc<Mutex<Reads>>,
+    ) -> Result<Session, String> {
         let args: Vec<CString> = args
             .iter()
             .map(|a| CString::new(a.as_str()).expect("no nul in compiler options"))
@@ -445,12 +469,26 @@ impl GlobalSession {
                 }
                 desc.targets = targets.as_ptr();
             }
+            let view = View {
+                mounts: Arc::clone(mounts),
+                target,
+                reads: Arc::clone(&reads),
+            };
+            // The session takes its own reference.
+            let file_system = Com::from_raw(vfs::file_system(view)).expect("a new object");
+            desc.fileSystem = file_system.as_ptr().cast();
             let mut out = ptr::null_mut();
             let r = (v.create_session)(self.com.as_ptr(), &raw const desc, &raw mut out);
             match Com::from_raw(out) {
                 Some(com) if !failed(r) => Ok(Session {
                     com,
+                    reads,
                     lib: Arc::clone(&self.lib),
+                    paths: Arc::new(Paths {
+                        mounts: Arc::clone(mounts),
+                        target,
+                    }),
+                    loaded: RefCell::default(),
                 }),
                 _ => Err(format!("createSession failed: {r:#x}")),
             }
@@ -458,26 +496,99 @@ impl GlobalSession {
     }
 }
 
+/// A session holds the modules loaded into it, which every later compile in it imports
+/// without parsing them again.
 pub(super) struct Session {
     com: Com,
+    /// What its file system read.
+    reads: Arc<Mutex<Reads>>,
     pub(super) lib: Arc<Library>,
+    paths: Arc<Paths>,
+    /// By name, with the virtual path and source each was loaded from.
+    loaded: RefCell<HashMap<String, (String, String, Module)>>,
+}
+
+/// The mounts a session reads through, which map the virtual paths of what it gives back to
+/// real ones.
+struct Paths {
+    mounts: Arc<Mounts>,
+    target: Target,
+}
+
+impl Paths {
+    fn real(&self, path: &str) -> PathBuf {
+        self.mounts
+            .real_path(path, self.target)
+            .unwrap_or_else(|| PathBuf::from(path))
+    }
+
+    fn text(&self, text: &str) -> String {
+        self.mounts.realize_text(text, self.target)
+    }
 }
 
 /// A module loaded into a session.
 pub(super) struct Module {
     com: Com,
+    paths: Arc<Paths>,
+}
+
+impl Clone for Module {
+    fn clone(&self) -> Self {
+        Self {
+            com: Com::borrowed(self.com.as_ptr()).expect("a loaded module is not null"),
+            paths: Arc::clone(&self.paths),
+        }
+    }
 }
 
 /// A linked program: one module and all its entry points.
 pub(crate) struct Program {
     com: Com,
+    paths: Arc<Paths>,
 }
 
 impl Session {
-    /// Loads a module from source. Errors carry Slang's diagnostics.
+    /// What the session read, which the sessions it was made with share.
+    pub(super) fn reads(&self) -> MutexGuard<'_, Reads> {
+        self.reads.lock().expect("reads")
+    }
+
+    /// Loads a module from `source`, the text of the file at `path` or one made from it, which
+    /// must be under a mount, or returns the one this session loaded under `name`, which must
+    /// have come from the same path and source. Errors carry Slang's diagnostics.
     pub(super) fn load(&self, name: &str, path: &Path, source: &str) -> Result<Module, String> {
+        let at = self.paths.mounts.virtual_path(path).ok_or_else(|| {
+            format!(
+                "{} is in no directory the build reads modules from",
+                path.display()
+            )
+        })?;
+        self.load_at(name, &at, source)
+    }
+
+    /// Loads a module from source at the virtual path `at`, or returns the one this session
+    /// loaded under `name`, which must have come from the same path and source.
+    pub(super) fn load_at(&self, name: &str, at: &str, source: &str) -> Result<Module, String> {
+        if let Some((p, s, module)) = self.loaded.borrow().get(name) {
+            if p != at || s != source {
+                return Err(format!(
+                    "module {name} loads from {p} and from {at} with other source in one session"
+                ));
+            }
+            return Ok(module.clone());
+        }
+        let module = self.load_new(name, at, source)?;
+        self.loaded.borrow_mut().insert(
+            name.to_owned(),
+            (at.to_owned(), source.to_owned(), module.clone()),
+        );
+        Ok(module)
+    }
+
+    fn load_new(&self, name: &str, at: &str, source: &str) -> Result<Module, String> {
         let name = CString::new(name).expect("module names have no nul");
-        let path_c = CString::new(path.to_string_lossy().as_bytes()).expect("path has no nul");
+        let path_c = CString::new(at).expect("path has no nul");
         let source = CString::new(source).map_err(|_| "source contains a nul byte".to_owned())?;
         let mut diag = ptr::null_mut();
         // SAFETY: the vtable is ISession's; the strings outlive the call.
@@ -493,10 +604,13 @@ impl Session {
                 &raw mut diag,
             )
         };
-        let text = blob_text(diag);
+        let text = self.paths.text(&blob_text(diag));
         // The session owns loaded modules; the build keeps its own reference.
         match Com::borrowed(module) {
-            Some(com) => Ok(Module { com }),
+            Some(com) => Ok(Module {
+                com,
+                paths: Arc::clone(&self.paths),
+            }),
             None => Err(text),
         }
     }
@@ -556,7 +670,7 @@ impl Session {
                 &raw mut composite,
                 &raw mut diag,
             );
-            let text = blob_text(diag);
+            let text = self.paths.text(&blob_text(diag));
             let composite = Com::from_raw(composite)
                 .filter(|_| !failed(r))
                 .ok_or(text)?;
@@ -567,9 +681,12 @@ impl Session {
                 &raw mut linked,
                 &raw mut diag,
             );
-            let text = blob_text(diag);
+            let text = self.paths.text(&blob_text(diag));
             let com = Com::from_raw(linked).filter(|_| !failed(r)).ok_or(text)?;
-            Ok(Program { com })
+            Ok(Program {
+                com,
+                paths: Arc::clone(&self.paths),
+            })
         }
     }
 
@@ -580,7 +697,10 @@ impl Session {
             let v = self.com.vtbl::<SessionVtbl>();
             (0..(v.get_loaded_module_count)(self.com.as_ptr()))
                 .filter_map(|i| Com::borrowed((v.get_loaded_module)(self.com.as_ptr(), i)))
-                .map(|com| Module { com })
+                .map(|com| Module {
+                    com,
+                    paths: Arc::clone(&self.paths),
+                })
                 .collect()
         }
     }
@@ -601,20 +721,20 @@ impl Session {
             if failed(r) {
                 return None;
             }
-            c_str(loc.filePath).map(|p| (PathBuf::from(p), loc.line.max(0) as u32))
+            c_str(loc.filePath).map(|p| (self.paths.real(p), loc.line.max(0) as u32))
         }
     }
 }
 
 impl Module {
-    /// The files this module was built from, its includes among them.
+    /// The files this module was built from, its includes and imports among them.
     pub(super) fn dependencies(&self) -> Vec<PathBuf> {
         // SAFETY: the vtable is IModule's; paths live as long as the module.
         unsafe {
             let v = self.com.vtbl::<ModuleVtbl>();
             (0..(v.get_dependency_file_count)(self.com.as_ptr()))
                 .filter_map(|i| c_str((v.get_dependency_file_path)(self.com.as_ptr(), i)))
-                .map(PathBuf::from)
+                .map(|p| self.paths.real(p))
                 .collect()
         }
     }
@@ -639,7 +759,7 @@ impl Program {
                 &raw mut diag,
             )
         };
-        let text = blob_text(diag);
+        let text = self.paths.text(&blob_text(diag));
         Com::from_raw(code).filter(|_| !failed(r)).ok_or(text)
     }
 
@@ -678,7 +798,7 @@ impl Program {
                 &raw mut result,
                 &raw mut diag,
             );
-            let text = blob_text(diag);
+            let text = self.paths.text(&blob_text(diag));
             let result = Com::from_raw(result).filter(|_| !failed(r)).ok_or(text)?;
             let v = result.vtbl::<CompileResultVtbl>();
             let count = (v.get_item_count)(result.as_ptr());
@@ -706,7 +826,7 @@ impl Program {
         let layout = unsafe {
             (self.com.vtbl::<ComponentTypeVtbl>().get_layout)(self.com.as_ptr(), 0, &raw mut diag)
         };
-        let text = blob_text(diag);
+        let text = self.paths.text(&blob_text(diag));
         if layout.is_null() {
             Err(text)
         } else {

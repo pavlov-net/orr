@@ -1155,10 +1155,10 @@ impl DenseVegetation {
             .create_mesh_pipeline(
                 &MeshPipelineDesc {
                     task: None,
-                    mesh: ShaderStage::new(&glow::MODULE, "mesh", SpecData::default())
+                    mesh: ShaderStage::new(gpu, &glow::MODULE, "mesh", SpecData::default())
                         .expect("glow mesh"),
                     pixel: Some(
-                        ShaderStage::new(&glow::MODULE, "pixel", SpecData::default())
+                        ShaderStage::new(gpu, &glow::MODULE, "pixel", SpecData::default())
                             .expect("glow pixel"),
                     ),
                     colors: &[ColorTarget {

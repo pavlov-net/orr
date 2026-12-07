@@ -100,7 +100,7 @@ pub(crate) struct FftGlareKernels {
 impl FftGlareKernels {
     pub(crate) fn new(gpu: &Device) -> Result<Self> {
         let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(&fft_glare::MODULE, entry, SpecData::default())?;
+            let stage = ShaderStage::new(gpu, &fft_glare::MODULE, entry, SpecData::default())?;
             Ok(gpu.create_compute_pipeline(&stage, name)?)
         };
         let mut table = gpu.gpu_malloc::<[f32; 4]>(

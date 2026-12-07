@@ -16,7 +16,7 @@ bytemuck.workspace = true
 env_logger.workspace = true
 half.workspace = true
 orr_color.workspace = true
-orr_gpu.workspace = true
+orr_gpu = { workspace = true, features = ["compile-kernels"] }
 orr_pack.workspace = true
 
 [build-dependencies]

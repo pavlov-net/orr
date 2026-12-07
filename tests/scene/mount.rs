@@ -950,7 +950,8 @@ fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
             flags: InstanceFlags::RASTER,
             ..ProducerDesc::default()
         };
-        let stage = ShaderStage::new(&proxy_rays::MODULE, "main", SpecData::default()).unwrap();
+        let stage =
+            ShaderStage::new(&limited, &proxy_rays::MODULE, "main", SpecData::default()).unwrap();
         let probe = limited
             .create_compute_pipeline(&stage, proxy_rays::MODULE.name)
             .unwrap();

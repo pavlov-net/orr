@@ -233,7 +233,7 @@ fn pipeline(entry: &str) -> &'static ComputePipeline {
             .iter()
             .map(|e| {
                 let name = e.name.to_str().unwrap();
-                let stage = ShaderStage::new(&MODULE, name, SpecData::default()).unwrap();
+                let stage = ShaderStage::new(device(), &MODULE, name, SpecData::default()).unwrap();
                 let p = device().create_compute_pipeline(&stage, name).unwrap();
                 (name.to_owned(), p)
             })

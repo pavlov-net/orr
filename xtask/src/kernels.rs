@@ -1,0 +1,281 @@
+//! `kernels`: compiles the code of every module the workspace's build scripts list into a kernel
+//! store.
+
+use std::collections::{BTreeSet, HashSet};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::sync::Mutex;
+use std::time::Instant;
+use std::{env, thread};
+
+use orr_shaders::build::{MANIFEST_VAR_PREFIX, Manifest};
+use orr_shaders::{DebugInfo, Variant};
+use serde_json::Value;
+
+use crate::test::cargo;
+
+const HELP: &str = "\
+Runs the workspace's build scripts with `cargo check --workspace --all-targets`, then compiles
+the code of every module their manifests list into the kernel store, which programs and test
+runs read before compiling a module themselves.
+
+usage: cargo run -p xtask -- kernels [OPTIONS] [-- CARGO_ARGS...]
+
+  --variant SPEC  compile this variant: a comma-separated list of omm, cv, asserts and
+                  debug=off|lines|embedded|separate, such as omm,cv,debug=lines; repeatable.
+                  By default the variant a device asks for (Variant::requested, which the
+                  ORR_SHADER_ variables override)
+  --narrowed      also every variant a device can narrow these to, with some of omm, cv and
+                  asserts left out
+  --store DIR     compile into the store in DIR, which a program given it
+                  (orr_shaders::add_store, or ORR_KERNEL_STORE) reads code from
+  --jobs N        modules compiled at once (default CARGO_BUILD_JOBS, else the CPUs)
+  CARGO_ARGS      passed to cargo check, such as --target or --release
+
+The store is otherwise the kernel store: ORR_KERNEL_STORE, else orr/kernels in the user's cache
+directory. Exits 0
+when every module compiles, 1 when one fails, and 2 when the build scripts fail.
+";
+
+struct Options {
+    variants: Vec<Variant>,
+    narrowed: bool,
+    store: Option<PathBuf>,
+    jobs: usize,
+    cargo_args: Vec<String>,
+}
+
+pub(crate) fn run(args: Vec<String>) -> ExitCode {
+    let options = match parse(args) {
+        Ok(Some(o)) => o,
+        Ok(None) => {
+            print!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let manifests = match manifests(&options.cargo_args) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut variants = options.variants;
+    if options.narrowed {
+        variants = narrowings(&variants);
+    }
+    let store = match options.store.map_or_else(orr_shaders::kernel_store, Ok) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match precompile(&manifests, &variants, options.jobs, &store) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
+    let mut options = Options {
+        variants: Vec::new(),
+        narrowed: false,
+        store: None,
+        jobs: default_jobs(),
+        cargo_args: Vec::new(),
+    };
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--narrowed" => options.narrowed = true,
+            "--variant" => {
+                let spec = args.next().ok_or("--variant needs a variant")?;
+                options.variants.push(variant(&spec)?);
+            }
+            "--store" => {
+                options.store = Some(args.next().ok_or("--store needs a directory")?.into());
+            }
+            "--jobs" => {
+                options.jobs = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or("--jobs needs a positive number")?;
+            }
+            "--" => options.cargo_args.extend(args.by_ref()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if options.variants.is_empty() {
+        options
+            .variants
+            .push(Variant::requested().map_err(|e| e.to_string())?);
+    }
+    Ok(Some(options))
+}
+
+/// `CARGO_BUILD_JOBS`, which bounds the memory builds take, else the CPUs.
+pub(crate) fn default_jobs() -> usize {
+    env::var("CARGO_BUILD_JOBS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from))
+}
+
+/// The variant `spec` names.
+fn variant(spec: &str) -> Result<Variant, String> {
+    let mut v = Variant::PLAIN;
+    for part in spec.split(',').filter(|p| !p.is_empty()) {
+        match part {
+            "omm" => v.micromaps = true,
+            "cv" => v.cooperative_vectors = true,
+            "asserts" => v.asserts = true,
+            _ => {
+                v.debug = part
+                    .strip_prefix("debug=")
+                    .and_then(DebugInfo::parse)
+                    .ok_or_else(|| format!("{part:?} in variant {spec:?} names nothing"))?;
+            }
+        }
+    }
+    Ok(v)
+}
+
+/// `variants` and every variant a device can make of one by leaving out features.
+fn narrowings(variants: &[Variant]) -> Vec<Variant> {
+    let mut out = Vec::new();
+    for v in variants {
+        for mask in 0..8u8 {
+            let n = v.narrowed(mask & 1 == 0, mask & 2 == 0, mask & 4 == 0);
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// The manifest of every build script `cargo check` runs with `args` that compiles kernels.
+fn manifests(args: &[String]) -> Result<Vec<PathBuf>, String> {
+    let mut child = cargo()
+        .args([
+            "check",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--message-format=json",
+        ])
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cargo check: {e}"))?;
+    let stdout = child.stdout.take().ok_or("cargo check: no stdout")?;
+    let mut found = BTreeSet::new();
+    for line in BufReader::new(stdout).lines() {
+        let line = line.map_err(|e| format!("cargo check: {e}"))?;
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match message["reason"].as_str() {
+            Some("compiler-message") => {
+                eprint!("{}", message["message"]["rendered"].as_str().unwrap_or(""));
+            }
+            Some("build-script-executed") => found.extend(manifests_of(&message)),
+            _ => {}
+        }
+    }
+    let status = child.wait().map_err(|e| format!("cargo check: {e}"))?;
+    if !status.success() {
+        return Err(format!("cargo check failed: {status}"));
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// The kernel manifests the build script of `message`, a `build-script-executed` message, wrote.
+pub(crate) fn manifests_of(message: &Value) -> impl Iterator<Item = PathBuf> {
+    message["env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| {
+            let name = pair[0].as_str()?;
+            let path = pair[1].as_str()?;
+            name.starts_with(MANIFEST_VAR_PREFIX)
+                .then(|| PathBuf::from(path))
+        })
+}
+
+/// Makes sure the store in `store` holds `variants` of every module of `manifests`, compiling
+/// `jobs` at once.
+pub(crate) fn precompile(
+    manifests: &[PathBuf],
+    variants: &[Variant],
+    jobs: usize,
+    store: &Path,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let read: Vec<Manifest> = manifests
+        .iter()
+        .map(|m| Manifest::read(m).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    // A module two builds list, as one crate's kernel a test crate links again, compiles once.
+    let mut seen = HashSet::new();
+    let mut work = Vec::new();
+    for (i, manifest) in read.iter().enumerate() {
+        for (v, variant) in variants.iter().enumerate() {
+            for (j, module) in manifest.modules().iter().enumerate() {
+                if seen.insert(variant.key(module.key())) {
+                    work.push((i, module.linked(), v, j));
+                }
+            }
+        }
+    }
+    // A thread keeps the sessions of one recipe and variant, which modules taken in this order
+    // share.
+    work.sort_unstable();
+    let total = work.len();
+    let work = Mutex::new(work);
+    let failed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    thread::scope(|s| {
+        for _ in 0..jobs.min(total) {
+            s.spawn(|| {
+                loop {
+                    let Some((i, _, v, j)) = work.lock().expect("work").pop() else {
+                        break;
+                    };
+                    let variant = variants[v];
+                    let module = &read[i].modules()[j];
+                    if let Err(e) = read[i].code(store, module, variant) {
+                        failed
+                            .lock()
+                            .expect("failed")
+                            .push(format!("{} ({variant}): {e}", module.name()));
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().expect("failed");
+    println!(
+        "kernels: {} of {total} module variants in {}, {:.0} s",
+        total - failed.len(),
+        store.display(),
+        started.elapsed().as_secs_f64()
+    );
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
+    }
+}

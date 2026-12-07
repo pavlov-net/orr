@@ -199,6 +199,6 @@ fn pipeline(
     entry: &str,
 ) -> Result<ComputePipeline, Error> {
     let m = module(kernels, own)?;
-    let stage = ShaderStage::new(m, entry, SpecData::default())?;
+    let stage = ShaderStage::new(device, m, entry, SpecData::default())?;
     Ok(device.create_compute_pipeline(&stage, m.name)?)
 }

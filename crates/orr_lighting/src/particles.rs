@@ -29,8 +29,13 @@ impl ParticleDraw {
         let pipeline = device.create_mesh_pipeline(
             &MeshPipelineDesc {
                 task: None,
-                mesh: ShaderStage::new(m, "particle_mesh", SpecData::default())?,
-                pixel: Some(ShaderStage::new(m, "particle_pixel", SpecData::default())?),
+                mesh: ShaderStage::new(device, m, "particle_mesh", SpecData::default())?,
+                pixel: Some(ShaderStage::new(
+                    device,
+                    m,
+                    "particle_pixel",
+                    SpecData::default(),
+                )?),
                 colors: &[ColorTarget {
                     format: Format::Rgba16Float,
                     blend: Some(Blend::PREMULTIPLIED),

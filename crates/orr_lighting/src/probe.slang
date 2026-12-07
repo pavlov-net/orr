@@ -61,7 +61,6 @@ ORR_ROOT(OriginProbeRoot);
 [numthreads(1, 1, 1)]
 void probe(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(probe);
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     uint2 pixel = uint2(root.pixel_x, root.pixel_y);

@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 orr_gpu.workspace = true
+orr_shaders = { workspace = true, features = ["build"] }
 serde_json.workspace = true
 setup.workspace = true
 

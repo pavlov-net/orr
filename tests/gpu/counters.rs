@@ -51,7 +51,7 @@ impl<'d> Bench<'d> {
             r
         };
         let pipeline = |entry| {
-            let stage = ShaderStage::new(&counters::MODULE, entry, SpecData::default()).unwrap();
+            let stage = ShaderStage::new(d, &counters::MODULE, entry, SpecData::default()).unwrap();
             d.create_compute_pipeline(&stage, entry).unwrap()
         };
         Bench {

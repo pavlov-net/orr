@@ -15,7 +15,6 @@ ORR_ROOT_INLINE(PathRoot);
 [numthreads(8, 4, 1)]
 void main(uint3 group: SV_GroupID, uint3 id: SV_GroupThreadID)
 {
-    ORR_OMM(main);
     uint2 pixel;
     if (layer_group_pixel(root, group, id.xy, pixel))
         layer_guide_body<Surface>(root, pixel);

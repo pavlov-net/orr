@@ -83,6 +83,5 @@ void body(uint2 id)
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID)
 {
-    ORR_OMM(main);
     body(id.xy);
 }

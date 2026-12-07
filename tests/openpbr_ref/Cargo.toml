@@ -13,7 +13,7 @@ gpu = ["dep:orr_gpu", "dep:orr_lighting", "dep:env_logger"]
 
 [dependencies]
 orr_shaders.workspace = true
-orr_gpu = { workspace = true, optional = true }
+orr_gpu = { workspace = true, features = ["compile-kernels"], optional = true }
 orr_lighting = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }
 shader_math.workspace = true
