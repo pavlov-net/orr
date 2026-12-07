@@ -75,10 +75,6 @@ jobs:
             runner: xcode-27
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
-    permissions:
-      contents: read
-      # To delete the caches main replaces.
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,27 +110,44 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: ${{ env.REGISTRY_KEY }}
-      # Every run restores the newest cache of a kind, so older ones only take room under the
-      # repository's cache limit, which then evicts what was used least recently. A save can
-      # fail with only a warning, so they go only once the current one is there. gh filters
-      # the lists: jq on Windows would end each id with a carriage return.
-      - name: Drop the caches the current ones replace
-        if: github.ref == 'refs/heads/main'
-        shell: bash
+      # The tests too slow for every run, which #[ignore] keeps out of it. They check CPU
+      # references, so one platform is enough, and Windows' runner is the faster. They come after
+      # the saves, so a failure still leaves the new week's caches.
+      - name: Run the slow tests that need no GPU
+        if: github.event_name == 'schedule' && matrix.os == 'windows'
+        env:
+          NEXTEST_PROFILE: ci
+        run: >-
+          cargo run --locked -p xtask -- test --no-gpu lighting_math openpbr_ref
+          orr_atmosphere.reference -- --ignored --skip deep_twilight --skip rgb_bands_on_segments
+
+  # Every run restores the newest cache under its key's prefix, so older ones only take room
+  # under the repository's cache limit, which then evicts what was used least recently. This
+  # keeps the newest under each prefix, so main runs on two runner images, while GitHub rolls a
+  # new one out, keep a target cache each, and drops target caches from before the newest week.
+  # Caches pull requests saved age out on their own.
+  drop-caches:
+    needs: test
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Drop the caches newer ones replace
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for key in "$TARGET_KEY" "$REGISTRY_KEY" "$TOOLS_KEY"; do
-            caches() {
-              gh cache list --ref refs/heads/main --key "${key%%-*}-$RUNNER_OS-" --limit 100 \
-                --json id,key --jq "$1"
-            }
-            if [ "$(caches "any(.[]; .key == \"$key\")")" != true ]; then
-              echo "::warning::$key isn't saved, so the caches it replaces stay"
-              continue
-            fi
-            for id in $(caches ".[] | select(.key != \"$key\") | .id"); do
-              gh cache delete "$id"
-            done
-          done
+          gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt | jq -r '
+            map(select(.key | test("^(target|cargo|tools)-")) | . + {parts: (.key | split("-"))})
+            | map(. + {
+                group: (if .parts[0] == "target" then .parts[:-2] else .parts[:2] end | join("-")),
+                week: (if .parts[0] == "target" then .parts[2:4] | join("-") else null end)
+              })
+            | (map(select(.week)) | group_by(.parts[1])
+               | map({key: .[0].parts[1], value: (map(.week) | max)}) | from_entries) as $newest
+            | [(group_by(.group)[] | sort_by(.createdAt) | .[:-1][]),
+               (.[] | select(.week and .week != $newest[.parts[1]]))]
+            | unique_by(.id)[] | .id' |
+            while read -r id; do gh cache delete "$id"; done
