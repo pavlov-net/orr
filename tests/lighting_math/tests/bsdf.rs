@@ -176,8 +176,8 @@ fn albedo_by_kind_matches_the_reference_over_the_parameter_grid() {
                 scope.spawn(move || {
                     let (mut c, mut r) = (RealTime::new(), Spec::new());
                     let mut out = Vec::new();
-                    for (i, (name, inputs, mu)) in cases.iter().skip(t).step_by(threads).enumerate() {
-                        let seed = ((t as u64) << 32) | i as u64;
+                    for (k, (name, inputs, mu)) in cases.iter().enumerate().skip(t).step_by(threads) {
+                        let seed = k as u64;
                         let a = albedo_by_kind(&mut c, inputs, view(*mu), 20_000, seed);
                         let b = albedo_by_kind(&mut r, inputs, view(*mu), 20_000, seed);
                         for (kind, (a, b)) in ["diffuse", "other"].iter().zip(a.iter().zip(&b)) {
