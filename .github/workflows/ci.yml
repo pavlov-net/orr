@@ -142,7 +142,7 @@ jobs:
           gh cache list --ref refs/heads/main --limit 1000 --json id,key,createdAt | jq -r '
             map(select(.key | test("^(target|cargo|tools)-")) | . + {parts: (.key | split("-"))})
             | map(. + {
-                group: (if .parts[0] == "target" then .parts[:-2] else .parts[:2] end | join("-")),
+                group: (if .parts[0] == "target" then .parts[:-3] else .parts[:2] end | join("-")),
                 week: (if .parts[0] == "target" then .parts[2:4] | join("-") else null end)
               })
             | (map(select(.week)) | group_by(.parts[1])

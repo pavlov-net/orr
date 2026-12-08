@@ -56,7 +56,9 @@ runs:
     # prepares target/, so a change to any of them must not restore an older target/. Workflow
     # edits stay out: what they set for the build reaches it through variables the build
     # scripts declare. The week forces a full build as a backstop, and the 6 hour bucket limits
-    # how often a busy main uploads one.
+    # how often a busy main uploads one. The manifests come before the bucket: a dependency,
+    # feature or profile change rebuilds most of target/, so it must miss the bucket's key and
+    # save, and restoring prefers a cache built from the same manifests.
     - name: Name the target cache
       shell: bash
       run: |
@@ -74,14 +76,18 @@ runs:
         compilers=$(sha256sum compilers.txt | cut -c1-16)
         rm compilers.txt
         prefix="target-$RUNNER_OS-$(date -u +%G-%V)-$compilers-${{ steps.pins.outputs.build }}-${{ hashFiles('tools/ci-target.sh') }}"
+        manifests="$prefix-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}"
         echo "TARGET_PREFIX=$prefix" >> "$GITHUB_ENV"
-        echo "TARGET_KEY=$prefix-$(date -u +%j)-$((10#$(date -u +%H) / 6))" >> "$GITHUB_ENV"
+        echo "TARGET_MANIFESTS=$manifests" >> "$GITHUB_ENV"
+        echo "TARGET_KEY=$manifests-$(date -u +%j)-$((10#$(date -u +%H) / 6))" >> "$GITHUB_ENV"
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: target
       with:
         path: target
         key: ${{ env.TARGET_KEY }}
-        restore-keys: ${{ env.TARGET_PREFIX }}-
+        restore-keys: |
+          ${{ env.TARGET_MANIFESTS }}-
+          ${{ env.TARGET_PREFIX }}-
     - name: Prepare target
       shell: bash
       env:
