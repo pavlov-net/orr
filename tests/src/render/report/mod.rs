@@ -121,7 +121,7 @@ pub struct ModeReport {
     pub provisional: bool,
     pub thresholds: Thresholds,
     pub override_reason: Option<String>,
-    /// The scene's known difference, if it has one: its reason, and whether it is stale.
+    /// The scene's known difference, if it has one.
     pub known: Option<KnownNote>,
     pub measured: Option<Measured>,
     pub settle_frames: Option<u32>,
@@ -140,8 +140,6 @@ pub struct KnownNote {
     pub reason: String,
     /// The renderer it was measured against.
     pub renderer: String,
-    /// Measured against other reference renders than this run's, so not applied.
-    pub stale: bool,
 }
 
 /// One scene card in the report.
@@ -1166,15 +1164,7 @@ impl ModeVm {
             override_reason: mode.override_reason.clone(),
             known: mode.known.as_ref().map(|k| {
                 let reason = k.reason.split_whitespace().collect::<Vec<_>>().join(" ");
-                if k.stale {
-                    format!(
-                        "A known difference for this scene was measured against other reference \
-                         renders ({}), so its gates are judged as any other's: {reason}",
-                        k.renderer
-                    )
-                } else {
-                    format!("Measured against {}: {reason}", k.renderer)
-                }
+                format!("Measured against {}: {reason}", k.renderer)
             }),
             single_frame,
             viewer,

@@ -12,7 +12,7 @@ scene's reference renders, each with why and the figure it was measured at. The 
 something other than either renderer, such as a closed form or the OpenPBR spec's accurate model,
 never for an orr bug. Mark only gates whose figure that account predicts within the gate's
 threshold, so the entry excuses nothing it doesn't explain. `render_cpu` checks each entry against
-the pinned reference renders. `tests/src/render/known.rs` says how to write and judge one.
+the pinned scenes and their gates. `tests/src/render/known.rs` says how to write and judge one.
 
 ## Checking DLSS's inputs by eye
 

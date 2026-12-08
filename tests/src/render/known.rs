@@ -3,19 +3,17 @@
 //! rare case where the reference renderer is wrong and orr is right, shown by something other
 //! than either renderer, such as a closed form or the OpenPBR spec's accurate model.
 //!
-//! An entry names the scene by its playlist path, the reference renders it was measured against by the sha256 of
-//! their sidecar, and each gate's expected figure: a region's signed error in each color
-//! channel, or HDR-FLIP's p99 ([`FLIP`]). One number for a region stands for all three channels.
-//! Such a gate is judged on how far it strays from its expected figure, a region on its furthest
-//! channel, with the mode's threshold and its own noise as any gate is, and reads "known" where
-//! it would pass. A known difference that grows, shrinks or vanishes fails. An entry measured
-//! against other renders than the scene's is stale: its gates are judged as any other, and a
-//! failure names it.
+//! An entry names the scene by its playlist path, the renderer it was measured against, and each
+//! gate's expected figure: a region's signed error in each color channel, or HDR-FLIP's p99
+//! ([`FLIP`]). One number for a region stands for all three channels. Such a gate is judged on how
+//! far it strays from its expected figure, a region on its furthest channel, with the mode's
+//! threshold and its own noise as any gate is, and reads "known" where it would pass. A known
+//! difference that grows, shrinks or vanishes fails, so new reference renders that change it fail
+//! the gate until the entry is measured again.
 //!
 //! ```toml
 //! [[difference]]
 //! scene = "materials/specular"
-//! reference = "<sha256 of the reference's sidecar>"
 //! renderer = "Cycles, Blender 5.4.0"
 //! reason = "Why orr is right and the reference is not."
 //!
@@ -26,10 +24,8 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use serde::Deserialize;
-use setup::fetch::sha256_hex;
 
 use super::gates::Measured;
 
@@ -45,9 +41,8 @@ const FILE: &str = include_str!("../../render/known_differences.toml");
 pub struct Difference {
     /// The scene's path in the playlists, such as `materials/specular`.
     pub scene: String,
-    /// The sha256 of the sidecar of the reference renders the figures were measured against.
-    pub reference: String,
-    /// The renderer and version that made them, for people.
+    /// The renderer and version that made the reference renders the figures were measured
+    /// against, for people.
     pub renderer: String,
     pub reason: String,
     /// Each gate's expected figure, by the gate's name.
@@ -87,35 +82,9 @@ pub fn differences() -> Result<Vec<Difference>, String> {
     Ok(file.difference)
 }
 
-/// How an entry stands against a scene's reference renders.
-#[derive(Clone, Copy)]
-pub enum Applies<'a> {
-    /// No entry names the scene.
-    None,
-    /// The entry was measured against these renders.
-    Current(&'a Difference),
-    /// The entry was measured against other renders.
-    Stale(&'a Difference),
-}
-
-/// The entry for the scene at playlist path `path`, whose reference renders' sidecar is
-/// `sidecar`.
-pub fn lookup<'a>(
-    differences: &'a [Difference],
-    path: &str,
-    sidecar: Option<&Path>,
-) -> Applies<'a> {
-    let Some(d) = differences.iter().find(|d| d.scene == path) else {
-        return Applies::None;
-    };
-    let sha = sidecar
-        .and_then(|p| std::fs::read(p).ok())
-        .map(|bytes| sha256_hex(&bytes));
-    if sha.as_deref() == Some(d.reference.as_str()) {
-        Applies::Current(d)
-    } else {
-        Applies::Stale(d)
-    }
+/// The entry for the scene at playlist path `path`, if it has one.
+pub fn lookup<'a>(differences: &'a [Difference], path: &str) -> Option<&'a Difference> {
+    differences.iter().find(|d| d.scene == path)
 }
 
 /// Sets each gate of `measured` that `d` names to expect its figure. Returns the names `d` has
@@ -136,13 +105,6 @@ pub fn apply(measured: &mut Measured, d: &Difference) -> Vec<String> {
 
 /// Why an entry can't be used as written, if it can't.
 pub fn check(d: &Difference) -> Option<String> {
-    let hex = d.reference.len() == 64
-        && d.reference
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !hex {
-        return Some(format!("{}: reference is not a lowercase sha256", d.scene));
-    }
     if d.reason.trim().is_empty() || d.renderer.trim().is_empty() {
         return Some(format!("{}: needs a reason and a renderer", d.scene));
     }
