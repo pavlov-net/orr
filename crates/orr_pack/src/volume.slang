@@ -7,17 +7,17 @@ module volume;
 import orr_shaders.packing;
 
 // Voxels per brick and axis, and texels with the one-voxel apron.
-public static const uint VOLUME_BRICK = 8;
-public static const uint VOLUME_BRICK_TEXELS = 10;
-public static const uint VOLUME_BRICK_TEXEL_COUNT = 1000;
+static const uint VOLUME_BRICK = 8;
+static const uint VOLUME_BRICK_TEXELS = 10;
+static const uint VOLUME_BRICK_TEXEL_COUNT = 1000;
 // A slot table's entry for an absent brick.
-public static const uint VOLUME_NO_BRICK = 0xffffffff;
+static const uint VOLUME_NO_BRICK = 0xffffffff;
 // Bricks per majorant cell and axis.
-public static const uint VOLUME_MAJORANT_CELL = 4;
+static const uint VOLUME_MAJORANT_CELL = 4;
 
 // `VolumeGridGpu.vk_format`.
-public static const uint VOLUME_R8_UNORM = 9;
-public static const uint VOLUME_R16_SFLOAT = 76;
+static const uint VOLUME_R8_UNORM = 9;
+static const uint VOLUME_R16_SFLOAT = 76;
 
 public struct VolumeGridGpu
 {

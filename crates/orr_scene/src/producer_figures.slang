@@ -6,7 +6,7 @@ import orr_scene.tessellation;
 import orr_scene.tables;
 
 // The sums over a scene's set entries, as `ProducerStats` and `TessellationStats` name them.
-public struct ProducerFigures
+struct ProducerFigures
 {
     uint entries;
     uint clusters;
@@ -32,7 +32,7 @@ public struct ProducerFigures
     uint _pad;
 }
 
-public struct FiguresRoot
+struct FiguresRoot
 {
     SceneRoot* scene;
     ProducerFigures* figures;

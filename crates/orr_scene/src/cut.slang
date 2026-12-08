@@ -78,7 +78,7 @@ public static const uint ADMIT_LEVELS = 5;
 // bucket of the last digit taken, two words each.
 public static const uint ADMIT_STOPS = 4 * ADMIT_BUCKETS;
 public static const uint ADMIT_TAKEN = ADMIT_STOPS + ADMIT_LEVELS - 1;
-public static const uint ADMIT_WORDS = ADMIT_TAKEN + 4;
+static const uint ADMIT_WORDS = ADMIT_TAKEN + 4;
 
 // One instance slot's cuts this frame.
 public struct SlotCutGpu

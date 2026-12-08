@@ -6,7 +6,7 @@ import orr_shaders.math;
 import orr_scene.scene_may;
 
 // `LightGpu.kind`.
-public static const uint LIGHT_NONE = 0;
+static const uint LIGHT_NONE = 0;
 public static const uint LIGHT_DIRECTIONAL = 1;
 public static const uint LIGHT_SPHERE = 2;
 public static const uint LIGHT_RECT = 3;
@@ -17,7 +17,7 @@ public static const uint LIGHT_POINT = 4;
 public static const uint LIGHT_UNSHADOWED = 1;
 
 // `LightGpu.disc`.
-public static const uint DISC_UNIFORM = 0;
+static const uint DISC_UNIFORM = 0;
 public static const uint DISC_LIMB_DARKENED = 1;
 public static const uint DISC_TEXTURED = 2;
 
@@ -88,7 +88,7 @@ public float3 light_shaping(LightGpu* l, float3 dir)
 }
 
 // `EmissiveGpu.kind`.
-public static const uint EMISSIVE_NONE = 0;
+static const uint EMISSIVE_NONE = 0;
 public static const uint EMISSIVE_INSTANCE = 1;
 public static const uint EMISSIVE_PRODUCER = 2;
 

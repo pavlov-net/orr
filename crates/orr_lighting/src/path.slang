@@ -74,14 +74,14 @@ public static const uint PATH_SUBSURFACE = 9;   // light leaving through the pat
 public static const uint PATH_CAUSTICS = 10;    // what x1 gathers of the caustic photons' light
 
 // `PathRoot.dielectric_flags`.
-public static const uint DIELECTRIC_REFERENCE = 1 << 0;   // the accumulation reference: scatter on every interior segment, no cache
+static const uint DIELECTRIC_REFERENCE = 1 << 0;   // the accumulation reference: scatter on every interior segment, no cache
 public static const uint DIELECTRIC_DEBUG_LAYER = 1 << 1; // the radiance shows the first layer's shares
 public static const uint DIELECTRIC_DISPERSION = 1 << 2;  // dispersive materials split paths by wavelength
 public static const uint DIELECTRIC_FROST = 1 << 3;       // the view keeps each pixel's `background`
 // The reference's paths fly through the linked medium: the kernels link one. The pipeline that
 // may meet everything is compiled with a medium the kernels may not link, and its paths draw no
 // flight there, so it renders as the scene's own pipeline does.
-public static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
+static const uint DIELECTRIC_LINKED_MEDIUM = 1 << 4;
 
 // `PathRoot.cache_flags`: paths may end in the world cache.
 public static const uint CACHE_TERMINATE = 1 << 0;
@@ -98,17 +98,17 @@ public static const uint LIGHT_TRACED_PRIMARY = 1 << 1;
 public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
 
 // `PathRoot.sss_flags`: only the first vertex walks.
-public static const uint SSS_PRIMARY_ONLY = 1 << 0;
+static const uint SSS_PRIMARY_ONLY = 1 << 0;
 
 // Outside the reference, subsurface surfaces whose largest mean free path is below this share
 // of the ray cone's width shade their subsurface share as diffuse reflection instead of walking.
-public static const float WALK_FOOTPRINT = 0.25;
+static const float WALK_FOOTPRINT = 0.25;
 
 // Separates a walk's samples from the path's.
-public static const uint WALK_STREAM = 0x85EBCA6B;
+static const uint WALK_STREAM = 0x85EBCA6B;
 
 // Separates the pixel subset's sample from the path's.
-public static const uint SUBSET_STREAM = 0x27D4EB2F;
+static const uint SUBSET_STREAM = 0x27D4EB2F;
 
 // Separates an update path's samples from the view path's of the same pixel.
 public static const uint UPDATE_STREAM = 0x9E3779B9;
@@ -120,17 +120,17 @@ public static const uint DOF_STREAM = 0x165667B1;
 public static const uint LAYER_STREAM = 0x85EBCA6B;
 
 // The stream of a dispersive path's hero wavelength.
-public static const uint WAVELENGTH_STREAM = 0xD3A2646C;
+static const uint WAVELENGTH_STREAM = 0xD3A2646C;
 
 // Vertices of an update path that add samples to the cache.
-public static const uint UPDATE_VERTICES = 4;
+static const uint UPDATE_VERTICES = 4;
 
 // Segments at least this long add the medium's in-scatter as well as its transmittance.
 public static const float INSCATTER_SEGMENT = 500.0;
 
 // Next-event estimation on a metal smoother than this runs with probability roughness /
 // `NEE_METAL_ROUGHNESS`; BSDF rays carry the rest.
-public static const float NEE_METAL_ROUGHNESS = 0.3;
+static const float NEE_METAL_ROUGHNESS = 0.3;
 
 // Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot
 // words and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS or
@@ -154,7 +154,7 @@ public struct LaunchHeader
 }
 
 // Launches over a view's companions at most, of a launch's slots each.
-[Host] public static const uint COMPANION_LAUNCHES = 32;
+[Host] static const uint COMPANION_LAUNCHES = 32;
 
 // The companion wavelengths of a view's pixels whose paths split (`PathSpectral.splits`), which
 // run in launches of their own after the view's paths (COMPANIONS_*), so a split pixel's four
@@ -332,7 +332,7 @@ public uint* layer_tile_args(LayerGuide* layers, uint2 extent)
 }
 
 // The pixel of invocation `lane` (row-major in its tile) of listed tile `entry`.
-public uint2 layer_tile_pixel(PathRoot r, uint entry, uint2 lane)
+uint2 layer_tile_pixel(PathRoot r, uint entry, uint2 lane)
 {
     uint2 extent = r.gbuffer.extent;
     uint columns = layer_tile_columns(extent);
@@ -674,7 +674,7 @@ public LocalLights* pixel_local_lights(PathRoot r, uint2 pixel)
 
 // What next-event estimation weighs light by at a vertex: a surface's BSDF or a medium's
 // phase function.
-public interface IScatter
+interface IScatter
 {
     // BSDF x cos, or the phase function, toward `wi`; in `pdf` the density the vertex's own
     // sampling draws `wi` with, and in `diffuse` what of the value its diffuse lobes give.
@@ -719,7 +719,7 @@ public BsdfParams walk_params(BsdfParams p, bool walks)
 }
 
 // A sampler of a walk's own, keyed on one dimension of `rng`.
-public Sampler walk_sampler(inout Sampler rng)
+Sampler walk_sampler(inout Sampler rng)
 {
     Sampler walk = rng;
     walk.seed = pcg(hash_combine(rng.seed, rng.dimension) ^ WALK_STREAM);
@@ -842,8 +842,8 @@ public InteriorExitScatter interior_exit(float3 n, float eta)
     return f;
 }
 // `LayerVertex.kind`.
-public static const uint VERTEX_OPAQUE = 0;
-public static const uint VERTEX_LAYER = 1;
+static const uint VERTEX_OPAQUE = 0;
+static const uint VERTEX_LAYER = 1;
 
 // A vertex of a path.
 public struct LayerVertex
@@ -1259,7 +1259,7 @@ struct PhotonReceiver : IPhotonReceiver
 // a walk's exit (`exit_scatter`) by its own; `width` m is its footprint. The grid's irradiance
 // takes the lobes' albedo, a thin wall's diffuse transmission that of the side behind it; the
 // reference's map evaluates them per photon. Draws eight sampler dimensions.
-public float3 caustic_gather<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, bool exit, WalkExitScatter exit_scatter, float width, inout Sampler rng)
+float3 caustic_gather<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, bool exit, WalkExitScatter exit_scatter, float width, inout Sampler rng)
 {
     CausticsGpu* g = r.caustics;
     float4 u = rng.next4();

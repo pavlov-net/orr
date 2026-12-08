@@ -44,7 +44,7 @@ public struct PatternTable
 }
 
 // The odd segment count of fixed-point factor `q`, at least FACTOR_ONE.
-public uint factor_count(uint q)
+uint factor_count(uint q)
 {
     return 2 * ((q + FACTOR_ONE - 1) / (2 * FACTOR_ONE)) + 1;
 }
@@ -157,7 +157,7 @@ public struct GeneratedClusterGpu
 }
 
 // Corner `i` of `corners` (w1, w2 per corner).
-public uint3 corner_weights(uint corners[6], uint i)
+uint3 corner_weights(uint corners[6], uint i)
 {
     uint w1 = corners[2 * i];
     uint w2 = corners[2 * i + 1];
@@ -275,7 +275,7 @@ public static const uint TESS_ARGS_PATCHES = 0;
 public static const uint TESS_ARGS_SPLIT = 3;
 public static const uint TESS_ARGS_DICE = 6;
 public static const uint TESS_ARGS_WELD = 9;
-public static const uint TESS_ARGS = 12;
+static const uint TESS_ARGS = 12;
 
 // A tessellated entry's work memory.
 public struct TessGpu

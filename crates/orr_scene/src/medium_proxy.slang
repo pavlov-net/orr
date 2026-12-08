@@ -42,13 +42,13 @@ public struct ProxyMedium
 }
 
 // The volume-space point of object-space point `x`.
-public float3 proxy_volume_point(MediumProxyGpu p, float3 x)
+float3 proxy_volume_point(MediumProxyGpu p, float3 x)
 {
     return p.box_center + p.box_half * x;
 }
 
 // Density at object-space point `x` of the cube.
-public float proxy_density(MediumProxyGpu p, float3 x)
+float proxy_density(MediumProxyGpu p, float3 x)
 {
     if (p.volume == nullptr)
         return 1.0;

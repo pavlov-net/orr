@@ -19,7 +19,7 @@ static const uint DEBUG_LINEAR = 1;
 static const uint DEBUG_PATTERN = 2;
 static const uint DEBUG_EXPOSURE_HEATMAP = 3;
 
-public struct TonemapConstants
+struct TonemapConstants
 {
     Gt7Curve curve;
     // Rows of the grade matrix on linear Rec.2020; w unused.

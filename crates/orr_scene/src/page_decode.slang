@@ -4,7 +4,7 @@
 #include "orr_root.h"
 import orr_pack.page_codec;
 
-public struct PageDecodeRoot
+struct PageDecodeRoot
 {
     StoredPage* pages;
     uint* status; // per page, zero before the passes

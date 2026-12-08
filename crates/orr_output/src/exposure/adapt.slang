@@ -32,7 +32,7 @@ static const float CCT_MIN = 2500.0;
 static const float CCT_MAX = 7000.0;
 static const float DUV_LIMIT = 0.05;
 
-public struct AdaptParams
+struct AdaptParams
 {
     uint mode;
     float manual_ev100;
@@ -75,7 +75,7 @@ public struct AdaptParams
 }
 
 // What adapt read and wrote for one render, read back by the CPU.
-public struct ExposureTelemetryGpu
+struct ExposureTelemetryGpu
 {
     float adapted_ev100;
     float target_ev100;

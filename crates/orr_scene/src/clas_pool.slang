@@ -15,13 +15,13 @@
 import orr_shaders.abi;
 import orr_gpu.rtas;
 
-public static const uint POOL_THREADS = 256;
-public static const uint POOL_UNIT = 128;
+static const uint POOL_THREADS = 256;
+static const uint POOL_UNIT = 128;
 // `PoolRoot.flags`: clear every page before the frees.
-public static const uint POOL_INIT = 1;
-public static const uint NO_UNIT = 0xffffffff;
+static const uint POOL_INIT = 1;
+static const uint NO_UNIT = 0xffffffff;
 
-public struct PoolRoot
+struct PoolRoot
 {
     uint* bits;             // per page `words` words; a set bit is a free unit
     uint2* summary;         // per page: x = free run at its start | free run at its end << 16, y = longest free run

@@ -31,16 +31,16 @@ import orr_lighting.specialize;
 static const uint MEDIA_STREAM = 0xC2B2AE35;
 
 // `MediaApplyRoot.mode`: what media apply writes.
-public static const uint MEDIA_COMPOSE = 0;
-public static const uint MEDIA_INSCATTER = 1;   // the in-scatter alone
-public static const uint MEDIA_FROXELS = 2;     // transmittance in r, slice coordinate / slices in g, a column checker in b
-public static const uint MEDIA_OFF = 3;         // radiance left as the paths wrote it
+static const uint MEDIA_COMPOSE = 0;
+static const uint MEDIA_INSCATTER = 1;   // the in-scatter alone
+static const uint MEDIA_FROXELS = 2;     // transmittance in r, slice coordinate / slices in g, a column checker in b
+static const uint MEDIA_OFF = 3;         // radiance left as the paths wrote it
 
 // Medium proxies a camera ray takes, the nearest; farther ones are not drawn on that pixel.
-public static const uint MAX_PROXY_SPANS = 4;
+static const uint MAX_PROXY_SPANS = 4;
 
 // Most shadow rays per light a camera ray traces over a stretch of proxies.
-public static const uint MAX_PROXY_RAYS = 8;
+static const uint MAX_PROXY_RAYS = 8;
 
 public struct MediaApplyRoot
 {

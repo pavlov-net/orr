@@ -31,18 +31,18 @@ import orr_lighting.path;
 import orr_lighting.specialize;
 
 // `PathRoot.source`: which paths a root runs.
-[Host] public static const uint PATH_SOURCE_VIEW = 0;
-[Host] public static const uint PATH_SOURCE_BACKGROUND = 1;
-[Host] public static const uint PATH_SOURCE_UPDATE = 2;
-[Host] public static const uint PATH_SOURCE_PHOTON = 3;
+[Host] static const uint PATH_SOURCE_VIEW = 0;
+[Host] static const uint PATH_SOURCE_BACKGROUND = 1;
+[Host] static const uint PATH_SOURCE_UPDATE = 2;
+[Host] static const uint PATH_SOURCE_PHOTON = 3;
 // The froxels' jobs whose light comes through the surfaces of solid glass, which the view's
 // pipeline walks in a launch of their own before its paths (`froxel_walks`).
-[Host] public static const uint PATH_SOURCE_FROXEL = 4;
+[Host] static const uint PATH_SOURCE_FROXEL = 4;
 
 // What a view's launch runs (`PathRoot.companions`): its pixels' paths, its companions, or the
 // sum of each split pixel's companions into its texel (`CompanionList`).
-[Host] public static const uint COMPANIONS_NONE = 0;
-[Host] public static const uint COMPANIONS_RUN = 1;
+[Host] static const uint COMPANIONS_NONE = 0;
+[Host] static const uint COMPANIONS_RUN = 1;
 [Host] public static const uint COMPANIONS_RESOLVE = 2;
 
 // A companion entry's first word (`CompanionList`): its hero's item (bits 0-28), whether it is its
@@ -132,7 +132,7 @@ public uint2 item_pixel(PathRoot r, uint index)
 
 // The pixel of the update path of the view's `index`th block: one of the block's, rotating
 // through it over frames.
-public uint2 update_pixel(PathRoot r, uint index)
+uint2 update_pixel(PathRoot r, uint index)
 {
     // The block's side is a power of two, so only the block row takes a divide.
     uint n = r.update_block;
@@ -163,7 +163,7 @@ public bool pixel_traced(PathRoot r, uint2 pixel)
 }
 
 // Whether a view's `pixel` also runs a path for the frosted-glass term, in a second pass.
-public bool two_passes(PathRoot r, uint2 pixel)
+bool two_passes(PathRoot r, uint2 pixel)
 {
     if (!frost_pass(r) || !pixel_traced(r, pixel))
         return false;

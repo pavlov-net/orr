@@ -3,7 +3,7 @@
 #include "orr_root.h"
 import orr_shaders.abi;
 
-public struct CompositeRoot
+struct CompositeRoot
 {
     TextureIndex overlay;        // RGBA16F, premultiplied, alpha = coverage
     StorageImageIndex radiance;  // RGBA16F or RGBA32F

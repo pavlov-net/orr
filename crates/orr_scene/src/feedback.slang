@@ -6,7 +6,7 @@
 #include "orr_root.h"
 import orr_scene.cut;
 
-public struct FeedbackRoot
+struct FeedbackRoot
 {
     CutGpu* cut;
     uint64_t _pad;

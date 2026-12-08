@@ -39,9 +39,9 @@ import orr_lighting.rays;
 // The miss shaders: of a path's ray and of its shadow ray, and the stage of manifold walks, which
 // a pipeline whose paths may walk one holds and its raygens invoke as a miss: a path or photon
 // that does not walk holds none of its code or state.
-public static const uint MISS_SCATTER = 0;
-public static const uint MISS_SHADOW = 1;
-public static const uint MISS_WALK = 2;
+static const uint MISS_SCATTER = 0;
+static const uint MISS_SHADOW = 1;
+static const uint MISS_WALK = 2;
 // What the walks' stage runs (its payload's first word): a job's estimate, with its ray's cover
 // word in the second and ESTIMATE_* flags in the third; or whether
 // an estimate owns the light of a tracked ray along the direction in the last three, of the
@@ -70,23 +70,23 @@ static const uint ESTIMATE_RECALL_SEEDED = 16;
 // a path in the interiors around the eye, which one whose paths may lie in one holds, and the
 // one of a path's vertex at a scatter in an interior's medium, which one whose interiors may
 // scatter holds.
-public static const uint CALL_FIRST = 0;
-public static const uint CALL_FIRST_VIEW = 1;
-public static const uint CALL_EYE_INTERIOR = 2;
-public static const uint CALL_MEDIUM = 3;
+static const uint CALL_FIRST = 0;
+static const uint CALL_FIRST_VIEW = 1;
+static const uint CALL_EYE_INTERIOR = 2;
+static const uint CALL_MEDIUM = 3;
 // The callable of the vertex where a subsurface walk leaves, which a pipeline whose surfaces may
 // walk holds.
-public static const uint CALL_EXIT = 4;
+static const uint CALL_EXIT = 4;
 // The callable that takes what a path's ray meets on its way to its hit, which a pipeline whose
 // paths may meet particles, sphere and rect lights or a linked medium holds.
-public static const uint CALL_FRONT = 7;
+static const uint CALL_FRONT = 7;
 // The callable that marches the medium proxies with a volume a shadow ray passed, which a pipeline
 // whose scene may hold medium proxies holds.
-public static const uint CALL_PROXY_MARCH = 8;
+static const uint CALL_PROXY_MARCH = 8;
 // The callable that starts a thin lens's path in the interiors at the lens's point, which a
 // pipeline whose view traces its camera rays through one and whose paths may lie in an interior
 // holds.
-public static const uint CALL_EYE_LENS = 9;
+static const uint CALL_EYE_LENS = 9;
 
 // Whether `pixel` lies on a tile whose layers the layer guides traced, which a camera ray meets
 // before the G-buffer's surface.

@@ -61,7 +61,7 @@ public static const uint CLASS_TRANSMISSION = 1 << 3;
 // A thin wall's diffuse and specular transmission.
 public static const uint CLASS_THIN = 1 << 4;
 public static const uint CLASS_SUBSURFACE = 1 << 5;
-public static const uint CLASS_EVERY = 0x3f;
+static const uint CLASS_EVERY = 0x3f;
 public extern static const uint BSDF_CLASS = CLASS_EVERY;
 
 // Whether the kernel's materials may have lobe set `lobes` (CLASS_*).
@@ -70,10 +70,10 @@ public bool class_has(uint lobes)
     return (BSDF_CLASS & lobes) != 0;
 }
 
-public static const uint LOBE_REFLECTION = 1 << 0;
+static const uint LOBE_REFLECTION = 1 << 0;
 public static const uint LOBE_TRANSMISSION = 1 << 1;
 public static const uint LOBE_DIFFUSE = 1 << 2;
-public static const uint LOBE_GLOSSY = 1 << 3;
+static const uint LOBE_GLOSSY = 1 << 3;
 // An ideal-specular (delta) direction.
 public static const uint LOBE_SPECULAR = 1 << 4;
 // Transmission into a subsurface medium.
@@ -83,7 +83,7 @@ public static const uint LOBE_VOLUME = 1 << 5;
 public static const float MIRROR_ROUGHNESS = 0.01;
 // The largest factor by which lobe selection favors a smooth glossy lobe over its albedo
 // share; it falls to 1 at roughness 1.
-public static const float SPECULAR_BIAS = 2.0;
+static const float SPECULAR_BIAS = 2.0;
 // The visible normals over which `bsdf_prepare` integrates how much a thin film changes the
 // specular albedo. Fewer miss the film's swings with angle and leave the white furnace further
 // off.
@@ -1257,7 +1257,7 @@ public struct Facet
     float3 tc;
 }
 
-public BsdfSample no_sample()
+BsdfSample no_sample()
 {
     BsdfSample r;
     r.wi = float3(0.0);

@@ -39,7 +39,7 @@ public static const uint COLD_INTO_WORD = COLD_EXIT_WORD;
 public static const uint COLD_STEP_WORD = COLD_EXIT_WORD + 1;
 // What its draw there did, for a re-run that weighs the light of the job a manifold walk bent.
 public static const uint COLD_DRAW_WORD = COLD_EXIT_WORD + 2;
-[Host] public static const uint PATH_HOT_BYTES = 16 * PATH_HOT_WORDS;
+[Host] static const uint PATH_HOT_BYTES = 16 * PATH_HOT_WORDS;
 // The words a path keeps where a directional light may reach it through the surfaces of solid
 // dielectrics (`MAY2_MANIFOLDS`), apart from its cold ones, for manifold next-event estimation
 // (`orr_lighting.path.manifold`): the interior list a job's walk starts in, which the vertex that
@@ -450,7 +450,7 @@ public void reset_spectral(uint4* at, bool splits)
 }
 
 // Whether the spectral words at `at` hold drawn wavelengths.
-public bool spectral_on(uint4* at)
+bool spectral_on(uint4* at)
 {
     return (load_coherent(at + 5).w & SPECTRAL_ON) != 0;
 }

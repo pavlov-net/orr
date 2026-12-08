@@ -53,18 +53,18 @@ static const uint TRAVERSE_FILL = 2;    // the passes write the clusters of the 
 
 // `CutGpu.args` grids after the passes': gather, then jobs, then per digit of the admission
 // keys past the first its `refine` and its `select`.
-public static const uint ARGS_PASSES = 64;
-public static const uint ARGS_GATHER = 3 * ARGS_PASSES;
-public static const uint ARGS_JOBS = ARGS_GATHER + 3;
-public static const uint ARGS_ADMIT = ARGS_JOBS + 3;
-public static const uint ARGS_TOTAL = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
+static const uint ARGS_PASSES = 64;
+static const uint ARGS_GATHER = 3 * ARGS_PASSES;
+static const uint ARGS_JOBS = ARGS_GATHER + 3;
+static const uint ARGS_ADMIT = ARGS_JOBS + 3;
+static const uint ARGS_TOTAL = ARGS_ADMIT + 6 * (ADMIT_LEVELS - 1);
 // `CutGpu.counters` past CUT_COUNTERS: the BLAS build count.
-public static const uint CUT_BUILDS = CUT_COUNTERS;
+static const uint CUT_BUILDS = CUT_COUNTERS;
 
 static const uint SELECT_THREADS = 256;
 static const uint SELECT_SPAN = ADMIT_BUCKETS / SELECT_THREADS;
 
-public struct TraverseRoot
+struct TraverseRoot
 {
     SceneRoot* scene;
     CutGpu* cut;

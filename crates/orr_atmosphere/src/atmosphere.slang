@@ -17,7 +17,7 @@ import orr_lighting.environment;
 public static const uint MAX_SKY_LIGHTS = 16;
 public static const uint MAX_FOLDED_LIGHTS = 8;
 // The focus view's sky-view LUT and the extra views'.
-public static const uint MAX_SKY_VIEWS = 5;
+static const uint MAX_SKY_VIEWS = 5;
 
 public static const uint2 TRANSMITTANCE_SIZE = uint2(256, 128);
 // The multiple-scattering tables' texels per axis: altitude, the light's zenith cosine, the
@@ -237,7 +237,7 @@ public float atmosphere_fog_extinction(AtmosphereGpu* a, float h)
 }
 
 // Extinction at altitude h above the ground plane, 1/m, in the medium's Rec.2020 bands.
-public float3 atmosphere_extinction(AtmosphereGpu* a, float h)
+float3 atmosphere_extinction(AtmosphereGpu* a, float h)
 {
     float3 d = atmosphere_densities(a, h);
     return a.rayleigh.rgb * d.x + a.aerosol_extinction.rgb * d.y + a.ozone.rgb * d.z
@@ -281,7 +281,7 @@ float ozone_column(AtmosphereGpu* a, float h0, float d, float t)
 // Optical depth over t finite meters from `p_render` along unit `dir`, in the medium's Rec.2020
 // bands: altitude above the ground plane is linear in distance, so every layer has a closed
 // form.
-public float3 atmosphere_optical_depth(AtmosphereGpu* a, float3 p_render, float3 dir, float t)
+float3 atmosphere_optical_depth(AtmosphereGpu* a, float3 p_render, float3 dir, float t)
 {
     float h = atmosphere_altitude(a, p_render);
     float d = dot(dir, a.up.xyz);
@@ -352,7 +352,7 @@ public float atmosphere_fog_optical_depth_to_space(AtmosphereGpu* a, float h, fl
 // LUT parameterizations. Each maps a point to unit coordinates in [0, 1]^2 whose texel
 // centers sit at 0 and 1; `lut_coord` turns them into texture coordinates.
 
-public float2 atmosphere_lut_coord(float2 unit, uint2 size)
+float2 atmosphere_lut_coord(float2 unit, uint2 size)
 {
     return (0.5 + unit * float2(size - 1)) / float2(size);
 }
@@ -403,7 +403,7 @@ float ms_fog_scale(AtmosphereGpu* a)
     return min(0.5 * a.fog_falloff, a.top_radius - a.planet_radius);
 }
 
-public float atmosphere_ms_altitude_unit(AtmosphereGpu* a, float h)
+float atmosphere_ms_altitude_unit(AtmosphereGpu* a, float h)
 {
     float top = a.top_radius - a.planet_radius;
     if (!(a.fog_density > 0.0))
@@ -454,7 +454,7 @@ public float atmosphere_ms_light(float unit)
 // fastest, are not spent on the horizon itself.
 static const float MS_VIEW_WARP = 1.6;
 
-public float atmosphere_ms_view_unit(AtmosphereGpu* a, float h, float mu_view)
+float atmosphere_ms_view_unit(AtmosphereGpu* a, float h, float mu_view)
 {
     float horizon = horizon_zenith_angle(a, h);
     float theta = acos(clamp(mu_view, -1.0, 1.0));
@@ -493,7 +493,7 @@ public float2 atmosphere_ms_ray_angle(AtmosphereGpu* a, float h, float unit)
 // The azimuth coordinate of a view at zenith cosine mu_view and a light at mu_light whose
 // directions are at cosine nu: 0 toward the light's azimuth, 1 away from it. Straight up or
 // down every azimuth is the same direction.
-public float atmosphere_ms_azimuth_unit(float mu_view, float mu_light, float nu)
+float atmosphere_ms_azimuth_unit(float mu_view, float mu_light, float nu)
 {
     float s = sqrt(max((1.0 - mu_view * mu_view) * (1.0 - mu_light * mu_light), 0.0));
     float c = s > 0.0 ? clamp((nu - mu_view * mu_light) / s, -1.0, 1.0) : 1.0;
@@ -513,7 +513,7 @@ public float4 atmosphere_ms_unit(AtmosphereGpu* a, float h, float mu_light, floa
 // holds zeros, which store as the lowest; the largest in-scatter per unit scattering is a phase
 // function's peak, a few per steradian.
 public static const float MS_LOG_LOW = -44.0;
-public static const float MS_LOG_HIGH = 4.0;
+static const float MS_LOG_HIGH = 4.0;
 
 // A value as a table's texel stores it: its natural log, which interpolates the exponential change
 // toward the horizon and the light, over [MS_LOG_LOW, MS_LOG_HIGH] in [0, 1].
@@ -691,7 +691,7 @@ static const uint FOG_LOBE_TAIL_TERMS = 6;
 // ways are one line, and for a view far outside the lobe, where one scattering turns the light
 // and the rest keep it on its way. The counts past FOG_LOBE_TERMS go as one lobe whose
 // anisotropy is their mean of g^n.
-public float3 atmosphere_fog_lobe(float g, float c, float3 depth)
+float3 atmosphere_fog_lobe(float g, float c, float3 depth)
 {
     return atmosphere_fog_lobe_sum(atmosphere_fog_lobe_terms(g, c), depth);
 }
@@ -771,7 +771,7 @@ public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
 // Rec.2020 layer at `GROUP_PASSES`, per unit of the light's Rec.2020 illuminance. Every order
 // scatters the one before with the medium's phase functions, so the aerosol and the fog send
 // more of it on toward the light's side.
-public float3 atmosphere_lut_multiple_scattering(AtmosphereGpu* a, float h, float mu_light,
+float3 atmosphere_lut_multiple_scattering(AtmosphereGpu* a, float h, float mu_light,
                                                  float mu_view, float nu, uint layer)
 {
     return atmosphere_lut_multiple_scattering_at(a, atmosphere_ms_unit(a, h, mu_light, mu_view, nu), layer);
@@ -795,7 +795,7 @@ public float3 atmosphere_transmittance_to_space(AtmosphereGpu* a, float h, float
 }
 
 // The sky-view LUT whose eye altitude is nearest the ground-plane altitude h.
-public uint atmosphere_sky_view_index(AtmosphereGpu* a, float h)
+uint atmosphere_sky_view_index(AtmosphereGpu* a, float h)
 {
     uint best = 0;
     for (uint i = 1; i < a.sky_view_count; ++i)

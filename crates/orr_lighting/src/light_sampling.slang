@@ -26,16 +26,16 @@ import orr_lighting.environment;
 import orr_lighting.specialize;
 
 // Presampled light tiles: `TILE_COUNT` tiles of `TILE_SIZE` samples, redrawn every frame.
-public static const uint TILE_COUNT = 128;
+static const uint TILE_COUNT = 128;
 public static const uint TILE_SIZE = 1024;
 // Pixels per side of the screen blocks that share one tile in a frame.
-public static const uint TILE_BLOCK = 8;
+static const uint TILE_BLOCK = 8;
 // A block's tile moves by this many tiles each frame; odd, so a block visits every tile.
-public static const uint TILE_FRAME_STEP = 37;
+static const uint TILE_FRAME_STEP = 37;
 
 // Share of a vertex's candidates taken from the directional lights, when at least one of
 // them lights the vertex and the tiles hold other lights.
-public static const float DIRECTIONAL_SHARE = 0.5;
+static const float DIRECTIONAL_SHARE = 0.5;
 // Share of tile samples drawn from the environment when other lights are present.
 public static const float ENVIRONMENT_SHARE = 0.25;
 
@@ -74,10 +74,10 @@ public static const uint LIGHT_SAMPLE_DIRECTIONAL = 4;
 // no ray meets, so next-event estimation weighs it whole.
 public static const uint LIGHT_SAMPLE_POINT = 5;
 // `LightSample.bits`: the light emits from both faces.
-public static const uint LIGHT_SAMPLE_TWO_SIDED = 4;
+static const uint LIGHT_SAMPLE_TWO_SIDED = 4;
 // `LightSample.bits`: the emissive sample's side has a coat or fuzz, which the radiance seen
 // along the shadow ray passes through (`emitter_view_layer`).
-public static const uint LIGHT_SAMPLE_VIEW = 8;
+static const uint LIGHT_SAMPLE_VIEW = 8;
 // `LightSample.bits`, and a flag on a resolved candidate's kind: surfaces cast no shadow from the
 // sphere, point or rect light (LIGHT_UNSHADOWED), so no ray meets it and no shadow ray is traced
 // toward it.
@@ -86,7 +86,7 @@ public static const uint LIGHT_SAMPLE_UNSHADOWED = 16;
 // center is `point`, whose render-space radius `normal` holds as f32 bits and whose place in the
 // disc facing the vertex `triangle` holds as 2x16 snorm (`PointCone`). Its direction is drawn at
 // resolve, where the disc faces the vertex.
-public static const uint LIGHT_SAMPLE_ROUND = 32;
+static const uint LIGHT_SAMPLE_ROUND = 32;
 
 // What lighting's scene pass derives per directional light each frame.
 public struct DirectionalState
@@ -488,7 +488,7 @@ float3 emitted_illuminance(LightGpu l, float3 integral)
 
 // The state of directional light `index` at the focus, with `transmittance` the medium's
 // toward it, and in `focus_illuminance` its illuminance there.
-public DirectionalState directional_state(SceneRoot* scene, uint index, float3 transmittance, out float3 focus_illuminance)
+DirectionalState directional_state(SceneRoot* scene, uint index, float3 transmittance, out float3 focus_illuminance)
 {
     LightGpu l = scene.lights[index];
     DirectionalState s = {};
@@ -667,7 +667,7 @@ uint2 encode_radiance(float3 c, float u)
     return uint2(pack_rgb9e5(c * exp2(float(-k)), u), uint(k + 128));
 }
 
-public float3 decode_radiance(LightSample s)
+float3 decode_radiance(LightSample s)
 {
     int k = int((s.bits >> 8) & 0xff) - 128;
     return unpack_rgb9e5(s.radiance) * exp2(float(k));
@@ -731,7 +731,7 @@ public float producer_cluster_weight(SceneRoot* s, uint producer, uint c)
 // What section material `material` emits per channel on its front, or with `back` from a back
 // of its own, and none from a back without one. Light sampling takes the back of a
 // double-sided surface without one from its front (`LIGHT_SAMPLE_TWO_SIDED`).
-public float3 side_light_emission(SceneRoot* s, uint material, bool back)
+float3 side_light_emission(SceneRoot* s, uint material, bool back)
 {
     MaterialGpu* m = s.materials + material;
     if (!back)
@@ -744,7 +744,7 @@ public float3 side_light_emission(SceneRoot* s, uint material, bool back)
 // Probability that light sampling takes the side of section material `material` that `back`
 // names: 1 for its front unless it has a back of its own, whose sides it takes by their
 // emission's luminance.
-public float side_probability(SceneRoot* s, uint material, bool back)
+float side_probability(SceneRoot* s, uint material, bool back)
 {
     MaterialGpu* m = s.materials + material;
     if ((m.flags & MATERIAL_HAS_BACK) == 0)
@@ -1199,7 +1199,7 @@ public float local_gain(LocalLights* local, uint id, uint position)
 // position `position` of the light with feedback id `id` (0 for lights without positions), over
 // the probability the light's own distribution gives the position: the local sampler's slot
 // gain in its share, and the light's global selection in the rest.
-public float light_selection(LightSetGpu* set, LocalLights* local, uint id, uint position)
+float light_selection(LightSetGpu* set, LocalLights* local, uint id, uint position)
 {
     float g = global_selection(set, id);
     if (local == nullptr)
@@ -1477,7 +1477,7 @@ public ResolvedLightSample nee_candidate<S : ISurfaces>(LightSetGpu* set, NeeVer
 
 // `nee_candidate` given that it draws a directional light, its density still the whole
 // mixture's. Draws four sampler dimensions.
-public ResolvedLightSample nee_directional_candidate(LightSetGpu* set, NeeVertex v, inout Sampler rng)
+ResolvedLightSample nee_directional_candidate(LightSetGpu* set, NeeVertex v, inout Sampler rng)
 {
     uint pick = rng.next_bits();
     rng.dimension += 2;

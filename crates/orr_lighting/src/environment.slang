@@ -75,7 +75,7 @@ public float2 equal_area_from_dir(float3 d)
 
 // The texel holding a texel one step outside an n x n map: across an edge, texel (-1, y)
 // is (0, n - 1 - y), and likewise on the other edges.
-public int2 equal_area_fold(int2 t, int n)
+int2 equal_area_fold(int2 t, int n)
 {
     if (t.x < 0 || t.x >= n)
         t = int2(t.x < 0 ? 0 : n - 1, n - 1 - t.y);

@@ -107,7 +107,7 @@ public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, ino
 // How far off a particle's triangle, and along which normal, shadow rays from a fragment of it at
 // `hit` leave: its geometric normal times the rounding of the point, which comes from the pixel's
 // ray, and of the triangle's coordinates.
-public float3 particle_clearance(PrimaryHit hit)
+float3 particle_clearance(PrimaryHit hit)
 {
     float scale = max(max_component(abs(hit.input.position)), max(hit.distance, hit.origin_scale));
     return hit.input.geometric_normal * ray_clearance(scale);
@@ -188,7 +188,7 @@ public float3 particle_light<S : ISurfaces, M : IMedium>(ParticleLighting* l, fl
 // the aerial-perspective LUT's to `ap_range` and the linked medium `M`'s transmittance past
 // it. A camera segment starting in interior `medium` (MATERIAL_NONE for none) goes on through it
 // past the froxels.
-public float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint medium, out float3 transmittance)
+float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint medium, out float3 transmittance)
 {
     transmittance = float3(1.0);
     if (l.integrated.index == IMAGE_NONE)
@@ -231,7 +231,7 @@ public float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x,
 // of a traced particle triangle's `particle_clearance`. Nothing behind the dielectric or presence
 // layer the pixel shades, which shows what lies behind it through its own rays; no fog where the
 // dispatch's path carried the camera segment through an interior.
-public float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, float2 p, float3 x, float3 clear, float3 albedo, float3 emission, float opacity, float anisotropy)
+float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, float2 p, float3 x, float3 clear, float3 albedo, float3 emission, float opacity, float anisotropy)
 {
     ViewConstants* v = l.view;
     float3 to_eye = v.eye_render.xyz - x;
@@ -265,7 +265,7 @@ static const float OVERLAY_FRONT_COVERAGE = 0.1;
 // the pixel's front layer if its `coverage` passes OVERLAY_FRONT_COVERAGE and nothing nearer
 // holds the pixel. A pixel entry calling it declares [earlydepthstencil], or fragments behind
 // the opaque depth would write too.
-public void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hit, uint primitive, float2 p, float coverage)
+void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hit, uint primitive, float2 p, float coverage)
 {
     if (l.overlay_front == nullptr || coverage <= OVERLAY_FRONT_COVERAGE)
         return;

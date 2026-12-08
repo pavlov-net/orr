@@ -7,7 +7,7 @@ import orr_output.exposure;
 public static const float GLARE_F_MIN = 4.0;
 public static const float GLARE_F_MAX = 22.0;
 // The largest exposed value glare reads; NaN and negatives read as 0.
-public static const float GLARE_STORAGE_MAX = 65504.0;
+static const float GLARE_STORAGE_MAX = 65504.0;
 // Glare spreads only what lies past this exposed value (1.0 is paper white), about where SDR's
 // curve reaches its peak, on SDR and HDR alike. The knee is quadratic over KNEE_WIDTH to each
 // side.

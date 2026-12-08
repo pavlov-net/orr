@@ -5,8 +5,8 @@ module copy;
 
 import orr_shaders.abi;
 
-public static const uint MEMORY_COPY_STRIDE = 24;
-public static const uint TEXTURE_COPY_STRIDE = 56;
+static const uint MEMORY_COPY_STRIDE = 24;
+static const uint TEXTURE_COPY_STRIDE = 56;
 
 // Bytes from `src` to `dst`. Both addresses and `bytes` are multiples of 4; 0 bytes copies
 // nothing.

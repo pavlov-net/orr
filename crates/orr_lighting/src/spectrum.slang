@@ -6,8 +6,8 @@ module spectrum;
 
 import orr_lighting.openpbr;
 
-public static const float WAVELENGTH_MIN = 360.0;   // nm
-public static const float WAVELENGTH_MAX = 830.0;
+static const float WAVELENGTH_MIN = 360.0;   // nm
+static const float WAVELENGTH_MAX = 830.0;
 
 // The spectral table's texels: `orr_color::d65_rec2020_density` every 5 nm over the visible
 // range, in the heap (`orr_lighting.tables`), or compiled in from `ORR_SPECTRAL_TABLE`, their
@@ -30,7 +30,7 @@ float3 spectral_texel(int i)
 
 // Each Rec.2020 channel's share of a D65 white per nm at `nm`, linear between the spectral
 // table's texels, and 0 outside the visible range.
-public float3 d65_rec2020_density(float nm)
+float3 d65_rec2020_density(float nm)
 {
     float t = (nm - WAVELENGTH_MIN) * (float(SPECTRAL_TEXELS - 1) / (WAVELENGTH_MAX - WAVELENGTH_MIN));
     if (!(t >= 0.0) || !(t <= float(SPECTRAL_TEXELS - 1)))
@@ -43,7 +43,7 @@ public static const uint WAVELENGTHS = 4;
 
 // The density `sample_wavelength` draws with, per nm, over the visible range (Radziszewski,
 // Boryczko and Alda's fit to the luminance response, as pbrt uses it).
-public float wavelength_pdf(float nm)
+float wavelength_pdf(float nm)
 {
     if (nm < WAVELENGTH_MIN || nm > WAVELENGTH_MAX)
         return 0.0;
@@ -51,7 +51,7 @@ public float wavelength_pdf(float nm)
     return 0.0039398042 / (c * c);
 }
 
-public float sample_wavelength(float u)
+float sample_wavelength(float u)
 {
     return 538.0 - 138.888889 * atanh(0.85691062 - 1.82750197 * u);
 }

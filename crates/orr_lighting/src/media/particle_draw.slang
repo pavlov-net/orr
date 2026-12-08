@@ -10,7 +10,7 @@ import orr_lighting.particle_lighting;
 extern struct Surface : ISurfaces = StandardSurface;
 extern struct Medium : IMedium = NoMedium;
 
-public struct ParticleRoot
+struct ParticleRoot
 {
     SceneRoot* scene;
     ViewConstants* view;

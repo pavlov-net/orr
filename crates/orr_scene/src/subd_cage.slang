@@ -7,7 +7,7 @@ module subd_cage;
 __exported import orr_pack.subd;
 
 // `SubdPartGpu.bits >> 16` of uv set 0; set 1's is the next bit. Those below are color channels.
-public static const uint SUBD_PART_UV = 16;
+static const uint SUBD_PART_UV = 16;
 
 // One patch: its kind and boundary edges for positions, and its parts.
 public struct SubdPatchGpu
