@@ -156,8 +156,81 @@ manual_is_power_of_two = "warn"
 map_unwrap_or = "warn"
 borrow_as_ptr = "warn"
 
-[profile.dev.package."*"]
-opt-level = 3
+# Dependencies run in tests and tools and are slow unoptimized; 1 builds faster than 3. Build
+# scripts and proc macros only run during the build, so they stay unoptimized. A "*" entry would
+# outrank build-override, so each workspace crate gets its own entry instead.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.build-override]
+opt-level = 0
+
+[profile.dev.package.orr]
+opt-level = 0
+
+[profile.dev.package.orr_gpu]
+opt-level = 0
+
+[profile.dev.package.orr_memory]
+opt-level = 0
+
+[profile.dev.package.orr_shaders]
+opt-level = 0
+
+[profile.dev.package.orr_color]
+opt-level = 0
+
+[profile.dev.package.orr_math]
+opt-level = 0
+
+[profile.dev.package.orr_lighting]
+opt-level = 0
+
+[profile.dev.package.orr_scene]
+opt-level = 0
+
+[profile.dev.package.orr_io]
+opt-level = 0
+
+[profile.dev.package.orr_output]
+opt-level = 0
+
+[profile.dev.package.orr_window]
+opt-level = 0
+
+[profile.dev.package.orr_dlss]
+opt-level = 0
+
+[profile.dev.package.orr_metalfx]
+opt-level = 0
+
+[profile.dev.package.orr_animation]
+opt-level = 0
+
+[profile.dev.package.orr_egui]
+opt-level = 0
+
+[profile.dev.package.orr_gpui]
+opt-level = 0
+
+[profile.dev.package.setup]
+opt-level = 0
+
+[profile.dev.package.atmosphere_suite]
+opt-level = 0
+
+[profile.dev.package.lighting_suite]
+opt-level = 0
+
+[profile.dev.package.shader_math]
+opt-level = 0
+
+[profile.dev.package.orr_examples]
+opt-level = 0
+
+[profile.dev.package.xtask]
+opt-level = 0
+
 
 # Tests evaluate subdivision limit surfaces at every generated vertex.
 [profile.dev.package.orr_pack]
