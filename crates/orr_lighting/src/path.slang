@@ -599,7 +599,7 @@ public struct PathEmission : ITranslucent
     // A point the ray meets before its hit, and not around it (`point_box`), as shadow rays meet
     // it: a layer of its emission at its opacity, at the ray's nearest approach to its center,
     // which lights every side alike.
-    float4 point_layer(inout Candidate c)
+    private float4 point_layer(inout Candidate c)
     {
         uint entry;
         float t;
@@ -997,7 +997,7 @@ public Walk walk_interior(float3 from, float3 dir, InteriorMedium im, float ior,
 public struct CacheUpdate
 {
     uint count;
-    uint2 keys[UPDATE_VERTICES];
+    private uint2 keys[UPDATE_VERTICES];
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 

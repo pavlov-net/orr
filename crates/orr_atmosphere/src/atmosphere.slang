@@ -1252,7 +1252,7 @@ public struct AtmosphereSky : IEnvironment
     }
 
     // The sky from the focus: the medium within `near_range` belongs to the atmosphere too.
-    static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
+    private static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
         return sky(data, dir, focus, SKY_VIEW_EYE);
     }
@@ -1267,7 +1267,7 @@ public struct AtmosphereSky : IEnvironment
     }
 
     // `atmosphere_reference_sky` from the eye's own altitude.
-    static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
+    private static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         return atmosphere_reference_sky(a, max(atmosphere_altitude(a, eye_render), 0.0), dir, seed);

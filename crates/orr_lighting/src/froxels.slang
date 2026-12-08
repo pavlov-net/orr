@@ -191,7 +191,7 @@ public struct FroxelWalkList
     uint* jobs;
     RayList* slices;
     uint slots;
-    uint launches;
+    private uint launches;
 }
 
 // The view-space ray through point `p` of the view's unjittered image, in render pixels,

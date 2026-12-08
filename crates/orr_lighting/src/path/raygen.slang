@@ -1309,7 +1309,7 @@ struct NextLight : ICandidate
     float t;
     uint id;
 
-    bool positions(Candidate c)
+    private bool positions(Candidate c)
     {
         return false;
     }

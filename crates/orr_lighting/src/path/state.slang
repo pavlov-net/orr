@@ -239,13 +239,13 @@ public struct PathHot
     }
 
     [mutating]
-    void set_depth(uint depth)
+    private void set_depth(uint depth)
     {
         flags = (flags & ~(HOT_DEPTH_MASK << HOT_DEPTH_SHIFT)) | (min(depth, HOT_DEPTH_MASK) << HOT_DEPTH_SHIFT);
     }
 
     [mutating]
-    void set_dimension(uint dimension)
+    private void set_dimension(uint dimension)
     {
         flags = (flags & HOT_BELOW_DIMENSION) | (dimension << HOT_DIMENSION_SHIFT);
     }

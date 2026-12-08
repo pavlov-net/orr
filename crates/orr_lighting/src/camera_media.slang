@@ -230,13 +230,13 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     float at;
     // The stretch's shadow rays, evenly spaced along it from `ray_start`, traced as steps first
     // need them: a bit per ray in `traced`.
-    float ray_start;
-    float ray_spacing;
+    private float ray_start;
+    private float ray_spacing;
     // Where the rays leave from at most: short of an opaque surface the stretch may end at by
     // its rounding, as froxels stand in front of one.
-    float ray_end;
-    uint traced;
-    float3 ray_vis[MAX_PROXY_RAYS][MAX_FROXEL_SHADOWED_LIGHTS];
+    private float ray_end;
+    private uint traced;
+    private float3 ray_vis[MAX_PROXY_RAYS][MAX_FROXEL_SHADOWED_LIGHTS];
     // The linked medium's in-scatter past `near_range` this march has added: a sky pixel's
     // environment holds it too.
     float3 past;
@@ -254,7 +254,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
         at = x;
     }
 
-    float majorant(float t, out float t_exit)
+    private float majorant(float t, out float t_exit)
     {
         float m = 0.0;
         t_exit = positive_infinity();
@@ -322,7 +322,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     }
 
     [mutating]
-    void step(float x, float h)
+    private void step(float x, float h)
     {
         // Past `ap_range` a lookup marches, so steps there keep the last one.
         if (at == 0.0 || x <= max(froxels.ap_range, froxels.scene.near_range))
