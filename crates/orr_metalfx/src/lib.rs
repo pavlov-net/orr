@@ -5,6 +5,8 @@
 //! The effects run through their Metal 4 variants, built on orr's `MTL4Compiler` and encoded
 //! into orr's command buffers through [`orr_gpu::interop`].
 
+// Off Apple the crate is empty, but rustdoc still renders the links above.
+#![cfg_attr(not(target_vendor = "apple"), allow(rustdoc::broken_intra_doc_links))]
 #![cfg(target_vendor = "apple")]
 
 pub mod conventions;

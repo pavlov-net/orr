@@ -1365,7 +1365,7 @@ pub struct WaitedPaths {
 /// What decides the path pipelines of a view's frame, known before the view is rastered.
 #[derive(Clone, Copy, Debug)]
 pub struct PathNeeds {
-    /// [`orr_scene::Scenes::scene_features`]: [`ViewPass::scene_features`] to be.
+    /// [`orr_scene::Frame::scene_features`]: [`ViewPass::scene_features`] to be.
     pub features: SceneFeatures,
     /// [`ViewPass::frosted_glass`] to be.
     pub frosted_glass: bool,

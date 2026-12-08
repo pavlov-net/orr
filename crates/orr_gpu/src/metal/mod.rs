@@ -59,7 +59,7 @@ pub use swapchain::{LowLatency, Swapchain, SwapchainFrame, WindowExtent};
 pub use texture::Texture;
 pub use unsupported::{Diagnostics, ExecutionSet, ImportedMemory};
 
-/// The most queues a device has, one per [`QueueKind`].
+/// The most queues a device has, one per [`crate::QueueKind`].
 const MAX_TIMELINES: usize = 5;
 
 /// A Metal object shared between threads. Metal's devices, resources (buffers, heaps,

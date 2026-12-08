@@ -2,7 +2,7 @@
 //! checkout found at build time.
 //!
 //! Each page is one raw `libdeflate_gdeflate_compress_ex` page with no stream framing,
-//! written into a buffer of [`page_bound`] bytes: the fork's Huffman path does not clamp its
+//! written into a buffer of `page_bound` bytes: the fork's Huffman path does not clamp its
 //! writes to a shorter buffer.
 
 use std::cell::RefCell;

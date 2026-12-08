@@ -6,7 +6,7 @@
 //! with the pinned Slang release, checks their layout and ABI rules, and generates Rust for
 //! their roots, records and modules. In a program it also compiles code the stores lack, and
 //! tools compile a build's modules ahead through its `build::Manifest`. The `hot-reload` feature
-//! adds [`Watcher`], which recompiles modules from their sources as they change.
+//! adds `Watcher`, which recompiles modules from their sources as they change.
 
 // orr's SPIR-V is little-endian words, and code using it casts them without swapping.
 const _: () = assert!(cfg!(target_endian = "little"));

@@ -18,6 +18,8 @@
 //!
 //! The crate is empty for targets where orr_gpu has no Vulkan backend.
 
+// Without Vulkan the crate is empty, but rustdoc still renders the links above.
+#![cfg_attr(not(vulkan), allow(rustdoc::broken_intra_doc_links))]
 #![cfg(vulkan)]
 
 mod error;

@@ -71,7 +71,7 @@ const MOUNT_WAIT: Duration = Duration::from_secs(60);
 
 /// Whether mount `m` of `scenes` is still pending, for a loop that runs frames until it lands.
 /// Panics with [`crate::Scenes::loading_report`] once the mount has stayed pending for
-/// [`MOUNT_WAIT`] of such calls on this thread.
+/// `MOUNT_WAIT` of such calls on this thread.
 pub fn mount_pending(scenes: &crate::Scenes, m: crate::MountId) -> bool {
     thread_local! {
         static SINCE: std::cell::RefCell<Vec<((usize, u32), std::time::Instant)>> =
