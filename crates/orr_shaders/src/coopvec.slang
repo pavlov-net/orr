@@ -13,10 +13,10 @@ module coopvec;
 import orr_shaders.debug;
 #include "orr_debug.h"
 
-// An FP16 vector of N elements.
+/// An FP16 vector of N elements.
 public typealias Vector<let N : int> = CoopVec<half, N>;
 
-// The type weights are stored as. The values are the SPIR-V and Vulkan component types.
+/// The type weights are stored as. The values are the SPIR-V and Vulkan component types.
 public enum Weights
 {
     F16 = 0,
@@ -28,7 +28,7 @@ public enum Weights
 static const int INFERENCING_OPTIMAL = 2;
 static const int FLOAT16 = 0;
 
-// `weights * v`.
+/// `weights * v`.
 [ForceInline]
 public Vector<M> matmul<let M : int, let K : int>(Vector<K> v, uint64_t weights, uint offset, constexpr Weights type)
 {
@@ -42,7 +42,7 @@ public Vector<M> matmul<let M : int, let K : int>(Vector<K> v, uint64_t weights,
     };
 }
 
-// `weights * v + bias`.
+/// `weights * v + bias`.
 [ForceInline]
 public Vector<M> matmul_add<let M : int, let K : int>(Vector<K> v, uint64_t weights, uint offset, constexpr Weights type, uint64_t bias, uint bias_offset)
 {

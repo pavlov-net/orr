@@ -19,7 +19,7 @@ float oct_sign(float v)
     return v >= 0.0 ? 1.0 : -1.0;
 }
 
-// The point of the square for unit `n`.
+/// The point of the square for unit `n`.
 public float2 oct_wrap(float3 n)
 {
     float l = abs(n.x) + abs(n.y) + abs(n.z);
@@ -29,7 +29,7 @@ public float2 oct_wrap(float3 n)
     return float2(x, y);
 }
 
-// The unit vector of a point of the square.
+/// The unit vector of a point of the square.
 public float3 oct_unwrap(float2 e)
 {
     float x = e.x, y = e.y;
@@ -44,28 +44,28 @@ public float3 oct_unwrap(float2 e)
     return float3(x * inv, y * inv, z * inv);
 }
 
-// 2x16 snorm, x in the low half. Bit for bit `orr_pack::mesh::oct_encode` on the CPU.
+/// 2x16 snorm, x in the low half. Bit for bit `orr_pack::mesh::oct_encode` on the CPU.
 public uint oct_encode_snorm16(float3 n)
 {
     return pack_snorm2x16(oct_wrap(n));
 }
 
-// Bit for bit `orr_pack::mesh::oct_decode` on the CPU.
+/// Bit for bit `orr_pack::mesh::oct_decode` on the CPU.
 public float3 oct_decode_snorm16(uint e)
 {
     return oct_unwrap(unpack_snorm2x16(e));
 }
 
-// A tangent and its bitangent sign: x snorm16 in bits 0-15, the sign in bit 16 (set for -1),
-// y snorm over 15 bits (max 16383) in bits 17-31. Bit for bit `orr_pack::mesh::oct_encode_tangent`
-// on the CPU.
+/// A tangent and its bitangent sign: x snorm16 in bits 0-15, the sign in bit 16 (set for -1),
+/// y snorm over 15 bits (max 16383) in bits 17-31. Bit for bit `orr_pack::mesh::oct_encode_tangent`
+/// on the CPU.
 public uint oct_encode_tangent(float3 t, float sign)
 {
     int2 q = int2(round(clamp(oct_wrap(t), -1.0, 1.0) * float2(32767.0, 16383.0)));
     return (uint(q.x) & 0xFFFF) | (sign < 0.0 ? 1u << 16 : 0) | (uint(q.y) << 17);
 }
 
-// Xyz and the bitangent sign. Bit for bit `orr_pack::mesh::oct_decode_tangent` on the CPU.
+/// Xyz and the bitangent sign. Bit for bit `orr_pack::mesh::oct_decode_tangent` on the CPU.
 public float4 oct_decode_tangent(uint e)
 {
     int2 q = int2(int(e << 16) >> 16, int(e) >> 17);
@@ -73,13 +73,14 @@ public float4 oct_decode_tangent(uint e)
     return float4(t, (e & (1u << 16)) != 0 ? -1.0 : 1.0);
 }
 
-// 2x8 snorm in the low 16 bits, x in the low byte.
+/// 2x8 snorm in the low 16 bits, x in the low byte.
 public uint oct_encode_snorm8(float3 n)
 {
     int2 q = int2(round(clamp(oct_wrap(n), -1.0, 1.0) * 127.0));
     return (uint(q.x) & 0xFF) | ((uint(q.y) & 0xFF) << 8);
 }
 
+/// The inverse of `oct_encode_snorm8`.
 public float3 oct_decode_snorm8(uint e)
 {
     int2 q = int2(int(e << 24) >> 24, int(e << 16) >> 24);
@@ -88,86 +89,96 @@ public float3 oct_decode_snorm8(uint e)
 
 // Unorm, snorm and half words. The first component is in the low bits.
 
+/// Two unorm16 values, x in the low 16 bits.
 public float2 unpack_unorm2x16(uint p)
 {
     return float2(uint2(p & 0xFFFF, p >> 16)) / 65535.0;
 }
 
-// Four unorm16 values, the first in the low half of `p.x`, each `q x (1 / 65535)`: a product,
-// which rounds alike on every device where a division need not, and takes 65535 to exactly 1.
-// Bit for bit `orr_pack::mesh::unorm16` on the CPU.
+/// Four unorm16 values, the first in the low half of `p.x`, each `q x (1 / 65535)`: a product,
+/// which rounds alike on every device where a division need not, and takes 65535 to exactly 1.
+/// Bit for bit `orr_pack::mesh::unorm16` on the CPU.
 public float4 unpack_unorm4x16(uint2 p)
 {
     return float4(p.x & 0xFFFF, p.x >> 16, p.y & 0xFFFF, p.y >> 16) * (1.0 / 65535.0);
 }
 
+/// Two snorm16 values, x in the low 16 bits; `v` clamps to -1..1.
 public uint pack_snorm2x16(float2 v)
 {
     int2 q = int2(round(clamp(v, -1.0, 1.0) * 32767.0));
     return (uint(q.x) & 0xFFFF) | (uint(q.y) << 16);
 }
 
+/// The inverse of `pack_snorm2x16`.
 public float2 unpack_snorm2x16(uint p)
 {
     int2 q = int2(int(p << 16) >> 16, int(p) >> 16);
     return max(float2(q) / 32767.0, -1.0);
 }
 
-// One byte in the low bits.
+/// One byte in the low bits.
 public uint pack_unorm8(float v)
 {
     return uint(round(saturate(v) * 255.0));
 }
 
+/// The unorm8 value in the low byte of `p`.
 public float unpack_unorm8(uint p)
 {
     return float(p & 0xFF) / 255.0;
 }
 
+/// `v` as an snorm8 value in the low byte; `v` clamps to -1..1.
 public uint pack_snorm8(float v)
 {
     return uint(int(round(clamp(v, -1.0, 1.0) * 127.0))) & 0xFF;
 }
 
+/// The snorm8 value in the low byte of `p`.
 public float unpack_snorm8(uint p)
 {
     return max(float(int(p << 24) >> 24) / 127.0, -1.0);
 }
 
+/// Four unorm8 values, x in the low byte; `v` clamps to 0..1.
 public uint pack_unorm4x8(float4 v)
 {
     uint4 q = uint4(round(clamp(v, 0.0, 1.0) * 255.0));
     return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
+/// The inverse of `pack_unorm4x8`.
 public float4 unpack_unorm4x8(uint p)
 {
     return float4(uint4(p, p >> 8, p >> 16, p >> 24) & 0xFF) / 255.0;
 }
 
+/// The four snorm8 values of `p`, x in the low byte.
 public float4 unpack_snorm4x8(uint p)
 {
     int4 q = int4(int(p << 24), int(p << 16), int(p << 8), int(p)) >> 24;
     return max(float4(q) / 127.0, -1.0);
 }
 
-// The top half of an f32, rounded to nearest with ties away from 0: the f32's sign and exponent
-// range and 8 significant bits, encoded and decoded by bit operations alone, so no device's
-// denormal mode changes it. A magnitude within half a step of the largest f32 becomes infinity.
+/// The top half of an f32, rounded to nearest with ties away from 0: the f32's sign and exponent
+/// range and 8 significant bits, encoded and decoded by bit operations alone, so no device's
+/// denormal mode changes it. A magnitude within half a step of the largest f32 becomes infinity.
 public uint pack_top16(float v)
 {
     return (asuint(v) + 0x8000) >> 16;
 }
 
+/// The f32 that `pack_top16` stored in the low 16 bits of `p`.
 public float unpack_top16(uint p)
 {
     return asfloat(p << 16);
 }
 
-// IEEE half bits, rounded to nearest even with subnormal halves exact, as the host's
-// `half::f16::from_f32` writes them: magnitudes from 65520 up become infinity, and NaN a quiet
-// NaN with the f32's top payload bits. Integer operations alone, so no device's denormal mode
-// changes it.
+/// IEEE half bits, rounded to nearest even with subnormal halves exact, as the host's
+/// `half::f16::from_f32` writes them: magnitudes from 65520 up become infinity, and NaN a quiet
+/// NaN with the f32's top payload bits. Integer operations alone, so no device's denormal mode
+/// changes it.
 public uint pack_half(float v)
 {
     uint x = asuint(v);
@@ -193,9 +204,9 @@ public uint pack_half(float v)
     return sign | ((m + (1u << (shift - 1)) - 1 + ((m >> shift) & 1)) >> shift);
 }
 
-// The f32 of the half bits in the low 16 bits of `p`, exact: every half is a normal f32, 0 or
-// infinity, and NaN a quiet NaN with the half's payload, as the host's `half::f16::to_f32` reads
-// it. Integer operations alone, so no device's denormal mode changes it.
+/// The f32 of the half bits in the low 16 bits of `p`, exact: every half is a normal f32, 0 or
+/// infinity, and NaN a quiet NaN with the half's payload, as the host's `half::f16::to_f32` reads
+/// it. Integer operations alone, so no device's denormal mode changes it.
 public float unpack_half(uint p)
 {
     uint sign = (p & 0x8000) << 16;
@@ -212,10 +223,10 @@ public float unpack_half(uint p)
     return asfloat(sign | ((top + 103) << 23) | ((m << (23 - top)) & 0x7FFFFF));
 }
 
-// `v` as a half holds it: of the two halves around it the farther from 0 where `u` in [0, 1) and
-// how far `v` lies toward it sum to 1 or more, else the nearer. A uniform `u` keeps `v` on average,
-// and a `u` of 0.5 gives the nearest. A 16-bit float texel stores the result exactly, where a device
-// may round any other value either way. Magnitudes from 65504 up are left as they are.
+/// `v` as a half holds it: of the two halves around it the farther from 0 where `u` in [0, 1) and
+/// how far `v` lies toward it sum to 1 or more, else the nearer. A uniform `u` keeps `v` on average,
+/// and a `u` of 0.5 gives the nearest. A 16-bit float texel stores the result exactly, where a device
+/// may round any other value either way. Magnitudes from 65504 up are left as they are.
 public float quantize_half(float v, float u)
 {
     uint x = asuint(v);
@@ -229,6 +240,7 @@ public float quantize_half(float v, float u)
     return asfloat(sign | ((a + uint(u * 8192.0)) & ~0x1FFFu));
 }
 
+/// `quantize_half` per component.
 public vector<float, N> quantize_half<let N : int>(vector<float, N> v, vector<float, N> u)
 {
     vector<float, N> rounded;
@@ -238,17 +250,19 @@ public vector<float, N> quantize_half<let N : int>(vector<float, N> v, vector<fl
     return rounded;
 }
 
+/// `quantize_half` per component, with one `u` for all.
 public vector<float, N> quantize_half<let N : int>(vector<float, N> v, float u)
 {
     return quantize_half(v, vector<float, N>(u));
 }
 
-// Two halves (`pack_half`), x in the low 16 bits.
+/// Two halves (`pack_half`), x in the low 16 bits.
 public uint pack_half2x16(float2 v)
 {
     return pack_half(v.x) | (pack_half(v.y) << 16);
 }
 
+/// The inverse of `pack_half2x16`.
 public float2 unpack_half2x16(uint p)
 {
     return float2(unpack_half(p), unpack_half(p >> 16));
@@ -285,19 +299,20 @@ uint pack_rgb9e5(float3 c, float u, float most)
     return q.r | (q.g << 9) | (q.b << 18) | (uint(exp) << 27);
 }
 
-// The encoding of the Vulkan specification's shared-exponent conversion.
+/// The encoding of the Vulkan specification's shared-exponent conversion.
 public uint pack_rgb9e5(float3 c)
 {
     return pack_rgb9e5(c, 0.5, asfloat(0x43FFBFFF)); // the largest f32 below 511.5
 }
 
-// `c` rounded at random by `u`, which a uniform `u` keeps on average: no `u` takes the brightest
-// channel to 512 steps, which 9 bits do not hold.
+/// `c` rounded at random by `u`, which a uniform `u` keeps on average: no `u` takes the brightest
+/// channel to 512 steps, which 9 bits do not hold.
 public uint pack_rgb9e5(float3 c, float u)
 {
     return pack_rgb9e5(c, u, 511.0);
 }
 
+/// The inverse of `pack_rgb9e5`.
 public float3 unpack_rgb9e5(uint p)
 {
     float scale = exp2i(int(p >> 27) - 24);
@@ -325,28 +340,29 @@ uint pack_signed9e5(float3 v, float u, float most)
     return uint(q.x) | (uint(q.y) << 9) | (uint(q.z) << 18) | (uint(e + 15) << 27);
 }
 
-// Each component to half its step, at most 2^-8 of the largest.
+/// Each component to half its step, at most 2^-8 of the largest.
 public uint pack_signed9e5(float3 v)
 {
     return pack_signed9e5(v, 0.5, asfloat(0x437F7FFF)); // the largest f32 below 255.5
 }
 
-// `v` rounded at random by `u`, which a uniform `u` keeps on average: no `u` takes the largest
-// component to 256 steps, which 9 bits do not hold.
+/// `v` rounded at random by `u`, which a uniform `u` keeps on average: no `u` takes the largest
+/// component to 256 steps, which 9 bits do not hold.
 public uint pack_signed9e5(float3 v, float u)
 {
     return pack_signed9e5(v, u, 255.0);
 }
 
+/// The inverse of `pack_signed9e5`.
 public float3 unpack_signed9e5(uint p)
 {
     int3 q = int3(uint3(p, p >> 9, p >> 18) & 0x1FF) - 256;
     return p == 0 ? float3(0.0) : float3(q) * exp2i(int(p >> 27) - 22);
 }
 
-// R, G and B in bytes 0 to 2 under the shared exponent in byte 3, bias 128 (Ward's RGBE): a
-// color of any magnitude a float holds, each channel to half its largest channel's 8-bit step.
-// Colors below 2^-118 are 0; negative and NaN channels are 0.
+/// R, G and B in bytes 0 to 2 under the shared exponent in byte 3, bias 128 (Ward's RGBE): a
+/// color of any magnitude a float holds, each channel to half its largest channel's 8-bit step.
+/// Colors below 2^-118 are 0; negative and NaN channels are 0.
 public uint pack_rgbe(float3 c)
 {
     float3 rc = float3(c.r > 0.0 ? c.r : 0.0, c.g > 0.0 ? c.g : 0.0, c.b > 0.0 ? c.b : 0.0);
@@ -361,6 +377,7 @@ public uint pack_rgbe(float3 c)
     return q.r | (q.g << 8) | (q.b << 16) | (uint(e + 128) << 24);
 }
 
+/// The inverse of `pack_rgbe`.
 public float3 unpack_rgbe(uint p)
 {
     if ((p >> 24) == 0)
@@ -371,13 +388,13 @@ public float3 unpack_rgbe(uint p)
 // Cluster grid positions (orr_pack's resident mesh pages): a vertex is (anchor + local) x
 // 2^k in mesh space, with anchor + local within 24 bits signed, so every value is exact.
 
-// The grid step 2^k, k = the mesh's position exponent.
+/// The grid step 2^k, k = the mesh's position exponent.
 public float grid_step(int k)
 {
     return exp2i(k);
 }
 
-// Bit for bit `orr_pack::mesh::PageView::position`.
+/// Bit for bit `orr_pack::mesh::PageView::position`.
 public float3 grid_position(int3 anchor, uint3 local, float step)
 {
     return float3(anchor + int3(local)) * step;
@@ -394,7 +411,7 @@ public float3 grid_position(int3 anchor, uint3 local, float step)
 // AXIS_PERMUTATIONS[permutation][i]; bit 0 of `signs` negates row 0, bit 1 row 1, and row
 // 2's sign makes the determinant +1. Index 0 is the identity.
 
-// orr_pack::instance::ROTATION_STEP, the f32 nearest 1/sqrt(2) / 511.
+/// orr_pack::instance::ROTATION_STEP, the f32 nearest 1/sqrt(2) / 511.
 public static const float ROTATION_STEP = 0.0013837706064805388;
 
 static const uint3 AXIS_PERMUTATIONS[6] = {
@@ -402,7 +419,7 @@ static const uint3 AXIS_PERMUTATIONS[6] = {
 };
 static const float AXIS_PARITY[6] = { 1.0, -1.0, -1.0, 1.0, 1.0, -1.0 };
 
-// The unit quaternion of a smallest-three code.
+/// The unit quaternion of a smallest-three code.
 public float4 decode_rotation(uint r)
 {
     float3 c = (float3(uint3(r, r >> 10, r >> 20) & 1023) - 511.0) * ROTATION_STEP;
@@ -420,7 +437,7 @@ public float4 decode_rotation(uint r)
     }
 }
 
-// The matrix of exact axis rotation `index` (0-23).
+/// The matrix of exact axis rotation `index` (0-23).
 public float3x3 axis_rotation(uint index)
 {
     uint3 perm = AXIS_PERMUTATIONS[index >> 2];
@@ -434,7 +451,7 @@ public float3x3 axis_rotation(uint index)
     return m;
 }
 
-// The rotation matrix of a record's rotation word.
+/// The rotation matrix of a record's rotation word.
 public float3x3 instance_rotation(uint rot, bool exact_axis)
 {
     return exact_axis ? axis_rotation(rot) : quat_to_matrix(decode_rotation(rot));

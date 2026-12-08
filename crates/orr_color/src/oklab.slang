@@ -20,12 +20,14 @@ static const float3x3 LMS_TO_REC709 = float3x3(
     -1.2684380046, 2.6097574011, -0.3413193965,
     -0.0041960863, -0.7034186147, 1.7076147010);
 
+/// Oklab of linear Rec.709 `rgb`.
 public float3 oklab_from_rec709(float3 rgb)
 {
     float3 lms = mul(REC709_TO_LMS, rgb);
     return mul(LMS_TO_OKLAB, sign(lms) * pow(abs(lms), 1.0 / 3.0));
 }
 
+/// Linear Rec.709 of Oklab `lab`, the inverse of `oklab_from_rec709`.
 public float3 rec709_from_oklab(float3 lab)
 {
     float3 lms = mul(OKLAB_TO_LMS, lab);

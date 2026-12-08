@@ -9,21 +9,21 @@ import orr_shaders.packing;
 import orr_scene.scene_may;
 __exported import orr_scene.tessellation;
 
-// `ProducerClusterGpu.topology` of a directly built cluster.
+/// `ProducerClusterGpu.topology` of a directly built cluster.
 public static const uint DIRECT_CLUSTER = 0xffff;
-// Returned when a batch has no room left; the emit is dropped.
+/// Returned when a batch has no room left; the emit is dropped.
 public static const uint NO_ROOM = 0xffffffff;
 
-// `ProducerGpu.opacity`.
+/// `ProducerGpu.opacity`.
 public static const uint PRODUCER_OPAQUE = 0;
 public static const uint PRODUCER_ALPHA_TESTED = 1;
 public static const uint PRODUCER_DIELECTRIC = 2;
 public static const uint PRODUCER_PRESENCE = 3;
 public static const uint PRODUCER_PARTICLE = 4;
 public static const uint PRODUCER_SMOKE = 5;
-public static const uint PRODUCER_SECTIONS = 6; // each cluster takes the class of its material
+public static const uint PRODUCER_SECTIONS = 6; ///< each cluster takes the class of its material
 
-// One cluster topology of an entry: triangles as u8x3 cluster-local corners.
+/// One cluster topology of an entry: triangles as u8x3 cluster-local corners.
 public struct TopologyGpu
 {
     uint8_t* triangles;
@@ -31,92 +31,92 @@ public struct TopologyGpu
     uint vertex_count;
 }
 
-// One emitted cluster. Vertex i is batch vertex `first_vertex + i`.
+/// One emitted cluster. Vertex i is batch vertex `first_vertex + i`.
 public struct ProducerClusterGpu
 {
-    uint8_t* triangles;   // u8x3 per triangle: the topology's, or the producer's own
+    uint8_t* triangles;   ///< u8x3 per triangle: the topology's, or the producer's own
     uint first_vertex;
-    uint user;            // the producer's word for this cluster
+    uint user;            ///< the producer's word for this cluster
     uint16_t vertex_count;
     uint8_t tri_count;
     uint8_t _pad;
-    uint16_t material;    // index in the entry's materials
-    uint16_t topology;    // or DIRECT_CLUSTER
+    uint16_t material;    ///< index in the entry's materials
+    uint16_t topology;    ///< or DIRECT_CLUSTER
 }
 
-// A producer entry's batch. Counts reset to 0 before scene compute each frame for
-// `EveryFrame` entries, and once at `set_producer` for `Static` ones; they keep counting
-// past the maximum, and what lies past it is dropped.
+/// A producer entry's batch. Counts reset to 0 before scene compute each frame for
+/// `EveryFrame` entries, and once at `set_producer` for `Static` ones; they keep counting
+/// past the maximum, and what lies past it is dropped.
 public struct ProducerBatch
 {
     ProducerClusterGpu* clusters;
-    float3* positions;    // relative to the entry's transform
-    float3* previous;     // each vertex's position last frame; null unless ProducerDesc::previous_positions
-    uint3* attrs;         // normal oct 2x16 snorm, then uv 2x f32 (uv set 1 too where `uv1` is null)
-    float2* uv1;          // uv set 1; null but on a subdivision copy that carries it
-    uint2* colors;        // the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
-    uint* vertex_user;    // null unless ProducerDesc::vertex_user
+    float3* positions;    ///< relative to the entry's transform
+    float3* previous;     ///< each vertex's position last frame; null unless ProducerDesc::previous_positions
+    uint3* attrs;         ///< normal oct 2x16 snorm, then uv 2x f32 (uv set 1 too where `uv1` is null)
+    float2* uv1;          ///< uv set 1; null but on a subdivision copy that carries it
+    uint2* colors;        ///< the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
+    uint* vertex_user;    ///< null unless ProducerDesc::vertex_user
     uint* cluster_count;
     uint* vertex_count;
     TopologyGpu* topologies;
-    GeneratedClusterGpu* generated; // per cluster of a tessellated entry's batch; null unless ProducerDesc::generated_records
-    uint* segments;       // per segment: its first vertex, from which it runs to the next; null outside strand entries
-    uint* segment_user;   // per segment: the producer's word
-    float* radii;         // per vertex of a strand or point entry: the strand's or point's radius, m, relative to the entry's transform
+    GeneratedClusterGpu* generated; ///< per cluster of a tessellated entry's batch; null unless ProducerDesc::generated_records
+    uint* segments;       ///< per segment: its first vertex, from which it runs to the next; null outside strand entries
+    uint* segment_user;   ///< per segment: the producer's word
+    float* radii;         ///< per vertex of a strand or point entry: the strand's or point's radius, m, relative to the entry's transform
     uint* segment_count;
-    uint* direct_count;   // clusters `emit_direct_cluster` asked for; null where it takes any number
+    uint* direct_count;   ///< clusters `emit_direct_cluster` asked for; null where it takes any number
     uint max_clusters;
     uint max_vertices;
     uint topology_count;
     uint max_segments;
-    uint max_direct_clusters; // of `max_clusters`, the most `emit_direct_cluster` takes
-    uint points;          // 1: a point entry, each of whose vertices is a point (`load_point`)
+    uint max_direct_clusters; ///< of `max_clusters`, the most `emit_direct_cluster` takes
+    uint points;          ///< 1: a point entry, each of whose vertices is a point (`load_point`)
 }
 
-// A producer entry. An unset entry is all zero.
+/// A producer entry. An unset entry is all zero.
 public struct ProducerGpu
 {
-    uint* materials;      // MaterialId per cluster material index
+    uint* materials;      ///< MaterialId per cluster material index
     uint material_count;
-    uint group;           // transform group and index
+    uint group;           ///< transform group and index
     uint group_index;
-    uint flags;           // INSTANCE_*
+    uint flags;           ///< INSTANCE_*
     uint user_tag;
-    uint opacity;         // PRODUCER_*
-    uint class_id;        // orr_shaders.trace CLASS_*, 0 for PRODUCER_SECTIONS
-    uint origin;          // gbuffer ORIGIN_*
-    uint displacement;    // linked IDisplacement id; 0: the material's texture
-    uint tessellated;     // 1: clusters are base patches for the tessellator
-    uint strands;         // 1: a strand entry, which emits segments instead of clusters
-    uint drawn;           // linked IDrawn id of a drawn entry, whose opaque raster the view's opaque hook draws; 0: its clusters raster
-    uint emissive;        // its entry in SceneRoot.emissive
-    uint runs;            // its row's first run (`orr_scene.runs`), a run per material
+    uint opacity;         ///< PRODUCER_*
+    uint class_id;        ///< orr_shaders.trace CLASS_*, 0 for PRODUCER_SECTIONS
+    uint origin;          ///< gbuffer ORIGIN_*
+    uint displacement;    ///< linked IDisplacement id; 0: the material's texture
+    uint tessellated;     ///< 1: clusters are base patches for the tessellator
+    uint strands;         ///< 1: a strand entry, which emits segments instead of clusters
+    uint drawn;           ///< linked IDrawn id of a drawn entry, whose opaque raster the view's opaque hook draws; 0: its clusters raster
+    uint emissive;        ///< its entry in SceneRoot.emissive
+    uint runs;            ///< its row's first run (`orr_scene.runs`), a run per material
 }
 
-// `ProducerStateGpu.rt_flags`.
+/// `ProducerStateGpu.rt_flags`.
 public static const uint PRODUCER_RT_WRITTEN = 1;  // its PTLAS instance holds a BLAS
-public static const uint PRODUCER_RT_BUILT = 2;    // built this frame: its instance is rewritten
+public static const uint PRODUCER_RT_BUILT = 2;    ///< built this frame: its instance is rewritten
 
-// What the GPU keeps of a set entry's latest build and of its PTLAS instance.
+/// What the GPU keeps of a set entry's latest build and of its PTLAS instance.
 public struct ProducerStateGpu
 {
-    uint3 lo;             // bounds of its built clusters, object space, as `ordered` floats
-    uint clusters;        // CLAS in its BLAS; segments in a strand entry's swept-sphere BLAS
+    uint3 lo;             ///< bounds of its built clusters, object space, as `ordered` floats
+    uint clusters;        ///< CLAS in its BLAS; segments in a strand entry's swept-sphere BLAS
     uint3 hi;
-    uint rt_flags;        // PRODUCER_RT_*
-    uint64_t blas;        // 0: none
-    uint2 rt_key;         // hash of what its PTLAS instance was written with
-    uint refused;         // emitted clusters its latest build refused
+    uint rt_flags;        ///< PRODUCER_RT_*
+    uint64_t blas;        ///< 0: none
+    uint2 rt_key;         ///< hash of what its PTLAS instance was written with
+    uint refused;         ///< emitted clusters its latest build refused
     uint _pad;
 }
 
-// What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
+/// What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
 public struct TessStateGpu
 {
-    float rate_scale;     // edge factors' scale; steps down near capacity
-    float usage;          // last frame's largest share of cluster or vertex capacity asked for
+    float rate_scale;     ///< edge factors' scale; steps down near capacity
+    float usage;          ///< last frame's largest share of cluster or vertex capacity asked for
     uint patches;
-    uint subpatches;      // diced
+    uint subpatches;      ///< diced
     uint split_dropped;
     uint dice_dropped;
     uint weld_dropped;
@@ -124,24 +124,26 @@ public struct TessStateGpu
     uint welded;
 }
 
-// Floats as uints that order like the floats, for atomic min and max.
+/// Floats as uints that order like the floats, for atomic min and max.
 public uint ordered(float f)
 {
     uint u = asuint(f);
     return (u & 0x80000000u) != 0 ? ~u : u | 0x80000000u;
 }
 
+/// The float `ordered` took to `u`.
 public float unordered(uint u)
 {
     return asfloat((u & 0x80000000u) != 0 ? u & 0x7fffffffu : ~u);
 }
 
+/// The floats `ordered` took to `u`.
 public float3 unordered(uint3 u)
 {
     return asfloat(select((u & 0x80000000u) != 0, u & 0x7fffffffu, ~u));
 }
 
-// The entry's bounds from its state; false while it has built no cluster.
+/// The entry's bounds from its state; false while it has built no cluster.
 public bool producer_bounds(ProducerStateGpu st, out float3 lo, out float3 hi)
 {
     lo = float3(unordered(st.lo.x), unordered(st.lo.y), unordered(st.lo.z));
@@ -149,7 +151,7 @@ public bool producer_bounds(ProducerStateGpu st, out float3 lo, out float3 hi)
     return st.clusters > 0 && all(lo <= hi);
 }
 
-// `count` vertices from the batch: the first one's index, or NO_ROOM.
+/// `count` vertices from the batch: the first one's index, or NO_ROOM.
 public uint alloc_vertices(ProducerBatch b, uint count)
 {
     uint first;
@@ -157,43 +159,46 @@ public uint alloc_vertices(ProducerBatch b, uint count)
     return first + count <= b.max_vertices ? first : NO_ROOM;
 }
 
-// The attribute words of a vertex with unit `normal` and `uv`, for `ProducerBatch.attrs`. Uvs
-// stay f32: vertices come from many threads with no range known to quantize over, and the
-// tessellator displaces each vertex at the f32 uv it stores.
+/// The attribute words of a vertex with unit `normal` and `uv`, for `ProducerBatch.attrs`. Uvs
+/// stay f32: vertices come from many threads with no range known to quantize over, and the
+/// tessellator displaces each vertex at the f32 uv it stores.
 public uint3 producer_attributes(float3 normal, float2 uv)
 {
     return uint3(oct_encode_snorm16(normal), asuint(uv));
 }
 
+/// The unit normal of attribute words `attrs`.
 public float3 producer_normal(uint3 attrs)
 {
     return oct_decode_snorm16(attrs.x);
 }
 
+/// The uv of attribute words `attrs`.
 public float2 producer_uv(uint3 attrs)
 {
     return asfloat(attrs.yz);
 }
 
-// Uv set 1 of vertex `v`, whose uv set 0 is `uv`.
+/// Uv set 1 of vertex `v`, whose uv set 0 is `uv`.
 public float2 producer_uv1(ProducerBatch b, uint v, float2 uv)
 {
     return b.uv1 != nullptr ? b.uv1[v] : uv;
 }
 
-// The word of a vertex with vertex color stream `color`, for `ProducerBatch.colors`.
+/// The word of a vertex with vertex color stream `color`, for `ProducerBatch.colors`.
 public uint2 producer_color_word(float4 color)
 {
     return uint2(pack_half2x16(color.xy), pack_half2x16(color.zw));
 }
 
+/// The vertex color stream of color word `word`, the inverse of `producer_color_word`.
 public float4 producer_color(uint2 word)
 {
     return float4(unpack_half2x16(word.x), unpack_half2x16(word.y));
 }
 
-// The vertex color stream of vertex `v`: 1 where the batch has none, or where no material or
-// linked surface may read one (MAY2_VERTEX_COLORS).
+/// The vertex color stream of vertex `v`: 1 where the batch has none, or where no material or
+/// linked surface may read one (MAY2_VERTEX_COLORS).
 public float4 producer_vertex_color(ProducerBatch b, uint v)
 {
     return may2(MAY2_VERTEX_COLORS) && b.colors != nullptr ? producer_color(b.colors[v]) : float4(1.0);
@@ -209,7 +214,7 @@ uint emit(ProducerBatch b, ProducerClusterGpu c)
     return index;
 }
 
-// A cluster of `topology` over vertices from `first_vertex`: its index, or NO_ROOM.
+/// A cluster of `topology` over vertices from `first_vertex`: its index, or NO_ROOM.
 public uint emit_template_cluster(ProducerBatch b, uint topology, uint first_vertex,
                                  uint material, uint user)
 {
@@ -228,9 +233,9 @@ public uint emit_template_cluster(ProducerBatch b, uint topology, uint first_ver
     return emit(b, c);
 }
 
-// A cluster with its own triangles (u8x3 per triangle, at most 128), which stay valid
-// until the frame completes: its index, or NO_ROOM past the batch's `max_clusters` or its
-// `max_direct_clusters`.
+/// A cluster with its own triangles (u8x3 per triangle, at most 128), which stay valid
+/// until the frame completes: its index, or NO_ROOM past the batch's `max_clusters` or its
+/// `max_direct_clusters`.
 public uint emit_direct_cluster(ProducerBatch b, uint tri_count, uint vertex_count,
                                uint first_vertex, uint8_t* triangles, uint material, uint user)
 {
@@ -253,15 +258,15 @@ public uint emit_direct_cluster(ProducerBatch b, uint tri_count, uint vertex_cou
     return emit(b, c);
 }
 
-// The clusters of the batch that count: those below both the count and the maximum.
+/// The clusters of the batch that count: those below both the count and the maximum.
 public uint emitted_clusters(ProducerBatch b)
 {
     return min(*b.cluster_count, b.max_clusters);
 }
 
-// Whether cluster `k` of `b` can draw and build: 1 to 128 triangles, 1 to 256 vertices, all
-// inside the batch, triangles to read, and a topology of the batch or its own triangles.
-// Clusters that fail are neither drawn nor traced.
+/// Whether cluster `k` of `b` can draw and build: 1 to 128 triangles, 1 to 256 vertices, all
+/// inside the batch, triangles to read, and a topology of the batch or its own triangles.
+/// Clusters that fail are neither drawn nor traced.
 public bool producer_cluster_valid(ProducerBatch b, ProducerClusterGpu k)
 {
     uint vertices = min(*b.vertex_count, b.max_vertices);
@@ -270,7 +275,7 @@ public bool producer_cluster_valid(ProducerBatch b, ProducerClusterGpu k)
         && (uint(k.topology) == DIRECT_CLUSTER || uint(k.topology) < b.topology_count);
 }
 
-// The entry-relative box of cluster `k`'s vertices.
+/// The entry-relative box of cluster `k`'s vertices.
 public void producer_cluster_box(ProducerBatch b, ProducerClusterGpu k, out float3 lo, out float3 hi)
 {
     lo = float3(1e30);
@@ -283,14 +288,14 @@ public void producer_cluster_box(ProducerBatch b, ProducerClusterGpu k, out floa
     }
 }
 
-// The cluster-local corners of triangle `i` of `k`.
+/// The cluster-local corners of triangle `i` of `k`.
 public uint3 cluster_corners(ProducerClusterGpu k, uint i)
 {
     uint8_t* tri = k.triangles + 3 * i;
     return uint3(tri[0], tri[1], tri[2]);
 }
 
-// Corners of triangle `i` of cluster `k` of batch `b`, relative to the entry's transform.
+/// Corners of triangle `i` of cluster `k` of batch `b`, relative to the entry's transform.
 public void cluster_triangle(ProducerBatch b, ProducerClusterGpu k, uint i, out float3 p0,
                              out float3 p1, out float3 p2)
 {
@@ -300,9 +305,9 @@ public void cluster_triangle(ProducerBatch b, ProducerClusterGpu k, uint i, out 
     p2 = b.positions[k.first_vertex + c.z];
 }
 
-// Area of the triangle `p0 p1 p2` taken through `linear`. Its edges scale by a power of two to
-// unit size first, so the cross product of neither a tiny nor a huge triangle leaves the float
-// range.
+/// Area of the triangle `p0 p1 p2` taken through `linear`. Its edges scale by a power of two to
+/// unit size first, so the cross product of neither a tiny nor a huge triangle leaves the float
+/// range.
 public float triangle_area(float3x3 linear, float3 p0, float3 p1, float3 p2)
 {
     float3 e1 = mul(linear, p1 - p0);
@@ -311,9 +316,9 @@ public float triangle_area(float3x3 linear, float3 p0, float3 p1, float3 p2)
     return 0.5 * unit_length(cross(e1 * size, e2 * size)) / size / size;
 }
 
-// Area of cluster `k` of batch `b` with its positions taken through `linear` (`triangle_area`),
-// and in `centroid` its centroid by that area, relative to the entry's transform, where the area
-// is above 0.
+/// Area of cluster `k` of batch `b` with its positions taken through `linear` (`triangle_area`),
+/// and in `centroid` its centroid by that area, relative to the entry's transform, where the area
+/// is above 0.
 public float cluster_area(ProducerBatch b, ProducerClusterGpu k, float3x3 linear, out float3 centroid)
 {
     float area = 0.0;
@@ -330,30 +335,31 @@ public float cluster_area(ProducerBatch b, ProducerClusterGpu k, float3x3 linear
     return area;
 }
 
+/// `cluster_area` without the centroid.
 public float cluster_area(ProducerBatch b, ProducerClusterGpu k, float3x3 linear)
 {
     float3 centroid;
     return cluster_area(b, k, linear, centroid);
 }
 
-// Segments per raster cluster of a strand entry: raster cluster g draws segments
-// 64 g to 64 g + 63 as two ribbon triangles each.
+/// Segments per raster cluster of a strand entry: raster cluster g draws segments
+/// 64 g to 64 g + 63 as two ribbon triangles each.
 public static const uint STRAND_GROUP = 64;
 
-// Where strands trace as triangles, each segment is a closed tube: TUBE_SIDES quads between
-// two rings and a flat cap on each ring. Caps at joints lie inside the strand. Each tube
-// cluster holds TUBE_SEGMENTS consecutive segments.
+/// Where strands trace as triangles, each segment is a closed tube: TUBE_SIDES quads between
+/// two rings and a flat cap on each ring. Caps at joints lie inside the strand. Each tube
+/// cluster holds TUBE_SEGMENTS consecutive segments.
 public static const uint TUBE_SIDES = 6;
 public static const uint TUBE_SEGMENTS = 6;
 public static const uint TUBE_SEGMENT_VERTICES = 2 * TUBE_SIDES;
 public static const uint TUBE_SEGMENT_TRIANGLES = 2 * TUBE_SIDES + 2 * (TUBE_SIDES - 2);
 public static const uint TUBE_VERTICES = TUBE_SEGMENTS * TUBE_SEGMENT_VERTICES;
 
-// `count` segments of one strand over vertices `first_vertex` to `first_vertex + count`, each
-// from one vertex to the next, all with the word `user`: the first segment's index, or
-// NO_ROOM when not all fit. Segments past the batch's maximum are dropped. A strand's
-// vertices carry `positions`, `radii` and `attrs` (the uv along the strand; the normal is
-// unused).
+/// `count` segments of one strand over vertices `first_vertex` to `first_vertex + count`, each
+/// from one vertex to the next, all with the word `user`: the first segment's index, or
+/// NO_ROOM when not all fit. Segments past the batch's maximum are dropped. A strand's
+/// vertices carry `positions`, `radii` and `attrs` (the uv along the strand; the normal is
+/// unused).
 public uint emit_segments(ProducerBatch b, uint first_vertex, uint count, uint user)
 {
     uint first;
@@ -366,25 +372,25 @@ public uint emit_segments(ProducerBatch b, uint first_vertex, uint count, uint u
     return first + count <= b.max_segments ? first : NO_ROOM;
 }
 
-// The segments of the batch that count: those below both the count and the maximum.
+/// The segments of the batch that count: those below both the count and the maximum.
 public uint emitted_segments(ProducerBatch b)
 {
     return b.segments == nullptr ? 0 : min(*b.segment_count, b.max_segments);
 }
 
-// One strand segment, relative to the entry's transform.
+/// One strand segment, relative to the entry's transform.
 public struct Segment
 {
     float3 a;
     float3 b;
     float ra;
     float rb;
-    uint vertex;          // batch vertex of `a`; `b` is the next one
+    uint vertex;          ///< batch vertex of `a`; `b` is the next one
 }
 
-// Segment `s` of `b`, at last frame's positions with `previous` where the batch keeps them.
-// False when it is neither drawn nor traced: past the emitted count, a vertex outside the
-// batch, a position or radius that is not finite, or a negative radius.
+/// Segment `s` of `b`, at last frame's positions with `previous` where the batch keeps them.
+/// False when it is neither drawn nor traced: past the emitted count, a vertex outside the
+/// batch, a position or radius that is not finite, or a negative radius.
 public bool load_segment(ProducerBatch b, uint s, bool previous, out Segment g)
 {
     g = Segment();
@@ -403,15 +409,15 @@ public bool load_segment(ProducerBatch b, uint s, bool previous, out Segment g)
     return all(isfinite(g.a)) && all(isfinite(g.b)) && isfinite(g.ra) && isfinite(g.rb) && g.ra >= 0.0 && g.rb >= 0.0;
 }
 
-// The entry-relative box of segment `g` with its radii.
+/// The entry-relative box of segment `g` with its radii.
 public void segment_box(Segment g, out float3 lo, out float3 hi)
 {
     lo = min(g.a - g.ra, g.b - g.rb);
     hi = max(g.a + g.ra, g.b + g.rb);
 }
 
-// The entry-relative box of the valid segments of strand raster cluster `c`; false when it
-// has none.
+/// The entry-relative box of the valid segments of strand raster cluster `c`; false when it
+/// has none.
 public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3 hi)
 {
     lo = float3(1e30);
@@ -431,9 +437,9 @@ public bool strand_cluster_box(ProducerBatch b, uint c, out float3 lo, out float
     return any;
 }
 
-// The unit normal of the sphere swept from `a` with radius `ra` to `b` with radius `rb` at
-// its point nearest `p`, and in `u` where along the segment (0 at `a`, 1 at `b`) the sphere
-// touching that point is centered.
+/// The unit normal of the sphere swept from `a` with radius `ra` to `b` with radius `rb` at
+/// its point nearest `p`, and in `u` where along the segment (0 at `a`, 1 at `b`) the sphere
+/// touching that point is centered.
 public float3 swept_normal(float3 a, float3 b, float ra, float rb, float3 p, out float u)
 {
     float3 ba = b - a;
@@ -454,9 +460,9 @@ public float3 swept_normal(float3 a, float3 b, float ra, float rb, float3 p, out
     return safe_normalize(p - (a + c * e), side);
 }
 
-// The first hit with `t > 0` along the unit ray `o + t d` on the sphere swept from `a` with
-// radius `ra` to `b` with radius `rb`, end spheres included: `t` and the unit normal there.
-// False on a miss.
+/// The first hit with `t > 0` along the unit ray `o + t d` on the sphere swept from `a` with
+/// radius `ra` to `b` with radius `rb`, end spheres included: `t` and the unit normal there.
+/// False on a miss.
 public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, float rb, out float t, out float3 n)
 {
     t = 0.0;
@@ -520,7 +526,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     return true;
 }
 
-// The distance along the unit ray `o + t d` to its point nearest the segment from `a` to `b`.
+/// The distance along the unit ray `o + t d` to its point nearest the segment from `a` to `b`.
 public float ray_axis_closest(float3 o, float3 d, float3 a, float3 b)
 {
     float3 ba = b - a;
@@ -532,34 +538,34 @@ public float ray_axis_closest(float3 o, float3 d, float3 a, float3 b)
     return max(dot(a + u * ba - o, d), 0.0);
 }
 
-// Points per raster cluster of a point entry: raster cluster g draws points 64 g to 64 g + 63
-// as a quad of two triangles each.
+/// Points per raster cluster of a point entry: raster cluster g draws points 64 g to 64 g + 63
+/// as a quad of two triangles each.
 public static const uint POINT_GROUP = 64;
 
-// The points of the batch that count: a point entry's vertices below both the count and the
-// maximum.
+/// The points of the batch that count: a point entry's vertices below both the count and the
+/// maximum.
 public uint emitted_points(ProducerBatch b)
 {
     return b.points != 0 ? min(*b.vertex_count, b.max_vertices) : 0;
 }
 
-// What light sampling lists of the batch, a position each: a point entry's points, else its
-// clusters.
+/// What light sampling lists of the batch, a position each: a point entry's points, else its
+/// clusters.
 public uint emitted_lights(ProducerBatch b)
 {
     return b.points != 0 ? emitted_points(b) : emitted_clusters(b);
 }
 
-// One point of a point entry, relative to the entry's transform: a sphere around `center`.
+/// One point of a point entry, relative to the entry's transform: a sphere around `center`.
 public struct Point
 {
     float3 center;
     float radius;
 }
 
-// Point `v` of `b`, at last frame's position with `previous` where the batch keeps them. False
-// when it is neither drawn nor traced: past the emitted count, or a position or radius that is not
-// finite, or a radius not above 0.
+/// Point `v` of `b`, at last frame's position with `previous` where the batch keeps them. False
+/// when it is neither drawn nor traced: past the emitted count, or a position or radius that is not
+/// finite, or a radius not above 0.
 public bool load_point(ProducerBatch b, uint v, bool previous, out Point p)
 {
     p = Point();
@@ -571,8 +577,8 @@ public bool load_point(ProducerBatch b, uint v, bool previous, out Point p)
     return all(isfinite(p.center)) && isfinite(p.radius) && p.radius > 0.0;
 }
 
-// The entry-relative box of the valid points of point raster cluster `c`; false when it has
-// none.
+/// The entry-relative box of the valid points of point raster cluster `c`; false when it has
+/// none.
 public bool point_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3 hi)
 {
     lo = float3(1e30);
@@ -590,11 +596,11 @@ public bool point_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3
     return any;
 }
 
-// The cone of directions from a place outside a point's sphere toward it: `axis` the unit
-// direction to the center, `distance` the distance to it and `sin_max` the sine of the cone's half
-// angle. A point looks and lights the same from every side: a disc facing whatever sees it, whose
-// places `q` in the unit circle are the sines of their directions' angles to the axis over
-// `sin_max`, in the frame `orthonormal_basis` gives the axis.
+/// The cone of directions from a place outside a point's sphere toward it: `axis` the unit
+/// direction to the center, `distance` the distance to it and `sin_max` the sine of the cone's half
+/// angle. A point looks and lights the same from every side: a disc facing whatever sees it, whose
+/// places `q` in the unit circle are the sines of their directions' angles to the axis over
+/// `sin_max`, in the frame `orthonormal_basis` gives the axis.
 public struct PointCone
 {
     float3 axis;
@@ -602,7 +608,7 @@ public struct PointCone
     float sin_max;
 }
 
-// The cone from `o` toward the sphere around `c` of radius `r`; false where `o` is not outside it.
+/// The cone from `o` toward the sphere around `c` of radius `r`; false where `o` is not outside it.
 public bool point_cone(float3 c, float r, float3 o, out PointCone k)
 {
     k = PointCone();
@@ -613,17 +619,17 @@ public bool point_cone(float3 c, float r, float3 o, out PointCone k)
     return true;
 }
 
-// The density per sr of a direction at cosine `cos_axis` to cone `k`'s axis, drawn by a uniform
-// place in its disc (`point_direction`).
+/// The density per sr of a direction at cosine `cos_axis` to cone `k`'s axis, drawn by a uniform
+/// place in its disc (`point_direction`).
 public float point_cone_density(PointCone k, float cos_axis)
 {
     return cos_axis / (PI * k.sin_max * k.sin_max);
 }
 
-// Where the ray from `o` along unit `d` meets the sphere around `c` of radius `r`: at `t`, the
-// distance along it to its nearest approach to the center, and at place `q` of the disc facing
-// it (`PointCone`), where it reads the point's look. False where `o` is not outside the sphere or
-// `d` misses it.
+/// Where the ray from `o` along unit `d` meets the sphere around `c` of radius `r`: at `t`, the
+/// distance along it to its nearest approach to the center, and at place `q` of the disc facing
+/// it (`PointCone`), where it reads the point's look. False where `o` is not outside the sphere or
+/// `d` misses it.
 public bool point_disc(float3 c, float r, float3 o, float3 d, out float t, out float2 q)
 {
     t = 0.0;
@@ -638,7 +644,7 @@ public bool point_disc(float3 c, float r, float3 o, float3 d, out float t, out f
     return t > 0.0 && dot(q, q) <= 1.0;
 }
 
-// The unit direction toward place `q` of cone `k`'s disc; its cosine to the axis in `cos_axis`.
+/// The unit direction toward place `q` of cone `k`'s disc; its cosine to the axis in `cos_axis`.
 public float3 point_direction(PointCone k, float2 q, out float cos_axis)
 {
     float3 u, w;
@@ -648,7 +654,7 @@ public float3 point_direction(PointCone k, float2 q, out float cos_axis)
     return cos_axis * k.axis + s.x * u + s.y * w;
 }
 
-// The uv a point's material reads at place `q` of its disc.
+/// The uv a point's material reads at place `q` of its disc.
 public float2 point_uv(float2 q)
 {
     return 0.5 + 0.5 * q;

@@ -9,38 +9,39 @@ import orr_shaders.math;
 __exported import orr_scene.material;
 __exported import orr_scene.tables;
 
-// One point of a tessellated patch before displacement. Positions and normals are in the
-// entry's space.
+/// One point of a tessellated patch before displacement. Positions and normals are in the
+/// entry's space.
 public struct DisplacementInput
 {
     float3 position;
-    uint displacement;    // linked IDisplacement id; 0 = TextureDisplacement
-    float3 normal;        // unit: interpolated from the patch's corners, or a subdivision copy's limit normal
-    uint material;        // MaterialId
-    float3x3 linear;      // what places the entry, last frame with `previous`
-    float3x3 frame;       // with `framed`: what the heights pass through, orr_pack's mesh::Frame (symmetric)
-    float3 tangent;       // unit: where u of the set the displacement texture reads grows, in the surface
-    float3 bitangent;     // unit: where that set's t grows, in the surface
-    UvFootprint uv[2];    // per uv set: uv and its change over one generated vertex step; hardware filtering
-    uint user;            // the patch's cluster word
-    uint user_tag;        // the entry's
-    uint previous;        // 1: last frame's surface, for motion
-    uint framed;          // 1: the cook baked a transform into the points, `frame`
+    uint displacement;    ///< linked IDisplacement id; 0 = TextureDisplacement
+    float3 normal;        ///< unit: interpolated from the patch's corners, or a subdivision copy's limit normal
+    uint material;        ///< MaterialId
+    float3x3 linear;      ///< what places the entry, last frame with `previous`
+    float3x3 frame;       ///< with `framed`: what the heights pass through, orr_pack's mesh::Frame (symmetric)
+    float3 tangent;       ///< unit: where u of the set the displacement texture reads grows, in the surface
+    float3 bitangent;     ///< unit: where that set's t grows, in the surface
+    UvFootprint uv[2];    ///< per uv set: uv and its change over one generated vertex step; hardware filtering
+    uint user;            ///< the patch's cluster word
+    uint user_tag;        ///< the entry's
+    uint previous;        ///< 1: last frame's surface, for motion
+    uint framed;          ///< 1: the cook baked a transform into the points, `frame`
     SceneRoot* scene;
-    uint64_t data;        // the material's consumer data, else the scene's
+    uint64_t data;        ///< the material's consumer data, else the scene's
 }
 
+/// A consumer displacement, linked into the tessellate kernel.
 public interface IDisplacement
 {
-    // The offset that moves the point onto the displaced surface.
+    /// The offset that moves the point onto the displaced surface.
     static float3 displace(DisplacementInput i);
 }
 
-// The material's displacement texture along the normal: `displacement_scale` x texel +
-// `displacement_offset`, nothing for materials without DISPLACED. MATERIAL_DISPLACED_TANGENT adds
-// a height along the tangent and one along the bitangent, read the same way. Heights are lengths
-// of the entry's space, or with `framed` of the space before the transform the cook baked into
-// its points, which they pass through `frame` from.
+/// The material's displacement texture along the normal: `displacement_scale` x texel +
+/// `displacement_offset`, nothing for materials without DISPLACED. MATERIAL_DISPLACED_TANGENT adds
+/// a height along the tangent and one along the bitangent, read the same way. Heights are lengths
+/// of the entry's space, or with `framed` of the space before the transform the cook baked into
+/// its points, which they pass through `frame` from.
 public struct TextureDisplacement : IDisplacement
 {
     static float3 displace(DisplacementInput i)

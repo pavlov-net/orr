@@ -13,6 +13,8 @@ static const float GAMUT_POWER = 1.2;
 // limits (1.5938696, 1.0874998, 1.1165758).
 static const float3 GAMUT_SCALE = float3(0.217865883, 0.465177228, 0.195374901);
 
+/// Linear Rec.709 `rgb` with the channels past their thresholds compressed toward the achromatic
+/// axis, so every Rec.2020 color lands inside Rec.709.
 public float3 gamut_compress(float3 rgb)
 {
     float ach = max(rgb.r, max(rgb.g, rgb.b));

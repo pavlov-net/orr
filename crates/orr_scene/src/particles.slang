@@ -11,18 +11,18 @@ import orr_scene.producer;
 import orr_scene.scene_may;
 __exported import orr_scene.visibility;
 
-// A particle cluster's draw: its visible cluster, batch and entry-to-eye placement.
+/// A particle cluster's draw: its visible cluster, batch and entry-to-eye placement.
 public struct ParticleDraw
 {
-    uint visible;           // in the view's visible clusters
+    uint visible;           ///< in the view's visible clusters
     VisibleCluster vc;
     ProducerBatch batch;
     ProducerClusterGpu cluster;
     Placement placement;
 }
 
-// The draw of mesh workgroup `group` of a particle draw with the raster record `r` it took;
-// false past the list.
+/// The draw of mesh workgroup `group` of a particle draw with the raster record `r` it took;
+/// false past the list.
 public bool particle_draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint3 group, out ParticleDraw d)
 {
     d = ParticleDraw();
@@ -30,7 +30,7 @@ public bool particle_draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint3 gr
     return index < r.counts[COUNT_PARTICLES] && listed_draw(s, v, r, r.particles[index], d);
 }
 
-// The draw of workgroup `group` of the smoke clusters; false past the list.
+/// The draw of workgroup `group` of the smoke clusters; false past the list.
 public bool smoke_draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint3 group, out ParticleDraw d)
 {
     d = ParticleDraw();
@@ -60,8 +60,8 @@ bool listed_draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint visible, ino
     return visible_placement(s, v, d.vc, false, d.placement);
 }
 
-// Vertex `i` of the draw in jittered clip space. A point the raster draws not at all, one not
-// valid or holding the eye, has its corners at one place, which covers no pixel.
+/// Vertex `i` of the draw in jittered clip space. A point the raster draws not at all, one not
+/// valid or holding the eye, has its corners at one place, which covers no pixel.
 public float4 particle_vertex(ViewConstants* v, ParticleDraw d, uint i)
 {
     float3 q;
@@ -79,7 +79,7 @@ public float4 particle_vertex(ViewConstants* v, ParticleDraw d, uint i)
     return mul(v.clip_from_view_jittered, float4(view_from_relative(v, q), 1.0));
 }
 
-// The cluster-local corners of triangle `t` of the draw.
+/// The cluster-local corners of triangle `t` of the draw.
 public uint3 particle_triangle(ParticleDraw d, uint t)
 {
     if (may2(MAY2_POINTS) && d.batch.points != 0)
