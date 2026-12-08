@@ -11,8 +11,8 @@ use super::roots::{LIB_DIR, Root};
 use crate::Stage;
 use crate::abi::MAX_INLINE_ROOT_BYTES;
 
-/// A rule the build checks on every module. [`Build::allow`](super::Build::allow) turns
-/// one off.
+/// A rule on Slang modules. The build checks most on every module, and
+/// [`Build::allow`](super::Build::allow) turns one of those off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum Lint {
@@ -65,6 +65,16 @@ pub enum Lint {
     /// fetch atomics, a ray query inside a struct, a kernel parameter without a binding.
     /// Checked only with [`Build::metal_check`](super::Build::metal_check).
     Metal,
+    /// No member of a struct, class, enum or interface says `public`: at language 2026 a member
+    /// takes its type's visibility. An extension's members are not its type's and keep theirs.
+    MemberPublic,
+    /// A top-level `public` declaration outside its crate's API modules is used by another
+    /// module, or exposed by a public declaration of its own. Checked by
+    /// [`visibility_lints`](super::visibility_lints) over a workspace, not by a build.
+    UnusedPublic,
+    /// Every top-level `public` declaration of an API module has a `///` comment. Checked by
+    /// [`visibility_lints`](super::visibility_lints) over a workspace, not by a build.
+    ApiDoc,
 }
 
 impl Lint {
@@ -178,7 +188,8 @@ const TOKEN_RULES: &[TokenRule] = &[
 
 /// Identifiers with their line and whether `(` follows, outside comments and strings.
 pub(super) fn tokens(src: &str) -> Vec<(&str, u32, bool)> {
-    let b = src.as_bytes();
+    let text = super::visibility::blank(src, false);
+    let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     let mut line = 1;
@@ -186,26 +197,6 @@ pub(super) fn tokens(src: &str) -> Vec<(&str, u32, bool)> {
         match b[i] {
             b'\n' => {
                 line += 1;
-                i += 1;
-            }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
-                    line += u32::from(b[i] == b'\n');
-                    i += 1;
-                }
-                i += 2;
-            }
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
                 i += 1;
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
@@ -227,7 +218,7 @@ pub(super) fn tokens(src: &str) -> Vec<(&str, u32, bool)> {
 
 /// Token lints over one source file.
 pub(super) fn source_lints(path: &Path, src: &str) -> Vec<LintError> {
-    let mut out = Vec::new();
+    let mut out = super::visibility::member_public(path, src);
     for (token, line, call) in tokens(src) {
         for rule in TOKEN_RULES {
             let hit = rule.exact.contains(&token)
@@ -482,7 +473,7 @@ pub(super) fn duplicate_imports(roots: &[Root]) -> Vec<LintError> {
     out
 }
 
-fn is_slang(path: &Path) -> bool {
+pub(super) fn is_slang(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
         Some("slang" | "slangh" | "h")

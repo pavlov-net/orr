@@ -13,7 +13,7 @@ use super::sys;
 /// Options of the Metal session; include roots follow.
 pub(super) const OPTIONS: &[&str] = &[
     "-std",
-    "2026",
+    super::toolchain::LANGUAGE,
     "-validate-uniformity",
     "-restrictive-capability-check",
     "-warnings-as-errors",

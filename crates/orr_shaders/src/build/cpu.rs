@@ -11,7 +11,7 @@ use super::slang::{GlobalSession, Library};
 /// Options of the C++ session; include roots follow.
 const OPTIONS: &[&str] = &[
     "-std",
-    "2026",
+    super::toolchain::LANGUAGE,
     "-target",
     "cpp",
     "-matrix-layout-row-major",

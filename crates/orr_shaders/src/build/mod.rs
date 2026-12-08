@@ -20,6 +20,7 @@ mod spirv;
 mod sys;
 mod toolchain;
 mod vfs;
+mod visibility;
 
 pub(crate) use code::compile_variant;
 pub use compile::{
@@ -33,6 +34,7 @@ use locate::SLANG_VERSION;
 pub use reload::{Reload, Watcher};
 pub use roots::module_file;
 use toolchain::SLANGC_OPTIONS;
+pub use visibility::{SlangCrate, slang_sources, visibility_lints};
 
 use std::path::{Path, PathBuf};
 use std::{env, io};

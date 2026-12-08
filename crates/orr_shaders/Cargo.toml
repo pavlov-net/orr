@@ -30,5 +30,10 @@ blake3.workspace = true
 name = "build"
 required-features = ["build"]
 
+# The Slang modules apps' own kernels import or link. Every `public` declaration in them is API and
+# has a `///` comment; elsewhere `public` is only for what other modules use.
+[package.metadata.orr_shaders]
+api = ["abi", "atomic", "coopvec", "debug", "features", "hits", "math", "packing", "payload", "pipeline", "random", "sampling", "trace"]
+
 [lints]
 workspace = true

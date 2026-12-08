@@ -34,5 +34,10 @@ log.workspace = true
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }
 
+# The Slang modules apps' own kernels import or link. Every `public` declaration in them is API and
+# has a `///` comment; elsewhere `public` is only for what other modules use.
+[package.metadata.orr_shaders]
+api = ["displacement", "drawn", "drawn_raster", "gbuffer", "hit", "material", "particles", "producer", "surface", "tables", "view", "visibility"]
+
 [lints]
 workspace = true

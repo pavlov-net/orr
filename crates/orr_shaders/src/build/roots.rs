@@ -106,10 +106,14 @@ impl Root {
         )
     }
 
-    /// The module name of the file at `path` under this root, when it has a prefix.
+    /// The module name of the file at `path` under this root, when it has a prefix. A target's
+    /// form is its module's.
     pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
         let prefix = self.prefix.as_deref()?;
-        let rest = path.strip_prefix(&self.dir).ok()?.with_extension("");
+        let mut rest = path.strip_prefix(&self.dir).ok()?.with_extension("");
+        if is_form(path) {
+            rest.set_extension("");
+        }
         let parts: Vec<_> = rest
             .components()
             .map(|c| c.as_os_str().to_string_lossy())

@@ -18,5 +18,10 @@ serde = { workspace = true, features = ["derive"], optional = true }
 [dev-dependencies]
 num-bigint.workspace = true
 
+# The Slang modules apps' own kernels import or link. Every `public` declaration in them is API and
+# has a `///` comment; elsewhere `public` is only for what other modules use.
+[package.metadata.orr_shaders]
+api = ["alpha", "chromaticity", "gamut", "ictcp", "luminance", "oklab", "primaries", "transfer"]
+
 [lints]
 workspace = true

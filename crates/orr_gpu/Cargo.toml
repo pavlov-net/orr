@@ -58,5 +58,10 @@ dispatch2.workspace = true
 orr_shaders = { workspace = true, features = ["build"] }
 bindgen = { workspace = true, optional = true }
 
+# The Slang modules apps' own kernels import or link. Every `public` declaration in them is API and
+# has a `///` comment; elsewhere `public` is only for what other modules use.
+[package.metadata.orr_shaders]
+api = []
+
 [lints]
 workspace = true

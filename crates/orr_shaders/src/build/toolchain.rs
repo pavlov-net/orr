@@ -6,12 +6,15 @@ use super::Error;
 use super::locate::{self, Missing, SLANG_VERSION};
 use super::slang::Library;
 
+/// The Slang language version orr's modules are written in.
+pub(super) const LANGUAGE: &str = "2026";
+
 /// The compiler options every kernel is built with, in slangc's command-line form. The
 /// build hands them to the Slang library unchanged; per-module options (include roots,
 /// debug info, floating-point mode) follow them.
 pub(super) const SLANGC_OPTIONS: &[&str] = &[
     "-std",
-    "2026",
+    LANGUAGE,
     "-validate-uniformity",
     "-restrictive-capability-check",
     "-validate-with-downstream-compiler",

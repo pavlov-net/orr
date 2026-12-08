@@ -30,8 +30,13 @@ and generates Rust for roots, records and modules. It compiles no code.
 ## Language rules
 
 - Zero-initialize with `T()`.
-- Types used across modules, and types a consumer links in, are `public`. Their members are
-  public too, so don't mark them. Extension members are the exception: mark them `public`.
+- Each crate lists its API modules, the ones apps' kernels import or link, in
+  `[package.metadata.orr_shaders] api` in its `Cargo.toml`. Every `public` declaration in them
+  is API and has a `///` comment (`///<` after a field or constant). Elsewhere a declaration is
+  `public` only when another module uses it; leave the rest internal, the default, and make a
+  member only its own type uses `private`. The shaders area's `visibility` test checks this.
+- A public type's members are public too, so don't mark them. Extension members are the
+  exception: mark them `public`.
 - When using slangd as an LSP, set `slang.predefinedLanguageVersion` to the build's `-std` value,
   or it reports members of other modules' types as inaccessible.
 
