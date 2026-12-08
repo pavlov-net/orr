@@ -30,12 +30,10 @@ and generates Rust for roots, records and modules. It compiles no code.
 ## Language rules
 
 - Zero-initialize with `T()`.
-- Types used across modules, and types a consumer links in, are `public`. A struct's or
-  interface's member without an access modifier takes its type's visibility, so it doesn't
-  repeat `public`. An extension's members don't: they keep their own `public`.
-  This holds only at the language version the build passes (`-std` in `SLANGC_OPTIONS`); slangd
-  needs the same in `slang.predefinedLanguageVersion`, or it reports these members as
-  inaccessible.
+- Types used across modules, and types a consumer links in, are `public`. Their members are
+  public too, so don't mark them. Extension members are the exception: mark them `public`.
+- In an editor, set slangd's `slang.predefinedLanguageVersion` to the build's `-std` value, or it
+  reports members of other modules' types as inaccessible.
 
 ## The ABI
 
