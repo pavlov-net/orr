@@ -32,8 +32,8 @@ and generates Rust for roots, records and modules. It compiles no code.
 - Zero-initialize with `T()`.
 - Types used across modules, and types a consumer links in, are `public`. Their members are
   public too, so don't mark them. Extension members are the exception: mark them `public`.
-- In an editor, set slangd's `slang.predefinedLanguageVersion` to the build's `-std` value, or it
-  reports members of other modules' types as inaccessible.
+- When using slangd as an LSP, set `slang.predefinedLanguageVersion` to the build's `-std` value,
+  or it reports members of other modules' types as inaccessible.
 
 ## The ABI
 
