@@ -19,7 +19,7 @@ generated at build time and `crates/orr_output/src/glare_tables.rs` are computed
 
 ## NormalTangentMirrorTest
 
-`crates/orr_cook/tests/common/tangent_quads.rs` holds three quads of this model from
+`crates/orr_cook/tests/cook/common/tangent_quads.rs` holds three quads of this model from
 <https://github.com/KhronosGroup/glTF-Sample-Assets>, (c) 2018 Analytical Graphics, Inc., Ed Mackey,
 licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode).
 

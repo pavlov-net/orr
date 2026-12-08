@@ -9,9 +9,9 @@
 //! and checks that every compact record puts the fixture within half its grid step, at the
 //! copy's scale, of where its placement does, and counts the records that take exact rows.
 //!
-//! `cargo test --release -p orr_cook --test instance_sets -- --ignored --nocapture`
+//! `cargo test --release -p orr_cook --test cook -- instance_sets:: --ignored --nocapture`
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 

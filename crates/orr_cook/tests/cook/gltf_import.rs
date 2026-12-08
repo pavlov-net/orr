@@ -3,11 +3,8 @@
 //! selection with joined grids, and the textures a mesh cook reads (opacity for opaque-first
 //! triangles and micromaps, displacement bounds).
 
-#[allow(dead_code)]
-#[path = "common/float_ktx2.rs"]
-mod float_ktx2;
-#[path = "common/glb.rs"]
-mod glb;
+use crate::common::float_ktx2;
+use crate::common::glb;
 
 use std::assert_matches;
 use std::collections::HashMap;

@@ -1,9 +1,7 @@
 #![allow(clippy::print_stdout)] // the tests report measured figures
 
-#[path = "common/float_ktx2.rs"]
-mod float_ktx2;
-#[path = "common/texels.rs"]
-mod texels;
+use crate::common::float_ktx2;
+use crate::common::texels;
 
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};

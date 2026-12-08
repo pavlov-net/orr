@@ -4,15 +4,9 @@
 
 #![allow(clippy::print_stdout)] // the set test reports what each stage cooked
 
-#[allow(dead_code)]
-#[path = "common/float_ktx2.rs"]
-mod float_ktx2;
-#[allow(dead_code)]
-#[path = "common/glb.rs"]
-mod glb;
-#[allow(dead_code)]
-#[path = "common/texels.rs"]
-mod texels;
+use crate::common::float_ktx2;
+use crate::common::glb;
+use crate::common::texels;
 
 use std::path::{Path, PathBuf};
 

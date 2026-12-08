@@ -1,5 +1,14 @@
 //! Fixtures shared by the cook tests.
 
+pub(crate) mod assembly;
+pub(crate) mod dag;
+pub(crate) mod float_ktx2;
+pub(crate) mod glb;
+pub(crate) mod skinned;
+pub(crate) mod tagged;
+pub(crate) mod tangent_quads;
+pub(crate) mod texels;
+
 use std::path::PathBuf;
 
 /// A GLB with two sections (two quads, materials 0 and 1), written once per test process.

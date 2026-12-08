@@ -5,11 +5,8 @@
 //! AOUSD core spec, and `spec_usdpreviewsurface.rst` (PS), all as OpenUSD's `release` branch has
 //! them.
 
-#[allow(dead_code)]
-#[path = "common/tagged.rs"]
-mod tagged;
-#[path = "common/tangent_quads.rs"]
-mod tangent_quads;
+use crate::common::tagged;
+use crate::common::tangent_quads;
 
 use std::path::PathBuf;
 

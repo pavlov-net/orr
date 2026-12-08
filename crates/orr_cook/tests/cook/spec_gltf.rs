@@ -2,14 +2,9 @@
 //! `specification/2.0/Specification.adoc` on the `main` branch of KhronosGroup/glTF; other
 //! citations are the extension's README or an RFC.
 
-#[allow(dead_code)]
-#[path = "common/glb.rs"]
-mod glb;
-#[allow(dead_code)]
-#[path = "common/tagged.rs"]
-mod tagged;
-#[path = "common/tangent_quads.rs"]
-mod tangent_quads;
+use crate::common::glb;
+use crate::common::tagged;
+use crate::common::tangent_quads;
 
 use std::path::{Path, PathBuf};
 

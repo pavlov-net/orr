@@ -11,7 +11,7 @@
 //! the whole raster its finest tiles make, and every tile must equal the imported one.
 //! Prints stored bytes per layer with plain zstd and with byte planes.
 //!
-//! `cargo test --release -p orr_cook --test raster_sets -- --ignored --nocapture`
+//! `cargo test --release -p orr_cook --test cook -- raster_sets:: --ignored --nocapture`
 
 use std::collections::HashMap;
 use std::io::Write;

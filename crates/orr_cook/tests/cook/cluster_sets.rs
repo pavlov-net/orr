@@ -1,8 +1,6 @@
 //! Cooked cluster sets, class flags and section bits, on meshes handed over in memory.
 
-#[allow(dead_code)]
-#[path = "common/dag.rs"]
-mod dag_read;
+use crate::common::dag as dag_read;
 
 use dag_read::{C, Dag, load};
 use orr_cook::{

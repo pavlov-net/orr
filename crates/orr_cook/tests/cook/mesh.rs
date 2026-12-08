@@ -1,5 +1,4 @@
-#[path = "common/tangent_quads.rs"]
-mod tangent_quads;
+use crate::common::tangent_quads;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

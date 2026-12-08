@@ -1,7 +1,6 @@
 //! Incremental cook: keys, links from the replaced archive and the cache, determinism.
 
-#[path = "common/assembly.rs"]
-mod common_assembly;
+use crate::common::assembly as common_assembly;
 
 use std::assert_matches;
 use std::cmp::Reverse;

@@ -1,6 +1,5 @@
-mod common;
-#[path = "common/assembly.rs"]
-mod common_assembly;
+use crate::common;
+use crate::common::assembly as common_assembly;
 
 use std::assert_matches;
 use std::path::{Path, PathBuf};
