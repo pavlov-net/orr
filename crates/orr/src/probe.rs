@@ -13,8 +13,9 @@ use crate::{Result, ViewState};
 /// One probed pixel of a view's render ([`crate::Frame::probe`]).
 #[derive(Clone, Debug)]
 pub struct PixelProbe {
-    /// The output pixel asked for, and the output extent.
+    /// The output pixel asked for.
     pub output_pixel: [u32; 2],
+    /// The view's output extent.
     pub output_extent: [u32; 2],
     /// What ray reconstruction ran as; `None` when it didn't run.
     pub reconstruction: Option<ReconstructionMode>,

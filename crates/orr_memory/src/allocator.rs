@@ -14,9 +14,13 @@ const LARGE_HEAP_BLOCK: u64 = 256 << 20;
 /// on them.
 #[derive(Clone, Copy)]
 pub struct AllocatorDesc<'a> {
+    /// The loaded Vulkan library.
     pub entry: &'a lye::Entry,
+    /// The instance `device` was made from.
     pub instance: &'a lye::Instance,
+    /// The GPU `device` runs on.
     pub physical: vk::PhysicalDevice,
+    /// The device the allocator allocates from.
     pub device: &'a lye::Device,
     /// The API version the instance and device were created with, Vulkan 1.4 at most.
     pub api_version: u32,
@@ -53,6 +57,7 @@ unsafe impl Send for Pool {}
 unsafe impl Sync for Pool {}
 
 impl Pool {
+    /// The index of the pool's memory type on the device.
     pub fn memory_type(&self) -> u32 {
         self.memory_type
     }
@@ -63,6 +68,7 @@ impl Pool {
 pub struct PoolDesc<'a> {
     /// Shown in [`Allocator::stats_json`].
     pub name: &'a str,
+    /// The index of the memory type the pool's blocks come from.
     pub memory_type: u32,
     /// 0 to 1: under memory pressure the OS keeps higher-priority blocks in VRAM first.
     pub priority: f32,
@@ -90,10 +96,13 @@ bitflags::bitflags! {
 #[derive(Debug)]
 pub struct Allocation {
     raw: sys::VmaAllocation,
+    /// The block or dedicated memory the allocation is in.
     pub memory: vk::DeviceMemory,
+    /// Where the allocation starts in `memory`, in bytes.
     pub offset: u64,
     /// Bytes the allocation takes of its memory, at least what the resource asked for.
     pub size: u64,
+    /// The index of `memory`'s memory type.
     pub memory_type: u32,
     /// The start of the allocation in the mapping, with [`AllocationFlags::MAPPED`].
     pub mapped: Option<NonNull<u8>>,
@@ -105,11 +114,17 @@ pub struct Allocation {
 /// and the allocations in them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolStats {
+    /// [`PoolDesc::name`].
     pub name: Box<str>,
+    /// [`PoolDesc::memory_type`].
     pub memory_type: u32,
+    /// `VkDeviceMemory` blocks, dedicated ones included.
     pub blocks: u32,
+    /// Live allocations.
     pub allocations: u32,
+    /// Bytes in `blocks`.
     pub block_bytes: u64,
+    /// Bytes in `allocations`.
     pub allocation_bytes: u64,
 }
 
@@ -124,8 +139,11 @@ unsafe impl Sync for Allocation {}
 pub struct HeapBudget {
     /// `VkDeviceMemory` blocks the allocator holds on the heap, dedicated ones included.
     pub blocks: u32,
+    /// Live allocations.
     pub allocations: u32,
+    /// Bytes in `blocks`.
     pub block_bytes: u64,
+    /// Bytes in `allocations`.
     pub allocation_bytes: u64,
     /// What this process uses on the heap, everything included, as the OS counts it.
     pub usage: u64,

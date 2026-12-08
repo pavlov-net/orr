@@ -9,7 +9,9 @@ use crate::primaries::adaptation;
 /// A CIE 1931 xy chromaticity.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Chromaticity {
+    /// X / (X + Y + Z).
     pub x: f64,
+    /// Y / (X + Y + Z).
     pub y: f64,
 }
 
@@ -19,6 +21,7 @@ impl Chromaticity {
     /// The ACES white, close to CIE illuminant D60.
     pub const D60: Self = Self::new(0.32168, 0.33767);
 
+    /// The chromaticity at `x`, `y`.
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }

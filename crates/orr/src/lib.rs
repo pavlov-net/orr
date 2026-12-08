@@ -107,16 +107,24 @@ use probe::{ProbeAt, record_probe, take_probe};
 /// A scene, lighting or output failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// From orr_scene, which also carries orr_gpu's errors.
     #[error(transparent)]
     Scene(#[from] SceneError),
+    /// From orr_lighting.
     #[error(transparent)]
     Lighting(#[from] LightingError),
+    /// From orr_output.
     #[error(transparent)]
     Output(#[from] OutputError),
     /// A view's explicit render extent has another aspect ratio than its output extent, so its
     /// pixels would not be square.
     #[error("render extent {render:?} does not keep the aspect ratio of the output {output:?}")]
-    RenderAspect { render: [u32; 2], output: [u32; 2] },
+    RenderAspect {
+        /// The render extent the view asked for.
+        render: [u32; 2],
+        /// The output extent its target sets.
+        output: [u32; 2],
+    },
     /// The path tracing kernels failed to compile. [`Frame::render_view`] and
     /// [`Renderer::wait_paths`] return this until [`Renderer::create_view_history`] starts the
     /// compile again.
@@ -134,10 +142,12 @@ impl From<orr_gpu::Error> for Error {
     }
 }
 
+/// A result with orr's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What one frame renders, and where it goes.
 pub struct FrameDesc<'a> {
+    /// The frame's time on the consumer's clock.
     pub time: FrameTime,
     /// Scenes updated this frame, in order. Others keep their tables and record nothing.
     pub scenes: &'a [SceneId],
@@ -218,11 +228,15 @@ impl SceneWriter<'_> {
 pub struct LitView<'a> {
     /// Must be listed in the frame.
     pub scene: SceneId,
+    /// The persistent camera this render continues, from [`Renderer::create_view_history`].
     pub history: ViewHistoryId,
+    /// World position.
     pub position: DVec3,
     /// World from view.
     pub rotation: Quat,
+    /// Field of view and near plane.
     pub projection: Projection,
+    /// The camera's lens.
     pub lens: Lens,
     /// A camera cut: the previous camera is taken to be this one; motion blur shows nothing,
     /// frame generation, ray reconstruction and lighting drop their history, and exposure and
@@ -247,6 +261,7 @@ pub struct LitView<'a> {
     pub screenshot: Option<ScreenshotRequest>,
     /// How the view filters material textures.
     pub texture_filter: TextureFilter,
+    /// Where the image goes.
     pub target: ViewTarget<'a>,
 }
 
@@ -260,7 +275,10 @@ pub enum ViewTarget<'a> {
     /// white at 250 nits.
     Texture(&'a orr_gpu::Texture),
     /// No image: the view stops after exposure, with [`RenderedView::radiance`] at `extent`.
-    Radiance { extent: [u32; 2] },
+    Radiance {
+        /// The output extent.
+        extent: [u32; 2],
+    },
 }
 
 /// What a view's `render_view` wrote. `radiance` and `linear` stay valid until the frame's
@@ -279,6 +297,7 @@ pub struct RenderedView {
     /// The path pipelines the view's paths ran and what it asked them to hold; `None` while
     /// `compiling`.
     pub paths: Option<PathsRan>,
+    /// What the view's raster half wrote.
     pub raster: RasterView,
     /// The extent the view rendered at.
     pub render_extent: [u32; 2],
@@ -749,6 +768,7 @@ impl Renderer {
         })
     }
 
+    /// The device the renderer was made on.
     pub fn device(&self) -> &Device {
         self.scenes.device()
     }
@@ -786,6 +806,8 @@ impl Renderer {
         Ok(id)
     }
 
+    /// Changes `scene`'s lighting settings
+    /// ([`orr_lighting::SceneLighting::set_settings`] says what each change keeps).
     pub fn set_scene_lighting(
         &mut self,
         scene: SceneId,
@@ -908,6 +930,7 @@ impl Renderer {
         self.scenes.view_arena_report(history)
     }
 
+    /// Destroys a view history; a later [`Renderer::create_view_history`] may reuse its id.
     pub fn destroy_view_history(&mut self, id: ViewHistoryId) {
         self.output.views.remove(&id);
         self.scenes.destroy_view_history(id);
@@ -964,6 +987,7 @@ impl Renderer {
         self.scenes.mount(source)
     }
 
+    /// The progress of mount `m` ([`orr_scene::Scenes::mount_state`]).
     pub fn mount_state(&self, m: MountId) -> LoadState {
         self.scenes.mount_state(m)
     }
@@ -973,6 +997,7 @@ impl Renderer {
         self.scenes.unmount(m);
     }
 
+    /// The model `id` of mount `m`.
     pub fn model(&self, m: MountId, id: orr_pack::AssetId) -> Result<ModelId> {
         Ok(self.scenes.model(m, id)?)
     }
@@ -987,10 +1012,12 @@ impl Renderer {
         Ok(self.scenes.clip(m, id)?)
     }
 
+    /// The instance page `id` of mount `m`.
     pub fn instance_page(&self, m: MountId, id: orr_pack::AssetId) -> Result<PageId> {
         Ok(self.scenes.instance_page(m, id)?)
     }
 
+    /// Instance page `id` while its mount holds it, with null records until they are resident.
     pub fn page(&self, id: PageId) -> Option<&InstancePage> {
         self.scenes.page(id)
     }
@@ -1019,6 +1046,7 @@ impl Renderer {
         Ok(self.scenes.create_edit(desc)?)
     }
 
+    /// The progress of an edit ([`orr_scene::Scenes::edit_state`]).
     pub fn edit_state(&self, id: EditId) -> LoadState {
         self.scenes.edit_state(id)
     }
@@ -1033,6 +1061,8 @@ impl Renderer {
         self.scenes.destroy_edit(id);
     }
 
+    /// The cooked texture `id` of mount `m`, for consumer data that samples it
+    /// ([`orr_scene::Scenes::texture`] says how to read a streamed one).
     pub fn texture(&self, m: MountId, id: orr_pack::AssetId) -> Result<TextureIndex> {
         Ok(self.scenes.texture(m, id)?)
     }
@@ -1047,6 +1077,7 @@ impl Renderer {
         Ok(self.scenes.texture_primaries(m, id)?)
     }
 
+    /// The cooked material `id` of mount `m`, for consumer data and [`MaterialWriter`] edits.
     pub fn material(&self, m: MountId, id: orr_pack::AssetId) -> Result<MaterialId> {
         Ok(self.scenes.material(m, id)?)
     }
@@ -1111,6 +1142,7 @@ impl Renderer {
         Ok(self.scenes.request_blob(m, id, blob, target)?)
     }
 
+    /// The progress of a requested blob ([`orr_scene::Scenes::blob_state`]).
     pub fn blob_state(&self, id: BlobId) -> LoadState {
         self.scenes.blob_state(id)
     }

@@ -70,6 +70,7 @@ impl PageTexture {
 }
 
 impl Painter {
+    /// A painter whose atlas takes sprites up to `device`'s largest 2D image extent.
     pub fn new(device: &Device) -> Result<Self, Error> {
         let stage = |entry| ShaderStage::new(device, &painter::MODULE, entry, SpecData::default());
         let pipeline = device.create_vertex_pipeline(

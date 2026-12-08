@@ -100,10 +100,12 @@ impl AlignedBuf {
         self.0.as_mut_ptr()
     }
 
+    /// How many bytes are filled.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether no bytes are filled.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -292,6 +294,7 @@ pub struct ReadFile {
 }
 
 impl ReadFile {
+    /// Opens `path` for reads as [`ReadFile`] describes.
     pub fn open(path: &Path) -> io::Result<Self> {
         let (handle, unbuffered) = open_unbuffered(path)?;
         Ok(Self { handle, unbuffered })
@@ -341,8 +344,11 @@ impl ReadFile {
 
 /// A read for a [`Ring`]: `len` bytes at `offset`, a multiple of [`SECTOR`].
 pub struct Read {
+    /// The file to read.
     pub file: Arc<ReadFile>,
+    /// Where the read starts.
     pub offset: u64,
+    /// How many bytes to read.
     pub len: usize,
     /// The buffer the read fills, empty and of `len` bytes rounded up to a sector; one from
     /// the ring's [`ReadBuffers`] when none.
@@ -390,6 +396,7 @@ impl Ring {
         }
     }
 
+    /// Queues `read`; a [`Ring::pump`] issues it once the ring has room.
     pub fn push(&mut self, read: Read) {
         debug_assert!(read.offset.is_multiple_of(SECTOR as u64));
         if let Some(buf) = &read.into {
@@ -468,6 +475,7 @@ impl Default for Wake {
 }
 
 impl Wake {
+    /// Ends the current [`Wake::wait`], or the next one if no thread is waiting.
     pub fn set(&self) {
         cfg_select! {
             any(windows, target_os = "linux") => {

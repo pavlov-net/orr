@@ -1234,7 +1234,7 @@ impl Scenes {
         out
     }
 
-    /// A resident instance page.
+    /// Instance page `id` while its mount holds it, with null records until they are resident.
     pub fn page(&self, id: PageId) -> Option<&InstancePage> {
         self.core.mounts.page(id)
     }
