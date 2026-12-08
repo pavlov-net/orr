@@ -191,7 +191,7 @@ fn every_lint_has_a_failing_fixture() {
 
 #[test]
 fn import_names_and_struct_ownership_span_roots() {
-    let shared = "public struct Shared { public float4 v; }\n";
+    let shared = "public struct Shared { float4 v; }\n";
     let user = "import shared;\nstruct Root { Shared* s; float4* out; }\n[[vk::binding(0, 0)]] ConstantBuffer<Root> root;\n\
          [shader(\"compute\")] [numthreads(32, 1, 1)] void main(uint3 id: SV_DispatchThreadID) { root.out[id.x] = root.s[id.x].v; }\n";
     let dir = fixture(
@@ -524,17 +524,17 @@ fn omm_builds_declare_the_mode_on_the_entries_that_reach_a_ray_query() {
 
 /// The surface interfaces in the shape the build's switch calls.
 const SURFACE: &str = "module surface;\n\
-    public struct SurfaceInput { public uint surface; public float x; }\n\
+    public struct SurfaceInput { uint surface; float x; }\n\
     public uint surface_id(SurfaceInput i) { return i.surface; }\n\
-    public struct GSurface { public float4 albedo; }\n\
-    public struct PlainSurface { public float4 albedo; }\n\
-    public struct TransmissionLobe { public float weight; }\n\
-    public struct SubsurfaceLobe { public float weight; }\n\
-    public struct CoatLobe { public float weight; }\n\
-    public struct FuzzLobe { public float weight; }\n\
-    public struct ThinFilmLobe { public float weight; }\n\
-    public struct EmissionLobe { public float weight; }\n\
-    public struct AnisotropyLobe { public float weight; }\n\
+    public struct GSurface { float4 albedo; }\n\
+    public struct PlainSurface { float4 albedo; }\n\
+    public struct TransmissionLobe { float weight; }\n\
+    public struct SubsurfaceLobe { float weight; }\n\
+    public struct CoatLobe { float weight; }\n\
+    public struct FuzzLobe { float weight; }\n\
+    public struct ThinFilmLobe { float weight; }\n\
+    public struct EmissionLobe { float weight; }\n\
+    public struct AnisotropyLobe { float weight; }\n\
     public interface ISurface {\n\
         static bool surface(SurfaceInput i, out PlainSurface s, out float d) { s = PlainSurface(); d = 0; return false; }\n\
         static void adjust(SurfaceInput i, inout PlainSurface s, inout float d) {}\n\
@@ -557,13 +557,13 @@ const SURFACE: &str = "module surface;\n\
         static float coverage(SurfaceInput i, bool presence, bool report);\n\
     }\n\
     public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces {\n\
-        public static GSurface surface(SurfaceInput i, out float d, bool report) {\n\
+        static GSurface surface(SurfaceInput i, out float d, bool report) {\n\
             PlainSurface s;\n\
             if (!L.surface(i, s, d)) { d = 0; s = { float4(0) }; L.adjust(i, s, d); }\n\
             GSurface g = { s.albedo };\n\
             return g;\n\
         }\n\
-        public static float coverage(SurfaceInput i, bool presence, bool report) {\n\
+        static float coverage(SurfaceInput i, bool presence, bool report) {\n\
             float c;\n\
             if (presence || !L.coverage(i, c)) c = 1;\n\
             return c;\n\
@@ -580,7 +580,7 @@ fn consumer_surface(ty: &str, value: &str) -> String {
 
 const MEDIA: &str = "module media;\n\
     public interface IMedium { static float density(uint64_t data); }\n\
-    public struct NoMedium : IMedium { public static float density(uint64_t data) { return 0; } }\n";
+    public struct NoMedium : IMedium { static float density(uint64_t data) { return 0; } }\n";
 
 /// A renderer root with a surface kernel, a medium kernel and one that links nothing, built
 /// once; returns the fixture and the renderer's output.

@@ -142,13 +142,13 @@ public static const uint MATERIAL_NONE = 0xffffffff;
 // value.
 public struct TextureFeedbackGpu
 {
-    public uint* cells;
-    public uint2* records;                  // the frame's
-    public uint* counts;                    // per frame in flight
-    public uint capacity;
-    public uint first;
-    public uint frame;                      // the frame index's low 24 bits
-    public uint slot;                       // the frame's slot in counts
+    uint* cells;
+    uint2* records;                  // the frame's
+    uint* counts;                    // per frame in flight
+    uint capacity;
+    uint first;
+    uint frame;                      // the frame index's low 24 bits
+    uint slot;                       // the frame's slot in counts
 }
 
 // A streamed texture's residency. Per tile of mip 0 in each layer, `map` holds the finest
@@ -157,90 +157,90 @@ public struct TextureFeedbackGpu
 // `neural`: the neural set that stands in for it.
 public struct TextureStreamGpu
 {
-    public uint* map;
-    public TextureFeedbackGpu* feedback;
-    public uint2 cells;                     // mip 0 tiles per axis
-    public uint first_cell;                 // of layer 0 in the feedback cells
-    public uint tail_mip;
-    public NeuralTextureGpu* neural;        // null when no set stands in for the texture
+    uint* map;
+    TextureFeedbackGpu* feedback;
+    uint2 cells;                     // mip 0 tiles per axis
+    uint first_cell;                 // of layer 0 in the feedback cells
+    uint tail_mip;
+    NeuralTextureGpu* neural;        // null when no set stands in for the texture
 }
 
 // The channels of a neural set that stand in for a texture: `count` of them (1 to 4) from
 // `first` on.
 public struct NeuralTextureGpu
 {
-    public NeuralSetGpu* set;
-    public uint first;
-    public uint count;
+    NeuralSetGpu* set;
+    uint first;
+    uint count;
 }
 
 // How a texture reads: its hardware sampler and what kernels do beside it. `sampler` holds the
 // address modes and filters `modes` says, and clamps for TEXTURE_CONSTANT.
 public struct TextureSamplerGpu
 {
-    public SamplerIndex sampler;
-    public uint modes;
+    SamplerIndex sampler;
+    uint modes;
 }
 
 public struct MaterialGpu
 {
-    public float3 base_color;
-    public float base_weight;
-    public float3 specular_color;
-    public float specular_weight;
-    public float3 emission_color;
-    public float emission_luminance;        // nits, unexposed
-    public float3 transmission_color;
-    public float transmission_depth;        // m
-    public float3 transmission_scatter;
-    public float transmission_scatter_anisotropy;
-    public float3 subsurface_color;
-    public float subsurface_weight;
-    public float3 subsurface_radius_scale;
-    public float subsurface_radius;         // m
-    public float3 coat_color;
-    public float coat_weight;
-    public float3 fuzz_color;
-    public float fuzz_weight;
-    public float specular_roughness;
-    public float specular_ior;
-    public float specular_anisotropy;
-    public float specular_rotation;
-    public float metalness;
-    public float diffuse_roughness;
-    public float transmission_weight;
-    public float subsurface_scatter_anisotropy;
-    public float coat_roughness;
-    public float coat_ior;
-    public float coat_darkening;
-    public float coat_anisotropy;
-    public float coat_rotation;
-    public float fuzz_roughness;
-    public float thin_film_weight;
-    public float thin_film_thickness;       // nm
-    public float thin_film_ior;
-    public float geometry_opacity;
-    public float alpha_cutoff;
-    public uint flags;                      // MATERIAL_*
-    public float displacement_scale;        // m
-    public float displacement_offset;
-    public float object_frame[9];           // rows, from the identity: mesh space from an object space map's
-    public float displacement_tangent[4];   // scale and offset along u, then along v, as above
-    public TextureIndex textures[TEXTURE_SLOTS];
-    public TextureSamplerGpu samplers[TEXTURE_SLOTS];
-    public uint surface;                    // linked surface id; 0 = StandardSurface
-    public uint tangent_set;                // the uv set its tangent frame follows; TANGENT_SET_OTHER: neither
-    public uint back;                       // with MATERIAL_HAS_BACK, the material of the surface's back
-    public float transmission_dispersion_scale;
-    public float transmission_dispersion_abbe_number;
-    public uint coat_tangent_set;           // what the coat's normal map and tangent follow, as `tangent_set`
-    public uint lobes;                      // MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
-    public uint _pad;
-    public uint64_t data;                   // consumer data for the linked surface; 0 = the scene's
-    public TextureStreamGpu** texture_streams; // by heap index, null where it neither streams nor has a neural set; orr sets it
-    public uint* tiles[TEXTURE_SLOTS];                  // per slot of TEXTURE_TILED, its table: `texture_tile`
-    public float uv_transforms[TEXTURE_SLOTS * 6];      // per slot a-1 b c d e-1 f: u' = a u + b v + c, v' = d u + e v + f; 0 = identity
-    public float outside[TEXTURE_SLOTS * 4];            // per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
+    float3 base_color;
+    float base_weight;
+    float3 specular_color;
+    float specular_weight;
+    float3 emission_color;
+    float emission_luminance;        // nits, unexposed
+    float3 transmission_color;
+    float transmission_depth;        // m
+    float3 transmission_scatter;
+    float transmission_scatter_anisotropy;
+    float3 subsurface_color;
+    float subsurface_weight;
+    float3 subsurface_radius_scale;
+    float subsurface_radius;         // m
+    float3 coat_color;
+    float coat_weight;
+    float3 fuzz_color;
+    float fuzz_weight;
+    float specular_roughness;
+    float specular_ior;
+    float specular_anisotropy;
+    float specular_rotation;
+    float metalness;
+    float diffuse_roughness;
+    float transmission_weight;
+    float subsurface_scatter_anisotropy;
+    float coat_roughness;
+    float coat_ior;
+    float coat_darkening;
+    float coat_anisotropy;
+    float coat_rotation;
+    float fuzz_roughness;
+    float thin_film_weight;
+    float thin_film_thickness;       // nm
+    float thin_film_ior;
+    float geometry_opacity;
+    float alpha_cutoff;
+    uint flags;                      // MATERIAL_*
+    float displacement_scale;        // m
+    float displacement_offset;
+    float object_frame[9];           // rows, from the identity: mesh space from an object space map's
+    float displacement_tangent[4];   // scale and offset along u, then along v, as above
+    TextureIndex textures[TEXTURE_SLOTS];
+    TextureSamplerGpu samplers[TEXTURE_SLOTS];
+    uint surface;                    // linked surface id; 0 = StandardSurface
+    uint tangent_set;                // the uv set its tangent frame follows; TANGENT_SET_OTHER: neither
+    uint back;                       // with MATERIAL_HAS_BACK, the material of the surface's back
+    float transmission_dispersion_scale;
+    float transmission_dispersion_abbe_number;
+    uint coat_tangent_set;           // what the coat's normal map and tangent follow, as `tangent_set`
+    uint lobes;                      // MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
+    uint _pad;
+    uint64_t data;                   // consumer data for the linked surface; 0 = the scene's
+    TextureStreamGpu** texture_streams; // by heap index, null where it neither streams nor has a neural set; orr sets it
+    uint* tiles[TEXTURE_SLOTS];                  // per slot of TEXTURE_TILED, its table: `texture_tile`
+    float uv_transforms[TEXTURE_SLOTS * 6];      // per slot a-1 b c d e-1 f: u' = a u + b v + c, v' = d u + e v + f; 0 = identity
+    float outside[TEXTURE_SLOTS * 4];            // per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
 }
 
 // Whether taps report the level they want to the texture feedback. A kernel whose taps drive
@@ -455,11 +455,11 @@ public float3 material_light_emission(MaterialGpu* m)
 // stochastic filter's texel. A negative `tap.x` takes hardware filtering only.
 public struct UvFootprint
 {
-    public float2 uv;
-    public float2 dx;
-    public float2 dy;
-    public float2 tap;
-    public float2 inward;   // from `uv` into the surface it lies on, 0 off any: `texture_tile`
+    float2 uv;
+    float2 dx;
+    float2 dy;
+    float2 tap;
+    float2 inward;   // from `uv` into the surface it lies on, 0 off any: `texture_tile`
 }
 
 // The offset from the texel below a sample, -1 to 2, that the cubic B-spline weights at
@@ -890,12 +890,12 @@ public static const float4 NO_MEDIUM_POINT = float4(-3.0e38);
 // What describes `m`'s interior medium, at `point` where that names one, else its factors.
 public struct MediumParams
 {
-    public float3 color;
-    public float depth;
-    public float3 scatter;
-    public float anisotropy;
-    public float dispersion_scale;
-    public float dispersion_abbe;
+    float3 color;
+    float depth;
+    float3 scatter;
+    float anisotropy;
+    float dispersion_scale;
+    float dispersion_abbe;
 }
 
 public MediumParams material_medium(MaterialGpu* m, float4 point)

@@ -590,10 +590,10 @@ struct OnLayer : IVertexKind
 // What the root's mode counts of a path's light.
 public struct ModeCounts
 {
-    public bool count_nee;
-    public bool count_bsdf;
-    public bool one_technique;
-    public bool cache;
+    bool count_nee;
+    bool count_bsdf;
+    bool one_technique;
+    bool cache;
 }
 
 public ModeCounts mode_counts(PathRoot r)
@@ -1527,18 +1527,18 @@ PathSpectral start_spectral(PathRoot r, uint slot, uint4* at, uint2 pixel)
 // its value x cos and its density). A hero that splits gets its snapshot back, else NO_SNAPSHOT.
 public struct DisperseCall
 {
-    public BsdfParams p;
-    public float3 normal;
-    public uint section;
-    public float3 view;
-    public uint flags;              // DISPERSE_*
-    public float3 wi;
-    public uint component;
-    public float3 hero_f;
-    public float hero_pdf;
-    public float4 medium_point;
-    public float3 geometric;        // the geometric normal
-    public uint snapshot;
+    BsdfParams p;
+    float3 normal;
+    uint section;
+    float3 view;
+    uint flags;              // DISPERSE_*
+    float3 wi;
+    uint component;
+    float3 hero_f;
+    float hero_pdf;
+    float4 medium_point;
+    float3 geometric;        // the geometric normal
+    uint snapshot;
 }
 
 static const uint DISPERSE_DELTA = 1 << 0;
@@ -1801,9 +1801,9 @@ bool path_gathered(PathRoot r, bool counted)
 // dimension the gather draws from.
 public struct GatherCall
 {
-    public uint4 at;
-    public uint4 front;
-    public uint4 back;
+    uint4 at;
+    uint4 front;
+    uint4 back;
 }
 
 // The gather at vertex `x`, whose diffuse lobes give `front` and `back`, on a path of `throughput`
@@ -1867,14 +1867,14 @@ public void path_gather(PathRoot r, uint slot, GatherCall c)
 // sides; or where a subsurface walk leaves, the exit lobe of those parameters, whose seed it takes.
 public struct MapGatherCall
 {
-    public BsdfParams p;
-    public float3 normal;           // the shading normal
-    public float exterior;
-    public float3 view;
-    public uint flags;              // MAP_GATHER_*
-    public float3 throughput;
-    public uint seed;
-    public uint4 at;
+    BsdfParams p;
+    float3 normal;           // the shading normal
+    float exterior;
+    float3 view;
+    uint flags;              // MAP_GATHER_*
+    float3 throughput;
+    uint seed;
+    uint4 at;
 }
 
 static const uint MAP_GATHER_THIN = 1 << 0;
@@ -2891,14 +2891,14 @@ float3 entered_origin(uint4* cold, float3 point, float3 n, float3 dir)
 // lies in.
 public struct WalkMeetCall
 {
-    public BsdfParams p;
-    public float3 normal;
-    public float exterior;
-    public float3 geometric_normal;
-    public uint next;
-    public float3 view;
-    public float job_exterior;
-    public uint4 input;
+    BsdfParams p;
+    float3 normal;
+    float exterior;
+    float3 geometric_normal;
+    uint next;
+    float3 view;
+    float job_exterior;
+    uint4 input;
 }
 
 // What a meeting's draw did, which the interior's words keep for a re-run (`COLD_DRAW_WORD`).
@@ -4183,8 +4183,8 @@ struct ProxyVolumes : ICandidate
 // let through in the first word.
 public struct ProxyMarch
 {
-    public uint4 ray;
-    public uint4 dir;
+    uint4 ray;
+    uint4 dir;
 }
 
 // That callable's body: the marches of the proxies along the ray, by a ray query over them alone.

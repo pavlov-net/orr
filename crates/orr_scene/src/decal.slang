@@ -16,20 +16,20 @@ public static const uint DECAL_BIN_EMPTY = 0xffffffff;
 // runs along x and down y, and the decal projects along -z onto surfaces facing +z.
 public struct DecalGpu
 {
-    public int3 cell;              // box center
-    public uint material;
-    public float3 offset;
-    public uint channels;          // DECAL_*
-    public float3 axis_x;          // unit box axes
-    public float inv_half_x;       // 1 / half extent, 1/m
-    public float3 axis_y;
-    public float inv_half_y;
-    public float3 axis_z;
-    public float inv_half_z;
-    public float opacity;
-    public float cos_full;         // full strength where the surface faces +z within this cosine
-    public float cos_none;         // none from this cosine on
-    public float depth_fade;       // share of the half depth over which it fades out toward the box faces; 0 for none
+    int3 cell;              // box center
+    uint material;
+    float3 offset;
+    uint channels;          // DECAL_*
+    float3 axis_x;          // unit box axes
+    float inv_half_x;       // 1 / half extent, 1/m
+    float3 axis_y;
+    float inv_half_y;
+    float3 axis_z;
+    float inv_half_z;
+    float opacity;
+    float cos_full;         // full strength where the surface faces +z within this cosine
+    float cos_none;         // none from this cosine on
+    float depth_fade;       // share of the half depth over which it fades out toward the box faces; 0 for none
 }
 
 // One slot of the bin table: a bin of world space and the index in `SceneRoot.decal_refs` of
@@ -37,8 +37,8 @@ public struct DecalGpu
 // place in (order, id) order.
 public struct DecalBinGpu
 {
-    public int3 bin;
-    public uint first;             // DECAL_BIN_EMPTY on an empty slot
+    int3 bin;
+    uint first;             // DECAL_BIN_EMPTY on an empty slot
 }
 
 // The bin table's starting slot for `bin`; `slots` is a power of two and lookups probe

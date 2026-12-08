@@ -18,42 +18,42 @@ public static const uint FINE_BITS = 5;
 // Blob 0 header, 232 B. Spans are (byte offset in blob 0, count).
 public struct InstancePageHeader
 {
-    public int3 cell;
-    public float3 origin;
-    public float3 extent;
-    public float3 step;
-    public float log2_scale_min;
-    public float log2_scale_step;
-    public uint2 prototypes;
-    public uint16_t user_stride;
-    public uint16_t record_count;
-    public uint2 partitions;
-    public uint4 frame_skeleton;
-    public uint frame_joint;
-    public uint2 motion_times;
-    public float4 motion_left[3];
-    public float4 motion_right[3];
-    public uint2 motion_start; // the bits of an f64
-    public uint motion_window;
-    public uint _pad;
-    public uint4 source;
+    int3 cell;
+    float3 origin;
+    float3 extent;
+    float3 step;
+    float log2_scale_min;
+    float log2_scale_step;
+    uint2 prototypes;
+    uint16_t user_stride;
+    uint16_t record_count;
+    uint2 partitions;
+    uint4 frame_skeleton;
+    uint frame_joint;
+    uint2 motion_times;
+    float4 motion_left[3];
+    float4 motion_right[3];
+    uint2 motion_start; // the bits of an f64
+    uint motion_window;
+    uint _pad;
+    uint4 source;
 }
 
 // 20 B.
 public struct InstanceRecord
 {
-    public uint16_t pos[3];    // high bits of the grid position
-    public uint16_t prototype;
-    public uint rot;
-    public uint scale;
-    public uint16_t rank;      // the records before it that name its prototype
-    public uint16_t fine;      // low FINE_BITS bits of the grid position: x, then y, then z
+    uint16_t pos[3];    // high bits of the grid position
+    uint16_t prototype;
+    uint rot;
+    uint scale;
+    uint16_t rank;      // the records before it that name its prototype
+    uint16_t fine;      // low FINE_BITS bits of the grid position: x, then y, then z
 }
 
 // A row of a page's exact table, which follows its records: [L | t] row-major, 48 B.
 public struct ExactRow
 {
-    public float rows[3][4];
+    float rows[3][4];
 }
 
 // Cell-relative transform of a record in a page of grid `origin`, `step`, scale grid

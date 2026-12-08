@@ -34,63 +34,63 @@ static const float DUV_LIMIT = 0.05;
 
 public struct AdaptParams
 {
-    public uint mode;
-    public float manual_ev100;
-    public uint physiological;
+    uint mode;
+    float manual_ev100;
+    uint physiological;
     // 1 on a frame whose next one drops the histories that cannot rescale by the change of
     // pre-exposure, ray reconstruction's: a view whose pre-exposure waits where it started
     // may step it to its exposure.
-    public uint step;
+    uint step;
     // Histogram range: EV100 at the bottom of bin 0 and EV per bin.
-    public float ev_min;
-    public float bin_ev;
+    float ev_min;
+    float bin_ev;
     // Percentiles of the metered weight the mean is taken over.
-    public float filter_low;
-    public float filter_high;
+    float filter_low;
+    float filter_high;
     // Exposure EV100 window.
-    public float clamp_min;
-    public float clamp_max;
-    public float speed_brighten;
-    public float speed_darken;
-    public float exponential_ev;
+    float clamp_min;
+    float clamp_max;
+    float speed_brighten;
+    float speed_darken;
+    float exponential_ev;
     // Reference weights: histogram 1 and the others 0 meter the histogram alone.
-    public float weight_histogram;
-    public float weight_dome;
-    public float weight_directional;
+    float weight_histogram;
+    float weight_dome;
+    float weight_directional;
     // The long-term stage, with `physiological`.
-    public float long_speed_brighten;
-    public float long_speed_darken;
-    public float bound_brighten;
-    public float bound_darken;
+    float long_speed_brighten;
+    float long_speed_darken;
+    float bound_brighten;
+    float bound_darken;
     // Auto white balance, with `white_balance`: its speed (per second), the D65 light added
     // to the mix (cd/m2) and the reference weights.
-    public uint white_balance;
-    public float white_speed;
-    public float virtual_light_nits;
-    public float white_histogram;
-    public float white_dome;
-    public float white_directional;
-    public uint _pad0;
-    public uint _pad1;
+    uint white_balance;
+    float white_speed;
+    float virtual_light_nits;
+    float white_histogram;
+    float white_dome;
+    float white_directional;
+    uint _pad0;
+    uint _pad1;
 }
 
 // What adapt read and wrote for one render, read back by the CPU.
 public struct ExposureTelemetryGpu
 {
-    public float adapted_ev100;
-    public float target_ev100;
-    public float long_term_ev100;
+    float adapted_ev100;
+    float target_ev100;
+    float long_term_ev100;
     // The histogram mean, scene EV100; valid when `metered` is 1.
-    public float metered_ev100;
-    public float2 white_point_xy;
-    public float2 white_target_xy;
+    float metered_ev100;
+    float2 white_point_xy;
+    float2 white_target_xy;
     // The next render's pre-exposure.
-    public float pre_exposure;
-    public uint metered;
+    float pre_exposure;
+    uint metered;
     // `ExposureState::initialized` as this render left it.
-    public uint state;
-    public uint _pad0;
-    public SkyStats sky;
+    uint state;
+    uint _pad0;
+    SkyStats sky;
 }
 
 struct Root

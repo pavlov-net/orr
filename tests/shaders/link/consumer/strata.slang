@@ -322,7 +322,7 @@ void feedback_sets(SurfaceInput i, MaterialGpu* m)
 
 public struct Strata : ISurface
 {
-    public override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
+    override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
     {
         depth_offset = 0.0;
         MaterialGpu* m = i.scene.materials + i.material;
@@ -346,12 +346,12 @@ public struct Strata : ISurface
         return true;
     }
 
-    public override static void feedback(SurfaceInput i)
+    override static void feedback(SurfaceInput i)
     {
         feedback_sets(i, i.scene.materials + i.material);
     }
 
-    public override static void always_shades()
+    override static void always_shades()
     {
     }
 }

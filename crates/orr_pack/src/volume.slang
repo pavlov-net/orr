@@ -21,29 +21,29 @@ public static const uint VOLUME_R16_SFLOAT = 76;
 
 public struct VolumeGridGpu
 {
-    public uint8_t* bricks;        // in table order, back to back
-    public uint* slots;            // per lattice brick, x fastest: position in `bricks` or VOLUME_NO_BRICK
-    public float* majorants;       // per majorant cell, x fastest
-    public uint vk_format;         // VOLUME_R8_UNORM or VOLUME_R16_SFLOAT
-    public float scale;
-    public float offset;
-    public float background;       // absent bricks and voxels outside the lattice
+    uint8_t* bricks;        // in table order, back to back
+    uint* slots;            // per lattice brick, x fastest: position in `bricks` or VOLUME_NO_BRICK
+    float* majorants;       // per majorant cell, x fastest
+    uint vk_format;         // VOLUME_R8_UNORM or VOLUME_R16_SFLOAT
+    float scale;
+    float offset;
+    float background;       // absent bricks and voxels outside the lattice
 }
 
 // Voxel `i` has its center at `origin + i / inv_voxel_size` in the volume's space (m).
 public struct VolumeGpu
 {
-    public float3 origin;
-    public uint grid_count;
-    public float3 inv_voxel_size;
-    public uint _pad0;
-    public int3 brick_min;         // index of brick (0, 0, 0)'s first voxel
-    public uint _pad1;
-    public uint3 bricks;           // per axis
-    public uint _pad2;
-    public uint3 majorant_cells;   // per axis
-    public uint _pad3;
-    public VolumeGridGpu* grids;
+    float3 origin;
+    uint grid_count;
+    float3 inv_voxel_size;
+    uint _pad0;
+    int3 brick_min;         // index of brick (0, 0, 0)'s first voxel
+    uint _pad1;
+    uint3 bricks;           // per axis
+    uint _pad2;
+    uint3 majorant_cells;   // per axis
+    uint _pad3;
+    VolumeGridGpu* grids;
 }
 
 uint brick_bytes(VolumeGridGpu g)

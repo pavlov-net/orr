@@ -66,19 +66,19 @@ static const uint SELECT_SPAN = ADMIT_BUCKETS / SELECT_THREADS;
 
 public struct TraverseRoot
 {
-    public SceneRoot* scene;
-    public CutGpu* cut;
-    public float raster_pixels;
-    public float rt_pixels;        // the cached cuts copies trace, and times `gather_scale` the gathered ones
-    public float culled_scale;     // RT error threshold scale of slots no view drew last frame
-    public float merge_pixels;     // slots of a smaller projected radius trace a merged cut
-    public uint slots;
-    public uint pass;
-    public uint flags;             // TRAVERSE_*
-    public uint models;
-    public float gather_scale;     // RT error threshold scale of gathered cuts, so that they fit
-    public uint view_count;
-    public SeenView* views;        // `view_count`: each view's last render of the scene
+    SceneRoot* scene;
+    CutGpu* cut;
+    float raster_pixels;
+    float rt_pixels;        // the cached cuts copies trace, and times `gather_scale` the gathered ones
+    float culled_scale;     // RT error threshold scale of slots no view drew last frame
+    float merge_pixels;     // slots of a smaller projected radius trace a merged cut
+    uint slots;
+    uint pass;
+    uint flags;             // TRAVERSE_*
+    uint models;
+    float gather_scale;     // RT error threshold scale of gathered cuts, so that they fit
+    uint view_count;
+    SeenView* views;        // `view_count`: each view's last render of the scene
 }
 ORR_ROOT(TraverseRoot);
 

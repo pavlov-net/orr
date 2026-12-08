@@ -69,14 +69,14 @@ public static const uint NO_JOB = 0xffffffff;
 // of the ray takes, in the top halves of its f32s (`pack_top16`); its tap is hardware filtering.
 public struct RayJob
 {
-    public float3 origin;
-    public float t_max;
-    public float3 direction;    // unit
-    public uint flags;          // JOB_*
-    public uint cone;           // the cone's width at the origin (m) in the low half, its spread (rad) in the high half
-    public uint extra;          // a closest ray's presence draw; 0 for a shadow ray, but the client's
-    public uint depth;          // the hit context's path depth
-    public uint user;           // the client's
+    float3 origin;
+    float t_max;
+    float3 direction;    // unit
+    uint flags;          // JOB_*
+    uint cone;           // the cone's width at the origin (m) in the low half, its spread (rad) in the high half
+    uint extra;          // a closest ray's presence draw; 0 for a shadow ray, but the client's
+    uint depth;          // the hit context's path depth
+    uint user;           // the client's
 }
 
 // `ShadowResult.status`.
@@ -89,8 +89,8 @@ public static const uint SHADOW_WALKS = 3;   // left by the full handling to the
 // candidates; `thin_outcome` gives what the full handling would make of it.
 public struct ShadowResult
 {
-    public float3 transmittance;
-    public uint status;             // SHADOW_*
+    float3 transmittance;
+    uint status;             // SHADOW_*
 }
 
 // The rest of what the full handling finds for a shadow job: the interiors' optical depth along
@@ -99,10 +99,10 @@ public struct ShadowResult
 // than the straight way that took light, as `oct_encode_snorm16` codes it, NO_CHAIN for none.
 public struct ShadowFull
 {
-    public float3 depth;
-    public uint walked;
-    public float3 arrival;
-    public uint chain;
+    float3 depth;
+    uint walked;
+    float3 arrival;
+    uint chain;
 }
 
 // A code `oct_encode_snorm16` never makes.
@@ -112,10 +112,10 @@ public static const uint NO_CHAIN = 0x80008000u;
 // RAY_GROUP lanes.
 public struct RayList
 {
-    public uint groups_x;
-    public uint groups_y;
-    public uint groups_z;
-    public uint count;
+    uint groups_x;
+    uint groups_y;
+    uint groups_z;
+    uint count;
 }
 
 // The thin shadow tracer's root (`rays/shadow.slang`), over a client's shadow rays: a lane per
@@ -123,14 +123,14 @@ public struct RayList
 // `flagged`, counted and dispatched by `lists[1]`. The client's full handling writes `full`.
 public struct ShadowTraceRoot
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public uint* overflows;         // shadow rays past SHADOW_CANDIDATES non-opaque candidates
-    public RayJob* jobs;
-    public ShadowResult* results;
-    public ShadowFull* full;
-    public uint* flagged;
-    public RayList* lists;          // the jobs', then the flagged jobs'
+    SceneRoot* scene;
+    ViewConstants* view;
+    uint* overflows;         // shadow rays past SHADOW_CANDIDATES non-opaque candidates
+    RayJob* jobs;
+    ShadowResult* results;
+    ShadowFull* full;
+    uint* flagged;
+    RayList* lists;          // the jobs', then the flagged jobs'
 }
 
 // A shadow job: a ray from `origin` along unit `direction` to `t_max`, with ray flags

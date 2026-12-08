@@ -12,16 +12,16 @@ import orr_lighting.interiors;
 // One point of a medium. Coefficients are per meter in linear Rec.2020.
 public struct MediumPoint
 {
-    public float3 sigma_s;
-    public float3 sigma_t;
+    float3 sigma_s;
+    float3 sigma_t;
     // Emitted radiance per meter.
-    public float3 emission;
+    float3 emission;
     // The point's phase parameter; fixed parameters live in the medium's data.
-    public float phase_parameter;
+    float phase_parameter;
     // Per channel, the shares of `sigma_s` the first and second phase components hold; a
     // third holds the rest.
-    public float3 phase_share;
-    public float3 phase_share_second;
+    float3 phase_share;
+    float3 phase_share_second;
 }
 
 // A medium linked into orr's kernels. `data` is the address the scene was given for it.
@@ -59,43 +59,43 @@ public interface IMedium
 // No medium: transmittance 1, nothing scatters or emits.
 public struct NoMedium : IMedium
 {
-    public static MediumPoint sample(uint64_t data, float3 p_render)
+    static MediumPoint sample(uint64_t data, float3 p_render)
     {
         return {};
     }
 
-    public static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
+    static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
     {
         return float3(0.0);
     }
 
-    public static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
+    static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
     {
         return float3(0.0);
     }
 
-    public static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
+    static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
     {
         return float3(1.0);
     }
 
-    public static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
+    static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
     {
         return float3(0.0);
     }
 
-    public static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
+    static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         return positive_infinity();
     }
 
-    public static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
+    static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
     {
         pdf = 0.0;
         return dir;
     }
 
-    public static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
+    static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         return 0.0;
     }
@@ -303,43 +303,43 @@ public static const float FROXEL_SIGMA_SCALE = 4096.0;
 // order their visibility is stored.
 public struct FroxelLights
 {
-    public uint ids[MAX_FROXEL_SHADOWED_LIGHTS];
-    public uint count;
+    uint ids[MAX_FROXEL_SHADOWED_LIGHTS];
+    uint count;
     // 1 when the lights differ from the last frame's: their visibility history restarts.
-    public uint changed;
+    uint changed;
     // Medium proxies in the view's frustum this frame; 0 spares media apply its ray per pixel.
-    public uint proxies;
+    uint proxies;
     // 1 when a visible smoke triangle reaches past `near_range` this frame; 0 spares media apply
     // its ray per pixel for smoke there.
-    public uint far_smoke;
+    uint far_smoke;
     // 1 when a column's near-plane point lies in a dielectric's interior this frame; 0 spares
     // media apply its per-column lookups.
-    public uint eye;
+    uint eye;
 }
 
 // What one froxel column's ray found of the interior holding its near-plane point. Slices that
 // interior holds carry its absorption and scattering in place of the linked medium.
 public struct EyeColumn
 {
-    public EyeInterior interior;    // the interiors at the near-plane point
-    public float start;     // m from the eye where the innermost begins
-    public float end;       // m from the eye of the surface leaving it, +inf for none before `near_range`
-    public uint slices;     // the slices from the eye it holds: those before the farthest `end` of the columns beside this one in the same interior
+    EyeInterior interior;    // the interiors at the near-plane point
+    float start;     // m from the eye where the innermost begins
+    float end;       // m from the eye of the surface leaving it, +inf for none before `near_range`
+    uint slices;     // the slices from the eye it holds: those before the farthest `end` of the columns beside this one in the same interior
 }
 
 // One frame's froxel volume of a view, for passes that read it after its integration.
 public struct FroxelVolume
 {
-    public FroxelLights* lights;
-    public EyeColumn* eye;                      // per column
-    public StorageImageIndex sigma;             // froxel_material, RGBA16F
-    public StorageImageIndex words;             // froxel_material, RGBA32_UINT
-    public StorageImageIndex incident;          // RGBA16F
-    public StorageImageIndex visibility;        // shadowed lights past the first, one channel each
-    public uint columns;
-    public uint rows;
-    public uint slices;
-    public uint chromatic;
+    FroxelLights* lights;
+    EyeColumn* eye;                      // per column
+    StorageImageIndex sigma;             // froxel_material, RGBA16F
+    StorageImageIndex words;             // froxel_material, RGBA32_UINT
+    StorageImageIndex incident;          // RGBA16F
+    StorageImageIndex visibility;        // shadowed lights past the first, one channel each
+    uint columns;
+    uint rows;
+    uint slices;
+    uint chromatic;
 }
 
 // Render pixels between neighboring column rays of a `grid` of columns over an `extent`
@@ -387,8 +387,8 @@ public float aerial_slice(float t, float near_range, float ap_range)
 // parameter as f16, and the two share triples at 10 bits per channel.
 public struct FroxelMaterial
 {
-    public float4 sigma;
-    public uint4 words;
+    float4 sigma;
+    uint4 words;
 }
 
 uint pack_shares(float3 s)

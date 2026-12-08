@@ -146,9 +146,8 @@ fn edited_orr(roots: &str, src: &Path, out: &Path) -> Result<Output, Error> {
     copy_slang(Path::new(lighting), src, &|name, text| {
         if name == "environment.slang" {
             let edited = text.replace(
-                "public float4 focus;",
-                "public float4 focus;
-    public float4 tint;",
+                "    float4 focus;\n}",
+                "    float4 focus;\n    float4 tint;\n}",
             );
             assert_ne!(edited, text, "BakeRoot moved");
             Some(edited)

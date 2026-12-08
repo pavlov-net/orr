@@ -10,7 +10,7 @@ public static const float3 SEEN = float3(0.0, 0.0, 36.0);
 
 public struct Context : ISurface
 {
-    public override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
+    override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
     {
         depth_offset = 0.0;
         s = PlainSurface();
@@ -20,13 +20,13 @@ public struct Context : ISurface
         return true;
     }
 
-    public override static void emission(SurfaceInput i, PlainSurface s, inout EmissionLobe lobe)
+    override static void emission(SurfaceInput i, PlainSurface s, inout EmissionLobe lobe)
     {
         lobe.emission = (i.context.depth < 2 ? NEAR : FAR) + (camera_sees(i.context.kind) ? SEEN : float3(0.0));
         lobe.unlit = true;
     }
 
-    public override static void always_shades()
+    override static void always_shades()
     {
     }
 }

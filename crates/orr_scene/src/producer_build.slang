@@ -45,35 +45,35 @@ public static const uint STRANDS_TUBES = 2;   // segments build tube clusters
 // for the entry's capacities.
 public struct ProducerBuildGpu
 {
-    public uint8_t* template_records;
-    public uint8_t* instantiate_records;
-    public uint8_t* direct_records;
-    public uint8_t* blas_record;
-    public uint64_t* templates;     // per topology: its template
-    public uint64_t* instantiated;  // per instantiation record: its CLAS
-    public uint64_t* direct;        // per direct record: its CLAS
-    public uint64_t* clas;          // the CLAS the entry's BLAS holds
-    public uint64_t* blas;          // the BLAS record's result
-    public uint* refs;              // per cluster
-    public uint* counts;            // BUILD_*
-    public float3* curve;           // template positions: vertex i on the moment curve
-    public ProducerBatch* batch;    // a strand entry's tube batch, which its cluster builds read; null: they read the entry's batch
-    public uint* swept_indices;     // a swept-sphere entry's per-segment first vertex, the BLAS's index list
-    public float* boxes;            // a point entry's box per vertex, min then max, the BLAS's boxes
-    public uint64_t classic_blas;   // a swept-sphere or point entry's BLAS; 0 for any other entry
-    public uint topology_count;
-    public uint direct_capacity;    // the direct records' room: clusters past it are refused
-    public uint geometry_flags;     // rtas GEOMETRY_* of every triangle; PRODUCER_SECTIONS: of its non-opaque clusters
-    public uint strands;            // STRANDS_*
+    uint8_t* template_records;
+    uint8_t* instantiate_records;
+    uint8_t* direct_records;
+    uint8_t* blas_record;
+    uint64_t* templates;     // per topology: its template
+    uint64_t* instantiated;  // per instantiation record: its CLAS
+    uint64_t* direct;        // per direct record: its CLAS
+    uint64_t* clas;          // the CLAS the entry's BLAS holds
+    uint64_t* blas;          // the BLAS record's result
+    uint* refs;              // per cluster
+    uint* counts;            // BUILD_*
+    float3* curve;           // template positions: vertex i on the moment curve
+    ProducerBatch* batch;    // a strand entry's tube batch, which its cluster builds read; null: they read the entry's batch
+    uint* swept_indices;     // a swept-sphere entry's per-segment first vertex, the BLAS's index list
+    float* boxes;            // a point entry's box per vertex, min then max, the BLAS's boxes
+    uint64_t classic_blas;   // a swept-sphere or point entry's BLAS; 0 for any other entry
+    uint topology_count;
+    uint direct_capacity;    // the direct records' room: clusters past it are refused
+    uint geometry_flags;     // rtas GEOMETRY_* of every triangle; PRODUCER_SECTIONS: of its non-opaque clusters
+    uint strands;            // STRANDS_*
 }
 
 public struct BuildRoot
 {
-    public SceneRoot* scene;
-    public ProducerBuildGpu* build;
-    public uint entry;
-    public uint _pad0;
-    public uint64_t _pad1;
+    SceneRoot* scene;
+    ProducerBuildGpu* build;
+    uint entry;
+    uint _pad0;
+    uint64_t _pad1;
 }
 ORR_ROOT(BuildRoot);
 

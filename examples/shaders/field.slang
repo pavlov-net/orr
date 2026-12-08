@@ -9,11 +9,11 @@ public static const uint PATCH_SIDE = PATCH_QUADS + 1;
 // (`origin_x`, `origin_z`) in the entry's space.
 public struct Heights
 {
-    public float* samples;
-    public uint side;
-    public float spacing;
-    public float origin_x;
-    public float origin_z;
+    float* samples;
+    uint side;
+    float spacing;
+    float origin_x;
+    float origin_z;
 }
 
 // The height at (x, z), bilinear between samples, clamped to the raster's edge.

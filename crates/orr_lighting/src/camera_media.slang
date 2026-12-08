@@ -44,15 +44,15 @@ public static const uint MAX_PROXY_RAYS = 8;
 
 public struct MediaApplyRoot
 {
-    public FroxelRoot* froxels;                 // this frame's
-    public ParticleLighting* lighting;          // this frame's: lights the proxies' steps
-    public LayerGuide* layers;                  // the view's layer memory, null for none
-    public StorageImageIndex radiance;          // the view's: RGBA16F, the reference's RGBA32F
-    public StorageImageIndex dof_background;    // the background dispatch's layer, NONE for none
-    public uint mode;                           // MEDIA_*
-    public uint reference;                      // 1: marches the camera segment
-    public uint segment_steps;                  // steps of that march and of the march past `ap_range`; most steps per stretch of proxies
-    public uint proxy_rays;                     // shadow rays per light over a stretch of proxies, at most MAX_PROXY_RAYS; 0 takes the froxels' visibility
+    FroxelRoot* froxels;                 // this frame's
+    ParticleLighting* lighting;          // this frame's: lights the proxies' steps
+    LayerGuide* layers;                  // the view's layer memory, null for none
+    StorageImageIndex radiance;          // the view's: RGBA16F, the reference's RGBA32F
+    StorageImageIndex dof_background;    // the background dispatch's layer, NONE for none
+    uint mode;                           // MEDIA_*
+    uint reference;                      // 1: marches the camera segment
+    uint segment_steps;                  // steps of that march and of the march past `ap_range`; most steps per stretch of proxies
+    uint proxy_rays;                     // shadow rays per light over a stretch of proxies, at most MAX_PROXY_RAYS; 0 takes the froxels' visibility
 }
 
 // The linked medium's in-scatter and transmittance from the eye to `t` m along unit `dir`, the

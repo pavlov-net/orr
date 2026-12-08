@@ -51,101 +51,101 @@ public uint geometry_index_and_flags(uint index, uint flags)
 // One cluster (CLAS) build.
 public struct ClasBuild
 {
-    public uint cluster_id;
-    public uint flags;         // CLUSTER_* bits
-    public uint tri_count;
-    public uint vertex_count;
-    public uint truncate_bits; // low mantissa bits dropped from every position
-    public uint index_format;  // bytes per index: 1, 2 or 4
-    public uint base_geometry_and_flags;
-    public uint omm_index_format; // bytes per micromap index: 1, 2 or 4
-    public uint64_t vertices;
-    public uint64_t indices;   // three per triangle
-    public uint64_t triangle_flags; // a geometry_index_and_flags word per triangle; 0: none
-    public uint64_t omm_array; // the micromap's address; 0: none
-    public uint64_t omm_indices; // a micromap index per triangle
+    uint cluster_id;
+    uint flags;         // CLUSTER_* bits
+    uint tri_count;
+    uint vertex_count;
+    uint truncate_bits; // low mantissa bits dropped from every position
+    uint index_format;  // bytes per index: 1, 2 or 4
+    uint base_geometry_and_flags;
+    uint omm_index_format; // bytes per micromap index: 1, 2 or 4
+    uint64_t vertices;
+    uint64_t indices;   // three per triangle
+    uint64_t triangle_flags; // a geometry_index_and_flags word per triangle; 0: none
+    uint64_t omm_array; // the micromap's address; 0: none
+    uint64_t omm_indices; // a micromap index per triangle
 }
 
 // One cluster template build: a cluster whose positions come at instantiation.
 public struct TemplateBuild
 {
-    public ClasBuild cluster;
+    ClasBuild cluster;
     // Two float3 corners (min, max) bounding every instantiation, 32-byte aligned; 0: none.
-    public uint64_t bounds;
+    uint64_t bounds;
 }
 
 // One template instantiation into a CLAS.
 public struct Instantiate
 {
-    public uint cluster_id_offset;
-    public uint geometry_index_offset;
-    public uint64_t template_address;
+    uint cluster_id_offset;
+    uint geometry_index_offset;
+    uint64_t template_address;
     // The positions, one per template vertex. Required: 0 loses the device.
-    public uint64_t vertices;
+    uint64_t vertices;
 }
 
 // One cluster BLAS over `clas_count` CLAS addresses (u64 each) at `clas_addresses`.
 public struct ClusterBlas
 {
-    public uint64_t clas_addresses;
-    public uint clas_count;
-    public uint pad;
+    uint64_t clas_addresses;
+    uint clas_count;
+    uint pad;
 }
 
 // One object move.
 public struct Move
 {
-    public uint64_t src;
+    uint64_t src;
 }
 
 // Writes an instance into a PTLAS partition, replacing whatever the index held. A BLAS
 // address of 0 disables the instance; it comes back only by another write.
 public struct PtlasWrite
 {
-    public float3x4 transform; // object to partition space, row-major
-    public float3 aabb_min;    // with INSTANCE_EXPLICIT_AABB
-    public float3 aabb_max;
-    public uint64_t blas;
-    public uint custom_index;  // 24 bits
-    public uint mask;
-    public uint flags;         // INSTANCE_* bits
-    public uint instance_index;
-    public uint partition;     // or PTLAS_GLOBAL_PARTITION
-    public uint hit_group;     // 24 bits: the instance's contribution to its hit record index
+    float3x4 transform; // object to partition space, row-major
+    float3 aabb_min;    // with INSTANCE_EXPLICIT_AABB
+    float3 aabb_max;
+    uint64_t blas;
+    uint custom_index;  // 24 bits
+    uint mask;
+    uint flags;         // INSTANCE_* bits
+    uint instance_index;
+    uint partition;     // or PTLAS_GLOBAL_PARTITION
+    uint hit_group;     // 24 bits: the instance's contribution to its hit record index
 }
 
 // Points an instance at another BLAS without rebuilding its partition.
 public struct PtlasUpdate
 {
-    public uint64_t blas;
-    public uint instance_index;
-    public uint hit_group;     // restates the instance's contribution to its hit record index
+    uint64_t blas;
+    uint instance_index;
+    uint hit_group;     // restates the instance's contribution to its hit record index
 }
 
 // Sets a partition's translation, added to the transform of every instance in it. Replaces
 // the previous translation.
 public struct PtlasTranslate
 {
-    public float3 translation;
-    public uint partition;
+    float3 translation;
+    uint partition;
 }
 
 // One argument array of a PTLAS build: `count` records of the `op`'s type at `args`.
 public struct PtlasCommand
 {
-    public uint64_t args;
-    public uint op;
-    public uint count;
+    uint64_t args;
+    uint op;
+    uint count;
 }
 
 // One classic TLAS instance in the Vulkan layout (`VkAccelerationStructureInstanceKHR`),
 // as `classic_instance` packs it. A BLAS address of 0 makes it inactive.
 public struct ClassicInstance
 {
-    public float3x4 transform; // object to world, row-major
-    public uint custom_index_and_mask;
-    public uint sbt_offset_and_flags;
-    public uint64_t blas;
+    float3x4 transform; // object to world, row-major
+    uint custom_index_and_mask;
+    uint sbt_offset_and_flags;
+    uint64_t blas;
 }
 
 // A classic instance: a 24-bit custom index, a visibility mask and INSTANCE_* flags except

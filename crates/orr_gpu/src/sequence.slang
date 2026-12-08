@@ -7,9 +7,9 @@ public static const uint SEQUENCE_STRIDE = 24;
 
 public struct Sequence
 {
-    public uint pipeline; // index into the execution set
-    public uint64_t root; // the root pointer the pipeline reads
-    public uint3 groups;  // workgroup counts; task workgroups for mesh sets with a task stage
+    uint pipeline; // index into the execution set
+    uint64_t root; // the root pointer the pipeline reads
+    uint3 groups;  // workgroup counts; task workgroups for mesh sets with a task stage
 }
 
 // Writes sequence `index` of the array at `sequences`, a multiple of 4.

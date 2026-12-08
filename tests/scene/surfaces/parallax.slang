@@ -22,7 +22,7 @@ float3 behind(SurfaceInput i, out float t)
 
 public struct Parallax : ISurface
 {
-    public override static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
+    override static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
     {
         float t;
         behind(i, t);
@@ -32,7 +32,7 @@ public struct Parallax : ISurface
         s.geometric_normal = n;
     }
 
-    public override static bool coverage(SurfaceInput i, out float coverage)
+    override static bool coverage(SurfaceInput i, out float coverage)
     {
         float t;
         float3 h = behind(i, t);
@@ -40,7 +40,7 @@ public struct Parallax : ISurface
         return true;
     }
 
-    public override static uint coverage_reads(SurfaceInput i)
+    override static uint coverage_reads(SurfaceInput i)
     {
         return COVERAGE_WHOLE;
     }

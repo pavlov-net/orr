@@ -8,33 +8,33 @@ import orr_scene.tables;
 // A prototype of a placed page: what each of its copies takes.
 public struct PagePrototypeGpu
 {
-    public InstanceGpu instance;   // `first_emissive` and `emissive_count` are the slot's own
-    public uint records;           // the page's records that name it
-    public uint3 _pad;
+    InstanceGpu instance;   // `first_emissive` and `emissive_count` are the slot's own
+    uint records;           // the page's records that name it
+    uint3 _pad;
 }
 
 // The emissive list entries of a prototype's copies: `count` each from `first` past the page's
 // first entry, in the order of their ranks.
 public struct PageEntriesGpu
 {
-    public uint first;
-    public uint count;
+    uint first;
+    uint count;
 }
 
 public struct PageExpandRoot
 {
-    public SceneRoot* scene;
-    public InstanceRecord* records;
-    public PagePrototypeGpu* prototypes;
-    public PageEntriesGpu* entries; // per prototype
-    public uint first_slot;
-    public uint count;
-    public uint prototype_count;
-    public uint first_entry;       // the page's first instance entry of the emissive list
-    public uint exact_rows;        // rows of the page's exact table
-    public uint entries_only;      // 1: the slots are written, and take new entries alone
-    public uint _pad0;
-    public uint _pad1;
+    SceneRoot* scene;
+    InstanceRecord* records;
+    PagePrototypeGpu* prototypes;
+    PageEntriesGpu* entries; // per prototype
+    uint first_slot;
+    uint count;
+    uint prototype_count;
+    uint first_entry;       // the page's first instance entry of the emissive list
+    uint exact_rows;        // rows of the page's exact table
+    uint entries_only;      // 1: the slots are written, and take new entries alone
+    uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(PageExpandRoot);
 

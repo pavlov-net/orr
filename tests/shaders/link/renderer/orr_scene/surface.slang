@@ -6,18 +6,18 @@ public static const uint HIT_SECONDARY = 1;
 
 public struct HitContext
 {
-    public uint kind;
-    public uint depth;
-    public float cone_width;
-    public float cone_spread;
+    uint kind;
+    uint depth;
+    float cone_width;
+    float cone_spread;
 }
 
 public struct SurfaceInput
 {
-    public HitContext context;
-    public uint surface;
-    public uint material;
-    public uint64_t data;
+    HitContext context;
+    uint surface;
+    uint material;
+    uint64_t data;
 }
 
 // The id the linked types' switch reads.
@@ -28,21 +28,21 @@ public uint surface_id(SurfaceInput i)
 
 public struct GSurface
 {
-    public float4 albedo;
+    float4 albedo;
 }
 
 public struct PlainSurface
 {
-    public float4 albedo;
+    float4 albedo;
 }
 
-public struct TransmissionLobe { public float weight; }
-public struct SubsurfaceLobe { public float weight; }
-public struct CoatLobe { public float weight; }
-public struct FuzzLobe { public float weight; }
-public struct ThinFilmLobe { public float weight; }
-public struct EmissionLobe { public float weight; }
-public struct AnisotropyLobe { public float weight; }
+public struct TransmissionLobe { float weight; }
+public struct SubsurfaceLobe { float weight; }
+public struct CoatLobe { float weight; }
+public struct FuzzLobe { float weight; }
+public struct ThinFilmLobe { float weight; }
+public struct EmissionLobe { float weight; }
+public struct AnisotropyLobe { float weight; }
 
 public interface ISurface
 {
@@ -111,7 +111,7 @@ public interface ISurfaces
 
 public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
 {
-    public static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
+    static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         PlainSurface s;
         if (!L.surface(i, s, depth_offset))
@@ -126,7 +126,7 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         return g;
     }
 
-    public static float coverage(SurfaceInput i, bool presence, bool report)
+    static float coverage(SurfaceInput i, bool presence, bool report)
     {
         float coverage;
         if (presence || !L.coverage(i, coverage))

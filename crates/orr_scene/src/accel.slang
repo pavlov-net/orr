@@ -17,24 +17,24 @@ public static const uint CLAS_TEMPLATE = 4;   // a template build for skinned co
 // One cluster to build a CLAS for.
 public struct ClasJob
 {
-    public uint8_t* page;
-    public uint64_t micromap;      // the page's micromap with CLAS_MICROMAP
-    public uint local;             // cluster index in the page
-    public uint cluster_id;
-    public uint vertex_first;      // in AccelRoot.vertices
-    public uint triangle_first;    // in AccelRoot.triangle_flags and omm_indices
-    public float step;             // m: the mesh's position grid step
-    public uint truncate_bits;
-    public uint flags;             // CLAS_*
-    public uint _pad;
+    uint8_t* page;
+    uint64_t micromap;      // the page's micromap with CLAS_MICROMAP
+    uint local;             // cluster index in the page
+    uint cluster_id;
+    uint vertex_first;      // in AccelRoot.vertices
+    uint triangle_first;    // in AccelRoot.triangle_flags and omm_indices
+    float step;             // m: the mesh's position grid step
+    uint truncate_bits;
+    uint flags;             // CLAS_*
+    uint _pad;
 }
 
 // A cluster BLAS (`count` CLAS addresses at `address`) or a move (from `address`).
 public struct AddressJob
 {
-    public uint64_t address;
-    public uint count;
-    public uint _pad;
+    uint64_t address;
+    uint count;
+    uint _pad;
 }
 
 // `AccelRoot.op` of `records`.
@@ -43,17 +43,17 @@ public static const uint ACCEL_MOVE = 1;
 
 public struct AccelRoot
 {
-    public ClasJob* clas;
-    public AddressJob* addresses;
-    public uint8_t* records;       // the rtas records written
-    public uint* record_count;
-    public float* vertices;        // f32x3 per vertex
-    public uint* triangle_flags;
-    public int* omm_indices;
-    public float* bounds;          // CLAS_TEMPLATE: 8 floats per job, min xyz and max xyz first
-    public uint count;
-    public uint op;
-    public uint64_t _pad;
+    ClasJob* clas;
+    AddressJob* addresses;
+    uint8_t* records;       // the rtas records written
+    uint* record_count;
+    float* vertices;        // f32x3 per vertex
+    uint* triangle_flags;
+    int* omm_indices;
+    float* bounds;          // CLAS_TEMPLATE: 8 floats per job, min xyz and max xyz first
+    uint count;
+    uint op;
+    uint64_t _pad;
 }
 ORR_ROOT(AccelRoot);
 

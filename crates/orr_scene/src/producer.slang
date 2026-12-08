@@ -26,22 +26,22 @@ public static const uint PRODUCER_SECTIONS = 6; // each cluster takes the class 
 // One cluster topology of an entry: triangles as u8x3 cluster-local corners.
 public struct TopologyGpu
 {
-    public uint8_t* triangles;
-    public uint tri_count;
-    public uint vertex_count;
+    uint8_t* triangles;
+    uint tri_count;
+    uint vertex_count;
 }
 
 // One emitted cluster. Vertex i is batch vertex `first_vertex + i`.
 public struct ProducerClusterGpu
 {
-    public uint8_t* triangles;   // u8x3 per triangle: the topology's, or the producer's own
-    public uint first_vertex;
-    public uint user;            // the producer's word for this cluster
-    public uint16_t vertex_count;
-    public uint8_t tri_count;
-    public uint8_t _pad;
-    public uint16_t material;    // index in the entry's materials
-    public uint16_t topology;    // or DIRECT_CLUSTER
+    uint8_t* triangles;   // u8x3 per triangle: the topology's, or the producer's own
+    uint first_vertex;
+    uint user;            // the producer's word for this cluster
+    uint16_t vertex_count;
+    uint8_t tri_count;
+    uint8_t _pad;
+    uint16_t material;    // index in the entry's materials
+    uint16_t topology;    // or DIRECT_CLUSTER
 }
 
 // A producer entry's batch. Counts reset to 0 before scene compute each frame for
@@ -49,48 +49,48 @@ public struct ProducerClusterGpu
 // past the maximum, and what lies past it is dropped.
 public struct ProducerBatch
 {
-    public ProducerClusterGpu* clusters;
-    public float3* positions;    // relative to the entry's transform
-    public float3* previous;     // each vertex's position last frame; null unless ProducerDesc::previous_positions
-    public uint3* attrs;         // normal oct 2x16 snorm, then uv 2x f32 (uv set 1 too where `uv1` is null)
-    public float2* uv1;          // uv set 1; null but on a subdivision copy that carries it
-    public uint2* colors;        // the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
-    public uint* vertex_user;    // null unless ProducerDesc::vertex_user
-    public uint* cluster_count;
-    public uint* vertex_count;
-    public TopologyGpu* topologies;
-    public GeneratedClusterGpu* generated; // per cluster of a tessellated entry's batch; null unless ProducerDesc::generated_records
-    public uint* segments;       // per segment: its first vertex, from which it runs to the next; null outside strand entries
-    public uint* segment_user;   // per segment: the producer's word
-    public float* radii;         // per vertex of a strand or point entry: the strand's or point's radius, m, relative to the entry's transform
-    public uint* segment_count;
-    public uint* direct_count;   // clusters `emit_direct_cluster` asked for; null where it takes any number
-    public uint max_clusters;
-    public uint max_vertices;
-    public uint topology_count;
-    public uint max_segments;
-    public uint max_direct_clusters; // of `max_clusters`, the most `emit_direct_cluster` takes
-    public uint points;          // 1: a point entry, each of whose vertices is a point (`load_point`)
+    ProducerClusterGpu* clusters;
+    float3* positions;    // relative to the entry's transform
+    float3* previous;     // each vertex's position last frame; null unless ProducerDesc::previous_positions
+    uint3* attrs;         // normal oct 2x16 snorm, then uv 2x f32 (uv set 1 too where `uv1` is null)
+    float2* uv1;          // uv set 1; null but on a subdivision copy that carries it
+    uint2* colors;        // the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
+    uint* vertex_user;    // null unless ProducerDesc::vertex_user
+    uint* cluster_count;
+    uint* vertex_count;
+    TopologyGpu* topologies;
+    GeneratedClusterGpu* generated; // per cluster of a tessellated entry's batch; null unless ProducerDesc::generated_records
+    uint* segments;       // per segment: its first vertex, from which it runs to the next; null outside strand entries
+    uint* segment_user;   // per segment: the producer's word
+    float* radii;         // per vertex of a strand or point entry: the strand's or point's radius, m, relative to the entry's transform
+    uint* segment_count;
+    uint* direct_count;   // clusters `emit_direct_cluster` asked for; null where it takes any number
+    uint max_clusters;
+    uint max_vertices;
+    uint topology_count;
+    uint max_segments;
+    uint max_direct_clusters; // of `max_clusters`, the most `emit_direct_cluster` takes
+    uint points;          // 1: a point entry, each of whose vertices is a point (`load_point`)
 }
 
 // A producer entry. An unset entry is all zero.
 public struct ProducerGpu
 {
-    public uint* materials;      // MaterialId per cluster material index
-    public uint material_count;
-    public uint group;           // transform group and index
-    public uint group_index;
-    public uint flags;           // INSTANCE_*
-    public uint user_tag;
-    public uint opacity;         // PRODUCER_*
-    public uint class_id;        // orr_shaders.trace CLASS_*, 0 for PRODUCER_SECTIONS
-    public uint origin;          // gbuffer ORIGIN_*
-    public uint displacement;    // linked IDisplacement id; 0: the material's texture
-    public uint tessellated;     // 1: clusters are base patches for the tessellator
-    public uint strands;         // 1: a strand entry, which emits segments instead of clusters
-    public uint drawn;           // linked IDrawn id of a drawn entry, whose opaque raster the view's opaque hook draws; 0: its clusters raster
-    public uint emissive;        // its entry in SceneRoot.emissive
-    public uint runs;            // its row's first run (`orr_scene.runs`), a run per material
+    uint* materials;      // MaterialId per cluster material index
+    uint material_count;
+    uint group;           // transform group and index
+    uint group_index;
+    uint flags;           // INSTANCE_*
+    uint user_tag;
+    uint opacity;         // PRODUCER_*
+    uint class_id;        // orr_shaders.trace CLASS_*, 0 for PRODUCER_SECTIONS
+    uint origin;          // gbuffer ORIGIN_*
+    uint displacement;    // linked IDisplacement id; 0: the material's texture
+    uint tessellated;     // 1: clusters are base patches for the tessellator
+    uint strands;         // 1: a strand entry, which emits segments instead of clusters
+    uint drawn;           // linked IDrawn id of a drawn entry, whose opaque raster the view's opaque hook draws; 0: its clusters raster
+    uint emissive;        // its entry in SceneRoot.emissive
+    uint runs;            // its row's first run (`orr_scene.runs`), a run per material
 }
 
 // `ProducerStateGpu.rt_flags`.
@@ -100,28 +100,28 @@ public static const uint PRODUCER_RT_BUILT = 2;    // built this frame: its inst
 // What the GPU keeps of a set entry's latest build and of its PTLAS instance.
 public struct ProducerStateGpu
 {
-    public uint3 lo;             // bounds of its built clusters, object space, as `ordered` floats
-    public uint clusters;        // CLAS in its BLAS; segments in a strand entry's swept-sphere BLAS
-    public uint3 hi;
-    public uint rt_flags;        // PRODUCER_RT_*
-    public uint64_t blas;        // 0: none
-    public uint2 rt_key;         // hash of what its PTLAS instance was written with
-    public uint refused;         // emitted clusters its latest build refused
-    public uint _pad;
+    uint3 lo;             // bounds of its built clusters, object space, as `ordered` floats
+    uint clusters;        // CLAS in its BLAS; segments in a strand entry's swept-sphere BLAS
+    uint3 hi;
+    uint rt_flags;        // PRODUCER_RT_*
+    uint64_t blas;        // 0: none
+    uint2 rt_key;         // hash of what its PTLAS instance was written with
+    uint refused;         // emitted clusters its latest build refused
+    uint _pad;
 }
 
 // What the GPU keeps of a tessellated entry from frame to frame, and its last figures.
 public struct TessStateGpu
 {
-    public float rate_scale;     // edge factors' scale; steps down near capacity
-    public float usage;          // last frame's largest share of cluster or vertex capacity asked for
-    public uint patches;
-    public uint subpatches;      // diced
-    public uint split_dropped;
-    public uint dice_dropped;
-    public uint weld_dropped;
-    public uint unseen;
-    public uint welded;
+    float rate_scale;     // edge factors' scale; steps down near capacity
+    float usage;          // last frame's largest share of cluster or vertex capacity asked for
+    uint patches;
+    uint subpatches;      // diced
+    uint split_dropped;
+    uint dice_dropped;
+    uint weld_dropped;
+    uint unseen;
+    uint welded;
 }
 
 // Floats as uints that order like the floats, for atomic min and max.
@@ -375,11 +375,11 @@ public uint emitted_segments(ProducerBatch b)
 // One strand segment, relative to the entry's transform.
 public struct Segment
 {
-    public float3 a;
-    public float3 b;
-    public float ra;
-    public float rb;
-    public uint vertex;          // batch vertex of `a`; `b` is the next one
+    float3 a;
+    float3 b;
+    float ra;
+    float rb;
+    uint vertex;          // batch vertex of `a`; `b` is the next one
 }
 
 // Segment `s` of `b`, at last frame's positions with `previous` where the batch keeps them.
@@ -553,8 +553,8 @@ public uint emitted_lights(ProducerBatch b)
 // One point of a point entry, relative to the entry's transform: a sphere around `center`.
 public struct Point
 {
-    public float3 center;
-    public float radius;
+    float3 center;
+    float radius;
 }
 
 // Point `v` of `b`, at last frame's position with `previous` where the batch keeps them. False
@@ -597,9 +597,9 @@ public bool point_cluster_box(ProducerBatch b, uint c, out float3 lo, out float3
 // `sin_max`, in the frame `orthonormal_basis` gives the axis.
 public struct PointCone
 {
-    public float3 axis;
-    public float distance;
-    public float sin_max;
+    float3 axis;
+    float distance;
+    float sin_max;
 }
 
 // The cone from `o` toward the sphere around `c` of radius `r`; false where `o` is not outside it.

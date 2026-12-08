@@ -71,17 +71,17 @@ public static const uint HIT_SOLID = 1 << 8;
 [Host] public static const uint HIT_DATA_BYTES = 16;
 public struct HitData
 {
-    public uint material;          // the section's MaterialId, MATERIAL_NONE for none
-    public uint flags;             // HIT_* and the class
-    public uint back;              // the material's back, MATERIAL_NONE for none
-    public uint attributes;        // a copy's mesh's MESH_* vertex attributes, which its coverage reads; 0 on producer geometry
+    uint material;          // the section's MaterialId, MATERIAL_NONE for none
+    uint flags;             // HIT_* and the class
+    uint back;              // the material's back, MATERIAL_NONE for none
+    uint attributes;        // a copy's mesh's MESH_* vertex attributes, which its coverage reads; 0 on producer geometry
 
-    public uint class_id()
+    uint class_id()
     {
         return flags & HIT_CLASS_MASK;
     }
 
-    public bool has(uint flag)
+    bool has(uint flag)
     {
         return (flags & flag) != 0;
     }

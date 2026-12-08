@@ -56,9 +56,9 @@ public float ray_clearance(float scale)
 // of the point's magnitude and of coordinates up to `scale` m.
 public struct SurfaceOrigin
 {
-    public float error;
-    public float plane;
-    public float scale;
+    float error;
+    float plane;
+    float scale;
 }
 
 // The `SurfaceOrigin` of point `p` with geometric normal `ng` under origin policy `policy`:
@@ -116,11 +116,11 @@ public float interior_ior(SceneRoot* s, uint m)
 // them at `point`: none for MATERIAL_NONE, thin-walled materials and a depth of 0.
 public struct InteriorMedium
 {
-    public float3 sigma_t;          // 1/m
-    public float3 sigma_s;
-    public float anisotropy;
+    float3 sigma_t;          // 1/m
+    float3 sigma_s;
+    float anisotropy;
 
-    public float3 albedo()
+    float3 albedo()
     {
         return select(sigma_t > 0.0, sigma_s / sigma_t, float3(0.0));
     }
@@ -160,27 +160,27 @@ static ShadowCrossing crossings[SHADOW_CANDIDATES];
 // The candidates of one shadow ray from `origin` along unit `dir` to `t_max`.
 public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : ICandidate
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public float3 origin;
-    public float3 dir;
-    public float t_max;
-    public HitContext context;
-    public bool environment;
+    SceneRoot* scene;
+    ViewConstants* view;
+    float3 origin;
+    float3 dir;
+    float t_max;
+    HitContext context;
+    bool environment;
     // The IOR of the innermost interior at the origin, around a SHADOW_PATH ray's windows.
-    public float exterior_ior;
-    public uint crossed;
+    float exterior_ior;
+    uint crossed;
     // A SHADOW_PATH ray's distance to the solid glass candidate that ended it, +inf for none: where
     // a fading copy keeps solid glass non-opaque, it ends the ray as a committed hit would.
-    public float solid_t;
+    float solid_t;
 
-    public bool positions(Candidate c)
+    bool positions(Candidate c)
     {
         return c.class_id == CLASS_DIELECTRIC;
     }
 
     [mutating]
-    public float3 transmittance(Candidate c, out bool counted)
+    float3 transmittance(Candidate c, out bool counted)
     {
         counted = false;
         if (!c.triangle)
@@ -242,7 +242,7 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
     // ray gives: radiance grows with the squared IOR, and refraction shrinks the solid angle of a
     // light seen through an interface, which is the paraxial (t_max / (n_light * sum(segment /
     // n)))^2 and 1 for a light at infinity.
-    public float3 optical_depth(Interior start, out float scale, out float3 straight, out float solid)
+    float3 optical_depth(Interior start, out float scale, out float3 straight, out float solid)
     {
         straight = float3(1.0);
         solid = positive_infinity();

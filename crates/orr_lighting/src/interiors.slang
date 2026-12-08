@@ -23,11 +23,11 @@ public static const uint SURFACE_CROSSINGS = 8;
 // point, so those stay an array.
 public struct Interior
 {
-    public uint count;
-    public vector<uint, INTERIOR_ENTRIES> entries;
-    public float4 points[INTERIOR_ENTRIES]; // where each was entered: `material_medium`
+    uint count;
+    vector<uint, INTERIOR_ENTRIES> entries;
+    float4 points[INTERIOR_ENTRIES]; // where each was entered: `material_medium`
 
-    public __init()
+    __init()
     {
         count = 0;
         entries = MATERIAL_NONE;
@@ -35,7 +35,7 @@ public struct Interior
             points[i] = NO_MEDIUM_POINT;
     }
 
-    public __init(EyeInterior eye)
+    __init(EyeInterior eye)
     {
         count = 0;
         entries = eye.held - 1;
@@ -47,7 +47,7 @@ public struct Interior
     }
 
     // Where entry `m` was entered; NO_MEDIUM_POINT for one that isn't an entry.
-    public float4 point(uint m)
+    float4 point(uint m)
     {
         for (uint i = 0; i < count; i++)
         {
@@ -57,12 +57,12 @@ public struct Interior
         return NO_MEDIUM_POINT;
     }
 
-    public uint innermost()
+    uint innermost()
     {
         return count > 0 ? entries[count - 1] : MATERIAL_NONE;
     }
 
-    public bool holds(uint m)
+    bool holds(uint m)
     {
         for (uint i = 0; i < count; i++)
         {
@@ -73,7 +73,7 @@ public struct Interior
     }
 
     // The innermost entry other than `a` and `b`, MATERIAL_NONE for none.
-    public uint outside(uint a, uint b)
+    uint outside(uint a, uint b)
     {
         for (uint i = count; i > 0; i--)
         {
@@ -87,7 +87,7 @@ public struct Interior
     // Adds `m`, which the list lacks, entered at `entered`: inside every entry `held` names and
     // outside the rest. A full list drops its outermost entry, which may be `m`.
     [mutating]
-    public void nest(uint m, Interior held, float4 entered)
+    void nest(uint m, Interior held, float4 entered)
     {
         uint at = count;
         while (at > 0 && !held.holds(entries[at - 1]))
@@ -119,7 +119,7 @@ public struct Interior
     // Crosses the surface of material `m`: into it from its front at `entered`, out of it from
     // its back. A full list drops its outermost entry to take a new one.
     [mutating]
-    public void cross(uint m, bool front, float4 entered = NO_MEDIUM_POINT)
+    void cross(uint m, bool front, float4 entered = NO_MEDIUM_POINT)
     {
         uint at = INTERIOR_ENTRIES;
         for (uint i = 0; i < count; i++)
@@ -167,24 +167,24 @@ public struct Interior
 // list.
 public struct EyeInterior
 {
-    public vector<uint, INTERIOR_ENTRIES> held;
+    vector<uint, INTERIOR_ENTRIES> held;
 
-    public __init()
+    __init()
     {
         held = 0;
     }
 
-    public __init(Interior list)
+    __init(Interior list)
     {
         held = list.entries + 1;
     }
 
-    public bool empty()
+    bool empty()
     {
         return all(held == 0);
     }
 
-    public uint innermost()
+    uint innermost()
     {
         return Interior(this).innermost();
     }
@@ -194,14 +194,14 @@ public struct EyeInterior
 // (PRESENCE_*), the rest by the alpha test.
 public struct LayerAccept<S : ISurfaces> : IAnyHit
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public float3 dir;
-    public HitContext context;
-    public uint seed;
-    public uint presence;           // PRESENCE_*
+    SceneRoot* scene;
+    ViewConstants* view;
+    float3 dir;
+    HitContext context;
+    uint seed;
+    uint presence;           // PRESENCE_*
 
-    public bool accept(Candidate c)
+    bool accept(Candidate c)
     {
         return c.cluster_id >= 0 && cover_decision<S>(scene, view, COVER_LAYERS, presence, seed, context, dir, c.class_id, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics);
     }

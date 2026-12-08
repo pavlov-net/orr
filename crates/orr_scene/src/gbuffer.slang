@@ -28,37 +28,37 @@ public static const uint BSDF_COAT_FRAME = 1 << 6;
 // OpenPBR inputs at a shading point, linear Rec.2020 and absolute units.
 public struct BsdfParams
 {
-    public float3 base_color;           // base_weight x base_color
-    public float metalness;
-    public float3 specular_color;
-    public float specular_weight;
-    public float specular_roughness;
-    public float specular_anisotropy;
-    public float specular_ior;
-    public float tangent_angle;         // rad: the anisotropy direction, from orthonormal_basis(n)'s tangent toward its bitangent
-    public float diffuse_roughness;
-    public float transmission_weight;
-    public float3 transmission_color;   // tint applied at the surface: thin-walled or zero depth; 1 when the interior medium carries the color
-    public float subsurface_weight;
-    public float3 subsurface_color;
-    public float subsurface_anisotropy;
-    public float3 subsurface_radius;    // m, mean free path per channel (radius x radius_scale)
-    public float coat_weight;
-    public float3 coat_color;
-    public float coat_roughness;
-    public float coat_ior;
-    public float coat_darkening;
-    public float coat_anisotropy;
-    public float coat_tangent_angle;    // rad: as `tangent_angle`, from orthonormal_basis(coat_normal)'s tangent
-    public float3 coat_normal;          // unit, with BSDF_COAT_FRAME
-    public float fuzz_weight;
-    public float3 fuzz_color;
-    public float fuzz_roughness;
-    public float thin_film_weight;
-    public float thin_film_thickness;   // nm
-    public float thin_film_ior;
-    public float3 emission;             // any units; `Bsdf.emission` attenuates it by the coat and fuzz
-    public uint flags;                  // BSDF_*: the lobes that are on and thin-walled geometry
+    float3 base_color;           // base_weight x base_color
+    float metalness;
+    float3 specular_color;
+    float specular_weight;
+    float specular_roughness;
+    float specular_anisotropy;
+    float specular_ior;
+    float tangent_angle;         // rad: the anisotropy direction, from orthonormal_basis(n)'s tangent toward its bitangent
+    float diffuse_roughness;
+    float transmission_weight;
+    float3 transmission_color;   // tint applied at the surface: thin-walled or zero depth; 1 when the interior medium carries the color
+    float subsurface_weight;
+    float3 subsurface_color;
+    float subsurface_anisotropy;
+    float3 subsurface_radius;    // m, mean free path per channel (radius x radius_scale)
+    float coat_weight;
+    float3 coat_color;
+    float coat_roughness;
+    float coat_ior;
+    float coat_darkening;
+    float coat_anisotropy;
+    float coat_tangent_angle;    // rad: as `tangent_angle`, from orthonormal_basis(coat_normal)'s tangent
+    float3 coat_normal;          // unit, with BSDF_COAT_FRAME
+    float fuzz_weight;
+    float3 fuzz_color;
+    float fuzz_roughness;
+    float thin_film_weight;
+    float thin_film_thickness;   // nm
+    float thin_film_ior;
+    float3 emission;             // any units; `Bsdf.emission` attenuates it by the coat and fuzz
+    uint flags;                  // BSDF_*: the lobes that are on and thin-walled geometry
 }
 
 // `GSurface.flags`, stored in `a.w`'s top byte.
@@ -78,27 +78,27 @@ public static const uint ORIGIN_TRIANGLE = 2;  // offset from the visible triang
 // One shaded pixel.
 public struct GSurface
 {
-    public BsdfParams bsdf;
-    public float3 position;         // render space, any depth offset applied
-    public float3 normal;           // unit shading normal, toward the viewer's side
-    public float3 geometric_normal; // unit, on the shading normal's side
-    public float raster_error;      // m: an upper bound on the raster LOD error; 0 = none
-    public uint flags;              // GBUFFER_* and the origin policy
-    public uint instance;           // the visible triangle: instance slot,
-    public uint cluster;            // mesh cluster index, NO_CLUSTER on a drawn triangle,
-    public uint primitive;          // triangle in the cluster
-    public uint material;
-    public float4 medium_point;     // uv sets 0 and 1, where a medium entered here reads: `material_medium`
+    BsdfParams bsdf;
+    float3 position;         // render space, any depth offset applied
+    float3 normal;           // unit shading normal, toward the viewer's side
+    float3 geometric_normal; // unit, on the shading normal's side
+    float raster_error;      // m: an upper bound on the raster LOD error; 0 = none
+    uint flags;              // GBUFFER_* and the origin policy
+    uint instance;           // the visible triangle: instance slot,
+    uint cluster;            // mesh cluster index, NO_CLUSTER on a drawn triangle,
+    uint primitive;          // triangle in the cluster
+    uint material;
+    float4 medium_point;     // uv sets 0 and 1, where a medium entered here reads: `material_medium`
 }
 
 // A cluster the raster drew this view: the visibility buffer names it by its index here.
 public struct VisibleCluster
 {
-    public uint8_t* page;           // its resident page
-    public uint instance;
-    public uint cluster;            // mesh cluster index; a drawn record's word
-    public uint local;              // index in the page; a producer cluster's VISIBLE_* flags
-    public uint material;
+    uint8_t* page;           // its resident page
+    uint instance;
+    uint cluster;            // mesh cluster index; a drawn record's word
+    uint local;              // index in the page; a producer cluster's VISIBLE_* flags
+    uint material;
 }
 
 // `VisibleCluster.local` of producer clusters: both raster paths draw the cluster, the
@@ -145,23 +145,23 @@ public uint visibility_triangle(uint64_t w)
 // One view's G-buffer for later passes.
 public struct GBufferGpu
 {
-    public uint64_t* visibility;    // one word per pixel in rows of extent.x
-    public VisibleCluster* clusters;
-    public uint* origins;           // `origin_word` per pixel in rows of extent.x, where it has geometry
-    public TextureIndex depth;      // D32, sampled
-    public TextureIndex a;
-    public TextureIndex b;
-    public TextureIndex x;          // IMAGE_NONE while no resident material needs it
-    public TextureIndex y;          // with `x`
-    public TextureIndex motion;
-    public TextureIndex hzb;        // R32F: farthest reverse-Z depth per texel, mip 0 at extent
-    public uint2 extent;
-    public uint hzb_mips;
+    uint64_t* visibility;    // one word per pixel in rows of extent.x
+    VisibleCluster* clusters;
+    uint* origins;           // `origin_word` per pixel in rows of extent.x, where it has geometry
+    TextureIndex depth;      // D32, sampled
+    TextureIndex a;
+    TextureIndex b;
+    TextureIndex x;          // IMAGE_NONE while no resident material needs it
+    TextureIndex y;          // with `x`
+    TextureIndex motion;
+    TextureIndex hzb;        // R32F: farthest reverse-Z depth per texel, mip 0 at extent
+    uint2 extent;
+    uint hzb_mips;
     // Per LAYER_TILE pixel tile in rows of extent.x / LAYER_TILE rounded up: nonzero where a
     // dielectric or presence cluster rastered in front of the opaque depth. Then one word,
     // nonzero when such a cluster may lie between the eye and the near plane. Null without
     // the layer raster.
-    public uint* layer_tiles;
+    uint* layer_tiles;
 }
 
 // Pixels per side of a `GBufferGpu.layer_tiles` tile.
@@ -185,10 +185,10 @@ public uint layer_tile(uint2 extent, uint2 pixel)
 
 public struct GBufferWords
 {
-    public uint4 a;
-    public uint2 b;
-    public uint4 x;
-    public uint4 y;
+    uint4 a;
+    uint2 b;
+    uint4 x;
+    uint4 y;
 }
 
 uint rgb8(float3 c)

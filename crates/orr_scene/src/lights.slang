@@ -31,29 +31,29 @@ public static const uint NO_LIGHT = 0xffffffff;
 // `cone_start` π and `focus` 0.
 public struct LightGpu
 {
-    public uint kind;             // LIGHT_*
-    public uint disc;             // DISC_*, directional only
-    public float radius;          // sphere: m; directional: angular radius, rad
-    public TextureIndex albedo;   // DISC_TEXTURED
-    public float3 position;       // render space; sphere, point and rect center
-    public float cone_angle;      // rad off `direction` past which nothing is emitted
-    public int3 cell;
-    public float cone_start;      // rad off `direction` where emission starts to fall toward the cone's edge
-    public float3 offset;
-    public float focus;           // exponent of |cos| off `direction`
-    public float3 direction;      // directional: towards the light; others: the shaping axis
-    public uint flags;            // LIGHT_UNSHADOWED
-    public float3 color;
-    public float cone_cos;        // cos(cone_angle)
-    public float3 edge_x;         // rect: full edges, perpendicular
-    public float cone_start_cos;  // cos(cone_start)
-    public float3 edge_y;
-    public uint _pad4;
-    public float3 up;             // DISC_TEXTURED: the albedo's up on the disc
-    public uint _pad5;
-    public float3 focus_tint;     // what focus scales emission toward off the axis
-    public uint _pad6;
-    public uint4 lit_by;          // DISC_TEXTURED: directional lights lighting the disc, or NO_LIGHT
+    uint kind;             // LIGHT_*
+    uint disc;             // DISC_*, directional only
+    float radius;          // sphere: m; directional: angular radius, rad
+    TextureIndex albedo;   // DISC_TEXTURED
+    float3 position;       // render space; sphere, point and rect center
+    float cone_angle;      // rad off `direction` past which nothing is emitted
+    int3 cell;
+    float cone_start;      // rad off `direction` where emission starts to fall toward the cone's edge
+    float3 offset;
+    float focus;           // exponent of |cos| off `direction`
+    float3 direction;      // directional: towards the light; others: the shaping axis
+    uint flags;            // LIGHT_UNSHADOWED
+    float3 color;
+    float cone_cos;        // cos(cone_angle)
+    float3 edge_x;         // rect: full edges, perpendicular
+    float cone_start_cos;  // cos(cone_start)
+    float3 edge_y;
+    uint _pad4;
+    float3 up;             // DISC_TEXTURED: the albedo's up on the disc
+    uint _pad5;
+    float3 focus_tint;     // what focus scales emission toward off the axis
+    uint _pad6;
+    uint4 lit_by;          // DISC_TEXTURED: directional lights lighting the disc, or NO_LIGHT
 }
 
 // Whether `l` is a sphere light that emits: a sphere of radius above 0 whose squared radius
@@ -106,18 +106,18 @@ public static const uint GATHERED_CLUSTERS = 16;
 // but `kind`, `source` and `rank` are rewritten on the GPU every frame the scene is updated.
 public struct EmissiveGpu
 {
-    public uint kind;            // EMISSIVE_*
-    public uint source;          // instance slot or producer entry
+    uint kind;            // EMISSIVE_*
+    uint source;          // instance slot or producer entry
     // Instance: its section's rank in its mesh's emissive sets, or past their count its rank in
     // the caster sets, less that count.
-    public uint rank;
-    public uint set;             // instance: its entry of `MeshGpu.emissive.sets` at the traced row, GATHERED_SET or NO_SET
-    public uint cluster_count;   // instance: the set's or list's clusters; producer: emissive clusters emitted
-    public float3 power;         // luminance x area per channel (nit m^2), both sides of a surface with a back; 0 when hidden
+    uint rank;
+    uint set;             // instance: its entry of `MeshGpu.emissive.sets` at the traced row, GATHERED_SET or NO_SET
+    uint cluster_count;   // instance: the set's or list's clusters; producer: emissive clusters emitted
+    float3 power;         // luminance x area per channel (nit m^2), both sides of a surface with a back; 0 when hidden
     // Emitting area in render space, m^2; an instance's weighs texels by their share of the
     // emission factor. A caster entry's: its casters' area.
-    public float area;
-    public uint gathered;        // instance: clusters its copy's traversal gathered this frame
+    float area;
+    uint gathered;        // instance: clusters its copy's traversal gathered this frame
 }
 
 // The gathered list of instance entry `entry` in `SceneRoot.emissive_lists`: its cluster ids,

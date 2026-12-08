@@ -40,23 +40,23 @@ static const float SKIN_BUCKETS_PER_OCTAVE = 4.0;
 // The frame's skinning memory.
 public struct SkinFrameGpu
 {
-    public uint8_t* instantiate;    // per work item: its template instantiation
-    public uint8_t* blas_records;   // per job: a cluster BLAS over its copy's CLAS
-    public uint64_t* clas;          // per work item: its instantiated CLAS
-    public uint64_t* blas;          // per job: the built BLAS
-    public uint* counters;          // SKIN_*
-    public uint* buckets;           // SKIN_BUCKETS: clusters the copies of each asked for
-    public uint work_capacity;
-    public uint traced;             // 1: the device builds cluster acceleration structures
+    uint8_t* instantiate;    // per work item: its template instantiation
+    uint8_t* blas_records;   // per job: a cluster BLAS over its copy's CLAS
+    uint64_t* clas;          // per work item: its instantiated CLAS
+    uint64_t* blas;          // per job: the built BLAS
+    uint* counters;          // SKIN_*
+    uint* buckets;           // SKIN_BUCKETS: clusters the copies of each asked for
+    uint work_capacity;
+    uint traced;             // 1: the device builds cluster acceleration structures
 }
 
 public struct SkinRoot
 {
-    public SceneRoot* scene;
-    public SkinFrameGpu* frame;
-    public float error_pixels;
-    public uint entries;            // skinned copies to walk
-    public uint64_t _pad;
+    SceneRoot* scene;
+    SkinFrameGpu* frame;
+    float error_pixels;
+    uint entries;            // skinned copies to walk
+    uint64_t _pad;
 }
 ORR_ROOT(SkinRoot);
 

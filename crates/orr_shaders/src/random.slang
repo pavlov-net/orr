@@ -152,15 +152,15 @@ float owen_scrambled(uint x, uint dim, uint seed)
 // and `zw` costs a loop.
 public struct OwenSobol4
 {
-    public uint shuffled;
-    public uint seed;
+    uint shuffled;
+    uint seed;
 
-    public float2 xy()
+    float2 xy()
     {
         return float2(owen_sobol(shuffled, 0, seed), owen_sobol(shuffled, 1, seed));
     }
 
-    public float2 zw()
+    float2 zw()
     {
         uint2 x = sobol23(shuffled);
         return float2(owen_scrambled(x.x, 2, seed), owen_scrambled(x.y, 3, seed));
@@ -171,12 +171,12 @@ public struct OwenSobol4
 // over the frames of one pixel are a scrambled Sobol sequence.
 public struct Sampler
 {
-    public uint index;
-    public uint seed;
-    public uint dimension;
+    uint index;
+    uint seed;
+    uint dimension;
 
     // `stream` separates independent sample sets of one pixel and frame.
-    public __init(uint2 pixel, uint frame, uint stream = 0)
+    __init(uint2 pixel, uint frame, uint stream = 0)
     {
         index = frame;
         seed = pcg3d(uint3(pixel, stream)).x;
@@ -184,7 +184,7 @@ public struct Sampler
     }
 
     [mutating]
-    public float next()
+    float next()
     {
         uint s = next_seed();
         return owen_sobol(nested_uniform_scramble(index, s), 0, s);
@@ -192,14 +192,14 @@ public struct Sampler
 
     // One dimension as 32 random bits, for picks that need the full fixed-point range.
     [mutating]
-    public uint next_bits()
+    uint next_bits()
     {
         uint s = next_seed();
         return nested_uniform_scramble(sobol(nested_uniform_scramble(index, s), 0), hash_combine(s, 0));
     }
 
     [mutating]
-    public float2 next2()
+    float2 next2()
     {
         uint s = next_seed();
         uint i = nested_uniform_scramble(index, s);
@@ -207,14 +207,14 @@ public struct Sampler
     }
 
     [mutating]
-    public float4 next4()
+    float4 next4()
     {
         return owen_sobol4(index, next_seed());
     }
 
     // `next4`, its components computed by the caller as it needs them.
     [mutating]
-    public OwenSobol4 next4_parts()
+    OwenSobol4 next4_parts()
     {
         uint s = next_seed();
         OwenSobol4 point = { nested_uniform_scramble(index, s), s };

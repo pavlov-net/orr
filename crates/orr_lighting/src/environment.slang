@@ -120,19 +120,19 @@ public float3 scene_domes(SceneRoot* s, float3 dir)
 // The default environment: one dome's record (`DomeGpu`), or none for black.
 public struct EnvironmentMap : IEnvironment
 {
-    public static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
     {
         if (data == 0)
             return float3(0.0);
         return dome_radiance(*(DomeGpu*)data, dir);
     }
 
-    public static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
+    static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
         return radiance(data, dir, eye_render);
     }
 
-    public static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
+    static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
         return radiance(data, dir, focus);
     }
@@ -142,14 +142,14 @@ public struct EnvironmentMap : IEnvironment
 public struct EnvironmentGpu
 {
     // Mean radiance over the sphere; a is its luminance.
-    public float4 mean;
+    float4 mean;
     // Importance pyramid, finest level first: level 0 is `size` x `size` texels of
     // max(0, luminance - mean luminance), each level above sums 2 x 2 texels of the one
     // below, up to one texel holding the total.
-    public float* pyramid;
+    float* pyramid;
     // The baked radiance map, RGBA16F.
-    public TextureIndex map;
-    public uint size;
+    TextureIndex map;
+    uint size;
 }
 
 // Offset of `level` in a pyramid over an n x n map (n a power of two).
@@ -258,15 +258,15 @@ public float3 bake_texel<E : IEnvironment>(uint64_t data, SceneRoot* scene, floa
 public struct BakeRoot
 {
     // The scene; its `environment` is the linked environment's data.
-    public SceneRoot* scene;
+    SceneRoot* scene;
     // One rgb sum per 8 x 8 workgroup.
-    public float4* partials;
+    float4* partials;
     // Level 0 of the pyramid; the bake writes luminance there.
-    public float* luminance;
-    public StorageImageIndex map;
-    public uint size;
+    float* luminance;
+    StorageImageIndex map;
+    uint size;
     // The scene's first focus in render space.
-    public float4 focus;
+    float4 focus;
 }
 
 static groupshared float3 bake_sums[64];

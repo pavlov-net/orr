@@ -8,7 +8,7 @@ public static const uint PAYLOAD_BYTES = 16;
 // What crosses a trace, invoke or call in registers.
 public struct Payload
 {
-    public uint4 words;
+    uint4 words;
 }
 
 // Fails the build where a trace or invoke passes a payload past PAYLOAD_BYTES. Slang checks a

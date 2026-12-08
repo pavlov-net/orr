@@ -92,16 +92,16 @@ public static const uint LIGHT_SAMPLE_ROUND = 32;
 public struct DirectionalState
 {
     // Multiplies the disc profile's shape to give its radiance.
-    public float3 radiance_scale;
+    float3 radiance_scale;
     // Luminance of the illuminance at the scene's first focus after the medium: the light's selection
     // weight before n.l.
-    public float weight;
+    float weight;
     // `DISC_TEXTURED`: `textured_disc_integral`; 0 otherwise.
-    public float3 integral;
-    public float _pad0;
+    float3 integral;
+    float _pad0;
     // The medium's transmittance from the focus toward the light.
-    public float3 transmittance;
-    public float _pad1;
+    float3 transmittance;
+    float _pad1;
 }
 
 // Selection state of one emissive list entry: its list of clusters, in the order of its
@@ -109,24 +109,24 @@ public struct DirectionalState
 public struct EmissiveSelection
 {
     // Probability that a tile sample comes from this entry.
-    public float probability;
+    float probability;
     // Positions in its list; 0 for none.
-    public uint count;
+    uint count;
     // Nodes of its cooked set's tree; 0 without one.
-    public uint node_count;
-    public uint _pad;
+    uint node_count;
+    uint _pad;
     // Per position: the inclusive sum of the weights in fixed point, the last 0xffffffff. A
     // position's probability is its step over 0xffffffff; a step of 0 is never drawn.
-    public uint* cdf;
+    uint* cdf;
     // Per position: an instance entry's mesh cluster in a cooked set, its cluster id in a
     // gathered list; null for a producer entry, whose position is the cluster's index in its
     // batch.
-    public uint* clusters;
+    uint* clusters;
     // A cooked set's (mesh cluster, position), ascending by cluster; null for a gathered list,
     // which hits search in `clusters`.
-    public uint2* index;
+    uint2* index;
     // The cooked set's SetNode heap, mesh space.
-    public uint8_t* nodes;
+    uint8_t* nodes;
 }
 
 // One presampled light sample, 40 B, in render space. Its density includes the selection
@@ -137,95 +137,95 @@ public struct LightSample
 {
     // Environment: unit direction. Sphere, point: center. Rect, emissive: a point on the light;
     // an emissive point's center.
-    public float3 point;
+    float3 point;
     // Octahedral 2x16 snorm: the normal of the side that emits (rect, emissive); an emissive
     // point's render-space radius as f32 bits.
-    public uint normal;
+    uint normal;
     // Emitted radiance, nits, or a point light's intensity, cd: shared-exponent rgb
     // (`pack_rgb9e5`), times 2^(bits 8-15 - 128). A sphere's, point's or rect's unshaped.
-    public uint radiance;
+    uint radiance;
     // Environment: -(probability per sr). Rect, emissive: probability per m². Sphere, point,
     // emissive point: the light's selection probability. 0: no sample.
-    public float pdf;
+    float pdf;
     // The light's feedback id (`feedback_environment`).
-    public uint light;
+    uint light;
     // Bits 0-1: LIGHT_SAMPLE_*. Bit 2: LIGHT_SAMPLE_TWO_SIDED. Bit 3: LIGHT_SAMPLE_VIEW. Bit 4:
     // LIGHT_SAMPLE_UNSHADOWED. Bit 5: LIGHT_SAMPLE_ROUND.
     // Bits 8-15: the radiance exponent + 128. A sphere's radius is its light's.
-    public uint bits;
+    uint bits;
     // Emissive: the position drawn in its entry's list; 0 for other lights.
-    public uint position;
+    uint position;
     // Emissive: the triangle drawn in the position's cluster, or an emissive point's place in its
     // disc as 2x16 snorm; 0 for other lights.
-    public uint triangle;
+    uint triangle;
 }
 
 // The scene's light set as lighting's scene pass leaves it each frame.
 public struct LightSetGpu
 {
-    public SceneRoot* scene;
-    public EnvironmentGpu* environment;
+    SceneRoot* scene;
+    EnvironmentGpu* environment;
     // By LightId; valid for the lights in `directional_ids`.
-    public DirectionalState* directional;
+    DirectionalState* directional;
     // The scene's directional lights in LightId order.
-    public uint* directional_ids;
+    uint* directional_ids;
     // Selection weights over the candidates (sphere and rect lights by LightId, then the
     // emissive list), as inclusive sums.
-    public float* cdf;
+    float* cdf;
     // By LightId: probability that a tile sample comes from that sphere or rect light.
-    public float* light_probability;
+    float* light_probability;
     // By emissive list entry.
-    public EmissiveSelection* emissive;
+    EmissiveSelection* emissive;
     // Null until a scene pass finds something a tile sample can name (`light_tiles`).
-    public LightSample* tiles;
+    LightSample* tiles;
     // Per feedback id, the pixels whose feedback named it this frame; the next scene pass
     // reads and clears them.
-    public uint* feedback_counts;
+    uint* feedback_counts;
     // Shadow rays this frame past `SHADOW_CANDIDATES` non-opaque candidates; the next scene
     // pass reads and clears it.
-    public uint* shadow_overflows;
+    uint* shadow_overflows;
     // Reference walks this frame that reached `PathRoot.sss_max_steps`, then reference photon
     // map deposits this frame that found their map full; the next scene pass reads and clears
     // them.
-    public uint* reference_counts;
-    public uint directional_count;
-    public uint candidate_count;
+    uint* reference_counts;
+    uint directional_count;
+    uint candidate_count;
     // The last value of `cdf`.
-    public float candidate_total;
+    float candidate_total;
     // Probability that a tile sample comes from the environment.
-    public float environment_probability;
+    float environment_probability;
     // rgb: the summed illuminance at the scene's first focus, after the medium, of every directional
     // light.
-    public float4 directional_illuminance;
-    public uint frame;
+    float4 directional_illuminance;
+    uint frame;
     // Sphere and rect lights with non-zero power: paths' BSDF rays look for their proxies.
-    public uint local_lights;
+    uint local_lights;
     // Producer entries whose PTLAS instance takes MASK_PARTICLE rays: with none, no ray is
     // traced for particles alone.
-    public uint particle_entries;
-    public uint _pad0;
+    uint particle_entries;
+    uint _pad0;
 }
 
 // Counts and statistics of one frame's scene pass, read back by the CPU.
 public struct LightSetStats
 {
-    public SkyStats sky;
-    public uint directional_lights;
+    SkyStats sky;
+    uint directional_lights;
     // Sphere and rect lights with non-zero power.
-    public uint local_lights;
+    uint local_lights;
     // Emissive entries with a non-zero selection probability.
-    public uint emissive_entries;
+    uint emissive_entries;
     // Clusters in their CDFs.
-    public uint emissive_clusters;
-    public float environment_probability;
+    uint emissive_clusters;
+    float environment_probability;
     // Pixels whose feedback named a light in the frame before.
-    public uint feedback_pixels;
+    uint feedback_pixels;
     // Shadow rays of the frame before that met more non-opaque candidates than they multiply.
-    public uint shadow_overflows;
+    uint shadow_overflows;
     // Reference walks of the frame before that reached their step cap.
-    public uint capped_walks;
+    uint capped_walks;
     // Reference photon map deposits of the frame before that found their map full.
-    public uint photon_overflows;
+    uint photon_overflows;
 }
 
 // One slot of a local sampler: a light that fed back in its tile, or for an emissive entry a
@@ -233,15 +233,15 @@ public struct LightSetStats
 public struct LocalLight
 {
     // Feedback id.
-    public uint id;
+    uint id;
     // An emissive entry's positions `first`..`first + count`; 0 and 1 for other lights.
-    public uint first;
-    public uint count;
+    uint first;
+    uint count;
     // Inclusive fixed-point sum over the slots, the last 0xffffffff.
-    public uint cdf;
+    uint cdf;
     // The slot's probability over the probability the light's own distribution gives its
     // range: what a point's density in the light takes for the slot's.
-    public float gain;
+    float gain;
 }
 
 // The lights that fed back in one screen tile of a view in its last frame, as a selection,
@@ -249,82 +249,82 @@ public struct LocalLight
 public struct LocalLights
 {
     // Sorted by light, then first position.
-    public LocalLight lights[LOCAL_LIGHTS];
-    public uint count;
+    LocalLight lights[LOCAL_LIGHTS];
+    uint count;
     // Probability that a tile-light candidate of the tile's first vertices comes from here.
-    public float share;
+    float share;
     // The gain of the environment's slot, 0 where no slot holds it.
-    public float environment_gain;
-    public uint _pad0;
+    float environment_gain;
+    uint _pad0;
     // The tile's surfaces this frame, where a slot's entry holds a tree: a sphere around their
     // points (render space, radius in w; radius below 0 for none or not bounded) and a cone
     // around their normals (axis, cosine of its half angle in w).
-    public float4 receiver;
-    public float4 normal;
+    float4 receiver;
+    float4 normal;
     // Open-addressed hash table from feedback id to slots, probed linearly from
     // `local_lookup_index`, empty entries NO_LIGHT: per light its id, then the gain of its one
     // slot, or for a light that several slots hold `LOOKUP_RUN`, their count and its first slot.
-    public uint2 lookup[LOCAL_LOOKUP];
+    uint2 lookup[LOCAL_LOOKUP];
     // Points of the sampler drawn this frame (`local_sample`), where the view draws them: what
     // a vertex that reads the sampler's points ready drawn picks among.
-    public LightSample samples[LOCAL_SAMPLES];
+    LightSample samples[LOCAL_SAMPLES];
 }
 
 // A receiver of next-event estimation.
 public struct NeeVertex
 {
     // Render space.
-    public float3 position;
+    float3 position;
     // The shading normal; zero for a point in a medium, which every direction lights.
-    public float3 normal;
+    float3 normal;
     // The pixel the path belongs to; it picks the tile.
-    public uint2 pixel;
+    uint2 pixel;
     // The local sampler of the pixel's screen tile, or null.
-    public LocalLights* local;
+    LocalLights* local;
     // `directional_share` at `normal`: every candidate reads them.
-    public float share;
-    public float total;
+    float share;
+    float total;
 }
 
 // One light candidate at a vertex, before visibility.
 public struct ResolvedLightSample
 {
     // Unit direction from the vertex toward the light.
-    public float3 dir;
+    float3 dir;
     // Distance to the light's surface; +inf for the environment and directional lights.
-    public float distance;
+    float distance;
     // Incident radiance along `dir`: 0 when the light faces away; a directional light's
     // carries the medium's transmittance at the scene's first focus. A point light's is its illuminance
     // on a surface facing it.
-    public float3 radiance;
+    float3 radiance;
     // Density per sr of this candidate in the vertex's mixture, or a point light's probability
     // in it; 0 when there is none.
-    public float pdf;
+    float pdf;
     // LIGHT_SAMPLE_*, a sphere's, point's or rect's with LIGHT_SAMPLE_UNSHADOWED.
-    public uint kind;
+    uint kind;
     // LIGHT_SAMPLE_DIRECTIONAL: the light's LightId; otherwise its feedback id, or NO_LIGHT
     // without a candidate.
-    public uint light;
+    uint light;
     // Emissive: the position in its entry's list and the triangle in its cluster; 0 for
     // other lights.
-    public uint position;
-    public uint triangle;
+    uint position;
+    uint triangle;
     // Emissive: LIGHT_SAMPLE_VIEW, the radiance not yet through the side's coat and fuzz.
-    public bool view;
+    bool view;
     // Rect, sphere, point, emissive: the point on the light, render space.
-    public float3 point;
+    float3 point;
 }
 
 // Root of the scene pass over directional lights.
 public struct DirectionalRoot
 {
-    public SceneRoot* scene;
-    public DirectionalState* states;
-    public uint* ids;
+    SceneRoot* scene;
+    DirectionalState* states;
+    uint* ids;
     // The pass writes `directional_count` and `directional_illuminance`.
-    public LightSetGpu* set;
+    LightSetGpu* set;
     // The scene's first focus in render space.
-    public float4 focus;
+    float4 focus;
 }
 
 // 1 - cos and sin of a cone's half angle, accurate for small cones.
@@ -1012,11 +1012,11 @@ public float3 emitter_view_layer<S : ISurfaces>(LightSetGpu* set, ResolvedLightS
 // or a side it takes no light from.
 public struct EmitterHit
 {
-    public uint light;
-    public uint position;
-    public float density;
-    public float3 point;
-    public float3 normal;
+    uint light;
+    uint position;
+    float density;
+    float3 point;
+    float3 normal;
 }
 
 // The emitter hit at barycentrics `bary` of triangle `primitive` of cluster `cluster_id` on

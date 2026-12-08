@@ -18,19 +18,19 @@ public static const uint TRACED_NONE = 0xffffffff;
 // A traced ray's closest hit.
 public struct TracedHit
 {
-    public uint hit;              // 0 on a miss
-    public uint class_id;         // CLASS_*
-    public uint instance_index;   // PTLAS instance index
-    public uint copy;             // slot copy, TRACED_NONE for producer entries
-    public int cluster_id;        // -1 outside cluster BLAS
-    public uint primitive;
-    public uint mesh_cluster;     // TRACED_NONE outside cluster BLAS
-    public uint model;
-    public uint mesh;
-    public uint rt_lod;           // SlotStateGpu.rt_lod of the copy's slot
-    public float t;
-    public float _pad;
-    public float4 normal;         // the hit's geometric normal, render space
+    uint hit;              // 0 on a miss
+    uint class_id;         // CLASS_*
+    uint instance_index;   // PTLAS instance index
+    uint copy;             // slot copy, TRACED_NONE for producer entries
+    int cluster_id;        // -1 outside cluster BLAS
+    uint primitive;
+    uint mesh_cluster;     // TRACED_NONE outside cluster BLAS
+    uint model;
+    uint mesh;
+    uint rt_lod;           // SlotStateGpu.rt_lod of the copy's slot
+    float t;
+    float _pad;
+    float4 normal;         // the hit's geometric normal, render space
 }
 
 // The closest hit along `dir` from `origin` within `t_max` of the geometry in `mask`, its

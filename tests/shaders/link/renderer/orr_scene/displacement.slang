@@ -3,10 +3,10 @@ module displacement;
 
 public struct DisplacementInput
 {
-    public float3 position;
-    public uint displacement;
-    public float3 normal;
-    public uint material;
+    float3 position;
+    uint displacement;
+    float3 normal;
+    uint material;
 }
 
 public interface IDisplacement
@@ -16,7 +16,7 @@ public interface IDisplacement
 
 public struct TextureDisplacement : IDisplacement
 {
-    public static float3 displace(DisplacementInput i)
+    static float3 displace(DisplacementInput i)
     {
         return i.normal * 0.5;
     }

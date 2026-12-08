@@ -41,47 +41,47 @@ public static const float SKY_DIFFUSE_ALBEDO = 0.5;
 
 public struct GuideRoot
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public GBufferGpu* gbuffer;
+    SceneRoot* scene;
+    ViewConstants* view;
+    GBufferGpu* gbuffer;
     // This frame's layer memory (`traced_tiles`); null for none.
-    public LayerGuide* layers;
-    public StorageImageIndex radiance;          // the view's, written only for a GUIDE_* debug view
-    public StorageImageIndex diffuse_albedo;    // RGBA16F
-    public StorageImageIndex specular_albedo;   // RGBA16F
-    public StorageImageIndex normal_roughness;  // RGBA16F
-    public StorageImageIndex specular_motion;   // RG16F
-    public StorageImageIndex depth;             // R32F
-    public StorageImageIndex motion;            // RG16F
+    LayerGuide* layers;
+    StorageImageIndex radiance;          // the view's, written only for a GUIDE_* debug view
+    StorageImageIndex diffuse_albedo;    // RGBA16F
+    StorageImageIndex specular_albedo;   // RGBA16F
+    StorageImageIndex normal_roughness;  // RGBA16F
+    StorageImageIndex specular_motion;   // RG16F
+    StorageImageIndex depth;             // R32F
+    StorageImageIndex motion;            // RG16F
     // R16F depth-of-field guide, cleared on every pixel for the frosted-glass term; NONE
     // writes none.
-    public StorageImageIndex dof_guide;
+    StorageImageIndex dof_guide;
     // R16F linear roughness, for a reconstruction that takes it apart from the normal; NONE
     // writes none.
-    public StorageImageIndex roughness;
+    StorageImageIndex roughness;
     // R16F m from each pixel's surface to what its mirror reflection hits, where the guides
     // follow the reflection (below `motion_roughness`, or a dominant layer's); infinite toward
     // the sky, 0 elsewhere and on sky pixels, as `specular_motion` there is the surface's own.
     // NONE writes none.
-    public StorageImageIndex specular_hit_distance;
-    public float motion_roughness;              // specular motion below this roughness
-    public uint debug;                          // GUIDE_*
-    public uint dielectric_depth;               // layers a dielectric's refraction chain crosses
-    public uint _pad0;
-    public uint _pad1;
-    public uint _pad2;
+    StorageImageIndex specular_hit_distance;
+    float motion_roughness;              // specular motion below this roughness
+    uint debug;                          // GUIDE_*
+    uint dielectric_depth;               // layers a dielectric's refraction chain crosses
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 // A view's overlay front words, and the targets `guides/overlay_front` resolves them into.
 public struct OverlayFrontRoot
 {
-    public uint64_t* words;             // per pixel, in rows of `width`
-    public StorageImageIndex depth;     // R32F
-    public StorageImageIndex motion;    // RG16F
-    public StorageImageIndex weight;    // R16F
-    public TextureIndex overlay;        // the premultiplied overlay; NONE without one
-    public uint width;
-    public uint height;
+    uint64_t* words;             // per pixel, in rows of `width`
+    StorageImageIndex depth;     // R32F
+    StorageImageIndex motion;    // RG16F
+    StorageImageIndex weight;    // R16F
+    TextureIndex overlay;        // the premultiplied overlay; NONE without one
+    uint width;
+    uint height;
 }
 
 // The frosted-glass term: on each pixel whose dominant layer is rough transmission, the
@@ -92,13 +92,13 @@ public struct FrostRoot
 {
     // The layer memory (`traced_tiles`) of a view dispatch with DIELECTRIC_FROST at
     // `width` x `height`, which keeps every pixel's `background`.
-    public LayerGuide* layers;
-    public StorageImageIndex guide;     // R16F
-    public uint width;
-    public uint height;
-    public uint _pad0;
-    public uint _pad1;
-    public uint _pad2;
+    LayerGuide* layers;
+    StorageImageIndex guide;     // R16F
+    uint width;
+    uint height;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 // Pixels the frosted-glass term's disc reaches at most.
@@ -129,12 +129,12 @@ public void frost_body(FrostRoot r, uint2 pixel)
 
 public struct Guides
 {
-    public float3 diffuse;
-    public float3 specular;
-    public float3 normal;
-    public float roughness;
+    float3 diffuse;
+    float3 specular;
+    float3 normal;
+    float roughness;
     // Pre-exposed emission, which the diffuse albedo guide adds.
-    public float3 emission;
+    float3 emission;
 }
 
 // A surface's guides from its BSDF `b`: subsurface pixels add the subsurface share in the
@@ -201,11 +201,11 @@ float3 quat_rotate(float4 q, float3 v)
 // What the mirror direction of a pixel's surface reaches.
 public struct Reflection
 {
-    public Guides guides;
+    Guides guides;
     // The reflection's virtual point relative to the eye (`w` 1), or its direction at
     // infinity (`w` 0).
-    public float3 virtual_point;
-    public float w;
+    float3 virtual_point;
+    float w;
 }
 
 // The refracted direction of a ray along `dir` through layer `l`, without roughness: straight
@@ -241,18 +241,18 @@ public struct LayerChain
     // The reflection's and the chain's guides added by their throughputs, with normal and
     // roughness weighed by `reflected` and `transmitted`, and emission in the diffuse albedo, as
     // ray reconstruction's guide holds it.
-    public Guides guides;
+    Guides guides;
     // Luminance of the reflection's albedo with what the chain's interiors scatter, and of
     // the chain's throughput.
-    public float reflected;
-    public float transmitted;
-    public float3 through;
+    float reflected;
+    float transmitted;
+    float3 through;
     // m along the chain to the surface it ends on; infinite where it reaches the sky or ends
     // without one.
-    public float traveled;
+    float traveled;
     // Over the chain's rough interfaces i at chain length s_i with widening w_i: sums of w^2,
     // s w^2 and s^2 w^2, which give sum (D - s_i)^2 w_i^2 at chain length D.
-    public float3 blur;
+    float3 blur;
 }
 
 // `LayerChain` of dielectric layer `l`, prepared as `b`, met along `dir` with `interior` the

@@ -79,57 +79,57 @@ public static const uint FIELD_COUNTS = 4;
 // The field this frame.
 public struct Field
 {
-    public float* heights;      // side x side samples, spacing m apart from (origin_x, origin_z)
-    public uint* items;         // this frame's draw items
-    public uint* item_state;    // per draw item: 1 where the draw's first pass found it occluded
-    public uint* caster_items;  // this frame's caster items: an exact one's slice is its cell and 256 times its residue (`caster_candidate`), a chord one's as CHORD_*_SHIFT say
-    public uint* counts;        // FIELD_*
-    public uint* draw_args;     // the draw's task workgroups x, y, z; then the caster kernel's; then 1
-    public float4 planes[5];    // the view's frustum in the entry's space: inside where dot(xyz, p) + w >= 0
-    public uint side;
-    public float spacing;
-    public float origin_x;
-    public float origin_z;
-    public float corner_x;      // the tiles' first corner, entry space
-    public float corner_z;
-    public uint tiles;          // per side
-    public float tile_size;     // m
-    public uint ranks;          // candidate blades per cell
-    public uint strata;         // a cell's blades stand in `strata` x `strata` squares (`rank_square`)
-    public uint strata_step;    // coprime to strata^2: how far apart consecutive ranks' squares lie
-    public uint item_capacity;
-    public uint caster_capacity;
-    public float full;          // m from the eye: every candidate is drawn nearer
-    public float range;         // m: none past it
-    public float detail;        // m: tiles nearer draw full blades
-    public float exact;         // m of `cast_distance`: cells nearer, of tiles that draw full blades, trace their blades as drawn
-    public float cast_fade;     // m of `cast_distance`: past it the blades traced thin out, to none at `cast_range`
-    public float cast_range;    // m of `cast_distance`: no blade past it is traced
-    public float cast_budget;   // the chords' budget term (`chord_keep`)
-    public uint stored;         // 1: rays trace what the draw keeps, as the batch is what the raster draws
-    public float forward_x;     // the view's direction on the ground plane, unit
-    public float forward_z;
-    public float cast_cone;     // the cosine of the angle from it within which `cast_distance` is the distance
-    public float cast_stretch;  // how many times the distance it is directly behind the eye
-    public float wind;          // tip sway as a share of height
-    public float wave;          // rad, under 2 pi: the sway's slow phase this frame
-    public float ripple;        // and its fast one
-    public float wave_before;   // and both last frame
-    public float ripple_before;
-    public float eye_x;         // entry space
-    public float eye_y;
-    public float eye_z;
-    public uint producer;       // the entry
+    float* heights;      // side x side samples, spacing m apart from (origin_x, origin_z)
+    uint* items;         // this frame's draw items
+    uint* item_state;    // per draw item: 1 where the draw's first pass found it occluded
+    uint* caster_items;  // this frame's caster items: an exact one's slice is its cell and 256 times its residue (`caster_candidate`), a chord one's as CHORD_*_SHIFT say
+    uint* counts;        // FIELD_*
+    uint* draw_args;     // the draw's task workgroups x, y, z; then the caster kernel's; then 1
+    float4 planes[5];    // the view's frustum in the entry's space: inside where dot(xyz, p) + w >= 0
+    uint side;
+    float spacing;
+    float origin_x;
+    float origin_z;
+    float corner_x;      // the tiles' first corner, entry space
+    float corner_z;
+    uint tiles;          // per side
+    float tile_size;     // m
+    uint ranks;          // candidate blades per cell
+    uint strata;         // a cell's blades stand in `strata` x `strata` squares (`rank_square`)
+    uint strata_step;    // coprime to strata^2: how far apart consecutive ranks' squares lie
+    uint item_capacity;
+    uint caster_capacity;
+    float full;          // m from the eye: every candidate is drawn nearer
+    float range;         // m: none past it
+    float detail;        // m: tiles nearer draw full blades
+    float exact;         // m of `cast_distance`: cells nearer, of tiles that draw full blades, trace their blades as drawn
+    float cast_fade;     // m of `cast_distance`: past it the blades traced thin out, to none at `cast_range`
+    float cast_range;    // m of `cast_distance`: no blade past it is traced
+    float cast_budget;   // the chords' budget term (`chord_keep`)
+    uint stored;         // 1: rays trace what the draw keeps, as the batch is what the raster draws
+    float forward_x;     // the view's direction on the ground plane, unit
+    float forward_z;
+    float cast_cone;     // the cosine of the angle from it within which `cast_distance` is the distance
+    float cast_stretch;  // how many times the distance it is directly behind the eye
+    float wind;          // tip sway as a share of height
+    float wave;          // rad, under 2 pi: the sway's slow phase this frame
+    float ripple;        // and its fast one
+    float wave_before;   // and both last frame
+    float ripple_before;
+    float eye_x;         // entry space
+    float eye_y;
+    float eye_z;
+    uint producer;       // the entry
 }
 
 public struct Blade
 {
-    public float3 root;         // entry space
-    public float yaw;
-    public float height;        // m
-    public float width;         // m: half the root's
-    public float lean;          // the tip's forward reach as a share of height
-    public uint seed;
+    float3 root;         // entry space
+    float yaw;
+    float height;        // m
+    float width;         // m: half the root's
+    float lean;          // the tip's forward reach as a share of height
+    uint seed;
 }
 
 public Heights field_heights(Field* f)

@@ -14,28 +14,28 @@ import orr_scene.view;
 // The triangle a linked `IDrawn` derives.
 public struct DrawnInput
 {
-    public uint drawn;          // the entry's linked id
-    public uint entry;          // the producer entry
-    public uint user_tag;       // the entry's
-    public uint word;           // the visible record's, from `drawn_visible`
-    public uint primitive;      // the triangle in the record, below 128
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public uint64_t data;       // the record's material's consumer data, else the scene's
+    uint drawn;          // the entry's linked id
+    uint entry;          // the producer entry
+    uint user_tag;       // the entry's
+    uint word;           // the visible record's, from `drawn_visible`
+    uint primitive;      // the triangle in the record, below 128
+    SceneRoot* scene;
+    ViewConstants* view;
+    uint64_t data;       // the record's material's consumer data, else the scene's
 }
 
 public struct DrawnTriangle
 {
-    public float3 position[3];  // relative to the entry's transform
-    public float3 previous[3];  // where last frame's draw placed the corners
-    public float3 normal[3];    // unit
-    public float2 uv[3];
-    public uint cluster_user;   // what a producer cluster's word is to the surface
-    public uint3 vertex_user;   // per corner
+    float3 position[3];  // relative to the entry's transform
+    float3 previous[3];  // where last frame's draw placed the corners
+    float3 normal[3];    // unit
+    float2 uv[3];
+    uint cluster_user;   // what a producer cluster's word is to the surface
+    uint3 vertex_user;   // per corner
     // m, entry space: how far the triangle lies from what rays trace of the entry at most; 0
     // where the entry's clusters hold the same triangle. Rays leaving it start that far off
     // it under `OriginPolicy::Default`.
-    public float error;
+    float error;
 }
 
 public interface IDrawn
@@ -48,7 +48,7 @@ public interface IDrawn
 // Serves id 0 and every id nothing links.
 public struct NoDrawn : IDrawn
 {
-    public static DrawnTriangle triangle(DrawnInput i)
+    static DrawnTriangle triangle(DrawnInput i)
     {
         return DrawnTriangle();
     }

@@ -11,22 +11,22 @@ import orr_scene.tables;
 // One rebuilt cluster.
 public struct EditJob
 {
-    public uint8_t* page;
-    public uint local;             // cluster index in the page
-    public uint cluster_id;
-    public float step;             // m: the mesh's position grid step
-    public uint mesh_cluster;
+    uint8_t* page;
+    uint local;             // cluster index in the page
+    uint cluster_id;
+    float step;             // m: the mesh's position grid step
+    uint mesh_cluster;
 }
 
 public struct EditRoot
 {
-    public EditJob* jobs;
-    public ClusterRef* clusters;   // the resident cluster table
-    public uint64_t* addresses;    // per job: its built CLAS or template
-    public uint64_t* templates;    // a skinned mesh's edit: per mesh cluster, its template; else null
-    public uint count;
-    public uint _pad0;
-    public uint64_t _pad1;
+    EditJob* jobs;
+    ClusterRef* clusters;   // the resident cluster table
+    uint64_t* addresses;    // per job: its built CLAS or template
+    uint64_t* templates;    // a skinned mesh's edit: per mesh cluster, its template; else null
+    uint count;
+    uint _pad0;
+    uint64_t _pad1;
 }
 ORR_ROOT(EditRoot);
 

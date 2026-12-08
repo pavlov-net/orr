@@ -97,9 +97,9 @@ public static const float SMOKE_EMISSION_SCALE = 1024.0;
 public struct MediaStatsGpu
 {
     // Medium proxies in the view's frustum.
-    public uint proxies;
+    uint proxies;
     // Columns whose near-plane point lies in a dielectric's interior.
-    public uint eye_columns;
+    uint eye_columns;
 }
 
 // The light pass's lists this frame: the froxels in front of their tiles' surfaces, which it
@@ -108,78 +108,78 @@ public struct MediaStatsGpu
 // counts.
 public struct FroxelQueue
 {
-    public RayList froxels;
-    public RayList jobs;
-    public RayList flagged;
-    public RayList winners;
-    public RayList walks;
-    public MediaStatsGpu counts;
+    RayList froxels;
+    RayList jobs;
+    RayList flagged;
+    RayList winners;
+    RayList walks;
+    MediaStatsGpu counts;
 }
 
 public struct FroxelRoot
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public GBufferGpu* gbuffer;
-    public LightSetGpu* set;
-    public FroxelLights* lights;
-    public RasterGpu* raster;
-    public uint* smoke;                         // SMOKE_WORDS per froxel; null without smoke entries
-    public EyeColumn* eye;                      // per column
-    public StorageImageIndex sigma;             // froxel_material, RGBA16F
-    public StorageImageIndex words;             // froxel_material, RGBA32_UINT
-    public StorageImageIndex incident;          // this frame's, RGBA16F
-    public TextureIndex incident_history;       // the last frame's
-    public StorageImageIndex visibility;        // shadowed lights past the first, one channel each
-    public TextureIndex visibility_history;
-    public StorageImageIndex integrated;        // RGBA16F
-    public StorageImageIndex integrated_rgb;    // RGBA8, with `chromatic`
-    public TextureIndex integrated_sampled;
-    public TextureIndex integrated_rgb_sampled;
-    public SamplerIndex sampler;                // linear, clamped
-    public uint columns;
-    public uint rows;
-    public uint slices;
-    public uint shadowed;                       // the view's froxel_shadowed_lights
-    public uint frame;
-    public uint seed;
-    public uint history;                        // frames the history holds; 0 starts it over
-    public uint chromatic;                      // rgb transmittance
-    public StorageImageIndex aerial;            // the aerial-perspective LUT, RGBA16F
-    public StorageImageIndex aerial_rgb;        // its rgb transmittance, RGBA16F, with `chromatic`
-    public TextureIndex aerial_sampled;
-    public TextureIndex aerial_rgb_sampled;
-    public float ap_range;                      // m, the view's; the LUT's far end
-    public uint _pad0;
-    public uint camera_medium;                  // the view's, MATERIAL_NONE for none
+    SceneRoot* scene;
+    ViewConstants* view;
+    GBufferGpu* gbuffer;
+    LightSetGpu* set;
+    FroxelLights* lights;
+    RasterGpu* raster;
+    uint* smoke;                         // SMOKE_WORDS per froxel; null without smoke entries
+    EyeColumn* eye;                      // per column
+    StorageImageIndex sigma;             // froxel_material, RGBA16F
+    StorageImageIndex words;             // froxel_material, RGBA32_UINT
+    StorageImageIndex incident;          // this frame's, RGBA16F
+    TextureIndex incident_history;       // the last frame's
+    StorageImageIndex visibility;        // shadowed lights past the first, one channel each
+    TextureIndex visibility_history;
+    StorageImageIndex integrated;        // RGBA16F
+    StorageImageIndex integrated_rgb;    // RGBA8, with `chromatic`
+    TextureIndex integrated_sampled;
+    TextureIndex integrated_rgb_sampled;
+    SamplerIndex sampler;                // linear, clamped
+    uint columns;
+    uint rows;
+    uint slices;
+    uint shadowed;                       // the view's froxel_shadowed_lights
+    uint frame;
+    uint seed;
+    uint history;                        // frames the history holds; 0 starts it over
+    uint chromatic;                      // rgb transmittance
+    StorageImageIndex aerial;            // the aerial-perspective LUT, RGBA16F
+    StorageImageIndex aerial_rgb;        // its rgb transmittance, RGBA16F, with `chromatic`
+    TextureIndex aerial_sampled;
+    TextureIndex aerial_rgb_sampled;
+    float ap_range;                      // m, the view's; the LUT's far end
+    uint _pad0;
+    uint camera_medium;                  // the view's, MATERIAL_NONE for none
     // Per shadowed light, the unit direction its chain arrives along toward it in rgb and the m it
     // spends in the column's interior in a, each times its visibility, RGBA16F; light j's slices
     // follow light j - 1's along z (`arrival_texel`). NONE until the view needs it.
-    public StorageImageIndex arrival;
-    public TextureIndex arrival_history;
+    StorageImageIndex arrival;
+    TextureIndex arrival_history;
     // Per froxel, the share of the frames its seeded or recalled walks ran in where a chain past
     // the straight way took light, R16F, which decays to SEED_FLOOR's share and past it
     // (`seed_chance`); NONE where the light pass walks none of its jobs.
-    public StorageImageIndex seed_yield;
-    public TextureIndex seed_yield_history;
+    StorageImageIndex seed_yield;
+    TextureIndex seed_yield_history;
     // Per shadowed light, the unit start direction of the chain other than the straight way that
     // took light in rgb and 1 in a, each where one did, RGBA16F, laid out as `arrival`
     // (`froxel_recall`); NONE where the light pass walks none of its jobs.
-    public StorageImageIndex chain;
-    public TextureIndex chain_history;
-    public FroxelQueue* queue;
-    public uint* lit;                           // the froxels the light pass lights, `queue.froxels.count` of them, as `froxel_index`
-    public EyeInterior* around;                 // per listed froxel, the interiors around its sample point, with MAY_INTERIORS
-    public FroxelRays* rays;                    // per listed froxel
-    public ShadowTraceRoot* trace;              // the shadow rays' jobs, light j's of listed froxel k at j x `queue.froxels.count` + k and the local winners' after; its lists `queue.jobs` and `queue.flagged`
-    public RayList* froxels;                    // `queue.froxels`
-    public FroxelWalkList* walks;               // null where the frame walks none of its jobs
+    StorageImageIndex chain;
+    TextureIndex chain_history;
+    FroxelQueue* queue;
+    uint* lit;                           // the froxels the light pass lights, `queue.froxels.count` of them, as `froxel_index`
+    EyeInterior* around;                 // per listed froxel, the interiors around its sample point, with MAY_INTERIORS
+    FroxelRays* rays;                    // per listed froxel
+    ShadowTraceRoot* trace;              // the shadow rays' jobs, light j's of listed froxel k at j x `queue.froxels.count` + k and the local winners' after; its lists `queue.jobs` and `queue.flagged`
+    RayList* froxels;                    // `queue.froxels`
+    FroxelWalkList* walks;               // null where the frame walks none of its jobs
     // Per column, the surfaces of interiors its ray crosses (`froxel_eye_column`), EYE_CROSSINGS
     // of them at most, nearest first, each as its distance from the eye and its material with
     // EYE_FRONT where the ray meets the front, and after them the distance up to which they are
     // all of them with MATERIAL_NONE, +inf where the search reached its end: EYE_CROSSING_SLOTS
     // two-word entries a column. Null without the light pass.
-    public uint* crossings;
+    uint* crossings;
 }
 
 // The light pass's jobs that walk (`froxel_walks`): their list, `queue.walks`; each one's job; and
@@ -187,11 +187,11 @@ public struct FroxelRoot
 // most; `launches` is 1.
 public struct FroxelWalkList
 {
-    public RayList* list;
-    public uint* jobs;
-    public RayList* slices;
-    public uint slots;
-    public uint launches;
+    RayList* list;
+    uint* jobs;
+    RayList* slices;
+    uint slots;
+    uint launches;
 }
 
 // The view-space ray through point `p` of the view's unjittered image, in render pixels,
@@ -1065,15 +1065,15 @@ public void froxel_walk_slices(FroxelRoot r)
 // what that ray's visibility multiplies.
 public struct FroxelRays
 {
-    public uint winner;         // the local winner's job, NO_JOB for none
-    public float3 radiance;     // the winner's radiance
-    public float scale;         // and its resampling weight sum over its target
+    uint winner;         // the local winner's job, NO_JOB for none
+    float3 radiance;     // the winner's radiance
+    float scale;         // and its resampling weight sum over its target
     // What the winner's coat and fuzz pass of its emission, 1 for others. A winner whose
     // emitter's coat or fuzz the view kernel has yet to weigh (`froxel_view`) holds its light, list
     // position and triangle here, and its scale negated.
-    public float3 view_layer;
+    float3 view_layer;
     // The chance its seeded walks run at this frame (`seed_chance`), 0 where they do not run.
-    public float seeding;
+    float seeding;
 }
 
 // The hit context of the light pass's shadow rays.
@@ -1719,8 +1719,8 @@ public float3 shell_mix(float3 s_lo, float3 t_lo, float3 s_hi, float3 t_hi, floa
 // In-scatter (pre-exposed) and transmittance from the eye.
 public struct Fog
 {
-    public float3 inscatter;
-    public float3 transmittance;
+    float3 inscatter;
+    float3 transmittance;
 }
 
 // The integrated volume at the far boundary of slice `k` of column `column`; k -1 is the eye.

@@ -6,8 +6,8 @@ import orr_pack.page_codec;
 
 public struct PageDecodeRoot
 {
-    public StoredPage* pages;
-    public uint* status; // per page, zero before the passes
+    StoredPage* pages;
+    uint* status; // per page, zero before the passes
 }
 ORR_ROOT(PageDecodeRoot);
 

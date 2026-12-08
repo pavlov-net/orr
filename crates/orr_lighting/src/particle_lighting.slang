@@ -28,30 +28,30 @@ public static const uint PARTICLE_STREAM = 0x68E31DA4;
 // What a view's transparency hooks light and fog particles with, for one frame.
 public struct ParticleLighting
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public LightSetGpu* set;
-    public WorldCacheGpu* cache;
-    public FroxelLights* lights;        // the froxels' shadowed directional lights
-    public EyeColumn* eye;              // per froxel column; null without froxels
-    public LayerGuide* layers;          // the view's layer memory, null for none
-    public uint64_t* overlay_front;     // per pixel of the view, its front layer; null for none
-    public TextureIndex incident;       // froxel_incident; NONE without froxels
-    public TextureIndex visibility;     // the shadowed lights past the first
-    public TextureIndex integrated;     // froxel_integrated
-    public TextureIndex integrated_rgb; // rgb transmittance; NONE for its luminance
-    public SamplerIndex sampler;        // linear, clamped
-    public uint columns;
-    public uint rows;
-    public uint slices;
-    public uint frame;
-    public uint seed;
-    public TextureIndex aerial;         // the aerial-perspective LUT
-    public TextureIndex aerial_rgb;     // its rgb transmittance; NONE for its luminance
-    public float ap_range;              // m, the LUT's far end
-    public TextureIndex arrival;        // `FroxelRoot.arrival`; NONE for none
-    public uint shadowed;               // the shadowed lights it holds slices of
-    public uint _pad0;
+    SceneRoot* scene;
+    ViewConstants* view;
+    LightSetGpu* set;
+    WorldCacheGpu* cache;
+    FroxelLights* lights;        // the froxels' shadowed directional lights
+    EyeColumn* eye;              // per froxel column; null without froxels
+    LayerGuide* layers;          // the view's layer memory, null for none
+    uint64_t* overlay_front;     // per pixel of the view, its front layer; null for none
+    TextureIndex incident;       // froxel_incident; NONE without froxels
+    TextureIndex visibility;     // the shadowed lights past the first
+    TextureIndex integrated;     // froxel_integrated
+    TextureIndex integrated_rgb; // rgb transmittance; NONE for its luminance
+    SamplerIndex sampler;        // linear, clamped
+    uint columns;
+    uint rows;
+    uint slices;
+    uint frame;
+    uint seed;
+    TextureIndex aerial;         // the aerial-perspective LUT
+    TextureIndex aerial_rgb;     // its rgb transmittance; NONE for its luminance
+    float ap_range;              // m, the LUT's far end
+    TextureIndex arrival;        // `FroxelRoot.arrival`; NONE for none
+    uint shadowed;               // the shadowed lights it holds slices of
+    uint _pad0;
 }
 
 // The light at render-space `x` that does not depend on a direction, as mean radiance over the

@@ -19,23 +19,23 @@ import orr_scene.producer_blocks;
 public interface IClusterLists
 {
     // Entry `p`'s CDF, and in `count` the positions it holds; 0 for none.
-    public uint* list(uint p, out uint count);
+    uint* list(uint p, out uint count);
     // The weight of position `c` of entry `p`'s list.
-    public float weight(uint p, uint c);
+    float weight(uint p, uint c);
 }
 
 // What one block of a list adds up to, and where it lies among the list's blocks.
 public struct ListBlock
 {
-    public float sum;            // its weights' sum
-    public uint top;             // the largest of its positions' sums that have weight, as bits
-    public uint end;             // one past its last position with weight; 0 for none
-    public uint _pad0;
-    public float offset;         // the sum of the blocks before it in its list
-    public float carry;          // the largest position sum of the blocks before it
+    float sum;            // its weights' sum
+    uint top;             // the largest of its positions' sums that have weight, as bits
+    uint end;             // one past its last position with weight; 0 for none
+    uint _pad0;
+    float offset;         // the sum of the blocks before it in its list
+    float carry;          // the largest position sum of the blocks before it
     // On a list's first block only: the list's sum and one past its last position with weight.
-    public float total;
-    public uint list_end;
+    float total;
+    uint list_end;
 }
 
 // Marks a position of no weight while the CDF holds sums within blocks; the bits are a NaN,

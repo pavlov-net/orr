@@ -79,27 +79,27 @@ public static const uint GROUP_QUANTIZED_PAGE = 1;
 // One copy of a model in an instance slot. A slot whose flags are 0 is empty.
 public struct InstanceGpu
 {
-    public uint group;         // transform group; 0 is the null group
-    public uint group_index;   // the copy's transform in its group
-    public uint model;
-    public uint material_base; // in the scene's material sets, with PAGE_MATERIAL_SET its page's, or NO_MATERIAL_SET
-    public uint pose_group;    // 0: no animated parts
-    public uint pose_index;
-    public uint first_part;    // the copy's part run, or NO_PART_RUN
-    public uint16_t rt_range;  // f16 bits, m from the nearest focus (`instance_rt_range`)
-    public uint16_t animation_range; // f16 bits, m (`instance_animation_range`)
-    public uint8_t flags;      // INSTANCE_*
-    public uint8_t _pad;
-    public uint16_t pose_variants;
-    public uint16_t pose_stride;
-    public uint16_t debug_lod; // 0 none; DEBUG_LOD_LEVEL | level; else the f16 bits of an error threshold scale
-    public uint user_tag;      // never read by orr
-    public uint variant;       // pose u8, material set u8, section mask u16 (bit set = hidden)
-    public uint first_emissive; // in SceneRoot.emissive, or NO_EMISSIVE
+    uint group;         // transform group; 0 is the null group
+    uint group_index;   // the copy's transform in its group
+    uint model;
+    uint material_base; // in the scene's material sets, with PAGE_MATERIAL_SET its page's, or NO_MATERIAL_SET
+    uint pose_group;    // 0: no animated parts
+    uint pose_index;
+    uint first_part;    // the copy's part run, or NO_PART_RUN
+    uint16_t rt_range;  // f16 bits, m from the nearest focus (`instance_rt_range`)
+    uint16_t animation_range; // f16 bits, m (`instance_animation_range`)
+    uint8_t flags;      // INSTANCE_*
+    uint8_t _pad;
+    uint16_t pose_variants;
+    uint16_t pose_stride;
+    uint16_t debug_lod; // 0 none; DEBUG_LOD_LEVEL | level; else the f16 bits of an error threshold scale
+    uint user_tag;      // never read by orr
+    uint variant;       // pose u8, material set u8, section mask u16 (bit set = hidden)
+    uint first_emissive; // in SceneRoot.emissive, or NO_EMISSIVE
     // Entries from it: one per emissive section rank of its model, then one per caster rank.
-    public uint emissive_count;
-    public uint run;           // with a material set, the first run of the row its set shows (`orr_scene.runs`)
-    public uint _pad1;
+    uint emissive_count;
+    uint run;           // with a material set, the first run of the row its set shows (`orr_scene.runs`)
+    uint _pad1;
 }
 
 public float instance_rt_range(InstanceGpu inst)
@@ -150,46 +150,46 @@ public static const uint COPY_FAR = 0x80000000;
 // fields describe what the slot's PTLAS instance holds.
 public struct SlotStateGpu
 {
-    public uint8_t rt_lod;          // the mesh cut it was written or updated with, RT_CUT_BUILT for a BLAS built that frame
-    public uint8_t stable_frames;   // frames since its transform last moved, saturating
-    public uint8_t chain_step;      // CHAIN_*
-    public uint8_t fade;            // frames into a chain fade, 1 to CHAIN_FADE_FRAMES - 1; 0: none
-    public uint last_visible_frame; // the last frame a view drew one of its clusters
-    public uint64_t rt_blas;        // 0 while null-written
-    public uint rt_partition;       // cell partition, or the partition count for the global one
-    public uint rt_flags;           // RT_*
-    public uint2 rt_key;            // hash of the transform, model and shown sections it was written with
-    public uint rt_age;             // frames its pending PTLAS work has waited
-    public uint rt_model;           // the model it holds while RT_WRITTEN
-    public uint rt_run;             // the first run of the hit records it was written with (`copy_run`)
-    public uint part_run;           // first part instance of the run it holds
-    public uint part_count;         // part instances in the run; 0: none
-    public uint far_part;           // 1 + the part instance tracing its far chain step; 0: none
-    public uint far_model;          // the model that part instance holds
-    public uint far_run;            // the first run of the hit records that part instance was written with
+    uint8_t rt_lod;          // the mesh cut it was written or updated with, RT_CUT_BUILT for a BLAS built that frame
+    uint8_t stable_frames;   // frames since its transform last moved, saturating
+    uint8_t chain_step;      // CHAIN_*
+    uint8_t fade;            // frames into a chain fade, 1 to CHAIN_FADE_FRAMES - 1; 0: none
+    uint last_visible_frame; // the last frame a view drew one of its clusters
+    uint64_t rt_blas;        // 0 while null-written
+    uint rt_partition;       // cell partition, or the partition count for the global one
+    uint rt_flags;           // RT_*
+    uint2 rt_key;            // hash of the transform, model and shown sections it was written with
+    uint rt_age;             // frames its pending PTLAS work has waited
+    uint rt_model;           // the model it holds while RT_WRITTEN
+    uint rt_run;             // the first run of the hit records it was written with (`copy_run`)
+    uint part_run;           // first part instance of the run it holds
+    uint part_count;         // part instances in the run; 0: none
+    uint far_part;           // 1 + the part instance tracing its far chain step; 0: none
+    uint far_model;          // the model that part instance holds
+    uint far_run;            // the first run of the hit records that part instance was written with
 }
 
 // A transform group: `count` transforms relative to the group's anchor. A null `current`
 // or an all-zero transform hides the instances that use it.
 public struct GroupGpu
 {
-    public uint8_t* current;
-    public uint8_t* previous;  // last frame's transforms; equals `current` when unchanged,
+    uint8_t* current;
+    uint8_t* previous;  // last frame's transforms; equals `current` when unchanged,
                                // though `frame` can still move them
-    public uint count;
-    public uint format;        // GROUP_*
-    public int3 anchor_cell;
-    public float3 anchor_offset;
-    public float3 origin;      // GROUP_QUANTIZED_PAGE: cell-relative position grid
-    public float3 step;
-    public float log2_scale_min;
-    public float log2_scale_step;
+    uint count;
+    uint format;        // GROUP_*
+    int3 anchor_cell;
+    float3 anchor_offset;
+    float3 origin;      // GROUP_QUANTIZED_PAGE: cell-relative position grid
+    float3 step;
+    float log2_scale_min;
+    float log2_scale_step;
     // A group hung from a joint: the palette group holding the joint, as the bytes from this
     // record to that group's in the group table, and its entry there, which takes every entry
     // from its bind space to its pose. 0 for none. A record is read where the table holds it.
-    public int64_t frame;
-    public uint frame_index;
-    public float3 frame_origin;    // the group's anchor in the palette's space
+    int64_t frame;
+    uint frame_index;
+    float3 frame_origin;    // the group's anchor in the palette's space
 }
 
 bool palette_unset(float3x4 m)
@@ -231,19 +231,19 @@ public float3x4 palette_blend(GroupGpu* palette, uint first, uint count, uint4 j
 // A discrete level of a mesh: its error and its range of mesh cluster indices.
 public struct MeshLevel
 {
-    public float error;            // m, mesh space
-    public uint first;
-    public uint count;
+    float error;            // m, mesh space
+    uint first;
+    uint count;
 }
 
 // A resident cluster, named by its cluster id: the id its CLAS carries, its page's base in
 // `SceneRoot.mesh_page_bases` plus its index in the page.
 public struct ClusterRef
 {
-    public uint8_t* page;
-    public uint local;             // index in the page
-    public uint mesh_cluster;      // mesh cluster index
-    public uint64_t clas;          // 0 where the device builds none
+    uint8_t* page;
+    uint local;             // index in the page
+    uint mesh_cluster;      // mesh cluster index
+    uint64_t clas;          // 0 where the device builds none
 }
 
 // One cut of a mesh that ray tracing can use: the cluster BLAS over its clusters, the
@@ -251,55 +251,55 @@ public struct ClusterRef
 // (the clusters without CLUSTER_ANIMATED_PART) and of each animated part.
 public struct RtCutGpu
 {
-    public uint64_t blas;          // every cluster at rest pose
-    public float error;            // m, mesh space
-    public uint clusters;
-    public uint64_t body;          // `blas` when the cut has no animated part clusters; 0 when its body is empty
-    public uint64_t* parts;        // per animated part, 0 where it has no clusters; null without animated part clusters
-    public uint2 hash;             // cut_hash over its clusters
-    public uint row;               // its row of the mesh's cooked sets
-    public uint _pad;
+    uint64_t blas;          // every cluster at rest pose
+    float error;            // m, mesh space
+    uint clusters;
+    uint64_t body;          // `blas` when the cut has no animated part clusters; 0 when its body is empty
+    uint64_t* parts;        // per animated part, 0 where it has no clusters; null without animated part clusters
+    uint2 hash;             // cut_hash over its clusters
+    uint row;               // its row of the mesh's cooked sets
+    uint _pad;
 }
 
 // An animated part: its rest bounds in mesh space and the sections its clusters use.
 public struct PartGpu
 {
-    public float3 bounds_min;
-    public uint sections;          // bit per section a mask can hide, below 16; bit 16 for those it can't
-    public float3 bounds_max;
-    public uint _pad;
+    float3 bounds_min;
+    uint sections;          // bit per section a mask can hide, below 16; bit 16 for those it can't
+    float3 bounds_max;
+    uint _pad;
 }
 
 // The BLAS of a mesh with some sections hidden: `blas[cut]` over every remaining cluster,
 // `blas[rt_cut_count + cut]` over the remaining body clusters; 0 where none remain.
 public struct MaskGpu
 {
-    public uint mask;              // section bits, below the mesh's section count and 16
-    public uint _pad;
-    public uint64_t* blas;
+    uint mask;              // section bits, below the mesh's section count and 16
+    uint _pad;
+    uint64_t* blas;
 }
 
 // A DAG group an edit holds at level 0, for the consumer kernel that writes it: clusters
 // `first_cluster..first_cluster + cluster_count` of mesh page `page`.
 public struct EditGroupGpu
 {
-    public uint page;
-    public uint first_cluster;
-    public uint cluster_count;
-    public uint _pad;
+    uint page;
+    uint first_cluster;
+    uint cluster_count;
+    uint _pad;
 }
 
 // What an edit's mesh pins to level 0: the whole mesh, or what meets its spheres (mesh space).
 public struct EditGpu
 {
-    public float4* spheres;
-    public EditGroupGpu* groups;   // the groups held at level 0
-    public uint8_t* pages;         // the pages it holds a copy of, in one block
-    public uint64_t pages_bytes;   // their copy of last frame's state follows them at this offset
-    public uint sphere_count;
-    public uint group_count;
-    public uint whole;             // not 0: every cluster
-    public uint _pad;
+    float4* spheres;
+    EditGroupGpu* groups;   // the groups held at level 0
+    uint8_t* pages;         // the pages it holds a copy of, in one block
+    uint64_t pages_bytes;   // their copy of last frame's state follows them at this offset
+    uint sphere_count;
+    uint group_count;
+    uint whole;             // not 0: every cluster
+    uint _pad;
 }
 
 // Whether `page` is one of the copies an edit of `mesh` holds.
@@ -319,58 +319,58 @@ public uint8_t* previous_page(MeshGpu* mesh, uint8_t* page)
 // The cooked sets of one purpose, in blob 0 (orr_pack::mesh::ClusterSets).
 public struct SetTablesGpu
 {
-    public uint8_t* sets;          // ClusterSet per row * count + rank
-    public uint* ranks;            // per section: its rank, or NO_RANK
-    public uint* clusters;         // mesh clusters in tree leaf order
-    public uint* cdf;              // inclusive fixed point, the last of a set 0xffffffff
-    public uint2* index;           // (mesh cluster, position in the set), ascending by cluster
-    public uint8_t* nodes;         // SetNode table
-    public uint count;             // ranks
+    uint8_t* sets;          // ClusterSet per row * count + rank
+    uint* ranks;            // per section: its rank, or NO_RANK
+    uint* clusters;         // mesh clusters in tree leaf order
+    uint* cdf;              // inclusive fixed point, the last of a set 0xffffffff
+    uint2* index;           // (mesh cluster, position in the set), ascending by cluster
+    uint8_t* nodes;         // SetNode table
+    uint count;             // ranks
     // 1 when copies of the mesh trace cached cuts only: a cut can hold more clusters of one
     // section than a gathered list keeps.
-    public uint cached;
+    uint cached;
 }
 
 // A mesh made resident from a mounted pack, or an edit of one.
 public struct MeshGpu
 {
-    public uint* page_clusters;    // first mesh cluster index per page, then the cluster count
-    public MeshLevel* levels;      // finest first; none in DAG mode
-    public uint page_count;
-    public uint node_page_count;
-    public uint cluster_count;
-    public uint level_count;       // 0: DAG mode
-    public float position_step;    // m: the position grid step
-    public uint attributes;        // orr_pack.mesh MESH_*
-    public float merge_error;      // DAG mode: the error from which the merged stage serves; infinity without one
-    public uint _pad;
-    public uint rt_cut_count;      // 0: not traced
-    public uint part_count;        // transforms per pose block: the mesh's parts, at least 1
-    public RtCutGpu* rt_cuts;      // finest first
-    public PartGpu* parts;         // per animated part
-    public MaskGpu* masks;         // section-mask BLAS, `mask_count` entries
-    public uint first_animated;    // the first animated part; animated parts follow it
-    public uint animated_parts;    // 0: no part is animated
-    public uint mask_count;
-    public uint animated_sections; // the sections of every animated part, as `PartGpu.sections`
-    public uint8_t* nodes;         // DAG mode: the Node table of a resident hierarchy, else null
-    public uint8_t* node_table;    // DAG mode: the NodePage table of a paged hierarchy, else null
-    public uint8_t* groups;        // DAG mode: the Group table
-    public uint* roots;            // DAG mode: MeshHeader.roots
-    public uint root_count;
-    public uint pinned_pages;      // pages resident from mount, all of them unless pages stream
-    public SkinMeshGpu* skin;      // MESH_SKIN meshes: what skinned copies build from, else null
-    public EditGpu* edit;          // an edit's mesh: what stays at level 0; its copies always gather their cut
-    public uint pages;             // its first entry of SceneRoot.mesh_pages, one per MeshHeader page; an edit's own, of its copies and its source's other pages
-    public uint node_pages;        // its first entry per MeshHeader node page, an entry per finer cut following them
-    public uint fine_cuts;         // the first `fine_cuts` cached cuts need streamed pages: built once wanted, BLAS 0 until then
-    public uint section_count;     // sections of the mesh, which a model's cage sections follow
-    public uint opaque_sections;   // the sections of opaque class, as `PartGpu.sections`
-    public uint layer_sections;    // the sections of dielectric or presence class, likewise
-    public uint dielectric_sections; // the sections of dielectric class, likewise
-    public uint _pad1;
-    public SetTablesGpu emissive;  // the sections that emit
-    public SetTablesGpu casters;   // the sections light leaves as a caustic
+    uint* page_clusters;    // first mesh cluster index per page, then the cluster count
+    MeshLevel* levels;      // finest first; none in DAG mode
+    uint page_count;
+    uint node_page_count;
+    uint cluster_count;
+    uint level_count;       // 0: DAG mode
+    float position_step;    // m: the position grid step
+    uint attributes;        // orr_pack.mesh MESH_*
+    float merge_error;      // DAG mode: the error from which the merged stage serves; infinity without one
+    uint _pad;
+    uint rt_cut_count;      // 0: not traced
+    uint part_count;        // transforms per pose block: the mesh's parts, at least 1
+    RtCutGpu* rt_cuts;      // finest first
+    PartGpu* parts;         // per animated part
+    MaskGpu* masks;         // section-mask BLAS, `mask_count` entries
+    uint first_animated;    // the first animated part; animated parts follow it
+    uint animated_parts;    // 0: no part is animated
+    uint mask_count;
+    uint animated_sections; // the sections of every animated part, as `PartGpu.sections`
+    uint8_t* nodes;         // DAG mode: the Node table of a resident hierarchy, else null
+    uint8_t* node_table;    // DAG mode: the NodePage table of a paged hierarchy, else null
+    uint8_t* groups;        // DAG mode: the Group table
+    uint* roots;            // DAG mode: MeshHeader.roots
+    uint root_count;
+    uint pinned_pages;      // pages resident from mount, all of them unless pages stream
+    SkinMeshGpu* skin;      // MESH_SKIN meshes: what skinned copies build from, else null
+    EditGpu* edit;          // an edit's mesh: what stays at level 0; its copies always gather their cut
+    uint pages;             // its first entry of SceneRoot.mesh_pages, one per MeshHeader page; an edit's own, of its copies and its source's other pages
+    uint node_pages;        // its first entry per MeshHeader node page, an entry per finer cut following them
+    uint fine_cuts;         // the first `fine_cuts` cached cuts need streamed pages: built once wanted, BLAS 0 until then
+    uint section_count;     // sections of the mesh, which a model's cage sections follow
+    uint opaque_sections;   // the sections of opaque class, as `PartGpu.sections`
+    uint layer_sections;    // the sections of dielectric or presence class, likewise
+    uint dielectric_sections; // the sections of dielectric class, likewise
+    uint _pad1;
+    SetTablesGpu emissive;  // the sections that emit
+    SetTablesGpu casters;   // the sections light leaves as a caustic
 }
 
 public bool mesh_has_layers(MeshGpu* mesh)
@@ -387,29 +387,29 @@ public bool mesh_has_opaque(MeshGpu* mesh)
 // arrays, its cluster template, and the cuts a copy takes, finest first.
 public struct SkinMeshGpu
 {
-    public uint* vertex_first;     // per mesh cluster: its first vertex in a copy's arrays, then the total
-    public uint64_t* templates;    // per mesh cluster: its cluster template; 0 without cluster AS
-    public uint* cut_clusters;     // the mesh clusters of each cut, ascending, cut after cut
-    public uint* cut_first;        // per cut: its first entry in `cut_clusters`, then the total
-    public float* cut_error;       // per cut: the largest error of its clusters, m, mesh space
-    public uint* cut_row;          // per cut: its row of the mesh's cooked sets
-    public uint cut_count;
-    public float bound;            // the largest deformation bound of its clusters, m; 0: unbounded
+    uint* vertex_first;     // per mesh cluster: its first vertex in a copy's arrays, then the total
+    uint64_t* templates;    // per mesh cluster: its cluster template; 0 without cluster AS
+    uint* cut_clusters;     // the mesh clusters of each cut, ascending, cut after cut
+    uint* cut_first;        // per cut: its first entry in `cut_clusters`, then the total
+    float* cut_error;       // per cut: the largest error of its clusters, m, mesh space
+    uint* cut_row;          // per cut: its row of the mesh's cooked sets
+    uint cut_count;
+    float bound;            // the largest deformation bound of its clusters, m; 0: unbounded
 }
 
 // A skinned copy (`add_skinned`): its vertex arrays, rewritten every frame its scene is
 // updated, and where its joint palette lives. An unused entry is all zero.
 public struct SkinnedGpu
 {
-    public float3* positions;      // per vertex: skinned by this frame's palette, mesh space
-    public float3* previous;       // per vertex: skinned by last frame's palette
-    public uint* normals;          // per vertex: unit normal, oct_encode_snorm16
-    public uint* tangents;         // per vertex: unit tangent and bitangent sign, oct_encode_tangent
-    public float* boxes;           // per mesh cluster: min xyz, max xyz of its skinned vertices
-    public uint slot;
-    public uint palette_group;
-    public uint palette_first;     // the palette entry of joint 0
-    public uint joint_count;
+    float3* positions;      // per vertex: skinned by this frame's palette, mesh space
+    float3* previous;       // per vertex: skinned by last frame's palette
+    uint* normals;          // per vertex: unit normal, oct_encode_snorm16
+    uint* tangents;         // per vertex: unit tangent and bitangent sign, oct_encode_tangent
+    float* boxes;           // per mesh cluster: min xyz, max xyz of its skinned vertices
+    uint slot;
+    uint palette_group;
+    uint palette_first;     // the palette entry of joint 0
+    uint joint_count;
 }
 
 // `SkinStateGpu.cut` before a copy has taken one.
@@ -418,33 +418,33 @@ public static const uint SKIN_NO_CUT = 0xffffffff;
 // What the frame's skinning made of a skinned copy, written by the GPU.
 public struct SkinStateGpu
 {
-    public uint3 lo;               // bounds of its skinned clusters, mesh space, as `ordered` floats
-    public uint cut;               // the cut it takes, or SKIN_NO_CUT
-    public uint3 hi;
-    public uint clusters;          // clusters skinned this frame; 0: neither drawn nor traced
-    public uint64_t blas;          // its cluster BLAS this frame; 0: not traced
-    public uint first;             // its first skinning work item
-    public uint job;               // its BLAS build record
-    public uint previous;          // 1: last frame's palette is written, which its motion takes
-    public uint bucket;            // the distance bucket its skinning was admitted by (`skin.slang`)
+    uint3 lo;               // bounds of its skinned clusters, mesh space, as `ordered` floats
+    uint cut;               // the cut it takes, or SKIN_NO_CUT
+    uint3 hi;
+    uint clusters;          // clusters skinned this frame; 0: neither drawn nor traced
+    uint64_t blas;          // its cluster BLAS this frame; 0: not traced
+    uint first;             // its first skinning work item
+    uint job;               // its BLAS build record
+    uint previous;          // 1: last frame's palette is written, which its motion takes
+    uint bucket;            // the distance bucket its skinning was admitted by (`skin.slang`)
 }
 
 // A model made resident from a mounted pack: its mesh, the material of each section and its
 // representation chain.
 public struct ModelGpu
 {
-    public uint mesh;            // in SceneRoot.meshes
-    public uint section_count;
-    public uint materials;       // first of its MaterialId per mesh section in SceneRoot.model_materials
-    public uint _pad0;
-    public float3 bounds_min;
-    public float3 bounds_max;
-    public uint chain_count;     // farther models, below CHAIN_STEPS
-    public uint chain[3];        // ModelId of steps 1 to chain_count
-    public float chain_distance[3]; // m from the nearest focus where each of those steps starts, ascending
+    uint mesh;            // in SceneRoot.meshes
+    uint section_count;
+    uint materials;       // first of its MaterialId per mesh section in SceneRoot.model_materials
+    uint _pad0;
+    float3 bounds_min;
+    float3 bounds_max;
+    uint chain_count;     // farther models, below CHAIN_STEPS
+    uint chain[3];        // ModelId of steps 1 to chain_count
+    float chain_distance[3]; // m from the nearest focus where each of those steps starts, ascending
     // The step rays trace of a copy that draws each step: 2 bits per drawn step, the traced step
     // exclusive-or the drawn one, so 0 traces every step as drawn (`traced_step`).
-    public uint chain_traced;
+    uint chain_traced;
 }
 
 // A dome of the scene (`SceneWriter::add_dome`): light from a distant environment, `map` looked
@@ -452,86 +452,86 @@ public struct ModelGpu
 // boundaries, as Metal lays them out.
 public struct DomeGpu
 {
-    public TextureIndex map;       // a cooked equal-area octahedral map; IMAGE_NONE for `color` from every direction
-    public SamplerIndex sampler;
+    TextureIndex map;       // a cooked equal-area octahedral map; IMAGE_NONE for `color` from every direction
+    SamplerIndex sampler;
     uint2 _pad;
-    public float3x4 from_world;    // rotates world directions into map space, rows [R | 0]
-    public float3 color;           // multiplies the map's texels into nits, linear Rec.2020
-    public uint primaries;         // the map's TextureHeader primaries; texels convert to Rec.2020 at sampling
+    float3x4 from_world;    // rotates world directions into map space, rows [R | 0]
+    float3 color;           // multiplies the map's texels into nits, linear Rec.2020
+    uint primaries;         // the map's TextureHeader primaries; texels convert to Rec.2020 at sampling
 }
 
 // One run of `SceneRoot.runs` (`orr_scene.runs`' ROW_*).
 public struct RunGpu
 {
-    public uint source;            // by ROW_*: an entry of the table that holds its material, or a producer entry
-    public uint word;              // ROW_*, and a copy's cooked class or a producer's material slot
+    uint source;            // by ROW_*: an entry of the table that holds its material, or a producer entry
+    uint word;              // ROW_*, and a copy's cooked class or a producer's material slot
 }
 
 public struct SceneRoot
 {
-    public InstanceGpu* instances;
-    public SlotStateGpu* slot_state;
-    public GroupGpu* groups;
-    public ModelGpu* models;         // global, by ModelId
-    public MeshGpu* meshes;          // global
-    public MaterialGpu* materials;   // global
-    public ClusterRef* clusters;     // global, by cluster id
-    public uint64_t* mesh_pages;     // global, each mesh's entries from MeshGpu.pages and node_pages: where the page or node page is resident, or 0
-    public uint* mesh_page_bases;    // global, beside `mesh_pages`: per resident mesh page, the cluster id of its first cluster
-    public uint* model_materials;    // global, each model's section materials from ModelGpu.materials
-    public uint* material_sets;      // the consumer's: MaterialId per model section per set
-    public uint* page_material_sets; // the placed pages': MaterialId per model section
-    public LightGpu* lights;
-    public EmissiveGpu* emissive;    // `emissive_capacity` entries
-    public ProducerGpu* producers;   // `producer_capacity` entries
-    public ProducerBatch* batches;   // by producer entry: what is drawn and traced; a tessellated entry's generated clusters
-    public ProducerBatch* patches;   // by producer entry: the patches a tessellated entry's kernel emits; zero for others
-    public ProducerStateGpu* producer_state; // by producer entry, written by the GPU
-    public TessStateGpu* tess_state; // by producer entry, written by the GPU
-    public SkyStats* sky_stats;
-    public uint64_t environment;     // consumer data for the linked environment
-    public uint64_t medium;          // consumer data for the linked medium
-    public uint64_t surface_data;    // consumer data for linked surfaces whose material has none
-    public Tlas tlas;                // the scene's PTLAS, or the device's empty TLAS
+    InstanceGpu* instances;
+    SlotStateGpu* slot_state;
+    GroupGpu* groups;
+    ModelGpu* models;         // global, by ModelId
+    MeshGpu* meshes;          // global
+    MaterialGpu* materials;   // global
+    ClusterRef* clusters;     // global, by cluster id
+    uint64_t* mesh_pages;     // global, each mesh's entries from MeshGpu.pages and node_pages: where the page or node page is resident, or 0
+    uint* mesh_page_bases;    // global, beside `mesh_pages`: per resident mesh page, the cluster id of its first cluster
+    uint* model_materials;    // global, each model's section materials from ModelGpu.materials
+    uint* material_sets;      // the consumer's: MaterialId per model section per set
+    uint* page_material_sets; // the placed pages': MaterialId per model section
+    LightGpu* lights;
+    EmissiveGpu* emissive;    // `emissive_capacity` entries
+    ProducerGpu* producers;   // `producer_capacity` entries
+    ProducerBatch* batches;   // by producer entry: what is drawn and traced; a tessellated entry's generated clusters
+    ProducerBatch* patches;   // by producer entry: the patches a tessellated entry's kernel emits; zero for others
+    ProducerStateGpu* producer_state; // by producer entry, written by the GPU
+    TessStateGpu* tess_state; // by producer entry, written by the GPU
+    SkyStats* sky_stats;
+    uint64_t environment;     // consumer data for the linked environment
+    uint64_t medium;          // consumer data for the linked medium
+    uint64_t surface_data;    // consumer data for linked surfaces whose material has none
+    Tlas tlas;                // the scene's PTLAS, or the device's empty TLAS
     // The render-space box of every instance the PTLAS holds that may show dielectric-class
     // geometry (MASK_INTERIOR), its low corner's coordinates in the first three lanes of two
     // uint4s and its high one's in the second's, as `ordered` floats, which the PTLAS kernels
     // rebuild every frame they run.
-    public uint* interior;
-    public uint* part_slots;         // per part instance: the slot of the copy holding it
-    public int4 origin_cell;         // render origin cell, w = cell_log2
-    public float delta_time;
-    public uint frame_index;
-    public uint skinned_capacity;
-    public uint light_capacity;
-    public uint producer_capacity;   // entries of `producers`
-    public uint emissive_capacity;   // entries of `emissive`
-    public float near_range;         // m
-    public uint part_base;           // PTLAS index of part instance 0; the instance slots come first, so also their count
-    public uint part_capacity;
-    public uint producer_base;       // PTLAS index of producer entry 0, the entries the PTLAS holds ending at `proxy_base`; also how `SurfaceInput`, `GSurface` and `VisibleCluster` name producer entries
-    public CutGpu* cut;              // the frame's cuts
-    public SkinnedGpu* skinned;      // skinned copies, `skinned_capacity` entries
-    public SkinStateGpu* skin_state; // per skinned copy, written by the GPU
-    public uint2* skin_work;         // this frame's skinning work items: skinned copy, mesh cluster
-    public DecalGpu* decals;         // by DecalId
-    public DecalBinGpu* decal_bins;  // `decal_bin_slots` entries
-    public uint* decal_refs;         // the global decals' (rank, id) pairs, then each bin's run
-    public uint decal_globals;       // decals too large for bins, listed first in `decal_refs`
-    public uint decal_bin_slots;     // a power of two; 0 without binned decals
-    public uint decal_bin_log2;      // bins are 2^decal_bin_log2 m cubes on the world cell grid
-    public uint proxy_base;          // PTLAS index of medium proxy 0
-    public MediumProxyGpu* proxies;  // by MediumProxyId
-    public uint proxy_capacity;
-    public uint light_base;          // PTLAS index of the proxy of LightId 0
-    public uint* emissive_lists;     // per entry of `emissive`: an instance entry's gathered list (`gathered_list`)
-    public RunGpu* runs;             // the runs of the scene's hit tables (orr_scene.runs)
-    public uint* model_runs;         // by ModelId: the first run of the model's own row in this scene
-    public DomeGpu* domes;           // `dome_count` entries, whose light adds to the linked environment's
-    public uint dome_count;
-    public uint focus_count;         // entries of `foci`; 0 before the scene's first focus
-    public FocusGpu* foci;           // the focus set this frame's geometry is chosen for, the render origin's anchor first
-    public float focus_pixels;       // the largest pixels per radian of `foci`
+    uint* interior;
+    uint* part_slots;         // per part instance: the slot of the copy holding it
+    int4 origin_cell;         // render origin cell, w = cell_log2
+    float delta_time;
+    uint frame_index;
+    uint skinned_capacity;
+    uint light_capacity;
+    uint producer_capacity;   // entries of `producers`
+    uint emissive_capacity;   // entries of `emissive`
+    float near_range;         // m
+    uint part_base;           // PTLAS index of part instance 0; the instance slots come first, so also their count
+    uint part_capacity;
+    uint producer_base;       // PTLAS index of producer entry 0, the entries the PTLAS holds ending at `proxy_base`; also how `SurfaceInput`, `GSurface` and `VisibleCluster` name producer entries
+    CutGpu* cut;              // the frame's cuts
+    SkinnedGpu* skinned;      // skinned copies, `skinned_capacity` entries
+    SkinStateGpu* skin_state; // per skinned copy, written by the GPU
+    uint2* skin_work;         // this frame's skinning work items: skinned copy, mesh cluster
+    DecalGpu* decals;         // by DecalId
+    DecalBinGpu* decal_bins;  // `decal_bin_slots` entries
+    uint* decal_refs;         // the global decals' (rank, id) pairs, then each bin's run
+    uint decal_globals;       // decals too large for bins, listed first in `decal_refs`
+    uint decal_bin_slots;     // a power of two; 0 without binned decals
+    uint decal_bin_log2;      // bins are 2^decal_bin_log2 m cubes on the world cell grid
+    uint proxy_base;          // PTLAS index of medium proxy 0
+    MediumProxyGpu* proxies;  // by MediumProxyId
+    uint proxy_capacity;
+    uint light_base;          // PTLAS index of the proxy of LightId 0
+    uint* emissive_lists;     // per entry of `emissive`: an instance entry's gathered list (`gathered_list`)
+    RunGpu* runs;             // the runs of the scene's hit tables (orr_scene.runs)
+    uint* model_runs;         // by ModelId: the first run of the model's own row in this scene
+    DomeGpu* domes;           // `dome_count` entries, whose light adds to the linked environment's
+    uint dome_count;
+    uint focus_count;         // entries of `foci`; 0 before the scene's first focus
+    FocusGpu* foci;           // the focus set this frame's geometry is chosen for, the render origin's anchor first
+    float focus_pixels;       // the largest pixels per radian of `foci`
     uint _pad;
 }
 
@@ -539,9 +539,9 @@ public struct SceneRoot
 // view there. Every choice takes the finest result over the set.
 public struct FocusGpu
 {
-    public int4 cell;                // world cell; w: 0
-    public float4 offset;            // xyz: m in the cell; w: pixels per radian
-    public float4 render;            // xyz: render-space position; w: `SceneRoot.focus_pixels` over this focus's pixels per radian
+    int4 cell;                // world cell; w: 0
+    float4 offset;            // xyz: m in the cell; w: pixels per radian
+    float4 render;            // xyz: render-space position; w: `SceneRoot.focus_pixels` over this focus's pixels per radian
 }
 
 // Focus `k` of the scene's set, or with none the origin of world cell 0.
