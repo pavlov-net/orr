@@ -9,10 +9,10 @@ import orr_color.primaries;
 import orr_output.display;
 
 // Nits of frame-buffer value 1.0.
-public static const float GT7_REFERENCE_NITS = 100.0;
+static const float GT7_REFERENCE_NITS = 100.0;
 // SDR paper white and peak, and the lowest HDR peak: GT7's curve parameters assume a
 // 250-nit SDR white.
-public static const float GT7_SDR_NITS = 250.0;
+static const float GT7_SDR_NITS = 250.0;
 
 // Gt7Params with the curve's constants for one display peak, built on the CPU
 // (orr_output::Gt7Curve).
@@ -42,7 +42,7 @@ float smooth_step(float x, float edge0, float edge1)
     return t * t * (3.0 - 2.0 * t);
 }
 
-public float gt7_curve(float x, Gt7Curve c)
+float gt7_curve(float x, Gt7Curve c)
 {
     if (x < 0.0)
         return 0.0;

@@ -44,7 +44,7 @@ static const float STEP_DOWN = 0.85;
 static const float STEP_UP = 0.6;
 static const uint WELD_PROBES = 32;
 
-public struct TessRoot
+struct TessRoot
 {
     SceneRoot* scene;
     TessGpu* tess;

@@ -11,9 +11,9 @@ import orr_shaders.packing;
 public static const uint INDEXED = 1u << 30;
 public static const uint AXIS_ROTATIONS = 24;
 // The x scale is negated: the copy is mirrored.
-public static const uint MIRROR = 1u << 31;
+static const uint MIRROR = 1u << 31;
 // Bits of each axis of a grid position that a record's `fine` holds, below those of `pos`.
-public static const uint FINE_BITS = 5;
+static const uint FINE_BITS = 5;
 
 // Blob 0 header, 232 B. Spans are (byte offset in blob 0, count).
 public struct InstancePageHeader
@@ -92,7 +92,7 @@ public float3x4 decode_instance(InstancePageHeader h, ExactRow* table, InstanceR
 }
 
 // `orr_pack::instance::MOTION_FLAT`, 2^-60.
-public static const float MOTION_FLAT = 8.6736174e-19;
+static const float MOTION_FLAT = 8.6736174e-19;
 
 // `b` after `a`.
 float4 quat_mul(float4 b, float4 a)

@@ -22,8 +22,8 @@ import orr_lighting.media;
 public static const uint WALK_NONE = 0;     // nothing leaves
 public static const uint WALK_BOUNDARY = 1; // `hit` is where the walk reaches the surface
 public static const uint WALK_CAP = 2;      // the walk stopped at its step cap, `Walk` only
-public static const uint WALK_LEAVE = 3;    // the walk leaves along `dir` from `origin`, through a surface with outward `normal`
-public static const uint WALK_REFLECT = 4;  // the walk goes on along `dir` from `origin`, `WalkMeet` only
+static const uint WALK_LEAVE = 3;    // the walk leaves along `dir` from `origin`, through a surface with outward `normal`
+static const uint WALK_REFLECT = 4;  // the walk goes on along `dir` from `origin`, `WalkMeet` only
 public static const uint WALK_RUNNING = 5;  // steps remain, `Walk` only
 
 // Steps of a walk between two reorders.
@@ -270,7 +270,7 @@ public bool walk_met(inout Walk e, WalkDraw d, float t, WalkMeet met)
 
 // `walk_met` of a step that reached the surface with throughput `reached`, where `reaches` (as
 // `walk_reached` gives them).
-public bool walk_went(inout Walk e, WalkMeet met, float3 reached, bool reaches)
+bool walk_went(inout Walk e, WalkMeet met, float3 reached, bool reaches)
 {
     if (met.kind == WALK_NONE || !reaches)
     {
@@ -327,7 +327,7 @@ public bool walk_scattered(inout Walk e, WalkDraw d, bool share)
 
 // Stops running walk `e` if it has taken `max_steps` steps, keeping `table`'s share of its
 // throughput if `share`.
-public void walk_capped(inout Walk e, SubsurfaceTableGpu* table, uint max_steps, bool share)
+void walk_capped(inout Walk e, SubsurfaceTableGpu* table, uint max_steps, bool share)
 {
     if (e.step != max_steps)
         return;

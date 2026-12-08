@@ -14,42 +14,42 @@ import orr_scene.tables;
 import orr_scene.visibility;
 
 // `ProbeGpu.flags`.
-public static const uint PROBE_GEOMETRY = 1;   // the pixel shows geometry
-public static const uint PROBE_PRODUCER = 2;   // a producer entry's cluster
-public static const uint PROBE_FOCUS = 4;      // the scene has a focus
-public static const uint PROBE_PLACED = 8;     // the copy has a placement at the first focus
-public static const uint PROBE_EDIT = 16;      // the copy's mesh is an edit
-public static const uint PROBE_DAG = 32;       // the mesh is a cluster DAG, not discrete levels
-public static const uint PROBE_FROM_GROUP = 64; // the cluster was simplified from a group
-public static const uint PROBE_FADING = 128;   // the copy fades between chain steps
-public static const uint PROBE_MERGED_STAGE = 256;  // the mesh has a merged stage
-public static const uint PROBE_MERGED_RASTER = 512; // the raster cut takes it: `merged_cuts`
-public static const uint PROBE_RT_MERGED_STAGE = 1024; // the mesh of the slot's nearer step has a merged stage
-public static const uint PROBE_RT_LEVELS = 2048;  // the mesh of the slot's nearer step has discrete levels
+static const uint PROBE_GEOMETRY = 1;   // the pixel shows geometry
+static const uint PROBE_PRODUCER = 2;   // a producer entry's cluster
+static const uint PROBE_FOCUS = 4;      // the scene has a focus
+static const uint PROBE_PLACED = 8;     // the copy has a placement at the first focus
+static const uint PROBE_EDIT = 16;      // the copy's mesh is an edit
+static const uint PROBE_DAG = 32;       // the mesh is a cluster DAG, not discrete levels
+static const uint PROBE_FROM_GROUP = 64; // the cluster was simplified from a group
+static const uint PROBE_FADING = 128;   // the copy fades between chain steps
+static const uint PROBE_MERGED_STAGE = 256;  // the mesh has a merged stage
+static const uint PROBE_MERGED_RASTER = 512; // the raster cut takes it: `merged_cuts`
+static const uint PROBE_RT_MERGED_STAGE = 1024; // the mesh of the slot's nearer step has a merged stage
+static const uint PROBE_RT_LEVELS = 2048;  // the mesh of the slot's nearer step has discrete levels
 
 // `ProbeGpu.lists`: the raster lists holding the visible cluster, first pass in the low bits
 // and second pass shifted by PROBE_LIST_SECOND.
-public static const uint PROBE_LIST_OPAQUE = 1;
-public static const uint PROBE_LIST_ALPHA = 2;
-public static const uint PROBE_LIST_SOFTWARE = 4;
-public static const uint PROBE_LIST_SECOND = 8;
+static const uint PROBE_LIST_OPAQUE = 1;
+static const uint PROBE_LIST_ALPHA = 2;
+static const uint PROBE_LIST_SOFTWARE = 4;
+static const uint PROBE_LIST_SECOND = 8;
 
 // `ProbeGpu.page_bits` for the cluster's page (low nibble) and its from group's (shifted by 4):
 // the traversal read it, wanted it, and its request is among those the frame's feedback kept.
-public static const uint PROBE_PAGE_READ = 1;
-public static const uint PROBE_PAGE_WANTED = 2;
-public static const uint PROBE_PAGE_KEPT = 4;
-public static const uint PROBE_PAGE_STREAMS = 8;
+static const uint PROBE_PAGE_READ = 1;
+static const uint PROBE_PAGE_WANTED = 2;
+static const uint PROBE_PAGE_KEPT = 4;
+static const uint PROBE_PAGE_STREAMS = 8;
 
 // `ProbeTexture.flags`.
-public static const uint PROBE_TEXTURE_STREAMED = 1;  // it streams: `resident` and the cell hold
-public static const uint PROBE_TEXTURE_NEURAL = 2;    // a neural set stands in for it
-public static const uint PROBE_TEXTURE_OUTSIDE = 4;   // the slot reads no texture there
-public static const uint PROBE_TEXTURE_TILED = 8;     // the slot reads a tile of a tile set
-public static const uint PROBE_TEXTURE_RECORDED = 16; // the cell's raise this frame left a record
+static const uint PROBE_TEXTURE_STREAMED = 1;  // it streams: `resident` and the cell hold
+static const uint PROBE_TEXTURE_NEURAL = 2;    // a neural set stands in for it
+static const uint PROBE_TEXTURE_OUTSIDE = 4;   // the slot reads no texture there
+static const uint PROBE_TEXTURE_TILED = 8;     // the slot reads a tile of a tile set
+static const uint PROBE_TEXTURE_RECORDED = 16; // the cell's raise this frame left a record
 
 // One texture slot the pixel's material binds, as the resolve's tap of it saw it.
-public struct ProbeTexture
+struct ProbeTexture
 {
     uint slot;
     uint texture;        // heap index read; a tile set's tile
@@ -64,7 +64,7 @@ public struct ProbeTexture
     uint _pad;
 }
 
-public struct ProbeGpu
+struct ProbeGpu
 {
     uint flags;              // PROBE_*
     uint visible;            // the visible cluster index
@@ -170,7 +170,7 @@ public struct ProbeGpu
     uint _pad;
 }
 
-public struct ProbeRoot
+struct ProbeRoot
 {
     SceneRoot* scene;
     ViewConstants* view;

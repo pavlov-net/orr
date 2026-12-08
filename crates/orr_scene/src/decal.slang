@@ -43,7 +43,7 @@ public struct DecalBinGpu
 
 // The bin table's starting slot for `bin`; `slots` is a power of two and lookups probe
 // linearly from it.
-public uint decal_bin_hash(int3 bin, uint slots)
+uint decal_bin_hash(int3 bin, uint slots)
 {
     uint3 b = uint3(bin);
     return ((b.x * 0x8da6b343u) ^ (b.y * 0xd8163841u) ^ (b.z * 0xcb1ab31fu)) & (slots - 1);

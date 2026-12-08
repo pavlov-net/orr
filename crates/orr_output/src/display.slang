@@ -9,7 +9,7 @@ import orr_color.transfer;
 
 public static const uint ENCODING_SDR = 0;
 public static const uint ENCODING_PQ = 1;
-public static const uint ENCODING_SCRGB = 2;
+static const uint ENCODING_SCRGB = 2;
 
 // Linear Rec.2020 in the primaries of `encoding`'s display-linear color.
 public float3 display_from_rec2020(float3 rec2020, uint encoding)

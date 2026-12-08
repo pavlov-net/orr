@@ -18,42 +18,42 @@ import orr_scene.runs;
 import orr_scene.tables;
 
 // The groups the handle table holds one of, in its order (orr_scene::HitGroups).
-[Host] public static const uint KIND_MEDIUM_SHADOW = 0;
-[Host] public static const uint KIND_FRONT = 1;         // particles under path rays
-[Host] public static const uint KIND_LIGHT_FRONT = 2;   // light proxies under path rays
-[Host] public static const uint KIND_POINT_FRONT = 3;   // a point entry's points under path rays
-[Host] public static const uint KIND_POINT_SHADOW = 4;  // and under shadow rays
-[Host] public static const uint FIXED_KINDS = 5;
+[Host] static const uint KIND_MEDIUM_SHADOW = 0;
+[Host] static const uint KIND_FRONT = 1;         // particles under path rays
+[Host] static const uint KIND_LIGHT_FRONT = 2;   // light proxies under path rays
+[Host] static const uint KIND_POINT_FRONT = 3;   // a point entry's points under path rays
+[Host] static const uint KIND_POINT_SHADOW = 4;  // and under shadow rays
+[Host] static const uint FIXED_KINDS = 5;
 // The groups it holds `pins` of after those: one for any surface id, then, where surfaces link,
 // one per pin from id 0 on.
-[Host] public static const uint KIND_PATH = 0;          // a copy's clusters
-[Host] public static const uint KIND_PRODUCER_PATH = 1; // a producer entry's clusters
-[Host] public static const uint KIND_STRAND_PATH = 2;   // a strand entry's
-[Host] public static const uint KIND_SHADOW = 3;
+[Host] static const uint KIND_PATH = 0;          // a copy's clusters
+[Host] static const uint KIND_PRODUCER_PATH = 1; // a producer entry's clusters
+[Host] static const uint KIND_STRAND_PATH = 2;   // a strand entry's
+[Host] static const uint KIND_SHADOW = 3;
 // Under path rays, by what the record's shader holds: a copy's or a producer entry's clusters whose
 // material may have a coat, fuzz, thin film or subsurface (HIT_LOBED), and those that trace as a
 // dielectric or a presence layer.
-[Host] public static const uint KIND_RICH_PATH = 4;
-[Host] public static const uint KIND_LAYER_PATH = 5;
-[Host] public static const uint KIND_PRODUCER_RICH_PATH = 6;
-[Host] public static const uint KIND_PRODUCER_LAYER_PATH = 7;
+[Host] static const uint KIND_RICH_PATH = 4;
+[Host] static const uint KIND_LAYER_PATH = 5;
+[Host] static const uint KIND_PRODUCER_RICH_PATH = 6;
+[Host] static const uint KIND_PRODUCER_LAYER_PATH = 7;
 // As KIND_PATH and KIND_PRODUCER_PATH, of clusters whose material may emit (HIT_EMITS) and has
 // none of the above.
-[Host] public static const uint KIND_EMISSIVE_PATH = 8;
-[Host] public static const uint KIND_PRODUCER_EMISSIVE_PATH = 9;
+[Host] static const uint KIND_EMISSIVE_PATH = 8;
+[Host] static const uint KIND_PRODUCER_EMISSIVE_PATH = 9;
 // Under shadow rays, a copy's or a producer entry's clusters that trace as a dielectric: with a
 // closest-hit beside the shadow's any-hit, which a manifold walk's face ray runs on its hit object
 // in place of its path record's shader, as no shadow ray runs one.
-[Host] public static const uint KIND_LAYER_SHADOW = 10;
-[Host] public static const uint KIND_PRODUCER_LAYER_SHADOW = 11;
-[Host] public static const uint PINNED_KINDS = 12;
+[Host] static const uint KIND_LAYER_SHADOW = 10;
+[Host] static const uint KIND_PRODUCER_LAYER_SHADOW = 11;
+[Host] static const uint PINNED_KINDS = 12;
 // No group: a record of zeros.
 static const uint SLOT_NONE = 0xffffffff;
 
 // The runs one workgroup of `runs` writes at most: a range of the table's dispatch.
-[Host] public static const uint RUNS_PER_GROUP = 4096;
+[Host] static const uint RUNS_PER_GROUP = 4096;
 
-public struct HitTableRoot
+struct HitTableRoot
 {
     SceneRoot* scene;
     uint* records;           // the table

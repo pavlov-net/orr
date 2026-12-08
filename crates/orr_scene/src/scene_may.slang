@@ -50,18 +50,18 @@ static const uint path_may2 = 0xffffffffu;
 // a texture's record names one (`TextureStreamGpu.neural`).
 [Host] public static const uint MAY2_NEURAL_TEXTURES = 1 << 10;
 // A material may be of a linked surface type, which shades its hits.
-[Host] public static const uint MAY2_LINKED = 1 << 11;
+[Host] static const uint MAY2_LINKED = 1 << 11;
 // A material emits by its own emission factor; one of a linked surface id does. No shader tests
 // them: a ray tracing pipeline makes its hit groups' stages by them.
-[Host] public static const uint MAY2_EMISSION_FACTORS = 1 << 12;
-[Host] public static const uint MAY2_LINKED_EMISSION_FACTORS = 1 << 13;
+[Host] static const uint MAY2_EMISSION_FACTORS = 1 << 12;
+[Host] static const uint MAY2_LINKED_EMISSION_FACTORS = 1 << 13;
 // A material's own weights give it a coat, fuzz, thin film or subsurface; one of a linked surface
 // id's do. No shader tests them either.
-[Host] public static const uint MAY2_LOBE_FACTORS = 1 << 14;
-[Host] public static const uint MAY2_LINKED_LOBE_FACTORS = 1 << 15;
+[Host] static const uint MAY2_LOBE_FACTORS = 1 << 14;
+[Host] static const uint MAY2_LINKED_LOBE_FACTORS = 1 << 15;
 // A material of a linked type that may leave a hit to the standard surface transmits by its own
 // weight. No shader tests it.
-[Host] public static const uint MAY2_LINKED_TRANSMISSION_FACTORS = 1 << 16;
+[Host] static const uint MAY2_LINKED_TRANSMISSION_FACTORS = 1 << 16;
 // The scene may hold a sphere, point or rect light that surfaces cast no shadow from
 // (LIGHT_UNSHADOWED).
 [Host] public static const uint MAY2_UNSHADOWED_LIGHTS = 1 << 17;
@@ -83,7 +83,7 @@ public bool may2(uint bit)
 }
 
 // `hit_surface` of a pipeline that shades every surface by the linked surface id of its material.
-public static const uint ANY_SURFACE = 0xffffffffu;
+static const uint ANY_SURFACE = 0xffffffffu;
 
 #ifdef ORR_UNSPECIALIZED
 static const uint hit_surface = ANY_SURFACE;

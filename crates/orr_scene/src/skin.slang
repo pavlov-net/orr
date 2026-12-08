@@ -21,24 +21,24 @@ import orr_scene.hit;
 import orr_scene.tables;
 
 // `SkinFrameGpu.counters`.
-public static const uint SKIN_WORK = 0;      // work items asked for, then those handed out
-public static const uint SKIN_JOBS = 1;      // BLAS records written
-public static const uint SKIN_REFUSED = 2;   // copies refused: their cut found no room
-public static const uint SKIN_TAKEN = 3;     // the end of the last work items handed out
-public static const uint SKIN_ARGS = 4;      // x, y, z of `skin`
-public static const uint SKIN_ASKED = 7;     // clusters the copies asked for
-public static const uint SKIN_CUTOFF = 8;    // the nearest distance bucket whose asks do not all fit
-public static const uint SKIN_BELOW = 9;     // clusters the buckets nearer than it asked for
-public static const uint SKIN_EDGE = 10;     // the end of the cutoff bucket's work items handed out
-public static const uint SKIN_COUNTERS = 12;
+static const uint SKIN_WORK = 0;      // work items asked for, then those handed out
+static const uint SKIN_JOBS = 1;      // BLAS records written
+static const uint SKIN_REFUSED = 2;   // copies refused: their cut found no room
+static const uint SKIN_TAKEN = 3;     // the end of the last work items handed out
+static const uint SKIN_ARGS = 4;      // x, y, z of `skin`
+static const uint SKIN_ASKED = 7;     // clusters the copies asked for
+static const uint SKIN_CUTOFF = 8;    // the nearest distance bucket whose asks do not all fit
+static const uint SKIN_BELOW = 9;     // clusters the buckets nearer than it asked for
+static const uint SKIN_EDGE = 10;     // the end of the cutoff bucket's work items handed out
+static const uint SKIN_COUNTERS = 12;
 
 // Distance buckets admission takes nearest first, a quarter octave of 1 m + the copy's detail
 // distance from the focus set (`focus_distances`) each.
-public static const uint SKIN_BUCKETS = 64;
+static const uint SKIN_BUCKETS = 64;
 static const float SKIN_BUCKETS_PER_OCTAVE = 4.0;
 
 // The frame's skinning memory.
-public struct SkinFrameGpu
+struct SkinFrameGpu
 {
     uint8_t* instantiate;    // per work item: its template instantiation
     uint8_t* blas_records;   // per job: a cluster BLAS over its copy's CLAS
@@ -50,7 +50,7 @@ public struct SkinFrameGpu
     uint traced;             // 1: the device builds cluster acceleration structures
 }
 
-public struct SkinRoot
+struct SkinRoot
 {
     SceneRoot* scene;
     SkinFrameGpu* frame;

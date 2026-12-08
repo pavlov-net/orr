@@ -13,7 +13,7 @@ import orr_scene.tables;
 import orr_scene.visibility;
 import orr_lighting.path;
 
-public static const uint TRACED_NONE = 0xffffffff;
+static const uint TRACED_NONE = 0xffffffff;
 
 // A traced ray's closest hit.
 public struct TracedHit

@@ -12,8 +12,8 @@ __exported import orr_scene.drawn;
 __exported import orr_scene.hit;
 
 // `RasterGpu.counts` entries.
-public static const uint COUNT_VISIBLE = 0;          // visible clusters asked for, past capacity too
-public static const uint COUNT_VISIBLE_DROPPED = 1;  // visible clusters past capacity
+static const uint COUNT_VISIBLE = 0;          // visible clusters asked for, past capacity too
+static const uint COUNT_VISIBLE_DROPPED = 1;  // visible clusters past capacity
 public static const uint COUNT_WORK_DROPPED = 2;     // second-pass work past capacity
 public static const uint COUNT_DRAWS = 3;            // 1: the draw count of the indirect draws
 public static const uint COUNT_WORK = 4;             // second-pass work items asked for
@@ -43,7 +43,7 @@ public static const uint SLOT_REVEALED = 3;   // the second pass draws its clust
 
 // The software raster's largest screen rect, in pixels: its edge functions stay in 32 bits
 // up to here.
-public static const float SOFTWARE_MAX_PIXELS = 128.0;
+static const float SOFTWARE_MAX_PIXELS = 128.0;
 
 public struct RasterGpu
 {
@@ -89,7 +89,7 @@ public struct RasterGpu
 public static const uint ARGS_WORK = 0;
 public static const uint ARGS_SOFTWARE = 3;
 public static const uint ARGS_SMOKE = 6;
-public static const uint ARGS = 9;
+static const uint ARGS = 9;
 
 // The lists mesh draws take, by their place in `RasterGpu.draw_args`. A mesh draw launches a
 // bounded number of workgroups, so each list takes `RasterGpu.draws` draws of up to
@@ -98,11 +98,11 @@ public static const uint DRAW_OPAQUE = 0;
 public static const uint DRAW_ALPHA = 1;
 public static const uint DRAW_COVERAGE = 2;
 public static const uint DRAW_PARTICLES = 3;
-public static const uint DRAW_LISTS = 4;
+static const uint DRAW_LISTS = 4;
 
 // Workgroup grids cover `n` groups in rows of GRID_X, the smallest maximum Vulkan allows. Every
 // row is full, so a workgroup checks `grid_index` against the count of what it reads.
-public static const uint GRID_X = 65535;
+static const uint GRID_X = 65535;
 
 public void write_grid(uint* args, uint n)
 {
@@ -204,7 +204,7 @@ public float pixels_per_radian(ViewConstants* v)
 
 // `error` (m) at the nearest point of the sphere at eye-relative `center` of `radius` m,
 // in render pixels.
-public float projected_error(ViewConstants* v, float3 center, float radius, float error)
+float projected_error(ViewConstants* v, float3 center, float radius, float error)
 {
     float near = v.clip_from_view[2][3];
     float d = max(length(center) - radius, near);
@@ -262,7 +262,7 @@ public float4 exact_project(float4x4 m, float3 x)
 }
 
 // `length(x)`.
-public float exact_length(float3 x)
+float exact_length(float3 x)
 {
     precise float q = x.x * x.x + x.y * x.y + x.z * x.z;
     return sqrt(q);
@@ -656,10 +656,10 @@ Corners drawn_corners(DrawnTriangle t)
 }
 
 // The smallest radius the raster draws a point's disc at, in render pixels: about a pixel across.
-public static const float POINT_MIN_PIXELS = 0.5;
+static const float POINT_MIN_PIXELS = 0.5;
 
 // The point of a point entry's raster cluster `cluster` that disc triangle `triangle` draws.
-public uint disc_point(uint cluster, uint triangle)
+uint disc_point(uint cluster, uint triangle)
 {
     return cluster * POINT_GROUP + triangle / 2;
 }
@@ -712,7 +712,7 @@ public float3 point_corner(PointDraw p, float pixels, uint corner)
 // ramp one pixel wide across its edge, scaled so the disc's total over the image is the sphere's
 // projected area at any size: true² / (drawn² + 1/12), with the ramp's total π (drawn² + 1/12).
 // In `q` the ray's place in the drawn disc, kept inside it, which the point's look reads.
-public float point_coverage(PointDraw p, float3 d, float pixels, out float2 q)
+float point_coverage(PointDraw p, float3 d, float pixels, out float2 q)
 {
     float3 u, w;
     orthonormal_basis(p.axis, u, w);

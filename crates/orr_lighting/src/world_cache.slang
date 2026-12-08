@@ -30,16 +30,16 @@ import orr_scene.view;
 import orr_lighting.bsdf;
 
 // Slots a key may occupy from its home slot on.
-public static const uint CACHE_PROBE = 8;
+static const uint CACHE_PROBE = 8;
 
 // The check of a slot whose cell was evicted, which no key's check equals.
 public static const uint CACHE_TOMBSTONE = 0xffffffff;
 
 // Key bits: 19 per voxel axis (coordinates wrap at 2^19 voxels), the level, then the
 // normal bucket.
-public static const uint CACHE_AXIS_BITS = 19;
-public static const uint CACHE_LEVEL_SHIFT = 57;
-public static const uint CACHE_BUCKET_SHIFT = 61;
+static const uint CACHE_AXIS_BITS = 19;
+static const uint CACHE_LEVEL_SHIFT = 57;
+static const uint CACHE_BUCKET_SHIFT = 61;
 public static const uint CACHE_MAX_LEVEL = 15;
 
 // Resolved radiance is stored as rgb9e5 of E / pi x 2^-8: 1.5e-5 to 1.7e7 nits.
@@ -49,7 +49,7 @@ public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 // cells that are not responsive, with at least `CACHE_RESPONSIVE_SAMPLES` of history and some
 // light. Light reached only by BSDF rays (emitters that light sampling does not pick) arrives
 // as rare samples tens of times the mean, so the ratio stays well above that.
-public static const float CACHE_FIREFLY_RATIO = 256.0;
+static const float CACHE_FIREFLY_RATIO = 256.0;
 
 // Samples of history a responsive cell keeps, and the least any cell keeps.
 public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
@@ -62,10 +62,10 @@ public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
 // cell's light holds, however skewed its samples, so such a cell keeps its whole history and its
 // mean stays unbiased. A limit that a frame's own estimate sets, or that an estimate's change
 // relative to the mean moves, fires on skewed noise and biases the cell.
-public static const float LIGHT_FAST_RATE = 0.25;
-public static const float LIGHT_SIGMA_RATE = 0.06;
-public static const float LIGHT_CHANGE_SHARE = 0.15;
-public static const float LIGHT_CHANGE_NOISE = 1.25;
+static const float LIGHT_FAST_RATE = 0.25;
+static const float LIGHT_SIGMA_RATE = 0.06;
+static const float LIGHT_CHANGE_SHARE = 0.15;
+static const float LIGHT_CHANGE_NOISE = 1.25;
 
 // Set in `resolved.y` where the cell's light has changed (`light_changed`) as its last resolve
 // left it.
@@ -140,7 +140,7 @@ public uint normal_bucket(float3 n)
 // The voxel coordinate along one axis of render-space `p` for a render origin at cell
 // `origin` of edge 2^cell_log2 m and voxels of edge 2^k m, modulo 2^32, of which keys keep
 // CACHE_AXIS_BITS: exact while the voxel is no larger than the cell.
-public uint voxel_coordinate(int origin, uint cell_log2, float p, int k)
+uint voxel_coordinate(int origin, uint cell_log2, float p, int k)
 {
     int shift = int(cell_log2) - k;
     if (shift >= 0)
@@ -168,13 +168,13 @@ public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucke
 }
 
 // Levels above 0 a scene's cache uses: voxels grow to the cell edge.
-public uint cache_max_level(WorldCacheGpu* c, SceneRoot* s)
+uint cache_max_level(WorldCacheGpu* c, SceneRoot* s)
 {
     return uint(clamp(s.origin_cell.w - c.base_cell_log2, 0, int(CACHE_MAX_LEVEL)));
 }
 
 // The level a point `distance` m from the nearest focus reads for blend draw `u`.
-public uint cache_level(WorldCacheGpu* c, SceneRoot* s, float distance, float u)
+uint cache_level(WorldCacheGpu* c, SceneRoot* s, float distance, float u)
 {
     float level = log2(max(distance, 1e-6) / c.lod_scale);
     return uint(clamp(floor(level + u), 0.0, float(cache_max_level(c, s))));
@@ -270,12 +270,12 @@ public bool sweeps(uint* checks, uint mask, uint slot)
     return true;
 }
 
-public bool cache_find(WorldCacheGpu* c, uint2 key, out uint slot)
+bool cache_find(WorldCacheGpu* c, uint2 key, out uint slot)
 {
     return slot_find(c.checks, c.capacity_mask, key, slot);
 }
 
-public bool cache_insert(WorldCacheGpu* c, uint2 key, out uint slot)
+bool cache_insert(WorldCacheGpu* c, uint2 key, out uint slot)
 {
     return slot_insert(c.checks, c.capacity_mask, key, slot);
 }
@@ -394,7 +394,7 @@ public void cache_add(WorldCacheGpu* c, uint2 key, float3 sample)
 }
 
 // The resolved E / pi of `key`'s cell; false when the cell is absent or has no history yet.
-public bool cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
+bool cache_read(WorldCacheGpu* c, uint2 key, out float3 radiance)
 {
     radiance = float3(0.0);
     uint slot;
@@ -424,7 +424,7 @@ public float3 cache_albedo(LobeAlbedo a, BsdfParams p)
 
 // Irradiance at a surface at render-space `position` with normal `normal`, from the cache:
 // 0 where no resolved cell covers it. Draws one sampler dimension.
-public float3 world_cache_irradiance(WorldCacheGpu* c, SceneRoot* s, float3 position, float3 normal, inout Sampler rng)
+float3 world_cache_irradiance(WorldCacheGpu* c, SceneRoot* s, float3 position, float3 normal, inout Sampler rng)
 {
     CacheCell cell = cache_cell(c, s, position, normal, rng.next4().xyz, true);
     float3 radiance;

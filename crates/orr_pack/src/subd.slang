@@ -7,10 +7,10 @@ module subd;
 import orr_shaders.packing;
 
 // `PatchKind`.
-public static const uint SUBD_REGULAR = 0;
-public static const uint SUBD_GREGORY = 1;
-public static const uint SUBD_LINEAR = 2;
-public static const uint SUBD_NONE = 0xff;
+static const uint SUBD_REGULAR = 0;
+static const uint SUBD_GREGORY = 1;
+static const uint SUBD_LINEAR = 2;
+static const uint SUBD_NONE = 0xff;
 
 // `Influence`: four joints (u8) and their weights (unorm16).
 public struct SubdInfluence

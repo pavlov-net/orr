@@ -680,7 +680,7 @@ public bool copy_fading(SceneRoot* s, uint copy)
 
 // Turns copy record `inst` into its record at chain step `step`: past step 0 the chain's
 // model, rigid, with that model's own materials and every section shown.
-public void to_step(SceneRoot* s, inout InstanceGpu inst, uint step)
+void to_step(SceneRoot* s, inout InstanceGpu inst, uint step)
 {
     if (step == 0)
         return;

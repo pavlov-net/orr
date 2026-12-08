@@ -304,7 +304,7 @@ static const uint SWEPT_CLUSTER = 0xffffffffu;
 
 // The segment of strand entry hit `cluster_id`, `primitive`: a swept-sphere hit names it, a
 // tube hit names a triangle of a tube cluster.
-public uint strand_segment(uint cluster_id, uint primitive)
+uint strand_segment(uint cluster_id, uint primitive)
 {
     return cluster_id == SWEPT_CLUSTER ? primitive : cluster_id * TUBE_SEGMENTS + primitive / TUBE_SEGMENT_TRIANGLES;
 }
@@ -373,7 +373,7 @@ public float3 strand_motion(ProducerBatch b, uint segment, float u)
 
 // The origin policy of a hit on material `m`: a producer entry's own unless it is the
 // default, else the material's.
-public uint hit_origin(MaterialGpu* m, uint producer_origin)
+uint hit_origin(MaterialGpu* m, uint producer_origin)
 {
     uint material = (m.flags & MATERIAL_ORIGIN_MASK) >> MATERIAL_ORIGIN_SHIFT;
     return producer_origin != ORIGIN_DEFAULT ? producer_origin : material;
@@ -436,7 +436,7 @@ public float fade_draw_pixel(uint2 pixel, uint frame, uint slot)
 
 // The chain fade's uniform draw for a ray along `d` in frame `frame`, shared by both steps
 // of slot `slot`.
-public float fade_draw_ray(float3 d, uint frame, uint slot)
+float fade_draw_ray(float3 d, uint frame, uint slot)
 {
     return unit_float(pcg3d(uint3(asuint(d.x) ^ (slot * 0x9e3779b9u), asuint(d.y) ^ CHAIN_FADE_STREAM, asuint(d.z) ^ frame)).x);
 }
@@ -712,8 +712,8 @@ public RayCone camera_cone(ViewConstants* v)
 // still shows. Smooth water of roughness 0.05 crossed or reflected once spreads it by a sixth of
 // that, and a 0.05 mirror seen through 0.05 water by a third. The hit's footprint follows its
 // cone, so a wider bound costs slot reads, not aliasing.
-public static const float SEEN_ROUGHNESS = 0.125;
-public static const float SEEN_SPREAD = 2.0 * SEEN_ROUGHNESS * SEEN_ROUGHNESS;
+static const float SEEN_ROUGHNESS = 0.125;
+static const float SEEN_SPREAD = 2.0 * SEEN_ROUGHNESS * SEEN_ROUGHNESS;
 
 // The kind of the hit of a ray the camera sees along past its camera ray, of cone `c` at its
 // origin: HIT_THROUGH while the interfaces before it spread the cone by no more than SEEN_SPREAD

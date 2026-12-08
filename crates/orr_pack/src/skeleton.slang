@@ -19,7 +19,7 @@ public struct Trs
 }
 
 // Trs record `i` of a table of 52-byte records at `p`.
-public Trs load_trs(uint8_t* p, uint i)
+Trs load_trs(uint8_t* p, uint i)
 {
     float* f = (float*)(p + 52 * i);
     Trs t;
@@ -53,7 +53,7 @@ public float3x4 trs_affine(Trs t)
 
 // Spherical interpolation on the shorter arc, normalized lerp above a dot of 0.9995, as
 // `orr_pack::skeleton::slerp`.
-public float4 slerp(float4 a, float4 b, float u)
+float4 slerp(float4 a, float4 b, float u)
 {
     float d = dot(a, b);
     float sign = d < 0.0 ? -1.0 : 1.0;
@@ -116,7 +116,7 @@ float3x4 load_affine(float* f)
 }
 
 // Skeleton space to joint `j`'s bind space.
-public float3x4 skeleton_inverse_bind(Skeleton k, uint j)
+float3x4 skeleton_inverse_bind(Skeleton k, uint j)
 {
     return load_affine((float*)(k.blob + table_at(k, 2)) + 12 * j);
 }
@@ -144,28 +144,28 @@ public struct Clip
 }
 
 // `ClipHeader` words: the skeleton's 16-byte AssetId, then these.
-public uint clip_joints(Clip c)
+uint clip_joints(Clip c)
 {
     return ((uint*)c.header)[4];
 }
 
-public uint clip_frames(Clip c)
+uint clip_frames(Clip c)
 {
     return ((uint*)c.header)[5];
 }
 
-public float clip_rate(Clip c)
+float clip_rate(Clip c)
 {
     return ((float*)c.header)[6];
 }
 
-public float clip_duration(Clip c)
+float clip_duration(Clip c)
 {
     return ((float*)c.header)[7];
 }
 
 // Joint `j`'s local transform at frame `f`.
-public Trs clip_frame(Clip c, uint f, uint j)
+Trs clip_frame(Clip c, uint f, uint j)
 {
     return load_trs(c.samples, f * clip_joints(c) + j);
 }

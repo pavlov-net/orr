@@ -30,7 +30,7 @@ float4 texel_3d(int id, int3 p)
     return table_texel_3d(uint(id), p);
 }
 
-public export float4 orr_openpbr_sample_2d(int id, float2 uv)
+export float4 orr_openpbr_sample_2d(int id, float2 uv)
 {
     int2 size = int2(SIZE, id == METAL_AVERAGE_ID ? 1 : SIZE);
     float2 x = clamp(uv * float2(size) - 0.5, float2(0.0), float2(size - 1));
@@ -42,7 +42,7 @@ public export float4 orr_openpbr_sample_2d(int id, float2 uv)
     return lerp(a, b, f.y);
 }
 
-public export float4 orr_openpbr_sample_3d(int id, float3 uvw)
+export float4 orr_openpbr_sample_3d(int id, float3 uvw)
 {
     float3 x = clamp(uvw * float(SIZE) - 0.5, float3(0.0), float3(SIZE - 1));
     int3 i0 = int3(floor(x));

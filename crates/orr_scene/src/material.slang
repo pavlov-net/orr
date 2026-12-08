@@ -131,7 +131,7 @@ public static const uint TEXTURE_VERTEX_MASK = 7;
 public static const uint TEXTURE_VERTEX_COMPLEMENT_SHIFT = 21;
 public static const uint TEXTURE_VERTEX_COMPLEMENT_MASK = 255;
 // orr_pack::tiles::HEADER_WORDS.
-public static const uint TEXTURE_TILES_HEADER = 16;
+static const uint TEXTURE_TILES_HEADER = 16;
 
 // A material id that names no material.
 public static const uint MATERIAL_NONE = 0xffffffff;
@@ -292,7 +292,7 @@ public float2 texture_place(float2 uv, uint modes)
 }
 
 // Whether `uv` lies past 0..1 on an axis of TEXTURE_CONSTANT under `modes`.
-public bool texture_outside(float2 uv, uint modes)
+bool texture_outside(float2 uv, uint modes)
 {
     bool u = (modes & TEXTURE_WRAP_MASK) == TEXTURE_CONSTANT && (uv.x < 0.0 || uv.x > 1.0);
     bool v = ((modes >> TEXTURE_V_SHIFT) & TEXTURE_WRAP_MASK) == TEXTURE_CONSTANT && (uv.y < 0.0 || uv.y > 1.0);
@@ -308,7 +308,7 @@ public bool texture_outside(float2 uv, uint modes)
 // its uv alone can't tell from the cell across the edge. A point on a cell's lower edge lies on
 // the cells before it too, and reads one of those where its own cell has no tile: a surface ending
 // on a tile's edge has its last points there, and rounding puts others there.
-public TextureIndex texture_tile(uint* tiles, inout float2 uv, float2 inward)
+TextureIndex texture_tile(uint* tiles, inout float2 uv, float2 inward)
 {
     float slack = 4.0 * 1.1920929e-7 * max(1.0, max(abs(uv.x), abs(uv.y)));
     float2 edge = round(uv);
@@ -401,7 +401,7 @@ public float texture_stream_clamp(TextureStreamGpu* s, float2 place, uint modes,
 // feedback, for the cells `texture_stream_clamp` reads, whatever the kernel exports as
 // `TEXTURE_FEEDBACK`. Its walk of the cells is the clamp's: sharing one function grows every
 // tap of the large kernels, which inline the clamp.
-public void texture_stream_feedback(TextureStreamGpu* s, float2 place, uint modes, uint layer, float lod)
+void texture_stream_feedback(TextureStreamGpu* s, float2 place, uint modes, uint layer, float lod)
 {
     uint2 cell = min(uint2(place * float2(s.cells)), s.cells - 1);
     uint2 across = uint2(texture_stream_across(cell.x, s.cells.x, modes & TEXTURE_WRAP_MASK),
@@ -416,7 +416,7 @@ public void texture_stream_feedback(TextureStreamGpu* s, float2 place, uint mode
 
 // The level of detail anisotropic filtering of up to 16 taps reads for footprint `f` on a
 // mip 0 of `size` texels.
-public float footprint_lod(UvFootprint f, float2 size)
+float footprint_lod(UvFootprint f, float2 size)
 {
     float2 dx = f.dx * size;
     float2 dy = f.dy * size;
@@ -490,7 +490,7 @@ float bicubic_share(UvFootprint f, float2 size)
 // where the footprint is under half a texel along both of its axes, blending to hardware
 // bilinear at one texel; larger footprints keep hardware trilinear and anisotropic
 // filtering.
-public bool stochastic_texel(UvFootprint f, float2 size, out float2 texel_uv)
+bool stochastic_texel(UvFootprint f, float2 size, out float2 texel_uv)
 {
     texel_uv = f.uv;
     if (f.tap.x < 0.0)

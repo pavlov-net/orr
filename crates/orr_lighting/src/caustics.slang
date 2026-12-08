@@ -43,7 +43,7 @@ import orr_lighting.light_sampling;
 import orr_lighting.world_cache;
 
 // `CausticsGpu.mode`.
-public static const uint CAUSTICS_GRID = 0;
+static const uint CAUSTICS_GRID = 0;
 public static const uint CAUSTICS_MAP = 1;
 
 // Resolved irradiance is stored as signed9e5 of E x 2^-11: 4.9e-4 to 2.7e8 lux either way. A
@@ -77,7 +77,7 @@ public static const float CAUSTIC_QUANTA = 65536.0;
 
 // Photons a level's cell takes per frame, as its running mean, before a read prefers it over
 // the next coarser level, which takes about four times its photons and decides it.
-public static const float CAUSTIC_MIN_PHOTONS = 4.0;
+static const float CAUSTIC_MIN_PHOTONS = 4.0;
 
 // Shares of the grid's cells occupied above which the finest level grows coarser, and below which
 // it grows finer again.
@@ -86,10 +86,10 @@ public static const float CAUSTIC_LOAD_LOW = 0.08;
 
 // Where the second normal bucket starts to share a read: the ratio of the normal's second
 // largest axis component to its largest.
-public static const float CAUSTIC_BUCKET_BLEND = 0.5;
+static const float CAUSTIC_BUCKET_BLEND = 0.5;
 
 // A reference photon lights a receiver whose normal is within this cosine of its own.
-public static const float CAUSTIC_NORMAL_COS = 0.5;
+static const float CAUSTIC_NORMAL_COS = 0.5;
 
 // The frames a read of a grid cell keeps the photons that deposit there seen: about as many as
 // its mean holds a deposit for. Reads jitter across a cell's edge and draw one of two levels, so
@@ -254,7 +254,7 @@ public struct CausticsGpu
 // The grid levels a point `distance` m from the nearest focus reads: the first and, in `blend`, the
 // share of the next coarser, which its reads take with that probability. None is finer than
 // the frame's finest level.
-public uint caustic_level(CausticsGpu* g, float distance, out float blend)
+uint caustic_level(CausticsGpu* g, float distance, out float blend)
 {
     float level = clamp(log2(max(distance, 1e-6) / g.lod_scale), float(g.source.finest), float(g.source.top));
     float first = floor(level);
@@ -269,7 +269,7 @@ public uint caustic_max_level(SceneRoot* s, int base_cell_log2)
 
 // The normal bucket a read of normal `n` takes for draw `u`: its dominant axis's, or near
 // the boundary with the second axis that one's in a share that grows to a half on it.
-public uint read_bucket(float3 n, float u)
+uint read_bucket(float3 n, float u)
 {
     float3 a = abs(n);
     uint first = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
@@ -447,7 +447,7 @@ float3 grid_cell(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 t, flo
 // count alone. A cell absent from the grid reads 0, its true light, rather than the other
 // level's. Where the blend does not draw the coarser cell, the finer one is probed even when
 // the coarser one is read for want of photons, so that the view's reads keep it marked.
-public float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float width, float4 u)
+float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float width, float4 u)
 {
     GridRead read;
     return grid_irradiance(g, s, p, n, width, u, read);
@@ -465,7 +465,7 @@ public struct GridRead
 }
 
 // As above, with where the read lies in `read`.
-public float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float width, float4 u, out GridRead read)
+float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float width, float4 u, out GridRead read)
 {
     float blend;
     uint level = caustic_level(g, nearest_focus(s, p, g.focus), blend);

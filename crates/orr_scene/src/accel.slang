@@ -10,12 +10,12 @@ import orr_pack.mesh;
 import orr_gpu.rtas;
 
 // `ClasJob.flags`.
-public static const uint CLAS_MICROMAP = 1;   // alpha-tested triangles take the page's micromap
-public static const uint CLAS_NON_OPAQUE = 2; // every triangle is non-opaque (`non_opaque` sections)
-public static const uint CLAS_TEMPLATE = 4;   // a template build for skinned copies
+static const uint CLAS_MICROMAP = 1;   // alpha-tested triangles take the page's micromap
+static const uint CLAS_NON_OPAQUE = 2; // every triangle is non-opaque (`non_opaque` sections)
+static const uint CLAS_TEMPLATE = 4;   // a template build for skinned copies
 
 // One cluster to build a CLAS for.
-public struct ClasJob
+struct ClasJob
 {
     uint8_t* page;
     uint64_t micromap;      // the page's micromap with CLAS_MICROMAP
@@ -30,7 +30,7 @@ public struct ClasJob
 }
 
 // A cluster BLAS (`count` CLAS addresses at `address`) or a move (from `address`).
-public struct AddressJob
+struct AddressJob
 {
     uint64_t address;
     uint count;
@@ -38,10 +38,10 @@ public struct AddressJob
 }
 
 // `AccelRoot.op` of `records`.
-public static const uint ACCEL_BLAS = 0;
-public static const uint ACCEL_MOVE = 1;
+static const uint ACCEL_BLAS = 0;
+static const uint ACCEL_MOVE = 1;
 
-public struct AccelRoot
+struct AccelRoot
 {
     ClasJob* clas;
     AddressJob* addresses;

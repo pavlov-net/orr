@@ -19,12 +19,12 @@ import orr_pack.mesh;
 public static const uint PAGE_CODEC_THREADS = 256;
 
 // Header, regions, stream table, lengths or the resident capacity.
-public static const uint PAGE_CODEC_BAD_PAGE = 1;
+static const uint PAGE_CODEC_BAD_PAGE = 1;
 // A cluster's slots or stream offsets.
-public static const uint PAGE_CODEC_BAD_CLUSTER = 2;
-public static const uint PAGE_CODEC_BAD_VERTICES = 4;
+static const uint PAGE_CODEC_BAD_CLUSTER = 2;
+static const uint PAGE_CODEC_BAD_VERTICES = 4;
 // Triangle stream, or a corner outside the cluster.
-public static const uint PAGE_CODEC_BAD_TRIANGLES = 8;
+static const uint PAGE_CODEC_BAD_TRIANGLES = 8;
 
 // orr_pack::mesh::StoredPage.
 public struct StoredPage

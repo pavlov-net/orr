@@ -16,7 +16,7 @@
 import orr_scene.tables;
 import orr_scene.hit;
 
-public static const float ANIMATION_HYSTERESIS = 1.15;
+static const float ANIMATION_HYSTERESIS = 1.15;
 
 struct AnimationRoot
 {

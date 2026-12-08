@@ -67,7 +67,7 @@ public uint4* path_manifold(PathRoot r, uint slot)
 
 // The chain word of the slice's `slot`th path (`PathChain`), where its paths may gather caustic
 // photons.
-public uint4* path_chain(PathRoot r, uint slot)
+uint4* path_chain(PathRoot r, uint slot)
 {
     return r.launch.chain + slot;
 }
@@ -138,7 +138,7 @@ bool far_light(LightPick k)
 // Whether manifold next-event estimation takes a light pick of kind `kind` (LIGHT_SAMPLE_*) through
 // the surfaces of solid glass: a directional light's, toward its direction, and a shadowed sphere,
 // point or rect light's, toward the point drawn on it, where the paths may meet one.
-public bool walks_kind(uint kind)
+bool walks_kind(uint kind)
 {
     return kind == LIGHT_SAMPLE_DIRECTIONAL || (may(MAY_LOCAL_LIGHTS) && (kind == LIGHT_SAMPLE_SPHERE || kind == LIGHT_SAMPLE_RECT || kind == LIGHT_SAMPLE_POINT));
 }
@@ -160,7 +160,7 @@ public Interior load_interior(uint4* at)
 // Stores interior list `i` in cold words `at`, with its innermost medium's extinction, which
 // depends on the material and where the path entered it alone: what the stages that do not change
 // the list read of it.
-public void store_interior(SceneRoot* s, uint4* at, Interior i)
+void store_interior(SceneRoot* s, uint4* at, Interior i)
 {
     store_list(at, i);
     float3 sigma = float3(0.0);
@@ -246,7 +246,7 @@ public float3 ray_offset(uint4* at)
 // How far a ray along unit `dir`, `t` m long, whose path's hot words are `at` ran through the
 // medium it left its vertex in: from the vertex's surface, which the ray's origin lies off. A
 // camera ray has none.
-public float inside_length(uint4* at, float3 dir, float t)
+float inside_length(uint4* at, float3 dir, float t)
 {
     return length(ray_offset(at) + dir * t);
 }
@@ -303,7 +303,7 @@ public uint met_layers(uint4* at)
     return load_coherent(at + 1 + INTERIOR_ENTRIES).x;
 }
 
-public void store_met_layers(uint4* at, uint layers)
+void store_met_layers(uint4* at, uint layers)
 {
     uint4* last = at + 1 + INTERIOR_ENTRIES;
     store_coherent(last, uint4(layers, load_coherent(last).yzw));
@@ -588,7 +588,7 @@ struct OnLayer : IVertexKind
 }
 
 // What the root's mode counts of a path's light.
-public struct ModeCounts
+struct ModeCounts
 {
     bool count_nee;
     bool count_bsdf;
@@ -596,7 +596,7 @@ public struct ModeCounts
     bool cache;
 }
 
-public ModeCounts mode_counts(PathRoot r)
+ModeCounts mode_counts(PathRoot r)
 {
     uint mode = path_mode(r);
     ModeCounts m;
@@ -2152,21 +2152,21 @@ public uint cover_draw(PathRoot r, uint2 pixel, uint depth)
 // Whether a directional job outside every interior, whose ray leaves `origin` along unit `dir`,
 // may walk: a job walks only where that ray ends at solid glass, so only where it meets the box of
 // the instances that may show dielectric-class geometry (`SceneRoot.interior`).
-public bool glass_along(PathRoot r, float3 origin, float3 dir)
+bool glass_along(PathRoot r, float3 origin, float3 dir)
 {
     return glass_within(r.scene, origin, dir, positive_infinity());
 }
 
 // As above, with the box grown by `pad` m, for a ray that leaves a point within `pad` of `origin`
 // along `dir`.
-public bool glass_along(PathRoot r, float3 origin, float3 dir, float pad)
+bool glass_along(PathRoot r, float3 origin, float3 dir, float pad)
 {
     float2 span;
     return glass_span(r.scene, origin, dir, positive_infinity(), span, pad);
 }
 
 // Whether the ray from `origin` along unit `dir` meets that box within `reach`.
-public bool glass_within(PathRoot r, float3 origin, float3 dir, float reach)
+bool glass_within(PathRoot r, float3 origin, float3 dir, float reach)
 {
     return glass_within(r.scene, origin, dir, reach);
 }
@@ -2391,7 +2391,7 @@ void store_walk(PathRoot r, uint4* cold, PathVertex x, float3 wi, bool gbuffer, 
 // Stores walk `e`, which has taken no step, in a path's cold words `cold`, with what it stays in,
 // `owner`: a copy for a subsurface walk, an interior's material for one through its medium. Its
 // sampler goes on from the dimension it reached: an interior's walk drew its first direction.
-public void store_walk_words(uint4* cold, Walk e, uint owner)
+void store_walk_words(uint4* cold, Walk e, uint owner)
 {
     store_coherent(cold + COLD_WALK_WORD, uint4(asuint(e.origin), owner));
     store_coherent(cold + COLD_WALK_WORD + 1, asuint(float4(e.volume.extinction, e.volume.anisotropy)));
@@ -3720,7 +3720,7 @@ public uint4 window_payload(float exterior, float2 cone)
     return uint4(0, asuint(exterior), asuint(cone.x), asuint(cone.y));
 }
 
-public bool is_window(uint4 payload)
+bool is_window(uint4 payload)
 {
     return payload.x == 0;
 }
@@ -3735,7 +3735,7 @@ public bool is_question(uint4 payload)
 // Whether surface `sh` is one `r`'s manifold walks cross: of solid glass, whose material bounds an
 // interior, that transmits, and not dispersive where the paths split by wavelength at one, whose
 // rays then follow the hero's refraction alone.
-public bool walk_crosses(PathRoot r, SurfaceHit sh)
+bool walk_crosses(PathRoot r, SurfaceHit sh)
 {
     BsdfParams p = sh.surface.bsdf;
     return crosses_interior(r.scene, sh.section) && (p.flags & BSDF_THIN_WALLED) == 0 && (1.0 - p.metalness) * p.transmission_weight > 0.0
@@ -3950,7 +3950,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
 }
 
 // `path_miss`'s mark of a reference's miss whose environment the raygen draws.
-public static const uint SKY_PENDING = 1;
+static const uint SKY_PENDING = 1;
 
 // After the miss of `slot`'s path in hot words `at`, which returned `words`: the environment's
 // exact radiance along its ray, drawn in the sky callable and weighed as the miss says.

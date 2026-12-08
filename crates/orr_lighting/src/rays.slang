@@ -32,17 +32,17 @@ public static const uint RAY_GROUP = 32;
 
 // Workgroups per row of a list's indirect dispatch. A dispatch covers whole rows, so a short row
 // leaves few workgroups idle past the list's end.
-public static const uint RAY_ROW = 1024;
+static const uint RAY_ROW = 1024;
 
 // `RayJob.flags`: the ray flags (RAY_FLAG_*, with RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE),
 // the instance mask a kind that takes one traces, the kind, a shadow ray's SHADOW_* mode and
 // these bits.
-public static const uint JOB_RAY_FLAGS = 0x7ff;
-public static const uint JOB_MASK_SHIFT = 11;
-public static const uint JOB_KIND_SHIFT = 19;
-public static const uint JOB_MODE_SHIFT = 21;
+static const uint JOB_RAY_FLAGS = 0x7ff;
+static const uint JOB_MASK_SHIFT = 11;
+static const uint JOB_KIND_SHIFT = 19;
+static const uint JOB_MODE_SHIFT = 21;
 // The ray goes to the environment, whose map holds the linked medium.
-public static const uint JOB_ENVIRONMENT = 1u << 23;
+static const uint JOB_ENVIRONMENT = 1u << 23;
 // A ray whose light may come through the surfaces of solid glass, which a manifold walk takes
 // where the ray meets solid glass: the client's, which the tracer does not read.
 public static const uint JOB_WALKS = 1u << 24;
@@ -55,12 +55,12 @@ public static const uint JOB_RECALL = 1u << 29;
 // Of those, one whose chain is a neighbor's, recalled only in a frame its seeds run: the client's.
 public static const uint JOB_RECALL_SEEDED = 1u << 30;
 // The hit context's texture feedback.
-public static const uint JOB_FEEDBACK = 1u << 26;
+static const uint JOB_FEEDBACK = 1u << 26;
 // A shadow ray of a light surfaces cast no shadow from: it meets medium proxies alone.
 public static const uint JOB_MEDIA_ONLY = 1u << 27;
 
 // Job kinds.
-public static const uint RAY_SHADOW = 0;
+static const uint RAY_SHADOW = 0;
 
 // No job.
 public static const uint NO_JOB = 0xffffffff;
@@ -80,8 +80,8 @@ public struct RayJob
 }
 
 // `ShadowResult.status`.
-public static const uint SHADOW_THIN = 0;    // the thin tracer's: the candidates' product along a ray that crosses no interior surface
-public static const uint SHADOW_FLAGGED = 1; // left to the full handling
+static const uint SHADOW_THIN = 0;    // the thin tracer's: the candidates' product along a ray that crosses no interior surface
+static const uint SHADOW_FLAGGED = 1; // left to the full handling
 public static const uint SHADOW_FULL = 2;    // the full handling's, with `ShadowFull` at the job's index
 public static const uint SHADOW_WALKS = 3;   // left by the full handling to the client's walk (JOB_WALKS), which writes it
 
@@ -158,7 +158,7 @@ public uint job_ray_flags(RayJob j)
     return j.flags & JOB_RAY_FLAGS;
 }
 
-public uint job_mode(RayJob j)
+uint job_mode(RayJob j)
 {
     return (j.flags >> JOB_MODE_SHIFT) & 3;
 }

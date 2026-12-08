@@ -4,7 +4,7 @@ import orr_pack.instance;
 import orr_scene.tables;
 
 // An animated page at one time: the `orr_pack::instance::MotionRow`s of the interval it falls in.
-public struct PageMotionRoot
+struct PageMotionRoot
 {
     SceneRoot* scene;
     float* rows;            // null while nothing resident can pose the page: it hides

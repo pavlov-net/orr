@@ -18,7 +18,7 @@ public struct NeuralMipGpu
 
 // The width every layer is padded to with zero weights and biases, so that one multiply in
 // a loop runs all four layers.
-public static const int NEURAL_WIDTH = 64;
+static const int NEURAL_WIDTH = 64;
 
 // A neural texture set as kernels decode it.
 public struct NeuralSetGpu
