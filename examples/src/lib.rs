@@ -619,7 +619,7 @@ impl Workers {
 }
 
 impl Drop for Workers {
-    /// Stops the workers. One still in a job after [`WORKER_STOP_WAIT`] finishes it on its own or
+    /// Stops the workers. One still in a job after `WORKER_STOP_WAIT` finishes it on its own or
     /// dies with the process: a pipeline compile cannot be interrupted, and closing a window
     /// should not wait minutes for one the process no longer needs.
     fn drop(&mut self) {

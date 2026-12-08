@@ -118,7 +118,7 @@ unsafe impl Send for QueueRef {}
 
 /// One Metal 4 command queue with its own timeline.
 ///
-/// A submit whose lists hold CPU steps ([`super::command::HostStep`]) would block its caller
+/// A submit whose lists hold CPU steps (`HostStep`) would block its caller
 /// until the GPU has run everything before each step. Instead the queue's step thread takes
 /// it: it waits for the GPU, runs the step and commits the rest, then signals the point the
 /// submit returned at once. Submits made while one is with the thread follow it there.

@@ -851,6 +851,8 @@ impl Scenes {
     /// nothing until it is set again. So are the decals of its materials, the domes of its
     /// textures, and the lights, decals and domes of partitions placed from its layouts, whose
     /// ids stay with their holders.
+    ///
+    /// [`InstanceRange`]: crate::InstanceRange
     pub fn unmount(&mut self, m: MountId) {
         let frame = self.core.next_frame - 1;
         let core = &mut self.core;
@@ -918,6 +920,8 @@ impl Scenes {
     /// Ends an edit. Its copies in every scene are gone from the next frame, and their
     /// [`InstanceRange`]s stay the consumer's to remove; its memory is freed once every frame
     /// submitted so far has completed.
+    ///
+    /// [`InstanceRange`]: crate::InstanceRange
     pub fn destroy_edit(&mut self, id: EditId) {
         let frame = self.core.next_frame - 1;
         let core = &mut self.core;

@@ -7,7 +7,7 @@
 //! species and three variants cooked in process. Past 150, 400 and 1000 m from the focus each
 //! tree switches to a coarser stand-in of its species (`tree S far 1` to `3` in the same pack),
 //! cross-fading between them. Camera scripts walk, turn, look from above, fly through it and fly
-//! out from it on a fixed clock, so runs repeat; each frame's figures go into a [`Report`].
+//! out from it on a fixed clock, so runs repeat; each frame's figures go into a [`Run`].
 //!
 //! Switches (all optional):
 //! `--synthetic`, `--trees N`, `--species N`, `--grass-density D` (blades per m^2),

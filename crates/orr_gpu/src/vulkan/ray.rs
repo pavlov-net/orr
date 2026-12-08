@@ -1,7 +1,7 @@
 //! Ray tracing pipelines: raygen, miss, hit and callable shaders created through a deferred
 //! operation that several threads join, so the driver compiles the shaders in parallel. The
 //! raygen, miss and callable regions of the binding table are the pipeline's own; the hit
-//! region is the caller's ([`HitTable`]).
+//! region is the caller's ([`crate::HitTable`]).
 
 use std::mem::DropGuard;
 use std::sync::{Arc, Condvar, Mutex};

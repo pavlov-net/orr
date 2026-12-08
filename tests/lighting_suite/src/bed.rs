@@ -3702,7 +3702,7 @@ fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
-/// The glass scene of [`glass_cases`] named `what`.
+/// The glass scene named `what`: `slabs`, `frosted`, `lens`, `pane`, `prism`, `water` or `milk`.
 pub fn glass_scene(what: &str) -> Spec {
     let lit = |copies: Vec<Item>, lights: Vec<Light>, eye: Vec3, target: Vec3| Spec {
         copies: [vec![item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)], copies].concat(),

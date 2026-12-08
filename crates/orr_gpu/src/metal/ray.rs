@@ -814,7 +814,7 @@ impl CommandList<'_> {
     }
 
     /// As [`Self::trace_rays`], over the extent `args` holds on the GPU (width, height,
-    /// depth). Order its writes before the launch with [`Hazards::DRAW_ARGUMENTS`].
+    /// depth). Order its writes before the launch with [`crate::Hazards::DRAW_ARGUMENTS`].
     pub fn trace_rays_indirect<R: Pod>(
         &mut self,
         p: &RayPipeline,

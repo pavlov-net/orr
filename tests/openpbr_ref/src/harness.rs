@@ -240,7 +240,7 @@ pub struct Errors {
     pub max: f64,
     sum_sq: f64,
     pub count: usize,
-    /// Counts by decade: [0] below 1e-7, [k] in [10^(k-8), 10^(k-7)), [7] 1e-1 and above.
+    /// Counts by decade: `[0]` below 1e-7, `[k]` in [10^(k-8), 10^(k-7)), `[7]` 1e-1 and above.
     pub histogram: [usize; HISTOGRAM_BINS],
 }
 
