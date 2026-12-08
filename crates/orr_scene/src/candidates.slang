@@ -40,11 +40,11 @@ public static const uint COVER_FRONT_SHIFT = 14;
 // What a path ray's any-hit reads of its trace, 16 bytes of payload (`path_payload`).
 public struct PathCover
 {
-    public uint mask;               // the trace's instance mask, which turns away other classes
-    public uint policy;             // COVER_*
-    public uint presence;           // PRESENCE_*, with COVER_LAYERS
-    public uint seed;               // PRESENCE_DRAWN's draws
-    public HitContext context;      // with no tap and the cone's width at the ray's origin
+    uint mask;               // the trace's instance mask, which turns away other classes
+    uint policy;             // COVER_*
+    uint presence;           // PRESENCE_*, with COVER_LAYERS
+    uint seed;               // PRESENCE_DRAWN's draws
+    HitContext context;      // with no tap and the cone's width at the ray's origin
 }
 
 // The cover of a path ray's trace under `policy` (COVER_*) of instance mask `mask`, presence
@@ -170,7 +170,7 @@ public uint shadow_any_hit<S : ISurfaces, H : IHit>(SceneRoot* s, ViewConstants*
 // disc facing the ray (`point_box`).
 public struct SpanAttributes
 {
-    public float2 span;
+    float2 span;
 }
 
 // A shadow ray's any-hit at medium proxy instance `instance` over `span`, the shadow's state in
@@ -211,39 +211,39 @@ public static const uint SHADOW_VOLUME = 1 << 19;    // it passed a medium proxy
 // (from bit 21).
 public struct ShadowCover
 {
-    public static ShadowCover of_words(uint4 payload)
+    static ShadowCover of_words(uint4 payload)
     {
         ShadowCover c = { asfloat(payload.xyz), payload.w };
         return c;
     }
 
-    public uint4 words()
+    uint4 words()
     {
         return uint4(asuint(product), word);
     }
 
-    public float3 product;
-    public uint word;
+    float3 product;
+    uint word;
 
     // A shadow ray's, of no cone: a hit the camera does not see, as a thin tracer's job's is
     // (`job_context`).
-    public HitContext context()
+    HitContext context()
     {
         RayCone cone = { 0.0, 0.0 };
         return hit_context(HIT_SECONDARY, word >> 21, cone, 0.0, float2(-1.0), ((word >> 20) & 1) != 0);
     }
 
-    public uint mode()
+    uint mode()
     {
         return word & 3;
     }
 
-    public uint mask()
+    uint mask()
     {
         return (word >> 2) & 0xff;
     }
 
-    public bool has(uint flag)
+    bool has(uint flag)
     {
         return (word & flag) != 0;
     }
@@ -253,7 +253,7 @@ public struct ShadowCover
     // accepted (ANY_HIT_ACCEPT) and the search goes on, and one that lets light through never
     // ends it.
     [mutating]
-    public uint take(float3 transmittance)
+    uint take(float3 transmittance)
     {
         bool nearest = has(SHADOW_NEAREST);
         if (nearest && all(transmittance == 0.0))

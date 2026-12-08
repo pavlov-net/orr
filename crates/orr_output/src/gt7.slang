@@ -19,21 +19,21 @@ public static const float GT7_SDR_NITS = 250.0;
 public struct Gt7Curve
 {
     // Display peak in frame-buffer units.
-    public float peak;
-    public float mid_point;
-    public float linear_section;
-    public float toe_strength;
+    float peak;
+    float mid_point;
+    float linear_section;
+    float toe_strength;
     // Shoulder: k_a + k_b * exp(x * k_c).
-    public float k_a;
-    public float k_b;
-    public float k_c;
-    public float blend_ratio;
-    public float fade_start;
-    public float fade_end;
+    float k_a;
+    float k_b;
+    float k_c;
+    float blend_ratio;
+    float fade_start;
+    float fade_end;
     // ICtCp intensity of a gray at the peak.
-    public float peak_intensity;
+    float peak_intensity;
     // Applied to the result: 100 / paper white nits.
-    public float output_scale;
+    float output_scale;
 }
 
 float smooth_step(float x, float edge0, float edge1)

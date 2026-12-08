@@ -26,10 +26,10 @@ public static const uint RT_CUT_BUILT = 255;
 // Up to 32 clusters of one page of a slot's mesh: bit i of `mask` is cluster `first + i`.
 public struct ClusterWork
 {
-    public uint instance;
-    public uint page;          // mesh page index
-    public uint first;         // first cluster in the page
-    public uint mask;
+    uint instance;
+    uint page;          // mesh page index
+    uint first;         // first cluster in the page
+    uint mask;
 }
 
 // `CutGpu.counters`.
@@ -83,66 +83,66 @@ public static const uint ADMIT_WORDS = ADMIT_TAKEN + 4;
 // One instance slot's cuts this frame.
 public struct SlotCutGpu
 {
-    public uint flags;             // CUT_*
-    public uint rt_cut;            // the cached cut it traces, or RT_CUT_BUILT
-    public uint rt_job;            // with RT_CUT_BUILT: the BLAS build it traces
-    public uint rt_count;          // clusters in its gathered ray-tracing cut
-    public uint2 rt_hash;          // order-free hash of those clusters
-    public uint rt_first;          // CUT_OWNER: its first entry in `CutGpu.entries` and CLAS address in `clas`
-    public uint rt_fill;           // CUT_OWNER: entries written so far
-    public uint owner;             // the slot whose BLAS it traces
-    public uint far_cut;           // while its copy fades: the cached cut of its far step
-    public uint rt_parts;          // CUT_PARTS with RT_CUT_BUILT: its body's entry in `part_lists`, each animated part's after it
+    uint flags;             // CUT_*
+    uint rt_cut;            // the cached cut it traces, or RT_CUT_BUILT
+    uint rt_job;            // with RT_CUT_BUILT: the BLAS build it traces
+    uint rt_count;          // clusters in its gathered ray-tracing cut
+    uint2 rt_hash;          // order-free hash of those clusters
+    uint rt_first;          // CUT_OWNER: its first entry in `CutGpu.entries` and CLAS address in `clas`
+    uint rt_fill;           // CUT_OWNER: entries written so far
+    uint owner;             // the slot whose BLAS it traces
+    uint far_cut;           // while its copy fades: the cached cut of its far step
+    uint rt_parts;          // CUT_PARTS with RT_CUT_BUILT: its body's entry in `part_lists`, each animated part's after it
     // A gathering slot's: its cut's first entry in `keys` or NO_KEY; how far its model's bounds
     // lie from the nearest focus, which orders admission; and the detail distance
     // (`focus_distances`), error scale and cached-cut threshold `want_cut` takes should it
     // trace a cached cut.
-    public uint rt_key;
-    public float rt_distance;
-    public float rt_detail;
-    public float rt_scale;
-    public float rt_limit;
-    public uint rt_error;          // CUT_OWNER with RT_CUT_BUILT: f32 bits of the largest self_error among its cut's clusters, m, mesh space
+    uint rt_key;
+    float rt_distance;
+    float rt_detail;
+    float rt_scale;
+    float rt_limit;
+    uint rt_error;          // CUT_OWNER with RT_CUT_BUILT: f32 bits of the largest self_error among its cut's clusters, m, mesh space
 }
 
 // A hierarchy node one traversal pass visits for a slot.
 public struct NodeItem
 {
-    public uint slot;
-    public uint node;
-    public uint flags;             // cuts it is entered for (1 raster, 2 ray tracing), 0x10000 for a merged stage
-    public uint part;              // the stage's part; 0 in a merged stage
+    uint slot;
+    uint node;
+    uint flags;             // cuts it is entered for (1 raster, 2 ray tracing), 0x10000 for a merged stage
+    uint part;              // the stage's part; 0 in a merged stage
 }
 
 // One cluster BLAS built this frame: `count` CLAS addresses at `first` in `CutGpu.clas`.
 // `first` also starts the cut's entries in `CutGpu.entries`, unless it builds by part.
 public struct BlasJob
 {
-    public uint first;
-    public uint count;
+    uint first;
+    uint count;
 }
 
 // The clusters of a gathered cut that go to one BLAS of a CUT_PARTS slot: `count` CLAS addresses
 // at `first` in `CutGpu.clas`, built by `job` when any.
 public struct PartListGpu
 {
-    public uint first;
-    public uint count;
-    public uint fill;              // addresses written so far
-    public uint job;
+    uint first;
+    uint count;
+    uint fill;              // addresses written so far
+    uint job;
 }
 
 // A gathered ray-tracing cut in the frame's table of equal cuts, which every slot with its
 // digest takes: the cut of the slot that took it first, which the first of its slots builds.
 public struct CutKey
 {
-    public uint2 hash;
-    public uint count;
-    public uint mesh;
-    public uint digest;            // a mix of the cut's key; 0 empty
-    public uint owner;             // the first of the cut's slots
-    public uint rank;              // f32 bits of the least `SlotCutGpu.rt_distance` of the cut's slots
-    public uint collided;          // nonzero when a slot of another cut has the digest
+    uint2 hash;
+    uint count;
+    uint mesh;
+    uint digest;            // a mix of the cut's key; 0 empty
+    uint owner;             // the first of the cut's slots
+    uint rank;              // f32 bits of the least `SlotCutGpu.rt_distance` of the cut's slots
+    uint collided;          // nonzero when a slot of another cut has the digest
 }
 
 // Error buckets of the requests `feedback` keeps: the top bits of an error's f32 bits, which
@@ -153,43 +153,43 @@ public static const uint FEEDBACK_BUCKET_SHIFT = 19;
 // A page, node page or finer cut the traversal wanted, read back once the frame completes.
 public struct FeedbackGpu
 {
-    public uint entry;             // its mesh page table entry
-    public float error;            // the largest of the pixels it would refine for a copy
+    uint entry;             // its mesh page table entry
+    float error;            // the largest of the pixels it would refine for a copy
 }
 
 // The scene's cut tables, written by the traversal each frame it updates the scene.
 public struct CutGpu
 {
-    public SlotCutGpu* slots;      // per instance slot
-    public NodeItem* queue[2];
-    public ClusterWork* candidates; // the raster candidate cut
-    public uint2* entries;         // clusters of the cuts built this frame, `clas_capacity`: slot, cluster id
-    public uint64_t* clas;         // CLAS addresses of the BLAS built this frame, `clas_capacity`
-    public BlasJob* jobs;
-    public uint64_t* job_blas;     // the built BLAS addresses, by job
-    public CutKey* keys;           // `key_mask + 1` entries
-    public uint* model_cut;        // per model: the merged cut of its distant copies
-    public uint* counters;         // CUT_*
-    public uint* args;             // dispatch grids of the passes
-    public uint8_t* records;       // cluster BLAS build records, by job
-    public PartListGpu* part_lists;
+    SlotCutGpu* slots;      // per instance slot
+    NodeItem* queue[2];
+    ClusterWork* candidates; // the raster candidate cut
+    uint2* entries;         // clusters of the cuts built this frame, `clas_capacity`: slot, cluster id
+    uint64_t* clas;         // CLAS addresses of the BLAS built this frame, `clas_capacity`
+    BlasJob* jobs;
+    uint64_t* job_blas;     // the built BLAS addresses, by job
+    CutKey* keys;           // `key_mask + 1` entries
+    uint* model_cut;        // per model: the merged cut of its distant copies
+    uint* counters;         // CUT_*
+    uint* args;             // dispatch grids of the passes
+    uint8_t* records;       // cluster BLAS build records, by job
+    PartListGpu* part_lists;
     // What the traversal tells the loading side, per entry of the mesh page table
     // (`MeshGpu.pages`, `node_pages`): the entries it read and those it wanted,
     // a bit each, and the largest error each wanted entry would refine (f32 bits, 0 until
     // wanted). The bitmaps clear each frame; an error clears where `feedback`'s `write` reads
     // it, which keeps the wanted entries of the largest errors.
-    public uint* touched;
-    public uint* wanted;
-    public uint* wanted_errors;    // 32 per word of `wanted`
-    public uint* histogram;        // FEEDBACK_BUCKETS: the wanted entries by error bucket
-    public FeedbackGpu* feedback;
-    public uint* admit;            // ADMIT_WORDS: per bucket of the key digit being taken, the CLAS and BLAS builds its cuts take, 64 bits each, low word first; then ADMIT_STOPS and ADMIT_TAKEN
-    public uint queue_capacity;
-    public uint candidate_capacity;
-    public uint clas_capacity;
-    public uint job_capacity;      // also of `part_lists`
-    public uint key_mask;
-    public uint feedback_capacity;
-    public uint feedback_words;    // of `touched` and `wanted`
-    public uint _pad;
+    uint* touched;
+    uint* wanted;
+    uint* wanted_errors;    // 32 per word of `wanted`
+    uint* histogram;        // FEEDBACK_BUCKETS: the wanted entries by error bucket
+    FeedbackGpu* feedback;
+    uint* admit;            // ADMIT_WORDS: per bucket of the key digit being taken, the CLAS and BLAS builds its cuts take, 64 bits each, low word first; then ADMIT_STOPS and ADMIT_TAKEN
+    uint queue_capacity;
+    uint candidate_capacity;
+    uint clas_capacity;
+    uint job_capacity;      // also of `part_lists`
+    uint key_mask;
+    uint feedback_capacity;
+    uint feedback_words;    // of `touched` and `wanted`
+    uint _pad;
 }

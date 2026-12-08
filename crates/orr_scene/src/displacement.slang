@@ -13,21 +13,21 @@ __exported import orr_scene.tables;
 // entry's space.
 public struct DisplacementInput
 {
-    public float3 position;
-    public uint displacement;    // linked IDisplacement id; 0 = TextureDisplacement
-    public float3 normal;        // unit: interpolated from the patch's corners, or a subdivision copy's limit normal
-    public uint material;        // MaterialId
-    public float3x3 linear;      // what places the entry, last frame with `previous`
-    public float3x3 frame;       // with `framed`: what the heights pass through, orr_pack's mesh::Frame (symmetric)
-    public float3 tangent;       // unit: where u of the set the displacement texture reads grows, in the surface
-    public float3 bitangent;     // unit: where that set's t grows, in the surface
-    public UvFootprint uv[2];    // per uv set: uv and its change over one generated vertex step; hardware filtering
-    public uint user;            // the patch's cluster word
-    public uint user_tag;        // the entry's
-    public uint previous;        // 1: last frame's surface, for motion
-    public uint framed;          // 1: the cook baked a transform into the points, `frame`
-    public SceneRoot* scene;
-    public uint64_t data;        // the material's consumer data, else the scene's
+    float3 position;
+    uint displacement;    // linked IDisplacement id; 0 = TextureDisplacement
+    float3 normal;        // unit: interpolated from the patch's corners, or a subdivision copy's limit normal
+    uint material;        // MaterialId
+    float3x3 linear;      // what places the entry, last frame with `previous`
+    float3x3 frame;       // with `framed`: what the heights pass through, orr_pack's mesh::Frame (symmetric)
+    float3 tangent;       // unit: where u of the set the displacement texture reads grows, in the surface
+    float3 bitangent;     // unit: where that set's t grows, in the surface
+    UvFootprint uv[2];    // per uv set: uv and its change over one generated vertex step; hardware filtering
+    uint user;            // the patch's cluster word
+    uint user_tag;        // the entry's
+    uint previous;        // 1: last frame's surface, for motion
+    uint framed;          // 1: the cook baked a transform into the points, `frame`
+    SceneRoot* scene;
+    uint64_t data;        // the material's consumer data, else the scene's
 }
 
 public interface IDisplacement
@@ -43,7 +43,7 @@ public interface IDisplacement
 // its points, which they pass through `frame` from.
 public struct TextureDisplacement : IDisplacement
 {
-    public static float3 displace(DisplacementInput i)
+    static float3 displace(DisplacementInput i)
     {
         MaterialGpu* m = i.scene.materials + i.material;
         if ((m.flags & MATERIAL_DISPLACED) == 0)

@@ -6,18 +6,18 @@ import orr_scene.tables;
 // An animated page at one time: the `orr_pack::instance::MotionRow`s of the interval it falls in.
 public struct PageMotionRoot
 {
-    public SceneRoot* scene;
-    public float* rows;            // null while nothing resident can pose the page: it hides
-    public float4 left0;
-    public float4 left1;
-    public float4 left2;
-    public float4 right0;
-    public float4 right1;
-    public float4 right2;
-    public uint group;
-    public uint count;
-    public float dt;               // s into the interval, `orr_pack::instance::motion_dt`
-    public float dt_lo;
+    SceneRoot* scene;
+    float* rows;            // null while nothing resident can pose the page: it hides
+    float4 left0;
+    float4 left1;
+    float4 left2;
+    float4 right0;
+    float4 right1;
+    float4 right2;
+    uint group;
+    uint count;
+    float dt;               // s into the interval, `orr_pack::instance::motion_dt`
+    float dt_lo;
 }
 
 ORR_ROOT(PageMotionRoot);

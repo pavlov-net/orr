@@ -59,8 +59,8 @@ public float sample_wavelength(float u)
 // A path's wavelengths, hero first, and their densities.
 public struct Wavelengths
 {
-    public float4 nm;
-    public float4 pdf;
+    float4 nm;
+    float4 pdf;
 }
 
 // The sample that draws wavelength `i` of those `u` draws: `u` offset by `i` quarters.

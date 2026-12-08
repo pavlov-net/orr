@@ -20,8 +20,8 @@ __exported import orr_scene.visibility;
 
 public struct DrawnVertex
 {
-    public float4 position : SV_Position;
-    public nointerpolation uint visible : VISIBLE;
+    float4 position : SV_Position;
+    nointerpolation uint visible : VISIBLE;
 }
 
 // The placement of producer entry `entry` relative to the view's eye, this frame's or with

@@ -46,19 +46,19 @@ public static const uint GROUND_SIZE = 64;
 public struct AtmosphereGroups
 {
     // Rayleigh scattering at the ground, 1/m.
-    public float4 rayleigh;
+    float4 rayleigh;
     // Aerosol per unit vertical column: times exp(-h / H) / H gives 1/m.
-    public float4 aerosol_extinction;
-    public float4 aerosol_scattering;
+    float4 aerosol_extinction;
+    float4 aerosol_scattering;
     // Ozone absorption at the ozone peak, 1/m.
-    public float4 ozone;
-    public float4 fog_albedo;
-    public float4 ground_albedo;
+    float4 ozone;
+    float4 fog_albedo;
+    float4 ground_albedo;
     // Row c: each group's share of Rec.2020 channel c, nits per unit of the group's value.
-    public float4 rec2020[3];
+    float4 rec2020[3];
     // Row j: group j's spectral irradiance from a light's Rec.2020 illuminance, as a dot
     // product with it.
-    public float4 light_weight[3];
+    float4 light_weight[3];
 }
 
 // Which candidates the sky-view passes fold in, and how much of each. The fold keeps it
@@ -67,90 +67,90 @@ public struct FoldGpu
 {
     // Per candidate slot: the light's Rec.2020 illuminance above the atmosphere (a `Textured`
     // disc with zero illuminance gets its disc integral).
-    public float4 illuminance[MAX_SKY_LIGHTS];
+    float4 illuminance[MAX_SKY_LIGHTS];
     // Per candidate slot: the share of its in-scatter the sky-view LUTs hold, in [0, 1].
-    public float weight[MAX_SKY_LIGHTS];
+    float weight[MAX_SKY_LIGHTS];
     // Per candidate slot: the light table index the weight belongs to.
-    public uint light[MAX_SKY_LIGHTS];
+    uint light[MAX_SKY_LIGHTS];
     // Candidate slots with a non-zero weight: members, then the lights fading out.
-    public uint folded[MAX_FOLDED_LIGHTS];
-    public uint folded_count;
-    public uint _pad0;
-    public uint _pad1;
-    public uint _pad2;
+    uint folded[MAX_FOLDED_LIGHTS];
+    uint folded_count;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 // One atmosphere: what `AtmosphereState` writes and the linked types read.
 public struct AtmosphereGpu
 {
     // The scene's `SceneRoot`; `atmosphere_scene` reads it.
-    public uint64_t scene;
+    uint64_t scene;
     // `GROUP_PASSES` entries.
-    public AtmosphereGroups* groups;
-    public FoldGpu* fold;
+    AtmosphereGroups* groups;
+    FoldGpu* fold;
     // Sky irradiance on the ground per unit spectral irradiance of a light, as natural logs no
     // lower than MS_LOG_LOW: entry `i * GROUP_PASSES + pass` for the light's zenith cosine
     // `atmosphere_ms_light(i / (GROUND_SIZE - 1))`, which crowds the entries about the horizon
     // where the irradiance falls fastest.
-    public float4* ground_irradiance;
+    float4* ground_irradiance;
     // The planet top point: whole meters and the rest.
-    public int4 top_meters;
-    public float4 top_offset;
-    public float4 up;
+    int4 top_meters;
+    float4 top_offset;
+    float4 up;
     // Linear Rec.2020 of sunlight above the atmosphere, luminance 1.
-    public float4 solar_color;
+    float4 solar_color;
     // The medium's three solar-weighted Rec.2020 bands, in the units of `AtmosphereGroups`.
-    public float4 rayleigh;
-    public float4 aerosol_extinction;
-    public float4 aerosol_scattering;
-    public float4 ozone;
-    public float4 fog_albedo;
-    public float planet_radius;
-    public float top_radius;
-    public float rayleigh_scale;
-    public float aerosol_scale;
-    public float aerosol_asymmetry;
-    public float ozone_peak;
-    public float ozone_half_width;
+    float4 rayleigh;
+    float4 aerosol_extinction;
+    float4 aerosol_scattering;
+    float4 ozone;
+    float4 fog_albedo;
+    float planet_radius;
+    float top_radius;
+    float rayleigh_scale;
+    float aerosol_scale;
+    float aerosol_asymmetry;
+    float ozone_peak;
+    float ozone_half_width;
     // Zenith radiance of the night background before extinction, nits; 0 without it.
-    public float night_background;
+    float night_background;
     // Fog extinction at `fog_base`, 1/m; 0 without fog.
-    public float fog_density;
-    public float fog_base;
-    public float fog_falloff;
-    public float fog_diameter;
+    float fog_density;
+    float fog_base;
+    float fog_falloff;
+    float fog_diameter;
     // 1 / `rayleigh_scale`, 1 / `aerosol_scale` and 1 / `ozone_half_width`, which every
     // density lookup multiplies by.
-    public float inv_rayleigh_scale;
-    public float inv_aerosol_scale;
-    public float inv_ozone_half_width;
+    float inv_rayleigh_scale;
+    float inv_aerosol_scale;
+    float inv_ozone_half_width;
     // Distance to the top of the atmosphere from the ground at the horizon:
     // sqrt(top_radius^2 - planet_radius^2).
-    public float horizon;
-    public uint sky_lights;
-    public uint candidate_count;
-    public uint sky_view_count;
+    float horizon;
+    uint sky_lights;
+    uint candidate_count;
+    uint sky_view_count;
     // Light table indices.
-    public uint candidates[MAX_SKY_LIGHTS];
+    uint candidates[MAX_SKY_LIGHTS];
     // Altitude above the ground plane of each sky-view LUT's eye, m.
-    public float sky_view_altitude[MAX_SKY_VIEWS];
+    float sky_view_altitude[MAX_SKY_VIEWS];
     // Groups in layers of three, then the Rec.2020 layer.
-    public TextureIndex transmittance;
+    TextureIndex transmittance;
     // The multiple-scattering table (`atmosphere_lut_multiple_scattering`): a 3D texture with
     // the same layers.
-    public TextureIndex multiple_scattering;
+    TextureIndex multiple_scattering;
     // Linear filtering, repeating.
-    public SamplerIndex sampler;
+    SamplerIndex sampler;
     // Three layers each: SKY_VIEW_FAR, SKY_VIEW_EYE and SKY_VIEW_KEPT.
-    public TextureIndex sky_view[MAX_SKY_VIEWS];
+    TextureIndex sky_view[MAX_SKY_VIEWS];
     // How much of each sky-view LUT a view reads, the rest from the focus LUT (entry 0).
-    public float sky_view_weight[MAX_SKY_VIEWS];
+    float sky_view_weight[MAX_SKY_VIEWS];
     // Scales the multiple scattering the sky-view LUTs and the medium add: 1, or 0 for single
     // scattering.
-    public float multiple_scattering_scale;
+    float multiple_scattering_scale;
     // Non-zero: the fold sets every weight to its target instead of fading.
-    public uint fold_reset;
-    public uint _pad;
+    uint fold_reset;
+    uint _pad;
 }
 
 public SceneRoot* atmosphere_scene(AtmosphereGpu* a)
@@ -700,10 +700,10 @@ public float3 atmosphere_fog_lobe(float g, float c, float3 depth)
 // depths at one cosine.
 public struct FogLobe
 {
-    public float g;
-    public float c;
+    float g;
+    float c;
     // HG(g^n, c) for n from 1.
-    public float phase[FOG_LOBE_TERMS];
+    float phase[FOG_LOBE_TERMS];
 }
 
 public FogLobe atmosphere_fog_lobe_terms(float g, float c)
@@ -1246,13 +1246,13 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
 // with `Build::link(LinkPoint::Environment, ..)`.
 public struct AtmosphereSky : IEnvironment
 {
-    public static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
     {
         return sky(data, dir, eye_render, SKY_VIEW_FAR);
     }
 
     // The sky from the focus: the medium within `near_range` belongs to the atmosphere too.
-    public static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
+    static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
         return sky(data, dir, focus, SKY_VIEW_EYE);
     }
@@ -1267,7 +1267,7 @@ public struct AtmosphereSky : IEnvironment
     }
 
     // `atmosphere_reference_sky` from the eye's own altitude.
-    public static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
+    static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         return atmosphere_reference_sky(a, max(atmosphere_altitude(a, eye_render), 0.0), dir, seed);
@@ -1287,7 +1287,7 @@ static const float DISTANCE_TOLERANCE = 1e-5;
 // `Build::link(LinkPoint::Medium, ..)`.
 public struct AtmosphereMedium : IMedium
 {
-    public static MediumPoint sample(uint64_t data, float3 p_render)
+    static MediumPoint sample(uint64_t data, float3 p_render)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         float h = atmosphere_altitude(a, p_render);
@@ -1304,7 +1304,7 @@ public struct AtmosphereMedium : IMedium
         return m;
     }
 
-    public static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
+    static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         float3 rest = max(1.0 - m.phase_share - m.phase_share_second, 0.0);
@@ -1315,7 +1315,7 @@ public struct AtmosphereMedium : IMedium
         return p;
     }
 
-    public static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
+    static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         // Below the ground plane the horizon is undefined: the table's lowest row stands.
@@ -1329,7 +1329,7 @@ public struct AtmosphereMedium : IMedium
     // The phase function's parts times the transmittance toward the light, but with multiple
     // scattering the fog's forward lobe, which takes the light it keeps on its way from the light
     // to `p_render` and on along the view (`atmosphere_fog_lobe`).
-    public static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
+    static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         float3 up = a.up.xyz;
@@ -1359,7 +1359,7 @@ public struct AtmosphereMedium : IMedium
             + m.phase_share * (1.0 - droplets.w) * kept * atmosphere_fog_lobe(droplets.x, c, fog_depth * share + view_depth);
     }
 
-    public static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
+    static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         if (isinf(t))
@@ -1369,7 +1369,7 @@ public struct AtmosphereMedium : IMedium
 
     // Newton's method on the closed-form optical depth, kept inside the bracket that bisection
     // narrows: the depth grows monotonically with distance.
-    public static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
+    static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         float total = atmosphere_optical_depth(a, origin, dir, t_max)[channel];
@@ -1396,7 +1396,7 @@ public struct AtmosphereMedium : IMedium
     // A component by its share of the scattering, averaged over the channels: Rayleigh's own
     // distribution, a Henyey-Greenstein lobe of the aerosol's asymmetry for its Cornette-Shanks
     // function, and the fog's lobes (`sample_fog_phase`).
-    public static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
+    static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         float fog = a.fog_density > 0.0 ? (m.phase_share.x + m.phase_share.y + m.phase_share.z) / 3.0 : 0.0;
@@ -1415,7 +1415,7 @@ public struct AtmosphereMedium : IMedium
         return wi;
     }
 
-    public static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
+    static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         float fog = a.fog_density > 0.0 ? (m.phase_share.x + m.phase_share.y + m.phase_share.z) / 3.0 : 0.0;

@@ -8,7 +8,7 @@ import scene.blade_shape;
 
 public struct DrawnBlades : IDrawn
 {
-    public static DrawnTriangle triangle(DrawnInput i)
+    static DrawnTriangle triangle(DrawnInput i)
     {
         BladeField* f = (BladeField*)i.data;
         uint blade = i.word * DRAWN_GROUP + i.primitive / 3;

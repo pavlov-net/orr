@@ -204,16 +204,16 @@ public static const uint STEP_STATUS = 7;
 // parameters. The step answers in the first word.
 public struct ManifoldStep
 {
-    public uint4 answer;
-    public float4 normal;
-    public float4 geometric;
-    public float4 gradient_t;
-    public float4 gradient_b;
-    public float4 at;
-    public float origin_plane;
-    public float2 bary;
-    public float4 bary_change;
-    public BsdfParams p;
+    uint4 answer;
+    float4 normal;
+    float4 geometric;
+    float4 gradient_t;
+    float4 gradient_b;
+    float4 at;
+    float origin_plane;
+    float2 bary;
+    float4 bary_change;
+    BsdfParams p;
 }
 
 // A face step as the hit's call hands it on (`face_call`), small so the call keeps little of its
@@ -228,16 +228,16 @@ public struct ManifoldStep
 // first word.
 public struct FaceCall
 {
-    public uint4 normal;
-    public uint4 at;
-    public uint4 frame;
-    public uint4 change;
-    public uint4 lobes;
-    public uint4 coat;
-    public uint4 colors;
-    public uint4 more;
-    public uint4 film;
-    public uint2 origin;
+    uint4 normal;
+    uint4 at;
+    uint4 frame;
+    uint4 change;
+    uint4 lobes;
+    uint4 coat;
+    uint4 colors;
+    uint4 more;
+    uint4 film;
+    uint2 origin;
 }
 
 public FaceCall face_call(ManifoldStep c)

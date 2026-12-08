@@ -15,8 +15,8 @@ public static const uint SUBD_NONE = 0xff;
 // `Influence`: four joints (u8) and their weights (unorm16).
 public struct SubdInfluence
 {
-    public uint4 joints;
-    public float4 weights;
+    uint4 joints;
+    float4 weights;
 }
 
 public SubdInfluence decode_influence(uint3 packed)

@@ -50,27 +50,27 @@ static const float HOLE_TRUST = 4.0;
 public struct LensState
 {
     // Meters.
-    public float focus;
+    float focus;
     // CoC radius in pixels = clamp(coc_scale - coc_slope * reverse-Z depth, +-max_radius).
-    public float coc_scale;
-    public float coc_slope;
-    public float max_radius;
+    float coc_scale;
+    float coc_slope;
+    float max_radius;
     // Mean squared diaphragm radius: the aperture's area over the unit disc's.
-    public float area;
-    public uint initialized;
-    public uint _pad0;
-    public uint _pad1;
+    float area;
+    uint initialized;
+    uint _pad0;
+    uint _pad1;
 }
 
 public struct Sprite
 {
     // Half-resolution pixels.
-    public float2 center;
-    public float radius;
-    public uint foreground;
+    float2 center;
+    float radius;
+    uint foreground;
     // Energy of one half-resolution pixel.
-    public float3 color;
-    public float _pad;
+    float3 color;
+    float _pad;
 }
 
 struct Root

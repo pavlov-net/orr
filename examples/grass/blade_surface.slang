@@ -9,7 +9,7 @@ import orr_scene.surface;
 
 public struct BladeGeometry : IDrawn
 {
-    public static DrawnTriangle triangle(DrawnInput i)
+    static DrawnTriangle triangle(DrawnInput i)
     {
         Field* f = (Field*)i.data;
         uint item = f.items[i.word >> WORD_ITEM_SHIFT];
@@ -44,14 +44,14 @@ public struct BladeGeometry : IDrawn
 
 public struct BladeSurface : ISurface
 {
-    public override static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
+    override static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
     {
         // Darker toward the root, where less light reaches.
         s.base_color = blade_color_from(i.vertex_user.x) * lerp(0.35, 1.0, saturate(i.uv[0].uv.y));
     }
 
     // The blade passes light of its own color through.
-    public override static void subsurface(SurfaceInput i, PlainSurface s, inout SubsurfaceLobe lobe)
+    override static void subsurface(SurfaceInput i, PlainSurface s, inout SubsurfaceLobe lobe)
     {
         lobe.color = s.base_color;
     }

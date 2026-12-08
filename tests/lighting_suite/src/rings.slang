@@ -51,13 +51,13 @@ public static const float VEIL_COVERAGE = 0.25;
 
 public struct Rings : ISurface
 {
-    public override static bool coverage(SurfaceInput i, out float coverage)
+    override static bool coverage(SurfaceInput i, out float coverage)
     {
         coverage = rings_coverage(i.uv[0].uv);
         return true;
     }
 
-    public override static uint coverage_reads(SurfaceInput i)
+    override static uint coverage_reads(SurfaceInput i)
     {
         return COVERAGE_UV;
     }
@@ -65,13 +65,13 @@ public struct Rings : ISurface
 
 public struct Veil : ISurface
 {
-    public override static bool coverage(SurfaceInput i, out float coverage)
+    override static bool coverage(SurfaceInput i, out float coverage)
     {
         coverage = VEIL_COVERAGE;
         return true;
     }
 
-    public override static uint coverage_reads(SurfaceInput i)
+    override static uint coverage_reads(SurfaceInput i)
     {
         return 0;
     }

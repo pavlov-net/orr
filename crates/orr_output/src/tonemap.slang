@@ -21,37 +21,37 @@ static const uint DEBUG_EXPOSURE_HEATMAP = 3;
 
 public struct TonemapConstants
 {
-    public Gt7Curve curve;
+    Gt7Curve curve;
     // Rows of the grade matrix on linear Rec.2020; w unused.
-    public float4 grade_r;
-    public float4 grade_g;
-    public float4 grade_b;
+    float4 grade_r;
+    float4 grade_g;
+    float4 grade_b;
     // 2^grade exposure.
-    public float grade_scale;
+    float grade_scale;
     // ENCODING_* of the display.
-    public uint encoding;
-    public uint debug;
+    uint encoding;
+    uint debug;
     // Calibration pattern levels, display-linear.
-    public float pattern_patch;
-    public float pattern_surround;
+    float pattern_patch;
+    float pattern_surround;
     // 1 applies the white balance matrix adapt wrote.
-    public uint white_balance;
+    uint white_balance;
     // 1 gathers through the lens's distortion.
-    public uint distortion;
+    uint distortion;
     // Brown-Conrady radial terms on the radius in half-diagonals.
-    public float k1;
-    public float k2;
+    float k1;
+    float k2;
     // Red's radius is green's times 1 + this, blue's times 1 - this.
-    public float chromatic_aberration;
+    float chromatic_aberration;
     // Scales green's radius so every tap lands inside the source.
-    public float distortion_scale;
+    float distortion_scale;
     // Local exposure: stops of compression per stop the base sits from the pivot, and the
     // grid's EV100 range (its bottom and EV per bin) and cells.
-    public float local_strength;
-    public float local_ev_min;
-    public float local_bin_ev;
-    public uint local_width;
-    public uint local_height;
+    float local_strength;
+    float local_ev_min;
+    float local_bin_ev;
+    uint local_width;
+    uint local_height;
 }
 
 struct Root

@@ -47,42 +47,42 @@ public static const float SOFTWARE_MAX_PIXELS = 128.0;
 
 public struct RasterGpu
 {
-    public GBufferGpu gbuffer;       // what later passes read
-    public ClusterWork* work;        // what the second pass retests
-    public uint* args;               // workgroups x, y, z: work, software, smoke
-    public uint* draw_args;          // per DRAW_* list, each of its `draws` mesh draws' workgroups x, y, z
-    public uint* opaque;             // visible clusters with opaque triangles, hardware path
-    public uint* alpha;              // visible clusters with alpha-tested triangles, hardware path
-    public uint* software;           // visible clusters of the software raster
-    public uint* particles;          // visible clusters of particle entries, for the transparency point
-    public uint* coverage;           // visible dielectric and presence clusters, for the layer tiles
-    public uint* smoke;              // visible clusters of smoke entries, for the froxels
-    public uint* counts;             // COUNT_*
-    public uint* slot_visibility;    // per instance slot: SLOT_*
-    public uint* bin_args;           // per surface bin: x, y, z; then the resolve's sequence count
-    public uint* bin_tiles;          // per bin: tile_capacity tile indices
-    public uint64_t sequences;       // the resolve's device-generated sequences, one per bin at most
-    public uint64_t bin_roots;       // per bin: its resolve root, BIN_ROOT_STRIDE bytes apart
-    public float* depth;             // per pixel: resolved reverse-Z depth
-    public StorageImageIndex a;
-    public StorageImageIndex b;
-    public StorageImageIndex x;      // index IMAGE_NONE without the extended targets
-    public StorageImageIndex y;      // with `x`
-    public StorageImageIndex motion;
-    public StorageImageIndex hzb[16]; // per mip
-    public uint tiles_x;             // 8 x 8 tiles per row
-    public uint tile_capacity;
-    public uint work_capacity;
-    public uint visible_capacity;
-    public uint bins;                // surface bins: linked surfaces + 1
-    public float software_pixels;    // longest screen-rect side the software raster takes; 0 off
-    public uint flags;               // RASTER_*
-    public uint slots;               // instance slots to walk
-    public uint hzb_mips;            // HZB mips the occlusion tests read
-    public uint draws;               // mesh draws over each DRAW_* list
-    public uint draw_groups;         // list entries one of them covers at most, whole rows of GRID_X
-    public uint draw_first;          // in the record a mesh draw takes: the first list entry it covers
-    public uint _pad;
+    GBufferGpu gbuffer;       // what later passes read
+    ClusterWork* work;        // what the second pass retests
+    uint* args;               // workgroups x, y, z: work, software, smoke
+    uint* draw_args;          // per DRAW_* list, each of its `draws` mesh draws' workgroups x, y, z
+    uint* opaque;             // visible clusters with opaque triangles, hardware path
+    uint* alpha;              // visible clusters with alpha-tested triangles, hardware path
+    uint* software;           // visible clusters of the software raster
+    uint* particles;          // visible clusters of particle entries, for the transparency point
+    uint* coverage;           // visible dielectric and presence clusters, for the layer tiles
+    uint* smoke;              // visible clusters of smoke entries, for the froxels
+    uint* counts;             // COUNT_*
+    uint* slot_visibility;    // per instance slot: SLOT_*
+    uint* bin_args;           // per surface bin: x, y, z; then the resolve's sequence count
+    uint* bin_tiles;          // per bin: tile_capacity tile indices
+    uint64_t sequences;       // the resolve's device-generated sequences, one per bin at most
+    uint64_t bin_roots;       // per bin: its resolve root, BIN_ROOT_STRIDE bytes apart
+    float* depth;             // per pixel: resolved reverse-Z depth
+    StorageImageIndex a;
+    StorageImageIndex b;
+    StorageImageIndex x;      // index IMAGE_NONE without the extended targets
+    StorageImageIndex y;      // with `x`
+    StorageImageIndex motion;
+    StorageImageIndex hzb[16]; // per mip
+    uint tiles_x;             // 8 x 8 tiles per row
+    uint tile_capacity;
+    uint work_capacity;
+    uint visible_capacity;
+    uint bins;                // surface bins: linked surfaces + 1
+    float software_pixels;    // longest screen-rect side the software raster takes; 0 off
+    uint flags;               // RASTER_*
+    uint slots;               // instance slots to walk
+    uint hzb_mips;            // HZB mips the occlusion tests read
+    uint draws;               // mesh draws over each DRAW_* list
+    uint draw_groups;         // list entries one of them covers at most, whole rows of GRID_X
+    uint draw_first;          // in the record a mesh draw takes: the first list entry it covers
+    uint _pad;
 }
 
 // `RasterGpu.args` offsets.
@@ -145,11 +145,11 @@ public static const uint BIN_ROOT_STRIDE = 256;
 // What every raster dispatch and draw takes.
 public struct RasterRoot
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public RasterGpu* raster;
-    public uint value;               // the dispatch's bin, HZB mip or producer entry
-    public uint _pad;
+    SceneRoot* scene;
+    ViewConstants* view;
+    RasterGpu* raster;
+    uint value;               // the dispatch's bin, HZB mip or producer entry
+    uint _pad;
 }
 
 // The current or `previous` transform of `index` in `group` relative to the eye. False when the
@@ -373,8 +373,8 @@ public bool box_near_eye(ViewConstants* v, Placement p, float3 lo, float3 hi)
 // HZB (`ViewTargets::hzb_record`), else nullptr.
 public struct SeenView
 {
-    public ViewConstants* view;
-    public RasterGpu* raster;
+    ViewConstants* view;
+    RasterGpu* raster;
 }
 
 // Whether view `v`'s render saw none of the sphere at eye-relative `center` of `radius` m: it
@@ -580,19 +580,19 @@ public float3 triangle_point(float3 d, float3 q0, float3 e1, float3 e2, out floa
 // The pixel ray's hit on a visible triangle, and the surface input at it.
 public struct PrimaryHit
 {
-    public SurfaceInput input;
-    public float3 relative;    // eye-relative render-space position; beside the pixel ray where that misses the triangle
-    public float3 direction;   // unit pixel ray, render space
-    public float distance;     // m along the ray
-    public Placement placement;
-    public float3 object;      // the hit in mesh or entry space
-    public float error;        // m: the cluster's LOD error, or a drawn triangle's, times the instance scale; 0 on producer clusters
-    public float3 previous[3]; // a drawn triangle's corners last frame, in the entry's space
-    public uint origin;        // a producer entry's origin policy, else ORIGIN_DEFAULT
-    public float origin_scale; // m: `coordinate_scale` of the triangle or strand segment
+    SurfaceInput input;
+    float3 relative;    // eye-relative render-space position; beside the pixel ray where that misses the triangle
+    float3 direction;   // unit pixel ray, render space
+    float distance;     // m along the ray
+    Placement placement;
+    float3 object;      // the hit in mesh or entry space
+    float error;        // m: the cluster's LOD error, or a drawn triangle's, times the instance scale; 0 on producer clusters
+    float3 previous[3]; // a drawn triangle's corners last frame, in the entry's space
+    uint origin;        // a producer entry's origin policy, else ORIGIN_DEFAULT
+    float origin_scale; // m: `coordinate_scale` of the triangle or strand segment
     // What of the pixel the hit covers, which a particle draw multiplies its opacity by: 1 but on
     // a point's disc (`point_coverage`).
-    public float coverage;
+    float coverage;
 }
 
 // The producer entry a visible cluster names, by a cluster of its batch or a drawn record;
@@ -670,12 +670,12 @@ public uint disc_point(uint cluster, uint triangle)
 // it is drawn at. False where the eye is inside it.
 public struct PointDraw
 {
-    public Point point;
-    public float3 center;
-    public float3 axis;
-    public float true_pixels;
-    public float drawn_pixels;
-    public float drawn_sin;
+    Point point;
+    float3 center;
+    float3 axis;
+    float true_pixels;
+    float drawn_pixels;
+    float drawn_sin;
 }
 
 public bool point_draw(ProducerBatch b, Placement pl, uint point, float pixels, out PointDraw p)

@@ -7,7 +7,7 @@ import orr_scene.surface;
 
 public struct Words : ISurface
 {
-    public override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
+    override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
     {
         depth_offset = 0.0;
         s = PlainSurface();
@@ -17,7 +17,7 @@ public struct Words : ISurface
         return true;
     }
 
-    public override static void emission(SurfaceInput i, PlainSurface s, inout EmissionLobe lobe)
+    override static void emission(SurfaceInput i, PlainSurface s, inout EmissionLobe lobe)
     {
         lobe.emission = float3(float(i.vertex_user.z), float(i.user_tag), float(i.context.kind));
     }

@@ -52,14 +52,14 @@ public interface ITraced
 // no scene's classes.
 public struct OpaqueClusters : ITraced
 {
-    public Tlas at;
+    Tlas at;
 
-    public Tlas tlas()
+    Tlas tlas()
     {
         return at;
     }
 
-    public uint cluster_class(uint instance_index, uint cluster_id)
+    uint cluster_class(uint instance_index, uint cluster_id)
     {
         return CLASS_OPAQUE;
     }
@@ -109,37 +109,37 @@ public uint class_mask(uint class_id)
 // A non-opaque candidate as the candidate handlers see it.
 public struct Candidate
 {
-    public uint instance_index; // TLAS or PTLAS instance index
-    public uint custom_index;   // the instance's custom index
-    public uint geometry_index; // a cluster's section, or its producer cluster's material
-    public uint class_id;       // CLASS_*
-    public uint primitive_index;
-    public int cluster_id;      // -1 outside cluster BLAS
-    public bool triangle;       // false for procedural (AABB) candidates
-    public float t;             // triangle candidates only
-    public float2 barycentrics; // triangle candidates only
-    public bool front_face;     // triangle candidates only
-    public float3 object_origin;
-    public float3 object_direction;
+    uint instance_index; // TLAS or PTLAS instance index
+    uint custom_index;   // the instance's custom index
+    uint geometry_index; // a cluster's section, or its producer cluster's material
+    uint class_id;       // CLASS_*
+    uint primitive_index;
+    int cluster_id;      // -1 outside cluster BLAS
+    bool triangle;       // false for procedural (AABB) candidates
+    float t;             // triangle candidates only
+    float2 barycentrics; // triangle candidates only
+    bool front_face;     // triangle candidates only
+    float3 object_origin;
+    float3 object_direction;
     // Object-space corner positions where the handler asked for them (zero elsewhere). The
     // BLAS must allow data access.
-    public float3 object_positions[3];
+    float3 object_positions[3];
 }
 
 // The committed hit of a trace. On a miss the index fields are zero and `cluster_id` is -1.
 public struct Hit
 {
-    public bool hit;
-    public bool triangle;
-    public float t;
-    public uint instance_index;
-    public uint custom_index;
-    public uint geometry_index; // as `Candidate.geometry_index`
-    public uint class_id;  // CLASS_*
-    public uint primitive_index;
-    public int cluster_id; // -1 outside cluster BLAS and on swept sphere hits
-    public float2 barycentrics;
-    public bool front_face;
+    bool hit;
+    bool triangle;
+    float t;
+    uint instance_index;
+    uint custom_index;
+    uint geometry_index; // as `Candidate.geometry_index`
+    uint class_id;  // CLASS_*
+    uint primitive_index;
+    int cluster_id; // -1 outside cluster BLAS and on swept sphere hits
+    float2 barycentrics;
+    bool front_face;
 }
 
 // Decides non-opaque triangle candidates for closest and any-hit traces. Implementations
@@ -153,7 +153,7 @@ public interface IAnyHit
 // Commits every non-opaque triangle candidate.
 public struct AcceptAll : IAnyHit
 {
-    public bool accept(Candidate c)
+    bool accept(Candidate c)
     {
         return true;
     }
@@ -293,13 +293,13 @@ public static const uint TRANSLUCENT_BINS = 4;
 // nearest distance of its own.
 public struct LayerCover
 {
-    public float depth[TRANSLUCENT_BINS];
-    public float coverage[TRANSLUCENT_BINS];
-    public float tail_depth;
-    public float tail_coverage;
+    float depth[TRANSLUCENT_BINS];
+    float coverage[TRANSLUCENT_BINS];
+    float tail_depth;
+    float tail_coverage;
 
     // The share of the light from `s` along the ray that passes the layers in front of it.
-    public float passed(float s)
+    float passed(float s)
     {
         float passed = s > tail_depth ? 1.0 - tail_coverage : 1.0;
         for (uint i = 0; i < TRANSLUCENT_BINS; i++)

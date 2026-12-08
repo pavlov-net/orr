@@ -8,34 +8,34 @@ import orr_scene.tables;
 // The sums over a scene's set entries, as `ProducerStats` and `TessellationStats` name them.
 public struct ProducerFigures
 {
-    public uint entries;
-    public uint clusters;
-    public uint cluster_capacity;
-    public uint dropped_clusters;
-    public uint vertices;
-    public uint vertex_capacity;
-    public uint dropped_vertices;
-    public uint segments;
-    public uint segment_capacity;
-    public uint dropped_segments;
-    public uint refused;
-    public uint built;
-    public uint tessellated;        // tessellated entries, which the fields below cover
-    public uint patches;
-    public uint subpatches;
-    public uint split_dropped;
-    public uint dice_dropped;
-    public uint weld_dropped;
-    public uint unseen_edges;
-    public uint welded;
-    public float lowest_rate_scale; // of the tessellated entries; unset without one
-    public uint _pad;
+    uint entries;
+    uint clusters;
+    uint cluster_capacity;
+    uint dropped_clusters;
+    uint vertices;
+    uint vertex_capacity;
+    uint dropped_vertices;
+    uint segments;
+    uint segment_capacity;
+    uint dropped_segments;
+    uint refused;
+    uint built;
+    uint tessellated;        // tessellated entries, which the fields below cover
+    uint patches;
+    uint subpatches;
+    uint split_dropped;
+    uint dice_dropped;
+    uint weld_dropped;
+    uint unseen_edges;
+    uint welded;
+    float lowest_rate_scale; // of the tessellated entries; unset without one
+    uint _pad;
 }
 
 public struct FiguresRoot
 {
-    public SceneRoot* scene;
-    public ProducerFigures* figures;
+    SceneRoot* scene;
+    ProducerFigures* figures;
 }
 ORR_ROOT(FiguresRoot);
 

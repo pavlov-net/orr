@@ -29,18 +29,18 @@ static const uint KEY_EDGE = 1;
 
 public struct PatternGpu
 {
-    public uint vertex_first;    // in the table's vertices
-    public uint tri_first;       // in the table's triangles
-    public uint vertex_count;
-    public uint tri_count;
+    uint vertex_first;    // in the table's vertices
+    uint tri_first;       // in the table's triangles
+    uint vertex_count;
+    uint tri_count;
 }
 
 // The pattern table: PATTERNS records, their vertex keys and triangles (u8x3).
 public struct PatternTable
 {
-    public PatternGpu* patterns;
-    public uint* vertices;
-    public uint8_t* triangles;
+    PatternGpu* patterns;
+    uint* vertices;
+    uint8_t* triangles;
 }
 
 // The odd segment count of fixed-point factor `q`, at least FACTOR_ONE.
@@ -150,10 +150,10 @@ public uint3 pattern_weights(uint key, uint3 q)
 // triangle's barycentrics. Its cluster's `topology` is the pattern that dices it.
 public struct GeneratedClusterGpu
 {
-    public uint patch;           // patch cluster << 7 | triangle, in the entry's patch batch
-    public uint corners[6];      // w1, w2 per subpatch corner
-    public uint factors[2];      // its fixed-point edge factors, `pack_factors`
-    public uint zeros;           // its corners' zero weights, as PATCH_ZEROS
+    uint patch;           // patch cluster << 7 | triangle, in the entry's patch batch
+    uint corners[6];      // w1, w2 per subpatch corner
+    uint factors[2];      // its fixed-point edge factors, `pack_factors`
+    uint zeros;           // its corners' zero weights, as PATCH_ZEROS
 }
 
 // Corner `i` of `corners` (w1, w2 per corner).
@@ -252,11 +252,11 @@ public float4 interpolate(float4 c[3], float3 w)
 // A subpatch of a patch triangle on its way to the dice list.
 public struct PatchItem
 {
-    public uint patch;           // patch cluster << 7 | triangle
-    public float rate;           // the patch triangle's largest edge factor before any split
-    public uint corners[6];      // w1, w2 per corner
-    public uint factors[2];      // fixed-point edge factors, `pack_factors`: split factors in a queue, dice factors in the dice list
-    public uint zeros;           // its corners' zero weights, as PATCH_ZEROS
+    uint patch;           // patch cluster << 7 | triangle
+    float rate;           // the patch triangle's largest edge factor before any split
+    uint corners[6];      // w1, w2 per corner
+    uint factors[2];      // fixed-point edge factors, `pack_factors`: split factors in a queue, dice factors in the dice list
+    uint zeros;           // its corners' zero weights, as PATCH_ZEROS
 }
 
 // `TessGpu.counters`, reset each frame.
@@ -280,16 +280,16 @@ public static const uint TESS_ARGS = 12;
 // A tessellated entry's work memory.
 public struct TessGpu
 {
-    public PatchItem* queue[2];
-    public PatchItem* dice;
-    public float4* undisplaced;  // per generated vertex: its point before displacement; w the frame's weld tag on a patch triangle's edge, else 0
-    public uint* weld;           // weld_mask + 1 slots: a generated vertex + 1, 0 empty
-    public uint64_t* weld_owner; // per slot: the largest ~uv << 32 | ~vertex of its vertices
-    public uint* counters;       // TESS_*
-    public uint* args;           // TESS_ARGS_*
-    public SubdCopyGpu* subd;    // a subdivision copy's: patch triangles lie on its limit surface; null for producer kernels' patches
-    public uint queue_capacity;
-    public uint dice_capacity;
-    public uint weld_mask;
-    public float reach;          // m, entry space: the most its displacement moves a point
+    PatchItem* queue[2];
+    PatchItem* dice;
+    float4* undisplaced;  // per generated vertex: its point before displacement; w the frame's weld tag on a patch triangle's edge, else 0
+    uint* weld;           // weld_mask + 1 slots: a generated vertex + 1, 0 empty
+    uint64_t* weld_owner; // per slot: the largest ~uv << 32 | ~vertex of its vertices
+    uint* counters;       // TESS_*
+    uint* args;           // TESS_ARGS_*
+    SubdCopyGpu* subd;    // a subdivision copy's: patch triangles lie on its limit surface; null for producer kernels' patches
+    uint queue_capacity;
+    uint dice_capacity;
+    uint weld_mask;
+    float reach;          // m, entry space: the most its displacement moves a point
 }

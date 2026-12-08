@@ -12,9 +12,9 @@ public static const uint TEXTURE_COPY_STRIDE = 56;
 // nothing.
 public struct MemoryCopy
 {
-    public uint64_t src;
-    public uint64_t dst;
-    public uint64_t bytes;
+    uint64_t src;
+    uint64_t dst;
+    uint64_t bytes;
 }
 
 // Texels from `src` into a box of one mip of a color texture. `mip`, `base_layer` and
@@ -22,13 +22,13 @@ public struct MemoryCopy
 // texels apart (0 packs them tightly). The extent is not empty.
 public struct TextureCopy
 {
-    public uint64_t src;
-    public uint row_texels;
-    public uint mip;
-    public uint base_layer;
-    public uint layers;
-    public uint3 offset;
-    public uint3 extent;
+    uint64_t src;
+    uint row_texels;
+    uint mip;
+    uint base_layer;
+    uint layers;
+    uint3 offset;
+    uint3 extent;
 }
 
 public void store(uint64_t list, uint index, MemoryCopy v)

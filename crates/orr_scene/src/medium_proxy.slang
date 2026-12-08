@@ -12,33 +12,33 @@ public static const uint PROXY_LIVE = 1;
 
 public struct MediumProxyGpu
 {
-    public int3 cell;              // world position of the box center
-    public uint flags;             // PROXY_*
-    public float3 offset;
-    public uint grid;              // in `volume`
-    public float3 axis_x;          // object-to-world columns, m: the box's half extents turned and scaled
-    public float anisotropy;       // Henyey-Greenstein g
-    public float3 axis_y;
-    public uint _pad0;
-    public float3 axis_z;
-    public uint _pad1;
-    public float3 box_center;      // the box in the volume's space, m
-    public uint _pad2;
-    public float3 box_half;
-    public uint _pad3;
-    public float3 extinction;      // per unit density, 1/m, linear Rec.2020
-    public uint _pad4;
-    public float3 albedo;          // scattering over extinction
-    public uint _pad5;
-    public VolumeGpu* volume;      // null: density 1 throughout the box
+    int3 cell;              // world position of the box center
+    uint flags;             // PROXY_*
+    float3 offset;
+    uint grid;              // in `volume`
+    float3 axis_x;          // object-to-world columns, m: the box's half extents turned and scaled
+    float anisotropy;       // Henyey-Greenstein g
+    float3 axis_y;
+    uint _pad0;
+    float3 axis_z;
+    uint _pad1;
+    float3 box_center;      // the box in the volume's space, m
+    uint _pad2;
+    float3 box_half;
+    uint _pad3;
+    float3 extinction;      // per unit density, 1/m, linear Rec.2020
+    uint _pad4;
+    float3 albedo;          // scattering over extinction
+    uint _pad5;
+    VolumeGpu* volume;      // null: density 1 throughout the box
 }
 
 // The medium at a point of a proxy. Coefficients are per meter in linear Rec.2020.
 public struct ProxyMedium
 {
-    public float3 sigma_t;
-    public float3 sigma_s;
-    public float anisotropy;
+    float3 sigma_t;
+    float3 sigma_s;
+    float anisotropy;
 }
 
 // The volume-space point of object-space point `x`.

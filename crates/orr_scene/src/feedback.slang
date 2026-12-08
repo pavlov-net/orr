@@ -8,8 +8,8 @@ import orr_scene.cut;
 
 public struct FeedbackRoot
 {
-    public CutGpu* cut;
-    public uint64_t _pad;
+    CutGpu* cut;
+    uint64_t _pad;
 }
 ORR_ROOT(FeedbackRoot);
 

@@ -37,28 +37,28 @@ public static const uint WALK_POINT_STEPS = 8;
 // 1 - 1/ior^2 = `ior_share_max` x e / (`iors` - 1).
 public struct SubsurfaceTableGpu
 {
-    public float* values;
-    public uint albedos;
-    public uint anisotropies;
-    public uint caps;
-    public uint first_cap;
-    public float g_max;
-    public uint iors;
-    public float ior_share_max;
-    public uint _pad0;
+    float* values;
+    uint albedos;
+    uint anisotropies;
+    uint caps;
+    uint first_cap;
+    float g_max;
+    uint iors;
+    float ior_share_max;
+    uint _pad0;
 }
 
 // What a step does at a surface it reaches: WALK_NONE, WALK_BOUNDARY, WALK_REFLECT or WALK_LEAVE,
 // the last two weighing the walk's throughput by `weight`.
 public struct WalkMeet
 {
-    public uint kind;
-    public float3 origin;
-    public float3 dir;
-    public float3 normal;
-    public float weight;
+    uint kind;
+    float3 origin;
+    float3 dir;
+    float3 normal;
+    float weight;
 
-    public __init(uint k)
+    __init(uint k)
     {
         kind = k;
         origin = float3(0.0);
@@ -81,19 +81,19 @@ public interface IWalkTrace
 // a walk that never ran.
 public struct Walk
 {
-    public uint kind;                   // WALK_*
-    public float3 throughput;           // of the walk alone
-    public float3 dir;                  // the next step's direction; at the end the last step's, or the way out
-    public float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started
-    public float3 normal;               // WALK_LEAVE: the surface's outward normal
-    public Hit hit;                     // WALK_BOUNDARY: the query that reached the surface
-    public float3 positions[3];         // and its triangle's fetched object-space corners
-    public float ior;                   // the surface's IOR against the outside's where it reflects by it, else 1
-    public SubsurfaceVolume volume;
-    public Sampler rng;
-    public uint step;
+    uint kind;                   // WALK_*
+    float3 throughput;           // of the walk alone
+    float3 dir;                  // the next step's direction; at the end the last step's, or the way out
+    float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started
+    float3 normal;               // WALK_LEAVE: the surface's outward normal
+    Hit hit;                     // WALK_BOUNDARY: the query that reached the surface
+    float3 positions[3];         // and its triangle's fetched object-space corners
+    float ior;                   // the surface's IOR against the outside's where it reflects by it, else 1
+    SubsurfaceVolume volume;
+    Sampler rng;
+    uint step;
 
-    public __init()
+    __init()
     {
         kind = WALK_NONE;
         throughput = float3(0.0);
@@ -200,9 +200,9 @@ public void walk_end(inout Walk e)
 // draw, the distance and the numbers the scatter's direction takes.
 public struct WalkDraw
 {
-    public float3 choose;
-    public float t;
-    public float2 u;
+    float3 choose;
+    float t;
+    float2 u;
 }
 
 // The walk's densities, kept above 0.

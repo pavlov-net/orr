@@ -5,7 +5,7 @@ import orr_scene.surface;
 
 public struct Steady : ISurface
 {
-    public override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
+    override static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
     {
         depth_offset = 0.0;
         s = PlainSurface();

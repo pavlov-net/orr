@@ -22,14 +22,14 @@ static const uint TRACED_SUN = 3;
 
 public struct TracedRoot
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public GBufferGpu* gbuffer;
-    public StorageImageIndex radiance;
-    public uint mode;              // TRACED_*
-    public uint width;
-    public uint height;
-    public uint64_t _pad;
+    SceneRoot* scene;
+    ViewConstants* view;
+    GBufferGpu* gbuffer;
+    StorageImageIndex radiance;
+    uint mode;              // TRACED_*
+    uint width;
+    uint height;
+    uint64_t _pad;
 }
 ORR_ROOT(TracedRoot);
 

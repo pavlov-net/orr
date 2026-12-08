@@ -176,8 +176,8 @@ float3 film_series_sum(FilmSeries s, FilmSensitivity t)
 // A film's reflectance over each kind of base, per channel.
 public struct FilmReflectance
 {
-    public float3 dielectric;
-    public float3 metal;
+    float3 dielectric;
+    float3 metal;
 }
 
 // The reflectance of a thin film of IOR `eta_film` and thickness `thickness_nm` over a dielectric

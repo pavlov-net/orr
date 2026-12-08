@@ -25,12 +25,12 @@ public static const uint LAYER_TILES_EVERYWHERE = 1 << 0; // the eye lies in a m
 // What picks the tiles the view's paths look for layers in.
 public struct LayerTilesRoot
 {
-    public GBufferGpu* gbuffer;
-    public LayerGuide* layers;          // the view's layer memory (`traced_tiles`)
-    public uint flags;                  // LAYER_TILES_*
-    public uint _pad0;
-    public uint _pad1;
-    public uint _pad2;
+    GBufferGpu* gbuffer;
+    LayerGuide* layers;          // the view's layer memory (`traced_tiles`)
+    uint flags;                  // LAYER_TILES_*
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 // One thread per tile: a tile is traced when it or one beside it holds a layer, or everywhere

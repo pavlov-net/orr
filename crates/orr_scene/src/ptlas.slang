@@ -106,66 +106,66 @@ public static const uint OP_INTERIOR = 1024;      // the slot holds MASK_INTERIO
 // A cell partition: the world cell its transforms are relative to and the instances it holds.
 public struct PartitionGpu
 {
-    public int3 cell;
-    public uint count;
+    int3 cell;
+    uint count;
 }
 
 // A partition translation to write this frame.
 public struct TranslateJob
 {
-    public float3 translation;
-    public uint partition;
+    float3 translation;
+    uint partition;
 }
 
 // One slot's operation this frame.
 public struct PendingGpu
 {
-    public uint op;               // OP_*
-    public uint partition;        // the partition written or updated; partition_count: global
-    public uint64_t blas;         // the body BLAS with a part run, else the rest-pose BLAS
-    public uint64_t rest;         // the rest-pose BLAS
-    public uint2 key;
-    public uint cut;
-    public uint far_cut;          // the cut of the far instance
+    uint op;               // OP_*
+    uint partition;        // the partition written or updated; partition_count: global
+    uint64_t blas;         // the body BLAS with a part run, else the rest-pose BLAS
+    uint64_t rest;         // the rest-pose BLAS
+    uint2 key;
+    uint cut;
+    uint far_cut;          // the cut of the far instance
 }
 
 public struct PtlasGpu
 {
-    public PartitionGpu* partitions;
-    public PendingGpu* pending;   // per slot
-    public uint* partition_state; // per partition, then the global partition
-    public uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
-    public uint* counters;        // COUNTER_*
-    public uint8_t* writes;
-    public uint8_t* updates;
-    public uint8_t* translates;
-    public uint8_t* commands;
-    public uint* command_count;
-    public uint* part_state;      // PART_*
-    public uint* part_free;       // per run class c, from part_stack(c): part_capacity >> c free run starts
-    public uint* part_released;   // runs released this frame: first part instance | class << 24
-    public uint partition_count;
-    public uint write_capacity;
-    public uint update_capacity;
-    public uint global_capacity;  // copies the global partition takes
+    PartitionGpu* partitions;
+    PendingGpu* pending;   // per slot
+    uint* partition_state; // per partition, then the global partition
+    uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
+    uint* counters;        // COUNTER_*
+    uint8_t* writes;
+    uint8_t* updates;
+    uint8_t* translates;
+    uint8_t* commands;
+    uint* command_count;
+    uint* part_state;      // PART_*
+    uint* part_free;       // per run class c, from part_stack(c): part_capacity >> c free run starts
+    uint* part_released;   // runs released this frame: first part instance | class << 24
+    uint partition_count;
+    uint write_capacity;
+    uint update_capacity;
+    uint global_capacity;  // copies the global partition takes
 }
 
 public struct PtlasRoot
 {
-    public SceneRoot* scene;
-    public PtlasGpu* ptlas;
-    public uint slots;            // slots to walk
-    public uint budget;           // rebuilt instances beyond mandatory work
-    public uint flags;            // PTLAS_*
-    public uint proxies;          // medium and light proxies set
-    public TranslateJob* translate_jobs;
-    public uint translate_count;
-    public uint proxy_job_count;
-    public uint* proxy_jobs;      // medium proxies whose instance this frame writes, and LIGHT_JOB | LightId
-    public uint* slot_partition;  // per slot: its cell partition, or PARTITION_NONE
-    public uint64_t proxy_blas;   // the BLAS every medium and light proxy traces
-    public uint _pad0;
-    public uint _pad1;
+    SceneRoot* scene;
+    PtlasGpu* ptlas;
+    uint slots;            // slots to walk
+    uint budget;           // rebuilt instances beyond mandatory work
+    uint flags;            // PTLAS_*
+    uint proxies;          // medium and light proxies set
+    TranslateJob* translate_jobs;
+    uint translate_count;
+    uint proxy_job_count;
+    uint* proxy_jobs;      // medium proxies whose instance this frame writes, and LIGHT_JOB | LightId
+    uint* slot_partition;  // per slot: its cell partition, or PARTITION_NONE
+    uint64_t proxy_blas;   // the BLAS every medium and light proxy traces
+    uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(PtlasRoot);
 

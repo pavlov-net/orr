@@ -41,9 +41,9 @@ static const uint TRACED_NOTHING = 0x81;
 // The attributes of a triangle hit: its barycentrics, and the hit, which `BuiltIns` reads.
 public struct TriangleAttributes
 {
-    public Traced hit;
+    Traced hit;
 
-    public property float2 barycentrics
+    property float2 barycentrics
     {
         get
         {
@@ -70,55 +70,55 @@ public TriangleAttributes triangle_attributes(Traced hit)
 // cluster ID, geometry index and flags, triangle in the cluster and corners.
 public struct Traced
 {
-    public uint4 w0;
-    public uint4 w1;
-    public uint4 w2;
-    public uint4 w3;
+    uint4 w0;
+    uint4 w1;
+    uint4 w2;
+    uint4 w3;
 
     uint kind()
     {
         return w0.w >> 24;
     }
 
-    public bool hit()
+    bool hit()
     {
         return kind() < TRACED_MISS || kind() > TRACED_NOTHING;
     }
 
-    public bool miss()
+    bool miss()
     {
         return kind() == TRACED_MISS;
     }
 
     // Neither hit nor miss: invoking it runs nothing.
-    public bool empty()
+    bool empty()
     {
         return kind() == TRACED_NOTHING;
     }
 
     // A hit on a triangle rather than a procedural primitive.
-    public bool triangle()
+    bool triangle()
     {
         return kind() == HIT_KIND_TRIANGLE_FRONT_FACE || kind() == HIT_KIND_TRIANGLE_BACK_FACE;
     }
 
     // The hit's distance; on a miss, the ray's TMax.
-    public float t()
+    float t()
     {
         return asfloat(w0.y);
     }
 
-    public uint instance_index()
+    uint instance_index()
     {
         return w0.z;
     }
 
-    public uint custom_index()
+    uint custom_index()
     {
         return w0.w & 0xffffff;
     }
 
-    public uint hit_kind()
+    uint hit_kind()
     {
         return kind();
     }
@@ -129,36 +129,36 @@ public struct Traced
         return (uint*)(uint64_t(w1.x) | (uint64_t(w1.y) << 32));
     }
 
-    public uint geometry_index()
+    uint geometry_index()
     {
         return triangle() ? data()[1] & 0xffffff : w1.x;
     }
 
-    public uint primitive_index()
+    uint primitive_index()
     {
         return triangle() ? data()[2] : w1.y;
     }
 
     // -1 outside cluster geometry.
-    public int cluster_id()
+    int cluster_id()
     {
         return triangle() ? int(data()[0]) : -1;
     }
 
     // A triangle hit's barycentrics.
-    public float2 barycentrics()
+    float2 barycentrics()
     {
         return asfloat(w1.zw);
     }
 
     // A procedural hit's attributes, as its intersection reported them.
-    public A attributes<A>()
+    A attributes<A>()
     {
         return reinterpret<A>(w1.zw);
     }
 
     // A triangle hit's corners in object space, from its primitive data.
-    public float3[3] corners()
+    float3[3] corners()
     {
         float* f = (float*)(data() + 3);
         float3 p[3];
@@ -167,12 +167,12 @@ public struct Traced
         return p;
     }
 
-    public float3 world_origin()
+    float3 world_origin()
     {
         return asfloat(w2.xyz);
     }
 
-    public float3 world_direction()
+    float3 world_direction()
     {
         return asfloat(uint3(w2.w, w3.xy));
     }
@@ -184,26 +184,26 @@ public struct Traced
 
     // The linear part of a hit's object-to-world transform, which takes an object-space direction
     // `v` to `mul(linear, v)`.
-    public float3x3 object_to_world()
+    float3x3 object_to_world()
     {
         return instance_linear(instance_descriptor(tlas(), instance_index()));
     }
 
     // The ray in the hit instance's object space.
-    public float3 object_origin()
+    float3 object_origin()
     {
         uint64_t d = instance_descriptor(tlas(), instance_index());
         return mul(linear_inverse(instance_linear(d)), world_origin() - instance_column(d, 3));
     }
 
-    public float3 object_direction()
+    float3 object_direction()
     {
         uint64_t d = instance_descriptor(tlas(), instance_index());
         return mul(linear_inverse(instance_linear(d)), world_direction());
     }
 
     // The index of the hit or miss record `invoke` runs.
-    public uint record_index()
+    uint record_index()
     {
         return w0.x;
     }
@@ -211,7 +211,7 @@ public struct Traced
     // Makes `invoke` run hit record `index`, counted from the hit region's start, in place of
     // the one traversal chose. A hit only.
     [mutating]
-    public void set_record_index(uint index)
+    void set_record_index(uint index)
     {
         w0.x = index;
     }
@@ -226,7 +226,7 @@ public struct Traced
     }
 
     // The record data of the record `invoke` runs, as type `T`. A hit or miss only.
-    public T record<T>()
+    T record<T>()
     {
         return *(T*)(record_address() + HANDLE_BYTES);
     }
@@ -241,16 +241,16 @@ public struct Traced
     }
 
     // Nothing here: a raygen regroups its threads with `reorder_invoke`.
-    public void reorder()
+    void reorder()
     {
     }
 
-    public void reorder(uint hint, uint bits)
+    void reorder(uint hint, uint bits)
     {
     }
 
     // Runs the closest-hit or miss shader of the record, with `payload`.
-    public void invoke<P>(inout P payload)
+    void invoke<P>(inout P payload)
     {
         payload_fits<P>();
         invoke_as(this, orr_index, payload);
@@ -553,79 +553,79 @@ public void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
 // spheres, which this target has none of.
 public struct BuiltIns<let SWEPT : bool> : IHit
 {
-    public TriangleAttributes attributes;
+    TriangleAttributes attributes;
 
-    public bool triangle()
+    bool triangle()
     {
         return true;
     }
 
-    public uint3 launch()
+    uint3 launch()
     {
         return orr_index;
     }
 
-    public uint instance_index()
+    uint instance_index()
     {
         return attributes.hit.instance_index();
     }
 
-    public uint custom_index()
+    uint custom_index()
     {
         return attributes.hit.custom_index();
     }
 
-    public uint geometry_index()
+    uint geometry_index()
     {
         return attributes.hit.geometry_index();
     }
 
-    public uint primitive_index()
+    uint primitive_index()
     {
         return attributes.hit.primitive_index();
     }
 
-    public int cluster_id()
+    int cluster_id()
     {
         return attributes.hit.cluster_id();
     }
 
-    public float t()
+    float t()
     {
         return attributes.hit.t();
     }
 
-    public float2 barycentrics()
+    float2 barycentrics()
     {
         return attributes.hit.barycentrics();
     }
 
-    public bool front_face()
+    bool front_face()
     {
         return attributes.hit.hit_kind() == HIT_KIND_TRIANGLE_FRONT_FACE;
     }
 
-    public float3 world_origin()
+    float3 world_origin()
     {
         return attributes.hit.world_origin();
     }
 
-    public float3 world_direction()
+    float3 world_direction()
     {
         return attributes.hit.world_direction();
     }
 
-    public float3 object_origin()
+    float3 object_origin()
     {
         return attributes.hit.object_origin();
     }
 
-    public float3 object_direction()
+    float3 object_direction()
     {
         return attributes.hit.object_direction();
     }
 
-    public float3 corner(uint i)
+    float3 corner(uint i)
     {
         return attributes.hit.corners()[i];
     }
@@ -640,57 +640,57 @@ public typealias BuiltInHit = BuiltIns<true>;
 // intersection shader.
 public struct RayBuiltIns
 {
-    public uint3 launch()
+    uint3 launch()
     {
         return orr_index;
     }
 
-    public uint instance_index()
+    uint instance_index()
     {
         return orr_hit.instance_index();
     }
 
-    public uint custom_index()
+    uint custom_index()
     {
         return orr_hit.custom_index();
     }
 
-    public uint geometry_index()
+    uint geometry_index()
     {
         return orr_hit.geometry_index();
     }
 
-    public uint primitive_index()
+    uint primitive_index()
     {
         return orr_hit.primitive_index();
     }
 
-    public float t_min()
+    float t_min()
     {
         return orr_t_min;
     }
 
-    public float t()
+    float t()
     {
         return orr_hit.t();
     }
 
-    public float3 world_origin()
+    float3 world_origin()
     {
         return orr_hit.world_origin();
     }
 
-    public float3 world_direction()
+    float3 world_direction()
     {
         return orr_hit.world_direction();
     }
 
-    public float3 object_origin()
+    float3 object_origin()
     {
         return orr_hit.object_origin();
     }
 
-    public float3 object_direction()
+    float3 object_direction()
     {
         return orr_hit.object_direction();
     }

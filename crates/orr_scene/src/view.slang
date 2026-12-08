@@ -9,46 +9,46 @@ import orr_shaders.math;
 
 public struct ExposureState
 {
-    public float pre_exposure;
-    public float prev_pre_exposure;
-    public float adapted_ev100;
-    public float target_ev100;
-    public float long_term_ev100;
-    public float2 white_point_xy;
-    public uint initialized;
+    float pre_exposure;
+    float prev_pre_exposure;
+    float adapted_ev100;
+    float target_ev100;
+    float long_term_ev100;
+    float2 white_point_xy;
+    uint initialized;
 }
 
 public struct SkyStats
 {
-    public float dome_luminance;
-    public float2 dome_xy;
-    public float _pad;
-    public float4 directional;   // rgb: sum of directional illuminance at the first focus
+    float dome_luminance;
+    float2 dome_xy;
+    float _pad;
+    float4 directional;   // rgb: sum of directional illuminance at the first focus
 }
 
 public struct ViewConstants
 {
-    public float4x4 clip_from_view;
-    public float4x4 clip_from_view_jittered;
-    public float4x4 view_from_clip;           // inverse of clip_from_view_jittered
-    public float4x4 prev_clip_from_view;      // last frame's projection at this frame's aspect
-    public float3x4 view_from_world_rotation;  // translation column 0
-    public float3x4 prev_view_from_world_rotation;
-    public float4 eye_render;                 // camera in render space, w 0
-    public float4 eye_motion;                 // this frame's camera minus last frame's, w 0
-    public int4 eye_cell;                     // w = cell_log2
-    public float4 eye_offset;
-    public float2 jitter;                     // render pixels
-    public uint2 extent;                      // render pixels
-    public ExposureState* exposure;           // two slots
-    public uint exposure_slot;                // this render's slot; the other is the next render's
-    public uint frame_index;
-    public float delta_time;
-    public float mip_bias;                    // texture level-of-detail bias of camera-seen hits
-    public uint texture_filter;               // TEXTURE_FILTER_*
-    public uint sample_index;                 // `ViewDesc::sample_index`
-    public uint seed;                         // `ViewDesc::seed`
-    public uint3 _pad;
+    float4x4 clip_from_view;
+    float4x4 clip_from_view_jittered;
+    float4x4 view_from_clip;           // inverse of clip_from_view_jittered
+    float4x4 prev_clip_from_view;      // last frame's projection at this frame's aspect
+    float3x4 view_from_world_rotation;  // translation column 0
+    float3x4 prev_view_from_world_rotation;
+    float4 eye_render;                 // camera in render space, w 0
+    float4 eye_motion;                 // this frame's camera minus last frame's, w 0
+    int4 eye_cell;                     // w = cell_log2
+    float4 eye_offset;
+    float2 jitter;                     // render pixels
+    uint2 extent;                      // render pixels
+    ExposureState* exposure;           // two slots
+    uint exposure_slot;                // this render's slot; the other is the next render's
+    uint frame_index;
+    float delta_time;
+    float mip_bias;                    // texture level-of-detail bias of camera-seen hits
+    uint texture_filter;               // TEXTURE_FILTER_*
+    uint sample_index;                 // `ViewDesc::sample_index`
+    uint seed;                         // `ViewDesc::seed`
+    uint3 _pad;
 }
 
 // `ViewConstants.texture_filter`.

@@ -214,38 +214,38 @@ static const uint HOT_BELOW_DIMENSION = (1u << HOT_DIMENSION_SHIFT) - 1;
 // A path's hot state as its shaders hold it.
 public struct PathHot
 {
-    public float3 origin;           // of its ray
-    public uint flags;              // HOT_*, its depth and its sampler dimension
-    public float3 dir;              // of its ray, unit
-    public float pdf;               // the density its vertex's scatter gave `dir`; 0 for an ideal-specular one
-    public float3 throughput;
-    public float run;               // the probability its vertex ran next-event estimation, negated where `ran_local` (`ray_run_word`)
-    public float2 cone;             // the ray cone's width at the origin and its spread
-    public float3 normal;           // the shading normal of the vertex the ray left; none with HOT_MEDIUM
-    public float3 radiance;         // gathered so far
-    public uint light;              // the pending shadow job's light, for the feedback its light gives
-    public float3 shadow_origin;
-    public float3 shadow_target;    // the point on the light its ray ends before, or with HOT_SHADOW_FAR its direction
-    public float3 shadow_light;     // what the job adds where its ray meets nothing
+    float3 origin;           // of its ray
+    uint flags;              // HOT_*, its depth and its sampler dimension
+    float3 dir;              // of its ray, unit
+    float pdf;               // the density its vertex's scatter gave `dir`; 0 for an ideal-specular one
+    float3 throughput;
+    float run;               // the probability its vertex ran next-event estimation, negated where `ran_local` (`ray_run_word`)
+    float2 cone;             // the ray cone's width at the origin and its spread
+    float3 normal;           // the shading normal of the vertex the ray left; none with HOT_MEDIUM
+    float3 radiance;         // gathered so far
+    uint light;              // the pending shadow job's light, for the feedback its light gives
+    float3 shadow_origin;
+    float3 shadow_target;    // the point on the light its ray ends before, or with HOT_SHADOW_FAR its direction
+    float3 shadow_light;     // what the job adds where its ray meets nothing
 
-    public uint depth()
+    uint depth()
     {
         return (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     }
 
-    public uint dimension()
+    uint dimension()
     {
         return flags >> HOT_DIMENSION_SHIFT;
     }
 
     [mutating]
-    public void set_depth(uint depth)
+    void set_depth(uint depth)
     {
         flags = (flags & ~(HOT_DEPTH_MASK << HOT_DEPTH_SHIFT)) | (min(depth, HOT_DEPTH_MASK) << HOT_DEPTH_SHIFT);
     }
 
     [mutating]
-    public void set_dimension(uint dimension)
+    void set_dimension(uint dimension)
     {
         flags = (flags & HOT_BELOW_DIMENSION) | (dimension << HOT_DIMENSION_SHIFT);
     }
@@ -342,12 +342,12 @@ public struct PathChain
 {
     // The share of its value outside the diffuse lobes of the last vertex that was no chain
     // vertex, or 0 past a chain vertex whose diffuse lobes the path went on by.
-    public float3 keep;
+    float3 keep;
     // The path's ray crossed a chain vertex since that vertex.
-    public bool through;
+    bool through;
 
     // What of an owned light the path's ray meets stays the path's.
-    public float3 owned()
+    float3 owned()
     {
         return through ? keep : float3(1.0);
     }
@@ -401,22 +401,22 @@ static const uint SPECTRAL_SPLITS = 2u;
 
 public struct PathSpectral
 {
-    public bool on;
-    public float sample;
-    public float3x4 value;          // a row per channel, a column per wavelength
-    public float4 density;
-    public float3 transfer;
-    public float3 committed;
-    public bool splits;             // SPECTRAL_SPLITS
+    bool on;
+    float sample;
+    float3x4 value;          // a row per channel, a column per wavelength
+    float4 density;
+    float3 transfer;
+    float3 committed;
+    bool splits;             // SPECTRAL_SPLITS
 
     // The hero's wavelength, 0 before the path disperses.
-    public float hero()
+    float hero()
     {
         return on ? sample_wavelengths(sample).nm.x : 0.0;
     }
 
     // Whether a companion still carries an estimate.
-    public bool companions()
+    bool companions()
     {
         return on && any(density.yzw > 0.0);
     }
@@ -424,7 +424,7 @@ public struct PathSpectral
     // Goes on as one wavelength drawn at `sample`, of `value`, at `density`, as a path that has
     // split goes on.
     [mutating]
-    public void alone(float sample, float3 value, float density)
+    void alone(float sample, float3 value, float density)
     {
         this.sample = sample;
         this.value = float3x4(float4(value.x, 0.0, 0.0, 0.0), float4(value.y, 0.0, 0.0, 0.0), float4(value.z, 0.0, 0.0, 0.0));
@@ -435,7 +435,7 @@ public struct PathSpectral
 
     // The transfer of the values and densities.
     [mutating]
-    public void update()
+    void update()
     {
         float mean = dot(density, float4(1.0 / float(WAVELENGTHS)));
         transfer = mean > 0.0 ? spectral_transfer(sample_wavelengths(sample), value) / mean : float3(0.0);
@@ -512,10 +512,10 @@ public static const uint UPDATE_VERTEX_AT = 1;
 // What an update path's hit leaves of its vertex, which the raygen adds to the path's record.
 public struct UpdateVertex
 {
-    public float3 position;
-    public uint normal;             // the geometric normal, as a 2 x 16-bit octahedral code
-    public float3 albedo;           // as the cache holds light by it, times the path's throughput there
-    public uint spare;
+    float3 position;
+    uint normal;             // the geometric normal, as a 2 x 16-bit octahedral code
+    float3 albedo;           // as the cache holds light by it, times the path's throughput there
+    uint spare;
 }
 
 // A split hero's snapshot past its split vertex, which its companions start from: its hot words,

@@ -46,16 +46,16 @@ static const uint WELD_PROBES = 32;
 
 public struct TessRoot
 {
-    public SceneRoot* scene;
-    public TessGpu* tess;
-    public TessStateGpu* state;      // the entry's
-    public PatternTable* patterns;
-    public SeenView* views;          // `view_count`: each view's last render of the scene
-    public uint view_count;
-    public uint entry;
-    public uint level;               // the split pass
-    public float dice_pixels;
-    public uint64_t _pad;
+    SceneRoot* scene;
+    TessGpu* tess;
+    TessStateGpu* state;      // the entry's
+    PatternTable* patterns;
+    SeenView* views;          // `view_count`: each view's last render of the scene
+    uint view_count;
+    uint entry;
+    uint level;               // the split pass
+    float dice_pixels;
+    uint64_t _pad;
 }
 ORR_ROOT(TessRoot);
 

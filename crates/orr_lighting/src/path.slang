@@ -143,14 +143,14 @@ public static const float NEE_METAL_ROUGHNESS = 0.3;
 // also list their companions (`CompanionList`).
 public struct LaunchHeader
 {
-    public uint4* hot;
-    public uint4* cold;
-    public uint4* manifold;
-    public uint4* records;
-    public uint4* chain;
-    public uint4* spectral;
-    public uint4* debug;
-    public CompanionList* companions;
+    uint4* hot;
+    uint4* cold;
+    uint4* manifold;
+    uint4* records;
+    uint4* chain;
+    uint4* spectral;
+    uint4* debug;
+    CompanionList* companions;
 }
 
 // Launches over a view's companions at most, of a launch's slots each.
@@ -167,93 +167,93 @@ public struct LaunchHeader
 // companions, and the view grows them to the count a frame asked for.
 public struct CompanionList
 {
-    public uint count;
-    public uint capacity;
-    public uint slots;
-    public uint snapshot_count;
-    public RayList extents[COMPANION_LAUNCHES];
-    public uint2* entries;
-    public uint4* snapshots;
-    public uint snapshot_capacity;
-    public uint _pad;
+    uint count;
+    uint capacity;
+    uint slots;
+    uint snapshot_count;
+    RayList extents[COMPANION_LAUNCHES];
+    uint2* entries;
+    uint4* snapshots;
+    uint snapshot_capacity;
+    uint _pad;
 }
 
 public struct PathRoot
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public GBufferGpu* gbuffer;
-    public LightSetGpu* set;
-    public WorldCacheGpu* cache;
+    SceneRoot* scene;
+    ViewConstants* view;
+    GBufferGpu* gbuffer;
+    LightSetGpu* set;
+    WorldCacheGpu* cache;
     // The view's local light samplers, `local_columns` per row of `LOCAL_TILE` pixel tiles;
     // null for none.
-    public LocalLights* local;
-    public StorageImageIndex radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
-    public uint primary_candidates;
-    public uint bounce_candidates;
-    public uint max_bounces;
-    public uint roulette_depth;         // Russian roulette ends paths from this bounce on
-    public uint mode;                   // PATH_*
-    public uint frame;
-    public uint seed;
-    public uint segment_steps;
+    LocalLights* local;
+    StorageImageIndex radiance;  // at the G-buffer's extent: RGBA16F, the reference's RGBA32F
+    uint primary_candidates;
+    uint bounce_candidates;
+    uint max_bounces;
+    uint roulette_depth;         // Russian roulette ends paths from this bounce on
+    uint mode;                   // PATH_*
+    uint frame;
+    uint seed;
+    uint segment_steps;
     // The reference's lens: aperture radius, 0 for a pinhole, and focus distance in m. Its
     // view's x1 is traced from the lens through a jittered point of the pixel instead of read
     // from the G-buffer.
-    public float aperture_radius;
-    public float focus_distance;
-    public uint cache_flags;            // CACHE_*
-    public uint update_block;           // pixels per side of an update path's block, a power of two
+    float aperture_radius;
+    float focus_distance;
+    uint cache_flags;            // CACHE_*
+    uint update_block;           // pixels per side of an update path's block, a power of two
     // RG32_UINT at the G-buffer's extent: per pixel, its light feedback (a feedback id or
     // NO_LIGHT) and x1's camera distance in m as float bits, 0 without x1.
-    public StorageImageIndex feedback;
-    public uint local_columns;
-    public uint light_flags;            // LIGHT_*
+    StorageImageIndex feedback;
+    uint local_columns;
+    uint light_flags;            // LIGHT_*
     // The view's layer memory (`traced_tiles`), its froxels this frame (null for none), the
     // layer vertices a path may have, the dielectric whose interior holds the eye (MATERIAL_NONE
     // for none) and DIELECTRIC_* flags.
-    public LayerGuide* layers;
-    public FroxelVolume* froxels;
-    public uint dielectric_depth;
-    public uint camera_medium;
-    public uint dielectric_flags;
+    LayerGuide* layers;
+    FroxelVolume* froxels;
+    uint dielectric_depth;
+    uint camera_medium;
+    uint dielectric_flags;
     // Subsurface walks: steps before a walk stops at its cap, the table of what it would yet
     // carry out, and SSS_* flags.
-    public uint sss_max_steps;
-    public SubsurfaceTableGpu* subsurface_table;
-    public uint sss_flags;
+    uint sss_max_steps;
+    SubsurfaceTableGpu* subsurface_table;
+    uint sss_flags;
     // Share of surface pixels whose path runs, in (0, 1]; each runs with this probability
     // and divides its path's estimate by it.
-    public float pixel_fraction;
+    float pixel_fraction;
     // The background layer behind out-of-focus foreground, RGBA16F at the G-buffer's extent;
     // NONE leaves it out. Pixels whose `dof_mask` red channel holds a reverse-Z depth above 0
     // trace a second camera ray from the aperture disc of radius `dof_aperture` m, focused at
     // `*dof_focus` m along the view axis and starting past that depth, and its path.
-    public StorageImageIndex dof_background;
-    public TextureIndex dof_mask;
-    public float* dof_focus;
-    public float dof_aperture;
-    public uint source;             // PATH_SOURCE_*: the paths this root runs
+    StorageImageIndex dof_background;
+    TextureIndex dof_mask;
+    float* dof_focus;
+    float dof_aperture;
+    uint source;             // PATH_SOURCE_*: the paths this root runs
     // The view's overlay front words (`overlay_front_word`), null while off.
-    public uint64_t* overlay_front;
+    uint64_t* overlay_front;
     // The caustic photons paths gather and photons deposit in; null for none, which leaves
     // every caustic to BSDF rays.
-    public CausticsGpu* caustics;
+    CausticsGpu* caustics;
     // The share of the source's paths a launch runs: `slice_count` from `slice_base` on.
-    public uint slice_base;
-    public uint slice_count;
+    uint slice_base;
+    uint slice_count;
     // The froxels whose jobs the froxel source walks (`froxel_walks`); null for other sources.
-    public FroxelRoot* froxel;
+    FroxelRoot* froxel;
     // The launch's slots and records.
-    public LaunchHeader* launch;
+    LaunchHeader* launch;
     // The G-buffer's width, 2^`width_shift` / width rounded up, and 30 plus the width's bit
     // length: with them a multiply and a shift divide an index below 2^30 by the width
     // (`item_pixel`), as a divide by a value known only at run time is a long instruction
     // sequence on GPUs (Granlund and Montgomery 1994, theorem 4.2; `pixel_divisor` in `view.rs`).
-    public uint width;
-    public uint width_multiplier;
-    public uint width_shift;
-    public uint companions;         // COMPANIONS_*: a view root's launch over its companions
+    uint width;
+    uint width_multiplier;
+    uint width_shift;
+    uint companions;         // COMPANIONS_*: a view root's launch over its companions
 }
 
 // A pixel's front layer over the G-buffer: the top 24 bits of the reverse-Z device depth, so
@@ -285,31 +285,31 @@ public float2 overlay_front_motion(uint64_t word)
 // presence layer.
 public struct LayerGuide
 {
-    public float3 diffuse;
-    public float weight;            // of the layer against what the G-buffer holds; 0: no layer
-    public float3 specular;
-    public float roughness;
-    public float3 normal;
-    public float depth;             // reverse-Z device depth of the dominant layer
-    public float2 motion;           // the dominant layer's, previous uv minus current uv
-    public float2 specular_motion;
-    public uint dominant;           // 1: `depth` and `motion` replace the G-buffer's
+    float3 diffuse;
+    float weight;            // of the layer against what the G-buffer holds; 0: no layer
+    float3 specular;
+    float roughness;
+    float3 normal;
+    float depth;             // reverse-Z device depth of the dominant layer
+    float2 motion;           // the dominant layer's, previous uv minus current uv
+    float2 specular_motion;
+    uint dominant;           // 1: `depth` and `motion` replace the G-buffer's
     // Written by the view dispatch: where the camera segment through the linked medium ends,
     // m from the eye to the layer the pixel shades; 0: at the G-buffer's surface or the sky;
     // below 0: nowhere, the path carries the segment through an interior.
-    public float medium_end;
+    float medium_end;
     // The interiors at the pixel's near-plane point.
-    public EyeInterior near_interior;
+    EyeInterior near_interior;
     // Written by the view dispatch with DIELECTRIC_FROST, on every pixel whether its tile was
     // traced or not: `guide_luminance` of what the frosted-glass term blurs, the pixel's radiance
     // or, where it has a blur, that of the path from its G-buffer surface.
-    public float background;
+    float background;
     // With DIELECTRIC_FROST on a pixel whose dominant layer is rough transmission: half
     // floats of the blur its lobes give the background, as a radius in pixels (low), and of
     // the transmission's `guide_luminance` (high); 0 elsewhere.
-    public uint frost;
+    uint frost;
     // m from the dominant layer to what its mirror reflection hits; infinite toward the sky.
-    public float specular_distance;
+    float specular_distance;
 }
 
 // A view's layer memory at G-buffer extent `extent`, from `LayerGuide*`: a guide per pixel in
@@ -364,14 +364,14 @@ public LayerGuide layer_guide(LayerGuide* layers, uint2 extent, uint2 pixel)
 // A path vertex: its surface, where the path came from and how rays leave it.
 public struct PathVertex
 {
-    public GSurface surface;
-    public float3 view;                 // unit, toward where the path came from
+    GSurface surface;
+    float3 view;                 // unit, toward where the path came from
     // How its rays leave, under its surface's origin policy (`vertex_surface_origin`): the
     // geometric error they clear under ORIGIN_DEFAULT, or under ORIGIN_TRIANGLE how far back
     // along the geometric normal the visible triangle's plane lies, m; and the coordinate scale
     // whose rounding they clear.
-    public float origin_margin;
-    public float origin_scale;
+    float origin_margin;
+    float origin_scale;
 }
 
 // How rays leave `x`, relative to its geometric normal.
@@ -482,12 +482,12 @@ public float traced_error(SceneRoot* s, uint copy)
 // Alpha-tested candidates through the linked surface's coverage.
 public struct Alpha<S : ISurfaces> : IAnyHit
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public float3 dir;
-    public HitContext context;
+    SceneRoot* scene;
+    ViewConstants* view;
+    float3 dir;
+    HitContext context;
 
-    public bool accept(Candidate c)
+    bool accept(Candidate c)
     {
         return c.cluster_id >= 0 && cover_decision<S>(scene, view, COVER_ALPHA, PRESENCE_NONE, 0, context, dir, c.class_id, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics);
     }
@@ -505,18 +505,18 @@ public static const uint PARTICLE_CANDIDATES = 64;
 // light sampling draws keeps `own` of its emission; `adds` is false where the ray adds none.
 public struct PathEmission : ITranslucent
 {
-    public SceneRoot* scene;
-    public LightSetGpu* set;
-    public LocalLights* local;
-    public float3 origin;           // the ray's
-    public float3 dir;
-    public float3 from;             // the vertex's position
-    public float3 normal;           // the vertex's shading normal, zero in a medium
-    public float pdf;
-    public float run;               // the vertex's next-event probability
-    public float t_max;             // the ray's hit, or infinity
-    public float3 own;
-    public bool adds;
+    SceneRoot* scene;
+    LightSetGpu* set;
+    LocalLights* local;
+    float3 origin;           // the ray's
+    float3 dir;
+    float3 from;             // the vertex's position
+    float3 normal;           // the vertex's shading normal, zero in a medium
+    float pdf;
+    float run;               // the vertex's next-event probability
+    float t_max;             // the ray's hit, or infinity
+    float3 own;
+    bool adds;
     // The ray crossed the surfaces of solid glass since its vertex scattered (`PDF_TRACKED`): the
     // sphere and rect lights past them are the walks' and, past a last surface that is not ideal
     // (`pdf` above 0), the jobs of that surface's vertex; past an ideal one, the ray's where no
@@ -524,16 +524,16 @@ public struct PathEmission : ITranslucent
     // stage decided and whose owned ids, MANIFOLD_OWNED at most, `owned` lists
     // (`path_manifold_walk`). Where `lights_only`, it takes those lights' light alone, through
     // what lies in front of them.
-    public bool tracked;
-    public uint4* owned;
-    public float lo;
-    public float hi;
-    public bool lights_only;
+    bool tracked;
+    uint4* owned;
+    float lo;
+    float hi;
+    bool lights_only;
 
     // Lights a ray tracked past an ideal surface meets whose light an estimate owns, listed in
     // the first three of a path's manifold words, nearest first: the walks' stage decides a ray's
     // lights in rounds of as many owned ones.
-    public static const uint MANIFOLD_OWNED = 12;
+    static const uint MANIFOLD_OWNED = 12;
 
     bool owns(uint id)
     {
@@ -543,7 +543,7 @@ public struct PathEmission : ITranslucent
         return found;
     }
 
-    public float4 layer(inout Candidate c)
+    float4 layer(inout Candidate c)
     {
         if (may(MAY_PARTICLES) && may2(MAY2_POINTS) && !c.triangle && c.class_id == CLASS_PARTICLE)
             return point_layer(c);
@@ -628,7 +628,7 @@ public struct PathEmission : ITranslucent
         return float4(e * (a * w), a);
     }
 
-    public bool accept(Candidate c)
+    bool accept(Candidate c)
     {
         return false;
     }
@@ -733,11 +733,11 @@ public Sampler walk_sampler(inout Sampler rng)
 // hashed from `seed` and the direction.
 public struct WalkExitScatter : IScatter
 {
-    public BsdfParams p;
-    public float3 n;
-    public uint seed;
+    BsdfParams p;
+    float3 n;
+    uint seed;
 
-    public float3 eval(float3 wi)
+    float3 eval(float3 wi)
     {
         float c = dot(n, wi);
         if (!(c > 0.0))
@@ -747,19 +747,19 @@ public struct WalkExitScatter : IScatter
         return bsdf_walk_exit(p, n, wi, u) * (c * INV_PI);
     }
 
-    public float pdf(float3 wi)
+    float pdf(float3 wi)
     {
         return cosine_hemisphere_pdf(dot(n, wi));
     }
 
-    public float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
+    float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
     {
         density = pdf(wi);
         diffuse = eval(wi);
         return diffuse;
     }
 
-    public bool specular_only()
+    bool specular_only()
     {
         return false;
     }
@@ -794,11 +794,11 @@ public bool is_layer(Hit h)
 // Fresnel transmission from `wi`, over its mean, which keeps the energy of uniform light.
 public struct InteriorExitScatter : IScatter
 {
-    public float3 n;
-    public float eta;
-    public float scale;             // 1 / the transmission's cosine-weighted mean
+    float3 n;
+    float eta;
+    float scale;             // 1 / the transmission's cosine-weighted mean
 
-    public float3 eval(float3 wi)
+    float3 eval(float3 wi)
     {
         float c = dot(n, wi);
         if (!(c > 0.0))
@@ -806,7 +806,7 @@ public struct InteriorExitScatter : IScatter
         return float3((1.0 - openpbr_fresnel(eta, c)) * scale * c * INV_PI);
     }
 
-    public float pdf(float3 wi)
+    float pdf(float3 wi)
     {
         return cosine_hemisphere_pdf(dot(n, wi));
     }
@@ -814,19 +814,19 @@ public struct InteriorExitScatter : IScatter
     // The lobe seen from inside, at cosine `c` to the normal of the way out: the Fresnel
     // transmission out times the cosine, over its integral over the hemisphere inside, which is
     // the outside's over the IOR squared.
-    public float inside(float c)
+    float inside(float c)
     {
         return (1.0 - openpbr_fresnel(1.0 / eta, c)) * c * eta * eta * scale * INV_PI;
     }
 
-    public float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
+    float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
     {
         density = pdf(wi);
         diffuse = eval(wi);
         return diffuse;
     }
 
-    public bool specular_only()
+    bool specular_only()
     {
         return false;
     }
@@ -848,12 +848,12 @@ public static const uint VERTEX_LAYER = 1;
 // A vertex of a path.
 public struct LayerVertex
 {
-    public PathVertex x;            // a layer's normals keep the material's orientation
-    public uint kind;               // VERTEX_*
-    public uint section;            // a layer's section material, which owns its interior
-    public bool front;              // a layer reached from its front side
-    public float anisotropy;        // a scatter's phase function
-    public bool chains;             // light leaves it as a caustic by its non-diffuse lobes (`surface_chains`)
+    PathVertex x;            // a layer's normals keep the material's orientation
+    uint kind;               // VERTEX_*
+    uint section;            // a layer's section material, which owns its interior
+    bool front;              // a layer reached from its front side
+    float anisotropy;        // a scatter's phase function
+    bool chains;             // light leaves it as a caustic by its non-diffuse lobes (`surface_chains`)
 }
 
 // The layer vertex of surface `g` of section material `section`, as `vertex_on` places it, reached
@@ -1001,7 +1001,7 @@ public struct CacheUpdate
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
 
-    public __init()
+    __init()
     {
         count = 0;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
@@ -1016,7 +1016,7 @@ public struct CacheUpdate
     // cache holds light by it, times the path's throughput is `albedo`, with `radiance` gathered,
     // and drew `u` for it: whether it adds to a cell for the vertex, and that cell's `key`.
     [mutating]
-    public bool vertex(PathRoot r, float3 albedo, float3 position, float3 normal, float3 radiance, float u, out uint2 key)
+    bool vertex(PathRoot r, float3 albedo, float3 position, float3 normal, float3 radiance, float u, out uint2 key)
     {
         key = uint2(0);
         if (count >= UPDATE_VERTICES || !any(albedo > 1e-6))
@@ -1032,7 +1032,7 @@ public struct CacheUpdate
 
     // The path ended with `radiance`.
     [mutating]
-    public void finish(PathRoot r, float3 radiance)
+    void finish(PathRoot r, float3 radiance)
     {
         for (uint i = 0; i < count; i++)
             cache_add(r.cache, keys[i], (radiance - before[i]) * scale[i]);
@@ -1049,15 +1049,15 @@ public float3 photon_albedo(Bsdf b)
 // How a path starts: the interiors around it and the camera ray its first iteration traces.
 public struct PathStart
 {
-    public float3 origin;
-    public float3 dir;
-    public float t_max;             // m along `dir`
-    public float offset;            // m from the eye to `origin`
-    public float axis;              // cosine between `dir` and the view axis
-    public uint mask;               // 0: no ray, which starts the path at the G-buffer's surface
-    public bool gbuffer;            // the ray only looks for layers before the G-buffer's surface
-    public Interior interior;
-    public float3 throughput;       // what the path carries from its start
+    float3 origin;
+    float3 dir;
+    float t_max;             // m along `dir`
+    float offset;            // m from the eye to `origin`
+    float axis;              // cosine between `dir` and the view axis
+    uint mask;               // 0: no ray, which starts the path at the G-buffer's surface
+    bool gbuffer;            // the ray only looks for layers before the G-buffer's surface
+    Interior interior;
+    float3 throughput;       // what the path carries from its start
 }
 
 // The first vertex of `pixel` from the G-buffer; false for sky pixels.
@@ -1288,22 +1288,22 @@ public static const uint PHOTON_ROW = 4096;
 // id.
 public struct PhotonStart
 {
-    public uint cell;
-    public Hit hit;
-    public float3 positions[3];
-    public float3 flux;
-    public Interior interior;
-    public float3 dir;
-    public float3 point;
-    public bool directional;        // the light is a directional light
+    uint cell;
+    Hit hit;
+    float3 positions[3];
+    float3 flux;
+    Interior interior;
+    float3 dir;
+    float3 point;
+    bool directional;        // the light is a directional light
 }
 
 // The shadow ray from a photon's start toward its light, in mode SHADOW_PHOTON.
 public struct PhotonRay
 {
-    public float3 origin;
-    public float3 dir;
-    public float t_max;
+    float3 origin;
+    float3 dir;
+    float t_max;
 }
 
 // Where photon `index` of a frame whose casters have weight starts: a caster entry by its weight,
@@ -1312,17 +1312,17 @@ public struct PhotonRay
 // cluster's aim cell. False for one that starts nowhere.
 public struct PhotonCaster
 {
-    public uint cell;               // its cluster's aim cell, or AIM_NONE
-    public uint instance_index;
-    public uint cluster_id;
-    public uint triangle;
-    public float2 barycentrics;
-    public float3 point;
-    public float3 normal;           // the triangle's geometric normal
-    public float density;
-    public float origin_scale;      // m: coordinate scale for ray origins
-    public uint material;           // the triangle's section material
-    public float3 positions[3];
+    uint cell;               // its cluster's aim cell, or AIM_NONE
+    uint instance_index;
+    uint cluster_id;
+    uint triangle;
+    float2 barycentrics;
+    float3 point;
+    float3 normal;           // the triangle's geometric normal
+    float density;
+    float origin_scale;      // m: coordinate scale for ray origins
+    uint material;           // the triangle's section material
+    float3 positions[3];
 }
 
 public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonCaster k)

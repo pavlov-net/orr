@@ -42,16 +42,16 @@ public uint cluster_class_at(uint8_t* page, uint cluster)
 // 96 B. Cluster records follow it.
 public struct PageHeader
 {
-    public uint cluster_count;
-    public uint attr_stride;
-    public uint positions_offset;
-    public uint highs_offset;      // to attrs_offset: empty, or high halves as long as the positions
-    public uint attrs_offset;
-    public uint tris_offset;
-    public uint omm_offset;
-    public uint len;
-    public uint omm_usage[13];
-    public uint _pad2[3];
+    uint cluster_count;
+    uint attr_stride;
+    uint positions_offset;
+    uint highs_offset;      // to attrs_offset: empty, or high halves as long as the positions
+    uint attrs_offset;
+    uint tris_offset;
+    uint omm_offset;
+    uint len;
+    uint omm_usage[13];
+    uint _pad2[3];
 }
 
 // A `Cluster.cone` that culls nothing: cutoff 1 in its top byte.
@@ -60,33 +60,33 @@ public static const uint CONE_NONE = 0x7f000000u;
 // 156 B. Spheres are (center, radius) in mesh space.
 public struct Cluster
 {
-    public float4 self_sphere;
-    public float self_error;
-    public float4 parent_sphere;
-    public float parent_error;
-    public float4 cull_sphere;
-    public uint cone;              // snorm8 axis xyz, cutoff w; CONE_NONE culls nothing
-    public int3 anchor;            // grid steps
-    public uint vertex_first;
-    public uint tri_first;         // bytes from tris_offset
-    public uint16_t vertex_count;
-    public uint8_t tri_count;
-    public uint8_t alpha_first;
-    public uint16_t section;
-    public uint8_t flat_triangles; // triangles from 0 whose vertex normals equal the face normal
-    public uint8_t flags;
-    public uint3 local_max;        // past 0xFFFF on an axis, the page holds high halves
-    public half deformation_bound; // m
-    public half displacement_min;  // m
-    public half displacement_max;  // m
-    public uint16_t _pad;
-    public float2 uv_offset[2];    // per uv set: a uv is uv_offset + q x uv_step, exactly
-    public float2 uv_step[2];      // powers of two
-    public uint omm_first;         // bytes from omm_offset
-    public float area;             // m^2
-    public half min_thickness;     // m
-    public uint16_t part;
-    public uint from_group;        // DAG mode: the group whose simplification made it, or CLUSTER_SOURCE
+    float4 self_sphere;
+    float self_error;
+    float4 parent_sphere;
+    float parent_error;
+    float4 cull_sphere;
+    uint cone;              // snorm8 axis xyz, cutoff w; CONE_NONE culls nothing
+    int3 anchor;            // grid steps
+    uint vertex_first;
+    uint tri_first;         // bytes from tris_offset
+    uint16_t vertex_count;
+    uint8_t tri_count;
+    uint8_t alpha_first;
+    uint16_t section;
+    uint8_t flat_triangles; // triangles from 0 whose vertex normals equal the face normal
+    uint8_t flags;
+    uint3 local_max;        // past 0xFFFF on an axis, the page holds high halves
+    half deformation_bound; // m
+    half displacement_min;  // m
+    half displacement_max;  // m
+    uint16_t _pad;
+    float2 uv_offset[2];    // per uv set: a uv is uv_offset + q x uv_step, exactly
+    float2 uv_step[2];      // powers of two
+    uint omm_first;         // bytes from omm_offset
+    float area;             // m^2
+    half min_thickness;     // m
+    uint16_t part;
+    uint from_group;        // DAG mode: the group whose simplification made it, or CLUSTER_SOURCE
 }
 
 // A set tree leaf holds at most this many clusters; a set no larger has no tree.
@@ -97,58 +97,58 @@ public static const uint NO_RANK = 0xffffffff;
 // 24 B. One section's clusters at one cut row (orr_pack::mesh::ClusterSet).
 public struct ClusterSet
 {
-    public uint first;             // in `clusters`, `cdf` and `index`
-    public uint count;
-    public uint first_node;
-    public uint node_count;
-    public uint section;
-    public float total;            // m^2, weighted
+    uint first;             // in `clusters`, `cdf` and `index`
+    uint count;
+    uint first_node;
+    uint node_count;
+    uint section;
+    float total;            // m^2, weighted
 }
 
 // 32 B. A node of a set's heap, children at 2i + 1 and 2i + 2.
 public struct SetNode
 {
-    public float3 center;          // mesh space
-    public float radius;
-    public uint axis;              // oct 2x16 snorm
-    public float cone_cos;         // -1: any direction
-    public uint first;             // positions in the set
-    public uint count;
+    float3 center;          // mesh space
+    float radius;
+    uint axis;              // oct 2x16 snorm
+    float cone_cos;         // -1: any direction
+    uint first;             // positions in the set
+    uint count;
 }
 
 // 32 B. A DAG hierarchy node: a leaf names a group (`group` >= 0), an internal node has
 // children `child_first..child_first + child_count`, all in one node page.
 public struct Node
 {
-    public float4 sphere;          // bounds every group below
-    public float max_error;        // the largest group error below; infinity over a terminal group
-    public uint child_first;
-    public uint16_t child_count;
-    public uint16_t _pad;
-    public int group;              // -1 for an internal node
+    float4 sphere;          // bounds every group below
+    float max_error;        // the largest group error below; infinity over a terminal group
+    uint child_first;
+    uint16_t child_count;
+    uint16_t _pad;
+    int group;              // -1 for an internal node
 }
 
 // 36 B. A DAG group: clusters `first_cluster..first_cluster + cluster_count` of page `page`,
 // each with `simplified` and `error` as its parent bounds.
 public struct Group
 {
-    public float4 simplified;
-    public float error;            // infinity for a terminal group
-    public uint page;
-    public uint16_t first_cluster;
-    public uint16_t cluster_count;
-    public uint8_t depth;          // simplification steps from the stage's source geometry
-    public uint8_t _pad[3];
-    public uint node_page;         // the node page holding its leaf; 0 in a resident hierarchy
+    float4 simplified;
+    float error;            // infinity for a terminal group
+    uint page;
+    uint16_t first_cluster;
+    uint16_t cluster_count;
+    uint8_t depth;          // simplification steps from the stage's source geometry
+    uint8_t _pad[3];
+    uint node_page;         // the node page holding its leaf; 0 in a resident hierarchy
 }
 
 // 16 B. Nodes `first_node..first_node + node_count` of a paged hierarchy.
 public struct NodePage
 {
-    public uint first_node;
-    public uint node_count;
-    public uint blob;
-    public uint parent_page;       // NODE_PAGE_TOP for the top page
+    uint first_node;
+    uint node_count;
+    uint blob;
+    uint parent_page;       // NODE_PAGE_TOP for the top page
 }
 
 public static const uint NODE_PAGE_TOP = 0xffffffff;
@@ -157,12 +157,12 @@ public static const uint NO_ROOT = 0xffffffff;
 
 public struct VertexAttributes
 {
-    public float3 normal;
-    public float4 tangent;         // xyz and bitangent sign; (1, 0, 0, 1) without MESH_TANGENT
-    public float2 uv[2];           // per uv set; set 1 is zero without MESH_UV1
-    public float4 color;           // 1 without MESH_COLOR
-    public uint4 joints;           // MESH_SKIN only
-    public float4 weights;         // MESH_SKIN only; unorm16 codes that sum to 65535
+    float3 normal;
+    float4 tangent;         // xyz and bitangent sign; (1, 0, 0, 1) without MESH_TANGENT
+    float2 uv[2];           // per uv set; set 1 is zero without MESH_UV1
+    float4 color;           // 1 without MESH_COLOR
+    uint4 joints;           // MESH_SKIN only
+    float4 weights;         // MESH_SKIN only; unorm16 codes that sum to 65535
 }
 
 public PageHeader load_page_header(uint8_t* page)

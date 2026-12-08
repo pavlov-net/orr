@@ -18,13 +18,13 @@ __exported import orr_scene.surface;
 // on an eye or on the render origin.
 public struct Placement
 {
-    public float3x3 linear;
-    public float3 translation;
-    public float scale;              // bounds the stretch of a mesh-space length
+    float3x3 linear;
+    float3 translation;
+    float scale;              // bounds the stretch of a mesh-space length
     // m: the largest component of the translation from the group anchor's cell, the frame the
     // PTLAS's cell partitions place a copy in; 0 for producer entries and skinned copies, which
     // it places in render space.
-    public float frame;
+    float frame;
 }
 
 // Clearance per meter of `Placement.frame`, as a coordinate scale: the PTLAS rounds a copy's
@@ -137,14 +137,14 @@ public bool hit_producer(SceneRoot* s, uint index, out uint entry)
 // PRODUCER_SECTIONS, by its material's.
 public struct SceneTraced : ITraced
 {
-    public SceneRoot* scene;
+    SceneRoot* scene;
 
-    public Tlas tlas()
+    Tlas tlas()
     {
         return scene.tlas;
     }
 
-    public uint cluster_class(uint instance_index, uint cluster_id)
+    uint cluster_class(uint instance_index, uint cluster_id)
     {
         uint entry;
         if (hit_producer(scene, instance_index, entry))
@@ -383,9 +383,9 @@ public uint hit_origin(MaterialGpu* m, uint producer_origin)
 // where the batch keeps them, attributes, and the cluster's and vertices' user words.
 public struct ProducerTriangle
 {
-    public Corners corners;
-    public uint cluster_user;
-    public uint3 vertex_user;
+    Corners corners;
+    uint cluster_user;
+    uint3 vertex_user;
 }
 
 public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k, uint triangle, bool previous)
@@ -450,9 +450,9 @@ public bool section_hidden(InstanceGpu inst, uint section)
 // The corners of one triangle of a resident cluster: mesh-space positions and attributes.
 public struct Corners
 {
-    public float3 position[3];
-    public VertexAttributes attributes[3];
-    public uint tangent_set;       // what the mesh's tangents here follow
+    float3 position[3];
+    VertexAttributes attributes[3];
+    uint tangent_set;       // what the mesh's tangents here follow
 }
 
 public Corners load_corners(uint8_t* page, Cluster c, uint triangle, MeshGpu* mesh)
@@ -692,8 +692,8 @@ public void world_cell(int3 cell, float3 offset, float3 relative, uint cell_log2
 // A ray cone: its width at the ray origin (m) and its spread angle (rad).
 public struct RayCone
 {
-    public float width;
-    public float spread;
+    float width;
+    float spread;
 }
 
 // The camera's cone through a pixel: width 0 at the eye, one pixel of spread.
@@ -790,18 +790,18 @@ public float2 texture_tap(ViewConstants* v, uint2 pixel, uint frame, uint seed, 
 // A resolved ray hit.
 public struct SurfaceHit
 {
-    public GSurface surface;      // position includes the surface's depth offset
-    public UvFootprint uv[2];     // per uv set
-    public uint user_tag;
-    public uint part;
-    public uint cluster_user;     // producer words, 0 on cooked clusters
-    public uint3 vertex_user;     // per corner
-    public float geometric_error; // m: the hit cluster's LOD error times the instance scale
-    public float origin_scale;    // m: `coordinate_scale` of the hit's primitive
-    public float depth_offset;    // m, along the ray
-    public bool swapped;          // `surface.material` is the section material's back
-    public uint section;          // the section's material, which owns the surface's interior
-    public bool valid;            // false for hits on entries this module does not resolve
+    GSurface surface;      // position includes the surface's depth offset
+    UvFootprint uv[2];     // per uv set
+    uint user_tag;
+    uint part;
+    uint cluster_user;     // producer words, 0 on cooked clusters
+    uint3 vertex_user;     // per corner
+    float geometric_error; // m: the hit cluster's LOD error times the instance scale
+    float origin_scale;    // m: `coordinate_scale` of the hit's primitive
+    float depth_offset;    // m, along the ray
+    bool swapped;          // `surface.material` is the section material's back
+    uint section;          // the section's material, which owns the surface's interior
+    bool valid;            // false for hits on entries this module does not resolve
 }
 
 // The triangle a hit met as light sampling reads it (`traced_area`, `traced_point`): its
@@ -809,9 +809,9 @@ public struct SurfaceHit
 // offset. An area of 0 off a triangle.
 public struct HitTriangle
 {
-    public float area;
-    public float3 normal;
-    public float3 position;
+    float area;
+    float3 normal;
+    float3 position;
 }
 
 // The slot copy of PTLAS instance `index`: slot instances name themselves, part instances
@@ -870,19 +870,19 @@ struct HitInput
 // instance) and its section's material. Hits and light sampling read triangles through it.
 public struct TracedTriangle
 {
-    public Corners corners;
-    public Placement placement;
-    public uint material;        // the section's, or the producer cluster's
-    public uint attributes;      // orr_pack.mesh MESH_*
-    public bool deformed;        // the corners move apart from the placement
-    public uint instance;        // what `SurfaceInput.instance` names
-    public uint cluster;         // what `SurfaceInput.cluster` names
-    public uint part;
-    public uint user_tag;
-    public uint cluster_user;
-    public uint3 vertex_user;
-    public float error;          // m, mesh space: the cluster's LOD error; 0 for producer clusters
-    public uint origin;          // a producer entry's origin policy, else ORIGIN_DEFAULT
+    Corners corners;
+    Placement placement;
+    uint material;        // the section's, or the producer cluster's
+    uint attributes;      // orr_pack.mesh MESH_*
+    bool deformed;        // the corners move apart from the placement
+    uint instance;        // what `SurfaceInput.instance` names
+    uint cluster;         // what `SurfaceInput.cluster` names
+    uint part;
+    uint user_tag;
+    uint cluster_user;
+    uint3 vertex_user;
+    float error;          // m, mesh space: the cluster's LOD error; 0 for producer clusters
+    uint origin;          // a producer entry's origin policy, else ORIGIN_DEFAULT
 }
 
 // Where a hit's reconstruction takes its triangle's section material from.
@@ -897,12 +897,12 @@ public interface ISectionMaterial
 // The copy's or the entry's tables: what a hit with nothing else to go by reads.
 public struct SectionLookup : ISectionMaterial
 {
-    public uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
+    uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
     {
         return section_material(s, inst, model, section);
     }
 
-    public uint producer(ProducerGpu p, ProducerClusterGpu k)
+    uint producer(ProducerGpu p, ProducerClusterGpu k)
     {
         return producer_material(p, k);
     }
@@ -911,14 +911,14 @@ public struct SectionLookup : ISectionMaterial
 // A material the caller has, as a hit record's data names it (`orr_scene.runs`' `HitData`).
 public struct SectionGiven : ISectionMaterial
 {
-    public uint material;
+    uint material;
 
-    public uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
+    uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
     {
         return material;
     }
 
-    public uint producer(ProducerGpu p, ProducerClusterGpu k)
+    uint producer(ProducerGpu p, ProducerClusterGpu k)
     {
         return material;
     }
@@ -1375,13 +1375,13 @@ public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRA
 // elsewhere.
 public struct SurfaceChange
 {
-    public float3 normal;
-    public float3 normal_t;
-    public float3 normal_b;
-    public float alpha_t;
-    public float alpha_b;
-    public float2 bary;
-    public float4 bary_change;
+    float3 normal;
+    float3 normal_t;
+    float3 normal_b;
+    float alpha_t;
+    float alpha_b;
+    float2 bary;
+    float4 bary_change;
 }
 
 // The barycentric shift between the resolves of a surface whose change they give, and the most
@@ -1533,9 +1533,9 @@ public float record_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, floa
 // the candidate triangle's corners in object space.
 public struct CandidateRay
 {
-    public float3 origin;
-    public float t;
-    public float3 corners[3];
+    float3 origin;
+    float t;
+    float3 corners[3];
 }
 
 // The placement of the copy or producer entry of TLAS instance `instance_index`, with the pose

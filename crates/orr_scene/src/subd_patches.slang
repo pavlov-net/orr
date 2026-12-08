@@ -15,12 +15,12 @@ import orr_scene.tables;
 
 public struct SubdRoot
 {
-    public SceneRoot* scene;
-    public SubdCopyGpu* copy;
-    public uint entry;
-    public uint _pad0;
-    public uint _pad1;
-    public uint _pad2;
+    SceneRoot* scene;
+    SubdCopyGpu* copy;
+    uint entry;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(SubdRoot);
 

@@ -120,18 +120,18 @@ public static const uint CAUSTIC_COUNTERS = 11;
 
 public struct CausticStatsGpu
 {
-    public uint started;
-    public uint deposits;
-    public uint overflows;
-    public uint occupied;
-    public uint evicted;
-    public float quantum;
-    public uint finest;
-    public uint seen;
-    public uint read;
-    public uint fresh;
-    public uint list_wanted;
-    public uint _pad2;
+    uint started;
+    uint deposits;
+    uint overflows;
+    uint occupied;
+    uint evicted;
+    float quantum;
+    uint finest;
+    uint seen;
+    uint read;
+    uint fresh;
+    uint list_wanted;
+    uint _pad2;
 }
 
 // Weight of the history of the photons' yields against a frame's.
@@ -150,105 +150,105 @@ public static const uint AIM_NO_LIST = 0xffffffff;
 // weight, and the interiors holding each light.
 public struct PhotonSourceGpu
 {
-    public LightSetGpu* set;
+    LightSetGpu* set;
     // Per entry of `SceneRoot.emissive`: its casters as a list with a fixed-point CDF, empty
     // for an entry that holds none.
-    public EmissiveSelection* entries;
+    EmissiveSelection* entries;
     // Inclusive sums of the entries' weights.
-    public float* cdf;
+    float* cdf;
     // Per entry: its list's first position among `cells`. Per position: its cluster's aim cell,
     // or AIM_NONE.
-    public uint* firsts;
-    public uint* cells;
+    uint* firsts;
+    uint* cells;
     // Per feedback id: the interiors that hold the light.
-    public EyeInterior* interiors;
+    EyeInterior* interiors;
     // AIM_CELLS cells over caster clusters, by the voxel of a cluster's center, whose edge is a
     // share of its distance from the focus: this frame's photons started from the cell's
     // clusters and those that deposited where the view read the frame before, the share of its
     // photons that did as a running mean (f32 bits), and the frames since a caster list last
     // held it.
-    public uint4* aim;
-    public uint entry_count;
-    public float total;             // the last value of `cdf`
+    uint4* aim;
+    uint entry_count;
+    float total;             // the last value of `cdf`
     // The grid's finest level this frame, the frames resolved at it before this one, the level
     // the next frame takes, which the resolve's `finish` sets after this frame's reads, and the
     // coarsest level this frame, which the origin's cell allows.
-    public uint finest;
-    public uint held;
-    public uint next_finest;
-    public uint top;
+    uint finest;
+    uint held;
+    uint next_finest;
+    uint top;
     // The photons the grid's frame starts, of those it launches; the share of the photons the
     // frames before started that deposited where the view read, as a running mean; the
     // occupied cells the view read in the last frames, as the last resolve found them; and
     // those of them a read first found fewer than CAUSTIC_READ_FRAMES frames ago.
-    public uint count;
-    public float yield;
-    public uint read;
-    public uint fresh;
+    uint count;
+    float yield;
+    uint read;
+    uint fresh;
     // The caster clusters' mean yield by their area and focus falloff, as the last frame weighed
     // them; 1 where none was above 0. A cluster whose aim cell has measured nothing takes it as
     // its yield.
-    public float aimed;
+    float aimed;
     // The frames the grid's absent cells count since its level last changed (`resolve`), each
     // over its photons' flux, and those before any photon deposited, which count as the first
     // frame that has a flux; and the mean luminance a photon of the last resolved frame carried.
-    public float absent;
-    public float empty;
-    public float flux;
+    float absent;
+    float empty;
+    float flux;
     // The frames resolved since the grid last emptied, up to CAUSTIC_READ_FRAMES.
-    public uint measured;
+    uint measured;
     // The pool positions the copies' caster lists asked for this frame (`casters`' `pool`).
-    public uint list_wanted;
+    uint list_wanted;
 }
 
 // A reference photon: where it deposited, the receiver's geometric normal on its side, its flux
 // and the unit direction toward where it came from (oct 2x16 snorm).
 public struct PhotonGpu
 {
-    public float3 position;
-    public uint normal;
-    public float3 flux;
-    public uint direction;
-    public uint next;
-    public uint _pad0;
-    public uint _pad1;
-    public uint _pad2;
+    float3 position;
+    uint normal;
+    float3 flux;
+    uint direction;
+    uint next;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 
 // One scene's caustics for one frame: its grid, or a reference view's map.
 public struct CausticsGpu
 {
-    public PhotonSourceGpu* source;
-    public uint* checks;                // grid: the check of a cell's key; 0 = empty
+    PhotonSourceGpu* source;
+    uint* checks;                // grid: the check of a cell's key; 0 = empty
     // Grid: two per cell, this frame's quanta per channel: the low words and in w the deposits,
     // then the high words and in w the level + 1.
-    public uint4* accumulated;
+    uint4* accumulated;
     // Grid: x: signed9e5 of E x CAUSTIC_STORE_SCALE. y: frames since a deposit (bits 0-7), frames
     // of history (8-15), the luminance delta as f16 (16-31).
-    public uint2* resolved;
-    public float* photons;              // grid: per cell, its deposits per frame as a running mean
+    uint2* resolved;
+    float* photons;              // grid: per cell, its deposits per frame as a running mean
     // Grid: per cell, its frames of history, in frames at the last resolved frame's photons'
     // flux (`resolve`).
-    public float* history;
+    float* history;
     // Grid: per cell, the `frame` + 1 of the last frame a read of the view found it, and of the
     // first since the cell was made; 0 for none.
-    public uint* reads;
-    public uint* first_reads;
-    public uint* counters;              // CAUSTIC_*
-    public PhotonGpu* map;              // map: this frame's photons
-    public uint* heads;                 // map: per hashed cell, its first photon
-    public float3 focus;                // render space: the levels' focus before the scene has one
-    public float lod_scale;
-    public uint capacity_mask;          // grid cells or map heads, less 1
-    public int base_cell_log2;
-    public uint mode;                   // CAUSTICS_*
-    public uint map_capacity;
-    public float3 offset;               // map: this frame's offset of its cells, m
-    public float radius;                // map: this frame's gather radius, m
-    public uint photon_count;           // photons the frame launches (`photons_started`)
-    public float jitter;                // grid: the share of a cell's edge its reads jitter across
-    public uint frame;                  // grid: the frame's number, which stamps `reads`
-    public uint _pad1;
+    uint* reads;
+    uint* first_reads;
+    uint* counters;              // CAUSTIC_*
+    PhotonGpu* map;              // map: this frame's photons
+    uint* heads;                 // map: per hashed cell, its first photon
+    float3 focus;                // render space: the levels' focus before the scene has one
+    float lod_scale;
+    uint capacity_mask;          // grid cells or map heads, less 1
+    int base_cell_log2;
+    uint mode;                   // CAUSTICS_*
+    uint map_capacity;
+    float3 offset;               // map: this frame's offset of its cells, m
+    float radius;                // map: this frame's gather radius, m
+    uint photon_count;           // photons the frame launches (`photons_started`)
+    float jitter;                // grid: the share of a cell's edge its reads jitter across
+    uint frame;                  // grid: the frame's number, which stamps `reads`
+    uint _pad1;
 }
 
 // The grid levels a point `distance` m from the nearest focus reads: the first and, in `blend`, the
@@ -458,10 +458,10 @@ public float3 grid_irradiance(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, 
 // 0 for no read.
 public struct GridRead
 {
-    public float3 at;
-    public float size;
-    public float3 normal;
-    public uint axis;
+    float3 at;
+    float size;
+    float3 normal;
+    uint axis;
 }
 
 // As above, with where the read lies in `read`.

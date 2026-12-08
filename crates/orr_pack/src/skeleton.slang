@@ -12,10 +12,10 @@ public static const uint NO_PARENT = 0xffff;
 // Scale and shear, then rotation, then translation, relative to the parent joint.
 public struct Trs
 {
-    public float4 rotation;        // unit quaternion, xyzw
-    public float3 translation;
-    public float3 scale;
-    public float3 shear;           // unit y along x, unit z along x, unit z along y
+    float4 rotation;        // unit quaternion, xyzw
+    float3 translation;
+    float3 scale;
+    float3 shear;           // unit y along x, unit z along x, unit z along y
 }
 
 // Trs record `i` of a table of 52-byte records at `p`.
@@ -84,7 +84,7 @@ public Trs trs_interpolate(Trs a, Trs b, float u)
 // A skeleton blob (`SkeletonHeader` and its tables).
 public struct Skeleton
 {
-    public uint8_t* blob;
+    uint8_t* blob;
 }
 
 public uint skeleton_joints(Skeleton k)
@@ -139,8 +139,8 @@ public float3x4 skeleton_palette(Skeleton k, uint j, float3x4 model)
 // A clip: its blob 0 (`ClipHeader`) and blob 1 (frame-major Trs samples).
 public struct Clip
 {
-    public uint8_t* header;
-    public uint8_t* samples;
+    uint8_t* header;
+    uint8_t* samples;
 }
 
 // `ClipHeader` words: the skeleton's 16-byte AssetId, then these.

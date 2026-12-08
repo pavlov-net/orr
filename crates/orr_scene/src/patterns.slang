@@ -7,10 +7,10 @@ import orr_scene.tessellation;
 
 public struct TemplatesRoot
 {
-    public PatternTable* patterns;
-    public uint8_t* records;
-    public float3* curve;         // template positions: vertex i on the moment curve
-    public uint* count;           // the build's record count
+    PatternTable* patterns;
+    uint8_t* records;
+    float3* curve;         // template positions: vertex i on the moment curve
+    uint* count;           // the build's record count
 }
 ORR_ROOT(TemplatesRoot);
 

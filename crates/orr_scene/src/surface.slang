@@ -73,58 +73,58 @@ public void pixel_steps(ViewConstants* v, float3 d, float width, out float3 x, o
 
 public struct HitContext
 {
-    public uint kind;          // HIT_*: how the camera sees the hit
-    public uint depth;         // path depth, 0 at primary hits
-    public float cone_width;   // m: the ray cone's width at the hit
-    public float cone_spread;  // rad: the ray cone's spread angle
-    public float2 tap;         // the hit's `UvFootprint.tap`: negative x for hardware filtering
-    public bool feedback;      // the hit reports the texture levels it reads (`FeedbackSurface`, `CoverageFeedback`)
+    uint kind;          // HIT_*: how the camera sees the hit
+    uint depth;         // path depth, 0 at primary hits
+    float cone_width;   // m: the ray cone's width at the hit
+    float cone_spread;  // rad: the ray cone's spread angle
+    float2 tap;         // the hit's `UvFootprint.tap`: negative x for hardware filtering
+    bool feedback;      // the hit reports the texture levels it reads (`FeedbackSurface`, `CoverageFeedback`)
     // HIT_THROUGH's: the light the hit emits is weighed against light sampling's, as the hit of a
     // ray drawn from a lobe that light sampling serves too (`filtered_emission`).
-    public bool weighed;
+    bool weighed;
 }
 
 // Everything a surface knows about its hit. Directions and normals are unit vectors in
 // render space unless named object.
 public struct SurfaceInput
 {
-    public HitContext context;
-    public uint instance;           // instance slot or producer entry
-    public uint cluster;            // mesh cluster index; NO_CLUSTER on a drawn triangle
-    public uint part;
-    public uint primitive;          // triangle in the cluster
-    public float2 barycentrics;     // weights of corners 1 and 2
-    public float4 vertex_color;     // the mesh's color stream here; 1 without one
-    public uint user_tag;           // the copy's or entry's
-    public uint cluster_user;       // producer cluster word; 0 on cooked clusters
-    public uint3 vertex_user;       // producer vertex words per corner; 0 on cooked clusters
-    public uint material;
-    public uint surface;            // linked surface id; 0 = StandardSurface
-    public UvFootprint uv[2];       // per uv set; producer and patch geometry give both its one uv, but for a subdivision copy holding uv set 1
-    public float3 geometric_normal; // the triangle's, turned toward the ray on a back face but for a dielectric's
-    public float3 normal;           // interpolated vertex normal, unit
-    public float3 frame_normal;     // `normal` before normalizing, not always unit
-    public float4 tangent;          // xyz as interpolated, not always unit; w bitangent sign
-    public float3 coat_frame_normal; // `frame_normal` of the frame the coat follows
-    public float4 coat_tangent;     // `tangent` of the frame the coat follows
-    public float3 object_position;
-    public float3 object_normal;
-    public float3x3 object_to_render; // the instance's linear transform
-    public float3 position;         // render space
-    public int3 cell;               // world position as cell and offset in the cell
-    public float3 offset;
-    public float3 view_direction;   // from the eye toward the hit
+    HitContext context;
+    uint instance;           // instance slot or producer entry
+    uint cluster;            // mesh cluster index; NO_CLUSTER on a drawn triangle
+    uint part;
+    uint primitive;          // triangle in the cluster
+    float2 barycentrics;     // weights of corners 1 and 2
+    float4 vertex_color;     // the mesh's color stream here; 1 without one
+    uint user_tag;           // the copy's or entry's
+    uint cluster_user;       // producer cluster word; 0 on cooked clusters
+    uint3 vertex_user;       // producer vertex words per corner; 0 on cooked clusters
+    uint material;
+    uint surface;            // linked surface id; 0 = StandardSurface
+    UvFootprint uv[2];       // per uv set; producer and patch geometry give both its one uv, but for a subdivision copy holding uv set 1
+    float3 geometric_normal; // the triangle's, turned toward the ray on a back face but for a dielectric's
+    float3 normal;           // interpolated vertex normal, unit
+    float3 frame_normal;     // `normal` before normalizing, not always unit
+    float4 tangent;          // xyz as interpolated, not always unit; w bitangent sign
+    float3 coat_frame_normal; // `frame_normal` of the frame the coat follows
+    float4 coat_tangent;     // `tangent` of the frame the coat follows
+    float3 object_position;
+    float3 object_normal;
+    float3x3 object_to_render; // the instance's linear transform
+    float3 position;         // render space
+    int3 cell;               // world position as cell and offset in the cell
+    float3 offset;
+    float3 view_direction;   // from the eye toward the hit
     // The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
     // whose coverage reads them (COVERAGE_RAY); zero elsewhere.
-    public float3 ray_origin;
-    public float ray_distance;
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public uint64_t data;           // the material's consumer data, else the scene's
+    float3 ray_origin;
+    float ray_distance;
+    SceneRoot* scene;
+    ViewConstants* view;
+    uint64_t data;           // the material's consumer data, else the scene's
     // Last: Apple's Metal compiler (macOS 27.2) fails to lower the three-byte copy it makes of
     // the padding after these between the float3s, which kills the compiler service.
-    public bool back_face;          // the ray met the triangle's back
-    public bool swapped;            // `material` is the section material's back
+    bool back_face;          // the ray met the triangle's back
+    bool swapped;            // `material` is the section material's back
 }
 
 // What a coverage reads of its candidate's input beside the scene, the view, the ray's direction
@@ -142,70 +142,70 @@ public static const uint COVERAGE_WHOLE = 0xffffffffu; // all of the hit's input
 // shades; each further lobe is a method of its own (`ISurface`).
 public struct PlainSurface
 {
-    public float3 base_color;       // base_weight x base_color
-    public float metalness;
-    public float3 specular_color;
-    public float specular_weight;
-    public float specular_roughness;
-    public float specular_ior;
-    public float diffuse_roughness;
-    public float3 normal;           // unit shading normal, toward the viewer's side
-    public float3 geometric_normal; // unit, on the shading normal's side
-    public float4 own;              // the type's own, from its `surface` or `adjust` to its lobe methods at the hit
+    float3 base_color;       // base_weight x base_color
+    float metalness;
+    float3 specular_color;
+    float specular_weight;
+    float specular_roughness;
+    float specular_ior;
+    float diffuse_roughness;
+    float3 normal;           // unit shading normal, toward the viewer's side
+    float3 geometric_normal; // unit, on the shading normal's side
+    float4 own;              // the type's own, from its `surface` or `adjust` to its lobe methods at the hit
 }
 
 // The parameters of each further lobe, as `BsdfParams` documents them.
 public struct TransmissionLobe
 {
-    public float weight;
-    public float3 color;
+    float weight;
+    float3 color;
 }
 
 public struct SubsurfaceLobe
 {
-    public float weight;
-    public float3 color;
-    public float anisotropy;
-    public float3 radius;           // m
+    float weight;
+    float3 color;
+    float anisotropy;
+    float3 radius;           // m
 }
 
 public struct CoatLobe
 {
-    public float weight;
-    public float3 color;
-    public float roughness;
-    public float ior;
-    public float darkening;
-    public float anisotropy;
-    public float tangent_angle;     // rad
-    public float3 normal;           // unit
+    float weight;
+    float3 color;
+    float roughness;
+    float ior;
+    float darkening;
+    float anisotropy;
+    float tangent_angle;     // rad
+    float3 normal;           // unit
 }
 
 public struct FuzzLobe
 {
-    public float weight;
-    public float3 color;
-    public float roughness;
+    float weight;
+    float3 color;
+    float roughness;
 }
 
 public struct ThinFilmLobe
 {
-    public float weight;
-    public float thickness;         // nm
-    public float ior;
+    float weight;
+    float thickness;         // nm
+    float ior;
 }
 
 public struct EmissionLobe
 {
-    public float3 emission;
-    public bool unlit;              // the surface shows its emission alone
+    float3 emission;
+    bool unlit;              // the surface shows its emission alone
 }
 
 // The specular layer's anisotropy.
 public struct AnisotropyLobe
 {
-    public float anisotropy;
-    public float tangent_angle;     // rad
+    float anisotropy;
+    float tangent_angle;     // rad
 }
 
 // What a linked surface type implements. Every method is optional: what a type leaves out, or
@@ -351,7 +351,7 @@ public interface ISurfaces
 // emission alone, with `L`'s cases for those.
 public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
 {
-    public static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
+    static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         PlainSurface s;
         bool own = L.surface(i, s, depth_offset);
@@ -421,13 +421,13 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         return g;
     }
 
-    public static GSurface emitter_surface(SurfaceInput i)
+    static GSurface emitter_surface(SurfaceInput i)
     {
         float depth_offset;
         return Surfaces<E, E>.surface(i, depth_offset, false);
     }
 
-    public static float coverage(SurfaceInput i, bool presence, bool report)
+    static float coverage(SurfaceInput i, bool presence, bool report)
     {
         if (!presence)
         {
@@ -447,7 +447,7 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         return opacity >= i.scene.materials[i.material].alpha_cutoff ? 1.0 : 0.0;
     }
 
-    public static uint coverage_reads(SurfaceInput i)
+    static uint coverage_reads(SurfaceInput i)
     {
         return L.coverage_reads(i);
     }
@@ -643,16 +643,16 @@ public float3 material_texel_normal(SurfaceInput i, MaterialGpu* m, uint slot, f
 // value they cover, 0 to 1.
 public struct DecalLayer
 {
-    public float3 base_color;
-    public float base_color_cover;
-    public float3 normal;          // render space
-    public float normal_cover;
-    public float3 emission;        // nits, unexposed
-    public float emission_cover;
-    public float roughness;
-    public float roughness_cover;
-    public float metalness;
-    public float metalness_cover;
+    float3 base_color;
+    float base_color_cover;
+    float3 normal;          // render space
+    float normal_cover;
+    float3 emission;        // nits, unexposed
+    float emission_cover;
+    float roughness;
+    float roughness_cover;
+    float metalness;
+    float metalness_cover;
 }
 
 void decal_over(inout float3 sum, inout float cover, float3 value, float share)
@@ -1049,22 +1049,22 @@ public void surface_feedback(SurfaceInput i)
 // through it only the hits that may report, so the others carry none of the code.
 public struct FeedbackSurface<S : ISurfaces> : ISurfaces
 {
-    public static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
+    static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         return S.surface(i, depth_offset, report || (may2(MAY2_STREAMS) && i.context.feedback));
     }
 
-    public static GSurface emitter_surface(SurfaceInput i)
+    static GSurface emitter_surface(SurfaceInput i)
     {
         return S.emitter_surface(i);
     }
 
-    public static float coverage(SurfaceInput i, bool presence, bool report)
+    static float coverage(SurfaceInput i, bool presence, bool report)
     {
         return S.coverage(i, presence, report);
     }
 
-    public static uint coverage_reads(SurfaceInput i)
+    static uint coverage_reads(SurfaceInput i)
     {
         return S.coverage_reads(i);
     }
@@ -1075,22 +1075,22 @@ public struct FeedbackSurface<S : ISurfaces> : ISurfaces
 // pixels that may report, so the others carry none of the code.
 public struct CoverageFeedback<S : ISurfaces> : ISurfaces
 {
-    public static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
+    static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         return S.surface(i, depth_offset, report);
     }
 
-    public static GSurface emitter_surface(SurfaceInput i)
+    static GSurface emitter_surface(SurfaceInput i)
     {
         return S.emitter_surface(i);
     }
 
-    public static float coverage(SurfaceInput i, bool presence, bool report)
+    static float coverage(SurfaceInput i, bool presence, bool report)
     {
         return S.coverage(i, presence, report || (may2(MAY2_STREAMS) && i.context.feedback));
     }
 
-    public static uint coverage_reads(SurfaceInput i)
+    static uint coverage_reads(SurfaceInput i)
     {
         return S.coverage_reads(i);
     }

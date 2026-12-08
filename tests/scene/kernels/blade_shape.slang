@@ -7,14 +7,14 @@ module blade_shape;
 // What a drawn field's stages and its linked geometry read: the scene's surface data.
 public struct BladeField
 {
-    public uint count;
-    public float time;
-    public float previous_time;
-    public float z;              // the first row's z
-    public uint base;            // the first blade's cluster word
-    public uint producer;        // the entry
-    public uint _pad0;
-    public uint _pad1;
+    uint count;
+    float time;
+    float previous_time;
+    float z;              // the first row's z
+    uint base;            // the first blade's cluster word
+    uint producer;        // the entry
+    uint _pad0;
+    uint _pad1;
 }
 
 // Blades a mesh workgroup of the drawn field draws: its record's word is its index.

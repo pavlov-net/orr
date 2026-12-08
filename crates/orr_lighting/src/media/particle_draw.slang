@@ -12,10 +12,10 @@ extern struct Medium : IMedium = NoMedium;
 
 public struct ParticleRoot
 {
-    public SceneRoot* scene;
-    public ViewConstants* view;
-    public RasterGpu* raster;
-    public ParticleLighting* lighting;
+    SceneRoot* scene;
+    ViewConstants* view;
+    RasterGpu* raster;
+    ParticleLighting* lighting;
 }
 
 ORR_ROOT(ParticleRoot);

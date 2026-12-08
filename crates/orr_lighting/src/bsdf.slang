@@ -120,15 +120,15 @@ public static const float METAL_ESCAPE_KNEE = 0.45329195;
 // `bsdf_prepare`.
 public struct BsdfFit : IDifferentiable
 {
-    public float fold_coat;
-    public float fold_coat_slope;
-    public float fold_fuzz;
-    public float metal_cos;
-    public float metal_cos_rough;
-    public float metal_cos_view;
-    public float metal_cos_view_rough;
-    public float metal_escape;
-    public float metal_escape_knee;
+    float fold_coat;
+    float fold_coat_slope;
+    float fold_fuzz;
+    float metal_cos;
+    float metal_cos_rough;
+    float metal_cos_view;
+    float metal_cos_view_rough;
+    float metal_escape;
+    float metal_escape_knee;
 }
 
 // The fitted constants.
@@ -187,11 +187,11 @@ public struct MetalMultiple : IDifferentiable
 // A direction a BSDF drew, before its value (`Bsdf.draw`).
 public struct BsdfDraw
 {
-    public bool drawn;          // a direction was drawn
-    public bool delta;          // of a delta lobe, which no evaluation gives a value
-    public float3 wi;           // world space, unit
+    bool drawn;                 // a direction was drawn
+    bool delta;                 // of a delta lobe, which no evaluation gives a value
+    float3 wi;                  // world space, unit
     float3 l;                   // in the BSDF's frame
-    public uint lobe;           // LOBE_*
+    uint lobe;                  // LOBE_*
     uint component;
     float3 weight;              // a delta direction's coefficient
     float within;               // and its probability within its lobe
@@ -200,33 +200,33 @@ public struct BsdfDraw
 
 public struct BsdfSample
 {
-    public float3 wi;
-    public float3 weight;               // BSDF x cos / pdf, over every lobe
-    public float3 diffuse;              // what of `weight` the diffuse lobes give, as `Bsdf.eval`'s `diffuse`
-    public float pdf;                   // 0: no sample
-    public uint lobe;                   // LOBE_*
-    public uint component;              // the lobe drawn, for `Bsdf.delta_value`
+    float3 wi;
+    float3 weight;               // BSDF x cos / pdf, over every lobe
+    float3 diffuse;              // what of `weight` the diffuse lobes give, as `Bsdf.eval`'s `diffuse`
+    float pdf;                   // 0: no sample
+    uint lobe;                   // LOBE_*
+    uint component;              // the lobe drawn, for `Bsdf.delta_value`
     // rad: what the scatter spreads a path's ray cone by: nothing along a delta lobe, 1 along one
     // that draws over the hemisphere (diffuse, multiple scattering, the walk's uniform share), the
     // fuzz's lateral scale of its cosine lobe, else twice the GGX alpha drawn with, of an
     // anisotropic lobe its wider axis's.
-    public float spread;
+    float spread;
 }
 
 // Directional albedo from the view, by kind, for guides and lobe selection.
 public struct LobeAlbedo : IDifferentiable
 {
-    public float3 diffuse;              // diffuse reflection and thin-walled diffuse transmission
-    public float3 specular;             // glossy and mirror reflection: specular, coat, fuzz
-    public float3 transmission;         // glossy and ideal refraction, thin-walled specular transmission
-    public float3 subsurface;           // into the subsurface medium
+    float3 diffuse;              // diffuse reflection and thin-walled diffuse transmission
+    float3 specular;             // glossy and mirror reflection: specular, coat, fuzz
+    float3 transmission;         // glossy and ideal refraction, thin-walled specular transmission
+    float3 subsurface;           // into the subsurface medium
 }
 
 public struct SubsurfaceVolume
 {
-    public float3 extinction;           // 1/m
-    public float3 albedo;               // single-scattering
-    public float anisotropy;
+    float3 extinction;           // 1/m
+    float3 albedo;               // single-scattering
+    float anisotropy;
 }
 
 static const uint COAT = 0;
@@ -278,18 +278,18 @@ public struct BsdfLayers
 // Prepared at one shading point for one view.
 public struct Bsdf : IDifferentiable
 {
-    public no_diff float3 t;
-    public no_diff float3 b;
-    public no_diff float3 n;            // toward the view
+    no_diff float3 t;
+    no_diff float3 b;
+    no_diff float3 n;                   // toward the view
     no_diff float3 v;                   // the view in (t, b, n)
     no_diff bool inside;
     no_diff float3 layer;               // what the coat and fuzz pass of the view to the base
 
-    public no_diff float2 alpha;
-    public no_diff float alpha_iso;
-    public no_diff bool mirror;
+    no_diff float2 alpha;
+    no_diff float alpha_iso;
+    no_diff bool mirror;
     no_diff bool bounded;               // reflection only: bounded visible-normal sampling
-    public no_diff float eta_refraction;
+    no_diff float eta_refraction;
     no_diff float radiance_scale;       // of refraction: 1 / eta_refraction^2, 1 for an adjoint path or a thin wall
     no_diff float eta_transparent;
     no_diff float eta_opaque;
@@ -355,7 +355,7 @@ public struct Bsdf : IDifferentiable
     // Completes `bsdf_prepare_layers` with `fit`: folds the coat and fuzz when collapsed, and
     // sets the albedo estimates and lobe probabilities.
     [mutating, ForwardDifferentiable]
-    public void finish(no_diff BsdfLayers layers, BsdfFit fit)
+    void finish(no_diff BsdfLayers layers, BsdfFit fit)
     {
         float3 e[LOBES] = layers.e;
         LobeAlbedo a = layers.estimate;
@@ -418,7 +418,7 @@ public struct Bsdf : IDifferentiable
     }
 
     // Directional albedo from the view, by kind.
-    public LobeAlbedo albedo()
+    LobeAlbedo albedo()
     {
         return estimate;
     }
@@ -426,31 +426,31 @@ public struct Bsdf : IDifferentiable
     // Directional albedo from the view of what `eval`'s `diffuse` holds: on the view's side,
     // diffuse reflection with the collapsed coat and fuzz's cosine lobe, and on the other, a
     // thin wall's diffuse transmission.
-    public float3 diffuse_reflection()
+    float3 diffuse_reflection()
     {
         return max(estimate.diffuse - thin_diffuse_albedo, 0.0) + fold_diffuse;
     }
 
-    public float3 diffuse_transmission()
+    float3 diffuse_transmission()
     {
         return thin_diffuse_albedo;
     }
 
     // `BsdfParams.emission` as seen from the view: through the coat and fuzz, none from inside.
-    public float3 emission()
+    float3 emission()
     {
         return emitted;
     }
 
     // What `emission` scales `BsdfParams.emission` by: the coat and fuzz, 0 from inside.
-    public float3 emission_layer()
+    float3 emission_layer()
     {
         return inside ? float3(0.0) : layer;
     }
 
     // BSDF x cos toward `wi`, over every non-delta lobe.
     [ForwardDifferentiable]
-    public float3 eval(no_diff float3 wi)
+    float3 eval(no_diff float3 wi)
     {
         float density;
         float3 diffuse;
@@ -459,27 +459,27 @@ public struct Bsdf : IDifferentiable
 
     // `eval`, and in `diffuse` the share of the diffuse reflection and thin-walled diffuse
     // transmission lobes and of the collapsed coat and fuzz's cosine lobe.
-    public float3 eval(float3 wi, out float3 diffuse)
+    float3 eval(float3 wi, out float3 diffuse)
     {
         float density;
         return evaluate(local(wi), density, diffuse);
     }
 
     // `eval`, and in `density` what `pdf` gives for `wi`.
-    public float3 eval_and_pdf(float3 wi, out float density)
+    float3 eval_and_pdf(float3 wi, out float density)
     {
         float3 diffuse;
         return evaluate(local(wi), density, diffuse);
     }
 
     // `eval_and_pdf`, and in `diffuse` the diffuse lobes' share `eval` gives.
-    public float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
+    float3 eval_and_pdf(float3 wi, out float density, out float3 diffuse)
     {
         return evaluate(local(wi), density, diffuse);
     }
 
     // Whether `eval` gives 0 toward every direction: each lobe with a share is delta.
-    public bool specular_only()
+    bool specular_only()
     {
         bool glossy = (probability[SPECULAR] > 0.0 || probability[THIN_SPECULAR] > 0.0) && !mirror;
         bool coat = probability[COAT] > 0.0 && !coat_mirror;
@@ -491,7 +491,7 @@ public struct Bsdf : IDifferentiable
 
     // The density `sample` draws `wi` with, over every non-delta lobe.
     [ForwardDifferentiable]
-    public float pdf(no_diff float3 wi)
+    float pdf(no_diff float3 wi)
     {
         float density;
         float3 diffuse;
@@ -501,7 +501,7 @@ public struct Bsdf : IDifferentiable
 
     // `pdf` without the value: what a caller that picks among directions weighs one by before
     // it evaluates its pick. Each lobe `evaluate` adds has its density here.
-    public float density(float3 wi)
+    float density(float3 wi)
     {
         float3 l = local(wi);
         if (l.z == 0.0)
@@ -566,7 +566,7 @@ public struct Bsdf : IDifferentiable
     // caller that evaluates other directions too evaluates it among them (`eval_and_pdf` at
     // `wi`, unless it is `delta`) and makes the sample of it with `drawn_sample`, so its kernel
     // holds the evaluation once.
-    public BsdfDraw draw(float3 u)
+    BsdfDraw draw(float3 u)
     {
         BsdfDraw r = BsdfDraw();
         float x = u.x;
@@ -730,7 +730,7 @@ public struct Bsdf : IDifferentiable
 
     // The sample of drawn direction `d`: a delta one from its coefficient, another from the
     // value `f`, density `pdf` and diffuse share `diffuse` the evaluation gave at `d.wi`.
-    public BsdfSample drawn_sample(BsdfDraw d, float3 f, float pdf, float3 diffuse)
+    BsdfSample drawn_sample(BsdfDraw d, float3 f, float pdf, float3 diffuse)
     {
         BsdfSample r = no_sample();
         if (!d.drawn)
@@ -756,7 +756,7 @@ public struct Bsdf : IDifferentiable
     }
 
     // One direction from three uniform numbers in [0, 1).
-    public BsdfSample sample(float3 u)
+    BsdfSample sample(float3 u)
     {
         BsdfDraw d = draw(u);
         float pdf = 0.0;
@@ -769,7 +769,7 @@ public struct Bsdf : IDifferentiable
 
     // What a scatter of the specular lobes, into the mirror or the refraction direction, spreads
     // a path's ray cone by, as `BsdfSample.spread` gives: nothing at a mirror.
-    public float mirror_spread()
+    float mirror_spread()
     {
         return mirror ? 0.0 : 2.0 * max(alpha.x, alpha.y);
     }
@@ -777,7 +777,7 @@ public struct Bsdf : IDifferentiable
     // What a delta sample of `component` reaching `wi` has here: BSDF x cos over the
     // direction's measure, and in `chance` the probability `sample` draws it. Zero where this
     // BSDF's delta direction for that lobe is not `wi`, or the lobe is not delta.
-    public float3 delta_value(uint component, float3 wi, out float chance)
+    float3 delta_value(uint component, float3 wi, out float chance)
     {
         chance = 0.0;
         float3 l = local(wi);
@@ -834,7 +834,7 @@ public struct Bsdf : IDifferentiable
 
     // A mirror's refraction of the view: its direction into `wi` and what `delta_value` gives
     // there, 0 where the surface is no mirror or reflects the view whole.
-    public float3 refraction(out float3 wi)
+    float3 refraction(out float3 wi)
     {
         wi = float3(0.0);
         float3 l;
@@ -848,7 +848,7 @@ public struct Bsdf : IDifferentiable
 
     // One direction into the subsurface medium from the walk lobe alone: `weight` is its
     // BSDF x cos over its own density. `pdf` is 0 when the material has no walk lobe.
-    public BsdfSample subsurface_entry(float3 u)
+    BsdfSample subsurface_entry(float3 u)
     {
         BsdfSample r = no_sample();
         if (all(walk == 0.0))
@@ -1417,19 +1417,19 @@ public BsdfParams bsdf_subsurface_diffuse(BsdfParams p)
 // (unit) through it, before the medium around it is known.
 public struct StraightSurface
 {
-    public float3 color;            // the transmission color
-    public float c;                 // `wi` . the unit geometric normal on the material's front side
-    public float3 specular_color;
-    public float specular_ior;
-    public float3 coat_color;
-    public float specular_weight;
-    public float coat_weight;       // 0 without a coat
-    public float coat_ior;
-    public float share;             // (1 - metalness) x transmission weight
-    public uint flags;              // BSDF_THIN_WALLED of the surface's
-    public float film;              // the thin film's weight times its presence, 0 without one
-    public float film_ior;
-    public float film_thickness;    // nm
+    float3 color;            // the transmission color
+    float c;                 // `wi` . the unit geometric normal on the material's front side
+    float3 specular_color;
+    float specular_ior;
+    float3 coat_color;
+    float specular_weight;
+    float coat_weight;       // 0 without a coat
+    float coat_ior;
+    float share;             // (1 - metalness) x transmission weight
+    uint flags;              // BSDF_THIN_WALLED of the surface's
+    float film;              // the thin film's weight times its presence, 0 without one
+    float film_ior;
+    float film_thickness;    // nm
 }
 
 public StraightSurface straight_surface(BsdfParams p, float3 n, float3 wi)
@@ -1580,17 +1580,17 @@ public float3 bsdf_emission_layer(BsdfParams p, float3 n, float3 wo, float exter
 // above it.
 public struct BaseRefraction
 {
-    public float eta_refraction;
-    public float eta_transparent;
-    public float eta_opaque;
-    public float coat_eta;
-    public float specular_ior;
-    public float coat_ior;
-    public float roughness;
-    public float coat_roughness;
-    public float alpha_iso;
-    public float2 alpha;
-    public bool mirror;
+    float eta_refraction;
+    float eta_transparent;
+    float eta_opaque;
+    float coat_eta;
+    float specular_ior;
+    float coat_ior;
+    float roughness;
+    float coat_roughness;
+    float alpha_iso;
+    float2 alpha;
+    bool mirror;
 }
 
 BaseRefraction base_refraction(BsdfParams p, bool inside, float exterior_ior, float coat_weight, float fuzz_weight, float anisotropy)

@@ -55,14 +55,14 @@ static const uint SLOT_NONE = 0xffffffff;
 
 public struct HitTableRoot
 {
-    public SceneRoot* scene;
-    public uint* records;           // the table
-    public uint* handles;           // FIXED_KINDS + PINNED_KINDS * pins handles of `handle_words` words, zero for none
-    public uint2* ranges;           // per workgroup, the first run it writes and how many, RUNS_PER_GROUP at most
-    public uint stride_words;       // a record's
-    public uint handle_words;
-    public uint surfaces;           // linked surface types, ids 1 to `surfaces`
-    public uint pins;               // 1 where none link, else `surfaces` + 2
+    SceneRoot* scene;
+    uint* records;           // the table
+    uint* handles;           // FIXED_KINDS + PINNED_KINDS * pins handles of `handle_words` words, zero for none
+    uint2* ranges;           // per workgroup, the first run it writes and how many, RUNS_PER_GROUP at most
+    uint stride_words;       // a record's
+    uint handle_words;
+    uint surfaces;           // linked surface types, ids 1 to `surfaces`
+    uint pins;               // 1 where none link, else `surfaces` + 2
 }
 ORR_ROOT(HitTableRoot);
 

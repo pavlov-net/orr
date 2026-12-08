@@ -346,10 +346,10 @@ public Traced traced_nothing()
 // gives an inline hit on one.
 public struct BuiltIns<let SWEPT : bool> : IHit
 {
-    public TriangleAttributes attributes;
+    TriangleAttributes attributes;
 
     // Whether the hit is on a triangle.
-    public bool triangle()
+    bool triangle()
     {
         if (!SWEPT)
             return true;
@@ -357,72 +357,72 @@ public struct BuiltIns<let SWEPT : bool> : IHit
         return kind == HIT_KIND_TRIANGLE_FRONT_FACE || kind == HIT_KIND_TRIANGLE_BACK_FACE;
     }
 
-    public uint3 launch()
+    uint3 launch()
     {
         return DispatchRaysIndex();
     }
 
-    public uint instance_index()
+    uint instance_index()
     {
         return InstanceIndex();
     }
 
-    public uint custom_index()
+    uint custom_index()
     {
         return InstanceID();
     }
 
-    public uint geometry_index()
+    uint geometry_index()
     {
         return GeometryIndex();
     }
 
-    public uint primitive_index()
+    uint primitive_index()
     {
         return PrimitiveIndex();
     }
 
-    public int cluster_id()
+    int cluster_id()
     {
         return triangle() ? GetClusterID() : -1;
     }
 
-    public float t()
+    float t()
     {
         return RayTCurrent();
     }
 
-    public float2 barycentrics()
+    float2 barycentrics()
     {
         return triangle() ? attributes.barycentrics : float2(0.0);
     }
 
-    public bool front_face()
+    bool front_face()
     {
         return HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE;
     }
 
-    public float3 world_origin()
+    float3 world_origin()
     {
         return WorldRayOrigin();
     }
 
-    public float3 world_direction()
+    float3 world_direction()
     {
         return WorldRayDirection();
     }
 
-    public float3 object_origin()
+    float3 object_origin()
     {
         return ObjectRayOrigin();
     }
 
-    public float3 object_direction()
+    float3 object_direction()
     {
         return ObjectRayDirection();
     }
 
-    public float3 corner(uint i)
+    float3 corner(uint i)
     {
         if (triangle())
             return HitTriangleVertexPosition(i);
@@ -439,57 +439,57 @@ public typealias BuiltInHit = BuiltIns<true>;
 // intersection shader.
 public struct RayBuiltIns
 {
-    public uint3 launch()
+    uint3 launch()
     {
         return DispatchRaysIndex();
     }
 
-    public uint instance_index()
+    uint instance_index()
     {
         return InstanceIndex();
     }
 
-    public uint custom_index()
+    uint custom_index()
     {
         return InstanceID();
     }
 
-    public uint geometry_index()
+    uint geometry_index()
     {
         return GeometryIndex();
     }
 
-    public uint primitive_index()
+    uint primitive_index()
     {
         return PrimitiveIndex();
     }
 
-    public float t_min()
+    float t_min()
     {
         return RayTMin();
     }
 
-    public float t()
+    float t()
     {
         return RayTCurrent();
     }
 
-    public float3 world_origin()
+    float3 world_origin()
     {
         return WorldRayOrigin();
     }
 
-    public float3 world_direction()
+    float3 world_direction()
     {
         return WorldRayDirection();
     }
 
-    public float3 object_origin()
+    float3 object_origin()
     {
         return ObjectRayOrigin();
     }
 
-    public float3 object_direction()
+    float3 object_direction()
     {
         return ObjectRayDirection();
     }

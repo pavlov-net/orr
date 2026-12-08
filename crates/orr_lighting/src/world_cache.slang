@@ -91,41 +91,41 @@ public static const uint COUNTERS = 8;
 
 public struct WorldCacheStatsGpu
 {
-    public uint occupied;
-    public uint evicted;
-    public uint queries;
-    public uint hits;
-    public uint updates;
-    public uint overflows;
-    public float rescale;
-    public float light_estimate;
+    uint occupied;
+    uint evicted;
+    uint queries;
+    uint hits;
+    uint updates;
+    uint overflows;
+    float rescale;
+    float light_estimate;
 }
 
 // One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and
 // `change[i]`: 32 B.
 public struct WorldCacheGpu
 {
-    public uint* checks;                // the check of the cell's key; 0 = empty
+    uint* checks;                // the check of the cell's key; 0 = empty
     // f32 bits of the frame's summed samples, and how many arrived; cleared by the resolve.
-    public uint4* accumulated;
+    uint4* accumulated;
     // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: frames since the last sample (bits 0-7),
     // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE.
-    public uint2* resolved;
+    uint2* resolved;
     // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
-    public uint* change;
-    public uint* counters;              // COUNT_*
-    public float3 focus;                // render space: the levels' focus before the scene has one
-    public float lod_scale;
-    public uint capacity_mask;
-    public int base_cell_log2;
+    uint* change;
+    uint* counters;              // COUNT_*
+    float3 focus;                // render space: the levels' focus before the scene has one
+    float lod_scale;
+    uint capacity_mask;
+    int base_cell_log2;
 }
 
 // A cell of the cache: its key, level and voxel edge.
 public struct CacheCell
 {
-    public uint2 key;
-    public uint level;
-    public float size;                  // m
+    uint2 key;
+    uint level;
+    float size;                  // m
 }
 
 // The normal bucket of `n`: its dominant axis and sign, 1 to 6. Axis-aligned surfaces whose
@@ -302,8 +302,8 @@ public bool cache_responsive_flag(uint2 r)
 // of their distance from it.
 public struct LightChange
 {
-    public float fast;
-    public float sigma;
+    float fast;
+    float sigma;
 }
 
 // `x` >= 0 as a 16-bit code of its log2 in steps of 1/1024 octave from 2^-32 nits, 0 for 0: a

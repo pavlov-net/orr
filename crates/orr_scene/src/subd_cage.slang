@@ -12,78 +12,78 @@ public static const uint SUBD_PART_UV = 16;
 // One patch: its kind and boundary edges for positions, and its parts.
 public struct SubdPatchGpu
 {
-    public uint bits;            // kind | boundary << 8
-    public uint cvs;             // its first point in the cage's `cvs`
-    public uint part_first;      // its first part in the cage's `parts`
-    public uint part_count;
+    uint bits;            // kind | boundary << 8
+    uint cvs;             // its first point in the cage's `cvs`
+    uint part_first;      // its first part in the cage's `parts`
+    uint part_count;
 }
 
 // A uv set or some channels of the vertex color stream over a patch: a patch of its own, which
 // lies in the patch's coordinates.
 public struct SubdPartGpu
 {
-    public uint bits;            // kind | boundary << 8 | channels << 16
-    public uint cvs;             // its first point in the cage's `part_cvs`
-    public float2 offset;        // its coordinates are st * scale - offset
-    public float scale;
-    public uint _pad;
+    uint bits;            // kind | boundary << 8 | channels << 16
+    uint cvs;             // its first point in the cage's `part_cvs`
+    float2 offset;        // its coordinates are st * scale - offset
+    float scale;
+    uint _pad;
 }
 
 // A vertex of a cage's base patches: the patch and coordinates its uvs and normal come from,
 // and those its position comes from, which every vertex at the same cage point shares.
 public struct SubdVertexGpu
 {
-    public uint patch;
-    public uint source;
-    public float2 st;
-    public float2 source_st;
+    uint patch;
+    uint source;
+    float2 st;
+    float2 source_st;
 }
 
 // A base triangle: its patch and its corners' patch coordinates in halves, s | t << 2 per
 // corner from bit 4 x corner.
 public struct SubdTriangleGpu
 {
-    public uint patch;
-    public uint corners;
+    uint patch;
+    uint corners;
 }
 
 // A mounted cage: its patch table over all pages, its base patches as patch clusters, and
 // what skinning a copy reads.
 public struct SubdCageGpu
 {
-    public SubdPatchGpu* patches;
-    public uint* cvs;               // page point per patch point
-    public SubdVertexGpu* vertices; // per base vertex
-    public SubdTriangleGpu* triangles;
-    public uint4* clusters;         // first vertex, vertex count, first triangle, triangle count | material << 8
-    public uint8_t* indices;        // u8x3 per base triangle, cluster-local
-    public uint* stencils;          // per page point plus one: its terms
-    public uint* stencil_points;    // cage point per term
-    public float* stencil_weights;
-    public float3* cage_points;     // rest
-    public uint3* skin;             // per cage point: joints u8x4, weights unorm16x4
-    public SubdPartGpu* parts;
-    public uint* part_cvs;          // value point per part point
-    public float4* value_points;    // a color, or a uv in its first two
-    public float* frames;           // 9 per section, columns: orr_pack's mesh::Frame; null without
-    public uint point_count;        // page points
-    public uint cage_point_count;
-    public uint vertex_count;
-    public uint cluster_count;
+    SubdPatchGpu* patches;
+    uint* cvs;               // page point per patch point
+    SubdVertexGpu* vertices; // per base vertex
+    SubdTriangleGpu* triangles;
+    uint4* clusters;         // first vertex, vertex count, first triangle, triangle count | material << 8
+    uint8_t* indices;        // u8x3 per base triangle, cluster-local
+    uint* stencils;          // per page point plus one: its terms
+    uint* stencil_points;    // cage point per term
+    float* stencil_weights;
+    float3* cage_points;     // rest
+    uint3* skin;             // per cage point: joints u8x4, weights unorm16x4
+    SubdPartGpu* parts;
+    uint* part_cvs;          // value point per part point
+    float4* value_points;    // a color, or a uv in its first two
+    float* frames;           // 9 per section, columns: orr_pack's mesh::Frame; null without
+    uint point_count;        // page points
+    uint cage_point_count;
+    uint vertex_count;
+    uint cluster_count;
 }
 
 // One copy of a cage: the page points it evaluates this frame and last frame, and for a
 // skinned copy its posed cage points and palette.
 public struct SubdCopyGpu
 {
-    public SubdCageGpu* cage;
-    public float3* points;          // the cage's rest points for an unskinned copy
-    public float3* previous;
-    public float3* posed;           // skinned: this frame's then last frame's cage points
-    public uint palette_group;
-    public uint palette_first;
-    public uint joint_count;        // 0: unskinned
-    public uint _pad;
+    SubdCageGpu* cage;
+    float3* points;          // the cage's rest points for an unskinned copy
+    float3* previous;
+    float3* posed;           // skinned: this frame's then last frame's cage points
+    uint palette_group;
+    uint palette_first;
+    uint joint_count;        // 0: unskinned
+    uint _pad;
 }
 
 public float2 triangle_corner(SubdTriangleGpu t, uint corner)

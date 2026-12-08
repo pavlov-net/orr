@@ -27,18 +27,18 @@ public static const uint IMAGE_NONE = 0;
 // space.
 public struct TextureIndex
 {
-    public uint index;
+    uint index;
 
     // The view as `T`: `Texture2D<float4>`, `Texture2DArray<float>`, `TextureCube<float4>`, ...
     [ForceInline]
-    public T get<T : IOpaqueDescriptor>()
+    T get<T : IOpaqueDescriptor>()
     {
         return heap_view<T>(index);
     }
 
     // `get` for an index that can differ between the invocations that read it.
     [ForceInline]
-    public T get_nonuniform<T : IOpaqueDescriptor>()
+    T get_nonuniform<T : IOpaqueDescriptor>()
     {
         return heap_view<T>(index, true);
     }
@@ -47,19 +47,19 @@ public struct TextureIndex
 // A storage image view in the resource heap, in the slot space of `TextureIndex`.
 public struct StorageImageIndex
 {
-    public uint index;
+    uint index;
 
     // The view as `T`: `RWTexture2D<float4>`, ... A 64-bit image names its format:
     // `RWTexture2D<uint64_t, 0, 40>`.
     [ForceInline]
-    public T get<T : IOpaqueDescriptor>()
+    T get<T : IOpaqueDescriptor>()
     {
         return heap_view<T>(index);
     }
 
     // `get` for an index that can differ between the invocations that read it.
     [ForceInline]
-    public T get_nonuniform<T : IOpaqueDescriptor>()
+    T get_nonuniform<T : IOpaqueDescriptor>()
     {
         return heap_view<T>(index, true);
     }
@@ -68,17 +68,17 @@ public struct StorageImageIndex
 // A sampler in the sampler heap.
 public struct SamplerIndex
 {
-    public uint index;
+    uint index;
 
     [ForceInline]
-    public SamplerState get()
+    SamplerState get()
     {
         return heap_sampler(index);
     }
 
     // `get` for an index that can differ between the invocations that read it.
     [ForceInline]
-    public SamplerState get_nonuniform()
+    SamplerState get_nonuniform()
     {
         return heap_sampler(index, true);
     }
@@ -87,11 +87,11 @@ public struct SamplerIndex
 // A TLAS or PTLAS device address. Traced only through `orr_shaders.trace`.
 public struct Tlas
 {
-    public uint64_t address;
+    uint64_t address;
 
     // Address 0 is not a valid acceleration structure; with `ASSERTS` it aborts.
     [ForceInline]
-    public RaytracingAccelerationStructure get()
+    RaytracingAccelerationStructure get()
     {
         __target_switch
         {
@@ -109,7 +109,7 @@ public struct Tlas
     // byte 8, and a TLAS's header the address and stride of its Metal instance descriptors at bytes
     // 48 and 56.
     [ForceInline]
-    public uint64_t metal_id()
+    uint64_t metal_id()
     {
         return (address >> 63) != 0 ? (address & 0x7fffffffffffffffull) : *(uint64_t*)(address + 8);
     }
@@ -131,26 +131,26 @@ public struct MetalSampler
 // addresses, strides and counts, and its extent, inline or at an address.
 public struct PipelineLaunch
 {
-    public uint64_t table;
-    public uint64_t raygen;
-    public uint64_t hits;
-    public uint64_t misses;
-    public uint64_t callables;
+    uint64_t table;
+    uint64_t raygen;
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t callables;
     // The extent's address, as `trace_rays_indirect` reads it; 0 for `extent`.
-    public uint64_t extent_address;
+    uint64_t extent_address;
     // A word whose bits `ASSERTS` builds set where a check fails; 0 for none.
-    public uint64_t checks;
-    public uint64_t reserved0;
-    public uint hit_stride;
-    public uint hit_count;
-    public uint miss_stride;
-    public uint miss_count;
-    public uint callable_stride;
-    public uint callable_count;
+    uint64_t checks;
+    uint64_t reserved0;
+    uint hit_stride;
+    uint hit_count;
+    uint miss_stride;
+    uint miss_count;
+    uint callable_stride;
+    uint callable_count;
     // How deep stage calls nest: a raygen's call of a stage is 1.
-    public uint call_depth;
-    public uint reserved1;
-    public uint4 extent;
+    uint call_depth;
+    uint reserved1;
+    uint4 extent;
 }
 [[vk::binding(3, 0)]] public ConstantBuffer<PipelineLaunch> metal_launch : register(b3);
 // A launch kernel's root, as its stages are handed it.

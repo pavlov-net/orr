@@ -13,13 +13,13 @@ import orr_scene.runs;
 // What a boundary step met. On a miss `t` is the ray's reach and the rest is empty.
 public struct Boundary
 {
-    public bool hit;
-    public bool triangle;           // a triangle's hit, which has corners; a strand's has none
-    public float t;
-    public uint instance;           // the hit's instance index
-    public uint material;           // the record's section material, MATERIAL_NONE for none
-    public uint back;               // the record's back material, MATERIAL_NONE for none
-    public uint flags;              // the record's HIT_* and class
+    bool hit;
+    bool triangle;           // a triangle's hit, which has corners; a strand's has none
+    float t;
+    uint instance;           // the hit's instance index
+    uint material;           // the record's section material, MATERIAL_NONE for none
+    uint back;               // the record's back material, MATERIAL_NONE for none
+    uint flags;              // the record's HIT_* and class
 }
 
 // What a path ray's `h` met, from the hit object and its record's data.

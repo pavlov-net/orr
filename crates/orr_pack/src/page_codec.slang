@@ -29,10 +29,10 @@ public static const uint PAGE_CODEC_BAD_TRIANGLES = 8;
 // orr_pack::mesh::StoredPage.
 public struct StoredPage
 {
-    public uint8_t* stored;   // 4-aligned
-    public uint8_t* resident; // 4-aligned
-    public uint stored_len;
-    public uint resident_capacity;
+    uint8_t* stored;   // 4-aligned
+    uint8_t* resident; // 4-aligned
+    uint stored_len;
+    uint resident_capacity;
 }
 
 static const uint HEADER_BYTES = 96;

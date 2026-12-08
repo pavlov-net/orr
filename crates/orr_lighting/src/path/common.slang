@@ -197,10 +197,10 @@ public bool background_path_start(PathRoot r, uint2 pixel, inout Sampler rng, ou
 // What a view path's record keeps of its light feedback.
 public struct StoredViewLights
 {
-    public uint feedback;
-    public float total;
-    public uint state;
-    public float first_distance;
+    uint feedback;
+    float total;
+    uint state;
+    float first_distance;
 }
 
 // Whether light that added `contribution` of luminance takes part in a view's light feedback.
