@@ -9,7 +9,7 @@ import orr_color.primaries;
 __exported import orr_scene.neural_texture;
 import orr_scene.scene_may;
 
-// `MaterialGpu.flags`.
+/// `MaterialGpu.flags`.
 public static const uint MATERIAL_ALPHA_TESTED = 1 << 0;
 public static const uint MATERIAL_DOUBLE_SIDED = 1 << 1;
 public static const uint MATERIAL_THIN_WALLED = 1 << 2;
@@ -23,12 +23,12 @@ public static const uint MATERIAL_COAT = 1 << 9;
 public static const uint MATERIAL_FUZZ = 1 << 10;
 public static const uint MATERIAL_THIN_FILM = 1 << 11;
 public static const uint MATERIAL_ANISOTROPY = 1 << 12;
-// Ray origin policy (gbuffer ORIGIN_*), 2 bits.
+/// Ray origin policy (gbuffer ORIGIN_*), 2 bits.
 public static const uint MATERIAL_ORIGIN_SHIFT = 13;
 public static const uint MATERIAL_ORIGIN_MASK = 3 << 13;
-// `MaterialGpu.lobes` (orr_scene::material_lobes): what the material's surface may show beyond
-// the plain part, by its record's weights where the standard surface shades it and by what its
-// linked surface type declares.
+/// `MaterialGpu.lobes` (orr_scene::material_lobes): what the material's surface may show beyond
+/// the plain part, by its record's weights where the standard surface shades it and by what its
+/// linked surface type declares.
 public static const uint MATERIAL_LOBE_TRANSMISSION = 1 << 0;
 public static const uint MATERIAL_LOBE_SUBSURFACE = 1 << 1;
 public static const uint MATERIAL_LOBE_COAT = 1 << 2;
@@ -36,27 +36,27 @@ public static const uint MATERIAL_LOBE_FUZZ = 1 << 3;
 public static const uint MATERIAL_LOBE_THIN_FILM = 1 << 4;
 public static const uint MATERIAL_LOBE_EMISSION = 1 << 5;
 public static const uint MATERIAL_LOBE_ANISOTROPY = 1 << 6;
-// The lobes a path's rich stages hold.
+/// The lobes a path's rich stages hold.
 public static const uint MATERIAL_LOBES_RICH = MATERIAL_LOBE_SUBSURFACE | MATERIAL_LOBE_COAT | MATERIAL_LOBE_FUZZ | MATERIAL_LOBE_THIN_FILM;
-// A slot reads the vertex color stream.
+/// A slot reads the vertex color stream.
 public static const uint MATERIAL_VERTEX = 1 << 24;
-// The normal map, or the coat's, holds mesh space directions (`object_normal_decode`).
+/// The normal map, or the coat's, holds mesh space directions (`object_normal_decode`).
 public static const uint MATERIAL_OBJECT_NORMAL = 1 << 25;
 public static const uint MATERIAL_OBJECT_COAT_NORMAL = 1 << 26;
-// `MaterialGpu.back` is the material of the surface's back.
+/// `MaterialGpu.back` is the material of the surface's back.
 public static const uint MATERIAL_HAS_BACK = 1 << 28;
-// Light leaves the surface as a caustic where its roughness falls below CHAIN_ROUGHNESS.
+/// Light leaves the surface as a caustic where its roughness falls below CHAIN_ROUGHNESS.
 public static const uint MATERIAL_CASTER = 1 << 29;
-// orr_pack::material::CHAIN_ROUGHNESS: a lobe smoother than this carries light on as a caustic.
+/// orr_pack::material::CHAIN_ROUGHNESS: a lobe smoother than this carries light on as a caustic.
 public static const float CHAIN_ROUGHNESS = 0.1;
-// Displacement reads TEXTURE_DISPLACEMENT_U and TEXTURE_DISPLACEMENT_V too.
+/// Displacement reads TEXTURE_DISPLACEMENT_U and TEXTURE_DISPLACEMENT_V too.
 public static const uint MATERIAL_DISPLACED_TANGENT = 1 << 30;
-// `material_medium` reads textures.
+/// `material_medium` reads textures.
 public static const uint MATERIAL_MEDIUM_TEXTURED = 1u << 31;
-// It binds a slot past TEXTURE_TRANSMISSION, which hits on other materials don't look at.
+/// It binds a slot past TEXTURE_TRANSMISSION, which hits on other materials don't look at.
 public static const uint MATERIAL_MORE_TEXTURES = 1 << 22;
 
-// `MaterialGpu.textures` slots.
+/// `MaterialGpu.textures` slots.
 public static const uint TEXTURE_BASE_COLOR = 0;
 public static const uint TEXTURE_OPACITY = 1;
 public static const uint TEXTURE_NORMAL = 2;
@@ -102,8 +102,8 @@ public static const uint TEXTURE_DISPERSION_SCALE = 41;
 public static const uint TEXTURE_DISPERSION_ABBE = 42;
 public static const uint TEXTURE_SLOTS = 43;
 
-// `TextureSamplerGpu.modes`: what u and v read past 0..1, 3 bits each
-// (orr_pack::material::wrap), then the filter's bits (orr_pack::material::filter).
+/// `TextureSamplerGpu.modes`: what u and v read past 0..1, 3 bits each
+/// (orr_pack::material::wrap), then the filter's bits (orr_pack::material::filter).
 public static const uint TEXTURE_REPEAT = 0;
 public static const uint TEXTURE_CLAMP = 1;
 public static const uint TEXTURE_MIRROR = 2;
@@ -115,58 +115,58 @@ public static const uint TEXTURE_MAG_NEAREST = 1 << 6;
 public static const uint TEXTURE_MIN_NEAREST = 1 << 7;
 public static const uint TEXTURE_MIP_NEAREST = 1 << 8;
 public static const uint TEXTURE_ONE_MIP = 1 << 9;
-// The slot reads a tile set through `MaterialGpu.tiles`.
+/// The slot reads a tile set through `MaterialGpu.tiles`.
 public static const uint TEXTURE_TILED = 1 << 10;
-// The uv set it reads, its first channel and its texture's primaries (0 Rec.709, 1 Display P3,
-// 2 Rec.2020).
+/// The uv set it reads, its first channel and its texture's primaries (0 Rec.709, 1 Display P3,
+/// 2 Rec.2020).
 public static const uint TEXTURE_UV_SET = 1 << 11;
 public static const uint TEXTURE_CHANNEL_SHIFT = 12;
 public static const uint TEXTURE_CHANNEL_MASK = 15;
 public static const uint TEXTURE_PRIMARIES_SHIFT = 16;
 public static const uint TEXTURE_PRIMARIES_MASK = 3;
-// orr_pack::material::TextureBinding::vertex.
+/// orr_pack::material::TextureBinding::vertex.
 public static const uint TEXTURE_VERTEX_SHIFT = 18;
 public static const uint TEXTURE_VERTEX_MASK = 7;
-// orr_pack::material::TextureBinding::vertex_complement.
+/// orr_pack::material::TextureBinding::vertex_complement.
 public static const uint TEXTURE_VERTEX_COMPLEMENT_SHIFT = 21;
 public static const uint TEXTURE_VERTEX_COMPLEMENT_MASK = 255;
 // orr_pack::tiles::HEADER_WORDS.
 static const uint TEXTURE_TILES_HEADER = 16;
 
-// A material id that names no material.
+/// A material id that names no material.
 public static const uint MATERIAL_NONE = 0xffffffff;
 
-// Where a frame's texture feedback goes. A cell holds `frame << 8 | 255 - mip` for the
-// finest mip a tap wanted in it during `frame`. Each raise counts in the frame's count, and
-// raise `first` and the `capacity - 1` after it each leave a record of the cell and its new
-// value.
+/// Where a frame's texture feedback goes. A cell holds `frame << 8 | 255 - mip` for the
+/// finest mip a tap wanted in it during `frame`. Each raise counts in the frame's count, and
+/// raise `first` and the `capacity - 1` after it each leave a record of the cell and its new
+/// value.
 public struct TextureFeedbackGpu
 {
     uint* cells;
-    uint2* records;                  // the frame's
-    uint* counts;                    // per frame in flight
+    uint2* records;                  ///< the frame's
+    uint* counts;                    ///< per frame in flight
     uint capacity;
     uint first;
-    uint frame;                      // the frame index's low 24 bits
-    uint slot;                       // the frame's slot in counts
+    uint frame;                      ///< the frame index's low 24 bits
+    uint slot;                       ///< the frame's slot in counts
 }
 
-// A streamed texture's residency. Per tile of mip 0 in each layer, `map` holds the finest
-// mip resident under it and its eight neighbors; mips from `tail_mip` on are always
-// resident. `map` is null for a texture that does not stream but has a record for
-// `neural`: the neural set that stands in for it.
+/// A streamed texture's residency. Per tile of mip 0 in each layer, `map` holds the finest
+/// mip resident under it and its eight neighbors; mips from `tail_mip` on are always
+/// resident. `map` is null for a texture that does not stream but has a record for
+/// `neural`: the neural set that stands in for it.
 public struct TextureStreamGpu
 {
     uint* map;
     TextureFeedbackGpu* feedback;
-    uint2 cells;                     // mip 0 tiles per axis
-    uint first_cell;                 // of layer 0 in the feedback cells
+    uint2 cells;                     ///< mip 0 tiles per axis
+    uint first_cell;                 ///< of layer 0 in the feedback cells
     uint tail_mip;
-    NeuralTextureGpu* neural;        // null when no set stands in for the texture
+    NeuralTextureGpu* neural;        ///< null when no set stands in for the texture
 }
 
-// The channels of a neural set that stand in for a texture: `count` of them (1 to 4) from
-// `first` on.
+/// The channels of a neural set that stand in for a texture: `count` of them (1 to 4) from
+/// `first` on.
 public struct NeuralTextureGpu
 {
     NeuralSetGpu* set;
@@ -174,14 +174,16 @@ public struct NeuralTextureGpu
     uint count;
 }
 
-// How a texture reads: its hardware sampler and what kernels do beside it. `sampler` holds the
-// address modes and filters `modes` says, and clamps for TEXTURE_CONSTANT.
+/// How a texture reads: its hardware sampler and what kernels do beside it. `sampler` holds the
+/// address modes and filters `modes` says, and clamps for TEXTURE_CONSTANT.
 public struct TextureSamplerGpu
 {
     SamplerIndex sampler;
     uint modes;
 }
 
+/// One material of the global material table: its OpenPBR parameters, its texture slots, and
+/// what its surface may show (`flags`, `lobes`).
 public struct MaterialGpu
 {
     float3 base_color;
@@ -189,15 +191,15 @@ public struct MaterialGpu
     float3 specular_color;
     float specular_weight;
     float3 emission_color;
-    float emission_luminance;        // nits, unexposed
+    float emission_luminance;        ///< nits, unexposed
     float3 transmission_color;
-    float transmission_depth;        // m
+    float transmission_depth;        ///< m
     float3 transmission_scatter;
     float transmission_scatter_anisotropy;
     float3 subsurface_color;
     float subsurface_weight;
     float3 subsurface_radius_scale;
-    float subsurface_radius;         // m
+    float subsurface_radius;         ///< m
     float3 coat_color;
     float coat_weight;
     float3 fuzz_color;
@@ -217,42 +219,42 @@ public struct MaterialGpu
     float coat_rotation;
     float fuzz_roughness;
     float thin_film_weight;
-    float thin_film_thickness;       // nm
+    float thin_film_thickness;       ///< nm
     float thin_film_ior;
     float geometry_opacity;
     float alpha_cutoff;
-    uint flags;                      // MATERIAL_*
-    float displacement_scale;        // m
+    uint flags;                      ///< MATERIAL_*
+    float displacement_scale;        ///< m
     float displacement_offset;
-    float object_frame[9];           // rows, from the identity: mesh space from an object space map's
-    float displacement_tangent[4];   // scale and offset along u, then along v, as above
+    float object_frame[9];           ///< rows, from the identity: mesh space from an object space map's
+    float displacement_tangent[4];   ///< scale and offset along u, then along v, as above
     TextureIndex textures[TEXTURE_SLOTS];
     TextureSamplerGpu samplers[TEXTURE_SLOTS];
-    uint surface;                    // linked surface id; 0 = StandardSurface
-    uint tangent_set;                // the uv set its tangent frame follows; TANGENT_SET_OTHER: neither
-    uint back;                       // with MATERIAL_HAS_BACK, the material of the surface's back
+    uint surface;                    ///< linked surface id; 0 = StandardSurface
+    uint tangent_set;                ///< the uv set its tangent frame follows; TANGENT_SET_OTHER: neither
+    uint back;                       ///< with MATERIAL_HAS_BACK, the material of the surface's back
     float transmission_dispersion_scale;
     float transmission_dispersion_abbe_number;
-    uint coat_tangent_set;           // what the coat's normal map and tangent follow, as `tangent_set`
-    uint lobes;                      // MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
+    uint coat_tangent_set;           ///< what the coat's normal map and tangent follow, as `tangent_set`
+    uint lobes;                      ///< MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
     uint _pad;
-    uint64_t data;                   // consumer data for the linked surface; 0 = the scene's
-    TextureStreamGpu** texture_streams; // by heap index, null where it neither streams nor has a neural set; orr sets it
-    uint* tiles[TEXTURE_SLOTS];                  // per slot of TEXTURE_TILED, its table: `texture_tile`
-    float uv_transforms[TEXTURE_SLOTS * 6];      // per slot a-1 b c d e-1 f: u' = a u + b v + c, v' = d u + e v + f; 0 = identity
-    float outside[TEXTURE_SLOTS * 4];            // per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
+    uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's
+    TextureStreamGpu** texture_streams; ///< by heap index, null where it neither streams nor has a neural set; orr sets it
+    uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`
+    float uv_transforms[TEXTURE_SLOTS * 6];      ///< per slot a-1 b c d e-1 f: u' = a u + b v + c, v' = d u + e v + f; 0 = identity
+    float outside[TEXTURE_SLOTS * 4];            ///< per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
 }
 
-// Whether taps report the level they want to the texture feedback. A kernel whose taps drive
-// texture streaming exports `TEXTURE_FEEDBACK = true`; taps of other kernels only clamp,
-// which keeps the code inlined at every tap of the large ray-tracing kernels small.
+/// Whether taps report the level they want to the texture feedback. A kernel whose taps drive
+/// texture streaming exports `TEXTURE_FEEDBACK = true`; taps of other kernels only clamp,
+/// which keeps the code inlined at every tap of the large ray-tracing kernels small.
 public extern static const bool TEXTURE_FEEDBACK = false;
 
-// Whether kernels decode the neural sets that stand in for textures. A kernel that exports
-// `NEURAL_TEXTURES = true` decodes them in `texture_prepare` (or `material_prepare`), which
-// holds the decoder once, wherever MAY2_NEURAL_TEXTURES is set; its later taps of those textures
-// at the prepared uv read the decoded values. Every other tap reads the texture's own entry, so
-// the decoder stays out of the tap sites of large kernels.
+/// Whether kernels decode the neural sets that stand in for textures. A kernel that exports
+/// `NEURAL_TEXTURES = true` decodes them in `texture_prepare` (or `material_prepare`), which
+/// holds the decoder once, wherever MAY2_NEURAL_TEXTURES is set; its later taps of those textures
+/// at the prepared uv read the decoded values. Every other tap reads the texture's own entry, so
+/// the decoder stays out of the tap sites of large kernels.
 public extern static const bool NEURAL_TEXTURES = false;
 
 // The record of heap index `t` in `streams`, or null when the texture neither streams nor has
@@ -264,7 +266,7 @@ TextureStreamGpu* texture_record(TextureStreamGpu** streams, TextureIndex t)
     return streams[t.index];
 }
 
-// The streamed texture behind heap index `t` in `streams`, or null when it does not stream.
+/// The streamed texture behind heap index `t` in `streams`, or null when it does not stream.
 public TextureStreamGpu* texture_stream(TextureStreamGpu** streams, TextureIndex t)
 {
     TextureStreamGpu* s = texture_record(streams, t);
@@ -284,7 +286,7 @@ float texture_wrapped(float x, uint mode)
     return saturate(x);
 }
 
-// Where in 0..1 `uv` reads under `modes`.
+/// Where in 0..1 `uv` reads under `modes`.
 public float2 texture_place(float2 uv, uint modes)
 {
     return float2(texture_wrapped(uv.x, modes & TEXTURE_WRAP_MASK),
@@ -375,10 +377,10 @@ void texture_stream_report(TextureStreamGpu* s, uint at, float lod)
     }
 }
 
-// The finest mip resident at `place` in 0..1 (`texture_place`) of `layer` of streamed texture
-// `s` read under `modes`, after reporting `lod` (the level a tap there wants) to the frame's
-// feedback with `TEXTURE_FEEDBACK`. Filtering at a repeating edge reads the cells across the
-// seam, which `map` does not hold, so they count, and load, with the cell at `place`.
+/// The finest mip resident at `place` in 0..1 (`texture_place`) of `layer` of streamed texture
+/// `s` read under `modes`, after reporting `lod` (the level a tap there wants) to the frame's
+/// feedback with `TEXTURE_FEEDBACK`. Filtering at a repeating edge reads the cells across the
+/// seam, which `map` does not hold, so they count, and load, with the cell at `place`.
 public float texture_stream_clamp(TextureStreamGpu* s, float2 place, uint modes, uint layer, float lod)
 {
     uint2 cell = min(uint2(place * float2(s.cells)), s.cells - 1);
@@ -427,7 +429,7 @@ float footprint_lod(UvFootprint f, float2 size)
     return log2(max(max(major / 16.0, minor), 1e-8));
 }
 
-// The candidate class of material `m`.
+/// The candidate class of material `m`.
 public uint material_class(MaterialGpu* m)
 {
     if ((m.flags & MATERIAL_DIELECTRIC) != 0)
@@ -435,31 +437,31 @@ public uint material_class(MaterialGpu* m)
     return (m.flags & MATERIAL_PRESENCE) != 0 ? CLASS_PRESENCE : CLASS_OPAQUE;
 }
 
-// Emitted radiance of `m` in nits: `emission_color x emission_luminance` with
-// MATERIAL_EMISSIVE, else 0.
+/// Emitted radiance of `m` in nits: `emission_color x emission_luminance` with
+/// MATERIAL_EMISSIVE, else 0.
 public float3 material_emission(MaterialGpu* m)
 {
     return (m.flags & MATERIAL_EMISSIVE) != 0 ? m.emission_color * m.emission_luminance : float3(0.0);
 }
 
-// What `m` emits as a light, in nits: `material_emission`, times `geometry_opacity` for
-// presence materials, which rays see in that share.
+/// What `m` emits as a light, in nits: `material_emission`, times `geometry_opacity` for
+/// presence materials, which rays see in that share.
 public float3 material_light_emission(MaterialGpu* m)
 {
     float3 e = material_emission(m);
     return (m.flags & MATERIAL_PRESENCE) != 0 ? e * saturate(m.geometry_opacity) : e;
 }
 
-// Where a texture lookup reads: uv and its change per render pixel along x and y, with any
-// level-of-detail bias already applied, and the two uniforms in [0, 1) that pick the
-// stochastic filter's texel. A negative `tap.x` takes hardware filtering only.
+/// Where a texture lookup reads: uv and its change per render pixel along x and y, with any
+/// level-of-detail bias already applied, and the two uniforms in [0, 1) that pick the
+/// stochastic filter's texel. A negative `tap.x` takes hardware filtering only.
 public struct UvFootprint
 {
     float2 uv;
     float2 dx;
     float2 dy;
     float2 tap;
-    float2 inward;   // from `uv` into the surface it lies on, 0 off any: `texture_tile`
+    float2 inward;   ///< from `uv` into the surface it lies on, 0 off any: `texture_tile`
 }
 
 // The offset from the texel below a sample, -1 to 2, that the cubic B-spline weights at
@@ -638,15 +640,15 @@ static uint prepared_index[PREPARED_MAX];
 static float2 prepared_uv[PREPARED_MAX];
 static float4 prepared_value[PREPARED_MAX];
 
-// Forgets what `texture_prepare` decoded.
+/// Forgets what `texture_prepare` decoded.
 public void texture_unprepare()
 {
     prepared_count = 0;
 }
 
-// With `NEURAL_TEXTURES`, in builds with cooperative vectors: decodes `t` over `f` as `modes` says
-// when a neural set stands in for it (`neural_footprint`), for this invocation's later
-// `texture_footprint` taps of `t` at `f.uv`, up to PREPARED_MAX textures.
+/// With `NEURAL_TEXTURES`, in builds with cooperative vectors: decodes `t` over `f` as `modes` says
+/// when a neural set stands in for it (`neural_footprint`), for this invocation's later
+/// `texture_footprint` taps of `t` at `f.uv`, up to PREPARED_MAX textures.
 public void texture_prepare(TextureIndex t, uint modes, UvFootprint f, TextureStreamGpu** streams)
 {
     if (!COOPERATIVE_VECTORS || !NEURAL_TEXTURES || !may2(MAY2_NEURAL_TEXTURES))
@@ -667,17 +669,17 @@ public void texture_prepare(TextureIndex t, uint modes, UvFootprint f, TextureSt
     }
 }
 
-// The level a read under `modes` over footprint `f` on a mip 0 of `size` texels wants of a
-// streamed texture: 0 for a sampler of one mip.
+/// The level a read under `modes` over footprint `f` on a mip 0 of `size` texels wants of a
+/// streamed texture: 0 for a sampler of one mip.
 public float texture_wanted_lod(uint modes, UvFootprint f, float2 size)
 {
     return (modes & TEXTURE_ONE_MIP) != 0 ? 0.0 : footprint_lod(f, size);
 }
 
-// Reports to the frame's feedback the level `texture_footprint` wants of `t` through sampler
-// `s` over footprint `f` where `t` streams (`streams`), without reading it. With `point` the
-// read is of `f.uv` with no extent, which wants mip 0 whatever the texture's size: a call site
-// that passes true carries no size query or level arithmetic.
+/// Reports to the frame's feedback the level `texture_footprint` wants of `t` through sampler
+/// `s` over footprint `f` where `t` streams (`streams`), without reading it. With `point` the
+/// read is of `f.uv` with no extent, which wants mip 0 whatever the texture's size: a call site
+/// that passes true carries no size query or level arithmetic.
 public void texture_feedback(TextureIndex t, TextureSamplerGpu s, UvFootprint f, TextureStreamGpu** streams, bool point = false)
 {
     if (!may2(MAY2_STREAMS))
@@ -696,11 +698,11 @@ public void texture_feedback(TextureIndex t, TextureSamplerGpu s, UvFootprint f,
     texture_stream_feedback(stream, texture_place(f.uv, s.modes), s.modes, 0, lod);
 }
 
-// `t` read through sampler `s` over footprint `f`: one stochastic texel under magnification,
-// unless the sampler magnifies nearest, else the sampler's filtering. Streamed textures
-// (`streams`, from `MaterialGpu.texture_streams`; null for none) read no finer than their
-// resident tiles and, with `TEXTURE_FEEDBACK`, report the level they want. A texture this
-// invocation prepared at `f.uv` (`texture_prepare`) reads its decoded value.
+/// `t` read through sampler `s` over footprint `f`: one stochastic texel under magnification,
+/// unless the sampler magnifies nearest, else the sampler's filtering. Streamed textures
+/// (`streams`, from `MaterialGpu.texture_streams`; null for none) read no finer than their
+/// resident tiles and, with `TEXTURE_FEEDBACK`, report the level they want. A texture this
+/// invocation prepared at `f.uv` (`texture_prepare`) reads its decoded value.
 public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint f, TextureStreamGpu** streams)
 {
     if (COOPERATIVE_VECTORS && NEURAL_TEXTURES && may2(MAY2_NEURAL_TEXTURES))
@@ -744,12 +746,13 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
     return texture.SampleGrad(s.sampler.get_nonuniform(), f.uv, f.dx, f.dy, int2(0), min_lod);
 }
 
+/// Whether material `m` binds a texture to slot `slot`.
 public bool material_bound(MaterialGpu* m, uint slot)
 {
     return m.textures[slot].index != IMAGE_NONE;
 }
 
-// Footprint `f` mapped by `slot`'s uv transform.
+/// Footprint `f` mapped by `slot`'s uv transform.
 public UvFootprint material_footprint(MaterialGpu* m, uint slot, UvFootprint f)
 {
     uint k = 6 * slot;
@@ -763,8 +766,8 @@ public UvFootprint material_footprint(MaterialGpu* m, uint slot, UvFootprint f)
     return g;
 }
 
-// The tangent-space normal `v` read from `slot`'s texture, turned into the mesh uv's frame:
-// the texture's u and v axes are the columns of the inverse of the slot's uv transform.
+/// The tangent-space normal `v` read from `slot`'s texture, turned into the mesh uv's frame:
+/// the texture's u and v axes are the columns of the inverse of the slot's uv transform.
 public float3 material_normal_frame(MaterialGpu* m, uint slot, float3 v)
 {
     uint k = 6 * slot;
@@ -781,17 +784,17 @@ public float3 material_normal_frame(MaterialGpu* m, uint slot, float3 v)
     return float3(u_axis * v.x + v_axis * v.y, v.z);
 }
 
-// `MaterialGpu.tangent_set` of a frame that follows uvs a mesh doesn't carry.
+/// `MaterialGpu.tangent_set` of a frame that follows uvs a mesh doesn't carry.
 public static const uint TANGENT_SET_OTHER = 2;
 
-// The uv set `slot` reads, 0 or 1.
+/// The uv set `slot` reads, 0 or 1.
 public uint material_uv_set(MaterialGpu* m, uint slot)
 {
     return (m.samplers[slot].modes & TEXTURE_UV_SET) != 0 ? 1 : 0;
 }
 
-// Whether `slot`, a bound one, reads a texture at `f.uv`, that texture being `t`. A tile set moves
-// `t` to the tile there and `f` into it.
+/// Whether `slot`, a bound one, reads a texture at `f.uv`, that texture being `t`. A tile set moves
+/// `t` to the tile there and `f` into it.
 public bool material_reads(MaterialGpu* m, uint slot, uint modes, inout TextureIndex t, inout UvFootprint f)
 {
     if (!may2(MAY2_TILES) || (modes & TEXTURE_TILED) == 0)
@@ -800,11 +803,11 @@ public bool material_reads(MaterialGpu* m, uint slot, uint modes, inout TextureI
     return t.index != IMAGE_NONE;
 }
 
-// The texture footprint function: `slot`'s texture filtered over the footprint of the uv set
-// it reads, mapped by the slot's uv transform (`texture_footprint`), its channels from the
-// slot's first one on in xyzw, or `MaterialGpu.outside` past an axis of TEXTURE_CONSTANT and where
-// a tile set has no tile. Color slots come back in their texture's primaries; `material_color`
-// multiplies them by a factor. An unbound slot reads `fallback`.
+/// The texture footprint function: `slot`'s texture filtered over the footprint of the uv set
+/// it reads, mapped by the slot's uv transform (`texture_footprint`), its channels from the
+/// slot's first one on in xyzw, or `MaterialGpu.outside` past an axis of TEXTURE_CONSTANT and where
+/// a tile set has no tile. Color slots come back in their texture's primaries; `material_color`
+/// multiplies them by a factor. An unbound slot reads `fallback`.
 public float4 material_texture(MaterialGpu* m, uint slot, UvFootprint uv[2], float4 fallback)
 {
     TextureIndex t = m.textures[slot];
@@ -822,9 +825,9 @@ public float4 material_texture(MaterialGpu* m, uint slot, UvFootprint uv[2], flo
     return c == 0 ? v : c == 1 ? float4(v.yzw, 1.0) : c == 2 ? float4(v.zw, 0.0, 1.0) : float4(v.w, 0.0, 0.0, 1.0);
 }
 
-// Reports to the frame's feedback the level `material_texture` of `slot` over footprints `uv`
-// wants of the texture it reads there, where that streams, without reading it; with `point`,
-// over the footprints' uv with no extent (`texture_feedback`).
+/// Reports to the frame's feedback the level `material_texture` of `slot` over footprints `uv`
+/// wants of the texture it reads there, where that streams, without reading it; with `point`,
+/// over the footprints' uv with no extent (`texture_feedback`).
 public void material_feedback(MaterialGpu* m, uint slot, UvFootprint uv[2], bool point = false)
 {
     TextureIndex t = m.textures[slot];
@@ -836,20 +839,20 @@ public void material_feedback(MaterialGpu* m, uint slot, UvFootprint uv[2], bool
         texture_feedback(t, s, f, m.texture_streams, point);
 }
 
-// What scalar slot `slot`, one past TEXTURE_TRANSMISSION, reads: 1 unbound.
+/// What scalar slot `slot`, one past TEXTURE_TRANSMISSION, reads: 1 unbound.
 public float material_scale(MaterialGpu* m, uint slot, UvFootprint uv[2])
 {
     return (m.flags & MATERIAL_MORE_TEXTURES) != 0 ? material_texture(m, slot, uv, float4(1.0)).x : 1.0;
 }
 
-// `material_color` of `slot`, one past TEXTURE_TRANSMISSION.
+/// `material_color` of `slot`, one past TEXTURE_TRANSMISSION.
 public float3 material_more_color(MaterialGpu* m, uint slot, UvFootprint uv[2], float3 factor)
 {
     return (m.flags & MATERIAL_MORE_TEXTURES) != 0 ? material_color(m, slot, uv, factor) : factor;
 }
 
-// The direction in the tangent plane of `slot`, one past TEXTURE_TRANSMISSION, as an angle from
-// the mesh uv's u axis: 0 unbound.
+/// The direction in the tangent plane of `slot`, one past TEXTURE_TRANSMISSION, as an angle from
+/// the mesh uv's u axis: 0 unbound.
 public float material_direction(MaterialGpu* m, uint slot, UvFootprint uv[2])
 {
     if ((m.flags & MATERIAL_MORE_TEXTURES) == 0 || !material_bound(m, slot))
@@ -857,16 +860,16 @@ public float material_direction(MaterialGpu* m, uint slot, UvFootprint uv[2])
     return material_texel_direction(m, slot, material_texture(m, slot, uv, float4(1.0, 0.0, 0.0, 1.0)).xy);
 }
 
-// `material_direction` of bound slot `slot` from its texel's first two channels `v`, the
-// direction's components.
+/// `material_direction` of bound slot `slot` from its texel's first two channels `v`, the
+/// direction's components.
 public float material_texel_direction(MaterialGpu* m, uint slot, float2 v)
 {
     float3 d = material_normal_frame(m, slot, float3(v, 0.0));
     return dot(d.xy, d.xy) > 0.0 ? atan2(d.y, d.x) : 0.0;
 }
 
-// Prepares (`texture_prepare`) every slot of `m` that a neural set stands in for over the
-// footprint of the uv set it reads, for the taps of one surface evaluation.
+/// Prepares (`texture_prepare`) every slot of `m` that a neural set stands in for over the
+/// footprint of the uv set it reads, for the taps of one surface evaluation.
 public void material_prepare(MaterialGpu* m, UvFootprint uv[2])
 {
     texture_unprepare();
@@ -884,10 +887,10 @@ public void material_prepare(MaterialGpu* m, UvFootprint uv[2])
     }
 }
 
-// A surface point a medium's textures read at: uv sets 0 and 1 in xy and zw.
+/// A surface point a medium's textures read at: uv sets 0 and 1 in xy and zw.
 public static const float4 NO_MEDIUM_POINT = float4(-3.0e38);
 
-// What describes `m`'s interior medium, at `point` where that names one, else its factors.
+/// What describes `m`'s interior medium, at `point` where that names one, else its factors.
 public struct MediumParams
 {
     float3 color;
@@ -898,6 +901,7 @@ public struct MediumParams
     float dispersion_abbe;
 }
 
+/// The interior medium of material `m` at `point`, as `MediumParams` describes it.
 public MediumParams material_medium(MaterialGpu* m, float4 point)
 {
     MediumParams p;
@@ -944,9 +948,9 @@ public MediumParams material_medium(MaterialGpu* m, float4 point)
     return p;
 }
 
-// Linear Rec.2020 `factor` times color slot `slot`'s texel over footprints `uv`, in linear
-// Rec.2020. The product is taken in the texture's primaries, so a factor tints a texel as it
-// would in the space the texel was authored in. An unbound slot returns `factor`.
+/// Linear Rec.2020 `factor` times color slot `slot`'s texel over footprints `uv`, in linear
+/// Rec.2020. The product is taken in the texture's primaries, so a factor tints a texel as it
+/// would in the space the texel was authored in. An unbound slot returns `factor`.
 public float3 material_color(MaterialGpu* m, uint slot, UvFootprint uv[2], float3 factor)
 {
     if (!material_bound(m, slot))
@@ -954,8 +958,8 @@ public float3 material_color(MaterialGpu* m, uint slot, UvFootprint uv[2], float
     return material_tint(m, slot, material_texture(m, slot, uv, float4(1.0)).rgb, factor);
 }
 
-// Linear Rec.2020 `factor` times `texel`, color slot `slot`'s texel, in linear Rec.2020: the
-// product `material_color` takes, in the texture's primaries.
+/// Linear Rec.2020 `factor` times `texel`, color slot `slot`'s texel, in linear Rec.2020: the
+/// product `material_color` takes, in the texture's primaries.
 public float3 material_tint(MaterialGpu* m, uint slot, float3 texel, float3 factor)
 {
     uint primaries = (m.samplers[slot].modes >> TEXTURE_PRIMARIES_SHIFT) & TEXTURE_PRIMARIES_MASK;

@@ -4,37 +4,40 @@ module chromaticity;
 
 import orr_color.primaries;
 
+/// CIE 1931 xy chromaticity of `xyz`.
 public float2 xy_from_xyz(float3 xyz)
 {
     return xyz.xy / (xyz.x + xyz.y + xyz.z);
 }
 
-// XYZ of chromaticity `xy` at luminance `y`.
+/// XYZ of chromaticity `xy` at luminance `y`.
 public float3 xyz_from_xy(float2 xy, float y)
 {
     return float3(xy.x, xy.y, 1.0 - xy.x - xy.y) * (y / xy.y);
 }
 
+/// CIE 1960 uv of chromaticity `xy`.
 public float2 uv_1960_from_xy(float2 xy)
 {
     return float2(4.0 * xy.x, 6.0 * xy.y) / (-2.0 * xy.x + 12.0 * xy.y + 3.0);
 }
 
+/// CIE 1931 xy of CIE 1960 `uv`.
 public float2 xy_from_uv_1960(float2 uv)
 {
     return float2(3.0 * uv.x, 2.0 * uv.y) / (2.0 * uv.x - 8.0 * uv.y + 4.0);
 }
 
-// Correlated color temperature in kelvin by McCamy's cubic. Chromaticities at or below
-// y = 0.1858 count as the hot end; the cubic turns at about 1620 K, so redder ones read
-// 1620 K.
+/// Correlated color temperature in kelvin by McCamy's cubic. Chromaticities at or below
+/// y = 0.1858 count as the hot end; the cubic turns at about 1620 K, so redder ones read
+/// 1620 K.
 public float cct_from_xy(float2 xy)
 {
     float n = xy.y > 0.1858 ? max((xy.x - 0.3320) / (0.1858 - xy.y), -1.28) : 4.0;
     return ((449.0 * n + 3525.0) * n + 6823.3) * n + 5520.33;
 }
 
-// The Planckian locus in xy by Kang et al. (2002), for 1667-25000 K; clamped outside.
+/// The Planckian locus in xy by Kang et al. (2002), for 1667-25000 K; clamped outside.
 public float2 planckian_xy(float cct)
 {
     float t = clamp(cct, 1667.0, 25000.0);
@@ -57,20 +60,21 @@ float2 planckian_normal_uv_1960(float cct)
     return normalize(float2(d.y, -d.x));
 }
 
-// Distance in CIE 1960 uv from the locus point at McCamy's CCT, along the locus normal:
-// positive above the locus, negative below.
+/// Distance in CIE 1960 uv from the locus point at McCamy's CCT, along the locus normal:
+/// positive above the locus, negative below.
 public float duv_from_xy(float2 xy, float cct)
 {
     return dot(uv_1960_from_xy(xy) - uv_1960_from_xy(planckian_xy(cct)), planckian_normal_uv_1960(cct));
 }
 
+/// The xy chromaticity `duv` from the Planckian locus point at `cct` kelvin, along the locus
+/// normal: above the locus for a positive `duv`.
 public float2 xy_from_cct_duv(float cct, float duv)
 {
     return xy_from_uv_1960(uv_1960_from_xy(planckian_xy(cct)) + duv * planckian_normal_uv_1960(cct));
 }
 
-// CAT16 (Li et al. 2017) with full adaptation, in its sharpened cone space, as a matrix on
-// linear Rec.2020 that maps white `from_xy` to white `to_xy` at the same luminance.
+// CAT16's sharpened cone space.
 static const float3x3 XYZ_TO_CAT16 = float3x3(
     0.401288, 0.650173, -0.051461,
     -0.250268, 1.204414, 0.045854,
@@ -80,6 +84,8 @@ static const float3x3 CAT16_TO_XYZ = float3x3(
     0.3875265432, 0.6214474419, -0.0089739852,
     -0.0158414988, -0.034122938, 1.0499644369);
 
+/// CAT16 (Li et al. 2017) with full adaptation, in its sharpened cone space, as a matrix on
+/// linear Rec.2020 that maps white `from_xy` to white `to_xy` at the same luminance.
 public float3x3 cat16_rec2020(float2 from_xy, float2 to_xy)
 {
     float3 s = mul(XYZ_TO_CAT16, xyz_from_xy(from_xy, 1.0));
@@ -95,8 +101,8 @@ float lobe(float x, float mean, float below, float above)
     return exp(-0.5 * t * t);
 }
 
-// The CIE 1931 2-deg color matching functions at `nm`, by Wyman, Sloan and Shirley's
-// multi-lobe fit.
+/// The CIE 1931 2-deg color matching functions at `nm`, by Wyman, Sloan and Shirley's
+/// multi-lobe fit.
 public float3 cie_xyz(float nm)
 {
     float x = 1.056 * lobe(nm, 599.8, 37.9, 31.0) + 0.362 * lobe(nm, 442.0, 16.0, 26.7) - 0.065 * lobe(nm, 501.1, 20.4, 26.2);

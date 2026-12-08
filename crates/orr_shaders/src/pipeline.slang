@@ -27,10 +27,10 @@ import orr_shaders.trace;
 __exported import orr_shaders.hits;
 __exported import orr_shaders.payload;
 
-// The attributes of a triangle hit; an intersection shader reports its own type.
+/// The attributes of a triangle hit; an intersection shader reports its own type.
 public typealias TriangleAttributes = BuiltInTriangleIntersectionAttributes;
 
-// Loads `*p` as another shader of the path stored it, made visible at device scope.
+/// Loads `*p` as another shader of the path stored it, made visible at device scope.
 [ForceInline]
 public T load_coherent<T>(T* p)
 {
@@ -40,7 +40,7 @@ public T load_coherent<T>(T* p)
     };
 }
 
-// Stores `v` to `*p` for the other shaders of the path, made available at device scope.
+/// Stores `v` to `*p` for the other shaders of the path, made available at device scope.
 [ForceInline]
 public void store_coherent<T>(T* p, T v)
 {
@@ -68,30 +68,30 @@ uint ray_flags(uint flags)
     return flags;
 }
 
-// The thread's index in the launch, in any shader of the pipeline.
+/// The thread's index in the launch, in any shader of the pipeline.
 [ForceInline]
 public uint3 launch_index()
 {
     return DispatchRaysIndex();
 }
 
-// The launch's extent.
+/// The launch's extent.
 [ForceInline]
 public uint3 launch_size()
 {
     return DispatchRaysDimensions();
 }
 
-// Whether the thread's launch index is inside the launch's extent: always, here.
+/// Whether the thread's launch index is inside the launch's extent: always, here.
 [ForceInline]
 public bool launch_inside()
 {
     return true;
 }
 
-// Ends an any-hit shader by its decision `d` (ANY_HIT_*): ignores the candidate, accepts it, or
-// accepts it and ends the search. The shader's last act; its payload writes stay whatever it
-// decides.
+/// Ends an any-hit shader by its decision `d` (ANY_HIT_*): ignores the candidate, accepts it, or
+/// accepts it and ends the search. The shader's last act; its payload writes stay whatever it
+/// decides.
 [ForceInline]
 public void any_hit_decides(uint d)
 {
@@ -101,24 +101,24 @@ public void any_hit_decides(uint d)
         IgnoreHit();
 }
 
-// Ends an any-hit shader ignoring its candidate, as `any_hit_decides(ANY_HIT_IGNORE)`.
+/// Ends an any-hit shader ignoring its candidate, as `any_hit_decides(ANY_HIT_IGNORE)`.
 [ForceInline]
 public void ignore_hit()
 {
     IgnoreHit();
 }
 
-// Reports a hit of an intersection shader at `t` with hit kind `kind` (below 128) and attributes
-// `a`, of at most 8 bytes, which its group's any-hit and closest-hit shaders take. The shader's
-// last act: a hit outside the ray's span is not reported, and a shader reports one hit at most.
+/// Reports a hit of an intersection shader at `t` with hit kind `kind` (below 128) and attributes
+/// `a`, of at most 8 bytes, which its group's any-hit and closest-hit shaders take. The shader's
+/// last act: a hit outside the ray's span is not reported, and a shader reports one hit at most.
 [ForceInline]
 public void report_hit<A>(float t, uint kind, A a)
 {
     ReportHit(t, kind, a);
 }
 
-// Traces `ray` and runs the closest-hit or miss shader it finds, from a raygen, closest-hit or
-// miss shader.
+/// Traces `ray` and runs the closest-hit or miss shader it finds, from a raygen, closest-hit or
+/// miss shader.
 [ForceInline]
 public void trace<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint ray_types, uint miss, RayDesc ray, inout P payload)
 {
@@ -126,15 +126,15 @@ public void trace<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint ray_t
     TraceRay(tlas.get(), ray_flags(flags), mask, ray_type, ray_types, miss, ray, payload);
 }
 
-// Runs callable shader `index` of the binding table's callable region.
+/// Runs callable shader `index` of the binding table's callable region.
 [ForceInline]
 public void call<D>(uint index, inout D data)
 {
     CallShader(index, data);
 }
 
-// Lets the system regroup this thread with others of equal `hint` (its low `bits` bits)
-// before it goes on. Raygen only.
+/// Lets the system regroup this thread with others of equal `hint` (its low `bits` bits)
+/// before it goes on. Raygen only.
 [ForceInline]
 public void reorder(uint hint, uint bits)
 {
@@ -149,9 +149,9 @@ struct HitObjectShaderRecordData<T>
     T value;
 }
 
-// A traced hit or miss whose shader has not run, from `trace_hit`. Raygen only, where its
-// value lives across reorders and the invoke. It is the hit object itself: Slang drops the
-// copy of a struct that holds one, leaving the copy's hit object undefined.
+/// A traced hit or miss whose shader has not run, from `trace_hit`. Raygen only, where its
+/// value lives across reorders and the invoke. It is the hit object itself: Slang drops the
+/// copy of a struct that holds one, leaving the copy's hit object undefined.
 public typealias Traced = HitObject;
 
 public extension HitObject
@@ -166,13 +166,13 @@ public extension HitObject
         return this.IsMiss();
     }
 
-    // Neither hit nor miss: invoking it runs nothing.
+    /// Neither hit nor miss: invoking it runs nothing.
     public bool empty()
     {
         return this.IsNop();
     }
 
-    // The hit's distance; on a miss, the ray's TMax.
+    /// The hit's distance; on a miss, the ray's TMax.
     public float t()
     {
         return this.GetRayDesc().TMax;
@@ -203,41 +203,41 @@ public extension HitObject
         return this.GetHitKind();
     }
 
-    // A triangle hit's barycentrics.
+    /// A triangle hit's barycentrics.
     public float2 barycentrics()
     {
         return this.GetAttributes<TriangleAttributes>().barycentrics;
     }
 
-    // A triangle hit's corners in object space, as its acceleration structure holds them.
+    /// A triangle hit's corners in object space, as its acceleration structure holds them.
     public float3[3] corners()
     {
         return this.GetTriangleVertexPositions();
     }
 
-    // The linear part of a hit's object-to-world transform, which takes an object-space direction
-    // `v` to `mul(linear, v)`.
+    /// The linear part of a hit's object-to-world transform, which takes an object-space direction
+    /// `v` to `mul(linear, v)`.
     public float3x3 object_to_world()
     {
         float4x3 m = this.GetObjectToWorld();
         return transpose(float3x3(m[0], m[1], m[2]));
     }
 
-    // The index of the hit or miss record `invoke` runs.
+    /// The index of the hit or miss record `invoke` runs.
     public uint record_index()
     {
         return this.GetShaderTableIndex();
     }
 
-    // Makes `invoke` run hit record `index`, counted from the hit region's start, in place of
-    // the one traversal chose. A hit only.
+    /// Makes `invoke` run hit record `index`, counted from the hit region's start, in place of
+    /// the one traversal chose. A hit only.
     [mutating]
     public void set_record_index(uint index)
     {
         this.SetShaderTableIndex(index);
     }
 
-    // The record data of the record `invoke` runs, as type `T`. A hit or miss only.
+    /// The record data of the record `invoke` runs, as type `T`. A hit or miss only.
     public T record<T>()
     {
         uint2 a = this.GetShaderRecordBufferHandle();
@@ -245,19 +245,19 @@ public extension HitObject
         return p.value;
     }
 
-    // Lets the system regroup this thread by the shader `invoke` runs, then where it hit.
+    /// Lets the system regroup this thread by the shader `invoke` runs, then where it hit.
     public void reorder()
     {
         ReorderThread(this);
     }
 
-    // As above, with `hint`'s low `bits` bits ranked between the shader and the place.
+    /// As above, with `hint`'s low `bits` bits ranked between the shader and the place.
     public void reorder(uint hint, uint bits)
     {
         ReorderThread(this, hint, bits);
     }
 
-    // Runs the closest-hit or miss shader of the record, with `payload`.
+    /// Runs the closest-hit or miss shader of the record, with `payload`.
     public void invoke<P>(inout P payload)
     {
         payload_fits<P>();
@@ -266,8 +266,8 @@ public extension HitObject
 
 }
 
-// `h.reorder()` then `h.invoke(payload)` as the extension's one instruction, which Slang has no
-// name for: the driver keeps no hit object of the caller's across the regrouping.
+/// `h.reorder()` then `h.invoke(payload)` as the extension's one instruction, which Slang has no
+/// name for: the driver keeps no hit object of the caller's across the regrouping.
 [ForceInline]
 public void reorder_invoke<P>(Traced h, inout P payload)
 {
@@ -284,7 +284,7 @@ public void reorder_invoke<P>(Traced h, inout P payload)
     payload = p;
 }
 
-// As above, after `h.reorder(hint, bits)`.
+/// As above, after `h.reorder(hint, bits)`.
 [ForceInline]
 public void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
 {
@@ -301,23 +301,23 @@ public void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
     payload = p;
 }
 
-// Whether every thread of a group reaches `group_any` and `reorder_invoke` in the same sequence,
-// as a form that reorders invokes across its group needs: a raygen loop that reorders runs while
-// `group_any` says any thread's work goes on and reaches one `reorder_invoke` an iteration, where
-// a thread with nothing to invoke, or whose work ended, passes `traced_nothing()`. Here the
-// system reorders, and each thread's loop ends where its own work does.
+/// Whether every thread of a group reaches `group_any` and `reorder_invoke` in the same sequence,
+/// as a form that reorders invokes across its group needs: a raygen loop that reorders runs while
+/// `group_any` says any thread's work goes on and reaches one `reorder_invoke` an iteration, where
+/// a thread with nothing to invoke, or whose work ended, passes `traced_nothing()`. Here the
+/// system reorders, and each thread's loop ends where its own work does.
 public static const bool UNIFORM_REORDER = false;
 
-// Whether `live` holds on any thread of the group, under UNIFORM_REORDER, where every thread calls
-// it together; here, `live`.
+/// Whether `live` holds on any thread of the group, under UNIFORM_REORDER, where every thread calls
+/// it together; here, `live`.
 [ForceInline]
 public bool group_any(bool live)
 {
     return live;
 }
 
-// Traces `ray` running only intersection and any-hit shaders: what it found, to read, reorder
-// and invoke. Raygen only.
+/// Traces `ray` running only intersection and any-hit shaders: what it found, to read, reorder
+/// and invoke. Raygen only.
 [ForceInline]
 public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint ray_types, uint miss, RayDesc ray, inout P payload)
 {
@@ -325,30 +325,30 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     return HitObject::TraceRay(tlas.get(), ray_flags(flags), mask, ray_type, ray_types, miss, ray, payload);
 }
 
-// A miss of `ray` that runs miss record `miss` when invoked. Raygen only.
+/// A miss of `ray` that runs miss record `miss` when invoked. Raygen only.
 [ForceInline]
 public Traced traced_miss(uint miss, RayDesc ray)
 {
     return HitObject::MakeMiss(miss, ray);
 }
 
-// Neither hit nor miss: reorders by hint alone and invokes nothing. Raygen only.
+/// Neither hit nor miss: reorders by hint alone and invokes nothing. Raygen only.
 [ForceInline]
 public Traced traced_nothing()
 {
     return HitObject::MakeNop();
 }
 
-// The hit as built-ins give it in closest-hit and any-hit shaders: `TriangleHit` for geometry of
-// triangles only, `BuiltInHit` for geometry that is triangles or linear swept spheres. A
-// swept-sphere hit has no corners, cluster or barycentrics: its first corner is the hit point in
-// object space, the others and its barycentrics 0, and its cluster id -1, as `orr_shaders.trace`
-// gives an inline hit on one.
+/// The hit as built-ins give it in closest-hit and any-hit shaders: `TriangleHit` for geometry of
+/// triangles only, `BuiltInHit` for geometry that is triangles or linear swept spheres. A
+/// swept-sphere hit has no corners, cluster or barycentrics: its first corner is the hit point in
+/// object space, the others and its barycentrics 0, and its cluster id -1, as `orr_shaders.trace`
+/// gives an inline hit on one.
 public struct BuiltIns<let SWEPT : bool> : IHit
 {
     TriangleAttributes attributes;
 
-    // Whether the hit is on a triangle.
+    /// Whether the hit is on a triangle.
     bool triangle()
     {
         if (!SWEPT)
@@ -430,13 +430,15 @@ public struct BuiltIns<let SWEPT : bool> : IHit
     }
 }
 
+/// `BuiltIns` for geometry of triangles only.
 public typealias TriangleHit = BuiltIns<false>;
+/// `BuiltIns` for geometry of triangles or linear swept spheres.
 public typealias BuiltInHit = BuiltIns<true>;
 
-// What an intersection shader, and the any-hit and closest-hit shaders of a group with one, read of
-// the ray and of the candidate or hit, as built-ins give it. `t` is the candidate's distance in an
-// any-hit shader, the hit's in a closest-hit shader and the nearest hit's so far in an
-// intersection shader.
+/// What an intersection shader, and the any-hit and closest-hit shaders of a group with one, read of
+/// the ray and of the candidate or hit, as built-ins give it. `t` is the candidate's distance in an
+/// any-hit shader, the hit's in a closest-hit shader and the nearest hit's so far in an
+/// intersection shader.
 public struct RayBuiltIns
 {
     uint3 launch()
@@ -495,7 +497,7 @@ public struct RayBuiltIns
     }
 }
 
-// The built-ins of the shader that calls it.
+/// The built-ins of the shader that calls it.
 [ForceInline]
 public RayBuiltIns ray_builtins()
 {

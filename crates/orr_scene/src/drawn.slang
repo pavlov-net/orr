@@ -11,41 +11,43 @@ module drawn;
 import orr_scene.tables;
 import orr_scene.view;
 
-// The triangle a linked `IDrawn` derives.
+/// The triangle a linked `IDrawn` derives.
 public struct DrawnInput
 {
-    uint drawn;          // the entry's linked id
-    uint entry;          // the producer entry
-    uint user_tag;       // the entry's
-    uint word;           // the visible record's, from `drawn_visible`
-    uint primitive;      // the triangle in the record, below 128
+    uint drawn;          ///< the entry's linked id
+    uint entry;          ///< the producer entry
+    uint user_tag;       ///< the entry's
+    uint word;           ///< the visible record's, from `drawn_visible`
+    uint primitive;      ///< the triangle in the record, below 128
     SceneRoot* scene;
     ViewConstants* view;
-    uint64_t data;       // the record's material's consumer data, else the scene's
+    uint64_t data;       ///< the record's material's consumer data, else the scene's
 }
 
+/// One triangle a linked `IDrawn` derives, as its entry's mesh stage drew it.
 public struct DrawnTriangle
 {
-    float3 position[3];  // relative to the entry's transform
-    float3 previous[3];  // where last frame's draw placed the corners
-    float3 normal[3];    // unit
+    float3 position[3];  ///< relative to the entry's transform
+    float3 previous[3];  ///< where last frame's draw placed the corners
+    float3 normal[3];    ///< unit
     float2 uv[3];
-    uint cluster_user;   // what a producer cluster's word is to the surface
-    uint3 vertex_user;   // per corner
-    // m, entry space: how far the triangle lies from what rays trace of the entry at most; 0
-    // where the entry's clusters hold the same triangle. Rays leaving it start that far off
-    // it under `OriginPolicy::Default`.
+    uint cluster_user;   ///< what a producer cluster's word is to the surface
+    uint3 vertex_user;   ///< per corner
+    /// m, entry space: how far the triangle lies from what rays trace of the entry at most; 0
+    /// where the entry's clusters hold the same triangle. Rays leaving it start that far off
+    /// it under `OriginPolicy::Default`.
     float error;
 }
 
+/// A consumer's drawn geometry, linked into the kernels that resolve drawn triangles.
 public interface IDrawn
 {
-    // Triangle `i.primitive` of the visible record with word `i.word`: the corners the mesh
-    // stage gave that primitive, in its order, and where it gave them last frame.
+    /// Triangle `i.primitive` of the visible record with word `i.word`: the corners the mesh
+    /// stage gave that primitive, in its order, and where it gave them last frame.
     static DrawnTriangle triangle(DrawnInput i);
 }
 
-// Serves id 0 and every id nothing links.
+/// Serves id 0 and every id nothing links.
 public struct NoDrawn : IDrawn
 {
     static DrawnTriangle triangle(DrawnInput i)

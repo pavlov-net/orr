@@ -7,6 +7,7 @@ module view;
 
 import orr_shaders.math;
 
+/// A view's exposure state, one per slot of `ViewConstants.exposure`.
 public struct ExposureState
 {
     float pre_exposure;
@@ -18,48 +19,51 @@ public struct ExposureState
     uint initialized;
 }
 
+/// The sky's statistics for exposure and white balance.
 public struct SkyStats
 {
     float dome_luminance;
     float2 dome_xy;
     float _pad;
-    float4 directional;   // rgb: sum of directional illuminance at the first focus
+    float4 directional;   ///< rgb: sum of directional illuminance at the first focus
 }
 
+/// One view's camera and frame constants.
 public struct ViewConstants
 {
     float4x4 clip_from_view;
     float4x4 clip_from_view_jittered;
-    float4x4 view_from_clip;           // inverse of clip_from_view_jittered
-    float4x4 prev_clip_from_view;      // last frame's projection at this frame's aspect
-    float3x4 view_from_world_rotation;  // translation column 0
+    float4x4 view_from_clip;           ///< inverse of clip_from_view_jittered
+    float4x4 prev_clip_from_view;      ///< last frame's projection at this frame's aspect
+    float3x4 view_from_world_rotation;  ///< translation column 0
     float3x4 prev_view_from_world_rotation;
-    float4 eye_render;                 // camera in render space, w 0
-    float4 eye_motion;                 // this frame's camera minus last frame's, w 0
-    int4 eye_cell;                     // w = cell_log2
+    float4 eye_render;                 ///< camera in render space, w 0
+    float4 eye_motion;                 ///< this frame's camera minus last frame's, w 0
+    int4 eye_cell;                     ///< w = cell_log2
     float4 eye_offset;
-    float2 jitter;                     // render pixels
-    uint2 extent;                      // render pixels
-    ExposureState* exposure;           // two slots
-    uint exposure_slot;                // this render's slot; the other is the next render's
+    float2 jitter;                     ///< render pixels
+    uint2 extent;                      ///< render pixels
+    ExposureState* exposure;           ///< two slots
+    uint exposure_slot;                ///< this render's slot; the other is the next render's
     uint frame_index;
     float delta_time;
-    float mip_bias;                    // texture level-of-detail bias of camera-seen hits
-    uint texture_filter;               // TEXTURE_FILTER_*
-    uint sample_index;                 // `ViewDesc::sample_index`
-    uint seed;                         // `ViewDesc::seed`
+    float mip_bias;                    ///< texture level-of-detail bias of camera-seen hits
+    uint texture_filter;               ///< TEXTURE_FILTER_*
+    uint sample_index;                 ///< `ViewDesc::sample_index`
+    uint seed;                         ///< `ViewDesc::seed`
     uint3 _pad;
 }
 
-// `ViewConstants.texture_filter`.
+/// `ViewConstants.texture_filter`.
 public static const uint TEXTURE_FILTER_HARDWARE = 0;
 public static const uint TEXTURE_FILTER_STOCHASTIC = 1;
 
+/// The largest channel value `apply_hdr_ceiling` leaves: a half float's power of two.
 public static const float HDR_CEILING = 16384.0;
 
-// Scales `c` so its largest channel is at most HDR_CEILING; NaN and infinite colors give 0. A
-// channel over it lands on it exactly: the ceiling is a half float's power of two, so a rounded
-// product a step under it stores a whole half-float step lower.
+/// Scales `c` so its largest channel is at most HDR_CEILING; NaN and infinite colors give 0. A
+/// channel over it lands on it exactly: the ceiling is a half float's power of two, so a rounded
+/// product a step under it stores a whole half-float step lower.
 public float3 apply_hdr_ceiling(float3 c)
 {
     if (any(isnan(c)) || any(isinf(c)))
@@ -72,10 +76,10 @@ public float3 apply_hdr_ceiling(float3 c)
 // and well inside the range of the RG16F motion targets.
 static const float PREVIOUS_NDC_LIMIT = 1024.0;
 
-// Previous uv minus current uv, from a position through `prev_clip_from_view` and through
-// `clip_from_view`. A point at or behind the previous camera's plane was on no part of that
-// image, so it lands far off screen on its own side, where a point just in front of the plane
-// does, not mirrored through the center.
+/// Previous uv minus current uv, from a position through `prev_clip_from_view` and through
+/// `clip_from_view`. A point at or behind the previous camera's plane was on no part of that
+/// image, so it lands far off screen on its own side, where a point just in front of the plane
+/// does, not mirrored through the center.
 public float2 motion_between(float4 previous, float4 current)
 {
     float2 ndc = previous.xy / max(previous.w, 1e-6);
@@ -85,9 +89,9 @@ public float2 motion_between(float4 previous, float4 current)
     return (ndc - current.xy / current.w) * 0.5;
 }
 
-// The view-space position at `uv` (0..1, y down, of the render extent) and reverse-Z
-// `depth`, as the jittered projection placed it. Depth 0 (infinity) gives a direction at
-// infinite distance; use `view_direction` there.
+/// The view-space position at `uv` (0..1, y down, of the render extent) and reverse-Z
+/// `depth`, as the jittered projection placed it. Depth 0 (infinity) gives a direction at
+/// infinite distance; use `view_direction` there.
 public float3 view_position(ViewConstants* v, float2 uv, float depth)
 {
     float4 clip = float4(uv.x * 2 - 1, uv.y * 2 - 1, depth, 1);
@@ -95,14 +99,14 @@ public float3 view_position(ViewConstants* v, float2 uv, float depth)
     return p.xyz / p.w;
 }
 
-// The unit view-space direction through `uv`.
+/// The unit view-space direction through `uv`.
 public float3 view_direction(ViewConstants* v, float2 uv)
 {
     float4 p = mul(v.view_from_clip, float4(uv.x * 2 - 1, uv.y * 2 - 1, 1, 1));
     return normalize(p.xyz / p.w);
 }
 
-// A view-space point in render space.
+/// A view-space point in render space.
 public float3 render_from_view(ViewConstants* v, float3 p)
 {
     float3x4 r = v.view_from_world_rotation;

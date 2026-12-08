@@ -18,29 +18,30 @@ import orr_shaders.atomic;
 import orr_scene.producer;
 __exported import orr_scene.visibility;
 
+/// A vertex a drawn entry's mesh stage emits: its clip position and the visible record it draws.
 public struct DrawnVertex
 {
     float4 position : SV_Position;
     nointerpolation uint visible : VISIBLE;
 }
 
-// The placement of producer entry `entry` relative to the view's eye, this frame's or with
-// `previous` last frame's relative to this frame's eye; false when its group hides it.
+/// The placement of producer entry `entry` relative to the view's eye, this frame's or with
+/// `previous` last frame's relative to this frame's eye; false when its group hides it.
 public bool drawn_placement(SceneRoot* s, ViewConstants* v, uint entry, bool previous, out Placement p)
 {
     return producer_placement(s, s.producers[entry], previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
 }
 
-// The clip-space position the raster draws eye-relative `relative` at.
+/// The clip-space position the raster draws eye-relative `relative` at.
 public float4 drawn_clip(ViewConstants* v, float3 relative)
 {
     return mul(v.clip_from_view_jittered, float4(view_from_relative(v, relative), 1.0));
 }
 
-// Whether the pass with raster record `r` finds the box `lo..hi` of the entry's space
-// occluded: the second pass (`second`) through placement `now` against the first pass's HZB,
-// the first through last frame's placement `before` against last frame's HZB. False in a first
-// pass that holds no HZB.
+/// Whether the pass with raster record `r` finds the box `lo..hi` of the entry's space
+/// occluded: the second pass (`second`) through placement `now` against the first pass's HZB,
+/// the first through last frame's placement `before` against last frame's HZB. False in a first
+/// pass that holds no HZB.
 public bool drawn_occluded(ViewConstants* v, RasterGpu* r, bool second, Placement now, Placement before, float3 lo, float3 hi)
 {
     if (second)
@@ -48,10 +49,10 @@ public bool drawn_occluded(ViewConstants* v, RasterGpu* r, bool second, Placemen
     return (r.flags & RASTER_OCCLUSION) != 0 && box_occluded(v, r, before, lo, hi, true);
 }
 
-// A visible record for the triangles one mesh workgroup draws of producer entry `entry`, with
-// material `material` of the entry's materials: its index for `DrawnVertex.visible`. `word`
-// is the stages' own. False when the material is outside the entry's or the view's list is
-// full, which the list's next frames grow out of; the workgroup then draws nothing.
+/// A visible record for the triangles one mesh workgroup draws of producer entry `entry`, with
+/// material `material` of the entry's materials: its index for `DrawnVertex.visible`. `word`
+/// is the stages' own. False when the material is outside the entry's or the view's list is
+/// full, which the list's next frames grow out of; the workgroup then draws nothing.
 public bool drawn_visible(SceneRoot* s, RasterGpu* r, uint entry, uint material, uint word, out uint visible)
 {
     visible = 0;
@@ -67,8 +68,8 @@ public bool drawn_visible(SceneRoot* s, RasterGpu* r, uint entry, uint material,
     return add_visible(r, vc, visible);
 }
 
-// Writes the fragment at `position` (`SV_Position`) of primitive `primitive` of visible record
-// `visible` where it is the nearest the pixel has.
+/// Writes the fragment at `position` (`SV_Position`) of primitive `primitive` of visible record
+/// `visible` where it is the nearest the pixel has.
 public void drawn_pixel(RasterGpu* r, float4 position, uint visible, uint primitive)
 {
     uint2 pixel = uint2(position.xy);

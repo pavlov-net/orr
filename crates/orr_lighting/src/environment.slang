@@ -12,21 +12,21 @@ import orr_shaders.sampling;
 import orr_scene.scene_may;
 import orr_scene.tables;
 
-// An environment linked into orr's kernels. `data` is the address the scene was given for
-// it. Radiance in nits, linear Rec.2020, without directional light discs. `eye_render` is the
-// same for every invocation of a dispatch (the camera eye or the bake focus), so heap slots
-// chosen from it are read as uniform.
+/// An environment linked into orr's kernels. `data` is the address the scene was given for
+/// it. Radiance in nits, linear Rec.2020, without directional light discs. `eye_render` is the
+/// same for every invocation of a dispatch (the camera eye or the bake focus), so heap slots
+/// chosen from it are read as uniform.
 public interface IEnvironment
 {
     static float3 radiance(uint64_t data, float3 dir, float3 eye_render);
-    // What the accumulation reference averages for `radiance`, a draw from random numbers seeded
-    // by `seed` whose mean is the environment's exact radiance: `radiance` itself where that is
-    // exact, a draw that path traces it where `radiance` approximates it.
+    /// What the accumulation reference averages for `radiance`, a draw from random numbers seeded
+    /// by `seed` whose mean is the environment's exact radiance: `radiance` itself where that is
+    /// exact, a draw that path traces it where `radiance` approximates it.
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed);
-    // What lighting's bake holds along `dir` from the scene's first focus `focus`, the light a ray
-    // leaving the focus meets: `radiance`, with whatever medium of its own the environment holds
-    // within the scene's `near_range` in front of it, which the camera's view takes from the
-    // froxels instead.
+    /// What lighting's bake holds along `dir` from the scene's first focus `focus`, the light a ray
+    /// leaving the focus meets: `radiance`, with whatever medium of its own the environment holds
+    /// within the scene's `near_range` in front of it, which the camera's view takes from the
+    /// froxels instead.
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus);
 }
 
@@ -35,9 +35,9 @@ float copy_sign(float magnitude, float sign)
     return asfloat((asuint(magnitude) & 0x7fffffffu) | (asuint(sign) & 0x80000000u));
 }
 
-// The equal-area octahedral mapping (Clarberg 2008) of environment maps. Map points cover
-// [0, 1]^2 with t growing with the texel row; the center is +Y, the corners -Y and the edge
-// midpoints lie on the horizon. Every texel of an n x n map covers 4 pi / n^2 sr.
+/// The equal-area octahedral mapping (Clarberg 2008) of environment maps. Map points cover
+/// [0, 1]^2 with t growing with the texel row; the center is +Y, the corners -Y and the edge
+/// midpoints lie on the horizon. Every texel of an n x n map covers 4 pi / n^2 sr.
 public float3 equal_area_to_dir(float2 st)
 {
     float u = 2.0 * st.x - 1.0;
@@ -52,6 +52,7 @@ public float3 equal_area_to_dir(float2 st)
     return float3(copy_sign(abs(cos(phi)), u) * k, y, copy_sign(abs(sin(phi)), v) * k);
 }
 
+/// The map coordinates in [0, 1]^2 of unit direction `d`, the inverse of `equal_area_to_dir`.
 public float2 equal_area_from_dir(float3 d)
 {
     float x = abs(d.x);
@@ -84,13 +85,14 @@ int2 equal_area_fold(int2 t, int n)
     return t;
 }
 
+/// The index, in rows of `n`, of the texel of an n x n equal-area map that direction `dir` falls in.
 public uint equal_area_texel_of(float3 dir, uint n)
 {
     uint2 t = min(uint2(equal_area_from_dir(dir) * float(n)), uint2(n - 1));
     return t.y * n + t.x;
 }
 
-// Radiance of dome `d` along `dir`, linear Rec.2020.
+/// Radiance of dome `d` along `dir`, linear Rec.2020.
 public float3 dome_radiance(DomeGpu d, float3 dir)
 {
     if (d.map.index == IMAGE_NONE)
@@ -106,8 +108,8 @@ public float3 dome_radiance(DomeGpu d, float3 dir)
     return c * d.color;
 }
 
-// The light of scene `s`'s domes along `dir`, added: what every environment lookup adds to the
-// linked environment's.
+/// The light of scene `s`'s domes along `dir`, added: what every environment lookup adds to the
+/// linked environment's.
 public float3 scene_domes(SceneRoot* s, float3 dir)
 {
     float3 sum = float3(0.0);
@@ -117,7 +119,7 @@ public float3 scene_domes(SceneRoot* s, float3 dir)
     return sum;
 }
 
-// The default environment: one dome's record (`DomeGpu`), or none for black.
+/// The default environment: one dome's record (`DomeGpu`), or none for black.
 public struct EnvironmentMap : IEnvironment
 {
     static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
@@ -138,21 +140,21 @@ public struct EnvironmentMap : IEnvironment
     }
 }
 
-// Lighting's baked environment, rebuilt every frame at the scene's first focus.
+/// Lighting's baked environment, rebuilt every frame at the scene's first focus.
 public struct EnvironmentGpu
 {
-    // Mean radiance over the sphere; a is its luminance.
+    /// Mean radiance over the sphere; a is its luminance.
     float4 mean;
-    // Importance pyramid, finest level first: level 0 is `size` x `size` texels of
-    // max(0, luminance - mean luminance), each level above sums 2 x 2 texels of the one
-    // below, up to one texel holding the total.
+    /// Importance pyramid, finest level first: level 0 is `size` x `size` texels of
+    /// max(0, luminance - mean luminance), each level above sums 2 x 2 texels of the one
+    /// below, up to one texel holding the total.
     float* pyramid;
-    // The baked radiance map, RGBA16F.
+    /// The baked radiance map, RGBA16F.
     TextureIndex map;
     uint size;
 }
 
-// Offset of `level` in a pyramid over an n x n map (n a power of two).
+/// Offset of `level` in a pyramid over an n x n map (n a power of two).
 public uint pyramid_offset(uint n, uint level)
 {
     uint m = n >> level;
@@ -172,7 +174,7 @@ float pyramid_total(EnvironmentGpu* e)
     return e.pyramid[pyramid_offset(e.size, pyramid_levels(e.size))];
 }
 
-// Baked radiance in direction `dir`: bilinear over the map, folding across its edges.
+/// Baked radiance in direction `dir`: bilinear over the map, folding across its edges.
 public float3 environment_map(EnvironmentGpu* e, float3 dir)
 {
     int n = int(e.size);
@@ -187,9 +189,9 @@ public float3 environment_map(EnvironmentGpu* e, float3 dir)
     return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
 }
 
-// Density per steradian of `environment_sample` in direction `dir`: proportional to the
-// compensated importance of the map texel `dir` falls in, uniform over the sphere when the
-// compensated importance is zero everywhere.
+/// Density per steradian of `environment_sample` in direction `dir`: proportional to the
+/// compensated importance of the map texel `dir` falls in, uniform over the sphere when the
+/// compensated importance is zero everywhere.
 public float environment_pdf(EnvironmentGpu* e, float3 dir)
 {
     float total = pyramid_total(e);
@@ -199,8 +201,8 @@ public float environment_pdf(EnvironmentGpu* e, float3 dir)
     return e.pyramid[equal_area_texel_of(dir, n)] / total * float(n * n) * INV_FOUR_PI;
 }
 
-// A direction drawn with density `pdf` (see `environment_pdf`): a texel by descending the
-// pyramid with `u.x`, then a point in the texel by `u.yz`.
+/// A direction drawn with density `pdf` (see `environment_pdf`): a texel by descending the
+/// pyramid with `u.x`, then a point in the texel by `u.yz`.
 public float3 environment_sample(EnvironmentGpu* e, float3 u, out float pdf)
 {
     uint n = e.size;
@@ -235,9 +237,9 @@ public float3 environment_sample(EnvironmentGpu* e, float3 u, out float pdf)
     return equal_area_to_dir((float2(t) + u.yz) / float(n));
 }
 
-// The radiance a texel of the baked map holds: the mean of `E.baked_radiance` at 2 x 2 points,
-// with the domes of `scene` (nullptr for none) added, non-finite values dropped and the result
-// capped to what RGBA16F holds.
+/// The radiance a texel of the baked map holds: the mean of `E.baked_radiance` at 2 x 2 points,
+/// with the domes of `scene` (nullptr for none) added, non-finite values dropped and the result
+/// capped to what RGBA16F holds.
 public float3 bake_texel<E : IEnvironment>(uint64_t data, SceneRoot* scene, float3 focus, uint2 texel, uint n)
 {
     float3 sum = float3(0.0);
@@ -254,25 +256,25 @@ public float3 bake_texel<E : IEnvironment>(uint64_t data, SceneRoot* scene, floa
     return min(sum * 0.25, 65504.0);
 }
 
-// Root of the bake kernel.
+/// Root of the bake kernel.
 public struct BakeRoot
 {
-    // The scene; its `environment` is the linked environment's data.
+    /// The scene; its `environment` is the linked environment's data.
     SceneRoot* scene;
-    // One rgb sum per 8 x 8 workgroup.
+    /// One rgb sum per 8 x 8 workgroup.
     float4* partials;
-    // Level 0 of the pyramid; the bake writes luminance there.
+    /// Level 0 of the pyramid; the bake writes luminance there.
     float* luminance;
     StorageImageIndex map;
     uint size;
-    // The scene's first focus in render space.
+    /// The scene's first focus in render space.
     float4 focus;
 }
 
 static groupshared float3 bake_sums[64];
 
-// One texel of the bake, for an 8 x 8 workgroup: writes the map texel and its luminance and
-// the workgroup's rgb sum.
+/// One texel of the bake, for an 8 x 8 workgroup: writes the map texel and its luminance and
+/// the workgroup's rgb sum.
 public void bake_environment<E : IEnvironment>(BakeRoot r, uint2 texel, uint lane, uint group)
 {
     float3 c = bake_texel<E>(r.scene.environment, r.scene, r.focus.xyz, texel, r.size);

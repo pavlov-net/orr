@@ -2,7 +2,7 @@
 // add, and atomics on one component of a vector in GPU memory, whose address MSL does not take.
 module atomic;
 
-// Stores max(*p, v) into `*p`. There is no result: Metal's 64-bit max returns nothing.
+/// Stores max(*p, v) into `*p`. There is no result: Metal's 64-bit max returns nothing.
 [ForceInline]
 public void atomic_max_u64(uint64_t* p, uint64_t v)
 {
@@ -20,7 +20,7 @@ void metal_atomic_max_u64(uint64_t* p, uint64_t v)
     __intrinsic_asm "atomic_max_explicit((device atomic_ulong*)($0), $1, memory_order_relaxed)";
 }
 
-// Adds `x` to component `i` of `v`, which is in GPU memory.
+/// Adds `x` to component `i` of `v`, which is in GPU memory.
 [ForceInline]
 public void atomic_add_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
 {
@@ -33,7 +33,7 @@ public void atomic_add_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
     }
 }
 
-// Stores min(v[i], x) into component `i` of `v`, which is in GPU memory.
+/// Stores min(v[i], x) into component `i` of `v`, which is in GPU memory.
 [ForceInline]
 public void atomic_min_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
 {
@@ -46,7 +46,7 @@ public void atomic_min_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
     }
 }
 
-// Stores max(v[i], x) into component `i` of `v`, which is in GPU memory.
+/// Stores max(v[i], x) into component `i` of `v`, which is in GPU memory.
 [ForceInline]
 public void atomic_max_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
 {
@@ -75,7 +75,7 @@ void metal_atomic_max_at<let N : int>(__ref vector<uint, N> v, int i, uint x)
     __intrinsic_asm "atomic_fetch_max_explicit((device atomic_uint*)($0) + ($1), $2, memory_order_relaxed)";
 }
 
-// Adds `v` to `*p`, which is in GPU memory.
+/// Adds `v` to `*p`, which is in GPU memory.
 [ForceInline]
 public void atomic_add_f32(float* p, float v)
 {

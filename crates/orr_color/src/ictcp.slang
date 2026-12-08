@@ -22,11 +22,13 @@ static const float3x3 ICTCP_TO_LMS = float3x3(
     1.0, -0.00860903704, -0.111029625,
     1.0, 0.560031336, -0.320627175);
 
+/// ICtCp (ITU-R BT.2100, PQ) of linear Rec.2020 `nits`.
 public float3 ictcp_from_rec2020(float3 nits)
 {
     return mul(LMS_TO_ICTCP, pq_curve(max(mul(REC2020_TO_LMS, nits) / PQ_MAX_NITS, 0.0)));
 }
 
+/// Linear Rec.2020 nits of `ictcp`, the inverse of `ictcp_from_rec2020`.
 public float3 rec2020_from_ictcp(float3 ictcp)
 {
     return mul(LMS_TO_REC2020, pq_decode(mul(ICTCP_TO_LMS, ictcp)));
