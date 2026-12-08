@@ -21,6 +21,8 @@ public static const uint ORIGIN_PROBE_SKY = 0;
 public static const uint ORIGIN_PROBE_COPY = 1;     // `instance` is a slot copy
 public static const uint ORIGIN_PROBE_PRODUCER = 2; // `instance` is a producer entry
 
+// The first vertex of a probed pixel's paths: what it hit, and how far its rays' origins sit
+// from it.
 public struct OriginProbeGpu
 {
     public uint hit;               // ORIGIN_PROBE_*

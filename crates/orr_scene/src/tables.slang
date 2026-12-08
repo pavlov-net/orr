@@ -467,6 +467,9 @@ public struct RunGpu
     public uint word;              // ROW_*, and a copy's cooked class or a producer's material slot
 }
 
+// The root of one scene's tables on the GPU, which the scene's kernels and its views' read: its
+// instance slots, the global model, mesh and material tables, its lights, producers, decals and
+// PTLAS, and the frame's time.
 public struct SceneRoot
 {
     public InstanceGpu* instances;

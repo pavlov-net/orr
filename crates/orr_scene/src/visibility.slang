@@ -45,6 +45,8 @@ public static const uint SLOT_REVEALED = 3;   // the second pass draws its clust
 // up to here.
 public static const float SOFTWARE_MAX_PIXELS = 128.0;
 
+// One view's raster pass: the G-buffer it writes, and the visible cluster lists, counts and
+// draw arguments its two passes build.
 public struct RasterGpu
 {
     public GBufferGpu gbuffer;       // what later passes read

@@ -18,6 +18,7 @@ public struct ExposureState
     public uint initialized;
 }
 
+// The sky's light at the scene's first focus, which the scene pass writes each frame.
 public struct SkyStats
 {
     public float dome_luminance;

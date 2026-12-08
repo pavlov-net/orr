@@ -1,8 +1,10 @@
 //! Rust source for a crate's compiled kernels.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use super::compile::entry_symbol;
 use super::layout::{Plan, Slot};
@@ -51,9 +53,12 @@ pub(crate) fn generate(kernels: &[Kernel<'_>], shared: &Shared<'_>, manifest: &P
         .iter()
         .map(|(name, (.., path))| (name.clone(), Owner::Extern(path.clone())))
         .collect();
+    let sources = Sources::default();
     let _ = writeln!(out, "{ALLOW}\npub mod types {{");
     for (def, plan) in shared.types.values() {
-        emit_struct(&mut out, def, plan, &|ty| rust_type(ty, 1, None, &externs));
+        emit_struct(&mut out, def, plan, &sources, &|ty| {
+            rust_type(ty, 1, None, &externs)
+        });
     }
     out.push_str("}\n\n");
     let _ = writeln!(
@@ -61,6 +66,7 @@ pub(crate) fn generate(kernels: &[Kernel<'_>], shared: &Shared<'_>, manifest: &P
         "/// The `[Host]` constants of this crate's shaders.\n{ALLOW}\npub mod consts {{"
     );
     for c in shared.consts.values() {
+        emit_doc(&mut out, "    ", &sources.comment(Some(&c.file), c.line));
         let _ = writeln!(
             out,
             "    pub const {}: {} = {};",
@@ -107,7 +113,7 @@ pub(crate) fn generate(kernels: &[Kernel<'_>], shared: &Shared<'_>, manifest: &P
     }
     for (name, child) in &tree.children {
         let _ = writeln!(out, "{ALLOW}");
-        emit_tree(&mut out, name, child, 1, manifest);
+        emit_tree(&mut out, name, child, 1, manifest, &sources);
     }
     out
 }
@@ -158,18 +164,25 @@ struct Tree<'a, 'b> {
     children: BTreeMap<String, Tree<'a, 'b>>,
 }
 
-fn emit_tree(out: &mut String, name: &str, node: &Tree<'_, '_>, depth: usize, manifest: &Path) {
+fn emit_tree(
+    out: &mut String,
+    name: &str,
+    node: &Tree<'_, '_>,
+    depth: usize,
+    manifest: &Path,
+    sources: &Sources,
+) {
     let _ = writeln!(out, "pub mod {name} {{");
     if let Some(k) = node.kernel {
-        emit_kernel(out, k, depth, manifest);
+        emit_kernel(out, k, depth, manifest, sources);
     }
     for (child_name, child) in &node.children {
-        emit_tree(out, child_name, child, depth + 1, manifest);
+        emit_tree(out, child_name, child, depth + 1, manifest, sources);
     }
     out.push_str("}\n");
 }
 
-fn emit_kernel(out: &mut String, k: &Kernel<'_>, depth: usize, manifest: &Path) {
+fn emit_kernel(out: &mut String, k: &Kernel<'_>, depth: usize, manifest: &Path, sources: &Sources) {
     let ty = |t: &Ty| rust_type(t, depth, Some(k.name), k.owners);
     emit_module(out, "pub static MODULE", k, manifest);
 
@@ -183,7 +196,7 @@ fn emit_kernel(out: &mut String, k: &Kernel<'_>, depth: usize, manifest: &Path) 
 
     for (name, def) in &k.model.structs {
         if k.owners.get(name) == Some(&Owner::Kernel) {
-            emit_struct(out, def, &k.plans[name], &ty);
+            emit_struct(out, def, &k.plans[name], sources, &ty);
         }
     }
 }
@@ -317,7 +330,14 @@ fn spec_value(s: &SpecConstant) -> String {
     }
 }
 
-fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) -> String) {
+fn emit_struct(
+    out: &mut String,
+    def: &StructDef,
+    plan: &Plan,
+    sources: &Sources,
+    ty: &dyn Fn(&Ty) -> String,
+) {
+    let file = def.file.as_deref();
     let name = rust_name(&def.name);
     let taken: Vec<&str> = def.fields.iter().map(|f| f.name.as_str()).collect();
     let mut pad = 0;
@@ -326,7 +346,10 @@ fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) 
         match *slot {
             Slot::Field(i) => {
                 let f = &def.fields[i];
-                members.push((field_ident(&f.name), ty(&f.ty)));
+                // A field on its struct's line would take the struct's comment.
+                let line = if f.line == def.line { 0 } else { f.line };
+                let doc = sources.comment(file, line);
+                members.push((field_ident(&f.name), ty(&f.ty), doc));
             }
             Slot::Pad(n) => {
                 let pad_name = loop {
@@ -336,15 +359,17 @@ fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) 
                         break candidate;
                     }
                 };
-                members.push((pad_name, format!("[u8; {n}]")));
+                members.push((pad_name, format!("[u8; {n}]"), Vec::new()));
             }
         }
     }
+    emit_doc(out, "", &sources.comment(file, def.line));
     let _ = writeln!(
         out,
         "#[repr(C)]\n#[derive(Clone, Copy, Debug)]\npub struct {name} {{"
     );
-    for (field, t) in &members {
+    for (field, t, doc) in &members {
+        emit_doc(out, "    ", doc);
         let _ = writeln!(out, "    pub {field}: {t},");
     }
     let _ = writeln!(
@@ -353,7 +378,7 @@ fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) 
     );
     let sum: Vec<String> = members
         .iter()
-        .map(|(_, t)| format!("::core::mem::size_of::<{t}>()"))
+        .map(|(_, t, _)| format!("::core::mem::size_of::<{t}>()"))
         .collect();
     let _ = writeln!(
         out,
@@ -366,6 +391,100 @@ fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) 
     );
     emit_asserts(out, &name, def, plan);
     out.push_str("};\n");
+}
+
+/// The Slang sources that declare emitted items, read once each for their comments.
+#[derive(Default)]
+struct Sources(RefCell<HashMap<PathBuf, Vec<String>>>);
+
+impl Sources {
+    /// The comment of the declaration on 1-based `line` of `file`, by [`comment`]'s rule; empty
+    /// when it has none or its place is unknown.
+    fn comment(&self, file: Option<&Path>, line: u32) -> Vec<String> {
+        let Some(file) = file.filter(|_| line > 0) else {
+            return Vec::new();
+        };
+        let mut files = self.0.borrow_mut();
+        let lines = files.entry(file.to_owned()).or_insert_with(|| {
+            fs::read_to_string(file)
+                .map_or_else(|_| Vec::new(), |s| s.lines().map(str::to_owned).collect())
+        });
+        comment(lines, line)
+    }
+}
+
+/// The comment of the declaration on 1-based `line` of `lines`, one entry per line without the
+/// `//` and a blank entry between paragraphs: the `//` lines right above it at its indent, then
+/// the comment after it on its line with the deeper-indented `//` lines that continue it. slangd's
+/// hover shows the same comments.
+fn comment(lines: &[String], line: u32) -> Vec<String> {
+    let Some(at) = (line as usize).checked_sub(1).filter(|&i| i < lines.len()) else {
+        return Vec::new();
+    };
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    // An indented comment line's indent and text.
+    let comment_line = |l: &String| {
+        let c = l.trim_start().strip_prefix("//")?;
+        Some((indent(l), c.trim_start_matches('/').trim().to_owned()))
+    };
+    let own = indent(&lines[at]);
+    let mut out: Vec<String> = lines[..at]
+        .iter()
+        .rev()
+        .map_while(|l| comment_line(l).filter(|&(i, _)| i == own).map(|(_, c)| c))
+        .collect();
+    out.reverse();
+    if let Some((_, after)) = lines[at].split_once("//") {
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push(after.trim_start_matches('/').trim().to_owned());
+        out.extend(
+            lines[at + 1..]
+                .iter()
+                .map_while(|l| comment_line(l).filter(|&(i, _)| i > own).map(|(_, c)| c)),
+        );
+    }
+    out
+}
+
+/// `doc`'s lines as `///` comments at `indent`. Slang comments are plain text, so outside code
+/// spans, which may run across lines of a paragraph, the characters Markdown would read as
+/// links, HTML or emphasis are escaped, as is a backtick that closes no span.
+fn emit_doc(out: &mut String, indent: &str, doc: &[String]) {
+    let mut code = false;
+    // Backticks left in the paragraph.
+    let mut ticks = 0;
+    for (n, line) in doc.iter().enumerate() {
+        let mut text = String::with_capacity(line.len());
+        if n == 0 || doc[n - 1].is_empty() {
+            code = false;
+            ticks = doc[n..]
+                .iter()
+                .take_while(|l| !l.is_empty())
+                .map(|l| l.matches('`').count())
+                .sum::<usize>();
+        }
+        let fence = line.len() - line.trim_start_matches('`').len();
+        for (i, c) in line.char_indices() {
+            ticks -= usize::from(c == '`');
+            match c {
+                '`' if fence >= 3 && i < fence => text.push('\\'),
+                '`' if code || ticks > 0 => code = !code,
+                '`' => text.push('\\'),
+                '\\' | '[' | ']' | '<' | '>' | '*' | '_' if !code => text.push('\\'),
+                // Block syntax: headings, lists, rules, setext underlines, tables and fences.
+                '#' | '-' | '+' | '=' | '|' | '~' if i == 0 => text.push('\\'),
+                _ => {}
+            }
+            text.push(c);
+        }
+        let _ = writeln!(
+            out,
+            "{indent}///{}{text}",
+            if text.is_empty() { "" } else { " " }
+        );
+    }
 }
 
 fn emit_asserts(out: &mut String, path: &str, def: &StructDef, plan: &Plan) {
@@ -479,4 +598,48 @@ fn snake(name: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{comment, emit_doc};
+
+    #[test]
+    fn docs_escape_markdown_outside_code_spans() {
+        let doc = ["a[i] `b[i]", "c<T>` d*", "", "don`t e[i]", "- f"].map(str::to_owned);
+        let mut out = String::new();
+        emit_doc(&mut out, "", &doc);
+        assert_eq!(
+            out,
+            "/// a\\[i\\] `b[i]\n/// c<T>` d\\*\n///\n/// don\\`t e\\[i\\]\n/// \\- f\n"
+        );
+    }
+
+    #[test]
+    fn comments_follow_indent_and_continuations() {
+        let src = "\
+// One copy.
+public struct A
+{
+    public uint* previous;  // last frame's,
+                            // though moved
+    public uint count;
+    // Entries from it.
+    public uint emissive; // trailing
+    uint plain;
+
+    // detached
+
+    uint after_blank;
+}";
+        let lines: Vec<String> = src.lines().map(str::to_owned).collect();
+        let at = |line| comment(&lines, line);
+        assert_eq!(at(2), ["One copy."]);
+        assert_eq!(at(4), ["last frame's,", "though moved"]);
+        assert!(at(6).is_empty(), "a continuation is not the next field's");
+        assert_eq!(at(8), ["Entries from it.", "", "trailing"]);
+        assert!(at(9).is_empty());
+        assert!(at(13).is_empty(), "a blank line detaches a comment");
+        assert!(at(99).is_empty());
+    }
 }

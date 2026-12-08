@@ -64,6 +64,7 @@ public struct ProbeTexture
     public uint _pad;
 }
 
+// What the probed pixel drew and why, as `probe` and `lists` write it.
 public struct ProbeGpu
 {
     public uint flags;              // PROBE_*

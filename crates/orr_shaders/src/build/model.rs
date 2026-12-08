@@ -162,11 +162,21 @@ pub(super) enum Ty {
     Handle(Handle),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, Serialize, Deserialize)]
 pub(crate) struct Field {
     pub(crate) name: String,
     pub(super) ty: Ty,
     pub(super) offset: u32,
+    /// The 1-based line that declares it in its struct's `file`, or 0.
+    pub(super) line: u32,
+}
+
+/// Fields are equal when their layout is: two modules can find a shared struct's declaration
+/// in different places.
+impl PartialEq for Field {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.name, &self.ty, self.offset) == (&other.name, &other.ty, other.offset)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +188,8 @@ pub(super) struct StructDef {
     pub(super) size: Option<u32>,
     /// The file that declares it, when reflection finds the declaration.
     pub(crate) file: Option<PathBuf>,
+    /// The 1-based line that declares it in `file`, or 0.
+    pub(super) line: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +211,8 @@ pub(crate) struct HostConst {
     pub(crate) value: i64,
     /// The file that declares it.
     pub(crate) file: PathBuf,
+    /// The 1-based line that declares it in `file`.
+    pub(super) line: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,15 +299,41 @@ struct Extract<'a> {
     structs: BTreeMap<String, StructDef>,
 }
 
-/// Declaring files of the structs and global variables of every loaded module, by name, and the
+/// Where the structs and global variables of every loaded module are declared, by name, and the
 /// `[Host]` constants among those variables.
 #[derive(Default)]
 struct Decls {
-    structs: HashMap<String, PathBuf>,
+    structs: HashMap<String, StructDecl>,
     globals: HashMap<String, PathBuf>,
     consts: Vec<HostConst>,
     /// Why a `[Host]` variable is no integer constant.
     errors: Vec<String>,
+}
+
+/// Where a struct is declared: its file, line and its fields' lines by name.
+struct StructDecl {
+    file: PathBuf,
+    line: u32,
+    fields: HashMap<String, u32>,
+}
+
+impl Extract<'_> {
+    /// `short`'s file and line, from its declaration.
+    fn declared(&self, short: &str) -> (Option<PathBuf>, u32) {
+        self.decls
+            .structs
+            .get(short)
+            .map_or((None, 0), |d| (Some(d.file.clone()), d.line))
+    }
+
+    /// The line that declares field `field` of struct `short`, or 0.
+    fn field_line(&self, short: &str, field: &str) -> u32 {
+        self.decls
+            .structs
+            .get(short)
+            .and_then(|d| d.fields.get(field).copied())
+            .unwrap_or(0)
+    }
 }
 
 /// Reads the interface of a linked program from reflection. `layout` must stay alive for the
@@ -411,19 +451,39 @@ fn declarations(session: &Session) -> Decls {
                     continue;
                 }
                 let kind = api.spReflectionDecl_getKind(child);
-                let map = match kind {
-                    K::SLANG_DECL_KIND_STRUCT => Some(&mut out.structs),
-                    K::SLANG_DECL_KIND_VARIABLE if module_scope => Some(&mut out.globals),
-                    _ => None,
-                };
-                if let Some(map) = map
-                    && let Some((file, _)) = session.decl_location(child)
+                let is_global = kind == K::SLANG_DECL_KIND_VARIABLE && module_scope;
+                if (kind == K::SLANG_DECL_KIND_STRUCT || is_global)
+                    && let Some((file, line)) = session.decl_location(child)
                 {
                     let name = text(api.spReflectionDecl_getName(child));
-                    if kind == K::SLANG_DECL_KIND_VARIABLE {
-                        host_const(api, child, &name, &file, &mut out.consts, &mut out.errors);
+                    if is_global {
+                        host_const(
+                            api,
+                            child,
+                            &name,
+                            &file,
+                            line,
+                            &mut out.consts,
+                            &mut out.errors,
+                        );
+                        out.globals.entry(name).or_insert(file);
+                    } else if let std::collections::hash_map::Entry::Vacant(slot) =
+                        out.structs.entry(name)
+                    {
+                        let fields = (0..api.spReflectionDecl_getChildrenCount(child))
+                            .map(|j| api.spReflectionDecl_getChild(child, j))
+                            .filter(|&f| {
+                                !f.is_null()
+                                    && api.spReflectionDecl_getKind(f)
+                                        == K::SLANG_DECL_KIND_VARIABLE
+                            })
+                            .filter_map(|f| {
+                                let (_, line) = session.decl_location(f)?;
+                                Some((text(api.spReflectionDecl_getName(f)), line))
+                            })
+                            .collect();
+                        slot.insert(StructDecl { file, line, fields });
                     }
-                    map.entry(name).or_insert(file);
                 }
                 if kind != K::SLANG_DECL_KIND_FUNC {
                     stack.push((child, false));
@@ -437,8 +497,8 @@ fn declarations(session: &Session) -> Decls {
 /// The attribute that marks a constant for the host, `orr_shaders.abi`'s `HostAttribute`.
 const HOST_ATTRIBUTE: &str = "Host";
 
-/// Adds module-scope variable `decl`, `name` in `file`, to `consts` where it is marked `[Host]`,
-/// or why it cannot be one to `errors`.
+/// Adds module-scope variable `decl`, `name` on `line` of `file`, to `consts` where it is marked
+/// `[Host]`, or why it cannot be one to `errors`.
 ///
 /// # Safety
 /// `decl` is a variable declaration of a module the session owns.
@@ -447,6 +507,7 @@ unsafe fn host_const(
     decl: *mut sys::SlangReflectionDecl,
     name: &str,
     file: &std::path::Path,
+    line: u32,
     consts: &mut Vec<HostConst>,
     errors: &mut Vec<String>,
 ) {
@@ -475,6 +536,7 @@ unsafe fn host_const(
                 scalar,
                 value,
                 file: file.to_owned(),
+                line,
             }),
             _ => errors.push(format!(
                 "{name} in {} is marked [Host] but is no integer static const whose value folds",
@@ -810,13 +872,15 @@ impl Extract<'_> {
                 return Ok(Ty::Struct(name));
             }
             // In the map before its fields, for a field that points back at it.
+            let (file, line) = self.declared(&short);
             self.structs.insert(
                 name.clone(),
                 StructDef {
                     name: name.clone(),
                     fields: Vec::new(),
                     size: None,
-                    file: self.decls.structs.get(&short).cloned(),
+                    file,
+                    line,
                 },
             );
             let mut fields = Vec::new();
@@ -836,6 +900,7 @@ impl Extract<'_> {
                 end = offset + size;
                 align = align.max(field_align);
                 fields.push(Field {
+                    line: self.field_line(&short, &field),
                     name: field,
                     ty,
                     offset,
@@ -1085,13 +1150,15 @@ impl Extract<'_> {
                     members.len()
                 ));
             }
+            let (file, line) = self.declared(&short);
             self.structs.insert(
                 name.clone(),
                 StructDef {
                     name: name.clone(),
                     fields: Vec::new(),
                     size: None,
-                    file: self.decls.structs.get(&short).cloned(),
+                    file,
+                    line,
                 },
             );
             let mut fields = Vec::new();
@@ -1105,19 +1172,25 @@ impl Extract<'_> {
                     Some((id, i as u32)),
                     &context,
                 )?;
-                fields.push(self.field(id, i as u32, field, ty)?);
+                let line = self.field_line(&short, &field);
+                fields.push(self.field(id, i as u32, field, ty, line)?);
             }
             self.structs.get_mut(&name).expect("inserted above").fields = fields;
             Ok(Ty::Struct(name))
         }
     }
 
-    fn field(&self, id: u32, index: u32, name: String, ty: Ty) -> Result<Field, String> {
+    fn field(&self, id: u32, index: u32, name: String, ty: Ty, line: u32) -> Result<Field, String> {
         let offset = self
             .code()
             .member_decoration(id, index, decoration::OFFSET)
             .ok_or_else(|| format!("field {name} has no offset in the SPIR-V"))?;
-        Ok(Field { name, ty, offset })
+        Ok(Field {
+            name,
+            ty,
+            offset,
+            line,
+        })
     }
 
     fn handle(&self, h: Handle, id: u32, context: &str) -> Result<Ty, String> {

@@ -182,6 +182,8 @@ public struct TextureSamplerGpu
     public uint modes;
 }
 
+// One material at its MaterialId (`SceneRoot.materials`): its OpenPBR parameters, its textures,
+// their samplers and uv transforms, its linked surface and that surface's consumer data.
 public struct MaterialGpu
 {
     public float3 base_color;
