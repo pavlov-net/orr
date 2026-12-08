@@ -175,12 +175,9 @@ pub mod path_may2 {
     };
 }
 
-/// The Rust type of every Slang struct under orr_scene's shader root, for the code that dependents'
-/// shader builds generate.
-pub mod types {
-    pub use crate::shaders::types::*;
-    pub use crate::{ExposureState, ViewConstants, VolumeGpu, VolumeGridGpu};
-}
+// For the code dependents' shader builds generate; see orr_shaders' `Build::publish_types`.
+#[doc(hidden)]
+pub use shaders::types as __types;
 
 /// The order the CLAS pool's `allocate` kernel places a batch's CLAS in, and its placement.
 pub use clas_pool::ClasOrder;

@@ -193,11 +193,12 @@ impl Build {
     }
 
     /// Publishes this crate's Rust types for its Slang structs to dependents, which read
-    /// them with [`types`](Self::types). `path` names the module dependents find them in
-    /// (`::my_crate::types`): the generated structs must be re-exported there, as must every
-    /// `extern_type` path starting with `crate::`, which is published under it. Mapped types from
-    /// [`types`](Self::types) are published too, so a dependent of this crate needs no
-    /// other map.
+    /// them with [`types`](Self::types). `path` names the module dependents find the generated
+    /// structs in (`::my_crate::__types`), and its first segment the crate, under which every
+    /// `extern_type` path starting with `crate::` is published, so that path must be public. Only
+    /// generated code names the module, so make it `#[doc(hidden)] pub use shaders::types as
+    /// __types;` and export the structs a consumer names at the crate root. Mapped types from
+    /// [`types`](Self::types) are published too, so a dependent of this crate needs no other map.
     pub fn publish_types(mut self, path: &str) -> Self {
         self.publish_types = Some(path.trim_end_matches("::").to_owned());
         self
@@ -567,12 +568,16 @@ impl Build {
 
         let types_path = match &self.publish_types {
             Some(module) => {
+                let root = module
+                    .split("::")
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default();
                 let mut published: BTreeMap<String, String> = self
                     .externs
                     .iter()
                     .map(|(slang, rust)| {
                         let rust = match rust.strip_prefix("crate::") {
-                            Some(rest) => format!("{module}::{rest}"),
+                            Some(rest) => format!("::{root}::{rest}"),
                             None => rust.clone(),
                         };
                         (slang.clone(), rust)

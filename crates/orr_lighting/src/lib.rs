@@ -88,7 +88,8 @@ pub use scene::{
 };
 pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::{
-    DirectionalState, EmissiveSelection, LightSample, LightSetGpu, ParticleLighting, WorldCacheGpu,
+    DirectionalState, EmissiveSelection, EnvironmentGpu, LightSample, LightSetGpu, LocalLight,
+    LocalLights, ParticleLighting, SubsurfaceTableGpu, WorldCacheGpu,
 };
 pub use subsurface::{SSS_STEPS, SubsurfaceDepth, SubsurfaceTable};
 pub use view::{
@@ -101,11 +102,9 @@ pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 
 use orr_scene::orr_gpu::{ComputePipeline, Device, ShaderModule, ShaderStage, SpecData};
 
-/// The Rust type of every Slang struct under orr_lighting's shader root, for the code that
-/// dependents' shader builds generate.
-pub mod types {
-    pub use crate::shaders::types::*;
-}
+// For the code dependents' shader builds generate; see orr_shaders' `Build::publish_types`.
+#[doc(hidden)]
+pub use shaders::types as __types;
 
 /// `specialize.slang`'s bits of `path_may`, what the paths of a path pipeline may meet, which
 /// the low word of [`PathsRan`]'s masks holds.

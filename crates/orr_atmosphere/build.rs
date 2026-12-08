@@ -10,7 +10,7 @@ fn main() {
     let out = Build::new().and_then(|b| {
         b.kernels(&src)
             .dep("orr")
-            .publish_types("::orr_atmosphere")
+            .publish_types("::orr_atmosphere::__types")
             .compile()
     });
     if let Err(e) = out {

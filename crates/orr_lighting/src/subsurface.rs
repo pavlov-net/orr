@@ -24,10 +24,9 @@ pub const SSS_STEPS: std::range::RangeInclusive<u32> = std::range::RangeInclusiv
     last: table::CAPS[table::CAPS.len() - 1],
 };
 
-/// The subsurface table on the GPU, which every walk reads through
-/// [`PathRoot::subsurface_table`](crate::types::PathRoot::subsurface_table): what a walk stopped
-/// at its step cap would yet carry out, by single-scattering albedo, anisotropy, cap and the IOR
-/// of the surface it meets.
+/// The subsurface table on the GPU, which every walk reads through the path root's
+/// `subsurface_table`: what a walk stopped at its step cap would yet carry out, by
+/// single-scattering albedo, anisotropy, cap and the IOR of the surface it meets.
 pub struct SubsurfaceTable {
     header: Allocation<SubsurfaceTableGpu>,
     _values: Allocation<f32>,
@@ -67,8 +66,7 @@ impl SubsurfaceTable {
         })
     }
 
-    /// The table's header, for
-    /// [`PathRoot::subsurface_table`](crate::types::PathRoot::subsurface_table).
+    /// The table's header, for the path root's `subsurface_table`.
     pub fn gpu(&self) -> GpuPtr<SubsurfaceTableGpu> {
         self.header.gpu()
     }

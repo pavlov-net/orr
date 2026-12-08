@@ -30,6 +30,10 @@ impl orr::MediumData for AtmosphereGpu {
     const TYPE: &'static str = "AtmosphereMedium";
 }
 
+// For the code dependents' shader builds generate; see orr_shaders' `Build::publish_types`.
+#[doc(hidden)]
+pub use shaders::types as __types;
+
 /// Generated kernel modules and the Rust types of the crate's Slang structs.
 mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));

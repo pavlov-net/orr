@@ -34,7 +34,7 @@ fn main() {
         b.kernels(&src)
             .include(&openpbr)
             .dep("orr_scene")
-            .publish_types("::orr_lighting::types")
+            .publish_types("::orr_lighting::__types")
             .compile()
     });
     if let Err(e) = out {

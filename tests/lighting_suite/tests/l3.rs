@@ -13,10 +13,10 @@ use lighting_suite::{
     linear_clamp, pipeline, read, readback, render, texture, upload,
 };
 use orr_gpu::{Allocation, ComputePipeline, DEFAULT_MEDIUM, GpuPtr, Hazards, Stages};
-use orr_lighting::types::{LocalLight, LocalLights};
 use orr_lighting::{
     DirectionalLight, DiscProfile, EmissiveSelection, LIGHT_TILE_SIZE, LIGHT_TILES, Light, LightId,
-    LightSample, LightSetGpu, SceneLighting, SceneLightingSettings, ScenePass,
+    LightSample, LightSetGpu, LocalLight, LocalLights, SceneLighting, SceneLightingSettings,
+    ScenePass,
 };
 use orr_math::{Affine3, DVec3, Mat3, Vec3};
 use orr_pack::texture::octahedral;
