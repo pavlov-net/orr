@@ -367,5 +367,5 @@ smoke = { url = "https://artifacts.aswf.io/io/aswf/openvdb/models/smoke1.vdb/1.0
 # The orr_assets playlists the render tests run, by their release's tag and their sha256, into
 # .tools/render/. orr_assets' tools/release.py publishes a release, and Renovate bumps both.
 [workspace.metadata.setup.playlists]
-quick = { tag = "render-2026.12.05.1", sha256 = "835ff5ba554a83ed1a1e312d332416dac24e16d276e2fd9e51721468e81e4259" }
-complete = { tag = "render-2026.12.05.1", sha256 = "406ef860327185d4239132c1169a90f6cd500a7ba1c568a3e3ee28bfb412d673" }
+quick = { tag = "render-2026.12.07", sha256 = "7cdf64f45d299abe8171ed8997af5ac46ee58f59a92d8489ded3034159ba048e" }
+complete = { tag = "render-2026.12.07", sha256 = "de4e5e6a1e35fab194288b284b3ce79fb035d49c3ffab872ca7c5d9dedd275f9" }

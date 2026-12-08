@@ -28,8 +28,9 @@
 //! dictionary is one it ignores). A scene with renders may be a temporal `shot`
 //! ([`super::shot`]), rendered at each state it lists. `regions` are closed forms: an `expect` of one value for every channel or
 //! three in linear Rec.709. A region with a `white`, in cd/m2, is a color judged by CIE76
-//! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason. Keys orr
-//! doesn't read are left to orr_assets.
+//! against D65 at that luminance. `gates` overrides a mode's thresholds, with the reason. `uv1`
+//! names the mesh primvar the scene's materials read as uv set 1. Keys orr doesn't read are left
+//! to orr_assets.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -54,6 +55,9 @@ pub struct Header {
     pub regions: BTreeMap<String, Region>,
     pub gates: Gates,
     pub shot: Option<Shot>,
+    /// The mesh primvar of uv set 1, which MaterialX nodes read at `index` 1; without it meshes
+    /// carry one uv set.
+    pub uv1: Option<String>,
 }
 
 /// What a scene's reference mode is judged against.
@@ -77,6 +81,7 @@ struct RawHeader {
     regions: BTreeMap<String, RawRegion>,
     #[serde(default)]
     gates: Gates,
+    uv1: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +180,7 @@ impl TryFrom<RawHeader> for Header {
             regions,
             gates: raw.gates,
             shot: raw.shot,
+            uv1: raw.uv1,
         })
     }
 }

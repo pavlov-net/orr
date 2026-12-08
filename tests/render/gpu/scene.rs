@@ -883,6 +883,7 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
                             displace_static: Some(DISPLACE_STATIC),
                             ..MeshSettings::default()
                         },
+                        uv1: scene.header.uv1.clone(),
                         ..UsdSettings::default()
                     },
                 },

@@ -4,7 +4,6 @@
 
 [[difference]]
 scene = "materials/specular"
-reference = "f16380901640dee9148b22b5efbf40a87537369cb7f2757a584687bb5c299f64"
 renderer = "Cycles, Blender 5.4.0 Alpha"
 reason = """
 Cycles models rough metal's multiple scattering by scaling its single-scattering lobe by

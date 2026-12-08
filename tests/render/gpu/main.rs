@@ -28,7 +28,7 @@ use tests::libtest::Args;
 use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
 use tests::render::gates::{GateState, Region, Truth, Verdict, judge, measure, noise, unusable};
 use tests::render::image::Image;
-use tests::render::known::{self, Applies};
+use tests::render::known;
 use tests::render::reference::{Missing, Reference};
 use tests::render::report::{
     KnownNote, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
@@ -811,10 +811,10 @@ fn judge_scene(
         Oracle::Rendered => Some(known::differences()),
         _ => None,
     };
-    let known = match &differences {
-        Some(Ok(d)) => known::lookup(d, &scene.path, scene.sidecar.as_deref()),
-        _ => Applies::None,
-    };
+    let known = differences
+        .as_ref()
+        .and_then(|d| d.as_ref().ok())
+        .and_then(|d| known::lookup(d, &scene.path));
     // A run orr renders black or with NaN fails as it is, before anything measures it.
     let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
     let runs = [("reference", ra, &orr_mean), ("reference", rb, &orr_mean)]
@@ -916,10 +916,7 @@ fn judge_scene(
                 },
                 &regions,
             );
-            let missing = match known {
-                Applies::Current(d) => known::apply(&mut measured, d),
-                Applies::None | Applies::Stale(_) => Vec::new(),
-            };
+            let missing = known.map_or_else(Vec::new, |d| known::apply(&mut measured, d));
             let mut verdict = judge(&measured, &reference_thresholds);
             let unusable = match &differences {
                 Some(Err(e)) => Some(e.clone()),
@@ -935,11 +932,6 @@ fn judge_scene(
                     Verdict::NotAssessed(noisy) => Verdict::Fail(format!("{why}; {noisy}")),
                     Verdict::Pass | Verdict::Known(_) => Verdict::Fail(why),
                 };
-            } else if let (Applies::Stale(d), Verdict::Fail(why)) = (&known, &mut verdict) {
-                why.push_str(&format!(
-                    "; its known difference was measured against other reference renders ({})",
-                    d.renderer
-                ));
             }
             let images = match write_mode_images(
                 report_root,
@@ -1092,14 +1084,10 @@ fn judge_scene(
             provisional: provisional_oracle,
             thresholds: reference_thresholds,
             override_reason: h.gates.reference.as_ref().map(|o| o.reason.clone()),
-            known: match known {
-                Applies::None => None,
-                Applies::Current(d) | Applies::Stale(d) => Some(KnownNote {
-                    reason: d.reason.clone(),
-                    renderer: d.renderer.clone(),
-                    stale: matches!(known, Applies::Stale(_)),
-                }),
-            },
+            known: known.map(|d| KnownNote {
+                reason: d.reason.clone(),
+                renderer: d.renderer.clone(),
+            }),
             measured: reference_measured,
             settle_frames: Some(rendered.reference.settle_frames),
             ms_per_frame: Some(rendered.reference.ms_per_frame),
