@@ -18,9 +18,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)]
-#[path = "common/dag.rs"]
-mod dag_read;
+use crate::common::dag as dag_read;
 
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, LodMode, Manifest, MeshSettings, PartAttribute, Source,

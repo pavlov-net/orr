@@ -7,13 +7,10 @@
 //! `skinned_set_matches_gltf` cooks an external set and is ignored unless asked for:
 //! `ORR_SKINNED_SET=<dir>` holds `.glb` files with skins and animations.
 //!
-//! `cargo test --release -p orr_cook --test skin -- --ignored --nocapture`
+//! `cargo test --release -p orr_cook --test cook -- skin:: --ignored --nocapture`
 
-#[path = "common/skinned.rs"]
-mod common_skinned;
-#[allow(dead_code)]
-#[path = "common/glb.rs"]
-mod glb;
+use crate::common::glb;
+use crate::common::skinned as common_skinned;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

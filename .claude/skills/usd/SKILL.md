@@ -29,8 +29,8 @@ before changing it, and keep it true.
 3. **Where none of them settles it**, ask the owner before building the choice. Don't pick a value
    because it looks reasonable.
 
-Cite the clause in the module doc. `crates/orr_cook/tests/spec_usd.rs` holds the importer to USD
-one clause at a time, each row citing its text. A new clause gets a row there.
+Cite the clause in the module doc. `crates/orr_cook/tests/cook/spec_usd.rs` holds the importer to
+USD one clause at a time, each row citing its text. A new clause gets a row there.
 
 Karma (husk) is a second opinion on renders, not the spec. It ignores material bindings on prims
 without `MaterialBindingAPI`, which USD itself still counts, so test scenes apply the API.
@@ -81,7 +81,7 @@ without `MaterialBindingAPI`, which USD itself still counts, so test scenes appl
 
 ## Checking a change
 
-- Behavior: add or change the `crates/orr_cook/tests/spec_usd.rs` row that cites the clause.
+- Behavior: add or change the `crates/orr_cook/tests/cook/spec_usd.rs` row that cites the clause.
 - Image: the render test scenes in orr_assets compare with the reference each one names. On a
   machine with Houdini, `usdrecord` renders Storm and `husk` renders Karma. Neither runs in the
   cloud.

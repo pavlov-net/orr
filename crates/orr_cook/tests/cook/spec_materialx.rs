@@ -1,9 +1,7 @@
 //! MaterialX documents against the MaterialX specification (`Spec`) and standard nodes
 //! (`Nodes`), and OpenPBR. Each row names its clause.
 
-#[allow(dead_code)]
-#[path = "common/tagged.rs"]
-mod tagged;
+use crate::common::tagged;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -17,7 +17,7 @@
 //!   more bytes than the BC textures it stands in for and every texture meets the PSNR
 //!   floor.
 //!
-//! `cargo test --release -p orr_cook --test texture_sets -- --ignored --nocapture`
+//! `cargo test --release -p orr_cook --test cook -- texture_sets:: --ignored --nocapture`
 
 use std::path::{Path, PathBuf};
 

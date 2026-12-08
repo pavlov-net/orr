@@ -1,13 +1,9 @@
 //! What the specs say of images, per importer and per encoding. Each row cites its clause; rows
 //! without one pin this project's own rule and say so.
 
-#[path = "common/float_ktx2.rs"]
-mod float_ktx2;
-#[allow(dead_code)]
-#[path = "common/tagged.rs"]
-mod tagged;
-#[path = "common/texels.rs"]
-mod texels;
+use crate::common::float_ktx2;
+use crate::common::tagged;
+use crate::common::texels;
 
 use std::path::{Path, PathBuf};
 

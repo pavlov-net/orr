@@ -20,7 +20,7 @@ OpenPBR, and `camera.rs` for cameras. Read the one you touch and keep it true.
 3. **Where the spec is silent**, glTF has no reference renderer to follow, so ask the owner
    before building a choice.
 
-Each rule has a row or test in `crates/orr_cook/tests/spec_gltf.rs` citing its clause. A new
+Each rule has a row or test in `crates/orr_cook/tests/cook/spec_gltf.rs` citing its clause. A new
 rule gets one.
 
 ## The gltf crate's gaps
@@ -47,5 +47,5 @@ doc lists. Keep that handling there, not spread through the importer, and keep t
 
 ## Checking a change
 
-Add or change the `crates/orr_cook/tests/spec_gltf.rs` row that cites the clause. A material
+Add or change the `crates/orr_cook/tests/cook/spec_gltf.rs` row that cites the clause. A material
 change is also an OpenPBR question: use the openpbr skill.

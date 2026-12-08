@@ -1,12 +1,8 @@
 //! Cluster LOD DAGs: cuts, the merged stage, dilation, pages and the hierarchy, on meshes
 //! handed over in memory, and static displacement through glTF.
 
-#[allow(dead_code)]
-#[path = "common/dag.rs"]
-mod dag_read;
-#[allow(dead_code)]
-#[path = "common/glb.rs"]
-mod glb;
+use crate::common::dag as dag_read;
+use crate::common::glb;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
