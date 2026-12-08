@@ -260,6 +260,30 @@ opt-level = 3
 [profile.dev.package.tests]
 opt-level = 3
 
+# CI's docs job: rustdoc and a few short doc tests, which need nothing optimized.
+[profile.docs]
+inherits = "test"
+opt-level = 0
+debug = false
+
+[profile.docs.package.orr_pack]
+opt-level = 0
+
+[profile.docs.package.orr_cook]
+opt-level = 0
+
+[profile.docs.package.orr_atmosphere]
+opt-level = 0
+
+[profile.docs.package.openpbr_ref]
+opt-level = 0
+
+[profile.docs.package.lighting_math]
+opt-level = 0
+
+[profile.docs.package.tests]
+opt-level = 0
+
 # Release with line tables, which give the kernels line tables and their source too
 # (orr_shaders' `DebugInfo`), for profilers.
 [profile.profiling]
