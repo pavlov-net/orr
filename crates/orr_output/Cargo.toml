@@ -33,8 +33,8 @@ bytemuck.workspace = true
 thiserror.workspace = true
 log.workspace = true
 png.workspace = true
-exr = { version = "1.74", default-features = false }
-moxcms = "0.9"
+exr.workspace = true
+moxcms.workspace = true
 
 [build-dependencies]
 orr_color.workspace = true

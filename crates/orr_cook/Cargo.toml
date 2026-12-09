@@ -11,14 +11,14 @@ repository.workspace = true
 orr_color = { workspace = true, features = ["serde"] }
 orr_io.workspace = true
 orr_pack.workspace = true
-base64 = "0.23"
+base64.workspace = true
 bcdec_rs = "=0.2.1"
 blake3.workspace = true
 bytemuck.workspace = true
 # Exact pin: 0.6.1 removed a public re-export in a patch release. Default features pull
 # encoders the cook does not use.
 ctt = { version = "=0.6.1", default-features = false, features = ["encoder-amd", "encoder-bc7enc", "encoder-intel", "ispc-prebuilt", "rayon"] }
-exr = { version = "1.74", default-features = false }
+exr.workspace = true
 fearless_simd.workspace = true
 fearless_simd_macros.workspace = true
 libloading = { workspace = true, optional = true }
@@ -31,21 +31,20 @@ meshopt.workspace = true
 # The binary's global allocator: it keeps freed pages, where the Windows heap returns large
 # buffers and faults them in again on the next job. Exact pin: it builds its C sources.
 mimalloc = { version = "=0.1.52", default-features = false }
-moxcms = "0.9"
-# Exact pins: no stable API before 1.0, and their composition and schema logic shape cooked meshes.
-openusd = { version = "=0.9.0", features = ["mmap"] }
-openusd-schemas = { version = "=0.9.0", features = ["geom", "lux", "media", "physics", "proc", "shade", "skel", "vol"] }
+moxcms.workspace = true
+openusd = { workspace = true, features = ["mmap"] }
+openusd-schemas = { workspace = true, features = ["geom", "lux", "media", "physics", "proc", "shade", "skel", "vol"] }
 orr_math.workspace = true
-percent-encoding = "2.3"
+percent-encoding.workspace = true
 png.workspace = true
 roxmltree = "0.21"
-rayon = "1"
+rayon.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tiff = "0.11"
 vdb-rs = "0.6"
-toml = "1.1"
+toml.workspace = true
 tracy-client = { workspace = true, optional = true, features = ["default"] }
 tracy-client-sys = { workspace = true, optional = true }
 zstd.workspace = true

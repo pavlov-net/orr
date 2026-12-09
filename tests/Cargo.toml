@@ -27,13 +27,13 @@ nsight-perf = ["orr_gpu/nsight-perf"]
 [dependencies]
 bytemuck.workspace = true
 env_logger.workspace = true
-exr = { version = "1.74", default-features = false }
+exr.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
 log.workspace = true
 minijinja = { version = "3.1.0", features = ["serde"] }
 nv-flip.workspace = true
 # orr_cook's, to read a scene's header.
-openusd = { version = "=0.9.0", features = ["serde"] }
+openusd = { workspace = true, features = ["serde"] }
 orr.workspace = true
 orr_color.workspace = true
 orr_cook = { workspace = true, features = ["gdeflate", "subd"] }
@@ -48,8 +48,8 @@ raw-window-handle.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 setup.workspace = true
-sha2 = "0.11.2"
-toml = "1.2"
+sha2.workspace = true
+toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-link.workspace = true
