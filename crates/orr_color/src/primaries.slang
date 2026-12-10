@@ -1,5 +1,5 @@
-// RGB primaries: matrices between linear RGB spaces and CIE XYZ, `mul(M, rgb)`. They are
-// orr_color::RgbPrimaries's f64 matrices rounded to f32. Every space here has D65 white.
+/// RGB primaries: matrices between linear RGB spaces and CIE XYZ, `mul(M, rgb)`. They are
+/// orr_color::RgbPrimaries's f64 matrices rounded to f32. Every space here has D65 white.
 module primaries;
 
 /// CIE 1931 xy of the D65 white point.

@@ -1,5 +1,5 @@
-// A scene's decals: boxes that project a material's parameters onto the surfaces inside them,
-// listed in a hash table of the bins of world space each box touches.
+/// A scene's decals: boxes that project a material's parameters onto the surfaces inside them,
+/// listed in a hash table of the bins of world space each box touches.
 module decal;
 
 /// `DecalGpu.channels`: the material parameters a decal writes.

@@ -709,11 +709,7 @@ impl Build {
 
     /// How the build compiles the code of modules whose sessions read through `mounts`.
     fn recipe(&self, mounts: &Arc<Mounts>) -> Result<Recipe, Error> {
-        let search = mounts.search_paths();
-        let mut options: Vec<String> = SLANGC_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
-        for path in &search {
-            options.extend(["-I".to_owned(), path.clone()]);
-        }
+        let mut options = options(mounts);
         if self.fp_precise {
             options.extend(["-fp-mode".into(), "precise".into()]);
         }
@@ -726,7 +722,9 @@ impl Build {
         };
         Ok(Recipe {
             options,
-            metal: self.metal_check.then(|| metal_session_options(&search)),
+            metal: self
+                .metal_check
+                .then(|| metal_session_options(&mounts.search_paths())),
             metal_sdk,
             fp_precise: self.fp_precise,
             mounts: Arc::clone(mounts),
@@ -1652,4 +1650,13 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
         Some(s) if !s.starts_with("UNC\\") => PathBuf::from(s),
         _ => p,
     }
+}
+
+/// The options every session that reads through `mounts` parses with.
+pub(super) fn options(mounts: &Mounts) -> Vec<String> {
+    let mut options: Vec<String> = SLANGC_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
+    for path in mounts.search_paths() {
+        options.extend(["-I".to_owned(), path]);
+    }
+    options
 }

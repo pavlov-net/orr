@@ -1,5 +1,5 @@
-// The global material table's record: OpenPBR parameters in linear Rec.2020 and absolute
-// units.
+/// The global material table's record: OpenPBR parameters in linear Rec.2020 and absolute
+/// units.
 module material;
 
 import orr_shaders.abi;

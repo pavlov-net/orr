@@ -1,10 +1,10 @@
-// The G-buffer: what the material resolve writes per pixel, its packing, and
-// `load_gsurface`, which is how every later pass reads it.
-//
-// Core targets: `a` RGBA32_UINT, `b` RG32_UINT, depth D32 (reverse Z, 0 = no geometry) and
-// motion RG16F (previous uv minus current uv, unjittered). The extended target `x`
-// (RGBA32_UINT) holds subsurface and lobe scalars where `GBUFFER_EXTENDED` is set, and `y`
-// (RGBA32_UINT) the coat, fuzz and thin film beside them where `GBUFFER_LAYERS` is.
+/// The G-buffer: what the material resolve writes per pixel, its packing, and
+/// `load_gsurface`, which is how every later pass reads it.
+///
+/// Core targets: `a` RGBA32_UINT, `b` RG32_UINT, depth D32 (reverse Z, 0 = no geometry) and
+/// motion RG16F (previous uv minus current uv, unjittered). The extended target `x`
+/// (RGBA32_UINT) holds subsurface and lobe scalars where `GBUFFER_EXTENDED` is set, and `y`
+/// (RGBA32_UINT) the coat, fuzz and thin film beside them where `GBUFFER_LAYERS` is.
 module gbuffer;
 
 import orr_shaders.abi;

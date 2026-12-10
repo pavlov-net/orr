@@ -1,6 +1,7 @@
 //! Build-script support: reads a crate's Slang kernels with the pinned Slang release in process,
 //! checks layouts and lints, and generates Rust; and compiles the kernels' code.
 
+mod api;
 mod code;
 mod codegen;
 mod compile;
@@ -22,6 +23,7 @@ mod sys;
 mod toolchain;
 mod vfs;
 
+pub use api::{ApiDecl, ApiModule, SlangApi};
 pub(crate) use code::compile_variant;
 pub use compile::{
     Build, MANIFEST_VAR_PREFIX, Manifest, ManifestModule, Output, concurrently, publish_union,

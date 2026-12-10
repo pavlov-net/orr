@@ -1,9 +1,9 @@
-// Inline ray tracing. This is the only module that names `RayQuery`: kernels trace through
-// the functions below and never hold a query themselves.
-//
-// A hit is any committed status other than none. Linear swept sphere hits commit with a
-// status that is neither triangle nor procedural, so `Hit.triangle` is false for them and
-// their cluster id is -1. Their primitive index is the segment's.
+/// Inline ray tracing. This is the only module that names `RayQuery`: kernels trace through
+/// the functions below and never hold a query themselves.
+///
+/// A hit is any committed status other than none. Linear swept sphere hits commit with a
+/// status that is neither triangle nor procedural, so `Hit.triangle` is false for them and
+/// their cluster id is -1. Their primitive index is the segment's.
 module trace;
 
 import orr_shaders.abi;
@@ -18,10 +18,12 @@ public static const uint MASK_LIGHT = 0x08;      ///< sphere and rect light prox
 /// Geometry of the dielectric class, which bounds an interior where its material is solid: the
 /// glass a manifold walk may cross. Its instances carry MASK_DIELECTRIC too.
 [Host] public static const uint MASK_INTERIOR = 0x40;
-/// Opaque and alpha-tested geometry as shadow rays and as camera rays see it: an entry can show
-/// each kind of ray another form, or none.
+/// Opaque and alpha-tested geometry as shadow rays see it: an entry can show shadow rays and
+/// camera rays another form, or none.
 [Host] public static const uint MASK_SHADOW = 0x10;
+/// Opaque and alpha-tested geometry as camera rays see it, as `MASK_SHADOW`.
 [Host] public static const uint MASK_CAMERA = 0x20;
+/// Opaque and alpha-tested geometry as any ray sees it.
 public static const uint MASK_OPAQUE_KINDS = MASK_OPAQUE | MASK_SHADOW | MASK_CAMERA;
 
 /// What an any-hit shader does with its candidate: ignore it, accept it, or accept it and end the
@@ -35,8 +37,8 @@ public static const uint ANY_HIT_END = 2;    ///< accept the candidate and end t
 /// geometry is CLASS_OPAQUE.
 public static const uint CLASS_OPAQUE = 0; // opaque or alpha-tested
 /// glass and other refracting dielectrics
-/// surfaces of MATERIAL_PRESENCE materials, which rays see in proportion to their presence
 [Host] public static const uint CLASS_DIELECTRIC = 1;
+/// surfaces of MATERIAL_PRESENCE materials, which rays see in proportion to their presence
 public static const uint CLASS_PRESENCE = 2;
 public static const uint CLASS_PARTICLE = 3; ///< particles
 public static const uint CLASS_MEDIUM = 4;   ///< medium proxies

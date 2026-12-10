@@ -102,6 +102,8 @@ fn main() {
 }
 ```
 
+The [Slang API](/slang/) lists what each crate's module exports to your shaders.
+
 Include the generated `orr_shaders.rs` in your crate:
 
 ```rust

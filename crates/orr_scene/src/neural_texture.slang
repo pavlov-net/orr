@@ -1,5 +1,5 @@
-// Neural texture sets (orr_pack.neural) as kernels decode them: one texel of one color mip
-// runs the set's decoder network over its latents with cooperative vectors.
+/// Neural texture sets (orr_pack.neural) as kernels decode them: one texel of one color mip
+/// runs the set's decoder network over its latents with cooperative vectors.
 module neural_texture;
 
 import orr_shaders.abi;

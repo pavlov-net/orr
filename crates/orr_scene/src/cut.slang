@@ -1,6 +1,6 @@
-// A scene's cuts of the frame, as its DAG traversal writes them: the raster candidate cut
-// (work items of up to 32 clusters of one page each) and, per instance slot, the ray-tracing
-// cut it traces (one of its mesh's cached cuts, or a cluster BLAS built this frame).
+/// A scene's cuts of the frame, as its DAG traversal writes them: the raster candidate cut
+/// (work items of up to 32 clusters of one page each) and, per instance slot, the ray-tracing
+/// cut it traces (one of its mesh's cached cuts, or a cluster BLAS built this frame).
 module cut;
 
 import orr_shaders.abi;

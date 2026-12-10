@@ -1,11 +1,11 @@
-// Light and fog for blended particles drawn at the transparency point. Inside the view's
-// froxel volume a particle takes the froxels' isotropic incident light and the visibility of
-// their shadowed directional lights; beyond it, the world cache's light on two opposed faces,
-// one shadow ray from its point toward each shadowed light and the other directional lights
-// unshadowed. Its fog is the in-scatter and transmittance from the eye, the froxels' to the
-// scene's `near_range` and the aerial-perspective LUT's past it, so a particle writes
-// a x (C x T + S) into the overlay, which composites over radiance that media apply already
-// fogged.
+/// Light and fog for blended particles drawn at the transparency point. Inside the view's
+/// froxel volume a particle takes the froxels' isotropic incident light and the visibility of
+/// their shadowed directional lights; beyond it, the world cache's light on two opposed faces,
+/// one shadow ray from its point toward each shadowed light and the other directional lights
+/// unshadowed. Its fog is the in-scatter and transmittance from the eye, the froxels' to the
+/// scene's `near_range` and the aerial-perspective LUT's past it, so a particle writes
+/// a x (C x T + S) into the overlay, which composites over radiance that media apply already
+/// fogged.
 module particle_lighting;
 
 import orr_shaders.abi;

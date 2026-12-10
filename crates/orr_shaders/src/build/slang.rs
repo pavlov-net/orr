@@ -705,11 +705,11 @@ impl Session {
         }
     }
 
-    /// The file and line that declare `decl`.
+    /// The file, line and column (1-based) of `decl`'s name.
     pub(super) fn decl_location(
         &self,
         decl: *mut sys::SlangReflectionDecl,
-    ) -> Option<(PathBuf, u32)> {
+    ) -> Option<(PathBuf, u32, u32)> {
         let mut loc = sys::slang_SourceLocation::default();
         // SAFETY: the vtable is ISession's; `decl` comes from a module of this session.
         unsafe {
@@ -721,7 +721,13 @@ impl Session {
             if failed(r) {
                 return None;
             }
-            c_str(loc.filePath).map(|p| (self.paths.real(p), loc.line.max(0) as u32))
+            c_str(loc.filePath).map(|p| {
+                (
+                    self.paths.real(p),
+                    loc.line.max(0) as u32,
+                    loc.column.max(0) as u32,
+                )
+            })
         }
     }
 }

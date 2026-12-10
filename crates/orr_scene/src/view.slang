@@ -1,8 +1,8 @@
-// Per-view constants, exposure state, sky statistics and position reconstruction.
-//
-// View space has no translation: x right, y up, the camera looking down -z. Clip space is
-// Vulkan's (y down) with reverse Z and an infinite far plane: depth 1 at the near plane, 0
-// at infinity.
+/// Per-view constants, exposure state, sky statistics and position reconstruction.
+///
+/// View space has no translation: x right, y up, the camera looking down -z. Clip space is
+/// Vulkan's (y down) with reverse Z and an infinite far plane: depth 1 at the near plane, 0
+/// at infinity.
 module view;
 
 import orr_shaders.math;

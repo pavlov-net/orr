@@ -1,7 +1,7 @@
-// Hit resolution for ray tracing: `resolve_hit` and `resolve_alpha` turn a traced hit on a
-// scene's PTLAS into the surface the G-buffer would show there, through the kernel's linked
-// surface. Also the instance placement and per-triangle surface input the material resolve
-// shares, and ray-cone helpers for the `HitContext` callers pass.
+/// Hit resolution for ray tracing: `resolve_hit` and `resolve_alpha` turn a traced hit on a
+/// scene's PTLAS into the surface the G-buffer would show there, through the kernel's linked
+/// surface. Also the instance placement and per-triangle surface input the material resolve
+/// shares, and ray-cone helpers for the `HitContext` callers pass.
 module hit;
 
 import orr_shaders.abi;

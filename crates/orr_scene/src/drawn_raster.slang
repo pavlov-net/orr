@@ -1,17 +1,17 @@
-// What the task, mesh and pixel stages of a drawn entry's draw call, from a view's opaque
-// hook: the entry's placement, a test against the pass's HZB, a visible record per mesh
-// workgroup, and the visibility buffer write.
-//
-// A draw's root holds the pass's scene, view and raster record, which the hook hands it. The
-// mesh stage outputs `DrawnVertex` vertices and gives each primitive an `SV_PrimitiveID` below
-// 128; the pixel stage calls `drawn_pixel`. Each mesh workgroup takes one visible record,
-// whose word and the primitive's id are all the entry's linked `IDrawn` gets to derive the
-// triangle again (`orr_scene.drawn`): what the stages decide by rounding, such as a level of
-// detail, goes into the word, since the resolve may round the other way.
-//
-// The view's raster draws in two passes while it holds the previous frame's HZB
-// (`RASTER_OCCLUSION`). A stage that culls by `drawn_occluded` keeps what the first pass
-// rejects, by any record of its own, and its second-pass draw tests and draws only that.
+/// What the task, mesh and pixel stages of a drawn entry's draw call, from a view's opaque
+/// hook: the entry's placement, a test against the pass's HZB, a visible record per mesh
+/// workgroup, and the visibility buffer write.
+///
+/// A draw's root holds the pass's scene, view and raster record, which the hook hands it. The
+/// mesh stage outputs `DrawnVertex` vertices and gives each primitive an `SV_PrimitiveID` below
+/// 128; the pixel stage calls `drawn_pixel`. Each mesh workgroup takes one visible record,
+/// whose word and the primitive's id are all the entry's linked `IDrawn` gets to derive the
+/// triangle again (`orr_scene.drawn`): what the stages decide by rounding, such as a level of
+/// detail, goes into the word, since the resolve may round the other way.
+///
+/// The view's raster draws in two passes while it holds the previous frame's HZB
+/// (`RASTER_OCCLUSION`). A stage that culls by `drawn_occluded` keeps what the first pass
+/// rejects, by any record of its own, and its second-pass draw tests and draws only that.
 module drawn_raster;
 
 import orr_shaders.atomic;

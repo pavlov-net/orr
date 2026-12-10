@@ -1,6 +1,6 @@
-// The environment link point, the default environment map, and lighting's baked copy of
-// whatever environment is linked: an equal-area octahedral map with an importance pyramid
-// that BSDF misses and next-event estimation read.
+/// The environment link point, the default environment map, and lighting's baked copy of
+/// whatever environment is linked: an equal-area octahedral map with an importance pyramid
+/// that BSDF misses and next-event estimation read.
 module environment;
 
 import orr_shaders.abi;

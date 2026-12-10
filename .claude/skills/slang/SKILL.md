@@ -37,7 +37,10 @@ and generates Rust for roots, records and modules. It compiles no code.
   the rest stay internal, widened when a use appears. A type's members take its visibility, so
   don't mark them, but extension members need their own `public`.
 - Everything the API exports, through `__exported import` too, has a `///` doc, or a trailing
-  `///<` on a one-line member: functions, interfaces, types, their fields and constants.
+  `///<` on a one-line member: functions, interfaces, types, their fields and constants. Each
+  exported module has one too, as `///` lines right above its `module` line. The docs site's
+  Slang API is built from these, and `cargo run -p xtask -- slang-api` lists any that are
+  missing; CI's site job fails on them.
 - When using slangd as an LSP, set `slang.predefinedLanguageVersion` to the build's `-std` value,
   or it reports members of other modules' types as inaccessible.
 

@@ -1,9 +1,9 @@
-// Packed encodings: octahedral normals, unorm/snorm/half words, packed float color, cluster
-// grid positions and instance rotations. Encoders and decoders are pure functions and
-// compile for the CPU target.
-//
-// Quantizers follow Vulkan's conversion rules: unorm is round(clamp(x, 0, 1) x max),
-// snorm is round(clamp(x, -1, 1) x max) and decodes as max(q / max, -1).
+/// Packed encodings: octahedral normals, unorm/snorm/half words, packed float color, cluster
+/// grid positions and instance rotations. Encoders and decoders are pure functions and
+/// compile for the CPU target.
+///
+/// Quantizers follow Vulkan's conversion rules: unorm is round(clamp(x, 0, 1) x max),
+/// snorm is round(clamp(x, -1, 1) x max) and decodes as max(q / max, -1).
 module packing;
 
 import orr_shaders.math;

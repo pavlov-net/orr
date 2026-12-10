@@ -1,6 +1,6 @@
-// Producer entries and the batches their kernels emit clusters or strand segments into, the
-// per-entry state the frame keeps of their builds, and the cluster and segment reads the
-// raster and hit resolution share.
+/// Producer entries and the batches their kernels emit clusters or strand segments into, the
+/// per-entry state the frame keeps of their builds, and the cluster and segment reads the
+/// raster and hit resolution share.
 module producer;
 
 import orr_shaders.abi;

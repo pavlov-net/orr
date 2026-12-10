@@ -13,7 +13,7 @@ export default defineConfig({
     starlight({
       plugins: [starlightLinksValidator()],
       title: "orr",
-      customCss: ["./src/styles/rust-api.css"],
+      customCss: ["./src/styles/api.css"],
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
       // Each group lists a folder of src/content/docs, so a new page needs no entry here.
       sidebar: [
@@ -29,6 +29,12 @@ export default defineConfig({
           label: "Rust API",
           collapsed: true,
           items: [{ autogenerate: { directory: "rust", collapsed: true } }],
+        },
+        // src/slang-api.ts writes a page per crate, module and type under slang/.
+        {
+          label: "Slang API",
+          collapsed: true,
+          items: [{ autogenerate: { directory: "slang", collapsed: true } }],
         },
       ],
     }),

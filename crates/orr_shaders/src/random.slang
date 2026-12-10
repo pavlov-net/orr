@@ -1,8 +1,8 @@
-// Hashes and sample sequences.
-//
-// Stochastic choices draw from `Sampler`: an Owen-scrambled Sobol sequence indexed by the
-// frame and seeded by a hash of the pixel, padded by hashing the dimension, so every choice
-// takes its own dimension and no pattern is shared across the screen.
+/// Hashes and sample sequences.
+///
+/// Stochastic choices draw from `Sampler`: an Owen-scrambled Sobol sequence indexed by the
+/// frame and seeded by a hash of the pixel, padded by hashing the dimension, so every choice
+/// takes its own dimension and no pattern is shared across the screen.
 module random;
 
 /// PCG hash (Jarzynski and Olano 2020).

@@ -1,15 +1,15 @@
-// The surface link point. A consumer surface is a type implementing `ISurface`, linked
-// at build time into every kernel that shades hits: the material resolve for primary hits and
-// ray hit shading for every other. `StandardSurface` shades from `MaterialGpu` and serves
-// surface id 0, every id nothing links and every hit a linked surface leaves to it.
-//
-// A hit's context says how the camera sees it (`HitContext.kind`). A primary hit is the surface
-// a pixel shows. A hit the camera sees through smooth interfaces, in a mirror or under clear
-// water, lands on screen pixels too: it shades as finely as a primary one, with the same slots,
-// the view's mip bias and its ray cone's footprint (`camera_sees`). Its emission reads with that
-// footprint too, but where light sampling weighs its light against a sample of the emitter's
-// point (`HitContext.weighed`, `filtered_emission`), which reads the point. Every other hit only
-// lights what the camera sees, and a surface may shade it more coarsely.
+/// The surface link point. A consumer surface is a type implementing `ISurface`, linked
+/// at build time into every kernel that shades hits: the material resolve for primary hits and
+/// ray hit shading for every other. `StandardSurface` shades from `MaterialGpu` and serves
+/// surface id 0, every id nothing links and every hit a linked surface leaves to it.
+///
+/// A hit's context says how the camera sees it (`HitContext.kind`). A primary hit is the surface
+/// a pixel shows. A hit the camera sees through smooth interfaces, in a mirror or under clear
+/// water, lands on screen pixels too: it shades as finely as a primary one, with the same slots,
+/// the view's mip bias and its ray cone's footprint (`camera_sees`). Its emission reads with that
+/// footprint too, but where light sampling weighs its light against a sample of the emitter's
+/// point (`HitContext.weighed`, `filtered_emission`), which reads the point. Every other hit only
+/// lights what the camera sees, and a surface may shade it more coarsely.
 module surface;
 
 import orr_shaders.abi;

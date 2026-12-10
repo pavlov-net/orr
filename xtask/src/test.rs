@@ -349,7 +349,8 @@ pub(crate) fn cargo() -> Command {
     Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
-fn workspace() -> Result<Workspace, String> {
+/// `cargo metadata` of the workspace's own packages.
+pub(crate) fn metadata() -> Result<Value, String> {
     let output = cargo()
         .args(["metadata", "--no-deps", "--locked", "--format-version=1"])
         .stderr(Stdio::inherit())
@@ -358,8 +359,11 @@ fn workspace() -> Result<Workspace, String> {
     if !output.status.success() {
         return Err(format!("cargo metadata: {}", output.status));
     }
-    let meta: Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("cargo metadata: {e}"))
+}
+
+fn workspace() -> Result<Workspace, String> {
+    let meta = metadata()?;
     let mut ws = Workspace {
         root: meta["workspace_root"].as_str().unwrap_or(".").into(),
         logs: Path::new(meta["target_directory"].as_str().unwrap_or("target")).join("test-logs"),
