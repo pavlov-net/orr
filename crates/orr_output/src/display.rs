@@ -13,16 +13,20 @@ const MAX_NITS: f32 = PQ_MAX_NITS as f32;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayRequest {
     /// Use an HDR encoding when the surface offers one and the OS has HDR on. Without a
-    /// `DisplayInfo` the surface's list alone decides, and Windows lists PQ with HDR off; a
-    /// `Display` watches the OS for it.
+    /// [`DisplayInfo`] the surface's list alone decides, and Windows lists PQ with HDR off; a
+    /// [`Display`](crate::Display) watches the OS for it.
     pub hdr: bool,
-    /// Overrides `hdr` when the surface supports it.
+    /// Overrides [`Self::hdr`] when the surface supports it.
     pub encoding: Option<OutputFormat>,
     /// FIFO when on, IMMEDIATE when off.
     pub vsync: bool,
-    /// PQ and scRGB only.
+    /// The luminance in nits that display-linear 1.0, paper white, shows at. PQ and scRGB
+    /// only.
     pub paper_white_nits: Option<f32>,
+    /// The brightest luminance in nits the tone curve reaches. PQ and scRGB only.
     pub peak_nits: Option<f32>,
+    /// The display's black in nits, sent as the HDR metadata's minimum luminance. PQ and scRGB
+    /// only.
     pub black_nits: Option<f32>,
 }
 
@@ -39,17 +43,21 @@ impl Default for DisplayRequest {
     }
 }
 
-/// The encoding and luminance a `Display` presents with.
+/// The encoding and luminance a [`Display`](crate::Display) presents with, from
+/// [`DisplayRequest::resolve`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResolvedDisplay {
+    /// The swapchain's encoding.
     pub encoding: OutputFormat,
     /// Paper white in the tone curve's nits.
     pub paper_white_nits: f32,
-    /// Paper white's level in the signal, in the encoding's nits. It equals `paper_white_nits`
-    /// on displays that report nits; on one that reports headroom, the curve's 250 lands on
-    /// the OS's SDR white.
+    /// Paper white's level in the signal, in the encoding's nits. It equals
+    /// [`Self::paper_white_nits`] on displays that report nits; on one that reports headroom,
+    /// the curve's 250 lands on the OS's SDR white.
     pub signal_white_nits: f32,
+    /// The tone curve's peak, in its nits.
     pub peak_nits: f32,
+    /// The display's black in nits, sent as the HDR metadata's minimum luminance.
     pub black_nits: f32,
 }
 
@@ -57,10 +65,10 @@ impl DisplayRequest {
     /// Picks the encoding and luminance for a surface supporting `supported`, given what the
     /// OS reports. Pure.
     ///
-    /// - Encoding: `encoding` if supported, else with `hdr` PQ then scRGB, or scRGB then PQ on
-    ///   a display that reports headroom, else SDR. With `info.os_hdr_on == Some(false)` every
-    ///   choice resolves to SDR, since Windows advertises PQ either way. With frame generation
-    ///   on, scRGB becomes PQ.
+    /// - Encoding: [`Self::encoding`] if supported, else with [`Self::hdr`] PQ then scRGB, or
+    ///   scRGB then PQ on a display that reports headroom, else SDR. With
+    ///   `info.os_hdr_on == Some(false)` every choice resolves to SDR, since Windows advertises PQ
+    ///   either way. With frame generation on, scRGB becomes PQ.
     /// - SDR: paper white = peak = 250 nits, black 0; requests and OS values are ignored.
     /// - PQ and scRGB: paper white from the request, else the OS SDR white, else 250; peak
     ///   from the request, else the display maximum, else 1000, at least 250; black from the
@@ -193,19 +201,30 @@ impl ResolvedDisplay {
 pub enum CalibrationPattern {
     /// A patch at `nits` on a 10,000-nit surround. The patch disappears once `nits` reaches
     /// the luminance at which the display clips.
-    Peak { nits: f32 },
+    Peak {
+        /// The patch's luminance.
+        nits: f32,
+    },
     /// A patch at `nits` on a surround at 18% of it: white paper and a mid-gray card under
     /// that paper white.
-    PaperWhite { nits: f32 },
+    PaperWhite {
+        /// The patch's luminance.
+        nits: f32,
+    },
     /// A patch at `nits` on a 0-nit surround. The patch appears once `nits` rises above the
     /// display's black.
-    Black { nits: f32 },
+    Black {
+        /// The patch's luminance.
+        nits: f32,
+    },
 }
 
 /// Pattern levels of gray in display-linear units, 1.0 = paper white.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PatternLevels {
+    /// The center patch's level.
     pub patch: f32,
+    /// The surround's level.
     pub surround: f32,
 }
 

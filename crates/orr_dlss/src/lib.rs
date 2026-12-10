@@ -1,5 +1,20 @@
-//! DLSS ray reconstruction (RR), super resolution, DLAA and frame generation through NVIDIA
-//! NGX on Vulkan.
+//! DLSS ray reconstruction (RR), super resolution (SR), DLAA and frame generation (FG) through
+//! NVIDIA NGX on Vulkan.
+//!
+//! Create the orr_gpu device with [`DlssSdk::device_hooks`], which add the extensions and
+//! features NGX needs, then initialize NGX on it with [`DlssSdk::new`]; [`DlssSdk::support`]
+//! says which features the device runs. Each feature is made from the SDK for a fixed output
+//! size and records into the device's command lists:
+//!
+//! - [`RayReconstruction`] denoises and upscales path traced radiance, from [`RrInputs`].
+//! - [`SuperResolution`] upscales color that is not path traced, or anti-aliases it at output
+//!   resolution in [`Mode::Dlaa`], from [`SrInputs`].
+//! - [`FrameGeneration`] generates frames between two rendered ones, from [`FgInputs`] and the
+//!   frame's [`FgCamera`].
+//!
+//! A [`Quality`] picks the [`Mode`], the ratio of render to output resolution. These types
+//! serialize every NGX call across threads. [`raw`] holds the NGX instance and ray
+//! reconstruction on lye handles instead; its caller keeps NGX calls on one thread at a time.
 //!
 //! The build reads the DLSS SDK from `DLSS_SDK` (an absolute path) and links NGX's static
 //! library. Without `DLSS_SDK` the crate still builds, and [`raw::Ngx::new`] returns
@@ -10,11 +25,6 @@
 //!
 //! NGX loads its feature DLLs from, in order: the executable's directory; in debug builds,
 //! the SDK the crate was built against; the SDK at `DLSS_SDK` at run time.
-//!
-//! [`DlssSdk`], [`RayReconstruction`], [`SuperResolution`] and [`FrameGeneration`] work on
-//! an orr_gpu device and record into its command lists, serializing every NGX call. [`raw`]
-//! holds the NGX instance and ray reconstruction on lye handles; its caller keeps NGX calls on
-//! one thread at a time.
 //!
 //! The crate is empty for targets where orr_gpu has no Vulkan backend.
 
@@ -51,6 +61,7 @@ pub enum Quality {
     /// Performance above.
     #[default]
     Auto,
+    /// This mode at every output resolution.
     Fixed(Mode),
 }
 
@@ -64,14 +75,19 @@ impl Quality {
     }
 }
 
-/// Ratio of output to render resolution, as NGX takes it. `Dlaa` renders at output resolution and
-/// is the most expensive mode, so only a caller that names it gets it.
+/// Ratio of output to render resolution, as NGX takes it. [`Mode::Dlaa`] renders at output
+/// resolution and is the most expensive mode, so only a caller that names it gets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
+    /// Renders at output resolution: anti-aliasing without upscaling.
     Dlaa,
+    /// Renders at 2/3 of the output resolution on each axis.
     Quality,
+    /// Renders at 58% of the output resolution on each axis.
     Balanced,
+    /// Renders at half the output resolution on each axis.
     Performance,
+    /// Renders at a third of the output resolution on each axis.
     UltraPerformance,
 }
 

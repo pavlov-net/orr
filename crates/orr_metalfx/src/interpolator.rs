@@ -9,41 +9,45 @@ use objc2_metal_fx::{
 use orr_gpu::interop::{defer_after_submitted, raw_device, texture_handle};
 use orr_gpu::{CommandList, Device, Texture};
 
-use crate::{
-    Error, Float4x4, Input, Keep, check_usage, enable_interpolator_distortion, encode_after_list,
-    held, set_interpolator_distortion, set_interpolator_matrices,
+use crate::ext::{
+    enable_interpolator_distortion, set_interpolator_distortion, set_interpolator_matrices,
 };
+use crate::{Error, Float4x4, Input, Keep, check_usage, encode_after_list, held};
 
 /// One interpolated image's inputs, with orr's conventions.
 #[derive(Clone, Copy)]
 pub struct InterpolatorInputs<'a> {
     /// The frame to interpolate toward, display-encoded and without UI.
     pub color: &'a Texture,
-    /// The frame before it, like `color`.
+    /// The frame before it, like [`Self::color`].
     pub previous_color: &'a Texture,
-    /// Reverse-Z device depth and unjittered motion (previous UV minus current UV) of `color`,
-    /// at its render extent.
+    /// Reverse-Z device depth of [`Self::color`], at its render extent.
     pub depth: &'a Texture,
+    /// Unjittered motion of [`Self::color`], previous UV minus current UV, at its render
+    /// extent.
     pub motion: &'a Texture,
     /// RGBA16F bidirectional distortion field, while the image is warped.
     pub distortion: Option<&'a Texture>,
-    /// Like `color`.
+    /// The interpolated image, in the format and size of [`Self::color`].
     pub output: &'a Texture,
+    /// The previous frame is unrelated to this one, as after a camera cut.
     pub reset: bool,
-    /// orr's jitter of `depth` and `motion`, render pixels.
+    /// orr's jitter of [`Self::depth`] and [`Self::motion`], render pixels.
     pub jitter: [f32; 2],
-    /// Seconds between `previous_color` and `color`.
+    /// Seconds between [`Self::previous_color`] and [`Self::color`].
     pub delta_time: f32,
-    /// m.
+    /// The near plane's distance, m.
     pub near: f32,
+    /// A far distance, m. Finite, though the projection has no far plane.
     pub far: f32,
-    /// Radians.
+    /// Vertical field of view, radians.
     pub fov_y: f32,
-    /// Width over height of `color`.
+    /// Width over height of [`Self::color`].
     pub aspect: f32,
-    /// World from view and clip from view, with world relative to a point that stays put while
-    /// the history lasts.
+    /// The world-to-view matrix, with world relative to a point that stays put while the
+    /// history lasts.
     pub world_to_view: Float4x4,
+    /// The projection.
     pub view_to_clip: Float4x4,
 }
 
@@ -76,6 +80,7 @@ impl FrameInterpolator {
         crate::support(device).interpolation
     }
 
+    /// An interpolator on `device`, which must run Metal 4 frame interpolation.
     pub fn new(device: &Device) -> Result<Self, Error> {
         if !Self::supported(device) {
             return Err(Error::Unsupported("frame interpolator"));

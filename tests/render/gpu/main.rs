@@ -717,7 +717,7 @@ fn device() -> Result<&'static Device, String> {
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
     let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(PathBuf::from);
     #[cfg(dlss)]
-    let hooks = orr::output::DlssSdk::device_hooks(shot::PROJECT_ID);
+    let hooks = orr::output::dlss::DlssSdk::device_hooks(shot::PROJECT_ID);
     let desc = DeviceDesc {
         name: "orr-render-test",
         pipeline_store: store.as_deref(),

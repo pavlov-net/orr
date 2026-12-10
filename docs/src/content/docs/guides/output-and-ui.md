@@ -23,7 +23,7 @@ Make sure you configured `DLSS_SDK`, `VULKAN_SDK`, and LLVM/clang as described i
 1. **Choose a UUID** for your application's NGX project ID:
 
 ```rust
-use orr::output::orr_dlss::Uuid;
+use orr::output::dlss::Uuid;
 
 const PROJECT_ID: Uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
 ```
@@ -33,7 +33,7 @@ const PROJECT_ID: Uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cd
 
 ```rust
 use orr::gpu::{Device, DeviceDesc, QueueRequest};
-use orr::output::DlssSdk;
+use orr::output::dlss::DlssSdk;
 
 let dlss_hooks = DlssSdk::device_hooks(PROJECT_ID);
 

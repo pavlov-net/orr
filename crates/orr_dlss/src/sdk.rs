@@ -138,6 +138,7 @@ impl DlssSdk {
         })
     }
 
+    /// The features NGX runs on the device.
     pub fn support(&self) -> Support {
         let _ngx = ngx_lock();
         self.ngx.0.0.support()
@@ -233,15 +234,20 @@ pub struct RrInputs<'a> {
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Texture,
+    /// Diffuse albedo of the surface each pixel shows.
     pub diffuse_albedo: &'a Texture,
+    /// Specular albedo of the surface each pixel shows.
     pub specular_albedo: &'a Texture,
     /// World-space normal in RGB, linear roughness in A.
     pub normal_roughness: &'a Texture,
-    /// Motion of reflected surfaces, in the same units as `motion`.
+    /// Motion of reflected surfaces, in the same units as [`Self::motion`].
     pub specular_motion: &'a Texture,
     /// Premultiplied color with coverage in alpha, composited after denoising.
     pub transparency: Option<&'a Texture>,
+    /// How much of each pixel's radiance changed in ways the other guides don't show, such
+    /// as depth of field.
     pub depth_of_field_guide: Option<&'a Texture>,
+    /// The denoised radiance, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
     pub reset: bool,
@@ -306,6 +312,7 @@ impl RayReconstruction {
         self.0.get().render_size()
     }
 
+    /// Output resolution, fixed for the feature's lifetime.
     pub fn output_size(&self) -> [u32; 2] {
         self.0.get().output_size()
     }
@@ -379,7 +386,7 @@ impl RayReconstruction {
 /// texture is 2D with one mip and one layer, and has sampled or storage usage.
 #[derive(Clone, Copy)]
 pub struct SrInputs<'a> {
-    /// HDR color, multiplied by `pre_exposure`.
+    /// HDR color, multiplied by [`Self::pre_exposure`].
     pub color: &'a Texture,
     /// Reverse-Z device depth.
     pub depth: &'a Texture,
@@ -390,8 +397,9 @@ pub struct SrInputs<'a> {
     /// display-linear color with 1.0 at paper white: the feature binds its own texture
     /// holding 1. Presets J and K read it; L meters the color itself.
     pub exposure: Option<&'a Texture>,
-    /// The factor `color` was multiplied by, which NGX divides out; 1 when it was not.
+    /// The factor [`Self::color`] was multiplied by, which NGX divides out; 1 when it was not.
     pub pre_exposure: f32,
+    /// The upscaled color, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
     pub reset: bool,
@@ -482,6 +490,7 @@ impl SuperResolution {
         self.feature.get().render_size()
     }
 
+    /// Output resolution, fixed for the feature's lifetime.
     pub fn output_size(&self) -> [u32; 2] {
         self.feature.get().output_size()
     }
@@ -557,11 +566,13 @@ pub struct FgInputs<'a> {
     /// Host-readable; read it with [`FrameGeneration::interpolation_disabled`] once the
     /// evaluate has completed.
     pub disable_interpolation: Option<&'a Allocation<u32>>,
+    /// The camera of the frame [`Self::backbuffer`] shows.
     pub camera: FgCamera,
     /// NGX's jitter of the guides, render pixels.
     pub jitter: [f32; 2],
-    /// Scales `motion` to render pixels: the render extent.
+    /// Scales [`Self::motion`] to render pixels: the render extent.
     pub mvec_scale: [f32; 2],
+    /// The previous frame is unrelated to this one, as after a camera cut.
     pub reset: bool,
     /// Increases by one each rendered frame, with frame generation on or off.
     pub frame_id: u64,

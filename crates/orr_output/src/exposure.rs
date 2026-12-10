@@ -16,11 +16,13 @@ pub(crate) const HISTOGRAM_BINS: u32 = 128;
 /// Words per histogram bin (`exposure.slang`).
 pub(crate) const HISTOGRAM_WORDS_PER_BIN: u64 = 7;
 
-/// `log2(luminance) + 3`.
+/// The EV100 that luminance in cd/m2 meters at: `log2(luminance) + 3`.
 pub fn ev100_from_luminance(luminance: f32) -> f32 {
     luminance.log2() + 3.0
 }
 
+/// The luminance in cd/m2 that meters at `ev100`: `2^(ev100 - 3)`, the inverse of
+/// [`ev100_from_luminance`].
 pub fn luminance_from_ev100(ev100: f32) -> f32 {
     (ev100 - 3.0).exp2()
 }
@@ -36,7 +38,7 @@ pub fn ev100_from_exposure(exposure: f32) -> f32 {
 }
 
 /// The exposure, as EV100, that shows a scene metered at `metered_ev100` at
-/// `MID_GRAY * 2^stops`.
+/// [`MID_GRAY`] times `2^stops`.
 pub fn keyed_ev100(metered_ev100: f32, stops: f32) -> f32 {
     ev100_from_exposure(MID_GRAY * stops.exp2() / luminance_from_ev100(metered_ev100))
 }
@@ -46,8 +48,10 @@ pub fn keyed_ev100(metered_ev100: f32, stops: f32) -> f32 {
 pub enum Exposure {
     /// A fixed exposure, [`exposure_from_ev100`] of `ev100`, shown from the frame it is set.
     Manual {
+        /// The exposure.
         ev100: f32,
     },
+    /// Metered and adapted every frame.
     Auto(AutoExposure),
 }
 
@@ -61,8 +65,9 @@ impl Exposure {
     /// The exposure state a view starts with, on its first render and on a camera cut's
     /// frame: no exposure set, and the view lit and shown at the manual exposure or at
     /// [`AutoExposure::reference_ev100`], which is also its target and long-term exposure
-    /// until a frame sets them. Its `prev_pre_exposure` is its `pre_exposure`: a history in
-    /// pre-exposed units starts over on the frame the state does.
+    /// until a frame sets them. Its [`prev_pre_exposure`](ExposureState::prev_pre_exposure) is
+    /// its [`pre_exposure`](ExposureState::pre_exposure): a history in pre-exposed units starts
+    /// over on the frame the state does.
     pub fn start(&self) -> ExposureState {
         let ev100 = match self {
             Self::Manual { ev100 } => *ev100,
@@ -87,7 +92,8 @@ impl Exposure {
 /// Exposures are EV100 as [`ev100_from_exposure`] gives them. A scene metered at EV100 `m`
 /// with no compensation is exposed at `keyed_ev100(m, 0.0)`, about `m - 0.79`.
 ///
-/// A view's first render, and a camera cut's frame, are lit and shown at `reference_ev100`.
+/// A view's first render, and a camera cut's frame, are lit and shown at
+/// [`reference_ev100`](Self::reference_ev100).
 /// The first frame from there with light to meter takes the target as its exposure and is
 /// shown at it, and every later frame adapts. A frame with nothing to meter (all black, or
 /// masked out) holds the exposure, so a view waiting for its first frame with light stays lit
@@ -154,19 +160,27 @@ impl Default for AutoExposure {
 /// stage's target and the fast stage meters the histogram alone within its bounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeterWeights {
+    /// The weight of the view's histogram mean.
     pub histogram: f32,
+    /// The weight of the dome's luminance.
     pub dome: f32,
+    /// The weight of the directional lights' card luminance.
     pub directional: f32,
 }
 
 /// The slow stage of two-stage adaptation. It follows the metered target (or the reference
-/// mix) at its own speeds, and the fast stage's target stays within `bound_darken` stops
-/// below and `bound_brighten` stops above it.
+/// mix) at its own speeds, and the fast stage's target stays within
+/// [`bound_darken`](Self::bound_darken) stops below and
+/// [`bound_brighten`](Self::bound_brighten) stops above it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Physiological {
+    /// Stops per second while the scene gets brighter.
     pub speed_brighten: f32,
+    /// Stops per second while the scene gets darker.
     pub speed_darken: f32,
+    /// How many stops above the slow stage the fast stage's target may go.
     pub bound_brighten: f32,
+    /// How many stops below the slow stage the fast stage's target may go.
     pub bound_darken: f32,
 }
 
@@ -215,18 +229,18 @@ impl CompensationCurve {
         a[1] + (b[1] - a[1]) * (ev100 - a[0]) / (b[0] - a[0])
     }
 
-    /// The table the GPU interpolates: `COMPENSATION_ENTRIES` evenly spaced over `range`.
+    /// The table the GPU interpolates: [`COMPENSATION_ENTRIES`] evenly spaced over `range`.
     pub(crate) fn bake(&self, range: RangeInclusive<f32>) -> [f32; COMPENSATION_ENTRIES] {
         let step = (range.last - range.start) / (COMPENSATION_ENTRIES - 1) as f32;
         std::array::from_fn(|i| self.stops(range.start + i as f32 * step))
     }
 }
 
-/// Local exposure: each pixel's exposure moves with its base, the view's luminance blurred
-/// over about 64 pixels without crossing edges of more than a few stops (a bilateral grid of
-/// log luminance). Bases away from the histogram's mean are pulled toward it by `strength`
-/// stops per stop; detail around the base is kept. An image whose base is uniform is
-/// unchanged.
+/// Local exposure: each pixel's exposure moves with its base, the view's luminance blurred over
+/// about 64 pixels without crossing edges of more than a few stops (a bilateral grid of log
+/// luminance). Bases away from the histogram's mean are pulled toward it by
+/// [`strength`](Self::strength) stops per stop; detail around the base is kept. An image whose base
+/// is uniform is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocalExposure {
     /// 0 is global exposure alone, 1 flattens the base.
@@ -237,6 +251,7 @@ pub struct LocalExposure {
 /// before GT7, so the meter never cancels them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grade {
+    /// Stops added to the exposure; positive brightens.
     pub exposure_ev: f32,
     /// Rows; `out = matrix * rgb`.
     pub matrix: [[f32; 3]; 3],
@@ -258,8 +273,12 @@ impl Default for Grade {
 pub struct ExposureTelemetry {
     /// The frame it belongs to.
     pub frame: u64,
+    /// The exposure the frame was shown at.
     pub adapted_ev100: f32,
+    /// The exposure the fast stage adapts toward.
     pub target_ev100: f32,
+    /// Under [`Physiological`], the slow stage's exposure, which bounds [`Self::target_ev100`];
+    /// without it, the target before the clamp to [`AutoExposure::clamp_ev100`].
     pub long_term_ev100: f32,
     /// The histogram's mean scene EV100; `None` when nothing was metered (manual exposure,
     /// or a black frame, which holds the exposure).
@@ -271,13 +290,16 @@ pub struct ExposureTelemetry {
     pub white_point_xy: [f32; 2],
     /// The white point auto white balance moves toward, held in range.
     pub white_target_xy: [f32; 2],
+    /// The sky statistics the meter read.
     pub sky: SkyTelemetry,
 }
 
 /// The scene's sky statistics as the meter read them that frame; zero without a scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SkyTelemetry {
+    /// The domes' mean luminance over the sphere, cd/m2.
     pub dome_luminance: f32,
+    /// The domes' mean chromaticity, CIE 1931 xy.
     pub dome_xy: [f32; 2],
     /// Linear Rec.2020, every directional light summed.
     pub directional_lux: [f32; 3],

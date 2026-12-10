@@ -50,6 +50,7 @@ pub struct Accumulated {
     pub frame: u64,
     /// Frames in the mean, the captured one included.
     pub frames: u32,
+    /// The view's width and height in pixels.
     pub size: [u32; 2],
     /// Per pixel, rows top first: the frames' mean radiance, linear Rec.2020 in cd/m2.
     pub mean: Vec<[f32; 3]>,

@@ -21,7 +21,8 @@ use orr::gpu::{
     StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc as ImageView,
 };
-use orr::output::{Display, DisplayRequest, DlssSdk, FrameGenerationMode};
+use orr::output::dlss::DlssSdk;
+use orr::output::{Display, DisplayRequest, FrameGenerationMode};
 use orr::scene::{
     ConsumerMarker, FrameTime, Lens, Projection, RendererDesc, SceneId, TextureFilter, ViewDesc,
     ViewHistoryId,
@@ -29,7 +30,7 @@ use orr::scene::{
 use orr::{FrameDesc, Renderer};
 use orr_egui::Painter;
 use orr_math::{DVec3, Quat, UVec2, Vec2};
-use orr_output::orr_dlss::Uuid;
+use orr_output::dlss::Uuid;
 use tests::gpu::window::Window;
 use tests::gpu::{check_latency_reports, watch_latency_markers};
 use tests::output::shaders::moving_bar;
@@ -408,7 +409,7 @@ mod lens_distortion {
         QueueKind, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
         TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
     };
-    use orr_output::orr_dlss::{DlssSdk, FgCamera, FgInputs, FrameGeneration};
+    use orr_output::dlss::{DlssSdk, FgCamera, FgInputs, FrameGeneration};
     use orr_output::{
         ComposePass, ComposeRoot, ComposeSource, DisplayRequest, DistortionField, Exposure,
         ExposurePass, OutputKernels, OutputView, ResolvedDisplay, TonemapPass, ViewOutput,

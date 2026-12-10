@@ -23,7 +23,8 @@ pub trait UpscaleBackend: Send {
     fn upscaler_at(&self, render: [u32; 2], output: [u32; 2]) -> Result<Box<dyn UpscaleFeature>>;
 
     /// [`upscaler`](Self::upscaler) at the output size: temporal antialiasing, from a backend
-    /// whose [`upscale_support`](Self::upscale_support) has `dlaa`.
+    /// whose [`upscale_support`](Self::upscale_support) has
+    /// [`dlaa`](crate::ReconstructionSupport::dlaa).
     fn antialiaser(&self, _output: [u32; 2]) -> Result<Box<dyn UpscaleFeature>> {
         Err(Error::DlaaUnavailable)
     }
@@ -39,6 +40,7 @@ pub trait UpscaleFeature: Send {
     /// Render resolution, fixed for the feature's lifetime.
     fn render_size(&self) -> [u32; 2];
 
+    /// Output resolution, fixed for the feature's lifetime.
     fn output_size(&self) -> [u32; 2];
 
     /// The jitter offset for `frame`, in render pixels, each axis in [-0.5, 0.5). The projection
@@ -58,7 +60,7 @@ pub trait UpscaleFeature: Send {
 /// texture is 2D with one mip and one layer, and has sampled or storage usage.
 #[derive(Clone, Copy)]
 pub struct UpscaleInputs<'a> {
-    /// HDR color, multiplied by `pre_exposure`.
+    /// HDR color, multiplied by [`Self::pre_exposure`].
     pub color: &'a Texture,
     /// Reverse-Z device depth.
     pub depth: &'a Texture,
@@ -68,8 +70,10 @@ pub struct UpscaleInputs<'a> {
     /// the tonemapper takes (mid gray near 0.18). `None` for color already exposed, such as
     /// display-linear color with 1.0 at paper white.
     pub exposure: Option<&'a Texture>,
-    /// The factor `color` was multiplied by, which the backend divides out; 1 when it was not.
+    /// The factor [`Self::color`] was multiplied by, which the backend divides out; 1 when it
+    /// was not.
     pub pre_exposure: f32,
+    /// The upscaled color, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
     pub reset: bool,

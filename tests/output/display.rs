@@ -12,9 +12,10 @@ mod windowed {
         ClearColor, ColorAttachment, ColorLoad, Format, QueueKind, Rendering, StoreOp, Texture,
         TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
     };
+    use orr_output::window::{DisplayFeed, DisplayInfo};
     use orr_output::{
-        ComposePass, ComposeRoot, ComposeSource, Display, DisplayFeed, DisplayInfo, DisplayRequest,
-        OutputKernels, ResolvedDisplay,
+        ComposePass, ComposeRoot, ComposeSource, Display, DisplayRequest, OutputKernels,
+        ResolvedDisplay,
     };
     use orr_scene::testing::{assert_clean, device, wait};
     use tests::gpu::window::Window;

@@ -14,11 +14,11 @@ use orr::gpu::{
     SamplerDesc,
 };
 use orr::lighting::EnvironmentMapGpu;
-#[cfg(dlss)]
-use orr::output::DlssSdk;
 use orr::output::Screenshot;
 #[cfg(dlss)]
-use orr::output::orr_dlss::Uuid;
+use orr::output::dlss::DlssSdk;
+#[cfg(dlss)]
+use orr::output::dlss::Uuid;
 use orr::pack::{Archive, AssetId};
 use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource};
 use orr::{FrameDesc, Renderer};

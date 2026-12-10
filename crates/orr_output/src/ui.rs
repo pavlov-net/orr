@@ -10,6 +10,7 @@ use crate::Result;
 /// What a UI hook draws with: the frame's command list and the UI layer, whose first render
 /// pass clears it to transparent black.
 pub struct UiPass<'a, 'q> {
+    /// The frame's command list, which the UI records into.
     pub cmd: &'a mut CommandList<'q>,
     /// RGBA8 UNORM at the display's extent. RGB uses Rec.709 primaries and the sRGB transfer
     /// function, with alpha multiplied into the encoded RGB.
@@ -60,6 +61,7 @@ impl UiLayer {
         self.index
     }
 
+    /// The layer's width and height in pixels.
     pub fn extent(&self) -> [u32; 2] {
         let [w, h, _] = self.texture.desc().extent;
         [w, h]

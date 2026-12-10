@@ -31,8 +31,8 @@ pub(crate) struct Watch {
 
 static MESSAGE_HOOK: OnceLock<fn(u32)> = OnceLock::new();
 
-/// Calls `hook` with every message of every watched window, once per watch of the window,
-/// before the window handles it, on that window's thread. The first hook set stays.
+/// Calls `hook` with the id of every message of every watched window, once per watch of the
+/// window, before the window handles it, on that window's thread. The first hook set stays.
 pub fn set_message_hook(hook: fn(u32)) {
     let _ = MESSAGE_HOOK.set(hook);
 }

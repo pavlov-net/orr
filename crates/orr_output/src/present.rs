@@ -17,12 +17,13 @@ use orr_gpu::{
 };
 use orr_math::DVec3;
 use orr_scene::ViewDesc as SceneView;
+use orr_window::{DisplayFeed, DisplayWatch};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use crate::frame_generation::{DynamicCount, min_interval_us};
 use crate::passes::ComposeKernel;
 use crate::{
-    ComposePass, ComposeRoot, ComposeSource, DisplayFeed, DisplayRequest, DistortionField, Error,
+    ComposePass, ComposeRoot, ComposeSource, DisplayRequest, DistortionField, Error,
     FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature, FrameGenerationInputs,
     FrameGenerationMode, InterpolationCheck, ResolvedDisplay, Result, UiLayer, UiPass,
 };
@@ -46,16 +47,16 @@ pub const UI_PASS: &str = "ui";
 /// frame generation on, the frame's generated images are presented before it, each with
 /// the UI composed over it, as one metered batch.
 ///
-/// The encoding and luminance are resolved at every `begin_frame` from the request, what the
-/// OS last reported for the window and the formats the surface offers; an encoding change takes
-/// effect on that frame.
+/// The encoding and luminance are resolved at every [`begin_frame`](Self::begin_frame) from the
+/// request, what the OS last reported for the window and the formats the surface offers; an
+/// encoding change takes effect on that frame.
 pub struct Display {
     window_extent: WindowExtent,
     request: DisplayRequest,
     feed: Option<DisplayFeed>,
     /// What the last `begin_frame` logged.
     logged: Option<(Option<bool>, ResolvedDisplay)>,
-    _watch: Option<crate::DisplayWatch>,
+    _watch: Option<DisplayWatch>,
     slots: Vec<Slot>,
     begun: Option<Begun>,
     latency: Option<LowLatency>,
@@ -368,15 +369,17 @@ pub struct Presented {
     pub present_id: Option<u64>,
     /// Generated images presented before it.
     pub generated: u32,
-    /// The swapchain image's encoding and extent.
+    /// The swapchain image's encoding.
     pub encoding: OutputFormat,
+    /// The swapchain image's extent.
     pub extent: [u32; 2],
 }
 
 impl Display {
     /// Creates the swapchain, starts the present thread and watches what the OS reports for the
-    /// window. `frames_in_flight` matches the renderer's. Fails if the device was created
-    /// without `QueueRequest::present` or the swapchain cannot present to the window.
+    /// window. `frames_in_flight` matches the renderer's. Fails if the device was created without
+    /// [`QueueRequest::present`](orr_gpu::QueueRequest::present) or the swapchain cannot present to
+    /// the window.
     ///
     /// Call it on the thread that owns the window and pumps its events (on macOS, the main
     /// thread, which the swapchain needs too); the display can then move to a render thread.
@@ -434,7 +437,7 @@ impl Display {
         };
         #[cfg(all(windows, feature = "pcl-stats"))]
         let pcl_stats = latency.as_ref().map(crate::pcl_stats::Session::start);
-        let (watch, feed) = match crate::DisplayWatch::new(window) {
+        let (watch, feed) = match DisplayWatch::new(window) {
             Ok((watch, feed)) => (Some(watch), Some(feed)),
             Err(e) => {
                 log::warn!("not watching the OS's display state, so presenting SDR: {e}");
@@ -477,20 +480,21 @@ impl Display {
         })
     }
 
+    /// What the consumer last asked of the display.
     pub fn request(&self) -> &DisplayRequest {
         &self.request
     }
 
     /// What the display resolves with: the OS's report for the window, unless
     /// [`Self::set_feed`] replaced it. When the OS could not be watched it holds HDR off and
-    /// never changes. `None` after `set_feed(None)`; a clone of a watching feed taken before then
-    /// keeps following the OS.
+    /// never changes. `None` after [`set_feed(None)`](Self::set_feed); a clone of a watching
+    /// feed taken before then keeps following the OS.
     pub fn feed(&self) -> Option<&DisplayFeed> {
         self.feed.as_ref()
     }
 
-    /// Replaces what the display resolves with from the next `begin_frame`. `None` ignores the
-    /// OS, so the surface's formats alone decide.
+    /// Replaces what the display resolves with from the next [`Self::begin_frame`]. `None` ignores
+    /// the OS, so the surface's formats alone decide.
     pub fn set_feed(&mut self, feed: Option<DisplayFeed>) {
         self.feed = feed;
     }
@@ -501,26 +505,27 @@ impl Display {
         self.shared.lock().supported.clone()
     }
 
-    /// Replaces the request; the next `begin_frame` resolves with it. Changing only `vsync`
-    /// keeps the swapchain.
+    /// Replaces the request; the next [`begin_frame`](Self::begin_frame) resolves with it.
+    /// Changing only [`vsync`](DisplayRequest::vsync) keeps the swapchain.
     pub fn set_request(&mut self, request: &DisplayRequest) {
         self.request = *request;
     }
 
     /// Turns Reflex low latency on or off (`vkSetLatencySleepModeNV`). Off until called;
     /// kept across swapchain recreation; held on while frame generation is on. Applied at
-    /// the next `begin_frame`. Does nothing without `Caps::low_latency`.
+    /// the next [`begin_frame`](Self::begin_frame). Does nothing without
+    /// [`Caps::low_latency`](orr_gpu::Caps::low_latency).
     pub fn set_low_latency(&mut self, on: bool, boost: bool) {
         self.low_latency = (on, boost);
     }
 
     /// Turns frame generation on, changes its mode or turns it off, from the next
-    /// `begin_frame`. On, it needs `backend` to offer frame generation on the display's device,
-    /// where [`FrameGenerationBackend::max_generated`] checks what it needs of the system; without
-    /// that this fails and leaves frame generation as it was. While it is on, scRGB requests
-    /// present as PQ and Reflex, where the display has it, stays on with the base rate capped to
-    /// the refresh rate over n + 1. Once on it keeps its backend until turned off, and checks
-    /// `mode` against that one instead of `backend`.
+    /// [`begin_frame`](Self::begin_frame). On, it needs `backend` to offer frame generation on the
+    /// display's device, where [`FrameGenerationBackend::max_generated`] checks what it needs of
+    /// the system; without that this fails and leaves frame generation as it was. While it is
+    /// on, scRGB requests present as PQ and Reflex, where the display has it, stays on with the
+    /// base rate capped to the refresh rate over n + 1. Once on it keeps its backend until
+    /// turned off, and checks `mode` against that one instead of `backend`.
     pub fn set_frame_generation(
         &mut self,
         backend: impl FrameGenerationBackend + 'static,
@@ -565,12 +570,13 @@ impl Display {
         Ok(())
     }
 
-    /// Draws the UI once per presented image, from the next `begin_frame`. With frame
-    /// generation adding n images, the UI hook runs n + 1 times per frame, each into its
+    /// Draws the UI once per presented image, from the next [`begin_frame`](Self::begin_frame).
+    /// With frame generation adding n images, the UI hook runs n + 1 times per frame, each into its
     /// own layer with the presented image's index and time offset, and compose-UI puts
     /// layer i over presented image i, so UI motion (a cursor) advances on every presented
     /// image instead of every rendered frame. Off by default: it costs n more UI paints per
-    /// frame, which `Dynamic` counts, and n more UI layers per frame in flight.
+    /// frame, which [`FrameGenerationMode::Dynamic`] counts, and n more UI layers per frame in
+    /// flight.
     pub fn set_ui_per_present(&mut self, on: bool) {
         self.ui_per_present = on;
     }
@@ -583,7 +589,7 @@ impl Display {
     }
 
     /// The swapchain's low-latency handle, for latency reports; `None` without
-    /// `Caps::low_latency`.
+    /// [`Caps::low_latency`](orr_gpu::Caps::low_latency).
     pub fn latency(&self) -> Option<&LowLatency> {
         self.latency.as_ref()
     }
@@ -592,7 +598,7 @@ impl Display {
     /// submitted the slot's previous frame, resolves the display, picks the frame's
     /// generated count and sizes the slot's images to the window. `None` while the window
     /// has no area, or on Metal is covered; the frame then draws nothing into the display and
-    /// `present` does nothing.
+    /// [`present`](Self::present) does nothing.
     pub fn begin_frame(&mut self, frame: u64) -> Result<Option<DisplayFrame<'_>>> {
         let _zone = orr_gpu::zone!("display begin_frame");
         self.begun = None;
@@ -769,7 +775,8 @@ impl Display {
         }
     }
 
-    /// The frame the last `begin_frame` opened, until `present` hands it over.
+    /// The frame the last [`begin_frame`](Self::begin_frame) opened, until
+    /// [`present`](Self::present) hands it over.
     pub fn frame(&mut self) -> Option<DisplayFrame<'_>> {
         let b = self.begun.as_ref()?;
         Some(DisplayFrame {
@@ -899,11 +906,11 @@ impl Display {
         Ok(())
     }
 
-    /// Hands the frame opened by the last `begin_frame` to the present thread, whose submits
-    /// wait the frame's `submits` (in order, the last completing after the others), and
-    /// returns without waiting. Reports an error the present thread hit since the last call.
-    /// `exact`: the frame's passes were timed exactly, so they didn't overlap, and its GPU
-    /// time is not the cost dynamic frame generation weighs.
+    /// Hands the frame opened by the last [`begin_frame`](Self::begin_frame) to the present thread,
+    /// whose submits wait the frame's `submits` (in order, the last completing after the others),
+    /// and returns without waiting. Reports an error the present thread hit since the last call.
+    /// `exact`: the frame's passes were timed exactly, so they didn't overlap, and its GPU time is
+    /// not the cost dynamic frame generation weighs.
     pub fn present(&mut self, submits: &[TimelinePoint], exact: bool) -> Result<()> {
         let _zone = orr_gpu::zone!("hand to present thread");
         let after = *submits.last().expect("a frame submits");

@@ -7,10 +7,10 @@ use orr_gpu::{
     Format, Hazards, MemoryKind, OutputFormat, QueueKind, Stages, TextureDesc, TextureMemory,
     TextureRegion, TextureUsage, ViewDesc,
 };
+use orr_output::window::{DisplayHeadroom, DisplayInfo};
 use orr_output::{
-    ComposePass, ComposeRoot, ComposeSource, DisplayHeadroom, DisplayInfo, DisplayRequest,
-    Gt7Curve, Gt7Params, OutputKernels, OutputRoots, ResolvedDisplay, TonemapPass, ViewOutput,
-    exposure_from_ev100,
+    ComposePass, ComposeRoot, ComposeSource, DisplayRequest, Gt7Curve, Gt7Params, OutputKernels,
+    OutputRoots, ResolvedDisplay, TonemapPass, ViewOutput, exposure_from_ev100,
 };
 use orr_scene::testing::{assert_clean, device, read_texture, wait};
 use orr_scene::{ExposureState, ViewConstants};

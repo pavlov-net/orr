@@ -16,7 +16,7 @@ use crate::{Error, Input, Keep, ScaleRange, check_usage, encode_after_list, held
 /// orr's conventions; [`TemporalScaler::record`] converts them to MetalFX's.
 #[derive(Clone, Copy)]
 pub struct TemporalInputs<'a> {
-    /// HDR color, multiplied by `pre_exposure`.
+    /// HDR color, multiplied by [`Self::pre_exposure`].
     pub color: &'a Texture,
     /// Reverse-Z device depth.
     pub depth: &'a Texture,
@@ -25,7 +25,10 @@ pub struct TemporalInputs<'a> {
     /// 1x1: the exposure that brings `color / pre_exposure` to the tonemapper's range; `None`
     /// for color already exposed.
     pub exposure: Option<&'a Texture>,
+    /// The factor [`Self::color`] was multiplied by, which MetalFX divides out; 1 when it was
+    /// not.
     pub pre_exposure: f32,
+    /// The upscaled color, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
     pub reset: bool,
@@ -76,10 +79,12 @@ impl TemporalScaler {
         })
     }
 
+    /// Render resolution, fixed for the scaler's lifetime.
     pub fn render_size(&self) -> [u32; 2] {
         self.render
     }
 
+    /// Output resolution, fixed for the scaler's lifetime.
     pub fn output_size(&self) -> [u32; 2] {
         self.output
     }

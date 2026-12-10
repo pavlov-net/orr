@@ -10,18 +10,24 @@ use crate::{
 /// Output's settings for one view, passed with each render of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ViewOutput {
+    /// Whether and how the view goes through ray reconstruction.
     pub reconstruction: Reconstruction,
+    /// How the view is exposed.
     pub exposure: Exposure,
     /// Off by default.
     pub white_balance: Option<AutoWhiteBalance>,
     /// Off by default: GT7's global operator is the target look.
     pub local_exposure: Option<LocalExposure>,
+    /// The exposure bias and color matrix applied after metering.
     pub grade: Grade,
+    /// The tone mapper's parameters.
     pub gt7: Gt7Params,
+    /// Quality settings of the camera effects.
     pub post: PostQuality,
     /// A hook warps the image: the view's hooks get the display's distortion field, which
     /// frame generation reads. A lens with distortion turns the field on too.
     pub distortion_field: bool,
+    /// A debug view shown in place of the tonemapped image.
     pub debug: OutputDebug,
 }
 
@@ -40,12 +46,14 @@ pub struct PostQuality {
     pub motion_blur_samples: u32,
     /// Rings of the half-resolution depth-of-field gathers; ring k holds 8k samples.
     pub dof_rings: u32,
+    /// Where depth of field runs.
     pub dof_path: DofPath,
     /// Depth of field fills what out-of-focus foreground hides from lighting's background
     /// layer, traced past the foreground from the mask the view's last pass wrote
-    /// (`OutputView::dof_hole_mask`), instead of mirroring the background around it.
-    /// Off by default.
+    /// ([`OutputView::dof_hole_mask`](crate::OutputView::dof_hole_mask)), instead of mirroring
+    /// the background around it. Off by default.
     pub dof_ray_hole_fill: bool,
+    /// How glare convolves the radiance with the diaphragm's PSF.
     pub glare: GlareMethod,
     /// Halvings to the resolution glare runs at: 1 (half resolution) or 2. For the bands it
     /// is the pyramid's first level.
@@ -80,6 +88,7 @@ impl Default for PostQuality {
 /// Debug views in place of the tonemapped image.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum OutputDebug {
+    /// The tonemapped image.
     #[default]
     None,
     /// Exposed and graded radiance in the display's primaries, without GT7.

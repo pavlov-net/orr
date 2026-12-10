@@ -1,15 +1,27 @@
-//! MetalFX on orr's Metal 4 backend: which effects the device supports, and the parts of the
-//! MetalFX API that `objc2-metal-fx` does not bind, the `simd_float4x4` camera matrices and
-//! the frame interpolator's newer properties.
+//! MetalFX ray reconstruction, temporal upscaling and frame interpolation on orr's Metal 4
+//! backend.
 //!
-//! The effects run through their Metal 4 variants, built on orr's `MTL4Compiler` and encoded
-//! into orr's command buffers through [`orr_gpu::interop`].
+//! [`support`] says which effects a device runs. Each effect records into orr command lists and
+//! takes orr textures with orr's conventions for jitter and motion:
+//!
+//! - [`DenoisedScaler`] denoises and upscales path traced radiance, from [`DenoisedInputs`].
+//! - [`TemporalScaler`] upscales and anti-aliases color that is not path traced, from
+//!   [`TemporalInputs`].
+//! - [`FrameInterpolator`] generates an image between two rendered frames, from
+//!   [`InterpolatorInputs`].
+//!
+//! An effect is made at its first `record` call, from its inputs' formats. Effects run through
+//! their Metal 4 variants, built on a Metal 4 compiler of their own and encoded into orr's command
+//! buffers through [`orr_gpu::interop`]. The crate also binds what `objc2-metal-fx` lacks: the
+//! `simd_float4x4` camera matrices, as [`Float4x4`], and the frame interpolator's newer properties.
+//! It re-exports [`objc2_metal_fx`], whose types [`TemporalScaler::interpolatable`] and
+//! [`DenoisedScaler::interpolatable`] return.
 
 // Off Apple the crate is empty, but rustdoc still renders the links above.
 #![cfg_attr(not(target_vendor = "apple"), allow(rustdoc::broken_intra_doc_links))]
 #![cfg(target_vendor = "apple")]
 
-pub mod conventions;
+mod conventions;
 mod denoised;
 mod error;
 mod ext;
@@ -18,10 +30,7 @@ mod temporal;
 
 pub use denoised::{DenoisedInputs, DenoisedScaler};
 pub use error::Error;
-pub use ext::{
-    Float4x4, enable_interpolator_distortion, set_interpolator_distortion,
-    set_interpolator_matrices, set_scaler_matrices,
-};
+pub use ext::Float4x4;
 pub use interpolator::{FrameInterpolator, InterpolatorInputs};
 pub use objc2_metal_fx;
 pub use temporal::{TemporalInputs, TemporalScaler};
@@ -40,11 +49,14 @@ use orr_gpu::{CommandList, Device, Texture};
 /// The scales an upscaler accepts on a device: output size over input size, per axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScaleRange {
+    /// The smallest scale.
     pub min: f32,
+    /// The largest scale.
     pub max: f32,
 }
 
 impl ScaleRange {
+    /// Whether `scale` is in the range, ends included.
     pub fn contains(self, scale: f32) -> bool {
         (self.min..=self.max).contains(&scale)
     }

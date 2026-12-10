@@ -125,6 +125,7 @@ struct LocalSlice {
 }
 
 impl OutputRoots {
+    /// Allocates the roots, histogram, telemetry readback and white balance state on `gpu`.
     pub fn new(gpu: &Device) -> Result<Self> {
         let mut upload = gpu.gpu_malloc::<u8>(MemoryKind::Upload, UPLOAD_BYTES, "output roots")?;
         upload.as_mut_slice().expect("upload memory").fill(0);
@@ -178,6 +179,8 @@ struct Capture {
 }
 
 impl OutputView {
+    /// A view's output state for a renderer with `frames_in_flight`; its effects' targets are
+    /// made when a pass first needs them.
     pub fn new(gpu: &Device, frames_in_flight: u32) -> Result<Self> {
         let frames = (0..frames_in_flight.max(1))
             .map(|_| OutputRoots::new(gpu))
@@ -283,8 +286,9 @@ impl OutputView {
 
     /// What lighting traces this frame's background layer from, for the view's next
     /// depth-of-field pass to fill holes with: once a pass with
-    /// `PostQuality::dof_ray_hole_fill` wrote the mask at `render_extent`, while `lens` has
-    /// depth of field. The mask and focus are the last pass's, a frame behind.
+    /// [`PostQuality::dof_ray_hole_fill`](crate::PostQuality::dof_ray_hole_fill) wrote the mask
+    /// at `render_extent`, while `lens` has depth of field. The mask and focus are the last
+    /// pass's, a frame behind.
     pub fn dof_hole_mask(
         &self,
         lens: &Lens,
@@ -388,6 +392,7 @@ impl OutputView {
 pub struct ExposurePass<'a> {
     /// The view's pre-exposed radiance, linear Rec.2020.
     pub source: TextureIndex,
+    /// The extent of [`Self::source`].
     pub extent: [u32; 2],
     /// The render's view constants: the exposure slots and `delta_time`. A view whose
     /// exposure state is unset, as a new one's and a camera cut's is, takes its targets for
@@ -401,6 +406,7 @@ pub struct ExposurePass<'a> {
     /// A frame whose work has completed on the GPU, the newest known: the pass reads the
     /// view's telemetry up to it.
     pub completed: u64,
+    /// The view's output settings.
     pub output: &'a ViewOutput,
 }
 
@@ -411,6 +417,7 @@ pub struct HookInputsPass {
     pub rr_depth: TextureIndex,
     /// Lighting's `rr_motion`: RG16F previous minus current UV at render resolution.
     pub rr_motion: TextureIndex,
+    /// The view's output chain, whose [`ChainImages::rr_output`] holds RR's output.
     pub chain: ChainImages,
     /// The output extent.
     pub extent: [u32; 2],
@@ -420,6 +427,7 @@ pub struct HookInputsPass {
     pub jitter: [f32; 2],
     /// orr's frame id.
     pub frame: u64,
+    /// The hooks the view sets this frame; with none, the pass records nothing.
     pub hooks: Hooks,
     /// The primaries of the view's display-linear image ([`ResolvedDisplay::primaries`]).
     pub display_primaries: Primaries,
@@ -432,20 +440,24 @@ pub struct HookInputsPass {
 pub struct TonemapPass<'a> {
     /// Radiance, read at each output texel.
     pub source: TextureIndex,
-    /// An RGBA16F (or wider) texture of `extent`.
+    /// An RGBA16F (or wider) texture of [`Self::extent`].
     pub target: StorageImageIndex,
+    /// The output extent.
     pub extent: [u32; 2],
+    /// The render's view constants: the exposure slots.
     pub view: GpuPtr<ViewConstants>,
+    /// The display, whose peak, paper white and primaries the tone curve maps to.
     pub display: &'a ResolvedDisplay,
+    /// The view's output settings.
     pub output: &'a ViewOutput,
-    /// With a `display_linear` hook, the chain's other image ([`ChainImages::rr_output_store`]),
-    /// which tonemap writes too as the hook's source.
+    /// With a [`Hooks::display_linear`] hook, the chain's other image
+    /// ([`ChainImages::rr_output_store`]), which tonemap writes too as the hook's source.
     pub hook_source: Option<StorageImageIndex>,
     /// The view's glare, composited into the exposed radiance before white balance and the
     /// grade.
     pub glare: Option<GlareComposite>,
     /// The lens's distortion and chromatic aberration, applied as the gather's sample
-    /// positions; with it, `source` is read at neighboring texels.
+    /// positions; with it, [`Self::source`] is read at neighboring texels.
     pub distortion: Option<LensDistortion>,
     /// orr's frame id, for the distortion field.
     pub frame: u64,
@@ -468,41 +480,51 @@ pub enum ComposeSource {
 /// Rec.709 relative to paper white: `ui + (1 - ui.a) * srgb_encode(linear)`. SDR is exactly
 /// egui's gamma blending; HDR keeps the UI's SDR look at paper white.
 ///
-/// Compose writes the UI-free backbuffer from tonemap's output (`ui: None`); compose-UI
-/// blends the frame's UI layer over each presented image (`Encoded`), or over black for a
-/// UI-only frame.
+/// Compose writes the UI-free backbuffer from tonemap's output ([`Self::ui`] `None`);
+/// compose-UI blends the frame's UI layer over each presented image
+/// ([`ComposeSource::Encoded`]), or over black for a UI-only frame.
 #[derive(Clone, Copy, Debug)]
 pub struct ComposePass<'a> {
+    /// The image to encode.
     pub source: ComposeSource,
     /// The UI layer ([`crate::UiLayer::index`]).
     pub ui: Option<TextureIndex>,
-    /// The output image, in the format of `display.encoding`.
+    /// The output image, in the format of the display's
+    /// [`encoding`](ResolvedDisplay::encoding).
     pub target: StorageImageIndex,
+    /// The output extent.
     pub extent: [u32; 2],
+    /// The display, whose encoding, paper white and primaries compose writes for.
     pub display: &'a ResolvedDisplay,
 }
 
-/// A display capture (`ScreenshotRequest::Display`): compose's result as display-linear
-/// floats in [`ResolvedDisplay::primaries`], 1.0 = paper white, holding what the display shows
-/// (each encoding's clamp, no quantization).
+/// A display capture ([`ScreenshotRequest::Display`](crate::ScreenshotRequest::Display)):
+/// compose's result as display-linear floats in [`ResolvedDisplay::primaries`], 1.0 = paper
+/// white, holding what the display shows (each encoding's clamp, no quantization).
 #[derive(Clone, Copy, Debug)]
 pub struct CapturePass<'a> {
-    /// Tonemap's output, or the encoded backbuffer; `Black` for a UI-only frame.
+    /// Tonemap's output, or the encoded backbuffer; [`ComposeSource::Black`] for a UI-only
+    /// frame.
     pub source: ComposeSource,
     /// The frame's UI layer, to include the UI.
     pub ui: Option<TextureIndex>,
+    /// The output extent.
     pub extent: [u32; 2],
+    /// The display the frame presents to.
     pub display: &'a ResolvedDisplay,
     /// orr's frame id, which the screenshot carries.
     pub frame: u64,
 }
 
-/// A scene-referred capture (`ScreenshotRequest::SceneReferred`): the view's pre-exposed
-/// radiance after `hooks.scene_referred` divided by the current pre-exposure, in cd/m2.
+/// A scene-referred capture
+/// ([`ScreenshotRequest::SceneReferred`](crate::ScreenshotRequest::SceneReferred)): the view's
+/// pre-exposed radiance after the [`Hooks::scene_referred`] hook divided by the current
+/// pre-exposure, in cd/m2.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneCapturePass<'a> {
     /// Pre-exposed linear Rec.2020 radiance.
     pub source: TextureIndex,
+    /// The extent of [`Self::source`].
     pub extent: [u32; 2],
     /// The render's view constants: the current exposure slot.
     pub view: GpuPtr<ViewConstants>,
@@ -510,6 +532,7 @@ pub struct SceneCapturePass<'a> {
     pub rec709: bool,
     /// The display, whose paper white the screenshot records.
     pub display: &'a ResolvedDisplay,
+    /// orr's frame id, which the screenshot carries.
     pub frame: u64,
 }
 
@@ -521,6 +544,7 @@ pub struct ComposeRoot {
 }
 
 impl ComposeRoot {
+    /// Allocates the root's upload memory on `gpu`.
     pub fn new(gpu: &Device) -> Result<Self, orr_gpu::Error> {
         Ok(Self {
             upload: gpu.gpu_malloc(MemoryKind::Upload, 1, "compose root")?,
@@ -558,6 +582,7 @@ impl ComposeKernel {
 }
 
 impl OutputKernels {
+    /// Compiles output's pipelines on `gpu`.
     pub fn new(gpu: &Device) -> Result<Self> {
         let pipeline = |module, name| -> Result<ComputePipeline> {
             let stage = ShaderStage::new(gpu, module, "main", SpecData::default())?;
@@ -616,8 +641,9 @@ impl OutputKernels {
 
     /// Records the `hook_inputs` pass when the view sets a hook: depth and motion at output
     /// resolution into the targets of [`crate::hook_requests`] in `arena`, with a
-    /// `scene_referred` hook the copy of RR's output it reads as its source, and with
-    /// `field` the field cleared to identity. Records nothing when the view sets no hook.
+    /// [`scene_referred`](Hooks::scene_referred) hook the copy of RR's output it reads as its
+    /// source, and with `field` the field cleared to identity. Records nothing when the view
+    /// sets no hook.
     /// Order the writes of lighting's targets and RR before it with a barrier;
     /// [`HookInputs::run`] orders its writes before the hooks.
     pub fn hook_inputs(
@@ -956,15 +982,14 @@ impl OutputKernels {
         Ok(Some(dof))
     }
 
-    /// Records the `glare` pass when the lens has glare: with `GlareMethod::Bands` the band
+    /// Records the `glare` pass when the lens has glare: with [`GlareMethod::Bands`] the band
     /// pyramid of the light in `pass.source` past glare's knee, at the adapted exposure and this
-    /// frame's band weights, with `Fft` its FFT convolution with the PSF; the tonemap composites either from the
-    /// returned [`GlareComposite`]. Allocates the view's buffers on the first frame with
-    /// glare by a method and frees them on the first without, which records nothing; an
-    /// extent too small for two pyramid levels, or for the FFT's smallest kernel or too large
-    /// for its transforms, records nothing either. Order the source's and the adapt pass's
-    /// writes before it with a barrier; it ends with a barrier, so tonemap may follow
-    /// directly.
+    /// frame's band weights, with [`GlareMethod::Fft`] its FFT convolution with the PSF; the
+    /// tonemap composites either from the returned [`GlareComposite`]. Allocates the view's buffers
+    /// on the first frame with glare by a method and frees them on the first without, which records
+    /// nothing; an extent too small for two pyramid levels, or for the FFT's smallest kernel or too
+    /// large for its transforms, records nothing either. Order the source's and the adapt pass's
+    /// writes before it with a barrier; it ends with a barrier, so tonemap may follow directly.
     pub fn glare(
         &self,
         list: &mut CommandList<'_>,
@@ -1033,8 +1058,9 @@ impl OutputKernels {
 
     /// Records the tonemap pass, with the local exposure the exposure pass recorded with the
     /// same `roots`. With lens distortion and `field`, it composes the lens's map
-    /// into the field after any stage that wrote it this frame (`hook_inputs`, a
-    /// `scene_referred` hook); frame generation reads the result. Order its source's, the
+    /// into the field after any stage that wrote it this frame
+    /// ([`hook_inputs`](Self::hook_inputs), a [`scene_referred`](Hooks::scene_referred) hook);
+    /// frame generation reads the result. Order its source's, the
     /// field's and the adapt pass's writes before it with a barrier.
     pub fn tonemap(
         &self,

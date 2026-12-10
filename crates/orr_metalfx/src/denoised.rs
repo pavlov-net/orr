@@ -25,7 +25,9 @@ pub struct DenoisedInputs<'a> {
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Texture,
+    /// Diffuse albedo of the surface each pixel shows.
     pub diffuse_albedo: &'a Texture,
+    /// Specular albedo of the surface each pixel shows.
     pub specular_albedo: &'a Texture,
     /// World-space normal in RGB.
     pub normal: &'a Texture,
@@ -35,13 +37,16 @@ pub struct DenoisedInputs<'a> {
     pub specular_hit_distance: Option<&'a Texture>,
     /// Premultiplied linear color with coverage in alpha, composited after denoising.
     pub transparency: Option<&'a Texture>,
+    /// The denoised radiance, at output resolution.
     pub output: &'a Texture,
+    /// Drops the history.
     pub reset: bool,
     /// orr's jitter: each sample sits at its pixel center minus this, render pixels, y down.
     pub jitter: [f32; 2],
-    /// World from view and clip from view, unjittered, with world relative to a point that
-    /// stays put while the history lasts.
+    /// The world-to-view matrix, with world relative to a point that stays put while the
+    /// history lasts.
     pub world_to_view: Float4x4,
+    /// The unjittered projection.
     pub view_to_clip: Float4x4,
 }
 
@@ -93,10 +98,12 @@ impl DenoisedScaler {
         })
     }
 
+    /// Render resolution, fixed for the scaler's lifetime.
     pub fn render_size(&self) -> [u32; 2] {
         self.render
     }
 
+    /// Output resolution, fixed for the scaler's lifetime.
     pub fn output_size(&self) -> [u32; 2] {
         self.output
     }
@@ -192,7 +199,11 @@ impl DenoisedScaler {
                 s.setDepthReversed(true);
                 s.setShouldResetHistory(reset);
             }
-            crate::set_scaler_matrices(ProtocolObject::from_ref(s), world_to_view, view_to_clip);
+            crate::ext::set_scaler_matrices(
+                ProtocolObject::from_ref(s),
+                world_to_view,
+                view_to_clip,
+            );
             // SAFETY: a Metal 4 effect encoding into a Metal 4 command buffer of its device.
             unsafe { s.encodeToCommandBuffer(buffer) }
         });
