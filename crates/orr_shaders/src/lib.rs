@@ -17,10 +17,10 @@
 //! }
 //! ```
 //!
-//! `build::Build` invokes the pinned Slang release in process (found in `.tools/` or via
-//! `ORR_SLANGC`), validates struct layout and ABI rules, and generates Rust bindings for every
-//! kernel's root struct, records and [`ShaderModule`] into `$OUT_DIR/orr_shaders.rs`. Pull them
-//! into your crate with:
+//! `build::Build` invokes the pinned Slang release in process (found in `ORR_SLANGC`, else under
+//! `ORR_TOOLS` or the nearest `.tools/`), validates struct layout and ABI rules, and generates
+//! Rust bindings for every kernel's root struct, records and [`ShaderModule`] into
+//! `$OUT_DIR/orr_shaders.rs`. Pull them into your crate with:
 //!
 //! ```rust,ignore
 //! mod shaders {

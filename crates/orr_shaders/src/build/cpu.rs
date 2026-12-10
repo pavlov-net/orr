@@ -195,11 +195,8 @@ impl CpuLibrary {
         inputs.sort();
         inputs.dedup();
         #[allow(clippy::print_stdout)]
-        {
-            for input in inputs {
-                println!("cargo::rerun-if-changed={}", input.display());
-            }
-            println!("cargo::rerun-if-env-changed=ORR_SLANGC");
+        for input in inputs {
+            println!("cargo::rerun-if-changed={}", input.display());
         }
         Ok(())
     }
