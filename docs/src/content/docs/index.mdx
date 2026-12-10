@@ -1,48 +1,69 @@
 ---
 title: orr
-description: An experimental path tracing renderer for Rust, built around OpenPBR materials and modern GPUs.
+description: A high-end Vulkan and Metal 4 path-tracing renderer in Rust, built for today's top-end GPUs and tomorrow's hardware.
 template: splash
 hero:
-  tagline: An experimental path tracing renderer for Rust, built around OpenPBR materials and aimed at today's top-end GPUs.
+  tagline: A high-end Vulkan and Metal 4 path-tracing renderer in Rust — built for today's top-end GPUs and tomorrow's hardware, without yesterday's baggage.
   actions:
     - text: Get started
       link: /start/introduction/
       icon: right-arrow
-    - text: Try the examples
-      link: /start/examples/
+    - text: Explore features
+      link: /start/features/
       variant: secondary
-    - text: Rust API
-      link: /rust/
-      variant: minimal
 ---
 
-import { Card, CardGrid } from "@astrojs/starlight/components";
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+**orr** (OpenPBR Raytracing Renderer) starts from one question: *what would you build if you were
+starting today and designing for the GPUs coming next?* All lighting is path traced, geometry is
+meshlets from the start, the GPU drives LOD, culling, and streaming, and there is no shadow-map
+fallback or legacy raster path kept alongside.
 
 <CardGrid>
-  <Card title="Ray-tracing-first & OpenPBR" icon="sun">
-    All lighting is path traced, geometry is meshlets from the start, and surfaces use a verified
-    real-time OpenPBR BSDF. No shadow-map fallback or legacy raster path.
+  <Card title="Built for next-gen GPUs, zero baggage" icon="rocket">
+    Designed natively for modern Vulkan and Metal 4 hardware — cluster ray tracing, opacity
+    micromaps, cooperative-vector neural textures, shader execution reordering, and GPU-driven
+    visibility buffers from day one.
   </Card>
-  <Card title="You own the application" icon="laptop">
-    orr stays low level: your program owns the window, event loop, simulation, and world. orr takes
-    raw window handles and fits into your threads and frame loop.
+  <Card title="Real-time path tracing & OpenPBR" icon="sun">
+    Verified real-time OpenPBR materials, dispersive glass with manifold next-event estimation,
+    real-time caustics, random-walk subsurface scattering, volumetric media, and a spectral
+    planetary sky.
   </Card>
-  <Card title="Data, not objects" icon="rocket">
-    Write plain structs into mapped GPU memory in a fixed frame order. The GPU handles LOD
-    selection, culling, draw generation, and mesh/texture streaming.
+  <Card title="GPU-driven geometry & streaming" icon="database">
+    Cluster LOD DAGs, hybrid mesh-shader and compute rasterization, sparse texture and meshlet
+    streaming driven by shader feedback, Catmull-Clark subdivision, and automatic large-world
+    precision.
   </Card>
-  <Card title="Linked Slang shaders" icon="puzzle">
-    Customize skies, media, surfaces, and displacement by linking Slang modules directly into
-    orr's kernels when your crate builds.
+  <Card title="HDR output, reconstruction & Slang" icon="puzzle">
+    Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, native DLSS and MetalFX ray
+    reconstruction and frame generation, and Slang shaders linked directly into orr's kernels at
+    compile time.
   </Card>
 </CardGrid>
 
-## Where to begin
+## Jump in
 
-- **Building your own app?** Start with the [Introduction](/start/introduction/), follow
-  [Setup](/start/setup/) for your OS (including DLSS on Windows or MetalFX on macOS), and then
-  [Create your app](/start/your-app/).
-- **Want to see it running first?** Head to [Try the examples](/start/examples/) to run the
-  built-in demos or open your own glTF and USD files with `scene-viewer`.
-- **Looking for a type or method?** The [Rust API reference](/rust/) covers each crate orr
-  publishes, built from the same commit as this site.
+<CardGrid>
+  <LinkCard
+    title="Get started"
+    description="Hardware requirements, setup (including DLSS on Windows and MetalFX on macOS), and creating your first app."
+    href="/start/introduction/"
+  />
+  <LinkCard
+    title="Features"
+    description="Full breakdown of geometry, streaming, lighting, output, asset cooking, and the No Graphics API architecture."
+    href="/start/features/"
+  />
+  <LinkCard
+    title="Try the examples"
+    description="Run the built-in demos or open your own glTF and USD scenes with scene-viewer."
+    href="/start/examples/"
+  />
+  <LinkCard
+    title="How orr works"
+    description="Core types, physical units, linear Rec.2020 color, and the fixed frame loop."
+    href="/guides/overview/"
+  />
+</CardGrid>

@@ -1,0 +1,95 @@
+---
+title: Contributing
+description: Norms, expectations, development setup, testing, and docs workflow for contributing to orr.
+sidebar:
+  label: Guide
+  order: 1
+---
+
+Thanks for your interest in working on **orr**. This page covers the project's norms and
+expectations alongside the day-to-day developer workflow.
+
+## Norms and expectations
+
+- **Keep orr generic and low level.** orr is a renderer — don't introduce game mechanics or
+  consumer-specific assumptions into crates, APIs, or docs.
+- **Fix the root cause, not the symptom.** orr has no external compatibility guarantees yet, so
+  breaking API or archive format changes are welcome when they lead to a cleaner design. Avoid
+  defensive clamps, silent fallbacks, or workarounds that mask upstream bugs.
+- **Keep third-party code out of the repo.** Prefer Cargo dependencies, bindgen against an SDK, or
+  pinned fetches managed by `tools/setup` rather than vendoring sources or submodules.
+- **Keep history linear and commits concise.** Rebase onto `main` rather than merging. Commit
+  messages are a single-line title stating what the change does to the code (no body or attribution
+  lines).
+- **Use the pull request template.** State the problem from the user's or developer's perspective
+  without describing the fix, explain the solution and any trade-offs, list what you tested, and
+  update docs in the same PR when behavior or usage changes.
+- **Keep tests sharp.** Add tests that can catch real bugs — numerical accuracy, encodings and
+  layouts, cross-module invariants, GPU output against a CPU reference, or regressions — rather
+  than trivial getter or construction checks.
+
+## Developer setup
+
+Complete [Setup](/start/setup/) first, then install the contributor tools (`prek` for pre-commit
+hooks, `typos-cli` for spellchecking, and `cargo-nextest` for CPU tests):
+
+```sh
+cargo install --locked prek typos-cli cargo-nextest
+prek install
+```
+
+Run `cargo run -p setup` (without `--no-tools`) to check for any tool that is missing or older
+than the version pinned in `Cargo.toml`.
+
+The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, and (when files under `docs/` change)
+the docs check. Fix any failure rather than skipping the hook.
+
+## Running tests
+
+Run tests through `xtask` — use a narrow filter while iterating, and run the full suite before
+merging:
+
+```sh
+cargo run -p xtask -- test [FILTER]
+```
+
+### Vulkan validation
+
+Turn on the Khronos validation layer for correctness runs (never for timings):
+
+```sh
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation cargo run -p xtask -- test [FILTER]
+```
+
+Synchronization validation is significantly slower and stays off unless explicitly enabled:
+
+```sh
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+VK_KHRONOS_VALIDATION_VALIDATE_SYNC=true \
+cargo run -p xtask -- test [FILTER]
+```
+
+### Regenerating lookup tables
+
+The glare and subsurface lookup tables are generated and committed to the repository. After
+changing the glare fit, the subsurface simulation, or code that reads either table, regenerate them:
+
+```sh
+cargo run -p xtask -- regen
+```
+
+## Working on the docs site
+
+The site at [orr.graphics](https://orr.graphics/) lives in `docs/` (Astro Starlight +
+[Bun](https://bun.sh/)), so documentation updates ship in the same PR as the code they describe:
+
+```sh
+cd docs
+bun install
+bun run dev      # local preview at http://localhost:4321/ (generates Rust API pages first)
+bun run check    # Biome lint/format + astro check
+bun run build    # full production build + link validation
+```
+
+See `docs/README.md` in the repository for details on adding pages and how `rust-api.ts` generates
+the Rust API reference.
