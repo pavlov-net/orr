@@ -3,8 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
+    "api": "bun src/rust-api.ts",
+    "dev": "bun run api && astro dev",
+    "build": "bun run api && astro build",
     "check": "bun install --frozen-lockfile && biome check && astro check"
   },
   "dependencies": {
