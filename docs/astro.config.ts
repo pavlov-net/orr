@@ -13,6 +13,11 @@ export default defineConfig({
     starlight({
       plugins: [starlightLinksValidator()],
       title: "orr",
+      logo: {
+        light: "./src/assets/logo-light.svg",
+        dark: "./src/assets/logo-dark.svg",
+        replacesTitle: true,
+      },
       customCss: ["./src/styles/api.css"],
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
       // Each group lists a folder of src/content/docs, so a new page needs no entry here.
