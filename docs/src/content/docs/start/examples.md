@@ -2,7 +2,7 @@
 title: Try the examples
 description: Run orr's built-in example programs and preview your own glTF or USD scenes.
 sidebar:
-  order: 4
+  order: 5
 ---
 
 If you want to see orr running right away — or check a working reference for a specific feature —

@@ -19,6 +19,11 @@ export default defineConfig({
       sidebar: [
         { label: "Getting started", items: [{ autogenerate: { directory: "start" } }] },
         { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
+        {
+          label: "Contributing",
+          collapsed: true,
+          items: [{ autogenerate: { directory: "contributing" } }],
+        },
         // src/rust-api.ts writes a page per crate, module and type under rust/.
         {
           label: "Rust API",

@@ -2,7 +2,7 @@
 title: Create your app
 description: Set up a new Rust project that depends on orr, configure Cargo, and get fast dev builds.
 sidebar:
-  order: 3
+  order: 4
 ---
 
 Most people use orr as a library inside their own application. This page walks through creating a
