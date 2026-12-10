@@ -36,6 +36,19 @@ runs:
           echo "fetched=$(jq -cSj 'del(.tools)' <<<"$setup" | sha256sum | cut -c1-16)"
           echo "build=$(jq -cSj 'del(.tools, .playlists)' <<<"$setup" | sha256sum | cut -c1-16)"
         } >> "$GITHUB_OUTPUT"
+    # Git for Windows on the runner image no longer ships unzip, which install-action needs for
+    # tools released as zip files. Windows' own tar reads zip.
+    - name: Give Git Bash an unzip
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        if ! type -P unzip >/dev/null; then
+          bin="$RUNNER_TEMP/unzip"
+          mkdir -p "$bin"
+          printf '#!/bin/bash\nexec /c/Windows/System32/tar.exe -xf "${@: -1}"\n' > "$bin/unzip"
+          chmod +x "$bin/unzip"
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+        fi
     - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
       with:
         tool: ${{ steps.pins.outputs.tools }}
