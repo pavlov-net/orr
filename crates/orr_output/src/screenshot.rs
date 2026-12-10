@@ -12,10 +12,17 @@ use orr_math::DVec3;
 pub enum ScreenshotRequest {
     /// What the display shows: display-linear color in the display's primaries
     /// ([`crate::ResolvedDisplay::primaries`]), 1.0 = paper white.
-    Display { include_ui: bool },
-    /// After `hooks.scene_referred`, before camera effects: absolute luminance in cd/m2,
-    /// linear Rec.2020, or Rec.709 with `rec709`. EXR only.
-    SceneReferred { rec709: bool },
+    Display {
+        /// Includes the frame's UI.
+        include_ui: bool,
+    },
+    /// After the [`Hooks::scene_referred`](crate::Hooks::scene_referred) hook, before camera
+    /// effects: absolute luminance in cd/m2, linear Rec.2020, or Rec.709 with `rec709`. EXR
+    /// only.
+    SceneReferred {
+        /// Converts to Rec.709 primaries.
+        rec709: bool,
+    },
 }
 
 /// A captured image, read back one to three frames after the frame it holds.
@@ -23,11 +30,14 @@ pub enum ScreenshotRequest {
 pub struct Screenshot {
     /// orr's frame id of the captured frame.
     pub frame: u64,
+    /// The image's width and height in pixels.
     pub size: [u32; 2],
     /// Row-major linear RGBA, top row first; alpha is 1. Display captures are relative to
     /// paper white, scene-referred ones in cd/m2.
     pub rgba: Vec<f32>,
+    /// From [`ScreenshotRequest::SceneReferred`]; a display capture otherwise.
     pub scene_referred: bool,
+    /// The primaries of [`Self::rgba`].
     pub primaries: Primaries,
     /// Paper white's level in the signal when captured, in nits.
     pub paper_white_nits: f32,

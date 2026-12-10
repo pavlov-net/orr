@@ -41,20 +41,34 @@ impl Default for Gt7Params {
 }
 
 /// [`Gt7Params`] resolved for one display, laid out like `Gt7Curve` in `gt7.slang`.
+/// Luminances are in frame-buffer units, 1.0 = [`GT7_REFERENCE_NITS`], unless a field says
+/// otherwise.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Gt7Curve {
+    /// The display's peak.
     pub peak: f32,
+    /// [`Gt7Params::mid_point`].
     pub mid_point: f32,
+    /// [`Gt7Params::linear_section`].
     pub linear_section: f32,
+    /// [`Gt7Params::toe_strength`].
     pub toe_strength: f32,
+    /// The shoulder's constant term: the shoulder is `k_a + k_b * exp(x * k_c)`.
     pub k_a: f32,
+    /// The shoulder's scale, as in [`Self::k_a`].
     pub k_b: f32,
+    /// The shoulder's rate, as in [`Self::k_a`].
     pub k_c: f32,
+    /// [`Gt7Params::blend_ratio`].
     pub blend_ratio: f32,
+    /// [`Gt7Params::fade_start`].
     pub fade_start: f32,
+    /// [`Gt7Params::fade_end`].
     pub fade_end: f32,
+    /// The ICtCp intensity of a gray at the peak.
     pub peak_intensity: f32,
+    /// Scales the result to display-linear: [`GT7_REFERENCE_NITS`] over paper white nits.
     pub output_scale: f32,
 }
 

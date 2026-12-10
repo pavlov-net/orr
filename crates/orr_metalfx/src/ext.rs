@@ -29,6 +29,7 @@ impl Float4x4 {
         Self { columns }
     }
 
+    /// The matrix's columns.
     pub fn to_cols_array_2d(self) -> [[f32; 4]; 4] {
         // SAFETY: as in `from_cols_array_2d`.
         unsafe { std::mem::transmute::<[float32x4_t; 4], [[f32; 4]; 4]>(self.columns) }
@@ -43,7 +44,7 @@ unsafe impl Encode for Float4x4 {
 
 /// Sets the world-to-view and view-to-clip matrices a denoised scaler reads its normals and
 /// depth through.
-pub fn set_scaler_matrices(
+pub(crate) fn set_scaler_matrices(
     scaler: &ProtocolObject<dyn MTLFXTemporalDenoisedScalerBase>,
     world_to_view: Float4x4,
     view_to_clip: Float4x4,
@@ -57,7 +58,7 @@ pub fn set_scaler_matrices(
 
 /// Sets the matrices an interpolator derives camera motion from. Panics on an OS before 27,
 /// whose interpolators take none.
-pub fn set_interpolator_matrices(
+pub(crate) fn set_interpolator_matrices(
     interpolator: &ProtocolObject<dyn MTLFXFrameInterpolatorBase>,
     world_to_view: Float4x4,
     view_to_clip: Float4x4,
@@ -76,7 +77,7 @@ pub fn set_interpolator_matrices(
 
 /// Makes interpolators from `desc` take a distortion field. Panics on an OS before 27, whose
 /// interpolators take none.
-pub fn enable_interpolator_distortion(desc: &MTLFXFrameInterpolatorDescriptor) {
+pub(crate) fn enable_interpolator_distortion(desc: &MTLFXFrameInterpolatorDescriptor) {
     assert!(
         desc.respondsToSelector(sel!(setDistortionTextureEnabled:)),
         "a frame interpolator's distortion field needs OS release 27"
@@ -88,7 +89,7 @@ pub fn enable_interpolator_distortion(desc: &MTLFXFrameInterpolatorDescriptor) {
 }
 
 /// Sets the distortion field of an interpolator made with distortion enabled.
-pub fn set_interpolator_distortion(
+pub(crate) fn set_interpolator_distortion(
     interpolator: &ProtocolObject<dyn MTLFXFrameInterpolatorBase>,
     field: Option<&ProtocolObject<dyn MTLTexture>>,
 ) {

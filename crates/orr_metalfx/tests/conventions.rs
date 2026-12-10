@@ -1,7 +1,7 @@
-//! The input conventions in `orr_metalfx::conventions`, measured: a pattern above the render
-//! resolution's Nyquist limit and below the output's, sampled the way orr's projection samples it,
-//! comes back from MetalFX far closer to the pattern with orr's jitter and motion mapped as the
-//! crate maps them than with either one flipped.
+//! The input conventions orr_metalfx maps orr's jitter and motion with, measured: a pattern above
+//! the render resolution's Nyquist limit and below the output's, sampled the way orr's projection
+//! samples it, comes back from MetalFX far closer to the pattern with orr's jitter and motion
+//! mapped as the crate maps them than with either one flipped.
 
 #![cfg(target_vendor = "apple")]
 

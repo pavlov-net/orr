@@ -29,7 +29,8 @@ pub struct MotionBlurPass<'a> {
     pub extent: [u32; 2],
     /// The render's view constants: the render extent and jitter.
     pub view: GpuPtr<ViewConstants>,
-    /// `Lens::shutter`: the fraction of the time between presented images the shutter is open.
+    /// [`Lens::shutter`](orr_scene::Lens::shutter): the fraction of the time between presented
+    /// images the shutter is open.
     pub shutter: f32,
     /// Frames generated after this one; 0 with frame generation off.
     pub generated: u32,
@@ -37,6 +38,7 @@ pub struct MotionBlurPass<'a> {
     pub camera_cut: bool,
     /// orr's frame id.
     pub frame: u64,
+    /// The view's output settings.
     pub output: &'a ViewOutput,
 }
 

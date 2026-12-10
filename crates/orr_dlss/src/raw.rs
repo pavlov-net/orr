@@ -1,5 +1,11 @@
-//! NGX on lye handles: device requirements, initialization, and ray reconstruction, super
-//! resolution and frame generation recorded into the caller's command buffers.
+//! NGX on lye handles: device requirements, initialization, and ray reconstruction recorded
+//! into the caller's command buffers.
+//!
+//! Before creating the instance and device, take [`instance_extensions`],
+//! [`device_extensions`] and [`enable_features`]. [`Ngx::new`] then initializes NGX on the
+//! device, and [`RayReconstruction`] records into raw command buffers, after a
+//! [`ClassicBind`] on queues that bind descriptor heaps. Nothing here locks: the caller keeps
+//! NGX calls on one thread at a time.
 //!
 //! Images passed to NGX stay in `GENERAL`; NGX needs no layout transitions around its calls.
 
@@ -15,9 +21,13 @@ use crate::ngx as imp;
 /// The Vulkan objects NGX runs on.
 #[derive(Clone, Copy)]
 pub struct Vulkan<'a> {
+    /// The loader the instance came from.
     pub entry: &'a lye::Entry,
+    /// The instance, created with [`instance_extensions`].
     pub instance: &'a lye::Instance,
+    /// The device's physical device, of [`Self::instance`].
     pub physical_device: vk::PhysicalDevice,
+    /// The device, created with [`device_extensions`] and [`enable_features`].
     pub device: &'a lye::Device,
 }
 
@@ -64,16 +74,17 @@ impl Ngx {
     /// # Safety
     ///
     /// The device was created with the extensions from [`instance_extensions`] and
-    /// [`device_extensions`], and outlives this value and every feature created from it. No
-    /// other `Ngx`, [`DlssSdk`](crate::DlssSdk) or feature made from a `DlssSdk` is alive on
-    /// the device now or while this value is, and a dropped feature lives until the device
-    /// collects it: NGX allows one initialization per device, and releasing either would shut
-    /// it down for both.
+    /// [`device_extensions`], and outlives this value and every feature created from it. No other
+    /// [`Ngx`], [`DlssSdk`](crate::DlssSdk) or feature made from a [`DlssSdk`](crate::DlssSdk) is
+    /// alive on the device now or while this value is, and a dropped feature lives until the device
+    /// collects it: NGX allows one initialization per device, and releasing either would shut it
+    /// down for both.
     pub unsafe fn new(vulkan: Vulkan<'_>, project_id: Uuid) -> Result<Self, DlssError> {
         // SAFETY: forwarded from the caller.
         unsafe { imp::Ngx::new(vulkan, project_id).map(Self) }
     }
 
+    /// The features NGX runs on the device.
     pub fn support(&self) -> Support {
         self.0.support()
     }
@@ -133,12 +144,16 @@ fn applied_preset(log: &[String], upscaler: Upscaler, mode: Mode) -> Option<char
     reported.or_else(named)
 }
 
-/// An image NGX reads or writes. `view` covers mip 0, layer 0 of `image`.
+/// An image NGX reads or writes. [`Self::view`] covers mip 0, layer 0 of [`Self::image`].
 #[derive(Clone, Copy, Debug)]
 pub struct Image {
+    /// The image, 2D, in `GENERAL` layout.
     pub image: vk::Image,
+    /// A 2D view of its first mip and layer.
     pub view: vk::ImageView,
+    /// The image's format.
     pub format: vk::Format,
+    /// Its width and height in pixels.
     pub extent: [u32; 2],
 }
 
@@ -153,15 +168,20 @@ pub struct RrInputs<'a> {
     pub depth: &'a Image,
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Image,
+    /// Diffuse albedo of the surface each pixel shows.
     pub diffuse_albedo: &'a Image,
+    /// Specular albedo of the surface each pixel shows.
     pub specular_albedo: &'a Image,
     /// World-space normal in RGB, linear roughness in A.
     pub normal_roughness: &'a Image,
-    /// Motion of reflected surfaces, in the same units as `motion`.
+    /// Motion of reflected surfaces, in the same units as [`Self::motion`].
     pub specular_motion: &'a Image,
     /// Premultiplied color with coverage in alpha, composited after denoising.
     pub transparency: Option<&'a Image>,
+    /// How much of each pixel's radiance changed in ways the other guides don't show, such
+    /// as depth of field.
     pub depth_of_field_guide: Option<&'a Image>,
+    /// The denoised radiance, at output resolution.
     pub output: &'a Image,
     /// Drops the history.
     pub reset: bool,
@@ -449,17 +469,25 @@ pub(crate) struct Buffer {
 /// View space looks down -z with y up; clip space is Vulkan's, y down, reverse Z.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FgCamera {
+    /// The projection.
     pub view_to_clip: [[f32; 4]; 4],
+    /// The inverse of [`Self::view_to_clip`].
     pub clip_to_view: [[f32; 4]; 4],
+    /// From this frame's clip space to the previous frame's.
     pub clip_to_prev_clip: [[f32; 4]; 4],
+    /// The inverse of [`Self::clip_to_prev_clip`].
     pub prev_clip_to_clip: [[f32; 4]; 4],
-    /// Relative to a point that stays fixed between resets.
+    /// The camera's world position, relative to a point that stays fixed between resets.
     pub position: [f32; 3],
+    /// The camera's world up axis, a unit vector.
     pub up: [f32; 3],
+    /// The camera's world right axis, a unit vector.
     pub right: [f32; 3],
+    /// The direction the camera looks in world space, a unit vector.
     pub forward: [f32; 3],
+    /// The near plane's distance in world units.
     pub near: f32,
-    /// Finite, though the projection has no far plane.
+    /// A far distance in world units. Finite, though the projection has no far plane.
     pub far: f32,
     /// Vertical field of view, radians.
     pub fov_y: f32,
@@ -562,6 +590,8 @@ impl FrameGeneration {
 /// Once any command buffer on a queue has bound a descriptor heap, NGX evaluations on that
 /// queue report success and write nothing, unless a classic descriptor-set bind precedes them
 /// in the same command buffer.
+///
+/// Free it with [`ClassicBind::destroy`]; dropping it leaks its objects.
 pub struct ClassicBind {
     sampler: vk::Sampler,
     set_layout: vk::DescriptorSetLayout,
@@ -571,6 +601,7 @@ pub struct ClassicBind {
 }
 
 impl ClassicBind {
+    /// Creates the set and its layout, sampler and pool on `device`.
     pub fn new(device: &lye::Device) -> Result<Self, DlssError> {
         let vk_err = |call| move |result| DlssError::Vulkan { call, result };
         // SAFETY: plain object creation on a live device; every object is destroyed in
@@ -657,6 +688,8 @@ impl ClassicBind {
         }
     }
 
+    /// Destroys the set and its objects.
+    ///
     /// # Safety
     ///
     /// `device` is the device this was created on, and no pending command buffer uses it.

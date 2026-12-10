@@ -34,20 +34,23 @@ const _: () = assert!(
 /// Glaring one view's radiance through its lens's diaphragm.
 #[derive(Clone, Copy, Debug)]
 pub struct GlarePass<'a> {
-    /// Pre-exposed radiance after the other camera effects (`ChainImages::rr_output`).
+    /// Pre-exposed radiance after the other camera effects
+    /// ([`ChainImages::rr_output`](crate::ChainImages::rr_output)).
     pub source: TextureIndex,
     /// The output extent.
     pub extent: [u32; 2],
     /// The render's view constants: the exposure slots.
     pub view: GpuPtr<ViewConstants>,
-    /// `Lens::sensor_height_mm`, which with the extent's height gives the pixel pitch.
+    /// [`Lens::sensor_height_mm`](orr_scene::Lens::sensor_height_mm), which with the extent's
+    /// height gives the pixel pitch.
     pub sensor_height_mm: f32,
-    /// `Lens::glare`; `None` records nothing and frees the view's chain.
+    /// [`Lens::glare`](orr_scene::Lens::glare); `None` records nothing and frees the view's chain.
     pub glare: Option<Glare>,
     /// The display, whose peak moves the HDR rendition's F-number.
     pub display: &'a ResolvedDisplay,
     /// orr's frame id.
     pub frame: u64,
+    /// The view's output settings.
     pub output: &'a ViewOutput,
 }
 

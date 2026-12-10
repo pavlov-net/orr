@@ -391,8 +391,8 @@ pub(crate) struct Rr {
 
 /// NGX's id of the render tests.
 #[cfg(dlss)]
-pub(crate) const PROJECT_ID: orr_output::orr_dlss::Uuid =
-    orr_output::orr_dlss::Uuid::from_u128(0xa7d5_5611_a5e0_435a_ad62_11f4_3976_3c56);
+pub(crate) const PROJECT_ID: orr_output::dlss::Uuid =
+    orr_output::dlss::Uuid::from_u128(0xa7d5_5611_a5e0_435a_ad62_11f4_3976_3c56);
 
 /// Gives `renderer` the platform's ray reconstruction, DLSS recording the preset of each feature
 /// it makes, or MetalFX on Apple; or says why it has none.
@@ -401,7 +401,7 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
     let none = || "this device runs no ray reconstruction".to_owned();
     cfg_select! {
         dlss => {{
-            let sdk = orr::output::DlssSdk::new(renderer.device(), PROJECT_ID)
+            let sdk = orr::output::dlss::DlssSdk::new(renderer.device(), PROJECT_ID)
                 .map_err(|e| format!("no DLSS: {e}"))?;
             let inner = dlss::Recording { sdk, rr: Arc::clone(&rr) };
             let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
@@ -522,10 +522,10 @@ mod controlled {
 mod dlss {
     use std::sync::Arc;
 
-    use orr::output::orr_dlss::raw::Ngx;
-    use orr::output::orr_dlss::{Mode, Quality, RayReconstruction};
+    use orr::output::dlss::raw::Ngx;
+    use orr::output::dlss::{DlssSdk, Mode, Quality, RayReconstruction};
     use orr::output::{
-        DlssSdk, Error as OutputError, GuideReads, ReconstructionBackend, ReconstructionFeature,
+        Error as OutputError, GuideReads, ReconstructionBackend, ReconstructionFeature,
         ReconstructionSupport, UpscaleMode, UpscaleQuality,
     };
 

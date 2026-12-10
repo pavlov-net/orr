@@ -13,6 +13,7 @@ pub(crate) const FAR_M: f32 = 100_000.0;
 /// How many images frame generation adds per rendered frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FrameGenerationMode {
+    /// No generated images.
     Off,
     /// `n` generated images per rendered frame, 1 to
     /// [`FrameGenerationBackend::max_generated`].
@@ -20,14 +21,16 @@ pub enum FrameGenerationMode {
     /// Up to `max` generated images per rendered frame, fewer while the rendered frame's
     /// GPU time does not fit the base interval `1 / base_hz`.
     Dynamic {
+        /// The most generated images per rendered frame.
         max: u32,
+        /// The rendered frame rate to keep, in hertz.
         base_hz: f32,
     },
 }
 
 impl FrameGenerationMode {
-    /// `Dynamic` at a 60 Hz base rate with up to 3 generated images (4x), or `max_generated` if
-    /// fewer; `Off` when that is 0.
+    /// [`Self::Dynamic`] at a 60 Hz base rate with up to 3 generated images (4x), or
+    /// `max_generated` if fewer; [`Self::Off`] when that is 0.
     pub fn recommended(max_generated: u32) -> Self {
         if max_generated == 0 {
             return Self::Off;
@@ -79,8 +82,8 @@ pub trait FrameGenerationFeature: Send + Sync {
 pub struct FrameGenerationInputs<'a> {
     /// Display-encoded, without UI, in the format and size the feature was made for.
     pub backbuffer: &'a Texture,
-    /// The backbuffer `previous_camera` saw, like `backbuffer`; `None` after a reset, or when
-    /// `backbuffer` took its place.
+    /// The backbuffer [`Self::previous_camera`] saw, like [`Self::backbuffer`]; `None` after a
+    /// reset, or when `backbuffer` took its place.
     pub previous_backbuffer: Option<&'a Texture>,
     /// Reverse-Z device depth at the render extent, which can change while the feature lives.
     pub depth: &'a Texture,
@@ -93,14 +96,15 @@ pub struct FrameGenerationInputs<'a> {
     /// Host-readable and zeroed before the frame's evaluates, while the backend has an
     /// [`InterpolationCheck`].
     pub disable_interpolation: Option<&'a Allocation<u32>>,
+    /// The camera [`Self::backbuffer`] was rendered with.
     pub camera: FrameGenerationCamera,
-    /// The camera to reproject to: the last generating frame's, or `camera` itself when that
-    /// one has another scene or extent. Across a camera cut it is the camera before the cut, with
-    /// `reset` set.
+    /// The camera to reproject to: the last generating frame's, or [`Self::camera`] itself when
+    /// that one has another scene or extent. Across a camera cut it is the camera before the
+    /// cut, with [`Self::reset`] set.
     pub previous_camera: FrameGenerationCamera,
     /// The point positions are given relative to, fixed between resets.
     pub anchor: DVec3,
-    /// The jitter of `depth` and `motion`, render pixels.
+    /// The jitter of [`Self::depth`] and [`Self::motion`], render pixels.
     pub jitter: [f32; 2],
     /// Seconds between the previous rendered frame and this one.
     pub delta_time: f32,
@@ -206,10 +210,13 @@ impl DynamicCount {
 /// A view's camera as frame generation reprojects it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameGenerationCamera {
+    /// The scene the view renders.
     pub scene: SceneId,
+    /// The camera's world position.
     pub position: DVec3,
     /// World from view.
     pub rotation: Quat,
+    /// The view's projection, unjittered.
     pub projection: Projection,
     /// The render extent, of the depth and motion.
     pub extent: [u32; 2],
@@ -218,6 +225,7 @@ pub struct FrameGenerationCamera {
 }
 
 impl FrameGenerationCamera {
+    /// The projection matrix at [`Self::output`]'s aspect ratio.
     pub fn clip_from_view(&self) -> DMat4 {
         self.projection
             .clip_from_view(self.output.into())

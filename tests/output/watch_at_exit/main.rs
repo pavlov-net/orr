@@ -27,7 +27,7 @@ fn main() {
         return;
     }
     let window = tests::gpu::window::Window::new("orr watch at exit", 320, 200);
-    let (watch, _feed) = orr_output::DisplayWatch::new(window.window_handle()).unwrap();
+    let (watch, _feed) = orr_output::window::DisplayWatch::new(window.window_handle()).unwrap();
     drop(watch);
     drop(window);
     // The handler sees faults that something goes on to handle, so it starts only here.

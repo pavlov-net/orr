@@ -36,22 +36,29 @@ pub enum UpscaleQuality {
     /// The backend's choice for the output resolution.
     #[default]
     Auto,
+    /// This mode at every output resolution.
     Fixed(UpscaleMode),
 }
 
 /// A named ratio of output to render resolution, which the backend turns into a render size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UpscaleMode {
+    /// The highest render resolution of the four.
     Quality,
+    /// Between [`Self::Quality`] and [`Self::Performance`].
     Balanced,
+    /// Between [`Self::Balanced`] and [`Self::UltraPerformance`].
     Performance,
+    /// The lowest render resolution of the four.
     UltraPerformance,
 }
 
 /// What a view's ray reconstruction runs as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReconstructionMode {
+    /// [`Reconstruction::Dlaa`]: at the output extent.
     Dlaa,
+    /// In this named mode.
     Upscale(UpscaleMode),
     /// From a backend without named modes, at the view's render extent.
     RenderExtent,
@@ -60,6 +67,7 @@ pub enum ReconstructionMode {
 /// What a backend offers on its device.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReconstructionSupport {
+    /// The device runs the backend's ray reconstruction; views render without it otherwise.
     pub available: bool,
     /// It runs [`Reconstruction::Dlaa`].
     pub dlaa: bool,
@@ -105,7 +113,7 @@ pub trait ReconstructionBackend: Send {
     ) -> Result<Box<dyn ReconstructionFeature>>;
 
     /// [`feature`](Self::feature) for [`Reconstruction::Dlaa`], from a backend whose
-    /// [`support`](Self::support) has `dlaa`.
+    /// [`support`](Self::support) has [`dlaa`](ReconstructionSupport::dlaa).
     fn dlaa(&self, _output: [u32; 2]) -> Result<Box<dyn ReconstructionFeature>> {
         Err(Error::DlaaUnavailable)
     }
@@ -121,6 +129,7 @@ pub trait ReconstructionFeature: Send {
     /// Render resolution, fixed for the feature's lifetime.
     fn render_size(&self) -> [u32; 2];
 
+    /// Output resolution, fixed for the feature's lifetime.
     fn output_size(&self) -> [u32; 2];
 
     /// The jitter offset for `frame`, in render pixels, each axis in [-0.5, 0.5). The projection
@@ -153,23 +162,29 @@ pub struct ReconstructionInputs<'a> {
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Texture,
+    /// RGBA16F diffuse albedo of the surface each pixel shows, subsurface included; 0.5 on sky
+    /// pixels.
     pub diffuse_albedo: &'a Texture,
+    /// RGBA16F specular albedo of the surface each pixel shows; 0 on sky pixels.
     pub specular_albedo: &'a Texture,
     /// World-space normal in RGB, linear roughness in A.
     pub normal_roughness: &'a Texture,
     /// R16F linear roughness alone, where the backend [`reads`](ReconstructionBackend::reads)
     /// it.
     pub roughness: Option<&'a Texture>,
-    /// Motion of reflected surfaces, in the same units as `motion`.
+    /// Motion of reflected surfaces, in the same units as [`Self::motion`].
     pub specular_motion: &'a Texture,
     /// R16F m from each primary surface to what its mirror reflection hits, where the guides
-    /// follow the reflection; infinite toward the sky, 0 elsewhere, where `specular_motion` is
-    /// the surface's own. An alternative to `specular_motion`, where the backend
-    /// [`reads`](ReconstructionBackend::reads) it.
+    /// follow the reflection; infinite toward the sky, 0 elsewhere, where
+    /// [`Self::specular_motion`] is the surface's own. An alternative to
+    /// `specular_motion`, where the backend [`reads`](ReconstructionBackend::reads) it.
     pub specular_hit_distance: Option<&'a Texture>,
     /// Premultiplied color with coverage in alpha, composited after denoising.
     pub transparency: Option<&'a Texture>,
+    /// R16F: how much of each pixel's radiance changed in ways the other guides don't show,
+    /// such as depth of field on the guide path ([`DofPath::Guide`](crate::DofPath::Guide)).
     pub depth_of_field_guide: Option<&'a Texture>,
+    /// The reconstructed radiance, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.
     pub reset: bool,

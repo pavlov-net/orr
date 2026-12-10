@@ -16,7 +16,8 @@ use crate::{
     UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality,
 };
 
-/// MetalFX's effects on one device.
+/// MetalFX's effects on one device, as a [`ReconstructionBackend`], an [`UpscaleBackend`] and a
+/// [`FrameGenerationBackend`].
 #[derive(Clone)]
 pub struct MetalFx {
     device: Device,
@@ -25,6 +26,7 @@ pub struct MetalFx {
 }
 
 impl MetalFx {
+    /// Reads which effects `device` runs.
     pub fn new(device: &Device) -> Self {
         let support = orr_metalfx::support(device);
         Self {

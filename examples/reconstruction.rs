@@ -38,9 +38,9 @@ use orr::lighting::ViewLighting;
 use orr::math::camera::rh::view;
 use orr::math::{UVec2, Vec2, Vec3};
 #[cfg(dlss)]
-use orr::output::orr_dlss::raw::Ngx;
+use orr::output::dlss::raw::Ngx;
 #[cfg(dlss)]
-use orr::output::orr_dlss::{Mode, Quality, SuperResolution};
+use orr::output::dlss::{Mode, Quality, SuperResolution};
 use orr::output::{
     Display, DisplayRequest, FrameGenerationBackend, FrameGenerationMode, Image, Reconstruction,
     UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality, ViewOutput,

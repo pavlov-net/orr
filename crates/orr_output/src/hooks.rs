@@ -9,32 +9,37 @@ use orr_scene::{ArenaRequest, Span, ViewConstants, ViewStep};
 
 use crate::{Primaries, Result};
 
-/// One run of a consumer hook. A screen warp reads `source` and writes `image`; an overlay
-/// depth-tests against `depth` in its own shader.
+/// One run of a consumer hook. A screen warp reads [`Self::source`] and writes
+/// [`Self::image`]; an overlay depth-tests against [`Self::depth`] in its own shader.
 pub struct HookPass<'a, 'q> {
+    /// The frame's command list, which the hook records into.
     pub cmd: &'a mut CommandList<'q>,
     /// The chain's image at this point; the hook writes it.
     pub image: StorageImageIndex,
-    /// `image` as it was before the hook, read-only.
+    /// [`Self::image`] as it was before the hook, read-only.
     pub source: TextureIndex,
-    /// R32F reverse-Z depth at `extent`.
+    /// R32F reverse-Z depth at [`Self::extent`].
     pub depth: TextureIndex,
-    /// RG16F previous minus current UV at `extent`.
+    /// RG16F previous minus current UV at [`Self::extent`].
     pub motion: TextureIndex,
-    /// Frame generation's distortion field at half of `extent`, rounded up; `NONE` unless
-    /// the view has the field on. A hook that moves pixels reads `distortion_source`,
-    /// composes its warp into it, writes every texel of `distortion` and sets
-    /// `distortion_written`.
+    /// Frame generation's distortion field at half of [`Self::extent`], rounded up; `NONE`
+    /// unless the view has the field on. A hook that moves pixels reads
+    /// [`Self::distortion_source`], composes its warp into it, writes every texel of
+    /// [`Self::distortion`] and sets [`Self::distortion_written`].
     pub distortion: StorageImageIndex,
     /// The field before this hook, read-only; `NONE` unless the field is on.
     pub distortion_source: TextureIndex,
+    /// Set by a hook that wrote [`Self::distortion`]; the field stays as it was otherwise.
     pub distortion_written: bool,
+    /// The output extent the images are at.
     pub extent: [u32; 2],
+    /// The view's constants: camera, projection and exposure.
     pub view: GpuPtr<ViewConstants>,
     /// Render pixels: each render sample sits at its pixel center minus the jitter.
     pub jitter: [f32; 2],
-    /// The primaries of `image`'s linear color: Rec.2020 for `SceneReferred`, the display's
-    /// ([`crate::ResolvedDisplay::primaries`]) for `DisplayLinear`.
+    /// The primaries of [`Self::image`]'s linear color: Rec.2020 for
+    /// [`HookPoint::SceneReferred`], the display's ([`crate::ResolvedDisplay::primaries`]) for
+    /// [`HookPoint::DisplayLinear`].
     pub primaries: Primaries,
 }
 
@@ -50,11 +55,14 @@ pub enum HookPoint {
 /// The hooks a view sets this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hooks {
+    /// Runs the hook at [`HookPoint::SceneReferred`].
     pub scene_referred: bool,
+    /// Runs the hook at [`HookPoint::DisplayLinear`].
     pub display_linear: bool,
 }
 
 impl Hooks {
+    /// Whether the view sets any hook.
     pub fn any(self) -> bool {
         self.scene_referred || self.display_linear
     }
@@ -62,14 +70,18 @@ impl Hooks {
 
 /// The two output-resolution images a view's output chain alternates between: RGBA16F, or
 /// RGBA32F for an accumulation reference's radiance.
-/// `rr_output` holds the radiance the next pass reads, RR's output at first; `linear` is the
-/// free image tonemap writes as the display-linear target. A camera effect writes `linear`
-/// and swaps the two. Each hook's source is the other image.
+/// [`Self::rr_output`] starts as RR's output, and tonemap writes [`Self::linear`] as the
+/// display-linear target. A camera effect writes [`Self::linear`] and swaps the two. Each hook's
+/// source is the other image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainImages {
+    /// The image holding the radiance the next pass reads.
     pub rr_output: TextureIndex,
+    /// The storage view of [`Self::rr_output`].
     pub rr_output_store: StorageImageIndex,
+    /// The free image the next pass writes.
     pub linear: TextureIndex,
+    /// The storage view of [`Self::linear`].
     pub linear_store: StorageImageIndex,
 }
 
@@ -88,13 +100,16 @@ impl ChainImages {
 /// A texture with a sampled and a storage view, both freed with it.
 pub struct Image {
     texture: Texture,
+    /// The sampled view, of every mip.
     pub sampled: TextureIndex,
+    /// The storage view, of mip 0.
     pub storage: StorageImageIndex,
     bytes: u64,
     device: Device,
 }
 
 impl Image {
+    /// A 2D image of `format` at `extent`, with one mip and sampled and storage usage.
     pub fn new(gpu: &Device, format: Format, extent: [u32; 2], name: &str) -> Result<Self> {
         let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
         Self::with_desc(
@@ -124,6 +139,7 @@ impl Image {
         })
     }
 
+    /// The texture.
     pub fn texture(&self) -> &Texture {
         &self.texture
     }
@@ -144,8 +160,8 @@ impl Drop for Image {
 /// `DLSSG.BidirectionalDistortionField`): RGBA16F at half the output resolution, RG the UV
 /// offset from a presented pixel to its undistorted position, BA the reverse, zero for
 /// identity. Two images ping-pong so each warping stage reads the previous field and writes
-/// the next: `hook_inputs` clears it, warping hooks and tonemap's lens distortion compose
-/// into it. A display keeps one.
+/// the next: [`OutputKernels::hook_inputs`](crate::OutputKernels::hook_inputs) clears it,
+/// warping hooks and tonemap's lens distortion compose into it. A display keeps one.
 pub struct DistortionField {
     images: [Image; 2],
     current: usize,
@@ -171,6 +187,7 @@ impl DistortionField {
         output.map(|n| n.div_ceil(2))
     }
 
+    /// The field's extent: half the output's, rounded up.
     pub fn extent(&self) -> [u32; 2] {
         let [w, h, _] = self.images[0].texture.desc().extent;
         [w, h]
@@ -255,8 +272,10 @@ pub struct HookInputs {
 impl HookInputs {
     /// Records the hook at `point`, between barriers that order everything before it and
     /// make its writes visible to every later pass. `chain` is the chain as it stands at the
-    /// point: for `SceneReferred` the one given to `hook_inputs`, for `DisplayLinear` the one
-    /// tonemap wrote. Pass the field given to `hook_inputs`.
+    /// point: for [`HookPoint::SceneReferred`] the one given to
+    /// [`OutputKernels::hook_inputs`](crate::OutputKernels::hook_inputs), for
+    /// [`HookPoint::DisplayLinear`] the one tonemap wrote. Pass the field given to
+    /// `hook_inputs`.
     pub fn run(
         &self,
         list: &mut CommandList<'_>,

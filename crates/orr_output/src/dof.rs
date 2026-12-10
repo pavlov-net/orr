@@ -48,21 +48,25 @@ pub struct DepthOfFieldPass<'a> {
     /// The render's view constants: projection, render extent, jitter, exposure slots and
     /// `delta_time`.
     pub view: GpuPtr<ViewConstants>,
-    /// `Lens::sensor_width_mm`, which with the projection gives the focal length.
+    /// [`Lens::sensor_width_mm`](orr_scene::Lens::sensor_width_mm), which with the projection gives
+    /// the focal length.
     pub sensor_width_mm: f32,
-    /// `Lens::depth_of_field`; `None` records nothing and frees the view's targets.
+    /// [`Lens::depth_of_field`](orr_scene::Lens::depth_of_field); `None` records nothing and frees
+    /// the view's targets.
     pub depth_of_field: Option<DepthOfField>,
     /// The view's history reset this frame: the stabilizer restarts and autofocus snaps.
     pub history_reset: bool,
     /// orr's frame id.
     pub frame: u64,
+    /// The view's output settings.
     pub output: &'a ViewOutput,
     /// The render extent, at which the hole mask is written and lighting's background layer
     /// read.
     pub render_extent: [u32; 2],
-    /// With `PostQuality::dof_ray_hole_fill`: lighting's background layer this frame, traced
-    /// from the [`DofHoleMask`] the view returned before it (`LightingView::dof_background_index`).
-    /// `None`, and any layer in the frame after a history reset, leaves the mirrored fill.
+    /// With [`PostQuality::dof_ray_hole_fill`](crate::PostQuality::dof_ray_hole_fill): lighting's
+    /// background layer this frame, traced from the [`DofHoleMask`] the view returned before it
+    /// (`LightingView::dof_background_index`). `None`, and any layer in the frame after a
+    /// history reset, leaves the mirrored fill.
     pub background: Option<TextureIndex>,
 }
 
@@ -80,7 +84,8 @@ pub struct DofHoleMask {
     pub focus_distance: GpuPtr<f32>,
 }
 
-/// The guide path's images, which RR reads as `color` and `depth_of_field_guide`.
+/// The guide path's images, which RR reads as [`color`](crate::ReconstructionInputs::color)
+/// and [`depth_of_field_guide`](crate::ReconstructionInputs::depth_of_field_guide).
 #[derive(Clone, Copy)]
 pub struct DofGuideImages<'a> {
     /// Blurred radiance, RGBA16F at render resolution.

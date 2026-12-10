@@ -1,6 +1,12 @@
 //! What a window's OS reports for the display the window is on: whether HDR is on, the
-//! display's luminance range, primaries and refresh. A [`DisplayWatch`] keeps a
-//! [`DisplayFeed`] current with it, with one backend per platform.
+//! display's luminance range, primaries and refresh.
+//!
+//! [`DisplayWatch::new`] watches a window from the thread that owns it and returns the
+//! [`DisplayFeed`] it keeps current with the latest [`DisplayInfo`]. Any thread reads the feed,
+//! with a count that tells when the value changed. Windows and macOS have a watch; elsewhere
+//! [`DisplayWatch::new`] returns [`Error::UnsupportedWindow`], and a feed from
+//! [`DisplayFeed::new`] holds what its owner sets. On Windows the crate also tells whether the
+//! GPU is scheduled in hardware and passes each watched window's messages to a hook.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -39,7 +45,7 @@ pub struct DisplayHeadroom {
 /// What the OS reports for the window's monitor. With HDR on, the luminance fields are the
 /// display's default HDR color profile (the Windows HDR Calibration app writes one), else
 /// EDID; a consumer's request overrides them. An OS that only reports relative range fills
-/// `headroom` instead of the luminance fields.
+/// [`headroom`](Self::headroom) instead of the luminance fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DisplayInfo {
     /// Whether the OS has HDR on for the display.
@@ -68,7 +74,7 @@ struct FeedState {
     refresh: OnceLock<Refresh>,
 }
 
-/// The latest `DisplayInfo` and a count that rises each time it changes. Clones share one
+/// The latest [`DisplayInfo`] and a count that rises each time it changes. Clones share one
 /// value; any thread may read or write it.
 #[derive(Clone)]
 pub struct DisplayFeed(Arc<FeedState>);
