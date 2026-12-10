@@ -1,12 +1,26 @@
-//! What a window's OS reports for the display the window is on: whether HDR is on, the
-//! display's luminance range, primaries and refresh.
+//! Live OS display metadata for a window: whether HDR is enabled, luminance range
+//! ([`DisplayHeadroom`] or nits), color primaries and refresh rate.
 //!
-//! [`DisplayWatch::new`] watches a window from the thread that owns it and returns the
-//! [`DisplayFeed`] it keeps current with the latest [`DisplayInfo`]. Any thread reads the feed,
-//! with a count that tells when the value changed. Windows and macOS have a watch; elsewhere
-//! [`DisplayWatch::new`] returns [`Error::UnsupportedWindow`], and a feed from
-//! [`DisplayFeed::new`] holds what its owner sets. On Windows the crate also tells whether the
-//! GPU is scheduled in hardware and passes each watched window's messages to a hook.
+//! Re-exported as `orr::output::window` (and `orr_output::window`). Pass the [`DisplayFeed`] to
+//! `orr_output::Display` so tonemapping and swapchain encoding automatically adapt as a window
+//! moves between monitors or toggles HDR.
+//!
+//! # Usage
+//!
+//! Call [`DisplayWatch::new`] with the window's [`RawWindowHandle`] on the thread that owns the
+//! window. Keep the returned [`DisplayWatch`] alive for as long as you want updates, and share
+//! its [`DisplayFeed`] across threads — [`DisplayFeed::latest`] returns the current
+//! [`DisplayInfo`] alongside a monotonic change counter.
+//!
+//! # Platform support
+//!
+//! - Windows (Win32/DXGI): tracks HDR state, Windows HDR Calibration profiles / EDID luminance,
+//!   primaries and refresh rate. Also exposes `hardware_scheduling` (whether hardware-accelerated
+//!   GPU scheduling is active) and `set_message_hook` to intercept watched window messages.
+//! - macOS (AppKit [`NSScreen`](https://developer.apple.com/documentation/appkit/nsscreen)):
+//!   tracks EDR [`DisplayHeadroom`], primaries and refresh rate.
+//! - Other platforms: [`DisplayWatch::new`] returns [`Error::UnsupportedWindow`]; construct a
+//!   manual feed with [`DisplayFeed::hdr_off`] or [`DisplayFeed::new`] instead.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};

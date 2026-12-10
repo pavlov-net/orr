@@ -1,16 +1,28 @@
-//! File reads: sector-aligned buffers from one arena, file handles that let a file be
-//! replaced by rename while open, positioned reads, and a completion ring for batched reads;
-//! and the first-fit range allocator the arena uses.
+//! High-throughput file reads for orr: [`SECTOR`]-aligned buffer arenas, unbuffered file handles
+//! that allow atomic rename-while-open, positioned reads and batched async completion rings.
 //!
-//! - Buffers: [`ReadBuffers`], the arena, and the [`AlignedBuf`]s it hands out.
-//! - Files: [`ReadFile`] for unbuffered reads, [`open_shared`] for plain ones, and the
-//!   positioned reads [`read_at`] and [`read_exact_at`].
-//! - The ring: [`Ring`], the [`Read`]s it runs with their [`ReadDone`], and [`Wake`], which
-//!   the thread that pumps it sleeps on.
-//! - The allocator: [`RangeAllocator`].
+//! `orr_scene` uses this crate internally to stream cooked `.orr` packs into GPU memory; use it
+//! directly for custom asset streaming or tools.
 //!
-//! On Windows the ring is an IoRing, loaded at run time, and on Linux an io_uring. Elsewhere,
-//! and where the system refuses them, there is no ring: run the reads as positioned reads.
+//! # Components
+//!
+//! - Buffers: [`ReadBuffers`] manages a single arena and hands out [`SECTOR`]-aligned
+//!   [`AlignedBuf`]s using [`RangeAllocator`] (first-fit).
+//! - Files: [`ReadFile`] opens files for unbuffered reads, [`open_shared`] opens plain handles
+//!   that permit concurrent replace-by-rename, and [`read_at`] / [`read_exact_at`] perform
+//!   stateless positioned reads.
+//! - Completion ring: [`Ring`] queues up to [`RING_DEPTH`] in-flight [`Read`]s, yields
+//!   [`ReadDone`] completions, and pairs with [`Wake`] to sleep the pumping thread between
+//!   batches.
+//!
+//! # Platform backends
+//!
+//! - Windows: [`Ring::native`] dynamically loads the Win32
+//!   [I/O Ring](https://learn.microsoft.com/en-us/windows/win32/api/ioringapi/) API.
+//! - Linux: [`Ring::native`] uses
+//!   [`io_uring`](https://man7.org/linux/man-pages/man7/io_uring.7.html).
+//! - Elsewhere (or when the OS refuses native rings): [`Ring::native`] returns `None`; fall
+//!   back to positioned reads ([`ReadFile::read`] / [`read_at`]).
 
 use std::fs::File;
 use std::io;

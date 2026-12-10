@@ -1,13 +1,25 @@
-//! Paints a finished GPUI scene into orr's transparent UI layer.
+//! Paints a finished [GPUI](https://github.com/zed-industries/gpui) [`Scene`] into
+//! orr's transparent UI layer.
 //!
-//! A [`Painter`] owns one window's sprite atlas and the pipeline that draws GPUI's batches. A
-//! host implementing [`gpui::PlatformWindow`] returns [`Painter::sprite_atlas`] from its
-//! [`sprite_atlas`](gpui::PlatformWindow::sprite_atlas) hook and passes the scene from
-//! [`draw`](gpui::PlatformWindow::draw) to [`Painter::prepare`], which uploads new atlas pixels
-//! and returns a [`PreparedFrame`]. Return false from
-//! [`is_subpixel_rendering_supported`](gpui::PlatformWindow::is_subpixel_rendering_supported) so
-//! GPUI generates grayscale glyphs for the transparent layer. Record [`Painter::paint`] from
-//! the renderer's UI callback (`orr::ViewHooks::ui`).
+//! # Integration
+//!
+//! 1. Create one [`Painter`] per window with [`Painter::new`] on your [`orr_gpu::Device`].
+//! 2. In your [`gpui::PlatformWindow`] implementation, return [`Painter::sprite_atlas`] from
+//!    [`sprite_atlas`](gpui::PlatformWindow::sprite_atlas) and return `false` from
+//!    [`is_subpixel_rendering_supported`](gpui::PlatformWindow::is_subpixel_rendering_supported)
+//!    so GPUI generates grayscale glyphs suitable for compositing over a transparent layer.
+//! 3. In [`draw`](gpui::PlatformWindow::draw), pass the finished [`Scene`] to [`Painter::prepare`]
+//!    to upload any new atlas tiles and obtain a [`PreparedFrame`].
+//! 4. Inside the renderer's UI callback (`orr::ViewHooks::ui`), record [`Painter::paint`] with
+//!    the [`PreparedFrame`]. A [`PreparedFrame`] can be painted multiple times (for example,
+//!    into layers for generated frames).
+//!
+//! # Limitations
+//!
+//! - Give each window its own [`Painter`]: the atlas reports removed glyphs to the first window
+//!   that queries it.
+//! - Scenes containing external surfaces or native views require host composition and return an
+//!   error from [`Painter::prepare`].
 
 mod atlas;
 mod scene;

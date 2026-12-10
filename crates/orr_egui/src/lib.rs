@@ -1,16 +1,24 @@
-//! An egui painter for orr: draws egui's tessellated meshes into a UI layer with a vertex
-//! shader, blending in gamma space like egui's reference painters.
+//! An [egui](https://github.com/emilk/egui) painter for orr: draws egui's tessellated meshes into
+//! a UI layer with a vertex shader, blending in gamma space like egui's reference painters.
 //!
-//! Each egui frame, [`Painter::update_textures`] records the frame's texture changes
-//! ([`egui::TexturesDelta`]) and [`Painter::paint`] draws its tessellated
-//! [`egui::ClippedPrimitive`]s, from the renderer's UI callback (`orr::ViewHooks::ui`).
+//! # Frame lifecycle
 //!
-//! The UI layer is an RGBA8 UNORM texture with [`TextureUsage::COLOR`] usage holding
-//! premultiplied, sRGB-encoded color. Managed egui textures live in the texture heap as RGBA8
-//! UNORM textures with one mip holding egui's sRGB-encoded bytes, so filtering happens in gamma
-//! space as egui expects. [`TextureId::User(n)`](egui::TextureId::User) draws image slot `n`
-//! directly: it holds linear color (an sRGB format decodes in the sampler), filtered linearly,
-//! clamped and encoded to sRGB. Paint callbacks are not drawn.
+//! 1. Create a [`Painter`] with [`Painter::new`] on your [`orr_gpu::Device`], passing the same
+//!    `frames_in_flight` count as `orr::RendererDesc::frames_in_flight`.
+//! 2. Run egui (`egui::Context::run`) to get an [`egui::FullOutput`], then tessellate its shapes
+//!    with `egui::Context::tessellate` into [`egui::ClippedPrimitive`]s.
+//! 3. Inside your renderer's UI callback (`orr::ViewHooks::ui`), call [`Painter::update_textures`]
+//!    with [`egui::FullOutput::textures_delta`], followed by [`Painter::paint`] with the
+//!    tessellated primitives and `pixels_per_point`.
+//!
+//! # Texture and color conventions
+//!
+//! The UI layer is an RGBA8 UNORM texture with [`TextureUsage::COLOR`] holding premultiplied,
+//! sRGB-encoded color. Managed egui textures live in the texture heap as single-mip RGBA8 UNORM
+//! textures holding egui's sRGB-encoded bytes, so filtering happens in gamma space as egui
+//! expects. [`TextureId::User(n)`](egui::TextureId::User) samples image heap slot `n` directly
+//! as linear color (an sRGB format decodes in the sampler), filtered linearly, clamped and
+//! encoded to sRGB. Custom egui paint callbacks are ignored.
 
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};

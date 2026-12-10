@@ -1,35 +1,53 @@
 //! Display output for orr: everything between a view's lit radiance and the window.
 //!
-//! [`OutputKernels`] records a view's output passes each frame, keeping the view's state across
-//! frames in an [`OutputView`] and reading its settings from a [`ViewOutput`]. The chain runs at
-//! output resolution, on images the view's [`ChainImages`] alternate between:
+//! Applications rendering through `orr` reach this crate as `orr::output`, configuring each view
+//! with [`ViewOutput`] (exposure, [`Grade`], [`PostQuality`], [`Reconstruction`]) and each
+//! window with [`Display`] and [`DisplayRequest`]. Renderers built directly on `orr_output`
+//! drive [`OutputKernels`] and [`OutputView`] themselves.
 //!
-//! 1. Ray reconstruction denoises and upscales the radiance, through a
-//!    [`ReconstructionBackend`]; views that are not path traced go through an
-//!    [`UpscaleBackend`] instead. [`Reconstruction`] is what a view asks for.
-//! 2. The consumer's [`HookPoint::SceneReferred`] hook, with inputs from
+//! # Post-processing chain
+//!
+//! [`OutputKernels`] records a view's output passes each frame, keeping persistent per-view
+//! state in an [`OutputView`] and reading settings from [`ViewOutput`]. The chain runs at output
+//! resolution on images alternating in [`ChainImages`]:
+//!
+//! 1. Ray reconstruction denoises and upscales path-traced radiance through a
+//!    [`ReconstructionBackend`]; non-path-traced views go through an [`UpscaleBackend`] instead.
+//!    [`Reconstruction`] selects what a view asks for.
+//! 2. The application's [`HookPoint::SceneReferred`] hook runs with inputs from
 //!    [`OutputKernels::hook_inputs`].
-//! 3. [`ExposurePass`] meters and adapts the view's [`Exposure`], with optional
-//!    [`LocalExposure`] and [`AutoWhiteBalance`], and reports [`ExposureTelemetry`].
-//! 4. Camera effects the view's lens turns on: [`MotionBlurPass`], [`DepthOfFieldPass`] and
-//!    [`GlarePass`], at the quality of [`PostQuality`].
-//! 5. [`TonemapPass`] applies the [`Grade`] and GT7 ([`Gt7Params`]), writing display-linear
-//!    color for the [`ResolvedDisplay`], then the [`HookPoint::DisplayLinear`] hook runs.
-//! 6. [`ComposePass`] encodes the image for the display. The present thread later blends the
-//!    UI layer a [`UiPass`] drew over each image it presents.
+//! 3. [`ExposurePass`] meters and adapts [`Exposure`], with optional [`LocalExposure`] and
+//!    [`AutoWhiteBalance`], reporting [`ExposureTelemetry`].
+//! 4. Lens effects enabled on the view: [`MotionBlurPass`], [`DepthOfFieldPass`] and
+//!    [`GlarePass`], controlled by [`PostQuality`].
+//! 5. [`TonemapPass`] applies [`Grade`] and
+//!    [GT7 tone mapping](https://blog.selfshadow.com/publications/s2025-shading-course/pdi/s2025_pbs_pdi_slides.pdf)
+//!    ([`Gt7Params`]), writing display-linear color for [`ResolvedDisplay`], followed by the
+//!    [`HookPoint::DisplayLinear`] hook.
+//! 6. [`ComposePass`] encodes the image for the display. The present thread later blends the UI
+//!    layer drawn by [`UiPass`] over each presented image.
 //!
-//! A [`Display`] owns a window's swapchain and present thread. The render thread draws each
-//! frame into the [`DisplayFrame`] it opens; the present thread composes the frame's UI, runs
-//! frame generation through a [`FrameGenerationBackend`] at the [`FrameGenerationMode`], and
-//! presents. A [`DisplayRequest`] is what the consumer asks of the display, and with what
-//! [`window`] reports for the monitor it resolves to a [`ResolvedDisplay`]. A
-//! [`ScreenshotRequest`] captures a view as a [`Screenshot`], and an [`Accumulator`] averages
-//! a still view over frames.
+//! # Display and presentation
 //!
-//! The backends live in their own crates, re-exported here as modules: [`window`] watches what
-//! the OS reports for the display, `dlss` (DLSS through NGX, where the target has Vulkan and the
-//! `dlss` feature is on) and `metalfx` (MetalFX on Apple targets with the `metalfx` feature,
-//! with `MetalFx` as its backend).
+//! [`Display`] owns a window's swapchain and present thread. The render thread draws into the
+//! [`DisplayFrame`] it opens; the present thread composes the UI layer, runs frame generation
+//! through a [`FrameGenerationBackend`] at [`FrameGenerationMode`], and presents. Combine a
+//! [`DisplayRequest`] with OS monitor metadata from [`window`] to obtain a [`ResolvedDisplay`].
+//! Use [`ScreenshotRequest`] to capture a [`Screenshot`], and [`Accumulator`] to average a still
+//! view across frames.
+//!
+//! # Backends and feature flags
+//!
+//! Backend crates are re-exported here as modules:
+//!
+//! - [`window`] — watches what the OS reports for the window's display (`orr_window`).
+//! - `dlss` *(default feature `dlss`)* — [NVIDIA DLSS](https://github.com/NVIDIA/DLSS) through
+//!   NGX on Vulkan targets (no-op on Apple targets).
+//! - `metalfx` *(default feature `metalfx`)* —
+//!   [MetalFX](https://developer.apple.com/documentation/metalfx) on Apple targets, with
+//!   `MetalFx` as its backend (no-op off Apple targets).
+//! - `dlss-debug-overlay` — loads NGX development DLLs to draw the DLSS overlay.
+//! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
 mod accumulate;
 mod display;

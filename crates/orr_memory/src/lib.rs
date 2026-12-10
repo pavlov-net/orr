@@ -1,26 +1,38 @@
-//! GPU memory for orr, built on Vulkan Memory Allocator (VMA).
+//! GPU memory allocators for orr, built on
+//! [Vulkan Memory Allocator (VMA)](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator)
+//! and [Metal placement heaps](https://developer.apple.com/documentation/metal/mtlheap).
 //!
-//! - [`Allocator`] sub-allocates buffers and images from large `VkDeviceMemory` blocks. Each
-//!   [`Pool`] holds one memory type at one priority and never falls back to another type,
-//!   so lifetimes (resident, streaming, transient) and priority classes stay in separate
-//!   blocks. Nothing is ever moved: GPU data holds device addresses. Not on Apple targets,
-//!   which have no Vulkan.
-//! - `HeapPool` does the same on Metal: it sub-allocates placement heaps of one descriptor.
-//!   Apple targets only.
-//! - [`VirtualBlock`] places ranges inside any space the caller owns. It needs no device.
+//! Applications using `orr` or `orr_gpu` normally allocate through `orr_gpu`'s
+//! `Device::gpu_malloc`, `HostArenas` and `DeviceArenas` rather than calling `orr_memory`
+//! directly. Use this crate directly when building custom sub-allocators or GPU backends.
+//!
+//! # Allocators
+//!
+//! - [`Allocator`] sub-allocates buffers and images from large `VkDeviceMemory` blocks through
+//!   VMA. Each [`Pool`] holds one memory type at one priority and never falls back to another
+//!   type, so lifetimes (resident, streaming, transient) and priority classes stay in separate
+//!   blocks. Allocations never move because GPU data holds device addresses. Unavailable on
+//!   Apple targets, which have no Vulkan.
+//! - `HeapPool` does the same on Metal by sub-allocating placement heaps of one descriptor
+//!   (Apple targets only).
+//! - [`VirtualBlock`] places ranges ([`VirtualAllocation`], [`VirtualStats`]) inside any address
+//!   space the caller owns, using VMA's virtual allocator. Needs no GPU device.
 //! - [`Arena`] bump-allocates device-address ranges and frees them all in one step.
 //!
-//! Requests for a size and an alignment take a [`Layout`](std::alloc::Layout), and a request
-//! that finds no room fails with [`AllocError`](std::alloc::AllocError), as with `std`'s
-//! allocators. Calls that reach Vulkan fail with [`Error`], which carries the Vulkan result.
+//! # Layouts and errors
 //!
-//! Allocations still live when an [`Allocator`] is dropped are reported to `log` at error level
-//! with the target [`LOG_TARGET`], or to stderr if the logger doesn't take them. Each gets a line,
-//! except dedicated ones, which are only noted as left. Ranges left in a [`VirtualBlock`] are freed
-//! with it and not reported. Dropping an [`Allocator`] flushes the logger. With debug assertions
-//! on, a failed VMA check goes to stderr and `log`, then aborts the process. The logger can run
-//! inside VMA's calls, so it must not use an [`Allocator`] or [`VirtualBlock`], and a panic in it
-//! aborts the process.
+//! Size and alignment requests take [`std::alloc::Layout`] and fail with
+//! [`std::alloc::AllocError`] when out of room, matching `std`'s allocators. Calls that reach
+//! Vulkan fail with [`Error`], carrying the Vulkan result code.
+//!
+//! # Diagnostics and leak reporting
+//!
+//! Live allocations remaining when an [`Allocator`] drops are logged at error level under
+//! [`LOG_TARGET`] (or written to stderr if unhandled), one line per non-dedicated allocation,
+//! and the logger is flushed. Ranges left in a [`VirtualBlock`] are freed silently with it.
+//! With debug assertions enabled, failed VMA assertions log and abort. Because logging can run
+//! inside VMA calls, loggers must not call back into an [`Allocator`] or [`VirtualBlock`] (and
+//! panicking inside one aborts).
 
 // The crate docs link the Vulkan allocator, which Apple targets lack.
 #![cfg_attr(target_vendor = "apple", allow(rustdoc::broken_intra_doc_links))]

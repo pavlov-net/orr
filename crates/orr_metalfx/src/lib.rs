@@ -1,24 +1,22 @@
-//! MetalFX ray reconstruction, temporal upscaling and frame interpolation on orr's Metal 4
-//! backend.
+//! [MetalFX](https://developer.apple.com/documentation/metalfx) ray reconstruction, temporal
+//! upscaling and frame interpolation on orr's
+//! [Metal 4](https://developer.apple.com/documentation/metal) backend.
 //!
-//! [`support`] says which effects a device runs. Each effect records into orr command lists and
-//! takes orr textures with orr's conventions for jitter and motion:
+//! Applications using `orr` or `orr_output` get MetalFX through `orr_output`'s default `metalfx`
+//! feature (re-exported as `orr_output::metalfx`) rather than calling this crate directly.
 //!
-//! - [`DenoisedScaler`] denoises and upscales path traced radiance, from [`DenoisedInputs`].
-//! - [`TemporalScaler`] upscales and anti-aliases color that is not path traced, from
-//!   [`TemporalInputs`].
-//! - [`FrameInterpolator`] generates an image between two rendered frames, from
-//!   [`InterpolatorInputs`].
+//! Call `support` to query which effects and scale ranges (`Support`, `ScaleRange`) a device
+//! supports. Each effect records directly into orr command lists using orr textures:
 //!
-//! An effect is made at its first `record` call, from its inputs' formats. Effects run through
-//! their Metal 4 variants, built on a Metal 4 compiler of their own and encoded into orr's command
-//! buffers through [`orr_gpu::interop`]. The crate also binds what `objc2-metal-fx` lacks: the
-//! `simd_float4x4` camera matrices, as [`Float4x4`], and the frame interpolator's newer properties.
-//! It re-exports [`objc2_metal_fx`], whose types [`TemporalScaler::interpolatable`] and
-//! [`DenoisedScaler::interpolatable`] return.
+//! - `DenoisedScaler` denoises and upscales path-traced radiance from `DenoisedInputs`.
+//! - `TemporalScaler` upscales and anti-aliases non-path-traced color from `TemporalInputs`.
+//! - `FrameInterpolator` generates an intermediate frame between two rendered frames from
+//!   `InterpolatorInputs`, optionally paired with a `DenoisedScaler` or `TemporalScaler`.
+//!
+//! Each effect initializes on its first `record` call from its inputs' texture formats.
+//!
+//! The crate is empty off Apple targets, where `orr_gpu` has no Metal backend.
 
-// Off Apple the crate is empty, but rustdoc still renders the links above.
-#![cfg_attr(not(target_vendor = "apple"), allow(rustdoc::broken_intra_doc_links))]
 #![cfg(target_vendor = "apple")]
 
 mod conventions;
