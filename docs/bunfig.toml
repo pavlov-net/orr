@@ -1,0 +1,3 @@
+# Run Astro's and Biome's Node scripts on Bun, so the docs need no Node install.
+[run]
+bun = true

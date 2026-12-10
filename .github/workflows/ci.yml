@@ -41,10 +41,10 @@ jobs:
         run: prek run typos --all-files
       - name: fmt
         run: prek run cargo-fmt --all-files
-      # Clippy needs a full build, so it runs in test. This catches a prek hook added to
-      # Cargo.toml without a step there or here.
+      # Clippy needs a full build, so it runs in test, and docs/prek.toml's hook needs Bun, so it
+      # runs in site. This catches a prek hook added without a step there or here.
       - name: Every other hook
-        run: prek run --all-files --skip typos --skip cargo-fmt --skip cargo-clippy
+        run: prek run --all-files --skip typos --skip cargo-fmt --skip cargo-clippy --skip docs/
 
   # Nothing else builds the generator, and this ties the committed bindings to their filters.
   bindings:
@@ -60,6 +60,31 @@ jobs:
         run: bash tools/gen-windows-bindings.sh
       - name: Compare them with what's committed
         run: git diff --exit-code
+
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ASTRO_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: docs/.bun-version
+      - name: Install the site's dependencies
+        run: bun install --cwd docs --frozen-lockfile
+      - name: Check the site
+        run: bun run --cwd docs check
+      - name: Build the site
+        run: bun run --cwd docs build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: site
+          path: docs/dist
+          retention-days: 7
 
   # Beside the tests, not in front of them. It builds cold and saves nothing: the cache has no
   # room for another platform's target/, and a cold build still finishes before the tests do.
@@ -86,6 +111,40 @@ jobs:
         run: >-
           cargo test --locked --doc --workspace --profile docs --no-fail-fast
           --features lighting_math/gpu,openpbr_ref/gpu
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: rustdoc
+          path: target/doc
+          retention-days: 7
+
+  # Publishes the site from main to GitHub Pages, with the rustdoc under its rust/. It doesn't wait
+  # for the tests: the docs show main as it is.
+  pages:
+    needs: [site, docs]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rustdoc
+          path: site/rust
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   test:
     name: test (${{ matrix.os }})

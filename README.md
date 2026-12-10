@@ -9,7 +9,7 @@ So all lighting is ray traced, geometry is meshlets from the start, the GPU deci
 and assets are built ahead of time into the forms the GPU reads directly. There's no shadow map
 fallback and no older path kept alongside.
 
-Full documentation is coming as a separate site.
+The [docs site](https://pavlov-net.github.io/orr/) holds the guides and each crate's API docs.
 
 ## Get the data onto the GPU and let it work
 
@@ -142,6 +142,9 @@ the tests that need no GPU. `cargo run -p setup` reports any that are missing or
 cargo install --locked prek typos-cli cargo-nextest
 prek install
 ```
+
+The docs site in `docs/` needs [Bun](https://bun.sh/), which `setup` doesn't check. The
+[docs guide](docs/src/content/docs/guides/docs.md) covers setting it up.
 
 Run tests with `cargo run -p xtask -- test [FILTER]`. Set
 `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` to run them under the validation layer. Its
