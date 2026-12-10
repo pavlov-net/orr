@@ -22,7 +22,7 @@ Pages are Markdown or MDX files under `src/content/docs/`, and each needs a `tit
 matter. The sidebar lists each folder's pages on its own, so a new page in `guides/` needs no
 other change. A new folder needs a group in `astro.config.ts`.
 
-Link between pages from the site's root, such as `/start/build/`. The build fails on a link in a
+Link between pages from the site's root, such as `/start/setup/`. The build fails on a link in a
 page's text to a page or heading that doesn't exist. It doesn't check links in front matter or in
 `astro.config.ts`.
 

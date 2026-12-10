@@ -1,57 +1,207 @@
 ---
-title: Build a scene
-description: Creating a scene and placing models and lights in it.
+title: Scenes, transforms, and lights
+description: Create a scene, place and move models, load whole glTF/USD layouts, and add physical lights.
 sidebar:
   order: 4
 ---
 
-A scene holds instances of models, lights, an environment and a medium. This one places one
-model from a [mounted pack](/guides/assets/) and adds a sun:
+A scene holds everything that exists in one world: model instances, transform groups, lights,
+decals, domes, and an optional sky/environment and medium. You can have multiple scenes in one
+`Renderer` (for example, a main world and an inset preview), and every frame you choose which ones
+to update.
+
+## Create a scene
+
+Create a scene once on the `Renderer`:
 
 ```rust
-use orr::FrameDesc;
 use orr::lighting::SceneLightingSettings;
-use orr::scene::{
-    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, SceneDesc, TransformGroupDesc,
-};
+use orr::scene::SceneDesc;
 
 let scene = renderer
     .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
-    .expect("scene");
+    .expect("create scene");
+```
+
+All mutations to a scene — adding instances, updating transforms, changing lights — happen inside
+a frame through a `SceneWriter`. Writes go straight into mapped GPU upload memory with no CPU-side
+scene mirror to keep in sync.
+
+Only one `SceneWriter` can be open for a given scene at a time, and `SceneWriter` is `Send`, so
+apps with multiple scenes can update them in parallel on different threads.
+
+## Place models with transform groups
+
+Instances don't store inline transforms — they read from a **transform group**
+(`TransformGroupId`). Separating transforms into groups lets you:
+
+- Keep **large-world precision**: every group has a double-precision `anchor: DVec3`, while each
+  entry is a compact `f32` `Affine3` relative to that anchor. Moving the anchor shifts the whole
+  group cleanly without precision loss.
+- **Animate or move objects** every frame with a single flat slice write (or from a GPU compute
+  shader when `writer: GroupWriter::Gpu`).
+
+Here is how to place a mounted model and add a sun in one frame:
+
+```rust
+use orr::FrameDesc;
+use orr::math::{Affine3, DVec3, Vec3};
+use orr::scene::{
+    DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstancesDesc, Light, TransformGroupDesc,
+};
+
 let listed = [scene];
 let f = renderer
-    .begin_frame(FrameDesc { time, scenes: &listed, display: None })
-    .expect("begin frame");
-let mut w = f.scene(scene).expect("scene writer");
-let group = w
-    .create_transform_group(&TransformGroupDesc {
-        count: 1,
-        writer: GroupWriter::Cpu,
-        kind: GroupKind::Placements,
-        anchor: orr::math::DVec3::ZERO,
+    .begin_frame(FrameDesc {
+        time: FrameTime { absolute: 0.0, delta: 0.0 },
+        scenes: &listed,
+        display: None,
     })
-    .expect("transform group");
-w.transforms(group, 0, 1).expect("transforms").fill(orr::math::Affine3::IDENTITY.into());
-w.add_instances(&InstancesDesc {
-    model,
-    copies: 1,
-    transforms: group,
-    first: 0,
-    pose: None,
-    material_set: None,
-    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-    rt_range: 1000.0,
-    animation_range: 0.0,
-    user_tag: 0,
-})
-.expect("instances");
-let sun = w
-    .add_light(&Light::Directional(orr_atmosphere::presets::solar_disc(sun_direction)))
-    .expect("sun");
-drop(w);
+    .expect("begin frame");
+
+{
+    let mut w = f.scene(scene).expect("scene writer");
+
+    // 1. Allocate a transform group for 1 placement at the world origin.
+    let group = w
+        .create_transform_group(&TransformGroupDesc {
+            count: 1,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        })
+        .expect("transform group");
+
+    w.transforms(group, 0, 1)
+        .expect("transforms")
+        .fill(Affine3::IDENTITY.into());
+
+    // 2. Place 1 copy of `model` reading from slot 0 of `group`.
+    w.add_instances(&InstancesDesc {
+        model,
+        copies: 1,
+        transforms: group,
+        first: 0,
+        pose: None,
+        material_set: None,
+        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+        rt_range: 1000.0,
+        animation_range: 0.0,
+        user_tag: 0,
+    })
+    .expect("add instances");
+
+    // 3. Add a sun (directional light).
+    let sun_dir = Vec3::new(-0.45, 0.65, 0.60).normalize();
+    let _sun = w
+        .add_light(&Light::Directional(DirectionalLight {
+            direction_to_light: sun_dir,
+            illuminance: Vec3::splat(100_000.0), // ~100,000 lux direct sunlight
+            angular_radius: 0.00465,             // solar disc radius in radians (~0.266°)
+            disc: DiscProfile::LimbDarkened,
+        }))
+        .expect("add sun");
+} // drop SceneWriter before ending the frame (or calling update_scenes)
+
 f.end().expect("end frame");
 ```
 
-Scene changes are writes into mapped memory, made inside a frame. A transform group holds the
-placements, and moving an instance later is a write to its transform. A scene has one writer at a
-time, and a writer can move to another thread, so different scenes can be written in parallel.
+:::tip[What do `InstanceFlags` and `rt_range` do?]
+- `InstanceFlags::RASTER` makes the instance visible to primary camera rasterization;
+  `InstanceFlags::RAY` includes it in ray tracing acceleration structures (shadows, reflections,
+  global illumination). Most objects want `RASTER | RAY`.
+- `rt_range` sets the distance (in meters) beyond which the instance drops out of the ray-tracing
+  TLAS to save memory and traversal cost. Use `f32::INFINITY` for landmarks or small scenes that
+  should always be ray traced.
+:::
+
+## Moving objects from frame to frame
+
+Keep the `TransformGroupId` returned by `create_transform_group`. On any later frame, write the
+new transforms through `SceneWriter::transforms`:
+
+```rust
+let mut w = f.scene(scene)?;
+let slots = w.transforms(group, 0, count)?;
+slots[0] = Affine3::from_translation(pos).into();
+```
+
+orr automatically compares each frame's transform with the previous frame's to compute **motion
+vectors** (used by DLSS/MetalFX ray reconstruction, frame generation, and motion blur).
+
+If an object **teleports** rather than moving smoothly — so it shouldn't smear across the screen —
+use `w.transforms_without_motion(group, first, count)` instead.
+
+## Placing an entire glTF or USD scene at once
+
+If you cooked a complex glTF or USD stage (with instancers, multiple meshes, UsdLux lights, and
+environment domes), you don't need to place every piece manually. Look up its cooked `Layout` and
+place its partitions with `add_partition`:
+
+```rust
+use orr::pack::{AssetId, names};
+use orr::scene::{InstanceFlags, PartitionRef};
+
+let layout = renderer
+    .layout(mount, AssetId::from_name(&names::layout("sponza")))
+    .expect("layout");
+
+// Inside a frame with `mut w = f.scene(scene)?`:
+for partition in 0..layout.partitions.len() {
+    w.add_partition(&PartitionRef {
+        layout: &layout,
+        partition,
+        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+        rt_range: f32::INFINITY,
+        animation_range: 0.0,
+        user_tag: 0,
+    })
+    .expect("add partition");
+}
+```
+
+`add_partition` places all of the partition's instance pages, lights, decals, and domes in one
+call (and returns a `PartitionId` so you can inspect its lights via `w.partition_lights(id)` or
+remove it cleanly later).
+
+## Lights and physical units
+
+orr supports four analytic light types in `Light`, plus emissive OpenPBR meshes and HDR
+environment domes:
+
+| Light type | Key unit | Typical values |
+| --- | --- | --- |
+| `Light::Directional` | `illuminance` in **lux** (lm/m²) | Direct sun: ~100,000 lux (or use `orr_atmosphere::presets::solar_disc(dir)`); full moon: ~0.25 lux |
+| `Light::Point` | `intensity` in **candela** (lm/sr) | 60 W bulb: ~65 cd; bright streetlamp: ~1,000–3,000 cd |
+| `Light::Sphere` | `intensity` in **candela** + `radius` in meters | Soft shadows and visible specular reflections |
+| `Light::Rect` | `luminance` in **nits** (cd/m²) + `edge_x`, `edge_y` | Softbox / ceiling panel: ~500–5,000 nits |
+
+Remember that light colors are **linear Rec.2020**. Convert a linear Rec.709 / sRGB-primaries tint
+with `orr_color`:
+
+```rust
+let warm_bulb = orr_color::rec709_to_rec2020(Vec3::new(1.0, 0.72, 0.45)).as_vec3();
+
+let lamp = w.add_light(&Light::Sphere {
+    position: DVec3::new(0.0, 2.5, 0.0),
+    radius: 0.15,
+    intensity: warm_bulb * 120.0,
+    shaping: None,
+    shadows: true,
+})?;
+```
+
+You can modify or remove lights on any frame with `w.set_light(id, &light)` and
+`w.remove_light(id)`.
+
+:::tip[Sudden lighting changes]
+If your world changes dramatically in one frame (such as jumping from day to night or switching
+levels), call `w.reset_lighting_history()`. That clears the world radiance cache and light
+feedback so stale lighting from the previous state doesn't linger.
+:::
+
+## Next step
+
+With a scene populated and lit, let's build the live frame loop and camera in
+[The frame loop and camera](/guides/frames/).
