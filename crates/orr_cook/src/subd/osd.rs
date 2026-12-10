@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 
 use orr_pack::subd::PatchKind;
 
-use super::{Boundary, CageInput, CageValues, SubdSettings};
+use super::{CageInput, CageValues, SubdSettings};
 
 #[repr(C)]
 struct Cage {
@@ -162,12 +162,8 @@ impl Arrays {
             hole_count: self.holes.len() as c_int,
             holes: self.holes.as_ptr(),
             left_handed: c_int::from(cage.left_handed),
-            boundary: match cage.boundary {
-                Boundary::None => 0,
-                Boundary::Edges => 1,
-                Boundary::EdgesAndCorners => 2,
-            },
-            uv_linear: cage.uv_linear as c_int,
+            boundary: c_int::from(cage.boundary.code()),
+            uv_linear: c_int::from(cage.uv_linear.code()),
             triangles: c_int::from(cage.smooth_triangles),
             fvar_count: self.fvar_values.len() as c_int,
             fvar_values: self.fvar_values.as_ptr(),

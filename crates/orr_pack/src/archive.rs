@@ -91,7 +91,22 @@ impl Archive {
     /// bytes of its index range: the archive stays the file that handle names even after
     /// another file is renamed over `path`.
     pub fn from_index_file(file: File, path: &Path, index: Box<[u8]>) -> Result<Archive> {
-        Self::with_file(file, path, index)
+        let header = read_header(&index)?;
+        let len = file.metadata()?.len();
+        if len < header.file_len {
+            return Err(Error::Truncated {
+                need: header.file_len,
+                have: len,
+            });
+        }
+        let layout = validate(&header, &index)?;
+        Ok(Self {
+            bytes: Bytes::boxed(index),
+            index_at: 0,
+            file: Some((file, path.to_owned())),
+            header,
+            layout,
+        })
     }
 
     /// An archive held entirely in memory; reads never do IO.
@@ -128,26 +143,7 @@ impl Archive {
         let range = Self::index_range(&head[..n])?;
         let mut index = vec![0; range.len as usize].into_boxed_slice();
         read_exact(&file, range.offset, &mut index)?;
-        Self::with_file(file, path, index)
-    }
-
-    fn with_file(file: File, path: &Path, index: Box<[u8]>) -> Result<Archive> {
-        let header = read_header(&index)?;
-        let len = file.metadata()?.len();
-        if len < header.file_len {
-            return Err(Error::Truncated {
-                need: header.file_len,
-                have: len,
-            });
-        }
-        let layout = validate(&header, &index)?;
-        Ok(Self {
-            bytes: Bytes::boxed(index),
-            index_at: 0,
-            file: Some((file, path.to_owned())),
-            header,
-            layout,
-        })
+        Self::from_index_file(file, path, index)
     }
 
     /// The archive's header.

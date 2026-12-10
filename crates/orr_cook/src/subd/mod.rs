@@ -19,7 +19,7 @@ mod osd;
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;
 use orr_pack::mesh::{Frame, MAX_SECTIONS};
-use orr_pack::subd::{Influence, SubdInfo};
+use orr_pack::subd::{Influence, SubdHeader, SubdInfo};
 use serde::Deserialize;
 
 use crate::shading::stream_holds;
@@ -141,18 +141,43 @@ pub enum Boundary {
 #[serde(rename_all = "snake_case")]
 pub enum UvLinear {
     /// Smooth everywhere.
-    None = 0,
+    None,
     /// Linear at corners of islands.
-    CornersOnly = 1,
+    CornersOnly,
     /// Linear at corners and at junctions of three or more islands.
     #[default]
-    CornersPlus1 = 2,
+    CornersPlus1,
     /// As [`Self::CornersPlus1`], and at darts and concave corners.
-    CornersPlus2 = 3,
+    CornersPlus2,
     /// Linear along island boundaries.
-    Boundaries = 4,
+    Boundaries,
     /// Linear everywhere.
-    All = 5,
+    All,
+}
+
+impl Boundary {
+    /// The [`SubdHeader`] code, which is also OpenSubdiv's `VtxBoundaryInterpolation`.
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::None => SubdHeader::BOUNDARY_NONE,
+            Self::Edges => SubdHeader::BOUNDARY_EDGES,
+            Self::EdgesAndCorners => SubdHeader::BOUNDARY_EDGES_AND_CORNERS,
+        }
+    }
+}
+
+impl UvLinear {
+    /// The [`SubdHeader`] code, which is also OpenSubdiv's `FVarLinearInterpolation`.
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::None => SubdHeader::UV_LINEAR_NONE,
+            Self::CornersOnly => SubdHeader::UV_LINEAR_CORNERS_ONLY,
+            Self::CornersPlus1 => SubdHeader::UV_LINEAR_CORNERS_PLUS1,
+            Self::CornersPlus2 => SubdHeader::UV_LINEAR_CORNERS_PLUS2,
+            Self::Boundaries => SubdHeader::UV_LINEAR_BOUNDARIES,
+            Self::All => SubdHeader::UV_LINEAR_ALL,
+        }
+    }
 }
 
 /// How a subdivision cage refines.

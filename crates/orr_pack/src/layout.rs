@@ -26,48 +26,48 @@ pub const SCHEMA: u16 = 8;
 // the string table's UTF-8 bytes.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct LayoutHeader {
-    pub(crate) groups: Span,
-    pub(crate) partitions: Span,
-    pub(crate) attributes: Span,
+struct LayoutHeader {
+    groups: Span,
+    partitions: Span,
+    attributes: Span,
     /// Attribute values by kind ([`AttributeRecord::values`]): `f64` numbers, `i64` integers,
     /// and strings, each a [`Span`] of the string table.
-    pub(crate) reals: Span,
-    pub(crate) integers: Span,
-    pub(crate) texts: Span,
+    reals: Span,
+    integers: Span,
+    texts: Span,
     /// The group indices partitions name, `u32` each.
-    pub(crate) memberships: Span,
+    memberships: Span,
     /// Instance sources, plain and posed, and posed models, an [`AssetId`] each.
-    pub(crate) sources: Span,
-    pub(crate) posed: Span,
-    pub(crate) lights: Span,
-    pub(crate) decals: Span,
-    pub(crate) cameras: Span,
-    pub(crate) environments: Span,
-    pub(crate) strings: Span,
+    sources: Span,
+    posed: Span,
+    lights: Span,
+    decals: Span,
+    cameras: Span,
+    environments: Span,
+    strings: Span,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct GroupRecord {
-    pub(crate) name: Span,
+struct GroupRecord {
+    name: Span,
     /// Indices into the attribute table.
-    pub(crate) attributes: Span,
+    attributes: Span,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct PartitionRecord {
+struct PartitionRecord {
     /// Indices into the membership table.
-    pub(crate) groups: Span,
+    groups: Span,
     /// Indices into the source, posed, light, decal and camera tables.
-    pub(crate) sources: Span,
-    pub(crate) posed_sources: Span,
-    pub(crate) posed: Span,
-    pub(crate) lights: Span,
-    pub(crate) decals: Span,
-    pub(crate) cameras: Span,
-    pub(crate) environments: Span,
+    sources: Span,
+    posed_sources: Span,
+    posed: Span,
+    lights: Span,
+    decals: Span,
+    cameras: Span,
+    environments: Span,
 }
 
 /// `AttributeRecord::kind`: the element kind, with [`ATTR_ARRAY`] for an array of them.
@@ -93,15 +93,15 @@ const ATTR_ARRAY: u32 = 1 << 31;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct AttributeRecord {
-    pub(crate) name: Span,
-    pub(crate) kind: u32,
-    pub(crate) _pad: u32,
+struct AttributeRecord {
+    name: Span,
+    kind: u32,
+    _pad: u32,
     /// Its elements' values, one element for a value that is no array: of the integer table
     /// for bools (0 or 1), integers (a `uint64` as its bits) and integer vectors, of the string
     /// spans for strings, tokens, asset paths and path expressions, and of the real table for
     /// the rest, a quaternion as (x, y, z, w) and a matrix row by row.
-    pub(crate) values: Span,
+    values: Span,
 }
 
 /// `LightRecord::kind`.
@@ -117,75 +117,75 @@ const LIGHT_UNSHADOWED: u32 = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct LightRecord {
+struct LightRecord {
     /// Point, sphere and rect: the center.
-    pub(crate) position: [f64; 3],
-    pub(crate) name: Span,
-    pub(crate) kind: u32,
+    position: [f64; 3],
+    name: Span,
+    kind: u32,
     /// Sphere: the radius; directional: the angular radius.
-    pub(crate) radius: f32,
+    radius: f32,
     /// Directional: illuminance; point and sphere: intensity; rect: luminance.
-    pub(crate) color: [f32; 3],
-    pub(crate) cone_angle: f32,
+    color: [f32; 3],
+    cone_angle: f32,
     /// Directional: toward the light; shaped: the shaping's axis.
-    pub(crate) direction: [f32; 3],
-    pub(crate) cone_softness: f32,
-    pub(crate) edge_x: [f32; 3],
-    pub(crate) flags: u32,
-    pub(crate) edge_y: [f32; 3],
-    pub(crate) focus: f32,
-    pub(crate) focus_tint: [f32; 3],
-    pub(crate) _pad: u32,
+    direction: [f32; 3],
+    cone_softness: f32,
+    edge_x: [f32; 3],
+    flags: u32,
+    edge_y: [f32; 3],
+    focus: f32,
+    focus_tint: [f32; 3],
+    _pad: u32,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct DecalRecord {
-    pub(crate) center: [f64; 3],
-    pub(crate) channels: u32,
-    pub(crate) opacity: f32,
-    pub(crate) rotation: [f32; 4],
-    pub(crate) half_extent: [f32; 3],
-    pub(crate) depth_fade: f32,
-    pub(crate) fade_angles: [f32; 2],
-    pub(crate) order: i32,
-    pub(crate) _pad: u32,
-    pub(crate) material: AssetId,
+struct DecalRecord {
+    center: [f64; 3],
+    channels: u32,
+    opacity: f32,
+    rotation: [f32; 4],
+    half_extent: [f32; 3],
+    depth_fade: f32,
+    fade_angles: [f32; 2],
+    order: i32,
+    _pad: u32,
+    material: AssetId,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct CameraRecord {
-    pub(crate) position: [f64; 3],
-    pub(crate) name: Span,
-    pub(crate) rotation: [f32; 4],
+struct CameraRecord {
+    position: [f64; 3],
+    name: Span,
+    rotation: [f32; 4],
     /// [`CAMERA_FOV`], [`CAMERA_FOV_ASPECT`] or [`CAMERA_FILM`].
-    pub(crate) kind: u32,
-    pub(crate) near: f32,
+    kind: u32,
+    near: f32,
     /// [`CAMERA_FOV`]: the vertical field of view, then 0s. [`CAMERA_FOV_ASPECT`]: the vertical
     /// field of view and the aspect, then 0s. [`CAMERA_FILM`]: the focal length, the film back's
     /// width and height, and the f-stop.
-    pub(crate) frame: [f32; 4],
+    frame: [f32; 4],
     /// [`CAMERA_FILM`]'s focus distance; 0 for the others.
-    pub(crate) focus_distance: f32,
-    pub(crate) _pad: u32,
+    focus_distance: f32,
+    _pad: u32,
 }
 
 /// [`CameraRecord::kind`] of a [`CameraFrame::Fov`] with no aspect.
-pub(crate) const CAMERA_FOV: u32 = 0;
+const CAMERA_FOV: u32 = 0;
 /// [`CameraRecord::kind`] of a [`CameraFrame::Fov`] with an aspect.
-pub(crate) const CAMERA_FOV_ASPECT: u32 = 1;
+const CAMERA_FOV_ASPECT: u32 = 1;
 /// [`CameraRecord::kind`] of a [`CameraFrame::Film`].
-pub(crate) const CAMERA_FILM: u32 = 2;
+const CAMERA_FILM: u32 = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub(crate) struct EnvironmentRecord {
+struct EnvironmentRecord {
     /// [`AssetId::NONE`] for none.
-    pub(crate) texture: AssetId,
-    pub(crate) rotation: [f32; 4],
-    pub(crate) color: [f32; 3],
-    pub(crate) _pad: u32,
+    texture: AssetId,
+    rotation: [f32; 4],
+    color: [f32; 3],
+    _pad: u32,
 }
 
 /// A typed value of a group's attribute, of USD's attribute value types: its signed and 32-bit

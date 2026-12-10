@@ -29,7 +29,7 @@ pub const BUCKET: u32 = 8;
 
 /// Words of a table before its first bucket: the multiplier, the shift, then padding to a cache
 /// line, on which every bucket starts.
-pub(crate) const HEADER_WORDS: usize = 16;
+const HEADER_WORDS: usize = 16;
 
 /// Seeds a size of table tries before it doubles.
 const TRIES: u32 = 64;

@@ -13,7 +13,7 @@ use orr_pack::subd::{
 use orr_pack::{Aabb, Span};
 
 use super::osd::{Patches, Refined, Stencils};
-use super::{Boundary, CageData, CageInput, CageValues, Cooked, SubdSettings, UvLinear};
+use super::{CageData, CageInput, CageValues, Cooked, SubdSettings};
 use crate::shading::stream_holds;
 
 /// Ptex faces of a cage face with `corners` corners: one for a quad, one per corner
@@ -430,19 +430,8 @@ pub(super) fn build(
             patch_count,
             isolation: settings.isolation,
             smooth_isolation: settings.smooth_isolation,
-            boundary: match cage.boundary {
-                Boundary::None => SubdHeader::BOUNDARY_NONE,
-                Boundary::Edges => SubdHeader::BOUNDARY_EDGES,
-                Boundary::EdgesAndCorners => SubdHeader::BOUNDARY_EDGES_AND_CORNERS,
-            },
-            uv_linear: match cage.uv_linear {
-                UvLinear::None => SubdHeader::UV_LINEAR_NONE,
-                UvLinear::CornersOnly => SubdHeader::UV_LINEAR_CORNERS_ONLY,
-                UvLinear::CornersPlus1 => SubdHeader::UV_LINEAR_CORNERS_PLUS1,
-                UvLinear::CornersPlus2 => SubdHeader::UV_LINEAR_CORNERS_PLUS2,
-                UvLinear::Boundaries => SubdHeader::UV_LINEAR_BOUNDARIES,
-                UvLinear::All => SubdHeader::UV_LINEAR_ALL,
-            },
+            boundary: cage.boundary.code(),
+            uv_linear: cage.uv_linear.code(),
             attributes,
             ..bytemuck::Zeroable::zeroed()
         },

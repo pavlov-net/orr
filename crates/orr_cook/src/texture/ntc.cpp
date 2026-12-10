@@ -314,7 +314,10 @@ void compress(Run const& run, OrrNtcInput const* in, OrrNtcResult* out, OrrNtcSi
         }
     }
 
-    // The FP8 kinds only: orr's decoder reads no other.
+    // The FP8 kinds only: orr's decoder reads no other. Their values are orr_pack's
+    // NeuralWeights kinds.
+    static_assert(int(ntc::InferenceWeightType::GenericFP8) == 2 &&
+                  int(ntc::InferenceWeightType::CoopVecFP8) == 3);
     ntc::InferenceWeightType const kinds[] = {ntc::InferenceWeightType::GenericFP8,
                                               ntc::InferenceWeightType::CoopVecFP8};
     for (ntc::InferenceWeightType kind : kinds) {

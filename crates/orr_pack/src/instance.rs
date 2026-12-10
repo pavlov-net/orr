@@ -182,7 +182,7 @@ pub struct MotionRow {
 impl MotionRow {
     /// Scale, rotation and translation `dt` seconds on, `None` where the instance is not there or
     /// has no size.
-    pub(crate) fn at(&self, dt: f64) -> Option<(Vec3, Quat, Vec3)> {
+    fn at(&self, dt: f64) -> Option<(Vec3, Quat, Vec3)> {
         if self.rotation == [0.0; 4] {
             return None;
         }
@@ -498,11 +498,11 @@ pub fn decode_scale(h: &InstancePageHeader, code: u32) -> f32 {
 
 /// The step between smallest-three component codes, the f32 nearest 1/sqrt(2) / 511: codes
 /// 0..=1022 cover the components' range +-1/sqrt(2), and code 511 is 0.
-pub(crate) const ROTATION_STEP: f32 = std::f32::consts::FRAC_1_SQRT_2 / 511.0;
+pub const ROTATION_STEP: f32 = std::f32::consts::FRAC_1_SQRT_2 / 511.0;
 
 /// The unit quaternion (x, y, z, w) of a smallest-three code. Bits 30-31 name the
 /// component of largest magnitude, stored non-negative and dropped; the other three, in
-/// x, y, z, w order, sit in bits 0-9, 10-19 and 20-29 as `c / ROTATION_STEP + 511`.
+/// x, y, z, w order, sit in bits 0-9, 10-19 and 20-29 as `c /` [`ROTATION_STEP`] `+ 511`.
 pub fn decode_rotation(r: u32) -> [f32; 4] {
     let c = [0, 10, 20].map(|s| (((r >> s) & 1023) as f32 - 511.0) * ROTATION_STEP);
     let w = (1.0 - c[0] * c[0] - c[1] * c[1] - c[2] * c[2])
