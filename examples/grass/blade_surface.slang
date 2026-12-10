@@ -4,8 +4,7 @@
 module blade_surface;
 
 import orr_examples_grass.blades;
-import orr_scene.drawn;
-import orr_scene.surface;
+import orr_scene;
 
 public struct BladeGeometry : IDrawn
 {

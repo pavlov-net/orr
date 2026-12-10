@@ -314,6 +314,31 @@ fn pointing_a_prefix_at_another_directory_recompiles() {
 }
 
 #[test]
+fn a_prefix_imports_its_lib_slang_and_no_name_reaches_it_as_a_module() {
+    let built = |name: &str, import: &str| {
+        let src = format!("{import}\n{}", kernel("root.out[id.x] = float4(scale());"));
+        let dir = fixture(
+            name,
+            &[
+                ("src/a.slang", &src),
+                (
+                    "dep/lib.slang",
+                    "module dep;\n__exported import dep.common;\n",
+                ),
+                ("dep/common.slang", "public float scale() { return 2; }\n"),
+            ],
+        );
+        build(&dir).include_as("dep", dir.join("dep")).compile()
+    };
+    let out = built("lib-root", "import dep;").unwrap_or_else(|e| panic!("{e}"));
+    code(&out, "a", PLAIN);
+    match built("lib-by-name", "import dep.lib;") {
+        Ok(out) => panic!("dep.lib loaded: {}", code_error(&out, "a", PLAIN)),
+        Err(e) => assert!(e.to_string().contains("dep.lib"), "{e}"),
+    }
+}
+
+#[test]
 fn spirv_validation_runs_in_process() {
     let src = kernel(
         "float a = root.count; float b = a; float r = spirv_asm { result:$$float = OpIAdd $a $b }; root.out[id.x] = r;",

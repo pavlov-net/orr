@@ -30,8 +30,14 @@ and generates Rust for roots, records and modules. It compiles no code.
 ## Language rules
 
 - Zero-initialize with `T()`.
-- Types used across modules, and types a consumer links in, are `public`. Their members are
-  public too, so don't mark them. Extension members are the exception: mark them `public`.
+- A crate's Slang API is its `src/lib.slang`: the modules it `__exported import`s, which an
+  app's kernels load with `import <crate>;`. Add a module there only when apps need it; a crate
+  whose modules serve only orr keeps an empty root.
+- A top-level declaration is `public` only where another module or an app's kernels use it;
+  the rest stay internal, widened when a use appears. A type's members take its visibility, so
+  don't mark them, but extension members need their own `public`.
+- Everything the API exports, through `__exported import` too, has a `///` doc, or a trailing
+  `///<` on a one-line member: functions, interfaces, types, their fields and constants.
 - When using slangd as an LSP, set `slang.predefinedLanguageVersion` to the build's `-std` value,
   or it reports members of other modules' types as inaccessible.
 

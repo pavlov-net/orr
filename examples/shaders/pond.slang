@@ -2,15 +2,8 @@
 // the dielectric mask, and where it meets a surface in front of the G-buffer's, the image
 // takes a water tint and a Fresnel share of the sky.
 #include "orr_root.h"
-import orr_shaders.abi;
-import orr_shaders.math;
-import orr_shaders.trace;
-import orr_scene.gbuffer;
-import orr_scene.hit;
-import orr_scene.surface;
-import orr_scene.tables;
-import orr_scene.view;
-import orr_scene.visibility;
+import orr_shaders;
+import orr_scene;
 
 struct Root
 {

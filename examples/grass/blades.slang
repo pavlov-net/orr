@@ -27,8 +27,7 @@
 // most of what is traced lies where the camera looks. A stored field traces what it draws.
 module blades;
 
-import orr_shaders.math;
-import orr_shaders.random;
+import orr_shaders;
 import orr_examples.field;
 
 public static const uint CELLS = 16;          // per side of a tile

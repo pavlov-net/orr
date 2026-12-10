@@ -2,7 +2,7 @@
 // particles' radiance, pre-exposed as the view's lighting is, as an opaque premultiplied
 // color.
 #include "orr_root.h"
-import orr_scene.particles;
+import orr_scene;
 
 struct Root
 {

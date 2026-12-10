@@ -2,17 +2,9 @@
 // ray toward the sun through the scene's TLAS; alpha-tested triangles cast shadows through
 // their material's coverage. Writes display-linear Rec.709, 1.0 at paper white.
 #include "orr_root.h"
-import orr_shaders.abi;
-import orr_color.primaries;
-import orr_shaders.math;
-import orr_shaders.trace;
-import orr_scene.gbuffer;
-import orr_scene.hit;
-import orr_scene.material;
-import orr_scene.surface;
-import orr_scene.tables;
-import orr_scene.view;
-import orr_scene.visibility;
+import orr_shaders;
+import orr_color;
+import orr_scene;
 
 extern struct Surface : ISurfaces = StandardSurface;
 

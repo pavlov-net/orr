@@ -3,8 +3,8 @@
 // gust, sways across the wind and flutters, and is carried by its parent, so deeper parts
 // ride on the parts below them. A gust front crosses the tree along the wind.
 #include "orr_root.h"
-import orr_shaders.math;
-import orr_scene.tables;
+import orr_shaders;
+import orr_scene;
 
 static const uint MAX_JOINTS = 512;
 static const uint NO_PARENT = 0xFFFFFFFFu;

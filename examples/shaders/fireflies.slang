@@ -3,11 +3,9 @@
 // of the swarm's center, and emits the cluster as the octahedra topology. Last frame's
 // positions go to the batch's previous buffer.
 #include "orr_root.h"
-import orr_shaders.math;
-import orr_shaders.random;
+import orr_shaders;
 import orr_examples.field;
-import orr_scene.producer;
-import orr_scene.tables;
+import orr_scene;
 
 struct Root
 {
