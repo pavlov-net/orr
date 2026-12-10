@@ -16,9 +16,9 @@
 //!
 //! Slang has what kernels use of these in f32 as the modules `orr_color.primaries` (the
 //! matrices to and from Rec.2020), `orr_color.luminance`, `orr_color.transfer`
-//! (sRGB and PQ) and `orr_color.chromaticity` (without CIE 1976 u'v'). [`SHADER_DIR`]
-//! is an import root of every shader build. It also provides `orr_color.ictcp`,
-//! `orr_color.gamut` (SDR gamut compression), `orr_color.oklab` and `orr_color.alpha`. An app's
+//! (sRGB and PQ) and `orr_color.chromaticity` (without CIE 1976 u'v'). The crate also provides
+//! `orr_color.ictcp`, `orr_color.gamut` (SDR gamut compression), `orr_color.oklab` and
+//! `orr_color.alpha`. Every shader build that `orr_shaders` runs can import them, and an app's
 //! kernels load the ones meant for them with `import orr_color;`.
 
 #![forbid(unsafe_code)]
@@ -42,5 +42,7 @@ pub use transfer::{
     srgb_decode, srgb_encode,
 };
 
-/// The import root of the crate's Slang modules (`orr_color.*`).
+/// The import root of the crate's Slang modules (`orr_color.*`), which `orr_shaders`' build
+/// mounts in every shader build.
+#[doc(hidden)]
 pub const SHADER_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
