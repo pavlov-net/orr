@@ -1,0 +1,127 @@
+---
+title: Custom Slang shaders
+description: Link custom Slang surfaces, displacement, geometry, skies, or media into orr's kernels, and compile your own compute passes.
+sidebar:
+  order: 8
+---
+
+orr has no runtime node-based material graph or shader plugin registry. Instead, custom rendering
+logic is written in **[Slang](https://shader-slang.org/)** and **linked directly into orr's
+kernels** when your crate builds, using `orr_shaders::build::Build` in your `build.rs`.
+
+This gives your custom shaders full access to orr's data structures and zero runtime dispatch
+overhead, while `orr_shaders` validates struct layouts and generates matching Rust bindings
+automatically.
+
+## Two ways to write Slang for orr
+
+1. **Link into orr's built-in kernels** (`Build::link`) — plug your own Slang types into orr's
+   five extension points (surfaces, displacement, procedural geometry, environment, medium).
+2. **Compile standalone kernels** (`Build::kernels`) — build your own compute or mesh shaders
+   (for example to animate transforms, generate procedural fields, or run a post-processing hook)
+   and invoke them through `orr::gpu`.
+
+## 1. Linking into orr's kernels
+
+`orr_shaders::build::LinkPoint` exposes five extension points:
+
+| `LinkPoint` | Slang interface | What it lets you customize |
+| --- | --- | --- |
+| `LinkPoint::Surface` | `ISurface` | Custom shading models / procedural surface evaluation (multiple types per build) |
+| `LinkPoint::Displacement` | `IDisplacement` | Custom procedural displacement on tessellated/subdivided geometry (multiple types) |
+| `LinkPoint::Drawn` | `IDrawn` | Procedural geometry drawn into the visibility buffer and resolved in shading (multiple types) |
+| `LinkPoint::Environment` | `IEnvironment` | Sky / background environment evaluation (at most one per build, e.g. `AtmosphereSky`) |
+| `LinkPoint::Medium` | `IMedium` | Participating medium / atmospheric scattering (at most one per build, e.g. `AtmosphereMedium`) |
+
+### Registering your shader directory and linking types
+
+Place your `.slang` files in a folder in your crate (for example `shaders/`), mount that folder
+under a module prefix with `include_as`, and link each type in `build.rs`:
+
+```rust
+// build.rs
+use std::path::PathBuf;
+use orr_shaders::build::{Build, LinkPoint};
+
+fn main() {
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+
+    Build::new()
+        .expect("shader build")
+        .dep("orr_atmosphere")
+        .include_as("my_app", dir.join("shaders"))
+        // Link orr_atmosphere's sky and air:
+        .link(LinkPoint::Environment, "sky", "orr_atmosphere.atmosphere", "AtmosphereSky")
+        .link(LinkPoint::Medium, "air", "orr_atmosphere.atmosphere", "AtmosphereMedium")
+        // Link your own surface type from shaders/terrain_surface.slang:
+        .link(LinkPoint::Surface, "terrain", "my_app.terrain_surface", "TerrainSurface")
+        .compile()
+        .expect("compile linked kernels");
+}
+```
+
+With `include_as("my_app", dir.join("shaders"))`, a file at `shaders/terrain_surface.slang` is
+imported and linked as `"my_app.terrain_surface"`.
+
+Then include the generated `orr_kernels.rs` and pass `&KERNELS` in `RendererDesc::kernels`:
+
+```rust
+mod linked {
+    include!(concat!(env!("OUT_DIR"), "/orr_kernels.rs"));
+}
+
+let desc = RendererDesc {
+    kernels: &linked::KERNELS,
+    ..RendererDesc::default()
+};
+```
+
+For a complete working example of linking custom procedural geometry (`IDrawn`) and shading
+(`ISurface`) alongside `orr_atmosphere`, look at `examples/build.rs` and `examples/grass/` in the
+repository.
+
+## 2. Compiling standalone compute or mesh kernels
+
+If you want to run your own GPU compute passes in `Frame::update_scenes`, `ViewHooks::scene_referred`,
+or `ViewHooks::display_linear`, use `Build::kernels` in `build.rs`:
+
+```rust
+// build.rs
+use std::path::PathBuf;
+use orr_shaders::build::Build;
+
+fn main() {
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+
+    Build::new()
+        .expect("shader build")
+        .kernels(dir.join("shaders"))
+        .dep("orr") // lets your Slang shaders `import orr_scene;` / `orr_lighting;` / `orr_color;`
+        .compile()
+        .expect("compile shaders");
+}
+```
+
+Include the generated `orr_shaders.rs` in your crate:
+
+```rust
+mod shaders {
+    include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
+}
+```
+
+`orr_shaders` reflects every kernel's root struct and generates matching `#[repr(C)]` Rust types
+(checked against SPIR-V layout at compile time), plus module descriptors you can turn into
+pipelines via `renderer.compute_pipeline(...)` or `renderer.mesh_pipeline(...)`.
+
+:::tip[Multiple `Build` calls in one `build.rs`]
+If your `build.rs` compiles both standalone kernels (`orr_shaders.rs`) and linked orr kernels
+(`orr_kernels.rs`) — or more than one linked kernel set — give each build its own subdirectory with
+`.out_dir(out.join("linked"))` so they don't overwrite each other. See `examples/build.rs`.
+:::
+
+## Shader hot-reload during development
+
+Enable the `hot-reload` feature on `orr` in dev builds to watch your Slang sources on disk,
+recompile modified kernels automatically, and swap their GPU pipelines at the start of the next
+frame (`Frame::reloads()` reports what reloaded).

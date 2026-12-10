@@ -110,9 +110,9 @@ cargo run -p setup -- --no-tools
 cargo run -p orr_examples --example viewer
 ```
 
-[Build orr](https://orr.graphics/start/build/) on the docs site lists what you need
-and what `setup` fetches, and [Examples](https://orr.graphics/start/examples/) lists
-the other programs to try.
+[Setup](https://orr.graphics/start/setup/) on the docs site lists what you need
+(including DLSS on Windows), why `--no-tools` is passed, and how to use orr in your own app;
+[Try the examples](https://orr.graphics/start/examples/) lists the other programs to try.
 
 ## Contributing
 

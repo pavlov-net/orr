@@ -5,7 +5,12 @@ import starlightLinksValidator from "starlight-links-validator";
 export default defineConfig({
   site: "https://orr.graphics",
   // rustdoc writes no page listing the crates, so its folder opens the orr crate.
-  redirects: { "/rust": "/rust/orr/" },
+  redirects: {
+    "/rust": "/rust/orr/",
+    "/start/build": "/start/setup/",
+    "/start/your-crate": "/start/your-app/",
+    "/guides/linking": "/guides/sky-and-environment/",
+  },
   integrations: [
     starlight({
       // The rustdoc under rust/ is added after the build, so its links can't be checked here.

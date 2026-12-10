@@ -1,0 +1,157 @@
+---
+title: Setup
+description: Install OS prerequisites, set up DLSS or MetalFX, and fetch orr's pinned build tools.
+sidebar:
+  order: 2
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+Before building an app with orr (or running its examples), you need a few OS tools and the pinned
+Slang shader compiler that orr compiles its shaders with. You only have to do this once per
+machine, and re-run the fetch step when you update to a newer commit of orr.
+
+## 1. Install Rust
+
+Install Rust with [rustup](https://rustup.rs/). orr tracks a recent Rust release (pinned in its
+`rust-toolchain.toml` and checked via `rust-version` in `Cargo.toml`).
+
+Make sure your toolchain is up to date:
+
+```sh
+rustup update
+```
+
+When you run commands inside a checkout of `orr`, `rustup` automatically installs the toolchain
+listed in `rust-toolchain.toml`.
+
+## 2. Install OS dependencies and platform SDKs
+
+Choose your operating system below.
+
+<Tabs>
+  <TabItem label="Windows">
+    ### C++ Build Tools
+
+    orr compiles a few small C/C++ dependencies (and generates bindings). Install the
+    [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) and select the
+    **Desktop development with C++** workload (MSVC and the Windows SDK).
+
+    ### DLSS (strongly recommended on Windows)
+
+    orr traces one path per pixel in real time. On an NVIDIA RTX GPU, **DLSS Ray Reconstruction**
+    denoises and upscales that signal into a clean, real-time image, and **DLSS Frame Generation**
+    can multiply the presented frame rate. Most Windows users will want DLSS enabled.
+
+    To build **and run** with DLSS, you need three things:
+
+    1. **NVIDIA DLSS SDK** — Clone or download [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at
+       the tag pinned in orr's `Cargo.toml` (under `[workspace.metadata.setup.git]`, also listed in
+       `crates/orr_dlss/README.md`). Set the `DLSS_SDK` environment variable to its absolute path.
+    2. **Vulkan SDK** — Install the [LunarG Vulkan SDK](https://vulkan.lunarg.com/) for Windows.
+       The installer sets `VULKAN_SDK` automatically, which provides the Vulkan headers needed to
+       generate NGX bindings (and also gives you the Khronos validation layers for debugging).
+    3. **LLVM / clang** — `orr_dlss` uses `bindgen` to generate bindings from the DLSS headers,
+       which requires `libclang`. Install [LLVM for Windows](https://releases.llvm.org/) (or via
+       `winget install LLVM.LLVM`). If `clang` isn't on your `PATH`, set `LIBCLANG_PATH` to its
+       `bin` folder (for example `C:\Program Files\LLVM\bin`).
+
+    :::note[Where DLSS runtime DLLs come from]
+    The full [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) repository includes the runtime DLLs
+    (`nvngx_dlss.dll`, `nvngx_dlssd.dll`, `nvngx_dlssg.dll`) under `lib/Windows_x86_64/rel/`. In
+    debug builds and whenever `DLSS_SDK` is set, orr finds them there automatically. When shipping
+    an application, copy those `rel` DLLs next to your executable (see `crates/orr_dlss/README.md`
+    for NVIDIA's licensing and shipping checklist).
+    :::
+
+    :::tip[Building without DLSS]
+    If you leave `DLSS_SDK` unset, orr still compiles and runs — `orr_dlss` prints a build warning
+    and reports DLSS unavailable at runtime. You can add `DLSS_SDK` later and rebuild whenever
+    you're ready.
+    :::
+  </TabItem>
+  <TabItem label="macOS">
+    ### Xcode and the Metal toolchain
+
+    On Apple silicon (on a current macOS), install Xcode and its command-line tools. orr compiles
+    all kernels into Metal libraries at build time, which also needs Xcode's Metal toolchain
+    component:
+
+    ```sh
+    xcode-select --install
+    xcodebuild -downloadComponent MetalToolchain
+    ```
+
+    ### MetalFX
+
+    **MetalFX** (ray reconstruction, temporal upscaling, and frame interpolation) is built into the
+    macOS SDK and enabled by default in `orr` (`metalfx` feature). No separate SDK download or
+    environment variables are required.
+  </TabItem>
+  <TabItem label="Linux">
+    ### C++ compiler and Vulkan driver
+
+    Install a C++ compiler (`g++` or `clang++`) and a current NVIDIA Vulkan driver.
+
+    If you are on an older Linux distribution whose glibc is too old for the default Slang binary,
+    set `SLANG_ASSET=glibc-2.28` before running `setup` in the next step.
+
+    :::note[DLSS on Linux]
+    `orr_dlss` currently links NVIDIA NGX on Windows only. On Linux, orr builds and runs without
+    DLSS (use `--reference` or accumulation for noise-free renders, or view raw real-time output).
+    :::
+  </TabItem>
+</Tabs>
+
+## 3. Fetch orr's build tools (`setup`)
+
+orr's shaders are written in [Slang](https://shader-slang.org/), and a few optional `orr_cook`
+features (like subdivision surfaces and GDeflate) compile pinned C++ sources. Cargo build scripts
+never download files from the network on their own; instead, orr includes a small `setup` helper
+that downloads everything pinned in `Cargo.toml` into a `.tools/` directory and verifies every
+checksum.
+
+Clone `orr` (even if you're building your own separate app, you need a local checkout to run
+`setup` and hold `.tools/`) and run:
+
+```sh
+git clone https://github.com/pavlov-net/orr
+cd orr
+cargo run -p setup -- --no-tools
+```
+
+### Why `--no-tools`?
+
+Without `--no-tools`, `setup` also checks that **contributor-only** CLI tools (`prek` for git
+hooks, `typos-cli` for spellchecking, and `cargo-nextest` for unit tests) are installed at their
+pinned versions, and exits with an error if any are missing.
+
+Passing `--no-tools` skips that contributor check while still downloading everything needed to
+build and run orr (the pinned Slang compiler, OpenPBR reference sources, OpenSubdiv, libdeflate,
+etc.). If you plan to contribute to orr itself, omit `--no-tools` and install those tools as
+described in the repository's [Contributing](https://github.com/pavlov-net/orr#contributing)
+section.
+
+### Other `setup` options
+
+You normally don't need these flags unless you want the specific feature they enable:
+
+- **`--ntc`** — Fetches NVIDIA RTXNTC (`libntc`) if you want to cook neural-compressed textures
+  with `orr_cook`'s `ntc` feature.
+- **`--dlss`** — Fetches *only* the DLSS headers and `.lib` link libraries plus Vulkan headers into
+  `.tools/DLSS` and `.tools/vulkan-headers`. This is mainly for CI compilation checks: it does
+  **not** include the runtime DLLs (`nvngx_dlss*.dll`), so Windows users who want DLSS at runtime
+  should use the full NVIDIA DLSS SDK as described above instead.
+- **`--validation-data`** — Reference datasets used by orr's own test suite.
+
+:::tip[When to re-run `setup`]
+Re-run `cargo run -p setup -- --no-tools` whenever you pull a newer `orr` commit (or bump your
+`rev` pin) that updates Slang or another dependency in `Cargo.toml`. Already-fetched pins are
+skipped, so re-running is quick.
+:::
+
+## Next steps
+
+- **Building your own application?** Continue to [Create your app](/start/your-app/) to create a new
+  Cargo project and point it at `orr` and `.tools/`.
+- **Want to run the built-in demos first?** Jump to [Try the examples](/start/examples/).
