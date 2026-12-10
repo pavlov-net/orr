@@ -24,4 +24,4 @@ when you move `rev`. Then set `ORR_TOOLS` to that checkout's `.tools` folder and
 the `slangc` in it, at `.tools/slang-<version>/bin/slangc` (`slangc.exe` on Windows). Both must be
 absolute paths.
 
-Next, the [guides](/orr/guides/overview/) walk through what an orr program does.
+Next, the [guides](/guides/overview/) walk through what an orr program does.

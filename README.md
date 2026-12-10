@@ -9,7 +9,7 @@ So all lighting is ray traced, geometry is meshlets from the start, the GPU deci
 and assets are built ahead of time into the forms the GPU reads directly. There's no shadow map
 fallback and no older path kept alongside.
 
-The [docs site](https://pavlov-net.github.io/orr/) holds the guides and each crate's API docs.
+The [docs site](https://orr.graphics/) holds the guides and each crate's API docs.
 
 ## Get the data onto the GPU and let it work
 
@@ -110,8 +110,8 @@ cargo run -p setup -- --no-tools
 cargo run -p orr_examples --example viewer
 ```
 
-[Build orr](https://pavlov-net.github.io/orr/start/build/) on the docs site lists what you need
-and what `setup` fetches, and [Examples](https://pavlov-net.github.io/orr/start/examples/) lists
+[Build orr](https://orr.graphics/start/build/) on the docs site lists what you need
+and what `setup` fetches, and [Examples](https://orr.graphics/start/examples/) lists
 the other programs to try.
 
 ## Contributing

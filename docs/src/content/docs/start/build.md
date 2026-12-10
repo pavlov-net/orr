@@ -41,4 +41,4 @@ DLSS or MetalFX is available, ray reconstruction. The first run compiles orr's p
 kernels in the background, which takes minutes. Until they finish the view is black, but the
 window keeps responding. Later runs load them from the pipeline cache.
 
-[Examples](/orr/start/examples/) lists the others.
+[Examples](/start/examples/) lists the others.
