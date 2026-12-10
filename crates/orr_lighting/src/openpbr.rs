@@ -23,10 +23,13 @@ pub enum LutFormat {
 pub struct Lut {
     /// The table's offset from the first slot: its `OpenPBR_LutId`, or `SPECTRAL_TABLE`.
     pub id: u32,
+    /// The table's name, for labels.
     pub name: &'static str,
     /// Width, height, depth. Depth above 1 means a 3D image; the rest are 2D.
     pub extent: [u32; 3],
+    /// The texel format.
     pub format: LutFormat,
+    /// The texels.
     pub bytes: &'static [u8],
 }
 

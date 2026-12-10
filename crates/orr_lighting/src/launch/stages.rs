@@ -29,7 +29,10 @@ use crate::{Error, KernelSet, module};
 /// What a stage does in the pipeline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Role {
+    /// The raygen of a path source, which starts its paths.
     Raygen,
+    /// A miss shader: of a path ray that leaves the scene, or of a shadow ray that nothing
+    /// blocks.
     Miss,
     /// A closest-hit shader or the first vertex's callable, which run a whole vertex.
     Hit,
@@ -45,9 +48,11 @@ pub enum Role {
     /// The callable that weighs a coated emitter's light by what its coat and fuzz pass.
     View,
     /// The stage of manifold walks, which the raygens invoke as a miss and which traces their
-    /// rays, and the callables of a walk's steps: at a surface, and at the chain's end.
+    /// rays.
     ManifoldWalk,
+    /// The callable of a manifold walk's step at a surface.
     ManifoldFace,
+    /// The callable of a manifold walk's step at the chain's end.
     ManifoldEnd,
     /// The closest-hit of a manifold walk's face ray on solid glass, which the face ray's hit
     /// object runs from its run's record of the shadow ray type: the surface's resolve and the
@@ -56,26 +61,30 @@ pub enum Role {
     /// The callable that takes what a path's ray meets on its way to its hit: particles, the
     /// proxies of sphere and rect lights, and the march of the linked medium's in-scatter.
     Front,
-    /// The any-hit that marks a path ray's payload where it met a particle or a light's proxy,
-    /// and the intersection shader of a light's proxy under a path ray.
+    /// The any-hit that marks a path ray's payload where it met a particle or a light's proxy.
     FrontAnyHit,
+    /// The intersection shader of a light's proxy under a path ray.
     LightBox,
-    /// A point's intersection shaders, which test its sphere, and its any-hit under a shadow ray.
+    /// A point's intersection shaders, which test its sphere.
     PointBox,
+    /// A point's any-hit under a shadow ray.
     PointAnyHit,
-    /// A medium proxy's intersection shader under a shadow ray, its any-hit there, and the
-    /// callable of the marches of those with a volume that the ray passed.
+    /// A medium proxy's intersection shader under a shadow ray.
     ProxyBox,
+    /// A medium proxy's any-hit under a shadow ray.
     ProxyAnyHit,
+    /// The callable of the marches of the medium proxies with a volume that a shadow ray passed.
     ProxyMarch,
-    /// The raygen of the frame's caustic photons, the callable that starts one from a caster and
-    /// the one of its deposit.
+    /// The raygen of the frame's caustic photons.
     PhotonRaygen,
+    /// The callable that starts a caustic photon from a caster.
     PhotonStart,
+    /// The callable of a caustic photon's deposit.
     Deposit,
-    /// The callables of the caustic photons' gather at a path's vertex: the grid's, and the
-    /// reference's map's.
+    /// The callable of the caustic photons' gather from the scene's grid at a path's vertex.
     Gather,
+    /// The callable of the caustic photons' gather from a reference view's map at a path's
+    /// vertex.
     MapGather,
     /// The callable that weighs a dispersive layer's companion wavelengths.
     Disperse,
@@ -851,17 +860,21 @@ impl Table {
 /// A stage of a path pipeline as the driver is handed it.
 #[derive(Clone, Debug)]
 pub struct StageSize {
+    /// The stage's entry point name.
     pub entry: &'static str,
+    /// What the stage does in the pipeline.
     pub role: Role,
     /// The geometry of the hit group it serves, as its label names it; empty for a stage no
     /// group holds.
     pub geometry: &'static str,
-    /// The linked surface id the stage is made for; `u32::MAX` for any.
+    /// The linked surface id the stage is made for; [`u32::MAX`] for any.
     pub hit_surface: u32,
     /// The Slang type linked as that id, where it is one linked type's.
     pub surface_type: Option<&'static str>,
     /// Whether it comes from a kernel with the coat, fuzz, thin film and thin wall lobes.
     pub rich: bool,
+    /// Instructions the driver is handed for the stage, as
+    /// [`handed_instructions`](orr_gpu::handed_instructions) counts them.
     pub instructions: u32,
     /// What the kernels' linked types add to it: its size beyond the same stage of orr's
     /// kernels with nothing linked, where a stage made for a linked surface is the standard
@@ -1007,7 +1020,9 @@ impl StageSize {
 /// What a path pipeline hands the driver, stage by stage and in all.
 #[derive(Clone, Debug)]
 pub struct PathStageSizes {
+    /// Every stage of the pipeline.
     pub stages: Vec<StageSize>,
+    /// The sum of the stages' [`StageSize::instructions`].
     pub instructions: u32,
 }
 

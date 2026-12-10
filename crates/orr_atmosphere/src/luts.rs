@@ -166,17 +166,18 @@ fn pipeline(device: &Device, entry: &str) -> Result<ComputePipeline> {
 /// One atmosphere's GPU state: its LUTs, the fold of candidate lights and the
 /// [`AtmosphereGpu`] block that [`AtmosphereState::data`] points at.
 ///
-/// After a [`set`](Self::set), the next [`record`](Self::record) rebuilds the
-/// transmittance, multiple-scattering and ground irradiance tables, which depend only on the
-/// medium. The multiple-scattering table sums the second to the sixth scattering order and a
-/// geometric tail for the rest, each order's in-scatter computed from the last one's radiance
-/// with the medium's phase functions, so the light the aerosol and fog scatter forward stays
-/// toward the light. The phase functions' operator is rebuilt only when the aerosol's asymmetry,
-/// the fog's droplet diameter or falloff height, or the radii change. Every `record` refolds the
-/// candidate lights and rebuilds the sky-view LUTs, each from `near_range` on and from its eye, in
-/// [`SPECTRAL_GROUPS`](crate::spectrum::SPECTRAL_GROUPS) wavelength groups summed to
-/// Rec.2020: one at the scene focus altitude and one for each other view far enough above or
-/// below it (see [`record`](Self::record)).
+/// After a [`set`](Self::set), the next [`record`](Self::record) rebuilds the transmittance,
+/// multiple-scattering and ground irradiance tables, which depend only on the medium. The
+/// multiple-scattering table sums the second to the sixth scattering order and a geometric tail for
+/// the rest, each order's in-scatter computed from the last one's radiance with the medium's phase
+/// functions, so the light the aerosol and fog scatter forward stays toward the light. The phase
+/// functions' operator is rebuilt only when the aerosol's asymmetry, the fog's droplet diameter or
+/// falloff height, or the radii change. Every `record` refolds the candidate lights
+/// and rebuilds the sky-view LUTs, each from
+/// [`near_range`](orr::lighting::SceneLightingSettings::near_range) on and from its eye, in
+/// [`SPECTRAL_GROUPS`](crate::spectrum::SPECTRAL_GROUPS) wavelength groups summed to Rec.2020: one
+/// at the scene focus altitude and one for each other view far enough above or below it (see
+/// `record`).
 pub struct AtmosphereState {
     desc: Atmosphere,
     medium_changed: bool,
@@ -344,10 +345,11 @@ impl AtmosphereState {
         self.medium_changed = true;
     }
 
-    /// The candidate lights, at most [`MAX_SKY_LIGHTS`]: ids in the scene's light table. The
-    /// sky folds in the `sky_lights` brightest by top-of-atmosphere luminance among those that
-    /// are directional and no more than 18 deg below the focus horizon; ties go to the earlier
-    /// candidate. A `Textured` light with zero illuminance counts with its disc integral.
+    /// The candidate lights, at most [`MAX_SKY_LIGHTS`]: ids in the scene's light table. The sky
+    /// folds in the [`sky_lights`](Atmosphere::sky_lights) brightest by top-of-atmosphere
+    /// luminance among those that are directional and no more than 18 deg below the focus horizon;
+    /// ties go to the earlier candidate. A [`Textured`](orr::scene::DiscProfile::Textured) light
+    /// with zero illuminance counts with its disc integral.
     ///
     /// A folded light ranks as if up to 2% brighter (2% times its fold weight), so two nearly
     /// equal candidates do not trade places every frame.
@@ -381,8 +383,9 @@ impl AtmosphereState {
         self.record.fold_reset = 1;
     }
 
-    /// The block, for `SceneWriter::set_environment` and `set_medium`, with
-    /// [`record`](Self::record) running every frame before the kernels that read it.
+    /// The block, for [`SceneWriter::set_environment`](orr::scene::SceneWriter::set_environment)
+    /// and [`set_medium`](orr::scene::SceneWriter::set_medium), with [`record`](Self::record)
+    /// running every frame before the kernels that read it.
     pub fn data(&self) -> GpuPtr<AtmosphereGpu> {
         self.block.gpu()
     }

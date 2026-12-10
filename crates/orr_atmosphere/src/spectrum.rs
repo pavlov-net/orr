@@ -1,12 +1,11 @@
 //! Spectral coefficients derived on first use from the ASTM G173 solar spectrum, ozone cross
 //! sections at 233 K and the CIE 1931 2-deg observer.
 //!
-//! Three sets describe the same medium at different spectral resolution: [`SPECTRAL`]
-//! (48 bins of 10 nm, 360-830 nm, each at its labeled wavelength), [`GROUPS`]
-//! ([`SPECTRAL_GROUPS`] runs of adjacent bins, solar-weighted means) and [`RGB`] (the three
-//! Rec.2020 channels, weighted by the solar spectrum times each channel's color matching
-//! function). Group and band coefficients are means over their bins; their `rec2020` rows
-//! sum to [`SOLAR_COLOR`].
+//! Three sets describe the same medium at different spectral resolution: [`SPECTRAL`] (48 bins of
+//! 10 nm, 360-830 nm, each at its labeled wavelength), [`GROUPS`] ([`SPECTRAL_GROUPS`] runs of
+//! adjacent bins, solar-weighted means) and [`RGB`] (the three Rec.2020 channels, weighted by the
+//! solar spectrum times each channel's color matching function). Group and band coefficients are
+//! means over their bins; their [`rec2020`](Bands::rec2020) rows sum to [`SOLAR_COLOR`].
 
 use std::array::from_fn;
 use std::sync::LazyLock;

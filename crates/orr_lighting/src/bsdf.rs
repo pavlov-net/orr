@@ -28,7 +28,7 @@ const SPECTRAL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/spectral
 const WAIT: Duration = Duration::from_secs(60);
 
 /// [`LUTS`] and the spectral table as textures with sampled views in the reserved heap slots from
-/// `LIGHTING_TABLE_SLOT`, the layout `orr_lighting.tables` reads, and where specialization
+/// [`LIGHTING_TABLE_SLOT`], the layout `orr_lighting.tables` reads, and where specialization
 /// constant `lighting_table_slot` (104) points by default. Keep a set alive while
 /// kernels that import `orr_lighting.bsdf` run. Every set on a device shares one upload, freed once
 /// everything submitted before the last set's drop has completed.
