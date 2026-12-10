@@ -20,7 +20,7 @@ public static const float F32_PRECISION = 1.0 / 1048576.0;
 
 /// `a + b` as its rounded sum, with what the rounding dropped in `e` (Knuth's two-sum), so the
 /// pair holds the sum exactly; `precise` keeps the compiler from reassociating the steps.
-public float3 two_sum(float3 a, float3 b, out float3 e)
+float3 two_sum(float3 a, float3 b, out float3 e)
 {
     precise float3 s = a + b;
     precise float3 v = s - a;
@@ -234,7 +234,7 @@ public float sphere_scale(float3x3 m)
 }
 
 /// The cofactor matrix: the inverse transpose times the determinant.
-public float3x3 cofactors(float3x3 m)
+float3x3 cofactors(float3x3 m)
 {
     return float3x3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
 }

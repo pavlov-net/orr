@@ -330,7 +330,7 @@ bool gsurface_layered(GSurface s)
 }
 
 /// Whether `s` needs the extended targets.
-public bool gsurface_extended(GSurface s)
+bool gsurface_extended(GSurface s)
 {
     BsdfParams p = s.bsdf;
     return p.subsurface_weight > 0.0 || gsurface_layered(s) || p.specular_anisotropy > 0.0;
@@ -517,7 +517,7 @@ public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
 
 /// The words of `pixel`'s G-buffer surface, and in `at` its render-space position from the depth
 /// target, its visible triangle and material; false for a pixel with no geometry.
-public bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWords w, out GSurface at)
+bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWords w, out GSurface at)
 {
     w = GBufferWords();
     at = GSurface();

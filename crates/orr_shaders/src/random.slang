@@ -225,7 +225,7 @@ public struct Sampler
     }
 
     [mutating]
-    uint next_seed()
+    private uint next_seed()
     {
         uint s = hash_combine(seed, dimension);
         dimension += 1;

@@ -76,7 +76,7 @@ public float2 equal_area_from_dir(float3 d)
 
 // The texel holding a texel one step outside an n x n map: across an edge, texel (-1, y)
 // is (0, n - 1 - y), and likewise on the other edges.
-int2 equal_area_fold(int2 t, int n)
+public int2 equal_area_fold(int2 t, int n)
 {
     if (t.x < 0 || t.x >= n)
         t = int2(t.x < 0 ? 0 : n - 1, n - 1 - t.y);
@@ -86,14 +86,14 @@ int2 equal_area_fold(int2 t, int n)
 }
 
 /// The index, in rows of `n`, of the texel of an n x n equal-area map that direction `dir` falls in.
-public uint equal_area_texel_of(float3 dir, uint n)
+uint equal_area_texel_of(float3 dir, uint n)
 {
     uint2 t = min(uint2(equal_area_from_dir(dir) * float(n)), uint2(n - 1));
     return t.y * n + t.x;
 }
 
 /// Radiance of dome `d` along `dir`, linear Rec.2020.
-public float3 dome_radiance(DomeGpu d, float3 dir)
+float3 dome_radiance(DomeGpu d, float3 dir)
 {
     if (d.map.index == IMAGE_NONE)
         return d.color;

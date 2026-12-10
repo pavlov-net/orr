@@ -391,7 +391,7 @@ struct EmissiveLists : IClusterLists
         return e.cdf;
     }
 
-    private float weight(uint p, uint c)
+    float weight(uint p, uint c)
     {
         return producer_cluster_weight(root.scene, p, c);
     }

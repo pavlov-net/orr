@@ -520,7 +520,7 @@ public void reorder_invoke<P>(Traced h, inout P payload)
 }
 
 // As above, sorted by the stage, then by `hint`'s low `bits` bits.
-public void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
+void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
 {
     payload_fits<P>();
     uint lane = orr_lane;

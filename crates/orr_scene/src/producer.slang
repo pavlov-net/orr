@@ -192,7 +192,7 @@ public uint2 producer_color_word(float4 color)
 }
 
 /// The vertex color stream of color word `word`, the inverse of `producer_color_word`.
-public float4 producer_color(uint2 word)
+float4 producer_color(uint2 word)
 {
     return float4(unpack_half2x16(word.x), unpack_half2x16(word.y));
 }
@@ -296,7 +296,7 @@ public uint3 cluster_corners(ProducerClusterGpu k, uint i)
 }
 
 /// Corners of triangle `i` of cluster `k` of batch `b`, relative to the entry's transform.
-public void cluster_triangle(ProducerBatch b, ProducerClusterGpu k, uint i, out float3 p0,
+void cluster_triangle(ProducerBatch b, ProducerClusterGpu k, uint i, out float3 p0,
                              out float3 p1, out float3 p2)
 {
     uint3 c = cluster_corners(k, i);

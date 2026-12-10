@@ -39,7 +39,7 @@ public bool camera_sees(uint kind)
 /// Whether a hit of context `c` reads its emission with its footprint: where the camera sees it,
 /// but where light sampling weighs its light, whose sample reads an emitter's point, it reads the
 /// point too, so both techniques take the same light.
-public bool filtered_emission(HitContext c)
+bool filtered_emission(HitContext c)
 {
     return camera_sees(c.kind) && !c.weighed;
 }
@@ -516,7 +516,7 @@ public float3 surface_vertex(SurfaceInput i, MaterialGpu* m, uint slot)
 }
 
 /// Whether `slot` of `m` reads a channel of the vertex color stream.
-public bool slot_streams(MaterialGpu* m, uint slot)
+bool slot_streams(MaterialGpu* m, uint slot)
 {
     return ((m.samplers[slot].modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK) != 0;
 }
@@ -524,7 +524,7 @@ public bool slot_streams(MaterialGpu* m, uint slot)
 /// What vertex color stream value `c` multiplies `slot` of `m` by: from the slot's first channel
 /// on in xyz, or the complement of that for a slot that reads one, and 1 for a slot that reads
 /// none.
-public float3 vertex_scale(MaterialGpu* m, uint slot, float4 c)
+float3 vertex_scale(MaterialGpu* m, uint slot, float4 c)
 {
     uint modes = m.samplers[slot].modes;
     uint first = (modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK;
@@ -534,7 +534,7 @@ public float3 vertex_scale(MaterialGpu* m, uint slot, float4 c)
 }
 
 /// Scalar slot `slot` at the hit, times the vertex color stream's value for it.
-public float surface_scale(SurfaceInput i, MaterialGpu* m, uint slot)
+float surface_scale(SurfaceInput i, MaterialGpu* m, uint slot)
 {
     return material_scale(m, slot, i.uv) * surface_vertex(i, m, slot).x;
 }
@@ -597,14 +597,14 @@ public float3 streamed_light_emission(MaterialGpu* m, float4 c)
 /// The material's alpha test at the hit: 1 where `material_opacity` is at or above the
 /// cutoff, else 0: the test the cook's opaque triangles and opacity micromaps follow, so the
 /// raster, ray candidates and micromaps agree.
-public float material_coverage(SurfaceInput i)
+float material_coverage(SurfaceInput i)
 {
     return material_opacity(i) >= i.scene.materials[i.material].alpha_cutoff ? 1.0 : 0.0;
 }
 
 /// Reports to the frame's texture feedback what `material_opacity` reads at the hit: the slot
 /// `opacity_slot` picks, at mip 0.
-public void material_opacity_feedback(SurfaceInput i)
+void material_opacity_feedback(SurfaceInput i)
 {
     MaterialGpu* m = i.scene.materials + i.material;
     if ((m.flags & (MATERIAL_ALPHA_TESTED | MATERIAL_PRESENCE)) == 0)
@@ -617,7 +617,7 @@ public void material_opacity_feedback(SurfaceInput i)
 /// neither unit nor perpendicular. A map of mesh space directions takes the material's
 /// `object_frame`, then the placement's normal transform, and the side `i.normal` faces where a
 /// back face turned it.
-public float3 material_normal(SurfaceInput i, MaterialGpu* m, uint slot = TEXTURE_NORMAL)
+float3 material_normal(SurfaceInput i, MaterialGpu* m, uint slot = TEXTURE_NORMAL)
 {
     if (!material_bound(m, slot))
         return i.normal;
@@ -950,7 +950,7 @@ public float3 decal_emission(DecalLayer layer, float3 emission)
 }
 
 /// `layer` written over a surface's parameters and shading normal.
-public void apply_decals(DecalLayer layer, inout BsdfParams p, inout float3 normal)
+void apply_decals(DecalLayer layer, inout BsdfParams p, inout float3 normal)
 {
     p.base_color = p.base_color * (1.0 - layer.base_color_cover) + layer.base_color;
     p.specular_roughness = p.specular_roughness * (1.0 - layer.roughness_cover) + layer.roughness;

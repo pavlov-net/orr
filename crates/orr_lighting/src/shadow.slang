@@ -206,7 +206,7 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
 
     // A present dielectric candidate that `thin_candidate` passes with SHADOW_CROSSES.
     [mutating]
-    float3 dielectric(Candidate c)
+    private float3 dielectric(Candidate c)
     {
         SurfaceHit sh = resolve_hit<S>(scene, view, dir, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, c.object_positions, false, context);
         if (!sh.valid)
@@ -303,7 +303,7 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
     // volume's voxel spacing (farther past PROXY_STEPS voxels), jittered once per ray, sums
     // the optical depth over the majorant cells that are not empty and skips the rest. The
     // object ray shares the ray's t, and `dir` is unit, so t is in meters.
-    float3 proxy(Candidate c)
+    private float3 proxy(Candidate c)
     {
         float3 o = c.object_origin;
         float3 d = c.object_direction;
@@ -332,7 +332,7 @@ public float3 proxy_volume(SceneRoot* s, MediumProxyGpu p, uint instance_index, 
 
 // As above for the span from `t0` to `t1` of the render-space ray from `origin` along unit `dir`
 // through the proxy of instance `instance_index`, whose object space its record places.
-public float3 proxy_volume(SceneRoot* s, uint instance_index, uint primitive, float3 origin, float3 dir, float t0, float t1, uint sample)
+float3 proxy_volume(SceneRoot* s, uint instance_index, uint primitive, float3 origin, float3 dir, float t0, float t1, uint sample)
 {
     MediumProxyGpu p = scene_proxy(s, instance_index);
     // The rows of the inverse of the object-to-world columns, over its determinant.

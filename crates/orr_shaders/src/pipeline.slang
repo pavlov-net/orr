@@ -286,7 +286,7 @@ public void reorder_invoke<P>(Traced h, inout P payload)
 
 /// As above, after `h.reorder(hint, bits)`.
 [ForceInline]
-public void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
+void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
 {
     payload_fits<P>();
     [__vulkanRayPayload]

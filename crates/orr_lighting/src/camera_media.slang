@@ -254,7 +254,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
         at = x;
     }
 
-    private float majorant(float t, out float t_exit)
+    float majorant(float t, out float t_exit)
     {
         float m = 0.0;
         t_exit = positive_infinity();
@@ -322,7 +322,7 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     }
 
     [mutating]
-    private void step(float x, float h)
+    void step(float x, float h)
     {
         // Past `ap_range` a lookup marches, so steps there keep the last one.
         if (at == 0.0 || x <= max(froxels.ap_range, froxels.scene.near_range))

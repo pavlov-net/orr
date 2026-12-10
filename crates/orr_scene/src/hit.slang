@@ -899,7 +899,7 @@ public interface ISectionMaterial
 }
 
 /// The copy's or the entry's tables: what a hit with nothing else to go by reads.
-public struct SectionLookup : ISectionMaterial
+struct SectionLookup : ISectionMaterial
 {
     uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
     {
@@ -945,7 +945,7 @@ public bool traced_triangle(SceneRoot* s, uint instance_index, uint cluster_id, 
 }
 
 /// `traced_triangle` with its section material from `m`.
-public bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, bool previous, M m, out TracedTriangle t)
+bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, bool previous, M m, out TracedTriangle t)
 {
     t = TracedTriangle();
     uint cell_log2 = uint(s.origin_cell.w);
@@ -1179,7 +1179,7 @@ float2 texel_steps(MaterialGpu* m, uint slot, TracedTriangle tri)
 }
 
 /// Whether PTLAS instance `instance_index` is a producer entry of strands, `entry`.
-public bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
+bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
 {
     return may2(MAY2_STRANDS) && hit_producer(s, instance_index, entry) && s.producers[entry].strands != 0;
 }
@@ -1297,7 +1297,7 @@ public SurfaceHit resolve_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, flo
 
 /// `resolve_hit` with the section material from `m`: a hit shader's, `section_given` the material
 /// its record names, reads no section table.
-public SurfaceHit resolve_hit_by<S : ISurfaces, M : ISectionMaterial>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], bool previous, HitContext context, M m)
+SurfaceHit resolve_hit_by<S : ISurfaces, M : ISectionMaterial>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], bool previous, HitContext context, M m)
 {
     HitTriangle traced;
     return resolve_hit_traced<S, M, false>(s, v, d, instance_index, cluster_id, primitive, bary, object_positions, previous, context, m, traced);

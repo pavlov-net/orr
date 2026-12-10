@@ -305,7 +305,7 @@ public static const uint MAX_FROXEL_SHADOWED_LIGHTS = 4;
 
 /// `froxel_material` holds coefficients times this, so clear air keeps f16 precision; dense
 /// media up to 16 /m fit.
-public static const float FROXEL_SIGMA_SCALE = 4096.0;
+static const float FROXEL_SIGMA_SCALE = 4096.0;
 
 /// The directional lights a view's froxels trace shadow rays toward, as LightIds, in the
 /// order their visibility is stored.

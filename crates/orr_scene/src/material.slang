@@ -846,14 +846,14 @@ public float material_scale(MaterialGpu* m, uint slot, UvFootprint uv[2])
 }
 
 /// `material_color` of `slot`, one past TEXTURE_TRANSMISSION.
-public float3 material_more_color(MaterialGpu* m, uint slot, UvFootprint uv[2], float3 factor)
+float3 material_more_color(MaterialGpu* m, uint slot, UvFootprint uv[2], float3 factor)
 {
     return (m.flags & MATERIAL_MORE_TEXTURES) != 0 ? material_color(m, slot, uv, factor) : factor;
 }
 
 /// The direction in the tangent plane of `slot`, one past TEXTURE_TRANSMISSION, as an angle from
 /// the mesh uv's u axis: 0 unbound.
-public float material_direction(MaterialGpu* m, uint slot, UvFootprint uv[2])
+float material_direction(MaterialGpu* m, uint slot, UvFootprint uv[2])
 {
     if ((m.flags & MATERIAL_MORE_TEXTURES) == 0 || !material_bound(m, slot))
         return 0.0;

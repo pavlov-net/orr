@@ -260,7 +260,7 @@ struct ThinShadow<S : ISurfaces> : ICandidate
 // where the ray is blocked; a flagged one holds nothing. A ray past SHADOW_CANDIDATES non-opaque
 // candidates in one of its traces adds 1 to `overflows` where its result is thin, and the full
 // handling counts it otherwise.
-public ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, RayJob job, uint* overflows)
+ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, RayJob job, uint* overflows)
 {
     uint mode = job_mode(job);
     HitContext context = job_context(job);

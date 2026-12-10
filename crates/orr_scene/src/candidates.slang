@@ -272,7 +272,7 @@ public struct ShadowCover
 
 // A shadow ray's state before its first candidate: in mode `mode` (SHADOW_*), with instance mask
 // `mask`.
-public ShadowCover shadow_cover(uint mode, uint mask)
+ShadowCover shadow_cover(uint mode, uint mask)
 {
     ShadowCover c = { float3(1.0), (mode & 3) | ((mask & 0xff) << 2) };
     return c;

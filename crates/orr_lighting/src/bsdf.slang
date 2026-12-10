@@ -895,13 +895,13 @@ public struct Bsdf : IDifferentiable
     }
 
     [TreatAsDifferentiable]
-    float3 local(float3 wi)
+    private float3 local(float3 wi)
     {
         return to_local(wi, t, b, n);
     }
 
     // The lobe for `x`, which is remapped to [0, 1) within it; LOBES when every lobe is empty.
-    uint pick(inout float x)
+    private uint pick(inout float x)
     {
         float sum = 0.0;
         uint last = LOBES;
@@ -1029,7 +1029,7 @@ public struct Bsdf : IDifferentiable
     // The microfacet toward local `l`, without its coefficients: the half vector's for `l` above
     // the surface, else the one that refracts the view into `l`.
     [TreatAsDifferentiable]
-    Facet facet(float3 l)
+    private Facet facet(float3 l)
     {
         Facet f = Facet();
         if (l.z > 0.0)
@@ -1101,7 +1101,7 @@ public struct Bsdf : IDifferentiable
 
     // |v.h| for the microfacet that refracts the view into `l`, and the Jacobian
     // eta^2 |v.h| |l.h| / ((v.h + eta l.h)^2 cos_v); 0 when no microfacet does.
-    float refraction(float3 l, out float jacobian)
+    private float refraction(float3 l, out float jacobian)
     {
         jacobian = 0.0;
         float3 h = refraction_half(l);

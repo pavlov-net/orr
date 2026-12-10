@@ -350,7 +350,7 @@ public Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, Ra
 
 /// As the first, with the hit's corner positions as in `trace_closest`.
 [ForceInline]
-public Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask, uint flags, H handler, uint max_candidates, out float4 layers, out float3 positions[3])
+Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask, uint flags, H handler, uint max_candidates, out float4 layers, out float3 positions[3])
 {
     LayerCover cover;
     return translucent(traced, ray, mask, flags, handler, max_candidates, true, positions, layers, cover);

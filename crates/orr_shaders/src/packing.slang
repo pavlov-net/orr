@@ -412,7 +412,7 @@ public float3 grid_position(int3 anchor, uint3 local, float step)
 // 2's sign makes the determinant +1. Index 0 is the identity.
 
 /// orr_pack::instance::ROTATION_STEP, the f32 nearest 1/sqrt(2) / 511.
-public static const float ROTATION_STEP = 0.0013837706064805388;
+static const float ROTATION_STEP = 0.0013837706064805388;
 
 static const uint3 AXIS_PERMUTATIONS[6] = {
     uint3(0, 1, 2), uint3(0, 2, 1), uint3(1, 0, 2), uint3(1, 2, 0), uint3(2, 0, 1), uint3(2, 1, 0)
@@ -438,7 +438,7 @@ public float4 decode_rotation(uint r)
 }
 
 /// The matrix of exact axis rotation `index` (0-23).
-public float3x3 axis_rotation(uint index)
+float3x3 axis_rotation(uint index)
 {
     uint3 perm = AXIS_PERMUTATIONS[index >> 2];
     float s0 = (index & 1) != 0 ? -1.0 : 1.0;

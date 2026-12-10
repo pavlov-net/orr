@@ -4026,7 +4026,7 @@ struct FrontLayers<M : IMedium> : ITranslucent
         return float4(l.rgb * (drawn ? tr / dot(tr, float3(1.0 / 3.0)) : tr), l.a);
     }
 
-    private bool accept(Candidate c)
+    bool accept(Candidate c)
     {
         return false;
     }

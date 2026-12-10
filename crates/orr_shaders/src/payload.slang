@@ -3,7 +3,7 @@ module payload;
 
 /// The most a ray's payload holds, bytes. A launch pays registers in every thread for its widest
 /// payload past this, so pipelines pass `Payload` and keep the rest in memory.
-public static const uint PAYLOAD_BYTES = 16;
+static const uint PAYLOAD_BYTES = 16;
 
 /// What crosses a trace, invoke or call in registers.
 public struct Payload

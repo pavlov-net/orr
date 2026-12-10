@@ -535,7 +535,7 @@ public struct PathEmission : ITranslucent
     // lights in rounds of as many owned ones.
     static const uint MANIFOLD_OWNED = 12;
 
-    bool owns(uint id)
+    private bool owns(uint id)
     {
         bool found = false;
         for (uint k = 0; k < MANIFOLD_OWNED / 4; k++)
@@ -647,7 +647,7 @@ public RayDesc path_ray(float3 origin, float3 dir, float t_max)
 // Probability that a vertex runs next-event estimation: 1 unless it is a smooth metal or
 // transmitting dielectric without directional light, which runs it with probability roughness
 // / `NEE_METAL_ROUGHNESS` in the share of its light that such lobes carry.
-public float nee_probability(LightSetGpu* set, GSurface s)
+float nee_probability(LightSetGpu* set, GSurface s)
 {
     return nee_probability(set, s, s.normal);
 }

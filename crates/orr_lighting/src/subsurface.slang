@@ -160,7 +160,7 @@ public float3 capped_walk_share(SubsurfaceTableGpu* t, float3 albedo, float g, u
 
 // Whether `h` lies on instance `instance`: a slot copy for cooked instances (part instances
 // name their copy's), the PTLAS index for producer entries.
-public bool on_instance(SceneRoot* s, Hit h, uint instance)
+bool on_instance(SceneRoot* s, Hit h, uint instance)
 {
     return on_instance(s, h.instance_index, instance);
 }

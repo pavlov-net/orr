@@ -59,7 +59,7 @@ public static const uint TEXTURE_FILTER_HARDWARE = 0;
 public static const uint TEXTURE_FILTER_STOCHASTIC = 1;
 
 /// The largest channel value `apply_hdr_ceiling` leaves: a half float's power of two.
-public static const float HDR_CEILING = 16384.0;
+static const float HDR_CEILING = 16384.0;
 
 /// Scales `c` so its largest channel is at most HDR_CEILING; NaN and infinite colors give 0. A
 /// channel over it lands on it exactly: the ceiling is a half float's power of two, so a rounded

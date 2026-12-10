@@ -419,7 +419,7 @@ struct CasterLists : IClusterLists
         return e.cdf;
     }
 
-    private float weight(uint i, uint c)
+    float weight(uint i, uint c)
     {
         return lane_weight;
     }
