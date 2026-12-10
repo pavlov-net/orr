@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, Weak};
 use anyhow::{Result, ensure};
 use etagere::{AllocId, AtlasAllocator, size2};
 use gpui::{
-    AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds,
-    DevicePixels, PlatformAtlas, Size, TileId, point,
+    AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
+    AtlasTile, Bounds, DevicePixels, PlatformAtlas, Size, TileId, point,
 };
 use orr_gpu::Format;
 
@@ -204,15 +204,22 @@ impl AtlasBackend for Pages {
     }
 }
 
-pub(crate) struct Atlas(pub(crate) Mutex<AtlasState<Pages>>);
+pub(crate) struct Atlas {
+    pub(crate) state: Mutex<AtlasState<Pages>>,
+    glyphs_invalidated: AtlasInvalidationFlag,
+}
 
 impl Atlas {
     pub(crate) fn new(max_extent: u32) -> Self {
-        Self(Mutex::new(AtlasState::new(Pages {
+        let state = AtlasState::new(Pages {
             pages: Vec::new(),
             next_tile: 0,
             max_extent: i32::try_from(max_extent).unwrap_or(i32::MAX),
-        })))
+        });
+        Self {
+            glyphs_invalidated: state.glyphs_invalidated_flag(),
+            state: Mutex::new(state),
+        }
     }
 }
 
@@ -222,18 +229,22 @@ impl PlatformAtlas for Atlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
-        self.0.lock().unwrap().get_or_insert_with(key, build)
+        self.state.lock().unwrap().get_or_insert_with(key, build)
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.0.lock().unwrap().remove(key);
+        self.state.lock().unwrap().remove(key);
     }
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
-        self.0.lock().unwrap().remove_where(predicate);
+        self.state.lock().unwrap().remove_where(predicate);
     }
 
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
-        self.0.lock().unwrap().texture_bytes(texture_id)
+        self.state.lock().unwrap().texture_bytes(texture_id)
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        self.glyphs_invalidated.take()
     }
 }

@@ -1,7 +1,7 @@
 use gpui::{
-    AtlasKey, Bounds, ColorSpace, ContentMask, Corners, DevicePixels, ImageId, PaintedPath,
-    PathBuilder, PolychromeSprite, Quad, RenderImageParams, ScaledPixels, Scene, Shadow,
-    linear_color_stop, linear_gradient, point, px, rgba, size,
+    AtlasKey, Bounds, ColorSpace, ContentMask, Corners, DevicePixels, FontId, GlyphId, ImageId,
+    PaintedPath, PathBuilder, PolychromeSprite, Quad, RenderGlyphParams, RenderImageParams,
+    ScaledPixels, Scene, Shadow, linear_color_stop, linear_gradient, point, px, rgba, size,
 };
 use orr_gpui::Painter;
 use orr_output::UiLayer;
@@ -162,5 +162,29 @@ fn gpui_layer_preserves_order_clip_and_atlas_pixels() {
     let gradient = pixel(25, 4);
     assert_eq!([gradient[0], gradient[3]], [128, 128]);
     assert!(pixel(24, 23)[3] > 220, "{:?}", pixel(24, 23));
+
+    // GPUI's window glyph cache keeps glyph tiles until the atlas reports a removed glyph.
+    let glyph = AtlasKey::Glyph(RenderGlyphParams {
+        font_id: FontId(0),
+        glyph_id: GlyphId(0),
+        font_size: px(12.0),
+        subpixel_variant: point(0, 0),
+        scale_factor: 1.0,
+        is_emoji: false,
+        subpixel_rendering: false,
+        dilation: 0,
+    });
+    atlas
+        .get_or_insert_with(glyph.clone(), &mut || {
+            Ok(Some((
+                size(DevicePixels(1), DevicePixels(1)),
+                [255].as_slice().into(),
+            )))
+        })
+        .unwrap()
+        .unwrap();
+    assert!(!atlas.take_glyphs_invalidated());
+    atlas.remove(&glyph);
+    assert!(atlas.take_glyphs_invalidated());
     assert_clean();
 }

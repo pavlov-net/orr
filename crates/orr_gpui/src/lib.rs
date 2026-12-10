@@ -95,7 +95,8 @@ impl Painter {
 
     /// Supply this to the GPUI platform window's sprite-atlas hook. Use grayscale text
     /// antialiasing for a layer whose background is composed later. Polychrome bitmaps
-    /// supplied to the atlas are straight BGRA.
+    /// supplied to the atlas are straight BGRA. Give each window its own painter, because the
+    /// atlas reports removed glyphs to the first window that asks.
     pub fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         Arc::clone(&self.atlas) as _
     }
@@ -107,7 +108,7 @@ impl Painter {
     pub fn prepare(&mut self, scene: &Scene) -> Result<PreparedFrame, Error> {
         let atlas = Arc::clone(&self.atlas);
         let scene = {
-            let mut state = atlas.0.lock().unwrap();
+            let mut state = atlas.state.lock().unwrap();
             let scene = SceneData::from_gpui(scene, &state.backend)?;
             self.collect_atlas(&mut state.backend.pages);
             self.upload_atlas(&state.backend.pages, &scene.tiles)?;
