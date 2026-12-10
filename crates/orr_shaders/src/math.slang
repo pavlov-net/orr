@@ -7,11 +7,13 @@ module math;
 
 /// Pi and its multiples, reciprocals and kin.
 public static const float PI = 3.14159265358979323846;
-public static const float TWO_PI = 6.28318530717958647692;
-public static const float INV_PI = 0.31830988618379067154;
-public static const float INV_TWO_PI = 0.15915494309189533577;
-public static const float INV_FOUR_PI = 0.07957747154594766788;
+public static const float TWO_PI = 6.28318530717958647692;      ///< 2π
+public static const float INV_PI = 0.31830988618379067154;      ///< 1/π
+public static const float INV_TWO_PI = 0.15915494309189533577;  ///< 1/(2π)
+public static const float INV_FOUR_PI = 0.07957747154594766788; ///< 1/(4π)
+/// 1/√(2π), the standard normal density's peak
 public static const float INV_SQRT_TWO_PI = 0.39894228040143267794;
+/// π(3 − √5) radians, the golden angle
 public static const float GOLDEN_ANGLE = 2.39996322972865332;
 /// The smallest normal f32. A device may flush a smaller magnitude to 0.
 public static const float F32_MIN_NORMAL = 1.17549435e-38;

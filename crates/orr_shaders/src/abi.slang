@@ -27,7 +27,7 @@ public static const uint IMAGE_NONE = 0;
 /// space.
 public struct TextureIndex
 {
-    uint index;
+    uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
 
     /// The view as `T`: `Texture2D<float4>`, `Texture2DArray<float>`, `TextureCube<float4>`, ...
     [ForceInline]
@@ -47,7 +47,7 @@ public struct TextureIndex
 /// A storage image view in the resource heap, in the slot space of `TextureIndex`.
 public struct StorageImageIndex
 {
-    uint index;
+    uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
 
     /// The view as `T`: `RWTexture2D<float4>`, ... A 64-bit image names its format:
     /// `RWTexture2D<uint64_t, 0, 40>`.
@@ -68,8 +68,10 @@ public struct StorageImageIndex
 /// A sampler in the sampler heap.
 public struct SamplerIndex
 {
-    uint index;
+    uint index;  ///< the sampler's slot in the sampler heap
 
+    /// The sampler. The index must be the same in every invocation that reads it; see
+    /// `get_nonuniform`.
     [ForceInline]
     SamplerState get()
     {
@@ -87,7 +89,7 @@ public struct SamplerIndex
 /// A TLAS or PTLAS device address. Traced only through `orr_shaders.trace`.
 public struct Tlas
 {
-    uint64_t address;
+    uint64_t address;  ///< the structure's device address; 0 for none
 
     /// Address 0 is not a valid acceleration structure; with `ASSERTS` it aborts.
     [ForceInline]
@@ -123,7 +125,7 @@ public struct Tlas
 /// A sampler's resource ID, as `metal_samplers` holds it.
 public struct MetalSampler
 {
-    uint64_t id;
+    uint64_t id;  ///< the sampler's Metal resource ID
 }
 /// The sampler resource IDs, at argument-table buffer 2.
 [[vk::binding(2, 0)]] public StructuredBuffer<MetalSampler> metal_samplers;
@@ -133,33 +135,33 @@ public struct MetalSampler
 /// addresses, strides and counts, and its extent, inline or at an address.
 public struct PipelineLaunch
 {
-    uint64_t table;
-    uint64_t raygen;
-    uint64_t hits;
-    uint64_t misses;
-    uint64_t callables;
+    uint64_t table;     ///< the function table of the closest-hit, miss and callable stages
+    uint64_t raygen;    ///< the raygen record's address
+    uint64_t hits;      ///< the first hit group record's address
+    uint64_t misses;    ///< the first miss record's address
+    uint64_t callables; ///< the first callable record's address
     /// The extent's address, as `trace_rays_indirect` reads it; 0 for `extent`.
     uint64_t extent_address;
     /// A word whose bits `ASSERTS` builds set where a check fails; 0 for none.
     uint64_t checks;
-    uint64_t reserved0;
-    uint hit_stride;
-    uint hit_count;
-    uint miss_stride;
-    uint miss_count;
-    uint callable_stride;
-    uint callable_count;
+    uint64_t reserved0;   ///< zero
+    uint hit_stride;      ///< bytes from one hit group record to the next
+    uint hit_count;       ///< hit group records
+    uint miss_stride;     ///< bytes from one miss record to the next
+    uint miss_count;      ///< miss records
+    uint callable_stride; ///< bytes from one callable record to the next
+    uint callable_count;  ///< callable records
     /// How deep stage calls nest: a raygen's call of a stage is 1.
     uint call_depth;
-    uint reserved1;
-    uint4 extent;
+    uint reserved1; ///< zero
+    uint4 extent;   ///< the launch's width, height and depth in xyz, when `extent_address` is 0
 }
 /// A launch kernel's launch block, at argument-table buffer 3.
 [[vk::binding(3, 0)]] public ConstantBuffer<PipelineLaunch> metal_launch : register(b3);
 /// A launch kernel's root, as its stages are handed it.
 public struct MetalRoot
 {
-    uint4 words;
+    uint4 words;  ///< the launch kernel's root, which its stages read as theirs
 }
 /// A launch kernel's root, at argument-table buffer 4.
 [[vk::binding(4, 0)]] public ConstantBuffer<MetalRoot> metal_root : register(b4);

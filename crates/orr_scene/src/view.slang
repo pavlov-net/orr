@@ -10,53 +10,53 @@ import orr_shaders.math;
 /// A view's exposure state, one per slot of `ViewConstants.exposure`.
 public struct ExposureState
 {
-    float pre_exposure;
-    float prev_pre_exposure;
-    float adapted_ev100;
-    float target_ev100;
-    float long_term_ev100;
-    float2 white_point_xy;
-    uint initialized;
+    float pre_exposure;      ///< what this render's radiance is multiplied by
+    float prev_pre_exposure; ///< last render's `pre_exposure`, which histories rescale by
+    float adapted_ev100;     ///< the exposure eye adaptation has reached
+    float target_ev100;      ///< the exposure adaptation moves toward
+    float long_term_ev100;   ///< the slow-moving exposure local exposure is relative to
+    float2 white_point_xy;   ///< the white point the view is balanced from, CIE 1931 xy
+    uint initialized;        ///< 0: no exposure set; 1: set, the pre-exposure waiting; 2: adapting
 }
 
 /// The sky's statistics for exposure and white balance.
 public struct SkyStats
 {
-    float dome_luminance;
-    float2 dome_xy;
-    float _pad;
+    float dome_luminance; ///< the domes' mean luminance over the sphere
+    float2 dome_xy;       ///< the domes' mean chromaticity, CIE 1931 xy
+    float _pad;           ///< zero
     float4 directional;   ///< rgb: sum of directional illuminance at the first focus
 }
 
 /// One view's camera and frame constants.
 public struct ViewConstants
 {
-    float4x4 clip_from_view;
-    float4x4 clip_from_view_jittered;
+    float4x4 clip_from_view;                ///< the projection, without jitter
+    float4x4 clip_from_view_jittered;       ///< the projection with this frame's `jitter`
     float4x4 view_from_clip;           ///< inverse of clip_from_view_jittered
     float4x4 prev_clip_from_view;      ///< last frame's projection at this frame's aspect
     float3x4 view_from_world_rotation;  ///< translation column 0
-    float3x4 prev_view_from_world_rotation;
+    float3x4 prev_view_from_world_rotation; ///< last frame's `view_from_world_rotation`
     float4 eye_render;                 ///< camera in render space, w 0
     float4 eye_motion;                 ///< this frame's camera minus last frame's, w 0
     int4 eye_cell;                     ///< w = cell_log2
-    float4 eye_offset;
+    float4 eye_offset;                 ///< the camera's offset in its world cell `eye_cell`, m, w 0
     float2 jitter;                     ///< render pixels
     uint2 extent;                      ///< render pixels
     ExposureState* exposure;           ///< two slots
     uint exposure_slot;                ///< this render's slot; the other is the next render's
-    uint frame_index;
-    float delta_time;
+    uint frame_index;                       ///< the frame's id, counting the renderer's frames
+    float delta_time;                       ///< s since the view's last frame
     float mip_bias;                    ///< texture level-of-detail bias of camera-seen hits
     uint texture_filter;               ///< TEXTURE_FILTER_*
     uint sample_index;                 ///< `ViewDesc::sample_index`
     uint seed;                         ///< `ViewDesc::seed`
-    uint3 _pad;
+    uint3 _pad;                             ///< zero
 }
 
 /// `ViewConstants.texture_filter`.
 public static const uint TEXTURE_FILTER_HARDWARE = 0;
-public static const uint TEXTURE_FILTER_STOCHASTIC = 1;
+public static const uint TEXTURE_FILTER_STOCHASTIC = 1;  ///< one stochastic texel per lookup
 
 /// The largest channel value `apply_hdr_ceiling` leaves: a half float's power of two.
 static const float HDR_CEILING = 16384.0;

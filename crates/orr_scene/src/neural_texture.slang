@@ -7,33 +7,34 @@ import orr_color.transfer;
 import orr_shaders.coopvec;
 import orr_pack.neural;
 
-// Where a color mip's texels read the latents (orr_pack::neural::ColorMip).
+/// Where a color mip's texels read the latents (orr_pack::neural::ColorMip).
 public struct NeuralMipGpu
 {
-    int latent_mip;
-    float position_lod;
+    int latent_mip;     ///< the latent mip it reads
+    float position_lod; ///< the level of detail the decoder network takes as input
+    /// what texel coordinates scale by to give the position the latents are read at
     float position_scale;
-    uint _pad;
+    uint _pad;  ///< zero
 }
 
 // The width every layer is padded to with zero weights and biases, so that one multiply in
 // a loop runs all four layers.
 static const int NEURAL_WIDTH = 64;
 
-// A neural texture set as kernels decode it.
+/// A neural texture set as kernels decode it.
 public struct NeuralSetGpu
 {
-    uint64_t weights;                // the layers' matrices and FP16 biases
-    uint matrices[4];                // NEURAL_WIDTH square, from `weights`, in the device's inference layout; multiples of 64
-    uint biases[4];                  // NEURAL_WIDTH halves, from `weights`; multiples of 16
-    uint fp8;                        // 1: the hidden layers' matrices are E4M3, else FP16; the output layer's are FP16
-    uint srgb;                       // bit per output channel stored sRGB-encoded
-    TextureIndex latents;            // A4R4G4B4 array: four features per layer, one mip per latent mip
-    SamplerIndex sampler;            // linear, repeating
-    uint2 size;                      // color mip 0 texels
-    uint mips;                       // color mips
-    uint latent_layers;
-    NeuralMipGpu color_mips[16];
+    uint64_t weights;            ///< the layers' matrices and FP16 biases
+    uint matrices[4];                ///< NEURAL_WIDTH square, from `weights`, in the device's inference layout; multiples of 64
+    uint biases[4];              ///< NEURAL_WIDTH halves, from `weights`; multiples of 16
+    uint fp8;                        ///< 1: the hidden layers' matrices are E4M3, else FP16; the output layer's are FP16
+    uint srgb;                   ///< bit per output channel stored sRGB-encoded
+    TextureIndex latents;            ///< A4R4G4B4 array: four features per layer, one mip per latent mip
+    SamplerIndex sampler;        ///< linear, repeating
+    uint2 size;                  ///< color mip 0 texels
+    uint mips;                   ///< color mips
+    uint latent_layers;          ///< latent texture layers
+    NeuralMipGpu color_mips[16]; ///< where each color mip reads the latents
 }
 
 // The last texel decoded by this invocation, which the texture slots of one material
@@ -117,8 +118,8 @@ void neural_decode(NeuralSetGpu* n, uint2 texel, uint mip)
     cached_texel = uint3(texel, mip);
 }
 
-// Channels `first` to `first + count - 1` (count 1 to 4) of `n`'s texel `texel`, within color
-// mip `mip`; channels past `count` read 0, and 1 in w, as a texture with fewer channels reads.
+/// Channels `first` to `first + count - 1` (count 1 to 4) of `n`'s texel `texel`, within color
+/// mip `mip`; channels past `count` read 0, and 1 in w, as a texture with fewer channels reads.
 public float4 neural_texel(NeuralSetGpu* n, uint2 texel, uint mip, uint first, uint count)
 {
     uint3 key = uint3(texel, mip);

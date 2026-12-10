@@ -13,7 +13,7 @@ __exported import orr_scene.tables;
 /// entry's space.
 public struct DisplacementInput
 {
-    float3 position;
+    float3 position;      ///< the undisplaced point, in the entry's space
     uint displacement;    ///< linked IDisplacement id; 0 = TextureDisplacement
     float3 normal;        ///< unit: interpolated from the patch's corners, or a subdivision copy's limit normal
     uint material;        ///< MaterialId
@@ -26,7 +26,7 @@ public struct DisplacementInput
     uint user_tag;        ///< the entry's
     uint previous;        ///< 1: last frame's surface, for motion
     uint framed;          ///< 1: the cook baked a transform into the points, `frame`
-    SceneRoot* scene;
+    SceneRoot* scene;     ///< the scene
     uint64_t data;        ///< the material's consumer data, else the scene's
 }
 
@@ -44,6 +44,7 @@ public interface IDisplacement
 /// its points, which they pass through `frame` from.
 public struct TextureDisplacement : IDisplacement
 {
+    /// The material's displacement texture's offset at `i`, in the entry's space.
     static float3 displace(DisplacementInput i)
     {
         MaterialGpu* m = i.scene.materials + i.material;

@@ -27,22 +27,25 @@ public static const uint MASK_OPAQUE_KINDS = MASK_OPAQUE | MASK_SHADOW | MASK_CA
 /// What an any-hit shader does with its candidate: ignore it, accept it, or accept it and end the
 /// search.
 public static const uint ANY_HIT_IGNORE = 0;
-public static const uint ANY_HIT_ACCEPT = 1;
-public static const uint ANY_HIT_END = 2;
+public static const uint ANY_HIT_ACCEPT = 1; ///< accept the candidate and go on searching
+public static const uint ANY_HIT_END = 2;    ///< accept the candidate and end the search
 
 /// Candidate classes. An instance with a custom index holds its class there; under one with custom
 /// index 0, whose mask covers every class it shows, each cluster has its own (`ITraced`) and other
 /// geometry is CLASS_OPAQUE.
 public static const uint CLASS_OPAQUE = 0; // opaque or alpha-tested
+/// glass and other refracting dielectrics
+/// surfaces of MATERIAL_PRESENCE materials, which rays see in proportion to their presence
 [Host] public static const uint CLASS_DIELECTRIC = 1;
 public static const uint CLASS_PRESENCE = 2;
-public static const uint CLASS_PARTICLE = 3;
-public static const uint CLASS_MEDIUM = 4;
-public static const uint CLASS_LIGHT = 5;
+public static const uint CLASS_PARTICLE = 3; ///< particles
+public static const uint CLASS_MEDIUM = 4;   ///< medium proxies
+public static const uint CLASS_LIGHT = 5;    ///< light proxies
 
 /// What a trace traverses, and where its candidates' classes come from beside the custom index.
 public interface ITraced
 {
+    /// The structure the trace traverses.
     Tlas tlas();
     /// The CLASS_* of cluster `cluster_id` on instance `instance_index`, whose custom index is 0.
     uint cluster_class(uint instance_index, uint cluster_id);
@@ -52,13 +55,15 @@ public interface ITraced
 /// no scene's classes.
 public struct OpaqueClusters : ITraced
 {
-    Tlas at;
+    Tlas at;  ///< the structure
 
+    /// The structure the trace traverses: `at`.
     Tlas tlas()
     {
         return at;
     }
 
+    /// CLASS_OPAQUE for every cluster.
     uint cluster_class(uint instance_index, uint cluster_id)
     {
         return CLASS_OPAQUE;
@@ -114,14 +119,14 @@ public struct Candidate
     uint custom_index;   ///< the instance's custom index
     uint geometry_index; ///< a cluster's section, or its producer cluster's material
     uint class_id;       ///< CLASS_*
-    uint primitive_index;
+    uint primitive_index;    ///< the triangle or AABB in its geometry
     int cluster_id;      ///< -1 outside cluster BLAS
     bool triangle;       ///< false for procedural (AABB) candidates
     float t;             ///< triangle candidates only
     float2 barycentrics; ///< triangle candidates only
     bool front_face;     ///< triangle candidates only
-    float3 object_origin;
-    float3 object_direction;
+    float3 object_origin;    ///< the ray's origin in the instance's object space
+    float3 object_direction; ///< the ray's direction in the instance's object space
     /// Object-space corner positions where the handler asked for them (zero elsewhere). The
     /// BLAS must allow data access.
     float3 object_positions[3];
@@ -130,17 +135,17 @@ public struct Candidate
 /// The committed hit of a trace. On a miss the index fields are zero and `cluster_id` is -1.
 public struct Hit
 {
-    bool hit;
-    bool triangle;
-    float t;
-    uint instance_index;
-    uint custom_index;
+    bool hit;             ///< false on a miss
+    bool triangle;        ///< false for procedural (AABB) hits
+    float t;              ///< the distance along the ray, in units of its direction
+    uint instance_index;  ///< TLAS or PTLAS instance index
+    uint custom_index;    ///< the instance's custom index
     uint geometry_index; ///< as `Candidate.geometry_index`
     uint class_id;  ///< CLASS_*
-    uint primitive_index;
+    uint primitive_index; ///< the triangle or AABB in its geometry
     int cluster_id; ///< -1 outside cluster BLAS and on swept sphere hits
-    float2 barycentrics;
-    bool front_face;
+    float2 barycentrics;  ///< triangle hits only
+    bool front_face;      ///< triangle hits only
 }
 
 /// Decides non-opaque triangle candidates for closest and any-hit traces. Implementations
@@ -154,6 +159,7 @@ public interface IAnyHit
 /// Commits every non-opaque triangle candidate.
 public struct AcceptAll : IAnyHit
 {
+    /// True: every candidate commits.
     bool accept(Candidate c)
     {
         return true;
@@ -294,10 +300,10 @@ public static const uint TRANSLUCENT_BINS = 4;
 /// nearest distance of its own.
 public struct LayerCover
 {
-    float depth[TRANSLUCENT_BINS];
-    float coverage[TRANSLUCENT_BINS];
-    float tail_depth;
-    float tail_coverage;
+    float depth[TRANSLUCENT_BINS];    ///< each depth-ordered layer's distance along the ray
+    float coverage[TRANSLUCENT_BINS]; ///< each depth-ordered layer's coverage, in [0, 1]
+    float tail_depth;  ///< the nearest distance of the layers behind the depth-ordered ones
+    float tail_coverage;              ///< those layers' coverage as one layer
 
     /// The share of the light from `s` along the ray that passes the layers in front of it.
     float passed(float s)

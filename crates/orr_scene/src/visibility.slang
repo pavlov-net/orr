@@ -26,11 +26,13 @@ public static const uint COUNT_OCCLUDED_CLUSTERS = 10; ///< clusters the first p
 public static const uint COUNT_SECOND_PASS = 11;     ///< clusters drawn by the second pass
 public static const uint COUNT_HIDDEN = 12;          ///< clusters both passes found occluded
 public static const uint COUNT_OPAQUE_BASE = 13;     ///< list entries the first pass drew
+/// list entries of alpha draws the first pass drew
 public static const uint COUNT_ALPHA_BASE = 14;
+/// list entries of the software raster the first pass drew
 public static const uint COUNT_SOFTWARE_BASE = 15;
 public static const uint COUNT_COVERAGE = 16;        ///< visible dielectric and presence clusters
 public static const uint COUNT_SMOKE = 17;          ///< visible smoke clusters
-public static const uint COUNTS = 18;
+public static const uint COUNTS = 18;                ///< how many COUNT_* entries there are
 
 /// `RasterGpu.flags`.
 public static const uint RASTER_OCCLUSION = 1; // the first pass tests the previous frame's HZB
@@ -65,16 +67,16 @@ public struct RasterGpu
     uint64_t sequences;       ///< the resolve's device-generated sequences, one per bin at most
     uint64_t bin_roots;       ///< per bin: its resolve root, BIN_ROOT_STRIDE bytes apart
     float* depth;             ///< per pixel: resolved reverse-Z depth
-    StorageImageIndex a;
-    StorageImageIndex b;
+    StorageImageIndex a;       ///< the visibility buffer's first target
+    StorageImageIndex b;       ///< the visibility buffer's second target
     StorageImageIndex x;      ///< index IMAGE_NONE without the extended targets
     StorageImageIndex y;      ///< with `x`
-    StorageImageIndex motion;
+    StorageImageIndex motion;  ///< per pixel motion
     StorageImageIndex hzb[16]; ///< per mip
     uint tiles_x;             ///< 8 x 8 tiles per row
-    uint tile_capacity;
-    uint work_capacity;
-    uint visible_capacity;
+    uint tile_capacity;        ///< tiles each bin's list holds
+    uint work_capacity;        ///< second-pass work items the list holds
+    uint visible_capacity;     ///< visible clusters the list holds
     uint bins;                ///< surface bins: linked surfaces + 1
     float software_pixels;    ///< longest screen-rect side the software raster takes; 0 off
     uint flags;               ///< RASTER_*
@@ -83,23 +85,23 @@ public struct RasterGpu
     uint draws;               ///< mesh draws over each DRAW_* list
     uint draw_groups;         ///< list entries one of them covers at most, whole rows of GRID_X
     uint draw_first;          ///< in the record a mesh draw takes: the first list entry it covers
-    uint _pad;
+    uint _pad;                 ///< zero
 }
 
 /// `RasterGpu.args` offsets.
 public static const uint ARGS_WORK = 0;
-public static const uint ARGS_SOFTWARE = 3;
-public static const uint ARGS_SMOKE = 6;
+public static const uint ARGS_SOFTWARE = 3; ///< the software raster's dispatch
+public static const uint ARGS_SMOKE = 6;    ///< the smoke clusters' dispatch
 static const uint ARGS = 9;
 
 /// The lists mesh draws take, by their place in `RasterGpu.draw_args`. A mesh draw launches a
 /// bounded number of workgroups, so each list takes `RasterGpu.draws` draws of up to
 /// `draw_groups` entries.
 public static const uint DRAW_OPAQUE = 0;
-public static const uint DRAW_ALPHA = 1;
-public static const uint DRAW_COVERAGE = 2;
-public static const uint DRAW_PARTICLES = 3;
-public static const uint DRAW_LISTS = 4;
+public static const uint DRAW_ALPHA = 1;     ///< alpha-tested clusters
+public static const uint DRAW_COVERAGE = 2;  ///< dielectric and presence clusters
+public static const uint DRAW_PARTICLES = 3; ///< particle clusters
+public static const uint DRAW_LISTS = 4;     ///< the lists
 
 // Workgroup grids cover `n` groups in rows of GRID_X, the smallest maximum Vulkan allows. Every
 // row is full, so a workgroup checks `grid_index` against the count of what it reads.
@@ -149,11 +151,11 @@ public static const uint BIN_ROOT_STRIDE = 256;
 /// What every raster dispatch and draw takes.
 public struct RasterRoot
 {
-    SceneRoot* scene;
-    ViewConstants* view;
-    RasterGpu* raster;
+    SceneRoot* scene;         ///< the scene
+    ViewConstants* view;      ///< the view
+    RasterGpu* raster;        ///< the view's raster record
     uint value;               ///< the dispatch's bin, HZB mip or producer entry
-    uint _pad;
+    uint _pad;                ///< zero
 }
 
 /// The current or `previous` transform of `index` in `group` relative to the eye. False when the
@@ -377,8 +379,8 @@ public bool box_near_eye(ViewConstants* v, Placement p, float3 lo, float3 hi)
 /// HZB (`ViewTargets::hzb_record`), else nullptr.
 public struct SeenView
 {
-    ViewConstants* view;
-    RasterGpu* raster;
+    ViewConstants* view; ///< the view's constants
+    RasterGpu* raster;   ///< the raster record holding its HZB, or nullptr
 }
 
 /// Whether view `v`'s render saw none of the sphere at eye-relative `center` of `radius` m: it
@@ -584,11 +586,11 @@ public float3 triangle_point(float3 d, float3 q0, float3 e1, float3 e2, out floa
 /// The pixel ray's hit on a visible triangle, and the surface input at it.
 public struct PrimaryHit
 {
-    SurfaceInput input;
+    SurfaceInput input;  ///< the surface input at the hit
     float3 relative;    ///< eye-relative render-space position; beside the pixel ray where that misses the triangle
     float3 direction;   ///< unit pixel ray, render space
     float distance;     ///< m along the ray
-    Placement placement;
+    Placement placement; ///< the hit instance's placement relative to the eye
     float3 object;      ///< the hit in mesh or entry space
     float error;        ///< m: the cluster's LOD error, or a drawn triangle's, times the instance scale; 0 on producer clusters
     float3 previous[3]; ///< a drawn triangle's corners last frame, in the entry's space
@@ -674,12 +676,12 @@ uint disc_point(uint cluster, uint triangle)
 /// it is drawn at. False where the eye is inside it.
 public struct PointDraw
 {
-    Point point;
-    float3 center;
-    float3 axis;
-    float true_pixels;
-    float drawn_pixels;
-    float drawn_sin;
+    Point point;        ///< the point as its entry holds it
+    float3 center;      ///< eye-relative render-space center
+    float3 axis;        ///< unit direction from the eye to the center
+    float true_pixels;  ///< the angle its sphere subtends, render pixels
+    float drawn_pixels; ///< the angle it is drawn at, render pixels
+    float drawn_sin;    ///< the sine of half the angle it is drawn at
 }
 
 /// How point `point` of batch `b`, placed by `pl`, draws at `pixels` per radian, as `PointDraw`

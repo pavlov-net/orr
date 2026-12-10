@@ -155,14 +155,16 @@ float owen_scrambled(uint x, uint dim, uint seed)
 /// and `zw` costs a loop.
 public struct OwenSobol4
 {
-    uint shuffled;
-    uint seed;
+    uint shuffled; ///< the sample index, scrambled for `seed`
+    uint seed;     ///< the scramble seed of the dimensions the point takes
 
+    /// The point's first two dimensions, in [0, 1).
     float2 xy()
     {
         return float2(owen_sobol(shuffled, 0, seed), owen_sobol(shuffled, 1, seed));
     }
 
+    /// The point's last two dimensions, in [0, 1).
     float2 zw()
     {
         uint2 x = sobol23(shuffled);
@@ -174,9 +176,9 @@ public struct OwenSobol4
 /// over the frames of one pixel are a scrambled Sobol sequence.
 public struct Sampler
 {
-    uint index;
-    uint seed;
-    uint dimension;
+    uint index;     ///< the frame: the sample's index in the pixel's sequence
+    uint seed;      ///< the scramble seed of the pixel and stream
+    uint dimension; ///< how many dimensions the `next*` calls have taken
 
     /// `stream` separates independent sample sets of one pixel and frame.
     __init(uint2 pixel, uint frame, uint stream = 0)
@@ -186,6 +188,7 @@ public struct Sampler
         dimension = 0;
     }
 
+    /// The next dimension of the sample, in [0, 1).
     [mutating]
     float next()
     {
@@ -201,6 +204,7 @@ public struct Sampler
         return nested_uniform_scramble(sobol(nested_uniform_scramble(index, s), 0), hash_combine(s, 0));
     }
 
+    /// The next two dimensions of the sample, each in [0, 1).
     [mutating]
     float2 next2()
     {
@@ -209,6 +213,7 @@ public struct Sampler
         return float2(owen_sobol(i, 0, s), owen_sobol(i, 1, s));
     }
 
+    /// The next four dimensions of the sample, each in [0, 1).
     [mutating]
     float4 next4()
     {

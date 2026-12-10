@@ -12,8 +12,8 @@ import orr_lighting.interiors;
 /// One point of a medium. Coefficients are per meter in linear Rec.2020.
 public struct MediumPoint
 {
-    float3 sigma_s;
-    float3 sigma_t;
+    float3 sigma_s; ///< scattering coefficient
+    float3 sigma_t; ///< extinction coefficient: absorption plus scattering
     /// Emitted radiance per meter.
     float3 emission;
     /// The point's phase parameter; fixed parameters live in the medium's data.
@@ -21,12 +21,14 @@ public struct MediumPoint
     /// Per channel, the shares of `sigma_s` the first and second phase components hold; a
     /// third holds the rest.
     float3 phase_share;
+    /// per channel, the share of `sigma_s` the second phase component holds
     float3 phase_share_second;
 }
 
 /// A medium linked into orr's kernels. `data` is the address the scene was given for it.
 public interface IMedium
 {
+    /// The medium at `p_render`, a point in render space.
     static MediumPoint sample(uint64_t data, float3 p_render);
     /// Phase function per channel at the cosine between the incoming light's travel direction
     /// and the scattered direction.
@@ -53,48 +55,58 @@ public interface IMedium
     /// it reached along unit `dir`, from three uniform numbers, and its density per steradian,
     /// `phase_pdf` there; the path weighs it by `phase` over that density.
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf);
+    /// The density per steradian with which `sample_phase` draws a direction at cosine `cos_theta`
+    /// to the path's direction.
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
 }
 
 /// No medium: transmittance 1, nothing scatters or emits.
 public struct NoMedium : IMedium
 {
+    /// A zeroed point.
     static MediumPoint sample(uint64_t data, float3 p_render)
     {
         return {};
     }
 
+    /// Zero.
     static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
     {
         return float3(0.0);
     }
 
+    /// Zero.
     static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
     {
         return float3(0.0);
     }
 
+    /// One.
     static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
     {
         return float3(1.0);
     }
 
+    /// Zero.
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
     {
         return float3(0.0);
     }
 
+    /// +inf: nothing stops a flight.
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         return positive_infinity();
     }
 
+    /// `dir` with density 0: nothing scatters.
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
     {
         pdf = 0.0;
         return dir;
     }
 
+    /// Zero.
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         return 0.0;
@@ -311,8 +323,8 @@ static const float FROXEL_SIGMA_SCALE = 4096.0;
 /// order their visibility is stored.
 public struct FroxelLights
 {
-    uint ids[MAX_FROXEL_SHADOWED_LIGHTS];
-    uint count;
+    uint ids[MAX_FROXEL_SHADOWED_LIGHTS]; ///< the lights' LightIds
+    uint count;                           ///< lights in `ids`
     /// 1 when the lights differ from the last frame's: their visibility history restarts.
     uint changed;
     /// Medium proxies in the view's frustum this frame; 0 spares media apply its ray per pixel.
@@ -338,16 +350,16 @@ public struct EyeColumn
 /// One frame's froxel volume of a view, for passes that read it after its integration.
 public struct FroxelVolume
 {
-    FroxelLights* lights;
+    FroxelLights* lights;                ///< the lights its shadow rays trace toward
     EyeColumn* eye;                      ///< per column
     StorageImageIndex sigma;             ///< froxel_material, RGBA16F
     StorageImageIndex words;             ///< froxel_material, RGBA32_UINT
     StorageImageIndex incident;          ///< RGBA16F
     StorageImageIndex visibility;        ///< shadowed lights past the first, one channel each
-    uint columns;
-    uint rows;
-    uint slices;
-    uint chromatic;
+    uint columns;                        ///< froxel columns across the image
+    uint rows;                           ///< froxel rows down the image
+    uint slices;                         ///< slices from the eye to the scene's `near_range`
+    uint chromatic;                      ///< 1: transmittance is kept per rgb channel
 }
 
 /// Render pixels between neighboring column rays of a `grid` of columns over an `extent`
@@ -395,8 +407,8 @@ public float aerial_slice(float t, float near_range, float ap_range)
 /// parameter as f16, and the two share triples at 10 bits per channel.
 public struct FroxelMaterial
 {
-    float4 sigma;
-    uint4 words;
+    float4 sigma; ///< sigma_s rgb and sigma_t's luminance, times FROXEL_SIGMA_SCALE
+    uint4 words;  ///< emission, phase parameter and phase shares, packed
 }
 
 uint pack_shares(float3 s)

@@ -22,43 +22,43 @@ import orr_lighting.path;
 import orr_lighting.shadow;
 import orr_lighting.froxels;
 
-// Separates particles' samples from the paths' of the same pixel.
+/// Separates particles' samples from the paths' of the same pixel.
 public static const uint PARTICLE_STREAM = 0x68E31DA4;
 
-// What a view's transparency hooks light and fog particles with, for one frame.
+/// What a view's transparency hooks light and fog particles with, for one frame.
 public struct ParticleLighting
 {
-    SceneRoot* scene;
-    ViewConstants* view;
-    LightSetGpu* set;
-    WorldCacheGpu* cache;
-    FroxelLights* lights;        // the froxels' shadowed directional lights
-    EyeColumn* eye;              // per froxel column; null without froxels
-    LayerGuide* layers;          // the view's layer memory, null for none
-    uint64_t* overlay_front;     // per pixel of the view, its front layer; null for none
-    TextureIndex incident;       // froxel_incident; NONE without froxels
-    TextureIndex visibility;     // the shadowed lights past the first
-    TextureIndex integrated;     // froxel_integrated
-    TextureIndex integrated_rgb; // rgb transmittance; NONE for its luminance
-    SamplerIndex sampler;        // linear, clamped
-    uint columns;
-    uint rows;
-    uint slices;
-    uint frame;
-    uint seed;
-    TextureIndex aerial;         // the aerial-perspective LUT
-    TextureIndex aerial_rgb;     // its rgb transmittance; NONE for its luminance
-    float ap_range;              // m, the LUT's far end
-    TextureIndex arrival;        // `FroxelRoot.arrival`; NONE for none
-    uint shadowed;               // the shadowed lights it holds slices of
-    uint _pad0;
+    SceneRoot* scene;            ///< the scene
+    ViewConstants* view;         ///< the view
+    LightSetGpu* set;            ///< the frame's light set
+    WorldCacheGpu* cache;        ///< the world cache
+    FroxelLights* lights;        ///< the froxels' shadowed directional lights
+    EyeColumn* eye;              ///< per froxel column; null without froxels
+    LayerGuide* layers;          ///< the view's layer memory, null for none
+    uint64_t* overlay_front;     ///< per pixel of the view, its front layer; null for none
+    TextureIndex incident;       ///< froxel_incident; NONE without froxels
+    TextureIndex visibility;     ///< the shadowed lights past the first
+    TextureIndex integrated;     ///< froxel_integrated
+    TextureIndex integrated_rgb; ///< rgb transmittance; NONE for its luminance
+    SamplerIndex sampler;        ///< linear, clamped
+    uint columns;                ///< froxel columns
+    uint rows;                   ///< froxel rows
+    uint slices;                 ///< froxel slices
+    uint frame;                  ///< frame index, for the sampler
+    uint seed;                   ///< the view's seed
+    TextureIndex aerial;         ///< the aerial-perspective LUT
+    TextureIndex aerial_rgb;     ///< its rgb transmittance; NONE for its luminance
+    float ap_range;              ///< m, the LUT's far end
+    TextureIndex arrival;        ///< `FroxelRoot.arrival`; NONE for none
+    uint shadowed;               ///< the shadowed lights it holds slices of
+    uint _pad0;                  ///< zero
 }
 
-// The light at render-space `x` that does not depend on a direction, as mean radiance over the
-// sphere: inside the froxels their incident light, with `vis` the visibility of their shadowed
-// lights and `arrives` the directions they arrive along where it `reads` them, and `inside` true;
-// else the world cache's on two opposed faces along unit `to_eye`. Where it reads none, `vis` is
-// 1 and `arrives` the lights' directions. Draws two sampler dimensions.
+/// The light at render-space `x` that does not depend on a direction, as mean radiance over the
+/// sphere: inside the froxels their incident light, with `vis` the visibility of their shadowed
+/// lights and `arrives` the directions they arrive along where it `reads` them, and `inside` true;
+/// else the world cache's on two opposed faces along unit `to_eye`. Where it reads none, `vis` is
+/// 1 and `arrives` the lights' directions. Draws two sampler dimensions.
 public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, inout Sampler rng, out bool inside, out float3 vis[MAX_FROXEL_SHADOWED_LIGHTS], out float3 arrives[MAX_FROXEL_SHADOWED_LIGHTS], bool reads = true)
 {
     SceneRoot* s = l.scene;
@@ -104,18 +104,18 @@ public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, ino
     return incident.rgb;
 }
 
-// How far off a particle's triangle, and along which normal, shadow rays from a fragment of it at
-// `hit` leave: its geometric normal times the rounding of the point, which comes from the pixel's
-// ray, and of the triangle's coordinates.
+/// How far off a particle's triangle, and along which normal, shadow rays from a fragment of it at
+/// `hit` leave: its geometric normal times the rounding of the point, which comes from the pixel's
+/// ray, and of the triangle's coordinates.
 public float3 particle_clearance(PrimaryHit hit)
 {
     float scale = max(max_component(abs(hit.input.position)), max(hit.distance, hit.origin_scale));
     return hit.input.geometric_normal * ray_clearance(scale);
 }
 
-// One shadow ray from render-space `x` toward each of the froxels' shadowed lights, unbent, so each
-// arrives along its own direction, leaving `x` by `clear` on the light's side of it
-// (`particle_clearance`); 0 for a point on no particle.
+/// One shadow ray from render-space `x` toward each of the froxels' shadowed lights, unbent, so each
+/// arrives along its own direction, leaving `x` by `clear` on the light's side of it
+/// (`particle_clearance`); 0 for a point on no particle.
 public void particle_shadow_rays<S : ISurfaces, M : IMedium>(ParticleLighting* l, float3 x, float3 clear, out float3 vis[MAX_FROXEL_SHADOWED_LIGHTS])
 {
     SceneRoot* s = l.scene;
@@ -134,10 +134,10 @@ public void particle_shadow_rays<S : ISurfaces, M : IMedium>(ParticleLighting* l
     }
 }
 
-// The directional light at render-space `x` scattering toward the eye along unit `to_eye` per
-// unit albedo, with a Henyey-Greenstein response of `anisotropy`: the shadowed lights by `vis`
-// along `arrives` and, outside the froxels, whose incident light holds them inside, the others
-// unshadowed.
+/// The directional light at render-space `x` scattering toward the eye along unit `to_eye` per
+/// unit albedo, with a Henyey-Greenstein response of `anisotropy`: the shadowed lights by `vis`
+/// along `arrives` and, outside the froxels, whose incident light holds them inside, the others
+/// unshadowed.
 public float3 particle_directional<M : IMedium>(ParticleLighting* l, float3 x, float3 to_eye, float anisotropy, bool inside, float3 vis[MAX_FROXEL_SHADOWED_LIGHTS], float3 arrives[MAX_FROXEL_SHADOWED_LIGHTS])
 {
     SceneRoot* s = l.scene;
@@ -168,10 +168,10 @@ public float3 particle_directional<M : IMedium>(ParticleLighting* l, float3 x, f
     return light;
 }
 
-// Radiance a particle of unit albedo at render-space `x` scatters toward the eye along unit
-// `to_eye`, unexposed, with a Henyey-Greenstein response of `anisotropy` to directional
-// light; the rest scatters isotropically. Its shadow rays leave `x` by `clear`
-// (`particle_shadow_rays`). Draws two sampler dimensions.
+/// Radiance a particle of unit albedo at render-space `x` scatters toward the eye along unit
+/// `to_eye`, unexposed, with a Henyey-Greenstein response of `anisotropy` to directional
+/// light; the rest scatters isotropically. Its shadow rays leave `x` by `clear`
+/// (`particle_shadow_rays`). Draws two sampler dimensions.
 public float3 particle_light<S : ISurfaces, M : IMedium>(ParticleLighting* l, float3 x, float3 clear, float3 to_eye, float anisotropy, inout Sampler rng)
 {
     bool inside;
@@ -224,13 +224,13 @@ float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint m
     return fog;
 }
 
-// The overlay value, premultiplied and pre-exposed, of a particle fragment at image point `p`
-// (render pixels, `SV_Position.xy`) and render-space `x`, of `albedo`, `emission` (nits,
-// unexposed), `opacity` and directional response `anisotropy`: opacity x (C x T + S), with C
-// its light and emission and T and S its fog. Its shadow rays leave `x` by `clear`: a fragment
-// of a traced particle triangle's `particle_clearance`. Nothing behind the dielectric or presence
-// layer the pixel shades, which shows what lies behind it through its own rays; no fog where the
-// dispatch's path carried the camera segment through an interior.
+/// The overlay value, premultiplied and pre-exposed, of a particle fragment at image point `p`
+/// (render pixels, `SV_Position.xy`) and render-space `x`, of `albedo`, `emission` (nits,
+/// unexposed), `opacity` and directional response `anisotropy`: opacity x (C x T + S), with C
+/// its light and emission and T and S its fog. Its shadow rays leave `x` by `clear`: a fragment
+/// of a traced particle triangle's `particle_clearance`. Nothing behind the dielectric or presence
+/// layer the pixel shades, which shows what lies behind it through its own rays; no fog where the
+/// dispatch's path carried the camera segment through an interior.
 public float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, float2 p, float3 x, float3 clear, float3 albedo, float3 emission, float opacity, float anisotropy)
 {
     ViewConstants* v = l.view;
@@ -261,10 +261,10 @@ public float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, fl
 // Coverage above which an overlay fragment can be the pixel's front layer.
 static const float OVERLAY_FRONT_COVERAGE = 0.1;
 
-// Makes a fragment at image point `p` of triangle `primitive` of `hit`, visible cluster `vc`,
-// the pixel's front layer if its `coverage` passes OVERLAY_FRONT_COVERAGE and nothing nearer
-// holds the pixel. A pixel entry calling it declares [earlydepthstencil], or fragments behind
-// the opaque depth would write too.
+/// Makes a fragment at image point `p` of triangle `primitive` of `hit`, visible cluster `vc`,
+/// the pixel's front layer if its `coverage` passes OVERLAY_FRONT_COVERAGE and nothing nearer
+/// holds the pixel. A pixel entry calling it declares [earlydepthstencil], or fragments behind
+/// the opaque depth would write too.
 public void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hit, uint primitive, float2 p, float coverage)
 {
     if (l.overlay_front == nullptr || coverage <= OVERLAY_FRONT_COVERAGE)
@@ -275,11 +275,11 @@ public void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hi
     atomic_max_u64(l.overlay_front + pixel.y * v.extent.x + pixel.x, overlay_front_word(device_depth(v, hit.input.position), motion, 0.0));
 }
 
-// The stock particle draw's fragment at image point `p` of triangle `primitive` of the view's
-// visible cluster `visible` (`RasterGpu` `raster`'s): `particle_shade` with the surface's base
-// color as albedo, its emission, the material's opacity for presence materials, else the
-// surface's coverage, times what of the pixel the hit covers, and its subsurface anisotropy as the directional response, as smoke takes
-// it (`smoke_look`). The fragment also enters `particle_front`.
+/// The stock particle draw's fragment at image point `p` of triangle `primitive` of the view's
+/// visible cluster `visible` (`RasterGpu` `raster`'s): `particle_shade` with the surface's base
+/// color as albedo, its emission, the material's opacity for presence materials, else the
+/// surface's coverage, times what of the pixel the hit covers, and its subsurface anisotropy as the directional response, as smoke takes
+/// it (`smoke_look`). The fragment also enters `particle_front`.
 public float4 particle_fragment<S : ISurfaces, M : IMedium>(ParticleLighting* l, RasterGpu* raster, uint visible, uint primitive, float2 p)
 {
     VisibleCluster vc = raster.gbuffer.clusters[visible];

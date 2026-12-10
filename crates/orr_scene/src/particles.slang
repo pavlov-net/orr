@@ -15,10 +15,10 @@ __exported import orr_scene.visibility;
 public struct ParticleDraw
 {
     uint visible;           ///< in the view's visible clusters
-    VisibleCluster vc;
-    ProducerBatch batch;
-    ProducerClusterGpu cluster;
-    Placement placement;
+    VisibleCluster vc;          ///< the visible cluster
+    ProducerBatch batch;        ///< the cluster's producer batch
+    ProducerClusterGpu cluster; ///< the producer cluster
+    Placement placement;        ///< the entry relative to the view's eye
 }
 
 /// The draw of mesh workgroup `group` of a particle draw with the raster record `r` it took;

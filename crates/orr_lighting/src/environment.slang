@@ -18,6 +18,7 @@ import orr_scene.tables;
 /// chosen from it are read as uniform.
 public interface IEnvironment
 {
+    /// The radiance along `dir` from the eye at `eye_render`.
     static float3 radiance(uint64_t data, float3 dir, float3 eye_render);
     /// What the accumulation reference averages for `radiance`, a draw from random numbers seeded
     /// by `seed` whose mean is the environment's exact radiance: `radiance` itself where that is
@@ -74,8 +75,8 @@ public float2 equal_area_from_dir(float3 d)
     return float2(0.5 * (copy_sign(u, d.x) + 1.0), 0.5 * (copy_sign(v, d.z) + 1.0));
 }
 
-// The texel holding a texel one step outside an n x n map: across an edge, texel (-1, y)
-// is (0, n - 1 - y), and likewise on the other edges.
+/// The texel holding a texel one step outside an n x n map: across an edge, texel (-1, y)
+/// is (0, n - 1 - y), and likewise on the other edges.
 public int2 equal_area_fold(int2 t, int n)
 {
     if (t.x < 0 || t.x >= n)
@@ -122,6 +123,7 @@ public float3 scene_domes(SceneRoot* s, float3 dir)
 /// The default environment: one dome's record (`DomeGpu`), or none for black.
 public struct EnvironmentMap : IEnvironment
 {
+    /// The dome's radiance along `dir`; black when `data` is 0.
     static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
     {
         if (data == 0)
@@ -129,11 +131,13 @@ public struct EnvironmentMap : IEnvironment
         return dome_radiance(*(DomeGpu*)data, dir);
     }
 
+    /// `radiance`, which is exact.
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
         return radiance(data, dir, eye_render);
     }
 
+    /// `radiance`: a dome holds no medium.
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
         return radiance(data, dir, focus);
@@ -151,7 +155,7 @@ public struct EnvironmentGpu
     float* pyramid;
     /// The baked radiance map, RGBA16F.
     TextureIndex map;
-    uint size;
+    uint size;  ///< the map's width and height, a power of two
 }
 
 /// Offset of `level` in a pyramid over an n x n map (n a power of two).
@@ -265,8 +269,8 @@ public struct BakeRoot
     float4* partials;
     /// Level 0 of the pyramid; the bake writes luminance there.
     float* luminance;
-    StorageImageIndex map;
-    uint size;
+    StorageImageIndex map; ///< the radiance map the bake writes
+    uint size;             ///< the map's width and height, a power of two
     /// The scene's first focus in render space.
     float4 focus;
 }

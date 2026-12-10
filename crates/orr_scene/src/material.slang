@@ -11,37 +11,40 @@ import orr_scene.scene_may;
 
 /// `MaterialGpu.flags`.
 public static const uint MATERIAL_ALPHA_TESTED = 1 << 0;
-public static const uint MATERIAL_DOUBLE_SIDED = 1 << 1;
-public static const uint MATERIAL_THIN_WALLED = 1 << 2;
+public static const uint MATERIAL_DOUBLE_SIDED = 1 << 1; ///< both sides draw and emit
+public static const uint MATERIAL_THIN_WALLED = 1 << 2;  ///< a thin wall with no interior
+/// drawn and traced by dielectric rays only
 public static const uint MATERIAL_DIELECTRIC = 1 << 3;
+/// as MATERIAL_DIELECTRIC, its coverage the presence
 public static const uint MATERIAL_PRESENCE = 1 << 4;
-public static const uint MATERIAL_EMISSIVE = 1 << 5;
-public static const uint MATERIAL_UNLIT = 1 << 6;
-public static const uint MATERIAL_SUBSURFACE = 1 << 7;
-public static const uint MATERIAL_DISPLACED = 1 << 8;
-public static const uint MATERIAL_COAT = 1 << 9;
-public static const uint MATERIAL_FUZZ = 1 << 10;
-public static const uint MATERIAL_THIN_FILM = 1 << 11;
-public static const uint MATERIAL_ANISOTROPY = 1 << 12;
+public static const uint MATERIAL_EMISSIVE = 1 << 5;    ///< it emits
+public static const uint MATERIAL_UNLIT = 1 << 6;       ///< shows its emission only
+public static const uint MATERIAL_SUBSURFACE = 1 << 7;  ///< it scatters below its surface
+public static const uint MATERIAL_DISPLACED = 1 << 8;   ///< its mesh is displaced
+public static const uint MATERIAL_COAT = 1 << 9;        ///< it has a coat
+public static const uint MATERIAL_FUZZ = 1 << 10;       ///< it has fuzz
+public static const uint MATERIAL_THIN_FILM = 1 << 11;  ///< it has a thin film
+public static const uint MATERIAL_ANISOTROPY = 1 << 12; ///< the specular lobe is anisotropic
 /// Ray origin policy (gbuffer ORIGIN_*), 2 bits.
 public static const uint MATERIAL_ORIGIN_SHIFT = 13;
-public static const uint MATERIAL_ORIGIN_MASK = 3 << 13;
+public static const uint MATERIAL_ORIGIN_MASK = 3 << 13;  ///< the ray origin policy's bits
 /// `MaterialGpu.lobes` (orr_scene::material_lobes): what the material's surface may show beyond
 /// the plain part, by its record's weights where the standard surface shades it and by what its
 /// linked surface type declares.
 public static const uint MATERIAL_LOBE_TRANSMISSION = 1 << 0;
-public static const uint MATERIAL_LOBE_SUBSURFACE = 1 << 1;
-public static const uint MATERIAL_LOBE_COAT = 1 << 2;
-public static const uint MATERIAL_LOBE_FUZZ = 1 << 3;
-public static const uint MATERIAL_LOBE_THIN_FILM = 1 << 4;
-public static const uint MATERIAL_LOBE_EMISSION = 1 << 5;
-public static const uint MATERIAL_LOBE_ANISOTROPY = 1 << 6;
+public static const uint MATERIAL_LOBE_SUBSURFACE = 1 << 1; ///< subsurface scattering
+public static const uint MATERIAL_LOBE_COAT = 1 << 2;       ///< a coat
+public static const uint MATERIAL_LOBE_FUZZ = 1 << 3;       ///< fuzz
+public static const uint MATERIAL_LOBE_THIN_FILM = 1 << 4;  ///< a thin film
+public static const uint MATERIAL_LOBE_EMISSION = 1 << 5;   ///< emission
+public static const uint MATERIAL_LOBE_ANISOTROPY = 1 << 6; ///< anisotropic specular
 /// The lobes a path's rich stages hold.
 public static const uint MATERIAL_LOBES_RICH = MATERIAL_LOBE_SUBSURFACE | MATERIAL_LOBE_COAT | MATERIAL_LOBE_FUZZ | MATERIAL_LOBE_THIN_FILM;
 /// A slot reads the vertex color stream.
 public static const uint MATERIAL_VERTEX = 1 << 24;
 /// The normal map, or the coat's, holds mesh space directions (`object_normal_decode`).
 public static const uint MATERIAL_OBJECT_NORMAL = 1 << 25;
+/// the coat's normal map holds mesh space directions
 public static const uint MATERIAL_OBJECT_COAT_NORMAL = 1 << 26;
 /// `MaterialGpu.back` is the material of the surface's back.
 public static const uint MATERIAL_HAS_BACK = 1 << 28;
@@ -58,77 +61,85 @@ public static const uint MATERIAL_MORE_TEXTURES = 1 << 22;
 
 /// `MaterialGpu.textures` slots.
 public static const uint TEXTURE_BASE_COLOR = 0;
-public static const uint TEXTURE_OPACITY = 1;
-public static const uint TEXTURE_NORMAL = 2;
-public static const uint TEXTURE_METALNESS = 3;
-public static const uint TEXTURE_ROUGHNESS = 4;
-public static const uint TEXTURE_EMISSION = 5;
-public static const uint TEXTURE_SPECULAR_WEIGHT = 6;
-public static const uint TEXTURE_SUBSURFACE_COLOR = 7;
-public static const uint TEXTURE_DISPLACEMENT = 8;
-public static const uint TEXTURE_COAT = 9;
-public static const uint TEXTURE_TRANSMISSION = 10;
-public static const uint TEXTURE_SPECULAR_COLOR = 11;
-public static const uint TEXTURE_SPECULAR_IOR = 12;
-public static const uint TEXTURE_BASE_WEIGHT = 13;
-public static const uint TEXTURE_DIFFUSE_ROUGHNESS = 14;
-public static const uint TEXTURE_ANISOTROPY = 15;
-public static const uint TEXTURE_TANGENT = 16;
-public static const uint TEXTURE_TRANSMISSION_COLOR = 17;
-public static const uint TEXTURE_SUBSURFACE_WEIGHT = 18;
-public static const uint TEXTURE_SUBSURFACE_RADIUS = 19;
+public static const uint TEXTURE_OPACITY = 1;             ///< the slot of `geometry_opacity`
+public static const uint TEXTURE_NORMAL = 2;              ///< the slot of the normal map
+public static const uint TEXTURE_METALNESS = 3;           ///< the slot of `metalness`
+public static const uint TEXTURE_ROUGHNESS = 4;           ///< the slot of `specular_roughness`
+public static const uint TEXTURE_EMISSION = 5;            ///< the slot of `emission_color`
+public static const uint TEXTURE_SPECULAR_WEIGHT = 6;     ///< the slot of `specular_weight`
+public static const uint TEXTURE_SUBSURFACE_COLOR = 7;    ///< the slot of `subsurface_color`
+public static const uint TEXTURE_DISPLACEMENT = 8;        ///< the slot of the displacement height
+public static const uint TEXTURE_COAT = 9;                ///< the slot of `coat_weight`
+public static const uint TEXTURE_TRANSMISSION = 10;       ///< the slot of `transmission_weight`
+public static const uint TEXTURE_SPECULAR_COLOR = 11;     ///< the slot of `specular_color`
+public static const uint TEXTURE_SPECULAR_IOR = 12;       ///< the slot of `specular_ior`
+public static const uint TEXTURE_BASE_WEIGHT = 13;        ///< the slot of `base_weight`
+public static const uint TEXTURE_DIFFUSE_ROUGHNESS = 14;  ///< the slot of `diffuse_roughness`
+public static const uint TEXTURE_ANISOTROPY = 15;         ///< the slot of `specular_anisotropy`
+public static const uint TEXTURE_TANGENT = 16;            ///< the slot of the tangent direction map
+public static const uint TEXTURE_TRANSMISSION_COLOR = 17; ///< the slot of `transmission_color`
+public static const uint TEXTURE_SUBSURFACE_WEIGHT = 18;  ///< the slot of `subsurface_weight`
+public static const uint TEXTURE_SUBSURFACE_RADIUS = 19;  ///< the slot of `subsurface_radius`
+/// the slot of `subsurface_radius_scale`
 public static const uint TEXTURE_SUBSURFACE_RADIUS_SCALE = 20;
+/// the slot of `subsurface_scatter_anisotropy`
 public static const uint TEXTURE_SUBSURFACE_ANISOTROPY = 21;
-public static const uint TEXTURE_FUZZ_WEIGHT = 22;
-public static const uint TEXTURE_FUZZ_COLOR = 23;
-public static const uint TEXTURE_FUZZ_ROUGHNESS = 24;
-public static const uint TEXTURE_COAT_COLOR = 25;
-public static const uint TEXTURE_COAT_ROUGHNESS = 26;
-public static const uint TEXTURE_COAT_IOR = 27;
-public static const uint TEXTURE_COAT_DARKENING = 28;
-public static const uint TEXTURE_COAT_ANISOTROPY = 29;
-public static const uint TEXTURE_COAT_NORMAL = 30;
+public static const uint TEXTURE_FUZZ_WEIGHT = 22;     ///< the slot of `fuzz_weight`
+public static const uint TEXTURE_FUZZ_COLOR = 23;      ///< the slot of `fuzz_color`
+public static const uint TEXTURE_FUZZ_ROUGHNESS = 24;  ///< the slot of `fuzz_roughness`
+public static const uint TEXTURE_COAT_COLOR = 25;      ///< the slot of `coat_color`
+public static const uint TEXTURE_COAT_ROUGHNESS = 26;  ///< the slot of `coat_roughness`
+public static const uint TEXTURE_COAT_IOR = 27;        ///< the slot of `coat_ior`
+public static const uint TEXTURE_COAT_DARKENING = 28;  ///< the slot of `coat_darkening`
+public static const uint TEXTURE_COAT_ANISOTROPY = 29; ///< the slot of `coat_anisotropy`
+public static const uint TEXTURE_COAT_NORMAL = 30;     ///< the slot of the coat's normal map
+/// the slot of the coat's tangent direction map
 public static const uint TEXTURE_COAT_TANGENT = 31;
-public static const uint TEXTURE_THIN_FILM_WEIGHT = 32;
-public static const uint TEXTURE_THIN_FILM_THICKNESS = 33;
-public static const uint TEXTURE_THIN_FILM_IOR = 34;
-public static const uint TEXTURE_EMISSION_LUMINANCE = 35;
-public static const uint TEXTURE_DISPLACEMENT_U = 36;
-public static const uint TEXTURE_DISPLACEMENT_V = 37;
-public static const uint TEXTURE_TRANSMISSION_DEPTH = 38;
-public static const uint TEXTURE_TRANSMISSION_SCATTER = 39;
+public static const uint TEXTURE_THIN_FILM_WEIGHT = 32;     ///< the slot of `thin_film_weight`
+public static const uint TEXTURE_THIN_FILM_THICKNESS = 33;  ///< the slot of `thin_film_thickness`
+public static const uint TEXTURE_THIN_FILM_IOR = 34;        ///< the slot of `thin_film_ior`
+public static const uint TEXTURE_EMISSION_LUMINANCE = 35;   ///< the slot of `emission_luminance`
+public static const uint TEXTURE_DISPLACEMENT_U = 36;  ///< the slot of the displacement along u
+public static const uint TEXTURE_DISPLACEMENT_V = 37;  ///< the slot of the displacement along v
+public static const uint TEXTURE_TRANSMISSION_DEPTH = 38;   ///< the slot of `transmission_depth`
+public static const uint TEXTURE_TRANSMISSION_SCATTER = 39; ///< the slot of `transmission_scatter`
+/// the slot of `transmission_scatter_anisotropy`
 public static const uint TEXTURE_TRANSMISSION_SCATTER_ANISOTROPY = 40;
+/// the slot of `transmission_dispersion_scale`
 public static const uint TEXTURE_DISPERSION_SCALE = 41;
+/// the slot of `transmission_dispersion_abbe_number`
 public static const uint TEXTURE_DISPERSION_ABBE = 42;
-public static const uint TEXTURE_SLOTS = 43;
+public static const uint TEXTURE_SLOTS = 43;  ///< texture slots per material
 
 /// `TextureSamplerGpu.modes`: what u and v read past 0..1, 3 bits each
 /// (orr_pack::material::wrap), then the filter's bits (orr_pack::material::filter).
 public static const uint TEXTURE_REPEAT = 0;
-public static const uint TEXTURE_CLAMP = 1;
-public static const uint TEXTURE_MIRROR = 2;
-public static const uint TEXTURE_BORDER = 3;
-public static const uint TEXTURE_CONSTANT = 4;
-public static const uint TEXTURE_WRAP_MASK = 7;
-public static const uint TEXTURE_V_SHIFT = 3;
-public static const uint TEXTURE_MAG_NEAREST = 1 << 6;
-public static const uint TEXTURE_MIN_NEAREST = 1 << 7;
-public static const uint TEXTURE_MIP_NEAREST = 1 << 8;
-public static const uint TEXTURE_ONE_MIP = 1 << 9;
+public static const uint TEXTURE_CLAMP = 1;            ///< clamps to the edge
+public static const uint TEXTURE_MIRROR = 2;           ///< mirrors
+public static const uint TEXTURE_BORDER = 3;           ///< reads the border color
+public static const uint TEXTURE_CONSTANT = 4;  ///< reads the slot's `MaterialGpu.outside` value
+public static const uint TEXTURE_WRAP_MASK = 7;        ///< one axis's wrap bits
+public static const uint TEXTURE_V_SHIFT = 3;          ///< where v's wrap bits start
+public static const uint TEXTURE_MAG_NEAREST = 1 << 6; ///< nearest magnification filter
+public static const uint TEXTURE_MIN_NEAREST = 1 << 7; ///< nearest minification filter
+public static const uint TEXTURE_MIP_NEAREST = 1 << 8; ///< nearest mip filter
+public static const uint TEXTURE_ONE_MIP = 1 << 9;     ///< reads mip 0 only
 /// The slot reads a tile set through `MaterialGpu.tiles`.
 public static const uint TEXTURE_TILED = 1 << 10;
 /// The uv set it reads, its first channel and its texture's primaries (0 Rec.709, 1 Display P3,
 /// 2 Rec.2020).
 public static const uint TEXTURE_UV_SET = 1 << 11;
-public static const uint TEXTURE_CHANNEL_SHIFT = 12;
-public static const uint TEXTURE_CHANNEL_MASK = 15;
-public static const uint TEXTURE_PRIMARIES_SHIFT = 16;
-public static const uint TEXTURE_PRIMARIES_MASK = 3;
+public static const uint TEXTURE_CHANNEL_SHIFT = 12;   ///< where the first channel starts
+public static const uint TEXTURE_CHANNEL_MASK = 15;    ///< the first channel's bits
+public static const uint TEXTURE_PRIMARIES_SHIFT = 16; ///< where the primaries start
+public static const uint TEXTURE_PRIMARIES_MASK = 3;   ///< the primaries' bits
 /// orr_pack::material::TextureBinding::vertex.
 public static const uint TEXTURE_VERTEX_SHIFT = 18;
+/// the vertex color binding's bits, at TEXTURE_VERTEX_SHIFT
 public static const uint TEXTURE_VERTEX_MASK = 7;
 /// orr_pack::material::TextureBinding::vertex_complement.
 public static const uint TEXTURE_VERTEX_COMPLEMENT_SHIFT = 21;
+/// the complement binding's bits, at TEXTURE_VERTEX_COMPLEMENT_SHIFT
 public static const uint TEXTURE_VERTEX_COMPLEMENT_MASK = 255;
 // orr_pack::tiles::HEADER_WORDS.
 static const uint TEXTURE_TILES_HEADER = 16;
@@ -142,11 +153,11 @@ public static const uint MATERIAL_NONE = 0xffffffff;
 /// value.
 public struct TextureFeedbackGpu
 {
-    uint* cells;
+    uint* cells;                     ///< per cell, `frame << 8 | 255 - mip`
     uint2* records;                  ///< the frame's
     uint* counts;                    ///< per frame in flight
-    uint capacity;
-    uint first;
+    uint capacity;                   ///< records per frame
+    uint first;                      ///< the first raise that leaves a record
     uint frame;                      ///< the frame index's low 24 bits
     uint slot;                       ///< the frame's slot in counts
 }
@@ -157,11 +168,11 @@ public struct TextureFeedbackGpu
 /// `neural`: the neural set that stands in for it.
 public struct TextureStreamGpu
 {
-    uint* map;
-    TextureFeedbackGpu* feedback;
+    uint* map;  ///< per mip 0 tile, the finest mip resident under it and its neighbors
+    TextureFeedbackGpu* feedback;    ///< where its feedback goes
     uint2 cells;                     ///< mip 0 tiles per axis
     uint first_cell;                 ///< of layer 0 in the feedback cells
-    uint tail_mip;
+    uint tail_mip;                   ///< the first mip that is always resident
     NeuralTextureGpu* neural;        ///< null when no set stands in for the texture
 }
 
@@ -169,75 +180,75 @@ public struct TextureStreamGpu
 /// `first` on.
 public struct NeuralTextureGpu
 {
-    NeuralSetGpu* set;
-    uint first;
-    uint count;
+    NeuralSetGpu* set; ///< the neural set
+    uint first;        ///< its first channel
+    uint count;        ///< channels, 1 to 4
 }
 
 /// How a texture reads: its hardware sampler and what kernels do beside it. `sampler` holds the
 /// address modes and filters `modes` says, and clamps for TEXTURE_CONSTANT.
 public struct TextureSamplerGpu
 {
-    SamplerIndex sampler;
-    uint modes;
+    SamplerIndex sampler; ///< the hardware sampler
+    uint modes;           ///< TEXTURE_* wrap and filter bits
 }
 
 /// One material of the global material table: its OpenPBR parameters, its texture slots, and
 /// what its surface may show (`flags`, `lobes`).
 public struct MaterialGpu
 {
-    float3 base_color;
-    float base_weight;
-    float3 specular_color;
-    float specular_weight;
-    float3 emission_color;
+    float3 base_color;                           ///< OpenPBR `base_color`
+    float base_weight;                           ///< OpenPBR `base_weight`
+    float3 specular_color;                       ///< OpenPBR `specular_color`
+    float specular_weight;                       ///< OpenPBR `specular_weight`
+    float3 emission_color;                       ///< OpenPBR `emission_color`
     float emission_luminance;        ///< nits, unexposed
-    float3 transmission_color;
+    float3 transmission_color;                   ///< OpenPBR `transmission_color`
     float transmission_depth;        ///< m
-    float3 transmission_scatter;
-    float transmission_scatter_anisotropy;
-    float3 subsurface_color;
-    float subsurface_weight;
-    float3 subsurface_radius_scale;
+    float3 transmission_scatter;                 ///< OpenPBR `transmission_scatter`
+    float transmission_scatter_anisotropy;       ///< OpenPBR `transmission_scatter_anisotropy`
+    float3 subsurface_color;                     ///< OpenPBR `subsurface_color`
+    float subsurface_weight;                     ///< OpenPBR `subsurface_weight`
+    float3 subsurface_radius_scale;              ///< OpenPBR `subsurface_radius_scale`
     float subsurface_radius;         ///< m
-    float3 coat_color;
-    float coat_weight;
-    float3 fuzz_color;
-    float fuzz_weight;
-    float specular_roughness;
-    float specular_ior;
-    float specular_anisotropy;
-    float specular_rotation;
-    float metalness;
-    float diffuse_roughness;
-    float transmission_weight;
-    float subsurface_scatter_anisotropy;
-    float coat_roughness;
-    float coat_ior;
-    float coat_darkening;
-    float coat_anisotropy;
-    float coat_rotation;
-    float fuzz_roughness;
-    float thin_film_weight;
+    float3 coat_color;                           ///< OpenPBR `coat_color`
+    float coat_weight;                           ///< OpenPBR `coat_weight`
+    float3 fuzz_color;                           ///< OpenPBR `fuzz_color`
+    float fuzz_weight;                           ///< OpenPBR `fuzz_weight`
+    float specular_roughness;                    ///< OpenPBR `specular_roughness`
+    float specular_ior;                          ///< OpenPBR `specular_ior`
+    float specular_anisotropy;                   ///< OpenPBR `specular_anisotropy`
+    float specular_rotation;                     ///< rad, from the tangent toward the bitangent
+    float metalness;                             ///< OpenPBR `metalness`
+    float diffuse_roughness;                     ///< OpenPBR `diffuse_roughness`
+    float transmission_weight;                   ///< OpenPBR `transmission_weight`
+    float subsurface_scatter_anisotropy;         ///< OpenPBR `subsurface_scatter_anisotropy`
+    float coat_roughness;                        ///< OpenPBR `coat_roughness`
+    float coat_ior;                              ///< OpenPBR `coat_ior`
+    float coat_darkening;                        ///< OpenPBR `coat_darkening`
+    float coat_anisotropy;                       ///< OpenPBR `coat_anisotropy`
+    float coat_rotation;                         ///< rad, as `specular_rotation`
+    float fuzz_roughness;                        ///< OpenPBR `fuzz_roughness`
+    float thin_film_weight;                      ///< OpenPBR `thin_film_weight`
     float thin_film_thickness;       ///< nm
-    float thin_film_ior;
-    float geometry_opacity;
-    float alpha_cutoff;
+    float thin_film_ior;                         ///< OpenPBR `thin_film_ior`
+    float geometry_opacity;                      ///< OpenPBR `geometry_opacity`
+    float alpha_cutoff;              ///< coverage below which an alpha-tested surface is cut out
     uint flags;                      ///< MATERIAL_*
     float displacement_scale;        ///< m
-    float displacement_offset;
+    float displacement_offset;                   ///< m, added to the scaled height
     float object_frame[9];           ///< rows, from the identity: mesh space from an object space map's
     float displacement_tangent[4];   ///< scale and offset along u, then along v, as above
-    TextureIndex textures[TEXTURE_SLOTS];
-    TextureSamplerGpu samplers[TEXTURE_SLOTS];
+    TextureIndex textures[TEXTURE_SLOTS];  ///< per TEXTURE_* slot, its texture; IMAGE_NONE for none
+    TextureSamplerGpu samplers[TEXTURE_SLOTS];   ///< per TEXTURE_* slot, how it reads
     uint surface;                    ///< linked surface id; 0 = StandardSurface
     uint tangent_set;                ///< the uv set its tangent frame follows; TANGENT_SET_OTHER: neither
     uint back;                       ///< with MATERIAL_HAS_BACK, the material of the surface's back
-    float transmission_dispersion_scale;
-    float transmission_dispersion_abbe_number;
+    float transmission_dispersion_scale;         ///< OpenPBR `transmission_dispersion_scale`
+    float transmission_dispersion_abbe_number;   ///< OpenPBR `transmission_dispersion_abbe_number`
     uint coat_tangent_set;           ///< what the coat's normal map and tangent follow, as `tangent_set`
     uint lobes;                      ///< MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
-    uint _pad;
+    uint _pad;                                   ///< zero
     uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's
     TextureStreamGpu** texture_streams; ///< by heap index, null where it neither streams nor has a neural set; orr sets it
     uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`
@@ -457,10 +468,10 @@ public float3 material_light_emission(MaterialGpu* m)
 /// stochastic filter's texel. A negative `tap.x` takes hardware filtering only.
 public struct UvFootprint
 {
-    float2 uv;
-    float2 dx;
-    float2 dy;
-    float2 tap;
+    float2 uv;       ///< texture coordinates
+    float2 dx;       ///< uv change per render pixel along x
+    float2 dy;       ///< uv change per render pixel along y
+    float2 tap;      ///< the stochastic filter's uniforms; negative x for hardware filtering only
     float2 inward;   ///< from `uv` into the surface it lies on, 0 off any: `texture_tile`
 }
 
@@ -893,12 +904,12 @@ public static const float4 NO_MEDIUM_POINT = float4(-3.0e38);
 /// What describes `m`'s interior medium, at `point` where that names one, else its factors.
 public struct MediumParams
 {
-    float3 color;
-    float depth;
-    float3 scatter;
-    float anisotropy;
-    float dispersion_scale;
-    float dispersion_abbe;
+    float3 color;           ///< OpenPBR `transmission_color`
+    float depth;            ///< m, OpenPBR `transmission_depth`
+    float3 scatter;         ///< OpenPBR `transmission_scatter`
+    float anisotropy;       ///< Henyey-Greenstein g of the scatter
+    float dispersion_scale; ///< OpenPBR `transmission_dispersion_scale`
+    float dispersion_abbe;  ///< OpenPBR `transmission_dispersion_abbe_number`
 }
 
 /// The interior medium of material `m` at `point`, as `MediumParams` describes it.

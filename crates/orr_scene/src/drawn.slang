@@ -19,8 +19,8 @@ public struct DrawnInput
     uint user_tag;       ///< the entry's
     uint word;           ///< the visible record's, from `drawn_visible`
     uint primitive;      ///< the triangle in the record, below 128
-    SceneRoot* scene;
-    ViewConstants* view;
+    SceneRoot* scene;    ///< the scene
+    ViewConstants* view; ///< the view the record was drawn for
     uint64_t data;       ///< the record's material's consumer data, else the scene's
 }
 
@@ -30,7 +30,7 @@ public struct DrawnTriangle
     float3 position[3];  ///< relative to the entry's transform
     float3 previous[3];  ///< where last frame's draw placed the corners
     float3 normal[3];    ///< unit
-    float2 uv[3];
+    float2 uv[3];        ///< per corner; both uv sets read it
     uint cluster_user;   ///< what a producer cluster's word is to the surface
     uint3 vertex_user;   ///< per corner
     /// m, entry space: how far the triangle lies from what rays trace of the entry at most; 0
@@ -50,6 +50,7 @@ public interface IDrawn
 /// Serves id 0 and every id nothing links.
 public struct NoDrawn : IDrawn
 {
+    /// A zeroed triangle.
     static DrawnTriangle triangle(DrawnInput i)
     {
         return DrawnTriangle();

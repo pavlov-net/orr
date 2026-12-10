@@ -12,13 +12,14 @@ static const uint SUBD_GREGORY = 1;
 static const uint SUBD_LINEAR = 2;
 static const uint SUBD_NONE = 0xff;
 
-// `Influence`: four joints (u8) and their weights (unorm16).
+/// `Influence`: four joints (u8) and their weights (unorm16).
 public struct SubdInfluence
 {
-    uint4 joints;
-    float4 weights;
+    uint4 joints;   ///< joint indices
+    float4 weights; ///< each joint's weight
 }
 
+/// The influence stored as `packed`: four u8 joints in x, four unorm16 weights in yz.
 public SubdInfluence decode_influence(uint3 packed)
 {
     SubdInfluence i;
@@ -96,8 +97,8 @@ float inverse_or_one(float d)
     return d <= 0.0 ? 1.0 : 1.0 / d;
 }
 
-// Weights of a patch's points and their derivatives at patch coordinates `st`; returns the
-// point count.
+/// Weights of a patch's points and their derivatives at patch coordinates `st`; returns the
+/// point count.
 public uint subd_basis(uint kind, uint boundary, float2 st, out float w[20], out float du[20], out float dv[20])
 {
     for (uint i = 0; i < 20; i++)

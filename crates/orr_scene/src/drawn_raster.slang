@@ -21,7 +21,8 @@ __exported import orr_scene.visibility;
 /// A vertex a drawn entry's mesh stage emits: its clip position and the visible record it draws.
 public struct DrawnVertex
 {
-    float4 position : SV_Position;
+    float4 position : SV_Position;  ///< clip position
+    /// the visible record the vertex draws, as `drawn_visible` gives it
     nointerpolation uint visible : VISIBLE;
 }
 
