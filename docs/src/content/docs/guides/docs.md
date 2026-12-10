@@ -38,7 +38,8 @@ doesn't serve them.
 
 ## Checks
 
-`bun run check` runs Biome, which lints and formats the TypeScript, JSON and Astro files, and
+`bun run check` runs `bun install --frozen-lockfile`, so it checks against the locked
+dependencies, then Biome, which lints and formats the TypeScript, JSON and Astro files, and
 `astro check`, which type-checks them under strict TypeScript and checks every page's front
-matter. The commit hook runs it when a file under `docs/` changes, and CI runs it with the
-build. `bunx biome check --write` fixes formatting and import order.
+matter. The commit hook runs it when a file under `docs/` changes, and CI runs it with the build.
+`bunx biome check --write` fixes formatting and import order.

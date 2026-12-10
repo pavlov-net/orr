@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "check": "biome check && astro check"
+    "check": "bun install --frozen-lockfile && biome check && astro check"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.2",

@@ -44,7 +44,7 @@ jobs:
       # Clippy needs a full build, so it runs in test, and docs/prek.toml's hook needs Bun, so it
       # runs in site. This catches a prek hook added without a step there or here.
       - name: Every other hook
-        run: prek run --all-files --skip typos --skip cargo-fmt --skip cargo-clippy --skip docs/
+        run: prek run --all-files --skip typos --skip cargo-fmt --skip cargo-clippy --skip docs:check
 
   # Nothing else builds the generator, and this ties the committed bindings to their filters.
   bindings:
