@@ -10,25 +10,33 @@ pub(crate) const MOUNT_ALIGN: usize = 16;
 /// First 128 bytes of an archive, alone in its first 4096 bytes. Payload blobs follow, and the
 /// index range ends the archive: a copy of the header, the table of contents in this order:
 /// entries, blobs, chunks, names; then the mount section at 16-byte alignment, then zeros up
-/// to `index_len`.
+/// to [`index_len`](Self::index_len).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct Header {
+    /// `ORRPACK\0`.
     pub magic: [u8; 8],
+    /// The archive format version.
     pub version: u32,
     /// Length of the index range at the end of the archive, a multiple of 4096.
     pub index_len: u32,
     /// Length of the whole archive, a multiple of 4096.
     pub file_len: u64,
+    /// The number of [`Entry`] records.
     pub entry_count: u32,
+    /// The number of [`Blob`] records.
     pub blob_count: u32,
+    /// The number of [`Chunk`] records.
     pub chunk_count: u32,
+    /// Length in bytes of the name table.
     pub names_len: u32,
     /// Offset of the mount section in the index range.
     pub mount_offset: u32,
+    /// Length in bytes of the mount section.
     pub mount_len: u32,
-    /// blake3 of the bytes from the end of the header to `mount_offset`.
+    /// blake3 of the bytes from the end of the header to [`mount_offset`](Self::mount_offset).
     pub toc_hash: Hash32,
+    /// Zero.
     pub _reserved: [u32; 12],
 }
 
@@ -36,26 +44,37 @@ pub struct Header {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct StrRef {
+    /// Byte offset of the string in the name table.
     pub offset: u32,
+    /// Length in bytes of the UTF-8 string.
     pub len: u32,
 }
 
-/// One asset in the table of contents (128 bytes). Entries are sorted by `id`.
+/// One asset in the table of contents (128 bytes). Entries are sorted by [`id`](Self::id).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct Entry {
+    /// The id of [`Self::name`] ([`AssetId::from_name`]).
     pub id: AssetId,
+    /// The asset class: a [`Class`](crate::Class) value, or a consumer class from
+    /// [`Class::USER_FIRST`](crate::Class::USER_FIRST).
     pub class: u16,
+    /// The version of the class's format the entry was written in.
     pub schema: u16,
+    /// Zero.
     pub flags: u32,
     /// blake3 over every blob in order: its decoded length as a little-endian u64, then its
     /// decoded bytes.
     pub content_hash: Hash32,
     /// Hash of everything the cook read to produce the entry.
     pub cook_key: Hash32,
+    /// Index of the entry's first [`Blob`] record; its blobs are consecutive.
     pub first_blob: u32,
+    /// The number of blobs.
     pub blob_count: u32,
+    /// The entry's logical name.
     pub name: StrRef,
+    /// Zero.
     pub _reserved: [u32; 6],
 }
 
@@ -67,10 +86,13 @@ pub struct Entry {
 pub struct Blob {
     /// Offset of the stored bytes in the archive.
     pub offset: u64,
+    /// Length of the stored bytes: every chunk, back to back.
     pub stored_len: u32,
     /// Decoded length.
     pub raw_len: u32,
+    /// Index of the blob's first [`Chunk`] record; its chunks are consecutive.
     pub first_chunk: u32,
+    /// The number of chunks.
     pub chunk_count: u16,
     /// Bits 0-3 [`Codec`], bits 4-7 [`Filter`].
     pub codec: u8,
@@ -82,6 +104,7 @@ pub struct Blob {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct Chunk {
+    /// Length of the chunk's stored bytes.
     pub stored_len: u32,
 }
 
@@ -93,7 +116,7 @@ const _: () = {
 
 impl Header {
     /// Offset of the index range: the end of the payload.
-    pub fn index_offset(&self) -> u64 {
+    pub(crate) fn index_offset(&self) -> u64 {
         self.file_len - u64::from(self.index_len)
     }
 
@@ -104,20 +127,24 @@ impl Header {
 }
 
 impl Blob {
+    /// How the chunks are compressed.
     pub fn codec(&self) -> Codec {
         Codec::from_code(self.codec & 0xF).expect("a validated blob record")
     }
 
+    /// The transform applied to each chunk before compression.
     pub fn filter(&self) -> Filter {
         Filter::from_code(self.codec >> 4).expect("a validated blob record")
     }
 
+    /// Whether the blob sits in the mount section, resident once the archive is open.
     pub fn is_mount(&self) -> bool {
         bool::try_from(self.mount).expect("a validated blob record")
     }
 
-    /// Decoded length of every chunk but the last, which may be shorter. Chunk lengths are
-    /// powers of two, so this follows from `raw_len` and `chunk_count`.
+    /// Decoded length of every chunk but the last, which may be shorter. Chunk lengths are powers
+    /// of two, so this follows from [`raw_len`](Self::raw_len) and
+    /// [`chunk_count`](Self::chunk_count).
     pub fn chunk_raw_len(&self) -> u32 {
         if self.chunk_count <= 1 {
             self.raw_len

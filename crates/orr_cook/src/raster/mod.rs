@@ -40,14 +40,18 @@ pub struct RasterSet {
     pub world_min: [f64; 2],
     /// Edge of the square every layer covers, in m.
     pub world_size: f32,
+    /// The layers; in TOML, `[[layer]]` tables.
     #[serde(rename = "layer")]
     pub layers: Vec<RasterLayerSpec>,
 }
 
+/// One layer of a raster set.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RasterLayerSpec {
+    /// The layer's name, which readers find it by.
     pub name: String,
+    /// Where its texels come from.
     pub input: RasterInput,
     /// Texels each tile repeats from its neighbors on every side.
     #[serde(default = "default_border")]
@@ -69,6 +73,7 @@ fn default_border() -> u16 {
     1
 }
 
+/// Where a raster layer's texels come from.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RasterInput {
@@ -77,11 +82,21 @@ pub enum RasterInput {
     /// raw texels described by the JSON sidecar at the path with extension `json`
     /// (`{"width", "height", "format", "offset"}`, `format` one of the [`RasterFormat`]
     /// names).
-    Whole { path: PathBuf, tile_size: u32 },
+    Whole {
+        /// The raster file.
+        path: PathBuf,
+        /// Texels per tile and axis, borders excluded.
+        tile_size: u32,
+    },
     /// One TIFF per tile, already bordered: every file under `root` whose relative path
     /// matches `pattern`, `/`-separated components with `{lod}`, `{x}`, `{y}` and `*`
     /// (e.g. `"{lod}/*/0_{lod}_{x}_{y}.tif"`).
-    Tiles { root: PathBuf, pattern: String },
+    Tiles {
+        /// The directory the pattern matches under.
+        root: PathBuf,
+        /// Which files are tiles, and the LOD and tile coordinates in their paths.
+        pattern: String,
+    },
 }
 
 /// BCn formats for raster layers.
@@ -115,10 +130,15 @@ impl RasterCompression {
 /// What the cook made of one layer.
 #[derive(Clone, Debug, Serialize)]
 pub struct RasterLayerReport {
+    /// The layer's name.
     pub name: String,
+    /// Vulkan format number of its tiles ([`orr_pack::texture::vk`]).
     pub vk_format: u32,
+    /// Texels per tile and axis, borders excluded.
     pub tile_size: u32,
+    /// The number of LODs.
     pub lods: u8,
+    /// The number of tiles written.
     pub tiles: usize,
     /// Decoded bytes of its tiles.
     pub raw: u64,
@@ -127,13 +147,16 @@ pub struct RasterLayerReport {
     /// Stored bytes with plain zstd (GDeflate pages in GDeflate archives) and with zstd over
     /// byte planes, for lossless layers of zstd archives.
     pub zstd: u64,
+    /// See [`Self::zstd`]; `None` where the layer is not lossless or the archive is not zstd.
     pub byte_planes: Option<u64>,
     /// Tiles stored with byte planes.
     pub byte_plane_tiles: usize,
 }
 
+/// What the cook made of a raster set.
 #[derive(Clone, Debug, Serialize)]
 pub struct RasterReport {
+    /// Per layer, in the set's order.
     pub layers: Vec<RasterLayerReport>,
 }
 

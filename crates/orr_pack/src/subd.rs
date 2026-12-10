@@ -23,6 +23,8 @@ use crate::blob::{put_table, read, table};
 use crate::mesh::{Frame, Section};
 use crate::{Aabb, Error, Result, Span};
 
+/// The subdivision cage class's format version, the [`Entry::schema`](crate::Entry::schema) of its
+/// entries.
 pub const SCHEMA: u16 = 6;
 
 /// Largest page.
@@ -31,18 +33,20 @@ pub const PAGE_MAX: usize = 128 << 10;
 /// Deepest isolation, OpenSubdiv's: a patch's depth and position fit Far's packed patch param.
 pub const ISOLATION_MAX: u8 = 10;
 
-/// Blob 0 header. Spans name tables in blob 0: `first` is a byte offset, `count` a record
-/// count.
+/// Blob 0 header. Spans name tables in blob 0: [`first`](crate::Span::first) is a byte offset,
+/// [`count`](crate::Span::count) a record count.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct SubdHeader {
     /// Rest-pose bounds of the limit surface, displaced by every section's declared range.
     pub bounds: Aabb,
-    /// Ptex faces and patches over all pages.
+    /// Ptex faces over all pages.
     pub face_count: u32,
+    /// Patches over all pages.
     pub patch_count: u32,
     /// Isolation levels the cage was refined to: sharp features, smooth irregular vertices.
     pub isolation: u8,
+    /// Isolation level of smooth irregular vertices, at most [`Self::isolation`].
     pub smooth_isolation: u8,
     /// [`Self::BOUNDARY_NONE`], [`Self::BOUNDARY_EDGES`] or [`Self::BOUNDARY_EDGES_AND_CORNERS`].
     pub boundary: u8,
@@ -50,6 +54,7 @@ pub struct SubdHeader {
     pub uv_linear: u8,
     /// [`Self::UV`], [`Self::SKIN`], [`Self::COLOR`] and [`Self::UV1`].
     pub attributes: u8,
+    /// Zero.
     pub _pad: [u8; 3],
     /// [`Section`] per material slot.
     pub sections: Span,
@@ -74,8 +79,11 @@ pub struct SubdHeader {
 }
 
 impl SubdHeader {
+    /// A uv set.
     pub const UV: u8 = 1;
+    /// A skin influence per cage point.
     pub const SKIN: u8 = 2;
+    /// The vertex color stream.
     pub const COLOR: u8 = 4;
     /// Its copies carry uv set 1; without it that set reads uv set 0, as other producers' do.
     pub const UV1: u8 = 8;
@@ -87,11 +95,17 @@ impl SubdHeader {
     /// Boundary edges are sharp, and corners with two faces or fewer.
     pub const BOUNDARY_EDGES_AND_CORNERS: u8 = 2;
 
+    /// Face-varying values are smooth everywhere (OpenSubdiv's `FVAR_LINEAR_NONE`).
     pub const UV_LINEAR_NONE: u8 = 0;
+    /// Face-varying values are linear at corners only.
     pub const UV_LINEAR_CORNERS_ONLY: u8 = 1;
+    /// As [`Self::UV_LINEAR_CORNERS_ONLY`], and at junctions of three or more regions.
     pub const UV_LINEAR_CORNERS_PLUS1: u8 = 2;
+    /// As [`Self::UV_LINEAR_CORNERS_PLUS1`], and at darts and concave corners.
     pub const UV_LINEAR_CORNERS_PLUS2: u8 = 3;
+    /// Face-varying values are linear along boundaries and at corners.
     pub const UV_LINEAR_BOUNDARIES: u8 = 4;
+    /// Face-varying values are linear everywhere.
     pub const UV_LINEAR_ALL: u8 = 5;
 }
 
@@ -100,7 +114,9 @@ impl SubdHeader {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct Influence {
+    /// Skeleton joints.
     pub joints: [u8; 4],
+    /// Unorm16 weights of [`Self::joints`].
     pub weights: [u16; 4],
 }
 
@@ -110,8 +126,11 @@ pub struct Influence {
 pub struct PageInfo {
     /// Blob index within the entry.
     pub blob: u32,
+    /// Length of the page's blob.
     pub len: u32,
+    /// The number of ptex faces in the page.
     pub face_count: u32,
+    /// The number of patches in the page.
     pub patch_count: u32,
     /// The union of its faces' bounds.
     pub bounds: Aabb,
@@ -120,14 +139,23 @@ pub struct PageInfo {
 /// A blob-0 table set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubdInfo {
+    /// The header.
     pub header: SubdHeader,
+    /// The [`SubdHeader::sections`] table.
     pub sections: Vec<Section>,
+    /// The [`SubdHeader::points`] table.
     pub points: Vec<[f32; 3]>,
+    /// The [`SubdHeader::values`] table.
     pub values: Vec<[f32; 4]>,
+    /// The [`SubdHeader::skin`] table.
     pub skin: Vec<Influence>,
+    /// The [`SubdHeader::pages`] table.
     pub pages: Vec<PageInfo>,
+    /// The [`SubdHeader::cage_faces`] table.
     pub cage_faces: Vec<u32>,
+    /// The [`SubdHeader::cage_corners`] table.
     pub cage_corners: Vec<u32>,
+    /// The [`SubdHeader::frames`] table.
     pub frames: Vec<Frame>,
 }
 
@@ -143,6 +171,8 @@ pub enum CagePoint {
 }
 
 impl SubdInfo {
+    /// Reads blob 0, checking that every table lies in it and the cage's faces and corners
+    /// agree with its points.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let header: SubdHeader = read(blob, 0).ok_or(Error::Malformed("subd header"))?;
         let info = Self {
@@ -236,8 +266,8 @@ impl SubdInfo {
     }
 }
 
-/// Page header. Spans name tables in the page: `first` is a byte offset, `count` a record
-/// count.
+/// Page header. Spans name tables in the page: [`first`](crate::Span::first) is a byte offset,
+/// [`count`](crate::Span::count) a record count.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct PageHeader {
@@ -256,10 +286,15 @@ pub struct PageHeader {
     pub stencil_weights: Span,
     /// [`Part`] per part; a patch's parts are contiguous.
     pub parts: Span,
-    /// The same four tables for parts, over the cage's values; empty without any.
+    /// u16 part point per part patch point; this and the value stencil tables are the part
+    /// counterparts of [`Self::cvs`] and the stencil tables, over the cage's values. Empty without
+    /// parts.
     pub part_cvs: Span,
+    /// u32 per part point plus one, as [`Self::stencils`].
     pub value_stencils: Span,
+    /// u32 cage value per value stencil term.
     pub value_stencil_points: Span,
+    /// f32 weight per value stencil term.
     pub value_stencil_weights: Span,
 }
 
@@ -273,9 +308,11 @@ pub struct Face {
     pub ptex: u32,
     /// Cage face.
     pub base: u32,
+    /// The face's [`Section`].
     pub section: u16,
     /// For a face of an n-sided cage face, the corner it starts at; 0 for a quad.
     pub corner: u8,
+    /// Zero.
     pub _pad: u8,
     /// Range of the page's patches.
     pub patches: Span,
@@ -295,6 +332,7 @@ pub enum PatchKind {
 }
 
 impl PatchKind {
+    /// The number of points a patch of this kind combines.
     pub const fn cv_count(self) -> usize {
         match self {
             Self::Regular => 16,
@@ -318,6 +356,7 @@ impl TryFrom<u8> for PatchKind {
 pub struct PatchParam {
     /// Position of the patch in its face's grid of `2^levels()` patches per side.
     pub u: u16,
+    /// See [`Self::u`].
     pub v: u16,
     /// Refinement level, at most [`ISOLATION_MAX`] and at least 1 with [`Self::NON_QUAD`].
     pub depth: u8,
@@ -326,9 +365,11 @@ pub struct PatchParam {
     pub boundary: u8,
     /// Edges whose neighbor is one level finer, for crack-free tessellation.
     pub transition: u8,
+    /// How the patch's points combine.
     pub kind: PatchKind,
     /// [`Self::NON_QUAD`].
     pub flags: u8,
+    /// Zero.
     pub _pad: [u8; 3],
 }
 
@@ -336,6 +377,7 @@ impl PatchParam {
     /// The patch belongs to a sub-face of an n-sided cage face, whose root is at depth 1.
     pub const NON_QUAD: u8 = 1;
 
+    /// The number of points the patch combines.
     pub fn cv_count(&self) -> usize {
         self.kind.cv_count()
     }
@@ -401,11 +443,12 @@ impl PatchParam {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, NoUninit, CheckedBitPattern)]
 pub struct Patch {
+    /// The patch's parameters for positions.
     pub param: PatchParam,
-    /// First entry of the page's `cvs` table.
+    /// First entry of the page's [`cvs`](PageHeader::cvs) table.
     pub cvs: u32,
-    /// Range of the page's `parts`. Color channels none of them gives read 1, and a uv set none
-    /// of them gives reads 0.
+    /// Range of the page's [`parts`](PageHeader::parts). Color channels none of them gives read 1,
+    /// and a uv set none of them gives reads 0.
     pub parts: Span,
 }
 
@@ -415,7 +458,7 @@ pub struct Patch {
 pub struct Part {
     /// Where the part's own patch sits in the face.
     pub param: PatchParam,
-    /// First entry of the page's `part_cvs` table.
+    /// First entry of the page's [`part_cvs`](PageHeader::part_cvs) table.
     pub cvs: u32,
     /// What it gives: bit `i` below [`Self::UV`] for color channel `i`, [`Self::UV`] for uv set 0
     /// and the next bit for set 1. A later part of a patch takes either from an earlier one.
@@ -430,8 +473,11 @@ impl Part {
 /// A limit surface sample: position and derivatives in face coordinates.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Limit {
+    /// Position, model space.
     pub position: [f32; 3],
+    /// Derivative of the position in the face's u.
     pub du: [f32; 3],
+    /// Derivative of the position in the face's v.
     pub dv: [f32; 3],
 }
 
@@ -448,20 +494,33 @@ impl Limit {
 /// A parsed page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
+    /// The [`PageHeader::faces`] table.
     pub faces: Vec<Face>,
+    /// The [`PageHeader::patches`] table.
     pub patches: Vec<Patch>,
+    /// The [`PageHeader::cvs`] table.
     pub cvs: Vec<u16>,
+    /// The [`PageHeader::stencils`] table.
     pub stencils: Vec<u32>,
+    /// The [`PageHeader::stencil_points`] table.
     pub stencil_points: Vec<u32>,
+    /// The [`PageHeader::stencil_weights`] table.
     pub stencil_weights: Vec<f32>,
+    /// The [`PageHeader::parts`] table.
     pub parts: Vec<Part>,
+    /// The [`PageHeader::part_cvs`] table.
     pub part_cvs: Vec<u16>,
+    /// The [`PageHeader::value_stencils`] table.
     pub value_stencils: Vec<u32>,
+    /// The [`PageHeader::value_stencil_points`] table.
     pub value_stencil_points: Vec<u32>,
+    /// The [`PageHeader::value_stencil_weights`] table.
     pub value_stencil_weights: Vec<f32>,
 }
 
 impl Page {
+    /// Reads a page, checking that its tables agree: every stencil term, patch point and part a
+    /// record names lies in its table. Cage points and values are not checked against a cage.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let h: PageHeader = read(blob, 0).ok_or(Error::Malformed("subd page header"))?;
         let page = Self {

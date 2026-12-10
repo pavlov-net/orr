@@ -7,8 +7,8 @@
 //!   apron on each side keeps the taps of any trilinear sample in the brick inside it.
 //! - A grid stores only bricks with a texel other than its background. Absent bricks and
 //!   voxels outside the brick grid read the background.
-//! - A value is the texel as a shader reads it (unorm 0-1, or the half) times `scale` plus
-//!   `offset`.
+//! - A value is the texel as a shader reads it (unorm 0-1, or the half) times
+//!   [`scale`](VolumeGrid::scale) plus [`offset`](VolumeGrid::offset).
 //!
 //! Blob 0 holds a [`VolumeHeader`] and its tables ([`VolumeInfo`]). Blob 1 holds the
 //! majorants: per grid, one f32 per cell of 4^3 bricks, x fastest, at least every value a
@@ -32,6 +32,7 @@ use crate::instance::morton;
 use crate::texture::vk;
 use crate::{Aabb, Error, Result, Span};
 
+/// The volume class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
 pub const SCHEMA: u16 = 1;
 
 /// Voxels per brick and axis, apron excluded.
@@ -55,8 +56,8 @@ pub const NO_BRICK: u32 = u32::MAX;
 /// Alignment of each part of a resident volume.
 const RESIDENT_ALIGN: u64 = 256;
 
-/// Blob 0 header. Spans name tables in blob 0: `first` is a byte offset, `count` a record
-/// count.
+/// Blob 0 header. Spans name tables in blob 0: [`first`](crate::Span::first) is a byte offset,
+/// [`count`](crate::Span::count) a record count.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct VolumeHeader {
@@ -68,13 +69,14 @@ pub struct VolumeHeader {
     pub brick_min: [i32; 3],
     /// Bricks per axis.
     pub bricks: [u32; 3],
-    /// Majorant cells per axis: `bricks` / 4 rounded up.
+    /// Majorant cells per axis: [`bricks`](Self::bricks) / 4 rounded up.
     pub majorant_cells: [u32; 3],
     /// [`VolumeGrid`] table.
     pub grids: Span,
-    /// Grid names, UTF-8, each grid's `name` a range of these bytes.
+    /// Grid names, UTF-8, each grid's [`name`](VolumeGrid::name) a range of these bytes.
     pub names: Span,
-    /// [`VolumeBrick`] table of every grid, each grid's `bricks` a range of it.
+    /// [`VolumeBrick`] table of every grid, each grid's [`bricks`](VolumeGrid::bricks) a range of
+    /// it.
     pub brick_table: Span,
 }
 
@@ -94,14 +96,17 @@ impl VolumeHeader {
     }
 }
 
+/// One scalar grid of the volume.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct VolumeGrid {
-    /// Byte range within the header's `names`.
+    /// Byte range within the header's [`names`](VolumeHeader::names).
     pub name: Span,
     /// [`vk::R8_UNORM`] or [`vk::R16_SFLOAT`].
     pub vk_format: u32,
+    /// A value is its texel times `scale` plus [`Self::offset`].
     pub scale: f32,
+    /// See [`Self::scale`].
     pub offset: f32,
     /// Value of absent bricks and of voxels outside the brick grid.
     pub background: f32,
@@ -113,6 +118,7 @@ pub struct VolumeGrid {
     pub pages: Span,
     /// Index of the grid's first f32 in blob 1.
     pub majorant: u32,
+    /// Zero.
     pub _pad: u32,
 }
 
@@ -120,7 +126,9 @@ pub struct VolumeGrid {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct VolumeBrick {
+    /// Brick coordinates in the brick grid.
     pub coord: [u16; 3],
+    /// Zero.
     pub _pad: u16,
 }
 
@@ -128,19 +136,28 @@ pub struct VolumeBrick {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct VolumeGpu {
+    /// [`VolumeHeader::origin`].
     pub origin: [f32; 3],
-    /// Records at `grids`. `orr_pack.volume`'s samplers read a grid at or past it as 0
-    /// everywhere.
+    /// Records at [`grids`](Self::grids). `orr_pack.volume`'s samplers read a grid at or past it as
+    /// 0 everywhere.
     pub grid_count: u32,
+    /// The reciprocal of [`VolumeHeader::voxel_size`].
     pub inv_voxel_size: [f32; 3],
+    /// Zero.
     pub _pad0: u32,
+    /// [`VolumeHeader::brick_min`].
     pub brick_min: [i32; 3],
+    /// Zero.
     pub _pad1: u32,
+    /// [`VolumeHeader::bricks`].
     pub bricks: [u32; 3],
+    /// Zero.
     pub _pad2: u32,
+    /// [`VolumeHeader::majorant_cells`].
     pub majorant_cells: [u32; 3],
+    /// Zero.
     pub _pad3: u32,
-    /// Address of `grid_count` [`VolumeGridGpu`] records.
+    /// Address of [`grid_count`](Self::grid_count) [`VolumeGridGpu`] records.
     pub grids: u64,
 }
 
@@ -155,9 +172,13 @@ pub struct VolumeGridGpu {
     pub slots: u64,
     /// Address of the grid's majorants, one f32 per cell, x fastest.
     pub majorants: u64,
+    /// [`VolumeGrid::vk_format`].
     pub vk_format: u32,
+    /// [`VolumeGrid::scale`].
     pub scale: f32,
+    /// [`VolumeGrid::offset`].
     pub offset: f32,
+    /// [`VolumeGrid::background`].
     pub background: f32,
 }
 
@@ -165,6 +186,7 @@ pub struct VolumeGridGpu {
 /// bytes. The [`VolumeGpu`] record is at 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResidentLayout {
+    /// Bytes the whole resident volume takes.
     pub size: u64,
     /// The [`VolumeGridGpu`] records.
     pub grids: u64,
@@ -261,6 +283,7 @@ impl VolumeGrid {
         if self.vk_format == vk::R8_UNORM { 1 } else { 2 }
     }
 
+    /// Bytes of one brick's texels.
     pub fn brick_bytes(&self) -> usize {
         BRICK_TEXEL_COUNT * self.texel_bytes()
     }
@@ -371,13 +394,18 @@ pub fn majorant_cell(cells: [u32; 3], brick: [u32; 3]) -> usize {
 /// A volume blob 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VolumeInfo {
+    /// The header.
     pub header: VolumeHeader,
+    /// The [`VolumeHeader::grids`] table.
     pub grids: Vec<VolumeGrid>,
+    /// Per grid, its name.
     pub names: Vec<String>,
+    /// The [`VolumeHeader::brick_table`] table.
     pub bricks: Vec<VolumeBrick>,
 }
 
 impl VolumeInfo {
+    /// Reads blob 0, checking its tables, grid names, formats and brick ranges.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let malformed = Error::Malformed;
         let h: VolumeHeader = read(blob, 0).ok_or_else(|| malformed("volume header"))?;

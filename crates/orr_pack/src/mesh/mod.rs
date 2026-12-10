@@ -8,25 +8,28 @@
 //! A page is stored in the codec form [`encode_page`] writes, and [`decode_page`] turns it
 //! into the resident layout the GPU reads:
 //!
-//! - [`PageHeader`], then `cluster_count` [`Cluster`] records of 156 B.
-//! - Positions at `positions_offset`: u16x3 per vertex, the low 16 bits of the grid offset
-//!   `local` from the cluster's anchor. A page holding a cluster that spans more than 16 bits
-//!   ([`Cluster::local_max`]) has the high 16 bits of every vertex's offset at
-//!   `highs_offset`, u16x3 per vertex alike, so `local = low | high << 16`; on other pages
-//!   that region is empty. Mesh-space position is `(anchor + local) x 2^position_exponent`.
-//! - Attributes at `attrs_offset`, `attr_stride` bytes per vertex: normal (octahedral, 2x16
-//!   snorm, [`oct_encode`]), tangent when the mesh has [`MeshHeader::TANGENT`] (octahedral, x
-//!   16-bit and y 15-bit snorm with the bitangent sign between them, [`oct_encode_tangent`]),
-//!   uv set 0 (2x16 steps of the cluster's `uv_step[0]` from its `uv_offset[0]`), uv set 1
-//!   likewise when the mesh has [`MeshHeader::UV1`], with [`MeshHeader::COLOR`] four half
-//!   floats, and with
-//!   [`MeshHeader::SKIN`] joints u8x4 and weights unorm16x4 ([`unorm16`]) whose codes sum to
-//!   65535.
+//! - [`PageHeader`], then [`cluster_count`](PageHeader::cluster_count) [`Cluster`] records of 156
+//!   B.
+//! - Positions at [`positions_offset`](PageHeader::positions_offset): u16x3 per vertex, the low 16
+//!   bits of the grid offset `local` from the cluster's anchor. A page holding a cluster that spans
+//!   more than 16 bits ([`Cluster::local_max`]) has the high 16 bits of every vertex's offset at
+//!   [`highs_offset`](PageHeader::highs_offset), u16x3 per vertex alike, so `local = low | high <<
+//!   16`; on other pages that region is empty. Mesh-space position is `(anchor + local) x
+//!   2^position_exponent`.
+//! - Attributes at [`attrs_offset`](PageHeader::attrs_offset),
+//!   [`attr_stride`](PageHeader::attr_stride) bytes per vertex: normal (octahedral, 2x16 snorm,
+//!   [`oct_encode`]), tangent when the mesh has [`MeshHeader::TANGENT`] (octahedral, x 16-bit and y
+//!   15-bit snorm with the bitangent sign between them, [`oct_encode_tangent`]), uv set 0 (2x16
+//!   steps of the cluster's `uv_step[0]` from its `uv_offset[0]`), uv set 1 likewise when the mesh
+//!   has [`MeshHeader::UV1`], with [`MeshHeader::COLOR`] four half floats, and with
+//!   [`MeshHeader::SKIN`] joints u8x4 and weights unorm16x4 ([`unorm16`]) whose codes sum to 65535.
 //! - Vertex `i` of a cluster sits at index `vertex_first + i` in the position, high half and
-//!   attribute arrays. `vertex_first` is even, so every cluster's positions start 4-aligned.
+//!   attribute arrays. [`vertex_first`](Cluster::vertex_first) is even, so every cluster's
+//!   positions start 4-aligned.
 //! - Triangles at `tris_offset + tri_first`: u8x3 cluster-local corners, opaque triangles
-//!   first and alpha-tested ones from `alpha_first`, 4-aligned per cluster.
-//! - Opacity micromaps from `omm_offset` to the end of the page ([`Micromaps`]).
+//!   first and alpha-tested ones from [`alpha_first`](Cluster::alpha_first), 4-aligned per cluster.
+//! - Opacity micromaps from [`omm_offset`](PageHeader::omm_offset) to the end of the page
+//!   ([`Micromaps`]).
 
 mod codec;
 mod omm;
@@ -40,6 +43,7 @@ pub use omm::*;
 use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
+/// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
 pub const SCHEMA: u16 = 13;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
@@ -56,18 +60,20 @@ pub const MAX_SECTIONS: usize = 1 << 16;
 
 /// Blob 0 header.
 ///
-/// Spans name tables in blob 0: `first` is the table's byte offset in the blob and `count`
-/// its record count.
+/// Spans name tables in blob 0: [`first`](crate::Span::first) is the table's byte offset in the
+/// blob and [`count`](crate::Span::count) its record count.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct MeshHeader {
     /// Rest-pose bounds of the positions as stored on the grid.
     pub bounds: Aabb,
+    /// Rest-pose bounding sphere of the positions, mesh space.
     pub sphere: Sphere,
     /// The grid step the mesh was cooked asking for, log2 of meters.
     pub position_step_log2: i8,
     /// The grid step `k`: positions are integers times `2^k` meters. Coarser than
-    /// `position_step_log2` only where a position needs it to fit 24 bits.
+    /// [`position_step_log2`](Self::position_step_log2) only where a position needs it to fit 24
+    /// bits.
     pub position_exponent: i8,
     /// Low mantissa bits a CLAS build may truncate without moving any position.
     pub clas_truncate_bits: u8,
@@ -75,6 +81,7 @@ pub struct MeshHeader {
     pub attributes: u8,
     /// Cluster limits the mesh was cooked with.
     pub max_vertices: u16,
+    /// The most triangles a cluster holds.
     pub max_triangles: u16,
     /// [`Section`] per material slot.
     pub sections: Span,
@@ -86,6 +93,7 @@ pub struct MeshHeader {
     pub levels: Span,
     /// First discrete level whose parts are merged into the body, or [`Self::NO_MERGE_LEVEL`].
     pub merge_level: u8,
+    /// Zero.
     pub _pad: [u8; 3],
     /// Error from which the merged stage serves in DAG mode; infinity for none.
     pub merge_error: f32,
@@ -135,14 +143,18 @@ pub struct MeshHeader {
 pub type Frame = [[f32; 3]; 3];
 
 impl MeshHeader {
+    /// A tangent per vertex.
     pub const TANGENT: u8 = 1;
+    /// Four skeleton joints and weights per vertex.
     pub const SKIN: u8 = 2;
     /// A second uv set.
     pub const UV1: u8 = 4;
     /// Per vertex, four values a material reads through
     /// [`TextureBinding::vertex`](crate::material::TextureBinding::vertex); 1 without them.
     pub const COLOR: u8 = 8;
+    /// [`Self::merge_level`] of a mesh whose parts never merge.
     pub const NO_MERGE_LEVEL: u8 = 0xFF;
+    /// [`Self::roots`] entry where no stage starts.
     pub const NO_ROOT: u32 = !0;
 
     /// Bytes per vertex in the attribute array.
@@ -176,27 +188,35 @@ impl MeshHeader {
 pub struct Section {
     /// Index into the model's material table.
     pub material_slot: u16,
+    /// [`Self::ALPHA_TESTED`], [`Self::DOUBLE_SIDED`], [`Self::EMISSIVE`], [`Self::CLOSED`],
+    /// [`Self::CASTER`], [`Self::SOLID`] and the [`SurfaceClass`] at [`Self::CLASS_SHIFT`].
     pub flags: u8,
+    /// Zero.
     pub _pad: u8,
 }
 
 impl Section {
+    /// Its material cuts the surface out where coverage is below the cutoff.
     pub const ALPHA_TESTED: u8 = 1;
+    /// Its material shows back faces.
     pub const DOUBLE_SIDED: u8 = 2;
+    /// Its material emits light.
     pub const EMISSIVE: u8 = 4;
     /// The [`SurfaceClass`] in bits 5-6, the same bits as [`Cluster::flags`].
     pub const CLASS_SHIFT: u8 = 5;
+    /// The bits of [`Self::flags`] holding the class.
     pub const CLASS_MASK: u8 = 3 << Self::CLASS_SHIFT;
     /// On the mesh grid, its triangles use each edge as often in one direction as in the
     /// other.
     pub const CLOSED: u8 = 8;
     /// In [`MeshHeader::casters`]: a smooth dielectric or metal.
     pub const CASTER: u8 = 16;
-    /// A dielectric with an interior, not thin-walled: rays stop at it, and its clusters
-    /// trace their triangles before `alpha_first` as opaque. The same bit as on
+    /// A dielectric with an interior, not thin-walled: rays stop at it, and its clusters trace
+    /// their triangles before [`alpha_first`](Cluster::alpha_first) as opaque. The same bit as on
     /// [`Cluster::flags`].
     pub const SOLID: u8 = 128;
 
+    /// The section's class, `None` for the value no class has.
     pub fn class(self) -> Option<SurfaceClass> {
         SurfaceClass::from_flags(self.flags)
     }
@@ -207,8 +227,12 @@ impl Section {
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum SurfaceClass {
+    /// Neither dielectric nor blended: rays stop at the surface, except where alpha-tested
+    /// triangles (from [`Cluster::alpha_first`]) let them through.
     Opaque = 0,
+    /// A transmissive dielectric: light passes through it, and rays meet both sides.
     Dielectric = 1,
+    /// The surface is partly see-through by coverage, which blends.
     Presence = 2,
 }
 
@@ -236,8 +260,11 @@ impl SurfaceClass {
 pub struct Part {
     /// Rest-pose bounds in model space; [`Aabb::EMPTY`] for a part without triangles.
     pub bounds: Aabb,
+    /// The point the part turns about, model space.
     pub pivot: [f32; 3],
+    /// The skeleton joint that moves the part.
     pub joint: u16,
+    /// Zero.
     pub _pad: u16,
     /// The sections of its clusters with [`Cluster::ANIMATED_PART`], a bit each as in
     /// [`MeshHeader::opaque_sections`]: of every page, streamed ones too. 0 on a part that isn't
@@ -252,6 +279,7 @@ pub struct Part {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct PartLevel {
+    /// The part's clusters at the level.
     pub clusters: Span,
 }
 
@@ -259,7 +287,9 @@ pub struct PartLevel {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Level {
+    /// The level's simplification error, in meters.
     pub error: f32,
+    /// The level's clusters.
     pub clusters: Span,
 }
 
@@ -269,11 +299,14 @@ pub struct Level {
 pub struct PageInfo {
     /// Blob index within the mesh entry.
     pub blob: u32,
+    /// Length the page takes once decoded ([`PageHeader::len`]).
     pub resident_len: u32,
     /// The sum of its clusters' [`Cluster::tri_count`], which sizes the acceleration
     /// structures a streamed page builds before it loads.
     pub tri_count: u32,
+    /// The number of clusters in the page.
     pub cluster_count: u16,
+    /// Zero.
     pub _pad: u16,
     /// Range of [`MeshInfo::page_deps`]: the earlier pages holding the coarser clusters this
     /// page's groups simplify into, those whose [`Cluster::from_group`] is one of its groups.
@@ -281,10 +314,9 @@ pub struct PageInfo {
     pub deps: Span,
 }
 
-/// A DAG hierarchy node. Traversal enters a node while its projected `max_error` is over
-/// the threshold; a leaf names a group. Stored in the [`MeshHeader::nodes`] table of blob 0
-/// when the hierarchy is resident and in [`NodePage`] blobs when it is paged, not in mesh
-/// pages.
+/// A DAG hierarchy node. Traversal enters a node while its projected [`max_error`](Self::max_error)
+/// is over the threshold; a leaf names a group. Stored in the [`MeshHeader::nodes`] table of blob 0
+/// when the hierarchy is resident and in [`NodePage`] blobs when it is paged, not in mesh pages.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Node {
@@ -294,7 +326,9 @@ pub struct Node {
     pub max_error: f32,
     /// Children are nodes `child_first..child_first + child_count`, in one node page.
     pub child_first: u32,
+    /// The number of children.
     pub child_count: u16,
+    /// Zero.
     pub _pad: u16,
     /// Group index for a leaf, -1 for an internal node.
     pub group: i32,
@@ -305,17 +339,21 @@ pub struct Node {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Group {
-    /// Bounds and error of the coarser geometry the group simplifies into; every cluster
-    /// of the group has them as `parent_sphere` and `parent_error`.
+    /// Bounds and error of the coarser geometry the group simplifies into; every cluster of the
+    /// group has them as [`parent_sphere`](Cluster::parent_sphere) and
+    /// [`parent_error`](Cluster::parent_error).
     pub simplified: Sphere,
     /// Infinity for a terminal group.
     pub error: f32,
+    /// The page holding the group's clusters.
     pub page: u32,
     /// The group's clusters are `first_cluster..first_cluster + cluster_count` of its page.
     pub first_cluster: u16,
+    /// The number of the group's clusters.
     pub cluster_count: u16,
     /// Simplification steps from the stage's source geometry.
     pub depth: u8,
+    /// Zero.
     pub _pad: [u8; 3],
     /// The node page holding the group's leaf; 0, the top page, where the hierarchy is
     /// resident and for every group in a pinned page.
@@ -326,15 +364,19 @@ pub struct Group {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct NodePage {
+    /// The page's first node.
     pub first_node: u32,
+    /// The number of nodes in the page.
     pub node_count: u32,
-    /// Blob index within the mesh entry; the blob holds `node_count` [`Node`] records.
+    /// Blob index within the mesh entry; the blob holds [`node_count`](Self::node_count) [`Node`]
+    /// records.
     pub blob: u32,
     /// The earlier page holding these nodes' parents; [`Self::TOP`] for the top page.
     pub parent_page: u32,
 }
 
 impl NodePage {
+    /// [`Self::parent_page`] of the top page.
     pub const TOP: u32 = !0;
 }
 
@@ -345,18 +387,26 @@ const _: () = assert!(size_of::<Group>() == 36);
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct PageHeader {
+    /// The number of [`Cluster`] records after the header.
     pub cluster_count: u32,
+    /// Bytes per vertex in the attribute array ([`MeshHeader::attr_stride`]).
     pub attr_stride: u32,
+    /// Byte offset of the positions.
     pub positions_offset: u32,
-    /// The high halves run from here to `attrs_offset`: empty, or as long as the positions.
+    /// The high halves run from here to [`attrs_offset`](Self::attrs_offset): empty, or as long as
+    /// the positions.
     pub highs_offset: u32,
+    /// Byte offset of the attribute array.
     pub attrs_offset: u32,
+    /// Byte offset of the triangles.
     pub tris_offset: u32,
+    /// Byte offset of the micromaps, which run to the end of the page.
     pub omm_offset: u32,
     /// Resident length of the page.
     pub len: u32,
     /// 4-state micromaps per subdivision level, for the micromap build.
     pub omm_usage: [u32; 13],
+    /// Zero.
     pub _pad2: [u32; 3],
 }
 
@@ -371,28 +421,39 @@ impl PageHeader {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Cluster {
+    /// Bounds the cluster's own geometry, which [`Self::self_error`] projects from.
     pub self_sphere: Sphere,
     /// Error of the cluster's own geometry; 0 for source clusters.
     pub self_error: f32,
+    /// Bounds the next coarser geometry, which [`Self::parent_error`] projects from.
     pub parent_sphere: Sphere,
     /// Error of the next coarser geometry; infinity when there is none.
     pub parent_error: f32,
+    /// Bounds the cluster's rest-pose triangles for culling.
     pub cull_sphere: Sphere,
     /// Backface cone: axis and cutoff, snorm8.
     pub cone: [i8; 4],
     /// Minimum corner in grid steps.
     pub anchor: [i32; 3],
+    /// Index of the cluster's first vertex in the page's position and attribute arrays; even.
     pub vertex_first: u32,
-    /// Byte offset of the cluster's triangles from the page's `tris_offset`.
+    /// Byte offset of the cluster's triangles from the page's
+    /// [`tris_offset`](PageHeader::tris_offset).
     pub tri_first: u32,
+    /// The number of vertices.
     pub vertex_count: u16,
+    /// The number of triangles.
     pub tri_count: u8,
+    /// The first alpha-tested triangle; those before it are opaque.
     pub alpha_first: u8,
+    /// The cluster's [`Section`].
     pub section: u16,
-    /// On clusters of [`Section::CASTER`] sections: triangles `0..flat_triangles`, all
-    /// before `alpha_first`, have every vertex normal within [`FLAT_NORMAL`] of the face
-    /// normal. 0 elsewhere.
+    /// On clusters of [`Section::CASTER`] sections: triangles `0..flat_triangles`, all before
+    /// [`alpha_first`](Self::alpha_first), have every vertex normal within [`FLAT_NORMAL`] of the
+    /// face normal. 0 elsewhere.
     pub flat_triangles: u8,
+    /// [`Self::ANIMATED_PART`], [`Self::MERGED`], [`Self::SOLID`], the tangent set at
+    /// [`Self::TANGENT_SET_SHIFT`] and the [`SurfaceClass`] at [`Section::CLASS_SHIFT`].
     pub flags: u8,
     /// Rest AABB is `(anchor, anchor + local_max) x 2^k`. Past [`LOCAL_LOW_MAX`] on an axis,
     /// the cluster's page holds high halves.
@@ -400,14 +461,20 @@ pub struct Cluster {
     /// f16 bits, meters, each 0 or normal and rounded outward, so a device that flushes
     /// subnormal halves reads the same bound.
     pub deformation_bound: u16,
+    /// f16 bits, meters: the lowest height the cluster's displacement reaches, rounded down.
     pub displacement_min: u16,
+    /// f16 bits, meters: the highest height the cluster's displacement reaches, rounded up.
     pub displacement_max: u16,
+    /// Zero.
     pub _pad: u16,
-    /// Per uv set, the grid its 2x16 values `q` count on: a uv is `uv_offset + q x uv_step`,
-    /// with `uv_step` a power of two and `uv_offset` a multiple of it, so every uv is exact.
+    /// Per uv set, the grid its 2x16 values `q` count on: a uv is `uv_offset + q x uv_step`, with
+    /// [`uv_step`](Self::uv_step) a power of two and `uv_offset` a multiple of it, so every uv is
+    /// exact.
     pub uv_offset: [[f32; 2]; 2],
+    /// Per uv set: the grid step, a power of two.
     pub uv_step: [[f32; 2]; 2],
-    /// Byte offset of the cluster's micromap block from `omm_offset`, or [`Self::NO_OMM`].
+    /// Byte offset of the cluster's micromap block from [`omm_offset`](PageHeader::omm_offset), or
+    /// [`Self::NO_OMM`].
     pub omm_first: u32,
     /// Triangle area at the cluster's own level, model space, square meters.
     pub area: f32,
@@ -415,25 +482,31 @@ pub struct Cluster {
     /// inward from one of its triangles travels to the geometry drawn with it (infinity when
     /// none hits); 0 elsewhere. 0 or normal, rounded down.
     pub min_thickness: u16,
+    /// The [`Part`] the cluster belongs to.
     pub part: u16,
-    /// DAG mode: the group, in [`MeshInfo::groups`], whose simplification made the cluster,
-    /// whose `simplified` and `error` are the cluster's `self_sphere` and `self_error`; in
-    /// discrete mode, and for the source clusters of a stage, [`Self::SOURCE`].
+    /// DAG mode: the group, in [`MeshInfo::groups`], whose simplification made the cluster, whose
+    /// [`simplified`](Group::simplified) and [`error`](Group::error) are the cluster's
+    /// [`self_sphere`](Self::self_sphere) and [`self_error`](Self::self_error); in discrete mode,
+    /// and for the source clusters of a stage, [`Self::SOURCE`].
     pub from_group: u32,
 }
 
 impl Cluster {
+    /// A cluster of a part that moves with its joint.
     pub const ANIMATED_PART: u8 = 1;
+    /// A cluster of the merged stage, where the parts simplified together into the body.
     pub const MERGED: u8 = 2;
-    /// Where in `flags` two bits hold what the mesh's tangents here follow:
+    /// Where in [`flags`](Self::flags) two bits hold what the mesh's tangents here follow:
     /// [`crate::material::Material::tangent_set`] of the section's material.
     pub const TANGENT_SET_SHIFT: u8 = 3;
     /// [`Section::SOLID`] of the cluster's section.
     pub const SOLID: u8 = Section::SOLID;
+    /// [`Self::omm_first`] of a cluster without micromaps.
     pub const NO_OMM: u32 = !0;
     /// [`Self::from_group`] of a cluster simplified from no group.
     pub const SOURCE: u32 = !0;
 
+    /// The cluster's class, `None` for the value no class has.
     pub fn class(&self) -> Option<SurfaceClass> {
         SurfaceClass::from_flags(self.flags)
     }
@@ -489,13 +562,17 @@ pub const NO_RANK: u32 = !0;
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ClusterSet {
-    /// Clusters `first..first + count` of [`ClusterSets::clusters`], `cdf` and `index`.
+    /// Clusters `first..first + count` of [`ClusterSets::clusters`], [`cdf`](ClusterSets::cdf) and
+    /// [`index`](ClusterSets::index).
     pub first: u32,
+    /// The number of clusters.
     pub count: u32,
     /// Nodes `first_node..first_node + node_count` of [`ClusterSets::nodes`]; none for a set
     /// of [`SET_LEAF`] clusters or fewer.
     pub first_node: u32,
+    /// The number of nodes.
     pub node_count: u32,
+    /// The section whose clusters the set holds.
     pub section: u32,
     /// The sum of the clusters' weights: area in square meters, on emissive sets times the
     /// emission texture's mean over the cluster.
@@ -510,6 +587,7 @@ pub struct ClusterSet {
 pub struct SetNode {
     /// Bounds every vertex below the node, mesh space.
     pub center: [f32; 3],
+    /// Radius of the sphere around [`Self::center`].
     pub radius: f32,
     /// Octahedral 2x16 snorm ([`oct_encode`]): the axis of the cone holding the front face
     /// normals below the node.
@@ -518,6 +596,7 @@ pub struct SetNode {
     pub cone_cos: f32,
     /// Positions `first..first + count` within the set.
     pub first: u32,
+    /// The number of positions.
     pub count: u32,
 }
 
@@ -525,11 +604,17 @@ pub struct SetNode {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct SetSpans {
+    /// Where [`ClusterSets::ranks`] lies.
     pub ranks: Span,
+    /// Where [`ClusterSets::sets`] lies.
     pub sets: Span,
+    /// Where [`ClusterSets::clusters`] lies.
     pub clusters: Span,
+    /// Where [`ClusterSets::cdf`] lies.
     pub cdf: Span,
+    /// Where [`ClusterSets::index`] lies.
     pub index: Span,
+    /// Where [`ClusterSets::nodes`] lies.
     pub nodes: Span,
     /// [`ClusterSets::widest`].
     pub widest: u32,
@@ -539,8 +624,8 @@ pub struct SetSpans {
 /// level, or a threshold of [`MeshHeader::cut_rows`]; two rows with the same clusters share
 /// their ranges.
 ///
-/// A set's `clusters`, `cdf` and `index` ranges cover one list. A cluster of zero weight is
-/// left out of it.
+/// A set's [`clusters`](Self::clusters), [`cdf`](Self::cdf) and [`index`](Self::index) ranges cover
+/// one list. A cluster of zero weight is left out of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClusterSets {
     /// Per section: its rank, or [`NO_RANK`].
@@ -554,6 +639,7 @@ pub struct ClusterSets {
     pub cdf: Vec<u32>,
     /// (mesh cluster, position in the set), ascending by cluster.
     pub index: Vec<[u32; 2]>,
+    /// Every set's tree nodes, each set's at its [`ClusterSet::first_node`].
     pub nodes: Vec<SetNode>,
     /// The most clusters one ranked section can have in any cut a copy traces, those of zero
     /// weight included: on a discrete mesh its largest level, on a DAG mesh a bound over every
@@ -598,19 +684,33 @@ const _: () = assert!(size_of::<PageHeader>() == 96);
 /// Blob 0 of a mesh: the header and its tables.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshInfo {
+    /// The header.
     pub header: MeshHeader,
+    /// The [`MeshHeader::sections`] table.
     pub sections: Vec<Section>,
+    /// The [`MeshHeader::parts`] table.
     pub parts: Vec<Part>,
+    /// The [`MeshHeader::part_levels`] table.
     pub part_levels: Vec<PartLevel>,
+    /// The [`MeshHeader::levels`] table.
     pub levels: Vec<Level>,
+    /// The [`MeshHeader::nodes`] table.
     pub nodes: Vec<Node>,
+    /// The [`MeshHeader::groups`] table.
     pub groups: Vec<Group>,
+    /// The [`MeshHeader::node_pages`] table.
     pub node_pages: Vec<NodePage>,
+    /// The [`MeshHeader::roots`] table.
     pub roots: Vec<u32>,
+    /// The [`MeshHeader::pages`] table.
     pub pages: Vec<PageInfo>,
+    /// The [`MeshHeader::page_deps`] table.
     pub page_deps: Vec<u32>,
+    /// The [`MeshHeader::cut_rows`] table.
     pub cut_rows: Vec<f32>,
+    /// The sets of the sections that emit light ([`MeshHeader::emissive`]).
     pub emissive: ClusterSets,
+    /// The sets of the sections that cast caustics ([`MeshHeader::casters`]).
     pub casters: ClusterSets,
     /// A [`Frame`] per section, or none. The cook's static bake has applied them; a consumer that
     /// displaces the cooked mesh at run time passes its heights through them.
@@ -618,6 +718,7 @@ pub struct MeshInfo {
 }
 
 impl MeshInfo {
+    /// Reads blob 0, checking that every table lies in it.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let header: MeshHeader = read(blob, 0).ok_or(Error::Malformed("mesh header"))?;
         let sections: Vec<Section> = table(blob, header.sections)?;
@@ -778,28 +879,42 @@ fn exp2(k: i8) -> f32 {
     f32::from_bits(((i32::from(k) + 127) as u32) << 23)
 }
 
-/// One page for `orr_pack.page_codec`, which decodes a stored page on the GPU into the
-/// bytes [`decode_page`] writes. Addresses are device addresses, both 4-aligned;
-/// `resident_capacity` is the bytes the page may take at `resident`.
+/// One page for `orr_pack.page_codec`, which decodes a stored page on the GPU into the bytes
+/// [`decode_page`] writes. Addresses are device addresses, both 4-aligned;
+/// [`resident_capacity`](Self::resident_capacity) is the bytes the page may take at
+/// [`resident`](Self::resident).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct StoredPage {
+    /// Device address of the stored page.
     pub stored: u64,
+    /// Device address to write the resident page at.
     pub resident: u64,
+    /// Length of the stored page.
     pub stored_len: u32,
+    /// The bytes the page may take at [`Self::resident`].
     pub resident_capacity: u32,
 }
 
 /// Where the regions of a resident page lie.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PageLayout {
+    /// The number of clusters.
     pub cluster_count: u32,
+    /// Byte offset of the positions.
     pub positions_offset: u32,
+    /// Byte offset of the high halves of the grid offsets; equal to [`Self::attrs_offset`] when the
+    /// page has none.
     pub highs_offset: u32,
+    /// Byte offset of the attribute array.
     pub attrs_offset: u32,
+    /// Bytes per vertex in the attribute array.
     pub attr_stride: u32,
+    /// Byte offset of the triangles.
     pub tris_offset: u32,
+    /// Byte offset of the micromaps.
     pub omm_offset: u32,
+    /// Resident length of the page.
     pub len: u32,
 }
 
@@ -922,10 +1037,12 @@ impl<'a> PageView<'a> {
         })
     }
 
+    /// The number of clusters in the page.
     pub fn cluster_count(&self) -> u32 {
         self.header.cluster_count
     }
 
+    /// Cluster record `i`. Panics if `i` is not below [`Self::cluster_count`].
     pub fn cluster(&self, i: u32) -> Cluster {
         assert!(i < self.header.cluster_count);
         read(
@@ -958,6 +1075,7 @@ impl<'a> PageView<'a> {
         self.grid(c, v).map(|g| g as f32 * self.step)
     }
 
+    /// Unit normal of a vertex.
     pub fn normal(&self, c: &Cluster, v: u32) -> [f32; 3] {
         oct_decode(self.attr(c, v, 0))
     }
@@ -1015,15 +1133,17 @@ impl<'a> PageView<'a> {
         self.attributes & attribute != 0
     }
 
+    /// Cluster-local corners of triangle `t`. Panics if `t` is not below the cluster's
+    /// [`Cluster::tri_count`].
     pub fn triangle(&self, c: &Cluster, t: u32) -> [u8; 3] {
         assert!(t < u32::from(c.tri_count));
         let at = (self.header.tris_offset + c.tri_first + t * 3) as usize;
         self.page[at..at + 3].try_into().unwrap()
     }
 
-    /// Micromap index of triangle `t`: an entry of the page's [`Micromaps`], or negative for
-    /// a special index. `None` for opaque triangles (before `alpha_first`) and clusters
-    /// without micromaps.
+    /// Micromap index of triangle `t`: an entry of the page's [`Micromaps`], or negative for a
+    /// special index. `None` for opaque triangles (before [`alpha_first`](Cluster::alpha_first))
+    /// and clusters without micromaps.
     pub fn omm_index(&self, c: &Cluster, t: u32) -> Option<i16> {
         assert!(t < u32::from(c.tri_count));
         let alpha = u32::from(c.alpha_first);
@@ -1085,6 +1205,7 @@ pub fn oct_encode(n: [f32; 3]) -> u32 {
     (x & 0xFFFF) | y << 16
 }
 
+/// Decodes [`oct_encode`]'s form to a unit vector.
 pub fn oct_decode(e: u32) -> [f32; 3] {
     let lane = |h: u32| (f32::from(h as u16 as i16) / 32767.0).max(-1.0);
     oct_unwrap([lane(e), lane(e >> 16)])

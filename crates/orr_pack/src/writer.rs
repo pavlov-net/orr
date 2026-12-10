@@ -19,8 +19,11 @@ use crate::{
 /// One blob to add.
 #[derive(Copy, Clone, Debug)]
 pub struct BlobIn<'a> {
+    /// The decoded bytes.
     pub bytes: &'a [u8],
+    /// How to compress each chunk. [`Codec::GDeflate`] needs the writer's [`GDeflate`] codec.
     pub codec: Codec,
+    /// The transform applied to each chunk before compression.
     pub filter: Filter,
     /// Store the blob in the mount section, resident from mount.
     pub mount: bool,
@@ -229,10 +232,12 @@ impl EncodedBlob<'static> {
 }
 
 impl EncodedBlob<'_> {
+    /// Length of the stored bytes.
     pub fn stored_len(&self) -> usize {
         self.stored.len()
     }
 
+    /// The blob's filter.
     pub fn filter(&self) -> Filter {
         self.rec.filter()
     }
@@ -308,6 +313,7 @@ pub struct ArchiveWriter {
 }
 
 impl ArchiveWriter {
+    /// An empty archive that writes to `target`.
     pub fn create(target: Target) -> Result<Self> {
         // The header's page comes first; finish writes it.
         let payload = match target {

@@ -8,9 +8,8 @@
 //! Groups say nothing of how a consumer combines them, such as whether content in two groups
 //! shows when either is on or only when both are.
 //!
-//! The header's spans name tables in the same blob: `first` is a byte offset and `count` a
-//! record count. Spans in records index other tables, `first` the first index, and strings are
-//! spans of the string table's UTF-8 bytes.
+//! [`LayoutInfo::to_bytes`] writes the blob and [`LayoutInfo::parse`] reads it; its records are
+//! private to this crate.
 
 use bytemuck::{Pod, Zeroable};
 use orr_math::{DQuat, DVec3, Quat, Vec3};
@@ -18,52 +17,57 @@ use orr_math::{DQuat, DVec3, Quat, Vec3};
 use crate::blob::{put_table, read, span, table, text};
 use crate::{AssetId, Error, Result, Span};
 
+/// The layout class's format version, the [`Entry::schema`](crate::Entry::schema) of its
+/// entries.
 pub const SCHEMA: u16 = 8;
 
+// The header's spans name tables in the same blob: `first` is a byte offset and `count` a record
+// count. Spans in records index other tables, `first` the first index, and strings are spans of
+// the string table's UTF-8 bytes.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct LayoutHeader {
-    pub groups: Span,
-    pub partitions: Span,
-    pub attributes: Span,
+pub(crate) struct LayoutHeader {
+    pub(crate) groups: Span,
+    pub(crate) partitions: Span,
+    pub(crate) attributes: Span,
     /// Attribute values by kind ([`AttributeRecord::values`]): `f64` numbers, `i64` integers,
     /// and strings, each a [`Span`] of the string table.
-    pub reals: Span,
-    pub integers: Span,
-    pub texts: Span,
+    pub(crate) reals: Span,
+    pub(crate) integers: Span,
+    pub(crate) texts: Span,
     /// The group indices partitions name, `u32` each.
-    pub memberships: Span,
+    pub(crate) memberships: Span,
     /// Instance sources, plain and posed, and posed models, an [`AssetId`] each.
-    pub sources: Span,
-    pub posed: Span,
-    pub lights: Span,
-    pub decals: Span,
-    pub cameras: Span,
-    pub environments: Span,
-    pub strings: Span,
+    pub(crate) sources: Span,
+    pub(crate) posed: Span,
+    pub(crate) lights: Span,
+    pub(crate) decals: Span,
+    pub(crate) cameras: Span,
+    pub(crate) environments: Span,
+    pub(crate) strings: Span,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct GroupRecord {
-    pub name: Span,
+pub(crate) struct GroupRecord {
+    pub(crate) name: Span,
     /// Indices into the attribute table.
-    pub attributes: Span,
+    pub(crate) attributes: Span,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct PartitionRecord {
+pub(crate) struct PartitionRecord {
     /// Indices into the membership table.
-    pub groups: Span,
+    pub(crate) groups: Span,
     /// Indices into the source, posed, light, decal and camera tables.
-    pub sources: Span,
-    pub posed_sources: Span,
-    pub posed: Span,
-    pub lights: Span,
-    pub decals: Span,
-    pub cameras: Span,
-    pub environments: Span,
+    pub(crate) sources: Span,
+    pub(crate) posed_sources: Span,
+    pub(crate) posed: Span,
+    pub(crate) lights: Span,
+    pub(crate) decals: Span,
+    pub(crate) cameras: Span,
+    pub(crate) environments: Span,
 }
 
 /// `AttributeRecord::kind`: the element kind, with [`ATTR_ARRAY`] for an array of them.
@@ -89,15 +93,15 @@ const ATTR_ARRAY: u32 = 1 << 31;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct AttributeRecord {
-    pub name: Span,
-    pub kind: u32,
-    pub _pad: u32,
+pub(crate) struct AttributeRecord {
+    pub(crate) name: Span,
+    pub(crate) kind: u32,
+    pub(crate) _pad: u32,
     /// Its elements' values, one element for a value that is no array: of the integer table
     /// for bools (0 or 1), integers (a `uint64` as its bits) and integer vectors, of the string
     /// spans for strings, tokens, asset paths and path expressions, and of the real table for
     /// the rest, a quaternion as (x, y, z, w) and a matrix row by row.
-    pub values: Span,
+    pub(crate) values: Span,
 }
 
 /// `LightRecord::kind`.
@@ -113,75 +117,75 @@ const LIGHT_UNSHADOWED: u32 = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct LightRecord {
+pub(crate) struct LightRecord {
     /// Point, sphere and rect: the center.
-    pub position: [f64; 3],
-    pub name: Span,
-    pub kind: u32,
+    pub(crate) position: [f64; 3],
+    pub(crate) name: Span,
+    pub(crate) kind: u32,
     /// Sphere: the radius; directional: the angular radius.
-    pub radius: f32,
+    pub(crate) radius: f32,
     /// Directional: illuminance; point and sphere: intensity; rect: luminance.
-    pub color: [f32; 3],
-    pub cone_angle: f32,
+    pub(crate) color: [f32; 3],
+    pub(crate) cone_angle: f32,
     /// Directional: toward the light; shaped: the shaping's axis.
-    pub direction: [f32; 3],
-    pub cone_softness: f32,
-    pub edge_x: [f32; 3],
-    pub flags: u32,
-    pub edge_y: [f32; 3],
-    pub focus: f32,
-    pub focus_tint: [f32; 3],
-    pub _pad: u32,
+    pub(crate) direction: [f32; 3],
+    pub(crate) cone_softness: f32,
+    pub(crate) edge_x: [f32; 3],
+    pub(crate) flags: u32,
+    pub(crate) edge_y: [f32; 3],
+    pub(crate) focus: f32,
+    pub(crate) focus_tint: [f32; 3],
+    pub(crate) _pad: u32,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct DecalRecord {
-    pub center: [f64; 3],
-    pub channels: u32,
-    pub opacity: f32,
-    pub rotation: [f32; 4],
-    pub half_extent: [f32; 3],
-    pub depth_fade: f32,
-    pub fade_angles: [f32; 2],
-    pub order: i32,
-    pub _pad: u32,
-    pub material: AssetId,
+pub(crate) struct DecalRecord {
+    pub(crate) center: [f64; 3],
+    pub(crate) channels: u32,
+    pub(crate) opacity: f32,
+    pub(crate) rotation: [f32; 4],
+    pub(crate) half_extent: [f32; 3],
+    pub(crate) depth_fade: f32,
+    pub(crate) fade_angles: [f32; 2],
+    pub(crate) order: i32,
+    pub(crate) _pad: u32,
+    pub(crate) material: AssetId,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct CameraRecord {
-    pub position: [f64; 3],
-    pub name: Span,
-    pub rotation: [f32; 4],
+pub(crate) struct CameraRecord {
+    pub(crate) position: [f64; 3],
+    pub(crate) name: Span,
+    pub(crate) rotation: [f32; 4],
     /// [`CAMERA_FOV`], [`CAMERA_FOV_ASPECT`] or [`CAMERA_FILM`].
-    pub kind: u32,
-    pub near: f32,
+    pub(crate) kind: u32,
+    pub(crate) near: f32,
     /// [`CAMERA_FOV`]: the vertical field of view, then 0s. [`CAMERA_FOV_ASPECT`]: the vertical
     /// field of view and the aspect, then 0s. [`CAMERA_FILM`]: the focal length, the film back's
     /// width and height, and the f-stop.
-    pub frame: [f32; 4],
+    pub(crate) frame: [f32; 4],
     /// [`CAMERA_FILM`]'s focus distance; 0 for the others.
-    pub focus_distance: f32,
-    pub _pad: u32,
+    pub(crate) focus_distance: f32,
+    pub(crate) _pad: u32,
 }
 
 /// [`CameraRecord::kind`] of a [`CameraFrame::Fov`] with no aspect.
-pub const CAMERA_FOV: u32 = 0;
+pub(crate) const CAMERA_FOV: u32 = 0;
 /// [`CameraRecord::kind`] of a [`CameraFrame::Fov`] with an aspect.
-pub const CAMERA_FOV_ASPECT: u32 = 1;
+pub(crate) const CAMERA_FOV_ASPECT: u32 = 1;
 /// [`CameraRecord::kind`] of a [`CameraFrame::Film`].
-pub const CAMERA_FILM: u32 = 2;
+pub(crate) const CAMERA_FILM: u32 = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-pub struct EnvironmentRecord {
+pub(crate) struct EnvironmentRecord {
     /// [`AssetId::NONE`] for none.
-    pub texture: AssetId,
-    pub rotation: [f32; 4],
-    pub color: [f32; 3],
-    pub _pad: u32,
+    pub(crate) texture: AssetId,
+    pub(crate) rotation: [f32; 4],
+    pub(crate) color: [f32; 3],
+    pub(crate) _pad: u32,
 }
 
 /// A typed value of a group's attribute, of USD's attribute value types: its signed and 32-bit
@@ -190,21 +194,35 @@ pub struct EnvironmentRecord {
 /// homogeneous array.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AttributeValue {
+    /// A boolean.
     Bool(bool),
+    /// A signed or 32-bit integer.
     Int(i64),
+    /// An unsigned 64-bit integer.
     Uint64(u64),
+    /// A number.
     Float(f64),
+    /// A 2-vector of numbers.
     Float2([f64; 2]),
+    /// A 3-vector of numbers.
     Float3([f64; 3]),
+    /// A 4-vector of numbers.
     Float4([f64; 4]),
+    /// A 2-vector of integers.
     Int2([i32; 2]),
+    /// A 3-vector of integers.
     Int3([i32; 3]),
+    /// A 4-vector of integers.
     Int4([i32; 4]),
+    /// A quaternion.
     Quat(DQuat),
     /// Row by row, as USD states a matrix, which takes row vectors.
     Matrix2([f64; 4]),
+    /// Row by row, as [`Self::Matrix2`].
     Matrix3([f64; 9]),
+    /// Row by row, as [`Self::Matrix2`].
     Matrix4([f64; 16]),
+    /// A string.
     String(String),
     /// A name from a fixed set, as USD's `token`.
     Token(String),
@@ -212,23 +230,41 @@ pub enum AttributeValue {
     Asset(String),
     /// A path expression in USD's text form.
     PathExpression(String),
+    /// An array of [`Self::Bool`] values.
     BoolArray(Vec<bool>),
+    /// An array of [`Self::Int`] values.
     IntArray(Vec<i64>),
+    /// An array of [`Self::Uint64`] values.
     Uint64Array(Vec<u64>),
+    /// An array of [`Self::Float`] values.
     FloatArray(Vec<f64>),
+    /// An array of [`Self::Float2`] values.
     Float2Array(Vec<[f64; 2]>),
+    /// An array of [`Self::Float3`] values.
     Float3Array(Vec<[f64; 3]>),
+    /// An array of [`Self::Float4`] values.
     Float4Array(Vec<[f64; 4]>),
+    /// An array of [`Self::Int2`] values.
     Int2Array(Vec<[i32; 2]>),
+    /// An array of [`Self::Int3`] values.
     Int3Array(Vec<[i32; 3]>),
+    /// An array of [`Self::Int4`] values.
     Int4Array(Vec<[i32; 4]>),
+    /// An array of [`Self::Quat`] values.
     QuatArray(Vec<DQuat>),
+    /// An array of [`Self::Matrix2`] values.
     Matrix2Array(Vec<[f64; 4]>),
+    /// An array of [`Self::Matrix3`] values.
     Matrix3Array(Vec<[f64; 9]>),
+    /// An array of [`Self::Matrix4`] values.
     Matrix4Array(Vec<[f64; 16]>),
+    /// An array of [`Self::String`] values.
     StringArray(Vec<String>),
+    /// An array of [`Self::Token`] values.
     TokenArray(Vec<String>),
+    /// An array of [`Self::Asset`] values.
     AssetArray(Vec<String>),
+    /// An array of [`Self::PathExpression`] values.
     PathExpressionArray(Vec<String>),
 }
 
@@ -399,15 +435,22 @@ fn attribute_value(t: &ValueTables<'_>, r: &AttributeRecord) -> Result<Attribute
     })
 }
 
+/// A named, typed value a group carries, as the source states it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attribute {
+    /// The attribute's name in the source.
     pub name: String,
+    /// Its value.
     pub value: AttributeValue,
 }
 
+/// A group of the source: content a consumer can show, hide or treat together by the
+/// [`Partition`]s that belong to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
+    /// The group's name in the source.
     pub name: String,
+    /// Its attributes, in the source's order.
     pub attributes: Vec<Attribute>,
 }
 
@@ -415,7 +458,9 @@ pub struct Group {
 /// path; the copies an instancer places of one light share its name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NamedLight {
+    /// The name of what states the light.
     pub name: String,
+    /// The light.
     pub light: LightSource,
 }
 
@@ -423,49 +468,72 @@ pub struct NamedLight {
 /// takes it. Surfaces cast no shadow from a point, sphere or rect light without `shadows`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LightSource {
+    /// Light from far away along one direction.
     Directional {
+        /// Unit vector toward the light.
         direction_to_light: Vec3,
         /// Lux.
         illuminance: Vec3,
         /// Radians.
         angular_radius: f32,
     },
+    /// Light from a point.
     Point {
+        /// The point.
         position: DVec3,
         /// Candela.
         intensity: Vec3,
+        /// How the emission falls off around an axis; `None` for the same in every direction.
         shaping: Option<ShapingSource>,
+        /// Whether surfaces cast shadows from it.
         shadows: bool,
     },
+    /// Light from a sphere's surface.
     Sphere {
+        /// The sphere's center.
         position: DVec3,
+        /// Meters.
         radius: f32,
         /// Candela.
         intensity: Vec3,
+        /// How the emission falls off around an axis; `None` for the same in every direction.
         shaping: Option<ShapingSource>,
+        /// Whether surfaces cast shadows from it.
         shadows: bool,
     },
-    /// One-sided, emitting toward `edge_x` x `edge_y`.
+    /// One-sided, emitting toward [`edge_x`](LightSource::Rect::edge_x) x
+    /// [`edge_y`](LightSource::Rect::edge_y).
     Rect {
+        /// The rectangle's center.
         center: DVec3,
+        /// The full edge along the rectangle's x, meters.
         edge_x: Vec3,
+        /// The full edge along the rectangle's y, meters.
         edge_y: Vec3,
         /// Nits.
         luminance: Vec3,
+        /// How the emission falls off around an axis; `None` for the same in every direction.
         shaping: Option<ShapingSource>,
+        /// Whether surfaces cast shadows from it.
         shadows: bool,
     },
 }
 
-/// How a light's emission falls off around `axis`, in UsdLux `ShapingAPI`'s terms: none past
-/// `cone_angle` (radians), smoothly to 0 over the outer `cone_softness` share of it (in
-/// [0, 1]), and by `lerp(focus_tint, 1, |cos|^focus)` (`focus` at least 0).
+/// How a light's emission falls off around [`axis`](Self::axis), in UsdLux `ShapingAPI`'s terms:
+/// none past [`cone_angle`](Self::cone_angle) (radians), smoothly to 0 over the outer
+/// [`cone_softness`](Self::cone_softness) share of it (in [0, 1]), and by `lerp(focus_tint, 1,
+/// |cos|^focus)` ([`focus`](Self::focus) at least 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapingSource {
+    /// Unit vector the emission centers on.
     pub axis: Vec3,
+    /// Radians from the axis past which the light emits nothing.
     pub cone_angle: f32,
+    /// The outer share of the cone over which emission falls to 0, 0..1.
     pub cone_softness: f32,
+    /// How tightly emission gathers around the axis, at least 0.
     pub focus: f32,
+    /// The tint emission takes away from the axis as focus narrows it.
     pub focus_tint: Vec3,
 }
 
@@ -473,27 +541,42 @@ pub struct ShapingSource {
 /// another the consumer mounts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DecalSource {
+    /// The box's center.
     pub center: DVec3,
+    /// The box's turn from the world axes; the decal projects along its local -z.
     pub rotation: Quat,
+    /// Half the box's size along its local axes, meters.
     pub half_extent: Vec3,
+    /// The material the decal projects; its uv spans the box's local x and y.
     pub material: AssetId,
+    /// Bits of the material channels the decal writes: base color 1, normal 2, roughness 4,
+    /// metalness 8, emission 16.
     pub channels: u32,
+    /// Scales the material's opacity.
     pub opacity: f32,
+    /// Radians between a surface's geometric normal and the box's +z: full strength up to the
+    /// first, none from the second on.
     pub fade_angles: [f32; 2],
+    /// The share of the half depth over which the decal fades out toward the box's z faces;
+    /// 0 for none.
     pub depth_fade: f32,
     /// Where decals overlap, higher orders are written over lower ones.
     pub order: i32,
 }
 
-/// An authored view: a camera at `position` turned by `rotation` from looking down -Z with +Y
-/// up.
+/// An authored view: a camera at [`position`](Self::position) turned by
+/// [`rotation`](Self::rotation) from looking down -Z with +Y up.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraSource {
+    /// The name of what states the camera in the source, such as its USD prim path.
     pub name: String,
+    /// The camera's position.
     pub position: DVec3,
+    /// The camera's turn.
     pub rotation: Quat,
     /// Near plane, meters.
     pub near: f32,
+    /// What frames the view.
     pub frame: CameraFrame,
 }
 
@@ -542,16 +625,20 @@ impl CameraFrame {
     }
 }
 
-/// Light from a distant environment: `texture`, an environment map, looked up at `rotation` of
-/// a world direction, times `color`, linear Rec.2020; without a texture, `color` from every
-/// direction.
+/// Light from a distant environment: [`texture`](Self::texture), an environment map, looked up at
+/// [`rotation`](Self::rotation) of a world direction, times [`color`](Self::color), linear
+/// Rec.2020; without a texture, `color` from every direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EnvironmentSource {
+    /// The environment map.
     pub texture: Option<AssetId>,
+    /// Turns a world direction into the map's.
     pub rotation: Quat,
+    /// Multiplies the map, or the light itself without one.
     pub color: Vec3,
 }
 
+/// The content that belongs to exactly one set of groups.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partition {
     /// Indices into [`LayoutInfo::groups`], ascending.
@@ -565,17 +652,23 @@ pub struct Partition {
     /// The models it holds that no page places, in scene space: the consumer poses them by
     /// their skeletons.
     pub posed: Vec<AssetId>,
+    /// Its lights.
     pub lights: Vec<NamedLight>,
+    /// Its decals.
     pub decals: Vec<DecalSource>,
+    /// Its cameras.
     pub cameras: Vec<CameraSource>,
     /// Its domes, whose light adds to the others' and to the environment of the scene that
     /// places the partition.
     pub environments: Vec<EnvironmentSource>,
 }
 
+/// A layout blob, read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutInfo {
+    /// The source's groups.
     pub groups: Vec<Group>,
+    /// The source's partitions, each with a set of groups no other has.
     pub partitions: Vec<Partition>,
 }
 
@@ -730,6 +823,7 @@ impl Strings {
 }
 
 impl LayoutInfo {
+    /// Reads a layout blob, checking every span and string.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let h: LayoutHeader = read(blob, 0).ok_or(Error::Malformed("layout header"))?;
         let strings: Vec<u8> = table(blob, h.strings)?;

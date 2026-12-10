@@ -81,6 +81,7 @@ pub struct Libdeflate {
 }
 
 impl Libdeflate {
+    /// The codec at `level`; [`Error::Encode`] when it is outside 1 to 12.
     pub fn new(level: i32) -> Result<Self> {
         if !(1..=12).contains(&level) {
             return Err(Error::Encode(format!(

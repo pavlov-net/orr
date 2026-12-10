@@ -5,15 +5,19 @@ use bytemuck::{Pod, Zeroable};
 use crate::blob::{put_table, read, table};
 use crate::{Aabb, AssetId, Error, Result, Span};
 
+/// The model class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
 pub const SCHEMA: u16 = 2;
 
-/// Spans name tables in the same blob: `first` is a byte offset, `count` a record count.
+/// Spans name tables in the same blob: [`first`](crate::Span::first) is a byte offset,
+/// [`count`](crate::Span::count) a record count.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct ModelHeader {
     /// [`Self::MODEL`].
     pub kind: u8,
+    /// Zero.
     pub _pad: [u8; 3],
+    /// Rest-pose bounds of the mesh and cage, model space.
     pub bounds: Aabb,
     /// The model's mesh, [`AssetId::NONE`] for none.
     pub mesh: AssetId,
@@ -26,17 +30,21 @@ pub struct ModelHeader {
 }
 
 impl ModelHeader {
+    /// The only kind: a mesh and cage with a material per section.
     pub const MODEL: u8 = 0;
 }
 
 /// A model blob: the header and its material table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelInfo {
+    /// The header.
     pub header: ModelHeader,
+    /// The [`ModelHeader::materials`] table.
     pub materials: Vec<AssetId>,
 }
 
 impl ModelInfo {
+    /// Reads a model blob, checking that its material table lies in it.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let header: ModelHeader = read(blob, 0).ok_or(Error::Malformed("model header"))?;
         Ok(Self {

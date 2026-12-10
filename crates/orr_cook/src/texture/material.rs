@@ -94,6 +94,7 @@ use crate::{Error, Result};
 pub struct TextureRules {
     /// Largest mip 0 edge of every texture.
     pub max_size: Option<u32>,
+    /// The mip filter of every texture.
     pub filter: MipFilter,
     /// See [`super::TextureSettings::bc_split`].
     pub bc_split: Option<bool>,
@@ -104,15 +105,19 @@ pub struct TextureRules {
     pub neural: Option<NeuralSettings>,
 }
 
+/// Settings for the textures made from matching images, in place of [`TextureRules`]'.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextureOverride {
+    /// See [`super::TextureSettings::max_size`].
     pub max_size: Option<u32>,
+    /// See [`super::TextureSettings::atlas_grid`].
     pub atlas_grid: Option<[u16; 2]>,
     /// Primaries of the matching images' color texels, which take the texels as they are, in
     /// place of what the image's rules say. glTF images are sRGB Rec.709, so on one any other
     /// primaries fail the cook.
     pub primaries: Option<Primaries>,
+    /// See [`super::TextureSettings::bc_split`].
     pub bc_split: Option<bool>,
     /// The source channel each material input reads from the matching images, where they
     /// are laid out differently from what the importer assumes.
@@ -124,12 +129,19 @@ pub struct TextureOverride {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputChannels {
+    /// Coverage.
     pub opacity: Option<u8>,
+    /// Specular roughness.
     pub roughness: Option<u8>,
+    /// Metalness.
     pub metalness: Option<u8>,
+    /// Specular weight.
     pub specular: Option<u8>,
+    /// Coat weight.
     pub coat: Option<u8>,
+    /// Transmission weight.
     pub transmission: Option<u8>,
+    /// Displacement height.
     pub displacement: Option<u8>,
 }
 

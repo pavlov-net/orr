@@ -16,29 +16,38 @@ use bytemuck::{Pod, Zeroable};
 use crate::blob::{put_table, read, table};
 use crate::{AssetId, Error, Result, Span};
 
+/// The neural texture set class's format version, the [`Entry::schema`](crate::Entry::schema) of
+/// its entries.
 pub const SCHEMA: u16 = 2;
 
 /// Bytes of LibNTC's `NtcTextureSetConstants`.
 const CONSTANTS_BYTES: usize = 336;
 
+/// Blob 0 header. Spans name tables in blob 0: [`first`](crate::Span::first) is a byte offset,
+/// [`count`](crate::Span::count) a record count.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct NeuralHeader {
     /// LibNTC version that wrote the set: major, minor, point.
     pub library: [u16; 3],
+    /// Zero.
     pub _pad: u16,
-    /// LibNTC's `InterfaceVersion` and NTC file schema version.
+    /// LibNTC's `InterfaceVersion`.
     pub interface: u32,
+    /// The NTC file schema version.
     pub file_schema: u32,
     /// Mip 0 texels per axis; every texture in the set has this size.
     pub width: u32,
+    /// See [`Self::width`].
     pub height: u32,
+    /// The number of mips the set holds.
     pub mip_count: u8,
     /// Channels the network outputs, 1..16.
     pub channel_count: u8,
     /// Features per latent texel: 4, 8, 12 or 16; the latent texture has `features / 4`
     /// layers.
     pub latent_features: u8,
+    /// Zero.
     pub _pad1: u8,
     /// Latent and weight bits per mip 0 texel.
     pub bits_per_pixel: f32,
@@ -59,20 +68,26 @@ pub struct NeuralTexture {
     /// The BC texture entry this one stands in for; its channel `c` is output channel
     /// `first_channel + c`.
     pub texture: AssetId,
+    /// The first output channel of the texture.
     pub first_channel: u8,
+    /// The number of the texture's channels.
     pub channel_count: u8,
     /// How output values map to the BC texture's: [`Self::LINEAR`], [`Self::SRGB`] (color
     /// channels as stored by a BC7 sRGB texture) or [`Self::SIGNED`] (values `v` of a snorm
     /// texture, which the network holds as `0.5 v + 0.5`).
     pub stored: u8,
+    /// Zero.
     pub _pad: u8,
     /// Lowest PSNR over the texture's channels at mip 0 against the cook's input, dB.
     pub psnr: f32,
 }
 
 impl NeuralTexture {
+    /// Output values are the texture's.
     pub const LINEAR: u8 = 0;
+    /// Output values are the sRGB-encoded values a BC7 sRGB texture stores.
     pub const SRGB: u8 = 1;
+    /// Output values are `0.5 v + 0.5` of a snorm texture's `v`.
     pub const SIGNED: u8 = 2;
 }
 
@@ -94,21 +109,28 @@ pub struct NeuralWeights {
 }
 
 impl NeuralWeights {
+    /// LibNTC's `GenericInt8`: Int8 weights for any device.
     pub const GENERIC_INT8: u32 = 1;
+    /// LibNTC's `GenericFP8`: FP8 weights for any device ([`Fp8Network`]).
     pub const GENERIC_FP8: u32 = 2;
+    /// LibNTC's `CoopVecFP8`: FP8 weights for cooperative vectors, converted on the device
+    /// ([`Fp8Network`]).
     pub const COOP_VEC_FP8: u32 = 3;
 }
 
 /// Blob 0 of a neural texture set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NeuralInfo {
+    /// The header.
     pub header: NeuralHeader,
+    /// The [`NeuralHeader::textures`] table.
     pub textures: Vec<NeuralTexture>,
     /// With each row, its constants.
     pub weights: Vec<(NeuralWeights, Vec<u8>)>,
 }
 
 impl NeuralInfo {
+    /// Reads blob 0, checking the header and that every table and constants range lies in it.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let header: NeuralHeader = read(blob, 0).ok_or(Error::Malformed("neural set header"))?;
         let h = &header;
@@ -180,8 +202,8 @@ pub const LIBRARY: [u16; 2] = [0, 10];
 pub const LAYERS: [(usize, usize); 4] = [(64, 48), (48, 64), (32, 48), (16, 32)];
 
 /// The network's inputs: the features of two latent mips, 16 each (zero past the set's
-/// `latent_features`), then 3 four-value position encodings, then the color mip's position
-/// level twice, then zeros.
+/// [`latent_features`](NeuralHeader::latent_features)), then 3 four-value position encodings, then
+/// the color mip's position level twice, then zeros.
 pub const INPUTS: usize = 48;
 /// Output channels of the network.
 pub const OUTPUTS: usize = 16;
@@ -189,15 +211,19 @@ pub const OUTPUTS: usize = 16;
 /// Color mips per set, at most.
 pub const MAX_MIPS: usize = 16;
 
-/// Where color mip `m`'s texels read the latents: latent mips `latent_mip` and
+/// Where color mip `m`'s texels read the latents: latent mips [`latent_mip`](Self::latent_mip) and
 /// `latent_mip + 1`, and the position encoding of `texel * position_scale` with level
-/// `position_lod`. A negative `latent_mip` marks a mip the set does not hold.
+/// [`position_lod`](Self::position_lod). A negative `latent_mip` marks a mip the set does not hold.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct ColorMip {
+    /// The finer latent mip, or negative where the set does not hold the color mip.
     pub latent_mip: i32,
+    /// Level of the position encoding.
     pub position_lod: f32,
+    /// Scales texel coordinates for the position encoding.
     pub position_scale: f32,
+    /// Zero.
     pub _pad: i32,
 }
 
@@ -205,24 +231,33 @@ pub struct ColorMip {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Constants {
+    /// Per color mip, where it reads the latents.
     pub color_mips: [ColorMip; MAX_MIPS],
     /// Byte offsets of each layer's weights, biases and scales in the row's weight blob, in
     /// the layout of the row's weight type.
     pub weight_offsets: [i32; 4],
+    /// See [`Self::weight_offsets`].
     pub bias_offsets: [i32; 4],
+    /// See [`Self::weight_offsets`].
     pub scale_offsets: [i32; 4],
+    /// Mip 0 texels per row.
     pub width: i32,
+    /// Mip 0 texels per column.
     pub height: i32,
+    /// The number of color mips.
     pub mips: i32,
+    /// Zero.
     pub _pad0: i32,
     /// Bit per output channel holding texture data.
     pub valid_channels: u32,
     /// Two bits per output channel: 0 linear, 1 sRGB, 2 hybrid log-gamma.
     pub color_spaces: u32,
+    /// Zero.
     pub _pad1: [i32; 2],
 }
 
 impl Constants {
+    /// Reads constants from the start of `bytes`.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         read(bytes, 0).ok_or(Error::Malformed("neural set constants"))
     }
@@ -244,21 +279,25 @@ pub fn e4m3_to_f32(b: u8) -> f32 {
 }
 
 /// The weights of a [`NeuralWeights::GENERIC_FP8`] or [`NeuralWeights::COOP_VEC_FP8`] row:
-/// row-major E4M3 matrices with FP16 biases for the hidden layers, then a row-major Int8
-/// matrix whose rows scale by FP32 `scale` after adding Int32 `bias` for the output layer.
-/// The blob holds the four matrices, then the hidden biases, then the scales, then the
-/// output biases.
+/// row-major E4M3 matrices with FP16 biases for the hidden layers, then a row-major Int8 matrix
+/// whose rows scale by FP32 [`scale`](Self::scale) after adding Int32 [`bias`](Self::bias) for the
+/// output layer. The blob holds the four matrices, then the hidden biases, then the scales, then
+/// the output biases.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fp8Network {
+    /// Per hidden layer: the E4M3 matrix and its FP16 biases.
     pub hidden: [(Vec<u8>, Vec<half::f16>); 3],
+    /// The output layer's Int8 matrix.
     pub output: Vec<i8>,
+    /// The output layer's FP32 scale per output channel.
     pub scale: Vec<f32>,
+    /// The output layer's Int32 bias per output channel.
     pub bias: Vec<i32>,
 }
 
 impl Fp8Network {
     /// Blob bytes.
-    pub const BYTES: usize = {
+    pub(crate) const BYTES: usize = {
         let mut n = 0;
         let mut i = 0;
         while i < 4 {
@@ -268,6 +307,7 @@ impl Fp8Network {
         n + 2 * (LAYERS[0].0 + LAYERS[1].0 + LAYERS[2].0) + 8 * OUTPUTS
     };
 
+    /// Reads a weight blob, which must be exactly the network's length.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         if blob.len() != Self::BYTES {
             return Err(Error::Malformed("neural set weights"));
@@ -291,6 +331,7 @@ impl Fp8Network {
         })
     }
 
+    /// The weight blob's bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(Self::BYTES);
         for (m, _) in &self.hidden {

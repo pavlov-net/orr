@@ -57,6 +57,7 @@ pub(crate) use tangents::TangentCheck;
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MeshSettings {
+    /// Discrete levels or a cluster DAG.
     pub lod: LodMode,
     /// Cluster vertex limit on solid sections.
     pub max_vertices: u16,
@@ -97,8 +98,9 @@ pub struct MeshSettings {
     pub tangent_error_max: Option<f32>,
 }
 
-/// Cook-time displacement: triangles split until no edge is over `max_edge`, vertices moved
-/// along their normal by the material's displacement, then simplified to `target_error`.
+/// Cook-time displacement: triangles split until no edge is over [`max_edge`](Self::max_edge),
+/// vertices moved along their normal by the material's displacement, then simplified to
+/// [`target_error`](Self::target_error).
 #[derive(Copy, Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StaticDisplacement {
@@ -135,9 +137,12 @@ impl Default for MeshSettings {
 pub enum LodMode {
     /// Discrete levels: level 0 is the source and level `i` simplifies level `i - 1` to an
     /// absolute error of `errors[i - 1]` meters. Empty gives one level.
-    Discrete { errors: Vec<f32> },
+    Discrete {
+        /// Per level after the first, its absolute error in meters, ascending.
+        errors: Vec<f32>,
+    },
     /// Cluster DAGs simplified until they stop reducing: one per (part, section), and with
-    /// `merge_error` one merged stage per section.
+    /// [`merge_error`](MeshSettings::merge_error) one merged stage per section.
     Dag,
 }
 
@@ -150,25 +155,32 @@ impl Default for LodMode {
 /// A mesh built by a library caller ([`crate::Source::Mesh`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshInput {
+    /// Per vertex, mesh space, meters.
     pub positions: Vec<Vec3>,
+    /// Per vertex, unit length.
     pub normals: Vec<Vec3>,
     /// xyz and bitangent sign. Without them, a mesh whose materials read tangents gets
     /// MikkTSpace-compatible ones, whose sign takes triangles to wind counter-clockwise seen
-    /// from the side of `normals`.
+    /// from the side of [`normals`](Self::normals).
     pub tangents: Option<Vec<orr_math::Vec4>>,
+    /// Uv set 0, which material slots on set 0 read.
     pub uvs: Option<Vec<Vec2>>,
     /// Uv set 1, which material slots on set 1 read.
     pub uvs1: Option<Vec<Vec2>>,
-    /// Per vertex, the values [`TextureBinding::vertex`](orr_pack::material::TextureBinding::vertex)
-    /// reads, colors in linear Rec.709.
+    /// Per vertex, the values
+    /// [`TextureBinding::vertex`](orr_pack::material::TextureBinding::vertex) reads, colors in
+    /// linear Rec.709.
     pub colors: Option<Vec<orr_math::Vec4>>,
+    /// Three vertex indices per triangle.
     pub indices: Vec<u32>,
     /// Index ranges, one per material.
     pub sections: Vec<Span>,
+    /// Rigid parts; `None` for a mesh that moves as one.
     pub parts: Option<MeshParts>,
 }
 
-/// Rigid parts of a [`MeshInput`], as `parts_from_attribute` reads them from glTF.
+/// Rigid parts of a [`MeshInput`], as
+/// [`parts_from_attribute`](crate::GltfSettings::parts_from_attribute) reads them from glTF.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshParts {
     /// Per vertex: the part value.

@@ -18,6 +18,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::blob::{put_table, read, table};
 use crate::{Error, Result, Span};
 
+/// The texture class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
 pub const SCHEMA: u16 = 2;
 
 /// Bytes per tile.
@@ -29,18 +30,24 @@ pub const TILE_BYTES: usize = 64 << 10;
 pub struct TextureHeader {
     /// Vulkan format number (the [`vk`] constants).
     pub vk_format: u32,
+    /// Texels per row of mip 0.
     pub width: u32,
+    /// Texels per column of mip 0.
     pub height: u32,
+    /// Array layers; six per cube for [`Self::CUBE`].
     pub layers: u16,
     /// [`Self::D2`] or [`Self::CUBE`].
     pub kind: u8,
+    /// The number of mips, at most [`full_mip_count`].
     pub mip_count: u8,
-    /// Mips from this one down share the last blob; `mip_count` when there is no tail.
+    /// Mips from this one down share the last blob; [`mip_count`](Self::mip_count) when there is no
+    /// tail.
     pub tail_first_mip: u8,
-    /// Source primaries of color texels: an `orr_color::Primaries` id, or
+    /// Source primaries of color texels: an [`orr_color::Primaries`] id, or
     /// [`Self::NO_PRIMARIES`] for neural latents. Other textures of numbers keep the primaries
     /// their source was read in, which a color slot that binds one applies.
     pub primaries: u8,
+    /// Zero.
     pub _pad: [u8; 2],
     /// Cutoff the alpha-coverage mips were built for; NaN when not alpha-tested.
     pub alpha_cutoff: f32,
@@ -49,7 +56,9 @@ pub struct TextureHeader {
 }
 
 impl TextureHeader {
+    /// A 2D texture or 2D array.
     pub const D2: u8 = 0;
+    /// A cube map or cube map array.
     pub const CUBE: u8 = 1;
     /// [`Self::primaries`] of neural latents, which no kernel reads as color.
     pub const NO_PRIMARIES: u8 = u8::MAX;
@@ -59,6 +68,7 @@ impl TextureHeader {
         orr_color::Primaries::from_id(self.primaries)
     }
 
+    /// The block size and bytes of [`Self::vk_format`].
     pub fn format(&self) -> Result<FormatInfo> {
         FormatInfo::of(self.vk_format).ok_or(Error::Malformed("texture format"))
     }
@@ -73,6 +83,7 @@ impl TextureHeader {
         1 + mip.min(u32::from(self.tail_first_mip)) as usize
     }
 
+    /// The number of blobs: blob 0, a blob per mip above the tail, and the tail's.
     pub fn blob_count(&self) -> usize {
         let tail = u32::from(self.tail_first_mip) < u32::from(self.mip_count);
         1 + usize::from(self.tail_first_mip) + usize::from(tail)
@@ -90,17 +101,21 @@ pub struct ExtractedLight {
     /// Radius of the uniform disc whose removed radiance spreads about its direction as the
     /// region's does, in radians.
     pub angular_radius: f32,
+    /// Zero.
     pub _pad: f32,
 }
 
 /// A texture blob 0: the header and its light table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureInfo {
+    /// The header.
     pub header: TextureHeader,
+    /// The [`TextureHeader::lights`] table.
     pub lights: Vec<ExtractedLight>,
 }
 
 impl TextureInfo {
+    /// Reads blob 0, checking the header's size, format, mips, tail and primaries.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let header: TextureHeader = read(blob, 0).ok_or(Error::Malformed("texture header"))?;
         let f = header.format()?;
@@ -203,6 +218,8 @@ pub struct FormatInfo {
 }
 
 impl FormatInfo {
+    /// The block size and bytes of Vulkan format `vk_format`; `None` for a format textures don't
+    /// use.
     pub fn of(vk_format: u32) -> Option<Self> {
         use vk::*;
         let (block, bytes) = match vk_format {
@@ -247,6 +264,7 @@ pub fn tile_grid(h: &TextureHeader, mip: u32) -> [u32; 2] {
     [w.div_ceil(tw), hh.div_ceil(th)]
 }
 
+/// Texels per axis of `mip` of a `width` x `height` texture, at least 1.
 pub fn mip_size(width: u32, height: u32, mip: u32) -> [u32; 2] {
     [(width >> mip).max(1), (height >> mip).max(1)]
 }
@@ -327,6 +345,7 @@ pub mod normal {
 pub mod object_normal {
     /// The stored value of component `v` is `OFFSET + SCALE * v`.
     pub const OFFSET: f32 = 128.0 / 255.0;
+    /// See [`OFFSET`].
     pub const SCALE: f32 = 127.0 / 255.0;
 
     /// The component of stored value `t`.
@@ -389,35 +408,65 @@ pub mod octahedral {
 
 /// Vulkan format numbers of the formats textures use.
 pub mod vk {
+    /// `VK_FORMAT_R8_UNORM`.
     pub const R8_UNORM: u32 = 9;
+    /// `VK_FORMAT_R8G8_UNORM`.
     pub const R8G8_UNORM: u32 = 16;
+    /// `VK_FORMAT_R8G8B8A8_UNORM`.
     pub const R8G8B8A8_UNORM: u32 = 37;
+    /// `VK_FORMAT_R8G8B8A8_SRGB`.
     pub const R8G8B8A8_SRGB: u32 = 43;
+    /// `VK_FORMAT_R16_UNORM`.
     pub const R16_UNORM: u32 = 70;
+    /// `VK_FORMAT_R16_SNORM`.
     pub const R16_SNORM: u32 = 71;
+    /// `VK_FORMAT_R16_SFLOAT`.
     pub const R16_SFLOAT: u32 = 76;
+    /// `VK_FORMAT_R16G16_UNORM`.
     pub const R16G16_UNORM: u32 = 77;
+    /// `VK_FORMAT_R16G16_SFLOAT`.
     pub const R16G16_SFLOAT: u32 = 83;
+    /// `VK_FORMAT_R16G16B16A16_UNORM`.
     pub const R16G16B16A16_UNORM: u32 = 91;
+    /// `VK_FORMAT_R16G16B16A16_SFLOAT`.
     pub const R16G16B16A16_SFLOAT: u32 = 97;
+    /// `VK_FORMAT_R32_SFLOAT`.
     pub const R32_SFLOAT: u32 = 100;
+    /// `VK_FORMAT_R32G32_SFLOAT`.
     pub const R32G32_SFLOAT: u32 = 103;
+    /// `VK_FORMAT_R32G32B32A32_SFLOAT`.
     pub const R32G32B32A32_SFLOAT: u32 = 109;
+    /// `VK_FORMAT_BC1_RGB_UNORM`.
     pub const BC1_RGB_UNORM: u32 = 131;
+    /// `VK_FORMAT_BC1_RGB_SRGB`.
     pub const BC1_RGB_SRGB: u32 = 132;
+    /// `VK_FORMAT_BC1_RGBA_UNORM`.
     pub const BC1_RGBA_UNORM: u32 = 133;
+    /// `VK_FORMAT_BC1_RGBA_SRGB`.
     pub const BC1_RGBA_SRGB: u32 = 134;
+    /// `VK_FORMAT_BC2_UNORM`.
     pub const BC2_UNORM: u32 = 135;
+    /// `VK_FORMAT_BC2_SRGB`.
     pub const BC2_SRGB: u32 = 136;
+    /// `VK_FORMAT_BC3_UNORM`.
     pub const BC3_UNORM: u32 = 137;
+    /// `VK_FORMAT_BC3_SRGB`.
     pub const BC3_SRGB: u32 = 138;
+    /// `VK_FORMAT_BC4_UNORM`.
     pub const BC4_UNORM: u32 = 139;
+    /// `VK_FORMAT_BC4_SNORM`.
     pub const BC4_SNORM: u32 = 140;
+    /// `VK_FORMAT_BC5_UNORM`.
     pub const BC5_UNORM: u32 = 141;
+    /// `VK_FORMAT_BC5_SNORM`.
     pub const BC5_SNORM: u32 = 142;
+    /// `VK_FORMAT_BC6H_UFLOAT`.
     pub const BC6H_UFLOAT: u32 = 143;
+    /// `VK_FORMAT_BC6H_SFLOAT`.
     pub const BC6H_SFLOAT: u32 = 144;
+    /// `VK_FORMAT_BC7_UNORM`.
     pub const BC7_UNORM: u32 = 145;
+    /// `VK_FORMAT_BC7_SRGB`.
     pub const BC7_SRGB: u32 = 146;
     /// Neural texture set latents: four 4-bit features per texel.
     pub const A4R4G4B4_UNORM_PACK16: u32 = 1_000_340_000;

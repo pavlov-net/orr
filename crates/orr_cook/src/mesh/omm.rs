@@ -24,7 +24,7 @@ pub struct OmmSettings {
     /// Highest subdivision level, at most 12.
     pub max_level: u8,
     /// Micro-triangle edge to aim for, in texels of the opacity mip 0; 0 subdivides every
-    /// triangle to `max_level`.
+    /// triangle to [`max_level`](Self::max_level).
     pub target_edge: f32,
     /// Largest micromap block of one cluster (its indices, entries and states), at most
     /// 64 KiB. A cluster takes the highest level whose block fits it before compaction.

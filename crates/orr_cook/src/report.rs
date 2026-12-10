@@ -12,6 +12,8 @@ use serde::Serialize;
 
 use crate::{RasterReport, VolumeReport};
 
+/// What a cook did: per archive and asset, what was read and written and how each entry was
+/// obtained. [`CookOptions::report`](crate::CookOptions::report) writes it as JSON.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CookReport {
     /// Wall time of the whole cook.
@@ -20,27 +22,35 @@ pub struct CookReport {
     /// allocator.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heap_peak: Option<u64>,
+    /// One per manifest archive, in manifest order.
     pub archives: Vec<ArchiveReport>,
     /// One per manifest asset, in manifest order.
     pub assets: Vec<AssetReport>,
 }
 
+/// One archive of the cook.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ArchiveReport {
     /// `None` for a memory archive.
     pub output: Option<PathBuf>,
     /// False when every entry matched the archive on disk, which was left as it was.
     pub written: bool,
+    /// The number of entries.
     pub entries: usize,
+    /// Length of the archive.
     pub bytes: u64,
 }
 
+/// One asset of the manifest.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct AssetReport {
+    /// The asset's name.
     pub name: String,
+    /// Index of its archive in [`CookReport::archives`].
     pub archive: usize,
     /// Files the importer read.
     pub inputs: Vec<PathBuf>,
+    /// Every entry it wrote.
     pub entries: Vec<EntryReport>,
     /// Models of the asset whose meshes repeat rigid units.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -54,29 +64,41 @@ pub struct AssetReport {
 /// A model cut into repeated units and the rest.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct AssemblyReport {
+    /// The model's name.
     pub model: String,
+    /// Its units.
     pub units: Vec<AssemblyUnitReport>,
-    /// Triangles of the source mesh and of the model's own mesh after the split.
+    /// Triangles of the source mesh.
     pub triangles: u64,
+    /// Triangles of the model's own mesh after the split.
     pub kept_triangles: u64,
-    /// Triangles and stored mesh bytes the copies past each unit's first would have added.
+    /// Triangles the copies past each unit's first would have added.
     pub repeated_triangles: u64,
+    /// Stored mesh bytes the copies past each unit's first would have added.
     pub repeated_bytes: u64,
 }
 
+/// One repeated unit of a model.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct AssemblyUnitReport {
+    /// The unit model's name.
     pub model: String,
+    /// How many times the unit repeats in the source mesh.
     pub copies: u32,
+    /// Triangles of one copy.
     pub triangles: u32,
     /// Stored bytes of the unit's mesh entry.
     pub stored: u64,
 }
 
+/// One entry an asset wrote.
 #[derive(Clone, Debug, Serialize)]
 pub struct EntryReport {
+    /// The entry's name.
     pub name: String,
+    /// Its class, by [`orr_pack::Class::name`] or as `user:0x....`.
     pub class: String,
+    /// How it was obtained.
     pub outcome: Outcome,
     /// Time of the job that cooked it; 0 when linked.
     pub seconds: f64,
@@ -90,17 +112,23 @@ pub struct EntryReport {
     /// Seconds the job waited first in line for working set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_wait: Option<f64>,
-    /// Decoded and stored bytes over its blobs.
+    /// Decoded bytes over its blobs.
     pub raw: u64,
+    /// Stored bytes over its blobs.
     pub stored: u64,
+    /// Details of a mesh this cook made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh: Option<MeshReport>,
+    /// Details of a texture this cook made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture: Option<TextureReport>,
+    /// Details of a raster set this cook made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raster: Option<RasterReport>,
+    /// Details of a neural texture set this cook made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neural: Option<NeuralReport>,
+    /// Details of a volume this cook made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeReport>,
     /// Content the cook accepted but flags: displacement that differs across uv seams,
@@ -113,6 +141,7 @@ pub struct EntryReport {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
+    /// Cooked by this cook.
     Cooked,
     /// Linked from the cook cache.
     Cache,
@@ -120,27 +149,37 @@ pub enum Outcome {
     Archive,
 }
 
-/// Sizes are statistics, never caps.
+/// A cooked mesh. Sizes are statistics, never caps.
 #[derive(Clone, Debug, Serialize)]
 pub struct MeshReport {
+    /// [`MeshHeader::position_exponent`].
     pub position_exponent: i8,
+    /// [`MeshHeader::clas_truncate_bits`].
     pub clas_truncate_bits: u8,
+    /// The number of sections.
     pub sections: usize,
+    /// The number of rigid parts.
     pub parts: usize,
+    /// The number of pages.
     pub pages: usize,
+    /// Pages resident from mount.
     pub pinned_pages: u32,
+    /// Clusters over every page.
     pub clusters: u32,
     /// First merged level, if any.
     pub merge_level: Option<u8>,
     /// DAG mode: the error the merged stage serves from, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_error: Option<f32>,
-    /// DAG mode: groups, the deepest group depth plus one, hierarchy nodes, their bytes and
-    /// node pages (0 when the hierarchy is resident).
+    /// DAG mode: the number of groups.
     pub groups: usize,
+    /// DAG mode: the deepest group depth plus one.
     pub dag_depth: u32,
+    /// DAG mode: the number of hierarchy nodes.
     pub hierarchy_nodes: usize,
+    /// DAG mode: bytes of the hierarchy nodes.
     pub hierarchy_bytes: u64,
+    /// DAG mode: node pages, 0 when the hierarchy is resident.
     pub node_pages: usize,
     /// Stored bytes of the whole entry per source triangle.
     pub bytes_per_triangle: f64,
@@ -158,7 +197,8 @@ pub struct MeshReport {
     pub tangents: Option<TangentReport>,
 }
 
-/// Whether a mesh's tangents were derived (`MeshSettings::tangent_error_max`).
+/// Whether a mesh's tangents were derived
+/// ([`MeshSettings::tangent_error_max`](crate::MeshSettings::tangent_error_max)).
 #[derive(Clone, Debug, Serialize)]
 pub struct TangentReport {
     /// Degrees between the shading from stored and from derived tangents at the 99th
@@ -180,13 +220,19 @@ pub struct LevelReport {
     /// Simplification error from the source, meters; in DAG mode the largest of the
     /// depth's clusters.
     pub error: f32,
+    /// Triangles at the level.
     pub triangles: u64,
+    /// Clusters at the level.
     pub clusters: u32,
+    /// Pages holding clusters of the level.
     pub pages: usize,
-    /// Page bytes as stored and as resident.
+    /// The level's share of page bytes as stored.
     pub stored: u64,
+    /// The level's share of page bytes as resident.
     pub resident: u64,
+    /// [`Self::stored`] per triangle.
     pub stored_per_triangle: f64,
+    /// [`Self::resident`] per triangle.
     pub resident_per_triangle: f64,
     /// Resident bytes of the pages' micromap regions.
     pub omm_bytes: u64,
@@ -197,12 +243,18 @@ pub struct LevelReport {
     pub omm_unknown: f64,
 }
 
+/// A cooked texture.
 #[derive(Clone, Debug, Serialize)]
 pub struct TextureReport {
+    /// Vulkan format number ([`orr_pack::texture::vk`]).
     pub vk_format: u32,
+    /// Texels per row of mip 0.
     pub width: u32,
+    /// Texels per column of mip 0.
     pub height: u32,
+    /// Array layers.
     pub layers: u16,
+    /// The number of mips.
     pub mips: u8,
     /// Stored bytes per mip blob, then the tail.
     pub blob_bytes: Vec<u32>,
@@ -217,14 +269,18 @@ pub struct NeuralReport {
     pub psnr: f32,
     /// Compression runs of the adaptive search.
     pub runs: u32,
-    /// Raw bytes of the latents and weights, and of the BC textures of the members.
+    /// Raw bytes of the latents and weights.
     pub bytes: u64,
+    /// Raw bytes of the BC textures of the members.
     pub bc_bytes: u64,
+    /// Per member texture.
     pub textures: Vec<NeuralTextureReport>,
+    /// What the cook flags about the set.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
 
+/// One member texture of a neural texture set.
 #[derive(Clone, Debug, Serialize)]
 pub struct NeuralTextureReport {
     /// The BC texture entry.

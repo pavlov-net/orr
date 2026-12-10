@@ -7,12 +7,19 @@ use crate::{Error, Result};
 /// Block layout of a BCn format, for [`crate::Filter::BcSplit`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BcLayout {
+    /// BC1, 8-byte blocks, with or without alpha.
     Bc1 = 0,
+    /// BC2, 16-byte blocks with explicit alpha.
     Bc2 = 1,
+    /// BC3, 16-byte blocks with interpolated alpha.
     Bc3 = 2,
+    /// BC4, 8-byte blocks of one channel.
     Bc4 = 3,
+    /// BC5, 16-byte blocks of two channels.
     Bc5 = 4,
+    /// BC6H, 16-byte blocks of HDR color.
     Bc6h = 5,
+    /// BC7, 16-byte blocks.
     Bc7 = 6,
 }
 
@@ -48,7 +55,7 @@ struct Mode {
 }
 
 impl BcLayout {
-    pub const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Bc1,
         Self::Bc2,
         Self::Bc3,

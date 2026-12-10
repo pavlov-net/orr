@@ -6,9 +6,9 @@
 //!   that a consumer kernel reads in place. Joints follow the skeleton's order; joints the source
 //!   does not animate hold their rest transform.
 //!
-//! Frame `f` is the pose `f / sample_rate` seconds after the clip starts, and the last frame
-//! is its end, so a looping clip wraps from `duration` to 0. Consecutive frames of a joint
-//! hold rotations with a non-negative dot product. [`Clip::sample`] is the reference
+//! Frame `f` is the pose `f / sample_rate` seconds after the clip starts, and the last frame is its
+//! end, so a looping clip wraps from [`duration`](ClipHeader::duration) to 0. Consecutive frames of
+//! a joint hold rotations with a non-negative dot product. [`Clip::sample`] is the reference
 //! sampler, for GPU samplers too.
 
 use bytemuck::{Pod, Zeroable};
@@ -17,6 +17,7 @@ use crate::blob::read;
 use crate::skeleton::Trs;
 use crate::{AssetId, Error, Result};
 
+/// The clip class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
 pub const SCHEMA: u16 = 1;
 
 /// Blob 0, 32 B.
@@ -25,6 +26,7 @@ pub const SCHEMA: u16 = 1;
 pub struct ClipHeader {
     /// The skeleton the clip poses.
     pub skeleton: AssetId,
+    /// The skeleton's joint count.
     pub joint_count: u32,
     /// At least 1; a one-frame clip is a fixed pose.
     pub frame_count: u32,
@@ -37,7 +39,9 @@ pub struct ClipHeader {
 /// A decoded clip: the header and its samples.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
+    /// The header.
     pub header: ClipHeader,
+    /// Blob 1's samples, frame-major.
     pub samples: Vec<Trs>,
 }
 

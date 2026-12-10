@@ -18,6 +18,7 @@ use orr_math::{Affine3, DVec3, Mat3, Quat, Vec3};
 use crate::blob::{put_table, read, table, text};
 use crate::{AffineRows, Error, Result, Span};
 
+/// The skeleton class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
 pub const SCHEMA: u16 = 2;
 
 /// Parent of a root joint.
@@ -29,12 +30,14 @@ pub const MAX_JOINTS: usize = NO_PARENT as usize;
 /// Joints of a skeleton that skins a mesh: its vertices name joints in a u8.
 pub const MAX_SKINNED_JOINTS: usize = 256;
 
-/// Blob header. Spans name tables in the blob: `first` is a byte offset, `count` a record
-/// count, one record per joint.
+/// Blob header. Spans name tables in the blob: [`first`](crate::Span::first) is a byte offset,
+/// [`count`](crate::Span::count) a record count, one record per joint.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct SkeletonHeader {
+    /// The number of joints.
     pub joint_count: u32,
+    /// Zero.
     pub _pad: u32,
     /// u16 parent per joint, [`NO_PARENT`] for roots; a parent comes before its children.
     pub parents: Span,
@@ -59,14 +62,17 @@ pub struct SkeletonHeader {
 pub struct Trs {
     /// Unit quaternion, xyzw.
     pub rotation: [f32; 4],
+    /// Meters, in the parent's space.
     pub translation: [f32; 3],
+    /// Per axis, before the rotation.
     pub scale: [f32; 3],
-    /// The upper triangle of the stretch whose diagonal is `scale`: how far unit y moves along x,
-    /// unit z along x and unit z along y.
+    /// The upper triangle of the stretch whose diagonal is [`scale`](Self::scale): how far unit y
+    /// moves along x, unit z along x and unit z along y.
     pub shear: [f32; 3],
 }
 
 impl Trs {
+    /// No change.
     pub const IDENTITY: Self = Self {
         rotation: [0.0, 0.0, 0.0, 1.0],
         translation: [0.0; 3],
@@ -74,6 +80,8 @@ impl Trs {
         shear: [0.0; 3],
     };
 
+    /// The transform as a matrix: `translation * rotation * stretch`, the stretch holding
+    /// [`Self::scale`] and [`Self::shear`].
     pub fn to_affine(self) -> Affine3 {
         let ([sx, sy, sz], [xy, xz, yz]) = (self.scale, self.shear);
         let stretch = Mat3::from_cols(
@@ -129,9 +137,13 @@ pub struct SkeletonInfo {
     /// Where skeleton space's origin stands in the space its model was cooked in, whose axes
     /// it keeps.
     pub origin: DVec3,
+    /// Per joint, its parent, or [`NO_PARENT`] for a root; a parent comes before its children.
     pub parents: Vec<u16>,
+    /// Per joint, its rest transform relative to its parent.
     pub rest: Vec<Trs>,
+    /// Per joint, skeleton space to the joint's bind space.
     pub inverse_binds: Vec<Affine3>,
+    /// Per joint, its name.
     pub names: Vec<String>,
 }
 
@@ -220,6 +232,7 @@ impl SkeletonInfo {
         out
     }
 
+    /// The number of joints.
     pub fn joint_count(&self) -> usize {
         self.parents.len()
     }
