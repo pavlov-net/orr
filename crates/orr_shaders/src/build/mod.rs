@@ -47,21 +47,16 @@ fn load_reason(e: &libloading::Error) -> String {
 /// A build failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// `ORR_SLANGC` is unset and no `.tools` directory above the crate holds the release.
-    #[error(
-        "Slang {SLANG_VERSION} not found: no {} in or above {}; run `cargo run -p setup` or set ORR_SLANGC to the slangc executable",
-        locate::tools_slangc().display(),
-        searched_from.display()
-    )]
-    SlangcNotFound {
-        /// The directory the search for `.tools` started from.
-        searched_from: PathBuf,
-    },
-    /// `ORR_SLANGC` is not the absolute path of an existing file.
-    #[error("ORR_SLANGC is {}, which is not the absolute path of an existing file", path.display())]
-    SlangcMissing {
-        /// The value of `ORR_SLANGC`.
+    /// `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a path that is not absolute,
+    /// or the `ORR_<ITEM>` path is not the tool.
+    #[error("{var} is {}, which {problem}", path.display())]
+    BadPath {
+        /// The variable.
+        var: String,
+        /// Its value.
         path: PathBuf,
+        /// What is wrong with it.
+        problem: &'static str,
     },
     /// A fetched tool or data file is in neither its `ORR_<ITEM>` variable, `ORR_TOOLS` nor
     /// a `.tools` directory above the crate.
@@ -206,7 +201,8 @@ pub enum Error {
 
 /// A tool or data file that `cargo run -p setup` fetches: the path in `var` (`ORR_<ITEM>`)
 /// when set, else `relative` under `ORR_TOOLS`, else under the nearest `.tools` in or above
-/// `CARGO_MANIFEST_DIR`. Prints the `rerun-if` lines for the variables and the path found.
+/// `CARGO_MANIFEST_DIR`. The variables must hold absolute paths. Prints the `rerun-if` lines
+/// for the variables and the path found.
 #[allow(clippy::print_stdout)]
 pub fn fetched(var: &str, relative: impl AsRef<Path>) -> Result<PathBuf, Error> {
     let relative = relative.as_ref();
@@ -215,18 +211,32 @@ pub fn fetched(var: &str, relative: impl AsRef<Path>) -> Result<PathBuf, Error> 
     let start = env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .ok_or(Error::NoManifestDir)?;
-    let set = |name: &str| {
-        env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
+    // Build scripts run in their own crate's directory, so a relative path would name a
+    // different place for each crate.
+    let absolute = |name: &str| match env::var_os(name).filter(|v| !v.is_empty()) {
+        Some(v) if !Path::new(&v).is_absolute() => Err(Error::BadPath {
+            var: name.to_owned(),
+            path: v.into(),
+            problem: "is not an absolute path",
+        }),
+        v => Ok(v.map(PathBuf::from)),
     };
-    let found = match (set(var), set("ORR_TOOLS")) {
-        (Some(path), _) => Some(path).filter(|p| p.exists()),
-        (None, Some(tools)) => Some(tools.join(relative)).filter(|p| p.exists()),
-        (None, None) => start
+    let found = if let Some(path) = absolute(var)? {
+        if !path.exists() {
+            return Err(Error::BadPath {
+                var: var.to_owned(),
+                path,
+                problem: "does not exist",
+            });
+        }
+        Some(path)
+    } else if let Some(tools) = absolute("ORR_TOOLS")? {
+        Some(tools.join(relative)).filter(|p| p.exists())
+    } else {
+        start
             .ancestors()
             .map(|d| d.join(".tools").join(relative))
-            .find(|p| p.exists()),
+            .find(|p| p.exists())
     };
     let path = found.ok_or_else(|| Error::NotFetched {
         var: var.to_owned(),

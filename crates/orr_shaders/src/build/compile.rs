@@ -1100,7 +1100,7 @@ fn print_cargo<'a>(
         for l in lines {
             println!("cargo::rerun-if-changed={}", l.display());
         }
-        for var in ["ORR_SLANGC", "ORR_METAL_CHECK", "ORR_SHADER_TIMINGS"] {
+        for var in ["ORR_METAL_CHECK", "ORR_SHADER_TIMINGS"] {
             println!("cargo::rerun-if-env-changed={var}");
         }
     }

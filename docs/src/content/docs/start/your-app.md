@@ -53,12 +53,12 @@ Create `.cargo/config.toml` in your project root for two things:
 
 1. **CPU target on x86-64** — Copy the `target-cpu` `rustflags` from orr's own `.cargo/config.toml`
    so your crate builds for the same CPU level.
-2. **Tool paths** — Tell orr's build scripts where the `.tools` folder and `slangc` binary from
-   [Setup](/start/setup/) live. Both `ORR_TOOLS` and `ORR_SLANGC` must be **absolute paths**.
+2. **Tool path** — Tell orr's build scripts where the `.tools` folder from [Setup](/start/setup/)
+   lives. `ORR_TOOLS` must be an **absolute path**.
 
-Putting them in `[env]` keeps the configuration local to your project (you can also set them as
-normal OS environment variables instead, especially if you don't want machine-specific paths
-checked into git):
+Putting environment variables in `[env]` keeps the configuration local to your project (you can
+also set them as normal OS environment variables instead, especially if you don't want
+machine-specific paths checked into git):
 
 ```toml
 # .cargo/config.toml
@@ -68,22 +68,17 @@ rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 
 # Or set these in your shell / OS environment instead of committing local paths.
 [env]
+# On Windows, use forward slashes or escaped backslashes: "C:/path/to/orr/.tools"
 ORR_TOOLS = "/absolute/path/to/orr/.tools"
-# On Windows, end with slangc.exe and use forward slashes or escaped backslashes:
-# ORR_SLANGC = "C:/path/to/orr/.tools/slang-<version>/bin/slangc.exe"
-ORR_SLANGC = "/absolute/path/to/orr/.tools/slang-<version>/bin/slangc"
 
 # Windows only, for DLSS (omit if set as system environment variables):
 # DLSS_SDK = "C:/path/to/DLSS"
 # VULKAN_SDK = "C:/VulkanSDK/<version>"
 ```
 
-Replace `<version>` with the Slang folder name inside your `.tools/` directory.
-
 :::caution[Updating your pinned `rev`]
 When you bump `rev = "<commit>"` to a newer orr commit, update your local `orr` checkout to that
-commit and re-run `cargo run -p setup -- --no-tools`. If Slang's version changed, update
-`ORR_SLANGC` to point at the new `slang-<version>` folder.
+commit and re-run `cargo run -p setup -- --no-tools`.
 :::
 
 ## 4. Speed up dev builds (`[profile.dev]`)

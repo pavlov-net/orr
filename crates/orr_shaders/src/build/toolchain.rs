@@ -1,9 +1,8 @@
-use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::Error;
-use super::locate::{self, Missing, SLANG_VERSION};
+use super::locate::{self, SLANG_VERSION};
 use super::slang::Library;
 
 /// The compiler options every kernel is built with, in slangc's command-line form. The
@@ -36,20 +35,19 @@ pub(super) const SLANGC_OPTIONS: &[&str] = &[
 /// Finds the release, loads its Slang library and checks that it is exactly
 /// [`SLANG_VERSION`].
 ///
-/// `ORR_SLANGC` (absolute path to the slangc executable) wins when set. Otherwise the
-/// directories from `CARGO_MANIFEST_DIR` upward are searched for
-/// `.tools/slang-<SLANG_VERSION>/bin/slangc`, where `cargo run -p setup` puts it. The library is
-/// loaded from the same release: `bin/` on Windows, `lib/` elsewhere.
+/// slangc is found like any fetched tool ([`fetched`](super::fetched)): `ORR_SLANGC` when set,
+/// else `slang-<SLANG_VERSION>/bin/slangc` under `ORR_TOOLS`, else under the nearest `.tools`
+/// in or above `CARGO_MANIFEST_DIR`. The library is loaded from the same release: `bin/` on
+/// Windows, `lib/` elsewhere.
 pub(super) fn load() -> Result<Arc<Library>, Error> {
-    let start = env::var_os("CARGO_MANIFEST_DIR")
-        .map(PathBuf::from)
-        .ok_or(Error::NoManifestDir)?;
-    let slangc = locate::find_slangc(env::var_os("ORR_SLANGC"), &start).map_err(|m| match m {
-        Missing::BadEnv(path) => Error::SlangcMissing { path },
-        Missing::NotFound => Error::SlangcNotFound {
-            searched_from: start,
-        },
-    })?;
+    let slangc = super::fetched("ORR_SLANGC", locate::tools_slangc())?;
+    if !slangc.is_file() {
+        return Err(Error::BadPath {
+            var: "ORR_SLANGC".to_owned(),
+            path: slangc,
+            problem: "is not the slangc executable",
+        });
+    }
     load_library(&library_path(locate::release_dir(&slangc)))
 }
 
