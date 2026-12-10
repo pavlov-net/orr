@@ -32,7 +32,7 @@ orr = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 orr_cook = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 
-# Windowing is up to you — add a crate such as `winit` that exposes `raw-window-handle`.
+# Windowing is up to you; add a crate such as `winit` that exposes `raw-window-handle`.
 ```
 
 :::tip[Which crates do you actually need?]
@@ -51,9 +51,9 @@ orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 
 Create `.cargo/config.toml` in your project root for two things:
 
-1. **CPU target on x86-64** — Copy the `target-cpu` `rustflags` from orr's own `.cargo/config.toml`
+1. **CPU target on x86-64:** Copy the `target-cpu` `rustflags` from orr's own `.cargo/config.toml`
    so your crate builds for the same CPU level.
-2. **Tool path** — Tell orr's build scripts where the `.tools` folder from [Setup](/start/setup/)
+2. **Tool path:** Tell orr's build scripts where the `.tools` folder from [Setup](/start/setup/)
    lives. `ORR_TOOLS` must be an **absolute path**.
 
 Putting environment variables in `[env]` keeps the configuration local to your project (you can
@@ -83,8 +83,8 @@ commit and re-run `cargo run -p setup`.
 
 ## 4. Speed up dev builds (`[profile.dev]`)
 
-Unoptimized debug builds make CPU-heavy work — especially cooking meshes and textures with
-`orr_cook` and unpacking geometry in `orr_pack` — dramatically slower. Just like in `orr`'s own
+Unoptimized debug builds make CPU-heavy work (especially cooking meshes and textures with
+`orr_cook` and unpacking geometry in `orr_pack`) dramatically slower. Just like in `orr`'s own
 workspace, optimize those crates in `dev` while keeping your own crate at `opt-level = 0` for fast
 incremental compiles:
 
@@ -125,11 +125,11 @@ If you're on Windows with `DLSS_SDK` set, verify that `orr_dlss` built **without
 
 Your project is ready! Move on to the guides to build out your application step by step:
 
-1. [How orr works](/guides/overview/) — the mental model, core types, and conventions (units,
+1. [How orr works](/guides/overview/): the mental model, core types, and conventions (units,
    Rec.2020 color, coordinates).
-2. [Device, display, and renderer](/guides/renderer/) — open a window, set up pipeline caching,
+2. [Device, display, and renderer](/guides/renderer/): open a window, set up pipeline caching,
    and lend worker threads to orr.
-3. [Cooking and loading assets](/guides/assets/) — turn a glTF or USD file into a `.orr` pack and
+3. [Cooking and loading assets](/guides/assets/): turn a glTF or USD file into a `.orr` pack and
    mount it.
-4. [Scenes, transforms, and lights](/guides/scenes/) — place models and light them.
-5. [The frame loop and camera](/guides/frames/) — render your first live frames.
+4. [Scenes, transforms, and lights](/guides/scenes/): place models and light them.
+5. [The frame loop and camera](/guides/frames/): render your first live frames.

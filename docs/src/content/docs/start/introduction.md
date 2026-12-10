@@ -5,8 +5,8 @@ sidebar:
   order: 1
 ---
 
-Welcome to **orr** (OpenPBR Raytracing Renderer) — a high-end, path-tracing-first renderer for
-Rust targeting modern GPUs on Vulkan and Apple silicon (Metal 4).
+Welcome to orr (OpenPBR Raytracing Renderer), a path-tracing-first renderer for Rust targeting
+modern GPUs on Vulkan and Apple silicon (Metal 4).
 
 If you want to drop a path tracer into your own Rust application, this guide will get your
 environment set up, walk you through creating your project, and help you build a solid base: a
@@ -15,7 +15,7 @@ of rendering and streaming capabilities, see [Features](/start/features/).
 
 ## How it fits into your app
 
-orr is a low-level renderer — your application keeps the window and event loop (for example with
+orr is a low-level renderer. Your application keeps the window and event loop (for example with
 `winit`), input handling, camera controls, simulation, and world state, while orr handles the GPU
 scene, meshlet LOD and culling, path tracing, asset streaming, ray reconstruction (DLSS / MetalFX),
 exposure, tonemapping, and presentation.
@@ -30,16 +30,16 @@ orr targets modern GPU features without older fallbacks:
 
 | Platform | GPU & Driver | Upscaling & Ray Reconstruction |
 | --- | --- | --- |
-| **Windows** | NVIDIA RTX GPU with a current driver | **DLSS** (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
-| **macOS** | Apple silicon on a current macOS with Xcode and its Metal toolchain | **MetalFX** (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
-| **Linux** | NVIDIA RTX GPU with a current driver | Runs without DLSS (NGX linking is Windows-only for now) |
+| Windows | NVIDIA RTX GPU with a current driver | DLSS (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
+| macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
+| Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (NGX linking is Windows-only for now) |
 
 On x86-64, orr also targets a modern CPU level configured via `target-cpu` in its
 `.cargo/config.toml`.
 
 ## A tour of the crates
 
-The repository contains several crates, each with a focused job. You don't need all of them — most
+The repository contains several crates, each with a focused job. You don't need all of them; most
 apps start with three or four:
 
 ### Crates you typically depend on
@@ -48,7 +48,7 @@ apps start with three or four:
 | --- | --- |
 | [`orr`](/rust/orr/) | The renderer itself (`Renderer`, `Frame`, `LitView`, `ViewHooks`), plus its sub-crates as short modules (`orr::gpu`, `orr::scene`, `orr::lighting`, `orr::output`, `orr::pack`, and `orr::math`) so you don't need to depend on them separately. |
 | [`orr_cook`](/rust/orr_cook/) | Asset cooker (both a CLI tool and a Rust library) that turns glTF, USD, MaterialX, images, and OpenVDB volumes into GPU-ready `.orr` packs. |
-| [`orr_color`](/rust/orr_color/) | Color space math and conversions — especially handy because orr renders in linear **Rec.2020** (`rec709_to_rec2020`). |
+| [`orr_color`](/rust/orr_color/) | Color space math and conversions, handy because orr renders in linear Rec.2020 (`rec709_to_rec2020`). |
 
 ### Optional building blocks
 

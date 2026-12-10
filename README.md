@@ -1,39 +1,37 @@
 # orr
 
-orr (OpenPBR Raytracing Renderer) is a high-end, experimental path-tracing renderer for Rust,
-Vulkan, and Apple silicon (Metal 4), built around OpenPBR materials and aimed at today's top-end
-GPUs and tomorrow's hardware.
+orr (OpenPBR Raytracing Renderer) is an experimental path-tracing renderer for Rust, Vulkan, and
+Apple silicon (Metal 4), built around OpenPBR materials and aimed at today's top-end GPUs and
+tomorrow's hardware.
 
 It starts from one question: *what would you build if you were starting now and looking ahead?*
 All lighting is path traced, geometry is meshlets from the start, the GPU decides what to draw and
 stream, and assets cook ahead of time into GPU-ready formats. There is no shadow-map fallback and
 no legacy raster path carried along.
 
-**[Docs & Guides](https://orr.graphics/)** ·
-**[Features](https://orr.graphics/start/features/)** ·
-**[Setup](https://orr.graphics/start/setup/)** ·
-**[Rust API](https://orr.graphics/rust/)**
+[Docs & Guides](https://orr.graphics/) ·
+[Features](https://orr.graphics/start/features/) ·
+[Setup](https://orr.graphics/start/setup/) ·
+[Rust API](https://orr.graphics/rust/)
 
 ## Highlights
 
-- **Next-gen GPU geometry** — Cluster LOD DAGs, two-pass HZB occlusion culling, hybrid
-  mesh-shader and compute visibility rasterization, cluster acceleration structures + partitioned
-  TLAS, opacity micromaps, GPU skinning, skeletal animation (`orr_animation`), Catmull-Clark
-  subdivision, linear swept sphere strands, projected decals, and large-world origin rebasing.
-- **GPU-driven streaming** — On-demand meshlet and sparse texture streaming, cooperative-vector
-  neural texture compression (NTC), streaming instance pages and animation windows, GDeflate GPU
-  decompression, and Win32 IoRing / Linux `io_uring` file I/O under adaptive VRAM budgets.
-- **Path-traced OpenPBR lighting** — Verified real-time OpenPBR BSDF with shader execution
-  reordering and an unbiased accumulation reference mode, feedback-guided many-light sampling and
-  world radiance cache, dispersive glass with manifold next-event estimation and caustics,
-  random-walk subsurface scattering, volumetric media, and a spectral planetary sky
-  (`orr_atmosphere`).
-- **HDR-first output & reconstruction** — Linear Rec.2020 rendering with Gran Turismo 7's tone
-  mapping, live OS HDR/EDR adaptation, NVIDIA DLSS (ray reconstruction, super resolution, DLAA,
-  frame generation, and Reflex) and Apple MetalFX (ray reconstruction, temporal upscaling, and
-  frame interpolation), auto exposure, depth of field, motion blur, glare, and `orr_egui` /
-  `orr_gpui` UI overlays.
-- **No Graphics API architecture** — Following Sebastian Aaltonen's
+- **Geometry:** Cluster LOD DAGs, two-pass HZB occlusion culling, hybrid mesh-shader and compute
+  visibility rasterization, cluster acceleration structures and partitioned TLAS, opacity
+  micromaps, GPU skinning, skeletal animation (`orr_animation`), Catmull-Clark subdivision, linear
+  swept sphere strands, projected decals, and large-world origin rebasing.
+- **Streaming:** On-demand meshlet and sparse texture streaming, cooperative-vector neural texture
+  compression (NTC), streaming instance pages and animation windows, GDeflate GPU decompression,
+  and Win32 IoRing / Linux `io_uring` file I/O under adaptive VRAM budgets.
+- **Lighting:** Verified real-time OpenPBR BSDF with shader execution reordering and an unbiased
+  accumulation reference mode, feedback-guided many-light sampling and world radiance cache,
+  dispersive glass with manifold next-event estimation and caustics, random-walk subsurface
+  scattering, volumetric media, and a spectral planetary sky (`orr_atmosphere`).
+- **Output:** Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, live OS HDR/EDR
+  adaptation, NVIDIA DLSS (ray reconstruction, super resolution, DLAA, frame generation, and
+  Reflex) and Apple MetalFX (ray reconstruction, temporal upscaling, and frame interpolation),
+  auto exposure, depth of field, motion blur, glare, and `orr_egui` / `orr_gpui` UI overlays.
+- **Architecture:** Following Sebastian Aaltonen's
   [No Graphics API](https://www.sebastianaaltonen.com/blog/no-graphics-api): plain GPU-addressed
   structs, direct mapped uploads in a fixed frame order, compile-time linked Slang shaders, and
   offline or in-process asset cooking from glTF, USD, MaterialX, and OpenVDB (`orr_cook`).

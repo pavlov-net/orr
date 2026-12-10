@@ -23,7 +23,7 @@ let scene = renderer
     .expect("create scene");
 ```
 
-All mutations to a scene — adding instances, updating transforms, changing lights — happen inside
+All mutations to a scene (adding instances, updating transforms, changing lights) happen inside
 a frame through a `SceneWriter`. Writes go straight into mapped GPU upload memory with no CPU-side
 scene mirror to keep in sync.
 
@@ -32,7 +32,7 @@ apps with multiple scenes can update them in parallel on different threads.
 
 ## Place models with transform groups
 
-Instances don't store inline transforms — they read from a **transform group**
+Instances don't store inline transforms; they read from a **transform group**
 (`TransformGroupId`). Separating transforms into groups lets you:
 
 - Keep **large-world precision**: every group has a double-precision `anchor: DVec3`, while each
@@ -130,7 +130,7 @@ slots[0] = Affine3::from_translation(pos).into();
 orr automatically compares each frame's transform with the previous frame's to compute **motion
 vectors** (used by DLSS/MetalFX ray reconstruction, frame generation, and motion blur).
 
-If an object **teleports** rather than moving smoothly — so it shouldn't smear across the screen —
+If an object **teleports** rather than moving smoothly (so it shouldn't smear across the screen),
 use `w.transforms_without_motion(group, first, count)` instead.
 
 ## Placing an entire glTF or USD scene at once

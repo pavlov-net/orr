@@ -1,30 +1,30 @@
 ---
 title: orr
-description: A high-end Vulkan and Metal 4 path-tracing renderer in Rust, built for today's top-end GPUs and tomorrow's hardware.
+description: A path-tracing renderer for Rust, Vulkan, and Metal 4, built around OpenPBR materials and modern GPUs.
 template: splash
 hero:
-  tagline: A high-end Vulkan and Metal 4 path-tracing renderer in Rust — built for today's top-end GPUs and tomorrow's hardware, without yesterday's baggage.
+  tagline: A path-tracing renderer for Rust, Vulkan, and Metal 4, built around OpenPBR materials and modern GPUs.
   actions:
     - text: Get started
       link: /start/introduction/
       icon: right-arrow
-    - text: Explore features
+    - text: Features
       link: /start/features/
       variant: secondary
 ---
 
 import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-**orr** (OpenPBR Raytracing Renderer) starts from one question: *what would you build if you were
-starting today and designing for the GPUs coming next?* All lighting is path traced, geometry is
-meshlets from the start, the GPU drives LOD, culling, and streaming, and there is no shadow-map
-fallback or legacy raster path kept alongside.
+orr (OpenPBR Raytracing Renderer) is an experimental renderer aimed at current high-end GPUs
+and the hardware coming next. All lighting is path traced, geometry is meshlets throughout, the GPU
+drives LOD, culling, and streaming, and there is no shadow-map fallback or older raster lighting
+path kept alongside.
 
 <CardGrid>
-  <Card title="Built for next-gen GPUs, zero baggage" icon="rocket">
-    Designed natively for modern Vulkan and Metal 4 hardware — cluster ray tracing, opacity
-    micromaps, cooperative-vector neural textures, shader execution reordering, and GPU-driven
-    visibility buffers from day one.
+  <Card title="Modern Vulkan & Metal 4" icon="rocket">
+    Cluster acceleration structures, opacity micromaps, cooperative-vector neural textures, shader
+    execution reordering, and GPU-driven visibility buffers, written directly against current
+    hardware features.
   </Card>
   <Card title="Real-time path tracing & OpenPBR" icon="sun">
     Verified real-time OpenPBR materials, dispersive glass with manifold next-event estimation,
@@ -42,8 +42,6 @@ fallback or legacy raster path kept alongside.
     compile time.
   </Card>
 </CardGrid>
-
-## Jump in
 
 <CardGrid>
   <LinkCard

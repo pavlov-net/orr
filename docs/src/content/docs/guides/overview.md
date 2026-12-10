@@ -22,18 +22,18 @@ Device (GPU, queues, pipeline cache/store)
       └── ViewHistoryId ──▶ persistent per-camera temporal state
 ```
 
-- **`Device`** (`orr::gpu::Device`) — The GPU, its command queues, and its disk pipeline
+- **`Device`** (`orr::gpu::Device`): The GPU, its command queues, and its disk pipeline
   cache/store. Created once per process.
-- **`Display`** (`orr::output::Display`) — Owns the swapchain and presentation thread for one
+- **`Display`** (`orr::output::Display`): Owns the swapchain and presentation thread for one
   window (borrowed via `raw-window-handle`). Optional: headless or texture-only apps don't need
   one.
-- **`Renderer`** (`orr::Renderer`) — Holds mounted asset packs, streaming pools, and any number of
+- **`Renderer`** (`orr::Renderer`): Holds mounted asset packs, streaming pools, and any number of
   scenes. Drives the frame loop.
-- **Pack (`MountId`)** — An archive file (or in-memory buffer) produced ahead of time by
+- **Pack (`MountId`):** An archive file (or in-memory buffer) produced ahead of time by
   `orr_cook`. You mount packs on the renderer and look up their models, layouts, and textures.
-- **Scene (`SceneId`)** — A world containing placed model instances, transform groups, lights,
+- **Scene (`SceneId`):** A world containing placed model instances, transform groups, lights,
   decals, domes, and an optional sky/environment and medium.
-- **View history (`ViewHistoryId`)** — Carries temporal state from one frame to the next for a
+- **View history (`ViewHistoryId`):** Carries temporal state from one frame to the next for a
   camera: auto-exposure adaptation, light sampling feedback, and the temporal history that DLSS or
   MetalFX blends.
 
@@ -76,14 +76,14 @@ World space is right-handed with `+Y` up (matching glTF and `orr::math::camera::
 
 Your render thread drives every frame in the same sequence:
 
-1. `begin_frame` — wait for the oldest in-flight frame and open a new one.
+1. `begin_frame`: wait for the oldest in-flight frame and open a new one.
 2. Write scene/material updates into mapped memory (optionally across worker threads) and call
    `prepare_view` for each view you will render.
-3. `update_scenes` — apply your writes on the GPU, traverse LODs, and run any scene compute
+3. `update_scenes`: apply your writes on the GPU, traverse LODs, and run any scene compute
    (such as atmosphere LUT updates).
-4. `render_view` — rasterize visibility, path trace lighting, denoise/upscale, tonemap, and draw
+4. `render_view`: rasterize visibility, path trace lighting, denoise/upscale, tonemap, and draw
    UI.
-5. `end` — run frame generation (if enabled), submit, and hand off to the present thread.
+5. `end`: run frame generation (if enabled), submit, and hand off to the present thread.
 
 ### 5. Async loading and background pipeline compilation
 
@@ -96,19 +96,19 @@ window and UI stay completely responsive, then light up the moment compilation f
 
 The rest of the guides walk through building a complete base application, step by step:
 
-1. [Device, display, and renderer](/guides/renderer/) — create the GPU device with pipeline
+1. [Device, display, and renderer](/guides/renderer/): create the GPU device with pipeline
    caching, attach your window, and start loading workers.
-2. [Cooking and loading assets](/guides/assets/) — cook glTF/USD files (at startup or offline),
+2. [Cooking and loading assets](/guides/assets/): cook glTF/USD files (at startup or offline),
    mount packs, and look up models.
-3. [Scenes, transforms, and lights](/guides/scenes/) — create a scene, place and animate
+3. [Scenes, transforms, and lights](/guides/scenes/): create a scene, place and animate
    instances, and add physical lights.
-4. [The frame loop and camera](/guides/frames/) — drive the frame loop, control the camera, handle
+4. [The frame loop and camera](/guides/frames/): drive the frame loop, control the camera, handle
    resizes/minimizing, and capture screenshots.
-5. [Sky, atmosphere, and environments](/guides/sky-and-environment/) — add a physical sky with
+5. [Sky, atmosphere, and environments](/guides/sky-and-environment/): add a physical sky with
    `orr_atmosphere` or an HDR environment dome.
-6. [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/) — wire up ray reconstruction,
+6. [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/): wire up ray reconstruction,
    frame generation, HDR/exposure settings, and an `egui` or `gpui` overlay.
-7. [Custom Slang shaders](/guides/custom-shaders/) — link custom surfaces, displacement, geometry,
+7. [Custom Slang shaders](/guides/custom-shaders/): link custom surfaces, displacement, geometry,
    and compute passes into orr.
 
 If you want to read a complete working app alongside these guides, look at `examples/viewer.rs`

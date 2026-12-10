@@ -6,7 +6,7 @@ sidebar:
 ---
 
 orr doesn't parse `.gltf` or `.usd` files directly at render time. Instead, **`orr_cook`** converts
-your source assets into **`.orr` packs** — compact archives of GPU-ready data:
+your source assets into **`.orr` packs**, compact archives of GPU-ready data:
 
 - Meshes split into **meshlets** and a **cluster LOD DAG** (for GPU culling and ray tracing)
 - **Opacity micromaps** for alpha-tested foliage and cutouts
@@ -49,15 +49,15 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 
 `Source` also supports:
 
-- `Source::Usd { path, settings }` — `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
+- `Source::Usd { path, settings }`: `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
   lights, cameras, domes, and Catmull-Clark subdivision meshes when `orr_cook`'s `subd` feature is
   enabled).
-- `Source::Texture { path, settings }` — PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
+- `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
   (including environment maps).
-- `Source::MaterialX { path, material, textures }` — `.mtlx` materials.
-- `Source::Volume { input, settings }` — OpenVDB `.vdb` volumes.
-- `Source::Mesh { mesh, materials, settings }` — procedural geometry constructed directly in Rust
-  (with `Target::Memory`, you don't even have to write a file to disk — `examples/src/scene.rs`
+- `Source::MaterialX { path, material, textures }`: `.mtlx` materials.
+- `Source::Volume { input, settings }`: OpenVDB `.vdb` volumes.
+- `Source::Mesh { mesh, materials, settings }`: procedural geometry constructed directly in Rust
+  (with `Target::Memory`, you don't even have to write a file to disk; `examples/src/scene.rs`
   does this).
 
 ### Option B: Cook offline with the `orr_cook` CLI
@@ -110,7 +110,7 @@ until `renderer.mount_state(mount)` leaves `LoadState::Pending`:
 ```rust
 match renderer.mount_state(mount) {
     LoadState::Pending => {
-        // Still loading — keep running frames.
+        // Still loading; keep running frames.
     }
     LoadState::Ready => {
         // Safe to look up models, layouts, and textures from this mount.
