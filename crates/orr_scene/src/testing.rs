@@ -185,6 +185,7 @@ pub fn read_texture_on(d: &Device, t: &Texture, region: &TextureRegion) -> Vec<u
     out.as_slice().unwrap().to_vec()
 }
 
+/// An image's pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pixels {
     /// Display-encoded RGBA, 4 bytes per pixel.
@@ -196,15 +197,20 @@ pub enum Pixels {
 /// An image to compare, rows top to bottom.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
+    /// Pixels per row.
     pub width: u32,
+    /// Rows.
     pub height: u32,
+    /// The pixels, rows top to bottom.
     pub pixels: Pixels,
 }
 
 /// FLIP error of an image against its reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlipError {
+    /// The mean error over the pixels.
     pub mean: f32,
+    /// The 99th percentile of the error over the pixels.
     pub p99: f32,
 }
 
@@ -311,11 +317,15 @@ pub fn mesh_page_tables(scenes: &crate::Scenes) -> (GpuPtr<u64>, GpuPtr<u32>, u3
 /// Entries a scene's tables hold room for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableEntries {
+    /// Instance slots.
     pub slots: u32,
+    /// Transform groups.
     pub groups: u32,
     /// The consumer's material sets, then the placed pages'.
     pub material_sets: u32,
+    /// The placed pages' material sets.
     pub page_material_sets: u32,
+    /// Entries of the skinned copy table.
     pub skinned: u32,
 }
 

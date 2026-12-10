@@ -24,27 +24,46 @@ use crate::{MaterialGpu, Result, TextureSamplerGpu, TextureStreamGpu};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Pod, Zeroable)]
 pub struct MaterialId(pub u32);
 
-/// `MaterialGpu::flags` bits.
+/// [`MaterialGpu::flags`] bits.
 pub mod material_flags {
+    /// It tests alpha: it is cut out where its coverage falls below
+    /// [`MaterialGpu::alpha_cutoff`](crate::MaterialGpu::alpha_cutoff).
     pub const ALPHA_TESTED: u32 = 1 << 0;
+    /// Both sides draw and emit.
     pub const DOUBLE_SIDED: u32 = 1 << 1;
+    /// A thin wall with no interior.
     pub const THIN_WALLED: u32 = 1 << 2;
+    /// Drawn and traced by dielectric rays only.
     pub const DIELECTRIC: u32 = 1 << 3;
+    /// As [`DIELECTRIC`], its coverage the presence.
     pub const PRESENCE: u32 = 1 << 4;
+    /// It emits.
     pub const EMISSIVE: u32 = 1 << 5;
+    /// It shows its emission only.
     pub const UNLIT: u32 = 1 << 6;
+    /// It scatters below its surface.
     pub const SUBSURFACE: u32 = 1 << 7;
+    /// Its mesh is displaced.
     pub const DISPLACED: u32 = 1 << 8;
+    /// It has a coat.
     pub const COAT: u32 = 1 << 9;
+    /// It has fuzz.
     pub const FUZZ: u32 = 1 << 10;
+    /// It has a thin film.
     pub const THIN_FILM: u32 = 1 << 11;
+    /// The specular lobe is anisotropic.
     pub const ANISOTROPY: u32 = 1 << 12;
     /// The ray origin policy, 0-2 (default, surface, triangle), in bits 13-14.
     pub const ORIGIN_SHIFT: u32 = 13;
+    /// The ray origin policy's bits.
     pub const ORIGIN_MASK: u32 = 3 << ORIGIN_SHIFT;
+    /// It binds a slot past the transmission slot, which hits on other materials don't look at.
     pub const MORE_TEXTURES: u32 = 1 << 22;
+    /// A slot reads the vertex color stream.
     pub const VERTEX: u32 = 1 << 24;
+    /// The normal map holds mesh space directions.
     pub const OBJECT_NORMAL: u32 = 1 << 25;
+    /// The coat's normal map holds mesh space directions.
     pub const OBJECT_COAT_NORMAL: u32 = 1 << 26;
     /// `MaterialGpu::back` is the material of the surface's back.
     pub const HAS_BACK: u32 = 1 << 28;
@@ -57,17 +76,24 @@ pub mod material_flags {
     pub const MEDIUM_TEXTURED: u32 = 1 << 31;
 }
 
-/// `MaterialGpu::lobes` bits (`material.slang`'s `MATERIAL_LOBE_*`): what a material's surface may show
-/// beyond the plain part. The material table sets them on every record it stores, from the
+/// [`MaterialGpu::lobes`] bits (`material.slang`'s `MATERIAL_LOBE_*`): what a material's surface
+/// may show beyond the plain part. The material table sets them on every record it stores, from the
 /// record's weights, which the standard surface shades by, and from what the record's linked
 /// surface type declares.
 pub mod material_lobes {
+    /// It transmits.
     pub const TRANSMISSION: u32 = 1 << 0;
+    /// It scatters below its surface.
     pub const SUBSURFACE: u32 = 1 << 1;
+    /// It has a coat.
     pub const COAT: u32 = 1 << 2;
+    /// It has fuzz.
     pub const FUZZ: u32 = 1 << 3;
+    /// It has a thin film.
     pub const THIN_FILM: u32 = 1 << 4;
+    /// It emits.
     pub const EMISSION: u32 = 1 << 5;
+    /// The specular lobe is anisotropic.
     pub const ANISOTROPY: u32 = 1 << 6;
     /// The lobes a path's rich stages hold.
     pub const RICH: u32 = SUBSURFACE | COAT | FUZZ | THIN_FILM;
@@ -85,16 +111,21 @@ const VERTEX_COMPLEMENT_SHIFT: u32 = 21;
 /// A texture bound to a cooked material: its heap index, its
 /// [`TextureHeader::primaries`](orr_pack::texture::TextureHeader::primaries) and the sampler of
 /// its binding, from [`binding_sampler`]. A tile set has the primaries its tiles share, any index
-/// but [`TextureIndex::NONE`], and `tiles`: the table `texture_tile` reads.
+/// but [`TextureIndex::NONE`], and [`tiles`](BoundTexture::tiles): the table `texture_tile` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundTexture {
+    /// The texture's heap index; any but [`TextureIndex::NONE`] for a tile set.
     pub index: TextureIndex,
+    /// The texture's [`TextureHeader::primaries`](orr_pack::texture::TextureHeader::primaries).
     pub primaries: u8,
+    /// The sampler of the binding.
     pub sampler: SamplerIndex,
+    /// A tile set's tile table, which `texture_tile` reads; null for a whole texture.
     pub tiles: GpuPtr<u32>,
 }
 
 impl BoundTexture {
+    /// No texture.
     pub const NONE: Self = Self {
         index: TextureIndex::NONE,
         primaries: Primaries::Rec709.id(),
@@ -148,7 +179,7 @@ fn binding_modes(b: &TextureBinding, t: &BoundTexture) -> u32 {
 
 impl MaterialGpu {
     /// The lobes a scene's material table gives the record where no surface type links
-    /// (`lobes`): those its own weights give it.
+    /// ([`lobes`](MaterialGpu::lobes)): those its own weights give it.
     pub fn standard_lobes(&self) -> u32 {
         record_lobes(self, &[0])
     }

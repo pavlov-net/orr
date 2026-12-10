@@ -55,8 +55,8 @@
 //! as long as its holder is used ([`Residency::lock_while_used`]), and what it depends on,
 //! counts like any other when the frame read or requested it; the rest of those units the
 //! sample reports apart ([`Demand::held`]), as their holders take the room the frames leave
-//! and go when there is none. What a frame's detail asks for beyond the budget shows there, which the
-//! requests a plan turns down do not.
+//! and go when there is none. What a frame's detail asks for beyond the budget shows there, which
+//! the requests a plan turns down do not.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -121,12 +121,14 @@ pub enum ResidencyClass {
     MeshPages,
     /// Texture tiles and mip tails, and whole textures that do not stream.
     Textures,
+    /// Instance page records and windows of animated rows.
     InstancePages,
     /// Blobs the consumer requests into its own memory ([`crate::Scenes::request_blob`]).
     UserBlobs,
 }
 
 impl ResidencyClass {
+    /// Every class, in the order of [`ResidencyStats::classes`].
     pub const ALL: [Self; CLASSES] = [
         Self::MeshPages,
         Self::Textures,
@@ -160,6 +162,7 @@ pub enum RequestSource {
 }
 
 impl RequestSource {
+    /// Every source, in the order of [`ResidencyStats::dropped`].
     pub const ALL: [Self; SOURCES] = [
         Self::Traversal,
         Self::FinerCuts,
@@ -177,8 +180,11 @@ pub struct ClassStats {
     pub budget: u64,
     /// The budget the scenes were configured with ([`crate::Budgets`]).
     pub configured: u64,
+    /// Bytes of its resident units.
     pub resident_bytes: u64,
+    /// Bytes of its units in flight.
     pub loading_bytes: u64,
+    /// Its resident units.
     pub resident_units: u32,
 }
 
@@ -189,6 +195,7 @@ pub struct ResidencyStats {
     pub classes: [ClassStats; CLASSES],
     /// Units the step sent to the loading side.
     pub loads: u32,
+    /// Units the step evicted.
     pub evictions: u32,
     /// Requests the step could not serve, by [`RequestSource::ALL`] order: over budget with
     /// too little evictable, or with the in-flight limit reached, whatever their dependencies
@@ -255,10 +262,12 @@ pub struct ResidencyStats {
 }
 
 impl ResidencyStats {
+    /// The figures of `class`.
     pub fn class(&self, class: ResidencyClass) -> &ClassStats {
         &self.classes[class as usize]
     }
 
+    /// Requests from `source` the step dropped.
     pub fn dropped_from(&self, source: RequestSource) -> u32 {
         self.dropped[source as usize]
     }

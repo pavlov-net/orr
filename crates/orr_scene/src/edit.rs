@@ -38,6 +38,7 @@ pub(crate) const EDIT_SPHERES: usize = 64;
 /// What [`crate::Scenes::create_edit`] edits.
 #[derive(Clone, Copy, Debug)]
 pub struct EditDesc<'a> {
+    /// The model whose mesh the edit copies. It needs a mesh and must not be an edit itself.
     pub model: ModelId,
     /// Spheres (center xyz, radius, mesh space) around what the edit changes; `None`, or more
     /// than 64, the whole mesh. Every level 0 group meeting one is held at level 0 and handed
@@ -72,6 +73,7 @@ pub struct EditRef {
     pub mesh: u32,
     /// The groups held at level 0.
     pub groups: GpuPtr<EditGroupGpu>,
+    /// The number of entries at [`Self::groups`].
     pub group_count: u32,
 }
 

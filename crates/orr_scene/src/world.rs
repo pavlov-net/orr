@@ -5,10 +5,13 @@ use orr_math::{DVec3, IVec3, Vec3};
 /// Render origins sit on a grid of 2^9 = 512 m, or on the cell grid when cells are larger.
 pub(crate) const REBASE_GRID_LOG2: u32 = 9;
 
-/// A world position: cell `cell` of edge 2^cell_log2 m plus `offset` inside it.
+/// A world position: cell [`cell`](WorldPos::cell) of edge 2^cell_log2 m plus
+/// [`offset`](WorldPos::offset) inside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorldPos {
+    /// The cell, in units of 2^cell_log2 m.
     pub cell: IVec3,
+    /// m from the cell's lowest corner, within the cell.
     pub offset: Vec3,
 }
 

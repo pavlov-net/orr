@@ -13,6 +13,7 @@ use crate::material::{TILED, material_flags as f};
 pub struct SceneFeatures(pub u64);
 
 impl SceneFeatures {
+    /// Nothing.
     pub const NONE: Self = Self(0);
     /// Paths through a material may take a random walk: through its subsurface medium or its
     /// dense scattering interior.
@@ -34,10 +35,13 @@ impl SceneFeatures {
     /// The scene holds a smoke entry: a view's [`RasterView::smoke_args`](crate::RasterView)
     /// is then set.
     pub const SMOKE: Self = Self(1 << 7);
-    /// A material has a coat, fuzz, a thin film or a subsurface weight above 0.
+    /// A material has a coat weight above 0.
     pub const COAT: Self = Self(1 << 8);
+    /// A material has a fuzz weight above 0.
     pub const FUZZ: Self = Self(1 << 9);
+    /// A material has a thin film weight above 0.
     pub const THIN_FILM: Self = Self(1 << 10);
+    /// A material has a subsurface weight above 0.
     pub const SUBSURFACE: Self = Self(1 << 11);
     /// Geometry may have the class of a dielectric or a presence layer: a material that gave
     /// a mesh its class was one, or a producer entry is.
@@ -63,8 +67,9 @@ impl SceneFeatures {
     pub const STREAMED_TEXTURES: Self = Self(1 << 25);
     /// A neural texture set has stood in for a texture: the material resolve may decode one.
     pub const NEURAL_TEXTURES: Self = Self(1 << 30);
-    /// The scene holds a producer entry, and one of strands.
+    /// The scene holds a producer entry.
     pub const PRODUCERS: Self = Self(1 << 19);
+    /// The scene holds a strand entry.
     pub const STRANDS: Self = Self(1 << 20);
     /// The scene holds a point entry, whose points rays test as spheres.
     pub const POINTS: Self = Self(1 << 43);
@@ -164,6 +169,7 @@ impl SceneFeatures {
         !ruled_out
     }
 
+    /// Whether every feature of `other` is in `self`.
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }

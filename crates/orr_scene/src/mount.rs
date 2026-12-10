@@ -83,9 +83,11 @@ pub enum PackSource {
 /// A mount's progress, polled with [`crate::Scenes::mount_state`].
 #[derive(Clone, Debug)]
 pub enum LoadState {
+    /// Its index or an asset is still loading.
     Pending,
     /// Every asset is resident and its lookups succeed.
     Ready,
+    /// The mount failed with this error, and its lookups fail with [`Error::MountFailed`].
     Failed(Arc<Error>),
 }
 
@@ -211,11 +213,13 @@ fn hierarchy_depth(nodes: &[orr_pack::mesh::Node], roots: &[u32]) -> u32 {
     levels
 }
 
-/// A resident skeleton: its blob (`orr_pack::skeleton`), which pose kernels read in place
+/// A resident skeleton: its blob ([`orr_pack::skeleton`]), which pose kernels read in place
 /// through `orr_pack.skeleton`, valid until its pack is unmounted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkeletonRef {
+    /// The skeleton's blob.
     pub blob: GpuPtr<u8>,
+    /// Joints in the skeleton.
     pub joint_count: u32,
     /// Where the skeleton's space, which its model's mesh and its palettes stand in, stands in
     /// the space the model was cooked in (`SkeletonInfo::origin`): a copy placed by `T` stands
@@ -224,16 +228,23 @@ pub struct SkeletonRef {
     pub origin: DVec3,
 }
 
-/// A resident clip (`orr_pack::clip`): its header and samples, which pose kernels read in
+/// A resident clip ([`orr_pack::clip`]): its header and samples, which pose kernels read in
 /// place through `orr_pack.skeleton`, valid until its pack is unmounted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClipRef {
+    /// The clip's header, an [`orr_pack::clip::ClipHeader`].
     pub header: GpuPtr<u8>,
+    /// The clip's samples.
     pub samples: GpuPtr<u8>,
+    /// The skeleton the clip animates.
     pub skeleton: AssetId,
+    /// Joints per frame.
     pub joint_count: u32,
+    /// Frames, the first at the clip's start and the last at its end.
     pub frame_count: u32,
+    /// Frames per second.
     pub sample_rate: f32,
+    /// Seconds from the first frame to the last.
     pub duration: f32,
 }
 
@@ -243,6 +254,7 @@ pub struct ClipRef {
 /// (blob 2) is requested with [`crate::Scenes::request_blob`].
 #[derive(Debug)]
 pub struct InstancePage {
+    /// The page's cooked header.
     pub info: InstancePageInfo,
     /// Null while the records are not resident. The page's exact table follows them.
     pub records: GpuPtr<InstanceRecord>,

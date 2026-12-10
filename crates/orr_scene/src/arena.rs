@@ -29,6 +29,7 @@ pub enum ViewStep {
     SceneReferred,
     /// Metering, adaptation, motion blur and glare.
     Exposure,
+    /// Tone mapping.
     Tonemap,
     /// The display-linear hook.
     DisplayLinear,
@@ -57,11 +58,14 @@ impl ViewStep {
 /// The steps a target's contents live through, both included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
+    /// The step the contents are first written in.
     pub first: ViewStep,
+    /// The last step that reads them.
     pub last: ViewStep,
 }
 
 impl Span {
+    /// The steps from `first` to `last`, both included.
     pub const fn new(first: ViewStep, last: ViewStep) -> Self {
         Self { first, last }
     }
@@ -95,6 +99,7 @@ pub struct ArenaRequest {
 }
 
 impl ArenaRequest {
+    /// A texture target called `name`, unique within the arena, whose contents live through `span`.
     pub const fn texture(name: &'static str, desc: TextureDesc, span: Span) -> Self {
         Self {
             name,
@@ -174,6 +179,7 @@ pub struct ArenaTexture {
 }
 
 impl ArenaTexture {
+    /// The texture. Debug builds panic when it is taken outside its span.
     pub fn texture(&self) -> &Arc<Texture> {
         self.place.check();
         &self.texture
@@ -229,11 +235,15 @@ struct Entry {
 /// One target's place in [`ArenaReport`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaTarget {
+    /// The name it was requested under.
     pub name: &'static str,
+    /// The steps its contents live through.
     pub span: Span,
     /// Offset in the shared block; 0 without aliasing.
     pub offset: u64,
+    /// Its size in bytes.
     pub bytes: u64,
+    /// Whether it shares bytes of the block with other targets.
     pub aliased: bool,
 }
 
@@ -244,6 +254,7 @@ pub struct ArenaReport {
     pub bytes: u64,
     /// The targets' sizes summed.
     pub unaliased_bytes: u64,
+    /// Every target, in the order they were requested.
     pub targets: Vec<ArenaTarget>,
 }
 
@@ -265,6 +276,8 @@ pub struct ViewArena {
 }
 
 impl ViewArena {
+    /// An empty arena on `device`. With `aliasing`, targets whose spans do not overlap share
+    /// memory.
     pub fn new(device: &Device, aliasing: bool) -> Self {
         Self {
             device: device.clone(),
@@ -434,6 +447,7 @@ impl ViewArena {
         })
     }
 
+    /// What the arena holds as last laid out.
     pub fn report(&self) -> ArenaReport {
         let unaliased_bytes = self.entries.iter().map(|e| e.bytes).sum();
         ArenaReport {

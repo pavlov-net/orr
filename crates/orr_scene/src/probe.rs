@@ -119,8 +119,11 @@ const SLOTS: [&str; 43] = [
 /// A streamed unit's residency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnitState {
+    /// Not resident and not loading.
     Absent,
+    /// Its load is in flight.
     Loading,
+    /// Resident.
     Resident,
     /// Its load or that of a unit it depends on failed: it never loads.
     Failed,
@@ -150,6 +153,7 @@ pub enum PlanOutcome {
 /// A streamed unit as the loading side holds it when the probe is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnitStatus {
+    /// Its residency.
     pub state: UnitState,
     /// Placed by the mount and never evicted.
     pub pinned: bool,
@@ -167,19 +171,24 @@ pub struct UnitStatus {
 /// The tile of a streamed texture a tap wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProbeTile {
+    /// The tile's mip.
     pub mip: u32,
+    /// The tile's position in its mip, in tiles.
     pub xy: [u32; 2],
     /// The tile is bound and its texels landed.
     pub mapped: bool,
-    /// The last frame whose texture feedback asked for it; `u64::MAX` never.
+    /// The last frame whose texture feedback asked for it; [`u64::MAX`] never.
     pub heard: u64,
+    /// The tile's unit.
     pub status: UnitStatus,
 }
 
 /// One texture slot the pixel's material binds.
 #[derive(Clone, Debug)]
 pub struct ProbeTap {
+    /// The slot as the frame's GPU saw it.
     pub gpu: ProbeTexture,
+    /// The texture's name in its pack; `None` for one no ready mount holds.
     pub name: Option<String>,
     /// The tile of the mip the tap wants over its cell, for a streamed texture below its tail.
     pub tile: Option<ProbeTile>,
@@ -188,26 +197,38 @@ pub struct ProbeTap {
 /// The settings the frame chose geometry with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProbeSettings {
+    /// [`RendererDesc::raster_error_pixels`](crate::RendererDesc::raster_error_pixels).
     pub raster_error_pixels: f32,
+    /// [`RendererDesc::rt_error_pixels`](crate::RendererDesc::rt_error_pixels).
     pub rt_error_pixels: f32,
+    /// [`RendererDesc::culled_error_scale`](crate::RendererDesc::culled_error_scale).
     pub culled_error_scale: f32,
+    /// [`RendererDesc::rt_merge_pixels`](crate::RendererDesc::rt_merge_pixels).
     pub rt_merge_pixels: f32,
+    /// [`RendererDesc::software_raster_pixels`](crate::RendererDesc::software_raster_pixels).
     pub software_raster_pixels: f32,
-    /// Budgets of the mesh page pool and the texture pool, in bytes.
+    /// Budget of the mesh page pool, in bytes.
     pub mesh_pool: u64,
+    /// Budget of the texture pool, in bytes.
     pub texture_pool: u64,
 }
 
 /// The view the probed frame rendered.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProbeView {
+    /// [`ViewDesc::position`](crate::ViewDesc::position).
     pub position: DVec3,
-    /// World from view.
+    /// [`ViewDesc::rotation`](crate::ViewDesc::rotation).
     pub rotation: Quat,
+    /// Vertical field of view, radians.
     pub fov_y: f32,
+    /// [`ViewDesc::render_extent`](crate::ViewDesc::render_extent).
     pub render_extent: [u32; 2],
+    /// [`ViewDesc::output_extent`](crate::ViewDesc::output_extent).
     pub output_extent: [u32; 2],
+    /// [`ViewDesc::jitter`](crate::ViewDesc::jitter).
     pub jitter: [f32; 2],
+    /// [`ViewDesc::mip_bias`](crate::ViewDesc::mip_bias).
     pub mip_bias: f32,
 }
 
@@ -229,40 +250,52 @@ pub(crate) struct PendingProbe {
 }
 
 /// One probed pixel. The GPU fields are as the frame drew it; the names, groups and unit
-/// states are what the CPU held when the probe was read, frame `read_at`.
+/// states are what the CPU held when the probe was read, frame [`read_at`](PixelProbe::read_at).
 #[derive(Clone, Debug)]
 pub struct PixelProbe {
+    /// The frame the probe was recorded into.
     pub frame: u64,
+    /// The frame the probe was read at, once its frame completed.
     pub read_at: u64,
     /// In render pixels.
     pub pixel: [u32; 2],
+    /// The view the frame rendered.
     pub view: ProbeView,
-    /// The detail scales in force: `memory_scale`, its `visible_scale` and `hidden_scale` parts
-    /// and `rt_scale` the frame's traversal ran at, `mesh_demand`, `mesh_budget` and
-    /// `mesh_held` of the last frame completed before it.
+    /// The detail scales in force: the scales the frame's traversal ran at, and
+    /// the mesh figures of the last frame completed before it.
     pub detail: DetailStats,
     /// The residency figures of the probed frame's step 1.
     pub residency: ResidencyStats,
+    /// The settings the frame chose geometry with.
     pub settings: ProbeSettings,
     /// The scene's focus set the traversal took.
     pub foci: Vec<FocusPoint>,
+    /// The pixel as the frame's GPU saw it.
     pub gpu: ProbeGpu,
+    /// The mount of the pixel's model; `None` for no model, such as a producer entry's cluster.
     pub mount: Option<MountId>,
+    /// The pack name of the pixel's model.
     pub model_name: Option<String>,
+    /// The pack name of the model's mesh.
     pub mesh_name: Option<String>,
     /// The pack name of the model of the slot's nearer chain step, which ray tracing traces.
     pub rt_model_name: Option<String>,
     /// While the slot fades, the pack name of the model of its farther chain step.
     pub far_model_name: Option<String>,
+    /// The pack name of the material of the cluster's mesh section.
     pub section_material_name: Option<String>,
+    /// The pack name of the material of the side the pixel shows.
     pub material_name: Option<String>,
-    /// The DAG group holding the cluster and its index, and the group it was simplified from.
+    /// The DAG group holding the cluster and its index.
     pub group: Option<(u32, Group)>,
+    /// The group [`Self::group`] was simplified from.
     pub from_group: Option<Group>,
-    /// The streamed units of the cluster's page and of its from group's page; `None` where
+    /// The streamed unit of the cluster's page; `None` where
     /// the page is pinned or the mesh does not stream.
     pub page: Option<UnitStatus>,
+    /// As [`Self::page`], of [`Self::from_group`]'s page.
     pub from_page: Option<UnitStatus>,
+    /// The texture slots the material binds, as the frame's GPU tapped them.
     pub textures: Vec<ProbeTap>,
 }
 

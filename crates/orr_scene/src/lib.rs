@@ -1,17 +1,40 @@
 //! Scenes for orr: global asset state and any number of resident scenes, their GPU tables,
 //! the per-frame upload windows consumers write through, views, and the frame skeleton.
+//! orr_scene draws each view's geometry into a G-buffer; lighting and output are other crates'
+//! passes over the [`RasterView`] it hands back.
+//!
+//! # Main types
+//!
+//! - [`Scenes`] owns everything: the device's scene tables, mounted packs ([`MountId`]), the
+//!   global material table, view histories ([`ViewHistoryId`]) and the loading side. It is made
+//!   once from a [`RendererDesc`] and starts each frame.
+//! - [`Frame`] is one frame in flight, from [`Scenes::begin_frame`] to [`Frame::end`].
+//! - [`SceneWriter`] changes one scene ([`SceneId`]) in a frame: transform groups
+//!   ([`TransformGroupId`]), copies of cooked models ([`ModelId`], [`InstancesDesc`],
+//!   [`SkinnedDesc`]), instance pages ([`InstancePageRef`]), producer entries
+//!   ([`ProducerDesc`]), lights ([`Light`]), decals ([`Decal`]), domes ([`Dome`]) and medium
+//!   proxies ([`MediumProxy`]). [`MaterialWriter`] changes the global material table
+//!   ([`MaterialId`]).
+//! - [`ViewDesc`] is one camera rendering one scene; [`Frame::raster_view`] draws it and returns
+//!   its [`RasterView`], whose transient targets live in the view's [`ViewArena`].
+//! - [`SceneRoot`] and the other `*Gpu` types are the tables as kernels read them, from the
+//!   Slang module `orr_scene`.
+//!
+//! # Frames
 //!
 //! A frame runs in a fixed order on the render thread: [`Scenes::begin_frame`], writes
 //! through [`SceneWriter`] and [`MaterialWriter`] (from any threads), one
 //! [`Frame::update_scenes`], one [`Frame::raster_view`] per view, then [`Frame::end`].
-//! `update_scenes` traverses each scene's cluster DAGs once for its focus set, choosing the
-//! clusters every view culls and rasters and the ones each traced copy's BLAS holds. A
-//! view's raster half culls and draws the scene's clusters into a visibility buffer in two
+//! [`update_scenes`](Frame::update_scenes) traverses each scene's cluster DAGs once for its focus
+//! set, choosing the clusters every view culls and rasters and the ones each traced copy's BLAS
+//! holds. A view's raster half culls and draws the scene's clusters into a visibility buffer in two
 //! passes around an HZB and resolves each pixel's surface into the G-buffer that later
 //! passes read through `load_gsurface`.
-//! Writers put data straight into mapped upload memory and `update_scenes` applies every
-//! write with one scatter dispatch; orr keeps no CPU copy of GPU tables. Every pass reads
-//! a scene through its [`SceneRoot`].
+//! Writers put data straight into mapped upload memory and [`update_scenes`](Frame::update_scenes)
+//! applies every write with one scatter dispatch; orr keeps no CPU copy of GPU tables. Every pass
+//! reads a scene through its [`SceneRoot`].
+//!
+//! # Streaming
 //!
 //! Packs mount from a file or from memory ([`Scenes::mount`]). Their reads, decodes and
 //! copies run on the loading side ([`Loading`]): orr's loading thread and the threads the
@@ -23,6 +46,8 @@
 //! than their budget holds, the error thresholds geometry is chosen by coarsen evenly until
 //! what they want fits ([`DetailStats`]). Consumers stream their own blobs into their own
 //! memory with [`Scenes::request_blob`].
+//!
+//! # Instance pages, edits and subdivision
 //!
 //! A cooked instance page is placed with [`SceneWriter::add_instance_page`]; its records
 //! stream as well, nearest a scene's foci first, and its copies are hidden while they are not
@@ -141,7 +166,7 @@ pub use view::{
 };
 pub use world::WorldPos;
 
-/// The tessellation pattern table that a generated cluster's `ProducerClusterGpu::topology`
+/// The tessellation pattern table that a generated cluster's [`ProducerClusterGpu::topology`]
 /// indexes.
 pub mod tessellation {
     pub use crate::tessellate::{BARY_ONE, Pattern, pattern, unpack_factors};
@@ -167,47 +192,77 @@ mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 
+/// What a call of orr_scene can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A GPU call failed.
     #[error(transparent)]
     Gpu(#[from] orr_gpu::Error),
+    /// No scene has this id.
     #[error("{0:?} does not exist")]
     UnknownScene(SceneId),
+    /// The frame does not list the scene ([`FrameDesc::scenes`]).
     #[error("{0:?} is not listed in this frame")]
     NotListed(SceneId),
     /// A focus whose position is not finite, or whose pixels per radian is not finite and
     /// above 0.
     #[error("{0:?} is not a focus")]
     InvalidFocus(FocusPoint),
+    /// A [`SceneWriter`] of the scene is already out this frame.
     #[error("{0:?} already has a writer this frame")]
     WriterTaken(SceneId),
+    /// No view history has this id.
     #[error("{0:?} does not exist")]
     UnknownViewHistory(ViewHistoryId),
+    /// A table has no room left.
     #[error("{what}: all {capacity} entries are in use")]
-    Capacity { what: &'static str, capacity: u32 },
+    Capacity {
+        /// The table.
+        what: &'static str,
+        /// The entries it holds at most.
+        capacity: u32,
+    },
+    /// A linked kernel module was built against other sources than the compiled-in one.
     #[error(transparent)]
     Kernels(#[from] orr_shaders::KernelMismatch),
+    /// A pack is not valid.
     #[error(transparent)]
     Pack(#[from] orr_pack::Error),
+    /// Reading a pack failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// No mount has this id.
     #[error("{0:?} does not exist")]
     UnknownMount(MountId),
+    /// The mount is still loading ([`LoadState::Pending`]).
     #[error("{0:?} is still loading")]
     NotReady(MountId),
+    /// The mount failed to load ([`LoadState::Failed`]).
     #[error("{0:?} failed to load")]
     MountFailed(MountId),
+    /// What a mount pins does not fit a pool's budget.
     #[error("{pool}: over its budget of {budget} bytes")]
-    Budget { pool: &'static str, budget: u64 },
+    Budget {
+        /// The pool.
+        pool: &'static str,
+        /// Its budget in bytes.
+        budget: u64,
+    },
+    /// The mount was unmounted before its load finished.
     #[error("{0:?} was unmounted while loading")]
     Unmounted(MountId),
+    /// The mount holds no asset of the class looked up under this id.
     #[error("{asset} is not an asset of this class in {mount:?}")]
     Missing {
+        /// The mount looked in.
         mount: MountId,
+        /// The asset looked for.
         asset: orr_pack::AssetId,
     },
+    /// No requested blob has this id.
     #[error("{0:?} does not exist")]
     UnknownBlob(BlobId),
+    /// A cooked texture's Vulkan format has no [`orr_gpu`] format.
     #[error("texture format {0} has no GPU format")]
     TextureFormat(u32),
     /// A texture's extent or layers are past what the device creates: its 2D or cube extent
@@ -216,10 +271,15 @@ pub enum Error {
         "texture {entry} of {width} x {height} with {layers} layers is past the device's {limit}"
     )]
     TextureLimit {
+        /// The texture's entry in its pack.
         entry: String,
+        /// Its width in texels.
         width: u32,
+        /// Its height in texels.
         height: u32,
+        /// Its array layers.
         layers: u32,
+        /// The device limit it passes.
         limit: String,
     },
     /// Cage-only models have no mesh for instances to draw; their copies are
@@ -230,21 +290,28 @@ pub enum Error {
     /// or the stale one of an unmounted pack's model.
     #[error("{0:?} is not resident")]
     NotResident(ModelId),
+    /// The model has no subdivision cage.
     #[error("{0:?} has no subdivision cage")]
     NoCage(ModelId),
+    /// No edit has this id, or it was destroyed.
     #[error("{0:?} does not exist")]
     UnknownEdit(EditId),
+    /// No mounted instance page has this id.
     #[error("{0:?} does not exist")]
     UnknownPage(PageId),
+    /// The layout has no partition of this index ([`PartitionRef::partition`]).
     #[error("the layout has no partition {0}")]
     UnknownPartition(usize),
+    /// No placed partition has this id, or it was removed.
     #[error("{0:?} does not exist")]
     UnknownPlacedPartition(PartitionId),
     /// The scene did not hand the light id out, or it was removed.
     #[error("{0:?} does not exist")]
     UnknownLight(LightId),
+    /// The scene did not hand the decal id out, or it was removed.
     #[error("{0:?} does not exist")]
     UnknownDecal(DecalId),
+    /// The scene did not hand the dome id out, or it was removed.
     #[error("{0:?} does not exist")]
     UnknownDome(DomeId),
     /// A material's back is of another surface id than its own, and neither linked surface
@@ -252,7 +319,12 @@ pub enum Error {
     #[error(
         "{front:?} has {back:?} of another surface id as its back, which neither linked surface type declares"
     )]
-    UndeclaredOtherSide { front: MaterialId, back: MaterialId },
+    UndeclaredOtherSide {
+        /// The material.
+        front: MaterialId,
+        /// Its back.
+        back: MaterialId,
+    },
     /// A page hangs from an entry of a transform group that is not a page's.
     #[error("{0:?} holds no palette entry {1}")]
     NoFrameJoint(TransformGroupId, u32),
@@ -266,12 +338,18 @@ pub enum Error {
     /// An edit cannot be edited, nor a model without a mesh.
     #[error("{model:?} cannot be edited: {reason}")]
     NotEditable {
+        /// The model.
         model: ModelId,
+        /// Why.
         reason: &'static str,
     },
+    /// A chain of farther models ([`Scenes::set_chain`], [`Scenes::set_chain_traced`]) that
+    /// cannot be set.
     #[error("chain of {model:?}: {reason}")]
     InvalidChain {
+        /// The model the chain is of.
         model: ModelId,
+        /// Why.
         reason: &'static str,
     },
 }
@@ -283,4 +361,5 @@ impl Error {
     }
 }
 
+/// orr_scene's result, failing with [`Error`] by default.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

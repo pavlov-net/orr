@@ -43,8 +43,11 @@ const KEY_RING: u32 = 2;
 /// corners. A generated cluster's vertex `i` lies at pattern vertex `i` of its subpatch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pattern {
+    /// Odd segment counts on its edges v0-v1, v1-v2 and v2-v0.
     pub counts: [u32; 3],
+    /// Per vertex, its key, naming its ring, side and index.
     pub keys: Vec<u32>,
+    /// Triangles of cluster-local corners.
     pub triangles: Vec<[u8; 3]>,
 }
 

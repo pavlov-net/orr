@@ -13,6 +13,7 @@ use crate::world::{WorldPos, render_position};
 pub struct LightId(pub u32);
 
 impl LightId {
+    /// No light: an unused entry of [`DiscProfile::Textured::lit_by`].
     pub const NONE: Self = Self(u32::MAX);
 }
 
@@ -21,7 +22,7 @@ impl LightId {
 /// from it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LightTables {
-    /// Entries of the light table: every `LightId` set is below it.
+    /// Entries of the light table: every [`LightId`] set is below it.
     pub lights: u32,
     /// Entries of the emissive list, `SceneRoot::emissive_capacity`.
     pub entries: u32,
@@ -37,34 +38,53 @@ pub struct LightTables {
 /// it, no ray meets its body, and no shadow ray is traced toward it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Light {
+    /// A distant disc, such as a sun.
     Directional(DirectionalLight),
-    /// A point emitting `intensity` candela, shaped by `shaping`. Only next-event estimation
-    /// reaches it: no ray meets it, and its body casts no shadow.
+    /// A point emitting [`intensity`](Light::Point::intensity) candela, shaped by
+    /// [`shaping`](Light::Point::shaping). Only next-event estimation reaches it: no ray meets it,
+    /// and its body casts no shadow.
     Point {
+        /// The point in world space.
         position: DVec3,
+        /// Candela.
         intensity: Vec3,
+        /// How emission falls off around an axis; `None` leaves it unshaped.
         shaping: Option<Shaping>,
+        /// Whether surfaces shadow it.
         shadows: bool,
     },
-    /// A sphere emitting `intensity` candela, shaped by `shaping`. Only the BSDF rays of paths
-    /// see its body: the camera does not, and its body casts no shadow. It stays dark where f32
-    /// cannot hold its radiance, `intensity` over π `radius`², or `radius`² as a normal number.
+    /// A sphere emitting [`intensity`](Light::Sphere::intensity) candela, shaped by
+    /// [`shaping`](Light::Sphere::shaping). Only the BSDF rays of paths see its body: the camera
+    /// does not, and its body casts no shadow. It stays dark where f32 cannot hold its radiance,
+    /// `intensity` over π [`radius`](Light::Sphere::radius)², or `radius`² as a normal number.
     Sphere {
+        /// The sphere's center in world space.
         position: DVec3,
+        /// m.
         radius: f32,
+        /// Candela.
         intensity: Vec3,
+        /// How emission falls off around an axis; `None` leaves it unshaped.
         shaping: Option<Shaping>,
+        /// Whether surfaces shadow it.
         shadows: bool,
     },
-    /// A one-sided rectangle emitting `luminance` nits towards `edge_x` x `edge_y`, shaped by
-    /// `shaping`. Only the BSDF rays of paths see it: the camera does not, and its body casts no
-    /// shadow.
+    /// A one-sided rectangle emitting [`luminance`](Light::Rect::luminance) nits towards
+    /// [`edge_x`](Light::Rect::edge_x) x [`edge_y`](Light::Rect::edge_y), shaped by
+    /// [`shaping`](Light::Rect::shaping). Only the BSDF rays of paths see it: the camera does not,
+    /// and its body casts no shadow.
     Rect {
+        /// The rectangle's center in world space.
         center: DVec3,
+        /// One whole edge in world space (m), spanning half of it each way from `center`.
         edge_x: Vec3,
+        /// The other whole edge, as [`edge_x`](Light::Rect::edge_x).
         edge_y: Vec3,
+        /// Nits.
         luminance: Vec3,
+        /// How emission falls off around an axis; `None` leaves it unshaped.
         shaping: Option<Shaping>,
+        /// Whether surfaces shadow it.
         shadows: bool,
     },
 }
@@ -78,19 +98,27 @@ pub struct DirectionalLight {
     pub illuminance: Vec3,
     /// Radians, above 0.
     pub angular_radius: f32,
+    /// How radiance is spread over the disc.
     pub disc: DiscProfile,
 }
 
 /// How radiance is spread over a directional light's disc.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DiscProfile {
+    /// The same radiance over the whole disc.
     Uniform,
+    /// Darker toward the edge, as the Sun's limb is (Neckel and Labs); the illuminance stays the
+    /// light's.
     LimbDarkened,
-    /// A sphere lit by up to four other directional lights (`LightId::NONE` = unused),
-    /// with `albedo` mapped onto the disc and `up` orienting it.
+    /// A sphere lit by up to four other directional lights ([`LightId::NONE`] = unused),
+    /// with [`albedo`](DiscProfile::Textured::albedo) mapped onto the disc and
+    /// [`up`](DiscProfile::Textured::up) orienting it.
     Textured {
+        /// Mapped across the disc's square, top row up; [`TextureIndex::NONE`] for an albedo of 1.
         albedo: TextureIndex,
+        /// World direction the map's top faces, across the disc.
         up: Vec3,
+        /// The directional lights that light the sphere.
         lit_by: [LightId; 4],
     },
 }
@@ -98,8 +126,8 @@ pub enum DiscProfile {
 /// How a light's emission falls off around its axis, as UsdLux's `ShapingAPI` defines it. In
 /// a direction `θ` off the axis, emission is scaled by `lerp(focus_tint, 1, |cos θ|^focus)` and
 /// by `1 - smoothstep(θ, cone_angle (1 - cone_softness), cone_angle)`, and is 0 past
-/// `cone_angle`. The direction is the one light leaves along: from the point of the light it
-/// leaves toward what it lights.
+/// [`cone_angle`](Shaping::cone_angle). The direction is the one light leaves along: from the point
+/// of the light it leaves toward what it lights.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shaping {
     /// Unit direction the light's emission centers on.
@@ -110,6 +138,8 @@ pub struct Shaping {
     pub cone_softness: f32,
     /// At least 0; 0 leaves emission unscaled.
     pub focus: f32,
+    /// The tint emission takes off the axis, as [`Self::focus`] narrows it; straight along the axis
+    /// it is unscaled.
     pub focus_tint: Vec3,
 }
 

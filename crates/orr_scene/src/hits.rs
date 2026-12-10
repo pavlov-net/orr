@@ -33,7 +33,8 @@ use crate::{Result, SceneRoot};
 /// material be. Where surfaces link, the pin of id `k` follows at `k + 1`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HitGroups {
-    /// The linked surface types the pinned groups serve, ids 1 to `surfaces`.
+    /// The linked surface types the pinned groups serve, ids 1 to
+    /// [`surfaces`](HitGroups::surfaces).
     pub surfaces: u32,
     /// Triangles of copies' clusters under path rays: a closest-hit that shades the hit and an
     /// any-hit that decides by `orr_scene.candidates`'s `cover_path`.
@@ -49,10 +50,14 @@ pub struct HitGroups {
     pub emissive_path: Option<u32>,
     /// Triangles of producer entries' clusters under path rays.
     pub producer_path: Option<u32>,
-    /// As [`Self::rich_path`] and [`Self::layer_path`], of producer entries' clusters, served
+    /// As [`Self::rich_path`], of producer entries' clusters, served
     /// by [`Self::producer_path`] where `None`.
     pub producer_rich_path: Option<u32>,
+    /// As [`Self::layer_path`], of producer entries' clusters, served
+    /// by [`Self::producer_path`] where `None`.
     pub producer_layer_path: Option<u32>,
+    /// As [`Self::emissive_path`], of producer entries' clusters, served
+    /// by [`Self::producer_path`] where `None`.
     pub producer_emissive_path: Option<u32>,
     /// Strand entries' segments under path rays.
     pub strand_path: Option<u32>,
@@ -62,6 +67,8 @@ pub struct HitGroups {
     /// dielectric, with the closest-hit of a manifold walk's face ray on them, which the face
     /// ray's hit object runs from this record; `None` serves those by [`Self::shadow`].
     pub layer_shadow: Option<u32>,
+    /// As [`Self::layer_shadow`], of producer entries' clusters; `None` serves those by
+    /// [`Self::shadow`].
     pub producer_layer_shadow: Option<u32>,
     /// Particles under path rays: an any-hit that keeps them as what lies in front of the ray's
     /// hit and ignores them, since a record of zeros would commit them.
@@ -71,8 +78,8 @@ pub struct HitGroups {
     /// Points of point entries under path rays: a procedural group of `point_box_hit`, which
     /// tests each box's sphere, and the any-hit of [`Self::light_front`], which marks them.
     pub point_front: Option<u32>,
-    /// Points under shadow rays: a procedural group of `point_shadow_box_hit` and `point_shadow_hit`,
-    /// which takes what each lets through.
+    /// Points under shadow rays: a procedural group of `point_shadow_box_hit` and
+    /// `point_shadow_hit`, which takes what each lets through.
     pub point_shadow: Option<u32>,
     /// Medium proxies under shadow rays: a procedural group of `box_medium` and `proxy_shadow`.
     pub medium_shadow: Option<u32>,
