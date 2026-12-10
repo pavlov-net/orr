@@ -91,7 +91,7 @@ pub enum LoadState {
 
 /// A mounted pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MountId(pub u32);
+pub struct MountId(pub(crate) u32);
 
 /// A mounted instance page. It names no page once its pack is gone, whatever later takes its
 /// slot in the page table.

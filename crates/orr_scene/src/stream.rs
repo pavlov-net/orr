@@ -369,7 +369,7 @@ pub enum BlobTarget {
 
 /// A blob requested with [`crate::Scenes::request_blob`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BlobId(pub u32);
+pub struct BlobId(pub(crate) u32);
 
 /// A mount's units as the stream step sees them.
 pub(crate) struct MountUnits {

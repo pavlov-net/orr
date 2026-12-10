@@ -77,7 +77,7 @@ pub struct PartitionRef<'a> {
 
 /// A partition placed in a scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PartitionId(pub u32);
+pub struct PartitionId(pub(crate) u32);
 
 /// What a placed partition holds in its scene.
 pub(crate) struct PlacedPartition {

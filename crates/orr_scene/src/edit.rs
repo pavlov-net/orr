@@ -55,7 +55,7 @@ pub struct EditDesc<'a> {
 /// An edit, valid until [`crate::Scenes::destroy_edit`] or until its source's pack is
 /// unmounted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EditId(pub u32);
+pub struct EditId(pub(crate) u32);
 
 /// A ready edit, for consumer kernels and instances.
 #[derive(Clone, Copy, Debug)]
