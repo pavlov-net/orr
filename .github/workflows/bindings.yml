@@ -1,0 +1,46 @@
+name: bindings
+
+# Nothing else builds the generator, and this ties the committed bindings to their filters. The
+# output depends only on what these paths hold (the toolchain builds the generator and formats its
+# output), so it runs only on pull requests that change one. Main takes changes only through pull
+# requests. The generated files listed here are the outputs in tools/windows-bindings/src/main.rs.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/bindings.yml
+      - rust-toolchain.toml
+      - tools/gen-windows-bindings.sh
+      - tools/windows-bindings/**
+      - crates/orr_gpu/src/vulkan/windows_bindings.rs
+      - crates/orr_io/src/windows/bindings.rs
+      - crates/orr_io/src/windows/ioring.rs
+      - crates/orr_window/src/win32/bindings.rs
+      - crates/orr_window/tests/display_watch/bindings.rs
+      - tests/output/watch_at_exit/bindings.rs
+      - tests/src/gpu/window/win32/bindings.rs
+      - xtask/src/windows_bindings.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bindings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Regenerate the Windows bindings
+        run: bash tools/gen-windows-bindings.sh
+      # Intent-to-add makes a generated file that isn't committed show up in the diff.
+      - name: Compare them with what's committed
+        run: |
+          git add --intent-to-add .
+          git diff --exit-code

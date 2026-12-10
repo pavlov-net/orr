@@ -12,7 +12,8 @@ enum Style {
     Typed,
 }
 
-/// Each set of bindings: its filter file's name, the file it goes in and its style.
+/// Each set of bindings: its filter file's name, the file it goes in and its style. The bindings
+/// workflow runs when one of these files changes, so it lists them, and `IORING`, too.
 const TARGETS: &[(&str, &str, Style)] = &[
     (
         "orr_gpu",
