@@ -1,13 +1,13 @@
-// Tessellated producer entries: the pattern table, the records of generated clusters and
-// the barycentric arithmetic that keeps shared edges bit-identical.
-//
-// A pattern dices a triangle with odd segment counts on its edges v0-v1, v1-v2 and v2-v0;
-// each edge's fixed-point factor q (FACTOR_ONE per segment) places its points, and the
-// largest factor places the rings inside (`pattern.rs` describes the layout). Barycentrics
-// are integers in units of 1 / BARY_ONE: a corner stores the weights of v1 and v2, v0's
-// implied. Weights of points on a patch's edge depend only on that edge's factor, and
-// `place` rounds symmetrically, so the patches on both sides of an edge give its corners
-// the same weights and, interpolated with `precise`, the same positions.
+/// Tessellated producer entries: the pattern table, the records of generated clusters and
+/// the barycentric arithmetic that keeps shared edges bit-identical.
+///
+/// A pattern dices a triangle with odd segment counts on its edges v0-v1, v1-v2 and v2-v0;
+/// each edge's fixed-point factor q (FACTOR_ONE per segment) places its points, and the
+/// largest factor places the rings inside (`pattern.rs` describes the layout). Barycentrics
+/// are integers in units of 1 / BARY_ONE: a corner stores the weights of v1 and v2, v0's
+/// implied. Weights of points on a patch's edge depend only on that edge's factor, and
+/// `place` rounds symmetrically, so the patches on both sides of an edge give its corners
+/// the same weights and, interpolated with `precise`, the same positions.
 module tessellation;
 
 import orr_shaders.math;

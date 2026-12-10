@@ -1,4 +1,4 @@
-// orr_color's sRGB and PQ transfer functions, in f32.
+/// orr_color's sRGB and PQ transfer functions, in f32.
 module transfer;
 
 /// The sRGB transfer function (IEC 61966-2-1), linear to non-linear. Values below 0 stay on

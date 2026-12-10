@@ -1,11 +1,11 @@
-// The drawn link point. A drawn producer entry's opaque raster is not its batch: the consumer's
-// task and mesh stages derive triangles and draw them into a view's visibility buffer from the
-// view's opaque hook (`orr_scene.drawn_raster`), with nothing stored per triangle. A pixel
-// names its triangle by the word the stages gave its visible record and the triangle's index
-// in the record. The material resolve hands both to the entry's linked `IDrawn`, which derives
-// the triangle again, and shades it as it shades a producer cluster's triangle: through the
-// material's linked surface, with motion from where last frame drew the triangle. Rays never
-// meet drawn triangles; they meet the clusters the entry's kernel emits into its batch.
+/// The drawn link point. A drawn producer entry's opaque raster is not its batch: the consumer's
+/// task and mesh stages derive triangles and draw them into a view's visibility buffer from the
+/// view's opaque hook (`orr_scene.drawn_raster`), with nothing stored per triangle. A pixel
+/// names its triangle by the word the stages gave its visible record and the triangle's index
+/// in the record. The material resolve hands both to the entry's linked `IDrawn`, which derives
+/// the triangle again, and shades it as it shades a producer cluster's triangle: through the
+/// material's linked surface, with motion from where last frame drew the triangle. Rays never
+/// meet drawn triangles; they meet the clusters the entry's kernel emits into its batch.
 module drawn;
 
 import orr_scene.tables;

@@ -1,6 +1,6 @@
-// orr_scene's Slang API, which apps' kernels load with `import orr_scene;`: the scene tables, hits,
-// surfaces and materials, the visibility buffer, producers and the link points for surfaces,
-// displacement and drawn geometry.
+/// orr_scene's Slang API, which apps' kernels load with `import orr_scene;`: the scene tables, hits,
+/// surfaces and materials, the visibility buffer, producers and the link points for surfaces,
+/// displacement and drawn geometry.
 module orr_scene;
 
 __exported import orr_scene.displacement;

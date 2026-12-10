@@ -1,9 +1,9 @@
-// The clusters of particle producer entries a view's culling kept, for transparency hooks:
-// one mesh workgroup per cluster of the view's particle list. The pixel stage finds its
-// surface with `primary_hit` on the cluster, user words included. Smoke entries' clusters are
-// listed apart, for the froxels. A point entry's cluster is POINT_GROUP of its points, each a
-// square of two triangles that holds the disc it is drawn as; a hook multiplies the opacity it
-// draws by the hit's `coverage`.
+/// The clusters of particle producer entries a view's culling kept, for transparency hooks:
+/// one mesh workgroup per cluster of the view's particle list. The pixel stage finds its
+/// surface with `primary_hit` on the cluster, user words included. Smoke entries' clusters are
+/// listed apart, for the froxels. A point entry's cluster is POINT_GROUP of its points, each a
+/// square of two triangles that holds the disc it is drawn as; a hook multiplies the opacity it
+/// draws by the hit's `coverage`.
 module particles;
 
 import orr_shaders.abi;

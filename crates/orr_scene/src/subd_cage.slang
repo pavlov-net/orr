@@ -1,7 +1,7 @@
-// Subdivision cages on the GPU: a mounted cage's patch tables and base patches, a copy's
-// evaluated points, and the limit surface the tessellator dices. Patch coordinates (s, t)
-// are in [0, 1] over one patch of the cage's patch table; points are page points, each a
-// stencil of cage points.
+/// Subdivision cages on the GPU: a mounted cage's patch tables and base patches, a copy's
+/// evaluated points, and the limit surface the tessellator dices. Patch coordinates (s, t)
+/// are in [0, 1] over one patch of the cage's patch table; points are page points, each a
+/// stencil of cage points.
 module subd_cage;
 
 __exported import orr_pack.subd;

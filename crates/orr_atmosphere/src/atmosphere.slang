@@ -1,10 +1,10 @@
-// Planetary sky and atmosphere: the data block every atmosphere pass reads, its geometry,
-// the LUT parameterizations and lookups.
-//
-// Two altitudes exist. The medium's is height above the flat ground plane through the
-// planet top point. The LUTs are spherical: each sits at one altitude above the sphere of
-// `planet_radius`, with `up` as its zenith, and a point along a LUT ray has its altitude
-// above that sphere.
+/// Planetary sky and atmosphere: the data block every atmosphere pass reads, its geometry,
+/// the LUT parameterizations and lookups.
+///
+/// Two altitudes exist. The medium's is height above the flat ground plane through the
+/// planet top point. The LUTs are spherical: each sits at one altitude above the sphere of
+/// `planet_radius`, with `up` as its zenith, and a point along a LUT ray has its altitude
+/// above that sphere.
 module atmosphere;
 
 import orr_shaders.abi;

@@ -1,4 +1,4 @@
-// The scene tables every pass reads through one `SceneRoot` pointer.
+/// The scene tables every pass reads through one `SceneRoot` pointer.
 module tables;
 
 import orr_shaders.abi;

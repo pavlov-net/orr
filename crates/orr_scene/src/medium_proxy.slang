@@ -1,7 +1,7 @@
-// Medium proxies: boxes of participating medium that shadow and camera rays march through
-// (TLAS mask MASK_MEDIUM, candidate class CLASS_MEDIUM). A proxy's PTLAS instance places the
-// cube [-1, 1]^3 of its object space; the cube maps onto a box of the proxy's volume space,
-// where its density is a grid of a resident volume, or 1 without one.
+/// Medium proxies: boxes of participating medium that shadow and camera rays march through
+/// (TLAS mask MASK_MEDIUM, candidate class CLASS_MEDIUM). A proxy's PTLAS instance places the
+/// cube [-1, 1]^3 of its object space; the cube maps onto a box of the proxy's volume space,
+/// where its density is a grid of a resident volume, or 1 without one.
 module medium_proxy;
 
 import orr_shaders.math;

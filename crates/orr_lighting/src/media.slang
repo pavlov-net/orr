@@ -1,6 +1,6 @@
-// Participating media: the medium link point, the stock height-fog functions implementations
-// call, the transmittance every lighting segment uses, the froxel volume's layout and
-// material encoding, and the aerial-perspective LUT's layout.
+/// Participating media: the medium link point, the stock height-fog functions implementations
+/// call, the transmittance every lighting segment uses, the froxel volume's layout and
+/// material encoding, and the aerial-perspective LUT's layout.
 module media;
 
 import orr_shaders.abi;

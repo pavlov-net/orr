@@ -1,8 +1,8 @@
-// Constants, normalization, bases, quaternions and 3x4 affine transforms.
-//
-// Quaternions are float4(x, y, z, w) with w the real part and rotate by q v q*. A float3x4
-// is a row-major affine transform: its rows are [R | t], so `mul(m, float4(p, 1))` applies
-// it.
+/// Constants, normalization, bases, quaternions and 3x4 affine transforms.
+///
+/// Quaternions are float4(x, y, z, w) with w the real part and rotate by q v q*. A float3x4
+/// is a row-major affine transform: its rows are [R | t], so `mul(m, float4(p, 1))` applies
+/// it.
 module math;
 
 /// Pi and its multiples, reciprocals and kin.

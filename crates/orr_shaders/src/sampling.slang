@@ -1,6 +1,6 @@
-// Sample warps and their densities. Directions are in a local frame with the surface normal
-// (or cone axis) along +z unless a function takes world-space geometry. Densities are per
-// unit solid angle.
+/// Sample warps and their densities. Directions are in a local frame with the surface normal
+/// (or cone axis) along +z unless a function takes world-space geometry. Densities are per
+/// unit solid angle.
 module sampling;
 
 import orr_shaders.math;

@@ -1,5 +1,5 @@
-// One view's raster state, shared by the culling, raster, resolve and HZB kernels, and the
-// geometry helpers they share.
+/// One view's raster state, shared by the culling, raster, resolve and HZB kernels, and the
+/// geometry helpers they share.
 module visibility;
 
 import orr_shaders.abi;

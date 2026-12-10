@@ -1,7 +1,7 @@
-// The displacement link point. A consumer displacement is a type implementing
-// `IDisplacement`, linked at build time into the tessellate kernel, the only kernel that
-// displaces. `TextureDisplacement` moves points along their normal by the material's
-// displacement texture and serves id 0 and every id nothing links.
+/// The displacement link point. A consumer displacement is a type implementing
+/// `IDisplacement`, linked at build time into the tessellate kernel, the only kernel that
+/// displaces. `TextureDisplacement` moves points along their normal by the material's
+/// displacement texture and serves id 0 and every id nothing links.
 module displacement;
 
 import orr_shaders.abi;

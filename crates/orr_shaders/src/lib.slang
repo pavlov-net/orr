@@ -1,5 +1,5 @@
-// orr_shaders' Slang API, which apps' kernels load with `import orr_shaders;`: the shader ABI's
-// handles, math, packing, random numbers, sampling and ray tracing.
+/// orr_shaders' Slang API, which apps' kernels load with `import orr_shaders;`: the shader ABI's
+/// handles, math, packing, random numbers, sampling and ray tracing.
 module orr_shaders;
 
 __exported import orr_shaders.abi;
