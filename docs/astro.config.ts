@@ -22,7 +22,6 @@ export default defineConfig({
       sidebar: [
         { label: "Getting started", items: [{ autogenerate: { directory: "start" } }] },
         { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
-        { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
         // CI publishes the published crates' rustdoc under rust/.
         { label: "Rust API", link: "/rust/" },
       ],

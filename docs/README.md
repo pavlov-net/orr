@@ -1,11 +1,8 @@
----
-title: Writing the docs
-description: How this site is built, where its pages go, and how to check them before a commit.
----
+# orr's docs site
 
-This site lives in the `docs/` folder of the orr repository, so a guide changes in the same pull
-request as the code it describes. It's an [Astro Starlight](https://starlight.astro.build/) site
-that runs on [Bun](https://bun.sh/).
+This folder holds the site at https://pavlov-net.github.io/orr/, so a guide changes in the same
+pull request as the code it describes. It's an [Astro Starlight](https://starlight.astro.build/)
+site that runs on [Bun](https://bun.sh/).
 
 ## Set up
 

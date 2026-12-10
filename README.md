@@ -125,8 +125,8 @@ cargo install --locked prek typos-cli cargo-nextest
 prek install
 ```
 
-The docs site in `docs/` needs [Bun](https://bun.sh/), which `setup` doesn't check. The
-[docs guide](docs/src/content/docs/contributing/docs.md) covers setting it up.
+The docs site in `docs/` needs [Bun](https://bun.sh/), which `setup` doesn't check.
+[docs/README.md](docs/README.md) covers setting it up.
 
 Run tests with `cargo run -p xtask -- test [FILTER]`. Set
 `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` to run them under the validation layer. Its
