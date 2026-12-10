@@ -31,14 +31,14 @@ public uint contribution(uint run)
 // The runs every medium proxy and every light proxy shows. Every scene takes them first.
 public static const uint RUN_MEDIUM = 0;
 public static const uint RUN_LIGHT = 1;
-[Host] public static const uint FIXED_RUNS = 2;
+[Host] static const uint FIXED_RUNS = 2;
 
 // What a run serves (`RunGpu.word` bits 0-3).
 [Host] public static const uint ROW_NONE = 0;     // nothing: a record of zeros, as free runs hold
 [Host] public static const uint ROW_FIXED = 1;    // RUN_MEDIUM or RUN_LIGHT, by its index
 [Host] public static const uint ROW_MODEL = 2;    // a copy's section of `model_materials[source]`
 [Host] public static const uint ROW_SET = 3;      // a copy's section of `material_sets[source]`
-[Host] public static const uint ROW_PAGE = 4;     // a copy's section of `page_material_sets[source]`
+[Host] static const uint ROW_PAGE = 4;     // a copy's section of `page_material_sets[source]`
 [Host] public static const uint ROW_PRODUCER = 5; // material `word >> 16` of producer entry `source`
 [Host] public static const uint ROW_KIND_MASK = 15;
 // A copy's row: the CLASS_* its section cooked with in bits 4-6, and ROW_SOLID where the section
@@ -57,7 +57,7 @@ public static const uint RUN_LIGHT = 1;
 public static const uint HIT_CLASS_MASK = 7;
 public static const uint HIT_ALPHA_TESTED = 1 << 3;
 public static const uint HIT_THIN_WALL = 1 << 4;      // of the dielectric class, its material bounds no interior
-public static const uint HIT_CROSSES_INTERIOR = 1 << 5;
+static const uint HIT_CROSSES_INTERIOR = 1 << 5;
 public static const uint HIT_EMITS = 1 << 6;
 // The material or its back may give its surface a coat, fuzz, thin film or subsurface weight
 // (`MaterialGpu.lobes`): it has one of their weights above 0, or its linked surface type
@@ -68,7 +68,7 @@ public static const uint HIT_LOBED = 1 << 7;
 public static const uint HIT_SOLID = 1 << 8;
 
 // A hit record's data, after its group's handle: what its shaders start from, HIT_DATA_BYTES of it.
-[Host] public static const uint HIT_DATA_BYTES = 16;
+[Host] static const uint HIT_DATA_BYTES = 16;
 public struct HitData
 {
     uint material;          // the section's MaterialId, MATERIAL_NONE for none

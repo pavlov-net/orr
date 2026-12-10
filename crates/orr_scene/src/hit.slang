@@ -14,16 +14,16 @@ import orr_scene.producer;
 import orr_scene.scene_may;
 __exported import orr_scene.surface;
 
-// An instance's transform as hits and the raster use it: mesh space to a frame centered
-// on an eye or on the render origin.
+/// An instance's transform as hits and the raster use it: mesh space to a frame centered
+/// on an eye or on the render origin.
 public struct Placement
 {
-    float3x3 linear;
-    float3 translation;
-    float scale;              // bounds the stretch of a mesh-space length
-    // m: the largest component of the translation from the group anchor's cell, the frame the
-    // PTLAS's cell partitions place a copy in; 0 for producer entries and skinned copies, which
-    // it places in render space.
+    float3x3 linear;          ///< mesh space to the frame: rotation and scale
+    float3 translation;       ///< the mesh origin in the frame
+    float scale;              ///< bounds the stretch of a mesh-space length
+    /// m: the largest component of the translation from the group anchor's cell, the frame the
+    /// PTLAS's cell partitions place a copy in; 0 for producer entries and skinned copies, which
+    /// it places in render space.
     float frame;
 }
 
@@ -32,11 +32,11 @@ public struct Placement
 // coordinate scale a ray origin clears.
 static const float FRAME_SCALE = 1.0 / 16.0;
 
-// The current or `previous` transform of `index` in `group`, relative to the point at `cell` +
-// `offset`. False when the group hides it. The translation sums the cells between the anchor and
-// the point, the two offsets and the entry's own translation, which cancel where the entry lies
-// near the point however far the anchor is: summed exactly and rounded once, it rounds at its own
-// magnitude, so frames relative to different points place the entry alike.
+/// The current or `previous` transform of `index` in `group`, relative to the point at `cell` +
+/// `offset`. False when the group hides it. The translation sums the cells between the anchor and
+/// the point, the two offsets and the entry's own translation, which cancel where the entry lies
+/// near the point however far the anchor is: summed exactly and rounded once, it rounds at its own
+/// magnitude, so frames relative to different points place the entry alike.
 public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 offset, uint cell_log2, out Placement p)
 {
     p = Placement();
@@ -52,22 +52,23 @@ public bool placement(GroupGpu* g, bool previous, uint index, int3 cell, float3 
     return true;
 }
 
+/// Point `x` placed by `p`.
 public float3 place(Placement p, float3 x)
 {
     return mul(p.linear, x) + p.translation;
 }
 
-// The coordinate scale whose rounding a point placed by `pl` from mesh-space coordinates up to
-// `vmax` (componentwise, >= 0) carries, beside its own magnitude: the largest render-space
-// coordinate `pl`'s linear part makes of them, which with the point's magnitude bounds the
-// translation too, and the PTLAS's rounding in the frame it places the copy in.
+/// The coordinate scale whose rounding a point placed by `pl` from mesh-space coordinates up to
+/// `vmax` (componentwise, >= 0) carries, beside its own magnitude: the largest render-space
+/// coordinate `pl`'s linear part makes of them, which with the point's magnitude bounds the
+/// translation too, and the PTLAS's rounding in the frame it places the copy in.
 public float coordinate_scale(Placement pl, float3 vmax)
 {
     float3x3 a = float3x3(abs(pl.linear[0]), abs(pl.linear[1]), abs(pl.linear[2]));
     return max(max_component(mul(a, vmax)), pl.frame * FRAME_SCALE);
 }
 
-// `p` applied after the mesh-space transform `m`.
+/// `p` applied after the mesh-space transform `m`.
 public Placement placed_after(Placement p, float3x4 m)
 {
     Placement o;
@@ -79,10 +80,10 @@ public Placement placed_after(Placement p, float3x4 m)
     return o;
 }
 
-// Transform `part` of the copy's pose block, from the pose group's current or previous
-// buffer: `group[(pose_index + group_index * stride + variant) * parts + part]`, the pose
-// variant from the copy's variant word, below `pose_variants`. False when the entry is
-// outside the group or all zero: the pose hides the part.
+/// Transform `part` of the copy's pose block, from the pose group's current or previous
+/// buffer: `group[(pose_index + group_index * stride + variant) * parts + part]`, the pose
+/// variant from the copy's variant word, below `pose_variants`. False when the entry is
+/// outside the group or all zero: the pose hides the part.
 public bool part_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, bool previous, out float3x4 pose)
 {
     pose = float3x4(0.0);
@@ -99,9 +100,9 @@ public bool part_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, 
     return any(pose[0] != 0.0) || any(pose[1] != 0.0) || any(pose[2] != 0.0);
 }
 
-// Whether the raster poses cluster `c` of slot copy `copy` this frame, or with `previous` in
-// the previous one: an animated part's cluster of a copy inside its animation range. A far
-// chain step is never posed.
+/// Whether the raster poses cluster `c` of slot copy `copy` this frame, or with `previous` in
+/// the previous one: an animated part's cluster of a copy inside its animation range. A far
+/// chain step is never posed.
 public bool cluster_posed(SceneRoot* s, uint copy, Cluster c, bool previous)
 {
     if ((c.flags & CLUSTER_ANIMATED_PART) == 0 || (copy & COPY_FAR) != 0)
@@ -109,9 +110,9 @@ public bool cluster_posed(SceneRoot* s, uint copy, Cluster c, bool previous)
     return (s.slot_state[copy].rt_flags & (previous ? RT_WAS_ANIMATED : RT_ANIMATED)) != 0;
 }
 
-// The raster's placement of cluster `c` of slot copy `copy` (record `inst`), from the copy's
-// placement: posed by its part's transform when `cluster_posed`. False when the pose hides
-// the part.
+/// The raster's placement of cluster `c` of slot copy `copy` (record `inst`), from the copy's
+/// placement: posed by its part's transform when `cluster_posed`. False when the pose hides
+/// the part.
 public bool cluster_placement(SceneRoot* s, uint copy, InstanceGpu inst, Cluster c, Placement placed, bool previous, out Placement p)
 {
     p = placed;
@@ -124,26 +125,29 @@ public bool cluster_placement(SceneRoot* s, uint copy, InstanceGpu inst, Cluster
     return true;
 }
 
-// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots
-// and part instances.
+/// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots
+/// and part instances.
 public bool hit_producer(SceneRoot* s, uint index, out uint entry)
 {
     entry = index - s.producer_base;
     return may2(MAY2_PRODUCERS) && index >= s.producer_base && index < s.proxy_base;
 }
 
-// The scene's PTLAS, its candidates classed as the scene built them: a copy's cluster by the class
-// its section cooked with, a producer entry's cluster by the entry's class or, with
-// PRODUCER_SECTIONS, by its material's.
+/// The scene's PTLAS, its candidates classed as the scene built them: a copy's cluster by the class
+/// its section cooked with, a producer entry's cluster by the entry's class or, with
+/// PRODUCER_SECTIONS, by its material's.
 public struct SceneTraced : ITraced
 {
-    SceneRoot* scene;
+    SceneRoot* scene;  ///< the scene
 
+    /// The scene's PTLAS.
     Tlas tlas()
     {
         return scene.tlas;
     }
 
+    /// The class of cluster `cluster_id` of the copy or producer entry at instance
+    /// `instance_index`.
     uint cluster_class(uint instance_index, uint cluster_id)
     {
         uint entry;
@@ -160,14 +164,15 @@ public struct SceneTraced : ITraced
     }
 }
 
+/// The scene's PTLAS with its candidates classed, for the traces of `orr_shaders.trace`.
 public SceneTraced scene_traced(SceneRoot* s)
 {
     SceneTraced t = { s };
     return t;
 }
 
-// The transform of producer entry `p`, current or previous, relative to the point at
-// `cell` + `offset`. False when its group hides it.
+/// The transform of producer entry `p`, current or previous, relative to the point at
+/// `cell` + `offset`. False when its group hides it.
 public bool producer_placement(SceneRoot* s, ProducerGpu p, bool previous, int3 cell, float3 offset, uint cell_log2, out Placement pl)
 {
     GroupGpu* g = s.groups + p.group;
@@ -176,16 +181,16 @@ public bool producer_placement(SceneRoot* s, ProducerGpu p, bool previous, int3 
     return placed;
 }
 
-// The current placement of entry `index` of `g` relative to the scene's focus `k`; false when the
-// group hides it. Relative to each focus it rounds as a scene with only that focus places it.
+/// The current placement of entry `index` of `g` relative to the scene's focus `k`; false when the
+/// group hides it. Relative to each focus it rounds as a scene with only that focus places it.
 public bool focus_placement(SceneRoot* s, GroupGpu* g, uint index, uint k, out Placement p)
 {
     FocusGpu f = scene_focus(s, k);
     return placement(g, false, index, f.cell.xyz, f.offset.xyz, uint(s.origin_cell.w), p);
 }
 
-// The translation `focus_placement` gives entry `index` of `g` relative to focus `k`: the only
-// part of its placement that changes from one focus to another.
+/// The translation `focus_placement` gives entry `index` of `g` relative to focus `k`: the only
+/// part of its placement that changes from one focus to another.
 public float3 focus_translation(SceneRoot* s, GroupGpu* g, uint index, uint k)
 {
     FocusGpu f = scene_focus(s, k);
@@ -193,15 +198,15 @@ public float3 focus_translation(SceneRoot* s, GroupGpu* g, uint index, uint k)
     return rebased(t, g.anchor_cell - f.cell.xyz, uint(s.origin_cell.w), g.anchor_offset, f.offset.xyz);
 }
 
-// How far a sphere of `radius` m around `center`, relative to the scene's first focus, lies from
-// the focus set, 0 where a focus is inside: x the m to the nearest focus, y the least over the
-// foci of that focus's distance times its `FocusGpu.render.w`, the distance at which the set's
-// largest pixels per radian (`SceneRoot.focus_pixels`) projects the sphere as large as its
-// largest projection at any focus. Both 0 without a focus; for one focus both are its distance.
-// Unlike the error tests, which place each copy relative to each focus, these take the other foci
-// in the first focus's render space and through the detail scale, so a choice they make (a range,
-// a merge, a cached or skinned cut's level, an admission key) can differ from a scene with only
-// that focus where it is within float rounding of its threshold.
+/// How far a sphere of `radius` m around `center`, relative to the scene's first focus, lies from
+/// the focus set, 0 where a focus is inside: x the m to the nearest focus, y the least over the
+/// foci of that focus's distance times its `FocusGpu.render.w`, the distance at which the set's
+/// largest pixels per radian (`SceneRoot.focus_pixels`) projects the sphere as large as its
+/// largest projection at any focus. Both 0 without a focus; for one focus both are its distance.
+/// Unlike the error tests, which place each copy relative to each focus, these take the other foci
+/// in the first focus's render space and through the detail scale, so a choice they make (a range,
+/// a merge, a cached or skinned cut's level, an admission key) can differ from a scene with only
+/// that focus where it is within float rounding of its threshold.
 public float2 focus_distances(SceneRoot* s, float3 center, float radius)
 {
     if (s.focus_count == 0)
@@ -218,20 +223,20 @@ public float2 focus_distances(SceneRoot* s, float3 center, float radius)
     return o;
 }
 
-// Whether a cluster of entry `p` with material `m` takes the alpha test.
+/// Whether a cluster of entry `p` with material `m` takes the alpha test.
 public bool producer_tested(ProducerGpu p, MaterialGpu* m)
 {
     return (p.opacity == PRODUCER_ALPHA_TESTED || p.opacity == PRODUCER_SECTIONS) && (m.flags & MATERIAL_ALPHA_TESTED) != 0;
 }
 
-// The material of an emitted cluster, MATERIAL_NONE outside the entry's materials.
+/// The material of an emitted cluster, MATERIAL_NONE outside the entry's materials.
 public uint producer_material(ProducerGpu p, ProducerClusterGpu k)
 {
     return uint(k.material) < p.material_count ? p.materials[k.material] : MATERIAL_NONE;
 }
 
-// What section material `material` emits per channel as a light (`material_light_emission`),
-// with its back's where it has one.
+/// What section material `material` emits per channel as a light (`material_light_emission`),
+/// with its back's where it has one.
 public float3 sides_light_emission(SceneRoot* s, uint material)
 {
     MaterialGpu* m = s.materials + material;
@@ -259,12 +264,12 @@ bool sides_stream(SceneRoot* s, uint material)
     return may2(MAY2_VERTEX_COLORS) && (flags & MATERIAL_VERTEX) != 0;
 }
 
-// The light that cluster `k` of batch `b`, of section material `material`, emits as light
-// sampling weighs it (`sides_light_emission`): per triangle its area through `linear` times the
-// mean over its edge midpoints of that light at their interpolated vertex colors, summed. The
-// midpoint rule is exact for a light that is the product of two interpolated channels (a tint
-// faded by another channel) and close for more, and a triangle whose inside emits rarely weighs
-// 0. Its area through `linear` in `area`.
+/// The light that cluster `k` of batch `b`, of section material `material`, emits as light
+/// sampling weighs it (`sides_light_emission`): per triangle its area through `linear` times the
+/// mean over its edge midpoints of that light at their interpolated vertex colors, summed. The
+/// midpoint rule is exact for a light that is the product of two interpolated channels (a tint
+/// faded by another channel) and close for more, and a triangle whose inside emits rarely weighs
+/// 0. Its area through `linear` in `area`.
 public float3 cluster_light(SceneRoot* s, ProducerBatch b, ProducerClusterGpu k, uint material, float3x3 linear, out float area)
 {
     area = 0.0;
@@ -293,7 +298,7 @@ public float3 cluster_light(SceneRoot* s, ProducerBatch b, ProducerClusterGpu k,
     return light;
 }
 
-// The material of a strand entry's segments: its first.
+/// The material of a strand entry's segments: its first.
 public uint strand_material(ProducerGpu p)
 {
     return p.material_count > 0 ? p.materials[0] : MATERIAL_NONE;
@@ -304,21 +309,21 @@ static const uint SWEPT_CLUSTER = 0xffffffffu;
 
 // The segment of strand entry hit `cluster_id`, `primitive`: a swept-sphere hit names it, a
 // tube hit names a triangle of a tube cluster.
-public uint strand_segment(uint cluster_id, uint primitive)
+uint strand_segment(uint cluster_id, uint primitive)
 {
     return cluster_id == SWEPT_CLUSTER ? primitive : cluster_id * TUBE_SEGMENTS + primitive / TUBE_SEGMENT_TRIANGLES;
 }
 
-// The geometry of `i` at the entry-relative point `object` on segment `segment` of strand
-// batch `b` placed by `pl`: the swept sphere's normal there, the tangent along the strand,
-// the uv along the segment and its steps across a footprint `width` m wide (along the
-// segment only), the segment's and its vertices' words, the vertex color stream between its
-// vertices, and in `barycentrics.x` where along
-// the segment the point lies. The point moves onto the swept surface along that normal: a ray's
-// hit point rounds with the ray's length, the surface's point with the segment's coordinates,
-// whose componentwise largest magnitude `vmax` gives. With `previous` the point moves with the
-// segment's vertices to last frame's, where the batch keeps them. False for a segment that is
-// not drawn or traced.
+/// The geometry of `i` at the entry-relative point `object` on segment `segment` of strand
+/// batch `b` placed by `pl`: the swept sphere's normal there, the tangent along the strand,
+/// the uv along the segment and its steps across a footprint `width` m wide (along the
+/// segment only), the segment's and its vertices' words, the vertex color stream between its
+/// vertices, and in `barycentrics.x` where along
+/// the segment the point lies. The point moves onto the swept surface along that normal: a ray's
+/// hit point rounds with the ray's length, the surface's point with the segment's coordinates,
+/// whose componentwise largest magnitude `vmax` gives. With `previous` the point moves with the
+/// segment's vertices to last frame's, where the batch keeps them. False for a segment that is
+/// not drawn or traced.
 public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment, float3 object, Placement pl, bool previous, float width, out float3 vmax)
 {
     vmax = float3(0.0);
@@ -360,8 +365,8 @@ public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     return true;
 }
 
-// How far the point `u` along segment `segment` of strand batch `b` moved since last frame,
-// in the entry's space: zero where the batch keeps no previous positions.
+/// How far the point `u` along segment `segment` of strand batch `b` moved since last frame,
+/// in the entry's space: zero where the batch keeps no previous positions.
 public float3 strand_motion(ProducerBatch b, uint segment, float u)
 {
     Segment g, last;
@@ -373,21 +378,22 @@ public float3 strand_motion(ProducerBatch b, uint segment, float u)
 
 // The origin policy of a hit on material `m`: a producer entry's own unless it is the
 // default, else the material's.
-public uint hit_origin(MaterialGpu* m, uint producer_origin)
+uint hit_origin(MaterialGpu* m, uint producer_origin)
 {
     uint material = (m.flags & MATERIAL_ORIGIN_MASK) >> MATERIAL_ORIGIN_SHIFT;
     return producer_origin != ORIGIN_DEFAULT ? producer_origin : material;
 }
 
-// One triangle of an emitted cluster: entry-relative corners, last frame's with `previous`
-// where the batch keeps them, attributes, and the cluster's and vertices' user words.
+/// One triangle of an emitted cluster: entry-relative corners, last frame's with `previous`
+/// where the batch keeps them, attributes, and the cluster's and vertices' user words.
 public struct ProducerTriangle
 {
-    Corners corners;
-    uint cluster_user;
-    uint3 vertex_user;
+    Corners corners;   ///< the triangle's corners
+    uint cluster_user; ///< the cluster's user word
+    uint3 vertex_user; ///< per corner, the vertex's user word
 }
 
+/// Triangle `triangle` of cluster `k` of batch `b`, with `previous` at last frame's corners.
 public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k, uint triangle, bool previous)
 {
     uint3 c = cluster_corners(k, triangle) + k.first_vertex;
@@ -411,7 +417,7 @@ public ProducerTriangle producer_triangle(ProducerBatch b, ProducerClusterGpu k,
     return t;
 }
 
-// The material of a cluster's section for one copy.
+/// The material of a cluster's section for one copy.
 public uint section_material(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
 {
     if (section >= model.section_count)
@@ -427,8 +433,8 @@ public uint section_material(SceneRoot* s, InstanceGpu inst, ModelGpu* model, ui
 // Separates the chain fade's draws from a pixel's or ray's other draws.
 static const uint CHAIN_FADE_STREAM = 0x3c6ef372u;
 
-// The chain fade's uniform draw at `pixel` in frame `frame`, shared by both steps of slot
-// `slot`.
+/// The chain fade's uniform draw at `pixel` in frame `frame`, shared by both steps of slot
+/// `slot`.
 public float fade_draw_pixel(uint2 pixel, uint frame, uint slot)
 {
     return unit_float(pcg3d(uint3(pixel.x ^ CHAIN_FADE_STREAM, pixel.y ^ (slot * 0x9e3779b9u), frame)).x);
@@ -436,25 +442,26 @@ public float fade_draw_pixel(uint2 pixel, uint frame, uint slot)
 
 // The chain fade's uniform draw for a ray along `d` in frame `frame`, shared by both steps
 // of slot `slot`.
-public float fade_draw_ray(float3 d, uint frame, uint slot)
+float fade_draw_ray(float3 d, uint frame, uint slot)
 {
     return unit_float(pcg3d(uint3(asuint(d.x) ^ (slot * 0x9e3779b9u), asuint(d.y) ^ CHAIN_FADE_STREAM, asuint(d.z) ^ frame)).x);
 }
 
-// Whether the copy's section mask hides `section`.
+/// Whether the copy's section mask hides `section`.
 public bool section_hidden(InstanceGpu inst, uint section)
 {
     return section < 16 && ((inst.variant >> (16 + section)) & 1) != 0;
 }
 
-// The corners of one triangle of a resident cluster: mesh-space positions and attributes.
+/// The corners of one triangle of a resident cluster: mesh-space positions and attributes.
 public struct Corners
 {
-    float3 position[3];
-    VertexAttributes attributes[3];
-    uint tangent_set;       // what the mesh's tangents here follow
+    float3 position[3];             ///< mesh-space positions
+    VertexAttributes attributes[3]; ///< per corner
+    uint tangent_set;       ///< what the mesh's tangents here follow
 }
 
+/// The corners of triangle `triangle` of resident cluster `c` on page `page` of mesh `mesh`.
 public Corners load_corners(uint8_t* page, Cluster c, uint triangle, MeshGpu* mesh)
 {
     PageHeader h = load_page_header(page);
@@ -470,8 +477,8 @@ public Corners load_corners(uint8_t* page, Cluster c, uint triangle, MeshGpu* me
     return t;
 }
 
-// Where u grows and where v shrinks, up the image, on a triangle of edges `e1` and `e2` along which
-// the uv changes by `uv1` and `uv2`, at no set size: 0 where its uvs span no surface.
+/// Where u grows and where v shrinks, up the image, on a triangle of edges `e1` and `e2` along which
+/// the uv changes by `uv1` and `uv2`, at no set size: 0 where its uvs span no surface.
 public void uv_directions(float3 e1, float3 e2, float2 uv1, float2 uv2, out float3 along, out float3 across)
 {
     float r = uv1.x * uv2.y - uv2.x * uv1.y;
@@ -511,14 +518,14 @@ float4 triangle_tangent(Corners t, uint attributes, uint set, float3 w, float3x3
     return float4(tt, dot(cross(n, tt), bt) < 0.0 ? -1.0 : 1.0);
 }
 
-// The geometry of `i` at barycentrics `b` of triangle `t` placed by `pl`, with `attributes`
-// the mesh's MESH_* flags: both uv sets and their footprints from the barycentric steps `bx` and `by` of one footprint width, normals and
-// tangent frame in render space (back faces turned toward the ray `d`, but for a dielectric's,
-// which stay on its front so a ray knows the way it crosses),
-// and the object-space position and normal. `material` is the section's, and the frame follows
-// the material of the side `d` meets. Without mesh tangents on the uvs that frame follows, as
-// where a copy's material replaces the section's, the tangent follows the triangle's uv in
-// that set, as a coat's frame of its own does when the mesh's tangents follow the base's.
+/// The geometry of `i` at barycentrics `b` of triangle `t` placed by `pl`, with `attributes`
+/// the mesh's MESH_* flags: both uv sets and their footprints from the barycentric steps `bx` and `by` of one footprint width, normals and
+/// tangent frame in render space (back faces turned toward the ray `d`, but for a dielectric's,
+/// which stay on its front so a ray knows the way it crosses),
+/// and the object-space position and normal. `material` is the section's, and the frame follows
+/// the material of the side `d` meets. Without mesh tangents on the uvs that frame follows, as
+/// where a copy's material replaces the section's, the tangent follows the triangle's uv in
+/// that set, as a coat's frame of its own does when the mesh's tangents follow the base's.
 public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, SceneRoot* scene, uint material, Placement pl, float2 b, float2 bx, float2 by, float3 d, float bias)
 {
     VertexAttributes a0 = t.attributes[0];
@@ -585,23 +592,23 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     i.vertex_color = w.x * a0.color + w.y * a1.color + w.z * a2.color;
 }
 
-// The material shading the side of `material` that `i` shows: its back's on a back face.
+/// The material shading the side of `material` that `i` shows: its back's on a back face.
 public uint side_material(SceneRoot* s, uint material, SurfaceInput i)
 {
     MaterialGpu* m = s.materials + material;
     return i.back_face && (m.flags & MATERIAL_HAS_BACK) != 0 ? m.back : material;
 }
 
-// Whether a surface of section material `material` bounds an interior, which only a solid
-// dielectric has. One surface has one interior, the section material's, so a ray leaves it
-// through whichever side it meets.
+/// Whether a surface of section material `material` bounds an interior, which only a solid
+/// dielectric has. One surface has one interior, the section material's, so a ray leaves it
+/// through whichever side it meets.
 public bool crosses_interior(SceneRoot* s, uint material)
 {
     uint flags = s.materials[material].flags;
     return (flags & (MATERIAL_DIELECTRIC | MATERIAL_THIN_WALLED)) == MATERIAL_DIELECTRIC;
 }
 
-// The skinned copy `inst` names; false for copies not from `add_skinned`.
+/// The skinned copy `inst` names; false for copies not from `add_skinned`.
 public bool copy_skin(SceneRoot* s, InstanceGpu inst, out SkinnedGpu k)
 {
     k = SkinnedGpu();
@@ -611,8 +618,8 @@ public bool copy_skin(SceneRoot* s, InstanceGpu inst, out SkinnedGpu k)
     return k.positions != nullptr;
 }
 
-// The copy's mesh-space bounds this frame: those of its skinned clusters, else its model's
-// rest bounds. False for a skinned copy that skinned nothing this frame.
+/// The copy's mesh-space bounds this frame: those of its skinned clusters, else its model's
+/// rest bounds. False for a skinned copy that skinned nothing this frame.
 public bool copy_bounds(SceneRoot* s, InstanceGpu inst, out float3 lo, out float3 hi)
 {
     ModelGpu* model = s.models + inst.model;
@@ -628,9 +635,9 @@ public bool copy_bounds(SceneRoot* s, InstanceGpu inst, out float3 lo, out float
     return st.clusters > 0 && all(lo <= hi);
 }
 
-// The mesh-space box a skinned copy's vertices stay in whatever its pose: its model's rest
-// bounds grown by its mesh's deformation bound. False when the mesh is unbounded, so only
-// this frame's skinned bounds hold.
+/// The mesh-space box a skinned copy's vertices stay in whatever its pose: its model's rest
+/// bounds grown by its mesh's deformation bound. False when the mesh is unbounded, so only
+/// this frame's skinned bounds hold.
 public bool skinned_reach(SceneRoot* s, InstanceGpu inst, out float3 lo, out float3 hi)
 {
     ModelGpu* model = s.models + inst.model;
@@ -640,7 +647,7 @@ public bool skinned_reach(SceneRoot* s, InstanceGpu inst, out float3 lo, out flo
     return bound > 0.0;
 }
 
-// The mesh-space box of mesh cluster `mesh_cluster`'s skinned vertices this frame.
+/// The mesh-space box of mesh cluster `mesh_cluster`'s skinned vertices this frame.
 public void skinned_box(SkinnedGpu k, uint mesh_cluster, out float3 lo, out float3 hi)
 {
     float* b = k.boxes + 6 * mesh_cluster;
@@ -648,9 +655,9 @@ public void skinned_box(SkinnedGpu k, uint mesh_cluster, out float3 lo, out floa
     hi = float3(b[3], b[4], b[5]);
 }
 
-// Gives the corners of triangle `triangle` of cluster `c` (mesh cluster `mesh_cluster`) of
-// `page` the copy's skinned positions, last frame's with `previous`, and its skinned normals
-// and tangents.
+/// Gives the corners of triangle `triangle` of cluster `c` (mesh cluster `mesh_cluster`) of
+/// `page` the copy's skinned positions, last frame's with `previous`, and its skinned normals
+/// and tangents.
 public void skinned_corners(SkinnedGpu k, MeshGpu* mesh, uint8_t* page, Cluster c, uint mesh_cluster, uint triangle, bool previous, inout Corners t)
 {
     uint3 v = load_triangle(page, load_page_header(page), c, triangle) + mesh.skin.vertex_first[mesh_cluster];
@@ -664,8 +671,8 @@ public void skinned_corners(SkinnedGpu k, MeshGpu* mesh, uint8_t* page, Cluster 
     }
 }
 
-// Gives the corners of triangle `triangle` of cluster `local` of `page` their positions before
-// this frame's kernels, when `page` is one of `mesh`'s edited pages; false for any other page.
+/// Gives the corners of triangle `triangle` of cluster `local` of `page` their positions before
+/// this frame's kernels, when `page` is one of `mesh`'s edited pages; false for any other page.
 public bool edited_corners(MeshGpu* mesh, uint8_t* page, uint local, uint triangle, inout Corners t)
 {
     uint8_t* before = previous_page(mesh, page);
@@ -679,7 +686,7 @@ public bool edited_corners(MeshGpu* mesh, uint8_t* page, uint local, uint triang
     return true;
 }
 
-// The world cell and the offset in it of the point `relative` from `cell` + `offset`.
+/// The world cell and the offset in it of the point `relative` from `cell` + `offset`.
 public void world_cell(int3 cell, float3 offset, float3 relative, uint cell_log2, out int3 out_cell, out float3 out_offset)
 {
     float size = float(1u << cell_log2);
@@ -689,14 +696,14 @@ public void world_cell(int3 cell, float3 offset, float3 relative, uint cell_log2
     out_offset = o - cells * size;
 }
 
-// A ray cone: its width at the ray origin (m) and its spread angle (rad).
+/// A ray cone: its width at the ray origin (m) and its spread angle (rad).
 public struct RayCone
 {
-    float width;
-    float spread;
+    float width;  ///< m, at the ray origin
+    float spread; ///< rad
 }
 
-// The camera's cone through a pixel: width 0 at the eye, one pixel of spread.
+/// The camera's cone through a pixel: width 0 at the eye, one pixel of spread.
 public RayCone camera_cone(ViewConstants* v)
 {
     RayCone c;
@@ -712,26 +719,26 @@ public RayCone camera_cone(ViewConstants* v)
 // still shows. Smooth water of roughness 0.05 crossed or reflected once spreads it by a sixth of
 // that, and a 0.05 mirror seen through 0.05 water by a third. The hit's footprint follows its
 // cone, so a wider bound costs slot reads, not aliasing.
-public static const float SEEN_ROUGHNESS = 0.125;
-public static const float SEEN_SPREAD = 2.0 * SEEN_ROUGHNESS * SEEN_ROUGHNESS;
+static const float SEEN_ROUGHNESS = 0.125;
+static const float SEEN_SPREAD = 2.0 * SEEN_ROUGHNESS * SEEN_ROUGHNESS;
 
-// The kind of the hit of a ray the camera sees along past its camera ray, of cone `c` at its
-// origin: HIT_THROUGH while the interfaces before it spread the cone by no more than SEEN_SPREAD
-// past the camera's own, else HIT_SECONDARY. A diffuse bounce or a scatter in a medium spreads it
-// by 1 rad, which ends the chain.
+/// The kind of the hit of a ray the camera sees along past its camera ray, of cone `c` at its
+/// origin: HIT_THROUGH while the interfaces before it spread the cone by no more than SEEN_SPREAD
+/// past the camera's own, else HIT_SECONDARY. A diffuse bounce or a scatter in a medium spreads it
+/// by 1 rad, which ends the chain.
 public uint seen_kind(ViewConstants* v, RayCone c)
 {
     return c.spread <= camera_cone(v).spread + SEEN_SPREAD ? HIT_THROUGH : HIT_SECONDARY;
 }
 
-// The cone's width `t` m along its ray.
+/// The cone's width `t` m along its ray.
 public float cone_width(RayCone c, float t)
 {
     return c.width + c.spread * t;
 }
 
-// The cone of a ray leaving the hit `t` m along `c`, its spread widened by `spread_change`
-// rad (0 at a flat mirror).
+/// The cone of a ray leaving the hit `t` m along `c`, its spread widened by `spread_change`
+/// rad (0 at a flat mirror).
 public RayCone cone_after_hit(RayCone c, float t, float spread_change)
 {
     RayCone o;
@@ -740,9 +747,9 @@ public RayCone cone_after_hit(RayCone c, float t, float spread_change)
     return o;
 }
 
-// The context of a hit `t` m along cone `c` whose stochastic texture filter draws `tap`
-// (`texture_tap`; negative x: hardware filtering), reporting texture feedback with `feedback`
-// (`texture_feedback_drawn`), its light weighed against light sampling's with `weighed`.
+/// The context of a hit `t` m along cone `c` whose stochastic texture filter draws `tap`
+/// (`texture_tap`; negative x: hardware filtering), reporting texture feedback with `feedback`
+/// (`texture_feedback_drawn`), its light weighed against light sampling's with `weighed`.
 public HitContext hit_context(uint kind, uint depth, RayCone c, float t, float2 tap = float2(-1.0), bool feedback = false, bool weighed = false)
 {
     HitContext h;
@@ -763,9 +770,9 @@ public HitContext hit_context(uint kind, uint depth, RayCone c, float t, float2 
 static const uint FEEDBACK_SQUARE = 8;
 static const uint FEEDBACK_PERIOD = 8;
 
-// Whether the hits of the paths through `pixel` in frame `frame` report texture feedback
-// (`HitContext.feedback`): each square of pixels in its own frame of the period, so a frame's
-// reports spread over the view.
+/// Whether the hits of the paths through `pixel` in frame `frame` report texture feedback
+/// (`HitContext.feedback`): each square of pixels in its own frame of the period, so a frame's
+/// reports spread over the view.
 public bool texture_feedback_drawn(uint2 pixel, uint frame)
 {
     uint2 square = pixel / FEEDBACK_SQUARE;
@@ -775,9 +782,9 @@ public bool texture_feedback_drawn(uint2 pixel, uint frame)
 // Separates the stochastic texture filter's samples from a pixel's other sample streams.
 static const uint TEXTURE_TAP_STREAM = 0x7e47a9u;
 
-// The stochastic texture filter's uniforms for the hit at `depth` on the path through
-// `pixel` in sample `frame` of stream `seed`, from their own sample stream; negative where
-// `v` takes hardware filtering.
+/// The stochastic texture filter's uniforms for the hit at `depth` on the path through
+/// `pixel` in sample `frame` of stream `seed`, from their own sample stream; negative where
+/// `v` takes hardware filtering.
 public float2 texture_tap(ViewConstants* v, uint2 pixel, uint frame, uint seed, uint depth)
 {
     if (v.texture_filter != TEXTURE_FILTER_STOCHASTIC)
@@ -787,36 +794,36 @@ public float2 texture_tap(ViewConstants* v, uint2 pixel, uint frame, uint seed, 
     return rng.next2();
 }
 
-// A resolved ray hit.
+/// A resolved ray hit.
 public struct SurfaceHit
 {
-    GSurface surface;      // position includes the surface's depth offset
-    UvFootprint uv[2];     // per uv set
-    uint user_tag;
-    uint part;
-    uint cluster_user;     // producer words, 0 on cooked clusters
-    uint3 vertex_user;     // per corner
-    float geometric_error; // m: the hit cluster's LOD error times the instance scale
-    float origin_scale;    // m: `coordinate_scale` of the hit's primitive
-    float depth_offset;    // m, along the ray
-    bool swapped;          // `surface.material` is the section material's back
-    uint section;          // the section's material, which owns the surface's interior
-    bool valid;            // false for hits on entries this module does not resolve
+    GSurface surface;      ///< position includes the surface's depth offset
+    UvFootprint uv[2];     ///< per uv set
+    uint user_tag;         ///< the copy's or entry's
+    uint part;             ///< the part a part instance hit, as `SurfaceInput.part`
+    uint cluster_user;     ///< producer words, 0 on cooked clusters
+    uint3 vertex_user;     ///< per corner
+    float geometric_error; ///< m: the hit cluster's LOD error times the instance scale
+    float origin_scale;    ///< m: `coordinate_scale` of the hit's primitive
+    float depth_offset;    ///< m, along the ray
+    bool swapped;          ///< `surface.material` is the section material's back
+    uint section;          ///< the section's material, which owns the surface's interior
+    bool valid;            ///< false for hits on entries this module does not resolve
 }
 
-// The triangle a hit met as light sampling reads it (`traced_area`, `traced_point`): its
-// render-space area, unit front-face normal and the point hit, without the surface's depth
-// offset. An area of 0 off a triangle.
+/// The triangle a hit met as light sampling reads it (`traced_area`, `traced_point`): its
+/// render-space area, unit front-face normal and the point hit, without the surface's depth
+/// offset. An area of 0 off a triangle.
 public struct HitTriangle
 {
-    float area;
-    float3 normal;
-    float3 position;
+    float area;      ///< render-space area, m²; 0 off a triangle
+    float3 normal;   ///< unit front-face normal
+    float3 position; ///< the point hit, render space
 }
 
-// The slot copy of PTLAS instance `index`: slot instances name themselves, part instances
-// their copy's slot, and the instance tracing a fading copy's far step its slot with
-// COPY_FAR. False for producer entries (`hit_producer`).
+/// The slot copy of PTLAS instance `index`: slot instances name themselves, part instances
+/// their copy's slot, and the instance tracing a fading copy's far step its slot with
+/// COPY_FAR. False for producer entries (`hit_producer`).
 public bool hit_copy(SceneRoot* s, uint index, out uint copy)
 {
     copy = index;
@@ -830,8 +837,8 @@ public bool hit_copy(SceneRoot* s, uint index, out uint copy)
     return false;
 }
 
-// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, or
-// MATERIAL_NONE where it names none.
+/// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, or
+/// MATERIAL_NONE where it names none.
 public uint traced_material(SceneRoot* s, uint instance_index, uint cluster_id)
 {
     uint entry;
@@ -864,38 +871,38 @@ struct HitInput
     uint section;      // the section's material
 }
 
-// A triangle of a producer entry's emitted cluster or of a copy's cluster as rays trace it:
-// its corners (a skinned copy's skinned positions, last frame's with `previous` where the
-// batch or edit keeps them), its placement relative to the render origin (posed for a part
-// instance) and its section's material. Hits and light sampling read triangles through it.
+/// A triangle of a producer entry's emitted cluster or of a copy's cluster as rays trace it:
+/// its corners (a skinned copy's skinned positions, last frame's with `previous` where the
+/// batch or edit keeps them), its placement relative to the render origin (posed for a part
+/// instance) and its section's material. Hits and light sampling read triangles through it.
 public struct TracedTriangle
 {
-    Corners corners;
-    Placement placement;
-    uint material;        // the section's, or the producer cluster's
-    uint attributes;      // orr_pack.mesh MESH_*
-    bool deformed;        // the corners move apart from the placement
-    uint instance;        // what `SurfaceInput.instance` names
-    uint cluster;         // what `SurfaceInput.cluster` names
-    uint part;
-    uint user_tag;
-    uint cluster_user;
-    uint3 vertex_user;
-    float error;          // m, mesh space: the cluster's LOD error; 0 for producer clusters
-    uint origin;          // a producer entry's origin policy, else ORIGIN_DEFAULT
+    Corners corners;      ///< the triangle's corners
+    Placement placement;  ///< relative to the render origin
+    uint material;        ///< the section's, or the producer cluster's
+    uint attributes;      ///< orr_pack.mesh MESH_*
+    bool deformed;        ///< the corners move apart from the placement
+    uint instance;        ///< what `SurfaceInput.instance` names
+    uint cluster;         ///< what `SurfaceInput.cluster` names
+    uint part;            ///< what `SurfaceInput.part` names
+    uint user_tag;        ///< the copy's or entry's
+    uint cluster_user;    ///< the producer cluster's user word; 0 on cooked clusters
+    uint3 vertex_user;    ///< per corner, the vertex's user word
+    float error;          ///< m, mesh space: the cluster's LOD error; 0 for producer clusters
+    uint origin;          ///< a producer entry's origin policy, else ORIGIN_DEFAULT
 }
 
-// Where a hit's reconstruction takes its triangle's section material from.
+/// Where a hit's reconstruction takes its triangle's section material from.
 public interface ISectionMaterial
 {
-    // Of section `section` of copy record `inst` of `model`.
+    /// Of section `section` of copy record `inst` of `model`.
     uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section);
-    // Of cluster `k` of producer entry `p`.
+    /// Of cluster `k` of producer entry `p`.
     uint producer(ProducerGpu p, ProducerClusterGpu k);
 }
 
-// The copy's or the entry's tables: what a hit with nothing else to go by reads.
-public struct SectionLookup : ISectionMaterial
+/// The copy's or the entry's tables: what a hit with nothing else to go by reads.
+struct SectionLookup : ISectionMaterial
 {
     uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
     {
@@ -908,39 +915,42 @@ public struct SectionLookup : ISectionMaterial
     }
 }
 
-// A material the caller has, as a hit record's data names it (`orr_scene.runs`' `HitData`).
+/// A material the caller has, as a hit record's data names it (`orr_scene.runs`' `HitData`).
 public struct SectionGiven : ISectionMaterial
 {
-    uint material;
+    uint material;  ///< the material
 
+    /// `material`.
     uint copy(SceneRoot* s, InstanceGpu inst, ModelGpu* model, uint section)
     {
         return material;
     }
 
+    /// `material`.
     uint producer(ProducerGpu p, ProducerClusterGpu k)
     {
         return material;
     }
 }
 
+/// A section material lookup that gives `material` for every section.
 public SectionGiven section_given(uint material)
 {
     SectionGiven g = { material };
     return g;
 }
 
-// Triangle `primitive` of cluster `cluster_id` on PTLAS instance `instance_index`; false for a
-// strand entry, an index outside the batch, a hidden group or pose, and a material outside
-// the entry's.
+/// Triangle `primitive` of cluster `cluster_id` on PTLAS instance `instance_index`; false for a
+/// strand entry, an index outside the batch, a hidden group or pose, and a material outside
+/// the entry's.
 public bool traced_triangle(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, bool previous, out TracedTriangle t)
 {
     SectionLookup lookup;
     return traced_triangle_by(s, instance_index, cluster_id, primitive, previous, lookup, t);
 }
 
-// `traced_triangle` with its section material from `m`.
-public bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, bool previous, M m, out TracedTriangle t)
+/// `traced_triangle` with its section material from `m`.
+bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, bool previous, M m, out TracedTriangle t)
 {
     t = TracedTriangle();
     uint cell_log2 = uint(s.origin_cell.w);
@@ -1005,10 +1015,10 @@ public bool traced_triangle_by<M : ISectionMaterial>(SceneRoot* s, uint instance
     return t.material != MATERIAL_NONE;
 }
 
-// The render-space area of triangle `t` and its unit front-face normal (counter-clockwise
-// corners, turned by a mirroring placement, as `triangle_geometry`'s), from its edges at unit
-// size, since a small transform's cross product underflows first. Light sampling and the hits
-// it weighs both take a triangle's area from here.
+/// The render-space area of triangle `t` and its unit front-face normal (counter-clockwise
+/// corners, turned by a mirroring placement, as `triangle_geometry`'s), from its edges at unit
+/// size, since a small transform's cross product underflows first. Light sampling and the hits
+/// it weighs both take a triangle's area from here.
 public float traced_area(TracedTriangle t, out float3 normal)
 {
     float3 e1 = mul(t.placement.linear, t.corners.position[1] - t.corners.position[0]);
@@ -1019,7 +1029,7 @@ public float traced_area(TracedTriangle t, out float3 normal)
     return 0.5 * unit_length(n) / size / size;
 }
 
-// The render-space point of `t` at barycentrics `bary` (weights of corners 1 and 2).
+/// The render-space point of `t` at barycentrics `bary` (weights of corners 1 and 2).
 public float3 traced_point(TracedTriangle t, float2 bary)
 {
     float3 o = (1.0 - bary.x - bary.y) * t.corners.position[0] + bary.x * t.corners.position[1] + bary.y * t.corners.position[2];
@@ -1073,9 +1083,9 @@ void triangle_input(SceneRoot* s, ViewConstants* v, float3 d, TracedTriangle tri
     finish_input(s, v, d, tri.material, tri.placement, sided, context, i, h);
 }
 
-// The surface input of `t` at `bary` on the side that `d` meets, as a ray past the camera along
-// `d` resolves it with no footprint and hardware filtering: what light sampling reads of an
-// emitter's point.
+/// The surface input of `t` at `bary` on the side that `d` meets, as a ray past the camera along
+/// `d` resolves it with no footprint and hardware filtering: what light sampling reads of an
+/// emitter's point.
 public SurfaceInput emitter_input(SceneRoot* s, TracedTriangle t, uint primitive, float2 bary, float3 d)
 {
     HitInput h;
@@ -1137,14 +1147,15 @@ bool hit_input_tri<M : ISectionMaterial, let TRACED : bool>(SceneRoot* s, ViewCo
     return true;
 }
 
-// How the shading normal and alpha of material `m` change across a triangle, as `surface_change`
-// takes them: CHANGE_PLAIN where it shades by its interpolated vertex normal and a specular
-// roughness of its own alone, CHANGE_RESOLVED otherwise: with a normal map, of a linked surface
-// type, with a roughness texture, a vertex color stream or displacement, or in a scene that lists
-// a decal.
+/// How the shading normal and alpha of material `m` change across a triangle, as `surface_change`
+/// takes them: CHANGE_PLAIN where it shades by its interpolated vertex normal and a specular
+/// roughness of its own alone, CHANGE_RESOLVED otherwise: with a normal map, of a linked surface
+/// type, with a roughness texture, a vertex color stream or displacement, or in a scene that lists
+/// a decal.
 public static const uint CHANGE_PLAIN = 0;
-public static const uint CHANGE_RESOLVED = 2;
+public static const uint CHANGE_RESOLVED = 2;  ///< resolves of the surface give the change
 
+/// How material `m` of scene `s` changes across a triangle: CHANGE_PLAIN or CHANGE_RESOLVED.
 public uint change_kind(SceneRoot* s, uint m)
 {
     MaterialGpu* g = s.materials + m;
@@ -1172,8 +1183,8 @@ float2 texel_steps(MaterialGpu* m, uint slot, TracedTriangle tri)
     return min(float2(MANIFOLD_SHIFT), 1.0 / max(texels, float2(1.0)));
 }
 
-// Whether PTLAS instance `instance_index` is a producer entry of strands, `entry`.
-public bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
+/// Whether PTLAS instance `instance_index` is a producer entry of strands, `entry`.
+bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
 {
     return may2(MAY2_STRANDS) && hit_producer(s, instance_index, entry) && s.producers[entry].strands != 0;
 }
@@ -1260,10 +1271,10 @@ float3 hit_triangle(inout SurfaceInput i, ViewConstants* v, float3 d, Corners co
     return max(abs(corners.position[0]), max(abs(corners.position[1]), abs(corners.position[2])));
 }
 
-// The surface at hit input `i` through `S`, with its depth offset (m along the view ray, at
-// least 0): the surface evaluation the material resolve and every ray hit share, with the
-// origin policy of material `i.material` and producer policy `origin` and the visible triangle
-// set. Position and raster error are the caller's.
+/// The surface at hit input `i` through `S`, with its depth offset (m along the view ray, at
+/// least 0): the surface evaluation the material resolve and every ray hit share, with the
+/// origin policy of material `i.material` and producer policy `origin` and the visible triangle
+/// set. Position and raster error are the caller's.
 public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint origin, bool report, out float depth_offset)
 {
     GSurface g = S.surface(i, depth_offset, report);
@@ -1277,28 +1288,28 @@ public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint or
     return g;
 }
 
-// The surface at a ray hit through linked surface `S` (the kernel's `Surface`): the
-// committed hit's instance index, cluster id, primitive, barycentrics and fetched
-// object-space positions (`orr_shaders.trace`'s: on a swept-sphere hit the first is the hit point),
-// the unit render-space ray direction `d`, and the caller's context. `previous` places the
-// hit with the previous frame's transforms. `v` is passed on to the surface and may be null.
-// On a strand entry the surface's `cluster` is the segment and its `primitive` 0.
+/// The surface at a ray hit through linked surface `S` (the kernel's `Surface`): the
+/// committed hit's instance index, cluster id, primitive, barycentrics and fetched
+/// object-space positions (`orr_shaders.trace`'s: on a swept-sphere hit the first is the hit point),
+/// the unit render-space ray direction `d`, and the caller's context. `previous` places the
+/// hit with the previous frame's transforms. `v` is passed on to the surface and may be null.
+/// On a strand entry the surface's `cluster` is the segment and its `primitive` 0.
 public SurfaceHit resolve_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], bool previous, HitContext context)
 {
     SectionLookup lookup;
     return resolve_hit_by<S>(s, v, d, instance_index, cluster_id, primitive, bary, object_positions, previous, context, lookup);
 }
 
-// `resolve_hit` with the section material from `m`: a hit shader's, `section_given` the material
-// its record names, reads no section table.
-public SurfaceHit resolve_hit_by<S : ISurfaces, M : ISectionMaterial>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], bool previous, HitContext context, M m)
+/// `resolve_hit` with the section material from `m`: a hit shader's, `section_given` the material
+/// its record names, reads no section table.
+SurfaceHit resolve_hit_by<S : ISurfaces, M : ISectionMaterial>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], bool previous, HitContext context, M m)
 {
     HitTriangle traced;
     return resolve_hit_traced<S, M, false>(s, v, d, instance_index, cluster_id, primitive, bary, object_positions, previous, context, m, traced);
 }
 
-// `resolve_hit_by`, and with `TRACED` the triangle it met in `traced`, which is an area of 0
-// without.
+/// `resolve_hit_by`, and with `TRACED` the triangle it met in `traced`, which is an area of 0
+/// without.
 public SurfaceHit resolve_hit_traced<S : ISurfaces, M : ISectionMaterial, let TRACED : bool>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], bool previous, HitContext context, M m, out HitTriangle traced)
 {
     SurfaceHit hit = SurfaceHit();
@@ -1330,8 +1341,8 @@ public SurfaceHit resolve_hit_traced<S : ISurfaces, M : ISectionMaterial, let TR
     return hit;
 }
 
-// `resolve_hit_traced`, and the triangle it met in `tri`, none on a strand: what a face question
-// resolves by.
+/// `resolve_hit_traced`, and the triangle it met in `tri`, none on a strand: what a face question
+/// resolves by.
 public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRACED : bool>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], bool previous, HitContext context, M m, out HitTriangle traced, out TracedTriangle tri)
 {
     SurfaceHit hit = SurfaceHit();
@@ -1363,24 +1374,25 @@ public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRA
     return hit;
 }
 
-// How a hit's shading normal and specular alpha change across its surface, the model a manifold
-// walk refracts by about the hit: the normal at the hit, not always unit, whose normalized linear
-// sum with its changes along the basis of the geometric normal (`orthonormal_basis`) times the
-// moves along them is the normal there, and the alpha's changes. On a triangle whose material
-// shades by its interpolated vertex normal and an alpha of its own alone (`change_kind`) that
-// sum is the interpolation of the corners' normals, exact across the triangle; on any other it is
-// the derivative that two more resolves of the surface give, at barycentric shifts of
-// MANIFOLD_SHIFT, or a texel of its normal map apart where it has one (`resolve_shifts`). Where the model is exact it holds the hit's barycentrics and their changes,
-// first's along each axis then second's, which bound the triangle it is exact across; zeros
-// elsewhere.
+/// How a hit's shading normal and specular alpha change across its surface, the model a manifold
+/// walk refracts by about the hit: the normal at the hit, not always unit, whose normalized linear
+/// sum with its changes along the basis of the geometric normal (`orthonormal_basis`) times the
+/// moves along them is the normal there, and the alpha's changes. On a triangle whose material
+/// shades by its interpolated vertex normal and an alpha of its own alone (`change_kind`) that
+/// sum is the interpolation of the corners' normals, exact across the triangle; on any other it is
+/// the derivative that two more resolves of the surface give, at barycentric shifts of
+/// MANIFOLD_SHIFT, or a texel of its normal map apart where it has one (`resolve_shifts`). Where the model is exact it holds the hit's barycentrics and their changes,
+/// first's along each axis then second's, which bound the triangle it is exact across; zeros
+/// elsewhere.
 public struct SurfaceChange
 {
-    float3 normal;
-    float3 normal_t;
-    float3 normal_b;
-    float alpha_t;
-    float alpha_b;
-    float2 bary;
+    float3 normal;   ///< the shading normal at the hit, not always unit
+    float3 normal_t; ///< its change along the geometric normal's tangent
+    float3 normal_b; ///< its change along the geometric normal's bitangent
+    float alpha_t;   ///< the alpha's change along the tangent
+    float alpha_b;   ///< the alpha's change along the bitangent
+    float2 bary;     ///< the hit's barycentrics where the model is exact, else zero
+    /// their changes along each axis, first's then second's; zero where inexact
     float4 bary_change;
 }
 
@@ -1388,10 +1400,10 @@ public struct SurfaceChange
 // a normal map's texel step takes.
 static const float MANIFOLD_SHIFT = 0.01;
 
-// The barycentric shifts of the two more resolves of a surface whose change they give
-// (CHANGE_RESOLVED), from a hit at `bary` on triangle `tri`: inward of the triangle along each
-// axis, by MANIFOLD_SHIFT, or by a texel of the normal map of a material that has one
-// (`texel_steps`), whose texels a smaller shift would read within one bilinear cell of.
+/// The barycentric shifts of the two more resolves of a surface whose change they give
+/// (CHANGE_RESOLVED), from a hit at `bary` on triangle `tri`: inward of the triangle along each
+/// axis, by MANIFOLD_SHIFT, or by a texel of the normal map of a material that has one
+/// (`texel_steps`), whose texels a smaller shift would read within one bilinear cell of.
 public float2 resolve_shifts(SceneRoot* s, TracedTriangle tri, float2 bary)
 {
     MaterialGpu* m = s.materials + tri.material;
@@ -1400,12 +1412,12 @@ public float2 resolve_shifts(SceneRoot* s, TracedTriangle tri, float2 bary)
     return float2(w >= step.x ? step.x : -step.x, w >= step.y ? step.y : -step.y);
 }
 
-// How the surface of solid glass that `resolve_hit_traced` resolved to `g` at `bary` on triangle
-// `tri` changes about the hit (`SurfaceChange`), its material's kind of change being `kind`
-// (`change_kind`): where that is CHANGE_RESOLVED from the two more resolves the hit's stage ran at
-// `resolve_shifts`, which moved the point by `moved` and the normal and alpha by `shifted`. A
-// dielectric's frame turns with no back face, so the corners' normals stand as the triangle's
-// geometry places them. Only a face question asks, so no other hit carries its work.
+/// How the surface of solid glass that `resolve_hit_traced` resolved to `g` at `bary` on triangle
+/// `tri` changes about the hit (`SurfaceChange`), its material's kind of change being `kind`
+/// (`change_kind`): where that is CHANGE_RESOLVED from the two more resolves the hit's stage ran at
+/// `resolve_shifts`, which moved the point by `moved` and the normal and alpha by `shifted`. A
+/// dielectric's frame turns with no back face, so the corners' normals stand as the triangle's
+/// geometry places them. Only a face question asks, so no other hit carries its work.
 public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind, float2 bary, float3 object_positions[3], bool previous, GSurface g, float3 moved[2], float4 shifted[2])
 {
     SurfaceChange change = SurfaceChange();
@@ -1467,24 +1479,24 @@ bool fade_present(SceneRoot* s, float3 d, uint instance_index)
     return copy_present(s, copy, fade_draw_ray(d, s.frame_index, copy_slot(copy)));
 }
 
-// The sample a ray's stochastic choices draw by: the view's sample of its seed, or the scene's
-// frame for a ray of no view, such as a scene pass's.
+/// The sample a ray's stochastic choices draw by: the view's sample of its seed, or the scene's
+/// frame for a ray of no view, such as a scene pass's.
 public uint ray_sample(SceneRoot* s, ViewConstants* v)
 {
     return v != nullptr ? hash_combine(v.seed, v.sample_index) : s.frame_index;
 }
 
-// `resolve_alpha` as 1 or 0 with `alpha`, else `resolve_coverage`. A candidate handler that
-// takes both calls this once with the choice, so its kernel holds one copy of the hit's
-// reconstruction.
+/// `resolve_alpha` as 1 or 0 with `alpha`, else `resolve_coverage`. A candidate handler that
+/// takes both calls this once with the choice, so its kernel holds one copy of the hit's
+/// reconstruction.
 public float resolve_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, bool alpha)
 {
     uint section;
     return resolve_presence_section<S>(s, v, d, instance_index, cluster_id, primitive, bary, context, alpha, section);
 }
 
-// `resolve_presence`, and in `section` the material of the triangle's section, MATERIAL_NONE
-// where nothing is present.
+/// `resolve_presence`, and in `section` the material of the triangle's section, MATERIAL_NONE
+/// where nothing is present.
 public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, bool alpha, out uint section)
 {
     section = MATERIAL_NONE;
@@ -1507,11 +1519,11 @@ public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants
     return coverage > unit_float(pcg4d(key).x) ? 1.0 : 0.0;
 }
 
-// `resolve_presence` of a triangle candidate whose hit record names its section material
-// `material`, `tested` where that takes the alpha test, and on a copy's cluster its mesh's MESH_*
-// vertex `attributes`: the pipeline's any-hit shaders' decision, which reads no instance, model or
-// section table, and for a material that takes no alpha test nothing of the triangle. The inline
-// handlers keep `resolve_presence`.
+/// `resolve_presence` of a triangle candidate whose hit record names its section material
+/// `material`, `tested` where that takes the alpha test, and on a copy's cluster its mesh's MESH_*
+/// vertex `attributes`: the pipeline's any-hit shaders' decision, which reads no instance, model or
+/// section table, and for a material that takes no alpha test nothing of the triangle. The inline
+/// handlers keep `resolve_presence`.
 public float record_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context, uint material, uint attributes, bool tested, bool alpha, CandidateRay ray)
 {
     if (material == MATERIAL_NONE || !fade_present(s, d, instance_index))
@@ -1529,13 +1541,13 @@ public float record_presence<S : ISurfaces>(SceneRoot* s, ViewConstants* v, floa
     return coverage > unit_float(pcg4d(key).x) ? 1.0 : 0.0;
 }
 
-// A candidate's ray as its any-hit shader has it: its origin, the distance to the candidate and
-// the candidate triangle's corners in object space.
+/// A candidate's ray as its any-hit shader has it: its origin, the distance to the candidate and
+/// the candidate triangle's corners in object space.
 public struct CandidateRay
 {
-    float3 origin;
-    float t;
-    float3 corners[3];
+    float3 origin;     ///< object space
+    float t;           ///< the distance to the candidate
+    float3 corners[3]; ///< the candidate triangle's corners, object space
 }
 
 // The placement of the copy or producer entry of TLAS instance `instance_index`, with the pose
@@ -1683,30 +1695,30 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
     return true;
 }
 
-// Whether a non-opaque triangle candidate is present: on a fading copy's step, by its share
-// of the fade against a draw both steps share; then for alpha-tested materials with
-// probability the surface's coverage (the material's alpha test unless a linked surface has
-// its own), against a draw hashed from the candidate and the frame. Coverage is the section
-// material's on both sides, as the raster's alpha test and the opacity micromaps are.
+/// Whether a non-opaque triangle candidate is present: on a fading copy's step, by its share
+/// of the fade against a draw both steps share; then for alpha-tested materials with
+/// probability the surface's coverage (the material's alpha test unless a linked surface has
+/// its own), against a draw hashed from the candidate and the frame. Coverage is the section
+/// material's on both sides, as the raster's alpha test and the opacity micromaps are.
 public bool resolve_alpha<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context)
 {
     return resolve_presence<S>(s, v, d, instance_index, cluster_id, primitive, bary, context, true) > 0.0;
 }
 
-// How much of a non-opaque triangle candidate is present, 0 to 1: a presence material's
-// opacity, else the linked surface's coverage or the material's alpha
-// test. Presence layers pass rays through by it.
+/// How much of a non-opaque triangle candidate is present, 0 to 1: a presence material's
+/// opacity, else the linked surface's coverage or the material's alpha
+/// test. Presence layers pass rays through by it.
 public float resolve_coverage<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, HitContext context)
 {
     return resolve_presence<S>(s, v, d, instance_index, cluster_id, primitive, bary, context, false);
 }
 
-// What a triangle candidate of a particle producer entry shows rays along `d` that take
-// particles by their emission alone: its section material, its unit render-space front-face
-// normal, the emission there in nits of the side `d` meets, unexposed (`surface_emission`; a
-// back of its own where `d` meets the back of a material with one), and its opacity
-// (`material_opacity`, the section material's on both sides), both at the hit's uv and vertex
-// color stream from the entry's batch. False for any other candidate.
+/// What a triangle candidate of a particle producer entry shows rays along `d` that take
+/// particles by their emission alone: its section material, its unit render-space front-face
+/// normal, the emission there in nits of the side `d` meets, unexposed (`surface_emission`; a
+/// back of its own where `d` meets the back of a material with one), and its opacity
+/// (`material_opacity`, the section material's on both sides), both at the hit's uv and vertex
+/// color stream from the entry's batch. False for any other candidate.
 public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, out uint material, out float3 normal, out float3 emission, out float opacity)
 {
     material = MATERIAL_NONE;
@@ -1725,9 +1737,9 @@ public bool resolve_particle(SceneRoot* s, uint instance_index, uint cluster_id,
     return true;
 }
 
-// Point `v` of point entry `entry` in render space, its center and radius, with last frame's
-// position and transform where `previous` (`placed_point`). False for an entry that is not
-// points, a point it does not hold, or one its group hides.
+/// Point `v` of point entry `entry` in render space, its center and radius, with last frame's
+/// position and transform where `previous` (`placed_point`). False for an entry that is not
+/// points, a point it does not hold, or one its group hides.
 public bool render_point(SceneRoot* s, uint entry, uint v, bool previous, out float3 center, out float radius)
 {
     center = float3(0.0);
@@ -1742,24 +1754,24 @@ public bool render_point(SceneRoot* s, uint entry, uint v, bool previous, out fl
     return radius > 0.0;
 }
 
-// The render-space radius of point `p` placed by `pl`, its center in `center`: the entry-space
-// radius times the transform's `sphere_scale`, so the sphere lies in the image of the entry-space
-// ball its box holds.
+/// The render-space radius of point `p` placed by `pl`, its center in `center`: the entry-space
+/// radius times the transform's `sphere_scale`, so the sphere lies in the image of the entry-space
+/// ball its box holds.
 public float placed_point(Placement pl, Point p, out float3 center)
 {
     center = place(pl, p.center);
     return p.radius * sphere_scale(pl.linear);
 }
 
-// Where the render-space ray from `o` along unit `d` that ends at `t_max` meets point `v` of the
-// point entry of PTLAS instance `instance_index`: its distance `t` to the ray's nearest approach to
-// the center, before the end, and its place `q` in the disc facing the ray (`point_disc`); in
-// `entry` the entry. False on a miss, for an origin inside the sphere, for a finite end inside it
-// and for any other instance: a point covers nothing inside it, as it covers no ray from inside it.
-// A shadow ray toward a point's own light sample ends inside it, at the sample's place in the disc
-// facing the surface, but starts off the surface, so it meets that disc a little early. Where
-// `shadow`, the ray ends short of its target as `trace_shadow` stops it, and the end stands for
-// the target.
+/// Where the render-space ray from `o` along unit `d` that ends at `t_max` meets point `v` of the
+/// point entry of PTLAS instance `instance_index`: its distance `t` to the ray's nearest approach to
+/// the center, before the end, and its place `q` in the disc facing the ray (`point_disc`); in
+/// `entry` the entry. False on a miss, for an origin inside the sphere, for a finite end inside it
+/// and for any other instance: a point covers nothing inside it, as it covers no ray from inside it.
+/// A shadow ray toward a point's own light sample ends inside it, at the sample's place in the disc
+/// facing the surface, but starts off the surface, so it meets that disc a little early. Where
+/// `shadow`, the ray ends short of its target as `trace_shadow` stops it, and the end stands for
+/// the target.
 public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float3 d, float t_max, bool shadow, out uint entry, out float t, out float2 q)
 {
     t = 0.0;
@@ -1778,10 +1790,10 @@ public bool point_box(SceneRoot* s, uint instance_index, uint v, float3 o, float
     return point_disc(c, r, o, d, t, q) && t < t_max;
 }
 
-// What point `v` of point entry `entry` shows at place `q` of its disc: the emission in nits of its
-// front, unexposed (`surface_emission`), and its opacity (`material_opacity`), at `point_uv(q)` and
-// the point's vertex color stream. A point looks the same from every side, so its material's back
-// takes no part.
+/// What point `v` of point entry `entry` shows at place `q` of its disc: the emission in nits of its
+/// front, unexposed (`surface_emission`), and its opacity (`material_opacity`), at `point_uv(q)` and
+/// the point's vertex color stream. A point looks the same from every side, so its material's back
+/// takes no part.
 public void point_look(SceneRoot* s, uint entry, uint v, float2 q, out float3 emission, out float opacity)
 {
     uint material = strand_material(s.producers[entry]);
@@ -1794,10 +1806,10 @@ public void point_look(SceneRoot* s, uint entry, uint v, float2 q, out float3 em
     opacity = saturate(material_opacity(i));
 }
 
-// The light point `v` of point entry `entry` sends out, as light sampling weighs it, and in `area`
-// its sphere's render-space area: its front's light emission (`streamed_light_emission`) over that
-// area, as a surface's over its own, as `cluster_light` gives a cluster's. 0 for a point it does
-// not hold or its group hides.
+/// The light point `v` of point entry `entry` sends out, as light sampling weighs it, and in `area`
+/// its sphere's render-space area: its front's light emission (`streamed_light_emission`) over that
+/// area, as a surface's over its own, as `cluster_light` gives a cluster's. 0 for a point it does
+/// not hold or its group hides.
 public float3 point_light(SceneRoot* s, uint entry, uint v, out float area)
 {
     area = 0.0;
@@ -1846,8 +1858,8 @@ bool particle_candidate(SceneRoot* s, uint entry, uint cluster_id, uint primitiv
     return true;
 }
 
-// What a particle's material reads at `uv`, with no filter footprint, and vertex color stream
-// value `color`.
+/// What a particle's material reads at `uv`, with no filter footprint, and vertex color stream
+/// value `color`.
 public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv, float4 color)
 {
     SurfaceInput i = SurfaceInput();
@@ -1860,9 +1872,9 @@ public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv, float
     return i;
 }
 
-// A smoke particle's base color, emission in nits, opacity and Henyey-Greenstein anisotropy at
-// input `i`, as the standard surface reads them: the anisotropy is the material's subsurface
-// scatter anisotropy, the phase function's of the medium under its surface.
+/// A smoke particle's base color, emission in nits, opacity and Henyey-Greenstein anisotropy at
+/// input `i`, as the standard surface reads them: the anisotropy is the material's subsurface
+/// scatter anisotropy, the phase function's of the medium under its surface.
 public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, out float opacity, out float anisotropy)
 {
     MaterialGpu* m = i.scene.materials + i.material;
@@ -1882,16 +1894,16 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
     anisotropy = particle_anisotropy(m.subsurface_scatter_anisotropy * scales[1]);
 }
 
-// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off ±1, where the
-// phase function is a delta (0/0 at its peak). OpenPBR allows the whole range, and a texture
-// factor can leave it.
+/// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off ±1, where the
+/// phase function is a delta (0/0 at its peak). OpenPBR allows the whole range, and a texture
+/// factor can leave it.
 public float particle_anisotropy(float g)
 {
     return clamp(g, -0.99, 0.99);
 }
 
-// The look of a triangle candidate of a smoke entry at its hit, with the triangle's unit
-// render-space normal and `coordinate_scale`; false for any other candidate.
+/// The look of a triangle candidate of a smoke entry at its hit, with the triangle's unit
+/// render-space normal and `coordinate_scale`; false for any other candidate.
 public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 albedo, out float3 emission, out float opacity, out float anisotropy, out float3 normal, out float scale)
 {
     albedo = float3(0.0);
@@ -1911,9 +1923,9 @@ public bool resolve_smoke(SceneRoot* s, uint instance_index, uint cluster_id, ui
     return true;
 }
 
-// The render-space position last frame of the point a ray hit: the previous transform for
-// rigid content, the previous positions of producer batches that keep them, of skinned copies
-// and of the vertices kernels move in an edit. False where the hit does not resolve.
+/// The render-space position last frame of the point a ray hit: the previous transform for
+/// rigid content, the previous positions of producer batches that keep them, of skinned copies
+/// and of the vertices kernels move in an edit. False where the hit does not resolve.
 public bool hit_previous_position(SceneRoot* s, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, out float3 position)
 {
     position = float3(0.0);
@@ -1926,8 +1938,8 @@ public bool hit_previous_position(SceneRoot* s, float3 d, uint instance_index, u
     return true;
 }
 
-// The geometric normal (the triangle's front face, turned toward the ray where
-// `triangle_geometry` turns it) and the section material of a ray hit, without shading it. False where the hit does not resolve.
+/// The geometric normal (the triangle's front face, turned toward the ray where
+/// `triangle_geometry` turns it) and the section material of a ray hit, without shading it. False where the hit does not resolve.
 public bool hit_geometry(SceneRoot* s, float3 d, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 object_positions[3], out float3 normal, out uint material)
 {
     normal = float3(0.0);

@@ -11,99 +11,104 @@ import orr_scene.scene_may;
 __exported import orr_scene.drawn;
 __exported import orr_scene.hit;
 
-// `RasterGpu.counts` entries.
-public static const uint COUNT_VISIBLE = 0;          // visible clusters asked for, past capacity too
-public static const uint COUNT_VISIBLE_DROPPED = 1;  // visible clusters past capacity
-public static const uint COUNT_WORK_DROPPED = 2;     // second-pass work past capacity
-public static const uint COUNT_DRAWS = 3;            // 1: the draw count of the indirect draws
-public static const uint COUNT_WORK = 4;             // second-pass work items asked for
-public static const uint COUNT_OPAQUE = 5;           // hardware opaque draws
-public static const uint COUNT_ALPHA = 6;            // hardware alpha draws
-public static const uint COUNT_SOFTWARE = 7;         // clusters the software raster draws
-public static const uint COUNT_PARTICLES = 8;        // visible particle clusters
-public static const uint COUNT_OCCLUDED_INSTANCES = 9; // instances the first pass found occluded
-public static const uint COUNT_OCCLUDED_CLUSTERS = 10; // clusters the first pass found occluded
-public static const uint COUNT_SECOND_PASS = 11;     // clusters drawn by the second pass
-public static const uint COUNT_HIDDEN = 12;          // clusters both passes found occluded
-public static const uint COUNT_OPAQUE_BASE = 13;     // list entries the first pass drew
+/// `RasterGpu.counts` entries.
+public static const uint COUNT_VISIBLE = 0;          ///< visible clusters asked for, past capacity too
+public static const uint COUNT_VISIBLE_DROPPED = 1;  ///< visible clusters past capacity
+public static const uint COUNT_WORK_DROPPED = 2;     ///< second-pass work past capacity
+public static const uint COUNT_DRAWS = 3;            ///< 1: the draw count of the indirect draws
+public static const uint COUNT_WORK = 4;             ///< second-pass work items asked for
+public static const uint COUNT_OPAQUE = 5;           ///< hardware opaque draws
+public static const uint COUNT_ALPHA = 6;            ///< hardware alpha draws
+public static const uint COUNT_SOFTWARE = 7;         ///< clusters the software raster draws
+public static const uint COUNT_PARTICLES = 8;        ///< visible particle clusters
+public static const uint COUNT_OCCLUDED_INSTANCES = 9; ///< instances the first pass found occluded
+public static const uint COUNT_OCCLUDED_CLUSTERS = 10; ///< clusters the first pass found occluded
+public static const uint COUNT_SECOND_PASS = 11;     ///< clusters drawn by the second pass
+public static const uint COUNT_HIDDEN = 12;          ///< clusters both passes found occluded
+public static const uint COUNT_OPAQUE_BASE = 13;     ///< list entries the first pass drew
+/// list entries of alpha draws the first pass drew
 public static const uint COUNT_ALPHA_BASE = 14;
+/// list entries of the software raster the first pass drew
 public static const uint COUNT_SOFTWARE_BASE = 15;
-public static const uint COUNT_COVERAGE = 16;        // visible dielectric and presence clusters
-public static const uint COUNT_SMOKE = 17;          // visible smoke clusters
-public static const uint COUNTS = 18;
+public static const uint COUNT_COVERAGE = 16;        ///< visible dielectric and presence clusters
+public static const uint COUNT_SMOKE = 17;          ///< visible smoke clusters
+public static const uint COUNTS = 18;                ///< how many COUNT_* entries there are
 
-// `RasterGpu.flags`.
+/// `RasterGpu.flags`.
 public static const uint RASTER_OCCLUSION = 1; // the first pass tests the previous frame's HZB
 
-// `RasterGpu.slot_visibility`, per instance slot.
+/// `RasterGpu.slot_visibility`, per instance slot.
 public static const uint SLOT_CULLED = 0;
-public static const uint SLOT_VISIBLE = 1;    // the first pass draws its clusters
-public static const uint SLOT_OCCLUDED = 2;   // the first pass found it occluded
-public static const uint SLOT_REVEALED = 3;   // the second pass draws its clusters
+public static const uint SLOT_VISIBLE = 1;    ///< the first pass draws its clusters
+public static const uint SLOT_OCCLUDED = 2;   ///< the first pass found it occluded
+public static const uint SLOT_REVEALED = 3;   ///< the second pass draws its clusters
 
 // The software raster's largest screen rect, in pixels: its edge functions stay in 32 bits
 // up to here.
-public static const float SOFTWARE_MAX_PIXELS = 128.0;
+static const float SOFTWARE_MAX_PIXELS = 128.0;
 
+/// A view's raster passes: what they write and read.
 public struct RasterGpu
 {
-    GBufferGpu gbuffer;       // what later passes read
-    ClusterWork* work;        // what the second pass retests
-    uint* args;               // workgroups x, y, z: work, software, smoke
-    uint* draw_args;          // per DRAW_* list, each of its `draws` mesh draws' workgroups x, y, z
-    uint* opaque;             // visible clusters with opaque triangles, hardware path
-    uint* alpha;              // visible clusters with alpha-tested triangles, hardware path
-    uint* software;           // visible clusters of the software raster
-    uint* particles;          // visible clusters of particle entries, for the transparency point
-    uint* coverage;           // visible dielectric and presence clusters, for the layer tiles
-    uint* smoke;              // visible clusters of smoke entries, for the froxels
-    uint* counts;             // COUNT_*
-    uint* slot_visibility;    // per instance slot: SLOT_*
-    uint* bin_args;           // per surface bin: x, y, z; then the resolve's sequence count
-    uint* bin_tiles;          // per bin: tile_capacity tile indices
-    uint64_t sequences;       // the resolve's device-generated sequences, one per bin at most
-    uint64_t bin_roots;       // per bin: its resolve root, BIN_ROOT_STRIDE bytes apart
-    float* depth;             // per pixel: resolved reverse-Z depth
-    StorageImageIndex a;
-    StorageImageIndex b;
-    StorageImageIndex x;      // index IMAGE_NONE without the extended targets
-    StorageImageIndex y;      // with `x`
-    StorageImageIndex motion;
-    StorageImageIndex hzb[16]; // per mip
-    uint tiles_x;             // 8 x 8 tiles per row
-    uint tile_capacity;
-    uint work_capacity;
-    uint visible_capacity;
-    uint bins;                // surface bins: linked surfaces + 1
-    float software_pixels;    // longest screen-rect side the software raster takes; 0 off
-    uint flags;               // RASTER_*
-    uint slots;               // instance slots to walk
-    uint hzb_mips;            // HZB mips the occlusion tests read
-    uint draws;               // mesh draws over each DRAW_* list
-    uint draw_groups;         // list entries one of them covers at most, whole rows of GRID_X
-    uint draw_first;          // in the record a mesh draw takes: the first list entry it covers
-    uint _pad;
+    GBufferGpu gbuffer;       ///< what later passes read
+    ClusterWork* work;        ///< what the second pass retests
+    uint* args;               ///< workgroups x, y, z: work, software, smoke
+    uint* draw_args;          ///< per DRAW_* list, each of its `draws` mesh draws' workgroups x, y, z
+    uint* opaque;             ///< visible clusters with opaque triangles, hardware path
+    uint* alpha;              ///< visible clusters with alpha-tested triangles, hardware path
+    uint* software;           ///< visible clusters of the software raster
+    uint* particles;          ///< visible clusters of particle entries, for the transparency point
+    uint* coverage;           ///< visible dielectric and presence clusters, for the layer tiles
+    uint* smoke;              ///< visible clusters of smoke entries, for the froxels
+    uint* counts;             ///< COUNT_*
+    uint* slot_visibility;    ///< per instance slot: SLOT_*
+    uint* bin_args;           ///< per surface bin: x, y, z; then the resolve's sequence count
+    uint* bin_tiles;          ///< per bin: tile_capacity tile indices
+    uint64_t sequences;       ///< the resolve's device-generated sequences, one per bin at most
+    uint64_t bin_roots;       ///< per bin: its resolve root, BIN_ROOT_STRIDE bytes apart
+    float* depth;             ///< per pixel: resolved reverse-Z depth
+    StorageImageIndex a;       ///< the visibility buffer's first target
+    StorageImageIndex b;       ///< the visibility buffer's second target
+    StorageImageIndex x;      ///< index IMAGE_NONE without the extended targets
+    StorageImageIndex y;      ///< with `x`
+    StorageImageIndex motion;  ///< per pixel motion
+    StorageImageIndex hzb[16]; ///< per mip
+    uint tiles_x;             ///< 8 x 8 tiles per row
+    uint tile_capacity;        ///< tiles each bin's list holds
+    uint work_capacity;        ///< second-pass work items the list holds
+    uint visible_capacity;     ///< visible clusters the list holds
+    uint bins;                ///< surface bins: linked surfaces + 1
+    float software_pixels;    ///< longest screen-rect side the software raster takes; 0 off
+    uint flags;               ///< RASTER_*
+    uint slots;               ///< instance slots to walk
+    uint hzb_mips;            ///< HZB mips the occlusion tests read
+    uint draws;               ///< mesh draws over each DRAW_* list
+    uint draw_groups;         ///< list entries one of them covers at most, whole rows of GRID_X
+    uint draw_first;          ///< in the record a mesh draw takes: the first list entry it covers
+    uint _pad;                 ///< zero
 }
 
-// `RasterGpu.args` offsets.
+/// `RasterGpu.args` offsets.
 public static const uint ARGS_WORK = 0;
-public static const uint ARGS_SOFTWARE = 3;
-public static const uint ARGS_SMOKE = 6;
-public static const uint ARGS = 9;
+public static const uint ARGS_SOFTWARE = 3; ///< the software raster's dispatch
+public static const uint ARGS_SMOKE = 6;    ///< the smoke clusters' dispatch
+static const uint ARGS = 9;
 
-// The lists mesh draws take, by their place in `RasterGpu.draw_args`. A mesh draw launches a
-// bounded number of workgroups, so each list takes `RasterGpu.draws` draws of up to
-// `draw_groups` entries.
+/// The lists mesh draws take, by their place in `RasterGpu.draw_args`. A mesh draw launches a
+/// bounded number of workgroups, so each list takes `RasterGpu.draws` draws of up to
+/// `draw_groups` entries.
 public static const uint DRAW_OPAQUE = 0;
-public static const uint DRAW_ALPHA = 1;
-public static const uint DRAW_COVERAGE = 2;
-public static const uint DRAW_PARTICLES = 3;
-public static const uint DRAW_LISTS = 4;
+public static const uint DRAW_ALPHA = 1;     ///< alpha-tested clusters
+public static const uint DRAW_COVERAGE = 2;  ///< dielectric and presence clusters
+public static const uint DRAW_PARTICLES = 3; ///< particle clusters
+public static const uint DRAW_LISTS = 4;     ///< the lists
 
 // Workgroup grids cover `n` groups in rows of GRID_X, the smallest maximum Vulkan allows. Every
 // row is full, so a workgroup checks `grid_index` against the count of what it reads.
-public static const uint GRID_X = 65535;
+static const uint GRID_X = 65535;
 
+/// The indirect dispatch arguments, at `args`, of a grid of `n` workgroups in rows of the
+/// largest width Vulkan allows; workgroups past `n` check `grid_index`.
 public void write_grid(uint* args, uint n)
 {
     args[0] = min(n, GRID_X);
@@ -111,12 +116,13 @@ public void write_grid(uint* args, uint n)
     args[2] = 1;
 }
 
+/// The index of workgroup `group` of a grid `write_grid` laid out.
 public uint grid_index(uint3 group)
 {
     return group.y * GRID_X + group.x;
 }
 
-// Sizes the mesh draws over list `list`'s `n` entries: draw i takes them from i * draw_groups.
+/// Sizes the mesh draws over list `list`'s `n` entries: draw i takes them from i * draw_groups.
 public void write_draws(RasterGpu* r, uint list, uint n)
 {
     for (uint i = 0; i < r.draws; i++)
@@ -126,7 +132,7 @@ public void write_draws(RasterGpu* r, uint list, uint n)
     }
 }
 
-// The index of a new visible cluster, or false past capacity.
+/// The index of a new visible cluster, or false past capacity.
 public bool add_visible(RasterGpu* r, VisibleCluster vc, out uint visible)
 {
     InterlockedAdd(r.counts[COUNT_VISIBLE], 1, visible);
@@ -139,40 +145,40 @@ public bool add_visible(RasterGpu* r, VisibleCluster vc, out uint visible)
     return true;
 }
 
-// Bytes between the bins' roots: the largest uniform buffer offset alignment Vulkan allows.
+/// Bytes between the bins' roots: the largest uniform buffer offset alignment Vulkan allows.
 public static const uint BIN_ROOT_STRIDE = 256;
 
-// What every raster dispatch and draw takes.
+/// What every raster dispatch and draw takes.
 public struct RasterRoot
 {
-    SceneRoot* scene;
-    ViewConstants* view;
-    RasterGpu* raster;
-    uint value;               // the dispatch's bin, HZB mip or producer entry
-    uint _pad;
+    SceneRoot* scene;         ///< the scene
+    ViewConstants* view;      ///< the view
+    RasterGpu* raster;        ///< the view's raster record
+    uint value;               ///< the dispatch's bin, HZB mip or producer entry
+    uint _pad;                ///< zero
 }
 
-// The current or `previous` transform of `index` in `group` relative to the eye. False when the
-// group hides the instance.
+/// The current or `previous` transform of `index` in `group` relative to the eye. False when the
+/// group hides the instance.
 public bool placement(GroupGpu* g, bool previous, uint index, ViewConstants* v, out Placement p)
 {
     return placement(g, previous, index, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
 }
 
-// The instance's current placement.
+/// The instance's current placement.
 public bool instance_placement(SceneRoot* s, InstanceGpu inst, ViewConstants* v, out Placement p)
 {
     GroupGpu* g = s.groups + inst.group;
     return placement(g, false, inst.group_index, v, p);
 }
 
-// A view-space point from an eye-relative render-space one.
+/// A view-space point from an eye-relative render-space one.
 public float3 view_from_relative(ViewConstants* v, float3 x)
 {
     return mul(v.view_from_world_rotation, float4(x, 0.0));
 }
 
-// Previous uv minus current uv of a direction `d` at infinity.
+/// Previous uv minus current uv of a direction `d` at infinity.
 public float2 sky_motion(ViewConstants* v, float3 d)
 {
     float4 cur = mul(v.clip_from_view, float4(view_from_relative(v, d), 0.0));
@@ -180,7 +186,7 @@ public float2 sky_motion(ViewConstants* v, float3 d)
     return motion_between(prev, cur);
 }
 
-// Previous uv minus current uv of a point `relative` to the eye that did not move.
+/// Previous uv minus current uv of a point `relative` to the eye that did not move.
 public float2 still_motion(ViewConstants* v, float3 relative)
 {
     float4 current = mul(v.clip_from_view, float4(view_from_relative(v, relative), 1.0));
@@ -189,14 +195,14 @@ public float2 still_motion(ViewConstants* v, float3 relative)
     return motion_between(previous, current);
 }
 
-// Reverse-Z device depth of render-space point `p`, as the jittered projection places it.
+/// Reverse-Z device depth of render-space point `p`, as the jittered projection places it.
 public float device_depth(ViewConstants* v, float3 p)
 {
     float4 clip = mul(v.clip_from_view_jittered, float4(view_from_relative(v, p - v.eye_render.xyz), 1.0));
     return clip.z / clip.w;
 }
 
-// Render pixels per radian at the image center.
+/// Render pixels per radian at the image center.
 public float pixels_per_radian(ViewConstants* v)
 {
     return 0.5 * float(v.extent.y) * abs(v.clip_from_view[1][1]);
@@ -204,7 +210,7 @@ public float pixels_per_radian(ViewConstants* v)
 
 // `error` (m) at the nearest point of the sphere at eye-relative `center` of `radius` m,
 // in render pixels.
-public float projected_error(ViewConstants* v, float3 center, float radius, float error)
+float projected_error(ViewConstants* v, float3 center, float radius, float error)
 {
     float near = v.clip_from_view[2][3];
     float d = max(length(center) - radius, near);
@@ -216,7 +222,7 @@ public float projected_error(ViewConstants* v, float3 center, float radius, floa
 // which marks it as one a driver may not contract with another. The mark reaches neither the
 // arguments of a call nor `mul`, `dot` and `length`, which are one instruction each.
 
-// `place(p, x)`.
+/// `place(p, x)`.
 public float3 exact_place(Placement p, float3 x)
 {
     float3x3 l = p.linear;
@@ -227,7 +233,7 @@ public float3 exact_place(Placement p, float3 x)
     return float3(a, b, c);
 }
 
-// `mul(m, float4(x, 0.0))`: `view_from_relative` by `m`.
+/// `mul(m, float4(x, 0.0))`: `view_from_relative` by `m`.
 public float3 exact_rotate(float3x4 m, float3 x)
 {
     precise float a = m[0].x * x.x + m[0].y * x.y + m[0].z * x.z;
@@ -236,7 +242,7 @@ public float3 exact_rotate(float3x4 m, float3 x)
     return float3(a, b, c);
 }
 
-// `placed_after(p, m)`.
+/// `placed_after(p, m)`.
 public Placement exact_placed_after(Placement p, float3x4 m)
 {
     float3x4 l = affine(p.linear, float3(0.0));
@@ -251,7 +257,7 @@ public Placement exact_placed_after(Placement p, float3x4 m)
     return o;
 }
 
-// `mul(m, float4(x, 1.0))`.
+/// `mul(m, float4(x, 1.0))`.
 public float4 exact_project(float4x4 m, float3 x)
 {
     precise float a = m[0].x * x.x + m[0].y * x.y + m[0].z * x.z + m[0].w;
@@ -262,32 +268,32 @@ public float4 exact_project(float4x4 m, float3 x)
 }
 
 // `length(x)`.
-public float exact_length(float3 x)
+float exact_length(float3 x)
 {
     precise float q = x.x * x.x + x.y * x.y + x.z * x.z;
     return sqrt(q);
 }
 
-// Distances from a focus clamp here, so a sphere around a focus takes its finest
-// clusters.
+/// Distances from a focus clamp here, so a sphere around a focus takes its finest
+/// clusters.
 public static const float FOCUS_NEAR = 0.01;
 
-// The sphere around the model's bounds, in mesh space.
+/// The sphere around the model's bounds, in mesh space.
 public float4 model_sphere(ModelGpu* model)
 {
     return float4(0.5 * (model.bounds_min + model.bounds_max), 0.5 * length(model.bounds_max - model.bounds_min));
 }
 
-// Whether the DAG mesh has a merged stage: roots past the part stage's, one per part and
-// section.
+/// Whether the DAG mesh has a merged stage: roots past the part stage's, one per part and
+/// section.
 public bool mesh_has_merged_stage(MeshGpu* mesh)
 {
     return mesh.root_count > mesh.part_count * mesh.section_count;
 }
 
-// `error` (m, mesh space) over `sphere` placed by `p` relative to a focus, the sphere taken
-// `slack` m nearer, in pixels at `pixels_per_radian`: the projection the traversal tests its
-// thresholds with.
+/// `error` (m, mesh space) over `sphere` placed by `p` relative to a focus, the sphere taken
+/// `slack` m nearer, in pixels at `pixels_per_radian`: the projection the traversal tests its
+/// thresholds with.
 public float focus_pixels(Placement p, float4 sphere, float error, float pixels_per_radian, float slack = 0.0)
 {
     float3 c = exact_place(p, sphere.xyz);
@@ -297,7 +303,7 @@ public float focus_pixels(Placement p, float4 sphere, float error, float pixels_
     return e;
 }
 
-// `pixel_from_clip(v, clip)`.
+/// `pixel_from_clip(v, clip)`.
 public float2 exact_pixel(ViewConstants* v, float4 clip)
 {
     precise float2 ndc = clip.xy / clip.w;
@@ -306,7 +312,7 @@ public float2 exact_pixel(ViewConstants* v, float4 clip)
     return xy;
 }
 
-// False when the sphere at eye-relative `center` lies wholly outside the view frustum.
+/// False when the sphere at eye-relative `center` lies wholly outside the view frustum.
 public bool sphere_visible(ViewConstants* v, float3 center, float radius)
 {
     float3 c = exact_rotate(v.view_from_world_rotation, center);
@@ -328,8 +334,8 @@ public bool sphere_visible(ViewConstants* v, float3 center, float radius)
     return true;
 }
 
-// Whether the sphere at eye-relative `center` of `radius` reaches the space between the eye
-// and the near plane, which the frustum test leaves out.
+/// Whether the sphere at eye-relative `center` of `radius` reaches the space between the eye
+/// and the near plane, which the frustum test leaves out.
 public bool near_eye(ViewConstants* v, float3 center, float radius)
 {
     precise float gap = exact_length(center) - radius;
@@ -346,9 +352,9 @@ float near_reach(ViewConstants* v)
     return limit;
 }
 
-// Whether the box `lo..hi` placed by `p` may reach the space between the eye and the near plane,
-// tested against the slab between each pair of its faces. A flat or long box's sphere can hold
-// the eye far from the box, which these slabs leave out.
+/// Whether the box `lo..hi` placed by `p` may reach the space between the eye and the near plane,
+/// tested against the slab between each pair of its faces. A flat or long box's sphere can hold
+/// the eye far from the box, which these slabs leave out.
 public bool box_near_eye(ViewConstants* v, Placement p, float3 lo, float3 hi)
 {
     precise float limit = near_reach(v);
@@ -368,21 +374,21 @@ public bool box_near_eye(ViewConstants* v, Placement p, float3 lo, float3 hi)
     return true;
 }
 
-// A view's last render of a scene, for kernels outside its raster that test what it saw: its
-// constants and, while its history's HZB still holds that render, a raster record holding the
-// HZB (`ViewTargets::hzb_record`), else nullptr.
+/// A view's last render of a scene, for kernels outside its raster that test what it saw: its
+/// constants and, while its history's HZB still holds that render, a raster record holding the
+/// HZB (`ViewTargets::hzb_record`), else nullptr.
 public struct SeenView
 {
-    ViewConstants* view;
-    RasterGpu* raster;
+    ViewConstants* view; ///< the view's constants
+    RasterGpu* raster;   ///< the raster record holding its HZB, or nullptr
 }
 
-// Whether view `v`'s render saw none of the sphere at eye-relative `center` of `radius` m: it
-// lies outside the frustum or, with `r` holding the render's HZB, its box lies behind the depth
-// the render drew. A sphere holding dielectric or presence clusters (`layer`) is seen wherever
-// it reaches between the eye and the near plane, as the culling's frustum test takes it. The
-// tests grow with the sphere, so a sphere inside another is unseen wherever the other is, and
-// their arithmetic is exact (`exact_place`), so every site that tests a sphere finds the same.
+/// Whether view `v`'s render saw none of the sphere at eye-relative `center` of `radius` m: it
+/// lies outside the frustum or, with `r` holding the render's HZB, its box lies behind the depth
+/// the render drew. A sphere holding dielectric or presence clusters (`layer`) is seen wherever
+/// it reaches between the eye and the near plane, as the culling's frustum test takes it. The
+/// tests grow with the sphere, so a sphere inside another is unseen wherever the other is, and
+/// their arithmetic is exact (`exact_place`), so every site that tests a sphere finds the same.
 public bool sphere_unseen(ViewConstants* v, RasterGpu* r, bool layer, float3 center, float radius)
 {
     if (layer && near_eye(v, center, radius))
@@ -399,14 +405,14 @@ public bool sphere_unseen(ViewConstants* v, RasterGpu* r, bool layer, float3 cen
     return box_occluded(v, r, here, lo, hi, false);
 }
 
-// Pixel coordinates of clip-space `clip`, as the viewport places them.
+/// Pixel coordinates of clip-space `clip`, as the viewport places them.
 public float2 pixel_from_clip(ViewConstants* v, float4 clip)
 {
     return (clip.xy / clip.w * 0.5 + 0.5) * float2(v.extent);
 }
 
-// The longer side in pixels of the screen rect of the box `lo..hi`, placed by `p`; false
-// unless the box lies in front of the near plane.
+/// The longer side in pixels of the screen rect of the box `lo..hi`, placed by `p`; false
+/// unless the box lies in front of the near plane.
 public bool screen_size(ViewConstants* v, Placement p, float3 lo, float3 hi, out float size)
 {
     size = 0.0;
@@ -427,24 +433,24 @@ public bool screen_size(ViewConstants* v, Placement p, float3 lo, float3 hi, out
     return true;
 }
 
-// The longest screen-rect side the software raster takes, from `RasterGpu.software_pixels`.
+/// The longest screen-rect side the software raster takes, from `RasterGpu.software_pixels`.
 public float software_limit(RasterGpu* r)
 {
     return min(r.software_pixels, SOFTWARE_MAX_PIXELS);
 }
 
-// True when the software raster takes the box `lo..hi`, placed by `p`: it lies in front of
-// the near plane and its screen rect's longer side is at most `software_limit`.
+/// True when the software raster takes the box `lo..hi`, placed by `p`: it lies in front of
+/// the near plane and its screen rect's longer side is at most `software_limit`.
 public bool small_on_screen(ViewConstants* v, Placement p, float3 lo, float3 hi, RasterGpu* r)
 {
     float size;
     return r.software_pixels > 0.0 && screen_size(v, p, lo, hi, size) && size <= software_limit(r);
 }
 
-// Whether the box `lo..hi`, placed by `p` relative to this frame's eye, lies behind the
-// HZB's farthest depth over its screen rect: through this view, or with `previous` through
-// the previous frame's camera (the HZB still holding the previous frame). False when the box
-// reaches the near plane.
+/// Whether the box `lo..hi`, placed by `p` relative to this frame's eye, lies behind the
+/// HZB's farthest depth over its screen rect: through this view, or with `previous` through
+/// the previous frame's camera (the HZB still holding the previous frame). False when the box
+/// reaches the near plane.
 public bool box_occluded(ViewConstants* v, RasterGpu* r, Placement p, float3 lo, float3 hi, bool previous)
 {
     float2 rect_min = float2(1e30);
@@ -488,9 +494,9 @@ public bool box_occluded(ViewConstants* v, RasterGpu* r, Placement p, float3 lo,
     return nearest < farthest;
 }
 
-// The triangles of visible cluster `vc` the alpha bin draws: from the returned index to
-// `tri_count`. Linked surfaces with an alpha test run their coverage on every triangle, and
-// a fading copy goes through the alpha bin whole.
+/// The triangles of visible cluster `vc` the alpha bin draws: from the returned index to
+/// `tri_count`. Linked surfaces with an alpha test run their coverage on every triangle, and
+/// a fading copy goes through the alpha bin whole.
 public uint alpha_start(SceneRoot* s, VisibleCluster vc, MaterialGpu* m, Cluster c)
 {
     if (copy_fading(s, vc.instance))
@@ -500,13 +506,13 @@ public uint alpha_start(SceneRoot* s, VisibleCluster vc, MaterialGpu* m, Cluster
     return m.surface != 0 ? 0 : c.alpha_first;
 }
 
-// Pixel `t` of an 8 x 8 tile.
+/// Pixel `t` of an 8 x 8 tile.
 public uint2 tile_pixel(uint tile, uint tiles_x, uint t)
 {
     return uint2(tile % tiles_x, tile / tiles_x) * 8 + uint2(t & 7, t >> 3);
 }
 
-// A render-space direction from a view-space one.
+/// A render-space direction from a view-space one.
 public float3 render_direction(ViewConstants* v, float3 d)
 {
     float3x4 r = v.view_from_world_rotation;
@@ -559,12 +565,12 @@ float2 nearest_barycentrics(float3 d, float3 q0, float3 e1, float3 e2)
     return b;
 }
 
-// The point of the triangle with eye-relative corner `q0` and edges `e1` and `e2` that the ray
-// from the eye along unit `d` shows: the weights of corners 1 and 2 in xy and its distance along
-// `d` in z, the point in `at`, and in `plane` what `ray_barycentrics` gives. The raster draws
-// the pixels whose centers its snapped corners hold, so the ray through one can pass outside
-// the triangle, far outside in weights where the triangle is thin; it shows the triangle's
-// point nearest it.
+/// The point of the triangle with eye-relative corner `q0` and edges `e1` and `e2` that the ray
+/// from the eye along unit `d` shows: the weights of corners 1 and 2 in xy and its distance along
+/// `d` in z, the point in `at`, and in `plane` what `ray_barycentrics` gives. The raster draws
+/// the pixels whose centers its snapped corners hold, so the ray through one can pass outside
+/// the triangle, far outside in weights where the triangle is thin; it shows the triangle's
+/// point nearest it.
 public float3 triangle_point(float3 d, float3 q0, float3 e1, float3 e2, out float3 at, out float3 plane)
 {
     bool crosses;
@@ -577,34 +583,34 @@ public float3 triangle_point(float3 d, float3 q0, float3 e1, float3 e2, out floa
     return float3(b, dot(at, d));
 }
 
-// The pixel ray's hit on a visible triangle, and the surface input at it.
+/// The pixel ray's hit on a visible triangle, and the surface input at it.
 public struct PrimaryHit
 {
-    SurfaceInput input;
-    float3 relative;    // eye-relative render-space position; beside the pixel ray where that misses the triangle
-    float3 direction;   // unit pixel ray, render space
-    float distance;     // m along the ray
-    Placement placement;
-    float3 object;      // the hit in mesh or entry space
-    float error;        // m: the cluster's LOD error, or a drawn triangle's, times the instance scale; 0 on producer clusters
-    float3 previous[3]; // a drawn triangle's corners last frame, in the entry's space
-    uint origin;        // a producer entry's origin policy, else ORIGIN_DEFAULT
-    float origin_scale; // m: `coordinate_scale` of the triangle or strand segment
-    // What of the pixel the hit covers, which a particle draw multiplies its opacity by: 1 but on
-    // a point's disc (`point_coverage`).
+    SurfaceInput input;  ///< the surface input at the hit
+    float3 relative;    ///< eye-relative render-space position; beside the pixel ray where that misses the triangle
+    float3 direction;   ///< unit pixel ray, render space
+    float distance;     ///< m along the ray
+    Placement placement; ///< the hit instance's placement relative to the eye
+    float3 object;      ///< the hit in mesh or entry space
+    float error;        ///< m: the cluster's LOD error, or a drawn triangle's, times the instance scale; 0 on producer clusters
+    float3 previous[3]; ///< a drawn triangle's corners last frame, in the entry's space
+    uint origin;        ///< a producer entry's origin policy, else ORIGIN_DEFAULT
+    float origin_scale; ///< m: `coordinate_scale` of the triangle or strand segment
+    /// What of the pixel the hit covers, which a particle draw multiplies its opacity by: 1 but on
+    /// a point's disc (`point_coverage`).
     float coverage;
 }
 
-// The producer entry a visible cluster names, by a cluster of its batch or a drawn record;
-// false for cooked clusters.
+/// The producer entry a visible cluster names, by a cluster of its batch or a drawn record;
+/// false for cooked clusters.
 public bool visible_producer(SceneRoot* s, VisibleCluster vc, out uint entry)
 {
     entry = 0;
     return vc.page == nullptr && hit_producer(s, vc.instance, entry);
 }
 
-// The view-relative placement of visible cluster `vc`, current or previous; false when its
-// group or pose hides it.
+/// The view-relative placement of visible cluster `vc`, current or previous; false when its
+/// group or pose hides it.
 public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc, bool previous, out Placement p)
 {
     uint entry;
@@ -656,28 +662,30 @@ Corners drawn_corners(DrawnTriangle t)
 }
 
 // The smallest radius the raster draws a point's disc at, in render pixels: about a pixel across.
-public static const float POINT_MIN_PIXELS = 0.5;
+static const float POINT_MIN_PIXELS = 0.5;
 
 // The point of a point entry's raster cluster `cluster` that disc triangle `triangle` draws.
-public uint disc_point(uint cluster, uint triangle)
+uint disc_point(uint cluster, uint triangle)
 {
     return cluster * POINT_GROUP + triangle / 2;
 }
 
-// How the raster draws a point: the point as its entry holds it, its eye-relative render-space
-// center, the unit direction to it, the angle its sphere subtends and the one it is drawn at, at
-// least POINT_MIN_PIXELS, in render pixels at `pixels` per radian, and the sine of the half angle
-// it is drawn at. False where the eye is inside it.
+/// How the raster draws a point: the point as its entry holds it, its eye-relative render-space
+/// center, the unit direction to it, the angle its sphere subtends and the one it is drawn at, at
+/// least POINT_MIN_PIXELS, in render pixels at `pixels` per radian, and the sine of the half angle
+/// it is drawn at. False where the eye is inside it.
 public struct PointDraw
 {
-    Point point;
-    float3 center;
-    float3 axis;
-    float true_pixels;
-    float drawn_pixels;
-    float drawn_sin;
+    Point point;        ///< the point as its entry holds it
+    float3 center;      ///< eye-relative render-space center
+    float3 axis;        ///< unit direction from the eye to the center
+    float true_pixels;  ///< the angle its sphere subtends, render pixels
+    float drawn_pixels; ///< the angle it is drawn at, render pixels
+    float drawn_sin;    ///< the sine of half the angle it is drawn at
 }
 
+/// How point `point` of batch `b`, placed by `pl`, draws at `pixels` per radian, as `PointDraw`
+/// describes; false where the eye is inside it.
 public bool point_draw(ProducerBatch b, Placement pl, uint point, float pixels, out PointDraw p)
 {
     p = PointDraw();
@@ -694,10 +702,10 @@ public bool point_draw(ProducerBatch b, Placement pl, uint point, float pixels, 
     return true;
 }
 
-// The eye-relative corner `corner` (0 to 3, counter-clockwise) of the square that holds the disc
-// a point is drawn as: in the plane through its center at right angles to the view of it, wide
-// enough for the drawn angle and the half pixel its edge's ramp reaches past it
-// (`point_coverage`). Corners 0, 1, 2 and 0, 2, 3 are its two triangles.
+/// The eye-relative corner `corner` (0 to 3, counter-clockwise) of the square that holds the disc
+/// a point is drawn as: in the plane through its center at right angles to the view of it, wide
+/// enough for the drawn angle and the half pixel its edge's ramp reaches past it
+/// (`point_coverage`). Corners 0, 1, 2 and 0, 2, 3 are its two triangles.
 public float3 point_corner(PointDraw p, float pixels, uint corner)
 {
     float3 u, w;
@@ -712,7 +720,7 @@ public float3 point_corner(PointDraw p, float pixels, uint corner)
 // ramp one pixel wide across its edge, scaled so the disc's total over the image is the sphere's
 // projected area at any size: true² / (drawn² + 1/12), with the ramp's total π (drawn² + 1/12).
 // In `q` the ray's place in the drawn disc, kept inside it, which the point's look reads.
-public float point_coverage(PointDraw p, float3 d, float pixels, out float2 q)
+float point_coverage(PointDraw p, float3 d, float pixels, out float2 q)
 {
     float3 u, w;
     orthonormal_basis(p.axis, u, w);
@@ -724,8 +732,8 @@ public float point_coverage(PointDraw p, float3 d, float pixels, out float2 q)
     return saturate(p.drawn_pixels - off + 0.5) * scale;
 }
 
-// The segment of a strand entry's raster cluster `cluster` that ribbon triangle `triangle`
-// draws.
+/// The segment of a strand entry's raster cluster `cluster` that ribbon triangle `triangle`
+/// draws.
 public uint ribbon_segment(uint cluster, uint triangle)
 {
     return cluster * STRAND_GROUP + triangle / 2;
@@ -759,16 +767,16 @@ float strand_ray(ProducerBatch b, Placement pl, float3 d, inout uint segment)
     return best < 1e30 ? best : ray_axis_closest(float3(0.0), d, place(pl, g.a), place(pl, g.b));
 }
 
-// The surface input where the ray through `pixel_center` (render pixels) meets triangle
-// `triangle` of `vc`: barycentrics and their screen gradients from the ray and its
-// one-pixel neighbors, uv footprint with the view's mip bias and texture tap, normals and
-// tangent frame in render space (back faces turned to the viewer, as `triangle_geometry`
-// turns them), and the world cell. Without mesh tangents the tangent follows the triangle's uv.
-// On a strand entry's ribbon the ray meets the strand's swept spheres instead
-// (`strand_ray`); the input is a strand hit's (`strand_geometry`). On a point entry's disc the
-// hit is at the ray's nearest approach to the point's center and the input faces the eye, with
-// the uv and coverage of the drawn disc (`point_coverage`). A drawn record's triangle is
-// the one `D` derives, and the hit's error and previous corners that triangle's.
+/// The surface input where the ray through `pixel_center` (render pixels) meets triangle
+/// `triangle` of `vc`: barycentrics and their screen gradients from the ray and its
+/// one-pixel neighbors, uv footprint with the view's mip bias and texture tap, normals and
+/// tangent frame in render space (back faces turned to the viewer, as `triangle_geometry`
+/// turns them), and the world cell. Without mesh tangents the tangent follows the triangle's uv.
+/// On a strand entry's ribbon the ray meets the strand's swept spheres instead
+/// (`strand_ray`); the input is a strand hit's (`strand_geometry`). On a point entry's disc the
+/// hit is at the ray's nearest approach to the point's center and the input faces the eye, with
+/// the uv and coverage of the drawn disc (`point_coverage`). A drawn record's triangle is
+/// the one `D` derives, and the hit's error and previous corners that triangle's.
 public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float2 pixel_center)
 {
     PrimaryHit hit = PrimaryHit();
@@ -920,18 +928,18 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
     return hit;
 }
 
-// `primary_hit` of a cluster no drawn entry's record names.
+/// `primary_hit` of a cluster no drawn entry's record names.
 public PrimaryHit primary_hit(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float2 pixel_center)
 {
     return primary_hit<NoDrawn>(s, v, vc, triangle, pixel_center);
 }
 
-// Previous uv minus current uv, unjittered, of the point at eye-relative `relative` near `hit`
-// on triangle `triangle` of visible cluster `vc`: its previous position comes from the previous
-// transform of the same mesh-space point. A producer batch with previous positions, a skinned
-// copy skinned by last frame's palette, or an edit whose vertices a kernel moved, moves the
-// point by its vertices' motion too, as does a drawn triangle, by the corners `hit` holds of
-// last frame's draw.
+/// Previous uv minus current uv, unjittered, of the point at eye-relative `relative` near `hit`
+/// on triangle `triangle` of visible cluster `vc`: its previous position comes from the previous
+/// transform of the same mesh-space point. A producer batch with previous positions, a skinned
+/// copy skinned by last frame's palette, or an edit whose vertices a kernel moved, moves the
+/// point by its vertices' motion too, as does a drawn triangle, by the corners `hit` holds of
+/// last frame's draw.
 public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative)
 {
     float4 current = mul(v.clip_from_view, float4(view_from_relative(v, relative), 1.0));

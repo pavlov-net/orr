@@ -14,181 +14,194 @@ import orr_shaders.packing;
 import orr_scene.material;
 import orr_scene.view;
 
-// `BsdfParams.flags`.
+/// `BsdfParams.flags`.
 public static const uint BSDF_THIN_WALLED = 1 << 0;
-public static const uint BSDF_COAT = 1 << 1;
-public static const uint BSDF_FUZZ = 1 << 2;
-public static const uint BSDF_THIN_FILM = 1 << 3;
+public static const uint BSDF_COAT = 1 << 1;      ///< the coat lobe is on
+public static const uint BSDF_FUZZ = 1 << 2;      ///< the fuzz lobe is on
+public static const uint BSDF_THIN_FILM = 1 << 3; ///< the thin film is on
+/// the specular lobe reads `specular_anisotropy`
 public static const uint BSDF_ANISOTROPY = 1 << 4;
-// Set by `bsdf_collapse`.
+/// Set by `bsdf_collapse`.
 public static const uint BSDF_COLLAPSED = 1 << 5;
-// The coat has a frame of its own: `coat_normal` and `coat_tangent_angle`.
+/// The coat has a frame of its own: `coat_normal` and `coat_tangent_angle`.
 public static const uint BSDF_COAT_FRAME = 1 << 6;
 
-// OpenPBR inputs at a shading point, linear Rec.2020 and absolute units.
+/// OpenPBR inputs at a shading point, linear Rec.2020 and absolute units.
 public struct BsdfParams
 {
-    float3 base_color;           // base_weight x base_color
-    float metalness;
-    float3 specular_color;
-    float specular_weight;
-    float specular_roughness;
-    float specular_anisotropy;
-    float specular_ior;
-    float tangent_angle;         // rad: the anisotropy direction, from orthonormal_basis(n)'s tangent toward its bitangent
-    float diffuse_roughness;
-    float transmission_weight;
-    float3 transmission_color;   // tint applied at the surface: thin-walled or zero depth; 1 when the interior medium carries the color
+    float3 base_color;           ///< base_weight x base_color
+    float metalness;             ///< 0 dielectric to 1 metal
+    float3 specular_color;       ///< F0 tint of the specular lobe
+    float specular_weight;       ///< scales the specular lobe
+    float specular_roughness;    ///< 0 to 1
+    float specular_anisotropy;   ///< 0 isotropic to 1
+    float specular_ior;          ///< the dielectric's index of refraction
+    float tangent_angle;         ///< rad: the anisotropy direction, from orthonormal_basis(n)'s tangent toward its bitangent
+    float diffuse_roughness;     ///< 0 to 1
+    float transmission_weight;   ///< 0 to 1: the share of the dielectric base that transmits
+    float3 transmission_color;   ///< tint applied at the surface: thin-walled or zero depth; 1 when the interior medium carries the color
+    /// 0 to 1: the share of the dielectric base that scatters below the surface
     float subsurface_weight;
-    float3 subsurface_color;
-    float subsurface_anisotropy;
-    float3 subsurface_radius;    // m, mean free path per channel (radius x radius_scale)
-    float coat_weight;
-    float3 coat_color;
-    float coat_roughness;
-    float coat_ior;
-    float coat_darkening;
-    float coat_anisotropy;
-    float coat_tangent_angle;    // rad: as `tangent_angle`, from orthonormal_basis(coat_normal)'s tangent
-    float3 coat_normal;          // unit, with BSDF_COAT_FRAME
-    float fuzz_weight;
-    float3 fuzz_color;
-    float fuzz_roughness;
-    float thin_film_weight;
-    float thin_film_thickness;   // nm
-    float thin_film_ior;
-    float3 emission;             // any units; `Bsdf.emission` attenuates it by the coat and fuzz
-    uint flags;                  // BSDF_*: the lobes that are on and thin-walled geometry
+    float3 subsurface_color;     ///< the subsurface albedo
+    float subsurface_anisotropy; ///< Henyey-Greenstein g of the subsurface medium
+    float3 subsurface_radius;    ///< m, mean free path per channel (radius x radius_scale)
+    float coat_weight;           ///< 0 to 1, with BSDF_COAT
+    float3 coat_color;           ///< the coat's transmission tint
+    float coat_roughness;        ///< 0 to 1
+    float coat_ior;              ///< the coat's index of refraction
+    float coat_darkening;  ///< 0 to 1: how much the coat's internal reflection darkens the base
+    float coat_anisotropy;       ///< 0 isotropic to 1
+    float coat_tangent_angle;    ///< rad: as `tangent_angle`, from orthonormal_basis(coat_normal)'s tangent
+    float3 coat_normal;          ///< unit, with BSDF_COAT_FRAME
+    float fuzz_weight;           ///< 0 to 1, with BSDF_FUZZ
+    float3 fuzz_color;           ///< the fuzz albedo
+    float fuzz_roughness;        ///< 0 to 1
+    float thin_film_weight;      ///< 0 to 1, with BSDF_THIN_FILM
+    float thin_film_thickness;   ///< nm
+    float thin_film_ior;         ///< the film's index of refraction
+    float3 emission;             ///< any units; `Bsdf.emission` attenuates it by the coat and fuzz
+    uint flags;                  ///< BSDF_*: the lobes that are on and thin-walled geometry
 }
 
-// `GSurface.flags`, stored in `a.w`'s top byte.
+/// `GSurface.flags`, stored in `a.w`'s top byte.
 public static const uint GBUFFER_THIN_TWO_SIDED = 1 << 0;
-public static const uint GBUFFER_UNLIT = 1 << 1;
+public static const uint GBUFFER_UNLIT = 1 << 1;  ///< shows its emission only; paths end here
+/// target `x` holds this pixel's subsurface and lobe scalars
 public static const uint GBUFFER_EXTENDED = 1 << 2;
-public static const uint GBUFFER_SUBSURFACE = 1 << 3;
+public static const uint GBUFFER_SUBSURFACE = 1 << 3;  ///< the pixel scatters below its surface
+/// target `y` holds this pixel's coat, fuzz and thin film
 public static const uint GBUFFER_LAYERS = 1 << 4;
-public static const uint GBUFFER_ORIGIN_SHIFT = 5;
-public static const uint GBUFFER_ORIGIN_MASK = 3 << 5;
+public static const uint GBUFFER_ORIGIN_SHIFT = 5;     ///< the bit where the ORIGIN_* policy starts
+public static const uint GBUFFER_ORIGIN_MASK = 3 << 5; ///< the ORIGIN_* policy's bits
 
-// Ray origin policies, in `GSurface.flags` at GBUFFER_ORIGIN_SHIFT.
+/// Ray origin policies, in `GSurface.flags` at GBUFFER_ORIGIN_SHIFT.
 public static const uint ORIGIN_DEFAULT = 0;
-public static const uint ORIGIN_SURFACE = 1;   // raster and traced geometry coincide
-public static const uint ORIGIN_TRIANGLE = 2;  // offset from the visible triangle's plane
+public static const uint ORIGIN_SURFACE = 1;   ///< raster and traced geometry coincide
+public static const uint ORIGIN_TRIANGLE = 2;  ///< offset from the visible triangle's plane
 
-// One shaded pixel.
+/// One shaded pixel.
 public struct GSurface
 {
-    BsdfParams bsdf;
-    float3 position;         // render space, any depth offset applied
-    float3 normal;           // unit shading normal, toward the viewer's side
-    float3 geometric_normal; // unit, on the shading normal's side
-    float raster_error;      // m: an upper bound on the raster LOD error; 0 = none
-    uint flags;              // GBUFFER_* and the origin policy
-    uint instance;           // the visible triangle: instance slot,
-    uint cluster;            // mesh cluster index, NO_CLUSTER on a drawn triangle,
-    uint primitive;          // triangle in the cluster
-    uint material;
-    float4 medium_point;     // uv sets 0 and 1, where a medium entered here reads: `material_medium`
+    BsdfParams bsdf;         ///< the material's inputs at this point
+    float3 position;         ///< render space, any depth offset applied
+    float3 normal;           ///< unit shading normal, toward the viewer's side
+    float3 geometric_normal; ///< unit, on the shading normal's side
+    float raster_error;      ///< m: an upper bound on the raster LOD error; 0 = none
+    uint flags;              ///< GBUFFER_* and the origin policy
+    uint instance;           ///< the visible triangle: instance slot,
+    uint cluster;            ///< mesh cluster index, NO_CLUSTER on a drawn triangle,
+    uint primitive;          ///< triangle in the cluster
+    uint material;           ///< its MaterialId, or MATERIAL_NONE
+    float4 medium_point;     ///< uv sets 0 and 1, where a medium entered here reads: `material_medium`
 }
 
-// A cluster the raster drew this view: the visibility buffer names it by its index here.
+/// A cluster the raster drew this view: the visibility buffer names it by its index here.
 public struct VisibleCluster
 {
-    uint8_t* page;           // its resident page
-    uint instance;
-    uint cluster;            // mesh cluster index; a drawn record's word
-    uint local;              // index in the page; a producer cluster's VISIBLE_* flags
-    uint material;
+    uint8_t* page;           ///< its resident page
+    uint instance;           ///< its instance slot
+    uint cluster;            ///< mesh cluster index; a drawn record's word
+    uint local;              ///< index in the page; a producer cluster's VISIBLE_* flags
+    uint material;           ///< its MaterialId
 }
 
-// `VisibleCluster.local` of producer clusters: both raster paths draw the cluster, the
-// software raster its triangles whose screen rect fits `software_limit` and the hardware
-// path the others.
+/// `VisibleCluster.local` of producer clusters: both raster paths draw the cluster, the
+/// software raster its triangles whose screen rect fits `software_limit` and the hardware
+/// path the others.
 public static const uint VISIBLE_BY_SIZE = 1;
-// A drawn entry's record (`orr_scene.drawn_raster`): no cluster of its batch.
+/// A drawn entry's record (`orr_scene.drawn_raster`): no cluster of its batch.
 public static const uint VISIBLE_DRAWN = 2;
 
-// `GSurface.cluster` of a drawn triangle, which no cluster holds.
+/// `GSurface.cluster` of a drawn triangle, which no cluster holds.
 public static const uint NO_CLUSTER = 0xffffffffu;
 
-// Whether `vc` is a drawn entry's record.
+/// Whether `vc` is a drawn entry's record.
 public bool visible_drawn(VisibleCluster vc)
 {
     return vc.page == nullptr && (vc.local & VISIBLE_DRAWN) != 0;
 }
 
-// Visibility buffer words: reverse-Z f32 depth in the high word, then the visible cluster
-// (25 bits) and the triangle (7 bits). 0 = no geometry.
+/// Visibility buffer words: reverse-Z f32 depth in the high word, then the visible cluster
+/// (25 bits) and the triangle (7 bits). 0 = no geometry.
 public static const uint VISIBLE_CLUSTER_SHIFT = 7;
+/// the largest visible cluster index a word holds
 public static const uint VISIBLE_CLUSTER_MAX = (1u << 25) - 1;
 
+/// The visibility word of a pixel at reverse-Z `depth` showing triangle `triangle` of visible
+/// cluster `visible`.
 public uint64_t visibility_word(float depth, uint visible, uint triangle)
 {
     return (uint64_t(asuint(depth)) << 32) | uint64_t((visible << VISIBLE_CLUSTER_SHIFT) | triangle);
 }
 
+/// The reverse-Z depth of visibility word `w`.
 public float visibility_depth(uint64_t w)
 {
     return asfloat(uint(w >> 32));
 }
 
+/// The visible cluster of visibility word `w`.
 public uint visibility_cluster(uint64_t w)
 {
     return uint(w) >> VISIBLE_CLUSTER_SHIFT;
 }
 
+/// The triangle, in its visible cluster, of visibility word `w`.
 public uint visibility_triangle(uint64_t w)
 {
     return uint(w) & 127;
 }
 
-// One view's G-buffer for later passes.
+/// One view's G-buffer for later passes.
 public struct GBufferGpu
 {
-    uint64_t* visibility;    // one word per pixel in rows of extent.x
-    VisibleCluster* clusters;
-    uint* origins;           // `origin_word` per pixel in rows of extent.x, where it has geometry
-    TextureIndex depth;      // D32, sampled
-    TextureIndex a;
-    TextureIndex b;
-    TextureIndex x;          // IMAGE_NONE while no resident material needs it
-    TextureIndex y;          // with `x`
-    TextureIndex motion;
-    TextureIndex hzb;        // R32F: farthest reverse-Z depth per texel, mip 0 at extent
-    uint2 extent;
-    uint hzb_mips;
-    // Per LAYER_TILE pixel tile in rows of extent.x / LAYER_TILE rounded up: nonzero where a
-    // dielectric or presence cluster rastered in front of the opaque depth. Then one word,
-    // nonzero when such a cluster may lie between the eye and the near plane. Null without
-    // the layer raster.
+    uint64_t* visibility;    ///< one word per pixel in rows of extent.x
+    VisibleCluster* clusters; ///< the visible clusters `visibility` words name
+    uint* origins;           ///< `origin_word` per pixel in rows of extent.x, where it has geometry
+    TextureIndex depth;      ///< D32, sampled
+    TextureIndex a;           ///< core target `a`, RGBA32_UINT
+    TextureIndex b;           ///< core target `b`, RG32_UINT
+    TextureIndex x;          ///< IMAGE_NONE while no resident material needs it
+    TextureIndex y;          ///< with `x`
+    TextureIndex motion;      ///< RG16F: previous uv minus current uv, unjittered
+    TextureIndex hzb;        ///< R32F: farthest reverse-Z depth per texel, mip 0 at extent
+    uint2 extent;             ///< pixels
+    uint hzb_mips;            ///< mips of `hzb`
+    /// Per LAYER_TILE pixel tile in rows of extent.x / LAYER_TILE rounded up: nonzero where a
+    /// dielectric or presence cluster rastered in front of the opaque depth. Then one word,
+    /// nonzero when such a cluster may lie between the eye and the near plane. Null without
+    /// the layer raster.
     uint* layer_tiles;
 }
 
-// Pixels per side of a `GBufferGpu.layer_tiles` tile.
+/// Pixels per side of a `GBufferGpu.layer_tiles` tile.
 public static const uint LAYER_TILE = 8;
 
+/// The tiles in a row of `GBufferGpu.layer_tiles` at `extent`.
 public uint layer_tile_columns(uint2 extent)
 {
     return (extent.x + LAYER_TILE - 1) / LAYER_TILE;
 }
 
+/// The tiles of `GBufferGpu.layer_tiles` at `extent`.
 public uint layer_tile_count(uint2 extent)
 {
     return layer_tile_columns(extent) * ((extent.y + LAYER_TILE - 1) / LAYER_TILE);
 }
 
-// The index of the tile holding `pixel`.
+/// The index of the tile holding `pixel`.
 public uint layer_tile(uint2 extent, uint2 pixel)
 {
     return (pixel.y / LAYER_TILE) * layer_tile_columns(extent) + pixel.x / LAYER_TILE;
 }
 
+/// A pixel's G-buffer words, as `GBufferGpu`'s `a`, `b`, `x` and `y` hold them.
 public struct GBufferWords
 {
-    uint4 a;
-    uint2 b;
-    uint4 x;
-    uint4 y;
+    uint4 a; ///< core target `a`
+    uint2 b; ///< core target `b`
+    uint4 x; ///< extended target `x`, with GBUFFER_EXTENDED
+    uint4 y; ///< layers target `y`, with GBUFFER_LAYERS
 }
 
 uint rgb8(float3 c)
@@ -253,22 +266,24 @@ float raster_error_from_code(uint e)
     return e == 0 ? 0.0 : exp2(float(e) - 21.0);
 }
 
-// A pixel's origin word: in the low 8 bits the `coordinate_scale` of its visible primitive, as
-// the power of two at or above it, 0 for none; in the high 24 the depth offset, m along the
-// pixel's ray from the primitive's plane to the surface the depth target holds, rounded to 15
-// mantissa bits.
+/// A pixel's origin word: in the low 8 bits the `coordinate_scale` of its visible primitive, as
+/// the power of two at or above it, 0 for none; in the high 24 the depth offset, m along the
+/// pixel's ray from the primitive's plane to the surface the depth target holds, rounded to 15
+/// mantissa bits.
 public uint origin_word(float scale, float depth_offset)
 {
     uint code = scale > 0.0 ? uint(clamp(ceil(log2(scale)) + 128.0, 1.0, 255.0)) : 0;
     return ((asuint(depth_offset) + 0x80u) & 0xffffff00u) | code;
 }
 
+/// The coordinate scale origin word `w` holds; 0 for none.
 public float origin_word_scale(uint w)
 {
     uint code = w & 255;
     return code == 0 ? 0.0 : exp2(float(code) - 128.0);
 }
 
+/// The depth offset origin word `w` holds, m.
 public float origin_word_offset(uint w)
 {
     return asfloat(w & 0xffffff00u);
@@ -319,15 +334,15 @@ bool gsurface_layered(GSurface s)
     return p.coat_weight > 0.0 || p.fuzz_weight > 0.0 || p.thin_film_weight > 0.0;
 }
 
-// Whether `s` needs the extended targets.
-public bool gsurface_extended(GSurface s)
+/// Whether `s` needs the extended targets.
+bool gsurface_extended(GSurface s)
 {
     BsdfParams p = s.bsdf;
     return p.subsurface_weight > 0.0 || gsurface_layered(s) || p.specular_anisotropy > 0.0;
 }
 
-// Packs `s`. Emission is stored as given (the resolve pre-exposes it). `extended` false
-// drops what only the extended targets hold.
+/// Packs `s`. Emission is stored as given (the resolve pre-exposes it). `extended` false
+/// drops what only the extended targets hold.
 public GBufferWords encode_gsurface(GSurface s, bool extended)
 {
     BsdfParams p = s.bsdf;
@@ -376,7 +391,7 @@ public GBufferWords encode_gsurface(GSurface s, bool extended)
     return w;
 }
 
-// Unpacks what the words hold. Position, the visible triangle and the material are left 0.
+/// Unpacks what the words hold. Position, the visible triangle and the material are left 0.
 public GSurface decode_gsurface(GBufferWords w)
 {
     GSurface s;
@@ -466,13 +481,13 @@ public GSurface decode_gsurface(GBufferWords w)
     return s;
 }
 
-// The origin policy of `s`: ORIGIN_*.
+/// The origin policy of `s`: ORIGIN_*.
 public uint gsurface_origin(GSurface s)
 {
     return (s.flags & GBUFFER_ORIGIN_MASK) >> GBUFFER_ORIGIN_SHIFT;
 }
 
-// `n` turned toward unit `v` until dot(n, v) >= 0.01.
+/// `n` turned toward unit `v` until dot(n, v) >= 0.01.
 public float3 lean_normal(float3 n, float3 v)
 {
     float nv = dot(n, v);
@@ -483,9 +498,9 @@ public float3 lean_normal(float3 n, float3 v)
     return l > 1e-6 ? 0.01 * v + sqrt(1.0 - 1e-4) * (t / l) : v;
 }
 
-// The pixel's surface: render-space position from the depth target, the shading normal
-// leaned so that dot(N, V) >= 0.01, the visible triangle and its material. A pixel with no
-// geometry (depth 0) returns a surface whose material is MATERIAL_NONE.
+/// The pixel's surface: render-space position from the depth target, the shading normal
+/// leaned so that dot(N, V) >= 0.01, the visible triangle and its material. A pixel with no
+/// geometry (depth 0) returns a surface whose material is MATERIAL_NONE.
 public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
 {
     GBufferWords w;
@@ -505,9 +520,9 @@ public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
     return d;
 }
 
-// The words of `pixel`'s G-buffer surface, and in `at` its render-space position from the depth
-// target, its visible triangle and material; false for a pixel with no geometry.
-public bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWords w, out GSurface at)
+/// The words of `pixel`'s G-buffer surface, and in `at` its render-space position from the depth
+/// target, its visible triangle and material; false for a pixel with no geometry.
+bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWords w, out GSurface at)
 {
     w = GBufferWords();
     at = GSurface();

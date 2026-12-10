@@ -55,7 +55,7 @@ static const uint path_may = 0xffffffffu;
 [Host] public static const uint MAY_FUZZ = 1 << 15;
 [Host] public static const uint MAY_FILM = 1 << 16;
 [Host] public static const uint MAY_SUBSURFACE = 1 << 17;
-[Host] public static const uint MAY_LOBES = MAY_COAT | MAY_FUZZ | MAY_FILM | MAY_SUBSURFACE;
+[Host] static const uint MAY_LOBES = MAY_COAT | MAY_FUZZ | MAY_FILM | MAY_SUBSURFACE;
 
 // A path may lie in an interior: a material bounds one, or the view names the eye's.
 [Host] public static const uint MAY_INTERIORS = 1 << 18;

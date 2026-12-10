@@ -5,21 +5,24 @@
 // it.
 module math;
 
+/// Pi and its multiples, reciprocals and kin.
 public static const float PI = 3.14159265358979323846;
-public static const float TWO_PI = 6.28318530717958647692;
-public static const float INV_PI = 0.31830988618379067154;
-public static const float INV_TWO_PI = 0.15915494309189533577;
-public static const float INV_FOUR_PI = 0.07957747154594766788;
+public static const float TWO_PI = 6.28318530717958647692;      ///< 2π
+public static const float INV_PI = 0.31830988618379067154;      ///< 1/π
+public static const float INV_TWO_PI = 0.15915494309189533577;  ///< 1/(2π)
+public static const float INV_FOUR_PI = 0.07957747154594766788; ///< 1/(4π)
+/// 1/√(2π), the standard normal density's peak
 public static const float INV_SQRT_TWO_PI = 0.39894228040143267794;
+/// π(3 − √5) radians, the golden angle
 public static const float GOLDEN_ANGLE = 2.39996322972865332;
-// The smallest normal f32. A device may flush a smaller magnitude to 0.
+/// The smallest normal f32. A device may flush a smaller magnitude to 0.
 public static const float F32_MIN_NORMAL = 1.17549435e-38;
-// The offset per meter of render-space magnitude that clears f32 rounding: 4 to 8 ulps.
+/// The offset per meter of render-space magnitude that clears f32 rounding: 4 to 8 ulps.
 public static const float F32_PRECISION = 1.0 / 1048576.0;
 
-// `a + b` as its rounded sum, with what the rounding dropped in `e` (Knuth's two-sum), so the
-// pair holds the sum exactly; `precise` keeps the compiler from reassociating the steps.
-public float3 two_sum(float3 a, float3 b, out float3 e)
+/// `a + b` as its rounded sum, with what the rounding dropped in `e` (Knuth's two-sum), so the
+/// pair holds the sum exactly; `precise` keeps the compiler from reassociating the steps.
+float3 two_sum(float3 a, float3 b, out float3 e)
 {
     precise float3 s = a + b;
     precise float3 v = s - a;
@@ -28,10 +31,10 @@ public float3 two_sum(float3 a, float3 b, out float3 e)
     return s;
 }
 
-// Translation `t`, relative to an anchor at `anchor_offset` in a cell `cells` cells (each
-// 2^`cell_log2` m on an edge) from the cell holding `offset`, made relative to `offset`. The
-// terms cancel where `t` lies near `offset` however far the anchor is: summed exactly and rounded
-// once, the result rounds at its own magnitude.
+/// Translation `t`, relative to an anchor at `anchor_offset` in a cell `cells` cells (each
+/// 2^`cell_log2` m on an edge) from the cell holding `offset`, made relative to `offset`. The
+/// terms cancel where `t` lies near `offset` however far the anchor is: summed exactly and rounded
+/// once, the result rounds at its own magnitude.
 public float3 rebased(float3 t, int3 cells, uint cell_log2, float3 anchor_offset, float3 offset)
 {
     float3 e0, e1, e2;
@@ -41,7 +44,7 @@ public float3 rebased(float3 t, int3 cells, uint cell_log2, float3 anchor_offset
     return s + ((e0 + e1) + e2);
 }
 
-// Standard normal CDF approximation from Abramowitz and Stegun 26.2.17.
+/// Standard normal CDF approximation from Abramowitz and Stegun 26.2.17.
 public float standard_normal_cdf(float x)
 {
     float t = 1.0 / (1.0 + 0.2316419 * abs(x));
@@ -50,16 +53,16 @@ public float standard_normal_cdf(float x)
     return x < 0.0 ? tail : 1.0 - tail;
 }
 
-// `v` at unit length, or `fallback` when its length is zero, denormal or not finite.
+/// `v` at unit length, or `fallback` when its length is zero, denormal or not finite.
 public float3 safe_normalize(float3 v, float3 fallback = float3(0, 0, 1))
 {
     float len2 = dot(v, v);
     return len2 >= F32_MIN_NORMAL && !isinf(len2) ? v * rsqrt(len2) : fallback;
 }
 
-// Unit `v` and its length `len`, through a square root for the length and a reciprocal one for
-// the direction rather than three divides by the length. A zero `v` gives length 0 and no
-// finite direction, as `v / length(v)` does.
+/// Unit `v` and its length `len`, through a square root for the length and a reciprocal one for
+/// the direction rather than three divides by the length. A zero `v` gives length 0 and no
+/// finite direction, as `v / length(v)` does.
 public float3 unit_and_length(float3 v, out float len)
 {
     float len2 = dot(v, v);
@@ -67,19 +70,21 @@ public float3 unit_and_length(float3 v, out float len)
     return v * rsqrt(len2);
 }
 
+/// The largest component of `v`.
 [ForwardDifferentiable]
 public float max_component(float3 v)
 {
     return max(v.x, max(v.y, v.z));
 }
 
+/// The largest component of `v`.
 public uint max_component(uint3 v)
 {
     return max(v.x, max(v.y, v.z));
 }
 
-// Tangent `t` and bitangent `b` with (t, b, n) orthonormal and right-handed, for unit `n`.
-// Continuous everywhere except where n.z changes sign.
+/// Tangent `t` and bitangent `b` with (t, b, n) orthonormal and right-handed, for unit `n`.
+/// Continuous everywhere except where n.z changes sign.
 public void orthonormal_basis(float3 n, out float3 t, out float3 b)
 {
     float s = n.z >= 0.0 ? 1.0 : -1.0;
@@ -89,7 +94,7 @@ public void orthonormal_basis(float3 n, out float3 t, out float3 b)
     b = float3(c, s + n.y * n.y * a, -n.y);
 }
 
-// A unit vector at right angles to the unit vector `e`.
+/// A unit vector at right angles to the unit vector `e`.
 public float3 perpendicular(float3 e)
 {
     float3 t, b;
@@ -97,18 +102,19 @@ public float3 perpendicular(float3 e)
     return t;
 }
 
-// `v` in the frame (t, b, n), and back.
+/// `v` in the frame (t, b, n), and back.
 public float3 to_local(float3 v, float3 t, float3 b, float3 n)
 {
     return float3(dot(v, t), dot(v, b), dot(v, n));
 }
 
+/// `v` from the frame (t, b, n), the inverse of `to_local`.
 public float3 from_local(float3 v, float3 t, float3 b, float3 n)
 {
     return v.x * t + v.y * b + v.z * n;
 }
 
-// The rotation matrix of the unit quaternion `q`.
+/// The rotation matrix of the unit quaternion `q`.
 public float3x3 quat_to_matrix(float4 q)
 {
     float x2 = q.x + q.x, y2 = q.y + q.y, z2 = q.z + q.z;
@@ -121,47 +127,52 @@ public float3x3 quat_to_matrix(float4 q)
         xz - wy, yz + wx, 1.0 - xx - yy);
 }
 
+/// The affine transform with linear part `r` and translation `t`.
 public float3x4 affine(float3x3 r, float3 t)
 {
     return float3x4(float4(r[0], t.x), float4(r[1], t.y), float4(r[2], t.z));
 }
 
+/// The linear part of affine transform `m`.
 public float3x3 affine_linear(float3x4 m)
 {
     return float3x3(m[0].xyz, m[1].xyz, m[2].xyz);
 }
 
+/// The translation of affine transform `m`.
 public float3 affine_translation(float3x4 m)
 {
     return float3(m[0].w, m[1].w, m[2].w);
 }
 
+/// Point `p` through affine transform `m`.
 public float3 transform_point(float3x4 m, float3 p)
 {
     return mul(m, float4(p, 1.0));
 }
 
+/// Direction `v` through affine transform `m`, without its translation.
 public float3 transform_vector(float3x4 m, float3 v)
 {
     return mul(m, float4(v, 0.0));
 }
 
-// The unit normal of a surface transformed by `m`, through the inverse transpose of its
-// linear part; correct under non-uniform scale and mirroring.
+/// The unit normal of a surface transformed by `m`, through the inverse transpose of its
+/// linear part; correct under non-uniform scale and mirroring.
 public float3 transform_normal(float3x4 m, float3 n)
 {
     return unit_direction(mul(normal_matrix(affine_linear(m)), n));
 }
 
-// a applied after b.
+/// a applied after b.
 public float3x4 affine_mul(float3x4 a, float3x4 b)
 {
     float3x3 r = mul(affine_linear(a), affine_linear(b));
     return affine(r, transform_point(a, affine_translation(b)));
 }
 
-// The inverse of a non-singular 3 x 3 matrix, taken at unit size: the determinant of a matrix of
-// small entries underflows long before the matrix stops inverting.
+/// The inverse of a non-singular 3 x 3 matrix, taken at unit size: the determinant of a matrix of
+/// small entries underflows long before the matrix stops inverting.
 public float3x3 linear_inverse(float3x3 m)
 {
     float k = unit_factor(m);
@@ -170,37 +181,38 @@ public float3x3 linear_inverse(float3x3 m)
     return transpose(c) * (1.0 / dot(n[0], c[0])) * k;
 }
 
-// The power of two that takes the largest entry of `v` to between 1 and 4. It is exact and stays
-// normal at both ends of the float range, where the entry's reciprocal is subnormal and shaders
-// may flush it to 0.
+/// The power of two that takes the largest entry of `v` to between 1 and 4. It is exact and stays
+/// normal at both ends of the float range, where the entry's reciprocal is subnormal and shaders
+/// may flush it to 0.
 public float unit_factor(float3 v)
 {
     uint exponent = asuint(max_component(abs(v))) & 0x7f800000u;
     return asfloat(0x7f000000u - min(exponent, 0x7e800000u));
 }
 
+/// `unit_factor` of the largest entry of `m`.
 public float unit_factor(float3x3 m)
 {
     return unit_factor(max(abs(m[0]), max(abs(m[1]), abs(m[2]))));
 }
 
-// The direction of `v` at any size, where `safe_normalize` takes a small one for zero, and
-// `fallback` where `v` is 0 or not finite.
+/// The direction of `v` at any size, where `safe_normalize` takes a small one for zero, and
+/// `fallback` where `v` is 0 or not finite.
 public float3 unit_direction(float3 v, float3 fallback = float3(0, 0, 1))
 {
     return safe_normalize(v * unit_factor(v), fallback);
 }
 
-// The length of `v`, whose square may not fit a float.
+/// The length of `v`, whose square may not fit a float.
 public float unit_length(float3 v)
 {
     float k = unit_factor(v);
     return length(v * k) / k;
 }
 
-// A bound on the most `m` stretches a length, its largest singular value, tight when its columns
-// are orthogonal: Gershgorin's on `m^T m`, at most 3^(1/4) above it. The longest column falls
-// short of it under shear.
+/// A bound on the most `m` stretches a length, its largest singular value, tight when its columns
+/// are orthogonal: Gershgorin's on `m^T m`, at most 3^(1/4) above it. The longest column falls
+/// short of it under shear.
 public float largest_scale(float3x3 m)
 {
     float k = unit_factor(m);
@@ -209,11 +221,11 @@ public float largest_scale(float3x3 m)
     return sqrt(max_component(abs(a[0]) + abs(a[1]) + abs(a[2]))) / k;
 }
 
-// A radius scale that keeps a sphere inside its preimage's bound: a sphere of radius r times this
-// around the image of a point lies in the image of the ball of radius r around it. At most the
-// smallest singular value σ3 = |det| / (σ1 σ2), σ1 σ2 being the cofactors' largest singular value,
-// which `largest_scale` bounds; exact where the columns are orthogonal, a rotation and a scale
-// along the axes.
+/// A radius scale that keeps a sphere inside its preimage's bound: a sphere of radius r times this
+/// around the image of a point lies in the image of the ball of radius r around it. At most the
+/// smallest singular value σ3 = |det| / (σ1 σ2), σ1 σ2 being the cofactors' largest singular value,
+/// which `largest_scale` bounds; exact where the columns are orthogonal, a rotation and a scale
+/// along the axes.
 public float sphere_scale(float3x3 m)
 {
     float k = unit_factor(m);
@@ -223,28 +235,28 @@ public float sphere_scale(float3x3 m)
     return l > 0.0 ? abs(dot(n[0], c[0])) / l / k : 0.0;
 }
 
-// The cofactor matrix: the inverse transpose times the determinant.
-public float3x3 cofactors(float3x3 m)
+/// The cofactor matrix: the inverse transpose times the determinant.
+float3x3 cofactors(float3x3 m)
 {
     return float3x3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
 }
 
-// `m` at unit size, for directions and handedness: the products of a matrix of small entries
-// underflow, and those of large ones overflow, long before the matrix stops inverting.
+/// `m` at unit size, for directions and handedness: the products of a matrix of small entries
+/// underflow, and those of large ones overflow, long before the matrix stops inverting.
 public float3x3 unit_linear(float3x3 m)
 {
     return m * unit_factor(m);
 }
 
-// -1 where `m` mirrors, else 1.
+/// -1 where `m` mirrors, else 1.
 public float linear_mirror(float3x3 m)
 {
     float3x3 n = unit_linear(m);
     return dot(n[0], cross(n[1], n[2])) < 0.0 ? -1.0 : 1.0;
 }
 
-// The inverse transpose of `m` up to a positive scale, which takes a normal through it, mirrored
-// or not.
+/// The inverse transpose of `m` up to a positive scale, which takes a normal through it, mirrored
+/// or not.
 public float3x3 normal_matrix(float3x3 m)
 {
     return cofactors(unit_linear(m)) * linear_mirror(m);

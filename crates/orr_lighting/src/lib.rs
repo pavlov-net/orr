@@ -23,7 +23,8 @@
 //! rest of a vertex's light. Kernels reach
 //! the result through [`SceneLighting::light_set`], [`SceneLighting::world_cache`] and the
 //! Slang modules `orr_lighting.light_sampling`, `orr_lighting.world_cache`,
-//! `orr_lighting.environment` and `orr_lighting.media` (`DEP_ORR_LIGHTING_SHADER_DIRS`).
+//! `orr_lighting.environment` and `orr_lighting.media` (`DEP_ORR_LIGHTING_SHADER_DIRS`). An
+//! app's kernels load the ones meant for them with `import orr_lighting;`.
 //! Kernels that shade with the real-time OpenPBR BSDF import `orr_lighting.bsdf` and read
 //! [`BsdfTables`].
 //!

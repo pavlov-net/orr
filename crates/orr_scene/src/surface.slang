@@ -22,47 +22,47 @@ __exported import orr_scene.tables;
 __exported import orr_scene.view;
 import orr_scene.scene_may;
 
-// `HitContext.kind`.
+/// `HitContext.kind`.
 public static const uint HIT_PRIMARY = 0;   // the material resolve's and a camera ray's, its layers' among them
-public static const uint HIT_SECONDARY = 1; // every other ray hit
-// A hit of a view path's ray past its camera ray that the camera sees through the smooth
-// reflections and refractions before it (`seen_kind`).
+public static const uint HIT_SECONDARY = 1; ///< every other ray hit
+/// A hit of a view path's ray past its camera ray that the camera sees through the smooth
+/// reflections and refractions before it (`seen_kind`).
 public static const uint HIT_THROUGH = 2;
 
-// Whether the camera sees a hit of kind `kind`, directly or through smooth interfaces: it lands on
-// screen pixels, so it shades as a primary hit does.
+/// Whether the camera sees a hit of kind `kind`, directly or through smooth interfaces: it lands on
+/// screen pixels, so it shades as a primary hit does.
 public bool camera_sees(uint kind)
 {
     return kind != HIT_SECONDARY;
 }
 
-// Whether a hit of context `c` reads its emission with its footprint: where the camera sees it,
-// but where light sampling weighs its light, whose sample reads an emitter's point, it reads the
-// point too, so both techniques take the same light.
-public bool filtered_emission(HitContext c)
+/// Whether a hit of context `c` reads its emission with its footprint: where the camera sees it,
+/// but where light sampling weighs its light, whose sample reads an emitter's point, it reads the
+/// point too, so both techniques take the same light.
+bool filtered_emission(HitContext c)
 {
     return camera_sees(c.kind) && !c.weighed;
 }
 
-// What a hit's texture footprint is scaled by: the view's mip bias at hits the camera sees.
+/// What a hit's texture footprint is scaled by: the view's mip bias at hits the camera sees.
 public float footprint_bias(uint kind, ViewConstants* v)
 {
     return camera_sees(kind) && v != nullptr ? exp2(v.mip_bias) : 1.0;
 }
 
-// Whether a hit of context `c` takes its pixel's footprint (`pixel_steps`): a camera ray's hit
-// in view `v`.
+/// Whether a hit of context `c` takes its pixel's footprint (`pixel_steps`): a camera ray's hit
+/// in view `v`.
 public bool takes_pixel(HitContext c, ViewConstants* v)
 {
     return c.kind == HIT_PRIMARY && v != nullptr;
 }
 
-// The footprint of view `v`'s camera ray at its hit along `d`, where its cone is `width` m wide:
-// one pixel along each of the image's axes, `x` and `y`, at the hit's depth along the view axis,
-// as the raster's neighboring rays give it, before they are carried onto the surface. The cone's
-// one-pixel spread is the center pixel's, so off the view axis, at angle a, the cone overstates
-// the pixel by 1/cos(a) across the ray and 1/cos(a)^2 away from the view's center, which in a
-// wide view reads a coarser mip.
+/// The footprint of view `v`'s camera ray at its hit along `d`, where its cone is `width` m wide:
+/// one pixel along each of the image's axes, `x` and `y`, at the hit's depth along the view axis,
+/// as the raster's neighboring rays give it, before they are carried onto the surface. The cone's
+/// one-pixel spread is the center pixel's, so off the view axis, at angle a, the cone overstates
+/// the pixel by 1/cos(a) across the ray and 1/cos(a)^2 away from the view's center, which in a
+/// wide view reads a coarser mip.
 public void pixel_steps(ViewConstants* v, float3 d, float width, out float3 x, out float3 y)
 {
     float3x4 r = v.view_from_world_rotation;
@@ -71,162 +71,169 @@ public void pixel_steps(ViewConstants* v, float3 d, float width, out float3 x, o
     y = r[1].xyz * pixel;
 }
 
+/// What a linked surface knows of the hit it shades: how it is seen, the ray cone there and the
+/// hit's geometry.
 public struct HitContext
 {
-    uint kind;          // HIT_*: how the camera sees the hit
-    uint depth;         // path depth, 0 at primary hits
-    float cone_width;   // m: the ray cone's width at the hit
-    float cone_spread;  // rad: the ray cone's spread angle
-    float2 tap;         // the hit's `UvFootprint.tap`: negative x for hardware filtering
-    bool feedback;      // the hit reports the texture levels it reads (`FeedbackSurface`, `CoverageFeedback`)
-    // HIT_THROUGH's: the light the hit emits is weighed against light sampling's, as the hit of a
-    // ray drawn from a lobe that light sampling serves too (`filtered_emission`).
+    uint kind;          ///< HIT_*: how the camera sees the hit
+    uint depth;         ///< path depth, 0 at primary hits
+    float cone_width;   ///< m: the ray cone's width at the hit
+    float cone_spread;  ///< rad: the ray cone's spread angle
+    float2 tap;         ///< the hit's `UvFootprint.tap`: negative x for hardware filtering
+    bool feedback;      ///< the hit reports the texture levels it reads (`FeedbackSurface`, `CoverageFeedback`)
+    /// HIT_THROUGH's: the light the hit emits is weighed against light sampling's, as the hit of a
+    /// ray drawn from a lobe that light sampling serves too (`filtered_emission`).
     bool weighed;
 }
 
-// Everything a surface knows about its hit. Directions and normals are unit vectors in
-// render space unless named object.
+/// Everything a surface knows about its hit. Directions and normals are unit vectors in
+/// render space unless named object.
 public struct SurfaceInput
 {
-    HitContext context;
-    uint instance;           // instance slot or producer entry
-    uint cluster;            // mesh cluster index; NO_CLUSTER on a drawn triangle
-    uint part;
-    uint primitive;          // triangle in the cluster
-    float2 barycentrics;     // weights of corners 1 and 2
-    float4 vertex_color;     // the mesh's color stream here; 1 without one
-    uint user_tag;           // the copy's or entry's
-    uint cluster_user;       // producer cluster word; 0 on cooked clusters
-    uint3 vertex_user;       // producer vertex words per corner; 0 on cooked clusters
-    uint material;
-    uint surface;            // linked surface id; 0 = StandardSurface
-    UvFootprint uv[2];       // per uv set; producer and patch geometry give both its one uv, but for a subdivision copy holding uv set 1
-    float3 geometric_normal; // the triangle's, turned toward the ray on a back face but for a dielectric's
-    float3 normal;           // interpolated vertex normal, unit
-    float3 frame_normal;     // `normal` before normalizing, not always unit
-    float4 tangent;          // xyz as interpolated, not always unit; w bitangent sign
-    float3 coat_frame_normal; // `frame_normal` of the frame the coat follows
-    float4 coat_tangent;     // `tangent` of the frame the coat follows
-    float3 object_position;
-    float3 object_normal;
-    float3x3 object_to_render; // the instance's linear transform
-    float3 position;         // render space
-    int3 cell;               // world position as cell and offset in the cell
-    float3 offset;
-    float3 view_direction;   // from the eye toward the hit
-    // The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
-    // whose coverage reads them (COVERAGE_RAY); zero elsewhere.
+    HitContext context;        ///< what the hit is shaded for
+    uint instance;           ///< instance slot or producer entry
+    uint cluster;            ///< mesh cluster index; NO_CLUSTER on a drawn triangle
+    uint part;                 ///< the mesh part
+    uint primitive;          ///< triangle in the cluster
+    float2 barycentrics;     ///< weights of corners 1 and 2
+    float4 vertex_color;     ///< the mesh's color stream here; 1 without one
+    uint user_tag;           ///< the copy's or entry's
+    uint cluster_user;       ///< producer cluster word; 0 on cooked clusters
+    uint3 vertex_user;       ///< producer vertex words per corner; 0 on cooked clusters
+    uint material;             ///< its MaterialId
+    uint surface;            ///< linked surface id; 0 = StandardSurface
+    UvFootprint uv[2];       ///< per uv set; producer and patch geometry give both its one uv, but for a subdivision copy holding uv set 1
+    float3 geometric_normal; ///< the triangle's, turned toward the ray on a back face but for a dielectric's
+    float3 normal;           ///< interpolated vertex normal, unit
+    float3 frame_normal;     ///< `normal` before normalizing, not always unit
+    float4 tangent;          ///< xyz as interpolated, not always unit; w bitangent sign
+    float3 coat_frame_normal; ///< `frame_normal` of the frame the coat follows
+    float4 coat_tangent;     ///< `tangent` of the frame the coat follows
+    float3 object_position;    ///< object space
+    float3 object_normal;      ///< object space, unit
+    float3x3 object_to_render; ///< the instance's linear transform
+    float3 position;         ///< render space
+    int3 cell;               ///< world position as cell and offset in the cell
+    float3 offset;             ///< m, with `cell`
+    float3 view_direction;   ///< from the eye toward the hit
+    /// The origin of the ray and the distance along it, of a ray tracing pipeline's candidate
+    /// whose coverage reads them (COVERAGE_RAY); zero elsewhere.
     float3 ray_origin;
-    float ray_distance;
-    SceneRoot* scene;
-    ViewConstants* view;
-    uint64_t data;           // the material's consumer data, else the scene's
-    // Last: Apple's Metal compiler (macOS 27.2) fails to lower the three-byte copy it makes of
-    // the padding after these between the float3s, which kills the compiler service.
+    float ray_distance;      ///< with `ray_origin`
+    SceneRoot* scene;        ///< the scene
+    ViewConstants* view;     ///< the view
+    uint64_t data;           ///< the material's consumer data, else the scene's
+    /// Last: Apple's Metal compiler (macOS 27.2) fails to lower the three-byte copy it makes of
+    /// the padding after these between the float3s, which kills the compiler service.
     bool back_face;          // the ray met the triangle's back
-    bool swapped;            // `material` is the section material's back
+    bool swapped;            ///< `material` is the section material's back
 }
 
-// What a coverage reads of its candidate's input beside the scene, the view, the ray's direction
-// and context, the material, its surface id and data, the copy's slot or the producer's entry
-// (`instance`), its `user_tag`, the triangle and the barycentrics, which every candidate has.
+/// What a coverage reads of its candidate's input beside the scene, the view, the ray's direction
+/// and context, the material, its surface id and data, the copy's slot or the producer's entry
+/// (`instance`), its `user_tag`, the triangle and the barycentrics, which every candidate has.
 public static const uint COVERAGE_UV = 1 << 0;       // the uv sets, at no footprint
-public static const uint COVERAGE_COLOR = 1 << 1;    // the vertex color
-public static const uint COVERAGE_PLACE = 1 << 2;    // the object and render positions, the world cell and `object_to_render`
-public static const uint COVERAGE_FACE = 1 << 3;     // `back_face`
-public static const uint COVERAGE_RAY = 1 << 4;      // the ray's origin and the distance to the candidate
-public static const uint COVERAGE_WHOLE = 0xffffffffu; // all of the hit's input
+public static const uint COVERAGE_COLOR = 1 << 1;    ///< the vertex color
+public static const uint COVERAGE_PLACE = 1 << 2;    ///< the object and render positions, the world cell and `object_to_render`
+public static const uint COVERAGE_FACE = 1 << 3;     ///< `back_face`
+public static const uint COVERAGE_RAY = 1 << 4;      ///< the ray's origin and the distance to the candidate
+public static const uint COVERAGE_WHOLE = 0xffffffffu; ///< all of the hit's input
 
-// The plain part of a shaded surface: a diffuse base under a specular layer, on its shading
-// frame. What a linked type gives of a hit it shades and may change of one the standard surface
-// shades; each further lobe is a method of its own (`ISurface`).
+/// The plain part of a shaded surface: a diffuse base under a specular layer, on its shading
+/// frame. What a linked type gives of a hit it shades and may change of one the standard surface
+/// shades; each further lobe is a method of its own (`ISurface`).
 public struct PlainSurface
 {
-    float3 base_color;       // base_weight x base_color
-    float metalness;
-    float3 specular_color;
-    float specular_weight;
-    float specular_roughness;
-    float specular_ior;
-    float diffuse_roughness;
-    float3 normal;           // unit shading normal, toward the viewer's side
-    float3 geometric_normal; // unit, on the shading normal's side
-    float4 own;              // the type's own, from its `surface` or `adjust` to its lobe methods at the hit
+    float3 base_color;       ///< base_weight x base_color
+    float metalness;          ///< as `BsdfParams.metalness`
+    float3 specular_color;    ///< as `BsdfParams.specular_color`
+    float specular_weight;    ///< as `BsdfParams.specular_weight`
+    float specular_roughness; ///< as `BsdfParams.specular_roughness`
+    float specular_ior;       ///< as `BsdfParams.specular_ior`
+    float diffuse_roughness;  ///< as `BsdfParams.diffuse_roughness`
+    float3 normal;           ///< unit shading normal, toward the viewer's side
+    float3 geometric_normal; ///< unit, on the shading normal's side
+    float4 own;              ///< the type's own, from its `surface` or `adjust` to its lobe methods at the hit
 }
 
-// The parameters of each further lobe, as `BsdfParams` documents them.
+/// The parameters of each further lobe, as `BsdfParams` documents them.
 public struct TransmissionLobe
 {
-    float weight;
-    float3 color;
+    float weight; ///< as `BsdfParams.transmission_weight`
+    float3 color; ///< as `BsdfParams.transmission_color`
 }
 
+/// The subsurface lobe's parameters.
 public struct SubsurfaceLobe
 {
-    float weight;
-    float3 color;
-    float anisotropy;
-    float3 radius;           // m
+    float weight;            ///< as `BsdfParams.subsurface_weight`
+    float3 color;            ///< as `BsdfParams.subsurface_color`
+    float anisotropy;        ///< as `BsdfParams.subsurface_anisotropy`
+    float3 radius;           ///< m
 }
 
+/// The coat lobe's parameters.
 public struct CoatLobe
 {
-    float weight;
-    float3 color;
-    float roughness;
-    float ior;
-    float darkening;
-    float anisotropy;
-    float tangent_angle;     // rad
-    float3 normal;           // unit
+    float weight;            ///< as `BsdfParams.coat_weight`
+    float3 color;            ///< as `BsdfParams.coat_color`
+    float roughness;         ///< as `BsdfParams.coat_roughness`
+    float ior;               ///< as `BsdfParams.coat_ior`
+    float darkening;         ///< as `BsdfParams.coat_darkening`
+    float anisotropy;        ///< as `BsdfParams.coat_anisotropy`
+    float tangent_angle;     ///< rad
+    float3 normal;           ///< unit
 }
 
+/// The fuzz lobe's parameters.
 public struct FuzzLobe
 {
-    float weight;
-    float3 color;
-    float roughness;
+    float weight;    ///< as `BsdfParams.fuzz_weight`
+    float3 color;    ///< as `BsdfParams.fuzz_color`
+    float roughness; ///< as `BsdfParams.fuzz_roughness`
 }
 
+/// The thin film's parameters.
 public struct ThinFilmLobe
 {
-    float weight;
-    float thickness;         // nm
-    float ior;
+    float weight;            ///< as `BsdfParams.thin_film_weight`
+    float thickness;         ///< nm
+    float ior;               ///< as `BsdfParams.thin_film_ior`
 }
 
+/// The surface's emission, linear Rec.2020 nits.
 public struct EmissionLobe
 {
-    float3 emission;
-    bool unlit;              // the surface shows its emission alone
+    float3 emission;         ///< linear Rec.2020 nits
+    bool unlit;              ///< the surface shows its emission alone
 }
 
-// The specular layer's anisotropy.
+/// The specular layer's anisotropy.
 public struct AnisotropyLobe
 {
-    float anisotropy;
-    float tangent_angle;     // rad
+    float anisotropy;        ///< as `BsdfParams.specular_anisotropy`
+    float tangent_angle;     ///< rad
 }
 
-// What a linked surface type implements. Every method is optional: what a type leaves out, or
-// declines at a hit, the standard surface does, from `MaterialGpu` and its textures. A kernel
-// holds one copy of the standard surface per site however many types link (`Surfaces`), so a
-// type that leaves shading to it and adjusts the result costs its own code alone, where one
-// that computes the standard surface itself adds a whole copy at every site of every kernel.
-// Light sampling draws an emitter's points by its material's emission (`surface_emission`),
-// whatever a linked surface makes of it.
-//
-// A type declares what its materials may show by the methods it has. One with a lobe method
-// (`transmission` to `anisotropy`) may show that lobe, and the build counts its materials for
-// it; one without shows the lobe only where the standard surface shades a hit and the
-// material's record has it. The build calls a lobe method only on the types whose source
-// declares it, so no type shows a lobe the host does not know of.
+/// What a linked surface type implements. Every method is optional: what a type leaves out, or
+/// declines at a hit, the standard surface does, from `MaterialGpu` and its textures. A kernel
+/// holds one copy of the standard surface per site however many types link (`Surfaces`), so a
+/// type that leaves shading to it and adjusts the result costs its own code alone, where one
+/// that computes the standard surface itself adds a whole copy at every site of every kernel.
+/// Light sampling draws an emitter's points by its material's emission (`surface_emission`),
+/// whatever a linked surface makes of it.
+///
+/// A type declares what its materials may show by the methods it has. One with a lobe method
+/// (`transmission` to `anisotropy`) may show that lobe, and the build counts its materials for
+/// it; one without shows the lobe only where the standard surface shades a hit and the
+/// material's record has it. The build calls a lobe method only on the types whose source
+/// declares it, so no type shows a lobe the host does not know of.
 public interface ISurface
 {
-    // The plain surface and a depth offset in m (non-negative, along the view ray) that
-    // moves the visible point behind the triangle, in place of the standard surface: true
-    // where `s` and `depth_offset` hold them. Thin walls and the Fresnel and metal models
-    // stay the material record's.
+    /// The plain surface and a depth offset in m (non-negative, along the view ray) that
+    /// moves the visible point behind the triangle, in place of the standard surface: true
+    /// where `s` and `depth_offset` hold them. Thin walls and the Fresnel and metal models
+    /// stay the material record's.
     static bool surface(SurfaceInput i, out PlainSurface s, out float depth_offset)
     {
         s = PlainSurface();
@@ -234,123 +241,130 @@ public interface ISurface
         return false;
     }
 
-    // Changes the standard surface's plain part `s` and its depth offset at a hit where
-    // `surface` declined.
+    /// Changes the standard surface's plain part `s` and its depth offset at a hit where
+    /// `surface` declined.
     static void adjust(SurfaceInput i, inout PlainSurface s, inout float depth_offset)
     {
     }
 
-    // Each lobe of the hit whose plain surface is `s`. It comes in off, at weight 0, where
-    // `surface` shaded the hit, and as the standard surface has it where `surface` declined.
+    /// Each lobe of the hit whose plain surface is `s`. It comes in off, at weight 0, where
+    /// `surface` shaded the hit, and as the standard surface has it where `surface` declined.
     static void transmission(SurfaceInput i, PlainSurface s, inout TransmissionLobe lobe)
     {
     }
 
+    /// The subsurface lobe of the hit whose plain surface is `s`, as `transmission`.
     static void subsurface(SurfaceInput i, PlainSurface s, inout SubsurfaceLobe lobe)
     {
     }
 
+    /// The coat of the hit whose plain surface is `s`, as `transmission`.
     static void coat(SurfaceInput i, PlainSurface s, inout CoatLobe lobe)
     {
     }
 
+    /// The fuzz of the hit whose plain surface is `s`, as `transmission`.
     static void fuzz(SurfaceInput i, PlainSurface s, inout FuzzLobe lobe)
     {
     }
 
+    /// The thin film of the hit whose plain surface is `s`, as `transmission`.
     static void thin_film(SurfaceInput i, PlainSurface s, inout ThinFilmLobe lobe)
     {
     }
 
+    /// The emission of the hit whose plain surface is `s`, as `transmission`.
     static void emission(SurfaceInput i, PlainSurface s, inout EmissionLobe lobe)
     {
     }
 
+    /// The specular anisotropy of the hit whose plain surface is `s`, as `transmission`.
     static void anisotropy(SurfaceInput i, PlainSurface s, inout AnisotropyLobe lobe)
     {
     }
 
-    // A type has this where a material of it may share a triangle with a material of another
-    // surface id, as the front of one that is its back or as that back (`MaterialGpu.back`).
-    // Hit shaders made for one type cannot shade such a triangle: the build keeps the ones
-    // that serve any type while a linked type has this, and the material table refuses such a
-    // pair that neither type has it for. Nothing calls it.
+    /// A type has this where a material of it may share a triangle with a material of another
+    /// surface id, as the front of one that is its back or as that back (`MaterialGpu.back`).
+    /// Hit shaders made for one type cannot shade such a triangle: the build keeps the ones
+    /// that serve any type while a linked type has this, and the material table refuses such a
+    /// pair that neither type has it for. Nothing calls it.
     static void other_side()
     {
     }
 
-    // A type has this where `surface` shades every hit it is asked for and never leaves one to
-    // the standard surface: its materials' own lobe weights and emission then never show, and
-    // the build makes no stage richer for them. It has `surface` too. Nothing calls it.
+    /// A type has this where `surface` shades every hit it is asked for and never leaves one to
+    /// the standard surface: its materials' own lobe weights and emission then never show, and
+    /// the build makes no stage richer for them. It has `surface` too. Nothing calls it.
     static void always_shades()
     {
     }
 
-    // How much of the triangle at the hit is present, 0 to 1: true where `coverage` holds it,
-    // false where the material's alpha test (`material_coverage`) applies.
+    /// How much of the triangle at the hit is present, 0 to 1: true where `coverage` holds it,
+    /// false where the material's alpha test (`material_coverage`) applies.
     static bool coverage(SurfaceInput i, out float coverage)
     {
         coverage = 0.0;
         return false;
     }
 
-    // Reports to the frame's texture feedback the level each streamed texture `surface` and
-    // `adjust` read at the hit wants (`material_feedback`), for hits whose context asks. What
-    // the standard surface reads reports itself.
+    /// Reports to the frame's texture feedback the level each streamed texture `surface` and
+    /// `adjust` read at the hit wants (`material_feedback`), for hits whose context asks. What
+    /// the standard surface reads reports itself.
     static void feedback(SurfaceInput i)
     {
     }
 
-    // `feedback` of what `coverage` reads, at hits where it answered.
+    /// `feedback` of what `coverage` reads, at hits where it answered.
     static void coverage_feedback(SurfaceInput i)
     {
     }
 
-    // What `coverage` and `coverage_feedback` read of their input beside what every candidate
-    // has (COVERAGE_*): a ray tracing pipeline's any-hit shader resolves that much of a
-    // candidate and leaves the rest as an empty input holds it. A type with a `coverage` says
-    // what it reads, which the build checks; one without reads what the material's alpha test
-    // does.
+    /// What `coverage` and `coverage_feedback` read of their input beside what every candidate
+    /// has (COVERAGE_*): a ray tracing pipeline's any-hit shader resolves that much of a
+    /// candidate and leaves the rest as an empty input holds it. A type with a `coverage` says
+    /// what it reads, which the build checks; one without reads what the material's alpha test
+    /// does.
     static uint coverage_reads(SurfaceInput i)
     {
         return COVERAGE_UV | COVERAGE_COLOR;
     }
 }
 
-// A linked surface that leaves every hit to the standard surface: surface id 0's and that of
-// every id nothing links.
+/// A linked surface that leaves every hit to the standard surface: surface id 0's and that of
+/// every id nothing links.
 public struct NoSurface : ISurface
 {
 }
 
-// What a kernel shades hits with: the linked surfaces by id (`Surfaces`), or a wrapper of them.
+/// What a kernel shades hits with: the linked surfaces by id (`Surfaces`), or a wrapper of them.
 public interface ISurfaces
 {
-    // The shaded surface and its depth offset (`ISurface.surface`). With `report`, reports what
-    // it reads to the frame's texture feedback.
+    /// The shaded surface and its depth offset (`ISurface.surface`). With `report`, reports what
+    /// it reads to the frame's texture feedback.
     static GSurface surface(SurfaceInput i, out float depth_offset, bool report);
 
-    // `surface` of an emitter's point whose material may show a coat or fuzz over its emission
-    // (`MaterialGpu.lobes`), with no feedback: it holds only the linked types whose materials
-    // may, where `surface` holds them all.
+    /// `surface` of an emitter's point whose material may show a coat or fuzz over its emission
+    /// (`MaterialGpu.lobes`), with no feedback: it holds only the linked types whose materials
+    /// may, where `surface` holds them all.
     static GSurface emitter_surface(SurfaceInput i);
 
-    // How much of the triangle at the hit is present, 0 to 1: with `presence`, for a presence
-    // layer, its material's opacity (`material_opacity`), which no linked surface changes;
-    // else the surface's coverage. With `report`, reports what it reads to the frame's texture
-    // feedback.
+    /// How much of the triangle at the hit is present, 0 to 1: with `presence`, for a presence
+    /// layer, its material's opacity (`material_opacity`), which no linked surface changes;
+    /// else the surface's coverage. With `report`, reports what it reads to the frame's texture
+    /// feedback.
     static float coverage(SurfaceInput i, bool presence, bool report);
 
-    // `ISurface.coverage_reads` of the surface of `i.surface`.
+    /// `ISurface.coverage_reads` of the surface of `i.surface`.
     static uint coverage_reads(SurfaceInput i);
 }
 
-// The kernel's surfaces over linked surface `L`, the build's switch over the linked types by
-// id: one call to each part of the standard surface serves every type that leaves a hit to it.
-// `E` is the switch over the linked types whose materials may show a coat or fuzz over their
-// emission alone, with `L`'s cases for those.
+/// The kernel's surfaces over linked surface `L`, the build's switch over the linked types by
+/// id: one call to each part of the standard surface serves every type that leaves a hit to it.
+/// `E` is the switch over the linked types whose materials may show a coat or fuzz over their
+/// emission alone, with `L`'s cases for those.
 public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
 {
+    /// `ISurfaces.surface`.
     static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         PlainSurface s;
@@ -421,12 +435,14 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         return g;
     }
 
+    /// `ISurfaces.emitter_surface`.
     static GSurface emitter_surface(SurfaceInput i)
     {
         float depth_offset;
         return Surfaces<E, E>.surface(i, depth_offset, false);
     }
 
+    /// `ISurfaces.coverage`.
     static float coverage(SurfaceInput i, bool presence, bool report)
     {
         if (!presence)
@@ -447,14 +463,15 @@ public struct Surfaces<L : ISurface, E : ISurface> : ISurfaces
         return opacity >= i.scene.materials[i.material].alpha_cutoff ? 1.0 : 0.0;
     }
 
+    /// `ISurfaces.coverage_reads`.
     static uint coverage_reads(SurfaceInput i)
     {
         return L.coverage_reads(i);
     }
 }
 
-// The surfaces with no linked type: OpenPBR from the hit's `MaterialGpu` and its textures,
-// with the decals over the hit written over the material's parameters.
+/// The surfaces with no linked type: OpenPBR from the hit's `MaterialGpu` and its textures,
+/// with the decals over the hit written over the material's parameters.
 public typealias StandardSurface = Surfaces<NoSurface, NoSurface>;
 
 // Footprint `f` with no extent, read bilinearly from mip 0.
@@ -473,9 +490,9 @@ uint opacity_slot(MaterialGpu* m)
     return material_bound(m, TEXTURE_OPACITY) ? TEXTURE_OPACITY : TEXTURE_BASE_COLOR;
 }
 
-// The material's opacity at the hit: the opacity slot, else the base color slot's alpha,
-// times `geometry_opacity`, read bilinearly from mip 0 whatever the footprint; 1 for a
-// material that is neither alpha-tested nor a presence layer, whose alpha is not read.
+/// The material's opacity at the hit: the opacity slot, else the base color slot's alpha,
+/// times `geometry_opacity`, read bilinearly from mip 0 whatever the footprint; 1 for a
+/// material that is neither alpha-tested nor a presence layer, whose alpha is not read.
 public float material_opacity(SurfaceInput i)
 {
     MaterialGpu* m = i.scene.materials + i.material;
@@ -493,14 +510,14 @@ public float material_opacity(SurfaceInput i)
     return opacity;
 }
 
-// The linked surface id the hit of `i` shades by, as the linked types' switch reads it: a scalar
-// that a stage made for one id folds, which the input's field is not.
+/// The linked surface id the hit of `i` shades by, as the linked types' switch reads it: a scalar
+/// that a stage made for one id folds, which the input's field is not.
 public uint surface_id(SurfaceInput i)
 {
     return hit_surface_id(i.surface);
 }
 
-// What the vertex color stream multiplies `slot` by at the hit (`vertex_scale`).
+/// What the vertex color stream multiplies `slot` by at the hit (`vertex_scale`).
 public float3 surface_vertex(SurfaceInput i, MaterialGpu* m, uint slot)
 {
     if (!may2(MAY2_VERTEX_COLORS) || (m.flags & MATERIAL_VERTEX) == 0)
@@ -508,16 +525,16 @@ public float3 surface_vertex(SurfaceInput i, MaterialGpu* m, uint slot)
     return vertex_scale(m, slot, i.vertex_color);
 }
 
-// Whether `slot` of `m` reads a channel of the vertex color stream.
-public bool slot_streams(MaterialGpu* m, uint slot)
+/// Whether `slot` of `m` reads a channel of the vertex color stream.
+bool slot_streams(MaterialGpu* m, uint slot)
 {
     return ((m.samplers[slot].modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK) != 0;
 }
 
-// What vertex color stream value `c` multiplies `slot` of `m` by: from the slot's first channel
-// on in xyz, or the complement of that for a slot that reads one, and 1 for a slot that reads
-// none.
-public float3 vertex_scale(MaterialGpu* m, uint slot, float4 c)
+/// What vertex color stream value `c` multiplies `slot` of `m` by: from the slot's first channel
+/// on in xyz, or the complement of that for a slot that reads one, and 1 for a slot that reads
+/// none.
+float3 vertex_scale(MaterialGpu* m, uint slot, float4 c)
 {
     uint modes = m.samplers[slot].modes;
     uint first = (modes >> TEXTURE_VERTEX_SHIFT) & TEXTURE_VERTEX_MASK;
@@ -526,14 +543,14 @@ public float3 vertex_scale(MaterialGpu* m, uint slot, float4 c)
     return complement != 0 ? saturate(1.0 - exp2(float(complement - 1)) * v) : v;
 }
 
-// Scalar slot `slot` at the hit, times the vertex color stream's value for it.
-public float surface_scale(SurfaceInput i, MaterialGpu* m, uint slot)
+/// Scalar slot `slot` at the hit, times the vertex color stream's value for it.
+float surface_scale(SurfaceInput i, MaterialGpu* m, uint slot)
 {
     return material_scale(m, slot, i.uv) * surface_vertex(i, m, slot).x;
 }
 
-// `material_color` of `slot` at the hit, times the vertex color stream's value for it
-// (`streamed_color`).
+/// `material_color` of `slot` at the hit, times the vertex color stream's value for it
+/// (`streamed_color`).
 public float3 surface_color(SurfaceInput i, MaterialGpu* m, uint slot, float3 factor)
 {
     float3 c = material_color(m, slot, i.uv, factor);
@@ -558,10 +575,10 @@ float3 surface_more_color(SurfaceInput i, MaterialGpu* m, uint slot, float3 fact
     return surface_color(i, m, slot, factor);
 }
 
-// What the surface emits at the hit, in nits: `material_emission` through the emission and
-// luminance textures, with the vertex color stream on both slots. It reads with no footprint, as light sampling reads an emitter's
-// point, but where the hit's emission is filtered (`filtered_emission`), so a ray that meets a
-// light sees what a sample drawn there carries.
+/// What the surface emits at the hit, in nits: `material_emission` through the emission and
+/// luminance textures, with the vertex color stream on both slots. It reads with no footprint, as light sampling reads an emitter's
+/// point, but where the hit's emission is filtered (`filtered_emission`), so a ray that meets a
+/// light sees what a sample drawn there carries.
 public float3 surface_emission(SurfaceInput i, MaterialGpu* m)
 {
     if (!filtered_emission(i.context))
@@ -572,9 +589,9 @@ public float3 surface_emission(SurfaceInput i, MaterialGpu* m)
     return surface_scale(i, m, TEXTURE_EMISSION_LUMINANCE) * surface_color(i, m, TEXTURE_EMISSION, material_emission(m));
 }
 
-// What `m` emits as a light (`material_light_emission`) at a point whose vertex color stream is
-// `c`, with the stream on the slots that read it: its emission and emission luminance, and a
-// presence layer's opacity. Textures are left out, as `material_light_emission` leaves them.
+/// What `m` emits as a light (`material_light_emission`) at a point whose vertex color stream is
+/// `c`, with the stream on the slots that read it: its emission and emission luminance, and a
+/// presence layer's opacity. Textures are left out, as `material_light_emission` leaves them.
 public float3 streamed_light_emission(MaterialGpu* m, float4 c)
 {
     if (!may2(MAY2_VERTEX_COLORS) || (m.flags & MATERIAL_VERTEX) == 0)
@@ -587,17 +604,17 @@ public float3 streamed_light_emission(MaterialGpu* m, float4 c)
     return e;
 }
 
-// The material's alpha test at the hit: 1 where `material_opacity` is at or above the
-// cutoff, else 0: the test the cook's opaque triangles and opacity micromaps follow, so the
-// raster, ray candidates and micromaps agree.
-public float material_coverage(SurfaceInput i)
+/// The material's alpha test at the hit: 1 where `material_opacity` is at or above the
+/// cutoff, else 0: the test the cook's opaque triangles and opacity micromaps follow, so the
+/// raster, ray candidates and micromaps agree.
+float material_coverage(SurfaceInput i)
 {
     return material_opacity(i) >= i.scene.materials[i.material].alpha_cutoff ? 1.0 : 0.0;
 }
 
-// Reports to the frame's texture feedback what `material_opacity` reads at the hit: the slot
-// `opacity_slot` picks, at mip 0.
-public void material_opacity_feedback(SurfaceInput i)
+/// Reports to the frame's texture feedback what `material_opacity` reads at the hit: the slot
+/// `opacity_slot` picks, at mip 0.
+void material_opacity_feedback(SurfaceInput i)
 {
     MaterialGpu* m = i.scene.materials + i.material;
     if ((m.flags & (MATERIAL_ALPHA_TESTED | MATERIAL_PRESENCE)) == 0)
@@ -605,19 +622,19 @@ public void material_opacity_feedback(SurfaceInput i)
     material_feedback(m, opacity_slot(m), i.uv, true);
 }
 
-// The shading frame: the vertex normal, turned by the material's normal map in `slot`.
-// MikkTSpace's bakers invert this transform: the interpolated normal and tangent as they stand,
-// neither unit nor perpendicular. A map of mesh space directions takes the material's
-// `object_frame`, then the placement's normal transform, and the side `i.normal` faces where a
-// back face turned it.
-public float3 material_normal(SurfaceInput i, MaterialGpu* m, uint slot = TEXTURE_NORMAL)
+/// The shading frame: the vertex normal, turned by the material's normal map in `slot`.
+/// MikkTSpace's bakers invert this transform: the interpolated normal and tangent as they stand,
+/// neither unit nor perpendicular. A map of mesh space directions takes the material's
+/// `object_frame`, then the placement's normal transform, and the side `i.normal` faces where a
+/// back face turned it.
+float3 material_normal(SurfaceInput i, MaterialGpu* m, uint slot = TEXTURE_NORMAL)
 {
     if (!material_bound(m, slot))
         return i.normal;
     return material_texel_normal(i, m, slot, material_texture(m, slot, i.uv, float4(0.0, 0.0, 1.0, 1.0)));
 }
 
-// `material_normal` of bound normal slot `slot` from its texel `texel`.
+/// `material_normal` of bound normal slot `slot` from its texel `texel`.
 public float3 material_texel_normal(SurfaceInput i, MaterialGpu* m, uint slot, float4 texel)
 {
     if ((m.flags & (slot == TEXTURE_NORMAL ? MATERIAL_OBJECT_NORMAL : MATERIAL_OBJECT_COAT_NORMAL)) != 0)
@@ -638,21 +655,21 @@ public float3 material_texel_normal(SurfaceInput i, MaterialGpu* m, uint slot, f
     return safe_normalize(t * v.x + b * v.y + n * v.z, i.normal);
 }
 
-// What the decals over a hit write: per parameter the sum of each decal's value times its
-// share, blended in (order, id) order, later over earlier, and how much of the surface's own
-// value they cover, 0 to 1.
+/// What the decals over a hit write: per parameter the sum of each decal's value times its
+/// share, blended in (order, id) order, later over earlier, and how much of the surface's own
+/// value they cover, 0 to 1.
 public struct DecalLayer
 {
-    float3 base_color;
-    float base_color_cover;
-    float3 normal;          // render space
-    float normal_cover;
-    float3 emission;        // nits, unexposed
-    float emission_cover;
-    float roughness;
-    float roughness_cover;
-    float metalness;
-    float metalness_cover;
+    float3 base_color;      ///< linear Rec.2020
+    float base_color_cover; ///< 0 to 1
+    float3 normal;          ///< render space
+    float normal_cover;     ///< 0 to 1
+    float3 emission;        ///< nits, unexposed
+    float emission_cover;   ///< 0 to 1
+    float roughness;        ///< specular roughness
+    float roughness_cover;  ///< 0 to 1
+    float metalness;        ///< metalness
+    float metalness_cover;  ///< 0 to 1
 }
 
 void decal_over(inout float3 sum, inout float cover, float3 value, float share)
@@ -921,7 +938,7 @@ void surface_decals_each<V : IDecalVisit>(SurfaceInput i, inout V v)
     }
 }
 
-// The decals over hit `i` (`surface_decals_each`) blended in (order, id) order.
+/// The decals over hit `i` (`surface_decals_each`) blended in (order, id) order.
 public DecalLayer surface_decals(SurfaceInput i)
 {
     return surface_decals(i, false);
@@ -935,15 +952,15 @@ DecalLayer surface_decals(SurfaceInput i, bool report)
     return b.layer;
 }
 
-// Emission `emission` with `layer` written over it: what `apply_decals` leaves, and what light
-// sampling takes of an emitter's point.
+/// Emission `emission` with `layer` written over it: what `apply_decals` leaves, and what light
+/// sampling takes of an emitter's point.
 public float3 decal_emission(DecalLayer layer, float3 emission)
 {
     return emission * (1.0 - layer.emission_cover) + layer.emission;
 }
 
-// `layer` written over a surface's parameters and shading normal.
-public void apply_decals(DecalLayer layer, inout BsdfParams p, inout float3 normal)
+/// `layer` written over a surface's parameters and shading normal.
+void apply_decals(DecalLayer layer, inout BsdfParams p, inout float3 normal)
 {
     p.base_color = p.base_color * (1.0 - layer.base_color_cover) + layer.base_color;
     p.specular_roughness = p.specular_roughness * (1.0 - layer.roughness_cover) + layer.roughness;
@@ -1022,11 +1039,11 @@ bool surface_reads_point(MaterialGpu* m, uint slot, bool filtered)
     }
 }
 
-// Reports to the frame's texture feedback the level each streamed texture of the hit's
-// material and of the decals over it wants where `StandardSurface` reads it, as its taps would
-// with `TEXTURE_FEEDBACK`, and those of the medium inside it at the point a path enters it.
-// Slots a factor of 0 leaves unread report nothing, and slots a texel of 0 leaves unread report
-// all the same.
+/// Reports to the frame's texture feedback the level each streamed texture of the hit's
+/// material and of the decals over it wants where `StandardSurface` reads it, as its taps would
+/// with `TEXTURE_FEEDBACK`, and those of the medium inside it at the point a path enters it.
+/// Slots a factor of 0 leaves unread report nothing, and slots a texel of 0 leaves unread report
+/// all the same.
 public void surface_feedback(SurfaceInput i)
 {
     MaterialGpu* m = i.scene.materials + i.material;
@@ -1045,51 +1062,59 @@ public void surface_feedback(SurfaceInput i)
     surface_decals_each(i, d);
 }
 
-// `S` whose hits report their texture feedback, where their context asks. A kernel resolves
-// through it only the hits that may report, so the others carry none of the code.
+/// `S` whose hits report their texture feedback, where their context asks. A kernel resolves
+/// through it only the hits that may report, so the others carry none of the code.
 public struct FeedbackSurface<S : ISurfaces> : ISurfaces
 {
+    /// `S.surface`, reporting where the hit's context asks.
     static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         return S.surface(i, depth_offset, report || (may2(MAY2_STREAMS) && i.context.feedback));
     }
 
+    /// `S.emitter_surface`.
     static GSurface emitter_surface(SurfaceInput i)
     {
         return S.emitter_surface(i);
     }
 
+    /// `S.coverage`.
     static float coverage(SurfaceInput i, bool presence, bool report)
     {
         return S.coverage(i, presence, report);
     }
 
+    /// `S.coverage_reads`.
     static uint coverage_reads(SurfaceInput i)
     {
         return S.coverage_reads(i);
     }
 }
 
-// `S` whose alpha tests and presence layers' opacity report their texture feedback where their
-// context asks; its hits shade as `S`'s do. A kernel tests through it only the candidates and
-// pixels that may report, so the others carry none of the code.
+/// `S` whose alpha tests and presence layers' opacity report their texture feedback where their
+/// context asks; its hits shade as `S`'s do. A kernel tests through it only the candidates and
+/// pixels that may report, so the others carry none of the code.
 public struct CoverageFeedback<S : ISurfaces> : ISurfaces
 {
+    /// `S.surface`.
     static GSurface surface(SurfaceInput i, out float depth_offset, bool report)
     {
         return S.surface(i, depth_offset, report);
     }
 
+    /// `S.emitter_surface`.
     static GSurface emitter_surface(SurfaceInput i)
     {
         return S.emitter_surface(i);
     }
 
+    /// `S.coverage`, reporting where the hit's context asks.
     static float coverage(SurfaceInput i, bool presence, bool report)
     {
         return S.coverage(i, presence, report || (may2(MAY2_STREAMS) && i.context.feedback));
     }
 
+    /// `S.coverage_reads`.
     static uint coverage_reads(SurfaceInput i)
     {
         return S.coverage_reads(i);

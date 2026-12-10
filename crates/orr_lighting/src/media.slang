@@ -9,100 +9,112 @@ import orr_color.luminance;
 import orr_shaders.packing;
 import orr_lighting.interiors;
 
-// One point of a medium. Coefficients are per meter in linear Rec.2020.
+/// One point of a medium. Coefficients are per meter in linear Rec.2020.
 public struct MediumPoint
 {
-    float3 sigma_s;
-    float3 sigma_t;
-    // Emitted radiance per meter.
+    float3 sigma_s; ///< scattering coefficient
+    float3 sigma_t; ///< extinction coefficient: absorption plus scattering
+    /// Emitted radiance per meter.
     float3 emission;
-    // The point's phase parameter; fixed parameters live in the medium's data.
+    /// The point's phase parameter; fixed parameters live in the medium's data.
     float phase_parameter;
-    // Per channel, the shares of `sigma_s` the first and second phase components hold; a
-    // third holds the rest.
+    /// Per channel, the shares of `sigma_s` the first and second phase components hold; a
+    /// third holds the rest.
     float3 phase_share;
+    /// per channel, the share of `sigma_s` the second phase component holds
     float3 phase_share_second;
 }
 
-// A medium linked into orr's kernels. `data` is the address the scene was given for it.
+/// A medium linked into orr's kernels. `data` is the address the scene was given for it.
 public interface IMedium
 {
+    /// The medium at `p_render`, a point in render space.
     static MediumPoint sample(uint64_t data, float3 p_render);
-    // Phase function per channel at the cosine between the incoming light's travel direction
-    // and the scattered direction.
+    /// Phase function per channel at the cosine between the incoming light's travel direction
+    /// and the scattered direction.
     static float3 phase(uint64_t data, MediumPoint m, float cos_theta);
-    // Multiply-scattered radiance per unit `sigma_s` and per unit illuminance of the light
-    // before the medium that `p_render` scatters toward a view along unit `dir`; 0 when the
-    // medium has none.
+    /// Multiply-scattered radiance per unit `sigma_s` and per unit illuminance of the light
+    /// before the medium that `p_render` scatters toward a view along unit `dir`; 0 when the
+    /// medium has none.
     static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir);
-    // Transmittance over `t` meters from `origin` along unit `dir`; `t` is +inf toward
-    // directional lights.
+    /// Transmittance over `t` meters from `origin` along unit `dir`; `t` is +inf toward
+    /// directional lights.
     static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t);
-    // What point `p_render`, sampled as `m`, scatters once toward a view along unit `dir` of a
-    // directional light toward unit `to_light`, per unit `sigma_s` and per unit illuminance of the
-    // light before the medium: `phase` times `transmittance` toward the light, where a medium
-    // whose phase function is too peaked for a march to resolve may add the light that keeps on
-    // its way to `p_render` and from it back along the view, which runs from `view_origin`. A
-    // reader takes the view's transmittance from `view_origin` itself.
+    /// What point `p_render`, sampled as `m`, scatters once toward a view along unit `dir` of a
+    /// directional light toward unit `to_light`, per unit `sigma_s` and per unit illuminance of the
+    /// light before the medium: `phase` times `transmittance` toward the light, where a medium
+    /// whose phase function is too peaked for a march to resolve may add the light that keeps on
+    /// its way to `p_render` and from it back along the view, which runs from `view_origin`. A
+    /// reader takes the view's transmittance from `view_origin` itself.
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin);
-    // The distance along unit `dir` from `origin` at which channel `channel`'s optical depth
-    // reaches `depth`, or +inf where it stays below it over the finite `t_max` meters: with
-    // `depth` drawn as -log(1 - u), a free flight of that channel.
+    /// The distance along unit `dir` from `origin` at which channel `channel`'s optical depth
+    /// reaches `depth`, or +inf where it stays below it over the finite `t_max` meters: with
+    /// `depth` drawn as -log(1 - u), a free flight of that channel.
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth);
-    // A unit direction for the next ray of a path that scatters at a point sampled as `m`, which
-    // it reached along unit `dir`, from three uniform numbers, and its density per steradian,
-    // `phase_pdf` there; the path weighs it by `phase` over that density.
+    /// A unit direction for the next ray of a path that scatters at a point sampled as `m`, which
+    /// it reached along unit `dir`, from three uniform numbers, and its density per steradian,
+    /// `phase_pdf` there; the path weighs it by `phase` over that density.
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf);
+    /// The density per steradian with which `sample_phase` draws a direction at cosine `cos_theta`
+    /// to the path's direction.
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
 }
 
-// No medium: transmittance 1, nothing scatters or emits.
+/// No medium: transmittance 1, nothing scatters or emits.
 public struct NoMedium : IMedium
 {
+    /// A zeroed point.
     static MediumPoint sample(uint64_t data, float3 p_render)
     {
         return {};
     }
 
+    /// Zero.
     static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
     {
         return float3(0.0);
     }
 
+    /// Zero.
     static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
     {
         return float3(0.0);
     }
 
+    /// One.
     static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
     {
         return float3(1.0);
     }
 
+    /// Zero.
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
     {
         return float3(0.0);
     }
 
+    /// +inf: nothing stops a flight.
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         return positive_infinity();
     }
 
+    /// `dir` with density 0: nothing scatters.
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
     {
         pdf = 0.0;
         return dir;
     }
 
+    /// Zero.
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         return 0.0;
     }
 }
 
-// Transmittance of the linked medium `M` over a segment; `t` is +inf toward directional
-// lights.
+/// Transmittance of the linked medium `M` over a segment; `t` is +inf toward directional
+/// lights.
 public float3 medium_transmittance<M : IMedium>(uint64_t data, float3 origin, float3 dir, float t)
 {
     if (!(t > 0.0))
@@ -110,6 +122,7 @@ public float3 medium_transmittance<M : IMedium>(uint64_t data, float3 origin, fl
     return M.transmittance(data, origin, dir, t);
 }
 
+/// +inf as a float.
 public float positive_infinity()
 {
     return asfloat(0x7f800000u);
@@ -119,6 +132,7 @@ public float positive_infinity()
 // altitude `h`, equal at every wavelength and unclamped below `base_height`; scattering is
 // extinction times an rgb albedo.
 
+/// Height fog's extinction, per meter, at altitude `h`.
 public float height_fog_extinction(float density, float base_height, float falloff_height, float h)
 {
     return fog_extinction_at(density, base_height, 1.0 / falloff_height, h);
@@ -131,16 +145,16 @@ float fog_extinction_at(float density, float base_height, float inv_falloff, flo
     return density * exp(-(h - base_height) * inv_falloff);
 }
 
-// Optical depth of height fog over `t` meters from altitude `h0`, where `dir_y` is the
-// altitude change per meter. `t` may be +inf.
+/// Optical depth of height fog over `t` meters from altitude `h0`, where `dir_y` is the
+/// altitude change per meter. `t` may be +inf.
 public float height_fog_optical_depth(float density, float base_height, float falloff_height,
                                       float h0, float dir_y, float t)
 {
     return height_fog_optical_depth_inv(density, base_height, 1.0 / falloff_height, h0, dir_y, t);
 }
 
-// `height_fog_optical_depth` with the falloff height given as its reciprocal, which callers
-// that hold it skip dividing for.
+/// `height_fog_optical_depth` with the falloff height given as its reciprocal, which callers
+/// that hold it skip dividing for.
 public float height_fog_optical_depth_inv(float density, float base_height, float inv_falloff,
                                           float h0, float dir_y, float t)
 {
@@ -159,14 +173,16 @@ public float height_fog_optical_depth_inv(float density, float base_height, floa
     return (start - end) / k;
 }
 
+/// Height fog's transmittance over `t` meters from altitude `h0`, as `height_fog_optical_depth`
+/// takes them.
 public float height_fog_transmittance(float density, float base_height, float falloff_height,
                                       float h0, float dir_y, float t)
 {
     return exp(-height_fog_optical_depth(density, base_height, falloff_height, h0, dir_y, t));
 }
 
-// The distance from altitude `h0` along a direction that rises `dir_y` per meter at which height
-// fog's optical depth reaches `depth`, or +inf where it does not within `t_max` meters.
+/// The distance from altitude `h0` along a direction that rises `dir_y` per meter at which height
+/// fog's optical depth reaches `depth`, or +inf where it does not within `t_max` meters.
 public float height_fog_distance(float density, float base_height, float falloff_height,
                                  float h0, float dir_y, float t_max, float depth)
 {
@@ -181,15 +197,15 @@ public float height_fog_distance(float density, float base_height, float falloff
     return s < t_max ? s : positive_infinity();
 }
 
-// Henyey-Greenstein phase function, per steradian.
+/// Henyey-Greenstein phase function, per steradian.
 public float hg_phase(float g, float cos_theta)
 {
     float d = 1.0 + g * g - 2.0 * g * cos_theta;
     return INV_FOUR_PI * (1.0 - g * g) / (d * sqrt(d));
 }
 
-// The cosine of a Henyey-Greenstein draw of anisotropy `g` from a uniform number: the inverse
-// of its distribution.
+/// The cosine of a Henyey-Greenstein draw of anisotropy `g` from a uniform number: the inverse
+/// of its distribution.
 public float sample_hg_cosine(float g, float u)
 {
     if (abs(g) < 1e-3)
@@ -198,14 +214,14 @@ public float sample_hg_cosine(float g, float u)
     return clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
 }
 
-// A direction scattered from travel direction `d` (unit) by the Henyey-Greenstein phase
-// function of anisotropy `g`, from two uniform numbers; its density is `hg_phase(g, cos)`.
+/// A direction scattered from travel direction `d` (unit) by the Henyey-Greenstein phase
+/// function of anisotropy `g`, from two uniform numbers; its density is `hg_phase(g, cos)`.
 public float3 sample_hg(float g, float3 d, float2 u)
 {
     return direction_about(d, sample_hg_cosine(g, u.x), TWO_PI * u.y);
 }
 
-// The unit direction at cosine `c` to unit `d` and azimuth `phi` about it.
+/// The unit direction at cosine `c` to unit `d` and azimuth `phi` about it.
 public float3 direction_about(float3 d, float c, float phi)
 {
     float sine = sqrt(max(0.0, 1.0 - c * c));
@@ -214,8 +230,8 @@ public float3 direction_about(float3 d, float c, float phi)
     return normalize(t * (sine * cos(phi)) + b * (sine * sin(phi)) + d * c);
 }
 
-// The cosine of a draw of the Rayleigh phase function from a uniform number: the root of
-// c^3 + 3c + 4 - 8u, its distribution's inverse, by Cardano's formula.
+/// The cosine of a draw of the Rayleigh phase function from a uniform number: the root of
+/// c^3 + 3c + 4 - 8u, its distribution's inverse, by Cardano's formula.
 public float sample_rayleigh_cosine(float u)
 {
     float a = 4.0 * u - 2.0;
@@ -225,35 +241,37 @@ public float sample_rayleigh_cosine(float u)
     return clamp(sign(p) * pow(abs(p), 1.0 / 3.0) + sign(q) * pow(abs(q), 1.0 / 3.0), -1.0, 1.0);
 }
 
-// Draine's phase function, per steradian.
+/// Draine's phase function, per steradian.
 public float draine_phase(float g, float alpha, float cos_theta)
 {
     return hg_phase(g, cos_theta) * (1.0 + alpha * cos_theta * cos_theta)
         / (1.0 + alpha * (1.0 + 2.0 * g * g) / 3.0);
 }
 
+/// Rayleigh's phase function, per steradian.
 public float rayleigh_phase(float cos_theta)
 {
     return 3.0 / (16.0 * PI) * (1.0 + cos_theta * cos_theta);
 }
 
+/// Cornette and Shanks' phase function, per steradian: Draine's with alpha 1.
 public float cornette_shanks_phase(float g, float cos_theta)
 {
     return draine_phase(g, 1.0, cos_theta);
 }
 
-// Cloud and fog droplet phase function for droplet diameter `diameter_um` (clamped to
-// 5-50 um): `(1 - w_D) HG(g_HG) + w_D Draine(g_D, alpha)`, with Jendersie and d'Eon's (2023)
-// fit of Mie scattering.
+/// Cloud and fog droplet phase function for droplet diameter `diameter_um` (clamped to
+/// 5-50 um): `(1 - w_D) HG(g_HG) + w_D Draine(g_D, alpha)`, with Jendersie and d'Eon's (2023)
+/// fit of Mie scattering.
 public float fog_phase(float diameter_um, float cos_theta)
 {
     float4 p = fog_phase_parameters(diameter_um);
     return (1.0 - p.w) * hg_phase(p.x, cos_theta) + p.w * draine_phase(p.y, p.z, cos_theta);
 }
 
-// A draw for `fog_phase` of droplet diameter `diameter_um` about travel direction `d` from three
-// uniform numbers: its Henyey-Greenstein lobe, or one of Draine's anisotropy for the Draine lobe,
-// each by its weight. Its density is `fog_phase_pdf`.
+/// A draw for `fog_phase` of droplet diameter `diameter_um` about travel direction `d` from three
+/// uniform numbers: its Henyey-Greenstein lobe, or one of Draine's anisotropy for the Draine lobe,
+/// each by its weight. Its density is `fog_phase_pdf`.
 public float3 sample_fog_phase(float diameter_um, float3 d, float3 u, out float pdf)
 {
     float4 p = fog_phase_parameters(diameter_um);
@@ -262,13 +280,15 @@ public float3 sample_fog_phase(float diameter_um, float3 d, float3 u, out float 
     return direction_about(d, c, TWO_PI * u.y);
 }
 
+/// The density, per steradian, of `sample_fog_phase`'s draws at `cos_theta` from the travel
+/// direction.
 public float fog_phase_pdf(float diameter_um, float cos_theta)
 {
     float4 p = fog_phase_parameters(diameter_um);
     return (1.0 - p.w) * hg_phase(p.x, cos_theta) + p.w * hg_phase(p.y, cos_theta);
 }
 
-// `fog_phase`'s (g_HG, g_D, alpha, w_D).
+/// `fog_phase`'s (g_HG, g_D, alpha, w_D).
 public float4 fog_phase_parameters(float diameter_um)
 {
     float d = clamp(diameter_um, 5.0, 50.0);
@@ -276,9 +296,9 @@ public float4 fog_phase_parameters(float diameter_um)
                   exp(3.62489 - 8.29288 / (d + 5.52825)), exp(-0.599085 / (d - 0.641583) - 0.665888));
 }
 
-// One `dt` m step of a medium march with extinction `sigma_t` and `source` radiance per m:
-// adds its in-scatter, seen through `transmittance`, to `inscatter`, then its transmittance
-// to `transmittance`.
+/// One `dt` m step of a medium march with extinction `sigma_t` and `source` radiance per m:
+/// adds its in-scatter, seen through `transmittance`, to `inscatter`, then its transmittance
+/// to `transmittance`.
 public void march_step(float3 sigma_t, float3 source, float dt, inout float3 inscatter, inout float3 transmittance)
 {
     float3 step = exp(-sigma_t * dt);
@@ -286,109 +306,109 @@ public void march_step(float3 sigma_t, float3 source, float dt, inout float3 ins
     transmittance *= step;
 }
 
-// Froxels: a view's volume of ceil(width / FROXEL_TILE) x ceil(height / FROXEL_TILE) columns
-// along unjittered rays spread evenly from one edge of the image to the other, each cut
-// into `slices` shells of distance from the eye to the scene's `near_range`, squared toward
-// the far end: slice coordinate c in [0, slices] lies at near_range (c / slices)^2.
+/// Froxels: a view's volume of ceil(width / FROXEL_TILE) x ceil(height / FROXEL_TILE) columns
+/// along unjittered rays spread evenly from one edge of the image to the other, each cut
+/// into `slices` shells of distance from the eye to the scene's `near_range`, squared toward
+/// the far end: slice coordinate c in [0, slices] lies at near_range (c / slices)^2.
 public static const uint FROXEL_TILE = 8;
 
-// Most directional lights the froxels trace shadow rays toward.
+/// Most directional lights the froxels trace shadow rays toward.
 public static const uint MAX_FROXEL_SHADOWED_LIGHTS = 4;
 
-// `froxel_material` holds coefficients times this, so clear air keeps f16 precision; dense
-// media up to 16 /m fit.
-public static const float FROXEL_SIGMA_SCALE = 4096.0;
+/// `froxel_material` holds coefficients times this, so clear air keeps f16 precision; dense
+/// media up to 16 /m fit.
+static const float FROXEL_SIGMA_SCALE = 4096.0;
 
-// The directional lights a view's froxels trace shadow rays toward, as LightIds, in the
-// order their visibility is stored.
+/// The directional lights a view's froxels trace shadow rays toward, as LightIds, in the
+/// order their visibility is stored.
 public struct FroxelLights
 {
-    uint ids[MAX_FROXEL_SHADOWED_LIGHTS];
-    uint count;
-    // 1 when the lights differ from the last frame's: their visibility history restarts.
+    uint ids[MAX_FROXEL_SHADOWED_LIGHTS]; ///< the lights' LightIds
+    uint count;                           ///< lights in `ids`
+    /// 1 when the lights differ from the last frame's: their visibility history restarts.
     uint changed;
-    // Medium proxies in the view's frustum this frame; 0 spares media apply its ray per pixel.
+    /// Medium proxies in the view's frustum this frame; 0 spares media apply its ray per pixel.
     uint proxies;
-    // 1 when a visible smoke triangle reaches past `near_range` this frame; 0 spares media apply
-    // its ray per pixel for smoke there.
+    /// 1 when a visible smoke triangle reaches past `near_range` this frame; 0 spares media apply
+    /// its ray per pixel for smoke there.
     uint far_smoke;
-    // 1 when a column's near-plane point lies in a dielectric's interior this frame; 0 spares
-    // media apply its per-column lookups.
+    /// 1 when a column's near-plane point lies in a dielectric's interior this frame; 0 spares
+    /// media apply its per-column lookups.
     uint eye;
 }
 
-// What one froxel column's ray found of the interior holding its near-plane point. Slices that
-// interior holds carry its absorption and scattering in place of the linked medium.
+/// What one froxel column's ray found of the interior holding its near-plane point. Slices that
+/// interior holds carry its absorption and scattering in place of the linked medium.
 public struct EyeColumn
 {
-    EyeInterior interior;    // the interiors at the near-plane point
-    float start;     // m from the eye where the innermost begins
-    float end;       // m from the eye of the surface leaving it, +inf for none before `near_range`
-    uint slices;     // the slices from the eye it holds: those before the farthest `end` of the columns beside this one in the same interior
+    EyeInterior interior;    ///< the interiors at the near-plane point
+    float start;     ///< m from the eye where the innermost begins
+    float end;       ///< m from the eye of the surface leaving it, +inf for none before `near_range`
+    uint slices;     ///< the slices from the eye it holds: those before the farthest `end` of the columns beside this one in the same interior
 }
 
-// One frame's froxel volume of a view, for passes that read it after its integration.
+/// One frame's froxel volume of a view, for passes that read it after its integration.
 public struct FroxelVolume
 {
-    FroxelLights* lights;
-    EyeColumn* eye;                      // per column
-    StorageImageIndex sigma;             // froxel_material, RGBA16F
-    StorageImageIndex words;             // froxel_material, RGBA32_UINT
-    StorageImageIndex incident;          // RGBA16F
-    StorageImageIndex visibility;        // shadowed lights past the first, one channel each
-    uint columns;
-    uint rows;
-    uint slices;
-    uint chromatic;
+    FroxelLights* lights;                ///< the lights its shadow rays trace toward
+    EyeColumn* eye;                      ///< per column
+    StorageImageIndex sigma;             ///< froxel_material, RGBA16F
+    StorageImageIndex words;             ///< froxel_material, RGBA32_UINT
+    StorageImageIndex incident;          ///< RGBA16F
+    StorageImageIndex visibility;        ///< shadowed lights past the first, one channel each
+    uint columns;                        ///< froxel columns across the image
+    uint rows;                           ///< froxel rows down the image
+    uint slices;                         ///< slices from the eye to the scene's `near_range`
+    uint chromatic;                      ///< 1: transmittance is kept per rgb channel
 }
 
-// Render pixels between neighboring column rays of a `grid` of columns over an `extent`
-// image. The first and last rays of each axis lie on the image's edges.
+/// Render pixels between neighboring column rays of a `grid` of columns over an `extent`
+/// image. The first and last rays of each axis lie on the image's edges.
 public float2 froxel_spacing(uint2 extent, uint2 grid)
 {
     return float2(extent) / max(float2(grid) - 1.0, 1.0);
 }
 
-// Distance from the eye of slice coordinate `c`.
+/// Distance from the eye of slice coordinate `c`.
 public float froxel_distance(float c, uint slices, float near_range)
 {
     float u = c / float(slices);
     return near_range * u * u;
 }
 
-// Slice coordinate of distance `t`, clamped to the volume.
+/// Slice coordinate of distance `t`, clamped to the volume.
 public float froxel_slice(float t, uint slices, float near_range)
 {
     return float(slices) * sqrt(saturate(t / near_range));
 }
 
-// The aerial-perspective LUT: AERIAL_SIZE x AERIAL_SIZE columns along unjittered rays spread
-// evenly from one image edge to the other, as the froxels' are, each cut into AERIAL_SIZE
-// shells of distance from the eye between the scene's `near_range` and the view's
-// `ap_range`, squared toward the far end: slice coordinate c in [0, AERIAL_SIZE] lies at
-// near_range + (ap_range - near_range) (c / AERIAL_SIZE)^2.
+/// The aerial-perspective LUT: AERIAL_SIZE x AERIAL_SIZE columns along unjittered rays spread
+/// evenly from one image edge to the other, as the froxels' are, each cut into AERIAL_SIZE
+/// shells of distance from the eye between the scene's `near_range` and the view's
+/// `ap_range`, squared toward the far end: slice coordinate c in [0, AERIAL_SIZE] lies at
+/// near_range + (ap_range - near_range) (c / AERIAL_SIZE)^2.
 public static const uint AERIAL_SIZE = 32;
 
-// Distance from the eye of aerial slice coordinate `c`.
+/// Distance from the eye of aerial slice coordinate `c`.
 public float aerial_distance(float c, float near_range, float ap_range)
 {
     float u = c / float(AERIAL_SIZE);
     return near_range + (ap_range - near_range) * u * u;
 }
 
-// Aerial slice coordinate of distance `t`, clamped to the LUT.
+/// Aerial slice coordinate of distance `t`, clamped to the LUT.
 public float aerial_slice(float t, float near_range, float ap_range)
 {
     return float(AERIAL_SIZE) * sqrt(saturate((t - near_range) / (ap_range - near_range)));
 }
 
-// A froxel's medium: `sigma` (RGBA16F) holds sigma_s rgb and the luminance of sigma_t, both
-// times FROXEL_SIGMA_SCALE; `words` (RGBA32_UINT) the emission as rgb9e5, the phase
-// parameter as f16, and the two share triples at 10 bits per channel.
+/// A froxel's medium: `sigma` (RGBA16F) holds sigma_s rgb and the luminance of sigma_t, both
+/// times FROXEL_SIGMA_SCALE; `words` (RGBA32_UINT) the emission as rgb9e5, the phase
+/// parameter as f16, and the two share triples at 10 bits per channel.
 public struct FroxelMaterial
 {
-    float4 sigma;
-    uint4 words;
+    float4 sigma; ///< sigma_s rgb and sigma_t's luminance, times FROXEL_SIGMA_SCALE
+    uint4 words;  ///< emission, phase parameter and phase shares, packed
 }
 
 uint pack_shares(float3 s)
@@ -402,6 +422,7 @@ float3 unpack_shares(uint p)
     return float3(uint3(p, p >> 10, p >> 20) & 0x3FF) / 1023.0;
 }
 
+/// The froxel record of medium point `m`.
 public FroxelMaterial froxel_material(MediumPoint m)
 {
     FroxelMaterial f;
@@ -411,9 +432,9 @@ public FroxelMaterial froxel_material(MediumPoint m)
     return f;
 }
 
-// The point a froxel's material describes. Its extinction is gray, the stored luminance;
-// with `chromatic`, sigma_s per channel plus gray absorption, the luminance's excess over
-// sigma_s's.
+/// The point a froxel's material describes. Its extinction is gray, the stored luminance;
+/// with `chromatic`, sigma_s per channel plus gray absorption, the luminance's excess over
+/// sigma_s's.
 public MediumPoint froxel_point(FroxelMaterial f, bool chromatic)
 {
     MediumPoint m;

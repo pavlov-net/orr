@@ -181,7 +181,7 @@ public void point_end(PathRoot r, uint slot)
 // however far the origin lies off the point; and the code `kept` of the start direction of the
 // walk its solve accepted (WALK_ACCEPTED in `state`). False where its walks have run out
 // (MANIFOLD_WALKS), but where it walks a `converged` chain again to weigh it.
-public bool restart(PathRoot r, uint4* at, float3 origin, float3 aim, uint phase, uint state, Interior list, bool converged = false, float3 toward = float3(0.0), bool aims = false, uint kept = 0)
+bool restart(PathRoot r, uint4* at, float3 origin, float3 aim, uint phase, uint state, Interior list, bool converged = false, float3 toward = float3(0.0), bool aims = false, uint kept = 0)
 {
     uint begun = (state >> WALK_BEGUN_SHIFT) & 0xf;
     if (begun >= MANIFOLD_WALKS && !converged)

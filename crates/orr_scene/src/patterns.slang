@@ -5,7 +5,7 @@ import orr_shaders.abi;
 import orr_gpu.rtas;
 import orr_scene.tessellation;
 
-public struct TemplatesRoot
+struct TemplatesRoot
 {
     PatternTable* patterns;
     uint8_t* records;

@@ -52,7 +52,7 @@ public struct TriangleAttributes
     }
 }
 
-// The attributes a triangle group's entries take for `hit`.
+/// The attributes a triangle group's entries take for `hit`.
 public TriangleAttributes triangle_attributes(Traced hit)
 {
     TriangleAttributes a = { hit };
@@ -307,8 +307,8 @@ static uint orr_decision = 0;
 // An intersection's report: x 1 plus its hit kind times 2, 0 for none; y its t; zw its attributes.
 static uint4 orr_report = 0;
 
-// What a launch kernel sets before its raygen runs: the thread's launch index and its index in its
-// group.
+/// What a launch kernel sets before its raygen runs: the thread's launch index and its index in its
+/// group.
 public void pipeline_launch(uint3 index, uint lane)
 {
     orr_index = index;
@@ -520,7 +520,7 @@ public void reorder_invoke<P>(Traced h, inout P payload)
 }
 
 // As above, sorted by the stage, then by `hint`'s low `bits` bits.
-public void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
+void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
 {
     payload_fits<P>();
     uint lane = orr_lane;
@@ -716,38 +716,38 @@ void pipeline_check_failed(uint check)
 
 // The bodies and wrappers the build generates call these.
 
-// The address of the launch's raygen record, whose data follows the handle.
+/// The address of the launch's raygen record, whose data follows the handle.
 public uint64_t pipeline_raygen_record()
 {
     return metal_launch.raygen;
 }
 
-// The address of the data of the record at `record`.
+/// The address of the data of the record at `record`.
 public uint64_t pipeline_record_data(uint64_t record)
 {
     return record + HANDLE_BYTES;
 }
 
-// What an any-hit body returns: whether its candidate is accepted and whether the search goes on.
+/// What an any-hit body returns: whether its candidate is accepted and whether the search goes on.
 public uint2 any_hit_result()
 {
     return uint2(orr_decision != ANY_HIT_IGNORE ? 1 : 0, orr_decision != ANY_HIT_END ? 1 : 0);
 }
 
-// Clears an any-hit's decision to accept, before its entry runs.
+/// Clears an any-hit's decision to accept, before its entry runs.
 public void any_hit_begin()
 {
     orr_decision = ANY_HIT_ACCEPT;
 }
 
-// Clears an intersection's report, before its entry runs.
+/// Clears an intersection's report, before its entry runs.
 public void intersection_begin()
 {
     orr_report = 0;
 }
 
-// The intersection's report: x 1 plus its hit kind times 2, 0 for none; y its t; zw its
-// attributes.
+/// The intersection's report: x 1 plus its hit kind times 2, 0 for none; y its t; zw its
+/// attributes.
 public uint4 intersection_report()
 {
     return orr_report;
@@ -908,8 +908,8 @@ inline bool orr_trace(ulong id, ulong tlas, uint flags, uint mask, uint ray_type
     __intrinsic_asm "orr_trace($0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)";
 }
 
-// Brings the prelude into a program that has none of the intrinsics above, as the build's stage
-// program, whose wrappers use it.
+/// Brings the prelude into a program that has none of the intrinsics above, as the build's stage
+/// program, whose wrappers use it.
 public void pipeline_prelude()
 {
     __requirePrelude(METAL_PRELUDE);

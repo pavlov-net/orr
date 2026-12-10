@@ -4,8 +4,8 @@
 // the parts on the body flutter and deeper ones ride along. Block b runs `b * phase_step`
 // radians ahead. Part 0, the body, is never posed.
 #include "orr_root.h"
-import orr_shaders.math;
-import orr_scene.tables;
+import orr_shaders;
+import orr_scene;
 
 // A part's base, its parent part (0: the body) and the horizontal axis it tilts about, in
 // mesh space; a part with a zero axis does not flutter.

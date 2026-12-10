@@ -11,13 +11,13 @@ public static const uint PAGE_MAX = 128 << 10;
 
 // `MeshHeader.attributes`.
 public static const uint MESH_TANGENT = 1;
-public static const uint MESH_SKIN = 2;
-public static const uint MESH_UV1 = 4;
-public static const uint MESH_COLOR = 8;
+static const uint MESH_SKIN = 2;
+static const uint MESH_UV1 = 4;
+static const uint MESH_COLOR = 8;
 
 // `Cluster.flags`.
 public static const uint CLUSTER_ANIMATED_PART = 1;
-public static const uint CLUSTER_MERGED = 2;
+static const uint CLUSTER_MERGED = 2;
 public static const uint CLUSTER_TANGENT_SET_SHIFT = 3; // 2 bits: what the mesh's tangents here follow
 public static const uint CLUSTER_CLASS_SHIFT = 5; // 2 bits: orr_shaders.trace CLASS_OPAQUE, _DIELECTRIC or _PRESENCE
 public static const uint CLUSTER_SOLID = 128;     // a dielectric with an interior: its triangles before `alpha_first` trace opaque
@@ -90,7 +90,7 @@ public struct Cluster
 }
 
 // A set tree leaf holds at most this many clusters; a set no larger has no tree.
-public static const uint SET_LEAF = 16;
+static const uint SET_LEAF = 16;
 // `SetTablesGpu.ranks` entry of a section with no set.
 public static const uint NO_RANK = 0xffffffff;
 
@@ -151,7 +151,7 @@ public struct NodePage
     uint parent_page;       // NODE_PAGE_TOP for the top page
 }
 
-public static const uint NODE_PAGE_TOP = 0xffffffff;
+static const uint NODE_PAGE_TOP = 0xffffffff;
 // `MeshHeader.roots` where a stage has no triangles.
 public static const uint NO_ROOT = 0xffffffff;
 
@@ -182,14 +182,14 @@ public Cluster load_cluster(uint8_t* page, uint cluster)
 }
 
 // Whether the page holds high halves of its grid offsets.
-public bool has_highs(PageHeader h)
+bool has_highs(PageHeader h)
 {
     return h.highs_offset != h.attrs_offset;
 }
 
 // The largest grid offset a vertex of the page holds: 16 bits, or with high halves 24 bits,
 // the span of grid positions within 2^23 of zero, where `anchor + local` is exact in an f32.
-public uint local_limit(PageHeader h)
+uint local_limit(PageHeader h)
 {
     return has_highs(h) ? 0xFFFFFF : 0xFFFF;
 }
@@ -293,7 +293,7 @@ public void store_triangle(uint8_t* page, PageHeader h, Cluster c, uint t, uint3
 }
 
 // Writes a vertex's grid offsets from the cluster's anchor, each at most `local_limit`.
-public void store_local(uint8_t* page, PageHeader h, Cluster c, uint i, uint3 local)
+void store_local(uint8_t* page, PageHeader h, Cluster c, uint i, uint3 local)
 {
     uint at = (c.vertex_first + i) * 3;
     uint16_t* low = (uint16_t*)(page + h.positions_offset) + at;

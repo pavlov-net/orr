@@ -20,7 +20,7 @@ import orr_lighting.interiors;
 import orr_lighting.guides;
 
 // `LayerTilesRoot.flags`.
-public static const uint LAYER_TILES_EVERYWHERE = 1 << 0; // the eye lies in a medium: trace every tile
+static const uint LAYER_TILES_EVERYWHERE = 1 << 0; // the eye lies in a medium: trace every tile
 
 // What picks the tiles the view's paths look for layers in.
 public struct LayerTilesRoot
@@ -80,7 +80,7 @@ public void layer_args_body(LayerTilesRoot r)
 // the mirror reflection's virtual point. Where transmission dominates, `frost` gets the blur
 // the chain's rough interfaces give what it reaches, the widths adding in quadrature.
 // `front` is the layer's overlay front word where the dominant layer lies behind it, else 0.
-public LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h, float3 dir, Interior interior, float coverage, out uint64_t front)
+LayerGuide layer_guides<S : ISurfaces>(PathRoot r, LayerVertex l, Bsdf b, Hit h, float3 dir, Interior interior, float coverage, out uint64_t front)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;

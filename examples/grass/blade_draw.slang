@@ -6,7 +6,7 @@
 // window and reads nothing but the payload.
 #include "orr_root.h"
 import orr_examples_grass.blades;
-import orr_scene.drawn_raster;
+import orr_scene;
 
 struct Root
 {

@@ -10,33 +10,33 @@ module abi;
 
 import orr_shaders.debug;
 
-// Marks a module-scope integer `static const` whose value the build hands the Rust of every crate
-// whose kernels load its module as a `const` of its name (`shaders::consts`): a table or layout
-// that host code shares with shaders takes its numbers from the shader alone. Names are unique
-// among the constants so marked.
+/// Marks a module-scope integer `static const` whose value the build hands the Rust of every crate
+/// whose kernels load its module as a `const` of its name (`shaders::consts`): a table or layout
+/// that host code shares with shaders takes its numbers from the shader alone. Names are unique
+/// among the constants so marked.
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct HostAttribute
 {
 };
 
-// The slot index of no image in `TextureIndex` and `StorageImageIndex`. The heap never hands
-// out slot 0, so a zeroed record names no image.
+/// The slot index of no image in `TextureIndex` and `StorageImageIndex`. The heap never hands
+/// out slot 0, so a zeroed record names no image.
 public static const uint IMAGE_NONE = 0;
 
-// A sampled image view in the resource heap. Sampled and storage views share one slot
-// space.
+/// A sampled image view in the resource heap. Sampled and storage views share one slot
+/// space.
 public struct TextureIndex
 {
-    uint index;
+    uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
 
-    // The view as `T`: `Texture2D<float4>`, `Texture2DArray<float>`, `TextureCube<float4>`, ...
+    /// The view as `T`: `Texture2D<float4>`, `Texture2DArray<float>`, `TextureCube<float4>`, ...
     [ForceInline]
     T get<T : IOpaqueDescriptor>()
     {
         return heap_view<T>(index);
     }
 
-    // `get` for an index that can differ between the invocations that read it.
+    /// `get` for an index that can differ between the invocations that read it.
     [ForceInline]
     T get_nonuniform<T : IOpaqueDescriptor>()
     {
@@ -44,20 +44,20 @@ public struct TextureIndex
     }
 }
 
-// A storage image view in the resource heap, in the slot space of `TextureIndex`.
+/// A storage image view in the resource heap, in the slot space of `TextureIndex`.
 public struct StorageImageIndex
 {
-    uint index;
+    uint index;  ///< the view's slot in the resource heap; IMAGE_NONE for none
 
-    // The view as `T`: `RWTexture2D<float4>`, ... A 64-bit image names its format:
-    // `RWTexture2D<uint64_t, 0, 40>`.
+    /// The view as `T`: `RWTexture2D<float4>`, ... A 64-bit image names its format:
+    /// `RWTexture2D<uint64_t, 0, 40>`.
     [ForceInline]
     T get<T : IOpaqueDescriptor>()
     {
         return heap_view<T>(index);
     }
 
-    // `get` for an index that can differ between the invocations that read it.
+    /// `get` for an index that can differ between the invocations that read it.
     [ForceInline]
     T get_nonuniform<T : IOpaqueDescriptor>()
     {
@@ -65,18 +65,20 @@ public struct StorageImageIndex
     }
 }
 
-// A sampler in the sampler heap.
+/// A sampler in the sampler heap.
 public struct SamplerIndex
 {
-    uint index;
+    uint index;  ///< the sampler's slot in the sampler heap
 
+    /// The sampler. The index must be the same in every invocation that reads it; see
+    /// `get_nonuniform`.
     [ForceInline]
     SamplerState get()
     {
         return heap_sampler(index);
     }
 
-    // `get` for an index that can differ between the invocations that read it.
+    /// `get` for an index that can differ between the invocations that read it.
     [ForceInline]
     SamplerState get_nonuniform()
     {
@@ -84,12 +86,12 @@ public struct SamplerIndex
     }
 }
 
-// A TLAS or PTLAS device address. Traced only through `orr_shaders.trace`.
+/// A TLAS or PTLAS device address. Traced only through `orr_shaders.trace`.
 public struct Tlas
 {
-    uint64_t address;
+    uint64_t address;  ///< the structure's device address; 0 for none
 
-    // Address 0 is not a valid acceleration structure; with `ASSERTS` it aborts.
+    /// Address 0 is not a valid acceleration structure; with `ASSERTS` it aborts.
     [ForceInline]
     RaytracingAccelerationStructure get()
     {
@@ -104,10 +106,10 @@ public struct Tlas
         }
     }
 
-    // The Metal resource ID of the structure. A classic BLAS's address is its resource ID tagged
-    // in bit 63; a TLAS's, a cluster BLAS's or a PTLAS's is memory whose header holds the ID at
-    // byte 8, and a TLAS's header the address and stride of its Metal instance descriptors at bytes
-    // 48 and 56.
+    /// The Metal resource ID of the structure. A classic BLAS's address is its resource ID tagged
+    /// in bit 63; a TLAS's, a cluster BLAS's or a PTLAS's is memory whose header holds the ID at
+    /// byte 8, and a TLAS's header the address and stride of its Metal instance descriptors at bytes
+    /// 48 and 56.
     [ForceInline]
     uint64_t metal_id()
     {
@@ -115,49 +117,53 @@ public struct Tlas
     }
 }
 
-// Metal: the root is at argument-table buffer 0, the texture view pool's base resource ID
-// at 1 and the sampler resource IDs at 2; a ray tracing pipeline's launch kernel has its launch
-// block at 3 and the root again at 4, which `orr_shaders.pipeline`, blind to a kernel's root,
-// hands its stages. SPIR-V never uses these.
+/// Metal: the root is at argument-table buffer 0, the texture view pool's base resource ID
+/// at 1 and the sampler resource IDs at 2; a ray tracing pipeline's launch kernel has its launch
+/// block at 3 and the root again at 4, which `orr_shaders.pipeline`, blind to a kernel's root,
+/// hands its stages. SPIR-V never uses these.
 [[vk::binding(1, 0)]] public ConstantBuffer<uint64_t> metal_texture_pool;
+/// A sampler's resource ID, as `metal_samplers` holds it.
 public struct MetalSampler
 {
-    uint64_t id;
+    uint64_t id;  ///< the sampler's Metal resource ID
 }
+/// The sampler resource IDs, at argument-table buffer 2.
 [[vk::binding(2, 0)]] public StructuredBuffer<MetalSampler> metal_samplers;
 
-// What a launch of a ray tracing pipeline's compute form reads (`orr_shaders.pipeline`): the
-// function table of its closest-hit, miss and callable stages by resource ID, its records'
-// addresses, strides and counts, and its extent, inline or at an address.
+/// What a launch of a ray tracing pipeline's compute form reads (`orr_shaders.pipeline`): the
+/// function table of its closest-hit, miss and callable stages by resource ID, its records'
+/// addresses, strides and counts, and its extent, inline or at an address.
 public struct PipelineLaunch
 {
-    uint64_t table;
-    uint64_t raygen;
-    uint64_t hits;
-    uint64_t misses;
-    uint64_t callables;
-    // The extent's address, as `trace_rays_indirect` reads it; 0 for `extent`.
+    uint64_t table;     ///< the function table of the closest-hit, miss and callable stages
+    uint64_t raygen;    ///< the raygen record's address
+    uint64_t hits;      ///< the first hit group record's address
+    uint64_t misses;    ///< the first miss record's address
+    uint64_t callables; ///< the first callable record's address
+    /// The extent's address, as `trace_rays_indirect` reads it; 0 for `extent`.
     uint64_t extent_address;
-    // A word whose bits `ASSERTS` builds set where a check fails; 0 for none.
+    /// A word whose bits `ASSERTS` builds set where a check fails; 0 for none.
     uint64_t checks;
-    uint64_t reserved0;
-    uint hit_stride;
-    uint hit_count;
-    uint miss_stride;
-    uint miss_count;
-    uint callable_stride;
-    uint callable_count;
-    // How deep stage calls nest: a raygen's call of a stage is 1.
+    uint64_t reserved0;   ///< zero
+    uint hit_stride;      ///< bytes from one hit group record to the next
+    uint hit_count;       ///< hit group records
+    uint miss_stride;     ///< bytes from one miss record to the next
+    uint miss_count;      ///< miss records
+    uint callable_stride; ///< bytes from one callable record to the next
+    uint callable_count;  ///< callable records
+    /// How deep stage calls nest: a raygen's call of a stage is 1.
     uint call_depth;
-    uint reserved1;
-    uint4 extent;
+    uint reserved1; ///< zero
+    uint4 extent;   ///< the launch's width, height and depth in xyz, when `extent_address` is 0
 }
+/// A launch kernel's launch block, at argument-table buffer 3.
 [[vk::binding(3, 0)]] public ConstantBuffer<PipelineLaunch> metal_launch : register(b3);
-// A launch kernel's root, as its stages are handed it.
+/// A launch kernel's root, as its stages are handed it.
 public struct MetalRoot
 {
-    uint4 words;
+    uint4 words;  ///< the launch kernel's root, which its stages read as theirs
 }
+/// A launch kernel's root, at argument-table buffer 4.
 [[vk::binding(4, 0)]] public ConstantBuffer<MetalRoot> metal_root : register(b4);
 
 // The view of type `T` in resource heap slot `index`; `varying` when invocations can read
@@ -209,13 +215,13 @@ SamplerState metal_sampler(StructuredBuffer<MetalSampler> table, uint index)
     __intrinsic_asm "(((device sampler*)($0))[$1])";
 }
 
-// Record `index` of the records `stride` bytes apart at `list`, as 32-bit words.
+/// Record `index` of the records `stride` bytes apart at `list`, as 32-bit words.
 public uint* record(uint64_t list, uint index, uint stride)
 {
     return (uint*)(list + uint64_t(index) * stride);
 }
 
-// Writes `v` to words `word` and `word + 1` of a record.
+/// Writes `v` to words `word` and `word + 1` of a record.
 public void put64(uint* p, uint word, uint64_t v)
 {
     p[word] = uint(v);

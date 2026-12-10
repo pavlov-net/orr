@@ -47,7 +47,7 @@ static const float HISTORY_WEIGHT = 0.9;
 static const float HOLE_SAMPLES = 32.0;
 static const float HOLE_TRUST = 4.0;
 
-public struct LensState
+struct LensState
 {
     // Meters.
     float focus;
@@ -62,7 +62,7 @@ public struct LensState
     uint _pad1;
 }
 
-public struct Sprite
+struct Sprite
 {
     // Half-resolution pixels.
     float2 center;

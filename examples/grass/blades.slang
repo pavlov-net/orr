@@ -27,8 +27,7 @@
 // most of what is traced lies where the camera looks. A stored field traces what it draws.
 module blades;
 
-import orr_shaders.math;
-import orr_shaders.random;
+import orr_shaders;
 import orr_examples.field;
 
 public static const uint CELLS = 16;          // per side of a tile
@@ -46,7 +45,7 @@ public static const uint WINDOWS = SLICE / WINDOW_FULL;
 // area.
 public static const float CHORD_WIDTH = 1.15;
 // The most a blade widens for the blades its distance drops.
-public static const float WIDEN_MAX = 8.0;
+static const float WIDEN_MAX = 8.0;
 
 // A record word: the draw item's index in the high bits, the window in the low.
 public static const uint WORD_ITEM_SHIFT = 5;
@@ -54,9 +53,9 @@ public static const uint WORD_WINDOW_MASK = 31;
 
 // An item: the tile, then the slice, then what the item kernel decided for the tile, and for a
 // caster item which kind it is.
-public static const uint ITEM_TILE_MASK = 0xffff;
+static const uint ITEM_TILE_MASK = 0xffff;
 public static const uint ITEM_SLICE_SHIFT = 16;
-public static const uint ITEM_SLICE_MASK = 0x3fff;
+static const uint ITEM_SLICE_MASK = 0x3fff;
 public static const uint ITEM_FAR = 1u << 30;    // the tile draws one triangle a blade
 public static const uint ITEM_EXACT = 1u << 31;  // a caster item of one cell's blades
 
@@ -132,7 +131,7 @@ public struct Blade
     uint seed;
 }
 
-public Heights field_heights(Field* f)
+Heights field_heights(Field* f)
 {
     Heights h = { f.heights, f.side, f.spacing, f.origin_x, f.origin_z };
     return h;
@@ -150,7 +149,7 @@ public float2 tile_corner(Field* f, uint tile)
 }
 
 // The tallest a blade stands and the farthest its tip reaches sideways, wind included.
-public float blade_height_max()
+float blade_height_max()
 {
     return 0.7;
 }
@@ -198,7 +197,7 @@ public uint2 cell_place(uint cell)
 }
 
 // Around the eye the direction to a point says little, so `cast_distance` is the distance.
-public static const float CAST_NEAR = 2.0;
+static const float CAST_NEAR = 2.0;
 
 // How far the point at `xz` counts from the eye for what rays trace: its distance on the
 // ground plane, and past CAST_NEAR the part outside the view cone longer, up to
@@ -236,7 +235,7 @@ public float cast_slope(Field* f)
 }
 
 // The center of `cell` of `tile` on the ground plane.
-public float2 cell_center(Field* f, uint tile, uint cell)
+float2 cell_center(Field* f, uint tile, uint cell)
 {
     return tile_corner(f, tile) + (float2(cell_place(cell)) + 0.5) * (f.tile_size / float(CELLS));
 }
@@ -395,7 +394,7 @@ public static const uint CHORD_RUN_SHIFT = 10;
 // `cast_distance`: all of them at the exact cells' reach, then a share that falls as the
 // square of the distance past it, under a budget term that keeps their number within the
 // field's chords. The item and caster kernels must agree, so each operation rounds alone.
-public float chord_keep(Field* f, float cast)
+float chord_keep(Field* f, float cast)
 {
     if (cast <= f.exact)
         return 1.0;
@@ -424,7 +423,7 @@ public float2 block_center(Field* f, uint tile, uint block)
 }
 
 // The stride of chord block `block` of `tile`.
-public uint block_stride(Field* f, uint tile, uint block)
+uint block_stride(Field* f, uint tile, uint block)
 {
     return chord_stride(f, cast_distance(f, block_center(f, tile, block)));
 }
@@ -437,7 +436,7 @@ public uint chord_square_cells(uint chords)
 }
 
 // The block of chord item slice `slice`.
-public uint chord_item_block(uint slice)
+uint chord_item_block(uint slice)
 {
     return slice & (CHORD_BLOCK - 1);
 }
@@ -474,7 +473,7 @@ public float chord_width(float blades)
 
 // The share of a drawn field's blades rays trace `cast` m away by `cast_distance`: all of them
 // to `cast_fade`, none from `cast_range`, falling smoothly between.
-public float cast_share(Field* f, float cast)
+float cast_share(Field* f, float cast)
 {
     if (cast <= f.cast_fade)
         return 1.0;

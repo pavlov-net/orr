@@ -8,10 +8,9 @@ import orr_shaders.packing;
 import orr_shaders.random;
 import orr_color.luminance;
 import orr_scene.lights;
-import orr_lighting.media;
-import orr_lighting.environment;
+import orr_lighting;
 import orr_lighting.light_sampling;
-import orr_atmosphere.atmosphere;
+import orr_atmosphere;
 
 struct Root
 {

@@ -13,7 +13,7 @@ import orr_scene.producer;
 import orr_scene.subd_cage;
 import orr_scene.tables;
 
-public struct SubdRoot
+struct SubdRoot
 {
     SceneRoot* scene;
     SubdCopyGpu* copy;

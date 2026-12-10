@@ -42,45 +42,45 @@ import orr_scene.runs;
 import orr_scene.lights;
 import orr_scene.producer;
 
-public static const uint PARTITION_NONE = 0xffffffff;
-public static const uint DISTANCE_BUCKETS = 64;
+static const uint PARTITION_NONE = 0xffffffff;
+static const uint DISTANCE_BUCKETS = 64;
 // Frames without a transform change after which a mover returns to its cell partition.
-public static const uint MOVER_FRAMES = 30;
+static const uint MOVER_FRAMES = 30;
 
 // `PtlasGpu.counters`. Those from COUNTERS_CLEARED on persist across frames.
-public static const uint COUNTER_WRITES = 0;
-public static const uint COUNTER_UPDATES = 1;
-public static const uint COUNTER_TRANSLATES = 2;
-public static const uint COUNTER_MANDATORY = 3;   // rebuilt instances of mandatory work
-public static const uint COUNTER_REBUILT = 4;     // rebuilt instances admitted, mandatory included
-public static const uint COUNTER_DEFERRED = 5;    // operations left for a later frame
-public static const uint COUNTER_MAX_AGE = 6;     // frames the oldest deferred operation has waited
-public static const uint COUNTER_DROPPED = 7;     // records past their array's capacity
-public static const uint COUNTER_CUTOFF = 8;      // the first bucket not admitted whole
-public static const uint COUNTER_REMAINING = 9;   // budget left for the cutoff bucket
-public static const uint COUNTER_CLAIMED = 10;    // budget the cutoff bucket has claimed
-public static const uint COUNTER_BELOW = 11;      // budget the buckets before the cutoff took
-public static const uint COUNTER_GLOBAL_CLAIMS = 12;
-public static const uint COUNTER_PARTS_REFUSED = 13; // part runs not taken: no room left
-public static const uint COUNTERS_CLEARED = 14;
-public static const uint COUNTER_GLOBAL = 14;     // copies in the global partition
-public static const uint COUNTER_PARTS = 15;      // part instances in held runs
-public static const uint COUNTER_PRODUCERS = 16;  // producer instances, all in the global partition
-public static const uint COUNTERS = 17;
+static const uint COUNTER_WRITES = 0;
+static const uint COUNTER_UPDATES = 1;
+static const uint COUNTER_TRANSLATES = 2;
+static const uint COUNTER_MANDATORY = 3;   // rebuilt instances of mandatory work
+static const uint COUNTER_REBUILT = 4;     // rebuilt instances admitted, mandatory included
+static const uint COUNTER_DEFERRED = 5;    // operations left for a later frame
+static const uint COUNTER_MAX_AGE = 6;     // frames the oldest deferred operation has waited
+static const uint COUNTER_DROPPED = 7;     // records past their array's capacity
+static const uint COUNTER_CUTOFF = 8;      // the first bucket not admitted whole
+static const uint COUNTER_REMAINING = 9;   // budget left for the cutoff bucket
+static const uint COUNTER_CLAIMED = 10;    // budget the cutoff bucket has claimed
+static const uint COUNTER_BELOW = 11;      // budget the buckets before the cutoff took
+static const uint COUNTER_GLOBAL_CLAIMS = 12;
+static const uint COUNTER_PARTS_REFUSED = 13; // part runs not taken: no room left
+static const uint COUNTERS_CLEARED = 14;
+static const uint COUNTER_GLOBAL = 14;     // copies in the global partition
+static const uint COUNTER_PARTS = 15;      // part instances in held runs
+static const uint COUNTER_PRODUCERS = 16;  // producer instances, all in the global partition
+static const uint COUNTERS = 17;
 
 // `PtlasRoot.flags`.
-public static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
-public static const uint PTLAS_FIRST = 2;         // the first build: the persistent state starts at 0
+static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
+static const uint PTLAS_FIRST = 2;         // the first build: the persistent state starts at 0
 // A new PTLAS of a larger layout replaces the last: every instance is written anew, as
 // mandatory work, into the new instance indices; the part pool and its counter carry over.
-public static const uint PTLAS_REBUILD = 4;
+static const uint PTLAS_REBUILD = 4;
 
 // `PtlasGpu.part_state`.
-public static const uint PART_BUMP = 0;           // part instances handed out from the pool
-public static const uint PART_RELEASED = 1;       // runs in `part_released`
-public static const uint PART_TOPS = 2;           // one free-list size per run class
-public static const uint PART_CLASSES = 17;       // runs of 1 to 65,536 part instances, a mesh's most
-public static const uint PART_STATE = PART_TOPS + PART_CLASSES;
+static const uint PART_BUMP = 0;           // part instances handed out from the pool
+static const uint PART_RELEASED = 1;       // runs in `part_released`
+static const uint PART_TOPS = 2;           // one free-list size per run class
+static const uint PART_CLASSES = 17;       // runs of 1 to 65,536 part instances, a mesh's most
+static const uint PART_STATE = PART_TOPS + PART_CLASSES;
 
 // `partition_state` bits.
 static const uint PS_TOUCHED = 1;
@@ -88,37 +88,37 @@ static const uint PS_MANDATORY = 2;
 static const uint PS_ADMITTED = 4;
 
 // `PendingGpu.op`.
-public static const uint OP_NONE = 0;
-public static const uint OP_WRITE = 1;
-public static const uint OP_UPDATE = 2;
-public static const uint OP_NULL = 4;             // with OP_WRITE: disables the instance
-public static const uint OP_MANDATORY = 8;
-public static const uint OP_TAKE = 16;            // take a part run and write its parts
-public static const uint OP_RELEASE = 32;         // null-write the held part run and release it
-public static const uint OP_POSE = 64;            // rewrite the held part run
-public static const uint OP_PARTS = OP_TAKE | OP_RELEASE | OP_POSE;
-public static const uint OP_FAR_TAKE = 128;       // take a far instance and write it
-public static const uint OP_FAR_WRITE = 256;      // rewrite the held far instance
-public static const uint OP_FAR_RELEASE = 512;    // null-write the held far instance and release it
-public static const uint OP_FAR = OP_FAR_TAKE | OP_FAR_WRITE | OP_FAR_RELEASE;
-public static const uint OP_INTERIOR = 1024;      // the slot holds MASK_INTERIOR instances: their box goes into the scene's
+static const uint OP_NONE = 0;
+static const uint OP_WRITE = 1;
+static const uint OP_UPDATE = 2;
+static const uint OP_NULL = 4;             // with OP_WRITE: disables the instance
+static const uint OP_MANDATORY = 8;
+static const uint OP_TAKE = 16;            // take a part run and write its parts
+static const uint OP_RELEASE = 32;         // null-write the held part run and release it
+static const uint OP_POSE = 64;            // rewrite the held part run
+static const uint OP_PARTS = OP_TAKE | OP_RELEASE | OP_POSE;
+static const uint OP_FAR_TAKE = 128;       // take a far instance and write it
+static const uint OP_FAR_WRITE = 256;      // rewrite the held far instance
+static const uint OP_FAR_RELEASE = 512;    // null-write the held far instance and release it
+static const uint OP_FAR = OP_FAR_TAKE | OP_FAR_WRITE | OP_FAR_RELEASE;
+static const uint OP_INTERIOR = 1024;      // the slot holds MASK_INTERIOR instances: their box goes into the scene's
 
 // A cell partition: the world cell its transforms are relative to and the instances it holds.
-public struct PartitionGpu
+struct PartitionGpu
 {
     int3 cell;
     uint count;
 }
 
 // A partition translation to write this frame.
-public struct TranslateJob
+struct TranslateJob
 {
     float3 translation;
     uint partition;
 }
 
 // One slot's operation this frame.
-public struct PendingGpu
+struct PendingGpu
 {
     uint op;               // OP_*
     uint partition;        // the partition written or updated; partition_count: global
@@ -129,7 +129,7 @@ public struct PendingGpu
     uint far_cut;          // the cut of the far instance
 }
 
-public struct PtlasGpu
+struct PtlasGpu
 {
     PartitionGpu* partitions;
     PendingGpu* pending;   // per slot
@@ -150,7 +150,7 @@ public struct PtlasGpu
     uint global_capacity;  // copies the global partition takes
 }
 
-public struct PtlasRoot
+struct PtlasRoot
 {
     SceneRoot* scene;
     PtlasGpu* ptlas;
@@ -1165,7 +1165,7 @@ PtlasWrite producer_write(SceneRoot* s, uint e, ProducerStateGpu st)
 }
 
 // A proxy job naming light `job & ~LIGHT_JOB`.
-public static const uint LIGHT_JOB = 0x80000000;
+static const uint LIGHT_JOB = 0x80000000;
 
 // The placement of light `l`'s proxy: the proxy BLAS's cube [-1, 1]^3 around a `sphere_light`,
 // or flat around a rect, a little larger so its box holds every point light sampling and hits

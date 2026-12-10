@@ -23,21 +23,21 @@ import orr_lighting.shadow;
 import orr_lighting.interiors;
 
 // `GuideRoot.debug`: which guide the radiance image shows.
-public static const uint GUIDE_NONE = 0;
-public static const uint GUIDE_DIFFUSE_ALBEDO = 1;
-public static const uint GUIDE_SPECULAR_ALBEDO = 2;
-public static const uint GUIDE_NORMAL = 3;          // 0.5 n + 0.5
-public static const uint GUIDE_ROUGHNESS = 4;
-public static const uint GUIDE_SPECULAR_MOTION = 5; // uv in rg
+static const uint GUIDE_NONE = 0;
+static const uint GUIDE_DIFFUSE_ALBEDO = 1;
+static const uint GUIDE_SPECULAR_ALBEDO = 2;
+static const uint GUIDE_NORMAL = 3;          // 0.5 n + 0.5
+static const uint GUIDE_ROUGHNESS = 4;
+static const uint GUIDE_SPECULAR_MOTION = 5; // uv in rg
 
 // Surfaces smoother than this whose specular albedo exceeds their diffuse albedo are
 // near-mirrors: their guides come from what they reflect.
-public static const float NEAR_DELTA_ROUGHNESS = 0.05;
+static const float NEAR_DELTA_ROUGHNESS = 0.05;
 
 // Mirror bounces a guide chain follows.
-public static const uint MIRROR_CHAIN = 4;
+static const uint MIRROR_CHAIN = 4;
 
-public static const float SKY_DIFFUSE_ALBEDO = 0.5;
+static const float SKY_DIFFUSE_ALBEDO = 0.5;
 
 public struct GuideRoot
 {
@@ -151,7 +151,7 @@ public Guides surface_guides(GSurface s, Bsdf b, float exposure)
     return g;
 }
 
-public Guides sky_guides()
+Guides sky_guides()
 {
     Guides g;
     g.diffuse = float3(SKY_DIFFUSE_ALBEDO);
@@ -162,7 +162,7 @@ public Guides sky_guides()
     return g;
 }
 
-public bool near_delta(Guides g)
+bool near_delta(Guides g)
 {
     return g.roughness < NEAR_DELTA_ROUGHNESS && luminance_rec2020(g.specular) > luminance_rec2020(g.diffuse);
 }
@@ -199,7 +199,7 @@ float3 quat_rotate(float4 q, float3 v)
 }
 
 // What the mirror direction of a pixel's surface reaches.
-public struct Reflection
+struct Reflection
 {
     Guides guides;
     // The reflection's virtual point relative to the eye (`w` 1), or its direction at
@@ -210,7 +210,7 @@ public struct Reflection
 
 // The refracted direction of a ray along `dir` through layer `l`, without roughness: straight
 // through thin walls; false on total internal reflection.
-public bool layer_refraction(SceneRoot* s, LayerVertex l, Interior interior, float3 dir, out float3 out_dir)
+bool layer_refraction(SceneRoot* s, LayerVertex l, Interior interior, float3 dir, out float3 out_dir)
 {
     out_dir = dir;
     if (thin_walled(l.x.surface))
@@ -360,7 +360,7 @@ public LayerChain layer_chain<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Lay
 // camera ray at the camera distance plus every bounce's length, and past a dielectric whose
 // refraction chain carries more than its reflection, plus that chain's length or at infinity, as
 // a pixel's first layer takes it.
-public Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, Guides g1, float spread, bool chain)
+Reflection mirror_chain<S : ISurfaces>(GuideRoot r, uint2 pixel, PathVertex x1, Guides g1, float spread, bool chain)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;

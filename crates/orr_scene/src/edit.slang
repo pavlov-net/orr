@@ -9,7 +9,7 @@ import orr_pack.mesh;
 import orr_scene.tables;
 
 // One rebuilt cluster.
-public struct EditJob
+struct EditJob
 {
     uint8_t* page;
     uint local;             // cluster index in the page
@@ -18,7 +18,7 @@ public struct EditJob
     uint mesh_cluster;
 }
 
-public struct EditRoot
+struct EditRoot
 {
     EditJob* jobs;
     ClusterRef* clusters;   // the resident cluster table

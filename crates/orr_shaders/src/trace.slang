@@ -9,70 +9,76 @@ module trace;
 import orr_shaders.abi;
 import orr_shaders.features;
 
-// TLAS instance mask bits.
+/// TLAS instance mask bits.
 [Host] public static const uint MASK_OPAQUE = 0x01;     // opaque and alpha-tested geometry, as the rays a path scatters see it
-[Host] public static const uint MASK_PARTICLE = 0x02;   // particle batches
-[Host] public static const uint MASK_MEDIUM = 0x04;     // medium proxies (AABBs)
-public static const uint MASK_LIGHT = 0x08;      // sphere and rect light proxies (AABBs)
-[Host] public static const uint MASK_DIELECTRIC = 0x80; // dielectric and presence surfaces
-// Geometry of the dielectric class, which bounds an interior where its material is solid: the
-// glass a manifold walk may cross. Its instances carry MASK_DIELECTRIC too.
+[Host] public static const uint MASK_PARTICLE = 0x02;   ///< particle batches
+[Host] public static const uint MASK_MEDIUM = 0x04;     ///< medium proxies (AABBs)
+public static const uint MASK_LIGHT = 0x08;      ///< sphere and rect light proxies (AABBs)
+[Host] public static const uint MASK_DIELECTRIC = 0x80; ///< dielectric and presence surfaces
+/// Geometry of the dielectric class, which bounds an interior where its material is solid: the
+/// glass a manifold walk may cross. Its instances carry MASK_DIELECTRIC too.
 [Host] public static const uint MASK_INTERIOR = 0x40;
-// Opaque and alpha-tested geometry as shadow rays and as camera rays see it: an entry can show
-// each kind of ray another form, or none.
+/// Opaque and alpha-tested geometry as shadow rays and as camera rays see it: an entry can show
+/// each kind of ray another form, or none.
 [Host] public static const uint MASK_SHADOW = 0x10;
 [Host] public static const uint MASK_CAMERA = 0x20;
 public static const uint MASK_OPAQUE_KINDS = MASK_OPAQUE | MASK_SHADOW | MASK_CAMERA;
 
-// What an any-hit shader does with its candidate: ignore it, accept it, or accept it and end the
-// search.
+/// What an any-hit shader does with its candidate: ignore it, accept it, or accept it and end the
+/// search.
 public static const uint ANY_HIT_IGNORE = 0;
-public static const uint ANY_HIT_ACCEPT = 1;
-public static const uint ANY_HIT_END = 2;
+public static const uint ANY_HIT_ACCEPT = 1; ///< accept the candidate and go on searching
+public static const uint ANY_HIT_END = 2;    ///< accept the candidate and end the search
 
-// Candidate classes. An instance with a custom index holds its class there; under one with custom
-// index 0, whose mask covers every class it shows, each cluster has its own (`ITraced`) and other
-// geometry is CLASS_OPAQUE.
+/// Candidate classes. An instance with a custom index holds its class there; under one with custom
+/// index 0, whose mask covers every class it shows, each cluster has its own (`ITraced`) and other
+/// geometry is CLASS_OPAQUE.
 public static const uint CLASS_OPAQUE = 0; // opaque or alpha-tested
+/// glass and other refracting dielectrics
+/// surfaces of MATERIAL_PRESENCE materials, which rays see in proportion to their presence
 [Host] public static const uint CLASS_DIELECTRIC = 1;
 public static const uint CLASS_PRESENCE = 2;
-public static const uint CLASS_PARTICLE = 3;
-public static const uint CLASS_MEDIUM = 4;
-public static const uint CLASS_LIGHT = 5;
+public static const uint CLASS_PARTICLE = 3; ///< particles
+public static const uint CLASS_MEDIUM = 4;   ///< medium proxies
+public static const uint CLASS_LIGHT = 5;    ///< light proxies
 
-// What a trace traverses, and where its candidates' classes come from beside the custom index.
+/// What a trace traverses, and where its candidates' classes come from beside the custom index.
 public interface ITraced
 {
+    /// The structure the trace traverses.
     Tlas tlas();
-    // The CLASS_* of cluster `cluster_id` on instance `instance_index`, whose custom index is 0.
+    /// The CLASS_* of cluster `cluster_id` on instance `instance_index`, whose custom index is 0.
     uint cluster_class(uint instance_index, uint cluster_id);
 }
 
-// A TLAS whose cluster geometry under custom index 0 is all CLASS_OPAQUE: a structure that holds
-// no scene's classes.
+/// A TLAS whose cluster geometry under custom index 0 is all CLASS_OPAQUE: a structure that holds
+/// no scene's classes.
 public struct OpaqueClusters : ITraced
 {
-    Tlas at;
+    Tlas at;  ///< the structure
 
+    /// The structure the trace traverses: `at`.
     Tlas tlas()
     {
         return at;
     }
 
+    /// CLASS_OPAQUE for every cluster.
     uint cluster_class(uint instance_index, uint cluster_id)
     {
         return CLASS_OPAQUE;
     }
 }
 
+/// `OpaqueClusters` over `tlas`.
 public OpaqueClusters opaque_clusters(Tlas tlas)
 {
     OpaqueClusters t = { tlas };
     return t;
 }
 
-// The class of a candidate or hit of `traced` on instance `instance_index`, from its custom index
-// and its cluster (-1 outside cluster geometry).
+/// The class of a candidate or hit of `traced` on instance `instance_index`, from its custom index
+/// and its cluster (-1 outside cluster geometry).
 public uint class_of<T : ITraced>(T traced, uint custom_index, uint instance_index, int cluster_id)
 {
     if (custom_index != 0)
@@ -80,7 +86,7 @@ public uint class_of<T : ITraced>(T traced, uint custom_index, uint instance_ind
     return cluster_id < 0 ? CLASS_OPAQUE : traced.cluster_class(instance_index, uint(cluster_id));
 }
 
-// The mask bit of candidate class `class_id`. Other classes pass every mask.
+/// The mask bit of candidate class `class_id`. Other classes pass every mask.
 public uint class_mask(uint class_id)
 {
     switch (class_id)
@@ -102,88 +108,89 @@ public uint class_mask(uint class_id)
     }
 }
 
-// Ray flags beside Slang's `RAY_FLAG_*`: opacity micromaps forced to two states. Builds
-// without micromaps drop it.
+/// Ray flags beside Slang's `RAY_FLAG_*`: opacity micromaps forced to two states. Builds
+/// without micromaps drop it.
 [Host] public static const uint RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE = 0x400;
 
-// A non-opaque candidate as the candidate handlers see it.
+/// A non-opaque candidate as the candidate handlers see it.
 public struct Candidate
 {
-    uint instance_index; // TLAS or PTLAS instance index
-    uint custom_index;   // the instance's custom index
-    uint geometry_index; // a cluster's section, or its producer cluster's material
-    uint class_id;       // CLASS_*
-    uint primitive_index;
-    int cluster_id;      // -1 outside cluster BLAS
-    bool triangle;       // false for procedural (AABB) candidates
-    float t;             // triangle candidates only
-    float2 barycentrics; // triangle candidates only
-    bool front_face;     // triangle candidates only
-    float3 object_origin;
-    float3 object_direction;
-    // Object-space corner positions where the handler asked for them (zero elsewhere). The
-    // BLAS must allow data access.
+    uint instance_index; ///< TLAS or PTLAS instance index
+    uint custom_index;   ///< the instance's custom index
+    uint geometry_index; ///< a cluster's section, or its producer cluster's material
+    uint class_id;       ///< CLASS_*
+    uint primitive_index;    ///< the triangle or AABB in its geometry
+    int cluster_id;      ///< -1 outside cluster BLAS
+    bool triangle;       ///< false for procedural (AABB) candidates
+    float t;             ///< triangle candidates only
+    float2 barycentrics; ///< triangle candidates only
+    bool front_face;     ///< triangle candidates only
+    float3 object_origin;    ///< the ray's origin in the instance's object space
+    float3 object_direction; ///< the ray's direction in the instance's object space
+    /// Object-space corner positions where the handler asked for them (zero elsewhere). The
+    /// BLAS must allow data access.
     float3 object_positions[3];
 }
 
-// The committed hit of a trace. On a miss the index fields are zero and `cluster_id` is -1.
+/// The committed hit of a trace. On a miss the index fields are zero and `cluster_id` is -1.
 public struct Hit
 {
-    bool hit;
-    bool triangle;
-    float t;
-    uint instance_index;
-    uint custom_index;
-    uint geometry_index; // as `Candidate.geometry_index`
-    uint class_id;  // CLASS_*
-    uint primitive_index;
-    int cluster_id; // -1 outside cluster BLAS and on swept sphere hits
-    float2 barycentrics;
-    bool front_face;
+    bool hit;             ///< false on a miss
+    bool triangle;        ///< false for procedural (AABB) hits
+    float t;              ///< the distance along the ray, in units of its direction
+    uint instance_index;  ///< TLAS or PTLAS instance index
+    uint custom_index;    ///< the instance's custom index
+    uint geometry_index; ///< as `Candidate.geometry_index`
+    uint class_id;  ///< CLASS_*
+    uint primitive_index; ///< the triangle or AABB in its geometry
+    int cluster_id; ///< -1 outside cluster BLAS and on swept sphere hits
+    float2 barycentrics;  ///< triangle hits only
+    bool front_face;      ///< triangle hits only
 }
 
-// Decides non-opaque triangle candidates for closest and any-hit traces. Implementations
-// are pure functions of the candidate that read only GPU data.
+/// Decides non-opaque triangle candidates for closest and any-hit traces. Implementations
+/// are pure functions of the candidate that read only GPU data.
 public interface IAnyHit
 {
-    // True commits the candidate as a hit.
+    /// True commits the candidate as a hit.
     bool accept(Candidate c);
 }
 
-// Commits every non-opaque triangle candidate.
+/// Commits every non-opaque triangle candidate.
 public struct AcceptAll : IAnyHit
 {
+    /// True: every candidate commits.
     bool accept(Candidate c)
     {
         return true;
     }
 }
 
-// Gives the transmittance of each non-opaque candidate for `trace_transmittance`. A
-// handler may keep state across the candidates of one trace.
+/// Gives the transmittance of each non-opaque candidate for `trace_transmittance`. A
+/// handler may keep state across the candidates of one trace.
 public interface ICandidate
 {
-    // Whether `transmittance` reads the candidate's `object_positions`.
+    /// Whether `transmittance` reads the candidate's `object_positions`.
     bool positions(Candidate c);
-    // 0 blocks the ray, 1 lets it through unchanged. `counted` is false for candidates
-    // that do not count toward the trace's `max_candidates`.
+    /// 0 blocks the ray, 1 lets it through unchanged. `counted` is false for candidates
+    /// that do not count toward the trace's `max_candidates`.
     [mutating]
     float3 transmittance(Candidate c, out bool counted);
 }
 
-// Decides candidates for `trace_resolve_translucent`: translucent layers resolve in depth
-// order in front of the hit; other candidates commit or not through `accept`.
+/// Decides candidates for `trace_resolve_translucent`: translucent layers resolve in depth
+/// order in front of the hit; other candidates commit or not through `accept`.
 public interface ITranslucent : IAnyHit
 {
-    // A translucent layer: premultiplied radiance in rgb, coverage in a; coverage 0 with
-    // radiance above 0 is a layer that only emits. A procedural candidate's layer sets its
-    // distance in `c.t`. All zero means the candidate is not a layer: a triangle goes to
-    // `accept`, and a procedural candidate is never committed.
+    /// A translucent layer: premultiplied radiance in rgb, coverage in a; coverage 0 with
+    /// radiance above 0 is a layer that only emits. A procedural candidate's layer sets its
+    /// distance in `c.t`. All zero means the candidate is not a layer: a triangle goes to
+    /// `accept`, and a procedural candidate is never committed.
     float4 layer(inout Candidate c);
 }
 
-// The closest hit, with non-opaque triangle candidates committed where `any_hit` accepts
-// them. Procedural candidates are skipped.
+/// The closest hit, with non-opaque triangle candidates committed where `any_hit` accepts
+/// them. Procedural candidates are skipped.
 [ForceInline]
 public Hit trace_closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit)
 {
@@ -191,16 +198,16 @@ public Hit trace_closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint m
     return closest(traced, ray, mask, flags, any_hit, false, positions);
 }
 
-// As above, and the object-space corner positions of a triangle hit, whose BLAS must allow
-// data access. On any other hit the first position is the object-space hit point and the
-// others are zero.
+/// As above, and the object-space corner positions of a triangle hit, whose BLAS must allow
+/// data access. On any other hit the first position is the object-space hit point and the
+/// others are zero.
 [ForceInline]
 public Hit trace_closest<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit, out float3 positions[3])
 {
     return closest(traced, ray, mask, flags, any_hit, true, positions);
 }
 
-// True when anything is hit; the first accepted hit ends the search.
+/// True when anything is hit; the first accepted hit ends the search.
 [ForceInline]
 public bool trace_any<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask, uint flags, A any_hit)
 {
@@ -220,9 +227,9 @@ public bool trace_any<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask
     return q.CommittedStatus() != COMMITTED_NOTHING;
 }
 
-// The product of the transmittance of every non-opaque candidate along the ray, never
-// committing one. An opaque hit gives 0. A counted candidate past the first
-// `max_candidates` ends the trace with the product so far and sets `overflow`.
+/// The product of the transmittance of every non-opaque candidate along the ray, never
+/// committing one. An opaque hit gives 0. A counted candidate past the first
+/// `max_candidates` ends the trace with the product so far and sets `overflow`.
 [ForceInline]
 public float3 trace_transmittance<T : ITraced, H : ICandidate>(T traced, RayDesc ray, uint mask, uint flags, inout H handler, uint max_candidates, out bool overflow)
 {
@@ -231,8 +238,8 @@ public float3 trace_transmittance<T : ITraced, H : ICandidate>(T traced, RayDesc
     return trace_transmittance(traced, ray, mask, flags, handler, max_candidates, overflow, committed_class, committed_t);
 }
 
-// As above, and in `committed_class` and `committed_t` the CLASS_* and distance of the opaque hit
-// that gave 0, or ~0 and +inf for none.
+/// As above, and in `committed_class` and `committed_t` the CLASS_* and distance of the opaque hit
+/// that gave 0, or ~0 and +inf for none.
 [ForceInline]
 public float3 trace_transmittance<T : ITraced, H : ICandidate>(T traced, RayDesc ray, uint mask, uint flags, inout H handler, uint max_candidates, out bool overflow, out uint committed_class, out float committed_t)
 {
@@ -284,21 +291,21 @@ public float3 trace_transmittance<T : ITraced, H : ICandidate>(T traced, RayDesc
     return product;
 }
 
-// The number of depth-ordered layers `trace_resolve_translucent` keeps; further layers
-// composite in arrival order behind them.
+/// The number of depth-ordered layers `trace_resolve_translucent` keeps; further layers
+/// composite in arrival order behind them.
 public static const uint TRANSLUCENT_BINS = 4;
 
-// What the layers `trace_resolve_translucent` composited cover along its ray, as it composited
-// them: each depth-ordered layer's distance and coverage, and the tail's as one layer at the
-// nearest distance of its own.
+/// What the layers `trace_resolve_translucent` composited cover along its ray, as it composited
+/// them: each depth-ordered layer's distance and coverage, and the tail's as one layer at the
+/// nearest distance of its own.
 public struct LayerCover
 {
-    float depth[TRANSLUCENT_BINS];
-    float coverage[TRANSLUCENT_BINS];
-    float tail_depth;
-    float tail_coverage;
+    float depth[TRANSLUCENT_BINS];    ///< each depth-ordered layer's distance along the ray
+    float coverage[TRANSLUCENT_BINS]; ///< each depth-ordered layer's coverage, in [0, 1]
+    float tail_depth;  ///< the nearest distance of the layers behind the depth-ordered ones
+    float tail_coverage;              ///< those layers' coverage as one layer
 
-    // The share of the light from `s` along the ray that passes the layers in front of it.
+    /// The share of the light from `s` along the ray that passes the layers in front of it.
     float passed(float s)
     {
         float passed = s > tail_depth ? 1.0 - tail_coverage : 1.0;
@@ -311,7 +318,7 @@ public struct LayerCover
     }
 }
 
-// A cover of no layers.
+/// A cover of no layers.
 public LayerCover uncovered()
 {
     LayerCover c;
@@ -325,12 +332,12 @@ public LayerCover uncovered()
     return c;
 }
 
-// The closest hit as `trace_closest`, and the translucent layers in front of it composited
-// into `layers` (premultiplied radiance in rgb, total coverage in a), procedural candidates
-// among them. The nearest `TRANSLUCENT_BINS` layers composite in depth order, later ones in
-// arrival order behind them; the arrival-order tail is dropped only when all of it lies
-// behind the hit, so a ray that holds every opaque hit out with `TMax` keeps none behind
-// one. At most `max_candidates` candidates are visited.
+/// The closest hit as `trace_closest`, and the translucent layers in front of it composited
+/// into `layers` (premultiplied radiance in rgb, total coverage in a), procedural candidates
+/// among them. The nearest `TRANSLUCENT_BINS` layers composite in depth order, later ones in
+/// arrival order behind them; the arrival-order tail is dropped only when all of it lies
+/// behind the hit, so a ray that holds every opaque hit out with `TMax` keeps none behind
+/// one. At most `max_candidates` candidates are visited.
 [ForceInline]
 public Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask, uint flags, H handler, uint max_candidates, out float4 layers)
 {
@@ -339,7 +346,7 @@ public Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, Ra
     return translucent(traced, ray, mask, flags, handler, max_candidates, false, positions, layers, cover);
 }
 
-// As above, and in `cover` what the layers cover along the ray.
+/// As above, and in `cover` what the layers cover along the ray.
 [ForceInline]
 public Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask, uint flags, H handler, uint max_candidates, out float4 layers, out LayerCover cover)
 {
@@ -347,9 +354,9 @@ public Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, Ra
     return translucent(traced, ray, mask, flags, handler, max_candidates, false, positions, layers, cover);
 }
 
-// As the first, with the hit's corner positions as in `trace_closest`.
+/// As the first, with the hit's corner positions as in `trace_closest`.
 [ForceInline]
-public Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask, uint flags, H handler, uint max_candidates, out float4 layers, out float3 positions[3])
+Hit trace_resolve_translucent<T : ITraced, H : ITranslucent>(T traced, RayDesc ray, uint mask, uint flags, H handler, uint max_candidates, out float4 layers, out float3 positions[3])
 {
     LayerCover cover;
     return translucent(traced, ray, mask, flags, handler, max_candidates, true, positions, layers, cover);
@@ -573,12 +580,12 @@ uint64_t metal_committed_data(inout RayQuery<RAY_FLAG_NONE> q)
     __intrinsic_asm "reinterpret_cast<ulong>(($0)->get_committed_primitive_data())";
 }
 
-// Whether a ray with mask `mask` takes a triangle candidate of class `class_id`. An instance's
-// mask covers every class it shows, so a ray whose mask misses a class still meets that class's
-// clusters in a mixed BLAS, where the cluster's class turns away its non-opaque candidates. Solid
-// glass is opaque in the AS, so it commits before any screening and stops a ray that reaches it,
-// unless the ray or its instance forces it non-opaque. A ray that takes both opaque and
-// dielectric geometry has no class to turn away.
+/// Whether a ray with mask `mask` takes a triangle candidate of class `class_id`. An instance's
+/// mask covers every class it shows, so a ray whose mask misses a class still meets that class's
+/// clusters in a mixed BLAS, where the cluster's class turns away its non-opaque candidates. Solid
+/// glass is opaque in the AS, so it commits before any screening and stops a ray that reaches it,
+/// unless the ray or its instance forces it non-opaque. A ray that takes both opaque and
+/// dielectric geometry has no class to turn away.
 [ForceInline]
 public bool class_taken(uint class_id, uint mask)
 {

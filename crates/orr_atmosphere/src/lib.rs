@@ -3,9 +3,10 @@
 //!
 //! [`Atmosphere`] describes the medium. [`AtmosphereState`] holds one atmosphere's GPU
 //! state: its LUTs, recorded at the scene compute point, and the [`AtmosphereGpu`] block
-//! the Slang module `orr_atmosphere.atmosphere` reads (`DEP_ORR_ATMOSPHERE_SHADER_DIRS`), whose
-//! `AtmosphereSky` and `AtmosphereMedium` link into orr's kernels as the environment and the
-//! medium. [`presets`] holds example lights, [`spectrum`] the spectral coefficients
+//! the Slang module `orr_atmosphere.atmosphere` reads (`DEP_ORR_ATMOSPHERE_SHADER_DIRS`; an
+//! app's kernels load it with `import orr_atmosphere;`), whose `AtmosphereSky` and
+//! `AtmosphereMedium` link into orr's kernels as the environment and the medium. [`presets`]
+//! holds example lights, [`spectrum`] the spectral coefficients
 //! and [`reference`](mod@reference) an f64 spectral integrator that the GPU passes are checked
 //! against.
 

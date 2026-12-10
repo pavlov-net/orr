@@ -9,7 +9,7 @@
 // `args` sizes the draw and the caster dispatch to the lists.
 #include "orr_root.h"
 import orr_examples_grass.blades;
-import orr_scene.visibility;
+import orr_scene;
 
 struct Root
 {

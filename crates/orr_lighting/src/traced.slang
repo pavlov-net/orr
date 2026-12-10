@@ -20,7 +20,7 @@ static const uint TRACED_NORMAL = 1;
 static const uint TRACED_DISAGREEMENT = 2;
 static const uint TRACED_SUN = 3;
 
-public struct TracedRoot
+struct TracedRoot
 {
     SceneRoot* scene;
     ViewConstants* view;

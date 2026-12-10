@@ -35,14 +35,14 @@ public static const uint SHADOW_MASK = MASK_SHADOW | MASK_PARTICLE | MASK_MEDIUM
 
 // Steps a medium proxy's march takes at most over the ray's span inside it; spans longer than
 // this many voxels step farther than a voxel.
-public static const uint PROXY_STEPS = 64;
+static const uint PROXY_STEPS = 64;
 
 // The IOR outside every interior.
 public static const float AMBIENT_IOR = 1.0;
 
 // Clearance per meter of coordinate scale: 2^-16, 128 to 256 float32 ulps of that scale, the
 // margin Wächter and Binder (2019) give the hit point's rounding.
-public static const float ORIGIN_SCALE = 1.0 / 65536.0;
+static const float ORIGIN_SCALE = 1.0 / 65536.0;
 
 // The offset that clears float32 rounding of a point whose coordinates came from values up to
 // `scale` m.
@@ -85,7 +85,7 @@ public float3 ray_origin(float3 p, float3 ng, float3 dir, SurfaceOrigin o)
 // The length of the segment from surface point `start` to where the ray from `origin`, offset
 // from it, along unit `dir` is `t` m on: the stretch from the surface to the origin is the
 // segment's too.
-public float segment_length(float3 start, float3 origin, float3 dir, float t)
+float segment_length(float3 start, float3 origin, float3 dir, float t)
 {
     return isfinite(t) ? length(origin - start + dir * t) : t;
 }
@@ -206,7 +206,7 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
 
     // A present dielectric candidate that `thin_candidate` passes with SHADOW_CROSSES.
     [mutating]
-    float3 dielectric(Candidate c)
+    private float3 dielectric(Candidate c)
     {
         SurfaceHit sh = resolve_hit<S>(scene, view, dir, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, c.object_positions, false, context);
         if (!sh.valid)
@@ -303,7 +303,7 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
     // volume's voxel spacing (farther past PROXY_STEPS voxels), jittered once per ray, sums
     // the optical depth over the majorant cells that are not empty and skips the rest. The
     // object ray shares the ray's t, and `dir` is unit, so t is in meters.
-    float3 proxy(Candidate c)
+    private float3 proxy(Candidate c)
     {
         float3 o = c.object_origin;
         float3 d = c.object_direction;
@@ -332,7 +332,7 @@ public float3 proxy_volume(SceneRoot* s, MediumProxyGpu p, uint instance_index, 
 
 // As above for the span from `t0` to `t1` of the render-space ray from `origin` along unit `dir`
 // through the proxy of instance `instance_index`, whose object space its record places.
-public float3 proxy_volume(SceneRoot* s, uint instance_index, uint primitive, float3 origin, float3 dir, float t0, float t1, uint sample)
+float3 proxy_volume(SceneRoot* s, uint instance_index, uint primitive, float3 origin, float3 dir, float t0, float t1, uint sample)
 {
     MediumProxyGpu p = scene_proxy(s, instance_index);
     // The rows of the inverse of the object-to-world columns, over its determinant.
@@ -388,7 +388,7 @@ public float3 straight_depth(SceneRoot* s, Interior start, float t_max, bool unb
 }
 
 // Sums a proxy's optical depth over the steps of its march.
-public struct ProxyDepth : IProxyStep
+struct ProxyDepth : IProxyStep
 {
     MediumProxyGpu proxy;
     float3 origin;

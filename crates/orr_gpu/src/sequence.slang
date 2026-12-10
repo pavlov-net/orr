@@ -3,7 +3,7 @@
 // its root and dispatching or drawing its workgroups.
 module sequence;
 
-public static const uint SEQUENCE_STRIDE = 24;
+static const uint SEQUENCE_STRIDE = 24;
 
 public struct Sequence
 {

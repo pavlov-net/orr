@@ -17,11 +17,11 @@ import orr_lighting.traced_debug;
 extern struct Surface : ISurfaces = StandardSurface;
 
 // `OriginProbeGpu.hit`.
-public static const uint ORIGIN_PROBE_SKY = 0;
-public static const uint ORIGIN_PROBE_COPY = 1;     // `instance` is a slot copy
-public static const uint ORIGIN_PROBE_PRODUCER = 2; // `instance` is a producer entry
+static const uint ORIGIN_PROBE_SKY = 0;
+static const uint ORIGIN_PROBE_COPY = 1;     // `instance` is a slot copy
+static const uint ORIGIN_PROBE_PRODUCER = 2; // `instance` is a producer entry
 
-public struct OriginProbeGpu
+struct OriginProbeGpu
 {
     uint hit;               // ORIGIN_PROBE_*
     uint policy;            // ORIGIN_*
@@ -45,7 +45,7 @@ public struct OriginProbeGpu
     TracedHit blocker;      // the sun ray's closest hit of opaque geometry
 }
 
-public struct OriginProbeRoot
+struct OriginProbeRoot
 {
     SceneRoot* scene;
     ViewConstants* view;

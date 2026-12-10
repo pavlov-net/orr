@@ -14,145 +14,151 @@ import orr_scene.tables;
 import orr_lighting.media;
 import orr_lighting.environment;
 
+/// directional lights a sky can choose its folded lights from
 public static const uint MAX_SKY_LIGHTS = 16;
+/// lights folded into one sky-view LUT, fading lights included
 public static const uint MAX_FOLDED_LIGHTS = 8;
 // The focus view's sky-view LUT and the extra views'.
-public static const uint MAX_SKY_VIEWS = 5;
+static const uint MAX_SKY_VIEWS = 5;
 
-public static const uint2 TRANSMITTANCE_SIZE = uint2(256, 128);
-// The multiple-scattering tables' texels per axis: altitude, the light's zenith cosine, the
-// view's zenith cosine (the radiance table's count is even, which puts the horizon between two
-// texels) and the azimuth between the view and the light.
+public static const uint2 TRANSMITTANCE_SIZE = uint2(256, 128);  ///< the transmittance LUT's texels
+/// The multiple-scattering tables' texels per axis: altitude, the light's zenith cosine, the
+/// view's zenith cosine (the radiance table's count is even, which puts the horizon between two
+/// texels) and the azimuth between the view and the light.
 [Host] public static const uint MS_ALTITUDES = 16;
-[Host] public static const uint MS_LIGHT_ZENITHS = 32;
-[Host] public static const uint MS_VIEW_ZENITHS = 24;
+[Host] public static const uint MS_LIGHT_ZENITHS = 32; ///< texels over the light's zenith cosine
+[Host] public static const uint MS_VIEW_ZENITHS = 24;  ///< texels over the view's zenith cosine
+/// the radiance table's texels over the ray's zenith cosine
 [Host] public static const uint MS_RAY_ZENITHS = 32;
+/// texels over the azimuth between the view and the light
 [Host] public static const uint MS_AZIMUTHS = 16;
-public static const uint2 SKY_VIEW_SIZE = uint2(400, 200);
-// The sky-view LUTs' layers: the sky from the scene's `near_range` on; the same with the medium
-// from the LUT's eye to `near_range` in front of it, which the light a ray leaving the eye meets;
-// and what of the light from past `near_range` the fog's lobe within it keeps on its way to the
-// eye, over the transmittance to `near_range`. The camera's view sees the first and the last
-// past the froxels, which take the whole extinction and scatter the lobe's light as they do the
-// rest.
+public static const uint2 SKY_VIEW_SIZE = uint2(400, 200);  ///< a sky-view LUT's texels
+/// The sky-view LUTs' layers: the sky from the scene's `near_range` on; the same with the medium
+/// from the LUT's eye to `near_range` in front of it, which the light a ray leaving the eye meets;
+/// and what of the light from past `near_range` the fog's lobe within it keeps on its way to the
+/// eye, over the transmittance to `near_range`. The camera's view sees the first and the last
+/// past the froxels, which take the whole extinction and scatter the lobe's light as they do the
+/// rest.
 public static const uint SKY_VIEW_FAR = 0;
+/// the layer with the medium from the eye to `near_range`
 public static const uint SKY_VIEW_EYE = 1;
-public static const uint SKY_VIEW_KEPT = 2;
-// Entries of the ground irradiance table, over the light's zenith cosine.
+public static const uint SKY_VIEW_KEPT = 2;  ///< the layer of what the fog's lobe keeps
+/// Entries of the ground irradiance table, over the light's zenith cosine.
 public static const uint GROUND_SIZE = 64;
 
-// The LUT passes' coefficients for three adjacent wavelength groups. Each float4 holds the
-// three groups in xyz.
+/// The LUT passes' coefficients for three adjacent wavelength groups. Each float4 holds the
+/// three groups in xyz.
 public struct AtmosphereGroups
 {
-    // Rayleigh scattering at the ground, 1/m.
+    /// Rayleigh scattering at the ground, 1/m.
     float4 rayleigh;
-    // Aerosol per unit vertical column: times exp(-h / H) / H gives 1/m.
+    /// Aerosol per unit vertical column: times exp(-h / H) / H gives 1/m.
     float4 aerosol_extinction;
-    float4 aerosol_scattering;
-    // Ozone absorption at the ozone peak, 1/m.
+    float4 aerosol_scattering;  ///< as `aerosol_extinction`
+    /// Ozone absorption at the ozone peak, 1/m.
     float4 ozone;
-    float4 fog_albedo;
-    float4 ground_albedo;
-    // Row c: each group's share of Rec.2020 channel c, nits per unit of the group's value.
+    float4 fog_albedo;    ///< the fog's single-scattering albedo
+    float4 ground_albedo; ///< the virtual ground's albedo
+    /// Row c: each group's share of Rec.2020 channel c, nits per unit of the group's value.
     float4 rec2020[3];
-    // Row j: group j's spectral irradiance from a light's Rec.2020 illuminance, as a dot
-    // product with it.
+    /// Row j: group j's spectral irradiance from a light's Rec.2020 illuminance, as a dot
+    /// product with it.
     float4 light_weight[3];
 }
 
-// Which candidates the sky-view passes fold in, and how much of each. The fold keeps it
-// across frames.
+/// Which candidates the sky-view passes fold in, and how much of each. The fold keeps it
+/// across frames.
 public struct FoldGpu
 {
-    // Per candidate slot: the light's Rec.2020 illuminance above the atmosphere (a `Textured`
-    // disc with zero illuminance gets its disc integral).
+    /// Per candidate slot: the light's Rec.2020 illuminance above the atmosphere (a `Textured`
+    /// disc with zero illuminance gets its disc integral).
     float4 illuminance[MAX_SKY_LIGHTS];
-    // Per candidate slot: the share of its in-scatter the sky-view LUTs hold, in [0, 1].
+    /// Per candidate slot: the share of its in-scatter the sky-view LUTs hold, in [0, 1].
     float weight[MAX_SKY_LIGHTS];
-    // Per candidate slot: the light table index the weight belongs to.
+    /// Per candidate slot: the light table index the weight belongs to.
     uint light[MAX_SKY_LIGHTS];
-    // Candidate slots with a non-zero weight: members, then the lights fading out.
+    /// Candidate slots with a non-zero weight: members, then the lights fading out.
     uint folded[MAX_FOLDED_LIGHTS];
-    uint folded_count;
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    uint folded_count; ///< entries of `folded`
+    uint _pad0;        ///< zero
+    uint _pad1;        ///< zero
+    uint _pad2;        ///< zero
 }
 
-// One atmosphere: what `AtmosphereState` writes and the linked types read.
+/// One atmosphere: what `AtmosphereState` writes and the linked types read.
 public struct AtmosphereGpu
 {
-    // The scene's `SceneRoot`; `atmosphere_scene` reads it.
+    /// The scene's `SceneRoot`; `atmosphere_scene` reads it.
     uint64_t scene;
-    // `GROUP_PASSES` entries.
+    /// `GROUP_PASSES` entries.
     AtmosphereGroups* groups;
-    FoldGpu* fold;
-    // Sky irradiance on the ground per unit spectral irradiance of a light, as natural logs no
-    // lower than MS_LOG_LOW: entry `i * GROUP_PASSES + pass` for the light's zenith cosine
-    // `atmosphere_ms_light(i / (GROUND_SIZE - 1))`, which crowds the entries about the horizon
-    // where the irradiance falls fastest.
+    FoldGpu* fold;  ///< the fold, which it keeps across frames
+    /// Sky irradiance on the ground per unit spectral irradiance of a light, as natural logs no
+    /// lower than MS_LOG_LOW: entry `i * GROUP_PASSES + pass` for the light's zenith cosine
+    /// `atmosphere_ms_light(i / (GROUND_SIZE - 1))`, which crowds the entries about the horizon
+    /// where the irradiance falls fastest.
     float4* ground_irradiance;
-    // The planet top point: whole meters and the rest.
+    /// The planet top point: whole meters and the rest.
     int4 top_meters;
-    float4 top_offset;
-    float4 up;
-    // Linear Rec.2020 of sunlight above the atmosphere, luminance 1.
+    float4 top_offset; ///< see `top_meters`
+    float4 up;         ///< the world zenith, unit
+    /// Linear Rec.2020 of sunlight above the atmosphere, luminance 1.
     float4 solar_color;
-    // The medium's three solar-weighted Rec.2020 bands, in the units of `AtmosphereGroups`.
+    /// The medium's three solar-weighted Rec.2020 bands, in the units of `AtmosphereGroups`.
     float4 rayleigh;
-    float4 aerosol_extinction;
-    float4 aerosol_scattering;
-    float4 ozone;
-    float4 fog_albedo;
-    float planet_radius;
-    float top_radius;
-    float rayleigh_scale;
-    float aerosol_scale;
-    float aerosol_asymmetry;
-    float ozone_peak;
-    float ozone_half_width;
-    // Zenith radiance of the night background before extinction, nits; 0 without it.
+    float4 aerosol_extinction; ///< as `rayleigh`
+    float4 aerosol_scattering; ///< as `rayleigh`
+    float4 ozone;              ///< as `rayleigh`
+    float4 fog_albedo;         ///< the fog's single-scattering albedo, in the same bands
+    float planet_radius;       ///< m
+    float top_radius;          ///< m, the top of the atmosphere
+    float rayleigh_scale;      ///< Rayleigh scale height, m
+    float aerosol_scale;       ///< aerosol scale height, m
+    float aerosol_asymmetry;   ///< Cornette-Shanks asymmetry g
+    float ozone_peak;          ///< altitude of peak ozone density, m
+    float ozone_half_width;    ///< m from the peak to where the ozone density reaches zero
+    /// Zenith radiance of the night background before extinction, nits; 0 without it.
     float night_background;
-    // Fog extinction at `fog_base`, 1/m; 0 without fog.
+    /// Fog extinction at `fog_base`, 1/m; 0 without fog.
     float fog_density;
-    float fog_base;
-    float fog_falloff;
-    float fog_diameter;
-    // 1 / `rayleigh_scale`, 1 / `aerosol_scale` and 1 / `ozone_half_width`, which every
-    // density lookup multiplies by.
+    float fog_base;     ///< altitude where the fog's extinction is `fog_density`, m
+    float fog_falloff;  ///< altitude over which the fog's density falls by e, m
+    float fog_diameter; ///< mean fog droplet diameter, um
+    /// 1 / `rayleigh_scale`, 1 / `aerosol_scale` and 1 / `ozone_half_width`, which every
+    /// density lookup multiplies by.
     float inv_rayleigh_scale;
-    float inv_aerosol_scale;
-    float inv_ozone_half_width;
-    // Distance to the top of the atmosphere from the ground at the horizon:
-    // sqrt(top_radius^2 - planet_radius^2).
+    float inv_aerosol_scale;    ///< see `inv_rayleigh_scale`
+    float inv_ozone_half_width; ///< see `inv_rayleigh_scale`
+    /// Distance to the top of the atmosphere from the ground at the horizon:
+    /// sqrt(top_radius^2 - planet_radius^2).
     float horizon;
-    uint sky_lights;
-    uint candidate_count;
-    uint sky_view_count;
-    // Light table indices.
+    uint sky_lights;      ///< lights folded into the sky-view LUTs
+    uint candidate_count; ///< entries of `candidates`
+    uint sky_view_count;  ///< sky-view LUTs, the focus view's first
+    /// Light table indices.
     uint candidates[MAX_SKY_LIGHTS];
-    // Altitude above the ground plane of each sky-view LUT's eye, m.
+    /// Altitude above the ground plane of each sky-view LUT's eye, m.
     float sky_view_altitude[MAX_SKY_VIEWS];
-    // Groups in layers of three, then the Rec.2020 layer.
+    /// Groups in layers of three, then the Rec.2020 layer.
     TextureIndex transmittance;
-    // The multiple-scattering table (`atmosphere_lut_multiple_scattering`): a 3D texture with
-    // the same layers.
+    /// The multiple-scattering table (`atmosphere_lut_multiple_scattering`): a 3D texture with
+    /// the same layers.
     TextureIndex multiple_scattering;
-    // Linear filtering, repeating.
+    /// Linear filtering, repeating.
     SamplerIndex sampler;
-    // Three layers each: SKY_VIEW_FAR, SKY_VIEW_EYE and SKY_VIEW_KEPT.
+    /// Three layers each: SKY_VIEW_FAR, SKY_VIEW_EYE and SKY_VIEW_KEPT.
     TextureIndex sky_view[MAX_SKY_VIEWS];
-    // How much of each sky-view LUT a view reads, the rest from the focus LUT (entry 0).
+    /// How much of each sky-view LUT a view reads, the rest from the focus LUT (entry 0).
     float sky_view_weight[MAX_SKY_VIEWS];
-    // Scales the multiple scattering the sky-view LUTs and the medium add: 1, or 0 for single
-    // scattering.
+    /// Scales the multiple scattering the sky-view LUTs and the medium add: 1, or 0 for single
+    /// scattering.
     float multiple_scattering_scale;
-    // Non-zero: the fold sets every weight to its target instead of fading.
+    /// Non-zero: the fold sets every weight to its target instead of fading.
     uint fold_reset;
-    uint _pad;
+    uint _pad;  ///< zero
 }
 
+/// The scene `a` belongs to.
 public SceneRoot* atmosphere_scene(AtmosphereGpu* a)
 {
     return (SceneRoot*)a.scene;
@@ -160,20 +166,20 @@ public SceneRoot* atmosphere_scene(AtmosphereGpu* a)
 
 // Geometry.
 
-// The planet top point in render space.
+/// The planet top point in render space.
 public float3 atmosphere_top_render(AtmosphereGpu* a)
 {
     int4 origin = atmosphere_scene(a).origin_cell;
     return float3(a.top_meters.xyz - (origin.xyz << origin.w)) + a.top_offset.xyz;
 }
 
-// Height above the ground plane.
+/// Height above the ground plane.
 public float atmosphere_altitude(AtmosphereGpu* a, float3 p_render)
 {
     return dot(p_render - atmosphere_top_render(a), a.up.xyz);
 }
 
-// Height above the sphere, in a form that keeps render-space precision far from the center.
+/// Height above the sphere, in a form that keeps render-space precision far from the center.
 public float atmosphere_spherical_altitude(AtmosphereGpu* a, float3 p_render)
 {
     float3 q = p_render - atmosphere_top_render(a);
@@ -188,13 +194,14 @@ float rho_squared(AtmosphereGpu* a, float h)
     return h * (2.0 * a.planet_radius + h);
 }
 
+/// Whether a ray from altitude `h` along zenith cosine `mu` meets the ground.
 public bool atmosphere_ray_hits_ground(AtmosphereGpu* a, float h, float mu)
 {
     float r = a.planet_radius + h;
     return mu < 0.0 && r * r * mu * mu >= rho_squared(a, h);
 }
 
-// Distance from altitude h along zenith cosine mu to the top of the atmosphere.
+/// Distance from altitude h along zenith cosine mu to the top of the atmosphere.
 public float atmosphere_distance_to_top(AtmosphereGpu* a, float h, float mu)
 {
     float r = a.planet_radius + h;
@@ -203,7 +210,7 @@ public float atmosphere_distance_to_top(AtmosphereGpu* a, float h, float mu)
     return max(mu > 0.0 ? c / (r * mu + s) : s - r * mu, 0.0);
 }
 
-// Distance to the ground along a ray that hits it.
+/// Distance to the ground along a ray that hits it.
 public float atmosphere_distance_to_ground(AtmosphereGpu* a, float h, float mu)
 {
     float r = a.planet_radius + h;
@@ -211,7 +218,7 @@ public float atmosphere_distance_to_ground(AtmosphereGpu* a, float h, float mu)
     return rr / (-r * mu + sqrt(max(r * r * mu * mu - rr, 0.0)));
 }
 
-// Altitude at distance t from altitude h along zenith cosine mu.
+/// Altitude at distance t from altitude h along zenith cosine mu.
 public float atmosphere_altitude_along(AtmosphereGpu* a, float h, float mu, float t)
 {
     float r = a.planet_radius + h;
@@ -221,7 +228,7 @@ public float atmosphere_altitude_along(AtmosphereGpu* a, float h, float mu, floa
 
 // The medium.
 
-// Rayleigh, aerosol (per unit column) and ozone densities at altitude h.
+/// Rayleigh, aerosol (per unit column) and ozone densities at altitude h.
 public float3 atmosphere_densities(AtmosphereGpu* a, float h)
 {
     return float3(exp(-h * a.inv_rayleigh_scale),
@@ -229,6 +236,7 @@ public float3 atmosphere_densities(AtmosphereGpu* a, float h)
                   max(0.0, 1.0 - abs(h - a.ozone_peak) * a.inv_ozone_half_width));
 }
 
+/// The height fog's extinction at altitude `h`, 1/m; 0 without fog.
 public float atmosphere_fog_extinction(AtmosphereGpu* a, float h)
 {
     if (a.fog_density <= 0.0)
@@ -237,7 +245,7 @@ public float atmosphere_fog_extinction(AtmosphereGpu* a, float h)
 }
 
 // Extinction at altitude h above the ground plane, 1/m, in the medium's Rec.2020 bands.
-public float3 atmosphere_extinction(AtmosphereGpu* a, float h)
+float3 atmosphere_extinction(AtmosphereGpu* a, float h)
 {
     float3 d = atmosphere_densities(a, h);
     return a.rayleigh.rgb * d.x + a.aerosol_extinction.rgb * d.y + a.ozone.rgb * d.z
@@ -281,7 +289,7 @@ float ozone_column(AtmosphereGpu* a, float h0, float d, float t)
 // Optical depth over t finite meters from `p_render` along unit `dir`, in the medium's Rec.2020
 // bands: altitude above the ground plane is linear in distance, so every layer has a closed
 // form.
-public float3 atmosphere_optical_depth(AtmosphereGpu* a, float3 p_render, float3 dir, float t)
+float3 atmosphere_optical_depth(AtmosphereGpu* a, float3 p_render, float3 dir, float t)
 {
     float h = atmosphere_altitude(a, p_render);
     float d = dot(dir, a.up.xyz);
@@ -321,8 +329,8 @@ float chapman_up(float r, float mu, float scale)
     return sqrt(PI) * k * erfcx(mu * k);
 }
 
-// Altitude of the lowest point of the ray from altitude h along zenith cosine mu < 0, where
-// it is tangent to a sphere about the planet center.
+/// Altitude of the lowest point of the ray from altitude h along zenith cosine mu < 0, where
+/// it is tangent to a sphere about the planet center.
 public float atmosphere_tangent_altitude(AtmosphereGpu* a, float h, float mu)
 {
     float r = a.planet_radius + h;
@@ -330,8 +338,8 @@ public float atmosphere_tangent_altitude(AtmosphereGpu* a, float h, float mu)
     return max((rho_squared(a, h) - r * r * mu * mu) / (rt + a.planet_radius), 0.0);
 }
 
-// Fog optical depth from altitude h to space along zenith cosine mu on the sphere. The ray
-// must not hit the ground.
+/// Fog optical depth from altitude h to space along zenith cosine mu on the sphere. The ray
+/// must not hit the ground.
 public float atmosphere_fog_optical_depth_to_space(AtmosphereGpu* a, float h, float mu)
 {
     if (a.fog_density <= 0.0)
@@ -352,13 +360,13 @@ public float atmosphere_fog_optical_depth_to_space(AtmosphereGpu* a, float h, fl
 // LUT parameterizations. Each maps a point to unit coordinates in [0, 1]^2 whose texel
 // centers sit at 0 and 1; `lut_coord` turns them into texture coordinates.
 
-public float2 atmosphere_lut_coord(float2 unit, uint2 size)
+float2 atmosphere_lut_coord(float2 unit, uint2 size)
 {
     return (0.5 + unit * float2(size - 1)) / float2(size);
 }
 
-// Bruneton's (r, mu) mapping with the r axis as sqrt(rho / H), which puts more rows near
-// the ground where the aerosol is.
+/// Bruneton's (r, mu) mapping with the r axis as sqrt(rho / H), which puts more rows near
+/// the ground where the aerosol is.
 public float2 atmosphere_transmittance_unit(AtmosphereGpu* a, float h, float mu)
 {
     float big_r = a.planet_radius;
@@ -371,6 +379,8 @@ public float2 atmosphere_transmittance_unit(AtmosphereGpu* a, float h, float mu)
     return float2(saturate((d - d_min) / (d_max - d_min)), sqrt(rho / horizon));
 }
 
+/// The altitude `h` and zenith cosine `mu` of transmittance LUT coordinates `unit`, the inverse of
+/// `atmosphere_transmittance_unit`.
 public void atmosphere_transmittance_point(AtmosphereGpu* a, float2 unit, out float h,
                                            out float mu)
 {
@@ -403,7 +413,7 @@ float ms_fog_scale(AtmosphereGpu* a)
     return min(0.5 * a.fog_falloff, a.top_radius - a.planet_radius);
 }
 
-public float atmosphere_ms_altitude_unit(AtmosphereGpu* a, float h)
+float atmosphere_ms_altitude_unit(AtmosphereGpu* a, float h)
 {
     float top = a.top_radius - a.planet_radius;
     if (!(a.fog_density > 0.0))
@@ -412,6 +422,7 @@ public float atmosphere_ms_altitude_unit(AtmosphereGpu* a, float h)
     return saturate(log(1.0 + max(h, 0.0) / s) / log(1.0 + top / s));
 }
 
+/// The altitude of multiple-scattering table altitude coordinate `unit`.
 public float atmosphere_ms_altitude(AtmosphereGpu* a, float unit)
 {
     float top = a.top_radius - a.planet_radius;
@@ -426,6 +437,7 @@ public float atmosphere_ms_altitude(AtmosphereGpu* a, float unit)
 static const float MS_TWILIGHT = 0.34906585;
 static const float MS_TWILIGHT_UNIT = 0.03;
 
+/// The multiple-scattering table coordinate of a light at zenith cosine `mu_light`.
 public float atmosphere_ms_light_unit(float mu_light)
 {
     if (mu_light >= 0.0)
@@ -436,6 +448,7 @@ public float atmosphere_ms_light_unit(float mu_light)
     return MS_TWILIGHT_UNIT * (0.5 * PI - d) / (0.5 * PI - MS_TWILIGHT);
 }
 
+/// The light zenith cosine of multiple-scattering table coordinate `unit`.
 public float atmosphere_ms_light(float unit)
 {
     if (unit >= 0.5)
@@ -454,7 +467,7 @@ public float atmosphere_ms_light(float unit)
 // fastest, are not spent on the horizon itself.
 static const float MS_VIEW_WARP = 1.6;
 
-public float atmosphere_ms_view_unit(AtmosphereGpu* a, float h, float mu_view)
+float atmosphere_ms_view_unit(AtmosphereGpu* a, float h, float mu_view)
 {
     float horizon = horizon_zenith_angle(a, h);
     float theta = acos(clamp(mu_view, -1.0, 1.0));
@@ -462,6 +475,7 @@ public float atmosphere_ms_view_unit(AtmosphereGpu* a, float h, float mu_view)
                            : 0.5 + 0.5 * pow(max((theta - horizon) / (PI - horizon), 0.0), 1.0 / MS_VIEW_WARP);
 }
 
+/// The view zenith cosine at altitude `h` of multiple-scattering table coordinate `unit`.
 public float atmosphere_ms_view(AtmosphereGpu* a, float h, float unit)
 {
     float horizon = horizon_zenith_angle(a, h);
@@ -469,19 +483,22 @@ public float atmosphere_ms_view(AtmosphereGpu* a, float h, float unit)
     return cos(unit < 0.5 ? horizon * (1.0 - w) : horizon + (PI - horizon) * w);
 }
 
-// The radiance table's ray zenith axis, quadratic toward the horizon: coordinate of a ray at
-// zenith cosine mu from altitude h, the ray of a coordinate, and the zenith angle with its
-// derivative by the coordinate.
+/// The radiance table's ray zenith axis, quadratic toward the horizon: coordinate of a ray at
+/// zenith cosine mu from altitude h, the ray of a coordinate, and the zenith angle with its
+/// derivative by the coordinate.
 public float atmosphere_ms_ray_unit(AtmosphereGpu* a, float h, float mu)
 {
     return horizon_unit(horizon_zenith_angle(a, h), acos(clamp(mu, -1.0, 1.0)));
 }
 
+/// The ray zenith cosine at altitude `h` of radiance table coordinate `unit`.
 public float atmosphere_ms_ray(AtmosphereGpu* a, float h, float unit)
 {
     return cos(horizon_angle(horizon_zenith_angle(a, h), unit));
 }
 
+/// The ray zenith angle at altitude `h` of radiance table coordinate `unit`, and its derivative by
+/// `unit`.
 public float2 atmosphere_ms_ray_angle(AtmosphereGpu* a, float h, float unit)
 {
     float horizon = horizon_zenith_angle(a, h);
@@ -493,15 +510,15 @@ public float2 atmosphere_ms_ray_angle(AtmosphereGpu* a, float h, float unit)
 // The azimuth coordinate of a view at zenith cosine mu_view and a light at mu_light whose
 // directions are at cosine nu: 0 toward the light's azimuth, 1 away from it. Straight up or
 // down every azimuth is the same direction.
-public float atmosphere_ms_azimuth_unit(float mu_view, float mu_light, float nu)
+float atmosphere_ms_azimuth_unit(float mu_view, float mu_light, float nu)
 {
     float s = sqrt(max((1.0 - mu_view * mu_view) * (1.0 - mu_light * mu_light), 0.0));
     float c = s > 0.0 ? clamp((nu - mu_view * mu_light) / s, -1.0, 1.0) : 1.0;
     return acos(c) * INV_PI;
 }
 
-// Coordinates (altitude, light, view, azimuth) of a point at altitude h lit from zenith cosine
-// mu_light and seen along zenith cosine mu_view, at cosine nu to the light.
+/// Coordinates (altitude, light, view, azimuth) of a point at altitude h lit from zenith cosine
+/// mu_light and seen along zenith cosine mu_view, at cosine nu to the light.
 public float4 atmosphere_ms_unit(AtmosphereGpu* a, float h, float mu_light, float mu_view, float nu)
 {
     return float4(atmosphere_ms_altitude_unit(a, h), atmosphere_ms_light_unit(mu_light),
@@ -509,28 +526,29 @@ public float4 atmosphere_ms_unit(AtmosphereGpu* a, float h, float mu_light, floa
                   atmosphere_ms_azimuth_unit(mu_view, mu_light, nu));
 }
 
-// The natural logs a table's 16-bit texels span (`atmosphere_ms_encode`). The planet's shadow
-// holds zeros, which store as the lowest; the largest in-scatter per unit scattering is a phase
-// function's peak, a few per steradian.
+/// The natural logs a table's 16-bit texels span (`atmosphere_ms_encode`). The planet's shadow
+/// holds zeros, which store as the lowest; the largest in-scatter per unit scattering is a phase
+/// function's peak, a few per steradian.
 public static const float MS_LOG_LOW = -44.0;
-public static const float MS_LOG_HIGH = 4.0;
+static const float MS_LOG_HIGH = 4.0;
 
-// A value as a table's texel stores it: its natural log, which interpolates the exponential change
-// toward the horizon and the light, over [MS_LOG_LOW, MS_LOG_HIGH] in [0, 1].
+/// A value as a table's texel stores it: its natural log, which interpolates the exponential change
+/// toward the horizon and the light, over [MS_LOG_LOW, MS_LOG_HIGH] in [0, 1].
 public float3 atmosphere_ms_encode(float3 v)
 {
     return saturate((log(v) - MS_LOG_LOW) / (MS_LOG_HIGH - MS_LOG_LOW));
 }
 
+/// A value from a table's texel, the inverse of `atmosphere_ms_encode`.
 public float3 atmosphere_ms_decode(float3 texel)
 {
     return exp(MS_LOG_LOW + texel * (MS_LOG_HIGH - MS_LOG_LOW));
 }
 
-// A 4D table in a 3D texture of `layers` layers: along x a block of `views` view texels for each
-// azimuth, along y the light, along z `MS_ALTITUDES` altitude texels per layer. Filtering stays
-// inside a block and a layer, and the azimuth is interpolated here. Texels are encoded logs
-// (`atmosphere_ms_encode`).
+/// A 4D table in a 3D texture of `layers` layers: along x a block of `views` view texels for each
+/// azimuth, along y the light, along z `MS_ALTITUDES` altitude texels per layer. Filtering stays
+/// inside a block and a layer, and the azimuth is interpolated here. Texels are encoded logs
+/// (`atmosphere_ms_encode`).
 public float3 atmosphere_ms_table(Texture3D<float4> t, SamplerState s, float4 unit, uint views, uint layer, uint layers)
 {
     float x = unit.z * float(views - 1) + 0.5;
@@ -544,8 +562,8 @@ public float3 atmosphere_ms_table(Texture3D<float4> t, SamplerState s, float4 un
     return atmosphere_ms_decode(lerp(l0, l1, p - p0));
 }
 
-// The texel of a 4D table that holds the value at coordinates index / (count - 1) on each axis
-// (altitude, light, view, azimuth).
+/// The texel of a 4D table that holds the value at coordinates index / (count - 1) on each axis
+/// (altitude, light, view, azimuth).
 public uint3 atmosphere_ms_texel(uint4 index, uint views, uint layer)
 {
     return uint3(index.w * views + index.z, index.y, layer * MS_ALTITUDES + index.x);
@@ -582,9 +600,9 @@ float horizon_angle(float horizon, float v)
     return horizon + (PI - horizon) * c * c;
 }
 
-// Sky-view texture coordinates of `dir` from a LUT eye at altitude h. Latitude is warped
-// quadratically toward the horizon, which sits at v = 0.5 between two rows; longitude is
-// absolute and wraps.
+/// Sky-view texture coordinates of `dir` from a LUT eye at altitude h. Latitude is warped
+/// quadratically toward the horizon, which sits at v = 0.5 between two rows; longitude is
+/// absolute and wraps.
 public float2 atmosphere_sky_view_uv(AtmosphereGpu* a, float h, float3 dir)
 {
     float3 t, b;
@@ -595,7 +613,7 @@ public float2 atmosphere_sky_view_uv(AtmosphereGpu* a, float h, float3 dir)
     return float2(u, (0.5 + v * float(SKY_VIEW_SIZE.y - 1)) / float(SKY_VIEW_SIZE.y));
 }
 
-// The direction of sky-view texture coordinates `uv` from a LUT eye at altitude h.
+/// The direction of sky-view texture coordinates `uv` from a LUT eye at altitude h.
 public float3 atmosphere_sky_view_direction(AtmosphereGpu* a, float h, float2 uv)
 {
     float3 t, b;
@@ -609,7 +627,7 @@ public float3 atmosphere_sky_view_direction(AtmosphereGpu* a, float h, float2 uv
 
 // Quadrature.
 
-// The sample point and length of step i of n over [t0, t1], denser toward t0.
+/// The sample point and length of step i of n over [t0, t1], denser toward t0.
 public float2 step_at(float t0, float t1, uint i, uint n)
 {
     float u0 = float(i) / float(n);
@@ -618,7 +636,7 @@ public float2 step_at(float t0, float t1, uint i, uint n)
     return float2(t0 + (t1 - t0) * um * um, (t1 - t0) * (u1 * u1 - u0 * u0));
 }
 
-// Integral of exp(-sigma s) over a step of length dt.
+/// Integral of exp(-sigma s) over a step of length dt.
 public float3 step_integral(float3 sigma, float dt)
 {
     float3 x = sigma * dt;
@@ -630,14 +648,14 @@ public float3 step_integral(float3 sigma, float dt)
 
 // Lookups.
 
-// The transmittance LUT's texture coordinates of altitude h and zenith cosine mu, which every
-// layer shares (`atmosphere_lut_transmittance_at`).
+/// The transmittance LUT's texture coordinates of altitude h and zenith cosine mu, which every
+/// layer shares (`atmosphere_lut_transmittance_at`).
 public float2 atmosphere_transmittance_uv(AtmosphereGpu* a, float h, float mu)
 {
     return atmosphere_lut_coord(atmosphere_transmittance_unit(a, h, mu), TRANSMITTANCE_SIZE);
 }
 
-// The transmittance LUT's `layer` at texture coordinates `uv` (`atmosphere_transmittance_uv`).
+/// The transmittance LUT's `layer` at texture coordinates `uv` (`atmosphere_transmittance_uv`).
 public float3 atmosphere_lut_transmittance_at(AtmosphereGpu* a, float2 uv, uint layer)
 {
     return a.transmittance.get<Texture2DArray<float4>>()
@@ -649,9 +667,9 @@ float3 transmittance_texel(AtmosphereGpu* a, float h, float mu, uint layer)
     return atmosphere_lut_transmittance_at(a, atmosphere_transmittance_uv(a, h, mu), layer);
 }
 
-// Transmittance to space of the clear air (no fog) from altitude h along zenith cosine mu:
-// three groups from `layer`, or the Rec.2020 layer at `GROUP_PASSES`. 0 when the ray hits
-// the ground.
+/// Transmittance to space of the clear air (no fog) from altitude h along zenith cosine mu:
+/// three groups from `layer`, or the Rec.2020 layer at `GROUP_PASSES`. 0 when the ray hits
+/// the ground.
 public float3 atmosphere_lut_transmittance(AtmosphereGpu* a, float h, float mu, uint layer)
 {
     if (atmosphere_ray_hits_ground(a, h, mu))
@@ -659,7 +677,7 @@ public float3 atmosphere_lut_transmittance(AtmosphereGpu* a, float h, float mu, 
     return transmittance_texel(a, h, mu, layer);
 }
 
-// As `atmosphere_lut_transmittance`, fog included.
+/// As `atmosphere_lut_transmittance`, fog included.
 public float3 atmosphere_light_transmittance(AtmosphereGpu* a, float h, float mu, uint layer)
 {
     if (atmosphere_ray_hits_ground(a, h, mu))
@@ -668,8 +686,8 @@ public float3 atmosphere_light_transmittance(AtmosphereGpu* a, float h, float mu
         * exp(-atmosphere_fog_optical_depth_to_space(a, h, mu));
 }
 
-// The lobe scattering depth along a view past which the light the fog's lobe keeps on its way
-// stops growing: past it the view's transmittance leaves under e^-64 of that light.
+/// The lobe scattering depth along a view past which the light the fog's lobe keeps on its way
+/// stops growing: past it the view's transmittance leaves under e^-64 of that light.
 public static const float LOBE_VIEW_DEPTH = 64.0;
 
 // Scattering counts the fog lobe's sum (`atmosphere_fog_lobe`) takes one by one; one term stands
@@ -691,21 +709,22 @@ static const uint FOG_LOBE_TAIL_TERMS = 6;
 // ways are one line, and for a view far outside the lobe, where one scattering turns the light
 // and the rest keep it on its way. The counts past FOG_LOBE_TERMS go as one lobe whose
 // anisotropy is their mean of g^n.
-public float3 atmosphere_fog_lobe(float g, float c, float3 depth)
+float3 atmosphere_fog_lobe(float g, float c, float3 depth)
 {
     return atmosphere_fog_lobe_sum(atmosphere_fog_lobe_terms(g, c), depth);
 }
 
-// The terms of `atmosphere_fog_lobe` that do not depend on the depth, for sums over several
-// depths at one cosine.
+/// The terms of `atmosphere_fog_lobe` that do not depend on the depth, for sums over several
+/// depths at one cosine.
 public struct FogLobe
 {
-    float g;
-    float c;
-    // HG(g^n, c) for n from 1.
+    float g; ///< the lobe's anisotropy
+    float c; ///< the cosine to the light
+    /// HG(g^n, c) for n from 1.
     float phase[FOG_LOBE_TERMS];
 }
 
+/// The terms of `atmosphere_fog_lobe` for anisotropy `g` at cosine `c`.
 public FogLobe atmosphere_fog_lobe_terms(float g, float c)
 {
     FogLobe t;
@@ -720,6 +739,7 @@ public FogLobe atmosphere_fog_lobe_terms(float g, float c)
     return t;
 }
 
+/// `atmosphere_fog_lobe` of terms `t` at scattering depth `depth`.
 public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
 {
     float g = t.g;
@@ -771,23 +791,23 @@ public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
 // Rec.2020 layer at `GROUP_PASSES`, per unit of the light's Rec.2020 illuminance. Every order
 // scatters the one before with the medium's phase functions, so the aerosol and the fog send
 // more of it on toward the light's side.
-public float3 atmosphere_lut_multiple_scattering(AtmosphereGpu* a, float h, float mu_light,
+float3 atmosphere_lut_multiple_scattering(AtmosphereGpu* a, float h, float mu_light,
                                                  float mu_view, float nu, uint layer)
 {
     return atmosphere_lut_multiple_scattering_at(a, atmosphere_ms_unit(a, h, mu_light, mu_view, nu), layer);
 }
 
-// `atmosphere_lut_multiple_scattering` at the table's coordinates `unit` (`atmosphere_ms_unit`),
-// which every layer shares.
+/// `atmosphere_lut_multiple_scattering` at the table's coordinates `unit` (`atmosphere_ms_unit`),
+/// which every layer shares.
 public float3 atmosphere_lut_multiple_scattering_at(AtmosphereGpu* a, float4 unit, uint layer)
 {
     return atmosphere_ms_table(a.multiple_scattering.get<Texture3D<float4>>(), a.sampler.get(), unit,
                                MS_VIEW_ZENITHS, layer, GROUP_PASSES + 1);
 }
 
-// Rec.2020 transmittance to space of sunlight, fog included, from altitude h above the
-// sphere along zenith cosine mu: 0 when the ray hits the ground. An altitude outside the
-// atmosphere reads as its nearer end. Light reddened past Rec.2020 clamps to it.
+/// Rec.2020 transmittance to space of sunlight, fog included, from altitude h above the
+/// sphere along zenith cosine mu: 0 when the ray hits the ground. An altitude outside the
+/// atmosphere reads as its nearer end. Light reddened past Rec.2020 clamps to it.
 public float3 atmosphere_transmittance_to_space(AtmosphereGpu* a, float h, float mu)
 {
     float inside = clamp(h, 0.0, a.top_radius - a.planet_radius);
@@ -795,7 +815,7 @@ public float3 atmosphere_transmittance_to_space(AtmosphereGpu* a, float h, float
 }
 
 // The sky-view LUT whose eye altitude is nearest the ground-plane altitude h.
-public uint atmosphere_sky_view_index(AtmosphereGpu* a, float h)
+uint atmosphere_sky_view_index(AtmosphereGpu* a, float h)
 {
     uint best = 0;
     for (uint i = 1; i < a.sky_view_count; ++i)
@@ -804,10 +824,10 @@ public uint atmosphere_sky_view_index(AtmosphereGpu* a, float h)
     return best;
 }
 
-// Sky radiance along `dir` from the nearest sky-view LUT, blended with the focus LUT by its
-// weight: nits, linear Rec.2020, the medium beyond `near_range` and the virtual ground below
-// the horizon, no light discs. `eye_render` is the same for every invocation that calls it,
-// since it chooses the LUT the heap read takes as uniform.
+/// Sky radiance along `dir` from the nearest sky-view LUT, blended with the focus LUT by its
+/// weight: nits, linear Rec.2020, the medium beyond `near_range` and the virtual ground below
+/// the horizon, no light discs. `eye_render` is the same for every invocation that calls it,
+/// since it chooses the LUT the heap read takes as uniform.
 public float3 atmosphere_sky_view(AtmosphereGpu* a, float3 dir, float3 eye_render)
 {
     uint i = atmosphere_sky_view_index(a, atmosphere_altitude(a, eye_render));
@@ -826,9 +846,9 @@ float3 sky_view_lookup(AtmosphereGpu* a, uint i, float3 dir, uint layer)
 // Altitude of the airglow layer, m.
 static const float AIRGLOW_ALTITUDE = 90000.0;
 
-// Night background radiance before extinction seen from altitude h above the sphere along
-// zenith cosine mu, nits of a neutral color: two thirds airglow from a thin layer with van
-// Rhijn brightening toward the horizon, one third zodiacal light and starlight, uniform.
+/// Night background radiance before extinction seen from altitude h above the sphere along
+/// zenith cosine mu, nits of a neutral color: two thirds airglow from a thin layer with van
+/// Rhijn brightening toward the horizon, one third zodiacal light and starlight, uniform.
 public float atmosphere_night_background(AtmosphereGpu* a, float h, float mu)
 {
     float s = (a.planet_radius + h) / (a.planet_radius + AIRGLOW_ALTITUDE);
@@ -854,7 +874,7 @@ float3 sky_view_radiance(AtmosphereGpu* a, uint i, float3 dir, uint layer)
         * atmosphere_transmittance_to_space(a, hs, mu_s);
 }
 
-// The wavelength group passes an atmosphere has (`PASSES` in `block.rs`).
+/// The wavelength group passes an atmosphere has (`PASSES` in `block.rs`).
 [Host] public static const uint GROUP_PASSES = 4;
 
 float sum3(float3 v)
@@ -862,13 +882,13 @@ float sum3(float3 v)
     return v.x + v.y + v.z;
 }
 
-// One wavelength group pass's three groups, `v`, in Rec.2020.
+/// One wavelength group pass's three groups, `v`, in Rec.2020.
 public float3 atmosphere_rec2020(AtmosphereGroups g, float3 v)
 {
     return float3(dot(g.rec2020[0].xyz, v), dot(g.rec2020[1].xyz, v), dot(g.rec2020[2].xyz, v));
 }
 
-// A light of Rec.2020 color `color` in one wavelength group pass's three groups.
+/// A light of Rec.2020 color `color` in one wavelength group pass's three groups.
 public float3 atmosphere_light_groups(AtmosphereGroups g, float3 color)
 {
     return float3(dot(g.light_weight[0].xyz, color), dot(g.light_weight[1].xyz, color),
@@ -1094,16 +1114,16 @@ float3 reference_ground_lit(AtmosphereGpu* a, uint p, float3 n)
     return lit;
 }
 
-// What `AtmosphereSky` approximates, by path tracing the medium on the spherical planet, as the
-// f64 reference does: the radiance arriving at an eye at altitude h0 along unit `dir` from
-// `near_range` on, the folded lights' light scattered any number of times, the virtual ground's
-// reflection of it and the night background, from random numbers seeded by `seed`. As the f64
-// reference does, every leg adds the light scattered once along it by quadrature, and a leg that
-// leaves to space scatters for certain, its weight times the share of the light the leg
-// scatters. Each leg's next event is drawn from the groups' mean density along it, each group
-// weighed by its own over that mean, and scatters by a phase component drawn by the groups' mean
-// share of it, or reflects off the ground by a cosine draw. All wavelength groups ride every
-// path. Rec.2020, nits.
+/// What `AtmosphereSky` approximates, by path tracing the medium on the spherical planet, as the
+/// f64 reference does: the radiance arriving at an eye at altitude h0 along unit `dir` from
+/// `near_range` on, the folded lights' light scattered any number of times, the virtual ground's
+/// reflection of it and the night background, from random numbers seeded by `seed`. As the f64
+/// reference does, every leg adds the light scattered once along it by quadrature, and a leg that
+/// leaves to space scatters for certain, its weight times the share of the light the leg
+/// scatters. Each leg's next event is drawn from the groups' mean density along it, each group
+/// weighed by its own over that mean, and scatters by a phase component drawn by the groups' mean
+/// share of it, or reflects off the ground by a cosine draw. All wavelength groups ride every
+/// path. Rec.2020, nits.
 public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, uint seed)
 {
     uint state = pcg(seed);
@@ -1238,25 +1258,27 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
     return rgb + night / a.solar_color.xyz;
 }
 
-// The sky as orr's environment link point reads it: the nearest sky-view LUT (the medium
-// beyond `near_range`, the folded lights' in-scatter and the virtual ground below the
-// horizon, and what of that light the fog's lobe within `near_range` keeps) plus the night
-// background, extinguished from `near_range` to space, blended with the focus LUT's by the
-// nearest LUT's weight; lighting's bake takes the same from the eye on. No light discs. Link it
-// with `Build::link(LinkPoint::Environment, ..)`.
+/// The sky as orr's environment link point reads it: the nearest sky-view LUT (the medium
+/// beyond `near_range`, the folded lights' in-scatter and the virtual ground below the
+/// horizon, and what of that light the fog's lobe within `near_range` keeps) plus the night
+/// background, extinguished from `near_range` to space, blended with the focus LUT's by the
+/// nearest LUT's weight; lighting's bake takes the same from the eye on. No light discs. Link it
+/// with `Build::link(LinkPoint::Environment, ..)`.
 public struct AtmosphereSky : IEnvironment
 {
+    /// `IEnvironment.radiance`: the sky past `near_range`.
     static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
     {
         return sky(data, dir, eye_render, SKY_VIEW_FAR);
     }
 
-    // The sky from the focus: the medium within `near_range` belongs to the atmosphere too.
+    /// The sky from the focus: the medium within `near_range` belongs to the atmosphere too.
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
         return sky(data, dir, focus, SKY_VIEW_EYE);
     }
 
+    /// The sky along `dir` from `eye_render` as sky-view LUT layer `layer` holds it.
     static float3 sky(uint64_t data, float3 dir, float3 eye_render, uint layer)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1266,7 +1288,7 @@ public struct AtmosphereSky : IEnvironment
         return w < 1.0 ? lerp(sky_view_radiance(a, 0, dir, layer), l, w) : l;
     }
 
-    // `atmosphere_reference_sky` from the eye's own altitude.
+    /// `atmosphere_reference_sky` from the eye's own altitude.
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1279,14 +1301,15 @@ public struct AtmosphereSky : IEnvironment
 static const uint DISTANCE_ITERATIONS = 32;
 static const float DISTANCE_TOLERANCE = 1e-5;
 
-// The planet's medium as orr's medium link point reads it. Altitude is height above the flat
-// ground plane and coefficients are the three solar-weighted Rec.2020 bands. The phase has three
-// components: fog in `phase_share`, aerosol in `phase_share_second` and Rayleigh, the flattest,
-// as the rest, which takes the rounding of the froxels' shares. Toward lights, `transmittance`
-// reads the spherical transmittance LUT at the point's altitude. Link it with
-// `Build::link(LinkPoint::Medium, ..)`.
+/// The planet's medium as orr's medium link point reads it. Altitude is height above the flat
+/// ground plane and coefficients are the three solar-weighted Rec.2020 bands. The phase has three
+/// components: fog in `phase_share`, aerosol in `phase_share_second` and Rayleigh, the flattest,
+/// as the rest, which takes the rounding of the froxels' shares. Toward lights, `transmittance`
+/// reads the spherical transmittance LUT at the point's altitude. Link it with
+/// `Build::link(LinkPoint::Medium, ..)`.
 public struct AtmosphereMedium : IMedium
 {
+    /// `IMedium.sample`.
     static MediumPoint sample(uint64_t data, float3 p_render)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1304,6 +1327,7 @@ public struct AtmosphereMedium : IMedium
         return m;
     }
 
+    /// `IMedium.phase`.
     static float3 phase(uint64_t data, MediumPoint m, float cos_theta)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1315,6 +1339,7 @@ public struct AtmosphereMedium : IMedium
         return p;
     }
 
+    /// `IMedium.multiple_scattering`.
     static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1326,9 +1351,9 @@ public struct AtmosphereMedium : IMedium
                                                  dot(dir, dir_to_light), GROUP_PASSES);
     }
 
-    // The phase function's parts times the transmittance toward the light, but with multiple
-    // scattering the fog's forward lobe, which takes the light it keeps on its way from the light
-    // to `p_render` and on along the view (`atmosphere_fog_lobe`).
+    /// The phase function's parts times the transmittance toward the light, but with multiple
+    /// scattering the fog's forward lobe, which takes the light it keeps on its way from the light
+    /// to `p_render` and on along the view (`atmosphere_fog_lobe`).
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1359,6 +1384,7 @@ public struct AtmosphereMedium : IMedium
             + m.phase_share * (1.0 - droplets.w) * kept * atmosphere_fog_lobe(droplets.x, c, fog_depth * share + view_depth);
     }
 
+    /// `IMedium.transmittance`.
     static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1367,8 +1393,8 @@ public struct AtmosphereMedium : IMedium
         return exp(-atmosphere_optical_depth(a, origin, dir, t));
     }
 
-    // Newton's method on the closed-form optical depth, kept inside the bracket that bisection
-    // narrows: the depth grows monotonically with distance.
+    /// Newton's method on the closed-form optical depth, kept inside the bracket that bisection
+    /// narrows: the depth grows monotonically with distance.
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1393,9 +1419,9 @@ public struct AtmosphereMedium : IMedium
         return t;
     }
 
-    // A component by its share of the scattering, averaged over the channels: Rayleigh's own
-    // distribution, a Henyey-Greenstein lobe of the aerosol's asymmetry for its Cornette-Shanks
-    // function, and the fog's lobes (`sample_fog_phase`).
+    /// A component by its share of the scattering, averaged over the channels: Rayleigh's own
+    /// distribution, a Henyey-Greenstein lobe of the aerosol's asymmetry for its Cornette-Shanks
+    /// function, and the fog's lobes (`sample_fog_phase`).
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
@@ -1415,6 +1441,7 @@ public struct AtmosphereMedium : IMedium
         return wi;
     }
 
+    /// `IMedium.phase_pdf`.
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;

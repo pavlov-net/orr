@@ -22,28 +22,28 @@ import orr_scene.tables;
 import orr_scene.visibility;
 
 // `ProducerBuildGpu.counts`.
-public static const uint BUILD_TEMPLATES = 0;
-public static const uint BUILD_INSTANTIATED = 1;
-public static const uint BUILD_DIRECT = 2;
-public static const uint BUILD_BLAS = 3;
-public static const uint BUILD_CLAS = 4;
-public static const uint BUILD_TUBE_CLUSTERS = 5;  // the tube batch's cluster count
-public static const uint BUILD_TUBE_VERTICES = 6;  // the tube batch's vertex count
-public static const uint BUILD_GRID = 8;           // three words: `records`' and `gather`'s workgroups
-public static const uint BUILD_COUNTS = 12;
+static const uint BUILD_TEMPLATES = 0;
+static const uint BUILD_INSTANTIATED = 1;
+static const uint BUILD_DIRECT = 2;
+static const uint BUILD_BLAS = 3;
+static const uint BUILD_CLAS = 4;
+static const uint BUILD_TUBE_CLUSTERS = 5;  // the tube batch's cluster count
+static const uint BUILD_TUBE_VERTICES = 6;  // the tube batch's vertex count
+static const uint BUILD_GRID = 8;           // three words: `records`' and `gather`'s workgroups
+static const uint BUILD_COUNTS = 12;
 
 // `ProducerBuildGpu.refs`: a cluster's build record, DIRECT_REF for the direct array.
-public static const uint REF_NONE = 0xffffffff;
-public static const uint DIRECT_REF = 0x80000000;
+static const uint REF_NONE = 0xffffffff;
+static const uint DIRECT_REF = 0x80000000;
 
 // `ProducerBuildGpu.strands`.
-public static const uint STRANDS_NONE = 0;
-public static const uint STRANDS_SWEPT = 1;   // segments build a swept-sphere BLAS
-public static const uint STRANDS_TUBES = 2;   // segments build tube clusters
+static const uint STRANDS_NONE = 0;
+static const uint STRANDS_SWEPT = 1;   // segments build a swept-sphere BLAS
+static const uint STRANDS_TUBES = 2;   // segments build tube clusters
 
 // An entry's build memory. Results of the implicit builds land in blocks the CPU sized
 // for the entry's capacities.
-public struct ProducerBuildGpu
+struct ProducerBuildGpu
 {
     uint8_t* template_records;
     uint8_t* instantiate_records;
@@ -67,7 +67,7 @@ public struct ProducerBuildGpu
     uint strands;            // STRANDS_*
 }
 
-public struct BuildRoot
+struct BuildRoot
 {
     SceneRoot* scene;
     ProducerBuildGpu* build;

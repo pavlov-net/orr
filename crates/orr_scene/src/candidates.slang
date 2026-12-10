@@ -78,7 +78,7 @@ public PathCover path_cover(uint4 payload)
 // Whether a path ray commits the non-opaque triangle candidate with hit record data `d` on cluster
 // `cluster_id` of instance `instance_index` along unit `dir`, by `c`'s policy: ANY_HIT_ACCEPT or
 // ANY_HIT_IGNORE. `cover_decision` as the record has it.
-public uint cover_path<S : ISurfaces>(SceneRoot* s, ViewConstants* v, PathCover c, HitData d, float3 dir, uint instance_index, int cluster_id, uint primitive, float2 bary, CandidateRay ray)
+uint cover_path<S : ISurfaces>(SceneRoot* s, ViewConstants* v, PathCover c, HitData d, float3 dir, uint instance_index, int cluster_id, uint primitive, float2 bary, CandidateRay ray)
 {
     if (cluster_id < 0)
         return ANY_HIT_IGNORE;
@@ -272,7 +272,7 @@ public struct ShadowCover
 
 // A shadow ray's state before its first candidate: in mode `mode` (SHADOW_*), with instance mask
 // `mask`.
-public ShadowCover shadow_cover(uint mode, uint mask)
+ShadowCover shadow_cover(uint mode, uint mask)
 {
     ShadowCover c = { float3(1.0), (mode & 3) | ((mask & 0xff) << 2) };
     return c;
@@ -366,7 +366,7 @@ float3 thin_present<W : IThinWall>(uint mode, uint class_id, bool layer, bool la
 
 // A shadow ray's non-opaque triangle candidate with hit record data `d`, as `cover_path` takes
 // it, as `thin_candidate` decides: ANY_HIT_END where it ends the search, else ANY_HIT_IGNORE.
-public uint cover_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, HitContext context, inout ShadowCover p, HitData d, float3 dir, uint instance_index, int cluster_id, uint primitive, float2 bary, CandidateRay ray)
+uint cover_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, HitContext context, inout ShadowCover p, HitData d, float3 dir, uint instance_index, int cluster_id, uint primitive, float2 bary, CandidateRay ray)
 {
     if (cluster_id < 0)
         return ANY_HIT_IGNORE;
@@ -398,7 +398,7 @@ public float2 box_medium(float3 o, float3 d, float t_max)
 // A shadow ray's medium proxy candidate on instance `instance_index` over `span`: Beer's law over
 // the span for a proxy without a volume; one with a volume passes for a march, with
 // SHADOW_VOLUME set.
-public uint proxy_shadow(SceneRoot* s, inout ShadowCover p, uint instance_index, float2 span)
+uint proxy_shadow(SceneRoot* s, inout ShadowCover p, uint instance_index, float2 span)
 {
     float3 t = float3(1.0);
     if (span.y > span.x && !proxy_beer(scene_proxy(s, instance_index), span.x, span.y, t))
@@ -423,7 +423,7 @@ public float3 point_shadow(SceneRoot* s, uint instance_index, uint v, float3 o, 
 }
 
 // A point's opacity at place `q` of its disc (`point_look`).
-public float point_opacity(SceneRoot* s, uint entry, uint v, float2 q)
+float point_opacity(SceneRoot* s, uint entry, uint v, float2 q)
 {
     float3 emission;
     float opacity;

@@ -2,10 +2,9 @@
 // a plane at `level` displaced by traveling waves, with their normals, and emits the patch
 // as the grid topology.
 #include "orr_root.h"
-import orr_shaders.random;
+import orr_shaders;
 import orr_examples.field;
-import orr_scene.producer;
-import orr_scene.tables;
+import orr_scene;
 
 struct Root
 {

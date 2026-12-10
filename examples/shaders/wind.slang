@@ -2,8 +2,8 @@
 // `parts` transforms per copy. Branch p of a copy tilts about its axis through its base, in
 // gusts phase-offset by copy and branch; part 0, the trunk, stays at rest.
 #include "orr_root.h"
-import orr_shaders.math;
-import orr_scene.tables;
+import orr_shaders;
+import orr_scene;
 
 // A branch's base and the horizontal axis it tilts about.
 struct Branch

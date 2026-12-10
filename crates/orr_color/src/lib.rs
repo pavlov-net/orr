@@ -18,7 +18,8 @@
 //! matrices to and from Rec.2020), `orr_color.luminance`, `orr_color.transfer`
 //! (sRGB and PQ) and `orr_color.chromaticity` (without CIE 1976 u'v'). [`SHADER_DIR`]
 //! is an import root of every shader build. It also provides `orr_color.ictcp`,
-//! `orr_color.gamut` (SDR gamut compression), `orr_color.oklab` and `orr_color.alpha`.
+//! `orr_color.gamut` (SDR gamut compression), `orr_color.oklab` and `orr_color.alpha`. An app's
+//! kernels load the ones meant for them with `import orr_color;`.
 
 #![forbid(unsafe_code)]
 

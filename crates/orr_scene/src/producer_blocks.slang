@@ -9,7 +9,7 @@ module producer_blocks;
 import orr_scene.visibility;
 
 public static const uint BLOCK_CLUSTERS = 256;
-public static const uint BLOCKS_FIRST = 4;
+static const uint BLOCKS_FIRST = 4;
 
 public uint cluster_blocks(uint clusters)
 {

@@ -61,7 +61,7 @@ public static const uint CLASS_TRANSMISSION = 1 << 3;
 // A thin wall's diffuse and specular transmission.
 public static const uint CLASS_THIN = 1 << 4;
 public static const uint CLASS_SUBSURFACE = 1 << 5;
-public static const uint CLASS_EVERY = 0x3f;
+static const uint CLASS_EVERY = 0x3f;
 public extern static const uint BSDF_CLASS = CLASS_EVERY;
 
 // Whether the kernel's materials may have lobe set `lobes` (CLASS_*).
@@ -70,10 +70,10 @@ public bool class_has(uint lobes)
     return (BSDF_CLASS & lobes) != 0;
 }
 
-public static const uint LOBE_REFLECTION = 1 << 0;
+static const uint LOBE_REFLECTION = 1 << 0;
 public static const uint LOBE_TRANSMISSION = 1 << 1;
 public static const uint LOBE_DIFFUSE = 1 << 2;
-public static const uint LOBE_GLOSSY = 1 << 3;
+static const uint LOBE_GLOSSY = 1 << 3;
 // An ideal-specular (delta) direction.
 public static const uint LOBE_SPECULAR = 1 << 4;
 // Transmission into a subsurface medium.
@@ -83,7 +83,7 @@ public static const uint LOBE_VOLUME = 1 << 5;
 public static const float MIRROR_ROUGHNESS = 0.01;
 // The largest factor by which lobe selection favors a smooth glossy lobe over its albedo
 // share; it falls to 1 at roughness 1.
-public static const float SPECULAR_BIAS = 2.0;
+static const float SPECULAR_BIAS = 2.0;
 // The visible normals over which `bsdf_prepare` integrates how much a thin film changes the
 // specular albedo. Fewer miss the film's swings with angle and leave the white furnace further
 // off.
@@ -140,10 +140,10 @@ BsdfFit fit_constants()
 // A metal's multiple-scattering Fresnel factor at roughness r and `alpha` (r^2).
 public struct MetalMultiple : IDifferentiable
 {
-    float cos_base;             // METAL_COS + METAL_COS_ROUGH r
-    float cos_view;             // METAL_COS_VIEW + METAL_COS_VIEW_ROUGH r
-    float escape;               // METAL_ESCAPE alpha
-    float knee;
+    private float cos_base;     // METAL_COS + METAL_COS_ROUGH r
+    private float cos_view;     // METAL_COS_VIEW + METAL_COS_VIEW_ROUGH r
+    private float escape;       // METAL_ESCAPE alpha
+    private float knee;
 
     [ForwardDifferentiable]
     static MetalMultiple make(BsdfFit fit, no_diff float alpha)
@@ -895,13 +895,13 @@ public struct Bsdf : IDifferentiable
     }
 
     [TreatAsDifferentiable]
-    float3 local(float3 wi)
+    private float3 local(float3 wi)
     {
         return to_local(wi, t, b, n);
     }
 
     // The lobe for `x`, which is remapped to [0, 1) within it; LOBES when every lobe is empty.
-    uint pick(inout float x)
+    private uint pick(inout float x)
     {
         float sum = 0.0;
         uint last = LOBES;
@@ -925,7 +925,7 @@ public struct Bsdf : IDifferentiable
 
     // BSDF x cos, density and the diffuse lobes' share at local `l` over the non-delta lobes.
     [ForwardDifferentiable]
-    float3 evaluate(no_diff float3 l, out float pdf, out float3 diffuse_share)
+    private float3 evaluate(no_diff float3 l, out float pdf, out float3 diffuse_share)
     {
         pdf = 0.0;
         diffuse_share = float3(0.0);
@@ -1018,7 +1018,7 @@ public struct Bsdf : IDifferentiable
 
     // GGX reflection with a white coefficient, D G / (4 cos_v), and its bounded sampling density.
     [TreatAsDifferentiable]
-    float ggx_reflection(float3 l, out float pdf)
+    private float ggx_reflection(float3 l, out float pdf)
     {
         float3 h = normalize(v + l);
         pdf = ggx_vndf_bounded_pdf(v, l, alpha);
@@ -1029,7 +1029,7 @@ public struct Bsdf : IDifferentiable
     // The microfacet toward local `l`, without its coefficients: the half vector's for `l` above
     // the surface, else the one that refracts the view into `l`.
     [TreatAsDifferentiable]
-    Facet facet(float3 l)
+    private Facet facet(float3 l)
     {
         Facet f = Facet();
         if (l.z > 0.0)
@@ -1049,7 +1049,7 @@ public struct Bsdf : IDifferentiable
 
     // `facet`, with its coefficients where it is valid.
     [TreatAsDifferentiable]
-    Facet facet_coefficients(float3 l)
+    private Facet facet_coefficients(float3 l)
     {
         Facet f = facet(l);
         if (f.valid)
@@ -1060,7 +1060,7 @@ public struct Bsdf : IDifferentiable
     // The specular lobe below the layers toward `l`, with its `facet` and coefficients, and in
     // `shape` the white reflection the collapsed layers' `fold` scales.
     [TreatAsDifferentiable]
-    float3 specular_lobe(float3 l, Facet m, out float pdf, out float shape)
+    private float3 specular_lobe(float3 l, Facet m, out float pdf, out float shape)
     {
         pdf = 0.0;
         shape = 0.0;
@@ -1084,7 +1084,7 @@ public struct Bsdf : IDifferentiable
     // Subsurface transmission toward `l` below the surface, with its `facet` and coefficients:
     // GGX refraction plus its share of the dielectric multiple scattering.
     [TreatAsDifferentiable]
-    float3 walk_lobe(float3 l, Facet m, out float pdf)
+    private float3 walk_lobe(float3 l, Facet m, out float pdf)
     {
         pdf = walk_ms_share * INV_TWO_PI;
         float3 f = walk * dielectric_ms(l.z) * abs(l.z) * INV_PI;
@@ -1094,14 +1094,14 @@ public struct Bsdf : IDifferentiable
         return f + m.d * g1v * openpbr_eval_aniso_smith_g1(l, alpha) * m.jacobian * walk * m.tc;
     }
 
-    float3 refraction_half(float3 l)
+    private float3 refraction_half(float3 l)
     {
         return -normalize(v + l * eta_refraction);
     }
 
     // |v.h| for the microfacet that refracts the view into `l`, and the Jacobian
     // eta^2 |v.h| |l.h| / ((v.h + eta l.h)^2 cos_v); 0 when no microfacet does.
-    float refraction(float3 l, out float jacobian)
+    private float refraction(float3 l, out float jacobian)
     {
         jacobian = 0.0;
         float3 h = refraction_half(l);
@@ -1118,14 +1118,14 @@ public struct Bsdf : IDifferentiable
 
     // `l` in a layer's frame.
     [TreatAsDifferentiable]
-    float3 in_frame(float3 l, float3x3 basis)
+    private float3 in_frame(float3 l, float3x3 basis)
     {
         return own_frames ? mul(basis, l) : l;
     }
 
     // `l` in the coat's frame.
     [TreatAsDifferentiable]
-    float3 coat_lobe(float3 l, out float pdf)
+    private float3 coat_lobe(float3 l, out float pdf)
     {
         float3 h = normalize(coat_v + l);
         float d = openpbr_eval_aniso_ggx(h, coat_alpha);
@@ -1136,13 +1136,13 @@ public struct Bsdf : IDifferentiable
 
     // `l` in the fuzz's frame.
     [TreatAsDifferentiable]
-    float3 fuzz_lobe(float3 l, out float pdf)
+    private float3 fuzz_lobe(float3 l, out float pdf)
     {
         pdf = ltc_eval(view_aligned(l, float2(fuzz_v.x, -fuzz_v.y)));
         return fuzz_presence * fuzz_ltc.z * fuzz_tint * pdf;
     }
 
-    float ltc_eval(float3 l)
+    private float ltc_eval(float3 l)
     {
         float a_inv = fuzz_ltc.x;
         float3 o = float3(a_inv * l.x + fuzz_ltc.y * l.z, a_inv * l.y, l.z);
@@ -1153,7 +1153,7 @@ public struct Bsdf : IDifferentiable
         return INV_PI * l.z * k * k;
     }
 
-    float3 sample_fuzz(float2 uv)
+    private float3 sample_fuzz(float2 uv)
     {
         float3 o = sample_cosine_hemisphere(uv);
         float a = 1.0 / fuzz_ltc.x;
@@ -1162,13 +1162,13 @@ public struct Bsdf : IDifferentiable
     }
 
     [TreatAsDifferentiable]
-    float3 eon(float3 rho, float3 l)
+    private float3 eon(float3 rho, float3 l)
     {
         return openpbr_f_EON(rho, diffuse_roughness, v, l, false) * diffuse_comp;
     }
 
     [TreatAsDifferentiable]
-    float metal_ms(float cos_l)
+    private float metal_ms(float cos_l)
     {
         float f = mms_ec * openpbr_look_up_ideal_metal_energy_complement(alpha_iso, cos_l) / mms_average;
         return min(f, 1.0 / cos_l);
@@ -1177,7 +1177,7 @@ public struct Bsdf : IDifferentiable
     // adobe's dielectric multiple-scattering factor toward cosine `cos_l` (negative below),
     // the reflection ratio included.
     [TreatAsDifferentiable]
-    float dielectric_ms(float cos_l)
+    private float dielectric_ms(float cos_l)
     {
         if (dms_ec == 0.0)
             return 0.0;
@@ -1257,7 +1257,7 @@ public struct Facet
     float3 tc;
 }
 
-public BsdfSample no_sample()
+BsdfSample no_sample()
 {
     BsdfSample r;
     r.wi = float3(0.0);

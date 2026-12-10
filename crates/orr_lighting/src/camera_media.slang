@@ -31,16 +31,16 @@ import orr_lighting.specialize;
 static const uint MEDIA_STREAM = 0xC2B2AE35;
 
 // `MediaApplyRoot.mode`: what media apply writes.
-public static const uint MEDIA_COMPOSE = 0;
-public static const uint MEDIA_INSCATTER = 1;   // the in-scatter alone
-public static const uint MEDIA_FROXELS = 2;     // transmittance in r, slice coordinate / slices in g, a column checker in b
-public static const uint MEDIA_OFF = 3;         // radiance left as the paths wrote it
+static const uint MEDIA_COMPOSE = 0;
+static const uint MEDIA_INSCATTER = 1;   // the in-scatter alone
+static const uint MEDIA_FROXELS = 2;     // transmittance in r, slice coordinate / slices in g, a column checker in b
+static const uint MEDIA_OFF = 3;         // radiance left as the paths wrote it
 
 // Medium proxies a camera ray takes, the nearest; farther ones are not drawn on that pixel.
-public static const uint MAX_PROXY_SPANS = 4;
+static const uint MAX_PROXY_SPANS = 4;
 
 // Most shadow rays per light a camera ray traces over a stretch of proxies.
-public static const uint MAX_PROXY_RAYS = 8;
+static const uint MAX_PROXY_RAYS = 8;
 
 public struct MediaApplyRoot
 {
@@ -230,13 +230,13 @@ struct ProxyMarch<S : ISurfaces, M : IMedium> : IProxyStep
     float at;
     // The stretch's shadow rays, evenly spaced along it from `ray_start`, traced as steps first
     // need them: a bit per ray in `traced`.
-    float ray_start;
-    float ray_spacing;
+    private float ray_start;
+    private float ray_spacing;
     // Where the rays leave from at most: short of an opaque surface the stretch may end at by
     // its rounding, as froxels stand in front of one.
-    float ray_end;
-    uint traced;
-    float3 ray_vis[MAX_PROXY_RAYS][MAX_FROXEL_SHADOWED_LIGHTS];
+    private float ray_end;
+    private uint traced;
+    private float3 ray_vis[MAX_PROXY_RAYS][MAX_FROXEL_SHADOWED_LIGHTS];
     // The linked medium's in-scatter past `near_range` this march has added: a sky pixel's
     // environment holds it too.
     float3 past;

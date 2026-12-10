@@ -63,10 +63,10 @@ import orr_lighting.rays;
 import orr_lighting.specialize;
 
 // Separates the froxels' samples from the paths' of the same pixel.
-public static const uint FROXEL_STREAM = 0x85EBCA6B;
+static const uint FROXEL_STREAM = 0x85EBCA6B;
 
 // A froxel's history keeps at least this share of each frame's sample.
-public static const float FROXEL_BLEND = 1.0 / 16.0;
+static const float FROXEL_BLEND = 1.0 / 16.0;
 
 // Listed froxels per workgroup in the light pass's kernels, one per lane, as the lists of `rays`
 // take them.
@@ -76,20 +76,20 @@ public static const uint FROXEL_LIGHT_GROUP = RAY_GROUP;
 static const uint FROXEL_RAY_FLAGS = RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
 
 // Resampled tile-light candidates per froxel, beside one directional candidate.
-public static const uint FROXEL_TILE_CANDIDATES = 4;
+static const uint FROXEL_TILE_CANDIDATES = 4;
 
 // The shadowed light order changes only when another light outweighs a shadowed one by this.
-public static const float FROXEL_ORDER_HYSTERESIS = 2.0;
+static const float FROXEL_ORDER_HYSTERESIS = 2.0;
 
 // Largest incident radiance a froxel stores, nits (RGBA16F).
-public static const float FROXEL_INCIDENT_MAX = 65000.0;
+static const float FROXEL_INCIDENT_MAX = 65000.0;
 
 // `FroxelRoot.smoke` holds these 32-bit words per froxel, added to atomically: the optical depth
 // of the smoke in it, that optical depth times albedo (rgb) and times emission in nits (rgb), and
 // the optical depth times the albedo's luminance times (1 + g) / 2 for Henyey-Greenstein
 // anisotropy g: its scatter's mean g (`smoke_anisotropy`), which keeps the mean cosine of the mix
 // of phase functions.
-public static const uint SMOKE_WORDS = 8;
+static const uint SMOKE_WORDS = 8;
 public static const float SMOKE_DEPTH_SCALE = 65536.0;
 public static const float SMOKE_EMISSION_SCALE = 1024.0;
 
@@ -191,7 +191,7 @@ public struct FroxelWalkList
     uint* jobs;
     RayList* slices;
     uint slots;
-    uint launches;
+    private uint launches;
 }
 
 // The view-space ray through point `p` of the view's unjittered image, in render pixels,
@@ -223,13 +223,13 @@ public float2 column_pixel(FroxelRoot r, float2 c)
 }
 
 // The froxel texture coordinates of image point `p` in render pixels.
-public float2 column_coord(FroxelRoot r, float2 p)
+float2 column_coord(FroxelRoot r, float2 p)
 {
     return (p / column_spacing(r) + 0.5) / float2(r.columns, r.rows);
 }
 
 // The ray of froxel column `column`.
-public float3 column_direction(FroxelRoot r, uint2 column)
+float3 column_direction(FroxelRoot r, uint2 column)
 {
     return unjittered_direction(r.view, column_pixel(r, float2(column)));
 }
@@ -270,7 +270,7 @@ static const uint FROXEL_SAMPLE_TRIES = 4;
 // that lies in front of the opaque surface its pixel sees. Where a froxel straddles a surface,
 // the eye's rays at that distance pass through its part in front alone, which takes its light;
 // one no draw puts in front of a surface takes the first. Draws two sampler dimensions.
-public float3 froxel_sample(FroxelRoot r, uint3 f, inout Sampler rng)
+float3 froxel_sample(FroxelRoot r, uint3 f, inout Sampler rng)
 {
     float4 u = rng.next4();
     float4 more = rng.next4();
@@ -626,7 +626,7 @@ bool eye_holds(EyeColumn c, uint k, uint slices, float near_range)
 // The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
 // and its anisotropy word: 0 for no scatter. The words round apart, so the ratio can stray past
 // ±1 by their rounding; it is kept in a particle's range (`particle_anisotropy`).
-public float smoke_anisotropy(float scatter, uint word)
+float smoke_anisotropy(float scatter, uint word)
 {
     return scatter > 0.0 ? particle_anisotropy(2.0 * float(word) / scatter - 1.0) : 0.0;
 }
@@ -821,7 +821,7 @@ uint3 indexed_froxel(FroxelRoot r, uint i)
 
 // The texel of froxel `f` of a volume of `slices` slices for the view's shadowed light `j` in a
 // froxel arrival volume (`FroxelRoot.arrival`).
-public uint3 arrival_texel(uint3 f, uint j, uint slices)
+uint3 arrival_texel(uint3 f, uint j, uint slices)
 {
     return uint3(f.xy, f.z + j * slices);
 }
@@ -1094,7 +1094,7 @@ RayJob froxel_light_job(FroxelRoot r, float3 x, float3 dir, uint k, bool walks)
 }
 
 // The interiors around listed froxel `k`'s sample point.
-public Interior froxel_around(FroxelRoot r, uint k)
+Interior froxel_around(FroxelRoot r, uint k)
 {
     return may(MAY_INTERIORS) ? Interior(r.around[k]) : Interior();
 }
@@ -1105,7 +1105,7 @@ public Interior froxel_around(FroxelRoot r, uint k)
 // froxel lies in an interior and its jobs walk: wherever the frame walks, since the froxels a
 // column reads take their light from the whole of each slice it reads, and the slice that holds a
 // surface of an interior holds points on both sides of it.
-public bool froxel_walk<S : ISurfaces>(FroxelRoot r, uint k)
+bool froxel_walk<S : ISurfaces>(FroxelRoot r, uint k)
 {
     uint3 f = indexed_froxel(r, r.lit[k]);
     float3 eye = r.view.eye_render.xyz;
@@ -1230,7 +1230,7 @@ void froxel_recall(FroxelRoot r, float3 coord, uint j, bool seeding, inout RayJo
 // nothing; a winner's toward a directional light or a sphere, point or rect light walks where its
 // ray meets solid glass, with the light's id plus 1 in the job's `extra` for the latter. Every
 // lane of a wave takes part.
-public void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
+void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
 {
     uint count = r.lights.count;
     uint active = r.queue.froxels.count;
@@ -1374,7 +1374,7 @@ float3 froxel_outcome(FroxelRoot r, float t_max, uint i, Interior around, out fl
 // Combines listed froxel `k`'s shadow rays into one sample of the light reaching it, blended into
 // its history. A walked job's transmittance holds its chain's density and, for a sphere, point or
 // rect light, what the light emits along the chain's last leg.
-public void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
+void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
 {
     uint3 f = indexed_froxel(r, r.lit[k]);
     float near_range = r.scene.near_range;
@@ -1707,7 +1707,7 @@ float3 shell_fog(TextureIndex inscatter, TextureIndex rgb, SamplerIndex sampler,
 
 // Share `f` of the distance through a shell between in-scatter `s_lo` and transmittance `t_lo` at
 // its near boundary and `s_hi` and `t_hi` at its far one, as through a homogeneous shell.
-public float3 shell_mix(float3 s_lo, float3 t_lo, float3 s_hi, float3 t_hi, float f, out float3 transmittance)
+float3 shell_mix(float3 s_lo, float3 t_lo, float3 s_hi, float3 t_hi, float f, out float3 transmittance)
 {
     float3 ratio = clamp(t_hi / max(t_lo, 1e-30), 1e-30, 1.0);
     float3 part = pow(ratio, float3(f));

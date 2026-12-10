@@ -6,6 +6,9 @@
 //! itself a search path. Kernels, diagnostics' keys, debug info and cache keys carry those
 //! paths and no machine's.
 //!
+//! A root with a prefix can have a `lib.slang`, its crate's Slang API: `import <prefix>;` loads
+//! it, at the virtual path `/<prefix path>.slang`, and no name imports it as `<prefix>.lib`.
+//!
 //! A module can have a form per target: `<path>.<target>.slang` beside `<path>.slang` takes its
 //! place in that target's sessions, for a module whose types or intrinsics differ by target, as
 //! `orr_shaders.pipeline`'s do.
@@ -94,7 +97,11 @@ impl Root {
     /// The file this root gives `name` for `target`, if it exists.
     fn file(&self, name: &str, target: Target) -> Option<PathBuf> {
         let rest = match &self.prefix {
-            Some(prefix) => name.strip_prefix(prefix.as_str())?.strip_prefix('.')?,
+            Some(prefix) if name == prefix => return form(&self.dir.join(LIB), target),
+            Some(prefix) => match name.strip_prefix(prefix.as_str())?.strip_prefix('.')? {
+                LIB_NAME => return None,
+                rest => rest,
+            },
             None => name,
         };
         form(
@@ -110,6 +117,9 @@ impl Root {
     pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
         let prefix = self.prefix.as_deref()?;
         let rest = path.strip_prefix(&self.dir).ok()?.with_extension("");
+        if rest == Path::new(LIB_NAME) {
+            return Some(prefix.to_owned());
+        }
         let parts: Vec<_> = rest
             .components()
             .map(|c| c.as_os_str().to_string_lossy())
@@ -117,6 +127,10 @@ impl Root {
         Some(format!("{prefix}.{}", parts.join(".")))
     }
 }
+
+/// The file of a prefixed root's crate API, beside its `lib.rs`.
+const LIB: &str = "lib.slang";
+const LIB_NAME: &str = "lib";
 
 /// The file that `path`, a `.slang` file, is in `target`'s sessions: its form for the target
 /// when it has one, else itself, if that exists.
@@ -127,6 +141,15 @@ pub(crate) fn form(path: &Path, target: Target) -> Option<PathBuf> {
         .then(|| path.with_extension(target.extension()))
         .filter(|p| p.is_file());
     own.or_else(|| path.is_file().then(|| path.to_path_buf()))
+}
+
+/// Whether `suffix` follows `lib` in the name of a prefixed root's `lib.slang` (`.slang`) or of
+/// a target's form of it (`.<target>.slang`).
+fn lib_suffix(suffix: &str) -> bool {
+    suffix == ".slang"
+        || suffix
+            .strip_prefix('.')
+            .is_some_and(|e| Target::ALL.iter().any(|t| t.extension() == e))
 }
 
 /// Whether `path` is a module's form for a target, not a module of its own.
@@ -147,6 +170,14 @@ pub(crate) struct Mount {
     pub(crate) dir: PathBuf,
     /// A search path of the sessions.
     pub(crate) search: bool,
+}
+
+impl Mount {
+    /// Whether a root with a prefix is mounted here, not one without or a directory the build
+    /// loads modules from by path.
+    fn prefixed(&self) -> bool {
+        !self.at.starts_with("/@")
+    }
 }
 
 /// The virtual file system of a build's sessions.
@@ -216,7 +247,7 @@ impl Mounts {
     /// The sessions' search paths: `/` when a root has a prefix, then the mounts of the roots
     /// without one.
     pub(crate) fn search_paths(&self) -> Vec<String> {
-        let prefixed = self.0.iter().any(|m| !m.at.starts_with("/@"));
+        let prefixed = self.0.iter().any(Mount::prefixed);
         prefixed
             .then(|| "/".to_owned())
             .into_iter()
@@ -233,6 +264,14 @@ impl Mounts {
             .iter()
             .filter_map(|m| Some((m, path.strip_prefix(&m.dir).ok()?)))
             .max_by_key(|(m, _)| m.dir.as_os_str().len())?;
+        if m.prefixed()
+            && let Some(suffix) = rest
+                .to_str()
+                .and_then(|r| r.strip_prefix(LIB_NAME))
+                .filter(|s| lib_suffix(s))
+        {
+            return Some(format!("{}{suffix}", m.at));
+        }
         let mut at = m.at.clone();
         for c in rest.components() {
             at.push('/');
@@ -255,8 +294,19 @@ impl Mounts {
     /// The real file or directory at the virtual `path` for `target`'s sessions, when it exists.
     pub(crate) fn real_path(&self, path: &str, target: Target) -> Option<PathBuf> {
         let path = simplify(path);
+        let lib = self.0.iter().filter(|m| m.prefixed()).find_map(|m| {
+            let suffix = path.strip_prefix(m.at.as_str()).filter(|s| lib_suffix(s))?;
+            form(&m.dir.join(format!("{LIB_NAME}{suffix}")), target)
+        });
+        if lib.is_some() {
+            return lib;
+        }
         let (m, rest) = self.split(&path)?;
-        let real = m.dir.join(rest.trim_start_matches('/'));
+        let rest = rest.trim_start_matches('/');
+        if m.prefixed() && rest.strip_prefix(LIB_NAME).is_some_and(lib_suffix) {
+            return None;
+        }
+        let real = m.dir.join(rest);
         if real.is_dir() {
             Some(real)
         } else {
@@ -369,5 +419,38 @@ mod tests {
         assert_eq!(roots[1].prefix, None);
         assert_eq!(roots[2].prefix, None);
         assert_eq!(format_list(&roots), entries);
+    }
+
+    #[test]
+    fn a_lib_and_its_forms_map_to_the_prefix_and_back() {
+        let dir = std::env::temp_dir().join(format!("orr-roots-lib-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = canonical_lossy(&dir);
+        for f in ["lib.slang", "lib.spirv.slang"] {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        let roots = [Root::prefixed("dep", &dir)];
+        let mounts = Mounts::new(&roots, &[]).unwrap();
+        for (f, at) in [
+            ("lib.slang", "/dep.slang"),
+            ("lib.spirv.slang", "/dep.spirv.slang"),
+        ] {
+            assert_eq!(mounts.virtual_path(&dir.join(f)).as_deref(), Some(at));
+            assert_eq!(mounts.real_path(at, Target::Cpu), Some(dir.join(f)));
+        }
+        assert_eq!(mounts.real_path("/dep/lib.slang", Target::Cpu), None);
+
+        // A nested prefix without a lib leaves its name to the outer root's module.
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(dir.join("nested.slang"), "").unwrap();
+        let roots = [
+            Root::prefixed("dep", &dir),
+            Root::prefixed("dep.nested", &nested),
+        ];
+        let mounts = Mounts::new(&roots, &[]).unwrap();
+        let found = mounts.real_path("/dep/nested.slang", Target::Cpu);
+        assert_eq!(found, Some(dir.join("nested.slang")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

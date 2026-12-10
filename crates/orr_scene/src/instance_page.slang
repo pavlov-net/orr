@@ -6,7 +6,7 @@ import orr_scene.lights;
 import orr_scene.tables;
 
 // A prototype of a placed page: what each of its copies takes.
-public struct PagePrototypeGpu
+struct PagePrototypeGpu
 {
     InstanceGpu instance;   // `first_emissive` and `emissive_count` are the slot's own
     uint records;           // the page's records that name it
@@ -15,13 +15,13 @@ public struct PagePrototypeGpu
 
 // The emissive list entries of a prototype's copies: `count` each from `first` past the page's
 // first entry, in the order of their ranks.
-public struct PageEntriesGpu
+struct PageEntriesGpu
 {
     uint first;
     uint count;
 }
 
-public struct PageExpandRoot
+struct PageExpandRoot
 {
     SceneRoot* scene;
     InstanceRecord* records;
