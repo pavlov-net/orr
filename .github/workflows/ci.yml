@@ -99,8 +99,27 @@ jobs:
         run: rustup toolchain install
       - name: Fetch what Cargo.toml pins
         run: cargo run --locked -p setup -- --no-tools
-      # Both steps build under one profile, so they share dependencies and build script output,
-      # with the features clippy checks.
+      # The site publishes the API of the crates that publish, and none marked `publish = false`
+      # (tests, tools, examples). They're documented first, alone, so that the check below doesn't
+      # add the others to the copy taken here. They get the features the others turn on in them,
+      # so the check reuses this build and the API shows what those features add.
+      - name: cargo doc, published crates
+        env:
+          RUSTDOCFLAGS: -D warnings
+        shell: bash
+        run: |
+          meta=$(cargo metadata --locked --no-deps --format-version 1)
+          excluded=$(jq -r '.packages[] | select(.publish == []) | "--exclude " + .name' <<<"$meta")
+          features=$(jq -r '[.packages[] | select(.publish != []) | .name] as $published
+            | [.packages[] | select(.publish == []) | .dependencies[] | select(.kind == null)
+              | .name as $dep | select($published | index($dep)) | .features[] | "\($dep)/\(.)"]
+            | unique | join(",")' <<<"$meta")
+          # shellcheck disable=SC2086 # one word per flag
+          cargo doc --locked --no-deps --workspace --lib --profile docs $excluded \
+            --features "$features"
+          cp -r target/doc "$RUNNER_TEMP/rustdoc"
+      # This and the doc tests build under one profile, so they share dependencies and build
+      # script output, with the features clippy checks.
       - name: cargo doc
         env:
           RUSTDOCFLAGS: -D warnings
@@ -115,7 +134,7 @@ jobs:
         if: github.event_name == 'push'
         with:
           name: rustdoc
-          path: target/doc
+          path: ${{ runner.temp }}/rustdoc
           retention-days: 7
 
   # Publishes the site from main to GitHub Pages, with the rustdoc under its rust/. It doesn't wait

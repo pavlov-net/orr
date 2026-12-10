@@ -31,10 +31,11 @@ doesn't exist. It doesn't check links in front matter or in `astro.config.ts`.
 
 ## The Rust API
 
-The Rust API reference is each crate's rustdoc. The CI docs job builds it from the same commit,
-and it's published under `/orr/rust/`, next to this site. Link a crate's docs from a guide as
-`/orr/rust/orr_gpu/`, for example. The build doesn't check those links, and `bun run dev`
-doesn't serve them.
+The Rust API reference is the rustdoc of each crate that publishes: crates marked
+`publish = false`, such as tests, tools and examples, are left out. The CI docs job builds it from
+the same commit, and it's published under `/orr/rust/`, next to this site. Link a crate's docs
+from a guide as `/orr/rust/orr_gpu/`, for example. The build doesn't check those links, and
+`bun run dev` doesn't serve them.
 
 ## Checks
 
