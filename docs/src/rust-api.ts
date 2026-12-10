@@ -741,14 +741,20 @@ const block = (html: string): string => `<pre class="rust-sig"><code>${html}</co
 /** Signatures longer than this break their parameters over lines, as rustfmt does. */
 const LINE = 90;
 
-/** The text of printed HTML, without its markup. */
-const plain = (html: string): string =>
-  html
-    .replace(/<[^>]*>/g, "")
+/** The text of printed HTML, without its markup, for measuring and sorting; never output. */
+function plain(html: string): string {
+  // Stripped until nothing changes, so no tag is left once entities are decoded.
+  let text = html;
+  for (let prev = ""; prev !== text; ) {
+    prev = text;
+    text = text.replace(/<[^>]*>/g, "");
+  }
+  return text
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&quot;", '"')
     .replaceAll("&amp;", "&");
+}
 
 /** Prints type trees as HTML, with each named item linked to its docs. */
 class Printer {
