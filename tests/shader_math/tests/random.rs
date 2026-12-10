@@ -1,3 +1,6 @@
+//! The Slang Sobol sequence against Joe and Kuo's, and the stratification of its scrambled form
+//! and of the sampler's dimensions.
+
 use shader_math::stats::{Rng, chi_square_p};
 use shader_math::*;
 

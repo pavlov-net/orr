@@ -1,3 +1,5 @@
+//! The Slang samplers against their densities, the CDF search and the MIS weights.
+
 use orr_math::{DVec3, Vec3};
 use shader_math::stats::{Rng, SphereGrid, chi_square_p};
 use shader_math::*;

@@ -1,3 +1,6 @@
+//! The `orr_cook` command: builds packs from a manifest, and inspects, verifies and times the
+//! decoding of archives.
+
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;

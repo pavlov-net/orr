@@ -1,5 +1,7 @@
 //! Headless GPU tests of orr_lighting, on the tests package's shared device with validation on.
 
+#![allow(missing_docs, reason = "not an API")]
+
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};

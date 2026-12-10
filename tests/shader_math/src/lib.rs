@@ -2,6 +2,8 @@
 //! `slang/color.slang`), with safe wrappers for the tests, and the statistics the sampling
 //! tests use.
 
+#![allow(missing_docs, reason = "not an API")]
+
 pub mod stats;
 
 /// `gpu/` compiled to SPIR-V: building `math` checks its generated layouts, and the GPU test

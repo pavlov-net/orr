@@ -1,3 +1,5 @@
+//! The read ring against positioned reads, and short reads at the end of a file.
+
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

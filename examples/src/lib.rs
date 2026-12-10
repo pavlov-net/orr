@@ -1,6 +1,8 @@
 //! Code orr's examples share: the device, a window, command-line options and headless
 //! captures, and the examples' kernels.
 
+#![allow(missing_docs, reason = "not an API")]
+
 use std::path::{Path, PathBuf};
 #[cfg(feature = "nsight-perf")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,14 +15,13 @@ use orr::gpu::{
     AddressMode, Allocation, Device, DeviceDesc, Diagnostics, Filter, MemoryKind, QueueRequest,
     SamplerDesc,
 };
-use orr::lighting::EnvironmentMapGpu;
 use orr::output::Screenshot;
 #[cfg(dlss)]
 use orr::output::dlss::DlssSdk;
 #[cfg(dlss)]
 use orr::output::dlss::Uuid;
 use orr::pack::{Archive, AssetId};
-use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource};
+use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
 use orr::{FrameDesc, Renderer};
 
 pub mod creature;
@@ -537,12 +538,12 @@ pub fn environment_map(
     mount: MountId,
     name: &str,
     from_world: orr::math::Affine3,
-) -> Allocation<EnvironmentMapGpu> {
+) -> Allocation<DomeGpu> {
     let id = AssetId::from_name(name);
     let mut environment = gpu
-        .gpu_malloc::<EnvironmentMapGpu>(MemoryKind::Upload, 1, "environment")
+        .gpu_malloc::<DomeGpu>(MemoryKind::Upload, 1, "environment")
         .expect("environment");
-    environment.as_mut_slice().expect("environment")[0] = EnvironmentMapGpu {
+    environment.as_mut_slice().expect("environment")[0] = DomeGpu {
         map: renderer.texture(mount, id).expect("environment texture"),
         sampler: gpu
             .sampler(&SamplerDesc {

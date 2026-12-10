@@ -134,6 +134,7 @@ unsafe_op_in_unsafe_fn = "deny"
 unused_qualifications = "warn"
 unreachable_pub = "warn"
 raw_borrows_via_references = "warn"
+missing_docs = "warn"
 
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"

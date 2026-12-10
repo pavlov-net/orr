@@ -1,6 +1,8 @@
 //! Helpers for the atmosphere suite: a scene with one atmosphere, frames that light it, and
 //! the probe kernels that read it back.
 
+#![allow(missing_docs, reason = "not an API")]
+
 use std::sync::OnceLock;
 
 use orr::gpu::{

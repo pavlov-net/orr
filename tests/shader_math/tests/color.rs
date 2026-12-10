@@ -1,3 +1,5 @@
+//! The Slang color math against orr_color and the published references.
+
 use orr_color::{Chromaticity, RgbPrimaries};
 use orr_math::{DMat3, DVec2, DVec3};
 use shader_math::color::*;

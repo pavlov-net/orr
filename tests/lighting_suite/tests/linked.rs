@@ -12,10 +12,10 @@ use lighting_suite::bed::{
 };
 use lighting_suite::{TestScene, assert_clean, linked};
 use orr_gpu::{GpuPtr, KernelSet};
-use orr_lighting::{EnvironmentMapGpu, LightingDebugView, ReferenceSettings, ViewLighting};
+use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Affine3, Mat3, Vec3};
 use orr_scene::Light;
-use orr_scene::{EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
+use orr_scene::{DomeGpu, EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
 
 fn at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
@@ -79,7 +79,7 @@ fn null_data_serves_a_linked_type_that_reads_none() {
     expected = "the kernels link Dome as the environment; this data is for EnvironmentMap"
 )]
 fn data_for_another_type_panics() {
-    dome_frame(|w| w.set_environment(GpuPtr::<EnvironmentMapGpu>::NULL));
+    dome_frame(|w| w.set_environment(GpuPtr::<DomeGpu>::NULL));
 }
 
 #[test]
