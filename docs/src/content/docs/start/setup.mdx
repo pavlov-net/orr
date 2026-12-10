@@ -45,13 +45,13 @@ Choose your operating system below.
 
     To build **and run** with DLSS, you need three things:
 
-    1. **NVIDIA DLSS SDK** — Clone or download [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at
+    1. **NVIDIA DLSS SDK:** Clone or download [NVIDIA/DLSS](https://github.com/NVIDIA/DLSS) at
        the tag pinned in orr's `Cargo.toml` (under `[workspace.metadata.setup.git]`, also listed in
        `crates/orr_dlss/README.md`). Set the `DLSS_SDK` environment variable to its absolute path.
-    2. **Vulkan SDK** — Install the [LunarG Vulkan SDK](https://vulkan.lunarg.com/) for Windows.
+    2. **Vulkan SDK:** Install the [LunarG Vulkan SDK](https://vulkan.lunarg.com/) for Windows.
        The installer sets `VULKAN_SDK` automatically, which provides the Vulkan headers needed to
        generate NGX bindings (and also gives you the Khronos validation layers for debugging).
-    3. **LLVM / clang** — `orr_dlss` uses `bindgen` to generate bindings from the DLSS headers,
+    3. **LLVM / clang:** `orr_dlss` uses `bindgen` to generate bindings from the DLSS headers,
        which requires `libclang`. Install [LLVM for Windows](https://releases.llvm.org/) (or via
        `winget install LLVM.LLVM`). If `clang` isn't on your `PATH`, set `LIBCLANG_PATH` to its
        `bin` folder (for example `C:\Program Files\LLVM\bin`).
@@ -65,7 +65,7 @@ Choose your operating system below.
     :::
 
     :::tip[Building without DLSS]
-    If you leave `DLSS_SDK` unset, orr still compiles and runs — `orr_dlss` prints a build warning
+    If you leave `DLSS_SDK` unset, orr still compiles and runs: `orr_dlss` prints a build warning
     and reports DLSS unavailable at runtime. You can add `DLSS_SDK` later and rebuild whenever
     you're ready.
     :::
@@ -124,14 +124,14 @@ cargo run -p setup
 
 You normally don't need these flags unless you want the specific feature they enable:
 
-- **`--ntc`** — Fetches NVIDIA RTXNTC (`libntc`) if you want to cook neural-compressed textures
+- **`--ntc`:** Fetches NVIDIA RTXNTC (`libntc`) if you want to cook neural-compressed textures
   with `orr_cook`'s `ntc` feature.
-- **`--dlss`** — Fetches *only* the DLSS headers and `.lib` link libraries plus Vulkan headers into
+- **`--dlss`:** Fetches *only* the DLSS headers and `.lib` link libraries plus Vulkan headers into
   `.tools/DLSS` and `.tools/vulkan-headers`. This is mainly for CI compilation checks: it does
   **not** include the runtime DLLs (`nvngx_dlss*.dll`), so Windows users who want DLSS at runtime
   should use the full NVIDIA DLSS SDK as described above instead.
-- **`--validation-data`** — Reference datasets used by orr's own test suite.
-- **`--dev`** — For working on orr itself: also fetches the render test playlists and checks that
+- **`--validation-data`:** Reference datasets used by orr's own test suite.
+- **`--dev`:** For working on orr itself. Also fetches the render test playlists and checks that
   contributor CLI tools (`prek`, `typos`, `cargo-nextest`) are installed at the versions pinned in
   `Cargo.toml` (see [Contributing](/contributing/)).
 

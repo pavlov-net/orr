@@ -15,9 +15,9 @@ automatically.
 
 ## Two ways to write Slang for orr
 
-1. **Link into orr's built-in kernels** (`Build::link`) — plug your own Slang types into orr's
+1. **Link into orr's built-in kernels (`Build::link`):** plug your own Slang types into orr's
    five extension points (surfaces, displacement, procedural geometry, environment, medium).
-2. **Compile standalone kernels** (`Build::kernels`) — build your own compute or mesh shaders
+2. **Compile standalone kernels (`Build::kernels`):** build your own compute or mesh shaders
    (for example to animate transforms, generate procedural fields, or run a post-processing hook)
    and invoke them through `orr::gpu`.
 
@@ -116,7 +116,7 @@ pipelines via `renderer.compute_pipeline(...)` or `renderer.mesh_pipeline(...)`.
 
 :::tip[Multiple `Build` calls in one `build.rs`]
 If your `build.rs` compiles both standalone kernels (`orr_shaders.rs`) and linked orr kernels
-(`orr_kernels.rs`) — or more than one linked kernel set — give each build its own subdirectory with
+(`orr_kernels.rs`), or more than one linked kernel set, give each build its own subdirectory with
 `.out_dir(out.join("linked"))` so they don't overwrite each other. See `examples/build.rs`.
 :::
 

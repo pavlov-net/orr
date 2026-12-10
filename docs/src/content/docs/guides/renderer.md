@@ -6,18 +6,18 @@ sidebar:
 ---
 
 Your application starts by creating three objects: an `orr::gpu::Device`, an optional `Display`
-tied to your window, and the `Renderer` itself — then lending a few threads to `renderer.loading()`.
+tied to your window, and the `Renderer` itself, then lending a few threads to `renderer.loading()`.
 
 ## 1. Create the GPU device (and enable pipeline caching)
 
 Path-tracing pipelines are expensive for the GPU driver to compile from scratch. Always give
 `DeviceDesc` a persistent disk cache path so only the very first launch pays that cost:
 
-- **Vulkan (Windows / Linux)** uses `pipeline_store` — a directory holding one file per compiled
+- **Vulkan (Windows / Linux)** uses `pipeline_store`: a directory holding one file per compiled
   pipeline. Each pipeline is saved as soon as it compiles, so even an interrupted run keeps its
   progress. Use `orr::gpu::trim_pipeline_store` at startup to cap its size on disk (for example
   1 GiB).
-- **Metal (macOS)** uses `pipeline_cache` — a single binary archive file per executable.
+- **Metal (macOS)** uses `pipeline_cache`: a single binary archive file per executable.
 
 Setting both fields is safe and cross-platform: each backend uses the one it supports and ignores
 the other.
@@ -54,7 +54,7 @@ NGX registers its required Vulkan extensions at device creation time. See
 
 ## 2. Attach your window with `Display`
 
-orr never creates or owns your OS window — you use whatever windowing library you prefer (such as
+orr never creates or owns your OS window. Use whatever windowing library you prefer (such as
 `winit`, `sdl3`, or native platform APIs) and hand `Display::new` its `RawWindowHandle` and
 `RawDisplayHandle` from `raw-window-handle`:
 
@@ -90,8 +90,8 @@ A few important details:
 ## 3. Lend worker threads to `renderer.loading()`
 
 orr starts only two lightweight threads of its own (one to coordinate loading, one to present).
-Heavy background work — archive reads, decompression, mesh/texture decoding, and GPU pipeline
-compilation — runs as jobs on threads **your application** lends to `Renderer::loading()`:
+Heavy background work (archive reads, decompression, mesh/texture decoding, and GPU pipeline
+compilation) runs as jobs on threads **your application** lends to `Renderer::loading()`:
 
 ```rust
 use std::sync::Arc;

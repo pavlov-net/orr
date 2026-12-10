@@ -135,7 +135,7 @@ MetalFX upscaling factor) so the LOD traversal picks the right detail level for 
 
 ### Window resize and minimization
 
-You don't need to recreate swapchains manually on resize — `Display` tracks the window size on
+You don't need to recreate swapchains manually on resize: `Display` tracks the window size on
 `begin_frame`. When the window is minimized (zero width or height) or occluded on macOS,
 `f.display()` returns `None`; simply skip `render_view` and call `f.end()`.
 
@@ -146,7 +146,7 @@ loading workers:
 
 - **In an interactive window:** Don't block! Keep pumping frames so the OS doesn't mark your
   window "not responding." While `rendered.compiling` is `true`, the 3D view renders black, but
-  your UI overlay still draws — you can show a status message using `renderer.paths_outstanding()`
+  your UI overlay still draws, and you can show a status message using `renderer.paths_outstanding()`
   (or `renderer.kernels_ready()`).
 - **In a headless or fixed-frame capture:** Call `renderer.wait_paths().expect("path kernels")`
   before your render loop so every captured frame is lit.
@@ -180,7 +180,7 @@ To render without a window (or into a texture of your own), pass `display: None`
 and set `target: ViewTarget::Texture(&texture)` on `LitView` (created with
 `TextureUsage::STORAGE | TextureUsage::SAMPLED`).
 
-To capture a frame to CPU memory — either headless or from a live window — set
+To capture a frame to CPU memory (either headless or from a live window), set
 `screenshot: Some(ScreenshotRequest::Display { include_ui: true })` on that frame's `LitView`. Once
 that frame's `TimelinePoint` completes on `QueueKind::Render`, retrieve the captured image with
 `renderer.screenshots(history, frame_id)` and convert pixels via
@@ -189,6 +189,6 @@ that frame's `TimelinePoint` completes on `QueueKind::Render`, retrieve the capt
 ## Next step
 
 If you run the loop above right now, your models will be lit by your sun against a **pure black**
-sky — because the scene doesn't have an environment yet. Head to
+sky because the scene doesn't have an environment yet. Head to
 [Sky, atmosphere, and environments](/guides/sky-and-environment/) to add a physical sky or an HDR
 dome.

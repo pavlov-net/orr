@@ -66,7 +66,7 @@ your app, copy `nvngx_dlss.dll`, `nvngx_dlssd.dll`, and `nvngx_dlssg.dll` from
 
 ### macOS: MetalFX (Apple silicon)
 
-MetalFX needs no extra SDK or device hooks — just construct `orr::output::MetalFx` and pass it to
+MetalFX needs no extra SDK or device hooks: just construct `orr::output::MetalFx` and pass it to
 the renderer:
 
 ```rust
@@ -158,7 +158,7 @@ let output = ViewOutput {
 ## Drawing a UI overlay (`ViewHooks::ui`)
 
 orr provides a dedicated transparent **UI layer** that composites cleanly over both SDR and HDR
-output — and over generated frames when frame generation is active (call
+output, and over generated frames when frame generation is active (call
 `display.set_ui_per_present(true)` to re-paint UI at the full generated refresh rate).
 
 Pass a closure to `ViewHooks::ui` when calling `render_view`:
@@ -206,7 +206,7 @@ shows the setup).
 
 ### Loading screens and menus (`Frame::ui_only`)
 
-When you have no 3D scene ready yet — for example while mounting packs on startup — pass
+When you have no 3D scene ready yet (for example while mounting packs on startup), pass
 `scenes: &[]` to `begin_frame` and call `f.ui_only(&mut draw_ui)` instead of `render_view` to
 present just your UI layer.
 
@@ -214,11 +214,11 @@ present just your UI layer.
 
 Besides `ui`, `ViewHooks` lets you insert custom GPU passes at specific points in the pipeline:
 
-- `opaque` — draw custom procedural geometry into the visibility buffer.
-- `transparency` — draw lit, fogged transparent geometry and particles.
-- `scene_referred` — run compute passes on pre-exposed linear Rec.2020 radiance (before exposure
+- `opaque`: draw custom procedural geometry into the visibility buffer.
+- `transparency`: draw lit, fogged transparent geometry and particles.
+- `scene_referred`: run compute passes on pre-exposed linear Rec.2020 radiance (before exposure
   metering and tonemapping).
-- `display_linear` — run compute passes on display-linear color (after tonemapping, before
+- `display_linear`: run compute passes on display-linear color (after tonemapping, before
   compositing).
 
 ## Next step

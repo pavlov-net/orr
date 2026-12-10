@@ -5,13 +5,13 @@ sidebar:
   order: 6
 ---
 
-By default, a fresh scene has no environment and no participating medium — rays that miss geometry
+By default, a fresh scene has no environment and no participating medium, so rays that miss geometry
 see pure black. You have two main options to light your background and ambient bounce light:
 
-- **Option 1: Environment domes (`add_dome`)** — Simplest! Works out of the box with
+- **Option 1: Environment domes (`add_dome`).** Simplest! Works out of the box with
   `RendererDesc::default()` and requires **no `build.rs` or shader linking**. Great for studio
   HDRIs, skyboxes, or getting your first lit scene on screen fast.
-- **Option 2: Physical sky & air (`orr_atmosphere`)** — Physically based spectral sky, Rayleigh
+- **Option 2: Physical sky & air (`orr_atmosphere`).** Physically based spectral sky, Rayleigh
   and Mie scattering, sun/moon discs, aerial perspective haze, and optional height fog. Requires
   linking `orr_atmosphere` into orr's kernels in a tiny `build.rs`.
 
@@ -67,7 +67,7 @@ w.add_dome(&Dome {
 ## Option 2: Physical sky and air with `orr_atmosphere`
 
 For outdoor worlds, `orr_atmosphere` gives you a physically based spectral sky, realistic sunrise
-and sunset colors, aerial perspective over kilometers, and optional height fog — all evaluated in
+and sunset colors, aerial perspective over kilometers, and optional height fog, all evaluated in
 both the sky background and path-traced bounce lighting.
 
 ### 1. Add dependencies in `Cargo.toml`

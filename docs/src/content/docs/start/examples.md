@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-If you want to see orr running right away — or check a working reference for a specific feature —
+If you want to see orr running right away, or check a working reference for a specific feature,
 the repository includes a set of runnable programs in `examples/`.
 
 Make sure you've completed [Setup](/start/setup/) in your `orr` checkout first, then run any
@@ -44,21 +44,21 @@ cargo run -p orr_examples --example scene-viewer -- path/to/scene.glb
 
 Useful flags for `scene-viewer`:
 
-- `--camera NAME` — select a camera by name or USD prim suffix.
-- `--reference` — render the unbiased accumulation reference instead of real-time mode.
-- `--no-reconstruction` — inspect raw real-time path tracing without DLSS/MetalFX denoising.
-- `--ev100 EV` — lock exposure to a manual EV100 instead of auto exposure.
-- `--headless --out preview.png` — render offscreen without opening a window and save a PNG.
+- `--camera NAME`: select a camera by name or USD prim suffix.
+- `--reference`: render the unbiased accumulation reference instead of real-time mode.
+- `--no-reconstruction`: inspect raw real-time path tracing without DLSS/MetalFX denoising.
+- `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
+- `--headless --out preview.png`: render offscreen without opening a window and save a PNG.
 
 ## Common flags
 
 Most examples accept:
 
-- `--headless` — render a fixed number of frames offscreen with no window.
-- `--frames N` — stop after `N` frames.
-- `--out file.png` — save the final frame as a PNG (works both headless and windowed).
-- `--still` — keep the camera stationary (many examples average still frames for comparison).
-- `--reference` — switch to the unbiased accumulation reference path tracer.
+- `--headless`: render a fixed number of frames offscreen with no window.
+- `--frames N`: stop after `N` frames.
+- `--out file.png`: save the final frame as a PNG (works both headless and windowed).
+- `--still`: keep the camera stationary (many examples average still frames for comparison).
+- `--reference`: switch to the unbiased accumulation reference path tracer.
 
 ## Example catalog
 

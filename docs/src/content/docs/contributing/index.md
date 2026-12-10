@@ -6,12 +6,12 @@ sidebar:
   order: 1
 ---
 
-Thanks for your interest in working on **orr**. This page covers the project's norms and
+Thanks for your interest in working on orr. This page covers the project's norms and
 expectations alongside the day-to-day developer workflow.
 
 ## Norms and expectations
 
-- **Keep orr generic and low level.** orr is a renderer — don't introduce game mechanics or
+- **Keep orr generic and low level.** orr is a renderer: don't introduce game mechanics or
   consumer-specific assumptions into crates, APIs, or docs.
 - **Fix the root cause, not the symptom.** orr has no external compatibility guarantees yet, so
   breaking API or archive format changes are welcome when they lead to a cleaner design. Avoid
@@ -24,8 +24,8 @@ expectations alongside the day-to-day developer workflow.
 - **Use the pull request template.** State the problem from the user's or developer's perspective
   without describing the fix, explain the solution and any trade-offs, list what you tested, and
   update docs in the same PR when behavior or usage changes.
-- **Keep tests sharp.** Add tests that can catch real bugs — numerical accuracy, encodings and
-  layouts, cross-module invariants, GPU output against a CPU reference, or regressions — rather
+- **Keep tests sharp.** Add tests that can catch real bugs (numerical accuracy, encodings and
+  layouts, cross-module invariants, GPU output against a CPU reference, or regressions) rather
   than trivial getter or construction checks.
 
 ## Developer setup
@@ -52,7 +52,7 @@ the docs check. Fix any failure rather than skipping the hook.
 
 ## Running tests
 
-Run tests through `xtask` — use a narrow filter while iterating, and run the full suite before
+Run tests through `xtask`. Use a narrow filter while iterating, and run the full suite before
 merging:
 
 ```sh
