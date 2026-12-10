@@ -26,7 +26,7 @@
 //! quick = { tag = "render-2026.12.01", sha256 = "<the sha256 of quick.toml>" }
 //! ```
 //!
-//! `cargo run -p setup`, and `xtask test` before it runs the render area, download a released
+//! `cargo run -p setup -- --dev`, and `xtask test` before it runs the render area, download a released
 //! playlist to `.tools/render/<playlist sha256>.toml` and the files a run takes to
 //! `.tools/render/<playlist sha256>/`, at their paths, so a stage's relative references resolve
 //! as they do in the release. Each is checked against its sha256. The tests only read them.
@@ -167,7 +167,7 @@ impl Pin {
         let file = self.file();
         if !file.exists() {
             return Err(format!(
-                "playlist {name} isn't fetched: `cargo run -p setup` fetches it"
+                "playlist {name} isn't fetched: `cargo run -p setup -- --dev` fetches it"
             ));
         }
         let playlist = Playlist::read(&file).map_err(|e| format!("playlist {name}: {e}"))?;
@@ -198,7 +198,7 @@ impl Pin {
         for path in playlist.sha256.keys().filter(|p| playlist.takes(files, p)) {
             if !root.join(path).exists() {
                 return Err(format!(
-                    "{path} of playlist {name} isn't fetched: `cargo run -p setup` fetches it"
+                    "{path} of playlist {name} isn't fetched: `cargo run -p setup -- --dev` fetches it"
                 ));
             }
         }

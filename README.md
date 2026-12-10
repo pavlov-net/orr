@@ -43,13 +43,13 @@ See the [full feature list](https://orr.graphics/start/features/) on the docs si
 ## Getting started
 
 ```sh
-cargo run -p setup -- --no-tools
+cargo run -p setup
 cargo run -p orr_examples --example viewer
 ```
 
 [Setup](https://orr.graphics/start/setup/) covers prerequisites (including DLSS on Windows and
-MetalFX on macOS) and why `--no-tools` is passed;
-[Create your app](https://orr.graphics/start/your-app/) walks through depending on orr from your
-own project, and [Try the examples](https://orr.graphics/start/examples/) lists the other demos.
+MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
+on orr from your own project, and [Try the examples](https://orr.graphics/start/examples/) lists
+the other demos.
 
 For working on orr itself, see the [Contributing guide](https://orr.graphics/contributing/).

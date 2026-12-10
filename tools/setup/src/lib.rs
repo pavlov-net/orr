@@ -91,6 +91,9 @@ impl Tool {
             .args(words)
             .output()
             .map_err(|_| format!("{name} isn't installed: {install}"))?;
+        if !out.status.success() {
+            return Err(format!("{name} isn't installed: {install}"));
+        }
         let text = String::from_utf8_lossy(&out.stdout);
         let found = text
             .split_whitespace()
