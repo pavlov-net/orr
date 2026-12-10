@@ -13,6 +13,8 @@ crate builds. `RendererDesc::default()` links nothing. To add `orr_atmosphere`'s
 ```rust
 use orr_shaders::build::{Build, LinkPoint, module_file};
 
+// Where orr_atmosphere's Slang source is. Cargo hands it to your build script because
+// orr_atmosphere has `links = "orr_atmosphere"`; you never set it yourself.
 let roots = std::env::var("DEP_ORR_ATMOSPHERE_SHADER_DIRS").expect("shader roots");
 let module = module_file(&roots, "orr_atmosphere.atmosphere").expect("atmosphere module");
 Build::new()
