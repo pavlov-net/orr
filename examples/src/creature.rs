@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use orr_math::{Quat, Vec3};
+use orr::math::{Quat, Vec3};
 
 /// Joints in the chain, the root at the base.
 pub const JOINTS: usize = 7;

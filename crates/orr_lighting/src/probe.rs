@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, KernelSet, MemoryKind,
     Stages, StorageImageIndex,
 };

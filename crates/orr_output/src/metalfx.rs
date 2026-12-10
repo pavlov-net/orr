@@ -1,12 +1,12 @@
 //! MetalFX as the backend of ray reconstruction, temporal upscaling and frame generation.
 
+use orr_gpu::{CommandList, Device, Texture};
 use orr_math::jitter::{jitter, jitter_phases, mip_bias};
 use orr_math::{DMat4, DVec3};
 use orr_metalfx::{
     DenoisedInputs, DenoisedScaler, Float4x4, FrameInterpolator, InterpolatorInputs, ScaleRange,
     TemporalInputs, TemporalScaler,
 };
-use orr_scene::orr_gpu::{CommandList, Device, Texture};
 
 use crate::frame_generation::FAR_M;
 use crate::{

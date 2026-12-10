@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, RichText, vec2};
 use half::f16;
 use orr_egui::Painter;
+use orr_gpu::{
+    Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+};
 use orr_output::{
     CalibrationPattern, ComposePass, ComposeRoot, ComposeSource, Display, DisplayRequest,
     OutputKernels, ResolvedDisplay,
-};
-use orr_scene::orr_gpu::{
-    Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
 };
 use orr_scene::testing::{assert_clean, device};
 use tests::gpu::window::Window;

@@ -14,9 +14,9 @@ use lighting_suite::bed::{
 use lighting_suite::shaders::{proxy_rays, shadow_probe};
 use lighting_suite::{assert_clean, pipeline, readback, upload};
 use orr_gpu::{Allocation, Hazards, Stages};
-use orr_lighting::Light;
 use orr_math::{DVec3, Mat3, Quat, Vec3};
 use orr_pack::volume::GridSampler;
+use orr_scene::Light;
 use orr_scene::{MediumProxy, MediumProxyId, Opacity, ProxyDensity};
 
 fn at(model: &'static str, at: Vec3) -> Item {

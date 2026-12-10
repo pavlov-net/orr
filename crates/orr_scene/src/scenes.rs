@@ -18,7 +18,6 @@ use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::AssetId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::AffineRows;
 use crate::accel::{AccelKernels, AccelLimits, AccelShared};
 use crate::arena::{ArenaReport, ArenaRequest, ViewArena, ViewStep};
 use crate::clusters::ClusterTable;
@@ -66,6 +65,7 @@ use crate::upload::{Record, scatter};
 use crate::view::{RasterView, ViewDesc, ViewHistory, ViewHistoryId, view_constants};
 use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
+use orr_pack::AffineRows;
 mod probe;
 
 use crate::shaders::types::FocusGpu;

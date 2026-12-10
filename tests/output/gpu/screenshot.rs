@@ -3,8 +3,9 @@
 //! id of the frame it holds.
 
 use orr_color::RgbPrimaries;
+use orr_gpu::OutputFormat;
 use orr_math::DVec3;
-use orr_output::{DisplayRequest, OutputFormat, Primaries, ScreenshotRequest, ViewOutput};
+use orr_output::{DisplayRequest, Primaries, ScreenshotRequest, ViewOutput};
 use orr_scene::testing::assert_clean;
 use tests::output::{Harness, natural_image};
 

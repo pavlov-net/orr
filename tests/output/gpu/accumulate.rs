@@ -3,11 +3,11 @@
 
 use std::collections::VecDeque;
 
-use orr_output::{Accumulated, AccumulatedImage, Accumulator, HookPass, Primaries};
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Format, Hazards, MemoryKind, QueueKind, Stages, StorageImageIndex, TextureDesc, TextureIndex,
     TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
+use orr_output::{Accumulated, AccumulatedImage, Accumulator, HookPass, Primaries};
 use orr_scene::testing::{assert_clean, device, wait};
 use orr_scene::{ExposureState, ViewConstants};
 

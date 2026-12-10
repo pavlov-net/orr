@@ -2,11 +2,11 @@
 
 use std::fmt;
 
-use orr::ClipRef;
-use orr::orr_pack::AssetId;
-use orr::orr_pack::clip::Clip;
-use orr::orr_pack::skeleton::{NO_PARENT, SkeletonInfo};
-use orr_math::Vec3;
+use orr::math::Vec3;
+use orr::pack::AssetId;
+use orr::pack::clip::Clip;
+use orr::pack::skeleton::{NO_PARENT, SkeletonInfo};
+use orr::scene::ClipRef;
 
 /// A clip of a [`Rig`], from [`Rig::add_clip`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,10 +201,10 @@ pub fn joint_remap(rig: &SkeletonInfo, piece: &SkeletonInfo) -> Result<Vec<u16>,
 /// Rigs and clips for tests.
 #[cfg(test)]
 pub(crate) mod testing {
-    use orr::orr_pack::AssetId;
-    use orr::orr_pack::clip::{Clip, ClipHeader};
-    use orr::orr_pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
-    use orr_math::{Affine3, DVec3, Quat, Vec3};
+    use orr::math::{Affine3, DVec3, Quat, Vec3};
+    use orr::pack::AssetId;
+    use orr::pack::clip::{Clip, ClipHeader};
+    use orr::pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
 
     use super::{ClipSource, Rig};
 

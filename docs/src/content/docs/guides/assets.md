@@ -10,7 +10,7 @@ file. The cook is incremental: when the sources haven't changed, it leaves the a
 so it's cheap to run at every start:
 
 ```rust
-use orr::orr_pack::Target;
+use orr::pack::Target;
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
 
 let manifest = Manifest {
@@ -26,7 +26,7 @@ let manifest = Manifest {
     )],
 };
 orr_cook::cook(&manifest, &Default::default()).expect("cook");
-let mount = renderer.mount(orr::PackSource::File("sponza.orr".into()));
+let mount = renderer.mount(orr::scene::PackSource::File("sponza.orr".into()));
 ```
 
 A mount loads in the background. Keep running frames, which may be empty, until
@@ -35,6 +35,6 @@ error, such as a corrupt archive. Once it's loaded, look up each model by its as
 
 ```rust
 let model = renderer
-    .model(mount, orr::orr_pack::AssetId::from_name("sponza"))
+    .model(mount, orr::pack::AssetId::from_name("sponza"))
     .expect("model");
 ```

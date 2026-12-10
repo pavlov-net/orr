@@ -13,21 +13,23 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::orr_pack::material::Material;
-use orr::orr_pack::{AssetId, Target};
-use orr::{
-    DirectionalLight, DiscProfile, Display, DisplayRequest, FrameDesc, FrameTime, GroupKind,
-    GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LitView, PackSource, Projection,
-    Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest, Shaping,
-    TextureFilter, TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::lighting::{SceneLightingSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Vec3};
+use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::pack::material::Material;
+use orr::pack::{AssetId, Target};
+use orr::scene::{
+    DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc,
+    Lens, Light, PackSource, Projection, RendererDesc, SceneDesc, Shaping, TextureFilter,
+    TransformGroupDesc,
 };
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Vec3};
 
 const TOWN: &str = "town";
 

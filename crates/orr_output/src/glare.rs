@@ -3,7 +3,7 @@
 //! weights fitted to the diaphragm's Fraunhofer PSF (`glare_tables`); FFT convolution with the
 //! same PSF (`fft_glare`) is the costlier setting.
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards,
     MemoryKind, OutputFormat, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
     StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,

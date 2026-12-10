@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use orr_scene::orr_gpu::{LatencyMarker, LowLatency};
+use orr_gpu::{LatencyMarker, LowLatency};
 
 unsafe extern "C" {
     fn orr_pcl_stats_init();

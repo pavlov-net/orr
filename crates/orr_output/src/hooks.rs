@@ -1,7 +1,7 @@
 //! Hook points: consumer passes on a view's image after RR, at output resolution, with depth,
 //! motion, a read-only source and the distortion field.
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     CommandList, Device, Format, GpuPtr, Hazards, Stages, StorageImageIndex, Texture, TextureDesc,
     TextureIndex, TextureMemory, TextureUsage, ViewDesc,
 };

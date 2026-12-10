@@ -1,7 +1,8 @@
 //! orr_output's Slang math compiled for the CPU (`output/math/slang/output.slang`), with safe
 //! wrappers for the tests, and Polyphony's GT7 sample as the reference.
 
-use orr_output::{Gt7Curve, OutputFormat};
+use orr_gpu::OutputFormat;
+use orr_output::Gt7Curve;
 
 /// `output/math/gpu/output.slang` compiled to SPIR-V; building it checks its generated layouts.
 pub mod gpu {

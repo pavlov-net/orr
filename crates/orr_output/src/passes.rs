@@ -5,7 +5,7 @@
 use std::range::RangeInclusive;
 
 use bytemuck::Pod;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, OutputFormat,
     ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureIndex,
 };
@@ -521,7 +521,7 @@ pub struct ComposeRoot {
 }
 
 impl ComposeRoot {
-    pub fn new(gpu: &Device) -> Result<Self, orr_scene::orr_gpu::Error> {
+    pub fn new(gpu: &Device) -> Result<Self, orr_gpu::Error> {
         Ok(Self {
             upload: gpu.gpu_malloc(MemoryKind::Upload, 1, "compose root")?,
         })
@@ -636,7 +636,7 @@ impl OutputKernels {
                 .texture(name)
                 .filter(|t| t.texture().desc().extent[..2] == pass.extent)
                 .ok_or_else(|| {
-                    crate::Error::Gpu(orr_scene::orr_gpu::Error::Invalid(format!(
+                    crate::Error::Gpu(orr_gpu::Error::Invalid(format!(
                         "the view's arena holds no {name} at {:?}",
                         pass.extent
                     )))

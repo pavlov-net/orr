@@ -3,9 +3,9 @@ use gpui::{
     PaintedPath, PathBuilder, PolychromeSprite, Quad, RenderGlyphParams, RenderImageParams,
     ScaledPixels, Scene, Shadow, linear_color_stop, linear_gradient, point, px, rgba, size,
 };
+use orr_gpu::{Hazards, QueueKind, Stages, TextureRegion};
 use orr_gpui::Painter;
 use orr_output::UiLayer;
-use orr_scene::orr_gpu::{Hazards, QueueKind, Stages, TextureRegion};
 use orr_scene::testing::{assert_clean, device, read_texture, wait};
 
 #[test]

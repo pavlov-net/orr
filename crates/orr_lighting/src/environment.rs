@@ -2,11 +2,11 @@
 //! into an equal-area octahedral map, then reduced to its mean and an importance pyramid for
 //! sampling.
 
-use orr_scene::SceneRoot;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, MemoryKind, Stages,
     StorageImageIndex, Texture, TextureDesc, TextureMemory, TextureUsage, ViewDesc,
 };
+use orr_scene::SceneRoot;
 
 use crate::scene::Roots;
 use crate::shaders::environment::{bake, pyramid};

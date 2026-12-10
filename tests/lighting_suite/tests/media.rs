@@ -30,11 +30,11 @@ use orr_color::luminance;
 use orr_gpu::{Allocation, Hazards, KernelSet, Stages};
 use orr_lighting::path_may::{MAY_FROXELS, MAY_MEDIUM, MAY_VIEW};
 use orr_lighting::{
-    AERIAL_SIZE, DirectionalLight, DiscProfile, Light, LightingDebugView, MediaSettings,
-    ReferenceSettings, ViewLighting,
+    AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, ViewLighting,
 };
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::volume::GridSampler;
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{
     MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity, ProxyDensity, RendererDesc,
 };

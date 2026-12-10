@@ -12,13 +12,12 @@ use lighting_suite::{
 };
 use orr_color::RgbPrimaries;
 use orr_gpu::{DEFAULT_ENVIRONMENT, GpuPtr, KernelSet, TextureIndex};
-use orr_lighting::{
-    DirectionalLight, DirectionalState, DiscProfile, ENVIRONMENT_SIZE, EnvironmentMapGpu, Light,
-    LightId, SceneLighting,
-};
+use orr_lighting::{DirectionalState, ENVIRONMENT_SIZE, EnvironmentMapGpu, SceneLighting};
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec3};
+use orr_pack::AffineRows;
 use orr_pack::texture::octahedral;
-use orr_scene::{AffineRows, Dome, LightGpu, MediumData, SceneDesc, SceneWriter};
+use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
+use orr_scene::{Dome, LightGpu, MediumData, SceneDesc, SceneWriter};
 use shader_math::stats::{Rng, chi_square_p};
 
 const DIRECTIONAL: &str = "light_sampling/directional";

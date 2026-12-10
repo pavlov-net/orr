@@ -3,15 +3,15 @@
 //! distortion against its analytic map.
 
 use orr_color::srgb_encode;
-use orr_output::{
-    ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
-};
-use orr_scene::ViewConstants;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, ComputePipeline, Format, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData,
     Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
+use orr_output::{
+    ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
+};
+use orr_scene::ViewConstants;
 use orr_scene::testing::{FlipError, Image, Pixels, assert_clean, device, flip, read_buffer, wait};
 use tests::output::read_rgba16f;
 use tests::output::shaders::blur_scene;
@@ -325,14 +325,14 @@ fn closed_shutter_and_a_cut_record_nothing() {
 /// Depth of field on both paths against lens-disc accumulation references.
 mod depth_of_field {
     use orr_color::srgb_encode;
-    use orr_output::{
-        ChainImages, DepthOfFieldPass, DofPath, OutputKernels, OutputView, OverlayFront,
-        ViewOutput, ev100_from_exposure,
-    };
-    use orr_scene::orr_gpu::{
+    use orr_gpu::{
         Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage,
         SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
         TextureRegion, TextureUsage, ViewDesc,
+    };
+    use orr_output::{
+        ChainImages, DepthOfFieldPass, DofPath, OutputKernels, OutputView, OverlayFront,
+        ViewOutput, ev100_from_exposure,
     };
     use orr_scene::testing::{
         FlipError, Image, Pixels, assert_clean, device, flip, flip_mean_where, read_buffer,
@@ -1104,9 +1104,8 @@ mod depth_of_field {
 /// against the PSF.
 mod glare {
     use orr_color::srgb_encode;
-    use orr_output::{
-        Exposure, GlareMethod, OutputDebug, OutputFormat, ResolvedDisplay, ViewOutput,
-    };
+    use orr_gpu::OutputFormat;
+    use orr_output::{Exposure, GlareMethod, OutputDebug, ResolvedDisplay, ViewOutput};
     use orr_scene::Glare;
     use orr_scene::testing::{Image, Pixels, assert_clean, flip};
     use tests::output::glare_model::{
@@ -1938,13 +1937,14 @@ mod glare {
 /// Lens distortion and chromatic aberration in tonemap's gather, and the distortion field it
 /// writes, against the analytic map.
 mod lens_distortion {
-    use orr_output::{
-        DistortionField, Exposure, ExposurePass, OutputDebug, OutputFormat, OutputKernels,
-        OutputView, ResolvedDisplay, TonemapPass, ViewOutput,
-    };
-    use orr_scene::orr_gpu::{
+    use orr_gpu::OutputFormat;
+    use orr_gpu::{
         Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, StorageImageIndex, Texture,
         TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    };
+    use orr_output::{
+        DistortionField, Exposure, ExposurePass, OutputDebug, OutputKernels, OutputView,
+        ResolvedDisplay, TonemapPass, ViewOutput,
     };
     use orr_scene::testing::{assert_clean, device, read_texture, wait};
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};

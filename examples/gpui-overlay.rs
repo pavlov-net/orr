@@ -8,9 +8,9 @@ fn main() {
         PathBuilder, PolychromeSprite, Quad, RenderImageParams, ScaledPixels, Scene,
         linear_color_stop, linear_gradient, point, px, rgba, size,
     };
-    use orr::{
-        CalibrationPattern, Display, DisplayRequest, FrameDesc, FrameTime, Renderer, RendererDesc,
-    };
+    use orr::output::{CalibrationPattern, Display, DisplayRequest};
+    use orr::scene::{FrameTime, RendererDesc};
+    use orr::{FrameDesc, Renderer};
     use orr_examples::{device, window::Window};
 
     if !cfg!(any(windows, target_os = "macos")) {

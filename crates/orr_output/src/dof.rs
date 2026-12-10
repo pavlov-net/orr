@@ -1,13 +1,13 @@
 //! Depth of field, after RR at output resolution or before it at render resolution with the
 //! RR guide.
 
-use orr_math::UVec2;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     AddressMode, Allocation, Blend, ColorAttachment, ColorLoad, ColorMask, ColorTarget,
     CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, MemoryKind, MeshArgs,
     MeshPipeline, MeshPipelineDesc, Rendering, SamplerDesc, SamplerIndex, ShaderStage, SpecData,
     Stages, StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
 };
+use orr_math::UVec2;
 use orr_scene::{DepthOfField, Focus, Lens, Projection, ViewConstants};
 
 use crate::passes::groups;

@@ -1,10 +1,10 @@
 //! The scene's world cache: its cells, the resolve that runs in the scene pass, and its
 //! statistics.
 
-use orr_scene::SceneRoot;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
+use orr_scene::SceneRoot;
 
 use crate::scene::{FRAME_SLOTS, Ring, WorldCacheSettings, device_local};
 use crate::shaders::types::{WorldCacheGpu, WorldCacheStatsGpu};

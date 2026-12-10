@@ -12,7 +12,6 @@ links = "orr_atmosphere"
 orr.workspace = true
 orr_shaders.workspace = true
 orr_color.workspace = true
-orr_math.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }

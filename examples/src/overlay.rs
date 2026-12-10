@@ -1,6 +1,7 @@
 //! egui drawn over the view: a text readout, or any ui the example lays out.
 
-use orr::{FrameTime, UiPass};
+use orr::output::UiPass;
+use orr::scene::FrameTime;
 
 pub struct Overlay {
     ctx: egui::Context,

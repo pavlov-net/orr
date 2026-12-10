@@ -13,10 +13,11 @@ use lighting_suite::{TestScene, assert_clean, finish, pipeline, readback, render
 use orr_color::luminance;
 use orr_gpu::{ComputePipeline, GpuPtr, Hazards, KernelSet, Stages};
 use orr_lighting::{
-    DirectionalLight, DiscProfile, Light, LightingDebugView, LightingStats, SceneLighting,
-    SceneLightingSettings, ViewLighting, WorldCacheSettings,
+    LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
+    WorldCacheSettings,
 };
 use orr_math::{Mat3, Vec3};
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{SceneDesc, SceneWriter};
 
 /// `world_cache`'s `CACHE_PROBE` and `CACHE_STORE_SCALE`.

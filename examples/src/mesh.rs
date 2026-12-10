@@ -1,8 +1,8 @@
 //! Meshes the examples cook, built from simple shapes.
 
-use orr::orr_pack::Span;
+use orr::math::{Vec2, Vec3};
+use orr::pack::Span;
 use orr_cook::{MeshInput, MeshParts};
-use orr_math::{Vec2, Vec3};
 
 /// Triangles per material section, each vertex in a rigid part.
 #[derive(Default)]

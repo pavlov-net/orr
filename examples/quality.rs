@@ -11,12 +11,13 @@
 use std::path::Path;
 use std::time::Duration;
 
-use orr::orr_gpu::QueueKind;
-use orr::{
-    FrameDesc, Lens, Light, LightId, LitView, Projection, Reconstruction, ReferenceSettings,
-    Renderer, RendererDesc, ScreenshotRequest, TextureFilter, ViewHistoryId, ViewHooks,
-    ViewLighting, ViewOutput, ViewTarget,
-};
+use orr::gpu::QueueKind;
+use orr::lighting::{ReferenceSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{DVec3, Vec3};
+use orr::output::{Reconstruction, ScreenshotRequest, ViewOutput};
+use orr::scene::{Lens, Light, LightId, Projection, RendererDesc, TextureFilter, ViewHistoryId};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::linked::KERNELS;
 use orr_examples::quality::{Bias, Series, TILE, error_map, luminance, welch};
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
@@ -24,8 +25,6 @@ use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, git_rev,
     report_dir,
 };
-use orr_math::camera::rh::view;
-use orr_math::{DVec3, Vec3};
 use serde_json::{Value, json};
 
 /// The camera's place on its orbit for still measures.

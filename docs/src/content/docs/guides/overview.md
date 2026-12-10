@@ -7,12 +7,13 @@ sidebar:
 
 These pages walk through what an orr program does, in the order it does it. The code is trimmed
 from `examples/viewer.rs` and `examples/src/scene.rs`, which are the complete, running version.
-Every type here is in the [Rust API](/rust/orr/). The snippets also use `orr_math` and
-`orr_atmosphere`, from the same repository.
+Every type here is in the [Rust API](/rust/orr/): orr's own at its root, and the rest in its
+modules, such as `orr::scene` and `orr::gpu`. The snippets also use `orr_atmosphere`, from the
+same repository.
 
 ## The pieces
 
-- A **device** (`orr_gpu::Device`) is the GPU, its queues and its pipeline caches.
+- A **device** (`orr::gpu::Device`) is the GPU, its queues and its pipeline caches.
 - The **renderer** ([`Renderer`](/rust/orr/struct.Renderer.html)) holds the assets every scene
   shares and any number of scenes.
 - A **display** (`Display`) presents to a window. A program that only renders to textures

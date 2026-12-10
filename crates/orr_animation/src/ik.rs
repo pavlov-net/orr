@@ -1,7 +1,7 @@
 //! A two-bone solver and the rotation helpers limb placement needs. Everything works in one
 //! space, which for a pose is model space.
 
-use orr_math::{Quat, Vec3};
+use orr::math::{Quat, Vec3};
 
 use crate::pose::PoseMut;
 use crate::rig::Rig;
@@ -131,7 +131,7 @@ impl PoseMut<'_> {
 
 #[cfg(test)]
 mod tests {
-    use orr_math::Affine3;
+    use orr::math::Affine3;
 
     use super::*;
     use crate::pose::PoseArrays;

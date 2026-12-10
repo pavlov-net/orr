@@ -4,8 +4,8 @@ use orr_dlss::{
     DlssSdk, FgCamera, FgInputs, FrameGeneration, MIN_OUTPUT, Mode, Quality, RayReconstruction,
     RrInputs, SrInputs, SuperResolution,
 };
+use orr_gpu::{CommandList, Device, Texture};
 use orr_math::{DMat4, DVec3, Vec3};
-use orr_scene::orr_gpu::{CommandList, Device, Texture};
 
 use crate::{
     Error, FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature,
@@ -263,7 +263,7 @@ impl FrameGenerationFeature for FrameGeneration {
 fn hardware_scheduling(gpu: &Device) -> Option<bool> {
     cfg_select! {
         windows => {
-            use orr_scene::orr_gpu::interop::{self, lye::vk};
+            use orr_gpu::interop::{self, lye::vk};
             use vk::TaggedStructure as _;
 
             let raw = interop::raw_device(gpu);

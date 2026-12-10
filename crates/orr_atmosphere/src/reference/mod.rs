@@ -22,8 +22,8 @@ mod phase;
 
 use std::sync::LazyLock;
 
+use orr::math::{DMat3, DVec3};
 use orr_color::RgbPrimaries;
-use orr_math::{DMat3, DVec3};
 
 use self::medium::{COMPONENTS, Columns, Densities, Leg, Profile, Ray};
 use self::phase::{FogPhase, Rng};

@@ -6,8 +6,8 @@
 //! sky.
 
 use atmosphere_suite::{Probe, Rig, SUN, dir, earth, foggy, probe, sky_radiance};
-use orr::abi::TextureIndex;
-use orr::{DirectionalLight, DiscProfile, LightId};
+use orr::gpu::TextureIndex;
+use orr::scene::{DirectionalLight, DiscProfile, LightId};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference};
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};

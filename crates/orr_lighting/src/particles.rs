@@ -1,10 +1,10 @@
 //! The stock draw of a view's particle producer entries at the transparency point.
 
-use orr_scene::TransparencyPass;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Blend, ColorMask, ColorTarget, CompareOp, DepthAttachment, DepthLoad, DepthTarget, Device,
     Format, GpuPtr, MeshPipeline, MeshPipelineDesc, RasterState, ShaderStage, SpecData, StoreOp,
 };
+use orr_scene::TransparencyPass;
 
 use crate::shaders::media::particle_draw;
 use crate::shaders::types::ParticleLighting;

@@ -1,7 +1,7 @@
 //! Caustics: what photons start from each frame, built in the scene pass; the scene's
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
 };
 use orr_scene::{ClusterBlocks, LightTables, SceneRoot};

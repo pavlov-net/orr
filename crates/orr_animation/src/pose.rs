@@ -1,7 +1,7 @@
 //! Pose arrays: the joint transforms of many poses of one rig, back to back.
 
-use orr::orr_pack::skeleton::Trs;
-use orr_math::{Affine3, Quat, Vec3};
+use orr::math::{Affine3, Quat, Vec3};
+use orr::pack::skeleton::Trs;
 
 use crate::rig::Rig;
 

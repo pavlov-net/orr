@@ -6,10 +6,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use orr::{
-    ConsumerMarker, Display, DisplayRequest, FrameDesc, FrameTime, Renderer, RendererDesc,
-    SceneDesc,
-};
+use orr::output::{Display, DisplayRequest};
+use orr::scene::{ConsumerMarker, FrameTime, RendererDesc, SceneDesc};
+use orr::{FrameDesc, Renderer};
 use orr_math::DVec3;
 use orr_scene::testing::{assert_clean, device, wait};
 use tests::gpu::window::Window;

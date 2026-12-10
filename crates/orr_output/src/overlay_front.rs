@@ -1,6 +1,6 @@
 //! The layer in front of a pixel's dominant surface, which the blurs take into account.
 
-use orr_scene::orr_gpu::TextureIndex;
+use orr_gpu::TextureIndex;
 
 /// A view's nearest overlay or see-through layer per pixel, at the render extent, as lighting
 /// resolves it. Motion blur and depth of field read depth and motion blended from the dominant

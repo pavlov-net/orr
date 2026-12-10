@@ -37,32 +37,32 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Allocation, Blend, ColorMask, ColorTarget, CompareOp, DepthAttachment, DepthLoad, DepthTarget,
     Device, Format, GpuPtr, Hazards, MemoryKind, MeshPipeline, MeshPipelineDesc, QueueKind,
     RasterState, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureMemory,
     TextureUsage, TimelinePoint,
 };
-use orr::orr_pack::material::{Material, slot};
-use orr::orr_pack::mesh::MeshInfo;
-use orr::orr_pack::model::ModelInfo;
-use orr::orr_pack::{Archive, AssetId, Target};
-use orr::{
-    AffineRows, BoundTexture, ClusterTopology, CopyVariant, DirectionalLight, DiscProfile, Display,
-    DisplayRequest, FrameDesc, FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstancesDesc, Lens, Light, LightId, LightingStats, LitView, LoadState, MaterialGpu,
-    MediaSettings, ModelId, MountId, Opacity, OpaquePass, PackSource, PipelineId, Pose,
-    ProducerDesc, ProducerId, ProducerUpdate, Projection, Renderer, RendererDesc, SceneCompute,
-    SceneDesc, SceneId, SceneLightingSettings, ScreenshotRequest, TextureFilter,
-    TransformGroupDesc, TransformGroupId, TransparencyPass, ViewHistoryId, ViewHooks, ViewLighting,
-    ViewOutput, ViewTarget,
+use orr::lighting::{LightingStats, MediaSettings, SceneLightingSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
+use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::pack::material::{Material, slot};
+use orr::pack::mesh::MeshInfo;
+use orr::pack::model::ModelInfo;
+use orr::pack::{AffineRows, Archive, AssetId, Target};
+use orr::scene::{
+    BoundTexture, ClusterTopology, CopyVariant, DirectionalLight, DiscProfile, FrameStats,
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LightId,
+    LoadState, MaterialGpu, ModelId, MountId, Opacity, OpaquePass, PackSource, PipelineId, Pose,
+    ProducerDesc, ProducerId, ProducerUpdate, Projection, RendererDesc, SceneCompute, SceneDesc,
+    SceneId, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass, ViewHistoryId,
 };
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, MAX_SKY_LIGHTS};
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source};
 use orr_cook::{TextureSettings, Usage};
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
 
 use crate::field::{Grass, Heights, Slab, Terrain, blade_triangles, patch_triangles};
 use crate::grass::shaders::types::Field;
@@ -325,7 +325,7 @@ impl Settings {
             #[cfg(feature = "nsight-perf")]
             counter_frame: None,
             #[cfg(feature = "nsight-perf")]
-            counter_metrics: orr::orr_gpu::DEFAULT_COUNTER_METRICS
+            counter_metrics: orr::gpu::DEFAULT_COUNTER_METRICS
                 .iter()
                 .map(|&m| m.to_owned())
                 .collect(),
@@ -1590,7 +1590,7 @@ impl DenseVegetation {
     }
 }
 
-fn compute(renderer: &mut Renderer, module: &'static orr::orr_gpu::ShaderModule) -> PipelineId {
+fn compute(renderer: &mut Renderer, module: &'static orr::gpu::ShaderModule) -> PipelineId {
     renderer
         .compute_pipeline(module, "main", SpecData::default())
         .expect("pipeline")
@@ -1624,14 +1624,11 @@ pub struct Run {
     pub terrain_patches: u32,
     /// Cook, mounts and scene setup, ms.
     pub load_ms: f64,
-    pub memory: orr::orr_gpu::MemoryReport,
+    pub memory: orr::gpu::MemoryReport,
     /// The metrics of the counter frame and its passes, with their counters, when one was
     /// asked for and the device collects counters.
     #[cfg(feature = "nsight-perf")]
-    pub counters: Option<(
-        Vec<orr::orr_gpu::CounterMetric>,
-        Vec<orr::orr_gpu::PassResult>,
-    )>,
+    pub counters: Option<(Vec<orr::gpu::CounterMetric>, Vec<orr::gpu::PassResult>)>,
     /// The figures of the first script's exactly timed frames, in order.
     pub exact: Vec<FrameStats>,
     /// The blade field's capacities and the bytes of its own lists, when the grass is one.
@@ -1968,7 +1965,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
             {
                 let s = session.as_mut().expect("a counting frame's session");
                 match s.end_frame() {
-                    Ok(orr::orr_gpu::CounterFrame::Replay) => {
+                    Ok(orr::gpu::CounterFrame::Replay) => {
                         previous_t = replay_previous_t;
                         clock = replay_clock;
                     }
@@ -2112,11 +2109,8 @@ fn take_exact(renderer: &Renderer, ids: &mut Vec<u64>, exact: &mut Vec<FrameStat
 #[cfg(feature = "nsight-perf")]
 fn take_counters(
     renderer: &Renderer,
-    counted: &mut Option<(u64, Vec<orr::orr_gpu::CounterMetric>)>,
-    counters: &mut Option<(
-        Vec<orr::orr_gpu::CounterMetric>,
-        Vec<orr::orr_gpu::PassResult>,
-    )>,
+    counted: &mut Option<(u64, Vec<orr::gpu::CounterMetric>)>,
+    counters: &mut Option<(Vec<orr::gpu::CounterMetric>, Vec<orr::gpu::PassResult>)>,
 ) {
     let stats = renderer.stats();
     if counted.as_ref().is_some_and(|(id, _)| *id == stats.frame) {

@@ -2,8 +2,8 @@
 //! their views ask for, in both modes, holds every `path_may` and `path_may2` bit not exempted
 //! here with a reason. A bit no scene sets is code no quick run tests.
 
-use orr::orr_lighting::path_may;
-use orr::orr_scene::path_may2;
+use orr::lighting::path_may;
+use orr::scene::path_may2;
 
 use super::run::Outcome;
 use super::scene::Scene;

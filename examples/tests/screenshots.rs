@@ -37,18 +37,24 @@ mod viewer;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use orr::orr_gpu::{ClearColor, Format};
-use orr::orr_gpu::{QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::orr_pack::material::Material;
-use orr::orr_pack::{AssetId, Target};
-use orr::{
-    AccumulatedImage, Accumulator, Exposure, FocusPoint, FrameDesc, Glare, GroupKind, GroupWriter,
-    HookPass, InstanceFlags, InstancesDesc, Lens, LensDistortion, LightingDebugView, LitView,
-    OutputDebug, PackSource, Projection, Reconstruction, ReconstructionMode, ReferenceSettings,
-    Renderer, RendererDesc, SceneDesc, SceneId, Screenshot, ScreenshotRequest, TextureFilter,
-    TransformGroupDesc, TransformGroupId, TransparencyPass, UpscaleMode, UpscaleQuality,
-    ViewHistoryId, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+use orr::gpu::{
+    ClearColor, Format, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
+use orr::lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Quat, Vec3};
+use orr::output::{
+    AccumulatedImage, Accumulator, Exposure, HookPass, OutputDebug, Reconstruction,
+    ReconstructionMode, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
+};
+use orr::pack::material::Material;
+use orr::pack::{AssetId, Target};
+use orr::scene::{
+    FocusPoint, Glare, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LensDistortion,
+    PackSource, Projection, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc,
+    TransformGroupId, TransparencyPass, ViewHistoryId,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source};
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
@@ -57,8 +63,6 @@ use orr_examples::{
     Capture, LinearCapture, Options, Workers, assert_clean, device, enable_reconstruction,
     fixed_time, mount_at,
 };
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Quat, Vec3};
 use orr_scene::testing::{Image, Pixels, flip};
 
 /// One example runs at a time on the shared device.
@@ -860,7 +864,7 @@ impl Lamp {
         Self::with_material(Material {
             base_color: [0.0; 3],
             emission_color: [1.0; 3],
-            emission_luminance: 0.5 / orr::orr_output::exposure_from_ev100(LAMP_EV100),
+            emission_luminance: 0.5 / orr::output::exposure_from_ev100(LAMP_EV100),
             ..Material::default()
         })
     }
@@ -1129,7 +1133,7 @@ fn render_view_blurs_a_see_through_lamp_by_its_coverage() {
         base_color: [0.0; 3],
         specular_weight: 0.0,
         emission_color: [1.0; 3],
-        emission_luminance: 0.9 / orr::orr_output::exposure_from_ev100(LAMP_EV100),
+        emission_luminance: 0.9 / orr::output::exposure_from_ev100(LAMP_EV100),
         geometry_opacity: coverage,
         alpha_mode: Material::BLEND,
         ..Material::default()

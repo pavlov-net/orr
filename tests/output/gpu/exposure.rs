@@ -1,9 +1,10 @@
 //! Auto and manual exposure on the GPU against CPU models of the meter and adapt.
 
 use orr_color::{Chromaticity, rec709_to_rec2020};
+use orr_gpu::OutputFormat;
 use orr_output::{
     AutoExposure, CalibrationPattern, DisplayRequest, Exposure, ExposureTelemetry, Grade, MID_GRAY,
-    MeterWeights, OutputDebug, OutputFormat, Physiological, ViewOutput, ev100_from_exposure,
+    MeterWeights, OutputDebug, Physiological, ViewOutput, ev100_from_exposure,
     ev100_from_luminance, exposure_from_ev100, luminance_from_ev100,
 };
 use orr_scene::SkyStats;
@@ -557,9 +558,10 @@ fn debug_views() {
 }
 
 mod local_exposure {
+    use orr_gpu::OutputFormat;
     use orr_output::{
-        DisplayRequest, Exposure, LocalExposure, OutputDebug, OutputFormat, ViewOutput,
-        exposure_from_ev100, keyed_ev100, luminance_from_ev100,
+        DisplayRequest, Exposure, LocalExposure, OutputDebug, ViewOutput, exposure_from_ev100,
+        keyed_ev100, luminance_from_ev100,
     };
     use orr_scene::testing::assert_clean;
     use tests::output::Harness;

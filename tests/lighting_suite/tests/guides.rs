@@ -8,8 +8,9 @@ use lighting_suite::bed::{
     TINTED_SLAB, look,
 };
 use orr_gpu::KernelSet;
-use orr_lighting::{GuideKind, Light, LightingDebugView, ViewLighting};
+use orr_lighting::{GuideKind, LightingDebugView, ViewLighting};
 use orr_math::{Mat3, Quat, Vec2, Vec3};
+use orr_scene::Light;
 use orr_scene::ViewDesc;
 
 fn paths(settings: ViewLighting) -> Paths {

@@ -30,6 +30,7 @@ tracy = ["orr_gpu/tracy"]
 [dependencies]
 orr_scene.workspace = true
 orr_gpu.workspace = true
+orr_pack.workspace = true
 orr_lighting.workspace = true
 orr_output.workspace = true
 orr_math.workspace = true

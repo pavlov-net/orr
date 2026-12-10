@@ -10,7 +10,6 @@ links = "orr_animation"
 
 [dependencies]
 orr.workspace = true
-orr_math.workspace = true
 orr_shaders.workspace = true
 
 [build-dependencies]

@@ -6,13 +6,12 @@ sidebar:
 ---
 
 Depend on orr from git at a fixed commit. Add `orr_cook` if you cook
-assets at run time, and `orr_math` for the vector and transform types orr's API takes:
+assets at run time:
 
 ```toml
 [dependencies]
 orr = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 orr_cook = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
-orr_math = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 ```
 
 Cargo checks your toolchain against orr's `rust-version` and says if it's too old. On x86-64,

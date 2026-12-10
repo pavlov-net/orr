@@ -11,8 +11,8 @@
 use std::array::from_fn;
 use std::sync::LazyLock;
 
+use orr::math::DVec3;
 use orr_color::{LUMINOUS_EFFICACY, RgbPrimaries};
-use orr_math::DVec3;
 
 use crate::spectrum_data::{OZONE_CROSS_SECTION, SOLAR_IRRADIANCE};
 

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use orr_scene::orr_gpu::{ComputePipeline, Device, ShaderModule, ShaderStage, SpecData};
+use orr_gpu::{ComputePipeline, Device, ShaderModule, ShaderStage, SpecData};
 use orr_scene::{Loading, SceneFeatures, Urgency};
 use orr_shaders::abi::SpecEntry;
 

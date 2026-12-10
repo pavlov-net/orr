@@ -5,17 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{Device, QueueKind, TimelinePoint};
-use orr::orr_output::ev100_from_luminance;
-use orr::orr_pack::layout::{CameraFrame, CameraSource};
-use orr::orr_pack::{AssetId, Target, names};
-use orr::{
-    AccumulatedImage, Accumulator, Exposure, FrameDesc, FrameTime, HookPass, InstanceFlags, Lens,
-    LitView, LoadState, MountId, PackSource, PartitionId, PartitionRef, Projection, Reconstruction,
-    ReferenceSettings, Renderer, ResidencyStats, SceneDesc, SceneId, SceneLightingSettings,
-    SceneWriter, ScreenshotRequest, TextureFilter, ThinLens, ViewHistoryId, ViewHooks,
-    ViewLighting, ViewOutput, ViewTarget,
+use orr::gpu::{Device, QueueKind, TimelinePoint};
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting};
+use orr::output::{
+    AccumulatedImage, Accumulator, Exposure, HookPass, Reconstruction, ScreenshotRequest,
+    ViewOutput, ev100_from_luminance,
 };
+use orr::pack::layout::{CameraFrame, CameraSource};
+use orr::pack::{AssetId, Target, names};
+use orr::scene::{
+    FrameTime, InstanceFlags, Lens, LoadState, MountId, PackSource, PartitionId, PartitionRef,
+    Projection, ResidencyStats, SceneDesc, SceneId, TextureFilter, ViewHistoryId,
+};
+use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_color::luminance;
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, StaticDisplacement,
@@ -266,7 +268,7 @@ impl Stage {
 
     /// The mounted pack's layout, once mounting has landed, which it does within the frames it
     /// runs.
-    pub(crate) fn layout(&mut self, placed: &Placed) -> Result<orr::Layout, String> {
+    pub(crate) fn layout(&mut self, placed: &Placed) -> Result<orr::scene::Layout, String> {
         let started = Instant::now();
         loop {
             match self.renderer.mount_state(placed.mount) {
@@ -300,7 +302,7 @@ impl Stage {
     /// writes it too.
     pub(crate) fn place(
         &mut self,
-        layout: &orr::Layout,
+        layout: &orr::scene::Layout,
         placed: &mut Placed,
         write: impl FnOnce(&mut SceneWriter<'_>, &[PartitionId]) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -801,7 +803,7 @@ pub(crate) fn residency_failed(
 }
 
 /// The stage's camera, which must be its only one.
-pub(crate) fn only_camera(layout: &orr::Layout) -> Result<CameraSource, String> {
+pub(crate) fn only_camera(layout: &orr::scene::Layout) -> Result<CameraSource, String> {
     let cameras: Vec<&CameraSource> = layout.partitions.iter().flat_map(|p| &p.cameras).collect();
     match cameras.as_slice() {
         [c] => Ok((*c).clone()),

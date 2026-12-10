@@ -16,17 +16,19 @@ use std::time::Duration;
 
 use egui::epaint::ClippedShape;
 use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, Shape, TexturesDelta, vec2};
-use orr::orr_gpu::{
-    Device, DeviceDesc, Format, MemoryKind, QueueKind, QueueRequest, SpecData, StorageImageIndex,
-    Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc as ImageView,
+use orr::gpu::{
+    Device, DeviceDesc, Format, MemoryKind, OutputFormat, QueueKind, QueueRequest, SpecData,
+    StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
+    ViewDesc as ImageView,
 };
-use orr::{
-    ConsumerMarker, Display, DisplayRequest, DlssSdk, FrameDesc, FrameGenerationMode, FrameTime,
-    Lens, Projection, Renderer, RendererDesc, SceneId, TextureFilter, ViewDesc, ViewHistoryId,
+use orr::output::{Display, DisplayRequest, DlssSdk, FrameGenerationMode};
+use orr::scene::{
+    ConsumerMarker, FrameTime, Lens, Projection, RendererDesc, SceneId, TextureFilter, ViewDesc,
+    ViewHistoryId,
 };
+use orr::{FrameDesc, Renderer};
 use orr_egui::Painter;
 use orr_math::{DVec3, Quat, UVec2, Vec2};
-use orr_output::OutputFormat;
 use orr_output::orr_dlss::Uuid;
 use tests::gpu::window::Window;
 use tests::gpu::{check_latency_reports, watch_latency_markers};
@@ -252,7 +254,8 @@ fn frame_generation_presents_generated_images_before_each_frame() {
             [extent[0].div_ceil(8), extent[1].div_ceil(8), 1],
         );
         list.end_pass();
-        f.compose(t.color_sampled, orr::Primaries::Rec709).unwrap();
+        f.compose(t.color_sampled, orr::output::Primaries::Rec709)
+            .unwrap();
         let view = ViewDesc {
             scene: SceneId(0),
             history: ViewHistoryId(0),
@@ -400,16 +403,15 @@ fn frame_generation_presents_generated_images_before_each_frame() {
 mod lens_distortion {
     use std::time::Duration;
 
+    use orr_gpu::{
+        Allocation, ComputePipeline, Device, DeviceDesc, Format, Hazards, MemoryKind, OutputFormat,
+        QueueKind, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
+        TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    };
     use orr_output::orr_dlss::{DlssSdk, FgCamera, FgInputs, FrameGeneration};
     use orr_output::{
         ComposePass, ComposeRoot, ComposeSource, DisplayRequest, DistortionField, Exposure,
-        ExposurePass, OutputFormat, OutputKernels, OutputView, ResolvedDisplay, TonemapPass,
-        ViewOutput,
-    };
-    use orr_scene::orr_gpu::{
-        Allocation, ComputePipeline, Device, DeviceDesc, Format, Hazards, MemoryKind, QueueKind,
-        ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-        TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+        ExposurePass, OutputKernels, OutputView, ResolvedDisplay, TonemapPass, ViewOutput,
     };
     use orr_scene::testing::{Image, Pixels, flip, read_texture_on};
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};

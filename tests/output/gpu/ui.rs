@@ -15,14 +15,14 @@ use orr_color::{
     srgb_decode, srgb_encode,
 };
 use orr_egui::Painter;
+use orr_gpu::{
+    Allocation, Format, Hazards, MemoryKind, OutputFormat, QueueKind, Stages, StorageImageIndex,
+    Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+};
 use orr_math::{DMat3, DVec3};
 use orr_output::{
-    CapturePass, ComposePass, ComposeRoot, ComposeSource, DisplayRequest, OutputFormat,
-    OutputKernels, OutputView, ResolvedDisplay, UiLayer,
-};
-use orr_scene::orr_gpu::{
-    Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, StorageImageIndex, Texture,
-    TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    CapturePass, ComposePass, ComposeRoot, ComposeSource, DisplayRequest, OutputKernels,
+    OutputView, ResolvedDisplay, UiLayer,
 };
 use orr_scene::testing::{assert_clean, device, read_texture, wait};
 

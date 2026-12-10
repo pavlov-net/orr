@@ -9,14 +9,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr_math::DVec3;
-use orr_scene::ViewDesc as SceneView;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     self, Allocation, CommandList, Device, Format, Hazards, HdrMetadata, LatencyMarker, LowLatency,
     MemoryKind, OutputFormat, PresentMode, QueueKind, Refresh, Stages, StorageImageIndex,
     Swapchain, SwapchainDesc, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     TimelinePoint, ViewDesc, WindowExtent,
 };
+use orr_math::DVec3;
+use orr_scene::ViewDesc as SceneView;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use crate::frame_generation::{DynamicCount, min_interval_us};

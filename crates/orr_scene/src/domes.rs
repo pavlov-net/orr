@@ -4,8 +4,9 @@
 
 use orr_gpu::{DEFAULT_ENVIRONMENT, SamplerIndex, TextureIndex};
 use orr_math::{Affine3, Quat, Vec3};
+use orr_pack::AffineRows;
 
-use crate::{AffineRows, DomeGpu, EnvironmentData};
+use crate::{DomeGpu, EnvironmentData};
 
 /// A dome of one scene, which the scene hands out again once the frame that removed it has
 /// completed.

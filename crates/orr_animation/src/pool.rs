@@ -1,15 +1,14 @@
 //! Skinned pools: copies of one rig in a scene, their placement, their palettes and the
 //! frame's pose jobs.
 
-use orr::abi::GpuPtr;
-use orr::orr_gpu::{Allocation, Device, Hazards, MemoryKind, SpecData, Stages};
-use orr::orr_scene::SceneWriter;
-use orr::{
-    AffineRows, GroupKind, GroupWriter, InstanceFlags, InstanceRange, ModelId, PipelineId,
-    Renderer, Result, SceneCompute, SceneId, SkeletonRef, SkinnedDesc, TransformGroupDesc,
-    TransformGroupId,
+use orr::gpu::{Allocation, Device, GpuPtr, Hazards, MemoryKind, SpecData, Stages};
+use orr::math::{Affine3, DVec3, Mat3, Vec3};
+use orr::pack::AffineRows;
+use orr::scene::{
+    GroupKind, GroupWriter, InstanceFlags, InstanceRange, ModelId, PipelineId, SceneCompute,
+    SceneId, SceneWriter, SkeletonRef, SkinnedDesc, TransformGroupDesc, TransformGroupId,
 };
-use orr_math::{Affine3, DVec3, Mat3, Vec3};
+use orr::{Renderer, Result};
 use orr_shaders::bytemuck::{Pod, Zeroable};
 
 use crate::blend::Sample;

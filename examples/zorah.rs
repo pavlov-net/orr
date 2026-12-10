@@ -35,19 +35,21 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Device, Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
-use orr::orr_pack::layout::{AttributeValue, Group};
-use orr::orr_pack::texture::TextureInfo;
-use orr::orr_pack::{Archive, AssetId, Target, names};
-use orr::{
-    Budgets, DirectionalLight, DiscProfile, Display, DisplayRequest, Exposure, FrameDesc,
-    FrameTime, InstanceFlags, Layout, Lens, Light, LightId, LitView, LoadState, PackSource,
-    PartitionRef, Projection, Renderer, RendererDesc, RequestSource, ResidencyClass,
-    ResidencyStats, SceneDesc, SceneLightingSettings, SceneWriter, ScreenshotRequest,
-    TextureFilter, UiPass, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+use orr::lighting::{SceneLightingSettings, ViewLighting};
+use orr::math::{Affine3, DMat3, DQuat, DVec3, Mat3, Vec3};
+use orr::output::{Display, DisplayRequest, Exposure, ScreenshotRequest, UiPass, ViewOutput};
+use orr::pack::layout::{AttributeValue, Group};
+use orr::pack::texture::TextureInfo;
+use orr::pack::{Archive, AssetId, Target, names};
+use orr::scene::{
+    Budgets, DirectionalLight, DiscProfile, FrameTime, InstanceFlags, Layout, Lens, Light, LightId,
+    LoadState, PackSource, PartitionRef, Projection, RendererDesc, RequestSource, ResidencyClass,
+    ResidencyStats, SceneDesc, TextureFilter,
 };
+use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, GltfLayout, GltfSettings, InputChannels, LodMode,
@@ -62,7 +64,6 @@ use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, entry_head,
     environment_map, fixed_time, init_logging,
 };
-use orr_math::{Affine3, DMat3, DQuat, DVec3, Mat3, Vec3};
 use serde_json::Value;
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
@@ -468,7 +469,7 @@ fn budgets() -> Budgets {
     let defaults = Budgets::default();
     let mesh_page_pool =
         std::env::var("ZORAH_MESH_POOL_GIB").map_or(defaults.mesh_page_pool, |g| {
-            orr::PoolSize::Bytes(
+            orr::scene::PoolSize::Bytes(
                 g.parse::<u64>()
                     .expect("ZORAH_MESH_POOL_GIB is a count of GiB")
                     << 30,
@@ -480,7 +481,7 @@ fn budgets() -> Budgets {
             p.parse().expect("ZORAH_RT_CUT_PIXELS is a count of pixels")
         }),
         rt_cut_memory: std::env::var("ZORAH_RT_CUT_MIB").map_or(defaults.rt_cut_memory, |m| {
-            orr::PoolSize::Bytes(
+            orr::scene::PoolSize::Bytes(
                 m.parse::<u64>()
                     .expect("ZORAH_RT_CUT_MIB is a count of MiB")
                     << 20,
@@ -701,7 +702,7 @@ device memory: {:.2} GiB used of {:.2} budget ({:.2} heap), {:.2} in blocks",
                 gib(h.block_bytes)
             );
         }
-        let kinds: Vec<String> = orr::orr_gpu::MemoryKind::ALL
+        let kinds: Vec<String> = orr::gpu::MemoryKind::ALL
             .iter()
             .zip(&memory.kinds)
             .filter(|(_, u)| u.bytes > 0)
@@ -1064,8 +1065,8 @@ fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    use orr::LightingDebugView;
-    use orr::orr_lighting::{GuideKind, TracedKind};
+    use orr::lighting::LightingDebugView;
+    use orr::lighting::{GuideKind, TracedKind};
     let debug_view = match std::env::var("ZORAH_DEBUG_VIEW").as_deref() {
         Err(_) => LightingDebugView::None,
         Ok("dielectric") => LightingDebugView::DielectricLayer,
@@ -1163,7 +1164,7 @@ fn run(options: &Options) -> Option<Capture> {
         {
             log::info!("taking {gib} GiB of device memory at frame {i}");
             for _ in 0..gib {
-                let kind = orr::orr_gpu::MemoryKind::DeviceLocal;
+                let kind = orr::gpu::MemoryKind::DeviceLocal;
                 held.push(
                     gpu.gpu_malloc::<u8>(kind, 1 << 30, "zorah pressure")
                         .expect("pressure"),

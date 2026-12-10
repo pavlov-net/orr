@@ -2,10 +2,11 @@
 //! a sun with one traced shadow ray and a constant sky, composed to the frame, and on request
 //! read back for a headless capture.
 
-use orr::orr_gpu::{Allocation, Format, Hazards, MemoryKind, SpecData, Stages};
-use orr::orr_output::Image;
-use orr::{Frame, PipelineId, RasterView, Renderer};
-use orr_math::Vec3;
+use orr::gpu::{Allocation, Format, Hazards, MemoryKind, SpecData, Stages};
+use orr::math::Vec3;
+use orr::output::Image;
+use orr::scene::{PipelineId, RasterView};
+use orr::{Frame, Renderer};
 
 use crate::shaders::{capture, sun_shadow};
 use crate::{Capture, device};
@@ -134,7 +135,7 @@ impl SunShade {
             list.dispatch(encode, self.capture_root.gpu(), groups);
             list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         }
-        f.compose(target.sampled, orr::Primaries::Rec709)
+        f.compose(target.sampled, orr::output::Primaries::Rec709)
             .expect("compose");
     }
 

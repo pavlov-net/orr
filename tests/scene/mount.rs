@@ -15,6 +15,10 @@ use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, LodMode, Manifest, MaterialPatch, MeshInput,
     MeshSettings, Placement, PrototypeSpec, Source, TextureSettings, Usage,
 };
+use orr_gpu::{
+    Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest, Stages, Texture,
+    TextureIndex, TextureRegion,
+};
 use orr_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
 use orr_pack::material::{Material, TextureBinding, filter, slot, wrap};
@@ -24,10 +28,6 @@ use orr_pack::names::ModelName;
 use orr_pack::texture::TextureInfo;
 use orr_pack::{Archive, ArchiveWriter, AssetId, BlobIn, Class, Codec, Entry, Span, Target};
 use orr_scene::PageId;
-use orr_scene::orr_gpu::{
-    Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest, Stages, Texture,
-    TextureIndex, TextureRegion,
-};
 use orr_scene::testing::{
     assert_clean, assert_clean_on, device, global_tables, mesh_page_tables, mount_pending,
     mounted_texture, read_buffer_on, read_texture_on, wait_on,
@@ -885,8 +885,8 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
 /// at other indices: rays through each still meet it, by the index its table's base gives.
 #[test]
 fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
+    use orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages};
     use orr_math::Quat;
-    use orr_scene::orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages};
     use orr_scene::{MediumProxy, MediumProxyId, ProxyDensity};
     use tests::scene::shaders::proxy_rays::{self, Root, Seen};
 
@@ -1125,7 +1125,7 @@ fn whole_textures(count: usize) -> (Arc<[u8]>, u64) {
 
 #[test]
 fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_assets() {
-    use orr_scene::orr_gpu::MemoryKind;
+    use orr_gpu::MemoryKind;
     let _serial = serial();
     let staged = staged_device();
     let bytes = pack();
@@ -2352,7 +2352,7 @@ fn consumer_blobs() -> (Vec<u8>, Vec<u8>) {
 
 /// Tiles above the tail and bytes of the mip tails of `TILED[t]` on `dev`.
 fn tiled_layout(dev: &Device, t: usize) -> (u64, u64) {
-    use orr_scene::orr_gpu::{Format, TextureDesc, TextureKind, TextureMemory, TextureUsage};
+    use orr_gpu::{Format, TextureDesc, TextureKind, TextureMemory, TextureUsage};
     let (_, w, h, layers, cube) = TILED[t];
     let desc = TextureDesc {
         kind: if cube {
@@ -2606,7 +2606,7 @@ fn a_texture_without_a_mip_tail_places_whole() {
 /// the taps raise more cells than it holds, and still load every tile they want.
 #[test]
 fn taps_of_a_streamed_texture_read_its_resident_mips_and_load_the_tiles_they_want() {
-    use orr_scene::orr_gpu::{AddressMode, Filter, MemoryKind, SamplerDesc};
+    use orr_gpu::{AddressMode, Filter, MemoryKind, SamplerDesc};
     use tests::scene::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
@@ -2885,8 +2885,8 @@ fn mirror_feedback(
     reach: usize,
     [before, after]: [u64; 2],
 ) {
+    use orr_gpu::MemoryKind;
     use orr_math::Mat3;
-    use orr_scene::orr_gpu::MemoryKind;
     use orr_scene::{Lens, Projection, TextureFilter, ViewDesc};
     use tests::scene::pipeline;
     use tests::scene::shaders::trace;
@@ -3328,9 +3328,9 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
 /// each tile streams as a texture a material binds does.
 #[test]
 fn a_tile_set_mounts_as_a_table_of_streamed_textures() {
+    use orr_gpu::MemoryKind;
     use orr_pack::texture::vk;
     use orr_pack::tiles::TextureTiles;
-    use orr_scene::orr_gpu::MemoryKind;
     use tests::scene::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
@@ -3456,7 +3456,7 @@ fn cooked_tiles_read(
     tiles: &[(&str, [u8; 3])],
     cases: &[([f32; 2], [f32; 3])],
 ) {
-    use orr_scene::orr_gpu::MemoryKind;
+    use orr_gpu::MemoryKind;
     use tests::scene::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
@@ -3751,8 +3751,8 @@ fn settle_blob(scenes: &mut Scenes, id: orr_scene::BlobId) -> LoadState {
 
 #[test]
 fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
+    use orr_gpu::{Format, MemoryKind, TextureDesc, TextureMemory, TextureUsage};
     use orr_scene::BlobTarget;
-    use orr_scene::orr_gpu::{Format, MemoryKind, TextureDesc, TextureMemory, TextureUsage};
     let _serial = serial();
     let (texels, data) = consumer_blobs();
     let path = write_pack("tiled.orr", tiled_pack());
@@ -3878,8 +3878,8 @@ fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
 
 #[test]
 fn a_requested_blob_lands_while_a_mount_build_waits_on_the_loading_queue() {
+    use orr_gpu::MemoryKind;
     use orr_scene::BlobTarget;
-    use orr_scene::orr_gpu::MemoryKind;
     let _serial = serial();
     let dev = device();
     let (Some(loading), Some(_)) = (dev.queue(QueueKind::Loading), dev.queue(QueueKind::Copy))
@@ -4258,9 +4258,9 @@ fn the_clas_pool_allocator_places_like_a_first_fit_reference() {
 /// or more than a page, a streamed page's CLAS free together, and some pages are held, their
 /// free units marked used, for a round.
 fn first_fit_rounds(page_count: u32, clas_count: usize, rounds: u32) {
+    use orr_gpu::{MemoryKind, RtasOp};
     use orr_scene::ClasOrder;
     use orr_scene::memory::RangeAllocator;
-    use orr_scene::orr_gpu::{MemoryKind, RtasOp};
     const WORDS: u32 = 16;
     const UNITS: u32 = 32 * WORDS;
     let dev = device();
@@ -4489,7 +4489,7 @@ fn first_fit_rounds(page_count: u32, clas_count: usize, rounds: u32) {
 /// error.
 #[test]
 fn the_traversal_requests_kept_are_those_of_the_largest_errors() {
-    use orr_scene::orr_gpu::MemoryKind;
+    use orr_gpu::MemoryKind;
     // `cut.slang`: the counters, CUT_REQUESTS, CUT_FEEDBACK, FEEDBACK_BUCKETS and its shift.
     const COUNTERS: u64 = 25;
     const REQUESTS: usize = 16;
@@ -5790,7 +5790,7 @@ fn filter_taps(
     binding: &TextureBinding,
     modes: u32,
 ) -> Vec<[f32; 4]> {
-    use orr_scene::orr_gpu::MemoryKind;
+    use orr_gpu::MemoryKind;
     use tests::scene::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let dev = device();

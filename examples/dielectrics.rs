@@ -20,18 +20,23 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Format, QueueKind, SpecData, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
-use orr::orr_pack::material::{Material, slot};
-use orr::orr_pack::{AssetId, Target};
-use orr::{
-    AccumulatedImage, Accumulator, BoundTexture, ClusterTopology, DirectionalLight, DiscProfile,
-    Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, HookPass, InstanceFlags,
-    InstancesDesc, Lens, Light, LitView, MaterialGpu, PackSource, ProducerId, Projection,
-    ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings, ScreenshotRequest,
-    TextureFilter, TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Vec3};
+use orr::output::{
+    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, ViewOutput,
 };
+use orr::pack::material::{Material, slot};
+use orr::pack::{AssetId, Target};
+use orr::scene::{
+    BoundTexture, ClusterTopology, DirectionalLight, DiscProfile, FrameTime, GroupKind,
+    GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, MaterialGpu, PackSource, ProducerId,
+    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source, TextureSettings, Usage,
 };
@@ -42,8 +47,6 @@ use orr_examples::window::Window;
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, environment_map, fixed_time, mount_at,
 };
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Vec3};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;

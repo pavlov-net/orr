@@ -1,6 +1,6 @@
 //! The UI layer UI renderers draw into and compose blends over the image.
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     ClearColor, ClearTarget, CommandList, Device, Format, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureUsage, ViewDesc,
 };

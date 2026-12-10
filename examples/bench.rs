@@ -20,10 +20,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use orr::orr_gpu::MemoryKind;
+use orr::gpu::MemoryKind;
 #[cfg(feature = "nsight-perf")]
-use orr::orr_gpu::{CounterMetric, PassCounters, PassResult};
-use orr::{FrameStats, LightingStats};
+use orr::gpu::{CounterMetric, PassCounters, PassResult};
+use orr::lighting::LightingStats;
+use orr::scene::FrameStats;
 #[cfg(feature = "nsight-perf")]
 use orr_examples::request_perf_counters;
 use orr_examples::vegetation::{Run, Sample, Script, Settings, run, settled};

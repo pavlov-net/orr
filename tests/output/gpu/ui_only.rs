@@ -4,9 +4,11 @@
 #![cfg(windows)]
 
 use egui::{Context, FullOutput, Pos2, RawInput, Rect, TexturesDelta, vec2};
-use orr::{Display, DisplayRequest, FrameDesc, FrameTime, Renderer, RendererDesc};
+use orr::output::{Display, DisplayRequest};
+use orr::scene::{FrameTime, RendererDesc};
+use orr::{FrameDesc, Renderer};
 use orr_egui::Painter;
-use orr_output::OutputFormat;
+use orr_gpu::OutputFormat;
 use orr_scene::testing::{assert_clean, device, wait};
 use tests::gpu::window::Window;
 

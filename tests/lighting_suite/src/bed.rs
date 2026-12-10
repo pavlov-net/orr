@@ -21,24 +21,26 @@ use orr_gpu::{
 };
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
-    BsdfTables, DirectionalLight, DiscProfile, DofBackgroundPass, EnvironmentMapGpu, ExtraGuides,
-    Light, LightId, LightingKernels, LightingView, ParticleDraw, PathNeeds, ReferenceSettings,
-    SceneLighting, SceneLightingSettings, ScenePass, ViewLighting, ViewPass,
+    BsdfTables, DofBackgroundPass, EnvironmentMapGpu, ExtraGuides, LightingKernels, LightingView,
+    ParticleDraw, PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass,
+    ViewLighting, ViewPass,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
+use orr_pack::AffineRows;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
 use orr_scene::{
-    AffineRows, BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc,
-    FrameTime, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc,
-    Lens, LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId,
-    Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
-    SkinnedDesc, SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency,
-    ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
+    GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
+    LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, ModelId, MountId, Opacity,
+    PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView, RendererDesc,
+    SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
+    SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena,
+    ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
+use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
 
 use crate::shaders::{

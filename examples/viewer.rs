@@ -13,13 +13,16 @@
 
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, ExposureTelemetry, FrameDesc,
-    FrameTime, HookPass, Lens, LitView, Projection, ReferenceSettings, Renderer, RendererDesc,
-    ResolvedDisplay, ScreenshotRequest, TextureFilter, ViewHooks, ViewLighting, ViewOutput,
-    ViewTarget,
+use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::lighting::{ReferenceSettings, ViewLighting};
+use orr::math::Vec3;
+use orr::math::camera::rh::view;
+use orr::output::{
+    AccumulatedImage, Accumulator, Display, DisplayRequest, ExposureTelemetry, HookPass,
+    ResolvedDisplay, ScreenshotRequest, ViewOutput,
 };
+use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
@@ -27,8 +30,6 @@ use orr_examples::window::Window;
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
 };
-use orr_math::Vec3;
-use orr_math::camera::rh::view;
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -197,7 +198,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
-        let mut ui = |pass: &mut orr::UiPass<'_, '_>| overlay.paint(pass, id);
+        let mut ui = |pass: &mut orr::output::UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
             scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ui: Some(&mut ui),

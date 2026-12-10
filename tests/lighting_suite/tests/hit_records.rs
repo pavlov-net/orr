@@ -26,8 +26,8 @@ use orr_gpu::{
     Allocation, CompileThreads, Hazards, HitGroup, RayPipeline, RayPipelineDesc, RayPipelineFlags,
     ShaderRecord, ShaderStage, SpecData, Stages,
 };
-use orr_lighting::Light;
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec3};
+use orr_scene::Light;
 use orr_scene::{
     GroupKind, GroupWriter, HitGroups, InstanceFlags, InstanceRange, InstancesDesc, MediumProxy,
     MediumProxyId, ModelId, Opacity, ProxyDensity, SceneWriter, TransformGroupDesc,

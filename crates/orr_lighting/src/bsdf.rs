@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use crate::openpbr::{LUTS, Lut, LutFormat};
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     self, Device, FIRST_FREE_IMAGE_SLOT, Format, Hazards, LIGHTING_TABLE_SLOT, MemoryKind,
     QueueKind, Stages, Texture, TextureDesc, TextureKind, TextureMemory, TextureRegion,
     TextureUsage, ViewDesc,
@@ -126,7 +126,7 @@ fn upload(device: &Device) -> Result<Vec<Texture>, Error> {
 mod tests {
     use super::{LIGHTING_TABLE_SLOT, LUTS, SPECTRAL};
     use crate::shaders::path::plain;
-    use orr_scene::orr_gpu::LIGHTING_TABLE_SLOTS;
+    use orr_gpu::LIGHTING_TABLE_SLOTS;
 
     #[test]
     fn kernels_default_to_the_reserved_table_slot() {

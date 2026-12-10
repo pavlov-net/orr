@@ -2,7 +2,7 @@
 //! no denoising: the two traits a backend implements and what a feature reads. Ray
 //! reconstruction ([`crate::reconstruction`]) is the denoising counterpart.
 
-use orr_scene::orr_gpu::{CommandList, Texture};
+use orr_gpu::{CommandList, Texture};
 
 use crate::{Error, ReconstructionMode, ReconstructionSupport, Result, UpscaleQuality};
 

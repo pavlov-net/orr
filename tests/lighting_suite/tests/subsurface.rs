@@ -18,11 +18,9 @@ use openpbr_ref::walk::{
     DielectricWalks, Interface, Light as CpuLight, Medium, Shape, Walks, fresnel, top_exit,
 };
 use orr_gpu::{Hazards, KernelSet, Stages};
-use orr_lighting::{
-    DirectionalLight, DiscProfile, Light, LightingDebugView, ReferenceSettings, SubsurfaceTable,
-    ViewLighting,
-};
+use orr_lighting::{LightingDebugView, ReferenceSettings, SubsurfaceTable, ViewLighting};
 use orr_math::{DVec3, Mat3, Vec3};
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 
 /// Lanes per case of `walk_probe.slang`.
 const LANES: u64 = 256;

@@ -14,8 +14,8 @@ use lighting_suite::{
 };
 use orr_gpu::{Allocation, ComputePipeline, DEFAULT_MEDIUM, GpuPtr, Hazards, Stages};
 use orr_lighting::{
-    DirectionalLight, DiscProfile, EmissiveSelection, LIGHT_TILE_SIZE, LIGHT_TILES, Light, LightId,
-    LightSample, LightSetGpu, SceneLighting, SceneLightingSettings, ScenePass,
+    EmissiveSelection, LIGHT_TILE_SIZE, LIGHT_TILES, LightSample, LightSetGpu, SceneLighting,
+    SceneLightingSettings, ScenePass,
 };
 use orr_lighting::{LocalLight, LocalLights};
 use orr_math::{Affine3, DVec3, Mat3, Vec3};
@@ -26,6 +26,7 @@ use orr_scene::{
     ProducerClusterGpu, ProducerDesc, ProducerId, ProducerUpdate, SceneCompute, SceneDesc,
     SceneWriter, Shaping, TransformGroupDesc, material_flags,
 };
+use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
 use shader_math::stats::chi_square_p;
 
 const BAKE: &str = "environment/bake";

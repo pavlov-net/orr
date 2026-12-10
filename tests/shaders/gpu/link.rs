@@ -3,7 +3,8 @@
 
 use std::assert_matches;
 
-use orr::{Renderer, RendererDesc};
+use orr::Renderer;
+use orr::scene::RendererDesc;
 use orr_gpu::{
     Allocation, ComputePipeline, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderModule, ShaderStage,
     SpecData, Stage, Stages,
@@ -276,7 +277,7 @@ fn renderer_accepts_a_set_built_against_its_kernels() {
 #[test]
 fn renderer_rejects_a_set_built_against_other_kernels() {
     match renderer_error(&orr_edited::KERNELS) {
-        Some(orr::Error::Scene(orr::SceneError::Kernels(e))) => {
+        Some(orr::Error::Scene(orr::scene::Error::Kernels(e))) => {
             assert_eq!(e.kernel, "environment/bake");
             assert_matches!(e.reason, Mismatch::Interface { .. }, "{e}");
         }
@@ -285,7 +286,7 @@ fn renderer_rejects_a_set_built_against_other_kernels() {
     // The fixture's `resolve` shares its kernel name with orr_scene's material resolve, so
     // its entry points are compared and differ.
     match renderer_error(&linked::KERNELS) {
-        Some(orr::Error::Scene(orr::SceneError::Kernels(e))) => {
+        Some(orr::Error::Scene(orr::scene::Error::Kernels(e))) => {
             assert_eq!(e.kernel, "resolve");
             assert_eq!(e.reason, Mismatch::EntryPoints, "{e}");
         }

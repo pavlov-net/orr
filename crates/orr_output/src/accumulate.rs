@@ -1,6 +1,6 @@
 //! The per-pixel mean of a still view's radiance over frames, summed in a scene-referred hook.
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, ShaderStage, SpecData, Stages,
 };
 

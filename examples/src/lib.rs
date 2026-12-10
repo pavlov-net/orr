@@ -9,19 +9,19 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-#[cfg(dlss)]
-use orr::DlssSdk;
-use orr::orr_gpu::{
+use orr::gpu::{
     AddressMode, Allocation, Device, DeviceDesc, Diagnostics, Filter, MemoryKind, QueueRequest,
     SamplerDesc,
 };
-use orr::orr_lighting::EnvironmentMapGpu;
+use orr::lighting::EnvironmentMapGpu;
 #[cfg(dlss)]
-use orr::orr_output::orr_dlss::Uuid;
-use orr::orr_pack::{Archive, AssetId};
-use orr::{
-    FrameDesc, FrameTime, Lens, LoadState, Loading, MountId, PackSource, Renderer, Screenshot,
-};
+use orr::output::DlssSdk;
+use orr::output::Screenshot;
+#[cfg(dlss)]
+use orr::output::orr_dlss::Uuid;
+use orr::pack::{Archive, AssetId};
+use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource};
+use orr::{FrameDesc, Renderer};
 
 pub mod creature;
 pub mod fetch;
@@ -86,7 +86,7 @@ fn pipeline_store() -> PathBuf {
         return PathBuf::from(dir);
     }
     let dir = std::env::temp_dir().join("orr-pipelines");
-    if let Err(e) = orr::orr_gpu::trim_pipeline_store(&dir, STORE_BYTES) {
+    if let Err(e) = orr::gpu::trim_pipeline_store(&dir, STORE_BYTES) {
         log::warn!("pipeline store not trimmed: {e}");
     }
     dir
@@ -137,11 +137,11 @@ pub fn device() -> &'static Device {
                 present: true,
             },
             #[cfg(feature = "nsight-perf")]
-            perf_counters: PERF_COUNTERS.load(Ordering::Relaxed).then_some(
-                orr::orr_gpu::CounterDesc {
+            perf_counters: PERF_COUNTERS
+                .load(Ordering::Relaxed)
+                .then_some(orr::gpu::CounterDesc {
                     sdk: perf_sdk.as_deref(),
-                },
-            ),
+                }),
             diagnostics: diagnostics(),
             ..DeviceDesc::default()
         };
@@ -170,7 +170,7 @@ fn diagnostics() -> Diagnostics<'static> {
 pub type PlatformBackend = DlssSdk;
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
 #[cfg(metalfx)]
-pub type PlatformBackend = orr::MetalFx;
+pub type PlatformBackend = orr::output::MetalFx;
 
 /// The platform's backend on the examples' device, or `None` with a warning saying why not.
 #[cfg(reconstruction)]
@@ -179,7 +179,7 @@ pub fn platform_backend() -> Option<PlatformBackend> {
         dlss => DlssSdk::new(device(), PROJECT_ID)
             .inspect_err(|e| log::warn!("no DLSS: {e}"))
             .ok(),
-        _ => Some(orr::MetalFx::new(device())),
+        _ => Some(orr::output::MetalFx::new(device())),
     }
 }
 
@@ -451,7 +451,7 @@ impl LinearCapture {
 
 /// Linear Rec.709 `c`, the space the examples state their colors in, as the linear Rec.2020 the
 /// renderer takes.
-pub fn rec2020(c: impl Into<orr_math::Vec3>) -> orr_math::Vec3 {
+pub fn rec2020(c: impl Into<orr::math::Vec3>) -> orr::math::Vec3 {
     orr_color::rec709_to_rec2020(c.into()).as_vec3()
 }
 
@@ -536,7 +536,7 @@ pub fn environment_map(
     gpu: &Device,
     mount: MountId,
     name: &str,
-    from_world: orr_math::Affine3,
+    from_world: orr::math::Affine3,
 ) -> Allocation<EnvironmentMapGpu> {
     let id = AssetId::from_name(name);
     let mut environment = gpu
@@ -560,7 +560,7 @@ pub fn environment_map(
             .expect("environment maps hold color")
             .id()
             .into(),
-        from_world: orr::AffineRows::from(from_world).rows,
+        from_world: orr::pack::AffineRows::from(from_world).rows,
         ..bytemuck::Zeroable::zeroed()
     };
     environment
@@ -604,7 +604,7 @@ impl Workers {
                 .spawn(move || {
                     // The profiler reads no OS thread name on macOS, and Linux cuts one at
                     // 15 bytes.
-                    orr::orr_scene::orr_gpu::name_thread!(&format!("loading worker {i}"));
+                    orr::gpu::name_thread!(&format!("loading worker {i}"));
                     l.run_worker();
                     drop(running);
                 })

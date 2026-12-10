@@ -19,8 +19,9 @@ use orr_atmosphere::reference::{
 };
 use orr_atmosphere::spectrum::SOLAR_ILLUMINANCE;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
-use orr_lighting::{Light, LightingDebugView, ViewLighting};
+use orr_lighting::{LightingDebugView, ViewLighting};
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
+use orr_scene::Light;
 use orr_scene::RendererDesc;
 
 const EYE: Vec3 = Vec3::new(0.0, 2.0, 0.0);

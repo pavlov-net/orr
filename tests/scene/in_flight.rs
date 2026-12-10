@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use orr_gpu::{GpuPtr, MemoryKind, QueueKind, TimelinePoint};
 use orr_math::DVec3;
+use orr_pack::AffineRows;
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{
-    AffineRows, FrameDesc, FrameTime, GroupKind, GroupWriter, RendererDesc, SceneDesc, SceneRoot,
-    Scenes, TransformGroupDesc, TransformGroupId,
+    FrameDesc, FrameTime, GroupKind, GroupWriter, RendererDesc, SceneDesc, SceneRoot, Scenes,
+    TransformGroupDesc, TransformGroupId,
 };
 
 fn filled(mark: f32) -> AffineRows {

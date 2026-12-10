@@ -4,8 +4,8 @@
 //! entry and a kernel (`shaders/terrain.slang`, `grass.slang`, `slab.slang`) the consumer
 //! records in scene compute.
 
-use orr::orr_gpu::{Allocation, Device, GpuPtr, MemoryKind};
-use orr::{
+use orr::gpu::{Allocation, Device, GpuPtr, MemoryKind};
+use orr::scene::{
     ClusterTopology, InstanceFlags, MaterialId, Opacity, PipelineId, ProducerDesc, ProducerId,
     ProducerUpdate, SceneCompute, TransformGroupId,
 };

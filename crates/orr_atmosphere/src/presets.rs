@@ -4,10 +4,10 @@
 
 use std::f64::consts::PI;
 
-use orr::abi::TextureIndex;
-use orr::{DirectionalLight, DiscProfile, LightId};
+use orr::gpu::TextureIndex;
+use orr::math::{DVec3, Vec3};
+use orr::scene::{DirectionalLight, DiscProfile, LightId};
 use orr_color::luminance;
-use orr_math::{DVec3, Vec3};
 
 use crate::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE, SPECTRAL};
 
