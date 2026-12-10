@@ -34,7 +34,7 @@ jobs:
       - name: Read the tool pins
         id: pins
         run: echo "tools=$(cargo metadata --no-deps --locked --format-version 1 | jq -rj '[.metadata.setup.tools | to_entries[] | "\(.key)@\(.value.version)"] | join(",")')" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: ${{ steps.pins.outputs.tools }}
       - name: typos
