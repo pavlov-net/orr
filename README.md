@@ -106,12 +106,13 @@ world.
 ## Getting started
 
 ```sh
-cargo run -p setup
+cargo run -p setup -- --no-tools
 cargo run -p orr_examples --example viewer
 ```
 
-The [getting started guide](https://pavlov-net.github.io/orr/guides/getting-started/) lists what
-you need, what `setup` fetches and which examples to try.
+[Build orr](https://pavlov-net.github.io/orr/start/build/) on the docs site lists what you need
+and what `setup` fetches, and [Examples](https://pavlov-net.github.io/orr/start/examples/) lists
+the other programs to try.
 
 ## Contributing
 

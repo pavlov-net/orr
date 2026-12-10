@@ -20,6 +20,7 @@ export default defineConfig({
       editLink: { baseUrl: "https://github.com/pavlov-net/orr/edit/main/docs/" },
       // Each group lists a folder of src/content/docs, so a new page needs no entry here.
       sidebar: [
+        { label: "Getting started", items: [{ autogenerate: { directory: "start" } }] },
         { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
         // CI publishes the workspace's rustdoc under rust/.
