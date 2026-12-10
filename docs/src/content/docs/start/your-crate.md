@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-orr isn't on crates.io yet. Depend on it from git at a fixed commit. Add `orr_cook` if you cook
+Depend on orr from git at a fixed commit. Add `orr_cook` if you cook
 assets at run time, and `orr_math` for the vector and transform types orr's API takes:
 
 ```toml
@@ -15,8 +15,9 @@ orr_cook = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 orr_math = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 ```
 
-Your crate needs Rust 1.100 or later. On x86-64, build it with `-C target-cpu=x86-64-v3` in
-`.cargo/config.toml`'s `rustflags`, as orr does.
+Cargo checks your toolchain against orr's `rust-version` and says if it's too old. On x86-64,
+build your crate with the same `target-cpu` as orr's `.cargo/config.toml`, in your own
+`.cargo/config.toml`'s `rustflags`.
 
 orr's build compiles Slang, so it needs the tools `setup` fetches. Run
 `cargo run -p setup -- --no-tools` in a checkout of orr at that commit, and again in a new checkout
