@@ -117,20 +117,8 @@ Clone `orr` (even if you're building your own separate app, you need a local che
 ```sh
 git clone https://github.com/pavlov-net/orr
 cd orr
-cargo run -p setup -- --no-tools
+cargo run -p setup
 ```
-
-### Why `--no-tools`?
-
-Without `--no-tools`, `setup` also checks that **contributor-only** CLI tools (`prek` for git
-hooks, `typos-cli` for spellchecking, and `cargo-nextest` for unit tests) are installed at their
-pinned versions, and exits with an error if any are missing.
-
-Passing `--no-tools` skips that contributor check while still downloading everything needed to
-build and run orr (the pinned Slang compiler, OpenPBR reference sources, OpenSubdiv, libdeflate,
-etc.). If you plan to contribute to orr itself, omit `--no-tools` and install those tools as
-described in the repository's [Contributing](https://github.com/pavlov-net/orr#contributing)
-section.
 
 ### Other `setup` options
 
@@ -143,11 +131,14 @@ You normally don't need these flags unless you want the specific feature they en
   **not** include the runtime DLLs (`nvngx_dlss*.dll`), so Windows users who want DLSS at runtime
   should use the full NVIDIA DLSS SDK as described above instead.
 - **`--validation-data`** — Reference datasets used by orr's own test suite.
+- **`--dev`** — For working on orr itself: also fetches the render test playlists and checks that
+  contributor CLI tools (`prek`, `typos`, `cargo-nextest`) are installed at the versions pinned in
+  `Cargo.toml` (see [Contributing](/contributing/)).
 
 :::tip[When to re-run `setup`]
-Re-run `cargo run -p setup -- --no-tools` whenever you pull a newer `orr` commit (or bump your
-`rev` pin) that updates Slang or another dependency in `Cargo.toml`. Already-fetched pins are
-skipped, so re-running is quick.
+Re-run `cargo run -p setup` whenever you pull a newer `orr` commit (or bump your `rev` pin) that
+updates Slang or another dependency in `Cargo.toml`. Already-fetched pins are skipped, so
+re-running is quick.
 :::
 
 ## Next steps

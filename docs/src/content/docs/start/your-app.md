@@ -78,7 +78,7 @@ ORR_TOOLS = "/absolute/path/to/orr/.tools"
 
 :::caution[Updating your pinned `rev`]
 When you bump `rev = "<commit>"` to a newer orr commit, update your local `orr` checkout to that
-commit and re-run `cargo run -p setup -- --no-tools`.
+commit and re-run `cargo run -p setup`.
 :::
 
 ## 4. Speed up dev builds (`[profile.dev]`)

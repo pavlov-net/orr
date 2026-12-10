@@ -30,16 +30,22 @@ expectations alongside the day-to-day developer workflow.
 
 ## Developer setup
 
-Complete [Setup](/start/setup/) first, then install the contributor tools (`prek` for pre-commit
-hooks, `typos-cli` for spellchecking, and `cargo-nextest` for CPU tests):
+Complete [Setup](/start/setup/) first, then run `setup` with `--dev` to fetch the render test
+playlists and check your contributor tools (`prek`, `typos`, `cargo-nextest`) against the versions
+pinned in `Cargo.toml`:
+
+```sh
+cargo run -p setup -- --dev
+```
+
+If any tool is missing or older than pinned, `setup --dev` prints the exact
+`cargo install --locked ...` command to install or update it. Once installed, register the git
+pre-commit hook:
 
 ```sh
 cargo install --locked prek typos-cli cargo-nextest
 prek install
 ```
-
-Run `cargo run -p setup` (without `--no-tools`) to check for any tool that is missing or older
-than the version pinned in `Cargo.toml`.
 
 The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, and (when files under `docs/` change)
 the docs check. Fix any failure rather than skipping the hook.
