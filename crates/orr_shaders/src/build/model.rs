@@ -8,12 +8,14 @@
 //! arguments, `bool`, matrix shapes, array lengths), and fails when the two disagree; it also
 //! gives the facts only the code has ([`Emitted`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, hash_map};
 use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::compile::canonical_lossy;
+use super::doc;
 use super::slang::{Session, blob_text};
 use super::spirv::{self, Type, decoration};
 use super::sys;
@@ -167,6 +169,8 @@ pub(crate) struct Field {
     pub(crate) name: String,
     pub(super) ty: Ty,
     pub(super) offset: u32,
+    /// Its `///` doc in the Slang source.
+    pub(super) doc: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +182,10 @@ pub(super) struct StructDef {
     pub(super) size: Option<u32>,
     /// The file that declares it, when reflection finds the declaration.
     pub(crate) file: Option<PathBuf>,
+    /// Its `///` doc in the Slang source.
+    pub(super) doc: Option<String>,
+    /// Declared `public`, so other modules, a dependent crate's among them, can name it.
+    pub(super) public: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +207,8 @@ pub(crate) struct HostConst {
     pub(crate) value: i64,
     /// The file that declares it.
     pub(crate) file: PathBuf,
+    /// Its `///` doc in the Slang source.
+    pub(super) doc: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,50 +295,60 @@ struct Extract<'a> {
     structs: BTreeMap<String, StructDef>,
 }
 
-/// Declaring files of the structs and global variables of every loaded module, by name, and the
-/// `[Host]` constants among those variables.
+/// The struct declarations of a program's files, by [`decl_key`], the declaring files of its
+/// module-scope variables, by name, and the `[Host]` constants among those variables.
 #[derive(Default)]
-struct Decls {
-    structs: HashMap<String, PathBuf>,
+pub(super) struct Decls {
+    structs: HashMap<String, StructDecl>,
     globals: HashMap<String, PathBuf>,
     consts: Vec<HostConst>,
     /// Why a `[Host]` variable is no integer constant.
     errors: Vec<String>,
 }
 
-/// Reads the interface of a linked program from reflection. `layout` must stay alive for the
-/// call.
+/// What the source says of a struct declaration.
+struct StructDecl {
+    file: PathBuf,
+    doc: Option<String>,
+    public: bool,
+    /// The docs of its documented fields, by name.
+    fields: HashMap<String, String>,
+}
+
+/// Reads the interface of a linked program from reflection, with its [`declarations`]. `layout`
+/// must stay alive for the call.
 pub(super) fn interface(
     session: &Session,
     layout: *mut sys::SlangReflection,
+    decls: &Decls,
 ) -> Result<Model, String> {
-    let decls = declarations(session);
     let mut x = Extract {
         api: &session.lib.api,
         layout,
         spv: None,
-        decls: &decls,
+        decls,
         structs: BTreeMap::new(),
     };
     // SAFETY: `layout` is the live program layout of the session's linked program.
     unsafe { x.run() }
 }
 
-/// Reads the model of a linked program from its SPIR-V `words`, fails when it differs from
-/// `interface`, and returns what only the code says. `layout` must stay alive for the call.
+/// Reads the model of a linked program from its SPIR-V `words`, with the declarations
+/// [`interface`] read, fails when it differs from `interface`, and returns what only the code
+/// says. `layout` must stay alive for the call.
 pub(super) fn check(
     session: &Session,
     layout: *mut sys::SlangReflection,
     words: &[u32],
     interface: &Model,
+    decls: &Decls,
 ) -> Result<Emitted, String> {
     let spv = spirv::Module::parse(words)?;
-    let decls = declarations(session);
     let mut x = Extract {
         api: &session.lib.api,
         layout,
         spv: Some(&spv),
-        decls: &decls,
+        decls,
         structs: BTreeMap::new(),
     };
     // SAFETY: `layout` is the live program layout of the session's linked program.
@@ -391,11 +411,15 @@ pub(super) fn check(
     })
 }
 
-/// Every struct and module-scope variable declared in a module loaded into the session.
-fn declarations(session: &Session) -> Decls {
+/// Every struct and module-scope variable declared in `inputs`, the sorted files of the program.
+/// The session also holds the modules of programs it loaded before, which the program's model
+/// must not depend on: a record is reused while its inputs are unchanged.
+pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
     use sys::SlangDeclKind as K;
     let api = &session.lib.api;
     let mut out = Decls::default();
+    // The lines of each declaring file, or None for a file outside `inputs`.
+    let mut files: HashMap<PathBuf, Option<Vec<String>>> = HashMap::new();
     let mut stack: Vec<(*mut sys::SlangReflectionDecl, bool)> = session
         .loaded_modules()
         .iter()
@@ -406,27 +430,88 @@ fn declarations(session: &Session) -> Decls {
     unsafe {
         while let Some((decl, module_scope)) = stack.pop() {
             for i in 0..api.spReflectionDecl_getChildrenCount(decl) {
-                let child = api.spReflectionDecl_getChild(decl, i);
+                let mut child = api.spReflectionDecl_getChild(decl, i);
                 if child.is_null() {
                     continue;
                 }
-                let kind = api.spReflectionDecl_getKind(child);
-                let map = match kind {
-                    K::SLANG_DECL_KIND_STRUCT => Some(&mut out.structs),
-                    K::SLANG_DECL_KIND_VARIABLE if module_scope => Some(&mut out.globals),
-                    _ => None,
-                };
-                if let Some(map) = map
-                    && let Some((file, _)) = session.decl_location(child)
-                {
-                    let name = text(api.spReflectionDecl_getName(child));
-                    if kind == K::SLANG_DECL_KIND_VARIABLE {
-                        host_const(api, child, &name, &file, &mut out.consts, &mut out.errors);
+                let mut kind = api.spReflectionDecl_getKind(child);
+                // A generic struct's declaration is the generic's inner one.
+                if kind == K::SLANG_DECL_KIND_GENERIC {
+                    let inner = api.spReflectionGeneric_GetInnerDecl(
+                        api.spReflectionDecl_castToGeneric(child),
+                    );
+                    if !inner.is_null() {
+                        child = inner;
+                        kind = api.spReflectionDecl_getKind(inner);
                     }
-                    map.entry(name).or_insert(file);
                 }
                 if kind != K::SLANG_DECL_KIND_FUNC {
                     stack.push((child, false));
+                }
+                let declared = kind == K::SLANG_DECL_KIND_STRUCT
+                    || (kind == K::SLANG_DECL_KIND_VARIABLE && module_scope);
+                if !declared {
+                    continue;
+                }
+                let Some((file, line)) = session.decl_location(child) else {
+                    continue;
+                };
+                let lines = files.entry(file.clone()).or_insert_with(|| {
+                    if inputs.binary_search(&canonical_lossy(&file)).is_err() {
+                        return None;
+                    }
+                    match session.reads().text(&file) {
+                        Ok(text) => Some(text.lines().map(str::to_owned).collect()),
+                        Err(e) => {
+                            out.errors.push(e);
+                            None
+                        }
+                    }
+                });
+                let Some(lines) = lines.as_deref() else {
+                    continue;
+                };
+                let name = text(api.spReflectionDecl_getName(child));
+                if kind == K::SLANG_DECL_KIND_VARIABLE {
+                    match host_const(api, child) {
+                        Some(Ok((scalar, value))) => out.consts.push(HostConst {
+                            name: name.clone(),
+                            scalar,
+                            value,
+                            file: file.clone(),
+                            doc: doc::doc_at(lines, line),
+                        }),
+                        Some(Err(())) => out.errors.push(format!(
+                            "{name} in {} is marked [Host] but is no integer static const whose \
+                             value folds",
+                            file.display()
+                        )),
+                        None => {}
+                    }
+                    out.globals.entry(name).or_insert(file);
+                } else if let ty = api.spReflection_getTypeFromDecl(child)
+                    && !ty.is_null()
+                    && let hash_map::Entry::Vacant(slot) =
+                        out.structs.entry(decl_key(&full_name(api, ty)))
+                {
+                    let mut fields = HashMap::new();
+                    for j in 0..api.spReflectionDecl_getChildrenCount(child) {
+                        let member = api.spReflectionDecl_getChild(child, j);
+                        if !member.is_null()
+                            && api.spReflectionDecl_getKind(member) == K::SLANG_DECL_KIND_VARIABLE
+                            && let Some((_, line)) = session.decl_location(member)
+                            && let Some(doc) = doc::doc_at(lines, line)
+                        {
+                            fields.insert(text(api.spReflectionDecl_getName(member)), doc);
+                        }
+                    }
+                    let public = doc::public_at(lines, line, &name);
+                    slot.insert(StructDecl {
+                        public,
+                        doc: doc::doc_at(lines, line),
+                        file,
+                        fields,
+                    });
                 }
             }
         }
@@ -434,34 +519,58 @@ fn declarations(session: &Session) -> Decls {
     out
 }
 
+/// Slang's full name of type `rt` (`Pair<float>`, `Outer.Inner`).
+///
+/// # Safety
+/// `rt` is a type of a module or program the session owns.
+unsafe fn full_name(api: &sys::SlangLib, rt: *mut sys::SlangReflectionType) -> String {
+    let mut blob: *mut std::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: as the caller guarantees; the blob comes back owned.
+    unsafe { api.spReflectionType_GetFullName(rt, (&raw mut blob).cast()) };
+    blob_text(blob)
+}
+
+/// The key of a struct's declaration in [`Decls`]: its full name without generic arguments
+/// (`Outer.Inner` for `Outer<float>.Inner`), so that every specialization of a generic struct
+/// finds the one declaration.
+fn decl_key(full_name: &str) -> String {
+    let mut key = String::with_capacity(full_name.len());
+    let mut depth = 0usize;
+    for c in full_name.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            _ if depth == 0 => key.push(c),
+            _ => {}
+        }
+    }
+    key
+}
+
 /// The attribute that marks a constant for the host, `orr_shaders.abi`'s `HostAttribute`.
 const HOST_ATTRIBUTE: &str = "Host";
 
-/// Adds module-scope variable `decl`, `name` in `file`, to `consts` where it is marked `[Host]`,
-/// or why it cannot be one to `errors`.
+/// The scalar and value of module-scope variable `decl` where it is marked `[Host]`, or an error
+/// where it is marked but is no integer constant.
 ///
 /// # Safety
 /// `decl` is a variable declaration of a module the session owns.
 unsafe fn host_const(
     api: &sys::SlangLib,
     decl: *mut sys::SlangReflectionDecl,
-    name: &str,
-    file: &std::path::Path,
-    consts: &mut Vec<HostConst>,
-    errors: &mut Vec<String>,
-) {
+) -> Option<Result<(Scalar, i64), ()>> {
     // SAFETY: as the caller guarantees.
     unsafe {
         let var = api.spReflectionDecl_castToVariable(decl);
         if var.is_null() {
-            return;
+            return None;
         }
         let marked = (0..api.spReflectionVariable_GetUserAttributeCount(var)).any(|i| {
             let a = api.spReflectionVariable_GetUserAttribute(var, i);
             !a.is_null() && text(api.spReflectionUserAttribute_GetName(a)) == HOST_ATTRIBUTE
         });
         if !marked {
-            return;
+            return None;
         }
         let scalar = Scalar::from_slang(
             api.spReflectionType_GetScalarType(api.spReflectionVariable_GetType(var)),
@@ -469,18 +578,10 @@ unsafe fn host_const(
         .filter(|s| !matches!(s, Scalar::Bool | Scalar::F16 | Scalar::F32 | Scalar::F64));
         let mut value = 0i64;
         let folded = api.spReflectionVariable_GetDefaultValueInt(var, &raw mut value) >= 0;
-        match scalar {
-            Some(scalar) if folded => consts.push(HostConst {
-                name: name.to_owned(),
-                scalar,
-                value,
-                file: file.to_owned(),
-            }),
-            _ => errors.push(format!(
-                "{name} in {} is marked [Host] but is no integer static const whose value folds",
-                file.display()
-            )),
-        }
+        Some(match scalar {
+            Some(scalar) if folded => Ok((scalar, value)),
+            _ => Err(()),
+        })
     }
 }
 
@@ -810,15 +911,8 @@ impl Extract<'_> {
                 return Ok(Ty::Struct(name));
             }
             // In the map before its fields, for a field that points back at it.
-            self.structs.insert(
-                name.clone(),
-                StructDef {
-                    name: name.clone(),
-                    fields: Vec::new(),
-                    size: None,
-                    file: self.decls.structs.get(&short).cloned(),
-                },
-            );
+            self.structs
+                .insert(name.clone(), self.declared(name.clone()));
             let mut fields = Vec::new();
             let (mut end, mut align) = (0u32, 1u32);
             for i in 0..count {
@@ -836,6 +930,7 @@ impl Extract<'_> {
                 end = offset + size;
                 align = align.max(field_align);
                 fields.push(Field {
+                    doc: self.field_doc(&name, &field),
                     name: field,
                     ty,
                     offset,
@@ -1047,13 +1142,8 @@ impl Extract<'_> {
 
     /// Slang's full name of a type (`Pair<float>`, `Ptr<View, ...>`).
     unsafe fn full_name(&self, rt: *mut sys::SlangReflectionType) -> String {
-        let mut blob: *mut std::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `rt` comes from the live program layout; the blob comes back owned.
-        unsafe {
-            self.api
-                .spReflectionType_GetFullName(rt, (&raw mut blob).cast())
-        };
-        blob_text(blob)
+        // SAFETY: `rt` comes from the live program layout.
+        unsafe { full_name(self.api, rt) }
     }
 
     unsafe fn struct_from_reflection(
@@ -1085,15 +1175,8 @@ impl Extract<'_> {
                     members.len()
                 ));
             }
-            self.structs.insert(
-                name.clone(),
-                StructDef {
-                    name: name.clone(),
-                    fields: Vec::new(),
-                    size: None,
-                    file: self.decls.structs.get(&short).cloned(),
-                },
-            );
+            self.structs
+                .insert(name.clone(), self.declared(name.clone()));
             let mut fields = Vec::new();
             for (i, &member) in members.iter().enumerate() {
                 let var = api.spReflectionType_GetFieldByIndex(rt, i as u32);
@@ -1105,19 +1188,55 @@ impl Extract<'_> {
                     Some((id, i as u32)),
                     &context,
                 )?;
-                fields.push(self.field(id, i as u32, field, ty)?);
+                let doc = self.field_doc(&name, &field);
+                fields.push(self.field(id, i as u32, field, ty, doc)?);
             }
             self.structs.get_mut(&name).expect("inserted above").fields = fields;
             Ok(Ty::Struct(name))
         }
     }
 
-    fn field(&self, id: u32, index: u32, name: String, ty: Ty) -> Result<Field, String> {
+    fn field(
+        &self,
+        id: u32,
+        index: u32,
+        name: String,
+        ty: Ty,
+        doc: Option<String>,
+    ) -> Result<Field, String> {
         let offset = self
             .code()
             .member_decoration(id, index, decoration::OFFSET)
             .ok_or_else(|| format!("field {name} has no offset in the SPIR-V"))?;
-        Ok(Field { name, ty, offset })
+        Ok(Field {
+            name,
+            ty,
+            offset,
+            doc,
+        })
+    }
+
+    /// The struct of full name `name`, with no fields yet.
+    fn declared(&self, name: String) -> StructDef {
+        let decl = self.decls.structs.get(&decl_key(&name));
+        StructDef {
+            name,
+            fields: Vec::new(),
+            size: None,
+            file: decl.map(|d| d.file.clone()),
+            doc: decl.and_then(|d| d.doc.clone()),
+            public: decl.is_some_and(|d| d.public),
+        }
+    }
+
+    /// The doc of field `field` of the struct of full name `name`.
+    fn field_doc(&self, name: &str, field: &str) -> Option<String> {
+        self.decls
+            .structs
+            .get(&decl_key(name))?
+            .fields
+            .get(field)
+            .cloned()
     }
 
     fn handle(&self, h: Handle, id: u32, context: &str) -> Result<Ty, String> {

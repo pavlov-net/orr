@@ -35,11 +35,35 @@ pub(super) struct Kernel<'a> {
 }
 
 /// The crate's `types` module contents and its extern checks, and the `[Host]` constants of the
-/// shader roots it builds with, its `consts` module.
+/// modules its kernels load.
 pub(super) struct Shared<'a> {
-    pub(super) types: BTreeMap<String, (&'a StructDef, &'a Plan)>,
+    pub(super) types: BTreeMap<String, SharedType<'a>>,
     pub(super) externs: BTreeMap<String, (&'a StructDef, &'a Plan, String)>,
-    pub(super) consts: BTreeMap<String, &'a HostConst>,
+    /// By declaring module: its path under the crate's root, as kernels are named (`a/b`), or
+    /// the full name of a module of another root (`dep/a/b` for `dep.a.b`).
+    pub(super) consts: BTreeMap<String, Vec<&'a HostConst>>,
+}
+
+/// A struct of the crate's shader root that more than its own kernel reads.
+pub(super) struct SharedType<'a> {
+    pub(super) def: &'a StructDef,
+    pub(super) plan: &'a Plan,
+    pub(super) vis: Vis,
+    /// The declaring module's name.
+    pub(super) module: Option<String>,
+}
+
+/// The Rust visibility of a generated struct, from its Slang declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Vis {
+    /// `public` in a module of the crate's Slang API (its `lib.slang` closure): public and
+    /// documented, so `missing_docs` checks its docs.
+    Api,
+    /// `public` elsewhere: a dependent crate's kernels can reach it, so its generated code
+    /// names it, but it is no API of the crate.
+    Hidden,
+    /// Internal to its module: only the crate's own kernels see it.
+    Crate,
 }
 
 const ALLOW: &str = "#[allow(dead_code, non_camel_case_types, non_snake_case, unreachable_pub, unused_qualifications, clippy::all, clippy::pedantic)]";
@@ -51,23 +75,22 @@ pub(crate) fn generate(kernels: &[Kernel<'_>], shared: &Shared<'_>, manifest: &P
         .iter()
         .map(|(name, (.., path))| (name.clone(), Owner::Extern(path.clone())))
         .collect();
+    let api: HashMap<&str, &StructDef> = shared
+        .types
+        .iter()
+        .filter(|(_, t)| t.vis == Vis::Api)
+        .map(|(name, t)| (name.as_str(), t.def))
+        .collect();
     let _ = writeln!(out, "{ALLOW}\npub mod types {{");
-    for (def, plan) in shared.types.values() {
-        emit_struct(&mut out, def, plan, &|ty| rust_type(ty, 1, None, &externs));
-    }
-    out.push_str("}\n\n");
-    let _ = writeln!(
-        out,
-        "/// The `[Host]` constants of this crate's shaders.\n{ALLOW}\npub mod consts {{"
-    );
-    for c in shared.consts.values() {
-        let _ = writeln!(
-            out,
-            "    pub const {}: {} = {};",
-            c.name,
-            c.scalar.rust(),
-            const_value(c)
-        );
+    for t in shared.types.values() {
+        let doc = Doc {
+            api: &api,
+            depth: 1,
+            module: t.module.as_deref(),
+        };
+        emit_struct(&mut out, t.def, t.plan, t.vis, &doc, &|ty| {
+            rust_type(ty, 1, None, &externs)
+        });
     }
     out.push_str("}\n\n");
     if !shared.externs.is_empty() {
@@ -96,18 +119,18 @@ pub(crate) fn generate(kernels: &[Kernel<'_>], shared: &Shared<'_>, manifest: &P
     }
     out.push_str("];\n\n");
 
-    // Kernels nest by path: "a/b" is `pub mod a { pub mod b { .. } }`.
+    // Kernels and the constants of each module nest by path: "a/b" is
+    // `pub mod a { pub mod b { .. } }`.
     let mut tree = Tree::default();
     for k in kernels {
-        let mut node = &mut tree;
-        for part in k.name.split('/') {
-            node = node.children.entry(ident(part)).or_default();
-        }
-        node.kernel = Some(k);
+        tree.at(k.name).kernel = Some(k);
+    }
+    for (path, consts) in &shared.consts {
+        tree.at(path).consts.clone_from(consts);
     }
     for (name, child) in &tree.children {
         let _ = writeln!(out, "{ALLOW}");
-        emit_tree(&mut out, name, child, 1, manifest);
+        emit_tree(&mut out, name, child, 1, manifest, &api);
     }
     out
 }
@@ -155,21 +178,59 @@ pub(super) fn kernel_set(kernels: &[Kernel<'_>], links: &[Link], manifest: &Path
 #[derive(Default)]
 struct Tree<'a, 'b> {
     kernel: Option<&'b Kernel<'a>>,
+    consts: Vec<&'b HostConst>,
     children: BTreeMap<String, Tree<'a, 'b>>,
 }
 
-fn emit_tree(out: &mut String, name: &str, node: &Tree<'_, '_>, depth: usize, manifest: &Path) {
+impl<'a, 'b> Tree<'a, 'b> {
+    /// The node of module path `path` (`a/b`).
+    fn at(&mut self, path: &str) -> &mut Self {
+        path.split('/').fold(self, |node, part| {
+            node.children.entry(ident(part)).or_default()
+        })
+    }
+}
+
+fn emit_tree(
+    out: &mut String,
+    name: &str,
+    node: &Tree<'_, '_>,
+    depth: usize,
+    manifest: &Path,
+    api: &HashMap<&str, &StructDef>,
+) {
     let _ = writeln!(out, "pub mod {name} {{");
     if let Some(k) = node.kernel {
-        emit_kernel(out, k, depth, manifest);
+        emit_kernel(out, k, depth, manifest, api);
+    }
+    let doc = Doc {
+        api,
+        depth,
+        module: None,
+    };
+    for c in &node.consts {
+        doc.emit(out, c.doc.as_deref(), "    ");
+        let _ = writeln!(
+            out,
+            "    pub const {}: {} = {};",
+            c.name,
+            c.scalar.rust(),
+            const_value(c)
+        );
     }
     for (child_name, child) in &node.children {
-        emit_tree(out, child_name, child, depth + 1, manifest);
+        emit_tree(out, child_name, child, depth + 1, manifest, api);
     }
     out.push_str("}\n");
 }
 
-fn emit_kernel(out: &mut String, k: &Kernel<'_>, depth: usize, manifest: &Path) {
+fn emit_kernel(
+    out: &mut String,
+    k: &Kernel<'_>,
+    depth: usize,
+    manifest: &Path,
+    api: &HashMap<&str, &StructDef>,
+) {
     let ty = |t: &Ty| rust_type(t, depth, Some(k.name), k.owners);
     emit_module(out, "pub static MODULE", k, manifest);
 
@@ -181,9 +242,14 @@ fn emit_kernel(out: &mut String, k: &Kernel<'_>, depth: usize, manifest: &Path) 
     }
     emit_spec(out, &k.model.spec);
 
+    let doc = Doc {
+        api,
+        depth,
+        module: Some(k.module),
+    };
     for (name, def) in &k.model.structs {
         if k.owners.get(name) == Some(&Owner::Kernel) {
-            emit_struct(out, def, &k.plans[name], &ty);
+            emit_struct(out, def, &k.plans[name], Vis::Api, &doc, &ty);
         }
     }
 }
@@ -317,7 +383,14 @@ fn spec_value(s: &SpecConstant) -> String {
     }
 }
 
-fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) -> String) {
+fn emit_struct(
+    out: &mut String,
+    def: &StructDef,
+    plan: &Plan,
+    vis: Vis,
+    doc: &Doc<'_>,
+    ty: &dyn Fn(&Ty) -> String,
+) {
     let name = rust_name(&def.name);
     let taken: Vec<&str> = def.fields.iter().map(|f| f.name.as_str()).collect();
     let mut pad = 0;
@@ -326,7 +399,7 @@ fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) 
         match *slot {
             Slot::Field(i) => {
                 let f = &def.fields[i];
-                members.push((field_ident(&f.name), ty(&f.ty)));
+                members.push((field_ident(&f.name), ty(&f.ty), f.doc.as_deref()));
             }
             Slot::Pad(n) => {
                 let pad_name = loop {
@@ -336,15 +409,22 @@ fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) 
                         break candidate;
                     }
                 };
-                members.push((pad_name, format!("[u8; {n}]")));
+                members.push((pad_name, format!("[u8; {n}]"), Some(PAD_DOC)));
             }
         }
     }
+    doc.emit_item(out, def.doc.as_deref());
+    let vis = match vis {
+        Vis::Api => "pub",
+        Vis::Hidden => "#[doc(hidden)]\npub",
+        Vis::Crate => "pub(crate)",
+    };
     let _ = writeln!(
         out,
-        "#[repr(C)]\n#[derive(Clone, Copy, Debug)]\npub struct {name} {{"
+        "#[repr(C)]\n#[derive(Clone, Copy, Debug)]\n{vis} struct {name} {{"
     );
-    for (field, t) in &members {
+    for (field, t, field_doc) in &members {
+        doc.emit(out, *field_doc, "    ");
         let _ = writeln!(out, "    pub {field}: {t},");
     }
     let _ = writeln!(
@@ -353,7 +433,7 @@ fn emit_struct(out: &mut String, def: &StructDef, plan: &Plan, ty: &dyn Fn(&Ty) 
     );
     let sum: Vec<String> = members
         .iter()
-        .map(|(_, t)| format!("::core::mem::size_of::<{t}>()"))
+        .map(|(_, t, _)| format!("::core::mem::size_of::<{t}>()"))
         .collect();
     let _ = writeln!(
         out,
@@ -381,6 +461,112 @@ fn emit_asserts(out: &mut String, path: &str, def: &StructDef, plan: &Plan) {
             field_ident(&f.name),
             f.offset
         );
+    }
+}
+
+/// The doc of the padding fields codegen adds where Slang's layout has a gap.
+const PAD_DOC: &str = "Padding the Slang layout has here.";
+
+/// Writes Slang `///` docs as Rust docs for items `depth` levels below the include point.
+struct Doc<'a> {
+    /// The crate's API structs, which docs link to.
+    api: &'a HashMap<&'a str, &'a StructDef>,
+    depth: usize,
+    /// The Slang module that declares the items, which a struct's doc ends with.
+    module: Option<&'a str>,
+}
+
+impl Doc<'_> {
+    /// The doc of a struct: its Slang doc and the Slang module that declares it. A struct with
+    /// no Slang doc gets none, so that `missing_docs` reports it.
+    fn emit_item(&self, out: &mut String, doc: Option<&str>) {
+        let Some(doc) = doc else {
+            return;
+        };
+        let doc = match self.module {
+            Some(module) => format!("{doc}\n\nDeclared in Slang module `{module}`."),
+            None => doc.to_owned(),
+        };
+        self.emit(out, Some(&doc), "");
+    }
+
+    /// `doc` as `///` lines at `indent`, with each code span that names an API struct or one of
+    /// its fields (`` `S` ``, `` `S.f` ``) linked to it.
+    fn emit(&self, out: &mut String, doc: Option<&str>, indent: &str) {
+        let Some(doc) = doc else {
+            return;
+        };
+        let mut fenced = false;
+        for line in doc.lines() {
+            let fence = ["```", "~~~"]
+                .into_iter()
+                .find(|f| line.trim_start().starts_with(f));
+            let line = if let Some(fence) = fence {
+                fenced = !fenced;
+                // A fence without a language would make rustdoc compile the Slang as a doctest.
+                if fenced && line.trim() == fence {
+                    format!("{line}slang")
+                } else {
+                    line.to_owned()
+                }
+            } else if fenced {
+                line.to_owned()
+            } else {
+                self.link(line)
+            };
+            let _ = writeln!(
+                out,
+                "{indent}///{}{line}",
+                if line.is_empty() { "" } else { " " }
+            );
+        }
+    }
+
+    fn link(&self, line: &str) -> String {
+        let mut out = String::new();
+        let mut rest = line;
+        while let Some(open) = rest.find('`') {
+            let Some(len) = rest[open + 1..].find('`') else {
+                break;
+            };
+            let span = &rest[open + 1..open + 1 + len];
+            out.push_str(&rest[..open]);
+            // A span inside a link's text stays as it is.
+            let linked = out.rfind('[').is_none_or(|open| out[open..].contains(']'));
+            match self.target(span).filter(|_| linked) {
+                Some(target) => {
+                    let _ = write!(out, "[`{span}`]({target})");
+                }
+                None => {
+                    let _ = write!(out, "`{span}`");
+                }
+            }
+            rest = &rest[open + len + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The path of the API struct or field that `span` names.
+    fn target(&self, span: &str) -> Option<String> {
+        let (ty, field) = match span.split_once('.') {
+            Some((ty, field)) => (ty, Some(field)),
+            None => (span, None),
+        };
+        let def = self.api.get(ty)?;
+        let path = format!(
+            "{}types::{}",
+            "super::".repeat(self.depth),
+            rust_name(&def.name)
+        );
+        match field {
+            None => Some(path),
+            Some(f) => def
+                .fields
+                .iter()
+                .any(|d| d.name == f)
+                .then(|| format!("{path}::{}", field_ident(f))),
+        }
     }
 }
 

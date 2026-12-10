@@ -21,28 +21,30 @@ static const uint ORIGIN_PROBE_SKY = 0;
 static const uint ORIGIN_PROBE_COPY = 1;     // `instance` is a slot copy
 static const uint ORIGIN_PROBE_PRODUCER = 2; // `instance` is a producer entry
 
+/// The first vertex of a probed pixel's paths: what it hit, and how far its rays' origins sit
+/// from it.
 struct OriginProbeGpu
 {
-    uint hit;               // ORIGIN_PROBE_*
-    uint policy;            // ORIGIN_*
-    uint instance;          // GSurface.instance, or its producer entry
-    uint material;
-    float raster_error;     // m: the G-buffer's bound
-    float traced_error;     // m: what the copy's traced cut holds
-    float origin_error;     // m: the larger, which the first vertex offsets by
-    float camera_distance;  // m
-    float offset;           // m: from the vertex's position to its rays' origin
-    float floor;            // m: the origin floor at the vertex's magnitude and scale
-    uint sun;               // the scene has a directional light
-    float sun_offset;       // m: from the vertex's position to its sun ray's origin
-    float4 position;        // render space
-    float4 normal;          // the shading normal, leaned toward the eye
-    float4 geometric_normal;
-    float4 sun_direction;   // toward the sun, render space
-    float4 camera_origin;   // where the pixel's camera ray starts, render space
-    float4 camera_direction;
-    TracedHit traced;       // the camera ray's closest hit of opaque and dielectric geometry
-    TracedHit blocker;      // the sun ray's closest hit of opaque geometry
+    uint hit;               ///< ORIGIN_PROBE_*
+    uint policy;            ///< ORIGIN_*
+    uint instance;          ///< GSurface.instance, or its producer entry
+    uint material; ///< the material the first vertex shows
+    float raster_error;     ///< m: the G-buffer's bound
+    float traced_error;     ///< m: what the copy's traced cut holds
+    float origin_error;     ///< m: the larger, which the first vertex offsets by
+    float camera_distance;  ///< m
+    float offset;           ///< m: from the vertex's position to its rays' origin
+    float floor;            ///< m: the origin floor at the vertex's magnitude and scale
+    uint sun;               ///< the scene has a directional light
+    float sun_offset;       ///< m: from the vertex's position to its sun ray's origin
+    float4 position;        ///< render space
+    float4 normal;          ///< the shading normal, leaned toward the eye
+    float4 geometric_normal; ///< the geometric normal
+    float4 sun_direction;   ///< toward the sun, render space
+    float4 camera_origin;   ///< where the pixel's camera ray starts, render space
+    float4 camera_direction; ///< the pixel's camera ray's direction, render space
+    TracedHit traced;       ///< the camera ray's closest hit of opaque and dielectric geometry
+    TracedHit blocker;      ///< the sun ray's closest hit of opaque geometry
 }
 
 struct OriginProbeRoot

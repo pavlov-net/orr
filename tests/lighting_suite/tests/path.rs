@@ -21,8 +21,8 @@ use lighting_suite::{
 };
 use orr_color::rec709_to_rec2020;
 use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
+use orr_lighting::LocalLights;
 use orr_lighting::path_may::MAY_VIEW;
-use orr_lighting::types::LocalLights;
 use orr_lighting::{
     CausticSettings, DirectionalLight, DiscProfile, DofBackgroundPass, Light, LightId, LightSetGpu,
     LightingDebugView, OriginProbes, ReferenceSettings, SceneLightingSettings, ThinLens,

@@ -5,6 +5,7 @@ mod code;
 mod codegen;
 mod compile;
 mod cpu;
+mod doc;
 mod layout;
 mod link;
 mod lint;

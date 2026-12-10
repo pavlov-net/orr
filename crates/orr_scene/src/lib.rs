@@ -133,17 +133,7 @@ pub use scenes::{
     PoolSize, RendererDesc, SceneCompute, Scenes,
 };
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
-pub(crate) use shaders::types::{
-    BlasJob, CutKey, DecalBinGpu, EditGpu, FeedbackGpu, GroupGpu, MaskGpu, MediumProxyGpu,
-    NeuralMipGpu, NeuralSetGpu, NeuralTextureGpu, NodeItem, PartGpu, PartListGpu, ProducerGpu,
-    RasterRoot, SeenView, SetTablesGpu, SkinMeshGpu, TessStateGpu, TextureFeedbackGpu, TopologyGpu,
-};
-pub use shaders::types::{
-    ClusterRef, ClusterWork, CutGpu, DecalGpu, DomeGpu, EditGroupGpu, EmissiveGpu, GBufferGpu,
-    GeneratedClusterGpu, InstanceGpu, LightGpu, MaterialGpu, MeshGpu, ModelGpu, ProducerBatch,
-    ProducerClusterGpu, ProducerStateGpu, RasterGpu, RtCutGpu, SceneRoot, SkinStateGpu, SkinnedGpu,
-    SkyStats, SlotCutGpu, SlotStateGpu, TextureSamplerGpu, TextureStreamGpu, VisibleCluster,
-};
+pub use shaders::types::*;
 pub use skin::{SkinStats, SkinnedDesc};
 pub use stream::{BlobId, BlobTarget};
 pub use subd::SubdDesc;
@@ -166,20 +156,7 @@ pub mod tessellation {
 /// `scene_may.slang`'s bits of `path_may2`, what a path pipeline's surface evaluations and hit
 /// reconstructions may meet, which the high word of `orr_lighting::PathsRan`'s masks holds.
 pub mod path_may2 {
-    pub use crate::shaders::consts::{
-        MAY2_COATED_EMITTERS, MAY2_DECALS, MAY2_DOMES, MAY2_EMISSION_FACTORS, MAY2_LINKED,
-        MAY2_LINKED_EMISSION_FACTORS, MAY2_LINKED_LOBE_FACTORS, MAY2_LINKED_TRANSMISSION_FACTORS,
-        MAY2_LOBE_FACTORS, MAY2_MANIFOLDS, MAY2_NEURAL_TEXTURES, MAY2_POINTS, MAY2_PRODUCERS,
-        MAY2_SHAPED_LIGHTS, MAY2_SKINNING, MAY2_STRANDS, MAY2_STREAMS, MAY2_THIN_DIELECTRICS,
-        MAY2_TILES, MAY2_UNSHADOWED_LIGHTS, MAY2_VERTEX_COLORS,
-    };
-}
-
-/// The Rust type of every Slang struct under orr_scene's shader root, for the code that dependents'
-/// shader builds generate.
-pub mod types {
-    pub use crate::shaders::types::*;
-    pub use crate::{ExposureState, ViewConstants, VolumeGpu, VolumeGridGpu};
+    pub use crate::shaders::scene_may::*;
 }
 
 /// The order the CLAS pool's `allocate` kernel places a batch's CLAS in, and its placement.

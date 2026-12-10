@@ -6,10 +6,11 @@
 #include "orr_root.h"
 import orr_scene.cut;
 
+/// The root of the kernels that choose the traversal's requests from its feedback.
 struct FeedbackRoot
 {
-    CutGpu* cut;
-    uint64_t _pad;
+    CutGpu* cut; ///< the traversal's cut state, whose feedback the kernels read
+    uint64_t _pad; ///< padding
 }
 ORR_ROOT(FeedbackRoot);
 

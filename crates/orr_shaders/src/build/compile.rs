@@ -10,7 +10,7 @@ use jobserver::{Acquired, Client};
 use serde::{Deserialize, Serialize};
 
 use super::code::{self, Sessions, Unit};
-use super::codegen::{self, Kernel, Owner, Shared};
+use super::codegen::{self, Kernel, Owner, Shared, SharedType, Vis};
 use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
@@ -189,8 +189,8 @@ impl Build {
     }
 
     /// Publishes this crate's Rust types for its Slang structs to dependents, which read
-    /// them with [`types`](Self::types). `path` names the module dependents find them in
-    /// (`::my_crate::types`): the generated structs must be re-exported there, as must every
+    /// them with [`types`](Self::types). `path` names the module dependents find them in, the
+    /// crate root (`::my_crate`): the generated structs must be re-exported there, as must every
     /// `extern_type` path starting with `crate::`, which is published under it. Mapped types from
     /// [`types`](Self::types) are published too, so a dependent of this crate needs no
     /// other map.
@@ -408,11 +408,24 @@ impl Build {
         }
 
         // The `[Host]` constants of every module the kernels load, of this crate's shader root
-        // and the roots it builds with, which every module that loads one reports alike.
-        let mut consts: BTreeMap<String, &HostConst> = BTreeMap::new();
+        // and the roots it builds with, which every module that loads one reports alike, by the
+        // generated module that holds them.
+        let mut consts: BTreeMap<(String, String), &HostConst> = BTreeMap::new();
         for (name, record) in &modules {
             for c in &record.model.consts {
-                match consts.get(&c.name) {
+                let Some(path) = const_module(own_root.as_deref(), &roots, &c.file) else {
+                    lints.push(LintError {
+                        lint: Lint::HostConst,
+                        module: name.clone(),
+                        message: format!(
+                            "[Host] constant {} is in {}, under no shader root",
+                            c.name,
+                            c.file.display()
+                        ),
+                    });
+                    continue;
+                };
+                match consts.get(&(path.clone(), c.name.clone())) {
                     Some(seen) if seen.value != c.value || seen.scalar != c.scalar => {
                         lints.push(LintError {
                             lint: Lint::HostConst,
@@ -429,7 +442,7 @@ impl Build {
                     }
                     Some(_) => {}
                     None => {
-                        consts.insert(c.name.clone(), c);
+                        consts.insert((path, c.name.clone()), c);
                     }
                 }
             }
@@ -476,11 +489,24 @@ impl Build {
             field: m.field,
             message: m.message,
         })?;
+        let own = own_root.as_ref().map(|dir| Root {
+            prefix: prefix.clone(),
+            dir: dir.clone(),
+        });
+        let api = own
+            .as_ref()
+            .map(Root::api_modules)
+            .transpose()?
+            .unwrap_or_default();
+        let module_of = |file: &Path| own.as_ref().and_then(|r| r.module_name(file));
         let mut shared = Shared {
             types: BTreeMap::new(),
             externs: BTreeMap::new(),
-            consts,
+            consts: BTreeMap::new(),
         };
+        for ((path, _), c) in consts {
+            shared.consts.entry(path).or_default().push(c);
+        }
         for (s, (def, _)) in &shared_defs {
             let plan = &shared_plans[s];
             match self.externs.get(s) {
@@ -488,7 +514,26 @@ impl Build {
                     shared.externs.insert(s.clone(), (def, plan, path.clone()));
                 }
                 None => {
-                    shared.types.insert(s.clone(), (def, plan));
+                    let module = def
+                        .file
+                        .as_deref()
+                        .and_then(|f| module_of(&canonical_lossy(f)));
+                    // A struct whose declaration the program's files don't hold is no struct
+                    // of the crate's to narrow.
+                    let vis = match &module {
+                        _ if def.file.is_some() && !def.public => Vis::Crate,
+                        Some(m) if api.contains(m) => Vis::Api,
+                        _ => Vis::Hidden,
+                    };
+                    shared.types.insert(
+                        s.clone(),
+                        SharedType {
+                            def,
+                            plan,
+                            vis,
+                            module,
+                        },
+                    );
                 }
             }
         }
@@ -578,11 +623,13 @@ impl Build {
                         (slang.clone(), rust)
                     })
                     .collect();
-                for slang in shared.types.keys() {
-                    published.insert(
-                        slang.clone(),
-                        format!("{module}::{}", codegen::rust_name(slang)),
-                    );
+                for (slang, t) in &shared.types {
+                    if t.vis != Vis::Crate {
+                        published.insert(
+                            slang.clone(),
+                            format!("{module}::{}", codegen::rust_name(slang)),
+                        );
+                    }
                 }
                 let path = out_dir.join("types.json");
                 write_types(&path, &published)?;
@@ -1061,6 +1108,20 @@ fn print_cargo<'a>(
     }
 }
 
+/// The generated module that holds the `[Host]` constants of `file`: its path under the crate's
+/// own root, as its kernels are named, else its module name under the root it lies in.
+fn const_module(own_root: Option<&Path>, roots: &[Root], file: &Path) -> Option<String> {
+    let file = canonical_lossy(file);
+    if let Some(parts) = own_root.and_then(|r| roots::module_parts(r, &file)) {
+        return Some(parts.join("/"));
+    }
+    roots.iter().find_map(|r| match r.module_name(&file) {
+        Some(name) => Some(name.replace('.', "/")),
+        None if r.prefix.is_none() => roots::module_parts(&r.dir, &file).map(|p| p.join("/")),
+        None => None,
+    })
+}
+
 fn merge_shared(
     shared: &mut BTreeMap<String, (StructDef, String)>,
     name: &str,
@@ -1110,14 +1171,8 @@ fn find_kernels(root: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
                     source,
                 })?;
                 if src.contains("[shader(") {
-                    let rel = path
-                        .strip_prefix(root)
+                    let name = roots::module_parts(root, &path)
                         .expect("walked from root")
-                        .with_extension("");
-                    let name = rel
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy())
-                        .collect::<Vec<_>>()
                         .join("/");
                     out.push((name, path));
                 }

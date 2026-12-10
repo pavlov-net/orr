@@ -26,16 +26,19 @@ use crate::media::{
     shows_media,
 };
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
-use crate::shaders::consts::{
-    COMPANIONS_NONE, COMPANIONS_RESOLVE, COMPANIONS_RUN, HOT_DEPTH_MASK, PATH_SOURCE_BACKGROUND,
-    PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
-};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
 use crate::shaders::light_sampling::local;
 use crate::shaders::types::{
     CausticsGpu, FrostRoot, GuideRoot, LayerGuide, LayerTilesRoot, LocalLights, OverlayFrontRoot,
     ParticleLighting, PathRoot,
+};
+use crate::shaders::{
+    path::common::{
+        COMPANIONS_NONE, COMPANIONS_RESOLVE, COMPANIONS_RUN, PATH_SOURCE_BACKGROUND,
+        PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
+    },
+    path::state::HOT_DEPTH_MASK,
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,

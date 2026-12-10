@@ -16,7 +16,7 @@ use crate::Error;
 /// (`orr_color::d65_rec2020_density`), which `orr_lighting.spectrum` interpolates. Derived from
 /// CIE illuminant D65, under CC BY-SA 4.0: see `THIRD_PARTY_LICENSES.md`.
 static SPECTRAL: Lut = Lut {
-    id: crate::shaders::consts::SPECTRAL_TABLE,
+    id: crate::shaders::tables::SPECTRAL_TABLE,
     name: "spectral",
     extent: [(SPECTRAL_BYTES.len() / 16) as u32, 1, 1],
     format: LutFormat::Rgba32Float,

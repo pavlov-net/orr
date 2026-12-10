@@ -24,12 +24,12 @@ use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototyp
 use crate::producer::{self, Opacity, Producer, ProducerDesc, ProducerId, ProducerUpdate};
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{CopyRuns, Ptlas, run_class};
-use crate::shaders::consts::{
+use crate::shaders::emissive::EmissiveBlock;
+use crate::shaders::instance_page::{PageEntriesGpu, PagePrototypeGpu};
+use crate::shaders::runs::{
     FIXED_RUNS, RAY_TYPES, ROW_ATTRIBUTES_SHIFT, ROW_CLASS_SHIFT, ROW_FIXED, ROW_MODEL, ROW_PAGE,
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
-use crate::shaders::emissive::EmissiveBlock;
-use crate::shaders::instance_page::{PageEntriesGpu, PagePrototypeGpu};
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::subd::{self, ModelCage, SubdBuild, SubdDesc};

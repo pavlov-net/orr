@@ -13,7 +13,7 @@ use orr_scene::{HitGroups, Loading, SceneFeatures, Urgency};
 use orr_shaders::{Variant, surface_declares};
 
 use crate::mask_sets::{Members, driver_cost};
-use crate::shaders::consts::{
+use crate::shaders::path::common::{
     PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE,
     PATH_SOURCE_VIEW,
 };

@@ -1,6 +1,6 @@
 //! The lookup table of a local light sampler written on the host.
 
-use crate::shaders::consts::{LOCAL_LOOKUP, LOOKUP_RUN};
+use crate::shaders::light_sampling::{LOCAL_LOOKUP, LOOKUP_RUN};
 use crate::shaders::types::LocalLights;
 
 /// `NO_LIGHT` of orr_scene's lights: an empty lookup entry.

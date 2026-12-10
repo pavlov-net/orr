@@ -7,8 +7,8 @@ use orr_scene::orr_gpu::{
 use orr_scene::{ClusterBlocks, LightTables, SceneRoot};
 
 use crate::scene::{FRAME_SLOTS, Retired, Ring, device_local};
+use crate::shaders::caustics::AIM_CELLS;
 use crate::shaders::caustics::{casters, resolve};
-use crate::shaders::consts::AIM_CELLS;
 use crate::shaders::types::{
     CausticStatsGpu, CausticsGpu, EmissiveSelection, EyeInterior, LightSetGpu, ListBlock,
     PhotonGpu, PhotonSourceGpu,

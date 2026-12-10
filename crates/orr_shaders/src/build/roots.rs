@@ -13,12 +13,13 @@
 //! place in that target's sessions, for a module whose types or intrinsics differ by target, as
 //! `orr_shaders.pipeline`'s do.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::Error;
-use super::compile::{canonical, canonical_lossy};
+use super::compile::{canonical, canonical_lossy, read};
 
 /// What a session compiles to, which picks the form of a module that has one per target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -93,9 +94,89 @@ impl Root {
             None => self.dir.display().to_string(),
         }
     }
+
+    /// The file this root gives `name` for `target`, if it exists.
+    fn file(&self, name: &str, target: Target) -> Option<PathBuf> {
+        let rest = match &self.prefix {
+            Some(prefix) if name == prefix => return form(&self.dir.join(LIB), target),
+            Some(prefix) => match name.strip_prefix(prefix.as_str())?.strip_prefix('.')? {
+                LIB_NAME => return None,
+                rest => rest,
+            },
+            None => name,
+        };
+        form(
+            &self
+                .dir
+                .join(PathBuf::from_iter(rest.split('.')))
+                .with_extension("slang"),
+            target,
+        )
+    }
+
+    /// The module name of the file at `path` under this root, or of the module it is a target's
+    /// form of, when the root has a prefix.
+    pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
+        let prefix = self.prefix.as_deref()?;
+        let parts = module_parts(&self.dir, path)?;
+        if parts == [LIB_NAME] {
+            return Some(prefix.to_owned());
+        }
+        Some(format!("{prefix}.{}", parts.join(".")))
+    }
+
+    /// The modules of the root's crate API: its `lib.slang`, what that `__exported import`s, and
+    /// what each of those of the root's own modules `__exported import`s in turn, in any target's
+    /// form. Empty for a root without a prefix.
+    pub(crate) fn api_modules(&self) -> Result<BTreeSet<String>, Error> {
+        let mut api = BTreeSet::new();
+        let Some(prefix) = self.prefix.as_deref() else {
+            return Ok(api);
+        };
+        api.insert(prefix.to_owned());
+        let mut pending = vec![prefix.to_owned()];
+        while let Some(name) = pending.pop() {
+            let files: BTreeSet<PathBuf> = Target::ALL
+                .iter()
+                .filter_map(|&t| self.file(&name, t))
+                .collect();
+            for path in files {
+                let text = read(&path)?;
+                let code = text
+                    .lines()
+                    .map(|line| line.split_once("//").map_or(line, |(code, _)| code));
+                for statement in code.flat_map(|line| line.split(';')) {
+                    let words: Vec<&str> = statement.split_whitespace().collect();
+                    let ["__exported", "import", import] = words[..] else {
+                        continue;
+                    };
+                    let own = import
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('.'));
+                    if own && api.insert(import.to_owned()) {
+                        pending.push(import.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(api)
+    }
 }
 
-/// The stem of a prefixed root's crate API, `lib.slang` beside its `lib.rs`.
+/// The path components of the module of the file at `path` under `dir`, without extension, or
+/// of the module it is a target's form of.
+pub(crate) fn module_parts(dir: &Path, path: &Path) -> Option<Vec<String>> {
+    let rest = own_file(path).strip_prefix(dir).ok()?.with_extension("");
+    Some(
+        rest.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect(),
+    )
+}
+
+/// The file of a prefixed root's crate API, beside its `lib.rs`.
+const LIB: &str = "lib.slang";
+/// Its stem.
 const LIB_NAME: &str = "lib";
 
 /// The file that `path`, a `.slang` file, is in `target`'s sessions: its form for the target
