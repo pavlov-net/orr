@@ -42,13 +42,14 @@ jobs:
       - name: fmt
         run: prek run cargo-fmt --all-files
       # Clippy needs a full build, so it runs in test, and docs/prek.toml's hook needs Bun, so it
-      # runs in docs. This catches a prek hook added without a step there or here.
+      # runs in site. This catches a prek hook added without a step there or here.
       - name: Every other hook
         run: prek run --all-files --skip typos --skip cargo-fmt --skip cargo-clippy --skip docs:check
 
-  # Beside the tests, not in front of them. It builds cold and saves nothing: the cache has no
-  # room for another platform's target/, and a cold build still finishes before the tests do.
-  docs:
+  # The site's Rust API comes from nightly rustdoc's JSON for the crates that publish, a build of
+  # its own, so it runs beside docs rather than after it. A doc link it can't place fails here
+  # without rustdoc's message, which docs' cargo doc gives.
+  site:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -68,6 +69,28 @@ jobs:
         run: bun install --cwd docs --frozen-lockfile
       - name: Check the site
         run: bun run --cwd docs check
+      - name: Build the site
+        run: bun run --cwd docs build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: site
+          path: docs/dist
+          retention-days: 7
+
+  # Beside the tests, not in front of them. It builds cold and saves nothing: the cache has no
+  # room for another platform's target/, and a cold build still finishes before the tests do.
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Fetch what Cargo.toml pins
+        run: cargo run --locked -p setup -- --no-tools
       # This and the doc tests build under one profile, so they share dependencies and build
       # script output, with the features clippy checks.
       - name: cargo doc
@@ -80,21 +103,12 @@ jobs:
         run: >-
           cargo test --locked --doc --workspace --profile docs --no-fail-fast
           --features lighting_math/gpu,openpbr_ref/gpu
-      # After cargo doc, so a broken doc link fails there with rustdoc's own message. The site's
-      # Rust API comes from nightly rustdoc's JSON for the crates that publish.
-      - name: Build the site
-        run: bun run --cwd docs build
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
-        with:
-          name: site
-          path: docs/dist
-          retention-days: 7
 
-  # Packs the site from main for GitHub Pages, and `pages-deploy` publishes it. They don't
-  # wait for the tests: the docs show main as it is.
+  # Packs the site from main for GitHub Pages, and `pages-deploy` publishes it. They wait for
+  # docs, so a site with broken doc links isn't published, but not for the tests: the docs show
+  # main as it is.
   pages:
-    needs: docs
+    needs: [site, docs]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
