@@ -105,32 +105,14 @@ world.
 
 ## Getting started
 
-You'll need:
-
-- an NVIDIA RTX card with a current driver (Vulkan 1.4), or a Mac with Apple silicon on macOS 27
-  or later with Xcode 27 or later and its Metal toolchain (Metal support is a work in progress)
-- on x86-64, a CPU that supports x86-64-v3
-- Rust, with the version picked by `rust-toolchain.toml`
-- a C++17 compiler
-- optionally, the NVIDIA DLSS SDK (`DLSS_SDK`), Vulkan headers (`VULKAN_SDK`) and clang for DLSS
-  on Windows (orr builds without them)
-
-Then:
-
 ```sh
-cargo run -p setup
+cargo run -p setup -- --no-tools
 cargo run -p orr_examples --example viewer
 ```
 
-`setup` fetches the pinned Slang release and the sources the build reads into `.tools/`, and
-checks the tools below. Run it again after a pin in `Cargo.toml` changes. `--dlss` also fetches
-the DLSS SDK's headers and libraries and the Vulkan headers, into `.tools/DLSS` and
-`.tools/vulkan-headers`, for `DLSS_SDK` and `VULKAN_SDK`.
-
-The other programs in `examples/` show one feature each: try `sky`, `dielectrics` for glass,
-`skinned` for animated characters, `dense-vegetation` for a large scene, `reconstruction` for
-DLSS or MetalFX, and `gpui-overlay` (`--features gpui`) for GPUI. When you're ready to read code,
-start with those examples and the `orr` crate.
+[Build orr](https://pavlov-net.github.io/orr/start/build/) on the docs site lists what you need
+and what `setup` fetches, and [Examples](https://pavlov-net.github.io/orr/start/examples/) lists
+the other programs to try.
 
 ## Contributing
 
@@ -143,8 +125,8 @@ cargo install --locked prek typos-cli cargo-nextest
 prek install
 ```
 
-The docs site in `docs/` needs [Bun](https://bun.sh/), which `setup` doesn't check. The
-[docs guide](docs/src/content/docs/guides/docs.md) covers setting it up.
+The docs site in `docs/` needs [Bun](https://bun.sh/), which `setup` doesn't check.
+[docs/README.md](docs/README.md) covers setting it up.
 
 Run tests with `cargo run -p xtask -- test [FILTER]`. Set
 `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` to run them under the validation layer. Its
