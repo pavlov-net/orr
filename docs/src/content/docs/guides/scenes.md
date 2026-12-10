@@ -6,7 +6,7 @@ sidebar:
 ---
 
 A scene holds instances of models, lights, an environment and a medium. This one places one
-model from a [mounted pack](/orr/guides/assets/) and adds a sun:
+model from a [mounted pack](/guides/assets/) and adds a sun:
 
 ```rust
 use orr::{

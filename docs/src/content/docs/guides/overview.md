@@ -7,13 +7,13 @@ sidebar:
 
 These pages walk through what an orr program does, in the order it does it. The code is trimmed
 from `examples/viewer.rs` and `examples/src/scene.rs`, which are the complete, running version.
-Every type here is in the [Rust API](/orr/rust/orr/). The snippets also use `orr_math` and
+Every type here is in the [Rust API](/rust/orr/). The snippets also use `orr_math` and
 `orr_atmosphere`, from the same repository.
 
 ## The pieces
 
 - A **device** (`orr_gpu::Device`) is the GPU, its queues and its pipeline caches.
-- The **renderer** ([`Renderer`](/orr/rust/orr/struct.Renderer.html)) holds the assets every scene
+- The **renderer** ([`Renderer`](/rust/orr/struct.Renderer.html)) holds the assets every scene
   shares and any number of scenes.
 - A **display** (`Display`) presents to a window. A program that only renders to textures
   doesn't need one.
@@ -25,9 +25,9 @@ Every type here is in the [Rust API](/orr/rust/orr/). The snippets also use `orr
 
 ## The steps
 
-1. [Create the renderer](/orr/guides/renderer/): the device, the renderer, a display and the
+1. [Create the renderer](/guides/renderer/): the device, the renderer, a display and the
    threads that load assets.
-2. [Cook and mount assets](/orr/guides/assets/) into packs the renderer reads.
-3. [Build a scene](/orr/guides/scenes/) from models, transforms and lights.
-4. [Run frames](/orr/guides/frames/) that update the scenes and render views of them.
-5. [Link a sky and a medium](/orr/guides/linking/), or your own Slang, into orr's kernels.
+2. [Cook and mount assets](/guides/assets/) into packs the renderer reads.
+3. [Build a scene](/guides/scenes/) from models, transforms and lights.
+4. [Run frames](/guides/frames/) that update the scenes and render views of them.
+5. [Link a sky and a medium](/guides/linking/), or your own Slang, into orr's kernels.

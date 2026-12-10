@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Every frame runs the same steps, in a fixed order, on one render thread. The loop below shows
-them, and the [crate overview](/orr/rust/orr/) gives the whole order, including material writes
+them, and the [crate overview](/rust/orr/) gives the whole order, including material writes
 and running your own passes on the G-buffer.
 
 ```rust
