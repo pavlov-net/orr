@@ -72,8 +72,8 @@ pub struct ProducerId(pub u32);
 /// When an entry's kernel emits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProducerUpdate {
-    /// Once, in the frame of `set_producer`; the clusters stay, and orr builds their
-    /// acceleration structures after that frame's scene compute only.
+    /// Once, in the frame of [`set_producer`](crate::SceneWriter::set_producer); the clusters stay,
+    /// and orr builds their acceleration structures after that frame's scene compute only.
     Static,
     /// Every frame the scene is updated, from empty counts.
     EveryFrame,
@@ -154,18 +154,22 @@ pub enum OriginPolicy {
     Triangle,
 }
 
-/// A cluster shape emitted many times: `vertex_count` vertices and at most 128 triangles
-/// of cluster-local corners.
+/// A cluster shape emitted many times: [`vertex_count`](ClusterTopology::vertex_count) vertices and
+/// at most 128 triangles of cluster-local corners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClusterTopology<'a> {
+    /// Vertices the triangles index, at most 256.
     pub vertex_count: u32,
+    /// Triangles of cluster-local corners, at most 128.
     pub triangles: &'a [[u8; 3]],
 }
 
 /// A producer entry: batch capacities, what its clusters may refer to, and its transform.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProducerDesc<'a> {
+    /// Clusters a frame's batch holds; those emitted past it are dropped.
     pub max_clusters: u32,
+    /// Vertices a frame's batch holds; those allocated past it are dropped.
     pub max_vertices: u32,
     /// Segments of a strand entry (hair, fur, cables), whose kernel emits strands of
     /// segments (`emit_segments`) over vertices with radii instead of clusters. A strand
@@ -187,41 +191,50 @@ pub struct ProducerDesc<'a> {
     /// material, is a [`Opacity::Particle`] entry and is not drawn; its radii are in m of entry
     /// space, a sphere in render space of the radius the smallest scale of the transform gives.
     pub points: bool,
+    /// When the entry's kernel emits.
     pub update: ProducerUpdate,
     /// Indexed by `emit_template_cluster`'s `topology`; at most 255. Their templates build
-    /// in the frame of `set_producer`. Clusters may also build directly from their own
-    /// triangles (`emit_direct_cluster`), up to `max_direct_clusters`.
+    /// in the frame of [`set_producer`](crate::SceneWriter::set_producer). Clusters may also build
+    /// directly from their own triangles (`emit_direct_cluster`), up to
+    /// [`max_direct_clusters`](ProducerDesc::max_direct_clusters).
     pub topologies: &'a [ClusterTopology<'a>],
-    /// Of `max_clusters`, the most a frame's kernel emits with `emit_direct_cluster`; those
-    /// past it are dropped. Rays need room for each to build from 128 triangles over 256
-    /// vertices, so an entry whose clusters all instantiate its topologies leaves it at 0. A
-    /// strand or tessellated entry leaves it at 0: a tessellated entry's patches, which build
-    /// nothing themselves, take any number of direct clusters up to `max_patch_clusters`.
+    /// Of [`max_clusters`](ProducerDesc::max_clusters), the most a frame's kernel emits with
+    /// `emit_direct_cluster`; those past it are dropped. Rays need room for each to build from 128
+    /// triangles over 256 vertices, so an entry whose clusters all instantiate its topologies
+    /// leaves it at 0. A strand or tessellated entry leaves it at 0: a tessellated entry's patches,
+    /// which build nothing themselves, take any number of direct clusters up to
+    /// [`max_patch_clusters`](ProducerDesc::max_patch_clusters).
     pub max_direct_clusters: u32,
     /// The entry's kernel emits patches into `SceneRoot.patches`, a batch of
-    /// `max_patch_clusters` clusters over `max_patch_vertices` vertices, and orr's
+    /// [`max_patch_clusters`](ProducerDesc::max_patch_clusters) clusters over
+    /// [`max_patch_vertices`](ProducerDesc::max_patch_vertices) vertices, and orr's
     /// tessellator dices their triangles once per frame into the clusters raster and ray
-    /// tracing draw: `max_clusters` and `max_vertices` bound those. Patch topologies index
+    /// tracing draw: [`max_clusters`](ProducerDesc::max_clusters) and
+    /// [`max_vertices`](ProducerDesc::max_vertices) bound those. Patch topologies index
     /// the patch batch; they build no templates. Patch triangles that share an edge, in one
     /// cluster or two, give its end points the same position bits, and the same `previous`
     /// bits where the batch keeps them: each edge's factor reads both, and ends that differ
     /// give its two sides different factors and crack it.
     pub tessellated: bool,
+    /// Clusters the patch batch of a [`tessellated`](ProducerDesc::tessellated) entry holds.
     pub max_patch_clusters: u32,
+    /// Vertices the patch batch of a [`tessellated`](ProducerDesc::tessellated) entry holds.
     pub max_patch_vertices: u32,
     /// The linked `IDisplacement` id tessellated patches displace through; 0 is the
     /// material's displacement texture.
     pub displacement: u8,
     /// The most the entry's displacement moves a point, in m of entry space: edges whose
-    /// sphere grown by it was out of view last frame take a coarse rate. It must cover what the entry's
-    /// materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update) changes
-    /// them.
+    /// sphere grown by it was out of view last frame take a coarse rate. It must cover what the
+    /// entry's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
+    /// changes them.
     pub displacement_reach: f32,
+    /// How the entry's clusters take part in visibility.
     pub opacity: Opacity,
     /// Indexed by each cluster's material, a u16; at most [`MAX_SECTIONS`].
     pub materials: &'a [MaterialId],
     /// Group and index of the transform the batch's positions are relative to.
     pub transform: (TransformGroupId, u32),
+    /// Where rays leaving the entry's surface start.
     pub origin: OriginPolicy,
     /// The batch has a buffer for last frame's positions, which the kernel writes beside
     /// `positions` (vertex i last frame at `previous[i]`); without it motion comes from the
@@ -242,18 +255,18 @@ pub struct ProducerDesc<'a> {
     /// entry's patch batch holds it, interpolated over the patches into the vertices diced from
     /// them. Without it the stream reads 1.
     pub vertex_colors: bool,
-    /// A tessellated entry's batch keeps a `GeneratedClusterGpu` per generated cluster: the
+    /// A tessellated entry's batch keeps a [`GeneratedClusterGpu`] per generated cluster: the
     /// subpatch the tessellator diced into it, for the CPU to read back. No kernel reads it.
     pub generated_records: bool,
-    /// Without `RAY` the entry builds no acceleration structures.
+    /// Without [`RAY`](InstanceFlags::RAY) the entry builds no acceleration structures.
     pub flags: InstanceFlags,
     /// The linked `IDrawn` id of a drawn entry; 0 for none. A drawn entry's opaque raster is not
     /// its clusters: the consumer's task and mesh stages draw it from each view's opaque hook
     /// (`drawn_raster.slang`), and the material resolve derives every visible triangle again
     /// through the linked type, so nothing is stored per triangle. Rays trace the clusters its
-    /// kernel emits, which may be none and need not be the triangles it draws. It is `Opaque`
-    /// or `AlphaTested`, which is how its clusters trace, neither strands nor tessellated, and has
-    /// no vertex color stream.
+    /// kernel emits, which may be none and need not be the triangles it draws. It is
+    /// [`Opaque`](Opacity::Opaque) or [`AlphaTested`](Opacity::AlphaTested), which is how its
+    /// clusters trace, neither strands nor tessellated, and has no vertex color stream.
     pub drawn: u8,
     /// Read by linked surfaces and hit shading through `SurfaceInput`, never by orr.
     pub user_tag: u32,
@@ -1360,27 +1373,30 @@ pub struct ProducerStats {
     pub entries: u32,
     /// Clusters emitted within capacity.
     pub clusters: u32,
+    /// Clusters the set entries' batches hold.
     pub cluster_capacity: u32,
     /// Clusters emitted past `max_clusters`, and direct clusters emitted past
-    /// `max_direct_clusters`, dropped.
+    /// [`max_direct_clusters`](ProducerDesc::max_direct_clusters), dropped.
     pub dropped_clusters: u32,
     /// Vertices allocated within capacity.
     pub vertices: u32,
+    /// Vertices the set entries' batches hold.
     pub vertex_capacity: u32,
     /// Vertices asked for past `max_vertices`, dropped.
     pub dropped_vertices: u32,
     /// Strand segments emitted within capacity.
     pub segments: u32,
+    /// Segments the set strand entries' batches hold.
     pub segment_capacity: u32,
-    /// Segments emitted past `max_segments`, dropped.
+    /// Segments emitted past [`max_segments`](ProducerDesc::max_segments), dropped.
     pub dropped_segments: u32,
     /// Emitted clusters the builds of traced entries refused: more than 128 triangles or 256
     /// vertices, vertices outside the batch, an unknown topology or a material past the entry's;
     /// and emitted segments with a vertex outside the batch or a position or radius that is not
     /// finite or a negative radius, and points with a position or radius that is not finite or
     /// a radius not above 0, which are neither drawn nor traced; and direct clusters past
-    /// an entry's `max_direct_clusters` that its kernel wrote into the batch without
-    /// `emit_direct_cluster`, which are drawn but not traced.
+    /// an entry's [`max_direct_clusters`](ProducerDesc::max_direct_clusters) that its kernel wrote
+    /// into the batch without `emit_direct_cluster`, which are drawn but not traced.
     pub refused: u32,
     /// CLAS in the entries' BLAS, segments of strand entries' BLAS and points of point
     /// entries'.

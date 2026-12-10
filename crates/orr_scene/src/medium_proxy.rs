@@ -24,9 +24,10 @@ const PROXY_LIVE: u32 = 1;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MediumProxyId(pub u32);
 
-/// A resident volume (`orr_pack::volume`), valid until its pack is unmounted.
+/// A resident volume ([`orr_pack::volume`]), valid until its pack is unmounted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VolumeRef {
+    /// The volume's record.
     pub volume: GpuPtr<VolumeGpu>,
     /// Every sample outside reads each grid's background, in the volume's space (m).
     pub bounds: Aabb,
@@ -59,29 +60,41 @@ impl VolumeRef {
 /// What fills a medium proxy's box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ProxyDensity {
-    /// Density 1 throughout a box of half extents `half_extent` (m) around the origin of the
+    /// Density 1 throughout a box of half extents
+    /// [`half_extent`](ProxyDensity::Uniform::half_extent) (m) around the origin of the
     /// volume space.
-    Uniform { half_extent: Vec3 },
-    /// Grid `grid` of the resident volume at `volume`, over the box `bounds` of its space:
-    /// a cooked volume ([`VolumeRef::density`]) or a consumer's own in the same layout. A grid
-    /// at or past the record's `grid_count` reads as density 0, an empty box.
+    Uniform {
+        /// Half the box's size along each axis (m).
+        half_extent: Vec3,
+    },
+    /// Grid [`grid`](ProxyDensity::Grid::grid) of the resident volume at
+    /// [`volume`](ProxyDensity::Grid::volume), over the box [`bounds`](ProxyDensity::Grid::bounds)
+    /// of its space: a cooked volume ([`VolumeRef::density`]) or a consumer's own in the same
+    /// layout. A grid at or past the record's `grid_count` reads as density 0, an empty box.
     Grid {
+        /// The volume's record.
         volume: GpuPtr<VolumeGpu>,
+        /// The grid's index in the volume.
         grid: u32,
+        /// The box over which the grid is read, in the volume's space (m).
         bounds: Aabb,
     },
 }
 
 /// A box of participating medium. Shadow rays take its transmittance, marching its density
 /// along their span inside the box, and media apply marches it along camera rays; path and
-/// cache rays do not see it. Its volume space sits in the world at `position`, turned by `rotation` and scaled by `scale`.
-/// Coefficients are linear Rec.2020.
+/// cache rays do not see it. Its volume space sits in the world at
+/// [`position`](MediumProxy::position), turned by [`rotation`](MediumProxy::rotation) and scaled by
+/// [`scale`](MediumProxy::scale). Coefficients are linear Rec.2020.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MediumProxy {
+    /// The volume space's origin in world space.
     pub position: DVec3,
+    /// The volume space's rotation, from its frame to the world.
     pub rotation: Quat,
     /// Above 0.
     pub scale: f32,
+    /// What fills the box.
     pub density: ProxyDensity,
     /// Extinction per unit density, 1/m.
     pub extinction: Vec3,
@@ -169,8 +182,8 @@ impl ProxyBlas {
         })
     }
 
-    /// Records the build and its barrier the first time; the BLAS address after it. A later frame frees the
-    /// build's scratch, which waits for the submitted build.
+    /// Records the build and its barrier the first time; the BLAS address after it. A later frame
+    /// frees the build's scratch, which waits for the submitted build.
     pub(crate) fn record(&mut self, list: &mut CommandList<'_>) -> GpuAddress {
         if self.built {
             self.scratch = None;

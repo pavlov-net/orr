@@ -25,13 +25,17 @@ pub struct MeshPipelineId(u32);
 /// A mesh pipeline of one module: its entry points and what it draws into.
 #[derive(Clone, Copy, Debug)]
 pub struct MeshStages<'a> {
+    /// The task stage's entry point; `None` for none.
     pub task: Option<&'a str>,
+    /// The mesh stage's entry point.
     pub mesh: &'a str,
     /// `None`: no pixel stage; only depth is written.
     pub pixel: Option<&'a str>,
     /// Color targets in attachment order.
     pub colors: &'a [ColorTarget],
+    /// The depth target; `None` for none.
     pub depth: Option<DepthTarget>,
+    /// Rasterizer state.
     pub raster: RasterState,
     /// Rasterization samples per pixel: 1, or more for pipelines with no targets.
     pub samples: u32,
@@ -57,13 +61,17 @@ impl<'a> MeshStages<'a> {
 pub enum ReloadReport {
     /// The kernel's pipelines run its new SPIR-V from this frame on.
     Swapped {
+        /// The kernel's name.
         kernel: &'static str,
+        /// The pipelines that swapped to it.
         pipelines: u32,
     },
     /// The kernel failed to compile, with the file and line, or needs a rebuild ("rebuild
     /// required"); its pipelines keep running the SPIR-V they had.
     Rejected {
+        /// The kernel's name.
         kernel: &'static str,
+        /// Why: the compiler's message, or "rebuild required".
         reason: String,
     },
 }

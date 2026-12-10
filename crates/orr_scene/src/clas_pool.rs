@@ -143,10 +143,12 @@ impl ClasOrder {
         self.pages += 1;
     }
 
+    /// The results indices of every CLAS pushed, page by page.
     pub fn order(&self) -> &[u32] {
         &self.order
     }
 
+    /// Per group: its end in [`Self::order`] and its page.
     pub fn groups(&self) -> &[[u32; 2]] {
         &self.groups
     }
@@ -156,7 +158,7 @@ impl ClasOrder {
     /// fit in a page, and a run takes the lowest free range that holds it, its CLAS one after
     /// another from there. From a CLAS of no bytes or of more than a page on, or a run that
     /// finds no room, its page places nothing more. Returns each CLAS's first unit, or
-    /// `u32::MAX`.
+    /// [`u32::MAX`].
     pub fn place(&self, free: &mut RangeAllocator, page_units: u32, sizes: &[u32]) -> Vec<u32> {
         let mut out = vec![NO_UNIT; sizes.len()];
         let mut failed = None;

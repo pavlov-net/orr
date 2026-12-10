@@ -193,8 +193,11 @@ impl Block {
 /// What one streamed pool holds, from [`Scenes::memory`](crate::Scenes::memory).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoolFill {
+    /// The pool's name.
     pub name: &'static str,
+    /// The kind of memory its blocks are.
     pub kind: MemoryKind,
+    /// Device memory blocks it holds.
     pub blocks: u32,
     /// Bytes of the blocks.
     pub bytes: u64,
@@ -202,20 +205,22 @@ pub struct PoolFill {
     pub used: u64,
     /// Blocks with at most half their units in use.
     pub half_empty: u32,
-    /// Of `used`, the bytes of units evicted or moved away that no frame has yet let go.
+    /// Of [`used`](PoolFill::used), the bytes of units evicted or moved away that no frame has yet
+    /// let go.
     pub retired: u64,
     /// Bytes of the blocks chosen to empty: they take nothing new, and what they hold moves
     /// to the other blocks.
     pub draining: u64,
     /// Device memory blocks it has allocated so far.
     pub made: u64,
-    /// Bytes of the empty block it keeps for the next, outside `blocks`.
+    /// Bytes of the empty block it keeps for the next, outside [`blocks`](PoolFill::blocks).
     pub spare: u64,
 }
 
 /// The CLAS pool's pages, as of the last replayed batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClasPages {
+    /// Bytes of one page.
     pub page_bytes: u64,
     /// Pages with memory bound.
     pub bound: u32,
@@ -232,8 +237,11 @@ pub struct ClasPages {
 /// One frame's upload window: its blocks and what the last frame that used it took.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowFill {
+    /// Its blocks.
     pub blocks: u32,
+    /// Bytes of its blocks.
     pub bytes: u64,
+    /// Bytes the last frame that used it took.
     pub used: u64,
 }
 
@@ -241,8 +249,11 @@ pub struct WindowFill {
 /// [`Scenes::memory`](crate::Scenes::memory).
 #[derive(Clone, Debug, Default)]
 pub struct SceneMemory {
+    /// Each streamed pool.
     pub pools: Vec<PoolFill>,
+    /// The CLAS pool's pages; `None` without a CLAS pool.
     pub clas: Option<ClasPages>,
+    /// Each frame's upload window, by frame slot.
     pub windows: Vec<WindowFill>,
 }
 

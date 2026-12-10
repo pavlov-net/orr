@@ -291,6 +291,7 @@ struct Status {
 /// The read arena's figures, from [`Loading::read_arena`], to weigh its size and allocator.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadArenaStats {
+    /// Its size.
     pub bytes: u64,
     /// Whether the device imports it, so streamed units stage in it.
     pub imported: bool,

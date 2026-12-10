@@ -28,6 +28,7 @@ use orr_gpu::GpuPtr;
 /// [`crate::SceneWriter::set_subd`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubdDesc<'a> {
+    /// The model whose cage the copy dices.
     pub model: ModelId,
     /// Group and index of the copy's transform.
     pub transform: (TransformGroupId, u32),
@@ -36,8 +37,9 @@ pub struct SubdDesc<'a> {
     pub palette: Option<(TransformGroupId, u32)>,
     /// One per cage section; empty takes the model's.
     pub materials: &'a [MaterialId],
-    /// Generated clusters and vertices the tessellator dices the copy into, at most.
+    /// Generated clusters the tessellator dices the copy into, at most.
     pub max_clusters: u32,
+    /// Generated vertices the tessellator dices the copy into, at most.
     pub max_vertices: u32,
     /// The linked `IDisplacement` id the limit surface displaces through; 0 is the
     /// material's displacement texture.
@@ -49,7 +51,9 @@ pub struct SubdDesc<'a> {
     /// cover what the copy's materials displace as
     /// [`MaterialWriter::update`](crate::MaterialWriter::update) changes them.
     pub displacement_reach: f32,
+    /// Where rays leaving the copy's surface start.
     pub origin: OriginPolicy,
+    /// The copy's flags.
     pub flags: InstanceFlags,
     /// Read by linked surfaces and hit shading through `SurfaceInput`, never by orr.
     pub user_tag: u32,

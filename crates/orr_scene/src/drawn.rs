@@ -9,12 +9,15 @@ use crate::{RasterGpu, Result, SceneRoot, ViewConstants};
 
 /// What an opaque hook draws with: one pass of a view's raster.
 pub struct OpaquePass<'a, 'q> {
-    /// Inside rendering over `extent` with no targets, so the hook records only mesh draws,
-    /// of pipelines made with no color target, no depth target and one sample
+    /// Inside rendering over [`extent`](OpaquePass::extent) with no targets, so the hook records
+    /// only mesh draws, of pipelines made with no color target, no depth target and one sample
     /// ([`crate::Scenes::mesh_pipeline`], which hot reload reaches).
     pub cmd: &'a mut CommandList<'q>,
+    /// The pass's extent in pixels.
     pub extent: [u32; 2],
+    /// The view's constants.
     pub view: GpuPtr<ViewConstants>,
+    /// The scene's root.
     pub scene: GpuPtr<SceneRoot>,
     /// The pass's raster record: the view's visible list, visibility buffer and HZB.
     pub raster: GpuPtr<RasterGpu>,

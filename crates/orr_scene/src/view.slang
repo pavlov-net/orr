@@ -46,7 +46,7 @@ public struct ViewConstants
     ExposureState* exposure;           ///< two slots
     uint exposure_slot;                ///< this render's slot; the other is the next render's
     uint frame_index;                       ///< the frame's id, counting the renderer's frames
-    float delta_time;                       ///< s since the view's last frame
+    float delta_time;                       ///< s since the previous frame
     float mip_bias;                    ///< texture level-of-detail bias of camera-seen hits
     uint texture_filter;               ///< TEXTURE_FILTER_*
     uint sample_index;                 ///< `ViewDesc::sample_index`

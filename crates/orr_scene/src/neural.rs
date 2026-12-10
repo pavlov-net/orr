@@ -24,7 +24,7 @@ pub enum NeuralTextures {
     /// with FP8 hidden layers on devices with `shaderFloat8`, FP16 elsewhere.
     #[default]
     Fastest,
-    /// As `Fastest`, with FP16 hidden layers on every device.
+    /// As [`Fastest`](NeuralTextures::Fastest), with FP16 hidden layers on every device.
     Fp16,
 }
 

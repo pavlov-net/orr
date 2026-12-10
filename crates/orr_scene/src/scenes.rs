@@ -78,6 +78,7 @@ use crate::{
 /// [`Scenes::new`] resolves once from the heap's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolSize {
+    /// Bytes.
     Bytes(u64),
     /// Percent of the heap.
     HeapPercent(u32),
@@ -149,7 +150,7 @@ pub struct Budgets {
     /// cluster to the error's square either. This value stands in for that factor. Lower it
     /// where a scene's first frames or a camera cut leave copies tracing cached cuts
     /// ([`CutStats::rt_fallback`]) for want of CLAS ([`CutStats::rt_wanted_clas`] over
-    /// `rt_clas_capacity`).
+    /// [`rt_clas_capacity`](CutStats::rt_clas_capacity)).
     ///
     /// While a frame wants more than the tables hold, its cuts build nearest a focus first,
     /// up to the first whose CLAS or BLAS find no room left: the copies of that cut and of the
@@ -158,9 +159,9 @@ pub struct Budgets {
     /// first copies' instance slots. The same copies build every frame of a still view.
     pub rt_cut_pixels: f32,
     /// Device memory a scene's tables of built ray-tracing cuts and their BLAS arenas grow
-    /// to at most, past what the content or `rt_cut_pixels` gives them, which they take
-    /// whatever it is. Past it the gathered cuts coarsen evenly until their CLAS fit
-    /// ([`DetailStats::rt_scale`]), and builds past what fits leave the farthest copies their
+    /// to at most, past what the content or [`rt_cut_pixels`](Budgets::rt_cut_pixels) gives them,
+    /// which they take whatever it is. Past it the gathered cuts coarsen evenly until their CLAS
+    /// fit ([`DetailStats::rt_scale`]), and builds past what fits leave the farthest copies their
     /// cached cuts.
     pub rt_cut_memory: PoolSize,
     /// Triangles of edited clusters whose CLAS rebuild in one frame, at most; a first edit
@@ -239,8 +240,11 @@ impl Default for Budgets {
 /// Farther models a representation chain holds: the length of `ModelGpu::chain`.
 pub(crate) const MAX_CHAIN: usize = 3;
 
+/// How [`Scenes::new`] sets up the renderer: budgets, frames in flight, the kernels it links and
+/// the detail geometry is chosen at.
 #[derive(Clone, Copy, Debug)]
 pub struct RendererDesc {
+    /// The streamed pools' and tables' budgets.
     pub budgets: Budgets,
     /// Frames the CPU records ahead of the GPU.
     pub frames_in_flight: u32,
@@ -320,19 +324,24 @@ impl Default for RendererDesc {
 /// What one frame renders.
 #[derive(Clone, Copy)]
 pub struct FrameDesc<'a> {
+    /// The frame's time on the consumer's clock.
     pub time: FrameTime,
     /// Scenes updated this frame, in order. Others keep their tables and record nothing.
     pub scenes: &'a [SceneId],
-    /// The display's Reflex handle while its low latency is on: `begin_frame` sleeps on it
-    /// and the frame sets its markers under [`Frame::id`].
+    /// The display's Reflex handle while its low latency is on:
+    /// [`begin_frame`](Scenes::begin_frame) sleeps on it and the frame sets its markers under
+    /// [`Frame::id`].
     pub low_latency: Option<&'a LowLatency>,
 }
 
 /// The latency markers a consumer sets, on the render thread during the write phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsumerMarker {
+    /// The simulation of the frame starts.
     SimulationStart,
+    /// The simulation of the frame ends.
     SimulationEnd,
+    /// The frame's input is sampled.
     InputSample,
 }
 
@@ -344,16 +353,21 @@ pub struct FrameStats {
     /// GPU passes of the frame's submits in order, consumer passes included; exactly timed in
     /// a frame begun with [`Scenes::set_exact_timing`] on.
     pub gpu: Vec<PassResult>,
-    /// Render-thread time per step: `begin_frame`, `write` (the consumer's write phase),
-    /// `update_scenes`, `raster_view`, `end`.
+    /// Render-thread time per step: [`begin_frame`](Scenes::begin_frame), `write` (the consumer's
+    /// write phase), [`update_scenes`](Frame::update_scenes), [`raster_view`](Frame::raster_view),
+    /// [`end`](Frame::end).
     pub cpu: Vec<(&'static str, Duration)>,
+    /// Upload-window bytes the frame used.
     pub upload_bytes: u64,
     /// Most upload-window bytes any frame has used.
     pub upload_high_water: u64,
+    /// Records the scatter applied.
     pub scatter_records: u32,
     /// Words written by the scatter.
     pub scatter_words: u64,
+    /// Scatter dispatches recorded.
     pub scatter_dispatches: u32,
+    /// Scenes the frame listed.
     pub scenes_updated: u32,
     /// PTLAS work of the frame's scenes.
     pub rt: RtStats,
@@ -365,6 +379,7 @@ pub struct FrameStats {
     pub skin: SkinStats,
     /// The tessellated producer entries of the frame's scenes.
     pub tessellation: TessellationStats,
+    /// The detail the frame ran at.
     pub detail: DetailStats,
 }
 
@@ -374,9 +389,9 @@ pub struct FrameStats {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DetailStats {
     /// The scale of both thresholds, from the mesh page pool's demand; 1 at the configured
-    /// detail. It is `visible_scale` times `hidden_scale`.
+    /// detail. It is [`Self::visible_scale`] times [`Self::hidden_scale`].
     pub memory_scale: f32,
-    /// The part of `memory_scale` every threshold takes, over visible geometry too.
+    /// The part of [`Self::memory_scale`] every threshold takes, over visible geometry too.
     pub visible_scale: f32,
     /// The part of `memory_scale` only the thresholds of hidden geometry take: up to
     /// [`RendererDesc::hidden_detail_lead`].
@@ -387,17 +402,18 @@ pub struct DetailStats {
     pub rt_scale: f32,
     /// What the mesh page pool was asked for at the frame's detail: its pinned, locked and
     /// loading pages, and those the frame read or requested with what they depend on, whether
-    /// or not the budget took them; and the pool's budget then. 0 when the frame updated no
+    /// or not the budget took them. 0 when the frame updated no
     /// scene.
     pub mesh_demand: u64,
+    /// The mesh page pool's budget when [`Self::mesh_demand`] was taken.
     pub mesh_budget: u64,
     /// The bytes beside `mesh_demand` of the resident pages that ray-tracing cuts, built or
     /// building, lock and the frame did not read, with what they depend on: they stay while
     /// copies trace the cuts, and leave the pool with the cuts.
     pub mesh_held: u64,
     /// The bytes of `mesh_demand` no detail sheds (pinned and locked pages and what they
-    /// depend on) past `mesh_budget`. While it is above 0 the scales rise only until the frames
-    /// want nothing else, and the pool stays over its budget by this much.
+    /// depend on) past [`Self::mesh_budget`]. While it is above 0 the scales rise only until the
+    /// frames want nothing else, and the pool stays over its budget by this much.
     pub mesh_shortfall: u64,
 }
 
@@ -405,6 +421,7 @@ pub struct DetailStats {
 /// ([`Frame::add_focus`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FocusPoint {
+    /// In world space.
     pub position: DVec3,
     /// Render pixels per radian ([`crate::Projection::pixels_per_radian`]), above 0.
     pub pixels_per_radian: f32,
@@ -455,17 +472,22 @@ fn focus_gpu(
         .collect()
 }
 
-/// Scene compute: a listed scene's turn in `update_scenes`, after its uploads have landed.
+/// Scene compute: a listed scene's turn in [`update_scenes`](Frame::update_scenes), after its
+/// uploads have landed.
 pub struct SceneCompute<'a, 'q> {
+    /// The frame's list, at the scene compute point.
     pub cmd: &'a mut CommandList<'q>,
+    /// The scene.
     pub scene: SceneId,
+    /// The scene's root, as of this frame.
     pub root: GpuPtr<SceneRoot>,
     /// The scene's producer batches, by producer entry ([`Self::producer_entry`]).
     pub batches: GpuPtr<ProducerBatch>,
+    /// The frame's time.
     pub time: FrameTime,
     /// The focus set this update chooses geometry for, the render origin's anchor first.
     pub foci: &'a [FocusPoint],
-    /// What `root` says the scene's light tables hold.
+    /// What [`root`](SceneCompute::root) says the scene's light tables hold.
     pub light_tables: LightTables,
     /// What the scene may hold this frame.
     pub features: SceneFeatures,
@@ -823,7 +845,8 @@ impl Scenes {
     }
 
     /// Mounts a pack. Returns at once: its index and every asset load on the loading side,
-    /// and lookups fail with [`Error::NotReady`] until [`Scenes::mount_state`] is `Ready`.
+    /// and lookups fail with [`Error::NotReady`] until [`Scenes::mount_state`] is
+    /// [`Ready`](LoadState::Ready).
     pub fn mount(&mut self, source: PackSource) -> MountId {
         let (id, cancel) = self.core.mounts.add();
         let task = MountTask::new(
@@ -902,7 +925,7 @@ impl Scenes {
 
     /// Starts an edit of a mesh: a new model the consumer's kernels change at the scene
     /// compute point (see [`EditRef`]). Its pages read on the loading side, and
-    /// [`Scenes::edit`] succeeds once [`Scenes::edit_state`] is `Ready`.
+    /// [`Scenes::edit`] succeeds once [`Scenes::edit_state`] is [`Ready`](LoadState::Ready).
     pub fn create_edit(&mut self, desc: &EditDesc<'_>) -> Result<EditId> {
         self.core.mounts.create_edit(desc, &self.loading)
     }
@@ -1189,7 +1212,7 @@ impl Scenes {
 
     /// Streams blob `blob` of asset `id` of mount `m` into `target` through the loading
     /// side, under the user blob budget. Poll [`Scenes::blob_state`]; the data is there for
-    /// frames that begin after it reads `Ready`.
+    /// frames that begin after it reads [`Ready`](LoadState::Ready).
     pub fn request_blob(
         &mut self,
         m: MountId,
@@ -1317,6 +1340,7 @@ impl Scenes {
         )
     }
 
+    /// The device the scenes are on.
     pub fn device(&self) -> &Device {
         &self.device
     }
@@ -1335,7 +1359,7 @@ impl Scenes {
         }
     }
 
-    /// The froxel depth every view of the scene uses, in m (`SceneRoot::near_range`).
+    /// The froxel depth every view of the scene uses, in m ([`SceneRoot::near_range`]).
     pub fn set_near_range(&mut self, id: SceneId, near_range: f32) -> Result<()> {
         self.core.scene(id)?.cpu.lock().unwrap().near_range = near_range;
         Ok(())
@@ -1380,6 +1404,8 @@ impl Scenes {
             .map(|h| h.arena.report())
     }
 
+    /// Destroys view history `id` and its arena; its id may be handed out again. Does nothing for
+    /// an id that does not exist.
     pub fn destroy_view_history(&mut self, id: ViewHistoryId) {
         let Some(h) = self
             .core
@@ -1931,8 +1957,9 @@ impl Core {
     }
 }
 
-/// One frame, from `begin_frame` to `end`. Steps run in the fixed order: writes, then
-/// `update_scenes`, then views, then `end`.
+/// One frame, from [`begin_frame`](Scenes::begin_frame) to [`end`](Frame::end). Steps run in the
+/// fixed order: writes, then [`update_scenes`](Frame::update_scenes), then views, then
+/// [`end`](Frame::end).
 pub struct Frame<'a> {
     device: &'a Device,
     kernels: &'static KernelSet,
@@ -1947,10 +1974,10 @@ pub struct Frame<'a> {
     list: Option<CommandList<'a>>,
     /// The output list on the Compute queue, once the frame records into it.
     output: Option<CommandList<'a>>,
-    /// Render submits made before `end`.
+    /// Render submits made before [`end`](Frame::end).
     submits: Vec<TimelinePoint>,
     /// The previous frame's output submit, which the frame's render work after
-    /// `update_scenes` waits for.
+    /// [`update_scenes`](Frame::update_scenes) waits for.
     after_output: Option<TimelinePoint>,
     updated: bool,
     cpu: Vec<(&'static str, Duration)>,
@@ -1972,6 +1999,7 @@ impl<'a> Frame<'a> {
         self.id
     }
 
+    /// The frame's time, from its [`FrameDesc`].
     pub fn time(&self) -> FrameTime {
         self.time
     }
@@ -2020,12 +2048,12 @@ impl<'a> Frame<'a> {
         &self.reloads
     }
 
-    /// Adds `focus` to the set of points `update_scenes` chooses listed scene `id`'s geometry
-    /// for; once this frame's update has run, to the next frame's set. Every choice takes the
-    /// finest result over the set: an error test its largest projected error, a range its
-    /// nearest focus. The first focus of a set anchors the render origin, so a view far from it
-    /// traces with coarser float steps; a second scene holds such a view at full precision. A
-    /// set takes the views' foci ([`Self::add_view_focus`]) first, then the others, each in
+    /// Adds `focus` to the set of points [`update_scenes`](Frame::update_scenes) chooses listed
+    /// scene `id`'s geometry for; once this frame's update has run, to the next frame's set. Every
+    /// choice takes the finest result over the set: an error test its largest projected error, a
+    /// range its nearest focus. The first focus of a set anchors the render origin, so a view far
+    /// from it traces with coarser float steps; a second scene holds such a view at full precision.
+    /// A set takes the views' foci ([`Self::add_view_focus`]) first, then the others, each in
     /// the order added, those before its update ahead of those after the last; foci added
     /// earlier are dropped. An update without a focus keeps the set of the one before it. A set
     /// holds one focus per position, at the most pixels per radian asked there.
@@ -2918,8 +2946,9 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
-    /// The frame's command list on the Render queue, for the steps after `update_scenes`
-    /// (views, lighting, UI); runs `update_scenes` first when the consumer did not.
+    /// The frame's command list on the Render queue, for the steps after
+    /// [`update_scenes`](Frame::update_scenes) (views, lighting, UI); runs
+    /// [`update_scenes`](Frame::update_scenes) first when the consumer did not.
     pub fn list(&mut self) -> Result<&mut CommandList<'a>> {
         self.ensure_updated()?;
         Ok(self.list.as_mut().expect("frame list"))
@@ -2928,7 +2957,7 @@ impl<'a> Frame<'a> {
     /// The list for ray reconstruction and the output passes after it: compute work only.
     /// On a device with a Compute queue it records there and runs after everything in
     /// [`Frame::list`], whatever the recording order, overlapping the next frame's
-    /// `update_scenes`; without one it is [`Frame::list`].
+    /// [`update_scenes`](Frame::update_scenes); without one it is [`Frame::list`].
     pub fn output_list(&mut self) -> Result<&mut CommandList<'a>> {
         self.ensure_updated()?;
         let Some(compute) = self.device.queue(QueueKind::Compute) else {
@@ -2947,8 +2976,8 @@ impl<'a> Frame<'a> {
 
     /// Starts the exposure state of view `history` over at `start`, in both slots. Call it
     /// before the view's [`Self::raster_view`] of this frame, which then reads it. `start`
-    /// replaces `prev_pre_exposure` too, so a history in pre-exposed units cannot rescale
-    /// across the restart and has to start over on the same frame.
+    /// replaces [`prev_pre_exposure`](ExposureState::prev_pre_exposure) too, so a history in
+    /// pre-exposed units cannot rescale across the restart and has to start over on the same frame.
     pub fn restart_exposure(&mut self, history: ViewHistoryId, start: ExposureState) -> Result<()> {
         self.ensure_updated()?;
         let history = self
@@ -2992,9 +3021,9 @@ impl<'a> Frame<'a> {
     }
 
     /// `scene`'s hit table for ray tracing pipeline `pipeline`, its records naming `groups`, as
-    /// [`HitTableWriter::table`] writes it into the frame's list. Runs `update_scenes` first
-    /// when the consumer did not. Fails with [`Error::NotListed`] for a scene the frame does not
-    /// list.
+    /// [`HitTableWriter::table`] writes it into the frame's list. Runs
+    /// [`update_scenes`](Frame::update_scenes) first when the consumer did not. Fails with
+    /// [`Error::NotListed`] for a scene the frame does not list.
     pub fn hit_table(
         &mut self,
         scene: SceneId,
@@ -3006,9 +3035,9 @@ impl<'a> Frame<'a> {
     }
 
     /// The frame's command list, and what writes `scene`'s hit tables into it for the
-    /// pipelines its paths come to trace through. Runs `update_scenes` first when the consumer
-    /// did not. Fails with [`Error::NotListed`] for a scene the frame does not list, whose root
-    /// and run layout this frame does not write.
+    /// pipelines its paths come to trace through. Runs [`update_scenes`](Frame::update_scenes)
+    /// first when the consumer did not. Fails with [`Error::NotListed`] for a scene the frame does
+    /// not list, whose root and run layout this frame does not write.
     pub fn list_and_hits(
         &mut self,
         scene: SceneId,
@@ -3348,9 +3377,9 @@ impl<'a> Frame<'a> {
         Ok(out)
     }
 
-    /// Step 5's transparency point for a view `raster_view` rendered this frame: enters
-    /// [`ViewStep::Transparency`], runs `hook` to draw into the view's overlay (whose first
-    /// render pass clears it to 0), and when the hook drew to the overlay composites it over
+    /// Step 5's transparency point for a view [`raster_view`](Frame::raster_view) rendered this
+    /// frame: enters [`ViewStep::Transparency`], runs `hook` to draw into the view's overlay (whose
+    /// first render pass clears it to 0), and when the hook drew to the overlay composites it over
     /// `radiance` (RGBA16F or RGBA32F at the render extent, pre-exposed) in place. Returns the
     /// overlay and its sampled view when written, premultiplied with coverage in alpha, holding
     /// its contents through [`ViewStep::Transparency`]; returns `None` when nothing drew.
@@ -3456,8 +3485,9 @@ impl<'a> Frame<'a> {
     }
 
     /// The frame's command list and the arena of view `history`, as its last
-    /// `raster_view_with` laid it out, for the passes of the view's render after its raster
-    /// half: they enter their steps ([`ViewArena::enter`]) and take their targets from it.
+    /// [`raster_view_with`](Frame::raster_view_with) laid it out, for the passes of the view's
+    /// render after its raster half: they enter their steps ([`ViewArena::enter`]) and take their
+    /// targets from it.
     pub fn list_and_arena(
         &mut self,
         history: ViewHistoryId,

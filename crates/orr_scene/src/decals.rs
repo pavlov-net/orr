@@ -17,11 +17,17 @@ pub struct DecalId(pub u32);
 pub struct DecalChannels(pub u32);
 
 impl DecalChannels {
+    /// Base color.
     pub const BASE_COLOR: Self = Self(1);
+    /// The shading normal.
     pub const NORMAL: Self = Self(2);
+    /// Specular roughness.
     pub const ROUGHNESS: Self = Self(4);
+    /// Base metalness.
     pub const METALNESS: Self = Self(8);
+    /// Emission.
     pub const EMISSION: Self = Self(16);
+    /// Every channel above.
     pub const ALL: Self = Self(31);
 }
 
@@ -32,20 +38,26 @@ impl std::ops::BitOr for DecalChannels {
     }
 }
 
-/// A box that projects `material` onto the surfaces inside it, in raster and at every ray
-/// hit. The box's local x and y span the material's uv (u along +x, v down +y over [0, 1]);
-/// it projects along its local -z onto surfaces facing +z. Its blend mask is `opacity` times
-/// the material's opacity: `geometry_opacity` times its opacity texture, else its base color
-/// alpha. Where decals overlap, those of higher `order` are written over those of lower, and
-/// of equal orders those of higher ids.
+/// A box that projects [`material`](Decal::material) onto the surfaces inside it, in raster and at
+/// every ray hit. The box's local x and y span the material's uv (u along +x, v down +y over [0,
+/// 1]); it projects along its local -z onto surfaces facing +z. Its blend mask is
+/// [`opacity`](Decal::opacity) times the material's opacity: `geometry_opacity` times its opacity
+/// texture, else its base color alpha. Where decals overlap, those of higher
+/// [`order`](Decal::order) are written over those of lower, and of equal orders those of higher
+/// ids.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Decal {
+    /// The box's center in world space.
     pub center: DVec3,
+    /// The box's rotation, from its local frame to the world.
     pub rotation: Quat,
     /// m, above 0.
     pub half_extent: Vec3,
+    /// The material it projects.
     pub material: MaterialId,
+    /// The material parameters it writes; the rest stay the surface's.
     pub channels: DecalChannels,
+    /// Scales the blend mask.
     pub opacity: f32,
     /// Radians between the surface's geometric normal and the box's +z: full strength up
     /// to the first, none from the second on.
@@ -53,6 +65,7 @@ pub struct Decal {
     /// The share of the half depth over which the decal fades out toward the box's z faces;
     /// 0 for none.
     pub depth_fade: f32,
+    /// The decal's place among those it overlaps.
     pub order: i32,
 }
 

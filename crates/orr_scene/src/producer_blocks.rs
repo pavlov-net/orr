@@ -7,7 +7,7 @@ use orr_gpu::{Allocation, Device, DispatchArgs, GpuPtr, MemoryKind};
 
 use crate::Result;
 
-/// Clusters per block (`producer_blocks.slang` `BLOCK_CLUSTERS`).
+/// Clusters per block (`producer_blocks.slang` [`BLOCK_CLUSTERS`]).
 pub const BLOCK_CLUSTERS: u32 = 256;
 
 /// The layout's words before its first entry's (`producer_blocks.slang` `BLOCKS_FIRST`).
@@ -59,6 +59,7 @@ impl<T> ClusterBlocks<T> {
         self.layout.gpu().cast()
     }
 
+    /// One record per block.
     pub fn records(&self) -> GpuPtr<T> {
         self.records.gpu()
     }

@@ -102,8 +102,9 @@ pub(crate) const PAGED_DEPTH: u32 = 32;
 /// Traversal figures of a frame, summed over its scenes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CutStats {
-    /// Raster candidate items (up to 32 clusters each) and the clusters in them.
+    /// Raster candidate items (up to 32 clusters each).
     pub candidate_items: u32,
+    /// Clusters in the raster candidate items.
     pub candidate_clusters: u32,
     /// Hierarchy nodes the passes visited.
     pub nodes: u32,
@@ -113,29 +114,38 @@ pub struct CutStats {
     /// estimated to ask, in the frames before they have grown to what the frames want, and
     /// while device memory has no room for them.
     pub nodes_dropped: u32,
+    /// Candidate items past their capacity, dropped as [`Self::nodes_dropped`] are.
     pub candidates_dropped: u32,
-    /// Copies whose ray-tracing cut the traversal gathered, and of them those equal to a
-    /// cached cut and those sharing a BLAS another copy built.
+    /// Copies whose ray-tracing cut the traversal gathered.
     pub rt_gathered: u32,
+    /// Of [`Self::rt_gathered`], those whose cut equals a cached cut.
     pub rt_cached: u32,
+    /// Of [`Self::rt_gathered`], those sharing a BLAS another copy built.
     pub rt_shared: u32,
-    /// Of the gathering copies, those tracing a cached cut: past the cuts nearest a focus
-    /// that fit the tables of the frame's built cuts; all of them in a frame whose traversal
-    /// dropped nodes; and those whose cut holds no cluster.
+    /// Of the gathering copies, those tracing a cached cut because they are past the cuts nearest a
+    /// focus that fit the tables of the frame's built cuts.
     pub rt_fallback: u32,
+    /// Of the gathering copies, those tracing a cached cut because their scene's traversal
+    /// dropped nodes that frame.
     pub rt_lost: u32,
+    /// Of the gathering copies, those tracing a cached cut because theirs holds no cluster.
     pub rt_empty: u32,
-    /// Cluster BLAS built this frame and the CLAS they reference.
+    /// Cluster BLAS built this frame.
     pub rt_built: u32,
+    /// The CLAS the BLAS built this frame reference.
     pub rt_built_clas: u32,
-    /// The CLAS and BLAS builds every cut the gathers would build takes, the admitted and the
-    /// others, each at most `u32::MAX`; a cut that builds by part counts a BLAS per part.
+    /// The CLAS builds every cut the gathers would build takes, the admitted and the
+    /// others, at most [`u32::MAX`].
     pub rt_wanted_clas: u32,
+    /// As [`Self::rt_wanted_clas`], of BLAS builds; a cut that builds by part counts a BLAS
+    /// per part.
     pub rt_wanted_blas: u32,
-    /// The CLAS and BLAS builds the tables of the built cuts hold, and the device memory they
-    /// and their arenas take, as the frame was recorded.
+    /// The CLAS builds the tables of the built cuts hold, as the frame was recorded.
     pub rt_clas_capacity: u32,
+    /// The BLAS builds the tables of the built cuts hold.
     pub rt_blas_capacity: u32,
+    /// The device memory the tables of the built cuts and their arenas take, as the frame was
+    /// recorded.
     pub rt_table_bytes: u64,
     /// Distant copies tracing their model's merged cut.
     pub rt_merged: u32,
@@ -147,9 +157,10 @@ pub struct CutStats {
     /// Group spheres tested against the views' last renders: those whose error lay between a
     /// cut's visible and hidden thresholds ([`crate::RendererDesc::culled_error_scale`]).
     pub hidden_tests: u32,
-    /// Leaves, and the clusters of entered leaves, that a hidden sphere's threshold kept out
+    /// Leaves that a hidden sphere's threshold kept out
     /// of a cut or decided in one.
     pub hidden_leaves: u32,
+    /// The clusters of entered leaves that a hidden sphere's threshold decided.
     pub hidden_clusters: u32,
 }
 

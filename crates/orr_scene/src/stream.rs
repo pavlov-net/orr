@@ -358,18 +358,27 @@ pub(crate) fn build_cut<'a>(loading: &'a Loading, device: &'a Device, t: CutTask
 /// or failed.
 #[derive(Clone)]
 pub enum BlobTarget {
-    /// `len` bytes from `at`; the blob's decoded length must fit.
-    Buffer { at: GpuPtr<u8>, len: u64 },
-    /// `region` of `texture`, whose texels the blob holds tightly packed.
+    /// [`len`](BlobTarget::Buffer::len) bytes from [`at`](BlobTarget::Buffer::at); the blob's
+    /// decoded length must fit.
+    Buffer {
+        /// The first byte.
+        at: GpuPtr<u8>,
+        /// Bytes from [`at`](BlobTarget::Buffer::at) the blob may take.
+        len: u64,
+    },
+    /// [`region`](BlobTarget::Texture::region) of [`texture`](BlobTarget::Texture::texture), whose
+    /// texels the blob holds tightly packed.
     Texture {
+        /// The texture.
         texture: Arc<Texture>,
+        /// The region the blob fills.
         region: TextureRegion,
     },
 }
 
 /// A blob requested with [`crate::Scenes::request_blob`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BlobId(pub u32);
+pub struct BlobId(pub(crate) u32);
 
 /// A mount's units as the stream step sees them.
 pub(crate) struct MountUnits {

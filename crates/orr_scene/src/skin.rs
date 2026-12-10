@@ -8,9 +8,9 @@
 //! transforms and, on an edit's copies, last frame's rest positions, so motion follows both.
 //! The frame's instantiated CLAS and BLAS land in blocks sized for the clusters the copies ask
 //! for, from `SceneDesc::skinned_clusters` up: past the room, the copies of least detail
-//! distance from the foci (`focus_distances`) take it and the farthest are refused until the room has grown to what the frames that skinned
-//! them asked, as their counters read back. Frames run in order on the render queue, so a
-//! frame's builds never overlap the traces of the frame before.
+//! distance from the foci (`focus_distances`) take it and the farthest are refused until the room
+//! has grown to what the frames that skinned them asked, as their counters read back. Frames run in
+//! order on the render queue, so a frame's builds never overlap the traces of the frame before.
 
 use orr_gpu::{
     Allocation, BlasLimits, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs,
@@ -34,23 +34,31 @@ const SKIN_ASKED: u64 = 7;
 const SKIN_COUNTERS: u64 = 12;
 const SKIN_BUCKETS: u64 = 64;
 
-/// `copies` skinned copies of `model`, one instance slot each. Copy `i` is placed by
-/// transform `first + i` of `transforms` and posed by palette entries
-/// `palette_first + i x joints..` of `palette`, one skinning matrix per skeleton joint
-/// (`orr_pack::skeleton`), which a consumer's pose kernel or the CPU writes. The palettes and the
+/// [`copies`](SkinnedDesc::copies) skinned copies of [`model`](SkinnedDesc::model), one instance
+/// slot each. Copy `i` is placed by transform `first + i` of
+/// [`transforms`](SkinnedDesc::transforms) and posed by palette entries `palette_first + i x
+/// joints..` of [`palette`](SkinnedDesc::palette), one skinning matrix per skeleton joint
+/// ([`orr_pack::skeleton`]), which a consumer's pose kernel or the CPU writes. The palettes and the
 /// mesh stand in the skeleton's space, which the transform places: a copy at `T` stands where
 /// `T x translation(origin)` would put the model as it was cooked
 /// ([`SkeletonRef::origin`](crate::SkeletonRef::origin)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinnedDesc {
+    /// The skinned model to place.
     pub model: ModelId,
+    /// Copies to place.
     pub copies: u32,
+    /// The group of the copies' transforms.
     pub transforms: TransformGroupId,
+    /// The first of the copies' transforms in [`Self::transforms`].
     pub first: u32,
+    /// The group of the copies' skinning palettes.
     pub palette: TransformGroupId,
+    /// The palette entry of the first copy's first joint.
     pub palette_first: u32,
     /// Base in the scene's material-set table; None: the model's own materials.
     pub material_set: Option<u32>,
+    /// The flags of every copy.
     pub flags: InstanceFlags,
     /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,

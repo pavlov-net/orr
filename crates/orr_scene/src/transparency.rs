@@ -12,18 +12,23 @@ use crate::{RasterGpu, Result, SceneRoot, ViewConstants};
 
 /// What a transparency hook draws with.
 pub struct TransparencyPass<'a, 'q> {
+    /// The frame's command list.
     pub cmd: &'a mut CommandList<'q>,
-    /// RGBA16F at `extent`, cleared to 0 on its first render pass: premultiplied pre-exposed
-    /// radiance, alpha = coverage, blended over front to back or sorted back to front by the
-    /// hook.
+    /// RGBA16F at [`extent`](TransparencyPass::extent), cleared to 0 on its first render pass:
+    /// premultiplied pre-exposed radiance, alpha = coverage, blended over front to back or sorted
+    /// back to front by the hook.
     pub overlay: ClearTarget<'a>,
     /// The view's D32 reverse-Z depth, for a read-only depth test against the opaque surface.
     pub depth: &'a Texture,
-    /// Sampled view of `depth`, for soft fades.
+    /// Sampled view of [`depth`](TransparencyPass::depth), for soft fades.
     pub depth_index: TextureIndex,
+    /// The view's render extent in pixels.
     pub extent: [u32; 2],
+    /// The view's constants.
     pub view: GpuPtr<ViewConstants>,
+    /// The scene's root.
     pub scene: GpuPtr<SceneRoot>,
+    /// The view's raster record: its visible list, visibility buffer and HZB.
     pub raster: GpuPtr<RasterGpu>,
     pub(crate) particle_draws: Vec<ParticleDraws>,
     pub(crate) device: &'a Device,

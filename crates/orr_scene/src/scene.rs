@@ -148,9 +148,9 @@ pub struct TransformGroupId(pub u32);
 /// Who writes a group's transforms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupWriter {
-    /// `SceneWriter::transforms`; previous transforms are kept for motion.
+    /// [`SceneWriter::transforms`]; previous transforms are kept for motion.
     Cpu,
-    /// Consumer kernels in scene compute, through `GroupGpu::current`. The previous
+    /// Consumer kernels in scene compute, through [`GroupGpu::current`]. The previous
     /// frame's transforms become `previous` each frame the scene is updated, so a GPU
     /// writer rewrites every transform each such frame. A kernel removes an entry's motion
     /// (a teleport) by writing the same transform to `previous` as well.
@@ -164,18 +164,22 @@ pub enum GroupWriter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupKind {
     /// Copies' and producer entries' transforms, relative to the group's anchor
-    /// ([`InstancesDesc::transforms`], [`SkinnedDesc::transforms`], `ProducerDesc::transform`,
-    /// `SubdDesc::transform`). [`SceneWriter::move_transform_group`] moves its anchor.
+    /// ([`InstancesDesc::transforms`], [`SkinnedDesc::transforms`], [`ProducerDesc::transform`],
+    /// [`SubdDesc::transform`]). [`SceneWriter::move_transform_group`] moves its anchor.
     Placements,
     /// Mesh-space transforms: part poses ([`Pose`]), skinning palettes and the joints pages
     /// hang from. The anchor places only the space of the pages that hang from its joints.
     Poses,
 }
 
+/// What [`SceneWriter::create_transform_group`] makes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransformGroupDesc {
+    /// Transforms the group holds.
     pub count: u32,
+    /// Who writes its transforms.
     pub writer: GroupWriter,
+    /// How its entries are read.
     pub kind: GroupKind,
     /// The group's transforms are relative to this world position.
     pub anchor: DVec3,
@@ -184,7 +188,9 @@ pub struct TransformGroupDesc {
 /// Slots `first..first + count` of a scene's instance table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InstanceRange {
+    /// The first slot.
     pub first: u32,
+    /// Slots in the range.
     pub count: u32,
 }
 
@@ -216,20 +222,24 @@ impl DebugLod {
     }
 }
 
-/// `InstanceGpu::flags`.
+/// [`InstanceGpu::flags`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InstanceFlags(pub u8);
 
 impl InstanceFlags {
+    /// Its clusters are rastered.
     pub const RASTER: Self = Self(1);
+    /// Its clusters are traced.
     pub const RAY: Self = Self(2);
     /// Its opaque clusters are traced and not rastered.
     pub const CAST_ONLY: Self = Self(4);
-    /// Its opaque clusters are hidden from the rays a path scatters, from shadow rays, from
-    /// camera rays: with [`Self::RAY`], a copy or a producer entry that some kinds of ray trace
-    /// and others do not, so another can stand in for it there.
+    /// Its opaque clusters are hidden from the rays a path scatters. With [`Self::RAY`], this,
+    /// [`Self::NO_SHADOW`] and [`Self::NO_CAMERA`] make a copy or a producer entry that some kinds
+    /// of ray trace and others do not, so another can stand in for it there.
     pub const NO_SCATTER: Self = Self(16);
+    /// Its opaque clusters are hidden from shadow rays, as [`Self::NO_SCATTER`].
     pub const NO_SHADOW: Self = Self(32);
+    /// Its opaque clusters are hidden from camera rays, as [`Self::NO_SCATTER`].
     pub const NO_CAMERA: Self = Self(64);
     /// The bits consumers set; orr keeps the others.
     const CONSUMER: u8 = 7 | 16 | 32 | 64;
@@ -252,15 +262,20 @@ impl std::ops::BitOr for InstanceFlags {
 /// count, hides its part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pose {
+    /// The pose group.
     pub group: TransformGroupId,
+    /// The pose block of transform index 0 at variant 0.
     pub index: u32,
+    /// Pose variants per copy, which [`CopyVariant::pose`] picks from.
     pub variants: u32,
+    /// Pose blocks between one transform index of the group and the next.
     pub stride: u32,
 }
 
 /// A cooked instance page placed in a scene with [`SceneWriter::add_instance_page`].
 #[derive(Clone, Copy, Debug)]
 pub struct InstancePageRef<'a> {
+    /// The page to place.
     pub page: PageId,
     /// The palette group and entry of the joint the page hangs from, for a page that names one
     /// (`InstancePageHeader::frame_skeleton`): the entry takes its records from the joint's bind
@@ -287,16 +302,21 @@ pub struct InstancePageRef<'a> {
 
 /// A cooked instance page of a skinned model, placed in a scene with
 /// [`SceneWriter::add_skinned_page`]: its records are the copies, as [`SkinnedDesc`] places them,
-/// each taking `joints` palette entries from `palette_first` on in record order.
+/// each taking `joints` palette entries from [`palette_first`](SkinnedPageRef::palette_first) on in
+/// record order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinnedPageRef {
+    /// The page to place.
     pub page: PageId,
     /// As [`InstancePageRef::frame`].
     pub frame: Option<(TransformGroupId, u32)>,
+    /// The group of the copies' skinning palettes.
     pub palette: TransformGroupId,
+    /// The palette entry of the first record's first joint.
     pub palette_first: u32,
     /// Base in the scene's material-set table; None: the model's own materials.
     pub material_set: Option<u32>,
+    /// The flags of every copy.
     pub flags: InstanceFlags,
     /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
@@ -311,21 +331,28 @@ pub struct SkinnedPageRef {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct CopyVariant {
+    /// The pose variant the copy takes, below [`Pose::variants`].
     pub pose: u8,
+    /// The set `k` the copy takes from its material-set base.
     pub material_set: u8,
+    /// The model's sections the copy hides, a bit per section.
     pub section_mask: u16,
 }
 
-/// `copies` copies of `model`, one instance slot each.
+/// [`copies`](InstancesDesc::copies) copies of [`model`](InstancesDesc::model), one instance slot
+/// each.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstancesDesc {
+    /// The model to place.
     pub model: ModelId,
+    /// Copies to place.
     pub copies: u32,
-    /// One anchor-relative transform per copy, from `first` on. It places the model's mesh
-    /// space, which for a model with a skeleton is the skeleton's: a copy at `T` stands where
-    /// `T x translation(origin)` would put the model as it was cooked
+    /// One anchor-relative transform per copy, from [`first`](InstancesDesc::first) on. It places
+    /// the model's mesh space, which for a model with a skeleton is the skeleton's: a copy at `T`
+    /// stands where `T x translation(origin)` would put the model as it was cooked
     /// ([`SkeletonRef::origin`](crate::SkeletonRef::origin)).
     pub transforms: TransformGroupId,
+    /// The first of the copies' transforms in [`Self::transforms`].
     pub first: u32,
     /// None: no animated parts.
     pub pose: Option<Pose>,
@@ -333,6 +360,7 @@ pub struct InstancesDesc {
     /// takes what the set's materials emit on the sections the model cooked as emissive; a
     /// set that makes another section emit leaves it to BSDF rays, at full weight.
     pub material_set: Option<u32>,
+    /// The flags of every copy.
     pub flags: InstanceFlags,
     /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
@@ -2350,9 +2378,10 @@ impl Scene {
 
 /// A record a linked environment reads; `TYPE` is the Slang type that reads it.
 pub trait EnvironmentData: 'static {
+    /// The Slang type's name.
     const TYPE: &'static str;
     /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
-    /// `SceneWriter::set_environment` takes one.
+    /// [`SceneWriter::set_environment`] takes one.
     const NULL_SAFE: bool = false;
     /// `TYPE`'s exact radiance is a draw that path traces it (`IEnvironment::reference_radiance`),
     /// too costly for every vertex's next-event estimation: the accumulation reference takes it
@@ -2362,16 +2391,17 @@ pub trait EnvironmentData: 'static {
 
 /// A record a linked medium reads; `TYPE` is the Slang type that reads it.
 pub trait MediumData: 'static {
+    /// The Slang type's name.
     const TYPE: &'static str;
     /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
-    /// `SceneWriter::set_medium` takes one.
+    /// [`SceneWriter::set_medium`] takes one.
     const NULL_SAFE: bool = false;
 }
 
 /// Writes one scene's changes into this frame's upload window. Returned slices are
-/// write-only (write-combined memory) and live until `update_scenes`. Send: different
-/// scenes' writers, and disjoint pieces of one returned slice, can be filled on different
-/// threads.
+/// write-only (write-combined memory) and live until
+/// [`update_scenes`](crate::Frame::update_scenes). Send: different scenes' writers, and disjoint
+/// pieces of one returned slice, can be filled on different threads.
 pub struct SceneWriter<'f> {
     pub(crate) scene: &'f Scene,
     pub(crate) device: &'f Device,
@@ -2538,8 +2568,9 @@ impl<'f> SceneWriter<'f> {
     /// past what the PTLAS can take, leaving the group as it was. Pages hung from a joint stand
     /// at their palette group's anchor, so they stay where they are.
     ///
-    /// Panics unless `group` is a [`GroupKind::Placements`] group from `create_transform_group`
-    /// written by [`GroupWriter::Cpu`] or [`GroupWriter::Gpu`].
+    /// Panics unless `group` is a [`GroupKind::Placements`] group from
+    /// [`create_transform_group`](SceneWriter::create_transform_group) written by
+    /// [`GroupWriter::Cpu`] or [`GroupWriter::Gpu`].
     pub fn move_transform_group(&mut self, group: TransformGroupId, anchor: DVec3) -> Result<()> {
         assert_ne!(group.0, 0, "the null group has no anchor");
         self.check_groups([(group, GroupKind::Placements)]);
@@ -2595,7 +2626,8 @@ impl<'f> SceneWriter<'f> {
     /// take it. Its memory is freed once this frame has completed; kernels write it no more
     /// from this frame on.
     ///
-    /// Panics unless `group` is one from `create_transform_group` that no copy, producer entry
+    /// Panics unless `group` is one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group) that no copy, producer entry
     /// or page reads: remove those first.
     pub fn remove_transform_group(&mut self, group: TransformGroupId) {
         let seq = self.next_seq();
@@ -2683,7 +2715,7 @@ impl<'f> SceneWriter<'f> {
     /// edit holds.
     ///
     /// Panics if `desc.transforms` or the pose's group is neither the null group nor one from
-    /// `create_transform_group`.
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_instances(&mut self, desc: &InstancesDesc) -> Result<InstanceRange> {
         let pose = desc.pose.map(|p| (p.group, GroupKind::Poses));
         self.check_groups(std::iter::once((desc.transforms, GroupKind::Placements)).chain(pose));
@@ -2826,7 +2858,8 @@ impl<'f> SceneWriter<'f> {
     /// per-copy settings come from the page.
     ///
     /// Panics if `r.material_sets` names a prototype the page lacks or one prototype twice, or
-    /// if a group in `r.poses` is neither the null group nor one from `create_transform_group`.
+    /// if a group in `r.poses` is neither the null group nor one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_instance_page(&mut self, r: &InstancePageRef<'_>) -> Result<InstanceRange> {
         let poses = r.poses.iter().map(|(_, pose)| pose.group);
         let frame = r.frame.map(|f| f.0);
@@ -3202,7 +3235,8 @@ impl<'f> SceneWriter<'f> {
     /// do, unless `r` names a material set. A page of anything else fails with
     /// [`Error::NotSkinnedPage`].
     ///
-    /// Panics if `r.palette` is neither the null group nor one from `create_transform_group`.
+    /// Panics if `r.palette` is neither the null group nor one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_skinned_page(&mut self, r: &SkinnedPageRef) -> Result<InstanceRange> {
         let frame = r.frame.map(|f| f.0);
         self.check_groups(
@@ -3358,7 +3392,8 @@ impl<'f> SceneWriter<'f> {
     /// them, and take the candidate class of the model's own materials as in
     /// [`Self::add_instances`]. Fails with [`Error::NotResident`] as that does. Panics if the
     /// model's mesh has no skin or the model no skeleton, or if `desc.transforms` or
-    /// `desc.palette` is neither the null group nor one from `create_transform_group`.
+    /// `desc.palette` is neither the null group nor one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_skinned(&mut self, desc: &SkinnedDesc) -> Result<InstanceRange> {
         self.check_groups([
             (desc.transforms, GroupKind::Placements),
@@ -3812,14 +3847,16 @@ impl<'f> SceneWriter<'f> {
     /// a set past what it takes beside what else is in use fails. A producer set again keeps
     /// its entry, and the memory it held is freed once this frame has completed; a cleared one
     /// gives its entry up, which [`Self::producer_entry`] names no more. Panics if `desc`'s
-    /// transform group is neither the null group nor one from `create_transform_group`.
+    /// transform group is neither the null group nor one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_producer(&mut self, id: ProducerId, desc: Option<&ProducerDesc<'_>>) -> Result<()> {
         self.set_entry(id, desc, None)
     }
 
     /// The entry of the scene's producer table that producer `id` holds while it is set: what
-    /// kernels index `SceneRoot::producers`, `batches` and `patches` by, and how a surface's
-    /// input and a drawn record name the producer.
+    /// kernels index [`SceneRoot::producers`], [`batches`](SceneRoot::batches) and
+    /// [`patches`](SceneRoot::patches) by, and how a surface's input and a drawn record name the
+    /// producer.
     pub fn producer_entry(&self, id: ProducerId) -> Option<u32> {
         self.scene.producer_entry(id)
     }
@@ -3834,7 +3871,8 @@ impl<'f> SceneWriter<'f> {
     /// test of the material it binds. The copy ends with its model's pack or edit, and `id` then
     /// names nothing until it is set again. Panics with materials for another section count, a
     /// palette for a cage without skin or a model without a skeleton, or a transform or palette
-    /// group that is neither the null group nor one from `create_transform_group`.
+    /// group that is neither the null group nor one from
+    /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn set_subd(&mut self, id: ProducerId, desc: Option<&SubdDesc<'_>>) -> Result<()> {
         let Some(d) = desc else {
             return self.set_entry(id, None, None);
@@ -4250,9 +4288,9 @@ impl<'f> SceneWriter<'f> {
     }
 
     /// Consumer data for the linked environment, which kernels that link one need before the
-    /// scene's first `update_scenes`. An environment that reads no data takes a null pointer to
-    /// its `T`. Panics unless the kernels link the type that reads `T`, and on a null pointer
-    /// unless `T` is [`NULL_SAFE`](EnvironmentData::NULL_SAFE).
+    /// scene's first [`update_scenes`](crate::Frame::update_scenes). An environment that reads no
+    /// data takes a null pointer to its `T`. Panics unless the kernels link the type that reads
+    /// `T`, and on a null pointer unless `T` is [`NULL_SAFE`](EnvironmentData::NULL_SAFE).
     pub fn set_environment<T: EnvironmentData>(&mut self, data: GpuPtr<T>) {
         assert!(
             self.kernels.environment == T::TYPE,
@@ -4271,9 +4309,9 @@ impl<'f> SceneWriter<'f> {
     }
 
     /// Consumer data for the linked medium, which kernels that link one need before the scene's
-    /// first `update_scenes`. A medium that reads no data takes a null pointer to its `T`.
-    /// Panics unless the kernels link the type that reads `T`, and on a null pointer unless `T`
-    /// is [`NULL_SAFE`](MediumData::NULL_SAFE).
+    /// first [`update_scenes`](crate::Frame::update_scenes). A medium that reads no data takes a
+    /// null pointer to its `T`. Panics unless the kernels link the type that reads `T`, and on a
+    /// null pointer unless `T` is [`NULL_SAFE`](MediumData::NULL_SAFE).
     pub fn set_medium<T: MediumData>(&mut self, data: GpuPtr<T>) {
         assert!(
             self.kernels.medium == T::TYPE,

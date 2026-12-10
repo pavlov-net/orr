@@ -22,14 +22,18 @@ use crate::{Error, PageId, Result};
 /// materials and textures in it and then in the other ready mounts.
 #[derive(Clone, Debug)]
 pub struct Layout {
+    /// The mount the layout is of.
     pub mount: MountId,
+    /// Named groups of what the partitions hold, with their attributes as the source states them.
     pub groups: Vec<Group>,
+    /// Its partitions, which [`SceneWriter::add_partition`] places one by one.
     pub partitions: Vec<Partition>,
 }
 
-/// What a partition of a layout holds. [`SceneWriter::add_partition`] places its `pages`,
-/// lights, decals and domes; the consumer places its `posed_pages` and poses its `posed`
-/// models, as it does any such page or model.
+/// What a partition of a layout holds. [`SceneWriter::add_partition`] places its
+/// [`pages`](Partition::pages), lights, decals and domes; the consumer places its
+/// [`posed_pages`](Partition::posed_pages) and poses its [`posed`](Partition::posed) models, as it
+/// does any such page or model.
 #[derive(Clone, Debug)]
 pub struct Partition {
     /// Indices into [`Layout::groups`], ascending; empty for what no group holds.
@@ -37,16 +41,19 @@ pub struct Partition {
     /// The pages of its instance sources that place what they hold as stored, each source's in
     /// the cook's order of their cells.
     pub pages: Vec<PageId>,
-    /// The pages that need what only the consumer has, as `pages` are ordered: those of a
-    /// skinned model ([`SceneWriter::add_skinned_page`]), whose copies take palettes, of a
-    /// model with a skeleton, whose parts take poses ([`InstancePageRef::poses`]), and those
+    /// The pages that need what only the consumer has, as [`pages`](Partition::pages) are ordered:
+    /// those of a skinned model ([`SceneWriter::add_skinned_page`]), whose copies take palettes, of
+    /// a model with a skeleton, whose parts take poses ([`InstancePageRef::poses`]), and those
     /// that hang from a joint ([`InstancePageRef::frame`]).
     pub posed_pages: Vec<PageId>,
     /// The models it holds that no page places, in scene space, which the consumer poses by
     /// their skeletons.
     pub posed: Vec<ModelId>,
+    /// Its lights, which [`SceneWriter::add_partition`] places.
     pub lights: Vec<PartitionLight>,
+    /// Its decals, which [`SceneWriter::add_partition`] places.
     pub decals: Vec<Decal>,
+    /// Its authored views. orr places none of them.
     pub cameras: Vec<CameraSource>,
     /// Its environments, UsdLux's domes, whose light adds to the linked environment's.
     pub domes: Vec<Dome>,
@@ -55,7 +62,9 @@ pub struct Partition {
 /// A light of a partition, under its name in the layout ([`NamedLight`]).
 #[derive(Clone, Debug)]
 pub struct PartitionLight {
+    /// The name of what states it in the source, such as its USD prim path.
     pub name: String,
+    /// The light.
     pub light: Light,
 }
 
@@ -63,9 +72,11 @@ pub struct PartitionLight {
 /// them ([`InstancePageRef`]).
 #[derive(Clone, Copy, Debug)]
 pub struct PartitionRef<'a> {
+    /// The layout the partition is of.
     pub layout: &'a Layout,
     /// Index into [`Layout::partitions`].
     pub partition: usize,
+    /// The flags of every copy the partition places.
     pub flags: InstanceFlags,
     /// m from the nearest focus within which the copies are traced.
     pub rt_range: f32,
@@ -77,7 +88,7 @@ pub struct PartitionRef<'a> {
 
 /// A partition placed in a scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PartitionId(pub u32);
+pub struct PartitionId(pub(crate) u32);
 
 /// What a placed partition holds in its scene.
 pub(crate) struct PlacedPartition {

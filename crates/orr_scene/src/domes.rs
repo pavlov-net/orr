@@ -13,16 +13,20 @@ use crate::{DomeGpu, EnvironmentData};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DomeId(pub u32);
 
-/// Light from a distant environment: `map`, a cooked equal-area octahedral map, looked up at
-/// `rotation` of a world direction, times `color`, linear Rec.2020; with `map`
-/// [`TextureIndex::NONE`], `color` from every direction. Every ray that leaves the scene meets
-/// it, the camera's too, and its light adds to the linked environment's and every other dome's.
+/// Light from a distant environment: [`map`](Dome::map), a cooked equal-area octahedral map, looked
+/// up at [`rotation`](Dome::rotation) of a world direction, times [`color`](Dome::color), linear
+/// Rec.2020; with `map` [`TextureIndex::NONE`], `color` from every direction. Every ray that leaves
+/// the scene meets it, the camera's too, and its light adds to the linked environment's and every
+/// other dome's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dome {
+    /// The map's texture.
     pub map: TextureIndex,
     /// The map's `TextureHeader::primaries`, 0 without one.
     pub primaries: u8,
+    /// From world directions to the map's frame.
     pub rotation: Quat,
+    /// Linear Rec.2020.
     pub color: Vec3,
 }
 
@@ -39,7 +43,7 @@ pub(crate) fn dome_gpu(d: &Dome, sampler: SamplerIndex) -> DomeGpu {
 }
 
 /// The default environment map's data is one dome's record, which the scene's
-/// `set_environment` points at.
+/// [`set_environment`](crate::SceneWriter::set_environment) points at.
 impl EnvironmentData for DomeGpu {
     const TYPE: &'static str = DEFAULT_ENVIRONMENT;
     const NULL_SAFE: bool = true;

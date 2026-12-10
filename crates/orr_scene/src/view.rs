@@ -20,15 +20,18 @@ use crate::{GBufferGpu, RasterGpu, SceneId};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct ViewConstants {
+    /// The projection, without jitter.
     pub clip_from_view: [[f32; 4]; 4],
+    /// The projection with this frame's [`Self::jitter`].
     pub clip_from_view_jittered: [[f32; 4]; 4],
-    /// Inverse of `clip_from_view_jittered`.
+    /// Inverse of [`clip_from_view_jittered`](ViewConstants::clip_from_view_jittered).
     pub view_from_clip: [[f32; 4]; 4],
     /// Last frame's projection at this frame's output aspect, unjittered: a change of aspect
     /// moves nothing, while a change of field of view does.
     pub prev_clip_from_view: [[f32; 4]; 4],
     /// Rows of the rotation; the translation column is 0.
     pub view_from_world_rotation: [[f32; 4]; 3],
+    /// Last frame's [`Self::view_from_world_rotation`].
     pub prev_view_from_world_rotation: [[f32; 4]; 3],
     /// The camera in render space.
     pub eye_render: [f32; 4],
@@ -36,15 +39,20 @@ pub struct ViewConstants {
     pub eye_motion: [f32; 4],
     /// w = cell_log2.
     pub eye_cell: [i32; 4],
+    /// The camera's offset in its world cell [`Self::eye_cell`], m, w 0.
     pub eye_offset: [f32; 4],
     /// Render pixels.
     pub jitter: [f32; 2],
+    /// Render pixels.
     pub extent: [u32; 2],
-    /// Two slots; this render reads `exposure_slot` and writes the other. The slots swap
-    /// each time the view renders.
+    /// Two slots; this render reads [`exposure_slot`](ViewConstants::exposure_slot) and writes the
+    /// other. The slots swap each time the view renders.
     pub exposure: GpuPtr<ExposureState>,
+    /// This render's slot; the other is the next render's.
     pub exposure_slot: u32,
+    /// The frame's id, counting the renderer's frames.
     pub frame_index: u32,
+    /// The frame's [`FrameTime::delta`](crate::FrameTime::delta).
     pub delta_time: f32,
     /// [`ViewDesc::mip_bias`].
     pub mip_bias: f32,
@@ -54,6 +62,7 @@ pub struct ViewConstants {
     pub sample_index: u32,
     /// [`ViewDesc::seed`].
     pub seed: u32,
+    /// Zero.
     pub _pad: [u32; 3],
 }
 
@@ -74,12 +83,19 @@ pub enum TextureFilter {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ExposureState {
+    /// What this render's radiance is multiplied by.
     pub pre_exposure: f32,
+    /// Last render's [`Self::pre_exposure`], which histories rescale by.
     pub prev_pre_exposure: f32,
+    /// The exposure eye adaptation has reached.
     pub adapted_ev100: f32,
+    /// The exposure adaptation moves toward.
     pub target_ev100: f32,
+    /// The slow-moving exposure local exposure is relative to.
     pub long_term_ev100: f32,
+    /// The white point the view is balanced from, CIE 1931 xy.
     pub white_point_xy: [f32; 2],
+    /// 0: no exposure set; 1: set, the pre-exposure waiting; 2: adapting.
     pub initialized: u32,
 }
 
@@ -116,12 +132,16 @@ pub struct Lens {
     pub sensor_width_mm: f32,
     /// With the output height it gives the pixel pitch, which sets how many pixels glare
     /// reaches: the same share of the output's height at any aspect ratio. It need not follow
-    /// `sensor_width_mm`, and is not meant to change with the view's shape.
+    /// [`sensor_width_mm`](Lens::sensor_width_mm), and is not meant to change with the view's
+    /// shape.
     pub sensor_height_mm: f32,
     /// Fraction of the time between presented images the shutter is open; 0 = no motion blur.
     pub shutter: f32,
+    /// Depth of field; `None` keeps everything in focus.
     pub depth_of_field: Option<DepthOfField>,
+    /// Glare; `None` for none.
     pub glare: Option<Glare>,
+    /// Lens distortion; `None` for none.
     pub distortion: Option<LensDistortion>,
 }
 
@@ -138,10 +158,12 @@ impl Default for Lens {
     }
 }
 
+/// A thin lens's depth of field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DepthOfField {
     /// Depth of field only; exposure is metered.
     pub f_number: f32,
+    /// The distance in focus.
     pub focus: Focus,
     /// Aperture blades; 0 = round.
     pub blades: u32,
@@ -151,33 +173,44 @@ pub struct DepthOfField {
     pub max_coc: f32,
 }
 
+/// Where a [`DepthOfField`] focuses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Focus {
+    /// At a fixed distance.
     Manual {
+        /// m from the camera.
         distance_m: f32,
     },
-    /// Focuses on the depth at `uv`, following it at `speed`.
+    /// Focuses on the depth at [`uv`](Focus::Auto::uv), following it at
+    /// [`speed`](Focus::Auto::speed).
     Auto {
+        /// The point of the render focused on, from (0, 0) at the top left to (1, 1) at the bottom
+        /// right.
         uv: [f32; 2],
+        /// 1/s: each second the focus closes all but e^-speed of its gap to the depth there.
         speed: f32,
     },
 }
 
+/// Light exposed past about SDR's white spreading over the image, as a lens's point spread function
+/// spreads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glare {
-    /// 1.0 = the fitted PSF energy. Only light exposed past about SDR's white spreads, so a
-    /// scene with none shows no glare. The image's total energy is the same at any strength.
+    /// 1.0 = the fitted PSF energy. A scene with no light past about SDR's white shows no glare.
+    /// The image's total energy is the same at any strength.
     pub strength: f32,
 }
 
 /// Lens distortion applied in tonemap's gather. The output pixel at radius `r` from the
 /// center, in half-diagonals, takes green from radius `s r (1 + k1 r^2 + k2 r^4)`: positive
-/// `k1` gives barrel distortion, negative pincushion. `s` scales the image so every output
-/// pixel samples inside the rendered frame, the border reaching its edge. The radius must
-/// map monotonically over the frame.
+/// [`k1`](LensDistortion::k1) gives barrel distortion, negative pincushion. `s` scales the image so
+/// every output pixel samples inside the rendered frame, the border reaching its edge. The radius
+/// must map monotonically over the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LensDistortion {
+    /// Radial distortion, of `r^2`.
     pub k1: f32,
+    /// Radial distortion, of `r^4`.
     pub k2: f32,
     /// Lateral chromatic aberration: red samples at green's radius times
     /// `1 + chromatic_aberration`, blue times `1 - chromatic_aberration`.
@@ -189,12 +222,17 @@ pub struct LensDistortion {
 pub struct ViewDesc {
     /// Must be listed in the frame.
     pub scene: SceneId,
+    /// The view's history: its previous camera and exposure slots.
     pub history: ViewHistoryId,
+    /// The camera in world space.
     pub position: DVec3,
     /// World from view.
     pub rotation: Quat,
+    /// The projection.
     pub projection: Projection,
+    /// The lens camera effects read.
     pub lens: Lens,
+    /// The extent the view renders at.
     pub render_extent: UVec2,
     /// The extent of the image the view ends up in, whose aspect ratio the projection takes.
     /// An upscaler's render extent only rounds to it.
@@ -224,23 +262,27 @@ pub struct ViewDesc {
 /// [`crate::ViewStep::Rr`] or a later step, other targets may have taken their memory.
 #[derive(Clone)]
 pub struct RasterView {
+    /// The view's constants.
     pub view: GpuPtr<ViewConstants>,
+    /// The scene's root.
     pub scene: GpuPtr<crate::SceneRoot>,
     /// The G-buffer as kernels read it, through `load_gsurface`.
     pub gbuffer: GpuPtr<GBufferGpu>,
-    /// What `gbuffer` holds: the visibility buffer, the visible clusters and the targets'
-    /// sampled views.
+    /// What [`gbuffer`](RasterView::gbuffer) holds: the visibility buffer, the visible clusters and
+    /// the targets' sampled views.
     pub targets: GBufferGpu,
     /// D32, reverse Z: 0 where nothing was drawn.
     pub depth: Arc<Texture>,
     /// RG16F: previous uv minus current uv, both at this frame's output aspect. An image kept
     /// from before a change of output extent is framed differently and needs a reset.
     pub motion: Arc<Texture>,
+    /// The texture of [`GBufferGpu::a`].
     pub gbuf_a: Arc<Texture>,
+    /// The texture of [`GBufferGpu::b`].
     pub gbuf_b: Arc<Texture>,
     /// Present while a resident material may need it.
     pub gbuf_x: Option<Arc<Texture>>,
-    /// With `gbuf_x`.
+    /// With [`gbuf_x`](RasterView::gbuf_x).
     pub gbuf_y: Option<Arc<Texture>>,
     /// R32F: the farthest reverse-Z depth per texel, mip 0 at the render extent.
     pub hzb: Arc<Texture>,
@@ -254,11 +296,11 @@ pub struct RasterView {
     /// have grown to what the frames ask for; while device memory has no room for them; and
     /// past the 2^25 visible clusters a visibility buffer word can name.
     pub counts: GpuPtr<u32>,
-    /// The view's raster state: `gbuffer` and the culling lists, the particle list among
-    /// them.
+    /// The view's raster state: [`gbuffer`](RasterView::gbuffer) and the culling lists, the
+    /// particle list among them.
     pub raster: GpuPtr<RasterGpu>,
-    /// Workgroups of one per cluster of `raster`'s smoke list, when the scene holds a smoke
-    /// entry.
+    /// Workgroups of one per cluster of [`raster`](RasterView::raster)'s smoke list, when the scene
+    /// holds a smoke entry.
     pub smoke_args: Option<GpuPtr<DispatchArgs>>,
     /// What the scene may hold this frame.
     pub features: crate::SceneFeatures,
@@ -268,7 +310,7 @@ pub struct RasterView {
     pub sky_stats: GpuPtr<crate::SkyStats>,
     /// The scene's first focus in render space; the view's camera while the scene has none.
     pub focus: [f32; 3],
-    /// What `scene` says the scene's light tables hold.
+    /// What [`scene`](RasterView::scene) says the scene's light tables hold.
     pub light_tables: crate::LightTables,
 }
 
