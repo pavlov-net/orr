@@ -425,7 +425,7 @@ mod tests {
     fn a_lib_and_its_forms_map_to_the_prefix_and_back() {
         let dir = std::env::temp_dir().join(format!("orr-roots-lib-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = canonical_lossy(&dir);
         for f in ["lib.slang", "lib.spirv.slang"] {
             std::fs::write(dir.join(f), "").unwrap();
         }
