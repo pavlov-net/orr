@@ -54,7 +54,8 @@ pub enum Lint {
     /// A struct is generated only by the crate whose shader root declares it; others map
     /// it with [`Build::extern_type`](super::Build::extern_type).
     Ownership,
-    /// The `[Host]` constants of a build's shader roots have one value per name.
+    /// A `[Host]` constant lies under a shader root and has one value in every kernel that
+    /// loads it.
     HostConst,
     /// A kernel with a ray tracing entry declares its root, if any, with `ORR_ROOT_INLINE`, whose
     /// kernels have only compute and ray tracing entries and a root of at most

@@ -5,7 +5,7 @@ use orr::WorldPos;
 use orr_color::luminance;
 use orr_math::{DVec3, Vec3};
 
-use crate::shaders::consts::GROUP_PASSES;
+use crate::shaders::atmosphere::GROUP_PASSES;
 use crate::shaders::types::{AtmosphereGpu, AtmosphereGroups};
 use crate::spectrum::{GROUPS, RGB, SOLAR_COLOR, SPECTRAL_GROUPS, rgb_at};
 use crate::{Atmosphere, DOBSON_UNIT};

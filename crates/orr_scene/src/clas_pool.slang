@@ -21,32 +21,34 @@ static const uint POOL_UNIT = 128;
 static const uint POOL_INIT = 1;
 static const uint NO_UNIT = 0xffffffff;
 
+/// The root of the CLAS pool's `allocate` kernel: the pool's free bitmap and a batch's frees,
+/// takes, holds and CLAS to place.
 struct PoolRoot
 {
-    uint* bits;             // per page `words` words; a set bit is a free unit
-    uint2* summary;         // per page: x = free run at its start | free run at its end << 16, y = longest free run
-    uint2* frees;           // unit ranges (first, count) made free first, apart and ascending
-    uint* takes;            // pages taken next when wholly free, ascending
-    uint* taken;            // per take: 1 when taken
-    uint* holds;            // pages whose every unit is marked used next, ascending
-    uint* order;            // the CLAS in placement order
-    uint2* groups;          // per group: x = its end in `order`, y = its streamed page
-    uint* sizes;            // built bytes per CLAS
-    uint64_t* sources;      // implicit result per CLAS
-    uint* units;            // per CLAS: its first unit, or NO_UNIT
-    uint64_t* destinations; // per move record
-    uint8_t* moves;         // Move records
-    uint* move_count;
-    uint64_t base;          // address of unit 0
-    uint pages;
-    uint words;             // per page
-    uint free_count;
-    uint take_count;
-    uint hold_count;
-    uint group_count;
-    uint flags;             // POOL_*
-    uint _pad0;
-    uint64_t _pad1;
+    uint* bits;             ///< per page `words` words; a set bit is a free unit
+    uint2* summary;         ///< per page: x = free run at its start | free run at its end << 16, y = longest free run
+    uint2* frees;           ///< unit ranges (first, count) made free first, apart and ascending
+    uint* takes;            ///< pages taken next when wholly free, ascending
+    uint* taken;            ///< per take: 1 when taken
+    uint* holds;            ///< pages whose every unit is marked used next, ascending
+    uint* order;            ///< the CLAS in placement order
+    uint2* groups;          ///< per group: x = its end in `order`, y = its streamed page
+    uint* sizes;            ///< built bytes per CLAS
+    uint64_t* sources;      ///< implicit result per CLAS
+    uint* units;            ///< per CLAS: its first unit, or NO_UNIT
+    uint64_t* destinations; ///< per move record
+    uint8_t* moves;         ///< Move records
+    uint* move_count; ///< the move records written
+    uint64_t base;          ///< address of unit 0
+    uint pages; ///< pool pages
+    uint words;             ///< per page
+    uint free_count; ///< entries of `frees`
+    uint take_count; ///< entries of `takes`
+    uint hold_count; ///< entries of `holds`
+    uint group_count; ///< entries of `groups`
+    uint flags;             ///< POOL_*
+    uint _pad0; ///< padding
+    uint64_t _pad1; ///< padding
 }
 ORR_ROOT(PoolRoot);
 

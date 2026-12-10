@@ -11,9 +11,10 @@ module abi;
 import orr_shaders.debug;
 
 /// Marks a module-scope integer `static const` whose value the build hands the Rust of every crate
-/// whose kernels load its module as a `const` of its name (`shaders::consts`): a table or layout
-/// that host code shares with shaders takes its numbers from the shader alone. Names are unique
-/// among the constants so marked.
+/// whose kernels load its module as a `const` of its name, in the generated module of its Slang
+/// module (`shaders::path::state` for the crate's own `path/state.slang`, `shaders::orr_scene::hit`
+/// for `orr_scene.hit`): a table or layout that host code shares with shaders takes its numbers
+/// from the shader alone.
 [__AttributeUsage(_AttributeTargets.Var)]
 public struct HostAttribute
 {

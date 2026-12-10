@@ -88,9 +88,7 @@ pub use scene::{
     WorldCacheSettings,
 };
 pub use shaders::probe::OriginProbeGpu;
-pub use shaders::types::{
-    DirectionalState, EmissiveSelection, LightSample, LightSetGpu, ParticleLighting, WorldCacheGpu,
-};
+pub use shaders::types::*;
 pub use subsurface::{SSS_STEPS, SubsurfaceDepth, SubsurfaceTable};
 pub use view::{
     CameraJump, CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings,
@@ -102,22 +100,10 @@ pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 
 use orr_scene::orr_gpu::{ComputePipeline, Device, ShaderModule, ShaderStage, SpecData};
 
-/// The Rust type of every Slang struct under orr_lighting's shader root, for the code that
-/// dependents' shader builds generate.
-pub mod types {
-    pub use crate::shaders::types::*;
-}
-
-/// `specialize.slang`'s bits of `path_may`, what the paths of a path pipeline may meet, which
+/// `specialize.slang`'s bits of `path_may` and masks of them, what the paths of a path pipeline may meet, which
 /// the low word of [`PathsRan`]'s masks holds.
 pub mod path_may {
-    pub use crate::shaders::consts::{
-        MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
-        MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_EMITTER, MAY_FILM, MAY_FROST,
-        MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM,
-        MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
-        MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE, MAY_VIEW, MAY_WALK,
-    };
+    pub use crate::shaders::specialize::*;
 }
 
 /// orr_lighting's compiled-in kernel modules.

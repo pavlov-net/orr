@@ -19,7 +19,7 @@ pub mod spectrum;
 mod spectrum_data;
 
 pub use luts::{AtmosphereState, MULTIPLE_SCATTERING_SIZE, SKY_VIEW_SIZE, TRANSMITTANCE_SIZE};
-pub use shaders::types::{AtmosphereGpu, AtmosphereGroups, FoldGpu};
+pub use shaders::types::*;
 
 use orr_math::{DVec3, Vec3};
 

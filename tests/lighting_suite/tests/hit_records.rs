@@ -10,10 +10,14 @@ use lighting_suite::bed::{
     BARE_LEAF, Bed, FLOOR, Item, LEAF, MASKED_PANE, MIXED_SLAB, PRESENCE_VEIL, Particle,
     ParticleLook, SUN, Spec, StrandRow, TINTED_SLAB,
 };
-use lighting_suite::shaders::consts::{
-    CLASS_DIELECTRIC, COVER_ALPHA, COVER_LAYERS, COVER_STACK, MASK_DIELECTRIC, MASK_MEDIUM,
-    MASK_OPAQUE, MASK_PARTICLE, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, SHADOW_CROSSES,
-    SHADOW_DEEP, SHADOW_PATH, SHADOW_PHOTON, SHADOW_SOLID, SHADOW_UNBENT,
+use lighting_suite::shaders::hit_rays::SHADOW_DEEP;
+use lighting_suite::shaders::orr_scene::candidates::{
+    COVER_ALPHA, COVER_LAYERS, COVER_STACK, SHADOW_CROSSES, SHADOW_PATH, SHADOW_PHOTON,
+    SHADOW_SOLID, SHADOW_UNBENT,
+};
+use lighting_suite::shaders::orr_shaders::trace::{
+    CLASS_DIELECTRIC, MASK_DIELECTRIC, MASK_MEDIUM, MASK_OPAQUE, MASK_PARTICLE,
+    RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE,
 };
 use lighting_suite::shaders::types::{HitRaysRoot, PathOut, RayIn, ShadowOut};
 use lighting_suite::shaders::{hit_inline, hit_records};

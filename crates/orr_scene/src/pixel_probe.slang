@@ -48,126 +48,127 @@ static const uint PROBE_TEXTURE_OUTSIDE = 4;   // the slot reads no texture ther
 static const uint PROBE_TEXTURE_TILED = 8;     // the slot reads a tile of a tile set
 static const uint PROBE_TEXTURE_RECORDED = 16; // the cell's raise this frame left a record
 
-// One texture slot the pixel's material binds, as the resolve's tap of it saw it.
+/// One texture slot the pixel's material binds, as the resolve's tap of it saw it.
 struct ProbeTexture
 {
-    uint slot;
-    uint texture;        // heap index read; a tile set's tile
-    uint flags;          // PROBE_TEXTURE_*
-    uint size;           // mip 0: width | height << 16
-    float2 uv;           // where it reads, in 0..1
-    float wanted;        // the level the tap wants, the view's mip bias in it
-    float resident;      // the finest mip resident over the cell
-    uint tail_mip;
-    uint cell;           // its feedback cell
-    uint feedback;       // the cell's value: frame << 8 | 255 - the finest mip wanted
-    uint _pad;
+    uint slot; ///< the material slot (TEXTURE_*)
+    uint texture;        ///< heap index read; a tile set's tile
+    uint flags;          ///< PROBE_TEXTURE_*
+    uint size;           ///< mip 0: width | height << 16
+    float2 uv;           ///< where it reads, in 0..1
+    float wanted;        ///< the level the tap wants, the view's mip bias in it
+    float resident;      ///< the finest mip resident over the cell
+    uint tail_mip; ///< the stream's `tail_mip`: mips from it on stay resident
+    uint cell;           ///< its feedback cell
+    uint feedback;       ///< the cell's value: frame << 8 | 255 - the finest mip wanted
+    uint _pad; ///< padding
 }
 
+/// What the probed pixel drew and why, as `probe` and `lists` write it.
 struct ProbeGpu
 {
-    uint flags;              // PROBE_*
-    uint visible;            // the visible cluster index
-    uint triangle;
-    uint copy;               // the slot of VisibleCluster.instance, COPY_FAR on a far step; a producer's entry
-    uint64_t word;           // the visibility buffer word
-    uint cluster;            // mesh cluster index, or a producer's cluster
-    uint local;
-    uint section_material;   // VisibleCluster.material
-    uint material;           // the material of the side the pixel shows
-    uint model;
-    uint mesh;
-    uint step;               // the chain step drawn
-    uint section;
-    uint cluster_flags;
-    uint tri_count;
-    uint alpha_first;
-    uint from_group;
-    uint mesh_page;          // the page holding the cluster
-    uint cluster_id;         // its resident cluster id
-    uint64_t page_address;   // where the page is resident this frame
-    uint page_count;
-    uint pinned_pages;
-    uint level_count;
-    float self_error;        // m, mesh space
-    float parent_error;
-    float self_pixels;       // the largest over the foci, debug scale in
-    float parent_pixels;
-    float merged_pixels;     // the merged stage's error over the model sphere, likewise
-    float placement_scale;
-    float debug_scale;
-    int debug_level;         // -1 none
-    uint seen;               // a view drew the copy last frame
-    float raster_threshold;  // px: the traversal's raster threshold
-    float rt_cached;         // px: the cached cuts' threshold of the slot
-    float rt_gathered;       // px: its gathered cut's
-    uint from_page;          // the page of `from_group`
-    uint64_t from_address;   // its resident address this frame, 0 absent
-    float from_error;        // the from group's error, m
-    float from_pixels;       // px: what its page's request carries
-    uint page_bits;          // PROBE_PAGE_*, the cluster's page then the from page's
-    float page_wanted_error; // px: the wanted error the traversal reported for the from page
-    uint feedback_kept;      // CUT_FEEDBACK
-    uint feedback_requests;  // CUT_REQUESTS
-    uint slot_visibility;    // SLOT_*
-    uint lists;              // PROBE_LIST_*
-    InstanceGpu instance;
-    SlotStateGpu state;
-    SlotCutGpu cut;
-    uint model_cut;          // the model's merged cut this frame
-    uint rt_cut_count;
-    uint fine_cuts;
-    uint admitted;           // CUT_ADMITTED
-    uint nodes_dropped;      // CUT_NODES_DROPPED
-    float rt_cut_error;      // m, mesh space: the chosen cached cut's
-    float rt_cut_pixels;     // px at the detail distance
-    float held_cut_error;    // the cut the PTLAS instance holds
-    uint _pad0;
-    uint64_t rt_cut_blas;
-    uint64_t far_cut_blas;
-    float merge_error;       // m, mesh space
-    float model_pixels;      // px: the nearer step's model's bounding radius, the largest over the foci
-    float merge_pixels;      // px: below it a copy traces its model's merged cut
-    float gather_scale;
+    uint flags;              ///< PROBE_*
+    uint visible;            ///< the visible cluster index
+    uint triangle; ///< the triangle within the cluster
+    uint copy;               ///< the slot of VisibleCluster.instance, COPY_FAR on a far step; a producer's entry
+    uint64_t word;           ///< the visibility buffer word
+    uint cluster;            ///< mesh cluster index, or a producer's cluster
+    uint local; ///< the cluster's index in its page
+    uint section_material;   ///< VisibleCluster.material
+    uint material;           ///< the material of the side the pixel shows
+    uint model; ///< the copy's model
+    uint mesh; ///< the model's mesh
+    uint step;               ///< the chain step drawn
+    uint section; ///< the cluster's mesh section
+    uint cluster_flags; ///< the cluster's CLUSTER_* flags
+    uint tri_count; ///< the cluster's triangles
+    uint alpha_first; ///< its first alpha-tested triangle
+    uint from_group; ///< `Cluster.from_group`
+    uint mesh_page;          ///< the page holding the cluster
+    uint cluster_id;         ///< its resident cluster id
+    uint64_t page_address;   ///< where the page is resident this frame
+    uint page_count; ///< the mesh's pages
+    uint pinned_pages; ///< pages resident from mount (`MeshGpu.pinned_pages`)
+    uint level_count; ///< its discrete levels; 0 for a cluster DAG
+    float self_error;        ///< m, mesh space
+    float parent_error; ///< m, mesh space: the error of the group the cluster simplifies into
+    float self_pixels;       ///< the largest over the foci, debug scale in
+    float parent_pixels; ///< px: that error over the foci, likewise
+    float merged_pixels;     ///< the merged stage's error over the model sphere, likewise
+    float placement_scale; ///< the copy's placement scale at the first focus
+    float debug_scale; ///< the copy's debug LOD scale on errors; 1 without one
+    int debug_level;         ///< -1 none
+    uint seen;               ///< a view drew the copy last frame
+    float raster_threshold;  ///< px: the traversal's raster threshold
+    float rt_cached;         ///< px: the cached cuts' threshold of the slot
+    float rt_gathered;       ///< px: its gathered cut's
+    uint from_page;          ///< the page of `from_group`
+    uint64_t from_address;   ///< its resident address this frame, 0 absent
+    float from_error;        ///< the from group's error, m
+    float from_pixels;       ///< px: what its page's request carries
+    uint page_bits;          ///< PROBE_PAGE_*, the cluster's page then the from page's
+    float page_wanted_error; ///< px: the wanted error the traversal reported for the from page
+    uint feedback_kept;      ///< CUT_FEEDBACK
+    uint feedback_requests;  ///< CUT_REQUESTS
+    uint slot_visibility;    ///< SLOT_*
+    uint lists;              ///< PROBE_LIST_*
+    InstanceGpu instance; ///< the copy's slot record
+    SlotStateGpu state; ///< the copy's slot state
+    SlotCutGpu cut; ///< the slot's cut, as the traversal chose it this frame
+    uint model_cut;          ///< the model's merged cut this frame
+    uint rt_cut_count; ///< the cached cuts of the nearer step's mesh
+    uint fine_cuts; ///< its cached cuts that need streamed pages
+    uint admitted;           ///< CUT_ADMITTED
+    uint nodes_dropped;      ///< CUT_NODES_DROPPED
+    float rt_cut_error;      ///< m, mesh space: the chosen cached cut's
+    float rt_cut_pixels;     ///< px at the detail distance
+    float held_cut_error;    ///< the cut the PTLAS instance holds
+    uint _pad0; ///< padding
+    uint64_t rt_cut_blas; ///< the chosen cached cut's BLAS
+    uint64_t far_cut_blas; ///< this frame's far cut's BLAS
+    float merge_error;       ///< m, mesh space
+    float model_pixels;      ///< px: the nearer step's model's bounding radius, the largest over the foci
+    float merge_pixels;      ///< px: below it a copy traces its model's merged cut
+    float gather_scale; ///< the traversal's scale from the cached cuts' threshold to the gathered cut's
     // The ray-tracing fields from `cut` on describe the slot's nearer step, as the traversal
     // does, and the far ones its farther step while it fades.
-    uint rt_step;            // the nearer chain step
-    uint rt_model;           // its model
-    uint held_step;          // the step its PTLAS instance holds
-    uint far_step;
-    uint far_model;
-    uint far_cut_count;
-    uint far_held_cut;       // the cut its far part instance holds
-    float far_cut_error;     // m, mesh space: this frame's far cut's
-    float far_cut_pixels;    // px at `far_distance`
-    float far_held_error;
-    float far_distance;      // the far model's bounds' detail distance from the focus set (`focus_distances`)
+    uint rt_step;            ///< the nearer chain step
+    uint rt_model;           ///< its model
+    uint held_step;          ///< the step its PTLAS instance holds
+    uint far_step; ///< the farther chain step
+    uint far_model; ///< its model
+    uint far_cut_count; ///< the cached cuts of its mesh
+    uint far_held_cut;       ///< the cut its far part instance holds
+    float far_cut_error;     ///< m, mesh space: this frame's far cut's
+    float far_cut_pixels;    ///< px at `far_distance`
+    float far_held_error; ///< m, mesh space: the error of the cut the far part instance holds
+    float far_distance;      ///< the far model's bounds' detail distance from the focus set (`focus_distances`)
     // The G-buffer.
-    uint4 a;
-    uint4 x;
-    uint4 y;
-    uint2 b;
-    float depth;
-    float distance;          // m along the pixel ray
-    float4 relative;         // the hit, eye-relative render space
-    float4 placement[3];     // rows [L | t] of the drawn placement, t eye-relative
-    float4 base_color;       // w: specular roughness
-    float4 specular_color;   // w: specular weight
-    float4 emission;         // w: metalness
-    float4 normal;           // w: specular IOR
-    float4 geometric_normal; // w: diffuse roughness
-    float4 layers;           // coat, fuzz, subsurface weights, specular anisotropy
-    float4 transmission;     // the material's transmission weight, geometry opacity, alpha cutoff, raster error (m)
-    uint gbuffer_flags;
-    uint material_flags;
-    uint texture_count;
-    uint texture_raises;     // the frame's feedback raises so far
-    uint texture_capacity;
-    uint texture_first;
-    uint frame;
-    float built_error;       // m, mesh space: the largest self error of the built cut it traces
-    ProbeTexture textures[TEXTURE_SLOTS];
-    uint _pad;
+    uint4 a; ///< G-buffer word `a`
+    uint4 x; ///< G-buffer word `x`, 0 without GBUFFER_EXTENDED
+    uint4 y; ///< G-buffer word `y`, 0 without GBUFFER_LAYERS
+    uint2 b; ///< G-buffer word `b`
+    float depth; ///< the depth buffer's value
+    float distance;          ///< m along the pixel ray
+    float4 relative;         ///< the hit, eye-relative render space
+    float4 placement[3];     ///< rows [L | t] of the drawn placement, t eye-relative
+    float4 base_color;       ///< w: specular roughness
+    float4 specular_color;   ///< w: specular weight
+    float4 emission;         ///< w: metalness
+    float4 normal;           ///< w: specular IOR
+    float4 geometric_normal; ///< w: diffuse roughness
+    float4 layers;           ///< coat, fuzz, subsurface weights, specular anisotropy
+    float4 transmission;     ///< the material's transmission weight, geometry opacity, alpha cutoff, raster error (m)
+    uint gbuffer_flags; ///< the G-buffer's GBUFFER_* flags
+    uint material_flags; ///< the material's MATERIAL_* flags
+    uint texture_count; ///< the entries of `textures`
+    uint texture_raises;     ///< the frame's feedback raises so far
+    uint texture_capacity; ///< the feedback records a frame keeps
+    uint texture_first; ///< the first raise that leaves a record
+    uint frame; ///< the scene's frame index
+    float built_error;       ///< m, mesh space: the largest self error of the built cut it traces
+    ProbeTexture textures[TEXTURE_SLOTS]; ///< the texture slots the material binds, the first `texture_count`
+    uint _pad; ///< padding
 }
 
 struct ProbeRoot

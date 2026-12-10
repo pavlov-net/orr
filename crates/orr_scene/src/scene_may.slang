@@ -26,55 +26,59 @@ static const uint path_may2 = 0xffffffffu;
 [vk::constant_id(111)] const uint path_may2 = 0xffffffffu;
 #endif
 
-// A material may scale a slot by a vertex color stream (MATERIAL_VERTEX).
+/// A material may scale a slot by a vertex color stream (MATERIAL_VERTEX).
 [Host] public static const uint MAY2_VERTEX_COLORS = 1 << 0;
-// A material's texture slot may be tiled (TEXTURE_TILED).
+/// A material's texture slot may be tiled (TEXTURE_TILED).
 [Host] public static const uint MAY2_TILES = 1 << 1;
-// A texture may stream: its record holds a residency map.
+/// A texture may stream: its record holds a residency map.
 [Host] public static const uint MAY2_STREAMS = 1 << 2;
-// The scene may hold a decal.
+/// The scene may hold a decal.
 [Host] public static const uint MAY2_DECALS = 1 << 3;
-// The scene may hold a producer entry: geometry a hit reconstructs from a producer's buffers.
+/// The scene may hold a producer entry: geometry a hit reconstructs from a producer's buffers.
 [Host] public static const uint MAY2_PRODUCERS = 1 << 5;
-// A producer entry may be strands.
+/// A producer entry may be strands.
 [Host] public static const uint MAY2_STRANDS = 1 << 6;
-// The scene may hold a skinned copy or a group hung from a palette's joint.
+/// The scene may hold a skinned copy or a group hung from a palette's joint.
 [Host] public static const uint MAY2_SKINNING = 1 << 7;
-// An emissive material may have a coat or fuzz, which its light samples pass through
-// (LIGHT_SAMPLE_VIEW).
+/// An emissive material may have a coat or fuzz, which its light samples pass through
+/// (LIGHT_SAMPLE_VIEW).
 [Host] public static const uint MAY2_COATED_EMITTERS = 1 << 8;
-// A triangle of the dielectric class may show a material that bounds no interior: a
-// thin-walled dielectric, or a record rewritten under a mesh built as solid glass.
+/// A triangle of the dielectric class may show a material that bounds no interior: a
+/// thin-walled dielectric, or a record rewritten under a mesh built as solid glass.
 [Host] public static const uint MAY2_THIN_DIELECTRICS = 1 << 9;
-// A neural texture set may stand in for a texture a kernel that exports `NEURAL_TEXTURES` reads:
-// a texture's record names one (`TextureStreamGpu.neural`).
+/// A neural texture set may stand in for a texture a kernel that exports `NEURAL_TEXTURES` reads:
+/// a texture's record names one (`TextureStreamGpu.neural`).
 [Host] public static const uint MAY2_NEURAL_TEXTURES = 1 << 10;
-// A material may be of a linked surface type, which shades its hits.
+/// A material may be of a linked surface type, which shades its hits.
 [Host] static const uint MAY2_LINKED = 1 << 11;
-// A material emits by its own emission factor; one of a linked surface id does. No shader tests
-// them: a ray tracing pipeline makes its hit groups' stages by them.
+// No shader tests the factor bits below: a ray tracing pipeline makes its hit groups' stages by
+// them.
+
+/// A material may emit by its own emission factor.
 [Host] static const uint MAY2_EMISSION_FACTORS = 1 << 12;
+/// A material of a linked surface id may emit by its emission factor.
 [Host] static const uint MAY2_LINKED_EMISSION_FACTORS = 1 << 13;
-// A material's own weights give it a coat, fuzz, thin film or subsurface; one of a linked surface
-// id's do. No shader tests them either.
+/// A material's own weights may give it a coat, fuzz, thin film or subsurface.
 [Host] static const uint MAY2_LOBE_FACTORS = 1 << 14;
+/// The weights of a material of a linked surface id may give it a coat, fuzz, thin film or
+/// subsurface.
 [Host] static const uint MAY2_LINKED_LOBE_FACTORS = 1 << 15;
-// A material of a linked type that may leave a hit to the standard surface transmits by its own
-// weight. No shader tests it.
+/// A material of a linked type that may leave a hit to the standard surface transmits by its own
+/// weight.
 [Host] static const uint MAY2_LINKED_TRANSMISSION_FACTORS = 1 << 16;
-// The scene may hold a sphere, point or rect light that surfaces cast no shadow from
-// (LIGHT_UNSHADOWED).
+/// The scene may hold a sphere, point or rect light that surfaces cast no shadow from
+/// (LIGHT_UNSHADOWED).
 [Host] public static const uint MAY2_UNSHADOWED_LIGHTS = 1 << 17;
-// The scene may hold a sphere, point or rect light whose emission a cone or focus shapes.
+/// The scene may hold a sphere, point or rect light whose emission a cone or focus shapes.
 [Host] public static const uint MAY2_SHAPED_LIGHTS = 1 << 18;
-// A directional, sphere, point or rect light may reach a point through the surface of solid
-// glass: a material bounds an interior while the scene holds such a light. Read by orr_lighting's
-// path tracer, whose manifold next-event estimation takes those lights.
+/// A directional, sphere, point or rect light may reach a point through the surface of solid
+/// glass: a material bounds an interior while the scene holds such a light. Read by orr_lighting's
+/// path tracer, whose manifold next-event estimation takes those lights.
 [Host] public static const uint MAY2_MANIFOLDS = 1 << 19;
-// The scene may hold a dome (`SceneRoot.domes`), whose light orr_lighting's environment lookups
-// add to the linked environment's.
+/// The scene may hold a dome (`SceneRoot.domes`), whose light orr_lighting's environment lookups
+/// add to the linked environment's.
 [Host] public static const uint MAY2_DOMES = 1 << 20;
-// A producer entry may be points (`ProducerDesc::points`): boxes whose rays test spheres.
+/// A producer entry may be points (`ProducerDesc::points`): boxes whose rays test spheres.
 [Host] public static const uint MAY2_POINTS = 1 << 21;
 
 public bool may2(uint bit)

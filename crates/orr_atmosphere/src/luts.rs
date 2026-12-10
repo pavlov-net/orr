@@ -11,12 +11,12 @@ use orr_math::DVec3;
 use orr_shaders::bytemuck::Zeroable;
 
 use crate::block::{self, PASSES};
-use crate::shaders::consts::{
-    MS_ALTITUDES, MS_AZIMUTHS, MS_FIRST_AZIMUTHS, MS_LIGHT_ZENITHS, MS_MODES, MS_RAY_ZENITHS,
-    MS_VIEW_ZENITHS,
-};
 use crate::shaders::luts::{MODULE, Root};
 use crate::shaders::types::{AtmosphereGpu, AtmosphereGroups, FoldGpu};
+use crate::shaders::{
+    atmosphere::{MS_ALTITUDES, MS_AZIMUTHS, MS_LIGHT_ZENITHS, MS_RAY_ZENITHS, MS_VIEW_ZENITHS},
+    luts::{MS_FIRST_AZIMUTHS, MS_MODES},
+};
 use crate::{Atmosphere, MAX_EXTRA_VIEWS, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS};
 
 /// Transmittance LUT texels: zenith cosine (Bruneton's distance mapping) by altitude.

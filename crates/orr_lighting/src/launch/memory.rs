@@ -6,12 +6,14 @@ use orr_scene::orr_gpu::{Allocation, CommandList, Device, GpuPtr, Hazards, Memor
 
 use crate::Error;
 use crate::scene::FRAME_SLOTS;
-use crate::shaders::consts::{
-    COMPANION_LAUNCHES, PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS,
-    PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
-    PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
-};
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
+use crate::shaders::{
+    path::COMPANION_LAUNCHES,
+    path::state::{
+        PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS, PATH_PHOTON_RECORD_WORDS,
+        PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
+    },
+};
 
 /// Paths of a source one launch runs at most, which bounds the memory a view's paths keep: a
 /// source with more runs them in slices.

@@ -101,11 +101,12 @@ pub(super) fn interface(
         .link(&module, &extra, |e| Some(entry_symbol(unit.module, e)))
         .map_err(compile_err)?;
     let layout = program.layout().map_err(compile_err)?;
-    let model = model::interface(session, layout).map_err(|message| Error::Reflection {
+    let mut inputs = dependencies(&module, &extra, unit);
+    let decls = model::declarations(session, &inputs);
+    let model = model::interface(session, layout, &decls).map_err(|message| Error::Reflection {
         module: unit.name.to_owned(),
         message,
     })?;
-    let mut inputs = dependencies(&module, &extra, unit);
     let mut issues = Vec::new();
     if let Some(metal) = &sessions.metal {
         // The Metal session reads Metal forms the kernel's own compile never reads. A plan or
@@ -192,10 +193,11 @@ pub(super) fn compile_kernel(
         module: unit.name.to_owned(),
         message,
     };
-    let model = model::interface(session, layout).map_err(reflection)?;
-    let named = debug.as_deref().unwrap_or(&words);
-    let emitted = model::check(session, layout, named, &model).map_err(reflection)?;
     let inputs = dependencies(&module, &extra, unit);
+    let decls = model::declarations(session, &inputs);
+    let model = model::interface(session, layout, &decls).map_err(reflection)?;
+    let named = debug.as_deref().unwrap_or(&words);
+    let emitted = model::check(session, layout, named, &model, &decls).map_err(reflection)?;
     Ok(Compiled {
         words,
         debug,
