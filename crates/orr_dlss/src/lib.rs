@@ -1,32 +1,39 @@
-//! DLSS ray reconstruction (RR), super resolution (SR), DLAA and frame generation (FG) through
-//! NVIDIA NGX on Vulkan.
+//! [NVIDIA DLSS](https://github.com/NVIDIA/DLSS) ray reconstruction (RR), super resolution (SR),
+//! DLAA and frame generation (FG) through NVIDIA NGX on [Vulkan](https://www.vulkan.org/).
 //!
-//! Create the orr_gpu device with [`DlssSdk::device_hooks`], which add the extensions and
-//! features NGX needs, then initialize NGX on it with [`DlssSdk::new`]; [`DlssSdk::support`]
-//! says which features the device runs. Each feature is made from the SDK for a fixed output
-//! size and records into the device's command lists:
+//! Applications using `orr` or `orr_output` get DLSS through `orr_output`'s default `dlss`
+//! feature (re-exported as `orr_output::dlss`) rather than calling this crate directly.
 //!
-//! - [`RayReconstruction`] denoises and upscales path traced radiance, from [`RrInputs`].
-//! - [`SuperResolution`] upscales color that is not path traced, or anti-aliases it at output
-//!   resolution in [`Mode::Dlaa`], from [`SrInputs`].
-//! - [`FrameGeneration`] generates frames between two rendered ones, from [`FgInputs`] and the
-//!   frame's [`FgCamera`].
+//! # Direct usage
 //!
-//! A [`Quality`] picks the [`Mode`], the ratio of render to output resolution. These types
-//! serialize every NGX call across threads. [`raw`] holds the NGX instance and ray
-//! reconstruction on lye handles instead; its caller keeps NGX calls on one thread at a time.
+//! Create the [`orr_gpu::Device`] with [`DlssSdk::device_hooks`], which add the Vulkan
+//! extensions and features NGX requires, then initialize NGX with [`DlssSdk::new`] and query
+//! available features with [`DlssSdk::support`]. Each effect is created from the SDK for a fixed
+//! output size and records directly into [`orr_gpu::CommandList`]s:
 //!
-//! The build reads the DLSS SDK from `DLSS_SDK` (an absolute path) and links NGX's static
-//! library. Without `DLSS_SDK` the crate still builds, and [`raw::Ngx::new`] returns
-//! [`DlssError::NoSdk`]. The `mock` feature needs no SDK: it reports every feature
-//! unsupported, and ray reconstruction and super resolution copy the color input to the
-//! output with a bilinear upscale. The `debug-overlay` feature loads NGX's development DLLs,
-//! which draw the DLSS debug overlay.
+//! - [`RayReconstruction`] denoises and upscales path-traced radiance from [`RrInputs`].
+//! - [`SuperResolution`] upscales non-path-traced color, or anti-aliases at native resolution
+//!   in [`Mode::Dlaa`], from [`SrInputs`].
+//! - [`FrameGeneration`] generates intermediate frames between rendered ones from [`FgInputs`]
+//!   and [`FgCamera`].
 //!
-//! NGX loads its feature DLLs from, in order: the executable's directory; in debug builds,
-//! the SDK the crate was built against; the SDK at `DLSS_SDK` at run time.
+//! [`Quality`] maps to a [`Mode`] (render-to-output ratio). These wrappers serialize all NGX
+//! calls across threads; [`raw`] exposes the underlying NGX instance and ray reconstruction on
+//! `lye` handles for callers managing their own synchronization.
 //!
-//! The crate is empty for targets where orr_gpu has no Vulkan backend.
+//! # SDK discovery and feature flags
+//!
+//! The build reads the [DLSS SDK](https://github.com/NVIDIA/DLSS) from the `DLSS_SDK`
+//! environment variable (an absolute path) and links NGX's static library. Without `DLSS_SDK`
+//! the crate still compiles and [`raw::Ngx::new`] returns [`DlssError::NoSdk`]. At run time,
+//! NGX searches for feature DLLs in order: the executable's directory, (in debug builds) the
+//! SDK built against, and `DLSS_SDK`.
+//!
+//! - `mock` — needs no SDK; reports all features unsupported and falls back to a bilinear copy
+//!   for ray reconstruction and super resolution.
+//! - `debug-overlay` — loads NGX development DLLs that draw the DLSS on-screen overlay.
+//!
+//! The crate is empty for targets where `orr_gpu` has no Vulkan backend.
 
 // Without Vulkan the crate is empty, but rustdoc still renders the links above.
 #![cfg_attr(not(vulkan), allow(rustdoc::broken_intra_doc_links))]

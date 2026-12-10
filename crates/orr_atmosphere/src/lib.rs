@@ -1,15 +1,44 @@
-//! Planetary sky and atmosphere: Rayleigh, aerosol and ozone over a planet, with an
-//! optional height-fog layer.
+//! Planetary sky and atmosphere: spectral Rayleigh, aerosol and ozone scattering over a planet,
+//! with an optional [`HeightFog`] layer, using Eric Bruneton's
+//! [Precomputed Atmospheric Scattering](https://ebruneton.github.io/precomputed_atmospheric_scattering/)
+//! distance parameterization and solar/ozone tables.
 //!
-//! [`Atmosphere`] describes the medium. [`AtmosphereState`] holds one atmosphere's GPU
-//! state: its LUTs, recorded at the scene compute point, and the [`AtmosphereGpu`] block
-//! the Slang module `orr_atmosphere.atmosphere` reads (an app's kernels load it with
-//! `import orr_atmosphere;`), whose `AtmosphereSky` and `AtmosphereMedium` link into orr's
-//! kernels as the environment and the medium: a build script passes `orr_atmosphere` to
-//! orr_shaders' `Build::dep` and links each by the module's name with `Build::link`.
-//! [`presets`] holds example lights, [`spectrum`] the spectral coefficients and
-//! [`reference`](mod@reference) an f64 spectral integrator that the GPU passes are checked
-//! against.
+//! # Build-time linking
+//!
+//! `orr_atmosphere` provides Slang types `AtmosphereSky` and `AtmosphereMedium` in
+//! `orr_atmosphere.atmosphere` (loadable from custom kernels with `import orr_atmosphere;`).
+//! Link them into `orr`'s environment and medium link points from your `build.rs` using
+//! `orr_shaders`:
+//!
+//! ```rust,ignore
+//! use orr_shaders::build::{Build, LinkPoint};
+//!
+//! Build::new()?
+//!     .dep("orr_atmosphere")
+//!     .link(LinkPoint::Environment, "sky", "orr_atmosphere.atmosphere", "AtmosphereSky")
+//!     .link(LinkPoint::Medium, "air", "orr_atmosphere.atmosphere", "AtmosphereMedium")
+//!     .compile()?;
+//! ```
+//!
+//! # Runtime usage
+//!
+//! 1. Describe the planet with [`Atmosphere`] (start from [`Atmosphere::earth`]) and create an
+//!    [`AtmosphereState`] with [`AtmosphereState::new`].
+//! 2. Attach directional lights (such as a sun from [`presets::solar_disc`]) with
+//!    [`AtmosphereState::set_lights`].
+//! 3. Bind [`AtmosphereState::data`] (an [`AtmosphereGpu`] implementing
+//!    [`orr::scene::EnvironmentData`] and [`orr::scene::MediumData`]) on the scene with
+//!    [`orr::scene::SceneWriter::set_environment`] and
+//!    [`orr::scene::SceneWriter::set_medium`].
+//! 4. Each frame, call [`AtmosphereState::record`] during scene compute
+//!    ([`orr::Frame::update_scenes`]) to update the transmittance, multiple-scattering and
+//!    sky-view LUTs.
+//!
+//! # Presets, spectrum and reference
+//!
+//! - [`presets`] — example celestial lights such as [`presets::solar_disc`].
+//! - [`spectrum`] — spectral scattering and absorption coefficients.
+//! - [`reference`](mod@reference) — f64 spectral integrator used to validate the GPU passes.
 
 mod block;
 mod luts;

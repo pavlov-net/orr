@@ -1,18 +1,56 @@
-//! Slang shaders for orr.
+//! [Slang](https://shader-slang.org/) shader compilation, ABI code generation and runtime kernel
+//! stores for orr.
 //!
-//! The default feature holds the types shared by Rust and Slang ([`abi`]), the module types that
-//! generated code fills in ([`ShaderModule`] and its [`EntryPoint`]s, and the [`KernelSet`] of
-//! an application's linked types), and [`ShaderModule::code`], which finds a module's [`Code`]
-//! of a [`Variant`] in the kernel stores ([`add_store`], [`kernel_store`]).
+//! # Build-script workflow
 //!
-//! The `build` feature is for `build.rs`: it reads a crate's Slang kernels in process with the
-//! pinned Slang release, checks their layout and ABI rules, and generates Rust for their roots,
-//! records and modules. In a program it also compiles code the stores lack, and tools compile a
-//! build's modules ahead through its `build::Manifest`. The `hot-reload` feature adds `Watcher`,
-//! which recompiles modules from their sources as they change.
+//! Add `orr_shaders` to `[dependencies]` and `orr_shaders = { ..., features = ["build"] }` to
+//! `[build-dependencies]`. In `build.rs`, compile your crate's Slang kernels against `orr` (or
+//! link custom environment, medium, geometry or surface implementations into `orr`'s kernels):
 //!
-//! A crate's Slang API is its `src/lib.slang`: `import <crate>;` loads the modules it
-//! `__exported import`s.
+//! ```rust,ignore
+//! use orr_shaders::build::Build;
+//!
+//! fn main() {
+//!     Build::new()
+//!         .and_then(|b| b.kernels("shaders").dep("orr").compile())
+//!         .unwrap();
+//! }
+//! ```
+//!
+//! `build::Build` invokes the pinned Slang release in process (found in `.tools/` or via
+//! `ORR_SLANGC`), validates struct layout and ABI rules, and generates Rust bindings for every
+//! kernel's root struct, records and [`ShaderModule`] into `$OUT_DIR/orr_shaders.rs`. Pull them
+//! into your crate with:
+//!
+//! ```rust,ignore
+//! mod shaders {
+//!     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
+//! }
+//! ```
+//!
+//! # Runtime types and kernel stores
+//!
+//! - [`abi`] — GPU-facing handle and address types shared between Rust and Slang
+//!   (`GpuAddress`, `GpuPtr`, `TextureIndex`, `StorageImageIndex`, `SamplerIndex`, `Tlas`,
+//!   `SpecData`).
+//! - [`ShaderModule`], [`EntryPoint`] and [`KernelSet`] — generated module descriptors passed
+//!   to `orr_gpu` pipeline builders and `orr`'s linked kernel sets.
+//! - [`ShaderModule::code`], [`add_store`] and [`kernel_store`] — look up precompiled [`Code`]
+//!   for a [`Variant`] from registered kernel stores.
+//!
+//! # Slang modules
+//!
+//! A crate exposes its Slang API through `src/lib.slang`: any crate that depends on it via
+//! `Build::dep` can write `import <crate>;` to load everything `src/lib.slang` re-exports with
+//! `__exported import`.
+//!
+//! # Feature flags
+//!
+//! - `build` — enables the `build` module (`Build`, `LinkPoint`, `Manifest`, `Lint`,
+//!   `CpuLibrary`) for `build.rs` and offline shader tools, and lets runtime code compile
+//!   missing kernel variants on demand.
+//! - `hot-reload` — enables `Watcher` and `Reload` to recompile changed Slang sources during
+//!   development.
 
 // orr's SPIR-V is little-endian words, and code using it casts them without swapping.
 const _: () = assert!(cfg!(target_endian = "little"));

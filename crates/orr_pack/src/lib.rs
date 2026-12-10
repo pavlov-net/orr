@@ -1,12 +1,30 @@
-//! orr's cooked format: the archive container, asset identity, the readers and writer, the
-//! record types of each asset class and the Slang modules kernels read them with.
+//! orr's cooked `.orr` archive format: the container ([`Archive`], [`ArchiveWriter`], [`Target`]),
+//! asset identity ([`AssetId`], [`names`]), scene layouts ([`layout`]), the record types of each
+//! asset class and the Slang modules kernels read them with.
 //!
-//! An archive starts with its header in a 4 KiB page, then 4 KiB-aligned payload blobs, and ends
-//! with one 4 KiB-aligned index range (a copy of the header, the table of contents and the mount
-//! section), so a writer streams the payload and appends the index. Each asset is an [`Entry`] with
-//! one or more [`Blob`]s; blobs are compressed per chunk so a chunk reads and decodes alone.
-//! [`Archive`] reads an archive and [`ArchiveWriter`] writes one; an entry's [`AssetId`] hashes
-//! its name, which [`names`] builds for the entries a cook emits.
+//! Applications using `orr` reach this crate as `orr::pack` (most often for [`AssetId::from_name`],
+//! [`names`] and [`layout`]), and normally produce `.orr` files with `orr_cook`. Use `orr_pack`
+//! directly when building custom asset tools, inspectors or user asset classes.
+//!
+//! # Reading and writing
+//!
+//! Open an archive from disk with [`Archive::open`] or from bytes with [`Archive::from_memory`].
+//! Look up entries by [`AssetId`] with [`Archive::find`] or [`Archive::expect`], inspect their
+//! [`Blob`]s with [`Archive::blobs`], and read/decompress payloads with [`Archive::read`] or
+//! [`Archive::read_chunk`]. To author an archive, stream entries into [`ArchiveWriter`] targeting
+//! a file or in-memory buffer ([`Target`]).
+//!
+//! # Container layout
+//!
+//! An archive starts with its [`Header`] in a 4 KiB page, then 4 KiB-aligned payload blobs, and
+//! ends with one 4 KiB-aligned index range (a copy of the header, the table of contents and
+//! the mount section), so a writer streams the payload and appends the index. Each asset is an
+//! [`Entry`] with one or more [`Blob`]s; blobs are compressed per [`Chunk`] (via
+//! [Zstandard](https://facebook.github.io/zstd/) or
+//! [GDeflate](https://github.com/NVIDIA/libdeflate/tree/gdeflate), see [`Codec`]) so a chunk
+//! reads and decodes alone.
+//!
+//! # Asset classes and Slang modules
 //!
 //! Each class module documents its blobs and the records they hold: [`mesh`], [`subd`], [`model`],
 //! [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`], [`skeleton`],

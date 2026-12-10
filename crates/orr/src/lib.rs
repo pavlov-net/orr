@@ -1,54 +1,84 @@
-//! orr: a ray-tracing-first, deferred renderer.
+//! orr: a ray-tracing-first, deferred renderer built around
+//! [OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/) materials and the
+//! [No Graphics API](https://www.sebastianaaltonen.com/blog/no-graphics-api) model.
 //!
-//! An application opens a [`gpu::Device`] from a [`gpu::DeviceDesc`] and creates a [`Renderer`] on
-//! it with [`Renderer::new`]. The renderer holds global asset state and any number of scenes.
-//! Assets come from packs cooked ahead of time: [`Renderer::mount`] streams a pack, and
-//! [`Renderer::model`], [`Renderer::material`] and [`Renderer::texture`] look up its assets by id.
-//! [`Renderer::create_scene`] makes a scene and [`Renderer::create_view_history`] the persistent
-//! state of one camera. A window shows frames through an [`output::Display`].
+//! # Getting started
+//!
+//! Open a [`gpu::Device`] from a [`gpu::DeviceDesc`] and create a [`Renderer`] with
+//! [`Renderer::new`]. The renderer holds global asset state and any number of scenes.
+//!
+//! Spawn background worker threads calling [`scene::Loading::run_worker`] on
+//! [`Renderer::loading`] — pack loading, decompression, and path-tracing kernel compilation all
+//! run on those workers. Assets come from `.orr` packs cooked ahead of time (`orr_cook`):
+//! [`Renderer::mount`] streams a pack, and [`Renderer::model`], [`Renderer::material`] and
+//! [`Renderer::texture`] look up its assets by [`pack::AssetId`]. Create scenes with
+//! [`Renderer::create_scene`], per-camera history with [`Renderer::create_view_history`], and
+//! window presentation through an [`output::Display`].
+//!
+//! # Frame order
 //!
 //! Each frame runs in a fixed order on one render thread:
 //!
-//! 1. [`Renderer::begin_frame`] waits until the frame
-//!    [`RendererDesc::frames_in_flight`] back has completed
-//!    and opens the next one.
-//! 2. The consumer writes scene changes through [`Frame::scene`] and [`Frame::materials`],
-//!    from any threads, straight into mapped upload memory. A view that renders after step 3
-//!    says so with [`Frame::prepare_view`], so the scene chooses geometry for its render size.
-//! 3. [`Frame::update_scenes`] applies every write and runs the consumer's scene compute. The
-//!    first [`Frame::render_view`] runs it when the consumer did not.
-//! 4. [`Frame::render_view`] once per view records its raster half,
-//! 5. then the view's lighting and output: the scene's lighting pass before its first view,
-//!    one path per pixel, ray reconstruction, the hooks, exposure, motion blur, glare,
-//!    tonemap, the UI and compose. A consumer may
-//!    instead shade the G-buffer [`Frame::raster_view`] returns with its own kernels in
-//!    [`Frame::list`] and show the result with [`Frame::compose`].
-//! 6. [`Frame::end`] records the display's frame generation, submits the frame and hands
-//!    it to the display's present thread.
-//!
-//! The path tracing kernels compile as jobs on the threads the consumer lends to
-//! [`Renderer::loading`], and on a first run they take minutes. Until they finish a view renders
-//! black, with [`RenderedView::compiling`] set: nothing blocks a frame, and the UI still draws.
-//! See [`Renderer::create_view_history`].
+//! 1. [`Renderer::begin_frame`] waits until the frame [`RendererDesc::frames_in_flight`] back
+//!    has completed and opens the next [`Frame`].
+//! 2. Write scene and material changes through [`Frame::scene`] and [`Frame::materials`], from
+//!    any threads, straight into mapped upload memory. Declare each view that will render in
+//!    step 4 with [`Frame::prepare_view`] so the scene selects geometry for its render size.
+//! 3. [`Frame::update_scenes`] applies every write and runs the application's scene compute.
+//!    The first [`Frame::render_view`] runs it automatically if you did not call it.
+//! 4. [`Frame::render_view`] (once per view) records the view's raster half, the scene's
+//!    lighting pass before its first view, one path per pixel, ray reconstruction, hooks,
+//!    exposure, motion blur, glare, tonemapping, UI and compose. To shade the G-buffer with
+//!    custom kernels instead, call [`Frame::raster_view`], record into [`Frame::list`], and
+//!    finish with [`Frame::compose`].
+//! 5. [`Frame::end`] records frame generation, submits the frame, and hands it to the
+//!    display's present thread.
 //!
 //! There is no scheduler, render graph or per-frame extraction: each step records directly
 //! into the frame's command list on the Render queue, and the output passes into
 //! [`Frame::output_list`]. On a device created with [`gpu::QueueRequest::render_compute`] that
-//! list runs on the Compute queue after the frame's render work, while the next frame's
-//! step 3 runs on the Render queue. A frame may list no scenes and render no view;
+//! list runs on the Compute queue after the frame's render work, overlapping with the next
+//! frame's step 3 on the Render queue. A frame may list no scenes and render no view;
 //! [`Frame::ui_only`] then presents its UI alone, over black or over a calibration pattern
 //! from [`Frame::pattern`].
 //!
-//! orr's own types are at its root, and the crates it is built from are its modules, so an
-//! application reaches them without depending on them: [`scene`] for scenes, assets, views and
-//! their ids, [`lighting`] for light transport, [`output`] for displays, exposure, tonemapping
-//! and ray reconstruction, [`gpu`] for the device, [`pack`] for cooked asset archives and
-//! [`math`] for the vector and transform types the API takes.
+//! # Kernel compilation
 //!
-//! Other crates of the workspace go beside orr where an application needs them, such as
-//! `orr_cook`, which cooks USD and glTF assets into packs, `orr_animation` for skeletal
-//! animation, and `orr_shaders`, which compiles an application's own Slang kernels in its build
-//! script. The [docs site](https://orr.graphics/) lists them all.
+//! Path-tracing kernels compile asynchronously on the [`Renderer::loading`] worker threads,
+//! which takes minutes on a cold cache. Until compilation finishes, views render black with
+//! [`RenderedView::compiling`] set: frames never block and UI still draws. Pass a
+//! [`gpu::DeviceDesc::pipeline_store`] and [`gpu::DeviceDesc::pipeline_cache`] to reuse
+//! compiled kernels across runs.
+//!
+//! # Modules and companion crates
+//!
+//! `orr` re-exports its core crates as modules so an application can depend on `orr` alone:
+//!
+//! - [`scene`] — scenes, packs, streaming, assets, views and their ids.
+//! - [`lighting`] — path-traced light transport, OpenPBR BSDF, media and caustics.
+//! - [`output`] — displays, exposure, camera effects, tonemapping, UI compose and upscaling.
+//! - [`gpu`] — low-level GPU device, memory, texture heap, pipelines and ray tracing.
+//! - [`pack`] — `.orr` cooked asset archive format and asset ids.
+//! - [`math`] — `glam` vector/matrix/quaternion types and temporal jitter helpers.
+//!
+//! Companion workspace crates sit beside `orr` when needed: `orr_cook` (cooking USD, glTF,
+//! MaterialX and OpenVDB into `.orr` packs), `orr_animation` (skeletal playback and IK),
+//! `orr_atmosphere` (physical planetary sky and haze), `orr_egui` and `orr_gpui` (UI
+//! overlays), and `orr_shaders` (compiling custom [Slang](https://shader-slang.org/) kernels
+//! in `build.rs`). The [docs site](https://orr.graphics/) lists them all.
+//!
+//! # Feature flags
+//!
+//! - `compile-kernels` *(default)* — compiles missing Slang kernels on demand via `orr_shaders`.
+//! - `dlss` *(default)* — enables NVIDIA DLSS ray reconstruction and frame generation on Vulkan
+//!   targets (`orr_output/dlss`).
+//! - `metalfx` *(default)* — enables MetalFX ray reconstruction, upscaling and frame
+//!   interpolation on Apple targets (`orr_output/metalfx`).
+//! - `hot-reload` — watches and reloads modified Slang kernels between frames in dev builds.
+//! - `dlss-debug-overlay` — loads NVIDIA NGX development DLLs to draw the DLSS overlay.
+//! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
+//! - `nsight-perf` — enables per-pass NVIDIA Nsight Perf hardware counters (Vulkan only).
+//! - `tracy` — enables Tracy profiling zones across orr crates.
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};

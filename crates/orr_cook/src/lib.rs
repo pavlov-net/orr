@@ -1,7 +1,47 @@
-//! Asset cook: imports source assets and writes orr archives.
+//! Asset cook for orr: imports [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html),
+//! [OpenUSD](https://openusd.org/), [MaterialX](https://materialx.org/),
+//! [OpenVDB](https://www.openvdb.org/) and image sources into GPU-ready `.orr` archives
+//! ([`orr_pack`]).
 //!
-//! [`cook`] runs a [`Manifest`]: each [`ArchiveSpec`] becomes one archive, written to a file
-//! or returned in memory, and the [`CookReport`] says what each entry cost and became.
+//! # Quick start
+//!
+//! Use the `orr_cook` binary from the command line or call [`cook`] as a library:
+//!
+//! ```sh
+//! orr_cook build manifest.toml           # cook every archive in the manifest
+//! orr_cook inspect scene.orr             # list entries, blobs and sizes
+//! orr_cook verify scene.orr              # validate hashes and headers
+//! ```
+//!
+//! A TOML manifest lists one or more `[[archive]]` tables (`Manifest::load`), each containing
+//! `[[archive.asset]]` entries:
+//!
+//! ```toml
+//! [[archive]]
+//! output = "out/scene.orr"
+//!
+//! [[archive.asset]]
+//! name = "hero"
+//! gltf = { path = "assets/hero.glb" }
+//! ```
+//!
+//! From Rust, build a [`Manifest`] directly (or load one with [`Manifest::load`]) and run
+//! [`cook`] with [`CookOptions`]: each [`ArchiveSpec`] writes to disk or returns bytes in
+//! [`Cooked::memory`] when its output is [`orr_pack::Target::Memory`], and [`CookReport`]
+//! reports what each entry cost and became.
+//!
+//! # Feature flags
+//!
+//! - `subd` — compiles [OpenSubdiv](https://graphics.pixar.com/opensubdiv/) Far support for
+//!   Catmull-Clark subdivision cages ([`Source::Subd`] and [`Subdivision::Cage`]).
+//! - `ntc` — enables [NVIDIA RTXNTC](https://github.com/NVIDIA-RTX/RTXNTC) neural texture
+//!   compression (loads `LibNTC` dynamically when a neural texture set cooks).
+//! - `gdeflate` — compiles NVIDIA's
+//!   [libdeflate GDeflate fork](https://github.com/NVIDIA/libdeflate/tree/gdeflate) for
+//!   GPU-decompressible payload blobs ([`ArchiveSpec::gdeflate`]).
+//! - `tracy` — emits CPU zones, plots and thread names for Tracy.
+//!
+//! # Asset naming
 //!
 //! A scene source `N` names its entries as [`orr_pack::names`] builds them: its whole-scene
 //! model is `N`, and every other entry stands under a kind, `N/model/...`, `N/material/...`,
@@ -19,6 +59,8 @@
 //! partition in no group and `N/model/partition/<p>` for partition `p`, which an identity record
 //! on the partition's instance source places at the origin, or which the layout lists as posed
 //! where it has a skeleton.
+//!
+//! # Sources
 //!
 //! A glTF source emits, under the asset name `N`:
 //! - `N`: a model binding the mesh to one material per section,
@@ -88,10 +130,13 @@
 //! ([`Instances`]); it can place models cooked by any archive of the manifest. A user source
 //! emits one entry `N` of a consumer class.
 //!
+//! # Compression and quality
+//!
 //! An archive with [`ArchiveSpec::gdeflate`] stores its payload blobs as GDeflate pages of
-//! 64 KiB, which the GPU decompresses, instead of zstd; mount blobs stay zstd, and a blob
-//! that does not compress is stored raw. The codec is NVIDIA's libdeflate fork, built with
-//! the `gdeflate` feature (module `gdeflate`).
+//! 64 KiB, which the GPU decompresses, instead of [zstd](https://facebook.github.io/zstd/);
+//! mount blobs stay zstd, and a blob that does not compress is stored raw. The codec is NVIDIA's
+//! [libdeflate fork](https://github.com/NVIDIA/libdeflate/tree/gdeflate), built with the
+//! `gdeflate` feature (module `gdeflate`).
 //!
 //! [`CookOptions::quality`] sets how much work the cook spends, on ctt's preset scale. The
 //! level is the preset of every BCn encode, sets the zstd level of every blob ([`zstd_level`];
@@ -112,6 +157,8 @@
 //! mips adds Toksvig roughness to no texture, so a constant roughness stays a factor.
 //! Textures whose sources lack mips or are not block-compressed make their mips the same way
 //! at every level. Mesh processing does not depend on the level.
+//!
+//! # Incremental cooking
 //!
 //! The cook is incremental. Every entry carries a cook key: a hash of its class's cook
 //! version, the libraries that shape its bytes, its name, its settings, the quality level

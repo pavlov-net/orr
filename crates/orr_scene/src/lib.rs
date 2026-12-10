@@ -1,13 +1,14 @@
 //! Scenes for orr: global asset state and any number of resident scenes, their GPU tables,
 //! the per-frame upload windows consumers write through, views, and the frame skeleton.
-//! orr_scene draws each view's geometry into a G-buffer; lighting and output are other crates'
-//! passes over the [`RasterView`] it hands back.
+//! `orr_scene` draws each view's geometry into a G-buffer; lighting (`orr_lighting`) and output
+//! (`orr_output`) are separate crates' passes over the [`RasterView`] it hands back. Applications
+//! rendering through `orr` reach this crate as `orr::scene`.
 //!
 //! # Main types
 //!
-//! - [`Scenes`] owns everything: the device's scene tables, mounted packs ([`MountId`]), the
-//!   global material table, view histories ([`ViewHistoryId`]) and the loading side. It is made
-//!   once from a [`RendererDesc`] and starts each frame.
+//! - [`Scenes`] owns everything: the [`orr_gpu::Device`]'s scene tables, mounted packs
+//!   ([`MountId`]), the global material table, view histories ([`ViewHistoryId`]) and the loading
+//!   side. It is made once from a [`RendererDesc`] and starts each frame.
 //! - [`Frame`] is one frame in flight, from [`Scenes::begin_frame`] to [`Frame::end`].
 //! - [`SceneWriter`] changes one scene ([`SceneId`]) in a frame: transform groups
 //!   ([`TransformGroupId`]), copies of cooked models ([`ModelId`], [`InstancesDesc`],
@@ -18,7 +19,7 @@
 //! - [`ViewDesc`] is one camera rendering one scene; [`Frame::raster_view`] draws it and returns
 //!   its [`RasterView`], whose transient targets live in the view's [`ViewArena`].
 //! - [`SceneRoot`] and the other `*Gpu` types are the tables as kernels read them, from the
-//!   Slang module `orr_scene`.
+//!   [Slang](https://shader-slang.org/) module `orr_scene`.
 //!
 //! # Frames
 //!
@@ -36,9 +37,9 @@
 //!
 //! # Streaming
 //!
-//! Packs mount from a file or from memory ([`Scenes::mount`]). Their reads, decodes and
-//! copies run on the loading side ([`Loading`]): orr's loading thread and the threads the
-//! consumer lends to [`Loading::run_worker`]. The render thread only polls. Hierarchy pages
+//! Cooked [`orr_pack`] archives mount from a file or from memory ([`Scenes::mount`]). Their reads,
+//! decodes and copies run on the loading side ([`Loading`]): orr's loading thread and the threads
+//! the consumer lends to [`Loading::run_worker`]. The render thread only polls. Hierarchy pages
 //! below a mesh's top page stream on request ([`Scenes::prefetch`]) and on the traversal's
 //! requests, and the tiles of material textures stream on the texture feedback of the
 //! frames' taps ([`Scenes::prefetch_texture`]), all under the pool budgets of [`Budgets`];
@@ -57,14 +58,14 @@
 //! time and ahead of it, however long the animation; a copy holds its last pose while the window
 //! it has reached is on its way.
 //!
-//! An edit ([`Scenes::create_edit`]) is a model of its own over pages of its own, which
-//! consumer kernels change at the scene compute point: its triangles and positions, split by
+//! An edit ([`Scenes::create_edit`], [`EditId`]) is a model of its own over pages of its own,
+//! which consumer kernels change at the scene compute point: its triangles and positions, split by
 //! fracture or moved by damage, for raster and ray tracing alike. Mark it with
 //! [`Frame::edit_dirty`] in the frames that change it.
 //!
 //! A model's subdivision cage is placed copy by copy as a tessellated producer entry
-//! ([`SceneWriter::set_subd`]): every frame the tessellator dices its limit surface at
-//! rates from the scene's foci, for raster and ray tracing alike.
+//! ([`SceneWriter::set_subd`], [`SubdDesc`]): every frame the tessellator dices its limit surface
+//! at rates from the scene's foci, for raster and ray tracing alike.
 
 mod accel;
 mod arena;

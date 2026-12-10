@@ -1,10 +1,13 @@
-//! Color for orr: RGB primaries and the matrices between them and CIE XYZ, chromaticities,
-//! the CIE 1931 color matching functions and illuminant D65, luminance, and the sRGB, PQ and
-//! HLG transfer functions.
+//! Color for orr: RGB primaries ([`RgbPrimaries`], [`Primaries`]) and matrices between them and
+//! CIE XYZ, chromaticities ([`Chromaticity`], [`uv_1976`]), the CIE 1931 color matching functions
+//! ([`CIE_1931_CMF`]) and illuminant D65 ([`CIE_D65`]), [`luminance`], and transfer functions
+//! ([`srgb_decode`], [`srgb_encode`], [`pq_decode`], [`pq_encode`], [`hlg_decode`]).
+//!
+//! # Rust API
 //!
 //! orr renders in linear Rec.2020. RGB primary conversion matrices are
-//! [`DMat3`](orr_math::DMat3)s derived in f64 from the chromaticities and act on linear RGB
-//! as `m * rgb`:
+//! [`DMat3`](orr_math::DMat3)s derived in `f64` from the chromaticities and act on linear RGB
+//! as `m * rgb` (or use [`rec709_to_rec2020`] directly):
 //!
 //! ```
 //! use orr_color::RgbPrimaries;
@@ -14,12 +17,17 @@
 //! let rec2020 = to_rec2020 * DVec3::new(1.0, 0.5, 0.25);
 //! ```
 //!
-//! Slang has what kernels use of these in f32 as the modules `orr_color.primaries` (the
-//! matrices to and from Rec.2020), `orr_color.luminance`, `orr_color.transfer`
-//! (sRGB and PQ) and `orr_color.chromaticity` (without CIE 1976 u'v'). The crate also provides
-//! `orr_color.ictcp`, `orr_color.gamut` (SDR gamut compression), `orr_color.oklab` and
-//! `orr_color.alpha`. Every shader build that `orr_shaders` runs can import them, and an app's
-//! kernels load the ones meant for them with `import orr_color;`.
+//! Enable the optional `serde` feature for `Deserialize` on [`Primaries`].
+//!
+//! # Slang modules
+//!
+//! `orr_shaders` makes `orr_color.*` available in every shader build; load the public modules
+//! with `import orr_color;`:
+//!
+//! - `orr_color.primaries` — `f32` matrices to and from Rec.2020.
+//! - `orr_color.luminance`, `orr_color.transfer` (sRGB and PQ), `orr_color.chromaticity`.
+//! - `orr_color.ictcp`, `orr_color.gamut` (SDR gamut compression),
+//!   [`orr_color.oklab`](https://bottosson.github.io/posts/oklab/) and `orr_color.alpha`.
 
 #![forbid(unsafe_code)]
 

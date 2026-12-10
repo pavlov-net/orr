@@ -1,29 +1,32 @@
-//! Skeletal animation playback on orr: clips, crossfades, pose pools and the pose kernel.
+//! Skeletal animation playback on orr: clips, crossfades, IK, pose pools and the GPU pose kernel.
 //!
-//! orr cooks skeletons and clips and skins meshes from a palette of joint matrices. This
-//! crate plays the clips and fills the palettes. It never chooses a clip: the caller decides
-//! what plays, and the crate moves time, blends, solves and writes.
+//! `orr` cooks skeletons and clips and skins meshes from a palette of joint matrices. This crate
+//! plays clips and fills those palettes. It never chooses a clip: your application decides what
+//! plays, and `orr_animation` advances time, blends, solves IK and writes joint palettes.
 //!
-//! - A [`Rig`] is a skeleton with the clips that pose it.
-//! - A [`Playback`] is one clip playing. An [`Animator`] is the playback state of one
-//!   character: the clip it plays and the crossfades to it, which it lists as a blend of
-//!   [`Sample`]s.
-//! - On the CPU, [`PoseArrays::sample`] evaluates a blend into one of its poses, and
-//!   [`PoseMut`] takes it to model space, where [`solve_two_bone`] and the other helpers
-//!   place limbs.
-//! - A [`SkinnedPool`] owns the skinned copies of one rig in a scene: slots with stable
-//!   ids, each a character made of one or more skinned meshes. Each frame a slot is posed
-//!   from a blend the pose kernel samples on the GPU ([`SkinnedPool::pose_gpu`]), or from a
-//!   pose computed on the CPU ([`SkinnedPool::pose_cpu`]), and may change from one to the
-//!   other at any frame.
+//! # Core types
 //!
-//! A frame with pools runs in this order:
+//! - [`Rig`] pairs a cooked skeleton ([`Rig::new`]) with the clips registered via
+//!   [`Rig::add_clip`] ([`ClipId`], [`ClipSource`] holding a CPU clip, a resident GPU clip, or
+//!   both).
+//! - [`Playback`] tracks one playing clip; [`Animator`] manages a character's active clip and
+//!   crossfades, outputting a blend of [`Sample`]s.
+//! - On the CPU, [`PoseArrays::sample`] evaluates a blend into local joint transforms and
+//!   [`PoseMut`] converts to model space, where [`solve_two_bone`] ([`TwoBone`]) and [`aim`]
+//!   solve limb IK.
+//! - [`SkinnedPool`] (configured via [`PoolDesc`], [`PieceDesc`] and [`PoseKernels`]) owns all
+//!   skinned instances of one rig in a scene as stable [`SlotId`]s, each made of one or more
+//!   skinned meshes. Each frame a slot can be posed on the GPU from a blend
+//!   ([`SkinnedPool::pose_gpu`]) or from a CPU-computed pose ([`SkinnedPool::pose_cpu`]), and
+//!   may switch between them on any frame.
 //!
-//! 1. The caller advances its animators, and poses and places the slots that changed.
-//! 2. [`SkinnedPool::write`] for each pool, with the scene's writer, before
+//! # Frame order
+//!
+//! 1. Advance your [`Animator`]s and update poses/transforms for any slots that changed.
+//! 2. Call [`SkinnedPool::write`] for each pool with the scene's [`orr::SceneWriter`] before
 //!    [`orr::Frame::update_scenes`].
-//! 3. [`SkinnedPool::record`] for each pool in the scene's turn of
-//!    [`orr::Frame::update_scenes`], which orr follows with skinning.
+//! 3. Call [`SkinnedPool::record`] for each pool inside the scene's compute callback in
+//!    [`orr::Frame::update_scenes`], which `orr` follows with mesh skinning.
 
 mod animator;
 mod blend;

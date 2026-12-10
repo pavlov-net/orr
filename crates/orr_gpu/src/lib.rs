@@ -1,7 +1,10 @@
-//! orr's GPU interface: one device with GPU memory reached by address, a texture heap, compute,
-//! vertex, mesh and ray tracing pipelines whose only parameter is a root, stage barriers and
-//! timeline submits. Vulkan is the backend on every target but Apple's, which use Metal; both
-//! have the same API. [`Caps`] and [`Limits`] say what a device offers beyond what orr requires.
+//! orr's GPU interface, following the
+//! [No Graphics API](https://www.sebastianaaltonen.com/blog/no-graphics-api) model: one device
+//! with GPU memory reached by address, a texture heap, compute, vertex, mesh and ray tracing
+//! pipelines whose only parameter is a root, stage barriers and timeline submits.
+//! [Vulkan](https://www.vulkan.org/) is the backend on every target but Apple's, which use
+//! [Metal 4](https://developer.apple.com/documentation/metal); both have the same API. [`Caps`]
+//! and [`Limits`] say what a device offers beyond what orr requires.
 //!
 //! # Devices and queues
 //!
@@ -16,14 +19,14 @@
 //!
 //! # Memory and roots
 //!
-//! [`Device::gpu_malloc`] returns an [`Allocation`] of one [`MemoryKind`], reached by GPU address
-//! ([`Allocation::gpu`] gives its [`GpuPtr`]); there are no buffer objects. [`HostArenas`] and
-//! [`DeviceArenas`] hand out short-lived ranges per frame. Shaders read everything through a root:
-//! [`CommandList::dispatch`], [`CommandList::draw`] and [`CommandList::draw_mesh_tasks`] push the
-//! [`GpuPtr`] of a root struct in GPU memory, and [`CommandList::trace_rays`] and
-//! [`CommandList::dispatch_inline`] push the struct itself, for kernels that declare
-//! `ORR_ROOT_INLINE`. Buffers are pointers inside the root, and acceleration structures are
-//! [`Tlas`] addresses.
+//! [`Device::gpu_malloc`] (backed by [`orr_memory`]) returns an [`Allocation`] of one
+//! [`MemoryKind`], reached by GPU address ([`Allocation::gpu`] gives its [`GpuPtr`]); there are
+//! no buffer objects. [`HostArenas`] and [`DeviceArenas`] hand out short-lived ranges per frame.
+//! Shaders read everything through a root: [`CommandList::dispatch`], [`CommandList::draw`] and
+//! [`CommandList::draw_mesh_tasks`] push the [`GpuPtr`] of a root struct in GPU memory, and
+//! [`CommandList::trace_rays`] and [`CommandList::dispatch_inline`] push the struct itself, for
+//! kernels that declare `ORR_ROOT_INLINE`. Buffers are pointers inside the root, and
+//! acceleration structures are [`Tlas`] addresses.
 //!
 //! # Textures and the heap
 //!
@@ -36,7 +39,7 @@
 //!
 //! # Pipelines
 //!
-//! Kernels come from `orr_shaders` as [`ShaderModule`]s. [`Device::create_compute_pipeline`],
+//! Kernels come from [`orr_shaders`] as [`ShaderModule`]s. [`Device::create_compute_pipeline`],
 //! [`Device::create_vertex_pipeline`], [`Device::create_mesh_pipeline`] and
 //! [`Device::create_ray_pipeline`] build [`ComputePipeline`], [`VertexPipeline`],
 //! [`MeshPipeline`] and [`RayPipeline`]. [`DeviceDesc::pipeline_cache`] and
@@ -56,6 +59,13 @@
 //! a lost device was doing ([`DiagnosticsReport`]), [`Device::memory_report`] tells where memory
 //! goes, and [`profile`] marks spans for a profiler. [`interop`] gives the raw backend objects to
 //! SDKs that need them.
+//!
+//! # Feature flags
+//!
+//! - `compile-kernels` — compiles missing Slang kernel code on demand using `orr_shaders/build`
+//!   instead of failing with `KernelError::Missing`.
+//! - `tracy` — enables Tracy profiling spans across orr crates.
+//! - `nsight-perf` — enables per-pass NVIDIA Nsight Perf hardware counters (Vulkan only).
 
 mod accel;
 mod cache_file;

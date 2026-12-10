@@ -79,7 +79,8 @@
 //! and the medium (`orr_lighting.media`), and the particle lighting transparency hooks shade
 //! with (`orr_lighting.particle_lighting`). An app's kernels load them with
 //! `import orr_lighting;`, and a build script finds them by passing `orr_lighting` to
-//! orr_shaders' `Build::dep`. [`openpbr`] holds the tables of the OpenPBR reference BSDF.
+//! orr_shaders' `Build::dep`. [`openpbr`] holds the tables of the
+//! [OpenPBR Surface](https://academysoftwarefoundation.github.io/OpenPBR/) reference BSDF.
 
 mod bsdf;
 mod caustics;
