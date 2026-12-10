@@ -385,7 +385,7 @@ fn many_entries_open_from_the_index_range() {
     let index = file[range.offset as usize..][..range.len as usize]
         .to_vec()
         .into_boxed_slice();
-    let a = Archive::from_index(&path, index).unwrap();
+    let a = Archive::from_index_file(std::fs::File::open(&path).unwrap(), &path, index).unwrap();
     assert_eq!(a.entries().len(), 100_000);
     for i in [0u32, 1, 4242, 99_999] {
         let e = a.find(AssetId::from_name(&format!("asset/{i}"))).unwrap();

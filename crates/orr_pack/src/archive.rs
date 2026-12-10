@@ -87,12 +87,6 @@ impl Archive {
         })
     }
 
-    /// A file archive from the bytes of its index range. Opens the file with read and delete
-    /// sharing, so a writer can replace it while it stays mounted.
-    pub fn from_index(path: &Path, index: Box<[u8]>) -> Result<Archive> {
-        Self::with_file(open_shared(path)?, path, index)
-    }
-
     /// A file archive from a handle the caller opened with read and delete sharing, and the
     /// bytes of its index range: the archive stays the file that handle names even after
     /// another file is renamed over `path`.
