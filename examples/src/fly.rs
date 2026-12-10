@@ -1,6 +1,6 @@
 //! A camera flown with the keyboard and the mouse, and written down as a `--view` value.
 
-use orr_math::{Quat, Vec3};
+use orr::math::{Quat, Vec3};
 
 use crate::window::{KeyCode, Window};
 

@@ -79,8 +79,6 @@ pub use launch::{PathStageSizes, Role, StageSize, path_stage_sizes};
 pub use media::{
     AERIAL_SIZE, MAX_FROXEL_SHADOWED_LIGHTS, MAX_PROXY_RAYS, MediaSettings, MediaStats,
 };
-use orr_scene::orr_gpu::KernelSet;
-pub use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
 pub use particles::ParticleDraw;
 pub use probe::{OriginProbe, OriginProbes, TracedViews};
 pub use scene::{
@@ -98,7 +96,7 @@ pub use view::{
 };
 pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 
-use orr_scene::orr_gpu::{ComputePipeline, Device, ShaderModule, ShaderStage, SpecData};
+use orr_gpu::{ComputePipeline, Device, KernelSet, ShaderModule, ShaderStage, SpecData};
 
 /// `specialize.slang`'s bits of `path_may` and masks of them, what the paths of a path pipeline may meet, which
 /// the low word of [`PathsRan`]'s masks holds.
@@ -118,7 +116,7 @@ mod shaders {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Gpu(#[from] orr_scene::orr_gpu::Error),
+    Gpu(#[from] orr_gpu::Error),
     #[error(transparent)]
     Scene(#[from] orr_scene::Error),
     #[error("invalid lighting settings: {0}")]

@@ -22,12 +22,10 @@ use lighting_suite::shaders::interior_probe;
 use lighting_suite::welch::assert_mean;
 use lighting_suite::{assert_clean, pipeline, readback, render, run, upload};
 use orr_gpu::{Hazards, KernelSet, Stages};
-use orr_lighting::{
-    DirectionalLight, DiscProfile, Light, LightingDebugView, ReferenceSettings, ThinLens,
-    ViewLighting,
-};
+use orr_lighting::{LightingDebugView, ReferenceSettings, ThinLens, ViewLighting};
 use orr_math::{DVec3, Mat3, Vec2, Vec3};
 use orr_scene::Opacity;
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 
 /// `MATERIAL_NONE`.
 const NONE: u32 = u32::MAX;

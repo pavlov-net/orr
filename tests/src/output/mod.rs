@@ -5,16 +5,16 @@ use std::sync::LazyLock;
 
 use half::f16;
 use orr_color::{Chromaticity, RgbPrimaries};
+use orr_gpu::{
+    Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, OutputFormat, QueueKind,
+    ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+};
 use orr_math::{DMat3, DVec3};
 use orr_output::{
     CapturePass, ComposeSource, DisplayRequest, ExposurePass, ExposureTelemetry, GlareComposite,
-    GlareMethod, GlarePass, OutputFormat, OutputKernels, OutputView, ResolvedDisplay,
-    SceneCapturePass, Screenshot, ScreenshotRequest, TonemapPass, ViewOutput,
-};
-use orr_scene::orr_gpu::{
-    Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage,
-    SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureRegion, TextureUsage, ViewDesc,
+    GlareMethod, GlarePass, OutputKernels, OutputView, ResolvedDisplay, SceneCapturePass,
+    Screenshot, ScreenshotRequest, TonemapPass, ViewOutput,
 };
 use orr_scene::testing::{device, read_buffer, read_texture, wait};
 use orr_scene::{ExposureState, Glare, SkyStats, ViewConstants};

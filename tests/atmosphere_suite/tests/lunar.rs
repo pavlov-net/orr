@@ -4,8 +4,8 @@
 //! at 5 deg phase, a high moon's illuminance at the ground, and the moonlit sky's color.
 
 use atmosphere_suite::{Probe, Rig, SUN, dir, earth, probe, sky_radiance, uniform_texture};
-use orr::abi::TextureIndex;
-use orr::{DirectionalLight, DiscProfile, LightId};
+use orr::gpu::TextureIndex;
+use orr::scene::{DirectionalLight, DiscProfile, LightId};
 use orr_atmosphere::Atmosphere;
 use orr_atmosphere::presets::{LUNAR_ALBEDO, lunar_disc, lunar_reflectance, solar_disc};
 use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference};

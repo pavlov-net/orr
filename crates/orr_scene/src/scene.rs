@@ -104,7 +104,7 @@ impl Default for SceneDesc {
     }
 }
 
-pub use orr_pack::AffineRows;
+use orr_pack::AffineRows;
 
 /// What the copies of one prototype of a placed page take of the emissive list: `stride`
 /// entries each for its `records`, after the entries of the prototypes before it.

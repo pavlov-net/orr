@@ -1,7 +1,7 @@
 //! Local exposure's bilateral grid: the meter fills it, `local_exposure` blurs it and tonemap
 //! slices it.
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, ShaderStage,
     SpecData, Stages,
 };

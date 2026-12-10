@@ -14,16 +14,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{QueueKind, TimelinePoint};
-use orr::orr_pack::material::Material;
-use orr::orr_pack::names::ModelName;
-use orr::orr_pack::skeleton::SkeletonInfo;
-use orr::orr_pack::{Archive, AssetId, Target};
-use orr::{
-    Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstancesDesc, Lens, PackSource, Projection, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
+use orr::gpu::{QueueKind, TimelinePoint};
+use orr::lighting::SceneLightingSettings;
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Mat3, UVec2, Vec2, Vec3};
+use orr::output::{Display, DisplayRequest};
+use orr::pack::material::Material;
+use orr::pack::names::ModelName;
+use orr::pack::skeleton::SkeletonInfo;
+use orr::pack::{Archive, AssetId, Target};
+use orr::scene::{
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource, Projection,
+    RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc, ViewDesc,
 };
+use orr::{FrameDesc, Renderer};
 use orr_animation::{
     Animator, ClipSource, PieceDesc, Playback, PoolDesc, PoseKernels, Rig, Sample, SkinnedPool,
 };
@@ -37,8 +41,6 @@ use orr_examples::window::Window;
 use orr_examples::{
     Capture, Options, Workers, assert_clean, device, entry_head, fixed_time, mount_at,
 };
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Mat3, UVec2, Vec2, Vec3};
 
 const CREATURE: &str = "tentacle";
 const GROUND: &str = "ground";

@@ -24,11 +24,11 @@ use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::LocalLights;
 use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::{
-    CausticSettings, DirectionalLight, DiscProfile, DofBackgroundPass, Light, LightId, LightSetGpu,
-    LightingDebugView, OriginProbes, ReferenceSettings, SceneLightingSettings, ThinLens,
-    ViewLighting,
+    CausticSettings, DofBackgroundPass, LightSetGpu, LightingDebugView, OriginProbes,
+    ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
+use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
 use orr_scene::{
     Dome, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId,
     Opacity, Projection, ProxyDensity, RendererDesc, SceneFeatures, TransformGroupDesc,

@@ -1,6 +1,6 @@
 //! A source's paths recorded through the pipeline, in slices of its memory's slots.
 
-use orr_scene::orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
+use orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
 
 use super::memory::SourceMemory;
 use super::stages::PathPipeline;

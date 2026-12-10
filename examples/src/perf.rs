@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use orr::{ExposureTelemetry, FrameStats, ResolvedDisplay};
+use orr::output::{ExposureTelemetry, ResolvedDisplay};
+use orr::scene::FrameStats;
 
 /// Seconds each figure of the readout averages over.
 const READOUT_PERIOD: f64 = 0.5;

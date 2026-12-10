@@ -7,16 +7,16 @@
 
 use std::time::Duration;
 
-use orr::orr_gpu::{
+use orr::gpu::{
     ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompareOp, Cull, DepthAttachment,
     DepthLoad, DepthTarget, Filter, Format, FrontFace, Hazards, MemoryKind, MeshPipelineDesc,
     QueueKind, RasterState, Rendering, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
     StoreOp, TextureDesc, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
 };
+use orr::math::camera::rh::{proj, view};
+use orr::math::{Mat4, Vec3};
 use orr_examples::shaders::basics;
 use orr_examples::{Capture, Options, assert_clean, device};
-use orr_math::camera::rh::{proj, view};
-use orr_math::{Mat4, Vec3};
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 480;

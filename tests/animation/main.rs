@@ -5,12 +5,12 @@ use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use orr::orr_pack::clip::Clip;
-use orr::orr_pack::names::ModelName;
-use orr::orr_pack::skeleton::SkeletonInfo;
-use orr::orr_pack::{AffineRows, Archive, AssetId, Target};
-use orr::orr_scene::SceneRoot;
-use orr::{FrameDesc, InstanceFlags, Renderer, RendererDesc, SceneDesc, TransformGroupId};
+use orr::pack::clip::Clip;
+use orr::pack::names::ModelName;
+use orr::pack::skeleton::SkeletonInfo;
+use orr::pack::{AffineRows, Archive, AssetId, Target};
+use orr::scene::{InstanceFlags, RendererDesc, SceneDesc, SceneRoot, TransformGroupId};
+use orr::{FrameDesc, Renderer};
 use orr_animation::{
     ClipId, ClipSource, PieceDesc, PoolDesc, PoseArrays, PoseKernels, Rig, Sample, SkinnedPool,
     joint_remap,
@@ -266,7 +266,7 @@ fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
     assert_clean();
 }
 
-fn frame_desc(frame: u32, scenes: &[orr::SceneId]) -> FrameDesc<'_> {
+fn frame_desc(frame: u32, scenes: &[orr::scene::SceneId]) -> FrameDesc<'_> {
     FrameDesc {
         time: time(frame),
         scenes,

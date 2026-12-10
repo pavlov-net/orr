@@ -9,8 +9,9 @@ use lighting_suite::bed::{
 use lighting_suite::shaders::alpha_probe;
 use lighting_suite::{assert_clean, device, pipeline, readback, require, upload};
 use orr_gpu::{Allocation, Hazards, KernelSet, Stages};
-use orr_lighting::{Light, LightingDebugView, ReferenceSettings, ViewLighting};
+use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Mat3, Vec2, Vec3};
+use orr_scene::Light;
 
 /// Rays a side aimed across each quad.
 const GRID: u32 = 192;

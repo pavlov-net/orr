@@ -3,9 +3,9 @@
 //! to one fails to build here until it is placed, with the scenes that set it away from its
 //! default or the reason none does.
 
-use orr::orr_pack::layout::{CameraFrame, EnvironmentSource, LightSource, ShapingSource};
-use orr::orr_pack::material::Material;
-use orr::orr_pack::model::ModelHeader;
+use orr::pack::layout::{CameraFrame, EnvironmentSource, LightSource, ShapingSource};
+use orr::pack::material::Material;
+use orr::pack::model::ModelHeader;
 
 /// What covers a field.
 #[derive(Clone, Copy, Debug)]

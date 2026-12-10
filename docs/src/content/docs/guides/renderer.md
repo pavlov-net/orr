@@ -9,8 +9,10 @@ An orr program starts with a device, a renderer on it and, to show frames in a w
 display:
 
 ```rust
-use orr::orr_gpu::{Device, DeviceDesc, QueueRequest};
-use orr::{Display, DisplayRequest, Renderer, RendererDesc};
+use orr::Renderer;
+use orr::gpu::{Device, DeviceDesc, QueueRequest};
+use orr::output::{Display, DisplayRequest};
+use orr::scene::RendererDesc;
 
 let gpu = Device::new(&DeviceDesc {
     name: "my-app",

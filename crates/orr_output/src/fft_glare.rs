@@ -2,11 +2,11 @@
 //! convolved with the diaphragm's PSF by FFT, with blade diffraction spikes and the far tail the bands drop. The kernel is
 //! the PSF's per-pixel energy from a table built at f/22 and scaled to the frame's F-number.
 
-use orr_scene::Glare;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
     MemoryKind, ShaderStage, SpecData, Stages, Texture,
 };
+use orr_scene::Glare;
 
 use crate::glare::{GlareComposite, GlarePass, lens_terms};
 use crate::shaders::post::fft_glare::{self, FftKernel, Root};

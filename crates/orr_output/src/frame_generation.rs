@@ -1,8 +1,8 @@
 //! Frame generation apart from what runs it: the multiplier mode, the Dynamic rule that follows
 //! the measured GPU cost, and the two traits a backend implements.
 
+use orr_gpu::{Allocation, CommandList, Device, Texture};
 use orr_math::{DMat4, DVec3, Quat};
-use orr_scene::orr_gpu::{Allocation, CommandList, Device, Texture};
 use orr_scene::{Projection, SceneId};
 
 use crate::Result;

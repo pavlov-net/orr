@@ -4,13 +4,13 @@ use std::assert_matches;
 
 use orr_gpu::{GpuPtr, Hazards, MemoryKind, Stages};
 use orr_math::{DQuat, DVec3, Quat, UVec2, Vec2, Vec3, Vec4};
+use orr_pack::AffineRows;
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{
-    AffineRows, CopyVariant, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstanceGpu, InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId,
-    Pose, Projection, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes,
-    SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc,
-    WorldPos,
+    CopyVariant, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu,
+    InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId, Pose, Projection,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TextureFilter,
+    TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
 };
 use tests::scene::shaders::{placement, reconstruct};
 use tests::scene::{focus, mount_quad, pipeline};

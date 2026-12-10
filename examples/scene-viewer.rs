@@ -41,19 +41,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::orr_pack::layout::{CameraFrame, CameraSource, LayoutInfo};
-use orr::orr_pack::model::ModelInfo;
-use orr::orr_pack::{Aabb, Archive, AssetId, Class, Target, names};
-use orr::orr_scene::SubdDesc;
-use orr::{
-    AccumulatedImage, Accumulator, DepthOfField, DirectionalLight, Display, DisplayRequest,
-    Exposure, ExposureTelemetry, Focus, FrameDesc, FrameStats, GroupKind, GroupWriter, HookPass,
-    InstanceFlags, Layout, Lens, Light, LightId, LitView, PackSource, PartitionRef, ProducerId,
-    Projection, Reconstruction, ReferenceSettings, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, ScreenshotRequest, TextureFilter, ThinLens, TransformGroupDesc,
-    ViewHooks, ViewLighting, ViewOutput, ViewTarget,
+use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Vec3};
+use orr::output::{
+    AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, ExposureTelemetry, HookPass,
+    Reconstruction, ScreenshotRequest, ViewOutput,
 };
+use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
+use orr::pack::model::ModelInfo;
+use orr::pack::{Aabb, Archive, AssetId, Class, Target, names};
+use orr::scene::{
+    DepthOfField, DirectionalLight, Focus, FrameStats, GroupKind, GroupWriter, InstanceFlags,
+    Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc,
+    SceneDesc, SubdDesc, TextureFilter, TransformGroupDesc,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{
     Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS,
 };
@@ -66,8 +70,6 @@ use orr_examples::window::Window;
 use orr_examples::{
     Options, assert_clean, device, enable_reconstruction, entry_head, fixed_time, mount_at,
 };
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Vec3};
 
 const HEADLESS_FRAMES: u64 = 240;
 const REFERENCE_FRAMES: u64 = 1024;
@@ -508,7 +510,7 @@ fn main() {
         let mut average = average
             .hook(id, view_extent, false)
             .expect("accumulate hook");
-        let mut ui = |pass: &mut orr::UiPass<'_, '_>| {
+        let mut ui = |pass: &mut orr::output::UiPass<'_, '_>| {
             if let Some(p) = panel.as_mut() {
                 p.overlay.paint(pass, id);
             }

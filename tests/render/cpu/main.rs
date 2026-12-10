@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::BufReader;
 use std::process::ExitCode;
 
-use orr::orr_lighting::path_may;
-use orr::orr_scene::path_may2;
+use orr::lighting::path_may;
+use orr::scene::path_may2;
 use orr_color::luminance;
 use tests::libtest::Args;
 use tests::render::compare::Then;

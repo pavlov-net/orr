@@ -10,10 +10,10 @@ them, and the [crate overview](/rust/orr/) gives the whole order, including mate
 and running your own passes on the G-buffer.
 
 ```rust
-use orr::{
-    FrameDesc, FrameTime, Lens, LitView, Projection, TextureFilter, ViewHooks, ViewLighting,
-    ViewOutput, ViewTarget,
-};
+use orr::lighting::ViewLighting;
+use orr::output::ViewOutput;
+use orr::scene::{FrameTime, Lens, Projection, TextureFilter};
+use orr::{FrameDesc, LitView, ViewHooks, ViewTarget};
 
 let history = renderer.create_view_history().expect("view history");
 let (lighting, output) = (ViewLighting::default(), ViewOutput::default());

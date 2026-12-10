@@ -3,15 +3,15 @@
 
 use std::sync::OnceLock;
 
-use orr::abi::GpuPtr;
-use orr::orr_gpu::{
-    ComputePipeline, Format, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages,
+use orr::gpu::{
+    ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages,
     Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
-use orr::{
-    DirectionalLight, FocusPoint, FrameDesc, FrameTime, Light, LightId, Renderer, RendererDesc,
-    SceneDesc, SceneId, SceneRoot,
+use orr::scene::{
+    DirectionalLight, FocusPoint, FrameTime, Light, LightId, RendererDesc, SceneDesc, SceneId,
+    SceneRoot,
 };
+use orr::{FrameDesc, Renderer};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
 use orr_atmosphere::{Atmosphere, AtmosphereGpu, AtmosphereState, HeightFog, MAX_EXTRA_VIEWS};

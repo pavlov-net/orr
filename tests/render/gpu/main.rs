@@ -20,8 +20,9 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{Device, DeviceDesc, QueueRequest};
-use orr::{Renderer, RendererDesc};
+use orr::Renderer;
+use orr::gpu::{Device, DeviceDesc, QueueRequest};
+use orr::scene::RendererDesc;
 use serde_json::json;
 use setup::workspace_root;
 use tests::libtest::Args;
@@ -716,7 +717,7 @@ fn device() -> Result<&'static Device, String> {
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
     let records = std::env::var_os("ORR_TEST_COMPILE_RECORDS").map(PathBuf::from);
     #[cfg(dlss)]
-    let hooks = orr::DlssSdk::device_hooks(shot::PROJECT_ID);
+    let hooks = orr::output::DlssSdk::device_hooks(shot::PROJECT_ID);
     let desc = DeviceDesc {
         name: "orr-render-test",
         pipeline_store: store.as_deref(),
@@ -1286,7 +1287,7 @@ impl Watchdog {
 
 /// Loading worker threads, one per hardware thread but the one that renders, two at least.
 struct Workers {
-    loading: Arc<orr::Loading>,
+    loading: Arc<orr::scene::Loading>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 

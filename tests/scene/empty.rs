@@ -5,10 +5,10 @@
 //! The target holds this test alone: the device's ledger of live allocations by label is then
 //! this renderer's.
 
-use orr::{
-    FrameDesc, FrameTime, Lens, LitView, Projection, Renderer, RendererDesc, SceneDesc,
-    TextureFilter, ViewDesc, ViewHooks, ViewLighting, ViewOutput, ViewTarget,
-};
+use orr::lighting::ViewLighting;
+use orr::output::ViewOutput;
+use orr::scene::{FrameTime, Lens, Projection, RendererDesc, SceneDesc, TextureFilter, ViewDesc};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_gpu::{Format, MemoryKind, TextureDesc, TextureMemory, TextureUsage};
 use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_scene::testing::{assert_clean, device, wait};
@@ -162,7 +162,7 @@ fn smallest(kind: MemoryKind) -> u64 {
     held.expect("the probe is live").bytes
 }
 
-fn view(scene: orr::SceneId, history: orr::ViewHistoryId) -> ViewDesc {
+fn view(scene: orr::scene::SceneId, history: orr::scene::ViewHistoryId) -> ViewDesc {
     ViewDesc {
         scene,
         history,

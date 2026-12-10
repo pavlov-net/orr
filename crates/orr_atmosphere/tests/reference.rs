@@ -2,11 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use orr::math::{DVec3, Vec3};
 use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference, Run};
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
 use orr_atmosphere::{Aerosol, Atmosphere, HeightFog};
 use orr_color::{delta_uv_1976, luminance};
-use orr_math::{DVec3, Vec3};
 
 #[path = "../src/spectrum_data.rs"]
 mod spectrum_data;

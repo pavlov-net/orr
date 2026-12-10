@@ -28,21 +28,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Format, MemoryKind, QueueKind, SpecData, TextureDesc, TextureMemory, TextureUsage,
     TimelinePoint,
 };
-use orr::orr_pack::material::Material;
-use orr::orr_pack::mesh::MeshInfo;
-use orr::orr_pack::model::ModelInfo;
-use orr::orr_pack::skeleton::{NO_PARENT, SkeletonInfo};
-use orr::orr_pack::{Archive, AssetId, Class, Target};
-use orr::{
-    Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstancesDesc, Light, LitView, PackSource, Pose, Projection, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks,
-    ViewLighting, ViewOutput, ViewTarget,
+use orr::lighting::{SceneLightingSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Vec2, Vec3};
+use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::pack::material::Material;
+use orr::pack::mesh::MeshInfo;
+use orr::pack::model::ModelInfo;
+use orr::pack::skeleton::{NO_PARENT, SkeletonInfo};
+use orr::pack::{Archive, AssetId, Class, Target};
+use orr::scene::{
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, Pose,
+    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, GltfSettings, Manifest, MeshSettings, NodeSelect,
@@ -57,8 +60,6 @@ use orr_examples::{
     Capture, LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction,
     entry_head, fixed_time, mount_all_at,
 };
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Vec2, Vec3};
 
 const TREE: &str = "tree";
 const GROUND: &str = "ground";

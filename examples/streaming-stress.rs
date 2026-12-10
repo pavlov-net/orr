@@ -13,27 +13,28 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Device, Format, QueueKind, TextureDesc, TextureKind, TextureMemory, TextureUsage, TimelinePoint,
 };
-use orr::orr_pack::material::{Material, slot};
-use orr::orr_pack::mesh::MeshInfo;
-use orr::orr_pack::{Archive, AssetId, Class, Target};
-use orr::{
-    Budgets, DirectionalLight, DiscProfile, Display, DisplayRequest, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LitView, PackSource,
-    PoolSize, Projection, Renderer, RendererDesc, ResidencyClass, SceneDesc, SceneLightingSettings,
-    ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks, ViewLighting, ViewOutput,
-    ViewTarget,
+use orr::lighting::{SceneLightingSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Mat3, Vec3};
+use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
+use orr::pack::material::{Material, slot};
+use orr::pack::mesh::MeshInfo;
+use orr::pack::{Archive, AssetId, Class, Target};
+use orr::scene::{
+    Budgets, DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstancesDesc, Lens, Light, PackSource, PoolSize, Projection, RendererDesc, ResidencyClass,
+    SceneDesc, TextureFilter, TransformGroupDesc,
 };
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Mat3, Vec3};
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 240;
@@ -225,7 +226,7 @@ fn texture_bytes(gpu: &Device) -> (u64, u64) {
         kind: TextureKind::D2,
         format: Format::Bc7Srgb,
         extent: [TEXTURE_SIZE, TEXTURE_SIZE, 1],
-        mips: orr::orr_pack::texture::full_mip_count(TEXTURE_SIZE, TEXTURE_SIZE),
+        mips: orr::pack::texture::full_mip_count(TEXTURE_SIZE, TEXTURE_SIZE),
         layers: 1,
         usage: TextureUsage::SAMPLED,
     };

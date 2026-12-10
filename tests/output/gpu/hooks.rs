@@ -2,15 +2,15 @@
 //! field, and what a view without hooks records and holds.
 
 use half::f16;
+use orr_gpu::{
+    Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, OutputFormat, QueueKind,
+    ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+};
 use orr_output::{
     ChainImages, DisplayRequest, DistortionField, Exposure, ExposurePass, HookInputsPass, HookPass,
-    HookPoint, Hooks, OutputFormat, OutputKernels, OutputView, ResolvedDisplay, TonemapPass,
-    ViewOutput, hook_requests,
-};
-use orr_scene::orr_gpu::{
-    Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage,
-    SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureRegion, TextureUsage, ViewDesc,
+    HookPoint, Hooks, OutputKernels, OutputView, ResolvedDisplay, TonemapPass, ViewOutput,
+    hook_requests,
 };
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewArena, ViewConstants};

@@ -13,11 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use orr::orr_pack::layout::{CameraFrame, CameraSource};
-use orr::{
-    Light, LightId, PartitionId, Reconstruction, Renderer, ResidencyStats, SceneWriter,
-    UpscaleMode, UpscaleQuality, ViewHistoryId,
-};
+use orr::output::{Reconstruction, UpscaleMode, UpscaleQuality};
+use orr::pack::layout::{CameraFrame, CameraSource};
+use orr::scene::{Light, LightId, PartitionId, ResidencyStats, ViewHistoryId};
+use orr::{Renderer, SceneWriter};
 use tests::render::scene::Scene;
 use tests::render::shot::{
     COLD_RUNS, ColdRuns, Frozen, RATE, Shot, State, Trace, WINDOW, luminances,
@@ -58,7 +57,7 @@ struct Placement<'a> {
     extent: [u32; 2],
     budget: Budget,
     baseline: ResidencyStats,
-    scene: orr::SceneId,
+    scene: orr::scene::SceneId,
     partitions: &'a [PartitionId],
     /// The first camera, under `None`, and the ones events cut to.
     cameras: BTreeMap<Option<String>, CameraSource>,
@@ -369,7 +368,7 @@ fn shot_view<'c>(at: &Placement<'_>, camera: &'c CameraSource, capture: bool) ->
         scene: at.scene,
         camera,
         extent: at.extent,
-        output: orr::ViewOutput {
+        output: orr::output::ViewOutput {
             reconstruction: Reconstruction::Upscale(QUALITY),
             ..output(at.ev100)
         },
@@ -402,14 +401,14 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
     let none = || "this device runs no ray reconstruction".to_owned();
     cfg_select! {
         dlss => {{
-            let sdk = orr::DlssSdk::new(renderer.device(), PROJECT_ID)
+            let sdk = orr::output::DlssSdk::new(renderer.device(), PROJECT_ID)
                 .map_err(|e| format!("no DLSS: {e}"))?;
             let inner = dlss::Recording { sdk, rr: Arc::clone(&rr) };
             let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
             on.then_some(rr).ok_or_else(none)
         }}
         metalfx => {{
-            let inner = orr::MetalFx::new(renderer.device());
+            let inner = orr::output::MetalFx::new(renderer.device());
             let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
             on.then_some(rr).ok_or_else(none)
         }}
@@ -426,8 +425,8 @@ mod controlled {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
-    use orr::{
-        GuideReads, OutputError, ReconstructionBackend, ReconstructionFeature,
+    use orr::output::{
+        Error as OutputError, GuideReads, ReconstructionBackend, ReconstructionFeature,
         ReconstructionInputs, ReconstructionMode, ReconstructionSupport, UpscaleQuality,
     };
     use orr_gpu::CommandList;
@@ -523,10 +522,10 @@ mod controlled {
 mod dlss {
     use std::sync::Arc;
 
-    use orr::orr_output::orr_dlss::raw::Ngx;
-    use orr::orr_output::orr_dlss::{Mode, Quality, RayReconstruction};
-    use orr::{
-        DlssSdk, GuideReads, OutputError, ReconstructionBackend, ReconstructionFeature,
+    use orr::output::orr_dlss::raw::Ngx;
+    use orr::output::orr_dlss::{Mode, Quality, RayReconstruction};
+    use orr::output::{
+        DlssSdk, Error as OutputError, GuideReads, ReconstructionBackend, ReconstructionFeature,
         ReconstructionSupport, UpscaleMode, UpscaleQuality,
     };
 

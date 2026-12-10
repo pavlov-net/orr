@@ -20,16 +20,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::orr_pack::layout::CameraSource;
-use orr::orr_pack::{AssetId, Target, names};
-use orr::{
-    AccumulatedImage, Accumulator, CausticSettings, Display, DisplayRequest, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, LitView, PackSource,
-    Projection, ReferenceSettings, Renderer, RendererDesc, SceneDesc, SceneLightingSettings,
-    ScreenshotRequest, TextureFilter, TransformGroupDesc, UiPass, ViewHooks, ViewLighting,
-    ViewOutput, ViewTarget,
+use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
+use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::math::{Affine3, DVec3, Mat3, Vec3};
+use orr::output::{
+    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, UiPass,
+    ViewOutput,
 };
+use orr::pack::layout::CameraSource;
+use orr::pack::{AssetId, Target, names};
+use orr::scene::{
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource, Projection,
+    RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
@@ -41,7 +45,6 @@ use orr_examples::{
     Capture, Options, Workers, assert_clean, device, enable_reconstruction, environment_map,
     fixed_time, init_logging, mount_at,
 };
-use orr_math::{Affine3, DVec3, Mat3, Vec3};
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 120;

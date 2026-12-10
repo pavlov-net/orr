@@ -1,9 +1,9 @@
 //! An [`Atmosphere`] as the GPU reads it: the medium fields of [`AtmosphereGpu`] and the
 //! per-group coefficients of the LUT passes.
 
-use orr::WorldPos;
+use orr::math::{DVec3, Vec3};
+use orr::scene::WorldPos;
 use orr_color::luminance;
-use orr_math::{DVec3, Vec3};
 
 use crate::shaders::atmosphere::GROUP_PASSES;
 use crate::shaders::types::{AtmosphereGpu, AtmosphereGroups};

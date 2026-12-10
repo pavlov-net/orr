@@ -134,7 +134,7 @@ fn kernel_set_names_its_linked_types() {
 /// surface without a coat or fuzz.
 #[test]
 fn a_large_surface_linked_into_orr_gets_its_own_stage() {
-    use orr::orr_lighting::path_stage_sizes;
+    use orr::lighting::path_stage_sizes;
     const SCENE_MOST: u64 = u64::MAX >> 1;
     let variant = orr_shaders::Variant::requested().unwrap();
     let sizes = path_stage_sizes(&orr_strata::KERNELS, SCENE_MOST, variant).unwrap();

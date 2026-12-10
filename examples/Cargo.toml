@@ -27,7 +27,6 @@ orr = { workspace = true, features = ["compile-kernels"] }
 gpui = { workspace = true, optional = true }
 orr_gpui = { workspace = true, optional = true }
 orr_cook = { workspace = true, features = ["subd"] }
-orr_math.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true

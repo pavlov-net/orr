@@ -1,5 +1,5 @@
 use orr_color::{EDR_REFERENCE_NITS, PQ_MAX_NITS, Primaries, RgbPrimaries, SCRGB_WHITE_NITS};
-use orr_scene::orr_gpu::{HdrMetadata, OutputFormat, PresentMode};
+use orr_gpu::{HdrMetadata, OutputFormat, PresentMode};
 use orr_window::DisplayInfo;
 
 /// GT7's SDR calibration: SDR paper white and peak, and the default HDR paper white.

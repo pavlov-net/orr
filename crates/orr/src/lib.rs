@@ -31,76 +31,56 @@
 //! step 3 runs on the Render queue. A frame may list no scenes and render no view;
 //! [`Frame::ui_only`] then presents its UI alone, over black or over a calibration pattern
 //! from [`Frame::pattern`].
+//!
+//! orr's own types are at its root, and the crates it is built from are its modules, so an
+//! application reaches them without depending on them: [`scene`] for scenes, assets, views and
+//! their ids, [`lighting`] for light transport, [`output`] for displays, exposure, tonemapping
+//! and ray reconstruction, [`gpu`] for the device, [`pack`] for cooked asset archives and
+//! [`math`] for the vector and transform types the API takes.
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use orr_lighting::{
-    self, CausticSettings, CausticStats, CompilingKernels, Error as LightingError, GuideSettings,
-    LightingDebugView, LightingStats, MediaSettings, ParticleDraw, ParticleLighting, PathsRan,
-    ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting, WorldCacheSettings,
-};
-pub use orr_output::DisplayWatch;
-#[cfg(all(feature = "metalfx", target_vendor = "apple"))]
-pub use orr_output::MetalFx;
-pub use orr_output::{self, Error as OutputError};
-pub use orr_output::{
-    Accumulated, AccumulatedImage, Accumulator, AutoExposure, AutoWhiteBalance, CalibrationPattern,
-    CompensationCurve, Display, DisplayFeed, DisplayHeadroom, DisplayInfo, DisplayRequest,
-    Exposure, ExposureTelemetry, FrameGenerationBackend, FrameGenerationCamera,
-    FrameGenerationFeature, FrameGenerationInputs, FrameGenerationMode, GlareMethod, Grade,
-    Gt7Params, GuideReads, HookPass, InterpolationCheck, LocalExposure, MeterWeights, OutputDebug,
-    Physiological, PostQuality, Presented, Primaries, Reconstruction, ReconstructionBackend,
-    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
-    ResolvedDisplay, Screenshot, ScreenshotRequest, SkyTelemetry, UiPass, UpscaleMode,
-    UpscaleQuality, ViewOutput,
-};
-#[cfg(dlss)]
-pub use orr_output::{DlssSdk, DlssSupport};
-pub use orr_scene::Error as SceneError;
-pub use orr_scene::{self, RasterView};
-pub use orr_scene::{
-    AffineRows, ArenaReport, ArenaTarget, BlobId, BlobTarget, BoundTexture, Budgets, ClassStats,
-    ClipRef, ClusterTopology, ConsumerMarker, CopyVariant, Decal, DecalChannels, DecalId,
-    DepthOfField, DetailStats, DirectionalLight, DiscProfile, Dome, DomeId, EditDesc, EditId,
-    EditRef, EnvironmentData, ExposureState, Focus, FocusPoint, FrameStats, FrameTime, Glare,
-    GroupKind, GroupWriter, InstanceFlags, InstancePage, InstancePageRef, InstanceRange,
-    InstancesDesc, JobResult, Layout, Lens, LensDistortion, Light, LightId, LoadState, Loading,
-    MaterialGpu, MaterialId, MaterialWriter, MediumData, MeshPipelineId, MeshStages, ModelId,
-    MountId, NeuralTextures, Opacity, OpaqueHook, OpaquePass, OriginPolicy, PackSource, PageId,
-    Partition, PartitionId, PartitionLight, PartitionRef, PipelineId, PoolSize, Pose,
-    ProducerBatch, ProducerDesc, ProducerId, ProducerStats, ProducerUpdate, Projection, RasterGpu,
-    ReloadReport, RendererDesc, RequestSource, ResidencyClass, ResidencyStats, RtStats,
-    SceneCompute, SceneDesc, SceneId, SceneMemory, SceneRoot, Shaping, SkeletonRef, SkinStats,
-    SkinnedDesc, SkinnedPageRef, SkyStats, Span, TextureFilter, TextureSamplerGpu,
-    TextureStreamGpu, TransformGroupDesc, TransformGroupId, TransparencyPass, ViewConstants,
-    ViewDesc, ViewHistoryId, ViewStep, WorldPos, abi, binding_sampler, material_flags, orr_gpu,
-    orr_pack,
-};
+pub use orr_gpu as gpu;
+pub use orr_lighting as lighting;
+pub use orr_math as math;
+pub use orr_output as output;
+pub use orr_pack as pack;
+pub use orr_scene as scene;
 
 use orr_gpu::{
     CommandList, Device, Format, GpuPtr, Hazards, KernelSet, OutputFormat, ShaderModule, Stages,
     StorageImageIndex, TextureDesc, TextureIndex, TextureUsage, TimelinePoint,
 };
 use orr_lighting::{
-    BsdfTables, ExtraGuides, LightingKernels, LightingView, PathNeeds, SceneLighting, ScenePass,
-    ViewPass,
+    BsdfTables, CompilingKernels, ExtraGuides, LightingDebugView, LightingKernels, LightingStats,
+    LightingView, OriginProbes, ParticleLighting, PathNeeds, PathsRan, SceneLighting,
+    SceneLightingSettings, ScenePass, TracedViews, ViewLighting, ViewPass,
 };
 use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_output::{
-    CapturePass, ChainImages, ComposePass, ComposeRoot, ComposeSource, DisplayFrame, ExposurePass,
-    GlarePass, HookInputsPass, HookPoint, Hooks, Image, MotionBlurPass, OutputKernels, OutputView,
-    OverlayFront, SceneCapturePass, TonemapPass, UI_PASS,
+    CalibrationPattern, CapturePass, ChainImages, ComposePass, ComposeRoot, ComposeSource, Display,
+    DisplayFrame, DisplayRequest, ExposurePass, ExposureTelemetry, GlarePass, GuideReads,
+    HookInputsPass, HookPass, HookPoint, Hooks, Image, MotionBlurPass, OutputDebug, OutputKernels,
+    OutputView, OverlayFront, Primaries, Reconstruction, ReconstructionBackend,
+    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
+    ResolvedDisplay, SceneCapturePass, Screenshot, ScreenshotRequest, TonemapPass, UI_PASS, UiPass,
+    ViewOutput,
 };
-use orr_scene::{ArenaRequest, Scenes};
+use orr_scene::{
+    ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
+    EditRef, FocusPoint, FrameStats, FrameTime, InstancePage, Layout, Lens, LoadState, Loading,
+    MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
+    PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
+    ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
+    SkeletonRef, Span, TextureFilter, TextureStreamGpu, TransparencyPass, ViewDesc, ViewHistoryId,
+    ViewStep,
+};
 
 mod probe;
 
-pub use orr_lighting::OriginProbe;
-use orr_lighting::{OriginProbes, TracedViews};
-pub use orr_scene::{PlanOutcome, ProbeTap, ProbeTile, UnitState, UnitStatus};
 pub use probe::PixelProbe;
 use probe::{ProbeAt, record_probe, take_probe};
 
@@ -109,13 +89,13 @@ use probe::{ProbeAt, record_probe, take_probe};
 pub enum Error {
     /// From orr_scene, which also carries orr_gpu's errors.
     #[error(transparent)]
-    Scene(#[from] SceneError),
+    Scene(#[from] orr_scene::Error),
     /// From orr_lighting.
     #[error(transparent)]
-    Lighting(#[from] LightingError),
+    Lighting(#[from] orr_lighting::Error),
     /// From orr_output.
     #[error(transparent)]
-    Output(#[from] OutputError),
+    Output(#[from] orr_output::Error),
     /// A view's explicit render extent has another aspect ratio than its output extent, so its
     /// pixels would not be square.
     #[error("render extent {render:?} does not keep the aspect ratio of the output {output:?}")]
@@ -129,7 +109,7 @@ pub enum Error {
     /// [`Renderer::wait_paths`] return this until [`Renderer::create_view_history`] starts the
     /// compile again.
     #[error(transparent)]
-    PathKernels(Arc<LightingError>),
+    PathKernels(Arc<orr_lighting::Error>),
     /// The view's target is the display, and the frame has none, or its window has no area or
     /// on Metal is covered.
     #[error("the view targets a display, and the frame has none with any area")]
@@ -173,7 +153,7 @@ pub struct ViewHooks<'a> {
     pub opaque: Option<&'a mut OpaqueHook<'a>>,
     /// Into the view's transparency overlay after its opaque and dielectric lighting and
     /// media apply, at the render extent, with the view's [`ParticleLighting`] for this
-    /// frame, which [`ParticleDraw`] and a hook's own `particle_shade` light and fog
+    /// frame, which [`lighting::ParticleDraw`] and a hook's own `particle_shade` light and fog
     /// particles with; the overlay is composited over the radiance before `scene_referred`.
     /// Particle producer entries are drawn here or not at all for primary visibility. While it
     /// is set the view's froxels are lit every frame, whether or not anything else reads them.
@@ -186,12 +166,12 @@ pub struct ViewHooks<'a> {
     pub display_linear: Option<&'a mut dyn FnMut(&mut HookPass<'_, '_>)>,
     /// Into the display's UI layer, in [`Frame::list`]; run only for `ViewTarget::Display`.
     /// With `Display::set_ui_per_present` on and frame generation generating, it runs once
-    /// per presented image. Each run records inside a pass named [`orr_output::UI_PASS`], so
+    /// per presented image. Each run records inside a pass named [`output::UI_PASS`], so
     /// it begins no pass of its own.
     pub ui: Option<&'a mut dyn FnMut(&mut UiPass<'_, '_>)>,
 }
 
-/// Writes one scene's changes: everything [`orr_scene::SceneWriter`] writes, which it derefs to,
+/// Writes one scene's changes: everything [`scene::SceneWriter`] writes, which it derefs to,
 /// and what reaches the scene's lighting. Send.
 pub struct SceneWriter<'f> {
     writer: orr_scene::SceneWriter<'f>,
@@ -238,19 +218,18 @@ pub struct LitView<'a> {
     pub projection: Projection,
     /// The camera's lens.
     pub lens: Lens,
-    /// A camera cut: the previous camera is taken to be this one; motion blur shows nothing,
-    /// frame generation, ray reconstruction and lighting drop their history, and exposure and
-    /// white balance start over: the frame is lit as [`Exposure::start`] gives and shown at the
-    /// exposure and white point it meters. Ray reconstruction drops its history again on the
-    /// frame first lit at the exposure the view sets. Under auto exposure that is the frame
-    /// after the cut's when the cut's frame has light to meter. Otherwise the view stays lit
-    /// at the reference through its first frame with light, up to and including the first
-    /// frame whose exposure pass has read back that the exposure is set, and the frame after
-    /// that one drops the history. The frame after the cut's drops it too, unless the cut
-    /// frame's telemetry is read back by then and shows no exposure set. Under manual exposure
-    /// the view starts at its exposure and only the cut's frame drops the history. A view's
-    /// first render, its first on another scene and its first after
-    /// [`SceneWriter::reset_lighting_history`] are cuts without it.
+    /// A camera cut: the previous camera is taken to be this one; motion blur shows nothing, frame
+    /// generation, ray reconstruction and lighting drop their history, and exposure and white
+    /// balance start over: the frame is lit as [`output::Exposure::start`] gives and shown at the
+    /// exposure and white point it meters. Ray reconstruction drops its history again on the frame
+    /// first lit at the exposure the view sets. Under auto exposure that is the frame after the
+    /// cut's when the cut's frame has light to meter. Otherwise the view stays lit at the reference
+    /// through its first frame with light, up to and including the first frame whose exposure pass
+    /// has read back that the exposure is set, and the frame after that one drops the history. The
+    /// frame after the cut's drops it too, unless the cut frame's telemetry is read back by then
+    /// and shows no exposure set. Under manual exposure the view starts at its exposure and only
+    /// the cut's frame drops the history. A view's first render, its first on another scene and its
+    /// first after [`SceneWriter::reset_lighting_history`] are cuts without it.
     pub camera_cut: bool,
     /// Menus and loading screens: frame generation is told the frame shows no scene.
     pub not_rendering_scene: bool,
@@ -312,7 +291,7 @@ pub struct RenderedView {
     /// Display-linear color in `linear_primaries`, 1.0 = paper white, at the output extent, at
     /// the format of `radiance`; `NONE` when the view stopped after exposure.
     pub linear: TextureIndex,
-    /// The primaries of `linear`: the display's ([`orr_output::ResolvedDisplay::primaries`])
+    /// The primaries of `linear`: the display's ([`output::ResolvedDisplay::primaries`])
     /// for `ViewTarget::Display`, Rec.709 for other targets, which tonemap for SDR.
     pub linear_primaries: Primaries,
 }
@@ -337,7 +316,7 @@ enum Paths {
         warned: bool,
     },
     Ready(Box<LightingKernels>),
-    Failed(Arc<LightingError>),
+    Failed(Arc<orr_lighting::Error>),
 }
 
 impl Paths {
@@ -749,7 +728,7 @@ impl Renderer {
     pub fn new(gpu: &Device, desc: RendererDesc) -> Result<Self> {
         desc.kernels
             .check(&builtin_modules())
-            .map_err(SceneError::from)?;
+            .map_err(orr_scene::Error::from)?;
         let tables = BsdfTables::new(gpu)?;
         Ok(Self {
             scenes: Scenes::new(gpu, &desc)?,
@@ -807,7 +786,7 @@ impl Renderer {
     }
 
     /// Changes `scene`'s lighting settings
-    /// ([`orr_lighting::SceneLighting::set_settings`] says what each change keeps).
+    /// ([`lighting::SceneLighting::set_settings`] says what each change keeps).
     pub fn set_scene_lighting(
         &mut self,
         scene: SceneId,
@@ -817,7 +796,7 @@ impl Renderer {
             .lighting
             .scenes
             .get_mut(&scene)
-            .ok_or(SceneError::UnknownScene(scene))?;
+            .ok_or(orr_scene::Error::UnknownScene(scene))?;
         state.set_settings(settings)?;
         self.scenes.set_near_range(scene, settings.near_range)?;
         Ok(())
@@ -987,7 +966,7 @@ impl Renderer {
         self.scenes.mount(source)
     }
 
-    /// The progress of mount `m` ([`orr_scene::Scenes::mount_state`]).
+    /// The progress of mount `m` ([`scene::Scenes::mount_state`]).
     pub fn mount_state(&self, m: MountId) -> LoadState {
         self.scenes.mount_state(m)
     }
@@ -1023,7 +1002,7 @@ impl Renderer {
     }
 
     /// The entry of `scene`'s producer table that producer `id` holds while it is set, as
-    /// [`orr_scene::SceneWriter::producer_entry`] gives it.
+    /// [`scene::SceneWriter::producer_entry`] gives it.
     pub fn producer_entry(&self, scene: SceneId, id: ProducerId) -> Result<Option<u32>> {
         Ok(self.scenes.producer_entry(scene, id)?)
     }
@@ -1046,7 +1025,7 @@ impl Renderer {
         Ok(self.scenes.create_edit(desc)?)
     }
 
-    /// The progress of an edit ([`orr_scene::Scenes::edit_state`]).
+    /// The progress of an edit ([`scene::Scenes::edit_state`]).
     pub fn edit_state(&self, id: EditId) -> LoadState {
         self.scenes.edit_state(id)
     }
@@ -1062,13 +1041,13 @@ impl Renderer {
     }
 
     /// The cooked texture `id` of mount `m`, for consumer data that samples it
-    /// ([`orr_scene::Scenes::texture`] says how to read a streamed one).
+    /// ([`scene::Scenes::texture`] says how to read a streamed one).
     pub fn texture(&self, m: MountId, id: orr_pack::AssetId) -> Result<TextureIndex> {
         Ok(self.scenes.texture(m, id)?)
     }
 
     /// The primaries the cooked texture `id` holds its colors in, `None` for a neural set's
-    /// latents ([`orr_scene::Scenes::texture_primaries`]).
+    /// latents ([`scene::Scenes::texture_primaries`]).
     pub fn texture_primaries(
         &self,
         m: MountId,
@@ -1142,7 +1121,7 @@ impl Renderer {
         Ok(self.scenes.request_blob(m, id, blob, target)?)
     }
 
-    /// The progress of a requested blob ([`orr_scene::Scenes::blob_state`]).
+    /// The progress of a requested blob ([`scene::Scenes::blob_state`]).
     pub fn blob_state(&self, id: BlobId) -> LoadState {
         self.scenes.blob_state(id)
     }
@@ -1233,7 +1212,7 @@ impl Renderer {
     /// Times every pass of the frames begun from now on exactly while `exact`: each pass's
     /// timestamps wait for the work before them on its queue, so its time in
     /// [`FrameStats::gpu`] is its own work's, whole, with
-    /// [`PassResult::exact`](orr_gpu::PassResult::exact) set. Otherwise a pass's time can lose
+    /// [`PassResult::exact`](gpu::PassResult::exact) set. Otherwise a pass's time can lose
     /// its last workgroups to later passes and take in the tail of earlier ones. Passes stop
     /// overlapping in such a frame, so it takes longer than the frames around it; turn it on
     /// for the frames to measure and off after.
@@ -1266,7 +1245,7 @@ impl<'a> Frame<'a> {
     }
 
     /// The entry of `scene`'s producer table that producer `id` holds while it is set, as
-    /// [`orr_scene::SceneWriter::producer_entry`] gives it.
+    /// [`scene::SceneWriter::producer_entry`] gives it.
     pub fn producer_entry(&self, scene: SceneId, id: ProducerId) -> Result<Option<u32>> {
         Ok(self.scenes.producer_entry(scene, id)?)
     }
@@ -1316,12 +1295,12 @@ impl<'a> Frame<'a> {
                 .lighting
                 .scenes
                 .get(&id)
-                .ok_or(SceneError::UnknownScene(id))?,
+                .ok_or(orr_scene::Error::UnknownScene(id))?,
         })
     }
 
     /// Step 2: adds `focus` to scene `id`'s focus set beside the views' own, which come first
-    /// and anchor the render origin and the scene's lighting ([`orr_scene::Frame::add_focus`]):
+    /// and anchor the render origin and the scene's lighting ([`scene::Frame::add_focus`]):
     /// a probe, or a place the camera is about to cut to. A view that cuts moves that anchor in
     /// the same frame only when [`Frame::prepare_view`] adds it before the update.
     pub fn add_focus(&self, id: SceneId, focus: FocusPoint) -> Result<()> {
@@ -1412,7 +1391,7 @@ impl<'a> Frame<'a> {
 
     /// The path pipeline mask that [`Frame::render_view`] of `view` with `output` asks for under
     /// `lighting` with [`ViewLighting::specialize`] set, whatever `lighting` says:
-    /// [`PathsRan::asked`] of that render, with [`orr_lighting::path_may`]'s bits in the low word
+    /// [`PathsRan::asked`] of that render, with [`lighting::path_may`]'s bits in the low word
     /// and `path_may2`'s in the high one. `transparency` is whether the render gets a
     /// [`ViewHooks::transparency`] hook. The mask holds for the frame once
     /// [`Frame::update_scenes`] has run, for a render that succeeds: one whose ray reconstruction
@@ -1426,7 +1405,7 @@ impl<'a> Frame<'a> {
         transparency: bool,
     ) -> Result<u64> {
         if !self.output.views.contains_key(&view.history) {
-            return Err(SceneError::UnknownViewHistory(view.history).into());
+            return Err(orr_scene::Error::UnknownViewHistory(view.history).into());
         }
         let extent = self.output_extent(view)?;
         // The render runs ray reconstruction where its backend takes the view and the output
@@ -1440,7 +1419,7 @@ impl<'a> Frame<'a> {
             .lighting
             .scenes
             .get(&view.scene)
-            .ok_or(SceneError::UnknownScene(view.scene))?;
+            .ok_or(orr_scene::Error::UnknownScene(view.scene))?;
         Ok(orr_lighting::path_mask(
             self.lighting.kernels,
             scene,
@@ -1460,7 +1439,7 @@ impl<'a> Frame<'a> {
         report: bool,
     ) -> Result<PathNeeds> {
         if !self.lighting.scenes.contains_key(&view.scene) {
-            return Err(SceneError::UnknownScene(view.scene).into());
+            return Err(orr_scene::Error::UnknownScene(view.scene).into());
         }
         let mut unreported = self.lighting.undeclared;
         let undeclared = if report {
@@ -1509,7 +1488,7 @@ impl<'a> Frame<'a> {
             .lighting
             .scenes
             .get(&view.scene)
-            .ok_or(SceneError::UnknownScene(view.scene))?;
+            .ok_or(orr_scene::Error::UnknownScene(view.scene))?;
         let waits = self.lighting.waits;
         let asked = match &self.lighting.paths {
             Paths::Compiling { jobs, .. } => {
@@ -1544,7 +1523,7 @@ impl<'a> Frame<'a> {
     /// Step 2: works out the render extent [`Frame::render_view`] gives `view` with these
     /// settings, remaking the view's ray reconstruction feature as that call would, and adds the
     /// view's eye and detail to its scene's focus set for this frame's [`Frame::update_scenes`]
-    /// ([`orr_scene::Frame::add_focus`]). Only a view whose render comes after the update needs
+    /// ([`scene::Frame::add_focus`]). Only a view whose render comes after the update needs
     /// this; without it the view counts from the next frame on.
     pub fn prepare_view(
         &mut self,
@@ -1568,7 +1547,7 @@ impl<'a> Frame<'a> {
             .output
             .views
             .get_mut(&view.history)
-            .ok_or(SceneError::UnknownViewHistory(view.history))?;
+            .ok_or(orr_scene::Error::UnknownViewHistory(view.history))?;
         state.sync_reconstruction(backend, extent, output.reconstruction)?;
         let render = state
             .reconstruction
@@ -1646,7 +1625,7 @@ impl<'a> Frame<'a> {
     /// `lens.shutter` of the time between presented images, centered on the frame. A camera cut
     /// (`view.camera_cut`, or [`SceneWriter::reset_lighting_history`] since the view's last
     /// render) shows none. A camera that jumps without declaring a cut blurs up to
-    /// the longest streak, [`orr_output::MOTION_BLUR_MAX_RADIUS`] of the output width each way.
+    /// the longest streak, [`output::MOTION_BLUR_MAX_RADIUS`] of the output width each way.
     ///
     /// A `lighting.debug_view` shows no motion blur, glare or lens distortion, since it is not
     /// the final image. The accumulation reference shows glare but no motion blur: each of its
@@ -1657,7 +1636,7 @@ impl<'a> Frame<'a> {
     /// decide the render extent, the jitter and the texture level-of-detail bias while the
     /// renderer has ray reconstruction ([`Renderer::set_reconstruction`]); otherwise the view
     /// renders at the output extent, and each render samples its own point of every pixel from
-    /// the view's seed ([`orr_math::jitter::pixel_jitter`]), so renders averaged together
+    /// the view's seed ([`math::jitter::pixel_jitter`]), so renders averaged together
     /// converge to a 1-pixel box filter, unless its reference traces a lens, whose rays draw
     /// their own points. Since those renders average each pixel, a reference's camera-seen hits
     /// filter textures over an eighth of a pixel, and real time's over half a pixel, as an
@@ -1665,7 +1644,7 @@ impl<'a> Frame<'a> {
     /// view's feature, which waits for its setup on this thread. The jitter follows the view's
     /// renders, so a view not rendered every frame still covers its pixels. A feature the backend
     /// refuses is an error. Ray reconstruction reads lighting's guides
-    /// ([`orr_lighting::LightingView::depth_of_field_guide`] among them, with the blur rough
+    /// ([`lighting::LightingView::depth_of_field_guide`] among them, with the blur rough
     /// glass gives what lies behind it).
     ///
     /// While the kernels or the view's path pipelines compile ([`Frame::view_lit`] false) only the view's raster
@@ -1729,7 +1708,7 @@ impl<'a> Frame<'a> {
             .output
             .views
             .get_mut(&view.history)
-            .ok_or(SceneError::UnknownViewHistory(view.history))?;
+            .ok_or(orr_scene::Error::UnknownViewHistory(view.history))?;
         let reconstruction = state.reconstruction.as_ref().map(|r| r.feature.mode());
         let reconstructed = reconstruction.is_some();
         let mut desc = state.raster_desc(view, extent, render, lighting);
@@ -1738,7 +1717,7 @@ impl<'a> Frame<'a> {
             .lighting
             .scenes
             .get_mut(&view.scene)
-            .ok_or(SceneError::UnknownScene(view.scene))?;
+            .ok_or(orr_scene::Error::UnknownScene(view.scene))?;
         // The view's first lit render, whatever raster-only frames came before it while the path
         // kernels compiled, its first on another scene and a lighting reset since its last are
         // all cuts.
@@ -2181,7 +2160,7 @@ impl<'a> Frame<'a> {
             .output
             .views
             .get_mut(&view.history)
-            .ok_or(SceneError::UnknownViewHistory(view.history))?;
+            .ok_or(orr_scene::Error::UnknownViewHistory(view.history))?;
         // The next lit render starts every history over, as a view's first does.
         state.scene_resets = None;
         // The render size, jitter and bias the first lit render will use, so geometry and
@@ -2349,7 +2328,7 @@ impl<'a> Frame<'a> {
     /// black, or over the frame's [`Frame::pattern`]; after [`Frame::compose`] and
     /// [`Frame::frame_generation`] it goes over the consumer's image and, with
     /// `Display::set_ui_per_present` on, runs once per presented image. Each run records
-    /// inside a pass named [`orr_output::UI_PASS`]. Does nothing without a display or while
+    /// inside a pass named [`output::UI_PASS`]. Does nothing without a display or while
     /// its window has no area.
     pub fn ui_only(&mut self, ui: &mut dyn FnMut(&mut UiPass<'_, '_>)) -> Result<()> {
         let Some(display) = self.display.as_deref_mut() else {

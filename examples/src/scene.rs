@@ -5,17 +5,19 @@
 
 use std::sync::Arc;
 
-use orr::orr_gpu::Device;
-use orr::orr_pack::material::Material;
-use orr::orr_pack::{AssetId, Target};
-use orr::{
-    DirectionalLight, FrameDesc, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light,
-    PackSource, Renderer, SceneDesc, SceneId, SceneLightingSettings, TransformGroupDesc,
+use orr::gpu::Device;
+use orr::lighting::SceneLightingSettings;
+use orr::math::{Affine3, DVec3, Vec3};
+use orr::pack::material::Material;
+use orr::pack::{AssetId, Target};
+use orr::scene::{
+    DirectionalLight, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource,
+    SceneDesc, SceneId, TransformGroupDesc,
 };
+use orr::{FrameDesc, Renderer};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
-use orr_math::{Affine3, DVec3, Vec3};
 
 use crate::mesh::MeshBuilder;
 use crate::{fixed_time, mount_at};

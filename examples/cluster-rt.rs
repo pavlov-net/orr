@@ -12,14 +12,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{QueueKind, TimelinePoint};
-use orr::orr_pack::material::{Material, slot};
-use orr::orr_pack::{AssetId, Target};
-use orr::{
-    Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstancesDesc, Lens, LoadState, PackSource, Projection, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
+use orr::gpu::{QueueKind, TimelinePoint};
+use orr::lighting::SceneLightingSettings;
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, UVec2, Vec2, Vec3};
+use orr::output::{Display, DisplayRequest};
+use orr::pack::material::{Material, slot};
+use orr::pack::{AssetId, Target};
+use orr::scene::{
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, PackSource,
+    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc, ViewDesc,
 };
+use orr::{FrameDesc, Renderer};
 use orr_cook::{
     ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshSettings, Source, TextureSettings,
     Usage,
@@ -28,8 +32,6 @@ use orr_examples::mesh::MeshBuilder;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, gray_png};
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, UVec2, Vec2, Vec3};
 
 const MODEL: &str = "knot and card";
 const GROUND: &str = "ground";

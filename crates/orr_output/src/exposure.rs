@@ -4,8 +4,8 @@
 
 use std::range::RangeInclusive;
 
+use orr_gpu::TextureIndex;
 use orr_scene::ExposureState;
-use orr_scene::orr_gpu::TextureIndex;
 
 /// The exposed value auto exposure aims the metered average at, before compensation.
 pub const MID_GRAY: f32 = 0.18;

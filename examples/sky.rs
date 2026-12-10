@@ -12,19 +12,23 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Device, Format, Hazards, MemoryKind, QueueKind, Stages, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc as TextureView,
 };
-use orr::orr_pack::material::Material;
-use orr::orr_pack::{AssetId, Target};
-use orr::{
-    AccumulatedImage, Accumulator, DirectionalLight, Display, DisplayRequest, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, HookPass, InstanceFlags, InstancesDesc, Lens, Light, LightId, LitView,
-    PackSource, Projection, ReferenceSettings, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, ScreenshotRequest, TextureFilter, TransformGroupDesc, ViewHooks,
-    ViewLighting, ViewOutput, ViewTarget,
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Vec3};
+use orr::output::{
+    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, ViewOutput,
 };
+use orr::pack::material::Material;
+use orr::pack::{AssetId, Target};
+use orr::scene::{
+    DirectionalLight, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light,
+    LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::{LUNAR_ANGULAR_RADIUS, lunar_albedo, lunar_disc, solar_disc};
 use orr_atmosphere::{Atmosphere, AtmosphereState, HeightFog};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
@@ -33,8 +37,6 @@ use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::direction;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Vec3};
 
 const NEAR: &str = "near";
 const FAR: &str = "far";

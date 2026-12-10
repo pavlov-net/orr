@@ -7,13 +7,14 @@
 
 #[cfg(any(windows, target_os = "macos"))]
 mod windowed {
-    use orr_output::{
-        ComposePass, ComposeRoot, ComposeSource, Display, DisplayFeed, DisplayInfo, DisplayRequest,
-        OutputFormat, OutputKernels, ResolvedDisplay,
-    };
-    use orr_scene::orr_gpu::{
+    use orr_gpu::OutputFormat;
+    use orr_gpu::{
         ClearColor, ColorAttachment, ColorLoad, Format, QueueKind, Rendering, StoreOp, Texture,
         TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    };
+    use orr_output::{
+        ComposePass, ComposeRoot, ComposeSource, Display, DisplayFeed, DisplayInfo, DisplayRequest,
+        OutputKernels, ResolvedDisplay,
     };
     use orr_scene::testing::{assert_clean, device, wait};
     use tests::gpu::window::Window;

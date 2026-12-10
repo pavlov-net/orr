@@ -1,11 +1,11 @@
 //! Auto white balance on the GPU against the CPU model of adapt's white point and CAT16.
 
 use orr_color::{Chromaticity, RgbPrimaries, cat16_rec2020};
+use orr_gpu::OutputFormat;
 use orr_math::{DVec2, DVec3};
 use orr_output::{
     AutoWhiteBalance, DisplayRequest, Exposure, ExposureTelemetry, MeterWeights, OutputDebug,
-    OutputFormat, ResolvedDisplay, ViewOutput, WHITE_BALANCE_CCT, WHITE_BALANCE_DUV,
-    exposure_from_ev100,
+    ResolvedDisplay, ViewOutput, WHITE_BALANCE_CCT, WHITE_BALANCE_DUV, exposure_from_ev100,
 };
 use orr_scene::SkyStats;
 use orr_scene::testing::assert_clean;

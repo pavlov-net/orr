@@ -3,7 +3,7 @@
 
 use std::mem::offset_of;
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     self, AddressMode, Allocation, CommandList, ComputePipeline, DEFAULT_MEDIUM, Device, Filter,
     Format, GpuPtr, Hazards, HitTable, MemoryKind, SamplerDesc, SamplerIndex, Stages,
     StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureKind, TextureMemory,

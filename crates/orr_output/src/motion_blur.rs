@@ -1,10 +1,10 @@
 //! Motion blur at output resolution, between adapt and the other camera effects.
 
-use orr_scene::ViewConstants;
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, ShaderStage, SpecData, Stages,
     TextureIndex,
 };
+use orr_scene::ViewConstants;
 
 use crate::passes::groups;
 use crate::shaders::post::motion_blur::{self, Root};

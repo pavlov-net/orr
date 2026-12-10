@@ -16,16 +16,17 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Allocation, CommandList, ComputePipeline, Device, DeviceDesc, GpuPtr, Hazards, MemoryKind,
     QueueKind, QueueRequest, ShaderStage, SpecData, Stages, TimelinePoint,
 };
-use orr::{
-    Budgets, FocusPoint, FrameDesc, FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+use orr::scene::{
+    Budgets, FocusPoint, FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags,
     InstanceRange, InstancesDesc, Lens, LoadState, Loading, ModelId, MountId, PackSource,
-    Projection, RasterView, Renderer, RendererDesc, SceneDesc, SceneId, TextureFilter,
-    TransformGroupDesc, ViewDesc, ViewHistoryId,
+    Projection, RasterView, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc,
+    ViewDesc, ViewHistoryId,
 };
+use orr::{FrameDesc, Renderer};
 use orr_cook::{
     ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshParts, MeshSettings, Source,
     TextureSettings, Usage,
@@ -1187,7 +1188,7 @@ fn ptlas_sweep(device: &'static Device, pack: &Arc<[u8]>, args: &Args) {
 /// of the pack streams in and out on the loading side.
 #[cfg(windows)]
 fn cpu_sweep(device: &'static Device, pack: &Arc<[u8]>, args: &Args) {
-    use orr::{Display, DisplayRequest};
+    use orr::output::{Display, DisplayRequest};
     use tests::gpu::window::Window;
 
     let mut window = Window::new("synthetic forest", 1280, 720);

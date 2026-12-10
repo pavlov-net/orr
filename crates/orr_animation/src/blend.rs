@@ -1,7 +1,7 @@
 //! Blends of clip samples: the list a pose is made from and its evaluation on the CPU, which
 //! `pose.slang` repeats on the GPU.
 
-use orr::orr_pack::clip::Clip;
+use orr::pack::clip::Clip;
 
 use crate::pose::PoseArrays;
 use crate::rig::{ClipId, Rig};
@@ -70,7 +70,7 @@ impl PoseArrays {
 
 #[cfg(test)]
 mod tests {
-    use orr::orr_pack::skeleton::Trs;
+    use orr::pack::skeleton::Trs;
 
     use super::*;
     use crate::animator::Animator;

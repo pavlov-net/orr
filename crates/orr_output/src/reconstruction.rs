@@ -1,8 +1,8 @@
 //! Ray reconstruction apart from what runs it: what a view asks for, what the renderer reads back
 //! and the two traits a backend implements.
 
+use orr_gpu::{CommandList, Texture};
 use orr_scene::ViewDesc;
-use orr_scene::orr_gpu::{CommandList, Texture};
 
 use crate::{Error, Result};
 

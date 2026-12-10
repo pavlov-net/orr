@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use orr_scene::orr_gpu::{CompileCost, Device};
+use orr_gpu::{CompileCost, Device};
 use orr_scene::{JobResult, Loading, Urgency};
 
 use crate::Error;

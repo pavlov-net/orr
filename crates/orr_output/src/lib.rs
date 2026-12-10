@@ -58,7 +58,6 @@ pub use orr_color::Primaries;
 pub use orr_dlss::{self, DlssSdk, Support as DlssSupport};
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub use orr_metalfx;
-pub use orr_scene::orr_gpu::{LowLatency, OutputFormat};
 pub use orr_window::{self, DisplayFeed, DisplayHeadroom, DisplayInfo, DisplayWatch};
 pub use overlay_front::OverlayFront;
 pub use passes::{
@@ -80,7 +79,7 @@ pub use white_balance::{AutoWhiteBalance, WHITE_BALANCE_CCT, WHITE_BALANCE_DUV};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Gpu(#[from] orr_scene::orr_gpu::Error),
+    Gpu(#[from] orr_gpu::Error),
     #[error("present thread: {0}")]
     Thread(String),
     #[cfg(dlss)]

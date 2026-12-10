@@ -11,20 +11,21 @@
 
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{Format, Hazards, MemoryKind, QueueKind, SpecData, Stages, TimelinePoint};
-use orr::orr_output::Image;
-use orr::orr_pack::material::{Material, slot};
-use orr::{
-    BoundTexture, ClusterTopology, Display, DisplayRequest, FrameDesc, FrameTime, GroupKind,
-    GroupWriter, Lens, MaterialGpu, ProducerId, Projection, Renderer, RendererDesc, SceneDesc,
-    SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
+use orr::gpu::{Format, Hazards, MemoryKind, QueueKind, SpecData, Stages, TimelinePoint};
+use orr::lighting::SceneLightingSettings;
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, UVec2, Vec2, Vec3};
+use orr::output::{Display, DisplayRequest, Image};
+use orr::pack::material::{Material, slot};
+use orr::scene::{
+    BoundTexture, ClusterTopology, FrameTime, GroupKind, GroupWriter, Lens, MaterialGpu,
+    ProducerId, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc, ViewDesc,
 };
+use orr::{FrameDesc, Renderer};
 use orr_examples::field::{Grass, Heights, Slab, Terrain, blade_triangles, patch_triangles};
 use orr_examples::shaders::{capture, grass, grass_tint, pond, slab, sun_shadow, terrain};
 use orr_examples::window::Window;
 use orr_examples::{Options, assert_clean, device, fixed_time};
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, UVec2, Vec2, Vec3};
 
 use orr_examples::Capture;
 
@@ -397,7 +398,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         }
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-        f.compose(target.sampled, orr::Primaries::Rec709)
+        f.compose(target.sampled, orr::output::Primaries::Rec709)
             .expect("compose");
         last = Some(f.end().expect("end frame"));
     }

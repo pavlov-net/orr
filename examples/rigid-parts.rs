@@ -12,22 +12,24 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{MemoryKind, QueueKind, SpecData, TimelinePoint};
-use orr::orr_pack::Target;
-use orr::orr_pack::material::Material;
-use orr::{
-    Display, DisplayRequest, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstancesDesc, Lens, LoadState, PackSource, Pose, Projection, Renderer, RendererDesc,
-    SceneDesc, SceneLightingSettings, TextureFilter, TransformGroupDesc, ViewDesc,
+use orr::gpu::{MemoryKind, QueueKind, SpecData, TimelinePoint};
+use orr::lighting::SceneLightingSettings;
+use orr::math::camera::rh::view;
+use orr::math::{Affine3, DVec3, Mat3, UVec2, Vec2, Vec3};
+use orr::output::{Display, DisplayRequest};
+use orr::pack::Target;
+use orr::pack::material::Material;
+use orr::scene::{
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, PackSource,
+    Pose, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc, ViewDesc,
 };
+use orr::{FrameDesc, Renderer};
 use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshInput, MeshSettings, Source};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::wind;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
 use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time};
-use orr_math::camera::rh::view;
-use orr_math::{Affine3, DVec3, Mat3, UVec2, Vec2, Vec3};
 
 const TREE: &str = "tree";
 const GROUND: &str = "ground";
@@ -120,7 +122,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let history = renderer.create_raster_view_history().expect("view history");
     let [tree, ground] = [TREE, GROUND].map(|name| {
         renderer
-            .model(mount, orr::orr_pack::AssetId::from_name(name))
+            .model(mount, orr::pack::AssetId::from_name(name))
             .unwrap_or_else(|e| panic!("model {name}: {e}"))
     });
 

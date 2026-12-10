@@ -21,14 +21,14 @@ mod spectrum_data;
 pub use luts::{AtmosphereState, MULTIPLE_SCATTERING_SIZE, SKY_VIEW_SIZE, TRANSMITTANCE_SIZE};
 pub use shaders::types::*;
 
-use orr_math::{DVec3, Vec3};
+use orr::math::{DVec3, Vec3};
 
-impl orr::EnvironmentData for AtmosphereGpu {
+impl orr::scene::EnvironmentData for AtmosphereGpu {
     const TYPE: &'static str = "AtmosphereSky";
     const DRAWN: bool = true;
 }
 
-impl orr::MediumData for AtmosphereGpu {
+impl orr::scene::MediumData for AtmosphereGpu {
     const TYPE: &'static str = "AtmosphereMedium";
 }
 

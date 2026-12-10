@@ -5,7 +5,7 @@ use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Instant;
 
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     CompileThreads, Device, HitGroup, RayPipeline, RayPipelineDesc, RayPipelineFlags, ShaderRecord,
     ShaderStage, SpecData, SpecEntry, handed_instructions,
 };
@@ -961,7 +961,7 @@ impl Folded {
                     .expect("every fold's module is listed");
                 let code = codes[at]
                     .as_ref()
-                    .map_err(|e| orr_scene::orr_gpu::Error::from(e.clone()))?;
+                    .map_err(|e| orr_gpu::Error::from(e.clone()))?;
                 ShaderStage::with_code(module, code, spec.entry, SpecData { entries, bytes })
             })
             .collect::<Result<Vec<_>, _>>()?;

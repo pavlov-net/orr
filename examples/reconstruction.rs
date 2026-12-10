@@ -30,22 +30,23 @@
 
 use std::time::{Duration, Instant};
 
-use orr::orr_gpu::{
+use orr::gpu::{
     Format, Hazards, MemoryKind, OutputFormat, QueueKind, SpecData, Stages, TextureDesc,
     TextureRegion, TextureUsage, TimelinePoint,
 };
+use orr::lighting::ViewLighting;
+use orr::math::camera::rh::view;
+use orr::math::{UVec2, Vec2, Vec3};
 #[cfg(dlss)]
-use orr::orr_output::orr_dlss::raw::Ngx;
+use orr::output::orr_dlss::raw::Ngx;
 #[cfg(dlss)]
-use orr::orr_output::orr_dlss::{Mode, Quality, SuperResolution};
-use orr::orr_output::{
-    FrameGenerationBackend, Image, UpscaleBackend, UpscaleFeature, UpscaleInputs,
+use orr::output::orr_dlss::{Mode, Quality, SuperResolution};
+use orr::output::{
+    Display, DisplayRequest, FrameGenerationBackend, FrameGenerationMode, Image, Reconstruction,
+    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality, ViewOutput,
 };
-use orr::{
-    Display, DisplayRequest, FrameDesc, FrameGenerationMode, FrameTime, Lens, LitView, Projection,
-    Reconstruction, Renderer, RendererDesc, TextureFilter, UpscaleMode, UpscaleQuality, ViewDesc,
-    ViewHooks, ViewLighting, ViewOutput, ViewTarget,
-};
+use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter, ViewDesc};
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, SUN, Showcase, TARGET, orbit_eye};
@@ -55,8 +56,6 @@ use orr_examples::{
     LensSwitches, LinearCapture, Options, PlatformBackend, Workers, assert_clean, device,
     fixed_time, platform_backend,
 };
-use orr_math::camera::rh::view;
-use orr_math::{UVec2, Vec2, Vec3};
 
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.4;
@@ -297,7 +296,7 @@ fn run(options: &Options) {
         f.update_scenes(&mut |c| showcase.sky.record(c, &[]).expect("sky passes"))
             .expect("update scenes");
         let width = f64::from(extent[0]);
-        let mut ui = |pass: &mut orr::UiPass<'_, '_>| {
+        let mut ui = |pass: &mut orr::output::UiPass<'_, '_>| {
             overlay.paint(pass, id);
             let x = ((t + f64::from(pass.time_offset)) * CURSOR_SPEED).rem_euclid(width);
             overlay.paint_cursor(pass, id, x as f32);
@@ -623,7 +622,7 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
             );
             list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
         }
-        f.compose(shown.sampled, orr::Primaries::Rec709)
+        f.compose(shown.sampled, orr::output::Primaries::Rec709)
             .expect("compose");
         last = Some(f.end().expect("end frame"));
     }

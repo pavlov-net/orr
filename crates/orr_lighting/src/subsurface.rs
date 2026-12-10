@@ -1,6 +1,6 @@
 //! Subsurface walk settings and the subsurface table on the GPU.
 
-use orr_scene::orr_gpu::{Allocation, Device, GpuPtr, MemoryKind};
+use orr_gpu::{Allocation, Device, GpuPtr, MemoryKind};
 
 use crate::Error;
 use crate::shaders::types::SubsurfaceTableGpu;

@@ -5,15 +5,16 @@
 //! one-triangle chords past that, in clusters of blades that stand together. `stored` puts
 //! every drawn blade in the batch instead, to compare against.
 
-use orr::orr_gpu::{
+use orr::Renderer;
+use orr::gpu::{
     Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, MeshPipeline, SpecData, Stages,
 };
-use orr::orr_pack::material::Material;
-use orr::{
+use orr::math::{Mat4, Vec2, Vec3};
+use orr::pack::material::Material;
+use orr::scene::{
     ClusterTopology, InstanceFlags, MaterialId, MeshPipelineId, MeshStages, OpaquePass, PipelineId,
-    ProducerDesc, ProducerUpdate, Renderer, SceneCompute, TransformGroupId,
+    ProducerDesc, ProducerUpdate, SceneCompute, TransformGroupId,
 };
-use orr_math::{Mat4, Vec2, Vec3};
 
 use crate::field::Heights;
 use crate::linked_blades as linked;

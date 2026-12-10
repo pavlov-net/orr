@@ -9,9 +9,10 @@ A scene holds instances of models, lights, an environment and a medium. This one
 model from a [mounted pack](/guides/assets/) and adds a sun:
 
 ```rust
-use orr::{
-    FrameDesc, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, SceneDesc,
-    SceneLightingSettings, TransformGroupDesc,
+use orr::FrameDesc;
+use orr::lighting::SceneLightingSettings;
+use orr::scene::{
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, SceneDesc, TransformGroupDesc,
 };
 
 let scene = renderer
@@ -27,10 +28,10 @@ let group = w
         count: 1,
         writer: GroupWriter::Cpu,
         kind: GroupKind::Placements,
-        anchor: orr_math::DVec3::ZERO,
+        anchor: orr::math::DVec3::ZERO,
     })
     .expect("transform group");
-w.transforms(group, 0, 1).expect("transforms").fill(orr_math::Affine3::IDENTITY.into());
+w.transforms(group, 0, 1).expect("transforms").fill(orr::math::Affine3::IDENTITY.into());
 w.add_instances(&InstancesDesc {
     model,
     copies: 1,

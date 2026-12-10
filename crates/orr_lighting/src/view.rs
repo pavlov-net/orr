@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use orr_math::{DVec3, Quat};
-use orr_scene::orr_gpu::{
+use orr_gpu::{
     self, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
     HitTable, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureUsage,
 };
+use orr_math::{DVec3, Quat};
 use orr_scene::{
     ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
     MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena, ViewConstants,
@@ -2064,7 +2064,7 @@ impl LightingKernels {
         needs: PathNeeds,
         lighting: &ViewLighting,
     ) -> Result<WaitedPaths, Error> {
-        let _zone = orr_scene::orr_gpu::zone!("wait for path pipelines");
+        let _zone = orr_gpu::zone!("wait for path pipelines");
         // The masked support kernels compile beside the path pipelines waited for first.
         ask_support(&self.support.masked, needs, lighting)?;
         let waited = self.paths.wait_exact(scene, needs, lighting)?;
@@ -2123,7 +2123,7 @@ impl LightingKernels {
         lighting: &ViewLighting,
         hits: &HitTableWriter<'_>,
     ) -> Result<(), Error> {
-        let _zone = orr_scene::orr_gpu::zone!("record media");
+        let _zone = orr_gpu::zone!("record media");
         let masked = self.masked_frame(pass, lighting);
         let set = self.froxel_walk_set(scene, pass, lighting, masked.runs)?;
         let walks = match &set {
@@ -2200,7 +2200,7 @@ impl LightingKernels {
         pass: &ViewPass,
         lighting: &ViewLighting,
     ) -> Result<(), Error> {
-        let _zone = orr_scene::orr_gpu::zone!("record media apply");
+        let _zone = orr_gpu::zone!("record media apply");
         let masked = self.masked_frame(pass, lighting);
         self.support
             .media
@@ -2248,7 +2248,7 @@ impl LightingKernels {
         lighting: &ViewLighting,
         hits: &HitTableWriter<'_>,
     ) -> Result<(), Error> {
-        let _zone = orr_scene::orr_gpu::zone!("record paths");
+        let _zone = orr_gpu::zone!("record paths");
         if lighting.max_bounces > MAX_BOUNCES {
             return Err(Error::Settings("max_bounces must be at most MAX_BOUNCES"));
         }
@@ -2849,7 +2849,7 @@ impl LightingKernels {
         pass: &ViewPass,
         lighting: &ViewLighting,
     ) -> Result<(), Error> {
-        let _zone = orr_scene::orr_gpu::zone!("record guides");
+        let _zone = orr_gpu::zone!("record guides");
         let masked = self.masked_frame(pass, lighting);
         let set = masked.take(Masked::Guides)?;
         let guides = set.get(Masked::Guides).expect("taken above");

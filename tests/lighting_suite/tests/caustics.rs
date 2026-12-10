@@ -17,10 +17,10 @@ use lighting_suite::bed::{
 use lighting_suite::welch::{assert_mean, assert_same_mean};
 use orr_gpu::KernelSet;
 use orr_lighting::{
-    CausticSettings, CausticStats, DirectionalLight, DiscProfile, Light, LightingDebugView,
-    SceneLightingSettings, ViewLighting,
+    CausticSettings, CausticStats, LightingDebugView, SceneLightingSettings, ViewLighting,
 };
 use orr_math::{Affine3, DVec2, DVec3, Mat3, Vec2, Vec3};
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 
 fn paths(settings: ViewLighting) -> Paths {
     Paths::new(&KernelSet::default(), settings)

@@ -3,9 +3,9 @@
 
 use std::fmt;
 
+use orr_gpu::{Device, KernelSet};
 use orr_lighting::OriginProbe;
 use orr_output::ReconstructionMode;
-use orr_scene::orr_gpu::{Device, KernelSet};
 use orr_scene::{RasterView, ViewHistoryId};
 
 use crate::{Result, ViewState};

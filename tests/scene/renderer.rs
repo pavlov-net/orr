@@ -13,18 +13,19 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use orr::orr_output::{
-    ReconstructionBackend, ReconstructionFeature, ReconstructionInputs, ReconstructionMode,
-    ReconstructionSupport, UpscaleQuality,
+use orr::lighting::{ReferenceSettings, ViewLighting};
+use orr::output::{
+    AutoExposure, Exposure, GlareMethod, HookPass, OutputDebug, PostQuality, ReconstructionBackend,
+    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
+    UpscaleQuality, ViewOutput,
 };
-use orr::{
-    ArenaReport, AutoExposure, DirectionalLight, DiscProfile, Exposure, FrameDesc, FrameTime,
-    Glare, GlareMethod, GroupKind, GroupWriter, HookPass, InstanceFlags, InstancePageRef,
-    InstancesDesc, Lens, Light, LightId, LitView, OutputDebug, PageId, PipelineId, PostQuality,
-    Projection, ReferenceSettings, ReloadReport, Renderer, RendererDesc, SceneDesc, SceneId,
-    TextureFilter, TransformGroupDesc, TransparencyPass, ViewDesc, ViewHooks, ViewLighting,
-    ViewOutput, ViewTarget,
+use orr::scene::{
+    ArenaReport, DirectionalLight, DiscProfile, FrameTime, Glare, GroupKind, GroupWriter,
+    InstanceFlags, InstancePageRef, InstancesDesc, Lens, Light, LightId, PageId, PipelineId,
+    Projection, ReloadReport, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc,
+    TransparencyPass, ViewDesc,
 };
+use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, Instances, Linear, Manifest, MeshInput, MeshSettings, Placement,
     PrototypeSpec, SectionSpec, Source,
@@ -390,7 +391,11 @@ fn lamp() -> Arc<[u8]> {
 }
 
 /// Places `pack`'s floor and box, a sun and the focus in `scene`; returns the sun's id.
-fn place_floor_and_box(f: &orr::Frame<'_>, scene: SceneId, models: [orr::ModelId; 2]) -> LightId {
+fn place_floor_and_box(
+    f: &orr::Frame<'_>,
+    scene: SceneId,
+    models: [orr::scene::ModelId; 2],
+) -> LightId {
     let mut s = f.scene(scene).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
@@ -437,7 +442,7 @@ fn sun() -> Light {
 /// The view of `scene` from `eye`, looking at the origin, rendered into `image`.
 fn view_of<'a>(
     scene: SceneId,
-    history: orr::ViewHistoryId,
+    history: orr::scene::ViewHistoryId,
     eye: DVec3,
     image: &'a orr_gpu::Texture,
 ) -> LitView<'a> {
@@ -1013,7 +1018,7 @@ fn the_path_mask_is_what_a_specialized_view_asks_for() {
     };
     let mut masks = specialized_masks(floor_and_box(), &[ViewLighting::default(), reference]);
     let glass = specialized_masks(floor_and_box_of(glass), &[ViewLighting::default()]);
-    let frost = u64::from(orr::orr_lighting::path_may::MAY_FROST);
+    let frost = u64::from(orr::lighting::path_may::MAY_FROST);
     assert_ne!(glass[0] & frost, 0, "the glass keeps no frosted-glass term");
     masks.extend(glass);
     masks.extend(specialized_masks(
@@ -1141,7 +1146,7 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
         orr::Error::PathKernels(e) => {
             assert_matches!(
                 &*e,
-                orr::LightingError::LateCompile { kernel, .. } if *kernel == "path pipeline",
+                orr::lighting::Error::LateCompile { kernel, .. } if *kernel == "path pipeline",
                 "{e}"
             );
         }
@@ -1209,7 +1214,7 @@ fn aliased_view_targets_render_the_same_images_in_less_memory() {
 }
 
 /// Places `pack`'s lamp at the origin of `scene`, alone, with the focus on it.
-fn place_lamp(f: &orr::Frame<'_>, scene: SceneId, lamp: orr::ModelId) {
+fn place_lamp(f: &orr::Frame<'_>, scene: SceneId, lamp: orr::scene::ModelId) {
     let mut s = f.scene(scene).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {

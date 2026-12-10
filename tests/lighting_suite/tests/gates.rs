@@ -17,9 +17,10 @@ use orr_lighting::path_may::{
     MAY_UPDATE, MAY_VIEW, MAY_WALK,
 };
 use orr_lighting::{
-    DofBackgroundPass, Light, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
+    DofBackgroundPass, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Mat3, Vec3};
+use orr_scene::Light;
 use orr_scene::SceneFeatures;
 
 /// A gate of [`gates`]: [`Gate`] with a scene and a setup that capture nothing.

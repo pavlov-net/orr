@@ -1,13 +1,13 @@
 //! One atmosphere's GPU state and the LUT passes recorded at the scene compute point.
 
-use orr::abi::{GpuPtr, StorageImageIndex, TextureIndex};
-use orr::orr_gpu::{
-    AddressMode, Allocation, ComputePipeline, Device, Filter, Format, Hazards, MemoryKind,
-    SamplerDesc, ShaderStage, SpecData, Stages, Texture, TextureDesc, TextureKind, TextureMemory,
-    TextureUsage, TimelinePoint, ViewDesc,
+use orr::Result;
+use orr::gpu::{
+    AddressMode, Allocation, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, MemoryKind,
+    SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureKind, TextureMemory, TextureUsage, TimelinePoint, ViewDesc,
 };
-use orr::{LightId, Result, SceneCompute};
-use orr_math::DVec3;
+use orr::math::DVec3;
+use orr::scene::{LightId, SceneCompute};
 use orr_shaders::bytemuck::Zeroable;
 
 use crate::block::{self, PASSES};

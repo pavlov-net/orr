@@ -12,8 +12,9 @@ use lighting_suite::bed::{
 };
 use lighting_suite::{TestScene, assert_clean, linked};
 use orr_gpu::{GpuPtr, KernelSet};
-use orr_lighting::{EnvironmentMapGpu, Light, LightingDebugView, ReferenceSettings, ViewLighting};
+use orr_lighting::{EnvironmentMapGpu, LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Affine3, Mat3, Vec3};
+use orr_scene::Light;
 use orr_scene::{EnvironmentData, RendererDesc, SceneDesc, SceneWriter};
 
 fn at(model: &'static str, linear: Mat3, at: Vec3) -> Item {

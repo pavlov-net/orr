@@ -30,6 +30,7 @@ use orr_gpu::{
     Texture, TextureRegion,
 };
 use orr_math::{Affine3, DMat4, DQuat, DVec2, DVec3, DVec4, Mat3, Quat, UVec2, Vec2, Vec3, Vec4};
+use orr_pack::AffineRows;
 use orr_pack::clip::Clip;
 use orr_pack::instance::{InstanceRecord, MOTION_WINDOW_BYTES, MotionRow};
 use orr_pack::material::{Material, slot};
@@ -43,8 +44,8 @@ use orr_scene::testing::{
     table_entries, visible_clusters, wait,
 };
 use orr_scene::{
-    AffineRows, BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
-    DecalGpu, EditDesc, EditId, EditRef, FocusPoint, FrameDesc, FrameTime, GroupKind, GroupWriter,
+    BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels, DecalGpu,
+    EditDesc, EditId, EditRef, FocusPoint, FrameDesc, FrameTime, GroupKind, GroupWriter,
     InstanceFlags, InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MeshGpu,
     ModelGpu, ModelId, MountId, PackSource, Pose, Projection, RasterGpu, RasterView, RendererDesc,
     SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc,
@@ -7650,7 +7651,7 @@ fn traced_dag_cuts_hit_what_the_raster_drew_and_close_without_cracks() {
 /// coarsest cached cut.
 #[test]
 fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
-    use orr::orr_lighting::OriginProbes;
+    use orr::lighting::OriginProbes;
     let _serial = serial();
     let mut w = traversed_world();
     let items = dag_items();

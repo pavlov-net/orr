@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use orr_math::DVec3;
+use orr::math::DVec3;
 
 pub(super) fn rayleigh(cos: f64) -> f64 {
     3.0 / (16.0 * PI) * (1.0 + cos * cos)
