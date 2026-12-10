@@ -17,7 +17,7 @@
 
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use orr_shaders::build::{Build, CpuLibrary, Error, LinkPoint, Lint, Output};
 
@@ -59,37 +59,29 @@ fn corpus(dir: &Path, out: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// A link point, the name linked there, the module (a file in a consumer directory) and the
+/// A link point, the name linked there, the module (a file of a consumer directory, by its name there) and the
 /// Slang type.
-type Link<M> = (LinkPoint, &'static str, M, &'static str);
+type Link = (LinkPoint, &'static str, &'static str, &'static str);
 
 /// Three surfaces: two that replace the standard one, one with its own `coverage` and one
 /// without, and one that adjusts it; a displacement, an environment and a medium.
-const LINKS: [Link<&str>; 6] = [
-    (LinkPoint::Surface, "ground", "ground.slang", "GroundBlend"),
-    (LinkPoint::Surface, "grass", "grass.slang", "Grass"),
-    (LinkPoint::Surface, "moss", "moss.slang", "Moss"),
-    (LinkPoint::Displacement, "waves", "waves.slang", "Waves"),
-    (LinkPoint::Environment, "dome", "dome.slang", "Dome"),
-    (LinkPoint::Medium, "air", "air.slang", "Air"),
+const LINKS: [Link; 6] = [
+    (LinkPoint::Surface, "ground", "ground", "GroundBlend"),
+    (LinkPoint::Surface, "grass", "grass", "Grass"),
+    (LinkPoint::Surface, "moss", "moss", "Moss"),
+    (LinkPoint::Displacement, "waves", "waves", "Waves"),
+    (LinkPoint::Environment, "dome", "dome", "Dome"),
+    (LinkPoint::Medium, "air", "air", "Air"),
 ];
 
 /// A large surface linked into orr's own kernels.
-const ORR_SURFACE: [Link<&str>; 1] = [(LinkPoint::Surface, "strata", "strata.slang", "Strata")];
+const ORR_SURFACE: [Link; 1] = [(LinkPoint::Surface, "strata", "strata", "Strata")];
 
 /// The points orr's own kernels declare.
-const ORR_LINKS: [Link<&str>; 2] = [
-    (LinkPoint::Environment, "dome", "dome.slang", "Dome"),
-    (LinkPoint::Medium, "air", "air.slang", "Air"),
+const ORR_LINKS: [Link; 2] = [
+    (LinkPoint::Environment, "dome", "dome", "Dome"),
+    (LinkPoint::Medium, "air", "air", "Air"),
 ];
-
-/// `links` with their modules in `dir`.
-fn within(dir: &Path, links: &[Link<&str>]) -> Vec<Link<PathBuf>> {
-    links
-        .iter()
-        .map(|&(point, name, module, ty)| (point, name, dir.join(module), ty))
-        .collect()
-}
 
 fn renderer(src: &Path, out: &Path) -> Result<Output, Error> {
     Build::new()?
@@ -100,17 +92,20 @@ fn renderer(src: &Path, out: &Path) -> Result<Output, Error> {
         .compile()
 }
 
+/// A build that links `links`, whose modules are in `modules`, into the kernels of `link_points`.
 fn consumer(
     roots: &str,
     link_points: &str,
     out: &Path,
-    links: &[Link<PathBuf>],
+    modules: &Path,
+    links: &[Link],
 ) -> Result<Output, Error> {
     links
         .iter()
         .fold(
             Build::new()?
                 .roots(roots)
+                .include(modules)
                 .link_points(link_points)
                 .out_dir(out),
             |b, (point, name, module, ty)| b.link(*point, name, module, ty),
@@ -121,12 +116,14 @@ fn consumer(
 fn fixture_consumer(
     renderer: &Output,
     out: &Path,
-    links: &[Link<PathBuf>],
+    modules: &Path,
+    links: &[Link],
 ) -> Result<Output, Error> {
     consumer(
         &renderer.shader_dirs,
         &renderer.link_points.display().to_string(),
         out,
+        modules,
         links,
     )
 }
@@ -223,7 +220,6 @@ fn link(dir: &Path, out: &Path) -> Result<(), Error> {
     let orr_points = env::var("DEP_ORR_LINK_POINTS").expect("orr's link points");
 
     let consumer_dir = dir.join("consumer");
-    let links = within(&consumer_dir, &LINKS);
     let hot_consumer = out.join("hot-consumer");
     copy_slang(&consumer_dir, &hot_consumer, &|_, text| Some(text));
 
@@ -232,19 +228,26 @@ fn link(dir: &Path, out: &Path) -> Result<(), Error> {
         &r.shader_dirs,
         &r.link_points.display().to_string(),
         &out.join("hot-linked"),
-        &within(&hot_consumer, &LINKS),
+        &hot_consumer,
+        &LINKS,
     )?;
-    fixture_consumer(&r, &out.join("linked"), &links)?;
-    fixture_consumer(&r, &out.join("unlinked"), &[])?;
+    fixture_consumer(&r, &out.join("linked"), &consumer_dir, &LINKS)?;
+    fixture_consumer(&r, &out.join("unlinked"), &consumer_dir, &[])?;
     let edited = renderer(&edited_src, &out.join("edited-renderer"))?;
-    fixture_consumer(&edited, &out.join("edited"), &links)?;
-    let orr_links = within(&consumer_dir, &ORR_LINKS);
-    consumer(&orr_roots, &orr_points, &out.join("orr"), &orr_links)?;
+    fixture_consumer(&edited, &out.join("edited"), &consumer_dir, &LINKS)?;
+    consumer(
+        &orr_roots,
+        &orr_points,
+        &out.join("orr"),
+        &consumer_dir,
+        &ORR_LINKS,
+    )?;
     consumer(
         &orr_roots,
         &orr_points,
         &out.join("orr-strata"),
-        &within(&consumer_dir, &ORR_SURFACE),
+        &consumer_dir,
+        &ORR_SURFACE,
     )?;
     let edited = edited_orr(
         &orr_roots,
@@ -255,14 +258,16 @@ fn link(dir: &Path, out: &Path) -> Result<(), Error> {
         &edited.shader_dirs,
         &edited.link_points.display().to_string(),
         &out.join("edited-orr"),
-        &orr_links[..1],
+        &consumer_dir,
+        &ORR_LINKS[..1],
     )?;
-    links
+    LINKS
         .iter()
         .fold(
             CpuLibrary::new()?
                 .source(dir.join("cpu/calls.slang"))
                 .include(&src)
+                .include(&consumer_dir)
                 .out_dir(out),
             |b, (point, name, module, ty)| b.link(*point, name, module, ty),
         )

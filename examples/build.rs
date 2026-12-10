@@ -7,7 +7,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use orr_shaders::build::{Build, Error, LinkPoint, Output, module_file};
+use orr_shaders::build::{Build, Error, LinkPoint, Output};
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(dlss)");
@@ -53,17 +53,15 @@ const GRASS: &str = "orr_examples_grass";
 /// `blades`, `BladeGeometry` and `BladeSurface` linked too, into `linked_blades/`.
 fn link_kernels(dir: &Path, blades: bool) -> Result<Output, Error> {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let roots = env::var("DEP_ORR_ATMOSPHERE_SHADER_DIRS").expect("orr_atmosphere shader roots");
-    let module =
-        module_file(&roots, "orr_atmosphere.atmosphere").expect("orr_atmosphere's atmosphere");
+    let sky = "orr_atmosphere.atmosphere";
     let build = Build::new()?
         .dep("orr_atmosphere")
-        .link(LinkPoint::Environment, "sky", &module, "AtmosphereSky")
-        .link(LinkPoint::Medium, "air", &module, "AtmosphereMedium");
+        .link(LinkPoint::Environment, "sky", sky, "AtmosphereSky")
+        .link(LinkPoint::Medium, "air", sky, "AtmosphereMedium");
     if !blades {
         return build.out_dir(out.join("linked")).compile();
     }
-    let field = dir.join("grass").join("blade_surface.slang");
+    let field = format!("{GRASS}.blade_surface");
     build
         .include_as("orr_examples", dir.join("shaders"))
         .include_as(GRASS, dir.join("grass"))

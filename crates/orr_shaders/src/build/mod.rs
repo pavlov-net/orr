@@ -31,7 +31,6 @@ pub use lint::{Lint, LintError};
 use locate::SLANG_VERSION;
 #[cfg(feature = "hot-reload")]
 pub use reload::{Reload, Watcher};
-pub use roots::module_file;
 use toolchain::SLANGC_OPTIONS;
 
 use std::path::{Path, PathBuf};

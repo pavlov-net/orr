@@ -82,16 +82,11 @@ impl CpuLibrary {
         self
     }
 
-    /// Links Slang type `ty` from `module` into every source that declares `point`, with
-    /// the same generated module and ids as [`Build::link`](super::Build::link).
-    pub fn link(
-        mut self,
-        point: LinkPoint,
-        name: &str,
-        module: impl AsRef<Path>,
-        ty: &str,
-    ) -> Self {
-        self.links.push(Link::new(point, name, module.as_ref(), ty));
+    /// Links Slang type `ty` from the module named `module` of an import root into every source
+    /// that declares `point`, with the same generated module and ids as
+    /// [`Build::link`](super::Build::link).
+    pub fn link(mut self, point: LinkPoint, name: &str, module: &str, ty: &str) -> Self {
+        self.links.push(Link::new(point, name, module, ty));
         self
     }
 
@@ -115,13 +110,12 @@ impl CpuLibrary {
             .map(Root::canonical)
             .collect::<Result<Vec<_>, Error>>()?;
         import_roots.extend(roots::library()?);
-        let links = link::resolve(&self.links, &import_roots)?;
-        import_roots.extend(link::module_dirs(&links));
         let crate_dir = canonical(&manifest)?;
         let mounts = Arc::new(Mounts::new(
             &import_roots,
             &[("crate", &crate_dir), ("out", &out_dir)],
         )?);
+        let links = link::resolve(&self.links, &mounts, Target::Cpu, None)?;
         let mut options: Vec<String> = OPTIONS.iter().map(|s| (*s).to_owned()).collect();
         for path in mounts.search_paths() {
             options.extend(["-I".to_owned(), path]);
