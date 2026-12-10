@@ -52,11 +52,14 @@ cfg_select! {
             /// A VMA or Vulkan call failed.
             #[error("{call} failed: {result}")]
             Vulkan {
+                /// The function that failed.
                 call: &'static str,
+                /// What it returned.
                 result: vk::Result,
             },
         }
 
+        /// A result with orr_memory's [`Error`].
         pub type Result<T, E = Error> = std::result::Result<T, E>;
 
         fn check(call: &'static str, result: sys::VkResult) -> Result<()> {

@@ -123,6 +123,7 @@ pub struct Radiance {
 /// In-scatter and transmittance along a finite segment.
 #[derive(Clone, Debug)]
 pub struct Segment {
+    /// Light scattered toward the segment's origin.
     pub inscatter: Radiance,
     /// Per channel.
     pub transmittance: Vec<f64>,
@@ -155,6 +156,7 @@ impl Reference {
         }
     }
 
+    /// The medium at `channels`' spectral resolution.
     pub fn run(&self, channels: Channels) -> Run<'_> {
         let a = &self.atmosphere;
         let alpha = f64::from(a.aerosol.angstrom_exponent);

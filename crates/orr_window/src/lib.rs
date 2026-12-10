@@ -42,12 +42,19 @@ pub struct DisplayHeadroom {
 /// `headroom` instead of the luminance fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DisplayInfo {
+    /// Whether the OS has HDR on for the display.
     pub os_hdr_on: Option<bool>,
+    /// Peak luminance in nits, for a small part of the screen.
     pub max_nits: Option<f32>,
+    /// The luminance in nits the whole screen can hold at once.
     pub max_full_frame_nits: Option<f32>,
+    /// Black's luminance in nits.
     pub min_nits: Option<f32>,
+    /// The luminance in nits the OS shows SDR white at.
     pub sdr_white_nits: Option<f32>,
+    /// The display's range relative to SDR white.
     pub headroom: Option<DisplayHeadroom>,
+    /// The display's refresh rate.
     pub refresh_hz: Option<f32>,
     /// Red, green, blue and white, CIE 1931 xy.
     pub primaries_xy: Option<[[f32; 2]; 4]>,
@@ -73,6 +80,7 @@ impl fmt::Debug for DisplayFeed {
 }
 
 impl DisplayFeed {
+    /// A feed holding `info`, at change count 0.
     pub fn new(info: DisplayInfo) -> Self {
         Self(Arc::new(FeedState {
             latest: Mutex::new((0, info)),
@@ -122,10 +130,13 @@ impl DisplayFeed {
 /// Errors from orr_window.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// This platform has no watch for the window handle's kind of window.
     #[error("no display watch for this kind of window")]
     UnsupportedWindow,
+    /// [`DisplayWatch::new`] ran on a thread other than the window's.
     #[error("a display watch must be made on the thread that owns the window")]
     NotWindowThread,
+    /// A Windows call failed.
     #[cfg(windows)]
     #[error("display watch: {0}")]
     Windows(OsError),
@@ -137,6 +148,7 @@ pub enum Error {
 #[error(transparent)]
 pub struct OsError(windows_core::Error);
 
+/// A result with orr_window's [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Watches the monitor a window is on and publishes what the OS reports for it to a

@@ -61,9 +61,13 @@ pub struct Atmosphere {
     pub top_radius: f32,
     /// Ground albedo of the virtual planet below the horizon, linear Rec.2020.
     pub ground_albedo: Vec3,
+    /// Scattering by air molecules.
     pub rayleigh: Rayleigh,
+    /// Haze, dust and smoke.
     pub aerosol: Aerosol,
+    /// Absorption by ozone.
     pub ozone: Ozone,
+    /// A fog layer near the ground.
     pub height_fog: Option<HeightFog>,
     /// Airglow, zodiacal light and starlight in the sky: 2e-4 cd/m^2 at the ground zenith with
     /// the Earth defaults, dimmer through a denser medium.
@@ -119,6 +123,7 @@ pub struct Aerosol {
     /// Angstrom exponent: extinction scales as `(lambda / 550 nm)^-angstrom_exponent`.
     /// The spectral tables cover 0 to 2.5.
     pub angstrom_exponent: f32,
+    /// The share of extinction that scatters; the rest absorbs.
     pub single_scattering_albedo: f32,
     /// Scale height, m.
     pub scale_height: f32,
@@ -147,22 +152,27 @@ impl Aerosol {
         }
     }
 
+    /// OPAC clean continental.
     pub const fn clean_continental() -> Self {
         Aerosol::new(0.064, 1.42, 0.972, 0.709, 2460.0)
     }
 
+    /// OPAC continental average.
     pub const fn continental_average() -> Self {
         Aerosol::new(0.151, 1.42, 0.925, 0.703, 2010.0)
     }
 
+    /// OPAC urban.
     pub const fn urban() -> Self {
         Aerosol::new(0.643, 1.43, 0.817, 0.689, 1820.0)
     }
 
+    /// OPAC desert.
     pub const fn desert() -> Self {
         Aerosol::new(0.286, 0.17, 0.888, 0.729, 1980.0)
     }
 
+    /// OPAC maritime clean.
     pub const fn maritime_clean() -> Self {
         Aerosol::new(0.096, 0.08, 0.997, 0.772, 1060.0)
     }

@@ -19,7 +19,9 @@ unsafe impl Sync for VirtualBlock {}
 /// A range of a [`VirtualBlock`], given back with [`VirtualBlock::deallocate`].
 #[derive(Debug)]
 pub struct VirtualAllocation {
+    /// Where the range starts, in units from the block's start.
     pub offset: u64,
+    /// The range's length in units.
     pub size: u64,
     raw: sys::VmaVirtualAllocation,
     block: sys::VmaVirtualBlock,
@@ -34,6 +36,7 @@ unsafe impl Sync for VirtualAllocation {}
 /// What a [`VirtualBlock`] holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VirtualStats {
+    /// Live ranges.
     pub allocations: u32,
     /// Units in live ranges.
     pub allocation_bytes: u64,
@@ -113,6 +116,7 @@ impl VirtualBlock {
         self.generation += 1;
     }
 
+    /// What the block holds now.
     pub fn stats(&self) -> VirtualStats {
         let mut s = sys::VmaDetailedStatistics::default();
         // SAFETY: a live block and an out pointer.

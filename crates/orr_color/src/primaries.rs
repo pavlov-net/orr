@@ -10,9 +10,13 @@ use crate::Chromaticity;
 /// `(1, 1, 1)`.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct RgbPrimaries {
+    /// The color of `(1, 0, 0)`.
     pub red: Chromaticity,
+    /// The color of `(0, 1, 0)`.
     pub green: Chromaticity,
+    /// The color of `(0, 0, 1)`.
     pub blue: Chromaticity,
+    /// The color of `(1, 1, 1)`.
     pub white: Chromaticity,
 }
 
@@ -110,8 +114,11 @@ pub(crate) fn adaptation(cone: DMat3, src: Chromaticity, dst: Chromaticity) -> D
 )]
 #[repr(u8)]
 pub enum Primaries {
+    /// [`RgbPrimaries::REC709`].
     Rec709 = 0,
+    /// [`RgbPrimaries::DISPLAY_P3`].
     DisplayP3 = 1,
+    /// [`RgbPrimaries::REC2020`].
     Rec2020 = 2,
 }
 

@@ -11,6 +11,7 @@ pub struct RangeAllocator {
 }
 
 impl RangeAllocator {
+    /// An allocator with all of `0..capacity` free.
     pub fn new(capacity: u32) -> Self {
         let mut free = BTreeMap::new();
         if capacity > 0 {

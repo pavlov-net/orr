@@ -58,11 +58,12 @@ impl HeapAllocation {
         &self.heap
     }
 
-    /// Where the range starts in its heap.
+    /// Where the range starts in its heap, in bytes.
     pub fn offset(&self) -> u64 {
         self.offset
     }
 
+    /// The range's length in bytes.
     pub fn size(&self) -> u64 {
         self.size
     }
@@ -77,9 +78,13 @@ impl HeapAllocation {
 /// them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeapPoolStats {
+    /// Live heaps.
     pub heaps: u32,
+    /// Bytes in `heaps`.
     pub heap_bytes: u64,
+    /// Live ranges.
     pub ranges: u32,
+    /// Bytes in `ranges`.
     pub range_bytes: u64,
 }
 

@@ -10,6 +10,7 @@ pub struct Arena {
 }
 
 impl Arena {
+    /// An empty arena over `[base, base + size)`.
     pub fn new(base: u64, size: u64) -> Self {
         Self {
             base,
@@ -52,10 +53,12 @@ impl Arena {
         self.used = 0;
     }
 
+    /// The start of the arena's range.
     pub fn base(&self) -> u64 {
         self.base
     }
 
+    /// The length of the arena's range.
     pub fn size(&self) -> u64 {
         self.size
     }
