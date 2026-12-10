@@ -23,7 +23,7 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::RasterSet, 5),
     (Class::Skeleton, 5),
     (Class::Clip, 6),
-    (Class::NeuralTextureSet, 7),
+    (Class::NeuralTextureSet, 8),
     (Class::Subd, 5),
     (Class::Volume, 2),
     (Class::TextureTiles, 1),

@@ -314,8 +314,8 @@ void compress(Run const& run, OrrNtcInput const* in, OrrNtcResult* out, OrrNtcSi
         }
     }
 
-    ntc::InferenceWeightType const kinds[] = {ntc::InferenceWeightType::GenericInt8,
-                                              ntc::InferenceWeightType::GenericFP8,
+    // The FP8 kinds only: orr's decoder reads no other.
+    ntc::InferenceWeightType const kinds[] = {ntc::InferenceWeightType::GenericFP8,
                                               ntc::InferenceWeightType::CoopVecFP8};
     for (ntc::InferenceWeightType kind : kinds) {
         void const* data = nullptr;
