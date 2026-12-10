@@ -137,9 +137,9 @@ jobs:
           path: ${{ runner.temp }}/rustdoc
           retention-days: 7
 
-  # Packs the site from main for GitHub Pages, with the rustdoc under its rust/, and `deploy-site`
-  # publishes it. They don't wait for the tests: the docs show main as it is.
-  package-site:
+  # Packs the site from main for GitHub Pages, with the rustdoc under its rust/, and
+  # `pages-deploy` publishes it. They don't wait for the tests: the docs show main as it is.
+  pages:
     needs: [site, docs]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -159,8 +159,8 @@ jobs:
 
   # In a job of its own: deploy-pages looks the artifact up by name, and in the job that uploaded
   # it, GitHub's artifact list sometimes doesn't show it yet.
-  deploy-site:
-    needs: package-site
+  pages-deploy:
+    needs: pages
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
