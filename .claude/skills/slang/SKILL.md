@@ -32,7 +32,7 @@ and generates Rust for roots, records and modules. It compiles no code.
 - Zero-initialize with `T()`.
 - A crate's Slang API is its `src/lib.slang`: the modules it `__exported import`s, which an
   app's kernels load with `import <crate>;`. Add a module there only when apps need it; a crate
-  whose modules serve only orr keeps an empty root.
+  whose modules serve only orr has no `lib.slang`.
 - A top-level declaration is `public` only where another module or an app's kernels use it;
   the rest stay internal, widened when a use appears. A type's members take its visibility, so
   don't mark them, but extension members need their own `public`.
