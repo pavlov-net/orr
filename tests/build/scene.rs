@@ -35,39 +35,19 @@ pub(crate) fn build(dir: &Path, out: &Path) -> Result<(), Error> {
         .out_dir(out.join("hot"))
         .compile()?;
 
-    let surface = |name: &str| dir.join(format!("surfaces/{name}.slang"));
     Build::new()?
         .dep("orr_scene")
         .include_as("scene", &kernels)
+        .include(dir.join("surfaces"))
         .link_points(&own_points.display().to_string())
         .out_dir(out.join("linked"))
-        .link(
-            LinkPoint::Surface,
-            "parallax",
-            surface("parallax"),
-            "Parallax",
-        )
-        .link(LinkPoint::Surface, "probe", surface("probe"), "Probe")
-        .link(LinkPoint::Surface, "steady", surface("steady"), "Steady")
-        .link(LinkPoint::Surface, "words", surface("words"), "Words")
-        .link(
-            LinkPoint::Displacement,
-            "ripple",
-            surface("ripple"),
-            "Ripple",
-        )
-        .link(
-            LinkPoint::Displacement,
-            "cliffs",
-            surface("cliffs"),
-            "Cliffs",
-        )
-        .link(
-            LinkPoint::Drawn,
-            "blades",
-            surface("drawn_blades"),
-            "DrawnBlades",
-        )
+        .link(LinkPoint::Surface, "parallax", "parallax", "Parallax")
+        .link(LinkPoint::Surface, "probe", "probe", "Probe")
+        .link(LinkPoint::Surface, "steady", "steady", "Steady")
+        .link(LinkPoint::Surface, "words", "words", "Words")
+        .link(LinkPoint::Displacement, "ripple", "ripple", "Ripple")
+        .link(LinkPoint::Displacement, "cliffs", "cliffs", "Cliffs")
+        .link(LinkPoint::Drawn, "blades", "drawn_blades", "DrawnBlades")
         .compile()?;
     Ok(())
 }

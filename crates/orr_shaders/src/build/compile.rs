@@ -15,7 +15,7 @@ use super::layout::{Plan, Planner};
 use super::link::{self, KernelPoints, Link, LinkModule, LinkPoint, LinkPoints};
 use super::lint::{self, Lint, LintError};
 use super::model::{HostConst, Model, StructDef, Ty};
-use super::roots::{self, Mounts, Root};
+use super::roots::{self, Mounts, Root, Target};
 use super::slang::{GlobalSession, Library};
 use super::vfs::Resolved;
 use super::{Error, SLANG_VERSION, SLANGC_OPTIONS, metal};
@@ -152,26 +152,22 @@ impl Build {
         self
     }
 
-    /// Links Slang type `ty` from `module` (relative to `CARGO_MANIFEST_DIR`) into every
-    /// kernel of the [`link_points`](Self::link_points) files that declares `point`. `module`
-    /// declares `ty` `public`: a generated module imports it by name.
+    /// Links Slang type `ty` from the module named `module` into every kernel of the
+    /// [`link_points`](Self::link_points) files that declares `point`. The name is found under
+    /// this build's roots, so a dependency's module needs only the dependency's
+    /// [`dep`](Self::dep) (`.dep("orr_atmosphere")` for `"orr_atmosphere.atmosphere"`), and a
+    /// crate's own module the [`include`](Self::include) or [`include_as`](Self::include_as) of
+    /// its directory. `module` declares `ty` `public`, not only re-exports it as a crate's
+    /// `lib.slang` does: a generated module imports it by name.
     ///
     /// Each such kernel is compiled once more with a generated module that exports the
     /// kernel's `extern struct`, and goes into `KERNELS` in `orr_kernels.rs`. Surfaces,
     /// displacements and drawn geometry become one `switch` each on the input's id: ids run
     /// from 1 in call order, id 0 and unknown ids call the default type, and `orr_kernels.rs`
     /// holds the ids as `surface::<NAME>`, `displacement::<NAME>` and `drawn::<NAME>`.
-    /// Environment and medium take one call each at most. A `module` under a prefixed root is
-    /// imported by its name there; any other is imported by its file stem, and its directory
-    /// joins the include path.
-    pub fn link(
-        mut self,
-        point: LinkPoint,
-        name: &str,
-        module: impl AsRef<Path>,
-        ty: &str,
-    ) -> Self {
-        self.links.push(Link::new(point, name, module.as_ref(), ty));
+    /// Environment and medium take one call each at most.
+    pub fn link(mut self, point: LinkPoint, name: &str, module: &str, ty: &str) -> Self {
+        self.links.push(Link::new(point, name, module, ty));
         self
     }
 
@@ -278,12 +274,29 @@ impl Build {
         let shader_dirs = roots::format_list(&roots);
         roots.extend(roots::library()?);
         let mounts = Arc::new(Mounts::new(&roots, &[("out", &out_dir)])?);
-        let mut lint_roots = roots.clone();
 
-        let links = link::resolve(&self.links, &roots)?;
         let mut listed = LinkPoints::default();
         for path in &self.link_points {
             listed.merge(LinkPoints::read(path)?);
+        }
+        // The linked kernels compile with their own roots too, and a linked module is found
+        // the way their imports find it.
+        let mut linked = None;
+        if !self.links.is_empty() {
+            let mut linked_roots = roots.clone();
+            for root in listed.kernels.iter().map(|k| &k.root) {
+                if !linked_roots.contains(root) {
+                    linked_roots.push(root.clone());
+                }
+            }
+            let linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
+            let links = link::resolve(
+                &self.links,
+                &linked_mounts,
+                Target::Spirv,
+                self.metal_check.then_some(Target::Metal),
+            )?;
+            linked = Some((links, linked_mounts));
         }
 
         let mut kernels = Vec::new();
@@ -325,30 +338,17 @@ impl Build {
 
         // The listed kernels compiled once more with the linked types.
         let mut linked_modules = BTreeMap::new();
-        let mut linked_roots = roots.clone();
         let mut linked_recipe = recipe.clone();
-        if !links.is_empty() {
-            let jobs = linked_jobs(&links, &listed, &out_dir)?;
-            let module_dirs = link::module_dirs(&links);
-            let kernel_roots = listed.kernels.iter().map(|k| &k.root);
-            for root in module_dirs.iter().chain(kernel_roots) {
-                if !linked_roots.contains(root) {
-                    linked_roots.push(root.clone());
-                }
-            }
-            for root in module_dirs {
-                if !lint_roots.contains(&root) {
-                    lint_roots.push(root);
-                }
-            }
-            let linked_mounts = Arc::new(Mounts::new(&linked_roots, &[("out", &out_dir)])?);
-            linked_recipe = self.recipe(&linked_mounts)?;
+        if let Some((links, linked_mounts)) = &linked {
+            let jobs = linked_jobs(links, &listed, &out_dir)?;
+            linked_recipe = self.recipe(linked_mounts)?;
             let run = self.run(&linked_recipe, jobs, &out_dir.join(RESOLVED[1]))?;
             linked_modules = run.modules;
             compiled.extend(run.compiled.into_iter().map(|n| format!("linked/{n}")));
         }
+        let links = linked.map_or_default(|(links, _)| links);
 
-        let mut lints = lint::duplicate_imports(&lint_roots);
+        let mut lints = lint::duplicate_imports(&roots);
         for (name, record) in modules.iter().chain(&linked_modules) {
             lints.extend(record.metal.iter().map(|message| LintError {
                 lint: Lint::Metal,
@@ -593,7 +593,7 @@ impl Build {
 
         let mut watched: Vec<PathBuf> = roots.into_iter().map(|r| r.dir).collect();
         watched.extend(self.link_points.iter().cloned());
-        watched.extend(links.iter().map(|l| l.module.clone()));
+        watched.extend(links.iter().map(|l| l.file.clone()));
         watched.extend(self.type_maps.iter().cloned());
         print_cargo(
             &shader_dirs,

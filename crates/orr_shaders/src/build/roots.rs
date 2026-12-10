@@ -93,43 +93,9 @@ impl Root {
             None => self.dir.display().to_string(),
         }
     }
-
-    /// The file this root gives `name` for `target`, if it exists.
-    fn file(&self, name: &str, target: Target) -> Option<PathBuf> {
-        let rest = match &self.prefix {
-            Some(prefix) if name == prefix => return form(&self.dir.join(LIB), target),
-            Some(prefix) => match name.strip_prefix(prefix.as_str())?.strip_prefix('.')? {
-                LIB_NAME => return None,
-                rest => rest,
-            },
-            None => name,
-        };
-        form(
-            &self
-                .dir
-                .join(PathBuf::from_iter(rest.split('.')))
-                .with_extension("slang"),
-            target,
-        )
-    }
-
-    /// The module name of the file at `path` under this root, when it has a prefix.
-    pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
-        let prefix = self.prefix.as_deref()?;
-        let rest = path.strip_prefix(&self.dir).ok()?.with_extension("");
-        if rest == Path::new(LIB_NAME) {
-            return Some(prefix.to_owned());
-        }
-        let parts: Vec<_> = rest
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect();
-        Some(format!("{prefix}.{}", parts.join(".")))
-    }
 }
 
-/// The file of a prefixed root's crate API, beside its `lib.rs`.
-const LIB: &str = "lib.slang";
+/// The stem of a prefixed root's crate API, `lib.slang` beside its `lib.rs`.
 const LIB_NAME: &str = "lib";
 
 /// The file that `path`, a `.slang` file, is in `target`'s sessions: its form for the target
@@ -253,6 +219,17 @@ impl Mounts {
             .into_iter()
             .chain(self.0.iter().filter(|m| m.search).map(|m| m.at.clone()))
             .collect()
+    }
+
+    /// The file an import of module `name` loads in `target`'s sessions when nothing beside the
+    /// importer has it: the first the search paths give, in order.
+    pub(crate) fn module_file(&self, name: &str, target: Target) -> Option<PathBuf> {
+        let rest = name.replace('.', "/");
+        self.search_paths()
+            .iter()
+            .filter_map(|at| self.real_path(&format!("{at}/{rest}.slang"), target))
+            .find(|p| p.is_file())
+            .map(|p| canonical_lossy(&p))
     }
 
     /// The virtual path of the file at `path`, under the mount of the longest directory that
@@ -391,19 +368,18 @@ pub(crate) fn format_list(roots: &[Root]) -> String {
     roots.iter().map(Root::entry).collect::<Vec<_>>().join(";")
 }
 
-/// The file an import of `name` loads in a SPIR-V session when nothing beside the importer has
-/// it.
-pub(crate) fn find(roots: &[Root], name: &str) -> Option<PathBuf> {
-    roots
-        .iter()
-        .find_map(|r| r.file(name, Target::Spirv))
-        .map(|p| canonical_lossy(&p))
-}
-
-/// The file of `name` in the `DEP_*_SHADER_DIRS` value `list`. For a build script that links a
-/// dependency's module (`module_file(&roots, "dep.sky")`).
-pub fn module_file(list: &str, name: &str) -> Option<PathBuf> {
-    find(&parse_list(list).collect::<Vec<_>>(), name)
+/// The module's own file of `path`, which may be a target's form of it.
+pub(crate) fn own_file(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    let own = name.as_deref().and_then(|n| {
+        Target::ALL
+            .iter()
+            .find_map(|t| n.strip_suffix(&format!(".{}", t.extension())))
+    });
+    match own {
+        Some(stem) => path.with_file_name(format!("{stem}.slang")),
+        None => path.to_path_buf(),
+    }
 }
 
 #[cfg(test)]

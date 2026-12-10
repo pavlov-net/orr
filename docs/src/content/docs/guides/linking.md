@@ -11,20 +11,20 @@ crate builds. `RendererDesc::default()` links nothing. To add `orr_atmosphere`'s
 `build` feature as a build dependency. Then compile the kernels in your `build.rs`:
 
 ```rust
-use orr_shaders::build::{Build, LinkPoint, module_file};
+use orr_shaders::build::{Build, LinkPoint};
 
-// Where orr_atmosphere's Slang source is. Cargo hands it to your build script because
-// orr_atmosphere has `links = "orr_atmosphere"`; you never set it yourself.
-let roots = std::env::var("DEP_ORR_ATMOSPHERE_SHADER_DIRS").expect("shader roots");
-let module = module_file(&roots, "orr_atmosphere.atmosphere").expect("atmosphere module");
+// `dep` reads the Slang roots orr_atmosphere publishes, so `link` finds its module by name.
 Build::new()
     .expect("build")
     .dep("orr_atmosphere")
-    .link(LinkPoint::Environment, "sky", &module, "AtmosphereSky")
-    .link(LinkPoint::Medium, "air", &module, "AtmosphereMedium")
+    .link(LinkPoint::Environment, "sky", "orr_atmosphere.atmosphere", "AtmosphereSky")
+    .link(LinkPoint::Medium, "air", "orr_atmosphere.atmosphere", "AtmosphereMedium")
     .compile()
     .expect("kernels");
 ```
+
+To link a type of your own, add the directory of its module with `include_as("my_crate", dir)`
+and name the module under that prefix: `my_crate.ground` for `dir/ground.slang`.
 
 Then include the generated `orr_kernels.rs` and pass its `KERNELS` as `RendererDesc::kernels`.
 Create an `orr_atmosphere::AtmosphereState`, and pass it the sun's `LightId` with `set_lights` so

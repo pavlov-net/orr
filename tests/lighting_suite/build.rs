@@ -17,19 +17,11 @@ fn main() {
     }
     let linked = Build::new().and_then(|b| {
         b.dep("orr_lighting")
+            .include(dir.join("surfaces"))
+            .include(dir.join("src"))
             .out_dir(out.join("linked"))
-            .link(
-                LinkPoint::Surface,
-                "context",
-                dir.join("surfaces/context.slang"),
-                "Context",
-            )
-            .link(
-                LinkPoint::Surface,
-                "rings",
-                dir.join("src/rings.slang"),
-                "Rings",
-            )
+            .link(LinkPoint::Surface, "context", "context", "Context")
+            .link(LinkPoint::Surface, "rings", "rings", "Rings")
             .compile()
     });
     if let Err(e) = linked {
@@ -37,13 +29,9 @@ fn main() {
     }
     let fogged = Build::new().and_then(|b| {
         b.dep("orr_lighting")
+            .include(dir.join("src"))
             .out_dir(out.join("fogged"))
-            .link(
-                LinkPoint::Medium,
-                "fog",
-                dir.join("src/media_types.slang"),
-                "StockFog",
-            )
+            .link(LinkPoint::Medium, "fog", "media_types", "StockFog")
             .compile()
     });
     if let Err(e) = fogged {

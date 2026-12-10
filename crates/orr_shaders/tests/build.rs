@@ -646,10 +646,13 @@ fn link_fixture(name: &str) -> (PathBuf, Output) {
     (dir, renderer)
 }
 
+/// A build that links into `renderer`'s kernels, with the fixture's `consumer/` modules
+/// imported as `consumer.<name>`.
 fn consumer(dir: &Path, renderer: &Output) -> Build {
     Build::new()
         .unwrap_or_else(|e| panic!("{e}"))
         .roots(&renderer.shader_dirs)
+        .include_as("consumer", dir.join("consumer"))
         .link_points(&renderer.link_points.display().to_string())
         .metal_check(false)
         .out_dir(dir.join("consumer-out"))
@@ -658,23 +661,12 @@ fn consumer(dir: &Path, renderer: &Output) -> Build {
 #[test]
 fn editing_a_linked_module_recompiles_only_the_kernels_it_links_into() {
     let (dir, renderer) = link_fixture("link-incremental");
-    let ground = dir.join("consumer/ground.slang");
     let compiled = |extra: bool| {
         let b = consumer(&dir, &renderer)
-            .link(LinkPoint::Surface, "ground", &ground, "Ground")
-            .link(
-                LinkPoint::Medium,
-                "air",
-                dir.join("consumer/air.slang"),
-                "Air",
-            );
+            .link(LinkPoint::Surface, "ground", "consumer.ground", "Ground")
+            .link(LinkPoint::Medium, "air", "consumer.air", "Air");
         let b = if extra {
-            b.link(
-                LinkPoint::Surface,
-                "grass",
-                dir.join("consumer/grass.slang"),
-                "Grass",
-            )
+            b.link(LinkPoint::Surface, "grass", "consumer.grass", "Grass")
         } else {
             b
         };
@@ -682,6 +674,7 @@ fn editing_a_linked_module_recompiles_only_the_kernels_it_links_into() {
     };
     assert_eq!(compiled(false), ["linked/fog", "linked/resolve"]);
     assert!(compiled(false).is_empty());
+    let ground = dir.join("consumer/ground.slang");
     fs::write(&ground, consumer_surface("Ground", "i.x * 4")).unwrap();
     assert_eq!(compiled(false), ["linked/resolve"]);
     assert_eq!(compiled(true), ["linked/resolve"]);
@@ -690,20 +683,26 @@ fn editing_a_linked_module_recompiles_only_the_kernels_it_links_into() {
 #[test]
 fn link_calls_are_checked() {
     let (dir, renderer) = link_fixture("link-errors");
-    let air = dir.join("consumer/air.slang");
-    let ground = dir.join("consumer/ground.slang");
     let message = |b: Build| match b.compile() {
         Err(Error::Link { message }) => message,
         other => panic!("expected a link error, got {other:?}"),
     };
-    let twice = consumer(&dir, &renderer)
-        .link(LinkPoint::Medium, "air", &air, "Air")
-        .link(LinkPoint::Medium, "fog", &air, "Air");
+    let link = |point, name, module, ty| consumer(&dir, &renderer).link(point, name, module, ty);
+    let twice = link(LinkPoint::Medium, "air", "consumer.air", "Air");
+    let twice = twice.link(LinkPoint::Medium, "fog", "consumer.air", "Air");
     assert!(message(twice).contains("at most 1"));
-    let undeclared = consumer(&dir, &renderer).link(LinkPoint::Environment, "sky", &air, "Air");
+    let undeclared = link(LinkPoint::Environment, "sky", "consumer.air", "Air");
     assert!(message(undeclared).contains("no kernel"));
-    let name = consumer(&dir, &renderer).link(LinkPoint::Surface, "Ground", &ground, "Ground");
+    let name = link(LinkPoint::Surface, "Ground", "consumer.ground", "Ground");
     assert!(message(name).contains("lower-case"));
+    let path = link(LinkPoint::Surface, "ground", "consumer/ground", "Ground");
+    assert!(message(path).contains("not a Slang module name"));
+    let missing = link(LinkPoint::Surface, "ground", "consumer.missing", "Ground");
+    assert!(message(missing).contains("no shader root"));
+    // The switch and the override check read the type in the linked file, so a file that does
+    // not declare it would link it with nothing declared.
+    let elsewhere = link(LinkPoint::Surface, "ground", "consumer.air", "Ground");
+    assert!(message(elsewhere).contains("does not declare struct Ground"));
     // A method named as an optional one of the interface but declared otherwise overrides
     // nothing, so the switch would call the interface's default in its place.
     let stale = dir.join("consumer/stale.slang");
@@ -712,7 +711,7 @@ fn link_calls_are_checked() {
         "import orr_scene.surface;\npublic struct Stale : ISurface { static GSurface surface(SurfaceInput i, out float d) { d = 0; return { float4(1) }; } }\n",
     )
     .unwrap();
-    let stale = consumer(&dir, &renderer).link(LinkPoint::Surface, "stale", &stale, "Stale");
+    let stale = link(LinkPoint::Surface, "stale", "consumer.stale", "Stale");
     let stale = message(stale);
     assert!(
         stale.contains("Stale.surface is `GSurface surface(SurfaceInput, out float)`"),

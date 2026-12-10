@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::Error;
 use super::lint::tokens;
 use super::model;
-use super::roots::Root;
+use super::roots::{self, Mounts, Root, Target};
 use super::slang::Session;
 use super::sys;
 use crate::surface_declares;
@@ -302,32 +302,26 @@ impl LinkPoint {
 pub(super) struct Link {
     pub(crate) point: LinkPoint,
     pub(crate) name: String,
-    pub(super) module: PathBuf,
+    /// The name the linked type's module is imported by.
+    pub(super) module: String,
     pub(super) ty: String,
-    /// The name `module` is imported by when it is under a prefixed root; set by [`resolve`].
-    import: Option<String>,
+    /// The canonical file the module's import loads, a target's form of it when it has one; set
+    /// by [`resolve`].
+    pub(super) file: PathBuf,
     /// What the type declares by the methods its source has; set by [`resolve`].
     pub(super) declares: u32,
 }
 
 impl Link {
-    pub(crate) fn new(point: LinkPoint, name: &str, module: &Path, ty: &str) -> Self {
+    pub(crate) fn new(point: LinkPoint, name: &str, module: &str, ty: &str) -> Self {
         Self {
             point,
             name: name.to_owned(),
-            module: module.to_path_buf(),
+            module: module.to_owned(),
             ty: ty.to_owned(),
-            import: None,
+            file: PathBuf::new(),
             declares: 0,
         }
-    }
-
-    fn import(&self) -> String {
-        self.import.clone().unwrap_or_else(|| {
-            self.module
-                .file_stem()
-                .map_or_default(|s| s.to_string_lossy().into_owned())
-        })
     }
 }
 
@@ -389,21 +383,61 @@ pub(super) fn declared(src: &str) -> Vec<Declared> {
     out
 }
 
-/// The `link` calls with their module paths resolved against `CARGO_MANIFEST_DIR` and their
-/// import names against `roots`, after checking names, ids and counts.
-pub(super) fn resolve(links: &[Link], roots: &[Root]) -> Result<Vec<Link>, Error> {
+/// The `link` calls with the files their modules' imports load in `target`'s sessions under
+/// `mounts`, after checking names, ids and counts, that `other`'s sessions find the module too,
+/// and that the file declares the type, with the same methods as the file they load.
+pub(super) fn resolve(
+    links: &[Link],
+    mounts: &Mounts,
+    target: Target,
+    other: Option<Target>,
+) -> Result<Vec<Link>, Error> {
     check(links)?;
     links
         .iter()
         .map(|l| {
-            let module = resolve_module(&l.module)?;
-            let declares = match l.point.switch() {
-                Some(switch) => declared_methods(switch, &super::compile::read(&module)?, &l.ty),
-                None => 0,
+            let fail = |message: String| Error::Link {
+                message: format!("{} {:?}: {message}", l.point.label(), l.name),
             };
+            let find = |target| {
+                mounts.module_file(&l.module, target).ok_or_else(|| {
+                    fail(format!(
+                        "no shader root of this build has module {:?}; add its crate with \
+                         .dep() or its directory with .include() or .include_as()",
+                        l.module
+                    ))
+                })
+            };
+            let file = find(target)?;
+            let form = other.map(find).transpose()?.filter(|f| *f != file);
+            // A switch goes by the methods the type's source declares, the same switch for each
+            // target, and the override check looks for the type in this file: a module that only
+            // re-exports it would hide both.
+            let Some(switch) = l.point.switch() else {
+                return Ok(Link { file, ..l.clone() });
+            };
+            let scan = |file: &Path| -> Result<u32, Error> {
+                declared_methods(switch, &super::compile::read(file)?, &l.ty).ok_or_else(|| {
+                    fail(format!(
+                        "{} does not declare struct {}; link the module that does",
+                        file.display(),
+                        l.ty
+                    ))
+                })
+            };
+            let declares = scan(&file)?;
+            if let Some(form) = form
+                && scan(&form)? != declares
+            {
+                return Err(fail(format!(
+                    "{} and {} declare different methods of {}",
+                    file.display(),
+                    form.display(),
+                    l.ty
+                )));
+            }
             Ok(Link {
-                import: roots.iter().find_map(|r| r.module_name(&module)),
-                module,
+                file,
                 declares,
                 ..l.clone()
             })
@@ -424,6 +458,13 @@ fn check(links: &[Link]) -> Result<(), Error> {
                 "link name {:?} is not a lower-case identifier",
                 l.name
             ));
+        }
+        let part = |s: &str| {
+            s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        if !l.module.split('.').all(part) {
+            return fail(format!("{:?} is not a Slang module name", l.module));
         }
         if !ident(&l.ty) {
             return fail(format!("{:?} is not a Slang type name", l.ty));
@@ -446,15 +487,13 @@ fn check(links: &[Link]) -> Result<(), Error> {
 }
 
 /// What struct `ty` of `src` declares by the declaring methods of `switch` it has: a method is
-/// `static <type> <name>(` between `struct <ty>` and the next `struct`.
-fn declared_methods(switch: &Switch, src: &str, ty: &str) -> u32 {
+/// `static <type> <name>(` between `struct <ty>` and the next `struct`. `None` when `src` has no
+/// `struct <ty>`.
+fn declared_methods(switch: &Switch, src: &str, ty: &str) -> Option<u32> {
     let t = tokens(src);
-    let Some(start) = t
+    let start = t
         .windows(2)
-        .position(|w| w[0].0 == "struct" && w[1].0 == ty)
-    else {
-        return 0;
-    };
+        .position(|w| w[0].0 == "struct" && w[1].0 == ty)?;
     let body = &t[start + 2..];
     let end = body
         .iter()
@@ -469,7 +508,7 @@ fn declared_methods(switch: &Switch, src: &str, ty: &str) -> u32 {
             out |= m.declares;
         }
     }
-    out
+    Some(out)
 }
 
 /// The type linked as each surface and what it declares, by id from 1.
@@ -512,7 +551,8 @@ pub(super) struct LinkModule {
     pub(crate) path: PathBuf,
     pub(super) source: String,
     pub(super) point: LinkPoint,
-    /// The linked types, each with the canonical path of its module and what it declares.
+    /// The linked types, each with its module's file as [`Link::file`] has it and what it
+    /// declares.
     pub(super) types: Vec<(String, PathBuf, u32)>,
 }
 
@@ -538,7 +578,7 @@ pub(super) fn write_module(
         point: decl.point,
         types: linked
             .iter()
-            .map(|l| (l.ty.clone(), l.module.clone(), l.declares))
+            .map(|l| (l.ty.clone(), l.file.clone(), l.declares))
             .collect(),
     }))
 }
@@ -551,7 +591,7 @@ fn source(decl: &Declared, linked: &[&Link]) -> String {
         point.label(),
         point.module()
     );
-    let imports: BTreeSet<String> = linked.iter().map(|l| l.import()).collect();
+    let imports: BTreeSet<&str> = linked.iter().map(|l| l.module.as_str()).collect();
     for i in imports {
         let _ = writeln!(out, "import {i};");
     }
@@ -668,12 +708,14 @@ pub(super) fn check_overrides(session: &Session, m: &LinkModule) -> Result<(), S
                 if kind != K::SLANG_DECL_KIND_STRUCT {
                     continue;
                 }
-                // A linked type is the struct of its name in its own module.
+                // A linked type is the struct of its name in its own module, in whichever form
+                // of it the session's target loads.
                 let ty = model::text(api.spReflectionDecl_getName(child));
                 let linked = m.types.iter().find(|(t, module, _)| {
                     *t == ty
                         && session.decl_location(child).is_some_and(|(file, _)| {
-                            super::compile::canonical_lossy(&file) == *module
+                            roots::own_file(&super::compile::canonical_lossy(&file))
+                                == roots::own_file(module)
                         })
                 });
                 let Some(&(_, _, scanned)) = linked else {
@@ -797,30 +839,6 @@ fn declared_signature(decl: &str) -> String {
     format!("{head}({})", params.join(", "))
 }
 
-/// The directories of the linked modules imported by their file stems, as import roots.
-pub(super) fn module_dirs(links: &[Link]) -> Vec<Root> {
-    let mut dirs: Vec<Root> = links
-        .iter()
-        .filter(|l| l.import.is_none())
-        .filter_map(|l| l.module.parent().map(Root::plain))
-        .collect();
-    dirs.sort();
-    dirs.dedup();
-    dirs
-}
-
-fn resolve_module(module: &Path) -> Result<PathBuf, Error> {
-    let path = if module.is_absolute() {
-        module.to_path_buf()
-    } else {
-        std::env::var_os("CARGO_MANIFEST_DIR")
-            .map(PathBuf::from)
-            .ok_or(Error::NoManifestDir)?
-            .join(module)
-    };
-    super::compile::canonical(&path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,7 +871,7 @@ mod tests {
         use surface_declares as d;
         let link = |name: &str, ty: &str, declares: u32| Link {
             declares,
-            ..Link::new(LinkPoint::Surface, name, Path::new("types.slang"), ty)
+            ..Link::new(LinkPoint::Surface, name, "types", ty)
         };
         let links = [
             link(
