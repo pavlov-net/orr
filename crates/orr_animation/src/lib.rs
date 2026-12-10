@@ -21,9 +21,9 @@
 //!
 //! 1. The caller advances its animators, and poses and places the slots that changed.
 //! 2. [`SkinnedPool::write`] for each pool, with the scene's writer, before
-//!    `update_scenes`.
-//! 3. [`SkinnedPool::record`] for each pool in the scene's turn of `update_scenes`, which
-//!    orr follows with skinning.
+//!    [`orr::Frame::update_scenes`].
+//! 3. [`SkinnedPool::record`] for each pool in the scene's turn of
+//!    [`orr::Frame::update_scenes`], which orr follows with skinning.
 
 mod animator;
 mod blend;

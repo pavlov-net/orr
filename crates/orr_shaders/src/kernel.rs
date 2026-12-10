@@ -15,17 +15,19 @@ use crate::store::{self, Entry, Key};
 /// How much debug info a module's SPIR-V carries, and where.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DebugInfo {
+    /// No debug info.
     Off,
     /// Line tables (`-g1`) and the source text (`OpSource`), which a profiler maps samples to
     /// source lines with; no variables, types or scopes. Slang optimizes less around the line
-    /// instructions and keeps some locals in memory, so the code differs slightly from an `Off`
-    /// variant's.
+    /// instructions and keeps some locals in memory, so the code differs slightly from an
+    /// [`Self::Off`] variant's.
     Lines,
-    /// In the SPIR-V (`-g2`). The code differs from an `Off` variant's, as with `Lines`.
+    /// In the SPIR-V (`-g2`). The code differs from an [`Self::Off`] variant's, as with
+    /// [`Self::Lines`].
     Embedded,
     /// Apart from it (`-g2 -separate-debug-info`), in [`Code::debug`]: the module is stripped but
     /// keeps its `DebugBuildIdentifier`, the form Aftermath maps crash dumps through. The code
-    /// differs from an `Off` variant's, as with `Lines`.
+    /// differs from an [`Self::Off`] variant's, as with [`Self::Lines`].
     Separate,
 }
 
@@ -41,6 +43,7 @@ impl DebugInfo {
         })
     }
 
+    /// The name [`Self::parse`] takes.
     pub fn name(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -69,6 +72,7 @@ pub struct Variant {
     /// `Tlas.get()` on address 0 abort. Pipelines from code that aborts need a device with
     /// `shaderAbort`.
     pub asserts: bool,
+    /// The debug info the code carries.
     pub debug: DebugInfo,
 }
 
@@ -163,8 +167,9 @@ impl fmt::Display for Variant {
 /// One variant of a module's code.
 #[derive(Debug)]
 pub struct Code {
+    /// The SPIR-V words.
     pub spirv: Box<[u32]>,
-    /// The separated debug info of `spirv` ([`DebugInfo::Separate`]); empty otherwise.
+    /// The separated debug info of [`Self::spirv`] ([`DebugInfo::Separate`]); empty otherwise.
     pub debug: Box<[u32]>,
     /// The Metal library of the compute, task and mesh entries; empty unless the module's build
     /// makes Metal libraries (for Apple targets with the MSL check on).
@@ -172,15 +177,17 @@ pub struct Code {
     /// The Metal library of the pixel entries, which Metal needs apart from the others.
     pub metallib_fragment: Box<[u8]>,
     /// The Metal library of the ray tracing stages but the raygens: their `[[visible]]` and
-    /// intersection functions, apart from the launch kernels in `metallib`.
+    /// intersection functions, apart from the launch kernels in [`Self::metallib`].
     pub metallib_stages: Box<[u8]>,
-    /// Each entry's function in the Metal libraries, by entry name: `spirv_name` with `_` for
-    /// `.`, which Slang may rename further (with a `_0` suffix). A raygen's is its launch
-    /// kernel's, in `metallib`; another ray tracing stage's is its function in
-    /// `metallib_stages`: `[[visible]]` for a closest-hit, miss or callable, a triangle
+    /// Each entry's function in the Metal libraries, by entry name: [`EntryPoint::spirv_name`]
+    /// with `_` for `.`, which Slang may rename further (with a `_0` suffix). A raygen's is its
+    /// launch kernel's, in [`Self::metallib`]; another ray tracing stage's is its function in
+    /// [`Self::metallib_stages`]: `[[visible]]` for a closest-hit, miss or callable, a triangle
     /// intersection function for an any-hit, and for an intersection a bounding-box one,
     /// beside which `<function>__<any-hit entry>` runs an any-hit of the module that takes no
     /// triangle attributes on its report. Empty without libraries.
+    ///
+    /// [`EntryPoint::spirv_name`]: crate::EntryPoint::spirv_name
     pub metal_names: BTreeMap<String, String>,
     /// The code declares a micromap capability, for the ray flag or the execution mode, so its
     /// pipelines need a device with micromaps.
@@ -202,15 +209,36 @@ impl Code {
 #[derive(Clone, Debug)]
 pub enum KernelError {
     /// No store has the variant, and the process cannot compile it.
-    Missing { module: String, variant: Variant },
+    Missing {
+        /// The module's name.
+        module: String,
+        /// The variant asked for.
+        variant: Variant,
+    },
     /// Neither `ORR_KERNEL_STORE` nor a user cache directory is set.
     NoStore,
-    /// A store entry could not be read or written, or one that cannot be replaced is damaged.
-    Io { path: PathBuf, message: String },
+    /// A store entry, its lock or the build manifest could not be read or written, or an entry
+    /// that cannot be replaced is damaged.
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What failed.
+        message: String,
+    },
     /// Compiling the variant failed, it broke a lint, or its interface is not the build's.
-    Compile { module: String, message: String },
+    Compile {
+        /// The module's name.
+        module: String,
+        /// What failed.
+        message: String,
+    },
     /// An `ORR_SHADER_*` variable holds a value it does not take.
-    Variable { var: String, value: String },
+    Variable {
+        /// The variable's name.
+        var: String,
+        /// The value it holds.
+        value: String,
+    },
 }
 
 impl fmt::Display for KernelError {

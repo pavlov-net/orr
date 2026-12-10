@@ -61,7 +61,8 @@ pub struct Build {
 #[derive(Debug)]
 pub struct Output {
     /// The crate's shader root followed by every root it was given, `;`-separated, each
-    /// `<prefix>=<dir>` or `<dir>`. `compile` prints it as `cargo::metadata=shader_dirs`.
+    /// `<prefix>=<dir>` or `<dir>`. [`Build::compile`] prints it as
+    /// `cargo::metadata=shader_dirs`.
     pub shader_dirs: String,
     /// The modules whose interfaces this run read, linked kernels as `linked/<kernel>`; the
     /// others were up to date.
@@ -69,11 +70,11 @@ pub struct Output {
     /// The build manifest: every module with its key, its inputs and how to compile it.
     pub manifest: PathBuf,
     /// `link_points.json`: the kernels of this build and of every file given to
-    /// [`Build::link_points`] that declare a link point. `compile` prints it as
+    /// [`Build::link_points`] that declare a link point. [`Build::compile`] prints it as
     /// `cargo::metadata=link_points`.
     pub link_points: PathBuf,
     /// `types.json`, with [`Build::publish_types`]: the Rust type of every struct this
-    /// build generated or mapped. `compile` prints it as `cargo::metadata=types`.
+    /// build generated or mapped. [`Build::compile`] prints it as `cargo::metadata=types`.
     pub types: Option<PathBuf>,
 }
 
@@ -181,19 +182,19 @@ impl Build {
 
     /// Maps every struct of each `types.json` in a `DEP_*_TYPES` value (`;`-separated) to
     /// the Rust type a dependency published for it, as [`extern_type`](Self::extern_type)
-    /// does. An `extern_type` call for the same struct wins. Repeatable.
+    /// does. An [`extern_type`](Self::extern_type) call for the same struct wins. Repeatable.
     pub fn types(mut self, list: &str) -> Self {
         self.type_maps
             .extend(list.split(';').filter(|s| !s.is_empty()).map(PathBuf::from));
         self
     }
 
-    /// Publishes this crate's Rust types for its Slang structs to dependents, which read
-    /// them with [`types`](Self::types). `path` names the module dependents find them in, the
-    /// crate root (`::my_crate`): the generated structs must be re-exported there, as must every
-    /// `extern_type` path starting with `crate::`, which is published under it. Mapped types from
-    /// [`types`](Self::types) are published too, so a dependent of this crate needs no
-    /// other map.
+    /// Publishes this crate's Rust types for its Slang structs to dependents, which read them with
+    /// [`types`](Self::types). `path` names the module dependents find them in, the crate root
+    /// (`::my_crate`): the generated structs must be re-exported there, as must every
+    /// [`extern_type`](Self::extern_type) path starting with `crate::`, which is published under
+    /// it. Mapped types from [`types`](Self::types) are published too, so a dependent of this crate
+    /// needs no other map.
     pub fn publish_types(mut self, path: &str) -> Self {
         self.publish_types = Some(path.trim_end_matches("::").to_owned());
         self
@@ -852,6 +853,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Reads the manifest at `path`, as [`ShaderModule::manifest`] names it.
     pub fn read(path: &Path) -> Result<Self, Error> {
         serde_json::from_str(&read(path)?).map_err(|e| Error::Manifest {
             path: path.to_path_buf(),

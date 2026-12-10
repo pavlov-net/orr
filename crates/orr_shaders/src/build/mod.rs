@@ -53,10 +53,16 @@ pub enum Error {
         locate::tools_slangc().display(),
         searched_from.display()
     )]
-    SlangcNotFound { searched_from: PathBuf },
+    SlangcNotFound {
+        /// The directory the search for `.tools` started from.
+        searched_from: PathBuf,
+    },
     /// `ORR_SLANGC` is not the absolute path of an existing file.
     #[error("ORR_SLANGC is {}, which is not the absolute path of an existing file", path.display())]
-    SlangcMissing { path: PathBuf },
+    SlangcMissing {
+        /// The value of `ORR_SLANGC`.
+        path: PathBuf,
+    },
     /// A fetched tool or data file is in neither its `ORR_<ITEM>` variable, `ORR_TOOLS` nor
     /// a `.tools` directory above the crate.
     #[error(
@@ -65,8 +71,11 @@ pub enum Error {
         searched_from.display()
     )]
     NotFetched {
+        /// The `ORR_<ITEM>` variable that names the file.
         var: String,
+        /// Its path under a tools directory.
         relative: PathBuf,
+        /// The directory the search for `.tools` started from.
         searched_from: PathBuf,
     },
     /// The release's Slang library could not be loaded, or lacks a function of the release orr
@@ -77,7 +86,9 @@ pub enum Error {
         load_reason(source)
     )]
     LibraryLoad {
+        /// The library's path.
         path: PathBuf,
+        /// Why it did not load.
         source: libloading::Error,
     },
     /// The Slang library reports a version other than the one orr needs.
@@ -85,7 +96,12 @@ pub enum Error {
         "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION} (run `cargo run -p setup` or point ORR_SLANGC at a {SLANG_VERSION} release)",
         path.display()
     )]
-    SlangVersion { path: PathBuf, found: String },
+    SlangVersion {
+        /// The library's path.
+        path: PathBuf,
+        /// The version it reports.
+        found: String,
+    },
     /// The Metal compiler of the target's SDK did not report its version.
     #[error("{0}")]
     MetalCompiler(String),
@@ -97,51 +113,92 @@ pub enum Error {
     /// [`Build::dep`] or [`publish_union`] names a crate that publishes nothing: it is not a
     /// direct dependency, or has no such `links` value.
     #[error("{var} is unset; the build needs a direct dependency that publishes it")]
-    NoDep { var: String },
+    NoDep {
+        /// The variable the dependency's build script would set.
+        var: String,
+    },
     /// `OUT_DIR` is unset and [`Build::out_dir`] was not called.
     #[error("OUT_DIR is unset; run from a build script or call Build::out_dir")]
     NoOutDir,
     /// A file could not be read or written.
     #[error("{}: {source}", path.display())]
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What failed.
+        source: io::Error,
+    },
     /// The Slang library failed outside compiling source.
     #[error("{module}: {message}")]
-    Slang { module: String, message: String },
+    Slang {
+        /// The module Slang was working on.
+        module: String,
+        /// Slang's message.
+        message: String,
+    },
     /// Slang rejected the module; warnings count as errors.
     #[error("{module} failed to compile:\n{diagnostics}")]
-    Compile { module: String, diagnostics: String },
+    Compile {
+        /// The module.
+        module: String,
+        /// Slang's diagnostics.
+        diagnostics: String,
+    },
     /// The module uses a type the build cannot map to Rust, or reflection and SPIR-V
     /// disagree about it.
     #[error("{module}: {message}")]
-    Reflection { module: String, message: String },
+    Reflection {
+        /// The module.
+        module: String,
+        /// What the type is and why it does not map.
+        message: String,
+    },
     /// Generated Rust cannot reproduce the SPIR-V layout.
     #[error("{module}: layout mismatch in struct {structure}, field {field}: {message}")]
     Layout {
+        /// The module.
         module: String,
+        /// The Slang struct.
         structure: String,
+        /// The field whose place or size differs.
         field: String,
+        /// How it differs.
         message: String,
     },
     /// Two modules of one crate define the same struct name with different layouts.
     #[error("struct {name} differs between modules {first} and {second}")]
     StructConflict {
+        /// The struct's name.
         name: String,
+        /// The module that defined it first.
         first: String,
+        /// The module whose definition differs.
         second: String,
     },
-    /// The `link` calls or a link-points file are invalid.
+    /// The [`Build::link`] calls or a link-points file are invalid.
     #[error("{message}")]
-    Link { message: String },
+    Link {
+        /// What is wrong.
+        message: String,
+    },
     /// Two directories are mounted at one virtual path: two roots have one prefix.
     #[error("{at} is both {} and {}", first.display(), second.display())]
     Mount {
+        /// The virtual path.
         at: String,
+        /// The first directory mounted there.
         first: PathBuf,
+        /// The second.
         second: PathBuf,
     },
     /// A build manifest could not be read, or does not list a module.
     #[error("{}: {message}", path.display())]
-    Manifest { path: PathBuf, message: String },
+    Manifest {
+        /// The manifest's path.
+        path: PathBuf,
+        /// What is wrong.
+        message: String,
+    },
     /// One or more lints failed.
     #[error("{}", lint_lines(.0))]
     Lints(Vec<LintError>),

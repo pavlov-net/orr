@@ -1,12 +1,16 @@
 //! An egui painter for orr: draws egui's tessellated meshes into a UI layer with a vertex
 //! shader, blending in gamma space like egui's reference painters.
 //!
-//! The UI layer is an RGBA8 UNORM texture with `COLOR` usage holding premultiplied,
-//! sRGB-encoded color. Managed egui textures live in the texture heap as RGBA8 UNORM
-//! textures with one mip holding egui's sRGB-encoded bytes, so filtering happens in gamma
-//! space as egui expects. `TextureId::User(n)` draws image slot `n` directly: it holds linear
-//! color (an sRGB format decodes in the sampler), filtered linearly, clamped and encoded to
-//! sRGB. Paint callbacks are not drawn.
+//! Each egui frame, [`Painter::update_textures`] records the frame's texture changes
+//! ([`egui::TexturesDelta`]) and [`Painter::paint`] draws its tessellated
+//! [`egui::ClippedPrimitive`]s, from the renderer's UI callback (`orr::ViewHooks::ui`).
+//!
+//! The UI layer is an RGBA8 UNORM texture with [`TextureUsage::COLOR`] usage holding
+//! premultiplied, sRGB-encoded color. Managed egui textures live in the texture heap as RGBA8
+//! UNORM textures with one mip holding egui's sRGB-encoded bytes, so filtering happens in gamma
+//! space as egui expects. [`TextureId::User(n)`](egui::TextureId::User) draws image slot `n`
+//! directly: it holds linear color (an sRGB format decodes in the sampler), filtered linearly,
+//! clamped and encoded to sRGB. Paint callbacks are not drawn.
 
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
@@ -111,7 +115,8 @@ impl Painter {
     }
 
     /// Records the texture changes of one egui frame: call it before [`Painter::paint`] with
-    /// the frame's `textures_delta`. Textures it frees stay drawable until the next frame.
+    /// the frame's [`egui::FullOutput::textures_delta`]. Textures it frees stay drawable until
+    /// the next frame.
     pub fn update_textures(
         &mut self,
         cmd: &mut CommandList<'_>,

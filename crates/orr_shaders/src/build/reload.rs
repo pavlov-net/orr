@@ -67,20 +67,25 @@ struct Watched {
 
 /// One recompiled module.
 pub enum Reload {
-    /// New code for `module`, whose entry points and interface are unchanged.
+    /// New code for the module, whose entry points and interface are unchanged.
     Module {
+        /// The module.
         module: &'static ShaderModule,
+        /// Its new code, of the watcher's variant.
         code: Arc<Code>,
     },
     /// The module failed to compile, with Slang's file and line, or its entry points or
     /// interface changed, which needs a rebuild. Its pipelines keep the old code.
     Rejected {
+        /// The module.
         module: &'static ShaderModule,
+        /// Slang's diagnostics, or what changed.
         reason: String,
     },
 }
 
 impl Reload {
+    /// The module this is about.
     pub fn module(&self) -> &'static ShaderModule {
         match self {
             Self::Module { module, .. } | Self::Rejected { module, .. } => module,

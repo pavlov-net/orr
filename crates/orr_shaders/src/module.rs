@@ -17,6 +17,7 @@ pub struct ShaderModule {
     pub inline_root_bytes: u32,
     /// The absolute path of the build manifest, which says how to compile the module again.
     pub manifest: &'static str,
+    /// The module's entry points.
     pub entry_points: &'static [EntryPoint],
 }
 
@@ -38,6 +39,7 @@ pub struct EntryPoint {
     /// the kernel's module name as dependents import it (`orr_lighting.path.staged.trace`) for
     /// `main`, followed by `.<name>` for any other entry.
     pub spirv_name: &'static CStr,
+    /// The pipeline stage the entry runs in.
     pub stage: Stage,
     /// The workgroup size; `[1, 1, 1]` for ray tracing and pixel entries.
     pub workgroup: [u32; 3],
@@ -54,16 +56,27 @@ pub struct EntryPoint {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "build", derive(serde::Serialize, serde::Deserialize))]
 pub enum Stage {
+    /// A compute kernel.
     Compute,
+    /// A task (amplification) shader.
     Task,
+    /// A mesh shader.
     Mesh,
+    /// A vertex shader.
     Vertex,
+    /// A pixel (fragment) shader.
     Pixel,
+    /// A ray generation shader.
     RayGen,
+    /// A closest-hit shader.
     ClosestHit,
+    /// An any-hit shader.
     AnyHit,
+    /// An intersection shader.
     Intersection,
+    /// A miss shader.
     Miss,
+    /// A callable shader.
     Callable,
 }
 
@@ -92,13 +105,21 @@ pub const DEFAULT_MEDIUM: &str = "NoMedium";
 /// material of another surface id, and each part of a hit's shading or coverage it takes over
 /// from the standard surface.
 pub mod surface_declares {
+    /// Its materials may transmit (`transmission`).
     pub const TRANSMISSION: u32 = 1 << 0;
+    /// Its materials may scatter under the surface (`subsurface`).
     pub const SUBSURFACE: u32 = 1 << 1;
+    /// Its materials may have a coat (`coat`).
     pub const COAT: u32 = 1 << 2;
+    /// Its materials may have fuzz (`fuzz`).
     pub const FUZZ: u32 = 1 << 3;
+    /// Its materials may have a thin film (`thin_film`).
     pub const THIN_FILM: u32 = 1 << 4;
+    /// Its materials may emit (`emission`).
     pub const EMISSION: u32 = 1 << 5;
+    /// Its materials may be anisotropic (`anisotropy`).
     pub const ANISOTROPY: u32 = 1 << 6;
+    /// It may share a triangle with a material of another surface id (`other_side`).
     pub const OTHER_SIDE: u32 = 1 << 7;
     /// The type shades every hit itself (`always_shades`).
     pub const ALWAYS_SHADES: u32 = 1 << 8;
@@ -125,9 +146,10 @@ pub mod surface_declares {
 }
 
 /// Kernels compiled by a consumer's build with its own link-time types: `KERNELS` in the
-/// build's `orr_kernels.rs`. Empty when nothing links.
+/// build's `orr_kernels.rs`. Empty ([`Self::NONE`]) when nothing links.
 #[derive(Clone, Copy, Debug)]
 pub struct KernelSet {
+    /// The modules compiled with the linked types.
     pub modules: &'static [&'static ShaderModule],
     /// Linked surfaces: their ids are `1..=surfaces`.
     pub surfaces: u32,
@@ -148,7 +170,7 @@ impl Default for KernelSet {
 }
 
 impl KernelSet {
-    /// Nothing linked, for `static`s and promoted literals, where `default` can't run.
+    /// Nothing linked, for `static`s and promoted literals, where [`Default::default`] can't run.
     pub const NONE: Self = Self {
         modules: &[],
         surfaces: 0,
@@ -213,7 +235,9 @@ impl KernelSet {
 /// was built against other sources.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KernelMismatch {
+    /// The kernel file, as [`ShaderModule::kernel`].
     pub kernel: &'static str,
+    /// How the module differs.
     pub reason: Mismatch,
 }
 
@@ -225,9 +249,15 @@ pub enum Mismatch {
     /// The entry point names differ.
     EntryPoints,
     /// An entry point's stage or workgroup size differs.
-    Stage { entry: &'static CStr },
+    Stage {
+        /// The entry point's name.
+        entry: &'static CStr,
+    },
     /// An entry point's root layout or specialization constants differ.
-    Interface { entry: &'static CStr },
+    Interface {
+        /// The entry point's name.
+        entry: &'static CStr,
+    },
 }
 
 impl core::fmt::Display for KernelMismatch {

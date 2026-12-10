@@ -85,9 +85,11 @@ impl fmt::Display for Lint {
 /// One lint failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LintError {
+    /// The lint that failed.
     pub lint: Lint,
     /// The module or file it was found in.
     pub module: String,
+    /// What broke it, and where.
     pub message: String,
 }
 
