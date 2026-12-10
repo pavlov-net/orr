@@ -26,24 +26,6 @@ impl SlotId {
     }
 }
 
-/// What a pool holds and what its last [`SkinnedPool::record`](crate::SkinnedPool::record)
-/// did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PoolCounts {
-    /// Slots the pool was made with.
-    pub capacity: u32,
-    /// Slots held now.
-    pub live: u32,
-    /// Slots the kernel sampled clips for.
-    pub sampled: u32,
-    /// Slots whose pose came from the CPU.
-    pub uploaded: u32,
-    /// Slots that kept the pose they had.
-    pub held: u32,
-    /// Slots whose palette entries were unset: freed ones, and held ones not yet posed.
-    pub cleared: u32,
-}
-
 /// Where a slot's pose comes from at the next record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -132,14 +114,6 @@ impl Slots {
         }
     }
 
-    pub(crate) fn capacity(&self) -> u32 {
-        self.slots.len() as u32
-    }
-
-    pub(crate) fn live(&self) -> u32 {
-        self.capacity() - self.free.len() as u32
-    }
-
     pub(crate) fn alloc(&mut self) -> Option<SlotId> {
         let index = self.free.pop()?;
         let s = &mut self.slots[index as usize];
@@ -219,25 +193,16 @@ impl Slots {
     }
 
     /// Takes the frame as [`Self::jobs`] listed it: every slot holds its pose from here on.
-    /// Of the counts it tallies what the frame did with the slots.
-    pub(crate) fn commit(&mut self) -> PoolCounts {
-        let mut counts = PoolCounts::default();
+    pub(crate) fn commit(&mut self) {
         for s in &mut self.slots {
             if s.shown() {
-                match s.source {
-                    Source::Sampled => counts.sampled += 1,
-                    Source::Uploaded => counts.uploaded += 1,
-                    Source::Hold => counts.held += 1,
-                }
                 s.posed = true;
                 s.still = false;
             } else if s.unset > 0 {
-                counts.cleared += 1;
                 s.unset -= 1;
             }
             s.source = Source::Hold;
         }
-        counts
     }
 }
 

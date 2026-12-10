@@ -42,10 +42,6 @@ impl Ngx {
         Support::default()
     }
 
-    pub(crate) fn vram_bytes(&self) -> u64 {
-        0
-    }
-
     pub(crate) fn render_size(
         &self,
         output: [u32; 2],

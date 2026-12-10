@@ -10,10 +10,8 @@
 //! - The allocator: [`RangeAllocator`].
 //!
 //! On Windows the ring is an IoRing, loaded at run time, and on Linux an io_uring. Elsewhere,
-//! and where the system refuses them, [`Ring::positioned`] runs the same reads as positioned
-//! reads.
+//! and where the system refuses them, there is no ring: run the reads as positioned reads.
 
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
@@ -374,10 +372,10 @@ pub struct Ring {
     backend: Backend,
 }
 
+/// The system's ring; no variant where there is none, so no [`Ring`] exists there.
 enum Backend {
     #[cfg(any(windows, target_os = "linux"))]
     Native(Box<native::Native>),
-    Positioned(VecDeque<Read>, ReadBuffers),
 }
 
 impl Ring {
@@ -396,14 +394,6 @@ impl Ring {
         }
     }
 
-    /// A ring that runs each read as a positioned read into `buffers` on the thread calling
-    /// [`Ring::pump`].
-    pub fn positioned(buffers: &ReadBuffers) -> Self {
-        Self {
-            backend: Backend::Positioned(VecDeque::new(), buffers.clone()),
-        }
-    }
-
     /// Queues `read`; a [`Ring::pump`] issues it once the ring has room.
     pub fn push(&mut self, read: Read) {
         debug_assert!(read.offset.is_multiple_of(SECTOR as u64));
@@ -413,28 +403,17 @@ impl Ring {
                 "a read fills an empty buffer of its sectors"
             );
         }
-        match &mut self.backend {
+        match self.backend {
             #[cfg(any(windows, target_os = "linux"))]
-            Backend::Native(r) => r.push(read),
-            Backend::Positioned(queued, _) => queued.push_back(read),
+            Backend::Native(ref mut r) => r.push(read),
         }
     }
 
     /// Runs `done` for every completed read, then issues queued reads.
     pub fn pump(&mut self) {
-        match &mut self.backend {
+        match self.backend {
             #[cfg(any(windows, target_os = "linux"))]
-            Backend::Native(r) => r.pump(),
-            Backend::Positioned(queued, buffers) => {
-                while let Some(mut read) = queued.pop_front() {
-                    let mut buf = read.into.take().unwrap_or_else(|| buffers.take(read.len));
-                    let result = read.file.read(read.offset, &mut buf).map(|()| {
-                        buf.truncate(read.len);
-                        buf
-                    });
-                    (read.done)(result);
-                }
-            }
+            Backend::Native(ref mut r) => r.pump(),
         }
     }
 
@@ -442,19 +421,17 @@ impl Ring {
     /// reads into them skip mapping their buffers; reads name the others by address. Linux
     /// registers no more than the memory lock limit allows.
     pub fn registered_bytes(&self) -> usize {
-        match &self.backend {
+        match self.backend {
             #[cfg(any(windows, target_os = "linux"))]
-            Backend::Native(r) => r.ring.registered_bytes(&r.buffers.0),
-            Backend::Positioned(..) => 0,
+            Backend::Native(ref r) => r.ring.registered_bytes(&r.buffers.0),
         }
     }
 
     /// Whether reads are queued or in flight.
     pub fn busy(&self) -> bool {
-        match &self.backend {
+        match self.backend {
             #[cfg(any(windows, target_os = "linux"))]
-            Backend::Native(r) => r.busy(),
-            Backend::Positioned(queued, _) => !queued.is_empty(),
+            Backend::Native(ref r) => r.busy(),
         }
     }
 }
@@ -496,24 +473,23 @@ impl Wake {
         }
     }
 
-    /// Blocks until [`Wake::set`] is called or `ring` has a completion to pump. Returns at once
-    /// while a positioned ring has queued reads, and may return early otherwise.
+    /// Blocks until [`Wake::set`] is called or `ring` has a completion to pump. May return
+    /// early.
     pub fn wait(&self, ring: Option<&Ring>) {
         let ring = ring.filter(|r| r.busy());
         cfg_select! {
             any(windows, target_os = "linux") => match ring.map(|r| &r.backend) {
                 Some(Backend::Native(r)) => sys::wait_any(&[&self.event, &**r.ring.event()]),
-                Some(Backend::Positioned(..)) => {}
                 None => sys::wait_any(&[&self.event]),
             },
             _ => {
-                if ring.is_none() {
-                    let mut set = self.set.lock().unwrap();
-                    while !*set {
-                        set = self.cv.wait(set).unwrap();
-                    }
-                    *set = false;
+                // No ring exists here.
+                let _ = ring;
+                let mut set = self.set.lock().unwrap();
+                while !*set {
+                    set = self.cv.wait(set).unwrap();
                 }
+                *set = false;
             }
         }
     }

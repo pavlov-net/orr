@@ -7,11 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[features]
-serde = ["glam/serde"]
-bytemuck = ["glam/bytemuck"]
-mint = ["glam/mint-05"]
-
 [dependencies]
 glam.workspace = true
 

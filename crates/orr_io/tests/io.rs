@@ -94,17 +94,16 @@ fn ring_matches_positioned_reads() {
             .collect();
 
         let buffers = buffers();
-        let mut rings = vec![("positioned", Ring::positioned(&buffers))];
-        match Ring::native(&buffers) {
-            Some(r) => rings.push(("native", r)),
+        let Some(ring) = Ring::native(&buffers) else {
             #[allow(clippy::print_stderr)]
-            None => eprintln!("skipping the native ring: the system has none"),
-        }
-        for (name, ring) in rings {
-            let got = run_ring(ring, &file, &reads);
-            for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
-                assert!(g == e, "{name} ring, read {i} {:?}", reads[i]);
+            {
+                eprintln!("skipping the ring: the system has none");
             }
+            return;
+        };
+        let got = run_ring(ring, &file, &reads);
+        for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
+            assert!(g == e, "read {i} {:?}", reads[i]);
         }
     }
 }
@@ -297,10 +296,7 @@ fn open_file_can_be_replaced_by_rename() {
     file.read(0, &mut sector).unwrap();
     assert_eq!(sector.as_slice(), b"old contents");
     let buffers = buffers();
-    for ring in [Some(Ring::positioned(&buffers)), Ring::native(&buffers)]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(ring) = Ring::native(&buffers) {
         assert_eq!(run_ring(ring, &file, &[(0, SECTOR)]), [b"old contents"]);
     }
 }

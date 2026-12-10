@@ -457,14 +457,11 @@ impl Device {
         let caps = Caps {
             kernels: requested.narrowed(optional.omm, !coop.is_empty(), optional.shader_abort),
             device_name,
-            vendor_id: props.vendor_id,
-            device_id: props.device_id,
             driver: format!(
                 "{} {}",
                 c_string(&driver.driver_name),
                 c_string(&driver.driver_info)
             ),
-            driver_version: props.driver_version,
             rebar,
             staging_device_local: !desc.force_staging && memory.unified(),
             ray_dispatch: optional.ray_dispatch,
@@ -512,32 +509,23 @@ impl Device {
                 cluster
             },
             limits: Limits {
-                image_descriptor_bytes: p.image_descriptor_size as u32,
-                sampler_descriptor_bytes: p.sampler_descriptor_size as u32,
                 max_image_slots: ((p.max_resource_heap_size - p.min_resource_heap_reserved_range)
                     / p.image_descriptor_size) as u32,
                 max_sampler_slots: ((p.max_sampler_heap_size - p.min_sampler_heap_reserved_range)
                     / p.sampler_descriptor_size) as u32,
-                max_push_data_bytes: p.max_push_data_size as u32,
                 timestamp_period_ns: props.limits.timestamp_period,
-                max_workgroup_size: props.limits.max_compute_work_group_size,
-                max_workgroup_invocations: props.limits.max_compute_work_group_invocations,
-                max_workgroup_count: props.limits.max_compute_work_group_count,
                 max_image_extent_2d: props.limits.max_image_dimension2_d,
                 max_image_extent_cube: props.limits.max_image_dimension_cube,
-                max_image_extent_3d: props.limits.max_image_dimension3_d,
                 max_image_layers: props.limits.max_image_array_layers,
                 max_color_targets: props.limits.max_color_attachments,
                 max_mesh_draw_groups: mesh_props
                     .max_task_work_group_total_count
                     .min(mesh_props.max_mesh_work_group_total_count),
-                max_ray_dispatch_invocations: rt_props.max_ray_dispatch_invocation_count,
                 ray_handle_bytes: rt_props.shader_group_handle_size,
                 ray_handle_align: rt_props.shader_group_handle_alignment,
                 ray_table_align: rt_props.shader_group_base_alignment,
                 max_ray_record_stride: rt_props.max_shader_group_stride,
                 max_ray_recursion: rt_props.max_ray_recursion_depth,
-                device_local_bytes: memory.heap_size(MemoryKind::DeviceLocal),
                 upload_bytes: memory.heap_size(MemoryKind::Upload),
                 max_memory_allocations: props.limits.max_memory_allocation_count,
                 host_import_align: if host_memory {

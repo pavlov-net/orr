@@ -73,9 +73,6 @@ pub struct Output {
     /// [`Build::link_points`] that declare a link point. [`Build::compile`] prints it as
     /// `cargo::metadata=link_points`.
     pub link_points: PathBuf,
-    /// `types.json`, with [`Build::publish_types`]: the Rust type of every struct this
-    /// build generated or mapped. [`Build::compile`] prints it as `cargo::metadata=types`.
-    pub types: Option<PathBuf>,
 }
 
 impl Build {
@@ -667,7 +664,6 @@ impl Build {
             compiled,
             manifest: manifest_path,
             link_points: link_points_path,
-            types: types_path,
         })
     }
 

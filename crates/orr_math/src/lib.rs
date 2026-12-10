@@ -4,8 +4,6 @@
 //! orr crates import math from here so the glam version and features are chosen in one
 //! place. GPU-facing and on-disk structs use plain arrays such as `[f32; 3]`, not these
 //! types; convert with [`From`] or the `to_array` methods, such as [`Vec3::to_array`].
-//!
-//! Features `serde`, `bytemuck` and `mint` enable the matching glam integrations.
 
 pub mod jitter;
 

@@ -46,4 +46,4 @@ pub use playback::Playback;
 pub use pool::{MAX_SLOTS, PieceDesc, PoolDesc, PoseKernels, SkinnedPool};
 pub use pose::{PoseArrays, PoseMut};
 pub use rig::{ClipId, ClipSource, Rig, UnmappedJoint, joint_remap};
-pub use slots::{PoolCounts, SlotId};
+pub use slots::SlotId;

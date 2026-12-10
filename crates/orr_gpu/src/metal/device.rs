@@ -23,8 +23,8 @@ use super::queue::{Queue, TimestampRing};
 use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
 use crate::rtas_ops::{ClusterCaps, ClusterVertexFormat};
 use crate::{
-    Caps, DeviceDesc, Error, Limits, MAX_INLINE_ROOT_BYTES, MemoryUsage, PassResult, QueueKind,
-    TimelinePoint, Tlas, Validation,
+    Caps, DeviceDesc, Error, Limits, MemoryUsage, PassResult, QueueKind, TimelinePoint, Tlas,
+    Validation,
 };
 
 /// Additions to device creation. Metal devices take none, so the trait has no methods here.
@@ -387,7 +387,6 @@ fn caps(
     desc: &DeviceDesc<'_>,
     requested: orr_shaders::Variant,
 ) -> Caps {
-    let threads = device.maxThreadsPerThreadgroup();
     let working_set = device.recommendedMaxWorkingSetSize();
     // Intersection function buffers, which ray tracing pipelines trace through, are Apple9's.
     let rays = device.supportsFamily(MTLGPUFamily::Apple9);
@@ -395,10 +394,7 @@ fn caps(
         // Metal has no micromaps, cooperative vectors or shader aborts.
         kernels: requested.narrowed(false, false, false),
         device_name: device.name().to_string(),
-        vendor_id: 0x106b,
-        device_id: device.registryID() as u32,
         driver: "Metal 4".to_owned(),
-        driver_version: 0,
         rebar: !desc.force_staging,
         staging_device_local: !desc.force_staging,
         host_image_copy: false,
@@ -450,30 +446,16 @@ fn caps(
             max_partitions: desc.max_partitions.map_or(1 << 16, |max| max.min(1 << 16)),
         },
         limits: Limits {
-            image_descriptor_bytes: 8,
-            sampler_descriptor_bytes: 8,
             max_image_slots: desc.image_heap_slots,
             max_sampler_slots: desc.sampler_heap_slots,
-            max_push_data_bytes: MAX_INLINE_ROOT_BYTES as u32 + 8,
             timestamp_period_ns: 1.0,
-            max_workgroup_size: [
-                threads.width as u32,
-                threads.height as u32,
-                threads.depth as u32,
-            ],
-            max_workgroup_invocations: 1024,
-            max_workgroup_count: [u32::MAX; 3],
             max_image_extent_2d: 16384,
             max_image_extent_cube: 16384,
-            max_image_extent_3d: 2048,
             max_image_layers: 2048,
             max_color_targets: 8,
             // Metal's feature tables name no such total for mesh grids that this was checked
             // against, so draws keep to the least `VK_EXT_mesh_shader` guarantees.
             max_mesh_draw_groups: 1 << 22,
-            // As Vulkan guarantees; a launch is threadgroups of 64 over a grid Metal bounds
-            // by 32-bit counts.
-            max_ray_dispatch_invocations: if rays { 1 << 30 } else { 0 },
             ray_handle_bytes: if rays { super::ray::HANDLE_BYTES } else { 0 },
             ray_handle_align: if rays { super::ray::HANDLE_ALIGN } else { 0 },
             ray_table_align: if rays { super::ray::TABLE_ALIGN } else { 0 },
@@ -485,7 +467,6 @@ fn caps(
             // Traces nest through stage calls, as deep as the pipeline's call depth: the most
             // Vulkan allows.
             max_ray_recursion: if rays { 31 } else { 0 },
-            device_local_bytes: working_set,
             upload_bytes: working_set,
             max_memory_allocations: u32::MAX,
             max_decompress_regions: 0,

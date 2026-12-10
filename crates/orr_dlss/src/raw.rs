@@ -3,9 +3,9 @@
 //!
 //! Before creating the instance and device, take [`instance_extensions`],
 //! [`device_extensions`] and [`enable_features`]. [`Ngx::new`] then initializes NGX on the
-//! device, and [`RayReconstruction`] records into raw command buffers, after a
-//! [`ClassicBind`] on queues that bind descriptor heaps. Nothing here locks: the caller keeps
-//! NGX calls on one thread at a time.
+//! device, and [`RayReconstruction`] records into raw command buffers, after a classic
+//! descriptor-set bind on queues that bind descriptor heaps. Nothing here locks: the caller
+//! keeps NGX calls on one thread at a time.
 //!
 //! Images passed to NGX stay in `GENERAL`; NGX needs no layout transitions around its calls.
 
@@ -87,11 +87,6 @@ impl Ngx {
     /// The features NGX runs on the device.
     pub fn support(&self) -> Support {
         self.0.support()
-    }
-
-    /// Device memory NGX reports for the features alive now, in bytes.
-    pub fn vram_bytes(&self) -> u64 {
-        self.0.vram_bytes()
     }
 
     /// NGX log lines since the last call, from every NGX instance in the process.
@@ -302,8 +297,9 @@ impl RayReconstruction {
     /// [`render_size`](Self::render_size), the output at
     /// the output size.
     ///
-    /// A queue that has ever bound a descriptor heap needs [`ClassicBind::record`] earlier in
-    /// `cmd`; without it NGX writes nothing. NGX leaves its own pipeline and descriptors
+    /// A queue that has ever bound a descriptor heap needs a classic descriptor set bound on
+    /// the compute bind point earlier in `cmd`, such as a one-binding sampler set; without it
+    /// NGX writes nothing. NGX leaves its own pipeline and descriptors
     /// bound: rebind heaps, push data and pipeline before the next heap-mode command.
     ///
     /// # Safety
@@ -581,126 +577,6 @@ impl FrameGeneration {
         );
         // SAFETY: forwarded from the caller.
         unsafe { self.inner.record(cmd, inputs, index, count) }
-    }
-}
-
-/// A static one-binding classic descriptor set, bound before NGX on a queue that binds
-/// descriptor heaps.
-///
-/// Once any command buffer on a queue has bound a descriptor heap, NGX evaluations on that
-/// queue report success and write nothing, unless a classic descriptor-set bind precedes them
-/// in the same command buffer.
-///
-/// Free it with [`ClassicBind::destroy`]; dropping it leaks its objects.
-pub struct ClassicBind {
-    sampler: vk::Sampler,
-    set_layout: vk::DescriptorSetLayout,
-    layout: vk::PipelineLayout,
-    pool: vk::DescriptorPool,
-    set: vk::DescriptorSet,
-}
-
-impl ClassicBind {
-    /// Creates the set and its layout, sampler and pool on `device`.
-    pub fn new(device: &lye::Device) -> Result<Self, DlssError> {
-        let vk_err = |call| move |result| DlssError::Vulkan { call, result };
-        // SAFETY: plain object creation on a live device; every object is destroyed in
-        // `destroy` or here on failure.
-        unsafe {
-            let sampler = device
-                .create_sampler(&vk::SamplerCreateInfo::default(), None)
-                .map_err(vk_err("vkCreateSampler"))?;
-            let samplers = [sampler];
-            let bindings = [vk::DescriptorSetLayoutBinding::default()
-                .binding(0)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE)
-                .immutable_samplers(&samplers)];
-            let mut this = Self {
-                sampler,
-                set_layout: vk::DescriptorSetLayout::null(),
-                layout: vk::PipelineLayout::null(),
-                pool: vk::DescriptorPool::null(),
-                set: vk::DescriptorSet::null(),
-            };
-            let made = (|| {
-                this.set_layout = device
-                    .create_descriptor_set_layout(
-                        &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-                        None,
-                    )
-                    .map_err(vk_err("vkCreateDescriptorSetLayout"))?;
-                let set_layouts = [this.set_layout];
-                this.layout = device
-                    .create_pipeline_layout(
-                        &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts),
-                        None,
-                    )
-                    .map_err(vk_err("vkCreatePipelineLayout"))?;
-                let sizes = [vk::DescriptorPoolSize {
-                    ty: vk::DescriptorType::SAMPLER,
-                    descriptor_count: 1,
-                }];
-                this.pool = device
-                    .create_descriptor_pool(
-                        &vk::DescriptorPoolCreateInfo::default()
-                            .max_sets(1)
-                            .pool_sizes(&sizes),
-                        None,
-                    )
-                    .map_err(vk_err("vkCreateDescriptorPool"))?;
-                this.set = device
-                    .allocate_descriptor_sets(
-                        &vk::DescriptorSetAllocateInfo::default()
-                            .descriptor_pool(this.pool)
-                            .set_layouts(&set_layouts),
-                    )
-                    .map_err(vk_err("vkAllocateDescriptorSets"))?[0];
-                Ok(())
-            })();
-            match made {
-                Ok(()) => Ok(this),
-                Err(e) => {
-                    this.destroy(device);
-                    Err(e)
-                }
-            }
-        }
-    }
-
-    /// Records the classic bind on the compute bind point.
-    ///
-    /// # Safety
-    ///
-    /// `cmd` is recording on `device`, the device this was created on.
-    pub unsafe fn record(&self, device: &lye::Device, cmd: vk::CommandBuffer) {
-        // SAFETY: forwarded from the caller.
-        unsafe {
-            device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::COMPUTE,
-                self.layout,
-                0,
-                &[self.set],
-                &[],
-            );
-        }
-    }
-
-    /// Destroys the set and its objects.
-    ///
-    /// # Safety
-    ///
-    /// `device` is the device this was created on, and no pending command buffer uses it.
-    pub unsafe fn destroy(self, device: &lye::Device) {
-        // SAFETY: forwarded from the caller; destroying null handles is a no-op.
-        unsafe {
-            device.destroy_descriptor_pool(self.pool, None);
-            device.destroy_pipeline_layout(self.layout, None);
-            device.destroy_descriptor_set_layout(self.set_layout, None);
-            device.destroy_sampler(self.sampler, None);
-        }
     }
 }
 

@@ -123,7 +123,7 @@ pub use edit::{EditDesc, EditId, EditRef};
 pub use features::SceneFeatures;
 pub use hits::HitGroups;
 pub use lights::{DirectionalLight, DiscProfile, Light, LightId, LightTables, Shaping};
-pub use loading::{JobResult, Loading, ReadArenaStats, Urgency};
+pub use loading::{JobResult, Loading, Urgency};
 pub use material::{
     BoundTexture, MaterialId, MaterialWriter, binding_sampler, material_flags, material_lobes,
 };
