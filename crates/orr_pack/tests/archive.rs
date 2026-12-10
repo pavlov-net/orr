@@ -1,3 +1,6 @@
+//! Archives: writing, then reading from a file and from memory, at stored ranges and from many
+//! threads.
+
 use std::assert_matches;
 use std::path::PathBuf;
 use std::sync::Arc;

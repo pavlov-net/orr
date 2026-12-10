@@ -1,3 +1,5 @@
+//! Mesh pages: stored and resident forms, damaged pages, CLAS truncation and the axis codes.
+
 use orr_pack::mesh::{self, Cluster, PageHeader};
 
 struct Rng(u64);

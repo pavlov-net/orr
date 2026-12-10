@@ -1,3 +1,5 @@
+//! The shader build on fixture modules: lints, layout checks and recompiling what an edit touches.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -1,3 +1,5 @@
+//! The Slang transform math against glam: bases, quaternions, normals, scales and inverses.
+
 use orr_math::{Affine3, DMat3, DVec3, Mat3, Quat, Vec3};
 use orr_pack::AffineRows;
 use shader_math::stats::Rng;

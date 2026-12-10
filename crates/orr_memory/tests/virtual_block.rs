@@ -1,3 +1,6 @@
+//! Ranges of a virtual block: alignment, overlap, freeing, and refusing a range from before a
+//! clear.
+
 use std::alloc::Layout;
 
 use orr_memory::{VirtualAllocation, VirtualBlock};

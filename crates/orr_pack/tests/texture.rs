@@ -1,3 +1,5 @@
+//! Texture tiles, mip tails and the octahedral map.
+
 use orr_math::DVec3;
 use orr_pack::Span;
 use orr_pack::texture::{

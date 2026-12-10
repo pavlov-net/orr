@@ -2,6 +2,8 @@
 //! they name into `.tools/`: the Slang release, repositories at a commit, files by sha256 and the
 //! render playlists. Nothing here builds orr, so it runs before Slang is there.
 
+#![allow(missing_docs, reason = "not an API")]
+
 pub mod fetch;
 mod git;
 pub mod playlist;

@@ -5,6 +5,8 @@
 //!
 //! Directions are unit vectors in the shading frame: the normal is +z and the tangent +x.
 
+#![allow(missing_docs, reason = "not an API")]
+
 use std::ffi::c_void;
 
 use openpbr_ref::fit::Fit;

@@ -1,3 +1,6 @@
+//! The atmosphere against references: the spectrum data, solar illuminance, a homogeneous slab's
+//! closed-form transmittance and the zenith sky's color.
+
 #![allow(clippy::print_stderr)]
 
 use std::path::{Path, PathBuf};

@@ -12,12 +12,12 @@ use lighting_suite::{
 };
 use orr_color::RgbPrimaries;
 use orr_gpu::{DEFAULT_ENVIRONMENT, GpuPtr, KernelSet, TextureIndex};
-use orr_lighting::{DirectionalState, ENVIRONMENT_SIZE, EnvironmentMapGpu, SceneLighting};
+use orr_lighting::{DirectionalState, ENVIRONMENT_SIZE, SceneLighting};
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec3};
 use orr_pack::AffineRows;
 use orr_pack::texture::octahedral;
 use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
-use orr_scene::{Dome, LightGpu, MediumData, SceneDesc, SceneWriter};
+use orr_scene::{Dome, DomeGpu, LightGpu, MediumData, SceneDesc, SceneWriter};
 use shader_math::stats::{Rng, chi_square_p};
 
 const DIRECTIONAL: &str = "light_sampling/directional";
@@ -251,7 +251,7 @@ fn hdr_map_sampling_matches_its_density() {
     let map = texture(n, n, &texels, "hdr map");
     let r = Mat3::from_rotation_y(0.5);
     let data = upload(
-        &[EnvironmentMapGpu {
+        &[DomeGpu {
             map: map.index,
             sampler: linear_clamp(),
             color: [2.0; 3],
@@ -293,7 +293,7 @@ fn scene_domes_add_to_the_environment_and_sample_as_their_sum() {
     let turn = Quat::from_rotation_y(0.7);
     let rec2020 = orr_color::Primaries::Rec2020.id();
     let data = upload(
-        &[EnvironmentMapGpu {
+        &[DomeGpu {
             map: map.index,
             sampler: linear_clamp(),
             color: tint,
@@ -333,7 +333,7 @@ fn scene_domes_add_to_the_environment_and_sample_as_their_sum() {
     // The dome alone, the map unset.
     let mut ids = Vec::new();
     scene.write(|w, _| {
-        w.set_environment(GpuPtr::<EnvironmentMapGpu>::NULL);
+        w.set_environment(GpuPtr::<DomeGpu>::NULL);
         ids.push(w.add_dome(&textured));
     });
     let (dome_mean, dome_texels) = bake(&scene, &mut lighting);
@@ -395,7 +395,7 @@ fn procedural_sky_sampling_matches_its_density() {
 fn sky_stats_match_a_uniform_environment_and_a_slab() {
     let c = [1024.0f32, 512.0, 256.0];
     let data = upload(
-        &[EnvironmentMapGpu {
+        &[DomeGpu {
             map: TextureIndex::NONE,
             sampler: linear_clamp(),
             color: c,

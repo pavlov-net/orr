@@ -1,3 +1,6 @@
+//! The Slang decoders against orr_pack's encoders: normal, tangent and mesh page codes, scalar
+//! words and packed colors.
+
 use bytemuck::Zeroable;
 use orr_math::DVec4;
 use orr_pack::mesh::{self, Cluster, MeshHeader, PageHeader, PageView};

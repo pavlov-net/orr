@@ -21,9 +21,9 @@ use orr_gpu::{
 };
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
-    BsdfTables, DofBackgroundPass, EnvironmentMapGpu, ExtraGuides, LightingKernels, LightingView,
-    ParticleDraw, PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass,
-    ViewLighting, ViewPass,
+    BsdfTables, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView, ParticleDraw,
+    PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass, ViewLighting,
+    ViewPass,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
@@ -40,7 +40,7 @@ use orr_scene::{
     SlotStateGpu, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena,
     ViewDesc, ViewHistoryId, VolumeRef, material_flags,
 };
-use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
+use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
 
 use crate::shaders::{
@@ -2379,7 +2379,7 @@ pub struct Bed {
     scene: SceneId,
     history: ViewHistoryId,
     mount: MountId,
-    _environment: Option<(TestTexture, Allocation<EnvironmentMapGpu>)>,
+    _environment: Option<(TestTexture, Allocation<DomeGpu>)>,
     target: LightingView,
     /// Holds `target`'s targets.
     arena: ViewArena,
@@ -2495,7 +2495,7 @@ impl Bed {
         let environment = spec.environment.map(|c| {
             let map = texture(2, 2, &[[c[0], c[1], c[2], 1.0]; 4], "bed environment");
             let data = upload(
-                &[EnvironmentMapGpu {
+                &[DomeGpu {
                     map: map.index,
                     sampler: linear_clamp(),
                     color: [1.0; 3],

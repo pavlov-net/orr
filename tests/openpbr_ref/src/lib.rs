@@ -15,6 +15,8 @@
 //!
 //! Directions are unit vectors in the shading frame: the normal is +z and the tangent +x.
 
+#![allow(missing_docs, reason = "not an API")]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 

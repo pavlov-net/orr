@@ -1,3 +1,5 @@
+//! Instance pages: record layouts, rotation codes, clocks and displacement bounds.
+
 use orr_math::{Affine3, DAffine3, DMat3, DQuat, DVec3, DVec4, Mat3, Quat, Vec3, Vec4};
 use orr_pack::instance::{
     self, AXIS_ROTATIONS, InstancePageHeader, InstancePageInfo, InstanceRecord, MotionRow,
