@@ -157,8 +157,8 @@ jobs:
         with:
           path: site
 
-  # In a job of its own: deploy-pages looks the artifact up by name, and in the job that uploaded
-  # it, GitHub's artifact list sometimes doesn't show it yet.
+  # In a job of its own: the deploy-pages action looks the artifact up by name, and in the job
+  # that uploaded it, GitHub's artifact list sometimes doesn't show it yet.
   pages-deploy:
     needs: pages
     runs-on: ubuntu-latest
