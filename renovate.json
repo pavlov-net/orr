@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "enabledManagers": ["custom.regex"],
+  "enabledManagers": ["custom.regex", "bun-version"],
   "timezone": "America/Los_Angeles",
   "schedule": ["* 0-8 * * *"],
   "labels": ["dependencies"],
