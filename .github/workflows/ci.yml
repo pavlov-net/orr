@@ -167,7 +167,6 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    needs: lint
     strategy:
       # Clippy sees different code on each: macOS builds the Metal backend, Windows Vulkan and,
       # with the DLSS SDK, orr_dlss's NGX code.
