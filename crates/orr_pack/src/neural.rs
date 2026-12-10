@@ -95,8 +95,8 @@ impl NeuralTexture {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct NeuralWeights {
-    /// LibNTC's `InferenceWeightType`. Readers use the [`Self::GENERIC_FP8`] or
-    /// [`Self::COOP_VEC_FP8`] row and skip others.
+    /// LibNTC's `InferenceWeightType`: [`Self::GENERIC_INT8`], [`Self::GENERIC_FP8`] or
+    /// [`Self::COOP_VEC_FP8`].
     pub kind: u32,
     /// Blob holding the weights.
     pub blob: u32,
@@ -109,6 +109,8 @@ pub struct NeuralWeights {
 }
 
 impl NeuralWeights {
+    /// LibNTC's `GenericInt8`: Int8 weights for any device.
+    pub const GENERIC_INT8: u32 = 1;
     /// LibNTC's `GenericFP8`: FP8 weights for any device ([`Fp8Network`]).
     pub const GENERIC_FP8: u32 = 2;
     /// LibNTC's `CoopVecFP8`: FP8 weights for cooperative vectors, converted on the device

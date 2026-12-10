@@ -19,7 +19,7 @@ mod osd;
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;
 use orr_pack::mesh::{Frame, MAX_SECTIONS};
-use orr_pack::subd::{Influence, SubdHeader, SubdInfo};
+use orr_pack::subd::{Influence, SubdInfo};
 use serde::Deserialize;
 
 use crate::shading::stream_holds;
@@ -155,27 +155,31 @@ pub enum UvLinear {
     All,
 }
 
+#[cfg(feature = "subd")]
 impl Boundary {
-    /// The [`SubdHeader`] code, which is also OpenSubdiv's `VtxBoundaryInterpolation`.
+    /// The `SubdHeader` code, also OpenSubdiv's `VtxBoundaryInterpolation`.
     pub(crate) fn code(self) -> u8 {
+        use orr_pack::subd::SubdHeader as H;
         match self {
-            Self::None => SubdHeader::BOUNDARY_NONE,
-            Self::Edges => SubdHeader::BOUNDARY_EDGES,
-            Self::EdgesAndCorners => SubdHeader::BOUNDARY_EDGES_AND_CORNERS,
+            Self::None => H::BOUNDARY_NONE,
+            Self::Edges => H::BOUNDARY_EDGES,
+            Self::EdgesAndCorners => H::BOUNDARY_EDGES_AND_CORNERS,
         }
     }
 }
 
+#[cfg(feature = "subd")]
 impl UvLinear {
-    /// The [`SubdHeader`] code, which is also OpenSubdiv's `FVarLinearInterpolation`.
+    /// The `SubdHeader` code, also OpenSubdiv's `FVarLinearInterpolation`.
     pub(crate) fn code(self) -> u8 {
+        use orr_pack::subd::SubdHeader as H;
         match self {
-            Self::None => SubdHeader::UV_LINEAR_NONE,
-            Self::CornersOnly => SubdHeader::UV_LINEAR_CORNERS_ONLY,
-            Self::CornersPlus1 => SubdHeader::UV_LINEAR_CORNERS_PLUS1,
-            Self::CornersPlus2 => SubdHeader::UV_LINEAR_CORNERS_PLUS2,
-            Self::Boundaries => SubdHeader::UV_LINEAR_BOUNDARIES,
-            Self::All => SubdHeader::UV_LINEAR_ALL,
+            Self::None => H::UV_LINEAR_NONE,
+            Self::CornersOnly => H::UV_LINEAR_CORNERS_ONLY,
+            Self::CornersPlus1 => H::UV_LINEAR_CORNERS_PLUS1,
+            Self::CornersPlus2 => H::UV_LINEAR_CORNERS_PLUS2,
+            Self::Boundaries => H::UV_LINEAR_BOUNDARIES,
+            Self::All => H::UV_LINEAR_ALL,
         }
     }
 }
