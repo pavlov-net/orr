@@ -126,8 +126,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      pages: write
-      id-token: write
+      pages: write # deploy-pages creates the Pages deployment
+      id-token: write # and proves with an OIDC token that this run made it
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
