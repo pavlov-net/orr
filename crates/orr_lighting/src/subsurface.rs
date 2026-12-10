@@ -28,6 +28,7 @@ pub const SSS_STEPS: std::range::RangeInclusive<u32> = std::range::RangeInclusiv
 /// the path kernels' root, `PathRoot.subsurface_table`: what a walk stopped
 /// at its step cap would yet carry out, by single-scattering albedo, anisotropy, cap and the IOR
 /// of the surface it meets.
+#[doc(hidden)]
 pub struct SubsurfaceTable {
     header: Allocation<SubsurfaceTableGpu>,
     _values: Allocation<f32>,

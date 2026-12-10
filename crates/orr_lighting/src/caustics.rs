@@ -38,33 +38,36 @@ pub const MAX_CAUSTIC_CAPACITY_LOG2: u32 = 24;
 /// Most photons a frame starts: rows of 4096 in one dispatch.
 pub const MAX_PHOTONS: u32 = 4096 * 65535;
 
-/// Caustics a scene's views share: photons each frame from its lights toward its caster
-/// surfaces (smooth dielectrics and metals the cook ranks as casters, and producer clusters of
-/// casting materials), deposited in a hash grid of 2^`capacity_log2` cells of 60 B on voxels
-/// whose edge doubles with each level, from 2^`base_cell_log2` m within `lod_scale` m of the
-/// nearest focus of the scene's set; while the grid runs full the levels start coarser
-/// ([`CausticStats::finest`]).
-/// Each cell keeps a running mean of the frames' irradiance.
+/// Caustics a scene's views share: photons each frame from its lights toward its caster surfaces
+/// (smooth dielectrics and metals the cook ranks as casters, and producer clusters of casting
+/// materials), deposited in a hash grid of 2^[`capacity_log2`](Self::capacity_log2) cells of 60 B
+/// on voxels whose edge doubles with each level, from 2^[`base_cell_log2`](Self::base_cell_log2) m
+/// within [`lod_scale`](Self::lod_scale) m of the nearest focus of the scene's set; while the grid
+/// runs full the levels start coarser ([`CausticStats::finest`]). Each cell keeps a running mean of
+/// the frames' irradiance.
 ///
-/// Photons aim at the casters whose light the view sees: each caster cluster, of a producer or
-/// of a copy's caster section, takes a share by its area, its distance from the nearest focus
-/// and the share of the photons started from its voxel, whose edge is a share of that distance,
-/// that deposited in a cell of the grid the view read in the last frames. About a tenth
-/// of the photons go by area and distance alone, and every photon carries its flux over the
-/// density its caster was drawn at, so the caustics converge to the same light however they
-/// aim. A frame starts as many photons as it takes for `cell_photons` to deposit in each
-/// occupied cell the view read, by the share of the last frames' that deposited where it read:
-/// at most `photons`, and at least a sixteenth of them, which find caustics coming into view.
+/// Photons aim at the casters whose light the view sees: each caster cluster, of a producer or of a
+/// copy's caster section, takes a share by its area, its distance from the nearest focus and the
+/// share of the photons started from its voxel, whose edge is a share of that distance, that
+/// deposited in a cell of the grid the view read in the last frames. About a tenth of the photons
+/// go by area and distance alone, and every photon carries its flux over the density its caster was
+/// drawn at, so the caustics converge to the same light however they aim. A frame starts as many
+/// photons as it takes for [`cell_photons`](Self::cell_photons) to deposit in each occupied cell
+/// the view read, by the share of the last frames' that deposited where it read: at most
+/// [`photons`](Self::photons), and at least a sixteenth of them, which find caustics coming into
+/// view.
 ///
-/// A scene holds the grid while it may hold a caster ([`orr_scene::SceneFeatures::CASTERS`])
-/// and `photons` is above 0. The scene pass that first finds both makes it, empty. The pass that
-/// finds either gone gives it up with what its cells held: nothing deposits any more, so the
-/// light they would lose over `cell_lifetime` frames leaves at once, as in a scene that never
-/// had a caster.
+/// A scene holds the grid while it may hold a caster ([`orr_scene::SceneFeatures::CASTERS`]) and
+/// `photons` is above 0. The scene pass that first finds both makes it, empty. The
+/// pass that finds either gone gives it up with what its cells held: nothing deposits any more, so
+/// the light they would lose over [`cell_lifetime`](Self::cell_lifetime) frames leaves at once, as
+/// in a scene that never had a caster.
 ///
-/// Through [`crate::SceneLighting::set_settings`], `photons`, `max_temporal_samples`,
-/// `cell_lifetime` and `jitter` take effect at the next frame and keep the grid. A new
-/// `capacity_log2` reallocates it, and that or a new `base_cell_log2` or `lod_scale` clears it.
+/// Through [`crate::SceneLighting::set_settings`], `photons`,
+/// [`max_temporal_samples`](Self::max_temporal_samples), `cell_lifetime` and
+/// [`jitter`](Self::jitter) take effect at the next frame and keep the grid. A new
+/// `capacity_log2` reallocates it, and that or a new
+/// `base_cell_log2` or `lod_scale` clears it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct CausticSettings {
     /// The most photons a frame starts, at most [`MAX_PHOTONS`]; 0 turns caustics off, which
@@ -120,6 +123,7 @@ pub struct CausticStats {
     pub overflows: u32,
     /// Cells holding a key after the resolve.
     pub occupied: u32,
+    /// Cells the resolve evicted.
     pub evicted: u32,
     /// Flux per fixed-point step of the frame's deposits.
     pub quantum: f32,

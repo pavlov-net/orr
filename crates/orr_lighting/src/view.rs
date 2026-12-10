@@ -93,8 +93,11 @@ pub struct ViewLighting {
     /// surface works. The froxels then hold its absorption and scattering in place of the
     /// scene's medium up to the surface leaving it.
     pub camera_medium: Option<MaterialId>,
+    /// How the view's media are integrated.
     pub media: MediaSettings,
+    /// How the ray reconstruction guides are written and when the view's history resets.
     pub guides: GuideSettings,
+    /// What the view's radiance target shows.
     pub debug_view: LightingDebugView,
     /// Accumulation reference instead of the real-time path. Its view's radiance target is at
     /// [`LightingView::radiance_format`]`(true)`. Its paths trace its camera rays themselves, so
@@ -102,8 +105,8 @@ pub struct ViewLighting {
     pub reference: Option<ReferenceSettings>,
     /// The sample set the view's draws come from: renders that differ only in their seed show
     /// independent noise of the same image, but for the scene's light tiles and other draws its
-    /// views share, which follow the scene's frame. The scene's light feedback and caustic photon weights adapt
-    /// over its frames whatever the seed, so independent runs of one scene call
+    /// views share, which follow the scene's frame. The scene's light feedback and caustic photon
+    /// weights adapt over its frames whatever the seed, so independent runs of one scene call
     /// [`crate::SceneLighting::reset_history`] between them.
     pub seed: u32,
     /// Whether the path kernels are compiled for what the scene and these settings may meet,
@@ -185,11 +188,14 @@ impl Default for ViewLighting {
     }
 }
 
+/// How a view writes its ray reconstruction guides, and the camera move that resets its history.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct GuideSettings {
     /// Pixels with a linear roughness below this take the motion of their mirror reflection
-    /// in `specular_motion`; others take their surface's motion.
+    /// in [`LightingView::specular_motion`]; others take their surface's motion.
     pub specular_motion_roughness: f32,
+    /// The camera move between consecutive frames that resets the view's history at
+    /// [`LightingView::begin`].
     pub camera_jump: CameraJump,
 }
 
@@ -232,12 +238,13 @@ impl CameraJump {
 /// What a view's radiance target shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum LightingDebugView {
+    /// The view's radiance.
     #[default]
     None,
     /// Light reaching the first vertex directly: its emission, next-event estimation there
     /// and the emission and sky its BSDF ray reaches.
     DirectOnly,
-    /// Everything `DirectOnly` leaves out.
+    /// Everything [`DirectOnly`](Self::DirectOnly) leaves out.
     IndirectOnly,
     /// Light through next-event estimation alone, unweighted.
     NeeOnly,
@@ -259,7 +266,7 @@ pub enum LightingDebugView {
     Guide(GuideKind),
     /// On pixels whose first layer is a dielectric: its reflection's share of the layer's
     /// albedo in red, its transmission's in green, and the path's dielectric vertices over
-    /// `dielectric_depth` in blue.
+    /// [`dielectric_depth`](ViewLighting::dielectric_depth) in blue.
     DielectricLayer,
     /// The media's in-scatter over each pixel's camera segment alone. Under the reference, whose
     /// paths take the linked medium's in-scatter themselves, the linked medium's is its single
@@ -303,9 +310,12 @@ fn path_debug(view: LightingDebugView) -> bool {
     !matches!(view, LightingDebugView::None | LightingDebugView::Traced(_))
 }
 
+/// A ray reconstruction guide, as [`LightingDebugView::Guide`] shows it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GuideKind {
+    /// Diffuse albedo, subsurface included ([`LightingView::diffuse_albedo`]).
     DiffuseAlbedo,
+    /// Specular albedo ([`LightingView::specular_albedo`]).
     SpecularAlbedo,
     /// 0.5 n + 0.5.
     Normal,
@@ -315,20 +325,20 @@ pub enum GuideKind {
     SpecularMotion,
 }
 
-/// The accumulation reference: no world cache, no Russian roulette before 64 bounces, a walk
-/// at every subsurface vertex of up to the most steps, light leaving a dense interior by its
-/// way out's ray alone, and camera rays traced through a pinhole, or a thin lens for
-/// depth-of-field references, in place of the G-buffer's first vertex, whose surface and
-/// emission the raster packs. Its paths fly through the linked medium and scatter in it as often as it
-/// scatters them, to each ray's hit or, where a ray escapes, to the scene's `near_range`, and
-/// take the environment by their rays alone, at its exact radiance
-/// (`IEnvironment::reference_radiance`), which an atmosphere draws by path tracing its own
-/// medium. Each frame the
-/// view traces caustic photons of its own into a map that holds that frame's alone, gathered
-/// within a radius that shrinks every frame as progressive photon mapping's.
+/// The accumulation reference: no world cache, no Russian roulette before 64 bounces, a walk at
+/// every subsurface vertex of up to the most steps, light leaving a dense interior by its way out's
+/// ray alone, and camera rays traced through a pinhole, or a thin lens for depth-of-field
+/// references, in place of the G-buffer's first vertex, whose surface and emission the raster
+/// packs. Its paths fly through the linked medium and scatter in it as often as it scatters them,
+/// to each ray's hit or, where a ray escapes, to the scene's
+/// [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by their rays
+/// alone, at its exact radiance (`IEnvironment::reference_radiance`), which an atmosphere draws by
+/// path tracing its own medium. Each frame the view traces caustic photons of its own into a map
+/// that holds that frame's alone, gathered within a radius that shrinks every frame as progressive
+/// photon mapping's.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ReferenceSettings {
-    /// The lens the camera rays are traced through; `None` is a pinhole.
+    /// The lens the camera rays are traced through; [`None`] is a pinhole.
     pub lens: Option<ThinLens>,
     /// Photons each frame, at most [`crate::MAX_PHOTONS`]; 0 leaves caustics to BSDF rays, as
     /// does a scene whose [`crate::CausticSettings::photons`] is 0, since its scene pass weighs
@@ -826,17 +836,18 @@ impl LightingView {
         Ok(())
     }
 
+    /// The render extent of the view's targets, in pixels.
     pub fn extent(&self) -> [u32; 2] {
         self.extent
     }
 
-    /// Starts the view's frame and settles its history reset. A camera cut (`desc.camera_cut`),
-    /// a camera jump past `lighting.guides.camera_jump` since the view's last frame, a change of
-    /// scene or output extent, the view's first frame and [`SceneLighting::reset_history`] since
-    /// the view's last frame each set it. A camera cut also starts exposure over, and ray
-    /// reconstruction's history is in pre-exposed units. Call once per frame, after the scene's
-    /// [`SceneLighting::record`] and before the view's lighting records; returns
-    /// [`Self::history_reset`].
+    /// Starts the view's frame and settles its history reset. A camera cut
+    /// ([`camera_cut`](orr_scene::ViewDesc::camera_cut)), a camera jump past
+    /// [`GuideSettings::camera_jump`] since the view's last frame, a change of scene or output
+    /// extent, the view's first frame and [`SceneLighting::reset_history`] since the view's last
+    /// frame each set it. A camera cut also starts exposure over, and ray reconstruction's history
+    /// is in pre-exposed units. Call once per frame, after the scene's [`SceneLighting::record`]
+    /// and before the view's lighting records; returns [`Self::history_reset`].
     pub fn begin(
         &mut self,
         scene: &SceneLighting,
@@ -866,6 +877,7 @@ impl LightingView {
 
     /// The view's local light samplers as its last paths built them, one per screen tile row
     /// by row, and the tiles in a row and the rows.
+    #[doc(hidden)]
     pub fn local_lights(&self) -> (GpuPtr<LocalLights>, [u32; 2]) {
         (self.local.gpu(), self.local_tiles)
     }
@@ -887,6 +899,7 @@ impl LightingView {
         self.targets.radiance.texture()
     }
 
+    /// The sampled view of [`Self::radiance`].
     pub fn radiance_index(&self) -> TextureIndex {
         self.targets.radiance.sampled()
     }
@@ -952,6 +965,7 @@ impl LightingView {
         self.targets.depth.texture()
     }
 
+    /// The sampled view of [`Self::depth`].
     pub fn depth_index(&self) -> TextureIndex {
         self.targets.depth.sampled()
     }
@@ -961,6 +975,7 @@ impl LightingView {
         self.targets.motion.texture()
     }
 
+    /// The sampled view of [`Self::motion`].
     pub fn motion_index(&self) -> TextureIndex {
         self.targets.motion.sampled()
     }
@@ -969,7 +984,7 @@ impl LightingView {
     /// last [`LightingKernels::record_paths`] given a [`DofBackgroundPass`] wrote it: on each
     /// marked pixel, the pre-exposed radiance its lens ray reaches past the mask's depth in RGB
     /// (with the camera segment's media where media apply ran) and that hit's reverse-Z device
-    /// depth in A, 0 for sky; (0, 0, 0, -1) on unmarked pixels. `None` once a call runs without
+    /// depth in A, 0 for sky; (0, 0, 0, -1) on unmarked pixels. [`None`] once a call runs without
     /// one.
     pub fn dof_background_index(&self) -> Option<TextureIndex> {
         self.dof.as_ref().map(|l| l.target.sampled)
@@ -978,7 +993,7 @@ impl LightingView {
     /// R32F reverse-Z device depth of each pixel's front layer as
     /// [`LightingKernels::record_overlay_front`] last wrote it: the nearest of the first
     /// dielectric or presence layer where the dominant layer lies behind it, and overlay
-    /// fragments above 0.1 coverage; 0 on pixels with no such layer. `None` once an opaque
+    /// fragments above 0.1 coverage; 0 on pixels with no such layer. [`None`] once an opaque
     /// dispatch runs without [`ViewPass::overlay_front`].
     pub fn overlay_depth(&self) -> Option<&Texture> {
         self.overlay_front.as_ref().map(|f| &f.depth.texture)
@@ -1094,8 +1109,11 @@ const LAYER_TILES_EVERYWHERE: u32 = 1 << 0;
 /// What the view's paths and the guide resolve read for one view and frame.
 #[derive(Clone, Copy, Debug)]
 pub struct ViewPass {
+    /// The frame, as [`ScenePass::frame`](crate::ScenePass::frame) names it.
     pub frame: u64,
+    /// The scene's root after this frame's [`update_scenes`](orr_scene::Frame::update_scenes).
     pub scene: GpuPtr<SceneRoot>,
+    /// The view's constants for this frame.
     pub view: GpuPtr<ViewConstants>,
     /// The view's G-buffer at the [`LightingView`]'s extent.
     pub gbuffer: GpuPtr<GBufferGpu>,
@@ -1110,7 +1128,7 @@ pub struct ViewPass {
     /// Separates sample sets of the same pixels and sample index.
     pub seed: u32,
     /// A dispatch beside the view's traces its background layer
-    /// ([`LightingView::dof_background_index`]); `None` frees it.
+    /// ([`LightingView::dof_background_index`]); [`None`] frees it.
     pub dof_background: Option<DofBackgroundPass>,
     /// The view dispatch keeps what [`LightingKernels::record_frosted_glass`] reads: set while
     /// ray reconstruction reads a depth-of-field guide.
@@ -1604,8 +1622,8 @@ fn gathers_caustics(
         && lighting.reference.is_none_or(|r| r.photons > 0)
 }
 
-/// What the masked support kernels of a view's frame may meet (a mask as the path pipelines'), under
-/// kernels that link a medium where `linked_medium`: what the scene's features, the view's
+/// What the masked support kernels of a view's frame may meet (a mask as the path pipelines'),
+/// under kernels that link a medium where `linked_medium`: what the scene's features, the view's
 /// settings and `frosted_glass` ([`ViewPass::frosted_glass`]) rule in. The layer guides run under
 /// the view's path root, which asks nothing beyond it. The bits no input here decides stay set.
 fn support_may(
@@ -2089,26 +2107,27 @@ impl LightingKernels {
         self.paths.outstanding(exact) + self.support.masked.outstanding(exact)
     }
 
-    /// Records the froxel passes of `pass` after the scene's [`SceneLighting::record`], the
-    /// view's raster half and [`LightingView::begin`]: picks the shadowed directional lights,
-    /// writes the linked medium into the froxels, the light reaching those in front of the
-    /// view's surfaces (blended with their reprojected history) and each column's in-scatter
-    /// and transmittance, then the aerial-perspective LUT from `near_range` to
-    /// [`MediaSettings::ap_range`]. The outputs are visible to later compute and ray stages.
-    /// Makes the view's froxel targets at its first call and when the extent or the media
-    /// settings that shape them change; a history reset, a new `near_range` and new targets
+    /// Records the froxel passes of `pass` after the scene's [`SceneLighting::record`], the view's
+    /// raster half and [`LightingView::begin`]: picks the shadowed directional lights, writes the
+    /// linked medium into the froxels, the light reaching those in front of the view's surfaces
+    /// (blended with their reprojected history) and each column's in-scatter and transmittance,
+    /// then the aerial-perspective LUT from
+    /// [`near_range`](crate::SceneLightingSettings::near_range) to [`MediaSettings::ap_range`]. The
+    /// outputs are visible to later compute and ray stages. Makes the view's froxel targets at its
+    /// first call and when the extent or the media settings that shape them change; a history
+    /// reset, a new `near_range` and new targets
     /// restart the froxel history.
     ///
-    /// A pass runs only where something reads what it writes. A camera segment can hold a
-    /// medium, which the froxels' medium, their integration, the aerial-perspective LUT and
-    /// media apply serve, while the kernels link one, the scene holds a medium proxy, a smoke
-    /// entry or a material that bounds an interior, or [`ViewLighting::camera_medium`] is set.
-    /// The froxels' light has a reader while the kernels link a medium, the scene holds a
-    /// medium proxy, a smoke entry or an interior that scatters, `camera_medium` is set or
+    /// A pass runs only where something reads what it writes. A camera segment can hold a medium,
+    /// which the froxels' medium, their integration, the aerial-perspective LUT and media apply
+    /// serve, while the kernels link one, the scene holds a medium proxy, a smoke entry or a
+    /// material that bounds an interior, or [`ViewLighting::camera_medium`] is set. The froxels'
+    /// light has a reader while the kernels link a medium, the scene holds a medium proxy, a smoke
+    /// entry or an interior that scatters, [`camera_medium`](ViewLighting::camera_medium) is set or
     /// [`ViewPass::particle_lighting`] is. [`LightingDebugView::Media`] and
-    /// [`LightingDebugView::Froxels`] read everything. With neither kind of reader the view
-    /// frees its froxel targets and only the shadowed lights are picked. The froxel history
-    /// starts over when the light gets a reader again.
+    /// [`LightingDebugView::Froxels`] read everything. With neither kind of reader the view frees
+    /// its froxel targets and only the shadowed lights are picked. The froxel history starts over
+    /// when the light gets a reader again.
     ///
     /// Where the light pass runs and a light may reach its froxels through the surfaces of solid
     /// glass, the view's path pipeline walks that light's chains (`hits` writes its hit table),
@@ -2178,19 +2197,20 @@ impl LightingKernels {
         Ok(launch.raygen(PATH_SOURCE_FROXEL).then_some(set))
     }
 
-    /// Records media apply into `view`'s radiance after [`Self::record_media`] and the paths
-    /// that wrote the radiance: each pixel's radiance x the transmittance over its camera
-    /// segment to its surface, plus the in-scatter over it, from the froxels to the scene's
-    /// `near_range`, the aerial-perspective LUT to [`MediaSettings::ap_range`] and a march
-    /// past it. Sky pixels take the froxels' whole range; the environment carries the medium
-    /// beyond. Medium proxies the camera ray crosses, at most the nearest 4 per pixel, are
-    /// marched per pixel at their voxel spacing, lit by the froxels' isotropic light and
-    /// [`MediaSettings::proxy_shadow_rays`] shadow rays. Smoke producers come through the
-    /// froxels inside `near_range` and as one lit layer per pixel past it. The reference's paths
-    /// take the linked medium themselves, and it marches the proxies and smoke per pixel. Where no camera segment can hold a medium
+    /// Records media apply into `view`'s radiance after [`Self::record_media`] and the paths that
+    /// wrote the radiance: each pixel's radiance x the transmittance over its camera segment to its
+    /// surface, plus the in-scatter over it, from the froxels to the scene's
+    /// [`near_range`](crate::SceneLightingSettings::near_range), the aerial-perspective LUT to
+    /// [`MediaSettings::ap_range`] and a march past it. Sky pixels take the froxels' whole range;
+    /// the environment carries the medium beyond. Medium proxies the camera ray crosses, at most
+    /// the nearest 4 per pixel, are marched per pixel at their voxel spacing, lit by the froxels'
+    /// isotropic light and [`MediaSettings::proxy_shadow_rays`] shadow rays. Smoke producers come
+    /// through the froxels inside `near_range` and as
+    /// one lit layer per pixel past it. The reference's paths take the linked medium themselves,
+    /// and it marches the proxies and smoke per pixel. Where no camera segment can hold a medium
     /// ([`Self::record_media`]) the radiance stays as the paths wrote it. Also writes the frame's
-    /// [`LightingView::particle_lighting`] for the transparency hook after it. Orders nothing
-    /// after it. Waits for media apply's pipeline where no view asked for it ahead
+    /// [`LightingView::particle_lighting`] for the transparency hook after it. Orders nothing after
+    /// it. Waits for media apply's pipeline where no view asked for it ahead
     /// ([`Self::prepare_paths`]); an error where it failed to compile.
     pub fn record_media_apply(
         &self,
@@ -2208,32 +2228,32 @@ impl LightingKernels {
     }
 
     /// Records the view's paths of `pass` into `view`'s radiance and light feedback after the
-    /// scene's [`SceneLighting::record`], the view's raster half in the same or an earlier list
-    /// and [`Self::record_media`] where that runs in the frame: its local light samplers, its
-    /// layer guides, the world cache's update paths and the view dispatch; orders nothing after
-    /// it. The layer guides cover the 8 x 8 tiles the G-buffer's layer tiles mark and the tiles
-    /// beside them, where a camera ray up to the opaque depth finds each pixel's first dielectric
-    /// or presence layer and leaves its guide for [`Self::record_guides`]. Every tile counts while
-    /// a layer may lie before the near plane, while [`ViewLighting::camera_medium`] is set and when
+    /// scene's [`SceneLighting::record`], the view's raster half in the same or an earlier list and
+    /// [`Self::record_media`] where that runs in the frame: its local light samplers, its layer
+    /// guides, the world cache's update paths and the view dispatch; orders nothing after it. The
+    /// layer guides cover the 8 x 8 tiles the G-buffer's layer tiles mark and the tiles beside
+    /// them, where a camera ray up to the opaque depth finds each pixel's first dielectric or
+    /// presence layer and leaves its guide for [`Self::record_guides`]. Every tile counts while a
+    /// layer may lie before the near plane, while [`ViewLighting::camera_medium`] is set and when
     /// the G-buffer has no layer tiles. The scene's first real-time view of a frame then traces the
     /// frame's caustic photons ([`crate::CausticSettings`]) and resolves the scene's grid, which
     /// every view's paths of the frame gather from; the reference traces photons of its own each
-    /// frame into the view's map ([`ReferenceSettings::photons`]). One path per pixel follows, in
-    /// a launch per slice of the view's paths, from the first layer on those tiles and elsewhere
-    /// from the G-buffer's surface. Outside the reference, segments between layers read the froxels of
+    /// frame into the view's map ([`ReferenceSettings::photons`]). One path per pixel follows, in a
+    /// launch per slice of the view's paths, from the first layer on those tiles and elsewhere from
+    /// the G-buffer's surface. Outside the reference, segments between layers read the froxels of
     /// [`Self::record_media`] of the same frame where it ran, and those froxels hold the camera
     /// segment through an interior, which media apply adds; without them the path samples it. The
-    /// scene's first view in a frame traces one update path per `update_block`^2 pixels, its
-    /// later views one per four times as many. The reference
-    /// traces none, never reads the cache, builds no local samplers and adds nothing to the
-    /// scene's light feedback; it traces its camera rays through its lens in the same paths. With
-    /// [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer, made
-    /// at the first such call; without it the layer is freed. [`ViewPass::overlay_front`] clears
-    /// the view's front layer the same way, and pixels whose dominant layer lies behind their
-    /// first layer take that first layer as their front layer. With [`ViewPass::frosted_glass`]
-    /// the view keeps each pixel's background and rough-transmission blur for
-    /// [`Self::record_frosted_glass`]. `hits` writes the scene's hit table of each pipeline the
-    /// frame's paths run through.
+    /// scene's first view in a frame traces one update path per
+    /// [`update_block`](crate::WorldCacheSettings::update_block)^2 pixels, its later views one per
+    /// four times as many. The reference traces none, never reads the cache, builds no local
+    /// samplers and adds nothing to the scene's light feedback; it traces its camera rays through
+    /// its lens in the same paths. With [`ViewPass::dof_background`] a dispatch of its own writes
+    /// the view's background layer, made at the first such call; without it the layer is freed.
+    /// [`ViewPass::overlay_front`] clears the view's front layer the same way, and pixels whose
+    /// dominant layer lies behind their first layer take that first layer as their front layer.
+    /// With [`ViewPass::frosted_glass`] the view keeps each pixel's background and
+    /// rough-transmission blur for [`Self::record_frosted_glass`]. `hits` writes the scene's hit
+    /// table of each pipeline the frame's paths run through.
     ///
     /// An error where `lighting` asks for more bounces than a path counts, which is
     /// [`MAX_BOUNCES`], fails [`ViewLighting::check_reference`], or asks for a reference with

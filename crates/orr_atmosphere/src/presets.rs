@@ -1,6 +1,6 @@
-//! Example lights for a planet's sky. They are plain [`DirectionalLight`] values: the scene
-//! takes them through `SceneWriter::add_light`, and the atmosphere folds in whichever are
-//! among its candidates.
+//! Example lights for a planet's sky. They are plain [`DirectionalLight`] values: the scene takes
+//! them through [`SceneWriter::add_light`](orr::scene::SceneWriter::add_light), and the atmosphere
+//! folds in whichever are among its candidates.
 
 use std::f64::consts::PI;
 
@@ -50,8 +50,9 @@ pub fn lunar_color() -> [f64; 3] {
     c.map(|c| c / y)
 }
 
-/// A lunar albedo texture's color, linear Rec.2020 as a `Textured` disc reads it: mean
-/// [`LUNAR_ALBEDO`] under sunlight, colored so a sunlit disc emits [`lunar_color`].
+/// A lunar albedo texture's color, linear Rec.2020 as a
+/// [`Textured`](DiscProfile::Textured) disc reads it: mean [`LUNAR_ALBEDO`] under
+/// sunlight, colored so a sunlit disc emits [`lunar_color`].
 pub fn lunar_albedo() -> [f64; 3] {
     let c = lunar_color();
     std::array::from_fn(|i| LUNAR_ALBEDO * c[i] / SOLAR_COLOR[i])
@@ -70,7 +71,7 @@ pub fn lunar_phase(alpha: f64) -> f64 {
 /// the `lit_by` lights, at most four. Its illuminance follows [`lunar_phase`] for each
 /// `lit_by` light, so the texture sets only the disc's pattern and the total stays right at
 /// every phase; call it again when a light moves. `lit_by` lights that are themselves
-/// `Textured` light nothing, as in orr's disc.
+/// [`Textured`](DiscProfile::Textured) light nothing, as in orr's disc.
 pub fn lunar_disc(
     direction_to_light: Vec3,
     albedo: TextureIndex,

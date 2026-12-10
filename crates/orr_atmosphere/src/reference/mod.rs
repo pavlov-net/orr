@@ -13,9 +13,9 @@
 //! Light transmittance at scattering points comes from a column table on the spherical
 //! planet.
 //!
-//! Positions are in a local frame: the ground plane is y = 0 with +y up and the planet's
-//! center is at (0, -planet_radius, 0). `planet_top` and `up` of the [`Atmosphere`] are
-//! not used. Lights are directional and have no disc.
+//! Positions are in a local frame: the ground plane is y = 0 with +y up and the planet's center is
+//! at (0, -planet_radius, 0). [`Atmosphere::planet_top`] and [`Atmosphere::up`] are not
+//! used. Lights are directional and have no disc.
 
 mod medium;
 mod phase;
@@ -107,14 +107,14 @@ impl Default for Precision {
 /// In-scattered radiance per lux of top-of-atmosphere illuminance.
 ///
 /// Per-channel values are radiance over the light's spectral irradiance (1/sr): times the
-/// channel's `rec2020` row they give nits per lux.
+/// channel's [`rec2020`](crate::spectrum::Bands::rec2020) row they give nits per lux.
 #[derive(Clone, Debug)]
 pub struct Radiance {
     /// Single plus multiple scattering, per channel.
     pub values: Vec<f64>,
-    /// CIE XYZ of `values`, cd/m^2 per lux.
+    /// CIE XYZ of [`Self::values`], cd/m^2 per lux.
     pub xyz: [f64; 3],
-    /// Standard error of `xyz`.
+    /// Standard error of [`Self::xyz`].
     pub std_error: [f64; 3],
     /// Paths traced.
     pub samples: u32,

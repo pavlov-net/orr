@@ -49,8 +49,9 @@ pub const MAX_EXTRA_VIEWS: u32 = 4;
 
 /// A planet's atmosphere.
 ///
-/// Altitude is height above the flat ground plane through `planet_top` with `up` as the
-/// zenith. The froxel range the sky marches from is the scene's `near_range`.
+/// Altitude is height above the flat ground plane through [`planet_top`](Self::planet_top) with
+/// [`up`](Self::up) as the zenith. The froxel range the sky marches from is the scene's
+/// [`near_range`](orr::lighting::SceneLightingSettings::near_range).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Atmosphere {
     /// World point where the flat ground plane touches the planet.
@@ -208,11 +209,11 @@ impl Default for Ozone {
 /// droplet diameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeightFog {
-    /// Extinction at `base_height`, 1/m.
+    /// Extinction at [`base_height`](Self::base_height), 1/m.
     pub density: f32,
     /// Altitude over which the density falls by e, m.
     pub falloff_height: f32,
-    /// Altitude above the ground plane where the extinction is `density`, m.
+    /// Altitude above the ground plane where the extinction is [`density`](Self::density), m.
     pub base_height: f32,
     /// Single-scattering albedo, linear Rec.2020.
     pub albedo: Vec3,

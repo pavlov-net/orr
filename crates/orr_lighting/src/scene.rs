@@ -24,15 +24,17 @@ use crate::{Error, KernelSet, pipeline};
 /// frame's while the GPU still reads earlier ones.
 pub(crate) const FRAME_SLOTS: usize = 3;
 
-/// Presampled light tiles redrawn each frame, and samples per tile (`light_sampling`'s
-/// `TILE_COUNT` and `TILE_SIZE`).
+/// Presampled light tiles redrawn each frame (`light_sampling`'s `TILE_COUNT`).
 pub const LIGHT_TILES: u32 = 128;
+/// Samples per presampled light tile (`light_sampling`'s `TILE_SIZE`).
 pub const LIGHT_TILE_SIZE: u32 = 1024;
 
 /// Lighting state every view of a scene shares.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SceneLightingSettings {
+    /// The scene's world-space radiance cache.
     pub world_cache: WorldCacheSettings,
+    /// The scene's caustic photons and their grid.
     pub caustics: CausticSettings,
     /// Meters from the eye that every view's froxel volume covers; linked environments that
     /// march from it are built with the same value.
@@ -53,10 +55,10 @@ impl Default for SceneLightingSettings {
     }
 }
 
-/// The scene's world-space radiance cache: a hash grid of 2^`capacity_log2` cells of 32 B
-/// on voxels whose edge doubles with each level, from 2^`base_cell_log2` m within
-/// `lod_scale` m of the nearest focus of the scene's set. A scene holds it from its first scene
-/// pass on.
+/// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
+/// cells of 32 B on voxels whose edge doubles with each level, from
+/// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
+/// nearest focus of the scene's set. A scene holds it from its first scene pass on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WorldCacheSettings {
     /// 3 to [`crate::MAX_CAPACITY_LOG2`].
@@ -90,25 +92,32 @@ impl Default for WorldCacheSettings {
 /// What the scene pass reads for one frame.
 #[derive(Clone, Copy, Debug)]
 pub struct ScenePass {
+    /// The frame the pass belongs to; [`SceneLighting::stats`] reads its statistics by it.
     pub frame: u64,
-    /// The scene's root after this frame's `update_scenes`.
+    /// The scene's root after this frame's [`update_scenes`](orr_scene::Frame::update_scenes).
     pub scene: GpuPtr<SceneRoot>,
     /// The scene's first focus in render space, which the environment is baked at; before the
     /// scene has a focus, the view's eye.
     pub focus: [f32; 3],
-    /// What `scene` says the scene's light tables hold: `RasterView::light_tables` or
-    /// `SceneCompute::light_tables` of the frame.
+    /// What [`Self::scene`] says the scene's light tables hold:
+    /// [`RasterView::light_tables`](orr_scene::RasterView::light_tables) or
+    /// [`SceneCompute::light_tables`](orr_scene::SceneCompute::light_tables) of the frame.
     pub tables: LightTables,
-    /// What the scene may hold this frame: `RasterView::features` or
-    /// `SceneCompute::features` of the frame, which the frame's [`crate::ViewPass`]es name too.
+    /// What the scene may hold this frame:
+    /// [`RasterView::features`](orr_scene::RasterView::features) or
+    /// [`SceneCompute::features`](orr_scene::SceneCompute::features) of the frame, which the
+    /// frame's [`crate::ViewPass`]es name too.
     pub features: SceneFeatures,
 }
 
 /// Statistics of one frame, read back after it completes.
 #[derive(Clone, Copy, Debug)]
 pub struct LightingStats {
+    /// The frame the statistics are of.
     pub frame: u64,
+    /// The sky's statistics for exposure and white balance, as the scene pass wrote them.
     pub sky: SkyStats,
+    /// Directional lights in the light selection.
     pub directional_lights: u32,
     /// Sphere and rect lights with non-zero power.
     pub local_lights: u32,
@@ -130,7 +139,9 @@ pub struct LightingStats {
     /// Deposits of reference views' photon maps in the frame before that found their map full;
     /// each dropped its photon.
     pub photon_overflows: u32,
+    /// The world cache after the frame's resolve.
     pub world_cache: WorldCacheStats,
+    /// The caustics after the frame's resolve.
     pub caustics: CausticStats,
 }
 
@@ -334,6 +345,7 @@ impl SceneLighting {
         })
     }
 
+    /// The settings of [`Self::new`] or the last [`Self::set_settings`].
     pub fn settings(&self) -> &SceneLightingSettings {
         &self.settings
     }
@@ -342,9 +354,9 @@ impl SceneLighting {
         &self.device
     }
 
-    /// A change of `world_cache` reallocates and clears a cache the scene holds. The caustics
-    /// take theirs as [`CausticSettings`] describes. Old buffers are freed once the work
-    /// submitted so far has completed.
+    /// A change of [`world_cache`](SceneLightingSettings::world_cache) reallocates and clears a
+    /// cache the scene holds. The caustics take theirs as [`CausticSettings`] describes. Old
+    /// buffers are freed once the work submitted so far has completed.
     pub fn set_settings(&mut self, settings: &SceneLightingSettings) -> Result<(), Error> {
         check_settings(settings)?;
         let cache = match &self.cache {
@@ -362,19 +374,18 @@ impl SceneLighting {
         Ok(())
     }
 
-    /// Records the scene pass after the scene's `update_scenes` in the same or an earlier
-    /// list: bakes the environment and builds its pyramid, derives every directional light's
-    /// state, builds the light selection from emitted power and the light feedback of the
-    /// views of earlier frames, builds the emissive cluster CDFs, presamples the light tiles,
-    /// writes `SkyStats`, resolves the world cache at the first focus, and writes the statistics
-    /// [`Self::stats`] reads. Its outputs are visible to every later stage of the list. A pass
-    /// whose light tables have grown since the last makes what the scene holds per light, per
-    /// emissive list entry and per producer cluster anew, and takes the light feedback so far
-    /// by the ids the smaller tables gave. The scene's first pass makes
-    /// its world cache, and the first to find something a tile sample can name or a caster
-    /// makes the light tiles or the caustics' grid; each starts empty in that pass. Fails
-    /// without device memory for any of it, recording nothing and leaving the scene's lighting
-    /// as it was.
+    /// Records the scene pass after the scene's [`update_scenes`](orr_scene::Frame::update_scenes)
+    /// in the same or an earlier list: bakes the environment and builds its pyramid, derives every
+    /// directional light's state, builds the light selection from emitted power and the light
+    /// feedback of the views of earlier frames, builds the emissive cluster CDFs, presamples the
+    /// light tiles, writes [`SkyStats`], resolves the world cache at the first focus, and writes
+    /// the statistics [`Self::stats`] reads. Its outputs are visible to every later stage of the
+    /// list. A pass whose light tables have grown since the last makes what the scene holds per
+    /// light, per emissive list entry and per producer cluster anew, and takes the light feedback
+    /// so far by the ids the smaller tables gave. The scene's first pass makes its world cache, and
+    /// the first to find something a tile sample can name or a caster makes the light tiles or the
+    /// caustics' grid; each starts empty in that pass. Fails without device memory for any of it,
+    /// recording nothing and leaving the scene's lighting as it was.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &ScenePass) -> Result<(), Error> {
         let _zone = orr_gpu::zone!("record scene lighting");
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
@@ -539,10 +550,11 @@ impl SceneLighting {
         Ok(())
     }
 
-    /// A lighting discontinuity, such as a time skip: the next [`Self::record`] clears the
-    /// world cache and the light feedback, and every view of the scene resets its history at its
-    /// next [`crate::LightingView::begin`], however many frames later. A camera that moves sets
-    /// `camera_cut` on the view instead; either resets the view's history.
+    /// A lighting discontinuity, such as a time skip: the next [`Self::record`] clears the world
+    /// cache and the light feedback, and every view of the scene resets its history at its next
+    /// [`crate::LightingView::begin`], however many frames later. A camera that moves sets
+    /// [`camera_cut`](orr_scene::ViewDesc::camera_cut) on the view instead; either resets the
+    /// view's history.
     pub fn reset_history(&self) {
         self.resets.fetch_add(1, Ordering::Relaxed);
     }
@@ -588,6 +600,7 @@ impl SceneLighting {
 
     /// The light set kernels sample: selection, tiles, directional states and the baked
     /// environment, as the last recorded scene pass left them.
+    #[doc(hidden)]
     pub fn light_set(&self) -> GpuPtr<LightSetGpu> {
         self.set.gpu()
     }
@@ -606,6 +619,7 @@ impl SceneLighting {
     /// The world cache as kernels of `frame` read it, after that frame's [`Self::record`]:
     /// `world_cache`'s `cache_lookup` and `world_cache_irradiance` take it. Null before the
     /// scene's first pass, which makes the cache.
+    #[doc(hidden)]
     pub fn world_cache(&self, frame: u64) -> GpuPtr<WorldCacheGpu> {
         let slot = (frame % FRAME_SLOTS as u64) as usize;
         self.cache
@@ -627,6 +641,7 @@ impl SceneLighting {
     }
 
     /// Per directional light, by LightId, its state for the last recorded frame.
+    #[doc(hidden)]
     pub fn directional_states(&self) -> GpuPtr<DirectionalState> {
         self.per.states.gpu()
     }

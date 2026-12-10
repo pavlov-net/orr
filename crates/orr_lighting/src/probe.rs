@@ -19,7 +19,9 @@ use crate::shaders::types::TracedHit;
 /// The first vertex of a probed pixel's paths.
 #[derive(Clone, Copy, Debug)]
 pub struct OriginProbe {
+    /// The frame the probe was recorded into.
     pub frame: u64,
+    /// The vertex as the probe kernel wrote it.
     pub gpu: OriginProbeGpu,
 }
 

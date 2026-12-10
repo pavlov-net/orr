@@ -53,17 +53,22 @@ const MEDIA_OFF: u32 = 3;
 /// Frames of history the froxels count up to; past 16 the blend stays at 1/16.
 const MAX_HISTORY: u32 = 64;
 
+/// How a view's media are integrated: the froxel volume over the scene's
+/// [`near_range`](crate::SceneLightingSettings::near_range), the aerial-perspective LUT past it,
+/// and the in-scatter marches.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MediaSettings {
-    /// Froxel slices from the eye to the scene's `near_range`, at least 1.
+    /// Froxel slices from the eye to the scene's
+    /// [`near_range`](crate::SceneLightingSettings::near_range), at least 1.
     pub slices: u32,
     /// Far end of the aerial-perspective LUT, in m from the eye; surfaces past the scene's
-    /// `near_range` take their camera segment's medium from the LUT up to it and from a
-    /// march past it. At most `near_range` turns the LUT off.
+    /// [`near_range`](crate::SceneLightingSettings::near_range) take their camera segment's medium
+    /// from the LUT up to it and from a march past it. At most
+    /// `near_range` turns the LUT off.
     pub ap_range: f32,
-    /// Steps of the in-scatter march on path segments of 500 m or more, on camera segments
-    /// past `ap_range`, and of the reference's camera segment. Also the most steps a camera
-    /// ray takes over a stretch through medium proxies, which it otherwise marches at their
+    /// Steps of the in-scatter march on path segments of 500 m or more, on camera segments past
+    /// [`ap_range`](Self::ap_range), and of the reference's camera segment. Also the most steps a
+    /// camera ray takes over a stretch through medium proxies, which it otherwise marches at their
     /// voxel spacing.
     pub segment_steps: u32,
     /// The froxels' transmittance per channel instead of its luminance.
@@ -95,6 +100,7 @@ impl Default for MediaSettings {
 /// One frame's froxel counts, read back after it completes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MediaStats {
+    /// The frame the counts are of.
     pub frame: u64,
     /// Froxels in front of the surfaces of their tiles and the tiles around them, which the light
     /// pass lit: 0 in a frame where nothing reads the froxels' light.

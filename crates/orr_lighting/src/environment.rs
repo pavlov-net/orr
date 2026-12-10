@@ -23,8 +23,9 @@ const PYRAMID_ROOTS: usize = LEVELS as usize + 1;
 /// Floats in the importance pyramid: every level from `ENVIRONMENT_SIZE`^2 down to 1.
 const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 - 1) / 3;
 
-/// Data of the default environment, one dome's record: what `SceneWriter::set_environment`
-/// points at when nothing else is linked. The scene's own domes add to it.
+/// Data of the default environment, one dome's record: what
+/// [`SceneWriter::set_environment`](orr_scene::SceneWriter::set_environment) points at when nothing
+/// else is linked. The scene's own domes add to it.
 pub type EnvironmentMapGpu = orr_scene::DomeGpu;
 
 pub(crate) struct EnvironmentBake {

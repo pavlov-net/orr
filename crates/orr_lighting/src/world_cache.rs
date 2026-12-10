@@ -18,12 +18,13 @@ const COUNTERS: u64 = 8;
 const RESOLVE_GROUP: u64 = 256;
 const RESOLVE_ROW: u64 = 4096;
 
-/// Largest `WorldCacheSettings::capacity_log2`: 2 GiB of cells.
+/// Largest [`WorldCacheSettings::capacity_log2`]: 2 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
 
 /// The world cache after one frame's resolve.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct WorldCacheStats {
+    /// Cells the cache holds: 2^[`WorldCacheSettings::capacity_log2`].
     pub capacity: u32,
     /// Cells holding a key after the resolve.
     pub occupied: u32,
