@@ -63,9 +63,8 @@ impl RayPipeline {
     }
 
     /// Every hit group's handle, in group order,
-    /// [`Limits::ray_handle_bytes`](crate::Limits::ray_handle_bytes) each: what a kernel that
-    /// writes hit records reads.
-    pub fn hit_handles(&self) -> &[u8] {
+    /// [`Limits::ray_handle_bytes`](crate::Limits::ray_handle_bytes) each.
+    fn hit_handles(&self) -> &[u8] {
         let at = self.first_hit * self.handle_bytes;
         &self.handles[at..at + self.hit_records.len() * self.handle_bytes]
     }

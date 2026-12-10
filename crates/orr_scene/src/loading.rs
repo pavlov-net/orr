@@ -14,7 +14,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::pin::Pin;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
@@ -261,8 +260,6 @@ pub struct Loading {
     buffers: ReadBuffers,
     /// The arena of `buffers` as the device reads it, where it imports host memory.
     imported: Option<ImportedMemory>,
-    /// Staging that found no room in the imported arena and took the staging pool.
-    staging_misses: AtomicU64,
     in_flight: Arc<InFlight>,
     /// What the loading thread held the last time it went round its loop.
     status: Mutex<Status>,
@@ -286,19 +283,6 @@ struct Status {
     mounts: (usize, Option<TimelinePoint>),
     cuts: (usize, Option<TimelinePoint>),
     copies: (usize, Option<TimelinePoint>),
-}
-
-/// The read arena's figures, from [`Loading::read_arena`], to weigh its size and allocator.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ReadArenaStats {
-    /// Its size.
-    pub bytes: u64,
-    /// Whether the device imports it, so streamed units stage in it.
-    pub imported: bool,
-    /// Archive reads so far that found no room and read into memory of their own.
-    pub read_misses: u64,
-    /// Streamed units so far that found no room to stage in it and took the staging pool.
-    pub staging_misses: u64,
 }
 
 /// A mount's bytes in the in-flight limit, of a started read or of staged copies, which end
@@ -399,20 +383,9 @@ impl Loading {
             positioned,
             buffers,
             imported,
-            staging_misses: AtomicU64::new(0),
             in_flight,
             status: Mutex::default(),
         })
-    }
-
-    /// The read arena's figures so far.
-    pub fn read_arena(&self) -> ReadArenaStats {
-        ReadArenaStats {
-            bytes: self.buffers.bytes() as u64,
-            imported: self.imported.is_some(),
-            read_misses: self.buffers.misses(),
-            staging_misses: self.staging_misses.load(Ordering::Relaxed),
-        }
     }
 
     /// What the loading side holds: the loading thread's lanes and the points they wait for,
@@ -631,10 +604,7 @@ impl Loading {
     /// range returns when the buffer drops.
     pub(crate) fn staging(&self, len: u64) -> Option<(AlignedBuf, Block)> {
         let imported = self.imported.as_ref()?;
-        let Some(mut buf) = self.buffers.try_take(usize::try_from(len).ok()?) else {
-            self.staging_misses.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
+        let mut buf = self.buffers.try_take(usize::try_from(len).ok()?)?;
         let at = self.buffers.offset(&buf).expect("an arena range") as u64;
         let block = Block::arena(
             imported.gpu().0 + at,
@@ -1276,7 +1246,7 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
     use super::*;

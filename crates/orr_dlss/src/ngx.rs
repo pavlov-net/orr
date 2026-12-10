@@ -345,8 +345,8 @@ impl Ngx {
         if f.is_null() {
             return None;
         }
-        // SAFETY: NGX stores these callbacks as `PFN_NVSDK_NGX_DLSS_GetStatsCallback` /
-        // `GetOptimalSettingsCallback`, which take the parameter map.
+        // SAFETY: NGX stores the `GetOptimalSettingsCallback`s this reads as functions that
+        // take the parameter map.
         let f: unsafe extern "C" fn(*mut NVSDK_NGX_Parameter) -> NVSDK_NGX_Result =
             unsafe { std::mem::transmute(f) };
         // SAFETY: see above.
@@ -366,28 +366,6 @@ impl Ngx {
                 0
             },
         }
-    }
-
-    pub(crate) fn vram_bytes(&self) -> u64 {
-        let mut total = 0;
-        for name in [
-            &NVSDK_NGX_Parameter_DLSSDGetStatsCallback[..],
-            NVSDK_NGX_Parameter_DLSSGetStatsCallback,
-        ] {
-            if self.callback(name) == Some(NVSDK_NGX_Result_NVSDK_NGX_Result_Success) {
-                let mut v = 0u64;
-                // SAFETY: as in `get_i`.
-                unsafe {
-                    NVSDK_NGX_Parameter_GetULL(
-                        self.caps,
-                        key(NVSDK_NGX_Parameter_SizeInBytes),
-                        &raw mut v,
-                    )
-                };
-                total += v;
-            }
-        }
-        total
     }
 
     pub(crate) fn render_size(

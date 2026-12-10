@@ -1010,13 +1010,6 @@ impl Folded {
     }
 }
 
-impl StageSize {
-    /// orr's own code in the stage: its instructions less what the kernels' linked types add.
-    pub fn orr_code(&self) -> i64 {
-        i64::from(self.instructions) - self.linked.unwrap_or(0)
-    }
-}
-
 /// What a path pipeline hands the driver, stage by stage and in all.
 #[derive(Clone, Debug)]
 pub struct PathStageSizes {

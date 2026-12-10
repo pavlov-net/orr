@@ -6,7 +6,7 @@ mod harness;
 
 use harness::{Gpu, f16_bytes, f16_values};
 use lye::vk;
-use orr_dlss::raw::{ClassicBind, Image, Ngx, RayReconstruction, RrInputs};
+use orr_dlss::raw::{Image, Ngx, RayReconstruction, RrInputs};
 use orr_dlss::{DlssSdk, Mode, Quality};
 use orr_gpu::{
     Allocation, CommandList, Device, Format, Hazards, MemoryKind, QueueKind, Stages, Texture,
@@ -205,7 +205,7 @@ fn run(
     frames: u64,
     (warm, last): &(Vec<Image>, Vec<Image>),
 ) -> Vec<Vec<f32>> {
-    let classic = ClassicBind::new(&gpu.device).expect("classic bind");
+    let classic = ClassicBind::new(&gpu.device);
     let readbacks: Vec<usize> = last
         .iter()
         .map(|o| gpu.buffer(u64::from(o.extent[0] * o.extent[1]) * 8))
@@ -307,7 +307,7 @@ fn rr_performance_and_dlaa_overwrite_every_pixel_after_heap_binds() {
     let (t, staging) = targets(&mut gpu, rr.render_size(), None);
     let out = run(&mut gpu, &mut [(rr, false)], &t, staging, 8, &uhd);
     check_output(&out[0], [1920, 1080]);
-    eprintln!("applied preset {preset:?}, vram {}", ngx.vram_bytes());
+    eprintln!("applied preset {preset:?}");
 
     let dlaa = create(&gpu, &ngx, [1920, 1080], Quality::Fixed(Mode::Dlaa));
     assert_eq!(dlaa.render_size(), [1920, 1080]);
@@ -539,4 +539,104 @@ fn an_sdk_keeps_working_through_the_release_of_an_older_feature() {
     drop(sdk);
     device.collect_garbage();
     assert_eq!(device.validation_messages(), 0, "orr device validation");
+}
+
+/// A static one-binding classic descriptor set. Once any command buffer on a queue has bound a
+/// descriptor heap, NGX evaluations on that queue report success and write nothing, unless a
+/// classic descriptor-set bind precedes them in the same command buffer.
+struct ClassicBind {
+    sampler: vk::Sampler,
+    set_layout: vk::DescriptorSetLayout,
+    layout: vk::PipelineLayout,
+    pool: vk::DescriptorPool,
+    set: vk::DescriptorSet,
+}
+
+impl ClassicBind {
+    fn new(device: &lye::Device) -> Self {
+        // SAFETY: plain object creation on a live device; `destroy` frees every object.
+        unsafe {
+            let sampler = device
+                .create_sampler(&vk::SamplerCreateInfo::default(), None)
+                .expect("vkCreateSampler");
+            let samplers = [sampler];
+            let bindings = [vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                .immutable_samplers(&samplers)];
+            let set_layout = device
+                .create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                    None,
+                )
+                .expect("vkCreateDescriptorSetLayout");
+            let set_layouts = [set_layout];
+            let layout = device
+                .create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts),
+                    None,
+                )
+                .expect("vkCreatePipelineLayout");
+            let sizes = [vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::SAMPLER,
+                descriptor_count: 1,
+            }];
+            let pool = device
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&sizes),
+                    None,
+                )
+                .expect("vkCreateDescriptorPool");
+            let set = device
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(pool)
+                        .set_layouts(&set_layouts),
+                )
+                .expect("vkAllocateDescriptorSets")[0];
+            Self {
+                sampler,
+                set_layout,
+                layout,
+                pool,
+                set,
+            }
+        }
+    }
+
+    /// Records the bind on the compute bind point.
+    ///
+    /// # Safety
+    ///
+    /// `cmd` is recording on `device`, the device this was created on.
+    unsafe fn record(&self, device: &lye::Device, cmd: vk::CommandBuffer) {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::COMPUTE,
+                self.layout,
+                0,
+                &[self.set],
+                &[],
+            );
+        }
+    }
+
+    /// # Safety
+    ///
+    /// `device` is the device this was created on, and no pending command buffer uses it.
+    unsafe fn destroy(self, device: &lye::Device) {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            device.destroy_descriptor_pool(self.pool, None);
+            device.destroy_pipeline_layout(self.layout, None);
+            device.destroy_descriptor_set_layout(self.set_layout, None);
+            device.destroy_sampler(self.sampler, None);
+        }
+    }
 }

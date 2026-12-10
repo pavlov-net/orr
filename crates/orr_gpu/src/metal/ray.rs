@@ -290,12 +290,6 @@ impl RayPipeline {
         &self.handles[at..at + HANDLE_BYTES as usize]
     }
 
-    /// Every hit group's handle, in group order,
-    /// [`Limits::ray_handle_bytes`](crate::Limits::ray_handle_bytes) each.
-    pub fn hit_handles(&self) -> &[u8] {
-        &self.handles
-    }
-
     /// The records a [`crate::HitTable`] holds before its record 0.
     pub fn hit_prefix_records(&self) -> u32 {
         METAL_HIT_PREFIX

@@ -14,7 +14,7 @@ use orr_shaders::bytemuck::{Pod, Zeroable};
 use crate::blend::Sample;
 use crate::rig::Rig;
 use crate::shaders::pose::{self, ClipGpu, JobGpu, PieceGpu, PoolGpu, SampleGpu};
-use crate::slots::{PoolCounts, Slot, SlotId, Slots, Source};
+use crate::slots::{Slot, SlotId, Slots, Source};
 
 /// Slots of a pool: the pose kernel takes one row of workgroups per job.
 pub const MAX_SLOTS: u32 = 0xffff;
@@ -149,8 +149,6 @@ pub struct SkinnedPool {
     job_stage: Vec<JobGpu>,
     /// One run of neighboring slots' uploaded model transforms.
     model_stage: Vec<AffineRows>,
-    /// What the last record did.
-    counts: PoolCounts,
 }
 
 impl SkinnedPool {
@@ -307,7 +305,6 @@ impl SkinnedPool {
             sample_stage: Vec::new(),
             job_stage: Vec::new(),
             model_stage: Vec::new(),
-            counts: PoolCounts::default(),
         })
     }
 
@@ -479,7 +476,7 @@ impl SkinnedPool {
             self.slots.unsettle();
             return Err(e);
         }
-        self.counts = self.slots.commit();
+        self.slots.commit();
         for job in &self.job_stage {
             let staged = &mut self.staged[job.slot as usize];
             staged.samples.clear();
@@ -559,14 +556,5 @@ impl SkinnedPool {
     /// order.
     pub fn palette(&self) -> TransformGroupId {
         self.palette
-    }
-
-    /// What the pool holds and what its last record did.
-    pub fn counts(&self) -> PoolCounts {
-        PoolCounts {
-            capacity: self.slots.capacity(),
-            live: self.slots.live(),
-            ..self.counts
-        }
     }
 }

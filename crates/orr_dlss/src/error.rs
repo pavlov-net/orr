@@ -1,5 +1,3 @@
-use lye::vk;
-
 /// An orr_dlss failure.
 #[derive(Debug, thiserror::Error)]
 pub enum DlssError {
@@ -32,12 +30,4 @@ pub enum DlssError {
     /// An orr_gpu call failed.
     #[error(transparent)]
     Gpu(#[from] orr_gpu::Error),
-    /// A Vulkan call failed.
-    #[error("{call} failed: {result}")]
-    Vulkan {
-        /// The Vulkan function.
-        call: &'static str,
-        /// What it returned.
-        result: vk::Result,
-    },
 }

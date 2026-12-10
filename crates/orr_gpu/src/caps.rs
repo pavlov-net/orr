@@ -7,14 +7,8 @@ pub struct Caps {
     pub kernels: orr_shaders::Variant,
     /// The device's name as the driver reports it.
     pub device_name: String,
-    /// The PCI vendor ID, such as `0x10de` for NVIDIA or `0x106b` for Apple.
-    pub vendor_id: u32,
-    /// The vendor's device ID; on Metal, the low 32 bits of the device's registry ID.
-    pub device_id: u32,
     /// Driver name and version as the driver reports them.
     pub driver: String,
-    /// The raw driver version.
-    pub driver_version: u32,
     /// Host-visible device-local memory covers VRAM, so [`crate::MemoryKind::Upload`] is
     /// device-local. Without it Upload is host memory.
     pub rebar: bool,
@@ -131,31 +125,16 @@ pub struct Caps {
 /// Device limits orr's callers size against.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Bytes of one image descriptor in the resource heap.
-    pub image_descriptor_bytes: u32,
-    /// Bytes of one sampler descriptor in the sampler heap.
-    pub sampler_descriptor_bytes: u32,
     /// Image slots the resource heap can hold.
     pub max_image_slots: u32,
     /// Sampler slots the sampler heap can hold.
     pub max_sampler_slots: u32,
-    /// Bytes of push data a pipeline can take; inline roots take at most
-    /// [`crate::MAX_INLINE_ROOT_BYTES`] of it.
-    pub max_push_data_bytes: u32,
     /// Nanoseconds per timestamp tick.
     pub timestamp_period_ns: f32,
-    /// The largest workgroup size per axis.
-    pub max_workgroup_size: [u32; 3],
-    /// The most invocations in one workgroup.
-    pub max_workgroup_invocations: u32,
-    /// The most workgroups one dispatch launches per axis.
-    pub max_workgroup_count: [u32; 3],
     /// The largest width and height of a 2D texture.
     pub max_image_extent_2d: u32,
     /// The largest width and height of a cube's faces.
     pub max_image_extent_cube: u32,
-    /// The largest width, height and depth of a 3D texture.
-    pub max_image_extent_3d: u32,
     /// The most layers of a texture.
     pub max_image_layers: u32,
     /// Color targets one mesh pipeline can write.
@@ -163,10 +142,8 @@ pub struct Limits {
     /// Workgroups one mesh draw may launch in all, of its task stage or, without one, its
     /// mesh stage: the smaller of `maxTaskWorkGroupTotalCount` and `maxMeshWorkGroupTotalCount`.
     pub max_mesh_draw_groups: u32,
-    /// Invocations one [`crate::CommandList::trace_rays`] may launch; 0 without
+    /// Bytes of a shader group handle, which starts every binding table record; 0 without
     /// [`Caps::ray_dispatch`], as are the ray tracing limits after it.
-    pub max_ray_dispatch_invocations: u32,
-    /// Bytes of a shader group handle, which starts every binding table record.
     pub ray_handle_bytes: u32,
     /// The alignment of a binding table's record stride.
     pub ray_handle_align: u32,
@@ -176,8 +153,6 @@ pub struct Limits {
     pub max_ray_record_stride: u32,
     /// The deepest [`crate::RayPipelineDesc::max_recursion`].
     pub max_ray_recursion: u32,
-    /// Size of the device-local heap.
-    pub device_local_bytes: u64,
     /// Size of the heap behind [`crate::MemoryKind::Upload`].
     pub upload_bytes: u64,
     /// Device memory allocations (`VkDeviceMemory`) that may exist at once

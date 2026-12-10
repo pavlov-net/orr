@@ -143,12 +143,6 @@ impl DlssSdk {
         let _ngx = ngx_lock();
         self.ngx.0.0.support()
     }
-
-    /// Device memory NGX reports for the features alive now, in bytes.
-    pub fn vram_bytes(&self) -> u64 {
-        let _ngx = ngx_lock();
-        self.ngx.0.0.vram_bytes()
-    }
 }
 
 /// An NGX feature on the SDK's device. Dropping it releases the feature once everything
