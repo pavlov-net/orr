@@ -1,0 +1,59 @@
+/* The Rust API's pages, which src/rust-api.ts writes. */
+.rust-sig {
+  font-size: var(--sl-text-sm);
+  line-height: 1.6;
+  background: var(--sl-color-gray-6);
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.25rem;
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  white-space: pre;
+}
+.rust-sig a {
+  color: var(--sl-color-text-accent);
+  text-decoration: none;
+}
+.rust-sig a:hover {
+  text-decoration: underline;
+}
+.rust-sig .kw {
+  color: var(--sl-color-purple-high, var(--sl-color-text-accent));
+}
+.rust-sig .fn {
+  font-weight: 600;
+}
+.rust-sig .attr,
+.rust-sig .comment {
+  color: var(--sl-color-gray-3);
+}
+.rust-kind {
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+}
+.rust-member h3 {
+  font-size: var(--sl-text-h4);
+}
+.rust-field > code,
+.rust-member h3 code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+}
+.rust-src {
+  float: right;
+  font-family: var(--__sl-font);
+  font-size: var(--sl-text-xs);
+  font-weight: normal;
+}
+.rust-field {
+  border-left: 2px solid var(--sl-color-gray-5);
+  padding-left: 1rem;
+  margin-top: 1.25rem;
+}
+.rust-list {
+  list-style: none;
+  padding-left: 0;
+}
+.rust-list li + li {
+  margin-top: 0.25rem;
+}

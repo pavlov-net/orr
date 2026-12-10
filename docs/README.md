@@ -14,7 +14,8 @@ bun install
 ```
 
 `bun run dev` serves the site at `http://localhost:4321/` and reloads it as you edit.
-`bun run build` writes it to `docs/dist/`, with its search index.
+`bun run build` writes it to `docs/dist/`, with its search index. Both first write the Rust API
+pages (see below).
 
 ## Add a page
 
@@ -28,16 +29,23 @@ page's text to a page or heading that doesn't exist. It doesn't check links in f
 
 ## The Rust API
 
-The Rust API reference is the rustdoc of each crate that publishes: crates marked
-`publish = false`, such as tests, tools and examples, are left out. The CI docs job builds it from
-the same commit, and it's published under `/rust/`, next to this site. Link a crate's docs
-from a guide as `/rust/orr_gpu/`, for example. The build doesn't check those links, and
-`bun run dev` doesn't serve them.
+`src/rust-api.ts` writes the Rust API reference into `src/content/docs/rust/`, which git
+ignores: a page per crate, module and type of each crate that publishes (crates marked
+`publish = false`, such as tests, tools and examples, are left out). It reads rustdoc's JSON,
+which only nightly Rust writes, so it installs the nightly it names with rustup and documents the
+crates under that, which needs the same setup as building orr. `bun run dev` and `bun run build`
+run it first; `bun run api` runs it alone.
+
+Link to a crate as `/rust/orr_gpu/` and to a type as `/rust/orr_gpu/commandlist/`: the paths are
+lowercase. The build checks these links like any other. The script stops on a doc link it can't
+place, and when a new nightly changes the JSON format, so moving to a newer nightly means
+changing `NIGHTLY` and `FORMAT_VERSION` together.
 
 ## Checks
 
 `bun run check` runs `bun install --frozen-lockfile`, so it checks against the locked
 dependencies, then Biome, which lints and formats the TypeScript, JSON and Astro files, and
 `astro check`, which type-checks them under strict TypeScript and checks every page's front
-matter. The commit hook runs it when a file under `docs/` changes, and CI runs it with the build.
+matter. The commit hook runs it when a file under `docs/` changes, and CI's docs job runs it
+before the build.
 `bunx biome check --write` fixes formatting and import order.
