@@ -45,6 +45,7 @@ impl ImportedMemory {
         self.gpu
     }
 
+    /// Bytes imported.
     pub fn size(&self) -> u64 {
         self.size
     }
@@ -181,13 +182,14 @@ pub(super) fn log_pointer_types(s: &Shared) {
 
 impl Device {
     /// Imports the `len` bytes of host memory at `ptr` (`VK_EXT_external_memory_host`), with
-    /// `Caps::host_memory_import`: the GPU reads and writes them at [`ImportedMemory::gpu`],
-    /// as copies and kernels name addresses, while the CPU reads and writes them at `ptr`.
-    /// `ptr` and `len` are multiples of `Limits::host_import_align`. The memory type comes
-    /// from what the driver says of the pointer, coherent where it offers one; otherwise
-    /// [`ImportedMemory::flush`] makes CPU writes visible. `keep` is dropped once the import
-    /// ends and no submitted work uses it. A driver that cannot import the memory, as the
-    /// extension lets it, gives [`Error::ImportRefused`].
+    /// [`Caps::host_memory_import`](crate::Caps::host_memory_import): the GPU reads and writes them
+    /// at [`ImportedMemory::gpu`], as copies and kernels name addresses, while the CPU reads and
+    /// writes them at `ptr`. `ptr` and `len` are multiples of
+    /// [`Limits::host_import_align`](crate::Limits::host_import_align). The memory type comes from
+    /// what the driver says of the pointer, coherent where it offers one; otherwise
+    /// [`ImportedMemory::flush`] makes CPU writes visible. `keep` is dropped once the import ends
+    /// and no submitted work uses it. A driver that cannot import the memory, as the extension lets
+    /// it, gives [`Error::ImportRefused`].
     ///
     /// # Safety
     ///

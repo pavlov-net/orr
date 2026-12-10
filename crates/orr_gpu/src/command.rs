@@ -4,13 +4,17 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::{GpuAddress, TextureRegion};
 
-/// One GDeflate region for [`CommandList::decompress`](crate::CommandList::decompress): device addresses and byte counts.
+/// One GDeflate region for [`CommandList::decompress`](crate::CommandList::decompress).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct DecompressRegion {
+    /// The device address of the compressed stream, a multiple of 4.
     pub src: u64,
+    /// The device address the output goes to, a multiple of 4.
     pub dst: u64,
+    /// Bytes of the compressed stream.
     pub compressed_bytes: u64,
+    /// Bytes of output, at most 65,536.
     pub decompressed_bytes: u64,
 }
 
@@ -18,18 +22,24 @@ pub struct DecompressRegion {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct DispatchArgs {
+    /// Workgroups along x.
     pub x: u32,
+    /// Workgroups along y.
     pub y: u32,
+    /// Workgroups along z.
     pub z: u32,
 }
 
-/// Indirect mesh-draw arguments (`vkCmdDrawMeshTasksIndirectEXT`'s): task workgroup counts, or mesh workgroup
-/// counts for pipelines without a task stage.
+/// Indirect mesh-draw arguments (`vkCmdDrawMeshTasksIndirectEXT`'s): task workgroup counts,
+/// or mesh workgroup counts for pipelines without a task stage.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct MeshArgs {
+    /// Workgroups along x.
     pub x: u32,
+    /// Workgroups along y.
     pub y: u32,
+    /// Workgroups along z.
     pub z: u32,
 }
 
@@ -40,8 +50,11 @@ pub struct MeshArgs {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct MemoryCopy {
+    /// The device address copied from.
     pub src: u64,
+    /// The device address copied to.
     pub dst: u64,
+    /// Bytes copied.
     pub bytes: u64,
 }
 

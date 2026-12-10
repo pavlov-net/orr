@@ -536,7 +536,7 @@ impl Queue {
     }
 
     /// Whether the queue takes sparse binds.
-    pub fn binds_sparse(&self) -> bool {
+    pub(crate) fn binds_sparse(&self) -> bool {
         self.sparse
     }
 
@@ -593,7 +593,7 @@ impl Queue {
     }
 
     /// Ends a frame for capture tools: an empty submit carrying `VkFrameBoundaryEXT` when
-    /// `Caps::frame_boundary` is set, nothing otherwise.
+    /// [`Caps::frame_boundary`](crate::Caps::frame_boundary) is set, nothing otherwise.
     pub fn mark_frame_end(&self, frame: u64) -> Result<(), Error> {
         if !self.shared.caps.frame_boundary {
             return Ok(());

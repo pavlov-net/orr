@@ -3,10 +3,13 @@
 pub struct Caps {
     /// The kernel code the device's pipelines run: the variant [`crate::DeviceDesc::kernels`]
     /// asks for, without micromaps, cooperative vectors or asserts where the device lacks
-    /// `omm`, `cooperative_vector` or `shader_abort`.
+    /// [`Self::omm`], [`Self::cooperative_vector`] or [`Self::shader_abort`].
     pub kernels: orr_shaders::Variant,
+    /// The device's name as the driver reports it.
     pub device_name: String,
+    /// The PCI vendor ID, such as `0x10de` for NVIDIA or `0x106b` for Apple.
     pub vendor_id: u32,
+    /// The vendor's device ID; on Metal, the low 32 bits of the device's registry ID.
     pub device_id: u32,
     /// Driver name and version as the driver reports them.
     pub driver: String,
@@ -21,13 +24,13 @@ pub struct Caps {
     /// has host memory of its own, which Staging takes.
     pub staging_device_local: bool,
     /// Host image copy into [`crate::TextureUsage::HOST_COPY`] textures (`hostImageCopy`).
-    /// Only with `rebar`: host-copy textures take Upload memory.
+    /// Only with [`Self::rebar`]: host-copy textures take [`crate::MemoryKind::Upload`] memory.
     pub host_image_copy: bool,
     /// GDeflate 1.0 memory decompression ([`crate::CommandList::decompress`]).
     pub memory_decompression: bool,
     /// [`crate::Device::import_host_memory`] imports host memory the GPU then reads and
     /// writes in place (`VK_EXT_external_memory_host`), in units of
-    /// `Limits::host_import_align`.
+    /// [`Limits::host_import_align`].
     pub host_memory_import: bool,
     /// [`crate::CommandList::set_occupancy`] sets the occupancy priority of dispatches
     /// (`VK_NV_compute_occupancy_priority`); without it the call does nothing.
@@ -44,7 +47,7 @@ pub struct Caps {
     pub ray_dispatch: bool,
     /// The device reorders invocations where a shader asks: in hardware on Vulkan, by a sort
     /// across each threadgroup of a launch on Metal. Without it a reorder is a no-op. False
-    /// without `ray_dispatch`.
+    /// without [`Self::ray_dispatch`].
     pub reorder: bool,
     /// Linear swept spheres (`VK_NV_ray_tracing_linear_swept_spheres`):
     /// [`crate::ClassicGeometry::Lss`] BLAS, which share TLAS and PTLAS with cluster and
@@ -75,10 +78,12 @@ pub struct Caps {
     /// reports.
     pub device_fault: bool,
     /// Passes write GPU breadcrumbs (`VK_AMD_buffer_marker`), so reports tell which passes
-    /// began and ended; with [`crate::Diagnostics::Checkpoints`] or `Aftermath`.
+    /// began and ended; with [`crate::Diagnostics::Checkpoints`] or
+    /// [`crate::Diagnostics::Aftermath`].
     pub breadcrumbs: bool,
     /// Passes set checkpoints (`VK_NV_device_diagnostic_checkpoints`), which device-lost
-    /// reports and crash dumps read; with [`crate::Diagnostics::Checkpoints`] or `Aftermath`.
+    /// reports and crash dumps read; with [`crate::Diagnostics::Checkpoints`] or
+    /// [`crate::Diagnostics::Aftermath`].
     pub checkpoints: bool,
     /// Nsight Aftermath writes crash dumps ([`crate::Diagnostics::Aftermath`]).
     pub aftermath: bool,
@@ -117,29 +122,41 @@ pub struct Caps {
     pub present_timing: bool,
     /// HDR mastering metadata (`VK_EXT_hdr_metadata`).
     pub hdr_metadata: bool,
+    /// Cluster and partitioned acceleration-structure facts.
     pub cluster: crate::ClusterCaps,
+    /// Device limits.
     pub limits: Limits,
 }
 
 /// Device limits orr's callers size against.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// Bytes of one image descriptor in the resource heap.
     pub image_descriptor_bytes: u32,
+    /// Bytes of one sampler descriptor in the sampler heap.
     pub sampler_descriptor_bytes: u32,
     /// Image slots the resource heap can hold.
     pub max_image_slots: u32,
     /// Sampler slots the sampler heap can hold.
     pub max_sampler_slots: u32,
+    /// Bytes of push data a pipeline can take; inline roots take at most
+    /// [`crate::MAX_INLINE_ROOT_BYTES`] of it.
     pub max_push_data_bytes: u32,
     /// Nanoseconds per timestamp tick.
     pub timestamp_period_ns: f32,
+    /// The largest workgroup size per axis.
     pub max_workgroup_size: [u32; 3],
+    /// The most invocations in one workgroup.
     pub max_workgroup_invocations: u32,
+    /// The most workgroups one dispatch launches per axis.
     pub max_workgroup_count: [u32; 3],
+    /// The largest width and height of a 2D texture.
     pub max_image_extent_2d: u32,
-    /// Of a cube's faces.
+    /// The largest width and height of a cube's faces.
     pub max_image_extent_cube: u32,
+    /// The largest width, height and depth of a 3D texture.
     pub max_image_extent_3d: u32,
+    /// The most layers of a texture.
     pub max_image_layers: u32,
     /// Color targets one mesh pipeline can write.
     pub max_color_targets: u32,
@@ -147,7 +164,7 @@ pub struct Limits {
     /// mesh stage: the smaller of `maxTaskWorkGroupTotalCount` and `maxMeshWorkGroupTotalCount`.
     pub max_mesh_draw_groups: u32,
     /// Invocations one [`crate::CommandList::trace_rays`] may launch; 0 without
-    /// `Caps::ray_dispatch`, as are the ray tracing limits after it.
+    /// [`Caps::ray_dispatch`], as are the ray tracing limits after it.
     pub max_ray_dispatch_invocations: u32,
     /// Bytes of a shader group handle, which starts every binding table record.
     pub ray_handle_bytes: u32,
@@ -155,6 +172,7 @@ pub struct Limits {
     pub ray_handle_align: u32,
     /// The alignment of a binding table region's start.
     pub ray_table_align: u32,
+    /// The largest record stride of a binding table.
     pub max_ray_record_stride: u32,
     /// The deepest [`crate::RayPipelineDesc::max_recursion`].
     pub max_ray_recursion: u32,
@@ -166,32 +184,43 @@ pub struct Limits {
     /// (`maxMemoryAllocationCount`); Metal sets no limit on its heaps and reports `u32::MAX`.
     pub max_memory_allocations: u32,
     /// Regions one [`crate::CommandList::decompress`] may list; 0 without
-    /// `Caps::memory_decompression`.
+    /// [`Caps::memory_decompression`].
     pub max_decompress_regions: u32,
     /// The alignment of the start and length of an import of host memory: the larger of
     /// `minImportedHostPointerAlignment` and the memory alignment the import's buffer asks;
-    /// 0 without `Caps::host_memory_import`.
+    /// 0 without [`Caps::host_memory_import`].
     pub host_import_align: u64,
-    /// Pipelines one execution set may hold; 0 without `Caps::generated_commands`.
+    /// Pipelines one execution set may hold; 0 without [`Caps::generated_commands`].
     pub max_generated_pipelines: u32,
     /// Sequences one [`crate::CommandList::execute_generated`] may run; 0 without
-    /// `Caps::generated_commands`.
+    /// [`Caps::generated_commands`].
     pub max_generated_sequences: u32,
 }
 
 /// A component type of a cooperative-vector operation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ComponentType {
+    /// 16-bit float.
     F16,
+    /// 32-bit float.
     F32,
+    /// 64-bit float.
     F64,
+    /// 8-bit signed integer.
     I8,
+    /// 16-bit signed integer.
     I16,
+    /// 32-bit signed integer.
     I32,
+    /// 64-bit signed integer.
     I64,
+    /// 8-bit unsigned integer.
     U8,
+    /// 16-bit unsigned integer.
     U16,
+    /// 32-bit unsigned integer.
     U32,
+    /// 64-bit unsigned integer.
     U64,
     /// 8-bit float, 4 exponent bits.
     E4m3,
@@ -201,13 +230,20 @@ pub enum ComponentType {
     Other(i32),
 }
 
-/// One supported cooperative-vector matrix-multiply type combination.
+/// One supported cooperative-vector matrix-multiply type combination
+/// (`VkCooperativeVectorPropertiesNV`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CooperativeVectorCombination {
+    /// The type of the input vector's components in the shader.
     pub input: ComponentType,
+    /// The type the input is converted to before the multiply.
     pub input_interpretation: ComponentType,
+    /// The type of the matrix in memory.
     pub matrix_interpretation: ComponentType,
+    /// The type of the bias vector in memory.
     pub bias_interpretation: ComponentType,
+    /// The type of the result's components.
     pub result: ComponentType,
+    /// The matrix may be read transposed.
     pub transpose: bool,
 }

@@ -132,6 +132,7 @@ impl<T> Allocation<T> {
         self.size / size_of::<T>().max(1) as u64
     }
 
+    /// Whether it holds no bytes.
     pub fn is_empty(&self) -> bool {
         self.size == 0
     }

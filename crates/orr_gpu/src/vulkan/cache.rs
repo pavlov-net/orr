@@ -717,6 +717,7 @@ impl Device {
         Ok(())
     }
 
+    /// How the pipeline cache file has served this device's pipelines so far.
     pub fn pipeline_cache_report(&self) -> PipelineCacheReport {
         let c = &self.shared.pipeline_cache;
         PipelineCacheReport {

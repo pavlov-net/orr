@@ -13,8 +13,11 @@ pub struct DeviceDesc<'a> {
     pub name: &'a str,
     /// Extensions and features a library that records raw Vulkan commands needs. Vulkan only.
     pub hooks: Option<&'a dyn DeviceHooks>,
+    /// The queues besides Render.
     pub queues: QueueRequest,
+    /// Device-lost reports and crash dumps.
     pub diagnostics: Diagnostics<'a>,
+    /// The checks the device runs on how it is used.
     pub validation: Validation,
     /// The file of the pipeline cache every pipeline compiles through (a `VkPipelineCache`,
     /// or Metal pipeline archives): read at creation, written by
@@ -23,22 +26,25 @@ pub struct DeviceDesc<'a> {
     /// no cache beyond the driver's own.
     pub pipeline_cache: Option<&'a Path>,
     /// A directory holding each pipeline's compiled code in a file of its own, which takes the
-    /// place of `pipeline_cache`. The device loads all of it at creation, so its size is a cost
-    /// to every process. A pipeline's file is written when the pipeline compiles, so nothing
-    /// needs saving and a killed process keeps what it finished. Processes share it: one compiles
-    /// a pipeline while the others wait for it, for as long as what they wait for hits. Files
-    /// stay until the caller removes them, as [`trim_pipeline_store`] does; a file's
-    /// modification time says when a pipeline last came from it. Vulkan only.
+    /// place of [`Self::pipeline_cache`]. The device loads all of it at creation, so its size is a
+    /// cost to every process. A pipeline's file is written when the pipeline compiles, so nothing
+    /// needs saving and a killed process keeps what it finished. Processes share it: one compiles a
+    /// pipeline while the others wait for it, for as long as what they wait for hits. Files stay
+    /// until the caller removes them, as [`trim_pipeline_store`] does; a file's modification time
+    /// says when a pipeline last came from it. Vulkan only.
     pub pipeline_store: Option<&'a Path>,
     /// A file the device adds a [`CompileRecord`](crate::CompileRecord) line to for each
     /// pipeline it compiles, and once for each pipeline it takes from a cache, created if
-    /// missing, so that processes sharing it each add their own. `None`: no file; the compiles are still logged. Vulkan only: Metal compiles in a
-    /// service of its own, whose CPU time no thread here takes.
+    /// missing, so that processes sharing it each add their own. `None`: no file; the compiles
+    /// are still logged. Vulkan only: Metal compiles in a service of its own, whose CPU time no
+    /// thread here takes.
     pub compile_records: Option<&'a Path>,
-    /// Optional extensions to leave off even when the device offers them; their `Caps`
-    /// stay false. Vulkan only.
+    /// Optional extensions to leave off even when the device offers them; their
+    /// [`Caps`](crate::Caps) stay false. Vulkan only.
     pub skip_extensions: &'a [&'a CStr],
-    /// Reports `Caps::rebar`, `Caps::staging_device_local` and `Caps::host_image_copy` false
+    /// Reports [`Caps::rebar`](crate::Caps::rebar),
+    /// [`Caps::staging_device_local`](crate::Caps::staging_device_local) and
+    /// [`Caps::host_image_copy`](crate::Caps::host_image_copy) false
     /// and, on Vulkan, puts [`MemoryKind::Upload`](crate::MemoryKind::Upload) in host memory
     /// whatever the device offers, so callers take the staging path, as on a discrete device
     /// without resizable BAR.
@@ -47,8 +53,10 @@ pub struct DeviceDesc<'a> {
     /// counter sessions ([`crate::Caps::perf_counters`]).
     #[cfg(feature = "nsight-perf")]
     pub perf_counters: Option<crate::CounterDesc<'a>>,
-    /// Image heap slots for sampled and storage image views.
+    /// Image heap slots for sampled and storage image views, at most
+    /// [`Limits::max_image_slots`](crate::Limits::max_image_slots).
     pub image_heap_slots: u32,
+    /// Sampler heap slots, at most [`Limits::max_sampler_slots`](crate::Limits::max_sampler_slots).
     pub sampler_heap_slots: u32,
     /// Reports at most this many [`ClusterCaps::max_partitions`](crate::ClusterCaps), so a test
     /// reaches the limit with a small scene. `None`: what the device offers.
@@ -74,6 +82,8 @@ impl DeviceDesc<'_> {
 }
 
 impl Default for DeviceDesc<'_> {
+    /// An application named `orr` with the default queues, no diagnostics, the environment's
+    /// validation, no cache or store, 262,144 image slots and 1,024 sampler slots.
     fn default() -> Self {
         Self {
             name: "orr",
@@ -113,9 +123,10 @@ pub enum Validation {
     /// [`Diagnostics::Aftermath`] it stays off). On Metal every pipeline compiles with shader
     /// validation, and API validation needs `MTL_DEBUG_LAYER=1` in the environment, because
     /// Metal offers no other switch. Creation fails naming whichever of these is missing,
-    /// except ray tracing validation when `skip_extensions` names its extension.
+    /// except ray tracing validation when [`DeviceDesc::skip_extensions`] names its extension.
     /// `VK_EXT_device_generated_commands` stays off, since GPU-assisted validation can't
-    /// instrument its pipelines, so `Caps::generated_commands` is false. Every
+    /// instrument its pipelines, so [`Caps::generated_commands`](crate::Caps::generated_commands)
+    /// is false. Every
     /// pipeline compiles differently, so a device at this level takes a pipeline cache and
     /// store of its own: shared with the default level, each would keep replacing the other's.
     Full,

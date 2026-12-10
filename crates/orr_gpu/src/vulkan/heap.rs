@@ -284,7 +284,8 @@ impl Device {
         TextureIndex(slot)
     }
 
-    /// Writes a storage view of `tex` into `slot`; `tex` needs `TextureUsage::STORAGE`.
+    /// Writes a storage view of `tex` into `slot`; `tex` needs
+    /// [`TextureUsage::STORAGE`](crate::TextureUsage::STORAGE).
     pub fn write_storage(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> StorageImageIndex {
         self.write_image(slot, tex, view, vk::DescriptorType::STORAGE_IMAGE);
         StorageImageIndex(slot)

@@ -45,7 +45,7 @@ use super::device::{Device, Shared};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::{GpuWord, Obj, lock};
-use crate::rtas::{PtlasArgs, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes};
+use crate::rtas_ops::{PtlasArgs, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes};
 use crate::{Error, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, Stages};
 
 type Structure = ProtocolObject<dyn MTLAccelerationStructure>;

@@ -19,6 +19,7 @@ use crate::{
 /// it once the GPU is done with the work submitted before the drop and with the command
 /// lists open at it; the memory bound to it stays the caller's.
 pub struct SparseAllocation<T: 'static> {
+    /// The device address of the first value.
     pub gpu: GpuPtr<T>,
     /// Bytes, a whole number of pages.
     pub size: u64,
@@ -29,6 +30,7 @@ pub struct SparseAllocation<T: 'static> {
 }
 
 impl<T> SparseAllocation<T> {
+    /// How many pages the range holds.
     pub fn pages(&self) -> u64 {
         self.size / self.page_size
     }
@@ -82,6 +84,7 @@ fn sparse_of(t: &Texture) -> Result<&(SparseLayout, SparseTail), Error> {
 }
 
 impl<'a> SparseBinds<'a> {
+    /// No binds.
     pub fn new() -> Self {
         Self::default()
     }

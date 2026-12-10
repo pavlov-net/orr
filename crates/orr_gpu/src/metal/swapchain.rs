@@ -69,25 +69,30 @@ pub struct LowLatency {
 }
 
 impl LowLatency {
+    /// Sets the low-latency mode; no handle exists on Metal.
     pub fn set_mode(&self, low_latency: bool, boost: bool, min_interval_us: u32) {
         let _ = (low_latency, boost, min_interval_us);
         match self.never {}
     }
 
+    /// Waits until the driver releases the next frame; no handle exists on Metal.
     pub fn sleep(&self) {
         match self.never {}
     }
 
+    /// Records `marker` for `frame_id`; no handle exists on Metal.
     pub fn marker(&self, frame_id: u64, marker: LatencyMarker) {
         let _ = (frame_id, marker);
         match self.never {}
     }
 
+    /// Calls `hook` with every later marker; no handle exists on Metal.
     pub fn set_marker_hook(&self, hook: Option<fn(u64, LatencyMarker)>) {
         let _ = hook;
         match self.never {}
     }
 
+    /// Appends the driver's latency reports; no handle exists on Metal.
     pub fn timings(&self, out: &mut Vec<LatencyTimings>) {
         let _ = out;
         match self.never {}
@@ -117,10 +122,12 @@ impl SwapchainFrame {
         self.storage
     }
 
+    /// The image's encoding.
     pub fn format(&self) -> OutputFormat {
         self.format
     }
 
+    /// The image's width and height in pixels.
     pub fn extent(&self) -> [u32; 2] {
         let e = self.texture.desc().extent;
         [e[0], e[1]]
@@ -335,7 +342,7 @@ pub struct Swapchain {
 
 impl Swapchain {
     /// Creates a swapchain for an AppKit or UIKit view, on the main thread. The device needs
-    /// the Present queue (`QueueRequest::present`).
+    /// the Present queue ([`QueueRequest::present`](crate::QueueRequest::present)).
     pub fn new(
         device: &Device,
         window: RawWindowHandle,

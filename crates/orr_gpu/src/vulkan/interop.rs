@@ -39,7 +39,7 @@ pub trait DeviceHooks {
         let _ = (adapter, features);
     }
 
-    /// Runs once the device exists, before `Device::new` returns.
+    /// Runs once the device exists, before [`Device::new`] returns.
     fn device_created(&self, raw: &RawDevice<'_>) {
         let _ = raw;
     }
@@ -53,10 +53,15 @@ impl fmt::Debug for dyn DeviceHooks + '_ {
 
 /// The feature structs orr enables at device creation, for [`DeviceHooks::device_features`].
 pub struct Features<'a> {
+    /// Vulkan 1.0 features.
     pub core: &'a mut vk::PhysicalDeviceFeatures,
+    /// Vulkan 1.1 features.
     pub vulkan_1_1: &'a mut vk::PhysicalDeviceVulkan11Features<'static>,
+    /// Vulkan 1.2 features.
     pub vulkan_1_2: &'a mut vk::PhysicalDeviceVulkan12Features<'static>,
+    /// Vulkan 1.3 features.
     pub vulkan_1_3: &'a mut vk::PhysicalDeviceVulkan13Features<'static>,
+    /// Vulkan 1.4 features.
     pub vulkan_1_4: &'a mut vk::PhysicalDeviceVulkan14Features<'static>,
     /// Structure types orr already chains.
     pub(super) chained: Vec<vk::StructureType>,
@@ -84,17 +89,24 @@ impl Features<'_> {
 ///
 /// The queue is for queries only: orr's [`crate::Queue`] owns every submit to it.
 pub struct RawDevice<'a> {
+    /// The loaded Vulkan library.
     pub entry: &'a lye::Entry,
+    /// The instance.
     pub instance: &'a lye::Instance,
+    /// The GPU.
     pub physical_device: vk::PhysicalDevice,
+    /// The device.
     pub device: &'a lye::Device,
+    /// The Render queue.
     pub queue: vk::Queue,
+    /// The Render queue's family.
     pub queue_family: u32,
     /// Every enabled device extension, orr's and the hooks'.
     pub extensions: &'a [CString],
 }
 
 impl RawDevice<'_> {
+    /// Whether the device extension `name` is enabled.
     pub fn has_extension(&self, name: &CStr) -> bool {
         self.extensions.iter().any(|e| e.as_c_str() == name)
     }
@@ -123,8 +135,11 @@ impl Shared {
 /// A command list's buffer, for recording raw Vulkan commands. Heap-mode commands recorded
 /// on the list afterwards rebind the heaps, the pipeline and the root first.
 pub struct RawCommandBuffer<'a> {
+    /// The device.
     pub device: &'a lye::Device,
+    /// The command buffer, recording.
     pub buffer: vk::CommandBuffer,
+    /// The family of the queue the list submits to.
     pub queue_family: u32,
 }
 
@@ -156,10 +171,15 @@ impl CommandList<'_> {
 /// A texture's raw image and a view of all its mips and layers.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageHandles {
+    /// The image.
     pub image: vk::Image,
+    /// A view of every mip and layer.
     pub view: vk::ImageView,
+    /// The image's format.
     pub format: vk::Format,
+    /// The extent of mip 0.
     pub extent: vk::Extent3D,
+    /// Every mip and layer, as the view covers them.
     pub range: vk::ImageSubresourceRange,
 }
 
@@ -196,7 +216,7 @@ pub fn image_handles(t: &Texture) -> Result<ImageHandles, Error> {
     })
 }
 
-/// The raw buffer behind `a`, which starts at offset 0 and spans `a.size()` bytes.
+/// The raw buffer behind `a`, which starts at offset 0 and spans [`Allocation::size`] bytes.
 pub fn buffer_handle<T>(a: &Allocation<T>) -> vk::Buffer {
     a.raw().buffer
 }

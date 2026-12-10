@@ -62,8 +62,9 @@ impl RayPipeline {
         &self.hit_handles()[at..at + self.handle_bytes]
     }
 
-    /// Every hit group's handle, in group order, `Limits::ray_handle_bytes` each: what a kernel
-    /// that writes hit records reads.
+    /// Every hit group's handle, in group order,
+    /// [`Limits::ray_handle_bytes`](crate::Limits::ray_handle_bytes) each: what a kernel that
+    /// writes hit records reads.
     pub fn hit_handles(&self) -> &[u8] {
         let at = self.first_hit * self.handle_bytes;
         &self.handles[at..at + self.hit_records.len() * self.handle_bytes]
@@ -86,7 +87,8 @@ impl RayPipeline {
     }
 
     /// The least stride of a [`crate::HitTable`] this pipeline traces: room for the handle and
-    /// every hit group's record data, rounded to `Limits::ray_handle_align`.
+    /// every hit group's record data, rounded to
+    /// [`Limits::ray_handle_align`](crate::Limits::ray_handle_align).
     pub fn hit_stride(&self) -> u64 {
         self.hit_stride
     }
@@ -358,7 +360,7 @@ struct Region<'a> {
 impl Device {
     /// Creates a ray tracing pipeline from `desc`, its shaders compiled on `desc.threads`.
     /// Threads asking for one pipeline at once compile it once: the others wait for it. Fails
-    /// unless `Caps::ray_dispatch`.
+    /// unless [`Caps::ray_dispatch`](crate::Caps::ray_dispatch).
     pub fn create_ray_pipeline(
         &self,
         desc: &RayPipelineDesc<'_>,

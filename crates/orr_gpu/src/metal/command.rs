@@ -513,6 +513,8 @@ impl<'q> CommandList<'q> {
             })
     }
 
+    /// Panics: Metal reports
+    /// [`Caps::memory_decompression`](crate::Caps::memory_decompression) false.
     pub fn decompress(
         &mut self,
         regions: GpuPtr<DecompressRegion>,
@@ -523,11 +525,13 @@ impl<'q> CommandList<'q> {
         not_implemented("CommandList::decompress")
     }
 
+    /// Panics: Metal reports [`Caps::indirect_copy`](crate::Caps::indirect_copy) false.
     pub fn copy_indirect(&mut self, regions: GpuPtr<MemoryCopy>, count: u32) {
         let _ = (regions, count);
         not_implemented("CommandList::copy_indirect")
     }
 
+    /// Panics: Metal has no indirect copies.
     pub fn copy_to_texture_indirect(
         &mut self,
         dst: &Texture,
@@ -571,6 +575,7 @@ impl<'q> CommandList<'q> {
         let _ = exact;
     }
 
+    /// Closes the pass [`Self::begin_pass`] opened.
     pub fn end_pass(&mut self) {
         assert!(self.in_pass, "end_pass without begin_pass");
         let (_, seq) = *self.passes.last().unwrap();

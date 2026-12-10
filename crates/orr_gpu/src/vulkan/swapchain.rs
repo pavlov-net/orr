@@ -360,10 +360,12 @@ impl SwapchainFrame {
         self.storage
     }
 
+    /// The image's encoding.
     pub fn format(&self) -> OutputFormat {
         self.format
     }
 
+    /// The image's width and height in pixels.
     pub fn extent(&self) -> [u32; 2] {
         let e = self.texture.desc().extent;
         [e[0], e[1]]
@@ -426,7 +428,7 @@ pub struct Swapchain {
 
 impl Swapchain {
     /// Creates a swapchain for a Win32 window (the display handle is not needed there). The
-    /// device needs the Present queue (`QueueRequest::present`).
+    /// device needs the Present queue ([`QueueRequest::present`](crate::QueueRequest::present)).
     pub fn new(
         device: &Device,
         window: RawWindowHandle,
@@ -582,7 +584,7 @@ impl Swapchain {
     }
 
     /// Returns a low-latency handle sharing this swapchain's lock; `None` without
-    /// `Caps::low_latency`.
+    /// [`Caps::low_latency`](crate::Caps::low_latency).
     pub fn latency(&self) -> Option<LowLatency> {
         (self.lock.sleep != vk::Semaphore::null()).then(|| LowLatency {
             lock: Arc::clone(&self.lock),
@@ -590,7 +592,7 @@ impl Swapchain {
     }
 
     /// The display's refresh from `vkGetSwapchainTimingPropertiesEXT`; unknown and fixed
-    /// without `Caps::present_timing` or before the driver knows it.
+    /// without [`Caps::present_timing`](crate::Caps::present_timing) or before the driver knows it.
     pub fn refresh(&self) -> Refresh {
         let unknown = Refresh {
             interval: None,
@@ -618,7 +620,7 @@ impl Swapchain {
 
     /// Waits up to `timeout` for the present `id` (from [`Swapchain::present`]) to reach the
     /// display (`vkWaitForPresent2KHR`). False on timeout. The lock is held while waiting,
-    /// so keep the timeout short. Needs `Caps::present_wait`.
+    /// so keep the timeout short. Needs [`Caps::present_wait`](crate::Caps::present_wait).
     pub fn wait_presented(&self, id: u64, timeout: Duration) -> Result<bool, Error> {
         let wait2 = self
             .fns()
@@ -708,10 +710,10 @@ impl Swapchain {
         Ok(None)
     }
 
-    /// Presents `frame` once its submit has run, and returns its present id: strictly
-    /// increasing across every present of this swapchain. `batch = Some(n)` makes this the
-    /// first present of a metered batch of `n` (with `Caps::present_metering`); the driver
-    /// spaces the batch evenly over the frame. An out-of-date present is dropped and the
+    /// Presents `frame` once its submit has run, and returns its present id: strictly increasing
+    /// across every present of this swapchain. `batch = Some(n)` makes this the first present of a
+    /// metered batch of `n` (with [`Caps::present_metering`](crate::Caps::present_metering)); the
+    /// driver spaces the batch evenly over the frame. An out-of-date present is dropped and the
     /// next acquire recreates the swapchain.
     pub fn present(&mut self, frame: SwapchainFrame, batch: Option<u32>) -> Result<u64, Error> {
         assert!(

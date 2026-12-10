@@ -157,18 +157,20 @@ pub struct QueueRequest {
 /// [`CommandList::end_pass`]: crate::CommandList::end_pass
 #[derive(Clone, Debug)]
 pub struct PassResult {
+    /// The name [`CommandList::begin_pass`](crate::CommandList::begin_pass) took.
     pub name: &'static str,
     /// From the pass's begin timestamp to its end timestamp on the GPU's clock, which goes on
     /// while the GPU runs other processes' work: on a shared GPU a pass reads that too.
     pub gpu_ms: f64,
-    /// Begin and end on the CPU clock; `None` without `Caps::calibrated_timestamps` and on a
+    /// Begin and end on the CPU clock; `None` without
+    /// [`Caps::calibrated_timestamps`](crate::Caps::calibrated_timestamps) and on a
     /// queue without timestamps.
     pub cpu: Option<(Instant, Instant)>,
     /// Shader invocations; `None` unless the pass asked for statistics and the backend
     /// counts them (Metal does not).
     pub stats: Option<PipelineStats>,
     /// The pass was timed exactly: its timestamps waited for the work before them on its
-    /// queue, so `gpu_ms` and `cpu` span its own work and no other on its queue
+    /// queue, so [`Self::gpu_ms`] and [`Self::cpu`] span its own work and no other on its queue
     /// ([`CommandList::set_exact_timing`](crate::CommandList::set_exact_timing)). Otherwise
     /// its time can lose its last workgroups to later passes and take in the tail of earlier
     /// ones. Every pass a counter frame counts is exact, as is every pass on Metal, whose
@@ -185,8 +187,12 @@ pub struct PassResult {
 /// Shader invocation counts of a pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PipelineStats {
+    /// Compute shader invocations.
     pub compute: u64,
+    /// Task shader invocations.
     pub task: u64,
+    /// Mesh shader invocations.
     pub mesh: u64,
+    /// Pixel shader invocations.
     pub pixel: u64,
 }

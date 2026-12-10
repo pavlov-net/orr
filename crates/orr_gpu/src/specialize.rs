@@ -515,7 +515,7 @@ pub(crate) fn rename_entry(code: &[u32], entry: &[u8], name: &[u8]) -> Option<Ve
 }
 
 /// How many instructions the functions of `code` hold, without debug lines: of a stage's code as
-/// `ShaderStage::fold` makes it, the size of what the driver is handed.
+/// [`ShaderStage::fold`](crate::ShaderStage::fold) makes it, the size of what the driver is handed.
 pub fn handed_instructions(code: &[u32]) -> u32 {
     let mut inside = false;
     let mut count = 0;

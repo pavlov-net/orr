@@ -13,59 +13,90 @@ bitflags::bitflags! {
         const CULL_DISABLE = 1 << 0;
         /// Counter-clockwise triangles face front.
         const FLIP_FACING = 1 << 1;
+        /// Every triangle of the instance is opaque.
         const FORCE_OPAQUE = 1 << 2;
+        /// No triangle of the instance is opaque.
         const FORCE_NO_OPAQUE = 1 << 3;
     }
 }
 
-/// One classic build: `desc` into `dst`, with scratch at `scratch`.
+/// One classic build: [`Self::desc`] into [`Self::dst`], with scratch at [`Self::scratch`].
 #[derive(Clone, Copy)]
 pub struct ClassicBuild<'a> {
+    /// What is built.
     pub desc: &'a ClassicDesc,
+    /// The structure built into, at least [`RtasSizes::result_max`](crate::RtasSizes::result_max)
+    /// bytes of [`Device::classic_sizes`](crate::Device::classic_sizes) for [`Self::desc`].
     pub dst: &'a ClassicAs,
+    /// [`RtasSizes::scratch`](crate::RtasSizes::scratch) bytes, aligned as the backend asks.
     pub scratch: GpuAddress,
 }
 
+/// A classic (BLAS or TLAS) acceleration structure build: what it is built from and how.
 #[derive(Clone, Copy, Debug)]
 pub struct ClassicDesc {
+    /// BLAS or TLAS; a TLAS takes [`ClassicGeometry::Instances`] and a BLAS any other geometry.
     pub kind: ClassicKind,
+    /// Build preferences and allowances.
     pub flags: RtasFlags,
+    /// What it is built from.
     pub geometry: ClassicGeometry,
 }
 
 /// What a classic acceleration structure is built from.
 #[derive(Clone, Copy, Debug)]
 pub enum ClassicGeometry {
-    /// One triangle geometry; `indices` null for unindexed triangles.
+    /// One triangle geometry.
     Triangles {
+        /// The vertex positions.
         positions: GpuPtr<[f32; 3]>,
+        /// How many positions there are.
         vertex_count: u32,
+        /// Three vertex indices per triangle; null for unindexed triangles, each three
+        /// successive positions.
         indices: GpuPtr<[u32; 3]>,
+        /// How many triangles there are.
         triangle_count: u32,
+        /// The triangles are opaque and run no any-hit.
         opaque: bool,
     },
     /// One linear-swept-sphere geometry of `segment_count` segments, each a capsule-like
     /// sweep between two vertices of `positions` with the vertices' `radii`. Needs
-    /// `Caps::lss`. The primitive index of a hit is the segment's.
+    /// [`Caps::lss`](crate::Caps::lss). The primitive index of a hit is the segment's.
     Lss {
+        /// The vertex positions.
         positions: GpuPtr<[f32; 3]>,
+        /// A radius per vertex.
         radii: GpuPtr<f32>,
+        /// The segments' vertex indices, as `indexing` says.
         indices: GpuPtr<u32>,
+        /// How many segments there are.
         segment_count: u32,
+        /// How `indices` name each segment's vertices.
         indexing: LssIndexing,
+        /// Which segment ends are capped.
         end_caps: LssEndCaps,
+        /// The segments are opaque and run no any-hit.
         opaque: bool,
     },
     /// `count` axis-aligned boxes, each `[min x, min y, min z, max x, max y, max z]`. Rays
     /// see each box they cross as a procedural candidate whose primitive index is the box's.
     Aabbs {
+        /// The boxes.
         boxes: GpuPtr<[f32; 6]>,
+        /// How many boxes there are.
         count: u32,
+        /// The boxes are opaque and run no any-hit.
         opaque: bool,
     },
     /// `capacity` [`ClassicInstance`] records at `records`; a record with BLAS address 0 is
     /// inactive and invisible to every ray.
-    Instances { records: GpuAddress, capacity: u32 },
+    Instances {
+        /// The records.
+        records: GpuAddress,
+        /// How many records there are.
+        capacity: u32,
+    },
 }
 
 /// One instance of a classic TLAS, laid out as `VkAccelerationStructureInstanceKHR`.
@@ -83,6 +114,9 @@ pub struct ClassicInstance {
 }
 
 impl ClassicInstance {
+    /// An instance of the BLAS at `blas` with a row-major object-to-world `transform`, a
+    /// `custom_index` of at most 24 bits, a visibility `mask` and `flags`, and hit group
+    /// contribution 0 ([`Self::with_hit_group`]).
     pub fn new(
         transform: [[f32; 4]; 3],
         custom_index: u32,
@@ -116,9 +150,12 @@ impl ClassicInstance {
     }
 }
 
+/// The level of a classic acceleration structure.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ClassicKind {
+    /// A bottom-level structure over geometry.
     Blas,
+    /// A top-level structure over instances of bottom-level ones.
     Tlas,
 }
 
@@ -141,26 +178,34 @@ pub enum LssIndexing {
     Successive,
 }
 
-/// An opacity micromap build: `triangles` describe the states packed in `data`.
+/// An opacity micromap build: [`Self::triangles`] describe the states packed in [`Self::data`].
 #[derive(Clone, Copy, Debug)]
 pub struct MicromapDesc<'a> {
+    /// Build preferences.
     pub flags: RtasFlags,
+    /// How many triangles of each subdivision level and format [`Self::triangles`] holds.
     pub usage: &'a [MicromapUsage],
+    /// The packed opacity states.
     pub data: GpuAddress,
+    /// One record per micromap triangle, as many as [`Self::usage`] counts.
     pub triangles: GpuPtr<MicromapTriangle>,
 }
 
 /// One micromap triangle, laid out as `VkMicromapTriangleKHR`: its states start at byte
-/// `data_offset` of the build's data.
+/// [`Self::data_offset`] of the build's data.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct MicromapTriangle {
+    /// Where the triangle's states start in [`MicromapDesc::data`].
     pub data_offset: u32,
+    /// The subdivision level: 4^level micro-triangles.
     pub level: u16,
+    /// The [`OmmFormat`] as `VkOpacityMicromapFormatKHR` numbers it; [`Self::new`] sets it.
     pub format: u16,
 }
 
 impl MicromapTriangle {
+    /// A triangle whose states start at `data_offset`, at subdivision `level` in `format`.
     pub fn new(data_offset: u32, level: u16, format: OmmFormat) -> Self {
         Self {
             data_offset,
@@ -177,8 +222,11 @@ impl MicromapTriangle {
 /// How many micromap triangles of one subdivision level and format a build holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MicromapUsage {
+    /// How many triangles.
     pub count: u32,
+    /// Their subdivision level.
     pub level: u32,
+    /// Their format.
     pub format: OmmFormat,
 }
 

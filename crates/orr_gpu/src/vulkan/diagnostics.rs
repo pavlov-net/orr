@@ -31,7 +31,10 @@ pub enum Diagnostics<'a> {
     /// `dump_dir`. The Aftermath library comes from the SDK at `AFTERMATH_SDK`, or else the
     /// newest Nsight Graphics install. On a hang the driver also writes `ucode.elf` into the
     /// working directory.
-    Aftermath { dump_dir: &'a Path },
+    Aftermath {
+        /// The directory crash dumps go to.
+        dump_dir: &'a Path,
+    },
     /// For Nsight Graphics captures: leaves off the optional extensions captures do not
     /// support (device address commands, KHR device fault, opacity micromaps, shader abort,
     /// shader constant data), so the device's kernel code has no asserts or micromaps

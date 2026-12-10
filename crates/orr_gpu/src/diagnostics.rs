@@ -11,6 +11,7 @@ use crate::QueueKind;
 pub struct DiagnosticsReport {
     /// The device was lost; the report is the one made when that was first seen.
     pub lost: bool,
+    /// Each queue's progress.
     pub queues: Vec<QueueProgress>,
     /// Device fault reports; lost devices only.
     pub faults: Vec<DeviceFault>,
@@ -95,6 +96,7 @@ impl fmt::Display for DiagnosticsReport {
 /// One queue's progress through its recent passes.
 #[derive(Clone, Debug)]
 pub struct QueueProgress {
+    /// The queue.
     pub queue: QueueKind,
     /// The last timeline value submitted.
     pub submitted: u64,
@@ -112,6 +114,7 @@ pub struct QueueProgress {
 /// The last pass marker one pipeline stage passed.
 #[derive(Clone, Debug)]
 pub struct Checkpoint {
+    /// The pipeline stage, as the driver names it.
     pub stage: String,
     /// `None` when the pass is older than the submits the device keeps.
     pub pass: Option<&'static str>,
@@ -122,9 +125,11 @@ pub struct Checkpoint {
 /// One device fault report.
 #[derive(Clone, Debug)]
 pub struct DeviceFault {
+    /// What the driver says happened; empty when it says nothing.
     pub description: String,
     /// The device stopped responding.
     pub watchdog: bool,
+    /// The addresses the fault involved.
     pub addresses: Vec<FaultAddress>,
     /// Vendor descriptions with their codes and data.
     pub vendor: Vec<String>,
@@ -133,20 +138,28 @@ pub struct DeviceFault {
 /// An address a fault reported.
 #[derive(Clone, Debug)]
 pub struct FaultAddress {
+    /// What the GPU did at the address.
     pub access: FaultAccess,
+    /// The device address.
     pub address: u64,
-    /// The fault lies within this power-of-two span around `address`; 0 or 1 when exact.
+    /// The fault lies within this power-of-two span around [`Self::address`]; 0 or 1 when
+    /// exact.
     pub precision: u64,
     /// The allocation, live or recently freed, the address falls in, with the offset.
     pub allocation: Option<String>,
 }
 
+/// What the GPU did at a [`FaultAddress`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaultAccess {
+    /// A read.
     Read,
+    /// A write.
     Write,
+    /// An instruction fetch.
     Execute,
     /// The address of the faulting instruction.
     Instruction,
+    /// An access the report doesn't name.
     Other,
 }

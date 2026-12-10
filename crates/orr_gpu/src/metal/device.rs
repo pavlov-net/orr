@@ -21,7 +21,7 @@ use super::cluster::{self, Kernels, Objects, PtlasCheck};
 use super::heap::Bindings;
 use super::queue::{Queue, TimestampRing};
 use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
-use crate::rtas::{ClusterCaps, ClusterVertexFormat};
+use crate::rtas_ops::{ClusterCaps, ClusterVertexFormat};
 use crate::{
     Caps, DeviceDesc, Error, Limits, MAX_INLINE_ROOT_BYTES, MemoryUsage, PassResult, QueueKind,
     TimelinePoint, Tlas, Validation,
@@ -303,6 +303,7 @@ impl Device {
         Ok(device)
     }
 
+    /// What the device offers beyond orr's required set, and its limits.
     pub fn caps(&self) -> &Caps {
         &self.shared.caps
     }

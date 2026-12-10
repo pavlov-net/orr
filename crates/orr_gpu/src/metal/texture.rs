@@ -35,6 +35,7 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// The texture's shape, format and usage.
     pub fn desc(&self) -> &TextureDesc {
         &self.desc
     }
@@ -253,6 +254,7 @@ pub(super) struct MetalTail {
 }
 
 impl Device {
+    /// Fails: Metal reports [`Caps::host_image_copy`](crate::Caps::host_image_copy) false.
     pub fn host_copy_to_texture(
         &self,
         t: &Texture,
@@ -263,6 +265,7 @@ impl Device {
         Err(Error::NotImplemented("Device::host_copy_to_texture"))
     }
 
+    /// Fails: Metal reports [`Caps::host_image_copy`](crate::Caps::host_image_copy) false.
     pub fn host_copy_from_texture(
         &self,
         out: &mut [u8],
