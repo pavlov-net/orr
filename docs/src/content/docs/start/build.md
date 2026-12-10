@@ -7,11 +7,11 @@ sidebar:
 
 ## What you need
 
-- An NVIDIA RTX card with a current driver (Vulkan 1.4), or a Mac with Apple silicon on macOS 27
-  or later with Xcode 27 or later and its Metal toolchain. Metal support is a work in progress.
-- On x86-64, a CPU that supports x86-64-v3.
+- An NVIDIA RTX card with a current driver, or a Mac with Apple silicon on a current macOS, with
+  Xcode and its Metal toolchain.
+- On x86-64, a CPU at the level `.cargo/config.toml` builds for (`target-cpu`).
 - Rust. `rust-toolchain.toml` picks the version, and rustup installs it on first use.
-- A C++17 compiler.
+- A C++ compiler.
 - Optionally, for DLSS ray reconstruction, upscaling and frame generation on Windows: the NVIDIA
   DLSS SDK (`DLSS_SDK`), Vulkan headers (`VULKAN_SDK`) and clang. orr builds without them.
 
