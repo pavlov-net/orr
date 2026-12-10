@@ -9,7 +9,9 @@ pub const MATRIX_ALIGN: u64 = 64;
 /// How a cooperative-vector matrix lays out its elements.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MatrixLayout {
+    /// Rows one after another, [`MatrixFormat::stride`] apart.
     RowMajor,
+    /// Columns one after another, [`MatrixFormat::stride`] apart.
     ColumnMajor,
     /// The device's layout for inference; kernels multiply with matrices in it.
     InferencingOptimal,
@@ -17,12 +19,16 @@ pub enum MatrixLayout {
     TrainingOptimal,
 }
 
-/// The element type and layout of a matrix. `stride` is the bytes from one row (row-major)
-/// or column (column-major) to the next, 0 for tightly packed; the optimal layouts ignore it.
+/// The element type and layout of a matrix.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MatrixFormat {
+    /// The element type.
     pub component: ComponentType,
+    /// How the elements are laid out.
     pub layout: MatrixLayout,
+    /// The bytes from one row ([`MatrixLayout::RowMajor`]) or column
+    /// ([`MatrixLayout::ColumnMajor`]) to the next, 0 for tightly packed; the optimal layouts
+    /// ignore it.
     pub stride: u32,
 }
 
@@ -37,11 +43,16 @@ impl MatrixFormat {
     }
 }
 
-/// A `rows` x `columns` matrix converted from `src_format` to `dst_format`.
+/// A [`Self::rows`] x [`Self::columns`] matrix converted from [`Self::src_format`] to
+/// [`Self::dst_format`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MatrixConversion {
+    /// Rows of the matrix.
     pub rows: u32,
+    /// Columns of the matrix.
     pub columns: u32,
+    /// The format it is read in.
     pub src_format: MatrixFormat,
+    /// The format it is written in.
     pub dst_format: MatrixFormat,
 }

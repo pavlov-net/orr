@@ -1,5 +1,5 @@
 //! Descriptions of ray tracing pipelines and their binding tables, alike on every backend.
-//! Backends with `Caps::ray_dispatch` create them.
+//! Backends with [`Caps::ray_dispatch`] create them.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex};
@@ -13,9 +13,9 @@ bitflags::bitflags! {
         /// Traces meet cluster acceleration structures.
         const CLUSTERS = 1 << 0;
         /// Traces see opacity micromaps; without it, traversal of micromapped geometry is
-        /// undefined. Needs `Caps::omm`.
+        /// undefined. Needs [`Caps::omm`].
         const OPACITY_MICROMAPS = 1 << 1;
-        /// Traces meet spheres and linear swept spheres. Needs `Caps::lss`.
+        /// Traces meet spheres and linear swept spheres. Needs [`Caps::lss`].
         const SWEPT_SPHERES = 1 << 2;
         /// Traces skip triangle geometry.
         const SKIP_TRIANGLES = 1 << 3;
@@ -49,10 +49,12 @@ impl RayPipelineFlags {
 
 /// A raygen, miss or callable record of the pipeline's own binding table: the stage, by index
 /// into [`RayPipelineDesc::stages`], and the record data its entry reads (its `uniform`
-/// parameters, at least `EntryPoint::record_bytes` bytes).
+/// parameters, at least [`EntryPoint::record_bytes`](crate::EntryPoint::record_bytes) bytes).
 #[derive(Clone, Copy, Debug)]
 pub struct ShaderRecord<'a> {
+    /// The stage's index in [`RayPipelineDesc::stages`].
     pub stage: u32,
+    /// The record data.
     pub data: &'a [u8],
 }
 
@@ -68,8 +70,11 @@ impl ShaderRecord<'_> {
 /// is for triangles (and swept spheres).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HitGroup {
+    /// The closest-hit stage, if any.
     pub closest_hit: Option<u32>,
+    /// The any-hit stage, if any.
     pub any_hit: Option<u32>,
+    /// The intersection stage, which makes the group procedural.
     pub intersection: Option<u32>,
 }
 
@@ -87,7 +92,9 @@ pub enum CompileThreads<'a> {
     /// caller's workers. A task joins the creation and returns once it has no more work; one
     /// that starts after the creation finished returns at once.
     Pool {
+        /// Runs a task on one of the caller's workers.
         spawn: &'a (dyn Fn(Box<dyn FnOnce() + Send>) + Sync),
+        /// The most threads, the calling one among them.
         max: u32,
     },
 }
@@ -230,17 +237,20 @@ impl std::fmt::Debug for CompileThreads<'_> {
 /// A ray tracing pipeline: the shaders, how the binding table groups them and what its traces
 /// may meet. The pipeline's groups are numbered in the order given: raygens, misses, hit
 /// groups, callables; [`crate::CommandList::trace_rays`] picks a raygen by its index in
-/// `raygens`, a trace a miss record by its index in `misses`, a callable by its index in
-/// `callables` (a record of zeros makes no group), and a [`HitTable`] holds hit groups by their
-/// index in `hit_groups`. A stage
-/// may serve several groups.
+/// [`Self::raygens`], a trace a miss record by its index in [`Self::misses`], a callable by its
+/// index in [`Self::callables`] (a record of zeros makes no group), and a [`HitTable`] holds hit
+/// groups by their index in [`Self::hit_groups`]. A stage may serve several groups.
 ///
 /// Every stage declares its root with `ORR_ROOT_INLINE` over one root type, or no root.
 #[derive(Clone, Copy, Debug)]
 pub struct RayPipelineDesc<'a> {
+    /// Every stage the groups name, each a ray tracing entry.
     pub stages: &'a [ShaderStage<'a>],
+    /// The raygen records, at least one.
     pub raygens: &'a [ShaderRecord<'a>],
+    /// The miss records.
     pub misses: &'a [ShaderRecord<'a>],
+    /// The hit groups.
     pub hit_groups: &'a [HitGroup],
     /// By callable index. `None` is a record of zeros, for an index the pipeline's shaders never
     /// call.
@@ -253,7 +263,9 @@ pub struct RayPipelineDesc<'a> {
     /// is at depth 1, a stage that one's trace or call runs at 2. The backend reserves stack for
     /// this many nested calls. The Vulkan backend, whose driver sizes the stack, ignores it.
     pub call_depth: u32,
+    /// What traces may meet, and what the binding table never holds.
     pub flags: RayPipelineFlags,
+    /// How many threads compile the pipeline.
     pub threads: CompileThreads<'a>,
 }
 
@@ -363,18 +375,21 @@ impl RayPipelineDesc<'_> {
     }
 }
 
-/// The hit region of a binding table: `count` records `stride` bytes apart from `address`,
-/// each a hit group's handle ([`crate::RayPipeline::hit_handle`]) followed by its record data,
-/// after the pipeline's [`crate::RayPipeline::hit_prefix_records`] records just before
-/// `address` ([`crate::RayPipeline::write_hit_prefix`]), which the backend's traces read.
-/// A trace's hit record is `instance contribution + geometry index * ray_types + ray_type`.
-/// `address` is a multiple of `Limits::ray_table_align`, `stride` of
-/// `Limits::ray_handle_align`, at most `Limits::max_ray_record_stride` and at least the
-/// pipeline's [`crate::RayPipeline::hit_stride`].
+/// The hit region of a binding table: [`Self::count`] records [`Self::stride`] bytes apart from
+/// [`Self::address`], each a hit group's handle ([`crate::RayPipeline::hit_handle`]) followed by
+/// its record data, after the pipeline's [`crate::RayPipeline::hit_prefix_records`] records just
+/// before [`Self::address`] ([`crate::RayPipeline::write_hit_prefix`]), which the backend's
+/// traces read. A trace's hit record is
+/// `instance contribution + geometry index * ray_types + ray_type`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HitTable {
+    /// Record 0, a multiple of [`Limits::ray_table_align`].
     pub address: GpuAddress,
+    /// Bytes from one record to the next: a multiple of [`Limits::ray_handle_align`], at most
+    /// [`Limits::max_ray_record_stride`] and at least the pipeline's
+    /// [`crate::RayPipeline::hit_stride`].
     pub stride: u64,
+    /// Records from [`Self::address`].
     pub count: u64,
 }
 

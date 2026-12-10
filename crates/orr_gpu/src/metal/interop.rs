@@ -13,6 +13,7 @@ use super::texture::Texture;
 /// The raw Metal objects of a device. A library that builds pipelines makes a compiler of its
 /// own: orr's records what it builds into orr's pipeline cache.
 pub struct RawDevice<'a> {
+    /// The device.
     pub device: &'a ProtocolObject<dyn MTLDevice>,
 }
 

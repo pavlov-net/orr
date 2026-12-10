@@ -28,15 +28,17 @@ pub struct CompileCost {
     /// Joins of the deferred creation, the creating thread's among them; 0 for a creation on
     /// one thread.
     pub joins: u32,
+    /// The shader stages handed to the driver.
     pub stages: u32,
     /// The instructions the stages' functions hand the driver, as
     /// [`handed_instructions`](crate::handed_instructions) counts them.
     pub instructions: u32,
-    /// A compute or mesh pipeline's stages; empty for a ray tracing pipeline, whose `shaders`
-    /// name its shaders.
+    /// A compute or mesh pipeline's stages; empty for a ray tracing pipeline, whose
+    /// [`Self::shaders`] name its shaders.
     pub entries: Vec<StageEntry>,
     /// What the driver reports of the pipeline's executables; `None` where it doesn't report
-    /// these figures, as for a ray tracing pipeline, without `Caps::pipeline_executable_info`, or
+    /// these figures, as for a ray tracing pipeline, without
+    /// [`Caps::pipeline_executable_info`](crate::Caps::pipeline_executable_info), or
     /// on a driver whose statistics name none of them.
     pub code: Option<CodeStatistics>,
     /// A ray tracing pipeline's shaders, each once, with their stacks; empty for other kinds.
@@ -55,6 +57,7 @@ pub struct CodeStatistics {
     /// Bytes of shared memory per workgroup: `groupshared` variables, and the spill and arrays
     /// indexed at run time that a driver puts there before local memory.
     pub shared_bytes: u64,
+    /// Bytes of machine code.
     pub binary_bytes: u64,
 }
 
@@ -80,7 +83,7 @@ impl StageEntry {
 
 impl CompileCost {
     /// Its `entries` as a compile record's `entries` and `specs` fields write them.
-    pub fn entry_fields(&self) -> (String, String) {
+    pub(crate) fn entry_fields(&self) -> (String, String) {
         let names: Vec<&str> = self.entries.iter().map(|e| e.name.as_str()).collect();
         let specs: Vec<String> = self.entries.iter().map(StageEntry::spec_hex).collect();
         (names.join(","), specs.join(","))
@@ -103,9 +106,13 @@ pub struct RayShader {
 /// What kind of pipeline a [`CompileRecord`] is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PipelineKind {
+    /// A compute pipeline.
     Compute,
+    /// A mesh pipeline.
     Mesh,
+    /// A vertex pipeline.
     Vertex,
+    /// A ray tracing pipeline.
     Ray,
 }
 
@@ -131,10 +138,11 @@ impl PipelineKind {
 ///     [shaders=<shader>:<stack_bytes>:<instructions>,...] name=<name>
 /// ```
 ///
-/// A line holds no breaks. Times are whole microseconds. `kind` is `compute`, `mesh`, `vertex` or `ray`;
-/// `key` is the hash that names the pipeline's file in a pipeline store. `device` and `driver`
-/// are the device's name and its driver's name and version, as `Caps::device_name` and
-/// `Caps::driver` give them, with `_` for each space. `hit=1` marks a pipeline that came from the
+/// A line holds no breaks. Times are whole microseconds. `kind` is `compute`, `mesh`, `vertex` or
+/// `ray`; `key` is the hash that names the pipeline's file in a pipeline store. `device` and
+/// `driver` are the device's name and its driver's name and version, as
+/// [`Caps::device_name`](crate::Caps::device_name) and [`Caps::driver`](crate::Caps::driver)
+/// give them, with `_` for each space. `hit=1` marks a pipeline that came from the
 /// pipeline cache or the store, which cost the driver no compile: its times are 0, and the rest
 /// is what the driver reports of it as of a compiled one. A device records such a pipeline once,
 /// however often it creates it. `entries` lists a compute or graphics pipeline's stages by
@@ -144,15 +152,19 @@ impl PipelineKind {
 /// line, spaces and all. A reader skips fields it doesn't know.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileRecord {
+    /// The pipeline's kind.
     pub kind: PipelineKind,
+    /// The hash that names the pipeline's file in a pipeline store, in hex.
     pub key: String,
     /// The device that compiled it, with `_` for each space.
     pub device: String,
     /// The device's driver name and version, with `_` for each space.
     pub driver: String,
-    /// It came from the pipeline cache or the store, and `cost`'s times are 0.
+    /// It came from the pipeline cache or the store, and [`Self::cost`]'s times are 0.
     pub hit: bool,
+    /// The pipeline's name.
     pub name: String,
+    /// What the compile cost and what the driver reports of the code.
     pub cost: CompileCost,
 }
 

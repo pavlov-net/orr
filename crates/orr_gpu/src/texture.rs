@@ -3,10 +3,11 @@ use crate::{Allocation, Format};
 /// The shape of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TextureKind {
-    /// 2D, or a 2D array when `layers` > 1.
+    /// 2D, or a 2D array when [`TextureDesc::layers`] > 1.
     D2,
+    /// 3D.
     D3,
-    /// Cube faces as layers; `layers` is a multiple of 6.
+    /// Cube faces as layers; [`TextureDesc::layers`] is a multiple of 6.
     Cube,
 }
 
@@ -21,11 +22,12 @@ bitflags::bitflags! {
         /// Color target of a mesh pipeline: rendering writes mip 0, layer 0. Not for 3D
         /// textures.
         const COLOR = 1 << 2;
-        /// Depth target of a mesh pipeline, like `COLOR`.
+        /// Depth target of a mesh pipeline, like [`Self::COLOR`].
         const DEPTH = 1 << 3;
         /// Written and read by the host ([`crate::Device::host_copy_to_texture`]) with no
-        /// command list. Needs `Caps::host_image_copy`; the texture takes Upload memory and
-        /// cannot be sparse.
+        /// command list. Needs [`Caps::host_image_copy`](crate::Caps::host_image_copy); the
+        /// texture takes [`MemoryKind::Upload`](crate::MemoryKind::Upload) memory and cannot be
+        /// sparse.
         const HOST_COPY = 1 << 4;
     }
 }
@@ -33,12 +35,18 @@ bitflags::bitflags! {
 /// A texture's shape, format and usage.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TextureDesc {
+    /// The shape.
     pub kind: TextureKind,
+    /// The texel format.
     pub format: Format,
-    /// Width, height, depth; depth is 1 unless `kind` is [`TextureKind::D3`].
+    /// Width, height, depth in texels of mip 0; depth is 1 unless [`Self::kind`] is
+    /// [`TextureKind::D3`].
     pub extent: [u32; 3],
+    /// Mip levels, at least 1; each halves the one before, rounding down, to at least 1.
     pub mips: u32,
+    /// Array layers, at least 1; 1 for [`TextureKind::D3`].
     pub layers: u32,
+    /// How the texture is used.
     pub usage: TextureUsage,
 }
 
@@ -59,10 +67,15 @@ impl TextureDesc {
 /// The shape of a heap view.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ViewKind {
+    /// One layer of a 2D texture or 2D array.
     D2,
+    /// Layers of a 2D texture or 2D array.
     D2Array,
+    /// A 3D texture.
     D3,
+    /// Six layers of a cube texture.
     Cube,
+    /// Layers of a cube texture, a multiple of 6.
     CubeArray,
 }
 
@@ -72,11 +85,13 @@ pub enum ViewKind {
 pub struct ViewDesc {
     /// `None`: 2D or 2D array by layer count, 3D, cube or cube array.
     pub kind: Option<ViewKind>,
+    /// The first mip the view sees.
     pub base_mip: u32,
-    /// 0: every mip from `base_mip`.
+    /// 0: every mip from [`Self::base_mip`].
     pub mips: u32,
+    /// The first layer the view sees.
     pub base_layer: u32,
-    /// 0: every layer from `base_layer`.
+    /// 0: every layer from [`Self::base_layer`].
     pub layers: u32,
 }
 
@@ -84,18 +99,28 @@ pub struct ViewDesc {
 /// rows of whole blocks, then slices, then layers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TextureRegion {
+    /// The mip.
     pub mip: u32,
+    /// The first layer.
     pub base_layer: u32,
+    /// How many layers from [`Self::base_layer`].
     pub layers: u32,
+    /// The box's first texel, x, y, z, in the mip; a multiple of the block size for
+    /// block-compressed formats.
     pub offset: [u32; 3],
+    /// The box's width, height and depth in texels; whole blocks for block-compressed formats
+    /// except where the box reaches the mip's edge.
     pub extent: [u32; 3],
 }
 
 /// One mip of a range of layers: what a texture copy region names besides its box.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TextureLayers {
+    /// The mip.
     pub mip: u32,
+    /// The first layer.
     pub base_layer: u32,
+    /// How many layers from [`Self::base_layer`].
     pub layers: u32,
 }
 
@@ -157,7 +182,7 @@ impl SparseLayout {
     }
 
     /// Mip tails a texture described by `desc` binds: 0 without a tail, 1 with
-    /// `single_tail`, otherwise one per layer.
+    /// [`Self::single_tail`], otherwise one per layer.
     pub fn tails(&self, desc: &TextureDesc) -> u32 {
         match (self.tail_bytes, self.single_tail) {
             (0, _) => 0,
@@ -192,16 +217,23 @@ impl SparseLayout {
     }
 }
 
+/// How a sampler picks texels (or mips) around a sample point.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Filter {
+    /// The nearest one.
     Nearest,
+    /// A linear blend of the nearest ones.
     Linear,
 }
 
+/// What a sampler reads for coordinates outside `[0, 1]`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AddressMode {
+    /// The texture tiles.
     Repeat,
+    /// The texture tiles, mirrored on every other repeat.
     MirroredRepeat,
+    /// The edge texels.
     ClampToEdge,
     /// Clamps to transparent black.
     ClampToBorder,
@@ -210,29 +242,45 @@ pub enum AddressMode {
 /// A comparison, for depth tests and depth-compare samplers: `op(new, stored)`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum CompareOp {
+    /// Never passes.
     Never,
+    /// `new < stored`.
     Less,
+    /// `new <= stored`.
     LessOrEqual,
+    /// `new == stored`.
     Equal,
+    /// `new != stored`.
     NotEqual,
+    /// `new > stored`.
     Greater,
+    /// `new >= stored`.
     GreaterOrEqual,
+    /// Always passes.
     Always,
 }
 
 /// A sampler written into the sampler heap.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SamplerDesc {
+    /// The filter where the texture is magnified.
     pub mag: Filter,
+    /// The filter where the texture is minified.
     pub min: Filter,
+    /// The filter between mips.
     pub mip: Filter,
     /// U, V, W.
     pub address: [AddressMode; 3],
     /// 1 or less: off.
     pub max_anisotropy: f32,
+    /// `Some`: a depth-compare sampler, which returns the fraction of texels whose depth
+    /// passes the comparison against the reference value.
     pub compare: Option<CompareOp>,
+    /// Added to the level of detail the shader computes.
     pub mip_bias: f32,
+    /// The least level of detail sampled.
     pub min_lod: f32,
+    /// The greatest level of detail sampled.
     pub max_lod: f32,
 }
 
@@ -255,44 +303,55 @@ impl Default for SamplerDesc {
 
 /// Where a texture's memory comes from.
 pub enum TextureMemory<'a> {
-    /// Memory orr_gpu manages. On Vulkan it comes from blocks that hold only images: render
-    /// targets (`COLOR` or `DEPTH` usage, or single-mip 2D `STORAGE` textures of 1 MiB and
-    /// more), textures of 16 MiB and more and textures the driver wants alone get their own
-    /// `VkDeviceMemory`, and render targets sit at the highest memory priority. On Metal
-    /// each has its own memory.
+    /// Memory orr_gpu manages. On Vulkan it comes from blocks that hold only images: render targets
+    /// ([`TextureUsage::COLOR`] or [`TextureUsage::DEPTH`] usage, or single-mip 2D
+    /// [`TextureUsage::STORAGE`] textures of 1 MiB and more), textures of 16 MiB and more and
+    /// textures the driver wants alone get their own `VkDeviceMemory`, and render targets sit at
+    /// the highest memory priority. On Metal each has its own memory.
     Dedicated,
     /// Inside a block, at an offset aligned as
     /// [`Device::texture_requirements`](crate::Device::texture_requirements) says: a
-    /// [`MemoryKind::DeviceLocal`](crate::MemoryKind::DeviceLocal) block, or an Upload block
-    /// for [`TextureUsage::HOST_COPY`]. The block must outlive the texture.
+    /// [`MemoryKind::DeviceLocal`](crate::MemoryKind::DeviceLocal) block, or a
+    /// [`MemoryKind::Upload`](crate::MemoryKind::Upload) block for [`TextureUsage::HOST_COPY`].
+    /// The block must outlive the texture.
     Placed {
+        /// The block.
         block: &'a Allocation<u8>,
+        /// The texture's byte offset in the block.
         offset: u64,
     },
     /// No memory until [`Device::bind_sparse`](crate::Device::bind_sparse) binds its tiles and
-    /// mip tails ([`Texture::sparse_layout`](crate::Texture::sparse_layout)) to DeviceLocal blocks. 2D and cube color textures.
+    /// mip tails ([`Texture::sparse_layout`](crate::Texture::sparse_layout)) to
+    /// [`MemoryKind::DeviceLocal`](crate::MemoryKind::DeviceLocal) blocks. 2D and cube color
+    /// textures.
     Sparse,
 }
 
-/// `count` pages from `first_page` take `memory`: a
-/// [`MemoryKind::DeviceLocal`](crate::MemoryKind::DeviceLocal) allocation
-/// and a page-aligned byte offset into it. `None` unbinds them.
+/// [`Self::count`] pages from [`Self::first_page`] of a
+/// [`SparseAllocation`](crate::SparseAllocation) take [`Self::memory`].
 #[derive(Clone, Copy)]
 pub struct PageBind<'a> {
+    /// The first page, counted from the start of the sparse allocation.
     pub first_page: u64,
+    /// How many pages.
     pub count: u64,
+    /// A [`MemoryKind::DeviceLocal`](crate::MemoryKind::DeviceLocal) allocation and a
+    /// page-aligned byte offset into it; `None` unbinds the pages.
     pub memory: Option<(&'a Allocation<u8>, u64)>,
 }
 
-/// Tile `tile` of `mip` in `layer` of a sparse texture takes `memory`: a DeviceLocal block
-/// and an offset into it, a multiple of [`SparseLayout::tile_bytes`]. `None` unbinds it.
-/// Mips from the tail's first mip bind through
+/// Tile [`Self::tile`] of [`Self::mip`] in [`Self::layer`] of a sparse texture takes
+/// [`Self::memory`]. Mips from [`SparseLayout::tail_first_mip`] bind through
 /// [`SparseBinds::tail`](crate::SparseBinds::tail).
 #[derive(Clone, Copy)]
 pub struct TileBind<'a> {
+    /// The mip, below [`SparseLayout::tail_first_mip`].
     pub mip: u32,
+    /// The layer.
     pub layer: u32,
     /// Tile column and row in the mip.
     pub tile: [u32; 2],
+    /// A [`MemoryKind::DeviceLocal`](crate::MemoryKind::DeviceLocal) block and an offset into
+    /// it, a multiple of [`SparseLayout::tile_bytes`]; `None` unbinds the tile.
     pub memory: Option<(&'a Allocation<u8>, u64)>,
 }

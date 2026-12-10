@@ -163,6 +163,7 @@ impl Drop for Micromap {
 }
 
 impl Micromap {
+    /// The micromap's device address; no micromap exists on Metal.
     pub fn address(&self) -> GpuAddress {
         match self.never {}
     }
@@ -255,11 +256,13 @@ impl Device {
         })
     }
 
+    /// Panics: Metal has no micromaps ([`Caps::omm`](crate::Caps::omm) is false).
     pub fn micromap_sizes(&self, d: &MicromapDesc<'_>) -> RtasSizes {
         let _ = d;
         not_implemented("Device::micromap_sizes")
     }
 
+    /// Fails: Metal has no micromaps.
     pub fn create_micromap(
         &self,
         size: u64,
@@ -435,6 +438,7 @@ impl CommandList<'_> {
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
 
+    /// Builds `d` into `dst`; no micromap exists on Metal.
     pub fn build_micromap(&mut self, d: &MicromapDesc<'_>, dst: &Micromap, scratch: GpuAddress) {
         let _ = (d, scratch);
         match dst.never {}

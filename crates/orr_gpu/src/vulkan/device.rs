@@ -830,6 +830,7 @@ impl Device {
         Ok(device)
     }
 
+    /// What the device offers beyond orr's required set, and its limits.
     pub fn caps(&self) -> &Caps {
         &self.shared.caps
     }

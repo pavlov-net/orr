@@ -70,7 +70,8 @@ public struct ClasBuild
 public struct TemplateBuild
 {
     ClasBuild cluster;
-    // Two float3 corners (min, max) bounding every instantiation, 32-byte aligned; 0: none.
+    // Two float3 corners (min, max) bounding every instantiation, aligned to the device's
+    // template bounds alignment; 0: none.
     uint64_t bounds;
 }
 

@@ -29,7 +29,9 @@ pub struct ShaderStage<'a> {
     pub spirv: &'a [u32],
     /// The size of the root the kernel holds in the push data; 0 for a root in GPU memory.
     pub inline_root_bytes: u32,
+    /// The entry point's reflection: its stage, workgroup size and root.
     pub entry: &'a EntryPoint,
+    /// The specialization constants' values.
     pub spec: SpecData<'a>,
     /// The name the stage's entry point takes in the code the driver is handed, which its tools
     /// show the stage by; empty for the entry's own.
@@ -169,8 +171,9 @@ impl ComputePipeline {
         self.compiled.as_ref()
     }
 
-    /// What the driver reports of the pipeline's code; `None` where it reports nothing
-    /// (without `Caps::pipeline_executable_info`) or not these figures.
+    /// What the driver reports of the pipeline's code; `None` where it reports nothing (without
+    /// [`Caps::pipeline_executable_info`](crate::Caps::pipeline_executable_info)) or not these
+    /// figures.
     pub fn statistics(&self) -> Option<CodeStatistics> {
         self.shared.code_statistics(self.raw)
     }

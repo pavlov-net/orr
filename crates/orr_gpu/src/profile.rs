@@ -30,6 +30,8 @@ macro_rules! zone {
     }};
 }
 
+/// A zone named `$name` (a literal) that lasts until the value drops, with `$text` (a `&str`,
+/// evaluated only while the client runs) shown on it when given.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! zone {
@@ -49,6 +51,7 @@ macro_rules! plot {
     };
 }
 
+/// Records `$value` (an `f64`, evaluated only while the client runs) on the plot named `$name`.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! plot {
@@ -71,6 +74,7 @@ macro_rules! frame_mark {
     };
 }
 
+/// Ends a frame: the profiler's frames without a name, or the secondary frames named `$name`.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! frame_mark {
@@ -100,6 +104,8 @@ macro_rules! name_thread {
     };
 }
 
+/// Names the calling thread `$name` (a `&str`, evaluated only while the client runs) in the
+/// profiler.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! name_thread {

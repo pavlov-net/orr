@@ -28,6 +28,8 @@ pub struct ClassicAs {
 }
 
 impl ClassicAs {
+    /// The structure's device address: a TLAS's is what traces take ([`Tlas`]), a BLAS's what
+    /// instances name.
     pub fn address(&self) -> GpuAddress {
         self.address
     }
@@ -412,6 +414,8 @@ pub struct Micromap {
 }
 
 impl Micromap {
+    /// The micromap's device address, which CLAS builds name
+    /// ([`ClasBuild::omm_array`](crate::rtas::ClasBuild::omm_array)).
     pub fn address(&self) -> GpuAddress {
         self.address
     }
@@ -472,7 +476,7 @@ fn check_as_range(size: u64, block: &Allocation<u8>, offset: u64) -> Result<(), 
 }
 
 impl Device {
-    /// Sizes for building the micromap `d`. Needs `Caps::omm`.
+    /// Sizes for building the micromap `d`. Needs [`Caps::omm`].
     pub fn micromap_sizes(&self, d: &MicromapDesc<'_>) -> RtasSizes {
         assert!(self.shared.caps.omm, "micromaps need Caps::omm");
         let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
@@ -494,7 +498,7 @@ impl Device {
     }
 
     /// Creates a micromap of `size` bytes at `offset` (a multiple of 256) in `block`, which
-    /// must outlive it. Needs `Caps::omm`.
+    /// must outlive it. Needs [`Caps::omm`].
     pub fn create_micromap(
         &self,
         size: u64,

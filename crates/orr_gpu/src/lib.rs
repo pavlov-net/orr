@@ -1,18 +1,61 @@
-//! orr's GPU interface: one device with GPU memory reached by address, a texture heap,
-//! compute, vertex, mesh and ray tracing pipelines whose only parameter is a root, stage barriers and
-//! timeline submits.
+//! orr's GPU interface: one device with GPU memory reached by address, a texture heap, compute,
+//! vertex, mesh and ray tracing pipelines whose only parameter is a root, stage barriers and
+//! timeline submits. Vulkan is the backend on every target but Apple's, which use Metal; both
+//! have the same API. [`Caps`] and [`Limits`] say what a device offers beyond what orr requires.
 //!
-//! Shaders read everything through the root: [`CommandList::dispatch`] and
-//! [`CommandList::draw`] and [`CommandList::draw_mesh_tasks`] push the [`GpuPtr`] of a root struct in GPU memory, and
-//! [`CommandList::trace_rays`] and [`CommandList::dispatch_inline`] push the struct itself, for
-//! kernels that declare `ORR_ROOT_INLINE`;
-//! buffers are pointers inside it, textures and samplers are heap slots ([`TextureIndex`],
-//! [`StorageImageIndex`], [`SamplerIndex`]) and acceleration structures are [`Tlas`]
-//! addresses. Textures stay in one layout for their whole life; [`CommandList::discard`]
-//! starts one.
+//! # Devices and queues
 //!
-//! Each [`Queue`] has one owner thread that submits; any thread records its own
-//! [`CommandList`]s and sends them to the owner.
+//! [`Device::new`] opens a device from a [`DeviceDesc`], with a Render queue and the others its
+//! [`QueueRequest`] asks for; [`Device::queue`] returns each [`Queue`]. A queue has one owner
+//! thread that submits; any thread records its own [`CommandList`]s from
+//! [`Queue::command_list`] and sends them to the owner for [`Queue::submit`]. A submit returns a
+//! [`TimelinePoint`] that completes when its lists have run; other submits wait on it, and
+//! [`Queue::wait`] blocks the CPU on it. Within a list, [`CommandList::barrier`] orders work
+//! between [`Stages`] for the [`Hazards`] named. A dropped resource is freed once the GPU is done
+//! with the work submitted before the drop; [`Device::gpu_free`] takes the point to wait for.
+//!
+//! # Memory and roots
+//!
+//! [`Device::gpu_malloc`] returns an [`Allocation`] of one [`MemoryKind`], reached by GPU address
+//! ([`Allocation::gpu`] gives its [`GpuPtr`]); there are no buffer objects. [`HostArenas`] and
+//! [`DeviceArenas`] hand out short-lived ranges per frame. Shaders read everything through a root:
+//! [`CommandList::dispatch`], [`CommandList::draw`] and [`CommandList::draw_mesh_tasks`] push the
+//! [`GpuPtr`] of a root struct in GPU memory, and [`CommandList::trace_rays`] and
+//! [`CommandList::dispatch_inline`] push the struct itself, for kernels that declare
+//! `ORR_ROOT_INLINE`. Buffers are pointers inside the root, and acceleration structures are
+//! [`Tlas`] addresses.
+//!
+//! # Textures and the heap
+//!
+//! [`Device::create_texture`] makes a [`Texture`] from a [`TextureDesc`]. Shaders reach textures
+//! and samplers through heap slots: [`Device::write_sampled`] and [`Device::write_storage`] put a
+//! view in a slot from [`Device::alloc_image_slot`] and return its [`TextureIndex`] or
+//! [`StorageImageIndex`], and [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
+//! layout for their whole life; [`CommandList::discard`] starts one. A [`Swapchain`] presents
+//! frames to a window.
+//!
+//! # Pipelines
+//!
+//! Kernels come from `orr_shaders` as [`ShaderModule`]s. [`Device::create_compute_pipeline`],
+//! [`Device::create_vertex_pipeline`], [`Device::create_mesh_pipeline`] and
+//! [`Device::create_ray_pipeline`] build [`ComputePipeline`], [`VertexPipeline`],
+//! [`MeshPipeline`] and [`RayPipeline`]. [`DeviceDesc::pipeline_cache`] and
+//! [`DeviceDesc::pipeline_store`] keep compiled pipelines between runs.
+//!
+//! # Ray tracing
+//!
+//! [`Device::create_classic_as`] builds a [`ClassicAs`]: a bottom-level structure over triangles,
+//! linear swept spheres or boxes, or a top-level one over instances.
+//! [`CommandList::rtas_execute`] runs cluster and partitioned operations ([`RtasOp`]) whose
+//! records, in [`rtas`], are written on the GPU; cluster triangles can take opacity from a
+//! [`Micromap`]. The Metal backend emulates these operations.
+//!
+//! # Debugging
+//!
+//! [`DeviceDesc::validation`] turns on API validation, [`DeviceDesc::diagnostics`] records what
+//! a lost device was doing ([`DiagnosticsReport`]), [`Device::memory_report`] tells where memory
+//! goes, and [`profile`] marks spans for a profiler. [`interop`] gives the raw backend objects to
+//! SDKs that need them.
 
 mod accel;
 mod cache_file;
@@ -34,6 +77,7 @@ mod queue;
 mod raster;
 mod ray;
 pub mod rtas;
+mod rtas_ops;
 mod specialize;
 mod sync;
 mod texture;
@@ -102,7 +146,11 @@ pub use memory::{
     HeapReport, LabelUsage, MemoryBreakdown, MemoryKind, MemoryPriority, MemoryReport, MemoryUsage,
     PoolUsage,
 };
-pub use orr_shaders::abi::*;
+pub use orr_shaders::abi::{
+    FIRST_FREE_IMAGE_SLOT, GpuAddress, GpuPtr, LIGHTING_TABLE_SLOT, LIGHTING_TABLE_SLOTS,
+    MAX_INLINE_ROOT_BYTES, SamplerIndex, SpecData, SpecEntry, StorageImageIndex, TextureIndex,
+    Tlas,
+};
 pub use orr_shaders::{
     Code, DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, DebugInfo, EntryPoint, KernelError, KernelSet,
     ShaderModule, Stage, Variant,
@@ -120,10 +168,10 @@ pub use raster::{
 pub use ray::{
     CompileThreads, HitGroup, HitTable, RayPipelineDesc, RayPipelineFlags, ShaderRecord,
 };
-pub use rtas::{
+pub use rtas::partition_translation;
+pub use rtas_ops::{
     BlasLimits, ClusterCaps, ClusterLimits, ClusterVertexFormat, MoveKind, MoveLimits, PtlasArgs,
     PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes,
-    partition_translation,
 };
 pub use specialize::handed_instructions;
 pub use sync::{Hazards, Stages, TimelinePoint};

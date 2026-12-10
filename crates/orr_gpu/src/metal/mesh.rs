@@ -359,6 +359,7 @@ impl CommandList<'_> {
         }));
     }
 
+    /// Ends drawing begun by [`Self::begin_rendering`].
     pub fn end_rendering(&mut self) {
         let pass = self
             .pass

@@ -39,6 +39,7 @@ impl ExecutionSet {
         self.pipelines.len() as u32
     }
 
+    /// Whether the set holds no pipeline.
     pub fn is_empty(&self) -> bool {
         self.pipelines.is_empty()
     }
@@ -264,8 +265,9 @@ impl Shared {
 }
 
 impl Device {
-    /// An execution set of compute pipelines, one per stage, picked by their index in
-    /// `stages`. Needs `Caps::generated_commands`; at most `Limits::max_generated_pipelines`.
+    /// An execution set of compute pipelines, one per stage, picked by their index in `stages`.
+    /// Needs [`Caps::generated_commands`](crate::Caps::generated_commands); at most
+    /// [`Limits::max_generated_pipelines`](crate::Limits::max_generated_pipelines).
     pub fn create_compute_set(
         &self,
         stages: &[ShaderStage<'_>],
@@ -285,10 +287,11 @@ impl Device {
         shared.create_set(SetKind::Compute, stages, pipelines, name)
     }
 
-    /// An execution set of mesh pipelines, one per description, picked by their index in
-    /// `descs`. Every description has the same stages, targets, raster state and samples,
-    /// as the pipelines of one set must; only the shaders and their specialization differ.
-    /// Needs `Caps::generated_commands`; at most `Limits::max_generated_pipelines`.
+    /// An execution set of mesh pipelines, one per description, picked by their index in `descs`.
+    /// Every description has the same stages, targets, raster state and samples, as the pipelines
+    /// of one set must; only the shaders and their specialization differ. Needs
+    /// [`Caps::generated_commands`](crate::Caps::generated_commands); at most
+    /// [`Limits::max_generated_pipelines`](crate::Limits::max_generated_pipelines).
     pub fn create_mesh_set(
         &self,
         descs: &[MeshPipelineDesc<'_>],

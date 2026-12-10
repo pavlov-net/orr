@@ -22,10 +22,13 @@ use crate::{Code, EntryPoint, Error, ShaderModule, SpecData};
 pub struct ShaderStage<'a> {
     /// The module's code of the device's variant, or a hot reload's: its Metal libraries.
     pub code: &'a Code,
+    /// Unused on Metal.
     pub spirv: &'a [u32],
     /// The size of the root the kernel holds inline; 0 for a root in GPU memory.
     pub inline_root_bytes: u32,
+    /// The entry point's reflection: its stage, workgroup size and root.
     pub entry: &'a EntryPoint,
+    /// The specialization constants' values.
     pub spec: SpecData<'a>,
     /// The name a ray tracing pipeline's tools show the stage by; unused here.
     pub label: &'a CStr,

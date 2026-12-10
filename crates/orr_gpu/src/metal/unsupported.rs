@@ -18,12 +18,18 @@ use crate::{
 /// What a device records for crash diagnosis. Metal records nothing yet, whatever the mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Diagnostics<'a> {
+    /// Device-lost reports from submit records and device fault data on Vulkan; nothing on
+    /// Metal.
     #[default]
     Off,
+    /// Also GPU breadcrumbs and pass checkpoints on Vulkan; nothing on Metal.
     Checkpoints,
+    /// Checkpoints and Nsight Aftermath crash dumps on Vulkan; nothing on Metal.
     Aftermath {
+        /// The directory crash dumps would go to.
         dump_dir: &'a Path,
     },
+    /// Leaves off what captures don't support on Vulkan; nothing on Metal.
     Capture,
 }
 
@@ -41,14 +47,17 @@ pub struct ImportedMemory {
 }
 
 impl ImportedMemory {
+    /// The device address of the first byte.
     pub fn gpu(&self) -> GpuAddress {
         match self.never {}
     }
 
+    /// Bytes imported.
     pub fn size(&self) -> u64 {
         match self.never {}
     }
 
+    /// Makes the CPU's writes to the `len` bytes at `offset` visible to work submitted next.
     pub fn flush(&self, offset: u64, len: u64) -> Result<(), Error> {
         let _ = (offset, len);
         match self.never {}
@@ -56,7 +65,7 @@ impl ImportedMemory {
 }
 
 impl Device {
-    /// Fails: Metal reports `Caps::host_memory_import` false.
+    /// Fails: Metal reports [`Caps::host_memory_import`](crate::Caps::host_memory_import) false.
     ///
     /// # Safety
     ///
@@ -80,14 +89,17 @@ pub struct ExecutionSet {
 }
 
 impl ExecutionSet {
+    /// Pipelines in the set.
     pub fn len(&self) -> u32 {
         match self.never {}
     }
 
+    /// Whether the set holds no pipeline.
     pub fn is_empty(&self) -> bool {
         match self.never {}
     }
 
+    /// Preprocess memory for up to `max` sequences of this set.
     pub fn preprocess_layout(&self, max: u32) -> Layout {
         let _ = max;
         match self.never {}
@@ -95,6 +107,8 @@ impl ExecutionSet {
 }
 
 impl Device {
+    /// Fails: Metal reports [`Caps::generated_commands`](crate::Caps::generated_commands)
+    /// false.
     pub fn create_compute_set(
         &self,
         stages: &[ShaderStage<'_>],
@@ -104,6 +118,8 @@ impl Device {
         Err(Error::NotImplemented("Device::create_compute_set"))
     }
 
+    /// Fails: Metal reports [`Caps::generated_commands`](crate::Caps::generated_commands)
+    /// false.
     pub fn create_mesh_set(
         &self,
         descs: &[MeshPipelineDesc<'_>],
@@ -115,10 +131,13 @@ impl Device {
 }
 
 impl CommandList<'_> {
+    /// Turns `g`'s sequences into commands ahead of [`Self::execute_generated`]; no execution
+    /// set exists on Metal.
     pub fn preprocess_generated(&mut self, g: &Generated<'_>) {
         match g.set.never {}
     }
 
+    /// Runs `g`'s sequences; no execution set exists on Metal.
     pub fn execute_generated(&mut self, g: &Generated<'_>, preprocessed: bool) {
         let _ = preprocessed;
         match g.set.never {}
@@ -126,6 +145,8 @@ impl CommandList<'_> {
 }
 
 impl Device {
+    /// Fails: Metal has no cooperative vectors
+    /// ([`Caps::cooperative_vector`](crate::Caps::cooperative_vector) is empty).
     pub fn matrix_bytes(
         &self,
         rows: u32,
@@ -136,6 +157,7 @@ impl Device {
         Err(Error::NotImplemented("cooperative vectors"))
     }
 
+    /// Fails: Metal has no cooperative vectors.
     pub fn convert_matrix(
         &self,
         c: &MatrixConversion,
@@ -148,6 +170,7 @@ impl Device {
 }
 
 impl CommandList<'_> {
+    /// Panics: Metal has no cooperative vectors.
     pub fn convert_matrix(&mut self, c: &MatrixConversion, src: GpuAddress, dst: GpuAddress) {
         let _ = (c, src, dst);
         not_implemented("cooperative vectors")

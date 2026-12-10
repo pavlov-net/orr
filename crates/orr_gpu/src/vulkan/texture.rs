@@ -46,6 +46,7 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// The texture's shape, format and usage.
     pub fn desc(&self) -> &TextureDesc {
         &self.desc
     }
@@ -446,7 +447,8 @@ pub(super) fn indirect_copy_format(shared: &Shared, format: Format) -> bool {
 
 impl Device {
     /// [`crate::CommandList::copy_to_texture_indirect`] can copy into textures of `format`:
-    /// `Caps::indirect_copy` and a color format the device copies into indirectly.
+    /// [`Caps::indirect_copy`](crate::Caps::indirect_copy) and a color format the device copies
+    /// into indirectly.
     pub fn indirect_copy_format(&self, format: Format) -> bool {
         indirect_copy_format(&self.shared, format)
     }

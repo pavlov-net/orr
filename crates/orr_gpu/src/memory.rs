@@ -3,20 +3,20 @@
 /// Where an allocation lives.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MemoryKind {
-    /// Host-visible and mapped, written by the CPU sequentially and read by the GPU:
-    /// device-local with resizable BAR (`Caps::rebar`), host memory without, shared storage
-    /// on Metal's unified memory. Possibly write-combined: the CPU should not read it.
+    /// Host-visible and mapped, written by the CPU sequentially and read by the GPU: device-local
+    /// with resizable BAR ([`Caps::rebar`](crate::Caps::rebar)), host memory without, shared
+    /// storage on Metal's unified memory. Possibly write-combined: the CPU should not read it.
     Upload,
     /// Device-local, not mapped. Textures can be placed in these blocks.
     DeviceLocal,
     /// Host-visible and cached, mapped, for the CPU to read back GPU results.
     Readback,
-    /// Host-visible, coherent and cached system memory, mapped, for the CPU to fill while
-    /// reading what it writes, as decoders do, and the GPU to copy or read from: host memory
-    /// on a discrete GPU, shared storage on Metal. Where a device has no cached memory it is
-    /// uncached, and where the host has no memory of its own, as on unified memory, it is on
-    /// the GPU's heap, which `Caps::staging_device_local` reports. Allocations start at a
-    /// host page of their memory.
+    /// Host-visible, coherent and cached system memory, mapped, for the CPU to fill while reading
+    /// what it writes, as decoders do, and the GPU to copy or read from: host memory on a discrete
+    /// GPU, shared storage on Metal. Where a device has no cached memory it is uncached, and where
+    /// the host has no memory of its own, as on unified memory, it is on the GPU's heap, which
+    /// [`Caps::staging_device_local`](crate::Caps::staging_device_local) reports. Allocations start
+    /// at a host page of their memory.
     Staging,
 }
 
@@ -35,8 +35,8 @@ impl MemoryKind {
 }
 
 /// How firmly the OS keeps an allocation in VRAM when the process is over its budget, with
-/// `Caps::memory_priority`. Allocations of different priorities never share a block. Metal
-/// has no such control: every priority behaves alike there.
+/// [`Caps::memory_priority`](crate::Caps::memory_priority). Allocations of different priorities
+/// never share a block. Metal has no such control: every priority behaves alike there.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum MemoryPriority {
     /// Paged out first: streaming pools, which shrink under pressure anyway.
@@ -54,14 +54,17 @@ pub enum MemoryPriority {
 pub struct MemoryReport {
     /// Indexed like [`MemoryKind::ALL`].
     pub kinds: [MemoryUsage; MemoryKind::ALL.len()],
+    /// Every memory heap of the device.
     pub heaps: Vec<HeapReport>,
-    /// Indexed like `kinds`: the index in `heaps` of the heap each kind's memory comes from.
+    /// Indexed like [`Self::kinds`]: the index in [`Self::heaps`] of the heap each kind's
+    /// memory comes from.
     pub kind_heaps: [usize; MemoryKind::ALL.len()],
     /// Device memory allocations (`VkDeviceMemory` or `MTLHeap`) orr_gpu has made so far.
     pub device_allocations: u64,
 }
 
 impl MemoryReport {
+    /// What `kind` holds.
     pub fn kind(&self, kind: MemoryKind) -> MemoryUsage {
         self.kinds[kind.index()]
     }
@@ -82,19 +85,23 @@ impl MemoryReport {
     }
 }
 
-/// Live bytes and allocations of one kind that orr_gpu's allocator holds: `gpu_malloc`
-/// buffers, transient arena blocks and textures with memory of their own. Bytes are what each
-/// allocation takes of its memory.
+/// Live bytes and allocations of one kind that orr_gpu's allocator holds:
+/// [`Device::gpu_malloc`](crate::Device::gpu_malloc) buffers, transient arena blocks and
+/// textures with memory of their own.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct MemoryUsage {
+    /// What the allocations take of their memory.
     pub bytes: u64,
+    /// How many allocations there are.
     pub allocations: u64,
 }
 
 /// One memory heap. Metal reports its unified memory as one device-local heap.
 #[derive(Clone, Copy, Debug)]
 pub struct HeapReport {
+    /// Bytes of the heap.
     pub size: u64,
+    /// The heap is device-local memory.
     pub device_local: bool,
     /// Bytes of the device memory blocks orr_gpu holds on the heap.
     pub block_bytes: u64,
@@ -102,7 +109,7 @@ pub struct HeapReport {
     pub budget: u64,
     /// What this process uses, as the OS counts it.
     pub usage: u64,
-    /// Bytes of freed device memory blocks of `block_bytes` that go back to the system once
+    /// Bytes of freed device memory blocks of [`Self::block_bytes`] that go back to the system once
     /// the GPU is done with them and [`Device::collect_garbage`] reaches them.
     ///
     /// [`Device::collect_garbage`]: crate::Device::collect_garbage
@@ -127,6 +134,7 @@ pub struct MemoryBreakdown {
     pub labels: Vec<LabelUsage>,
     /// Per allocator pool: on Vulkan the VMA pools, on Metal the heap pools.
     pub pools: Vec<PoolUsage>,
+    /// Every memory heap of the device, as [`MemoryReport::heaps`].
     pub heaps: Vec<HeapReport>,
     /// Live device memory allocations (`VkDeviceMemory` or `MTLHeap`) orr_gpu holds.
     pub device_allocations: u64,
@@ -136,16 +144,22 @@ pub struct MemoryBreakdown {
     pub max_device_allocations: u64,
 }
 
-/// Live allocations of one label and kind: the name `gpu_malloc` or `create_texture` took,
-/// without the index a ring of arenas adds to each block's.
+/// Live allocations of one label and kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LabelUsage {
+    /// The name [`Device::gpu_malloc`](crate::Device::gpu_malloc) or
+    /// [`Device::create_texture`](crate::Device::create_texture) took, without the index a
+    /// ring of arenas adds to each block's.
     pub label: Box<str>,
+    /// The memory the allocations are in.
     pub kind: MemoryKind,
+    /// What the allocations take of their memory.
     pub bytes: u64,
+    /// How many allocations there are.
     pub allocations: u64,
-    /// Of `bytes`, those in device memory of their own.
+    /// Of [`Self::bytes`], those in device memory of their own.
     pub dedicated_bytes: u64,
+    /// Of [`Self::allocations`], those in device memory of their own.
     pub dedicated: u64,
 }
 
@@ -153,12 +167,17 @@ pub struct LabelUsage {
 /// the allocations in them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolUsage {
+    /// The pool's name.
     pub name: Box<str>,
     /// The index of its heap in [`MemoryBreakdown::heaps`].
     pub heap: usize,
+    /// Device memory blocks the pool holds.
     pub blocks: u64,
+    /// Bytes of those blocks.
     pub block_bytes: u64,
+    /// Live allocations in those blocks.
     pub allocations: u64,
+    /// Bytes those allocations take.
     pub allocation_bytes: u64,
 }
 

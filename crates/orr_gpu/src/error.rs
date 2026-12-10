@@ -11,7 +11,12 @@ pub enum Error {
     /// No device offers everything orr requires. Names the first missing item of the best
     /// candidate.
     #[error("no usable GPU: {device} lacks {missing}")]
-    Unsupported { device: String, missing: String },
+    Unsupported {
+        /// The best candidate's name.
+        device: String,
+        /// The first thing it lacks.
+        missing: String,
+    },
     /// No Vulkan 1.4 device was found, or on Apple targets no Metal device.
     #[cfg_attr(not(target_vendor = "apple"), error("no Vulkan 1.4 device"))]
     #[cfg_attr(target_vendor = "apple", error("no Metal device"))]
@@ -20,20 +25,23 @@ pub enum Error {
     #[cfg(not(target_vendor = "apple"))]
     #[error("{call} failed: {result}")]
     Vulkan {
+        /// The function that failed.
         call: &'static str,
+        /// What it returned.
         result: VkResult,
     },
     /// The device or host had no memory for the call. Memory freed later can let it succeed.
-    /// `device` when device memory ran out, not the driver's host memory; `kind` names the
-    /// memory an allocation failed in, `None` when the call doesn't say.
     #[error(
         "{call}: out of {} memory{}",
         if *.device { "device" } else { "host" },
         .kind.map_or_default(|k| format!(" ({k:?})"))
     )]
     OutOfMemory {
+        /// The function that failed.
         call: &'static str,
+        /// Device memory ran out, not the driver's host memory.
         device: bool,
+        /// The memory an allocation failed in; `None` when the call doesn't say.
         kind: Option<crate::MemoryKind>,
     },
     /// A wait ran out of time.
@@ -68,7 +76,12 @@ pub enum Error {
     /// A Metal call failed.
     #[cfg(target_vendor = "apple")]
     #[error("{call} failed: {message}")]
-    Metal { call: &'static str, message: String },
+    Metal {
+        /// The method that failed.
+        call: &'static str,
+        /// The error Metal gave.
+        message: String,
+    },
     /// The Metal backend does not implement the call yet.
     #[cfg(target_vendor = "apple")]
     #[error("the Metal backend does not implement {0} yet")]
@@ -76,7 +89,9 @@ pub enum Error {
     /// A file could not be read or written.
     #[error("{}: {source}", path.display())]
     Io {
+        /// The file.
         path: std::path::PathBuf,
+        /// What went wrong.
         source: std::io::Error,
     },
 }

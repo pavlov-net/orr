@@ -575,6 +575,7 @@ impl Device {
         })
     }
 
+    /// Whether `point`, on any queue's or host timeline, has completed.
     pub fn is_complete(&self, point: TimelinePoint) -> bool {
         self.shared.event(point.timeline).signaledValue() >= point.value
     }

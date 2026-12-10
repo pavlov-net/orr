@@ -290,7 +290,8 @@ impl RayPipeline {
         &self.handles[at..at + HANDLE_BYTES as usize]
     }
 
-    /// Every hit group's handle, in group order, `Limits::ray_handle_bytes` each.
+    /// Every hit group's handle, in group order,
+    /// [`Limits::ray_handle_bytes`](crate::Limits::ray_handle_bytes) each.
     pub fn hit_handles(&self) -> &[u8] {
         &self.handles
     }

@@ -15,8 +15,11 @@ pub enum OutputFormat {
 pub struct HdrMetadata {
     /// Red, green, blue.
     pub primaries: [[f32; 2]; 3],
+    /// The white point.
     pub white: [f32; 2],
+    /// The mastering display's peak luminance.
     pub max_luminance: f32,
+    /// The mastering display's black level.
     pub min_luminance: f32,
     /// Maximum content light level; 0 = unknown.
     pub max_cll: f32,
@@ -38,15 +41,20 @@ pub enum PresentMode {
 pub struct SwapchainDesc {
     /// At least the largest metered batch plus one; raised to the surface's minimum.
     pub min_images: u32,
+    /// The encoding of the images.
     pub format: OutputFormat,
-    /// For `Hdr10Pq` and `ScRgb`; ignored for `Sdr`.
+    /// For [`OutputFormat::Hdr10Pq`] and [`OutputFormat::ScRgb`]; ignored for
+    /// [`OutputFormat::Sdr`]. Needs [`Caps::hdr_metadata`](crate::Caps::hdr_metadata).
     pub hdr: Option<HdrMetadata>,
+    /// How presents wait for the display.
     pub present_mode: PresentMode,
-    /// Used only when the surface leaves the extent to the swapchain.
+    /// Width and height in pixels, used only when the surface leaves the extent to the
+    /// swapchain.
     pub extent: [u32; 2],
 }
 
 impl Default for SwapchainDesc {
+    /// Five images of [`OutputFormat::Sdr`] with [`PresentMode::Fifo`], 1280 by 720.
     fn default() -> Self {
         Self {
             min_images: 5,
@@ -70,12 +78,19 @@ pub struct Refresh {
 /// A Reflex latency marker (`VkLatencyMarkerNV`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LatencyMarker {
+    /// The frame's simulation starts.
     SimulationStart,
+    /// The frame's simulation ends.
     SimulationEnd,
+    /// The frame's render work starts being recorded and submitted.
     RenderSubmitStart,
+    /// The frame's last render submit is done.
     RenderSubmitEnd,
+    /// The frame's present call starts.
     PresentStart,
+    /// The frame's present call returns.
     PresentEnd,
+    /// The frame samples input.
     InputSample,
 }
 
@@ -86,17 +101,30 @@ pub enum LatencyMarker {
 pub struct LatencyTimings {
     /// The frame id the markers carried.
     pub frame_id: u64,
+    /// [`LatencyMarker::InputSample`].
     pub input_sample: u64,
+    /// [`LatencyMarker::SimulationStart`].
     pub simulation_start: u64,
+    /// [`LatencyMarker::SimulationEnd`].
     pub simulation_end: u64,
+    /// [`LatencyMarker::RenderSubmitStart`].
     pub render_submit_start: u64,
+    /// [`LatencyMarker::RenderSubmitEnd`].
     pub render_submit_end: u64,
+    /// [`LatencyMarker::PresentStart`].
     pub present_start: u64,
+    /// [`LatencyMarker::PresentEnd`].
     pub present_end: u64,
+    /// The driver starts work on the frame's submits.
     pub driver_start: u64,
+    /// The driver is done with the frame's submits.
     pub driver_end: u64,
+    /// The frame's work enters the OS render queue.
     pub os_render_queue_start: u64,
+    /// The frame's work leaves the OS render queue.
     pub os_render_queue_end: u64,
+    /// The GPU starts the frame's render work.
     pub gpu_render_start: u64,
+    /// The GPU finishes the frame's render work.
     pub gpu_render_end: u64,
 }

@@ -191,6 +191,7 @@ impl<T> Allocation<T> {
         self.size / size_of::<T>().max(1) as u64
     }
 
+    /// Whether it holds no bytes.
     pub fn is_empty(&self) -> bool {
         self.size == 0
     }
@@ -599,15 +600,15 @@ impl Shared {
 }
 
 impl Device {
-    /// Allocates `count` values of `T` with a device address, sub-allocated from large
-    /// blocks of `kind`. The address is a multiple of 256 and of `T`'s alignment; in a
-    /// host-visible `kind` an alignment over 4 KiB can fail with [`Error::Invalid`], since
-    /// offsets are aligned but a host-visible block can start on any 4 KiB page. The buffer can hold any data on any queue: storage, uniform, indirect
-    /// arguments, copies, acceleration structures and their build inputs, and with
-    /// `Caps::ray_dispatch` shader binding tables. DeviceLocal and Upload allocations of
-    /// 64 KiB and more start at a 64 KiB-aligned offset in their memory and span a multiple of
-    /// 64 KiB, so sparse pages and placed textures at aligned offsets in them stay aligned and
-    /// share no granule with a neighboring buffer.
+    /// Allocates `count` values of `T` with a device address, sub-allocated from large blocks of
+    /// `kind`. The address is a multiple of 256 and of `T`'s alignment; in a host-visible `kind` an
+    /// alignment over 4 KiB can fail with [`Error::Invalid`], since offsets are aligned but a
+    /// host-visible block can start on any 4 KiB page. The buffer can hold any data on any queue:
+    /// storage, uniform, indirect arguments, copies, acceleration structures and their build
+    /// inputs, and with [`Caps::ray_dispatch`](crate::Caps::ray_dispatch) shader binding tables.
+    /// DeviceLocal and Upload allocations of 64 KiB and more start at a 64 KiB-aligned offset in
+    /// their memory and span a multiple of 64 KiB, so sparse pages and placed textures at aligned
+    /// offsets in them stay aligned and share no granule with a neighboring buffer.
     pub fn gpu_malloc<T>(
         &self,
         kind: MemoryKind,
@@ -628,10 +629,10 @@ impl Device {
         self.malloc(Place::Pool(priority), kind, count, name)
     }
 
-    /// As [`Device::gpu_malloc_with_priority`], in a `VkDeviceMemory` of its own, which goes
-    /// back to the system when the allocation is freed. Each one takes one of
-    /// `Limits::max_memory_allocations`. Textures and sparse pages can be placed in it as in
-    /// any DeviceLocal or Upload allocation.
+    /// As [`Device::gpu_malloc_with_priority`], in a `VkDeviceMemory` of its own, which goes back
+    /// to the system when the allocation is freed. Each one takes one of
+    /// [`Limits::max_memory_allocations`](crate::Limits::max_memory_allocations). Textures and
+    /// sparse pages can be placed in it as in any DeviceLocal or Upload allocation.
     pub fn gpu_malloc_block<T>(
         &self,
         kind: MemoryKind,

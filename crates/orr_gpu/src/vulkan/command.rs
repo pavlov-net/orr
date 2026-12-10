@@ -217,9 +217,9 @@ impl<'q> CommandList<'q> {
     }
 
     /// Makes writes in `before` stages visible to `after` stages. [`Stages::RAY`],
-    /// [`Stages::DECOMPRESS`] and [`Stages::PREPROCESS`] are ignored without their `Caps`,
-    /// since no such work can run then. It carries memory accesses even with no hazards:
-    /// `drain` relies on that to make NVIDIA's driver wait before an exact pass's timestamp.
+    /// [`Stages::DECOMPRESS`] and [`Stages::PREPROCESS`] are ignored without their [`Caps`], since
+    /// no such work can run then. It carries memory accesses even with no hazards: `drain` relies
+    /// on that to make NVIDIA's driver wait before an exact pass's timestamp.
     pub fn barrier(&mut self, before: Stages, after: Stages, hazards: Hazards) {
         let caps = &self.queue.shared.caps;
         let mut src = vk_stages(before, caps);
@@ -615,6 +615,7 @@ impl<'q> CommandList<'q> {
         unsafe { self.device().cmd_set_scissor(self.cmd(), 0, &[rect]) };
     }
 
+    /// Ends drawing begun by [`Self::begin_rendering`].
     pub fn end_rendering(&mut self) {
         assert!(
             self.rendering.take().is_some(),
@@ -884,11 +885,10 @@ impl<'q> CommandList<'q> {
         self.texture_copy(src, region, dst, 0, false);
     }
 
-    /// Decompresses up to `max_count` GDeflate 1.0 regions listed at `regions`, as many as
-    /// the GPU-written `count` says. Each region decompresses to at most 65,536 bytes; its
-    /// addresses are multiples of 4. Later reads of the output wait on a barrier from
-    /// [`Stages::DECOMPRESS`]. Needs `Caps::memory_decompression` and a graphics or compute
-    /// queue.
+    /// Decompresses up to `max_count` GDeflate 1.0 regions listed at `regions`, as many as the
+    /// GPU-written `count` says. Each region decompresses to at most 65,536 bytes; its addresses
+    /// are multiples of 4. Later reads of the output wait on a barrier from [`Stages::DECOMPRESS`].
+    /// Needs [`Caps::memory_decompression`] and a graphics or compute queue.
     pub fn decompress(
         &mut self,
         regions: GpuPtr<DecompressRegion>,
@@ -925,10 +925,9 @@ impl<'q> CommandList<'q> {
     }
 
     /// Copies the first `count` regions listed at `regions`, which the GPU may have written
-    /// (ordered by a barrier with [`Hazards::DRAW_ARGUMENTS`]); later reads of the copied
-    /// bytes wait on a barrier from [`Stages::TRANSFER`]. No two regions write the same byte
-    /// or write bytes another reads. Needs `Caps::indirect_copy` and a graphics or compute
-    /// queue.
+    /// (ordered by a barrier with [`Hazards::DRAW_ARGUMENTS`]); later reads of the copied bytes
+    /// wait on a barrier from [`Stages::TRANSFER`]. No two regions write the same byte or write
+    /// bytes another reads. Needs [`Caps::indirect_copy`] and a graphics or compute queue.
     pub fn copy_indirect(&mut self, regions: GpuPtr<MemoryCopy>, count: u32) {
         let f = self.indirect_copy_fn();
         if count == 0 {
@@ -1005,9 +1004,9 @@ impl<'q> CommandList<'q> {
         f
     }
 
-    /// Occupancy priority (0 lowest, 0.5 the default, 1 highest) and throttling (0 none, 1
-    /// the most) of the dispatches recorded after it in this list, against work running
-    /// beside them on other queues. Does nothing without `Caps::occupancy_priority`.
+    /// Occupancy priority (0 lowest, 0.5 the default, 1 highest) and throttling (0 none, 1 the
+    /// most) of the dispatches recorded after it in this list, against work running beside them on
+    /// other queues. Does nothing without [`Caps::occupancy_priority`].
     pub fn set_occupancy(&mut self, priority: f32, throttling: f32) {
         assert!(
             (0.0..=1.0).contains(&priority) && (0.0..=1.0).contains(&throttling),
@@ -1027,12 +1026,12 @@ impl<'q> CommandList<'q> {
         unsafe { f.cmd_set_compute_occupancy_priority(self.cmd(), &params) };
     }
 
-    /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader
-    /// invocation counts. Passes do not nest; [`crate::Device::pass_results`] reads them.
-    /// Inside a counter frame on this list's queue the pass is also a counter range, and is
-    /// timed exactly ([`Self::set_exact_timing`]). With `Caps::breadcrumbs` and
-    /// `Caps::checkpoints` the pass's begin and end are also marked for
-    /// [`crate::Device::diagnostics_report`] and crash dumps.
+    /// Opens a named pass: a debug label and GPU timestamps, and with `stats` shader invocation
+    /// counts. Passes do not nest; [`crate::Device::pass_results`] reads them. Inside a counter
+    /// frame on this list's queue the pass is also a counter range, and is timed exactly
+    /// ([`Self::set_exact_timing`]). With [`Caps::breadcrumbs`] and [`Caps::checkpoints`] the
+    /// pass's begin and end are also marked for [`crate::Device::diagnostics_report`] and crash
+    /// dumps.
     pub fn begin_pass(&mut self, name: &'static str, stats: bool) {
         assert!(!self.open, "pass {name} begun inside another pass");
         let index = self.passes.len() as u32;
@@ -1114,6 +1113,7 @@ impl<'q> CommandList<'q> {
         self.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
     }
 
+    /// Closes the pass [`Self::begin_pass`] opened.
     pub fn end_pass(&mut self) {
         assert!(self.open, "end_pass without begin_pass");
         let index = self.passes.len() as u32 - 1;
