@@ -21,6 +21,7 @@ export default defineConfig({
       // Each group lists a folder of src/content/docs, so a new page needs no entry here.
       sidebar: [
         { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
+        { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
         // CI publishes the workspace's rustdoc under rust/.
         { label: "Rust API", link: "/rust/" },
       ],

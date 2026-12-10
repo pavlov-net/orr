@@ -26,7 +26,7 @@ matter. The sidebar lists each folder's pages on its own, so a new page in `guid
 other change. A new folder needs a group in `astro.config.ts`.
 
 The site is served under `/orr/`, so links between pages start with it, such as
-`/orr/guides/docs/`. The build fails on a link in a page's text to a page or heading that
+`/orr/guides/getting-started/`. The build fails on a link in a page's text to a page or heading that
 doesn't exist. It doesn't check links in front matter or in `astro.config.ts`.
 
 ## The Rust API
