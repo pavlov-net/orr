@@ -1,5 +1,5 @@
-/* The Rust API's pages, which src/rust-api.ts writes. */
-.rust-sig {
+/* The API reference pages, which src/rust-api.ts and src/slang-api.ts write. */
+.api-sig {
   font-size: var(--sl-text-sm);
   line-height: 1.6;
   background: var(--sl-color-gray-6);
@@ -9,51 +9,51 @@
   overflow-x: auto;
   white-space: pre;
 }
-.rust-sig a {
+.api-sig a {
   color: var(--sl-color-text-accent);
   text-decoration: none;
 }
-.rust-sig a:hover {
+.api-sig a:hover {
   text-decoration: underline;
 }
-.rust-sig .kw {
+.api-sig .kw {
   color: var(--sl-color-purple-high, var(--sl-color-text-accent));
 }
-.rust-sig .fn {
+.api-sig .fn {
   font-weight: 600;
 }
-.rust-sig .attr,
-.rust-sig .comment {
+.api-sig .attr,
+.api-sig .comment {
   color: var(--sl-color-gray-3);
 }
-.rust-kind {
+.api-kind {
   color: var(--sl-color-gray-3);
   font-size: var(--sl-text-sm);
 }
-.rust-member h3 {
+.api-member h3 {
   font-size: var(--sl-text-h4);
 }
-.rust-field > code,
-.rust-member h3 code {
+.api-field > code,
+.api-member h3 code {
   background: none;
   padding: 0;
   font-size: inherit;
 }
-.rust-src {
+.api-src {
   float: right;
   font-family: var(--__sl-font);
   font-size: var(--sl-text-xs);
   font-weight: normal;
 }
-.rust-field {
+.api-field {
   border-left: 2px solid var(--sl-color-gray-5);
   padding-left: 1rem;
   margin-top: 1.25rem;
 }
-.rust-list {
+.api-list {
   list-style: none;
   padding-left: 0;
 }
-.rust-list li + li {
+.api-list li + li {
   margin-top: 0.25rem;
 }

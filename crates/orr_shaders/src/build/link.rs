@@ -713,7 +713,7 @@ pub(super) fn check_overrides(session: &Session, m: &LinkModule) -> Result<(), S
                 let ty = model::text(api.spReflectionDecl_getName(child));
                 let linked = m.types.iter().find(|(t, module, _)| {
                     *t == ty
-                        && session.decl_location(child).is_some_and(|(file, _)| {
+                        && session.decl_location(child).is_some_and(|(file, ..)| {
                             roots::own_file(&super::compile::canonical_lossy(&file))
                                 == roots::own_file(module)
                         })

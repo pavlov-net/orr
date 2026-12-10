@@ -411,6 +411,40 @@ pub(super) fn check(
     })
 }
 
+/// The direct members of `decl` with their kinds. A generic's member is its inner declaration,
+/// which is at the generic's name.
+///
+/// # Safety
+///
+/// `decl` comes from a module of the live `session`.
+pub(super) unsafe fn children(
+    session: &Session,
+    decl: *mut sys::SlangReflectionDecl,
+) -> impl Iterator<Item = (*mut sys::SlangReflectionDecl, sys::SlangDeclKind)> + '_ {
+    use sys::SlangDeclKind as K;
+    let api = &session.lib.api;
+    // SAFETY: the caller's.
+    let count = unsafe { api.spReflectionDecl_getChildrenCount(decl) };
+    (0..count).filter_map(move |i| {
+        // SAFETY: the caller's.
+        unsafe {
+            let child = api.spReflectionDecl_getChild(decl, i);
+            if child.is_null() {
+                return None;
+            }
+            let kind = api.spReflectionDecl_getKind(child);
+            if kind == K::SLANG_DECL_KIND_GENERIC {
+                let inner =
+                    api.spReflectionGeneric_GetInnerDecl(api.spReflectionDecl_castToGeneric(child));
+                if !inner.is_null() {
+                    return Some((inner, api.spReflectionDecl_getKind(inner)));
+                }
+            }
+            Some((child, kind))
+        }
+    })
+}
+
 /// Every struct and module-scope variable declared in `inputs`, the sorted files of the program.
 /// The session also holds the modules of programs it loaded before, which the program's model
 /// must not depend on: a record is reused while its inputs are unchanged.
@@ -429,22 +463,7 @@ pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
     // SAFETY: decls come from modules owned by the live session.
     unsafe {
         while let Some((decl, module_scope)) = stack.pop() {
-            for i in 0..api.spReflectionDecl_getChildrenCount(decl) {
-                let mut child = api.spReflectionDecl_getChild(decl, i);
-                if child.is_null() {
-                    continue;
-                }
-                let mut kind = api.spReflectionDecl_getKind(child);
-                // A generic struct's declaration is the generic's inner one.
-                if kind == K::SLANG_DECL_KIND_GENERIC {
-                    let inner = api.spReflectionGeneric_GetInnerDecl(
-                        api.spReflectionDecl_castToGeneric(child),
-                    );
-                    if !inner.is_null() {
-                        child = inner;
-                        kind = api.spReflectionDecl_getKind(inner);
-                    }
-                }
+            for (child, kind) in children(session, decl) {
                 if kind != K::SLANG_DECL_KIND_FUNC {
                     stack.push((child, false));
                 }
@@ -453,7 +472,7 @@ pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
                 if !declared {
                     continue;
                 }
-                let Some((file, line)) = session.decl_location(child) else {
+                let Some((file, line, _)) = session.decl_location(child) else {
                     continue;
                 };
                 let lines = files.entry(file.clone()).or_insert_with(|| {
@@ -499,7 +518,7 @@ pub(super) fn declarations(session: &Session, inputs: &[PathBuf]) -> Decls {
                         let member = api.spReflectionDecl_getChild(child, j);
                         if !member.is_null()
                             && api.spReflectionDecl_getKind(member) == K::SLANG_DECL_KIND_VARIABLE
-                            && let Some((_, line)) = session.decl_location(member)
+                            && let Some((_, line, _)) = session.decl_location(member)
                             && let Some(doc) = doc::doc_at(lines, line)
                         {
                             fields.insert(text(api.spReflectionDecl_getName(member)), doc);

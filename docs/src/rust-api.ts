@@ -6,16 +6,31 @@
 // the script stops on any other version. Fields that later formats add are ignored, so only a
 // renamed or reshaped field needs a change here.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  block,
+  esc,
+  fieldStart,
+  frontMatter,
+  kw,
+  LINE,
+  list,
+  memberStart,
+  numbered,
+  plain,
+  docMarkdown as rewriteDoc,
+  sourceUrl,
+  summary,
+  summaryRow,
+  Urls,
+  writePages,
+} from "./api-pages.ts";
 
 const NIGHTLY = "nightly-2026-12-10";
 const FORMAT_VERSION = 61;
 
-const REPO_URL = "https://github.com/pavlov-net/orr";
-/** Source links point at the commit CI builds the site from, so their line numbers hold. */
-const COMMIT = process.env.GITHUB_SHA ?? "main";
 /** The site folder the pages go under. */
 const BASE = "rust";
 
@@ -545,19 +560,14 @@ function associatedItems(c: CrateDocs, item: Item): { item: Item; anchor: string
   }
   out.push(...items(inherentMembers(c, item).map(({ m }) => m.id)));
   // Inherent impls for different arguments can repeat a name; rustdoc numbers the repeats.
-  const seen = new Map<string, number>();
-  return out.map((a) => {
-    const n = seen.get(a.anchor) ?? 0;
-    seen.set(a.anchor, n + 1);
-    return n ? { ...a, anchor: `${a.anchor}-${n}` } : a;
-  });
+  return numbered(out);
 }
 
 class Model {
   readonly pages: Page[] = [];
   /** URL of each documented item by its definition path, for links between the crates. */
   private readonly byPath = new Map<string, string>();
-  private readonly urls = new Set<string>();
+  private readonly urls = new Urls();
 
   constructor(readonly crates: CrateDocs[]) {
     for (const c of crates) this.place(c);
@@ -635,10 +645,7 @@ class Model {
 
   private addPage(c: CrateDocs, item: Item, path: string[]): Page {
     const url = pageUrl(path);
-    // Two names that differ only in case would share a URL, and a folder on Windows and macOS.
-    if (this.urls.has(url))
-      throw new Error(`${path.join("::")}: another item already has the page ${url}`);
-    this.urls.add(url);
+    this.urls.claim(url, path.join("::"));
     const kind = kindOf(item);
     // A module's page is its folder's index.
     const file = `${path.join("/").toLowerCase()}${kind === "module" ? "/index" : ""}.md`;
@@ -720,41 +727,9 @@ function rustdocPath(c: CrateDocs, path: string[], kind: string): string {
 // ---------------------------------------------------------------------------------------------
 // Signatures
 
-/** Escapes text for HTML content and attribute values. */
-function esc(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-const kw = (word: string): string => `<span class="kw">${word}</span>`;
-
 /** `&'a mut T`, of printed HTML. */
 const ref = (lifetime: string | null, mutable: boolean, html: string): string =>
   `&amp;${lifetime ? `${esc(lifetime)} ` : ""}${mutable ? `${kw("mut")} ` : ""}${html}`;
-
-/** A signature block. Markdown leaves a `<pre>` block's lines alone, blank ones included. */
-const block = (html: string): string => `<pre class="rust-sig"><code>${html}</code></pre>`;
-
-/** Signatures longer than this break their parameters over lines, as rustfmt does. */
-const LINE = 90;
-
-/** The text of printed HTML, without its markup, for measuring and sorting; never output. */
-function plain(html: string): string {
-  // Stripped until nothing changes, so no tag is left once entities are decoded.
-  let text = html;
-  for (let prev = ""; prev !== text; ) {
-    prev = text;
-    text = text.replace(/<[^>]*>/g, "");
-  }
-  return text
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&amp;", "&");
-}
 
 /** Prints type trees as HTML, with each named item linked to its docs. */
 class Printer {
@@ -1012,57 +987,39 @@ function docMarkdown(
   // Longer keys first, so `Frame::scene` isn't taken for `Frame`.
   const keys = [...urls.keys()].sort((a, b) => b.length - a.length);
   const used = new Set<string>();
-  const out: string[] = [];
-  let fence: { marker: string; rust: boolean } | undefined;
-  // The content indent of the list item the text is in: a fence there may be indented by it.
-  let listIndent = 0;
-  for (const line of docs.split("\n")) {
-    if (fence) {
-      const t = line.trim();
-      if (t.startsWith(fence.marker) && /^[`~]+$/.test(t)) fence = undefined;
-      else if (fence.rust) {
-        // rustdoc hides `# ` lines in Rust and shows `##` as `#`.
-        const rest = line.trimStart();
-        if (rest === "#" || rest.startsWith("# ")) continue;
-        if (rest.startsWith("##")) {
-          out.push(line.slice(0, line.length - rest.length) + rest.slice(1));
-          continue;
-        }
-      }
-      out.push(line);
-      continue;
-    }
-    const listItem = /^\s*([-*+]|\d+[.)])\s+/.exec(line);
-    if (listItem) listIndent = listItem[0].length;
-    else if (/^\S/.test(line)) listIndent = 0;
-    const open = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line);
-    // A backtick fence's info string can't hold a backtick: such a line is an inline code span.
-    const inline = open?.[2]?.startsWith("`") && open[3]?.includes("`");
-    if (open && !inline && (open[1] ?? "").length <= listIndent + 3) {
-      const [, indent = "", marker = "", info = ""] = open;
+  const out = rewriteDoc(docs, shift, {
+    fence(info) {
       const attrs = info.split(/[\s,]+/).filter(Boolean);
-      const rust = attrs.every((a) => RUST_ATTRS.test(a));
-      fence = { marker, rust };
-      out.push(`${indent}${marker}${rust ? "rust" : (attrs[0] ?? "")}`);
-      continue;
-    }
-    // A reference definition whose destination is an intra-doc link: `[label]: Path "title"`.
-    const def = /^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?(\s*)$/.exec(line);
-    const defUrl = def?.[2] === undefined ? undefined : urls.get(def[2]);
-    if (def?.[2] && defUrl) {
-      used.add(def[2]);
-      out.push(`${def[1]}${defUrl}${def[3] ?? ""}${def[4] ?? ""}`);
-      continue;
-    }
-    const heading = /^(#{1,6})(\s.*|)$/.exec(line);
-    const text = heading ? (heading[2] ?? "") : line;
-    const prefix = heading ? "#".repeat(Math.min(6, (heading[1] ?? "").length + shift)) : "";
-    out.push(prefix + linkLine(text, keys, urls, used));
-  }
+      if (!attrs.every((a) => RUST_ATTRS.test(a))) return { info: attrs[0] ?? "" };
+      return {
+        info: "rust",
+        code(line) {
+          // rustdoc hides `# ` lines in Rust and shows `##` as `#`.
+          const rest = line.trimStart();
+          if (rest === "#" || rest.startsWith("# ")) return undefined;
+          if (rest.startsWith("##"))
+            return line.slice(0, line.length - rest.length) + rest.slice(1);
+          return line;
+        },
+      };
+    },
+    text(line, heading) {
+      // A reference definition whose destination is an intra-doc link: `[label]: Path "title"`.
+      const def = heading
+        ? null
+        : /^(\s{0,3}\[[^\]]+\]:\s*)(\S+)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?(\s*)$/.exec(line);
+      const defUrl = def?.[2] === undefined ? undefined : urls.get(def[2]);
+      if (def?.[2] && defUrl) {
+        used.add(def[2]);
+        return `${def[1]}${defUrl}${def[3] ?? ""}${def[4] ?? ""}`;
+      }
+      return linkLine(line, keys, urls, used);
+    },
+  });
   const missed = keys.filter((k) => !used.has(k));
   if (missed.length)
     throw new Error(`${where}: doc links not found in the text: ${missed.join(", ")}`);
-  return out.join("\n");
+  return out;
 }
 
 /** Rewrites the intra-doc links in a line of text, leaving code spans alone. */
@@ -1124,18 +1081,6 @@ function shortcut(line: string, at: number, after: number): boolean {
     /^\s{0,3}$/.test(line.slice(0, at)) &&
     /^:(\s*|\s*\S+(\s+("[^"]*"|'[^']*'|\([^)]*\)))?\s*)$/.test(line.slice(after));
   return next !== "(" && !definition && (next !== "[" || line[after + 1] === "]");
-}
-
-/** The first sentence of a doc comment as plain text, for lists and descriptions. */
-function summary(docs: string | null): string | undefined {
-  const para = docs
-    ?.split(/\n\s*\n/)[0]
-    ?.replace(/\s+/g, " ")
-    .trim();
-  if (!para) return undefined;
-  const text = para.replace(/\[([^\]]*)\](\([^)]*\)|\[[^\]]*\])?/g, "$1").replaceAll("`", "");
-  const end = /\.(\s|$)/.exec(text);
-  return end ? text.slice(0, end.index + 1) : text;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1205,7 +1150,7 @@ function sourceLink(item: Item): string | undefined {
   const file = item.span?.filename.replaceAll("\\", "/");
   if (!file || file.startsWith("/") || /^[A-Za-z]:/.test(file) || file.startsWith("target/"))
     return undefined;
-  return `${REPO_URL}/blob/${COMMIT}/${file}#L${item.span?.begin[0]}`;
+  return sourceUrl(file, item.span?.begin[0] ?? 1);
 }
 
 /** Writes one page's Markdown: blocks of HTML for signatures, and the doc comments as written. */
@@ -1242,11 +1187,11 @@ class PageWriter {
     const parent = path.slice(0, -1);
     const src = sourceLink(item);
     this.out.push(
-      `<p class="rust-kind">${
+      `<p class="api-kind">${
         parent.length
           ? `${KIND_NAMES[kind] ?? kind} in <a href="${esc(pageUrl(parent))}">${esc(parent.join("::"))}</a>`
           : "Crate"
-      }${src ? `<a class="rust-src" href="${esc(src)}">Source</a>` : ""}</p>`,
+      }${src ? `<a class="api-src" href="${esc(src)}">Source</a>` : ""}</p>`,
     );
     if (isModule) {
       this.docs(item, 1);
@@ -1315,7 +1260,7 @@ class PageWriter {
         this.member(m.item, m.name, anchor(kindOf(m.item), m.name), "pub");
       const rows = members.filter((m) => !here(m));
       if (rows.length)
-        this.list(rows.map((m) => summaryRow(this.resolve(m.item.id) ?? "", m.name, m.item)));
+        this.list(rows.map((m) => summaryRow(this.resolve(m.item.id) ?? "", m.name, m.item.docs)));
     }
   }
 
@@ -1333,12 +1278,8 @@ class PageWriter {
 
   /** A function, constant, static, macro or associated item: a heading, its signature and docs. */
   private member(item: Item, name: string, id: string, vis: string): void {
-    const src = sourceLink(item);
     this.out.push(
-      `<div class="rust-member">`,
-      ...(src ? [`<div class="rust-src"><a href="${esc(src)}">Source</a></div>`] : []),
-      // The heading takes a slug of its own for the table of contents; links use the span's id.
-      `### <span id="${esc(id)}"></span>\`${name}\``,
+      ...memberStart(id, name, sourceLink(item)),
       block(attributes(item.attrs) + this.signature(item, name, vis)),
     );
     this.docs(item, 3);
@@ -1453,10 +1394,7 @@ class PageWriter {
 
   /** A field or variant: its declaration and docs, with any fields of its own nested. */
   private field(item: Item, code: string, nested: Item[] = []): void {
-    const src = sourceLink(item);
-    this.out.push(
-      `<div class="rust-field" id="${esc(this.idOf(item))}">\n<code>${code}</code>${src ? ` <a class="rust-src" href="${esc(src)}">Source</a>` : ""}`,
-    );
+    this.out.push(fieldStart(this.idOf(item), code, sourceLink(item)));
     this.docs(item, 4);
     for (const f of nested) this.field(f, this.fieldText(f));
     this.out.push("</div>");
@@ -1566,29 +1504,11 @@ class PageWriter {
   }
 }
 
-/** YAML front matter. JSON is YAML, so each value is written as JSON. */
-function frontMatter(data: Record<string, unknown>): string {
-  const lines = Object.entries(data).flatMap(([k, v]) =>
-    v === undefined ? [] : [`${k}: ${JSON.stringify(v)}`],
-  );
-  return `---\n${lines.join("\n")}\n---\n\n`;
-}
-
-/** A list of rows, which may hold HTML. */
-const list = (rows: string[]): string =>
-  `<ul class="rust-list">\n${rows.map((r) => `<li>${r}</li>`).join("\n")}\n</ul>`;
-
-/** A row naming an item, with a link and the first sentence of its docs. */
-function summaryRow(url: string, name: string, item: Item): string {
-  const text = summary(item.docs);
-  return `<a href="${esc(url)}"><code>${esc(name)}</code></a>${text ? ` ${esc(text)}` : ""}`;
-}
-
 /** The page listing every crate. */
 function cratesPage(model: Model): string {
   const rows = model.pages
     .filter((p) => p.path.length === 1)
-    .map((p) => summaryRow(p.url, p.path[0] ?? "", p.item));
+    .map((p) => summaryRow(p.url, p.path[0] ?? "", p.item.docs));
   const front = {
     title: "Rust API",
     description: "The API of each crate that orr publishes.",
@@ -1610,9 +1530,5 @@ const files = new Map<string, string>([["index.md", cratesPage(model)]]);
 for (const page of model.pages) {
   files.set(page.file, new PageWriter(model, impls, page).write());
 }
-rmSync(outDir, { recursive: true, force: true });
-for (const [file, text] of files) {
-  mkdirSync(dirname(join(outDir, file)), { recursive: true });
-  writeFileSync(join(outDir, file), text);
-}
+writePages(outDir, files);
 console.log(`Wrote ${files.size} Rust API pages to src/content/docs/${BASE}/`);

@@ -14,8 +14,8 @@ bun install
 ```
 
 `bun run dev` serves the site at `http://localhost:4321/` and reloads it as you edit.
-`bun run build` writes it to `docs/dist/`, with its search index. Both first write the Rust API
-pages (see below).
+`bun run build` writes it to `docs/dist/`, with its search index. Both first write the Rust and
+Slang API pages (see below).
 
 ## Add a page
 
@@ -40,6 +40,19 @@ Link to a crate as `/rust/orr_gpu/` and to a type as `/rust/orr_gpu/commandlist/
 lowercase. The build checks these links like any other. The script stops on a doc link it can't
 place, and when a new nightly changes the JSON format, so moving to a newer nightly means
 changing `NIGHTLY` and `FORMAT_VERSION` together.
+
+## The Slang API
+
+`src/slang-api.ts` writes the Slang API reference into `src/content/docs/slang/`, which git
+ignores: a page per crate, module and type that a crate's `lib.slang` exports, read from the
+same commit. It runs `cargo run -p xtask -- slang-api`, which loads each crate's Slang API the
+way its build does, through Slang's reflection, and reads each declaration and its `///` doc from
+the source. That command fails, and the site build with it, on an exported module or
+declaration without a doc, and lists each one. `bun run api` runs both scripts.
+
+Link to a module as `/slang/orr_scene/hit/` and to a type as `/slang/orr_shaders/trace/hit/`:
+the paths are lowercase, with the module path's dots as slashes. Both references share their
+page helpers (`src/api-pages.ts`) and styles (`src/styles/api.css`).
 
 ## Checks
 

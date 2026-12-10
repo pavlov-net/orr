@@ -141,26 +141,33 @@ impl Root {
                 .filter_map(|&t| self.file(&name, t))
                 .collect();
             for path in files {
-                let text = read(&path)?;
-                let code = text
-                    .lines()
-                    .map(|line| line.split_once("//").map_or(line, |(code, _)| code));
-                for statement in code.flat_map(|line| line.split(';')) {
-                    let words: Vec<&str> = statement.split_whitespace().collect();
-                    let ["__exported", "import", import] = words[..] else {
-                        continue;
-                    };
+                for import in exported_imports(&read(&path)?) {
                     let own = import
                         .strip_prefix(prefix)
                         .is_some_and(|rest| rest.starts_with('.'));
-                    if own && api.insert(import.to_owned()) {
-                        pending.push(import.to_owned());
+                    if own && api.insert(import.clone()) {
+                        pending.push(import);
                     }
                 }
             }
         }
         Ok(api)
     }
+}
+
+/// The modules a module's source `text` `__exported import`s, in order.
+pub(crate) fn exported_imports(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+        .flat_map(|line| line.split(';'))
+        .filter_map(|statement| {
+            let words: Vec<&str> = statement.split_whitespace().collect();
+            let ["__exported", "import", import] = words[..] else {
+                return None;
+            };
+            Some(import.to_owned())
+        })
+        .collect()
 }
 
 /// The path components of the module of the file at `path` under `dir`, without extension, or

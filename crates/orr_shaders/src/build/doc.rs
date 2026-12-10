@@ -95,7 +95,7 @@ fn block_above(lines: &[String], at: usize) -> Option<(usize, usize)> {
 }
 
 /// A line holding only attributes, as `[Host]` or `[vk::constant_id(1)]`.
-fn is_attribute(line: &str) -> bool {
+pub(crate) fn is_attribute(line: &str) -> bool {
     let l = line.trim();
     l.starts_with('[') && l.ends_with(']')
 }

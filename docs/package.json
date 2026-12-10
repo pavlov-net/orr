@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "api": "bun src/rust-api.ts",
+    "api": "bun src/rust-api.ts && bun src/slang-api.ts",
     "dev": "bun run api && astro dev",
     "build": "bun run api && astro build",
     "check": "bun install --frozen-lockfile && biome check && astro check"

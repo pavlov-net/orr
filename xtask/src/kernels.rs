@@ -168,20 +168,23 @@ fn narrowings(variants: &[Variant]) -> Vec<Variant> {
 
 /// The manifest of every build script `cargo check` runs with `args` that compiles kernels.
 fn manifests(args: &[String]) -> Result<Vec<PathBuf>, String> {
+    let mut args = args.to_vec();
+    args.extend(["--workspace".into(), "--all-targets".into()]);
+    let found: BTreeSet<PathBuf> = check(&args)?.into_iter().map(|(_, m)| m).collect();
+    Ok(found.into_iter().collect())
+}
+
+/// Runs `cargo check` with `args`, showing its compiler messages, and returns the kernel
+/// manifest of each build script it ran that compiles kernels, by package id.
+pub(crate) fn check(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
     let mut child = cargo()
-        .args([
-            "check",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--message-format=json",
-        ])
+        .args(["check", "--locked", "--message-format=json"])
         .args(args)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cargo check: {e}"))?;
     let stdout = child.stdout.take().ok_or("cargo check: no stdout")?;
-    let mut found = BTreeSet::new();
+    let mut found = Vec::new();
     for line in BufReader::new(stdout).lines() {
         let line = line.map_err(|e| format!("cargo check: {e}"))?;
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -191,7 +194,10 @@ fn manifests(args: &[String]) -> Result<Vec<PathBuf>, String> {
             Some("compiler-message") => {
                 eprint!("{}", message["message"]["rendered"].as_str().unwrap_or(""));
             }
-            Some("build-script-executed") => found.extend(manifests_of(&message)),
+            Some("build-script-executed") => {
+                let id = message["package_id"].as_str().unwrap_or_default();
+                found.extend(manifests_of(&message).map(|m| (id.to_owned(), m)));
+            }
             _ => {}
         }
     }
@@ -199,7 +205,7 @@ fn manifests(args: &[String]) -> Result<Vec<PathBuf>, String> {
     if !status.success() {
         return Err(format!("cargo check failed: {status}"));
     }
-    Ok(found.into_iter().collect())
+    Ok(found)
 }
 
 /// The kernel manifests the build script of `message`, a `build-script-executed` message, wrote.
