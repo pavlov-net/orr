@@ -134,7 +134,7 @@ fn main() {
                 .ui_only(&mut |pass| {
                     painter
                         .paint(pass.cmd, &mut pass.layer, &ui)
-                        .expect("paint GPUI")
+                        .expect("paint GPUI");
                 })
                 .expect("UI");
         }
