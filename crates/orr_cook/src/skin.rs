@@ -1022,12 +1022,14 @@ pub struct ClipSettings {
     /// Frames per second a clip starts from. Each clip takes the nearest rate that fits a
     /// whole number of frame intervals.
     pub rate: f32,
-    /// While, at some time, a point that a joint moves lands further than `position_error`
-    /// meters from where the source puts it, or the joint's frame turns further than
-    /// `rotation_error` degrees from the source's, the rate doubles. The points are those
-    /// within the joint's reach, the farthest of what it moves from its origin in its own
-    /// space; the distance is in model space and units, without the scale of any placement.
+    /// While, at some time, a point that a joint moves lands further than
+    /// [`position_error`](Self::position_error) meters from where the source puts it, or the
+    /// joint's frame turns further than [`rotation_error`](Self::rotation_error) degrees from the
+    /// source's, the rate doubles. The points are those within the joint's reach, the farthest of
+    /// what it moves from its origin in its own space; the distance is in model space and units,
+    /// without the scale of any placement.
     pub position_error: f32,
+    /// Degrees; see [`Self::position_error`].
     pub rotation_error: f32,
     /// The rate stops doubling here; a clip that still misses the bounds (a `STEP` channel
     /// that jumps, for one) keeps the last rate.

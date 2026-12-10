@@ -38,6 +38,7 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextureSettings {
+    /// What the texture holds, which sets its format.
     pub usage: Usage,
     /// Alpha-tested coverage cutoff. With it, every mip the cook makes has its alpha scaled
     /// so the fraction of the texture at or above the cutoff matches mip 0; mips kept from
@@ -55,6 +56,7 @@ pub struct TextureSettings {
     /// are Rec. 709, and primaries with no id convert to Rec. 2020, as does a file that reads below
     /// 0 unless these are set.
     pub primaries: Option<Primaries>,
+    /// The filter that makes mips.
     pub filter: MipFilter,
     /// What the mip filter reads past each edge, per axis (u, v).
     pub wrap: [Wrap; 2],
@@ -63,7 +65,7 @@ pub struct TextureSettings {
     pub bc_split: Option<bool>,
     /// Whether the texture has a mip chain under mip 0; `None` takes the usage's default
     /// ([`Usage::has_mips`]). Without one the texture is the first mip, of the source or
-    /// made, that fits `max_size`. [`Usage::Environment`] maps always have one.
+    /// made, that fits [`max_size`](Self::max_size). [`Usage::Environment`] maps always have one.
     pub mips: Option<bool>,
 }
 
@@ -85,8 +87,8 @@ impl Default for TextureSettings {
 
 /// What a texture holds; sets its format. Where a usage has a signed or float form, the format
 /// follows the source's as sRGB follows the file: nothing else tells the consumer the domain of
-/// what it samples. A float source counts as signed for `Linear1` and `Linear2` when the channels
-/// they keep hold negative values.
+/// what it samples. A float source counts as signed for [`Linear1`](Self::Linear1) and
+/// [`Linear2`](Self::Linear2) when the channels they keep hold negative values.
 #[derive(Copy, Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Usage {
@@ -99,7 +101,8 @@ pub enum Usage {
     /// and signed ones as they are. No format says which a float source that can hold negatives
     /// does, so its vectors decide.
     Normal,
-    /// One linear channel (R) to BC4, or BC4 snorm from a signed source without `alpha_cutoff`.
+    /// One linear channel (R) to BC4, or BC4 snorm from a signed source without
+    /// [`alpha_cutoff`](TextureSettings::alpha_cutoff).
     Linear1,
     /// Two linear channels (RG) to BC5, or BC5 snorm from a signed source.
     Linear2,
@@ -110,12 +113,16 @@ pub enum Usage {
     /// Height (R) to R16_UNORM, R16_SNORM from a signed source, or R32_SFLOAT from a float
     /// source.
     Displacement,
-    /// An equirectangular (2:1) or cube HDR map resampled to an equal-area octahedral map,
-    /// BC6H with mips. Each connected region over `light_threshold` (luminance), brightest
-    /// first up to `max_lights`, moves into one directional light of equal energy.
+    /// An equirectangular (2:1) or cube HDR map resampled to an equal-area octahedral map, BC6H
+    /// with mips. Each connected region over
+    /// [`light_threshold`](Self::Environment::light_threshold) (luminance), brightest first up to
+    /// [`max_lights`](Self::Environment::max_lights), moves into one directional light of equal
+    /// energy.
     Environment {
+        /// Luminance over which a region moves into a light; `None` moves none.
         #[serde(default)]
         light_threshold: Option<f32>,
+        /// The most lights made.
         max_lights: u8,
     },
     /// Uncompressed, the source channels the format holds, clamped to its range.
@@ -135,19 +142,33 @@ impl Usage {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataFormat {
+    /// `R8_UNORM`.
     R8,
+    /// `R8G8_UNORM`.
     Rg8,
+    /// `R8G8B8A8_UNORM`.
     Rgba8,
+    /// `R8G8B8A8_SRGB`.
     Rgba8Srgb,
+    /// `R16_UNORM`.
     R16,
+    /// `R16_SNORM`.
     R16Snorm,
+    /// `R16G16_UNORM`.
     Rg16,
+    /// `R16G16B16A16_UNORM`.
     Rgba16,
+    /// `R16_SFLOAT`.
     R16f,
+    /// `R16G16_SFLOAT`.
     Rg16f,
+    /// `R16G16B16A16_SFLOAT`.
     Rgba16f,
+    /// `R32_SFLOAT`.
     R32f,
+    /// `R32G32_SFLOAT`.
     Rg32f,
+    /// `R32G32B32A32_SFLOAT`.
     Rgba32f,
 }
 
@@ -166,9 +187,12 @@ pub enum MipFilter {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Wrap {
+    /// Tiles.
     #[default]
     Repeat,
+    /// The edge texel.
     Clamp,
+    /// Tiles, every other copy flipped.
     Mirror,
     /// Transparent black, which filtering blends with the edge texels.
     Border,

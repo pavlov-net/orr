@@ -1,16 +1,18 @@
 //! orr's cooked format: the archive container, asset identity, the readers and writer, the
 //! record types of each asset class and the Slang modules kernels read them with.
 //!
-//! An archive starts with its header in a 4 KiB page, then 4 KiB-aligned payload blobs, and
-//! ends with one 4 KiB-aligned index range (a copy of the header, the table of contents and
-//! the mount section), so a writer streams the payload and appends the index. Each asset is an [`Entry`] with
+//! An archive starts with its header in a 4 KiB page, then 4 KiB-aligned payload blobs, and ends
+//! with one 4 KiB-aligned index range (a copy of the header, the table of contents and the mount
+//! section), so a writer streams the payload and appends the index. Each asset is an [`Entry`] with
 //! one or more [`Blob`]s; blobs are compressed per chunk so a chunk reads and decodes alone.
+//! [`Archive`] reads an archive and [`ArchiveWriter`] writes one; an entry's [`AssetId`] hashes
+//! its name, which [`names`] builds for the entries a cook emits.
 //!
-//! Each class module documents its blobs and the records they hold: [`mesh`], [`subd`],
-//! [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
-//! [`skeleton`], [`clip`] and [`instance`]. The Slang modules under `orr_pack.*` (`mesh`,
-//! `page_codec`, `subd`, `volume`, `skeleton`, `instance`, `neural` and `normal_map`) read
-//! the same layouts on the GPU.
+//! Each class module documents its blobs and the records they hold: [`mesh`], [`subd`], [`model`],
+//! [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`], [`skeleton`],
+//! [`clip`], [`instance`] and [`layout`]. The Slang modules under `orr_pack.*` (`mesh`,
+//! `page_codec`, `subd`, `volume`, `skeleton`, `instance`, `neural` and `normal_map`) read the same
+//! layouts on the GPU.
 
 mod archive;
 mod bc_split;
@@ -56,6 +58,7 @@ impl AssetId {
     /// No asset.
     pub const NONE: Self = Self([0; 16]);
 
+    /// The id of the entry named `name`.
     pub fn from_name(name: &str) -> Self {
         let mut id = [0; 16];
         id.copy_from_slice(&blake3::hash(name.as_bytes()).as_bytes()[..16]);
@@ -81,6 +84,7 @@ impl fmt::Display for AssetId {
 pub struct Hash32(pub [u8; 32]);
 
 impl Hash32 {
+    /// The hash of `bytes`.
     pub fn of(bytes: &[u8]) -> Self {
         Self(*blake3::hash(bytes).as_bytes())
     }
@@ -100,7 +104,9 @@ impl fmt::Debug for Hash32 {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Aabb {
+    /// The smallest corner.
     pub min: [f32; 3],
+    /// The largest corner.
     pub max: [f32; 3],
 }
 
@@ -111,6 +117,7 @@ impl Aabb {
         max: [f32::NEG_INFINITY; 3],
     };
 
+    /// Grows the box to hold point `p`.
     pub fn extend(&mut self, p: [f32; 3]) {
         self.min = [0, 1, 2].map(|a| self.min[a].min(p[a]));
         self.max = [0, 1, 2].map(|a| self.max[a].max(p[a]));
@@ -128,6 +135,7 @@ impl Aabb {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct AffineRows {
+    /// Row `i` is `[R_i0, R_i1, R_i2, t_i]`: the rotation and scale row, then the translation.
     pub rows: [[f32; 4]; 3],
 }
 
@@ -150,7 +158,9 @@ impl From<AffineRows> for Affine3 {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Sphere {
+    /// The center.
     pub center: [f32; 3],
+    /// The radius, in the units of the center.
     pub radius: f32,
 }
 
@@ -158,7 +168,9 @@ pub struct Sphere {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
 pub struct Span {
+    /// The first record.
     pub first: u32,
+    /// The number of records.
     pub count: u32,
 }
 
@@ -166,18 +178,33 @@ pub struct Span {
 #[repr(u16)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Class {
+    /// A meshlet mesh ([`mesh`]).
     Mesh = 1,
+    /// A texture with its mips ([`texture`]).
     Texture = 2,
+    /// A material ([`material`]).
     Material = 3,
+    /// A model: a mesh with its material per section ([`model`]).
     Model = 4,
+    /// A page of placed instances ([`instance`]).
     InstancePage = 5,
+    /// Tiled LOD pyramids of one or more raster layers over a square of the world ([`raster`]).
     RasterSet = 6,
+    /// A skeleton's joints and rest pose ([`skeleton`]).
     Skeleton = 7,
+    /// An animation clip of a skeleton ([`clip`]).
     Clip = 8,
+    /// A set of textures compressed together as a neural texture set ([`neural`]).
     NeuralTextureSet = 9,
+    /// A subdivision cage ([`subd`]).
     Subd = 10,
+    /// A sparse volume of scalar grids ([`volume`]).
     Volume = 11,
+    /// The textures a material slot reads across uv space, one per unit square, as a UDIM set
+    /// lays them out ([`tiles`]).
     TextureTiles = 12,
+    /// What a cooked source holds besides its assets: its groups, partitions, lights, decals,
+    /// cameras and environments ([`layout`]).
     Layout = 13,
 }
 
@@ -199,6 +226,7 @@ const SCHEMAS: &[(Class, u16)] = &[
 ];
 
 impl Class {
+    /// The first value of a consumer class. Values below it are reserved for built-in classes.
     pub const USER_FIRST: u16 = 0x8000;
     const ALL: [Self; 13] = [
         Self::Mesh,
@@ -216,10 +244,12 @@ impl Class {
         Self::Layout,
     ];
 
+    /// The built-in class with value `v`, or `None` for an unknown or consumer class.
     pub fn from_u16(v: u16) -> Option<Self> {
         Self::ALL.into_iter().find(|c| *c as u16 == v)
     }
 
+    /// The class's name in manifests and tools, such as `"instance-page"`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Mesh => "mesh",
@@ -238,6 +268,7 @@ impl Class {
         }
     }
 
+    /// The built-in class named `name` (see [`Self::name`]).
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.name() == name)
     }
@@ -257,7 +288,9 @@ impl From<Class> for u16 {
 /// Blob compression.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Codec {
+    /// Stored as written.
     None = 0,
+    /// Zstandard, one frame per chunk.
     Zstd = 1,
     /// GDeflate 1.0 pages of at most 64 KiB, decompressed on the GPU. [`Archive::decode`]
     /// refuses them; [`Archive::verify_with`] decodes them with a [`GDeflate`] codec.
@@ -280,6 +313,7 @@ pub const GDEFLATE_PAGE: u32 = 64 << 10;
 /// [`Archive::decode`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
+    /// Bytes stay as they are.
     None,
     /// Splits each chunk into four planes of byte 0, 1, 2 and 3 of every 4-byte word; a
     /// trailing partial word stays in place.
@@ -291,53 +325,104 @@ pub enum Filter {
     BcSplit(BcLayout),
 }
 
+/// Why reading or writing an archive failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The file could not be read or written.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The file does not start with an archive header.
     #[error("not an orr archive")]
     NotArchive,
+    /// The archive is in a format version this crate does not read.
     #[error("archive format version {found}, this reader reads {expected}")]
-    Version { found: u32, expected: u32 },
+    Version {
+        /// The archive's version.
+        found: u32,
+        /// The version this crate reads and writes.
+        expected: u32,
+    },
+    /// The file ends before a range the header or a blob says it holds.
     #[error("archive truncated: {have} of {need} bytes")]
-    Truncated { need: u64, have: u64 },
+    Truncated {
+        /// The length in bytes the read needs.
+        need: u64,
+        /// The length in bytes there was.
+        have: u64,
+    },
+    /// The table of contents does not hash to the header's hash or does not fit its layout.
     #[error("archive table of contents is corrupt")]
     CorruptToc,
+    /// The archive or an entry breaks a rule of the format; the text says which.
     #[error("archive is malformed: {0}")]
     Malformed(&'static str),
+    /// No entry has this id.
     #[error("asset {0} is not in the archive")]
     Missing(AssetId),
+    /// The entry is of another class than the reader asked for.
     #[error("{name}: class {found}, expected {expected}")]
     Class {
+        /// The entry's name.
         name: String,
+        /// The entry's class.
         found: u16,
+        /// The class the reader asked for.
         expected: u16,
     },
+    /// The entry is at another schema of its class than the reader reads, so it needs cooking
+    /// again.
     #[error("{name}: schema {found}, expected {expected}")]
     Schema {
+        /// The entry's name.
         name: String,
+        /// The entry's schema.
         found: u16,
+        /// The schema the reader reads.
         expected: u16,
     },
+    /// [`Archive::verify`] decoded an entry's blobs and they hash to another value than the
+    /// entry's [`Entry::content_hash`].
     #[error("{name}: content hash does not match the decoded bytes")]
-    ContentHash { name: String },
+    ContentHash {
+        /// The entry's name.
+        name: String,
+    },
+    /// A blob's stored bytes do not decode to its raw length.
     #[error("blob does not decode: {0}")]
     Decode(String),
+    /// A value cannot be encoded in the format; the text says which.
     #[error("blob does not encode: {0}")]
     Encode(String),
+    /// [`Archive::decode`] was asked for a [`Codec::GDeflate`] blob, which only the GPU
+    /// decodes. [`Archive::verify_with`] takes a CPU codec for checks.
     #[error("GDeflate blobs are decoded on the GPU")]
     GDeflate,
+    /// A source or destination buffer is shorter than, or not, the length the call needs.
     #[error("buffer holds {have} bytes, needs {need}")]
-    BufferSize { need: usize, have: usize },
+    BufferSize {
+        /// The length in bytes the read fills.
+        need: usize,
+        /// The buffer's length in bytes.
+        have: usize,
+    },
+    /// [`ArchiveWriter`] was given a second entry with this name, or a name whose
+    /// [`AssetId`] is [`AssetId::NONE`].
     #[error("asset {0} was already added")]
     Duplicate(String),
+    /// A blob or chunk request is out of range, or the writer cannot store a blob as asked
+    /// (such as a [`Codec::GDeflate`] blob without a [`GDeflate`] codec or in the mount section).
     #[error("invalid blob: {0}")]
     InvalidBlob(&'static str),
+    /// The finished archive could not be moved over the file at `path`. It waits next to it at
+    /// `<path>.tmp`.
     #[error("cannot replace {path}: {source}")]
     Replace {
+        /// The archive's path.
         path: PathBuf,
+        /// Why the rename failed.
         source: std::io::Error,
     },
 }
 
+/// A result whose error defaults to [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;

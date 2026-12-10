@@ -13,7 +13,12 @@ macro_rules! patch {
         #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
         #[serde(default, deny_unknown_fields)]
         pub struct $name {
-            $(pub $field: Option<$ty>,)*
+            $(
+                #[doc = concat!(
+                    "Replaces [`", stringify!($target), "::", stringify!($field), "`] when set."
+                )]
+                pub $field: Option<$ty>,
+            )*
         }
 
         impl $name {

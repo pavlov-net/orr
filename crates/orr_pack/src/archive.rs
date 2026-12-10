@@ -8,13 +8,16 @@ use crate::codec::decode_chunk;
 use crate::format::{HEADER_LEN, Layout, PAGE, hash_blob, read_header, validate};
 use crate::{AssetId, Blob, Chunk, Class, Entry, Error, GDeflate, Hash32, Header, Result};
 
-/// A 4096-byte-aligned file range covering stored bytes, for unbuffered reads. The stored
-/// bytes start `skip` bytes into it, 0 for a payload blob, and for each chunk of a payload
+/// A 4096-byte-aligned file range covering stored bytes, for unbuffered reads. The stored bytes
+/// start [`skip`](Self::skip) bytes into it, 0 for a payload blob, and for each chunk of a payload
 /// blob stored without a codec or filter.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct StoredRange {
+    /// Offset in the archive, a multiple of 4096.
     pub offset: u64,
+    /// Length, a multiple of 4096.
     pub len: u32,
+    /// Where the stored bytes start in the range.
     pub skip: u32,
 }
 
@@ -84,17 +87,26 @@ impl Archive {
         })
     }
 
-    /// A file archive from the bytes of its index range. Opens the file with read and delete
-    /// sharing, so a writer can replace it while it stays mounted.
-    pub fn from_index(path: &Path, index: Box<[u8]>) -> Result<Archive> {
-        Self::with_file(open_shared(path)?, path, index)
-    }
-
     /// A file archive from a handle the caller opened with read and delete sharing, and the
     /// bytes of its index range: the archive stays the file that handle names even after
     /// another file is renamed over `path`.
     pub fn from_index_file(file: File, path: &Path, index: Box<[u8]>) -> Result<Archive> {
-        Self::with_file(file, path, index)
+        let header = read_header(&index)?;
+        let len = file.metadata()?.len();
+        if len < header.file_len {
+            return Err(Error::Truncated {
+                need: header.file_len,
+                have: len,
+            });
+        }
+        let layout = validate(&header, &index)?;
+        Ok(Self {
+            bytes: Bytes::boxed(index),
+            index_at: 0,
+            file: Some((file, path.to_owned())),
+            header,
+            layout,
+        })
     }
 
     /// An archive held entirely in memory; reads never do IO.
@@ -131,28 +143,10 @@ impl Archive {
         let range = Self::index_range(&head[..n])?;
         let mut index = vec![0; range.len as usize].into_boxed_slice();
         read_exact(&file, range.offset, &mut index)?;
-        Self::with_file(file, path, index)
+        Self::from_index_file(file, path, index)
     }
 
-    fn with_file(file: File, path: &Path, index: Box<[u8]>) -> Result<Archive> {
-        let header = read_header(&index)?;
-        let len = file.metadata()?.len();
-        if len < header.file_len {
-            return Err(Error::Truncated {
-                need: header.file_len,
-                have: len,
-            });
-        }
-        let layout = validate(&header, &index)?;
-        Ok(Self {
-            bytes: Bytes::boxed(index),
-            index_at: 0,
-            file: Some((file, path.to_owned())),
-            header,
-            layout,
-        })
-    }
-
+    /// The archive's header.
     pub fn header(&self) -> &Header {
         &self.header
     }
@@ -168,6 +162,7 @@ impl Archive {
         &self.bytes.get()[self.index_at..self.index_at + self.header.index_len as usize]
     }
 
+    /// The entry with `id`, if the archive has one.
     pub fn find(&self, id: AssetId) -> Option<&Entry> {
         let entries = self.entries();
         entries
@@ -196,18 +191,21 @@ impl Archive {
         Ok(e)
     }
 
+    /// The blobs of `e`, in order.
     pub fn blobs(&self, e: &Entry) -> &[Blob] {
         let l = self.layout;
         let all: &[Blob] = bytemuck::cast_slice(&self.index()[l.blobs..l.chunks]);
         &all[e.first_blob as usize..(e.first_blob + e.blob_count) as usize]
     }
 
+    /// The chunks of `b`, in order.
     pub fn chunks(&self, b: &Blob) -> &[Chunk] {
         let l = self.layout;
         let all: &[Chunk] = bytemuck::cast_slice(&self.index()[l.chunks..l.names]);
         &all[b.first_chunk as usize..b.first_chunk as usize + usize::from(b.chunk_count)]
     }
 
+    /// The logical name of `e`.
     pub fn name(&self, e: &Entry) -> &str {
         let l = self.layout;
         let o = l.names + e.name.offset as usize;

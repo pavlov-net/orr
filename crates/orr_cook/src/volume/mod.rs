@@ -33,7 +33,10 @@ pub enum VolumeInput {
     /// scale-translate transform are read; all selected grids must share one transform.
     /// Values follow OpenVDB's `getValue` with a background of 0, so fog volumes are exact
     /// and level sets are not supported.
-    Vdb { path: PathBuf },
+    Vdb {
+        /// The file.
+        path: PathBuf,
+    },
     /// Grids built in memory; library callers only.
     #[serde(skip)]
     Grids(VolumeGrids),
@@ -42,25 +45,35 @@ pub enum VolumeInput {
 /// Grids on one lattice: voxel `i` has its center at `origin + i * voxel_size`, in m.
 #[derive(Clone, Debug)]
 pub struct VolumeGrids {
+    /// Center of voxel 0, in m.
     pub origin: [f32; 3],
+    /// Voxel spacing per axis, in m.
     pub voxel_size: [f32; 3],
+    /// The grids, which [`VolumeSettings::grids`] selects by name.
     pub grids: Vec<GridInput>,
 }
 
+/// One scalar grid built in memory.
 #[derive(Clone, Debug)]
 pub struct GridInput {
+    /// The grid's name, such as `density`.
     pub name: String,
     /// Value of every voxel the input does not give.
     pub background: f32,
+    /// The voxels it gives.
     pub voxels: GridVoxels,
 }
 
+/// The voxels a [`GridInput`] gives.
 #[derive(Clone, Debug)]
 pub enum GridVoxels {
-    /// `size` voxels per axis from voxel `min`, x fastest.
+    /// [`size`](Self::Dense::size) voxels per axis from voxel [`min`](Self::Dense::min), x fastest.
     Dense {
+        /// The first voxel.
         min: [i32; 3],
+        /// Voxels per axis.
         size: [u32; 3],
+        /// One value per voxel.
         values: Vec<f32>,
     },
     /// 8^3 blocks by block coordinate: block `b` holds voxels `8 b` to `8 b + 7`.
@@ -75,15 +88,18 @@ pub struct VolumeSettings {
     pub grids: Vec<VolumeGridSpec>,
 }
 
+/// A grid a volume keeps.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeGridSpec {
+    /// The grid's name in the input.
     pub name: String,
     /// `None` stores a grid named `density` as R8 and any other as R16F.
     #[serde(default)]
     pub format: Option<VolumeFormat>,
 }
 
+/// How a grid's voxels are stored.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VolumeFormat {
@@ -110,26 +126,37 @@ impl VolumeFormat {
     }
 }
 
+/// What a volume cooked to.
 #[derive(Clone, Debug, Serialize)]
 pub struct VolumeReport {
+    /// Voxel spacing per axis, in m.
     pub voxel_size: [f32; 3],
     /// Bricks per axis of the lattice.
     pub bricks: [u32; 3],
+    /// Bytes of the majorant grid.
     pub majorant_bytes: u64,
+    /// The kept grids, in order.
     pub grids: Vec<VolumeGridReport>,
 }
 
+/// What one grid of a volume cooked to.
 #[derive(Clone, Debug, Serialize)]
 pub struct VolumeGridReport {
+    /// The grid's name.
     pub name: String,
+    /// Its storage format, as a [`vk`] format.
     pub vk_format: u32,
     /// Input blocks of 8^3 voxels with a value other than the background.
     pub blocks: usize,
+    /// Bricks stored, each with its apron.
     pub bricks: usize,
+    /// Pages the bricks are packed in.
     pub pages: usize,
-    /// Decoded and stored bytes of its pages.
+    /// Decoded bytes of its pages.
     pub raw: u64,
+    /// Stored (compressed) bytes of its pages.
     pub stored: u64,
+    /// Smallest and largest input value over the stored voxels and the background.
     pub value_range: [f32; 2],
 }
 

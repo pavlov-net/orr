@@ -1,4 +1,5 @@
-//! A page's opacity micromaps: the resident bytes from `omm_offset` to the end of the page.
+//! A page's opacity micromaps: the resident bytes from
+//! [`omm_offset`](super::PageHeader::omm_offset) to the end of the page.
 //!
 //! ```text
 //! MicromapEntry[E]       at omm_offset; E is the sum of PageHeader::omm_usage
@@ -11,7 +12,7 @@
 //!
 //! A page with micromaps has `omm_offset` a multiple of [`OMM_ALIGN`], so a page placed at
 //! a 256-byte aligned address builds its micromap in place: the entries are the triangle
-//! array and `data_offset` counts from the same address.
+//! array and [`data_offset`](MicromapEntry::data_offset) counts from the same address.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -19,19 +20,25 @@ use super::{Cluster, PageView};
 use crate::blob::read;
 use crate::{Error, Result};
 
-/// Alignment of `omm_offset` in a page that has micromaps.
+/// Alignment of [`omm_offset`](super::PageHeader::omm_offset) in a page that has micromaps.
 pub const OMM_ALIGN: u32 = 256;
 
-/// Special micromap indices: the whole triangle in one state.
+/// Special micromap index: the whole triangle is transparent.
 pub const OMM_TRANSPARENT: i16 = -1;
+/// The whole triangle is opaque.
 pub const OMM_OPAQUE: i16 = -2;
+/// The whole triangle is unknown, treated as transparent where an any-hit test is skipped.
 pub const OMM_UNKNOWN_TRANSPARENT: i16 = -3;
+/// The whole triangle is unknown, treated as opaque where an any-hit test is skipped.
 pub const OMM_UNKNOWN_OPAQUE: i16 = -4;
 
-/// Micro-triangle states of the 4-state format.
+/// Micro-triangle state of the 4-state format: transparent.
 pub const OMM_STATE_TRANSPARENT: u8 = 0;
+/// Opaque.
 pub const OMM_STATE_OPAQUE: u8 = 1;
+/// Unknown: an any-hit test decides; transparent where it is skipped.
 pub const OMM_STATE_UNKNOWN_TRANSPARENT: u8 = 2;
+/// Unknown: an any-hit test decides; opaque where it is skipped.
 pub const OMM_STATE_UNKNOWN_OPAQUE: u8 = 3;
 
 /// Highest subdivision level a page may hold.
@@ -41,8 +48,9 @@ const OMM_MAX_LEVEL: u16 = 12;
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct MicromapEntry {
-    /// Bytes from `omm_offset` to the entry's states.
+    /// Bytes from [`omm_offset`](super::PageHeader::omm_offset) to the entry's states.
     pub data_offset: u32,
+    /// Subdivision level: the micromap has `4^level` micro-triangles.
     pub level: u16,
     /// Always [`Self::FOUR_STATE`].
     pub format: u16,
@@ -66,10 +74,12 @@ pub struct Micromaps<'a> {
 }
 
 impl Micromaps<'_> {
+    /// The number of micromaps.
     pub fn entry_count(&self) -> u32 {
         self.count
     }
 
+    /// Micromap `i`. Panics if `i` is not below [`Self::entry_count`].
     pub fn entry(&self, i: u32) -> MicromapEntry {
         assert!(i < self.count);
         read(self.region, i as usize * size_of::<MicromapEntry>()).unwrap()

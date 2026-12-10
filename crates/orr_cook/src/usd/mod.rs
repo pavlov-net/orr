@@ -1,9 +1,9 @@
-//! USD import (`.usda`, `.usdc`, `.usdz`) through `openusd`: the composed stage's meshes as
-//! one mesh per model, the UsdShade materials they bind, `PointInstancer`s as instance
-//! records, with UsdSkel a skeleton and its clips ([`skel`]), and its UsdLux lights as layout
-//! light records of their partitions ([`lux`]), named by their prim paths, a prototype's once per
-//! still copy, but for mesh lights, whose faces' materials emit, and its cameras outside instancers as layout camera
-//! records ([`camera`]). `Volume` prims are not cooked: each drawn one warns.
+//! USD import (`.usda`, `.usdc`, `.usdz`) through `openusd`: the composed stage's meshes as one
+//! mesh per model, the UsdShade materials they bind, `PointInstancer`s as instance records, with
+//! UsdSkel a skeleton and its clips ([`skel`]), and its UsdLux lights as layout light records of
+//! their partitions ([`lux`]), named by their prim paths, a prototype's once per still copy, but
+//! for mesh lights, whose faces' materials emit, and its cameras outside instancers as layout
+//! camera records ([`camera`]). `Volume` prims are not cooked: each drawn one warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
 //! selections of [`UsdSettings::variants`] in a session layer; any composition error fails
@@ -167,19 +167,23 @@ use crate::{Error, Result};
 use mesh::{CageBuilder, FaceFrame, Faces, FrameUvs, MeshFacts, MeshPrim, Placing, Welder};
 use read::{PrimReader, Primvar, Reads, Recorder};
 
+/// How a USD stage cooks.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UsdSettings {
     /// Prims that become models; empty makes the whole stage one model.
     pub models: Vec<NodeSelect>,
+    /// How every model's mesh cooks, before [`Self::mesh_overrides`].
     pub mesh: MeshSettings,
     /// Applied in order to the mesh of every model whose prim name contains the pattern.
     pub mesh_overrides: Vec<(String, MeshPatch)>,
+    /// How the stage's textures cook.
     pub textures: TextureRules,
     /// Applied in order to every material whose prim name contains the pattern.
     pub material_overrides: Vec<(String, MaterialPatch)>,
     /// Variant selections the stage composes with.
     pub variants: Vec<VariantSelection>,
+    /// What meshes with a subdivision scheme other than `none` cook to.
     pub subdivision: Subdivision,
     /// Refinement of cages with [`Subdivision::Cage`].
     pub subd: SubdSettings,
@@ -190,6 +194,7 @@ pub struct UsdSettings {
     pub uv: String,
     /// The mesh primvar of uv set 1; without it meshes carry one uv set.
     pub uv1: Option<String>,
+    /// How skeletal and xform animation is resampled into clips.
     pub clips: ClipSettings,
     /// Collections whose members cook into partitions of their own, in the layout
     /// ([`orr_pack::layout`]): group `k` of the layout is `groups[k]`.
@@ -242,7 +247,9 @@ impl UsdSettings {
 pub struct VariantSelection {
     /// Absolute prim path, such as `/World/Tree`.
     pub prim: String,
+    /// The variant set, such as `modelingVariant`.
     pub set: String,
+    /// The variant the set selects.
     pub selection: String,
 }
 
@@ -481,8 +488,8 @@ impl Building {
 struct Bindings {
     /// The mesh's.
     base: usize,
-    /// Each `GeomSubset` of family `materialBind` that holds faces: its path, the faces it holds and
-    /// their material.
+    /// Each `GeomSubset` of family `materialBind` that holds faces: its path, the faces it holds
+    /// and their material.
     subsets: Vec<(String, Vec<i32>, usize)>,
 }
 

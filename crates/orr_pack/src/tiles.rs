@@ -1,10 +1,12 @@
 //! Texture tiles class: one blob holding a [`TextureTiles`], the textures a material slot reads
 //! across uv space, one to each unit square, as a UDIM set lays them out. Each tile is an ordinary
 //! texture, of its own size and mips, that streams on its own. All tiles of a set have the same
-//! primaries, which the material slot holds for all of them; a mount fails on a set that mixes them.
+//! primaries, which the material slot holds for all of them; a mount fails on a set that mixes
+//! them.
 //!
-//! Tile (`column`, `row`) covers u from `column` to `column + 1` and v from `-row` to `1 - row`:
-//! uvs have a top-left origin and rows count up the image, so row 1 lies above row 0.
+//! Tile ([`column`](Tile::column), [`row`](Tile::row)) covers u from `column` to `column + 1` and v
+//! from `-row` to `1 - row`: uvs have a top-left origin and rows count up the image, so row 1 lies
+//! above row 0.
 //!
 //! A slot finds a tile through a hash of its key `row << 16 | column`, so a table's size follows
 //! the tiles a set has and not how far apart their names lie. Bucket `(key * multiplier) >> shift`
@@ -18,6 +20,8 @@ use bytemuck::{Pod, Zeroable};
 use crate::blob::{put_table, read, table};
 use crate::{AssetId, Error, Result, Span};
 
+/// The texture tiles class's format version, the [`Entry::schema`](crate::Entry::schema) of its
+/// entries.
 pub const SCHEMA: u16 = 3;
 
 /// Entries of a bucket.
@@ -25,7 +29,7 @@ pub const BUCKET: u32 = 8;
 
 /// Words of a table before its first bucket: the multiplier, the shift, then padding to a cache
 /// line, on which every bucket starts.
-pub const HEADER_WORDS: usize = 16;
+const HEADER_WORDS: usize = 16;
 
 /// Seeds a size of table tries before it doubles.
 const TRIES: u32 = 64;
@@ -34,8 +38,11 @@ const TRIES: u32 = 64;
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Tile {
+    /// The tile's texture.
     pub texture: AssetId,
+    /// The unit square of uv the tile covers: u from `column` to `column + 1`.
     pub column: u16,
+    /// The unit square of uv the tile covers: v from `-row` to `1 - row`.
     pub row: u16,
     /// Its entry in the table: `bucket * BUCKET` and its place in the bucket.
     pub entry: u32,
@@ -58,7 +65,9 @@ pub struct TextureTiles {
     pub multiplier: u32,
     /// 32 less the log2 of the buckets: below 32, as a shift has to be.
     pub shift: u32,
+    /// The number of buckets: 1, or a power of two.
     pub buckets: u32,
+    /// The tiles, in any order.
     pub tiles: Vec<Tile>,
 }
 
@@ -126,6 +135,7 @@ impl TextureTiles {
         })
     }
 
+    /// Reads a tile set's blob, checking that every tile stands in the bucket a lookup reaches.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let h: Header = read(blob, 0).ok_or(Error::Malformed("texture tiles header"))?;
         let tiles: Vec<Tile> = table(blob, h.tiles)?;
@@ -163,6 +173,7 @@ impl TextureTiles {
             })
     }
 
+    /// The blob's bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = vec![0; size_of::<Header>()];
         let header = Header {

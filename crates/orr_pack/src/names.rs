@@ -80,8 +80,10 @@ pub enum Derived {
 }
 
 impl ModelName {
+    /// The whole scene's model, `N`.
     pub const WHOLE: Self = Self::new(ModelBase::Whole);
 
+    /// A model named by `base`, derived from nothing.
     pub const fn new(base: ModelBase) -> Self {
         Self {
             base,
@@ -89,14 +91,17 @@ impl ModelName {
         }
     }
 
+    /// The model the source names `name`.
     pub fn source(name: impl Into<String>) -> Self {
         Self::new(ModelBase::Source(name.into()))
     }
 
+    /// What names the model.
     pub fn base(&self) -> &ModelBase {
         &self.base
     }
 
+    /// Whether this is the whole scene's model, [`Self::WHOLE`].
     pub fn is_whole(&self) -> bool {
         *self == Self::WHOLE
     }
@@ -143,14 +148,17 @@ impl ModelName {
         out
     }
 
+    /// The model's mesh in source `asset`, `<model>/mesh`.
     pub fn mesh(&self, asset: &str) -> String {
         mesh(&self.entry(asset))
     }
 
+    /// The model's subdivision cage in source `asset`, `<model>/subd`.
     pub fn subd(&self, asset: &str) -> String {
         self.entry(asset) + "/subd"
     }
 
+    /// The model's skeleton in source `asset`, `<model>/skeleton`.
     pub fn skeleton(&self, asset: &str) -> String {
         self.entry(asset) + "/skeleton"
     }
@@ -224,8 +232,10 @@ pub enum Variant {
 }
 
 impl MaterialName {
+    /// The source's one material, `N`.
     pub const OWN: Self = Self::new(MaterialBase::Own);
 
+    /// A material named by `base`, with no variants.
     pub const fn new(base: MaterialBase) -> Self {
         Self {
             base,

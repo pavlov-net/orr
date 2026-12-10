@@ -22,10 +22,14 @@ use crate::{Error, Result, mount};
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Instances {
+    /// The placements.
     pub records: Vec<Placement>,
+    /// The models the records place.
     pub prototypes: Vec<PrototypeSpec>,
-    /// `user_stride` bytes per record, kept with its record through the reordering.
+    /// [`user_stride`](Self::user_stride) bytes per record, kept with its record through the
+    /// reordering.
     pub user: Vec<u8>,
+    /// Bytes per record of [`Self::user`]; 0 for none.
     pub user_stride: u16,
     /// The joint the records hang from, in whose bind space they stand.
     pub frame: Option<PageFrame>,
@@ -45,13 +49,15 @@ pub struct InstanceMotion {
     pub times: Vec<f64>,
     /// Per interval a row per record, interval-major, each position from its record's anchor.
     pub rows: Vec<MotionRow>,
-    /// Per record a point between `left` and `right`, in f64: rows stay small, and a page brings
-    /// them to its cell, where an f32 keeps what they move by.
+    /// Per record a point between [`left`](Self::left) and [`right`](Self::right), in f64: rows
+    /// stay small, and a page brings them to its cell, where an f32 keeps what they move by.
     pub anchors: Vec<[f64; 3]>,
-    /// What stands either side of a row: scene space, or `frame`'s bind space, from it.
+    /// What stands either side of a row: scene space, or [`frame`](Instances::frame)'s bind space,
+    /// from it.
     pub left: DMat4,
+    /// See [`Self::left`].
     pub right: DMat4,
-    /// Seconds of `times` the stage was read at, where the copies stand until set.
+    /// Seconds of [`times`](Self::times) the stage was read at, where the copies stand until set.
     pub start: f64,
 }
 
@@ -61,9 +67,11 @@ pub struct InstanceMotion {
 pub struct PageFrame {
     /// The skeleton's entry name.
     pub skeleton: String,
+    /// The joint's index in the skeleton.
     pub joint: u32,
 }
 
+/// One copy of a prototype.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
@@ -79,6 +87,7 @@ pub struct Placement {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Linear {
+    /// A rotation and a per-axis scale.
     Scaled {
         /// Quaternion, `[x, y, z, w]`.
         rotation: [f32; 4],
@@ -157,6 +166,7 @@ pub struct PrototypeSpec {
     pub sections: Vec<SectionSpec>,
 }
 
+/// How a prototype's copies draw one mesh section.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SectionSpec {

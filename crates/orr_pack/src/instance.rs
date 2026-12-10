@@ -7,22 +7,23 @@
 //!   [`grid_position`]s, at most [`MAX_RECORDS`], then the page's exact table of [`AffineRows`],
 //!   so both stream and stay resident together. The records of a prototype rank
 //!   `0..`[`Prototype::records`] in that order ([`InstanceRecord::rank`]).
-//! - Blob 2, when `user_stride` is not 0: `user_stride` bytes of consumer data per record,
-//!   in record order.
+//! - Blob 2, when [`user_stride`](InstancePageHeader::user_stride) is not 0: `user_stride` bytes of
+//!   consumer data per record, in record order.
 //! - Then on an animated page a blob per window of its [`MotionRow`]s
 //!   ([`InstancePageHeader::motion_blob`]), which stream by the page's clock.
 //!
 //! A record decodes to a transform relative to the page cell (edge `2^cell_log2` m). A compact
 //! record holds its translation on the page's grid, `origin + q * step` per axis, `q` the
-//! [`POSITION_BITS`]-bit [`grid_position`] and `step` a power of two, so every grid point is an
-//! exact f32. Its linear part is a rotation in `rot` and per-axis scale
-//! `2^(log2_scale_min + code * log2_scale_step)` applied before it, its x negated on a mirrored
-//! record ([`InstanceRecord::MIRROR`]); the scale step is a power of two too, so a log2 scale
-//! on its grid, 0 among them, decodes exactly. The cook gives a copy a compact record only when
-//! that record puts every point of the model's bounds within its tolerance of where the source
-//! placement puts it ([`displacement`]); any other copy's whole transform is a row of the exact
-//! table, in f32 as the renderer uses it, shared by records with the same transform.
-//! [`decode`] is the reference both for the GPU decode and for consumers' CPU queries.
+//! [`POSITION_BITS`]-bit [`grid_position`] and [`step`](InstancePageHeader::step) a power of two,
+//! so every grid point is an exact f32. Its linear part is a rotation in
+//! [`rot`](InstanceRecord::rot) and per-axis scale `2^(log2_scale_min + code * log2_scale_step)`
+//! applied before it, its x negated on a mirrored record ([`InstanceRecord::MIRROR`]); the scale
+//! step is a power of two too, so a log2 scale on its grid, 0 among them, decodes exactly. The cook
+//! gives a copy a compact record only when that record puts every point of the model's bounds
+//! within its tolerance of where the source placement puts it ([`displacement`]); any other copy's
+//! whole transform is a row of the exact table, in f32 as the renderer uses it, shared by records
+//! with the same transform. [`decode`] is the reference both for the GPU decode and for consumers'
+//! CPU queries.
 //!
 //! An animated page moves its records over time: [`InstancePageHeader::motion_times`] starts one
 //! interval each, and every interval holds a [`MotionRow`] per record, interval-major, which
@@ -42,6 +43,8 @@ use orr_math::{Affine3, BVec3, DAffine3, DMat3, DQuat, DVec3, DVec4, Mat3, Quat,
 use crate::blob::{put_table, read, table};
 use crate::{Aabb, AffineRows, AssetId, Error, Result, Span};
 
+/// The instance page class's format version, the [`Entry::schema`](crate::Entry::schema) of its
+/// entries.
 pub const SCHEMA: u16 = 4;
 
 /// Records per page.
@@ -63,7 +66,7 @@ pub const MOTION_FLAT: f32 = 1.0 / (1u64 << 60) as f32;
 pub const MOTION_WINDOW_BYTES: usize = 2 << 20;
 const _: () = assert!(MAX_RECORDS * size_of::<MotionRow>() <= MOTION_WINDOW_BYTES);
 
-/// Blob 0 header, 216 B.
+/// Blob 0 header, 232 B.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct InstancePageHeader {
@@ -71,13 +74,15 @@ pub struct InstancePageHeader {
     pub cell: [i32; 3],
     /// Cell-relative box of the records' translations, `origin` its low corner.
     pub origin: [f32; 3],
+    /// Size of the box.
     pub extent: [f32; 3],
     /// The step of the grid of the compact records' translations, from `origin`, per axis: a
-    /// power of two that `origin` is a multiple of.
+    /// power of two that [`origin`](Self::origin) is a multiple of.
     pub step: [f32; 3],
     /// Log2 scale of scale code 0 and the step between codes, a power of two that
     /// `log2_scale_min` is a multiple of.
     pub log2_scale_min: f32,
+    /// See [`Self::log2_scale_min`].
     pub log2_scale_step: f32,
     /// [`Prototype`] table; records name an entry by index.
     pub prototypes: Span,
@@ -89,19 +94,23 @@ pub struct InstancePageHeader {
     /// covers records `[first[p], first[p + 1])`, the last up to the record count.
     pub partitions: Span,
     /// The skeleton of the joint the records hang from, [`AssetId::NONE`] for none: they stand in
-    /// the bind space of joint `frame_joint`, and its skinning matrix (a palette entry) poses them.
+    /// the bind space of joint [`frame_joint`](Self::frame_joint), and its skinning matrix (a
+    /// palette entry) poses them.
     pub frame_skeleton: AssetId,
+    /// The joint the records hang from, of [`Self::frame_skeleton`].
     pub frame_joint: u32,
     /// f64 seconds each interval of an animated page starts at; empty on a page that holds still.
     pub motion_times: Span,
     /// A row's transform stands between these, relative to the page's cell:
     /// `motion_left * row * motion_right`.
     pub motion_left: AffineRows,
+    /// See [`Self::motion_left`].
     pub motion_right: AffineRows,
     /// s of the clock of [`Self::motion_times`] that a page stands at until something sets it.
     pub motion_start: f64,
     /// Intervals in a window of rows, the last window up to the end.
     pub motion_window: u32,
+    /// Zero.
     pub _pad: u32,
     /// The instance source whose page it is.
     pub source: AssetId,
@@ -144,29 +153,36 @@ impl InstancePageHeader {
 }
 
 /// A record of an animated page over one interval, `dt` seconds after the interval starts, 88 B:
-/// position `p + dt (v + a dt / 2)`, the rotation by `spin` degrees a second about its direction,
-/// and scale `s + g dt`. Linear interpolation is a velocity, and spherical a spin, so every way an
-/// instance can move is this one formula. An instance not there has a rotation of all zeros.
-/// Position and scale take `dt` in f32, as their own rounding is relative; the turn, which only
-/// matters modulo a full turn, is `|spin| dt` with neither rounded, reduced before it is turned
-/// into a rotation.
+/// position `p + dt (v + a dt / 2)`, the rotation by [`spin`](Self::spin) degrees a second about
+/// its direction, and scale `s + g dt`. Linear interpolation is a velocity, and spherical a spin,
+/// so every way an instance can move is this one formula. An instance not there has a rotation of
+/// all zeros. Position and scale take `dt` in f32, as their own rounding is relative; the turn,
+/// which only matters modulo a full turn, is `|spin| dt` with neither rounded, reduced before it is
+/// turned into a rotation.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct MotionRow {
+    /// At the start of the interval, in the space between
+    /// [`InstancePageHeader::motion_left`] and [`InstancePageHeader::motion_right`].
     pub position: [f32; 3],
+    /// Change of [`Self::position`] a second.
     pub velocity: [f32; 3],
+    /// Change of [`Self::velocity`] a second.
     pub acceleration: [f32; 3],
     /// Unit quaternion, xyzw.
     pub rotation: [f32; 4],
+    /// Rotation axis times degrees a second.
     pub spin: [f32; 3],
+    /// Per axis, at the start of the interval.
     pub scale: [f32; 3],
+    /// Scale gained a second, per axis.
     pub growth: [f32; 3],
 }
 
 impl MotionRow {
     /// Scale, rotation and translation `dt` seconds on, `None` where the instance is not there or
     /// has no size.
-    pub fn at(&self, dt: f64) -> Option<(Vec3, Quat, Vec3)> {
+    fn at(&self, dt: f64) -> Option<(Vec3, Quat, Vec3)> {
         if self.rotation == [0.0; 4] {
             return None;
         }
@@ -219,6 +235,7 @@ pub fn motion_transform(h: &InstancePageHeader, row: &MotionRow, dt: f64) -> Opt
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Prototype {
+    /// The model it places.
     pub model: AssetId,
     /// Instance flags, stored for the renderer as given.
     pub flags: u32,
@@ -239,6 +256,7 @@ pub struct SectionOverride {
     /// 1 hides the section from raster and ray tracing; only sections below
     /// [`MAX_HIDDEN_SECTION`] can be hidden.
     pub hidden: u8,
+    /// Zero.
     pub _pad: [u8; 3],
 }
 
@@ -248,6 +266,7 @@ pub struct SectionOverride {
 pub struct InstanceRecord {
     /// The high 16 bits of each axis of the [`grid_position`].
     pub pos: [u16; 3],
+    /// Index of the record's [`Prototype`] in [`InstancePageInfo::prototypes`].
     pub prototype: u16,
     /// [`encode_rotation`] code, or with [`Self::INDEXED`] an index: below [`AXIS_ROTATIONS`]
     /// an [`axis_rotation`], from there on a row of the page's exact table.
@@ -263,11 +282,12 @@ pub struct InstanceRecord {
 }
 
 impl InstanceRecord {
-    /// `rot` is an index, not a rotation code.
+    /// [`rot`](InstanceRecord::rot) is an index, not a rotation code.
     pub const INDEXED: u32 = 1 << 30;
     /// The x scale is negated: the copy is mirrored.
     pub const MIRROR: u32 = 1 << 31;
 
+    /// Whether the record's rotation is an exact [`axis_rotation`], not a code or a table row.
     pub fn exact_axis(&self) -> bool {
         self.scale & Self::INDEXED != 0 && self.rot < AXIS_ROTATIONS
     }
@@ -288,7 +308,8 @@ impl InstanceRecord {
         [0, 10, 20].map(|s| (self.scale >> s) & 1023)
     }
 
-    /// The `pos` and `fine` of grid position `q`, each axis below `1 << POSITION_BITS`.
+    /// The [`pos`](InstanceRecord::pos) and [`fine`](InstanceRecord::fine) of grid position `q`,
+    /// each axis below `1 << POSITION_BITS`.
     pub fn split_position(q: [u32; 3]) -> ([u16; 3], u16) {
         let fine = (0..3).fold(0, |f, a| f | (q[a] & FINE_MASK) << (FINE_BITS * a as u32));
         (q.map(|v| (v >> FINE_BITS) as u16), fine as u16)
@@ -313,16 +334,20 @@ pub fn grid_position(r: &InstanceRecord) -> [u32; 3] {
 /// Blob 0 of a page: the header and its tables.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstancePageInfo {
+    /// The header.
     pub header: InstancePageHeader,
+    /// The [`InstancePageHeader::prototypes`] table.
     pub prototypes: Vec<Prototype>,
     /// Every prototype's overrides; [`Prototype::sections`] indexes into this table.
     pub sections: Vec<SectionOverride>,
+    /// The [`InstancePageHeader::partitions`] table.
     pub partitions: Vec<u16>,
     /// [`InstancePageHeader::motion_times`].
     pub motion_times: Vec<f64>,
 }
 
 impl InstancePageInfo {
+    /// Reads blob 0, checking its tables and prototypes.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let header: InstancePageHeader =
             read(blob, 0).ok_or(Error::Malformed("instance page header"))?;
@@ -477,7 +502,7 @@ pub const ROTATION_STEP: f32 = std::f32::consts::FRAC_1_SQRT_2 / 511.0;
 
 /// The unit quaternion (x, y, z, w) of a smallest-three code. Bits 30-31 name the
 /// component of largest magnitude, stored non-negative and dropped; the other three, in
-/// x, y, z, w order, sit in bits 0-9, 10-19 and 20-29 as `c / ROTATION_STEP + 511`.
+/// x, y, z, w order, sit in bits 0-9, 10-19 and 20-29 as `c /` [`ROTATION_STEP`] `+ 511`.
 pub fn decode_rotation(r: u32) -> [f32; 4] {
     let c = [0, 10, 20].map(|s| (((r >> s) & 1023) as f32 - 511.0) * ROTATION_STEP);
     let w = (1.0 - c[0] * c[0] - c[1] * c[1] - c[2] * c[2])
@@ -558,7 +583,7 @@ pub fn exact_axis_index(q: [f32; 4]) -> Option<u32> {
     (0..AXIS_ROTATIONS).find(|&i| m.abs_diff_eq(axis_rotation(i).as_dmat3(), 1e-6))
 }
 
-/// Rotation matrix of a record's `rot` word.
+/// Rotation matrix of a record's [`rot`](InstanceRecord::rot) word.
 pub fn instance_rotation(rot: u32, exact_axis: bool) -> Mat3 {
     if exact_axis {
         axis_rotation(rot)

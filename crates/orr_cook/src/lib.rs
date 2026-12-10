@@ -1,7 +1,7 @@
 //! Asset cook: imports source assets and writes orr archives.
 //!
 //! [`cook`] runs a [`Manifest`]: each [`ArchiveSpec`] becomes one archive, written to a file
-//! or returned in memory.
+//! or returned in memory, and the [`CookReport`] says what each entry cost and became.
 //!
 //! A scene source `N` names its entries as [`orr_pack::names`] builds them: its whole-scene
 //! model is `N`, and every other entry stands under a kind, `N/model/...`, `N/material/...`,
@@ -32,12 +32,13 @@
 //! - `<model>/baked/<k>` for the copies of a model whose transform collapses an axis, with the
 //!   transform applied,
 //! - a model `N/model/<rig>` for each set of meshes that moves together, in scene space, named
-//!   after its first joint (`N/model/node/<i>` after its node where the name is empty or taken)
-//!   and out of the models above: a skin's meshes, and the meshes under a node an animation
-//!   targets, the latter as rigid parts, one per joint with part 0 on a still joint; a scene
-//!   that is all one such set keeps the names `N` and `N/mesh`. Its mesh and palettes stand in
-//!   its skeleton's space, at the skeleton's origin in scene space (`SkeletonInfo::origin`),
-//!   which a copy of it takes and its pages hold already,
+//!   after its first joint (`N/model/node/<i>` after its node where the name is empty or taken) and
+//!   out of the models above: a skin's meshes, and the meshes under a node an animation targets,
+//!   the latter as rigid parts, one per joint with part 0 on a still joint; a scene that is all one
+//!   such set keeps the names `N` and `N/mesh`. Its mesh and palettes stand in its skeleton's
+//!   space, at the skeleton's origin in scene space
+//!   ([`SkeletonInfo::origin`](orr_pack::skeleton::SkeletonInfo::origin)), which a copy of it takes
+//!   and its pages hold already,
 //! - `<model>/skeleton` for a model that moves: the joints of its skins, the nodes animated
 //!   above its meshes and the nodes between them,
 //! - `<model>/clip/<animation>`: each animation that moves the skeleton, resampled at
@@ -202,10 +203,12 @@ pub use volume::{
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    /// The archives, each written on its own; in TOML, `[[archive]]` tables.
     #[serde(rename = "archive", default)]
     pub archives: Vec<ArchiveSpec>,
 }
 
+/// One archive to write and the assets it holds.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveSpec {
@@ -220,13 +223,16 @@ pub struct ArchiveSpec {
     /// `gdeflate` feature.
     #[serde(default)]
     pub gdeflate: bool,
+    /// The assets the archive holds, every one's entries; in TOML, `[[archive.asset]]` tables.
     #[serde(rename = "asset", default)]
     pub assets: Vec<AssetSpec>,
 }
 
 impl ArchiveSpec {
+    /// The default [`Self::cell_log2`].
     pub const DEFAULT_CELL_LOG2: u8 = 8;
 
+    /// An archive of `assets` written to `output`, with the default cell size and zstd blobs.
     pub fn new(output: Target, assets: Vec<AssetSpec>) -> Self {
         Self {
             output,
@@ -237,42 +243,54 @@ impl ArchiveSpec {
     }
 }
 
+/// One source to cook under a name.
 #[derive(Clone, Debug, Deserialize)]
 pub struct AssetSpec {
     /// Logical name; asset ids derive from it.
     pub name: String,
+    /// What to cook; in TOML, a table named after the source kind, such as `gltf`.
     #[serde(flatten)]
     pub source: Source,
 }
 
+/// A source to cook and its settings. The crate documentation lists the entries each kind
+/// writes.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     /// A glTF 2.0 file, `.gltf` or `.glb`.
     Gltf {
+        /// The file; buffers and images it names resolve from its directory.
         path: PathBuf,
+        /// How to import it.
         #[serde(default)]
         settings: GltfSettings,
     },
     /// A USD stage: `.usda`, `.usdc` or `.usdz`.
     Usd {
+        /// The root layer.
         path: PathBuf,
+        /// How to import it.
         #[serde(default)]
         settings: UsdSettings,
     },
     /// One `surfacematerial` of a MaterialX document (`.mtlx`).
     #[serde(rename = "materialx")]
     MaterialX {
+        /// The document.
         path: PathBuf,
         /// The `surfacematerial` element's name.
         material: String,
+        /// How its textures cook.
         #[serde(default)]
         textures: TextureRules,
     },
     /// An image file: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2 or DDS. Of an animated WebP
     /// the first frame cooks, with a warning in the report.
     Texture {
+        /// The image file.
         path: PathBuf,
+        /// How it cooks.
         #[serde(default)]
         settings: TextureSettings,
     },
@@ -282,7 +300,9 @@ pub enum Source {
     Raster(RasterSet),
     /// Scalar grids on one lattice.
     Volume {
+        /// The grids.
         input: VolumeInput,
+        /// How they cook.
         #[serde(default)]
         settings: VolumeSettings,
     },
@@ -291,16 +311,22 @@ pub enum Source {
     /// `back` names a material unit of any source or another such mesh's material.
     #[serde(skip)]
     Mesh {
+        /// The mesh.
         mesh: MeshInput,
+        /// A material per section.
         materials: Vec<orr_pack::material::Material>,
+        /// How it cooks.
         settings: MeshSettings,
     },
     /// A Catmull-Clark cage built in memory, one material per section; library callers
     /// only. Needs the `subd` feature.
     #[serde(skip)]
     Subd {
+        /// The cage.
         cage: CageInput,
+        /// A material per section.
         materials: Vec<orr_pack::material::Material>,
+        /// How it cooks.
         settings: SubdSettings,
     },
     /// A material: the OpenPBR defaults with these fields set.
@@ -308,26 +334,34 @@ pub enum Source {
     /// Opaque bytes of a consumer class (at least [`orr_pack::Class::USER_FIRST`]), stored as
     /// one payload blob. `version` changes the cook key only.
     User {
+        /// The entry's class.
         class: u16,
+        /// The entry's schema, which the consumer reads.
         schema: u16,
+        /// Bumped to cook the entry again when the bytes' meaning changes.
         version: u32,
+        /// The blob.
         bytes: Vec<u8>,
     },
 }
 
+/// How a glTF source imports.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GltfSettings {
     /// Reads the file as glTF 2 whatever its `asset` says, for a file that puts its own
     /// version there.
     pub ignore_version: bool,
+    /// How the scene's meshes become models.
     pub layout: GltfLayout,
     /// Nodes that become models; empty makes the whole scene one model.
     pub models: Vec<NodeSelect>,
+    /// How every model's mesh cooks.
     pub mesh: MeshSettings,
     /// Applied in order to the mesh of every model whose node name contains the pattern.
     /// The whole-scene model has an empty name, so only an empty pattern reaches it.
     pub mesh_overrides: Vec<(String, MeshPatch)>,
+    /// How the materials' textures cook.
     pub textures: TextureRules,
     /// Applied in order to every material whose glTF name contains the pattern, before its
     /// textures are cooked.
@@ -339,11 +373,12 @@ pub struct GltfSettings {
     /// position, and the mesh keeps no skin attributes. The skeleton still cooks, so its
     /// parents and rest transforms give the parts' hierarchy; skeleton joint 0 is a still joint
     /// of its own, since the renderer does not pose part 0. Without skins it does nothing. Does
-    /// not mix with `parts_from_attribute`.
+    /// not mix with [`parts_from_attribute`](Self::parts_from_attribute).
     pub parts_from_skin: bool,
     /// Patterns of selected models that join crack-free: they share one grid step and
     /// their nodes must keep them on it.
     pub joined: Vec<String>,
+    /// How animations resample into clips.
     pub clips: ClipSettings,
 }
 
@@ -393,74 +428,149 @@ impl Default for CookOptions {
 /// Result of [`cook`].
 #[derive(Debug, Default)]
 pub struct Cooked {
+    /// What the cook did.
     pub report: CookReport,
     /// One archive per [`Target::Memory`] output, in manifest order.
     pub memory: Vec<Arc<[u8]>>,
 }
 
+/// Why a cook failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// Reading or writing an archive failed.
     #[error(transparent)]
     Pack(#[from] orr_pack::Error),
+    /// An input file cannot be read.
     #[error("{path}: {source}")]
     Read {
+        /// The file.
         path: PathBuf,
+        /// Why reading failed.
         source: std::io::Error,
     },
+    /// An output file, the cache or the report cannot be written.
     #[error("cannot write {path}: {source}")]
     Write {
+        /// The file.
         path: PathBuf,
+        /// Why writing failed.
         source: std::io::Error,
     },
     /// The manifest cannot be read.
     #[error("{path}: {message}")]
-    Manifest { path: PathBuf, message: String },
+    Manifest {
+        /// The manifest file.
+        path: PathBuf,
+        /// What is wrong.
+        message: String,
+    },
     /// An input file changed while the cook ran.
     #[error("{path} changed during the cook")]
-    Changed { path: PathBuf },
+    Changed {
+        /// The file.
+        path: PathBuf,
+    },
     /// The source cannot be imported.
     #[error("{asset}: {message}")]
-    Import { asset: String, message: String },
+    Import {
+        /// The asset's name.
+        asset: String,
+        /// What is wrong.
+        message: String,
+    },
     /// The mesh does not fit the cooked format or the settings.
     #[error("{asset}: {message}")]
-    Mesh { asset: String, message: String },
+    Mesh {
+        /// The asset's name.
+        asset: String,
+        /// What is wrong.
+        message: String,
+    },
     /// An image cannot be read or cooked with its settings.
     #[error("{asset}: {message}")]
-    Texture { asset: String, message: String },
+    Texture {
+        /// The asset's name.
+        asset: String,
+        /// What is wrong.
+        message: String,
+    },
     /// A prototype names a model the manifest does not cook.
     #[error("{asset}: model {model} is not cooked by the manifest")]
-    UnknownModel { asset: String, model: String },
+    UnknownModel {
+        /// The instances asset's name.
+        asset: String,
+        /// The model's name.
+        model: String,
+    },
     /// A section override names a material the manifest does not cook.
     #[error("{asset}: material {material} is not cooked by the manifest")]
-    UnknownMaterial { asset: String, material: String },
+    UnknownMaterial {
+        /// The instances asset's name.
+        asset: String,
+        /// The material's name.
+        material: String,
+    },
+    /// A prototype names a pose variant of [`orr_pack::instance::MAX_POSE`] or more.
     #[error("{asset}: prototype {prototype} has pose variant {pose}; variants are below 256")]
     PoseVariant {
+        /// The instances asset's name.
         asset: String,
+        /// Index of the prototype.
         prototype: u16,
+        /// The variant it names.
         pose: u16,
     },
+    /// A prototype hides a section of [`orr_pack::instance::MAX_HIDDEN_SECTION`] or more.
     #[error("{asset}: prototype {prototype} hides section {section}; only sections 0..15 hide")]
     HiddenSection {
+        /// The instances asset's name.
         asset: String,
+        /// Index of the prototype.
         prototype: u16,
+        /// The section it hides.
         section: usize,
     },
     /// Placements that do not fit an instance page.
     #[error("{asset}: {message}")]
-    Instances { asset: String, message: String },
+    Instances {
+        /// The asset's name.
+        asset: String,
+        /// What is wrong.
+        message: String,
+    },
     /// A raster set whose inputs or settings do not fit the format.
     #[error("{asset}: {message}")]
-    Raster { asset: String, message: String },
+    Raster {
+        /// The asset's name.
+        asset: String,
+        /// What is wrong.
+        message: String,
+    },
     /// A volume whose input or settings do not fit the format.
     #[error("{asset}: {message}")]
-    Volume { asset: String, message: String },
+    Volume {
+        /// The asset's name.
+        asset: String,
+        /// What is wrong.
+        message: String,
+    },
+    /// A [`Source::User`] whose class is below [`orr_pack::Class::USER_FIRST`].
     #[error("{asset}: class {class:#06x} is not a user class")]
-    UserClass { asset: String, class: u16 },
+    UserClass {
+        /// The asset's name.
+        asset: String,
+        /// The class it names.
+        class: u16,
+    },
     /// An archive asks for GDeflate in a cook built without the `gdeflate` feature.
     #[error("archive {archive} asks for GDeflate; orr_cook is built without the gdeflate feature")]
-    NoGDeflate { archive: usize },
+    NoGDeflate {
+        /// Index of the archive in [`Manifest::archives`].
+        archive: usize,
+    },
 }
 
+/// A result whose error defaults to [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Cooks every archive of the manifest on the cook's own thread pool.

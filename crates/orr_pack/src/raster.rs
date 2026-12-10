@@ -21,6 +21,8 @@ use crate::blob::{put_table, read, table, text};
 use crate::texture::FormatInfo;
 use crate::{Error, Result, Span};
 
+/// The raster set class's format version, the [`Entry::schema`](crate::Entry::schema) of its
+/// entries.
 pub const SCHEMA: u16 = 1;
 
 /// Blob 0 header.
@@ -31,31 +33,36 @@ pub struct RasterSetHeader {
     pub world_min: [f64; 2],
     /// Edge of the square the set covers, in m.
     pub world_size: f32,
+    /// Zero.
     pub _pad: u32,
     /// [`RasterLayer`] table; spans are byte offsets in blob 0.
     pub layers: Span,
-    /// Layer names, UTF-8, each layer's `name` a range of these bytes.
+    /// Layer names, UTF-8, each layer's [`name`](RasterLayer::name) a range of these bytes.
     pub names: Span,
     /// [`TileKey`] table.
     pub tiles: Span,
 }
 
+/// One layer of the set: a named LOD pyramid of one format.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct RasterLayer {
-    /// Byte range within the header's `names`.
+    /// Byte range within the header's [`names`](RasterSetHeader::names).
     pub name: Span,
     /// Vulkan format number (the [`crate::texture::vk`] constants).
     pub vk_format: u32,
     /// Texels per tile and axis, borders excluded.
     pub tile_size: u32,
+    /// Texels each tile repeats of its neighbors on every side.
     pub border: u16,
+    /// The number of LODs, from LOD 0, the coarsest.
     pub lod_count: u8,
     /// 1 when tiles hold the input bits; 0 for BCn layers.
     pub lossless: u8,
     /// How coarser LODs were built: [`Self::MEAN`], [`Self::MIN`], [`Self::MAX`] or
     /// [`Self::NEAREST`].
     pub reduction: u8,
+    /// Zero.
     pub _pad: [u8; 3],
     /// Smallest and largest finite channel value over the input texels, as a shader reads
     /// them (UNORM normalized to 0-1); `[inf, -inf]` when there is none.
@@ -68,11 +75,14 @@ impl RasterLayer {
     /// of the finest texels under the texel, rounded once with ties to even, and sRGB color
     /// averaged in linear light.
     pub const MEAN: u8 = 0;
+    /// The block's least texel.
     pub const MIN: u8 = 1;
+    /// The block's greatest texel.
     pub const MAX: u8 = 2;
     /// The block's top-left texel.
     pub const NEAREST: u8 = 3;
 
+    /// The block size and bytes of [`Self::vk_format`].
     pub fn format(&self) -> Result<FormatInfo> {
         FormatInfo::of(self.vk_format).ok_or(Error::Malformed("raster layer format"))
     }
@@ -94,13 +104,19 @@ impl RasterLayer {
     }
 }
 
+/// Where a tile sits in the set.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Pod, Zeroable)]
 pub struct TileKey {
+    /// Index of the tile's layer in [`RasterSetInfo::layers`].
     pub layer: u16,
+    /// The tile's LOD.
     pub lod: u8,
+    /// Zero.
     pub _pad: u8,
+    /// Tile column, from the set's corner at [`RasterSetHeader::world_min`].
     pub x: u32,
+    /// Tile row, from the set's corner at [`RasterSetHeader::world_min`].
     pub y: u32,
     /// The entry blob holding the tile.
     pub blob: u32,
@@ -129,14 +145,19 @@ pub fn morton(x: u32, y: u32) -> u64 {
 /// A raster set blob 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RasterSetInfo {
+    /// The header.
     pub header: RasterSetHeader,
+    /// The [`RasterSetHeader::layers`] table.
     pub layers: Vec<RasterLayer>,
     /// Name of each layer.
     pub names: Vec<String>,
+    /// The [`RasterSetHeader::tiles`] table, in table order.
     pub tiles: Vec<TileKey>,
 }
 
 impl RasterSetInfo {
+    /// Reads blob 0, checking its tables, layer names and that every tile lies in its layer's
+    /// levels.
     pub fn parse(blob: &[u8]) -> Result<Self> {
         let header: RasterSetHeader = read(blob, 0).ok_or(Error::Malformed("raster set header"))?;
         let layers: Vec<RasterLayer> = table(blob, header.layers)?;

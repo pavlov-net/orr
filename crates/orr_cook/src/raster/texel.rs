@@ -14,11 +14,17 @@ use crate::texture::Img;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RasterFormat {
+    /// One 32-bit float.
     R32f,
+    /// One 16-bit unsigned normalized integer.
     R16,
+    /// One 8-bit unsigned normalized integer.
     R8,
+    /// Two 8-bit unsigned normalized integers.
     Rg8,
+    /// Three 8-bit unsigned normalized integers.
     Rgb8,
+    /// Four 8-bit unsigned normalized integers.
     Rgba8,
 }
 

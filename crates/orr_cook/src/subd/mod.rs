@@ -27,6 +27,7 @@ use crate::shading::stream_holds;
 /// A Catmull-Clark cage in model space, built by a library caller.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CageInput {
+    /// Per cage point, model space, meters.
     pub positions: Vec<Vec3>,
     /// Corner count per face, 3 to 255.
     pub face_counts: Vec<u32>,
@@ -34,7 +35,9 @@ pub struct CageInput {
     pub face_indices: Vec<u32>,
     /// Section (material) per face; empty puts every face in section 0.
     pub face_sections: Vec<u16>,
+    /// Sharp edges.
     pub creases: Vec<Crease>,
+    /// Sharp points.
     pub corners: Vec<Corner>,
     /// Faces left out of the surface.
     pub holes: Vec<u32>,
@@ -46,7 +49,9 @@ pub struct CageInput {
     pub colors: Vec<CageColor>,
     /// Faces wind clockwise.
     pub left_handed: bool,
+    /// How boundary edges and corners interpolate.
     pub boundary: Boundary,
+    /// Where face-varying values interpolate linearly.
     pub uv_linear: UvLinear,
     /// Triangles use the smooth-triangle rule rather than plain Catmull-Clark.
     pub smooth_triangles: bool,
@@ -55,27 +60,34 @@ pub struct CageInput {
 /// An edge between two points and its sharpness; 10 and above is infinitely sharp.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Crease {
+    /// The edge's two cage points.
     pub edge: [u32; 2],
+    /// Refinement levels the edge stays sharp for.
     pub sharpness: f32,
 }
 
 /// A sharp corner point and its sharpness.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Corner {
+    /// The cage point.
     pub point: u32,
+    /// Refinement levels the point stays sharp for; 10 and above is infinitely sharp.
     pub sharpness: f32,
 }
 
 /// Face-varying values: uvs by default, top-left origin. Values and one value per face corner.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FaceVarying<T = Vec2> {
+    /// The values.
     pub values: Vec<T>,
+    /// Per face corner, faces in order, an index into [`Self::values`].
     pub indices: Vec<u32>,
 }
 
 /// A uv set over some of a cage's faces, top-left origin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CageUv {
+    /// The uvs and how they interpolate.
     pub values: CageValues<Vec2>,
     /// Its uv set, 0 or 1.
     pub set: u8,
@@ -87,6 +99,7 @@ pub struct CageUv {
 /// Some channels of a cage's vertex color stream over some of its faces.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CageColor {
+    /// The colors and how they interpolate.
     pub values: CageValues<Vec4>,
     /// The stream's channels it gives: bit `i` for channel `i`, at least one of the four.
     pub channels: u8,
@@ -128,27 +141,57 @@ pub enum Boundary {
 #[serde(rename_all = "snake_case")]
 pub enum UvLinear {
     /// Smooth everywhere.
-    None = 0,
+    None,
     /// Linear at corners of islands.
-    CornersOnly = 1,
-    /// Linear at corners, at junctions of three or more islands and at darts.
+    CornersOnly,
+    /// Linear at corners and at junctions of three or more islands.
     #[default]
-    CornersPlus1 = 2,
-    /// As `CornersPlus1`, and at concave corners.
-    CornersPlus2 = 3,
+    CornersPlus1,
+    /// As [`Self::CornersPlus1`], and at darts and concave corners.
+    CornersPlus2,
     /// Linear along island boundaries.
-    Boundaries = 4,
+    Boundaries,
     /// Linear everywhere.
-    All = 5,
+    All,
 }
 
+#[cfg(feature = "subd")]
+impl Boundary {
+    /// The `SubdHeader` code, also OpenSubdiv's `VtxBoundaryInterpolation`.
+    pub(crate) fn code(self) -> u8 {
+        use orr_pack::subd::SubdHeader as H;
+        match self {
+            Self::None => H::BOUNDARY_NONE,
+            Self::Edges => H::BOUNDARY_EDGES,
+            Self::EdgesAndCorners => H::BOUNDARY_EDGES_AND_CORNERS,
+        }
+    }
+}
+
+#[cfg(feature = "subd")]
+impl UvLinear {
+    /// The `SubdHeader` code, also OpenSubdiv's `FVarLinearInterpolation`.
+    pub(crate) fn code(self) -> u8 {
+        use orr_pack::subd::SubdHeader as H;
+        match self {
+            Self::None => H::UV_LINEAR_NONE,
+            Self::CornersOnly => H::UV_LINEAR_CORNERS_ONLY,
+            Self::CornersPlus1 => H::UV_LINEAR_CORNERS_PLUS1,
+            Self::CornersPlus2 => H::UV_LINEAR_CORNERS_PLUS2,
+            Self::Boundaries => H::UV_LINEAR_BOUNDARIES,
+            Self::All => H::UV_LINEAR_ALL,
+        }
+    }
+}
+
+/// How a subdivision cage refines.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubdSettings {
     /// Refinement levels around creases, corners and boundaries, 1 to
     /// [`orr_pack::subd::ISOLATION_MAX`].
     pub isolation: u8,
-    /// Refinement levels around smooth extraordinary vertices, 1 to `isolation`.
+    /// Refinement levels around smooth extraordinary vertices, 1 to [`isolation`](Self::isolation).
     pub smooth_isolation: u8,
 }
 
