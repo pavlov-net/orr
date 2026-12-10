@@ -1,10 +1,17 @@
 //! orr: a ray-tracing-first, deferred renderer.
 //!
-//! A [`Renderer`] holds global asset state and any number of scenes. Each frame runs in a
-//! fixed order on one render thread:
+//! An application opens a [`gpu::Device`] from a [`gpu::DeviceDesc`] and creates a [`Renderer`] on
+//! it with [`Renderer::new`]. The renderer holds global asset state and any number of scenes.
+//! Assets come from packs cooked ahead of time: [`Renderer::mount`] streams a pack, and
+//! [`Renderer::model`], [`Renderer::material`] and [`Renderer::texture`] look up its assets by id.
+//! [`Renderer::create_scene`] makes a scene and [`Renderer::create_view_history`] the persistent
+//! state of one camera. A window shows frames through an [`output::Display`].
 //!
-//! 1. [`Renderer::begin_frame`] waits until the frame `frames_in_flight` back has
-//!    completed and opens the next one.
+//! Each frame runs in a fixed order on one render thread:
+//!
+//! 1. [`Renderer::begin_frame`] waits until the frame
+//!    [`RendererDesc::frames_in_flight`] back has completed
+//!    and opens the next one.
 //! 2. The consumer writes scene changes through [`Frame::scene`] and [`Frame::materials`],
 //!    from any threads, straight into mapped upload memory. A view that renders after step 3
 //!    says so with [`Frame::prepare_view`], so the scene chooses geometry for its render size.
@@ -26,7 +33,7 @@
 //!
 //! There is no scheduler, render graph or per-frame extraction: each step records directly
 //! into the frame's command list on the Render queue, and the output passes into
-//! [`Frame::output_list`]. On a device created with `QueueRequest::render_compute` that
+//! [`Frame::output_list`]. On a device created with [`gpu::QueueRequest::render_compute`] that
 //! list runs on the Compute queue after the frame's render work, while the next frame's
 //! step 3 runs on the Render queue. A frame may list no scenes and render no view;
 //! [`Frame::ui_only`] then presents its UI alone, over black or over a calibration pattern
@@ -37,6 +44,11 @@
 //! their ids, [`lighting`] for light transport, [`output`] for displays, exposure, tonemapping
 //! and ray reconstruction, [`gpu`] for the device, [`pack`] for cooked asset archives and
 //! [`math`] for the vector and transform types the API takes.
+//!
+//! Other crates of the workspace go beside orr where an application needs them, such as
+//! `orr_cook`, which cooks USD and glTF assets into packs, `orr_animation` for skeletal
+//! animation, and `orr_shaders`, which compiles an application's own Slang kernels in its build
+//! script. The [docs site](https://orr.graphics/) lists them all.
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
@@ -131,9 +143,10 @@ pub struct FrameDesc<'a> {
     pub time: FrameTime,
     /// Scenes updated this frame, in order. Others keep their tables and record nothing.
     pub scenes: &'a [SceneId],
-    /// The window the frame presents to. `begin_frame` sleeps on its low latency handle and
-    /// opens its frame slot; `end` hands the frame to its present thread. Its
-    /// `frames_in_flight` must equal the renderer's.
+    /// The window the frame presents to. [`Renderer::begin_frame`] sleeps on its low latency
+    /// handle and opens its frame slot; [`Frame::end`] hands the frame to its present thread.
+    /// The `frames_in_flight` it was made with ([`output::Display::new`]) must equal
+    /// [`RendererDesc::frames_in_flight`].
     pub display: Option<&'a mut Display>,
 }
 
@@ -142,32 +155,33 @@ pub struct FrameDesc<'a> {
 pub type TransparencyHook<'a> =
     dyn FnMut(&mut TransparencyPass<'_, '_>, GpuPtr<ParticleLighting>) + 'a;
 
-/// The consumer passes a view runs, each once per `render_view` that sets it.
+/// The consumer passes a view runs, each once per [`Frame::render_view`] that sets it.
 #[derive(Default)]
 pub struct ViewHooks<'a> {
     /// In each pass of the view's raster, into its visibility buffer: the draws of the scene's
-    /// drawn producer entries (`ProducerDesc::drawn`), through the consumer's task and mesh
-    /// pipelines. It runs once, or twice in a frame whose raster culls against the previous
-    /// frame's depth, and also while the path tracing kernels compile. A view whose paths trace
-    /// its camera rays, a reference's or one with `traced_primary`, takes none.
+    /// drawn producer entries ([`scene::ProducerDesc::drawn`]), through the consumer's task and
+    /// mesh pipelines. It runs once, or twice in a frame whose raster culls against the previous
+    /// frame's depth, and also while the path tracing kernels compile. A view whose paths trace its
+    /// camera rays, a reference's or one with [`ViewLighting::traced_primary`], takes none.
     pub opaque: Option<&'a mut OpaqueHook<'a>>,
     /// Into the view's transparency overlay after its opaque and dielectric lighting and
     /// media apply, at the render extent, with the view's [`ParticleLighting`] for this
     /// frame, which [`lighting::ParticleDraw`] and a hook's own `particle_shade` light and fog
-    /// particles with; the overlay is composited over the radiance before `scene_referred`.
+    /// particles with; the overlay is composited over the radiance before
+    /// [`Self::scene_referred`].
     /// Particle producer entries are drawn here or not at all for primary visibility. While it
     /// is set the view's froxels are lit every frame, whether or not anything else reads them.
     pub transparency: Option<&'a mut TransparencyHook<'a>>,
     /// On the view's pre-exposed radiance before metering, at the output extent; compute
     /// work in [`Frame::output_list`].
     pub scene_referred: Option<&'a mut dyn FnMut(&mut HookPass<'_, '_>)>,
-    /// On tonemap's display-linear image before compose; not run for `ViewTarget::Radiance`.
+    /// On tonemap's display-linear image before compose; not run for [`ViewTarget::Radiance`].
     /// Compute work in [`Frame::output_list`].
     pub display_linear: Option<&'a mut dyn FnMut(&mut HookPass<'_, '_>)>,
-    /// Into the display's UI layer, in [`Frame::list`]; run only for `ViewTarget::Display`.
-    /// With `Display::set_ui_per_present` on and frame generation generating, it runs once
-    /// per presented image. Each run records inside a pass named [`output::UI_PASS`], so
-    /// it begins no pass of its own.
+    /// Into the display's UI layer, in [`Frame::list`]; run only for [`ViewTarget::Display`]. With
+    /// [`output::Display::set_ui_per_present`] on and frame generation generating, it runs once per
+    /// presented image. Each run records inside a pass named [`output::UI_PASS`], so it begins no
+    /// pass of its own.
     pub ui: Option<&'a mut dyn FnMut(&mut UiPass<'_, '_>)>,
 }
 
@@ -196,8 +210,9 @@ impl SceneWriter<'_> {
     /// The world changed at once, as in a time skip: the scene's next lighting pass clears its
     /// world cache and light feedback, and every view of the scene renders as a camera cut the
     /// next time [`Frame::render_view`] renders it, this frame or later. A view
-    /// [`Frame::raster_view`] renders sets its own `camera_cut`. A camera that moves:
-    /// `camera_cut` on the view; the world that changes: this on the scene; either cuts the view.
+    /// [`Frame::raster_view`] renders sets its own [`ViewDesc::camera_cut`]. A camera that
+    /// moves: [`LitView::camera_cut`]; the world that changes: this on the scene; either cuts the
+    /// view.
     pub fn reset_lighting_history(&self) {
         self.lighting.reset_history();
     }
@@ -260,21 +275,21 @@ pub enum ViewTarget<'a> {
     },
 }
 
-/// What a view's `render_view` wrote. `radiance` and `linear` stay valid until the frame's
-/// GPU work completes; of `raster` only depth, motion and the HZB do (see [`RasterView`]).
-/// `linear` and the view's target are written on [`Frame::output_list`]: passes that read
-/// them this frame record there.
+/// What a view's [`Frame::render_view`] wrote. [`Self::radiance`] and [`Self::linear`] stay
+/// valid until the frame's GPU work completes; of [`Self::raster`] only depth, motion and the
+/// HZB do (see [`RasterView`]). [`Self::linear`] and the view's target are written on
+/// [`Frame::output_list`]: passes that read them this frame record there.
 #[derive(Clone)]
 pub struct RenderedView {
     /// The path tracing kernels are still compiling: the view rendered its raster half, and
-    /// `radiance`, `linear` and its target hold black.
+    /// [`Self::radiance`], [`Self::linear`] and its target hold black.
     pub compiling: bool,
     /// The view's paths ran pipelines that hold no more than its scene and settings ask for,
     /// which is everything without [`ViewLighting::specialize`]; false while pipelines that
-    /// hold more run them until those have compiled, and while `compiling`.
+    /// hold more run them until those have compiled, and while [`Self::compiling`].
     pub exact_paths: bool,
     /// The path pipelines the view's paths ran and what it asked them to hold; `None` while
-    /// `compiling`.
+    /// [`Self::compiling`].
     pub paths: Option<PathsRan>,
     /// What the view's raster half wrote.
     pub raster: RasterView,
@@ -284,15 +299,17 @@ pub struct RenderedView {
     pub reconstruction: Option<ReconstructionMode>,
     /// Linear Rec.2020 pre-exposed radiance at the output extent, RGBA16F or for the
     /// accumulation reference RGBA32F ([`LightingView::radiance_format`]), as ray
-    /// reconstruction, or lighting without it, `hooks.scene_referred` and motion blur left it.
-    /// With a `display_linear` hook it holds that hook's source instead: tonemap's output, in
-    /// `linear_primaries`.
+    /// reconstruction, or lighting without it, [`ViewHooks::scene_referred`] and motion blur
+    /// left it. With a [`ViewHooks::display_linear`] hook it holds that hook's source instead:
+    /// tonemap's output, in [`Self::linear_primaries`].
     pub radiance: TextureIndex,
-    /// Display-linear color in `linear_primaries`, 1.0 = paper white, at the output extent, at
-    /// the format of `radiance`; `NONE` when the view stopped after exposure.
+    /// Display-linear color in [`Self::linear_primaries`], 1.0 = paper white, at the output
+    /// extent, at the format of [`Self::radiance`]; [`TextureIndex::NONE`] when the view stopped
+    /// after exposure.
     pub linear: TextureIndex,
-    /// The primaries of `linear`: the display's ([`output::ResolvedDisplay::primaries`])
-    /// for `ViewTarget::Display`, Rec.709 for other targets, which tonemap for SDR.
+    /// The primaries of [`Self::linear`]: the display's
+    /// ([`output::ResolvedDisplay::primaries`]) for [`ViewTarget::Display`], Rec.709 for other
+    /// targets, which tonemap for SDR.
     pub linear_primaries: Primaries,
 }
 
@@ -1172,8 +1189,9 @@ impl Renderer {
         Ok(self.scenes.mesh_pipeline(module, stages)?)
     }
 
-    /// Step 1: waits until the frame `frames_in_flight` back has completed, sleeps on the
-    /// display's low latency handle, opens the next frame and the display's slot for it.
+    /// Step 1: waits until the frame [`RendererDesc::frames_in_flight`] back has
+    /// completed, sleeps on the display's low latency handle, opens the next frame and the
+    /// display's slot for it.
     pub fn begin_frame<'a>(&'a mut self, desc: FrameDesc<'a>) -> Result<Frame<'a>> {
         let _zone = orr_gpu::zone!("begin_frame");
         let poll = orr_gpu::zone!("poll path kernels");
@@ -1347,7 +1365,8 @@ impl<'a> Frame<'a> {
     }
 
     /// [`Frame::raster_view`], with `opaque` drawing the scene's drawn producer entries
-    /// (`ProducerDesc::drawn`) in each pass of the view's raster, as [`ViewHooks::opaque`] does.
+    /// ([`scene::ProducerDesc::drawn`]) in each pass of the view's raster, as
+    /// [`ViewHooks::opaque`] does.
     pub fn raster_view_with(
         &mut self,
         view: &ViewDesc,
@@ -1647,17 +1666,17 @@ impl<'a> Frame<'a> {
     /// ([`lighting::LightingView::depth_of_field_guide`] among them, with the blur rough
     /// glass gives what lies behind it).
     ///
-    /// While the kernels or the view's path pipelines compile ([`Frame::view_lit`] false) only the view's raster
-    /// half runs, so streaming goes on while a loading thread is free, and everything after it
-    /// holds black:
-    /// [`RenderedView::compiling`] is set, ray reconstruction, exposure, motion blur, glare and
-    /// frame generation do not run, and the `transparency` and `scene_referred` hooks do not run,
-    /// since no radiance exists for them to draw into or to keep. `display_linear` and `ui` run over
-    /// the black image, so a consumer can draw its own message there. The first render after that
-    /// starts every history as a view's first render does. A compile that failed returns
+    /// While the kernels or the view's path pipelines compile ([`Frame::view_lit`] false) only the
+    /// view's raster half runs, so streaming goes on while a loading thread is free, and everything
+    /// after it holds black: [`RenderedView::compiling`] is set, ray reconstruction, exposure,
+    /// motion blur, glare and frame generation do not run, and the [`ViewHooks::transparency`] and
+    /// [`ViewHooks::scene_referred`] hooks do not run, since no radiance exists for them to draw
+    /// into or to keep. [`ViewHooks::display_linear`] and [`ViewHooks::ui`] run over the black
+    /// image, so a consumer can draw its own message there. The first render after that starts
+    /// every history as a view's first render does. A compile that failed returns
     /// [`Error::PathKernels`], from here where it is a path pipeline's, which compile when a view
-    /// first asks for them. A reference view with an `opaque` hook, or whose settings fail
-    /// [`ViewLighting::check_reference`], is an error.
+    /// first asks for them. A reference view with a [`ViewHooks::opaque`] hook, or whose settings
+    /// fail [`ViewLighting::check_reference`], is an error.
     pub fn render_view(
         &mut self,
         view: &LitView<'_>,
@@ -2327,7 +2346,7 @@ impl<'a> Frame<'a> {
     /// view into the display (menus, loading screens) the present thread composes it over
     /// black, or over the frame's [`Frame::pattern`]; after [`Frame::compose`] and
     /// [`Frame::frame_generation`] it goes over the consumer's image and, with
-    /// `Display::set_ui_per_present` on, runs once per presented image. Each run records
+    /// [`output::Display::set_ui_per_present`] on, runs once per presented image. Each run records
     /// inside a pass named [`output::UI_PASS`]. Does nothing without a display or while
     /// its window has no area.
     pub fn ui_only(&mut self, ui: &mut dyn FnMut(&mut UiPass<'_, '_>)) -> Result<()> {

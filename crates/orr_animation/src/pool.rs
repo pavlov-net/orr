@@ -60,8 +60,8 @@ pub struct PieceDesc<'a> {
     pub rt_range: f32,
 }
 
-/// A pool of skinned copies of one rig. Of its scene's capacities (`SceneDesc`) it takes two
-/// transform groups, and `capacity` instances and skinned copies for each piece.
+/// A pool of skinned copies of one rig. Of its scene's capacities ([`orr::scene::SceneDesc`]) it
+/// takes two transform groups, and [`Self::capacity`] instances and skinned copies for each piece.
 #[derive(Clone, Copy)]
 pub struct PoolDesc<'a> {
     /// The scene the pool is made in: the one the writer given with this writes.
@@ -118,8 +118,8 @@ fn relative(anchor: DVec3, origin: Vec3, position: DVec3, linear: Mat3) -> Affin
 /// Free slots and held slots not yet posed have unset palette entries, which hides their
 /// copies and skips their skinning.
 ///
-/// Each frame the pool's scene is updated: [`Self::write`] before `update_scenes`, and
-/// [`Self::record`] once in the scene's turn of `update_scenes`.
+/// Each frame the pool's scene is updated: [`Self::write`] before [`orr::Frame::update_scenes`],
+/// and [`Self::record`] once in the scene's turn of it.
 pub struct SkinnedPool {
     scene: SceneId,
     joints: u32,
@@ -154,11 +154,11 @@ pub struct SkinnedPool {
 }
 
 impl SkinnedPool {
-    /// Creates the pool in the scene `w` writes: a transform group for the copies'
-    /// placement, a GPU-written palette group, and `capacity` skinned copies of each piece,
-    /// all hidden until a slot is held and posed.
+    /// Creates the pool in the scene `w` writes: a transform group for the copies' placement, a
+    /// GPU-written palette group, and [`PoolDesc::capacity`] skinned copies of each piece, all
+    /// hidden until a slot is held and posed.
     ///
-    /// Fails as `SceneWriter::add_skinned` does, among others for a piece whose model is not
+    /// Fails as [`SceneWriter::add_skinned`] does, among others for a piece whose model is not
     /// resident, and as it does panics for a model without a skinned mesh; a failure leaves
     /// nothing of the pool in the scene. Panics if the description is outside its limits, or
     /// if a skeleton or remap does not fit the rig.
@@ -328,7 +328,7 @@ impl SkinnedPool {
     /// relative to it into the scene `w` writes. The copies stay where they are, and their
     /// motion this frame is the motion they were given.
     ///
-    /// Fails as `SceneWriter::move_transform_group` does, leaving the pool as it was, or as
+    /// Fails as [`SceneWriter::move_transform_group`] does, leaving the pool as it was, or as
     /// [`Self::write`] does, with the anchor moved and the transforms left for the next
     /// write.
     pub fn move_anchor(&mut self, w: &mut SceneWriter<'_>, anchor: DVec3) -> Result<()> {
@@ -459,9 +459,9 @@ impl SkinnedPool {
     /// list. It opens no pass; a caller that wants the posing timed records its pools inside
     /// a pass of its own.
     ///
-    /// Call it once in each `update_scenes` that updates the scene, from the frame after the
-    /// pool is made at the latest, whether or not any slot was posed: orr swaps the palette
-    /// group's two buffers every such frame, and a frame without a record shows the entries
+    /// Call it once in each [`orr::Frame::update_scenes`] that updates the scene, from the frame
+    /// after the pool is made at the latest, whether or not any slot was posed: orr swaps the
+    /// palette group's two buffers every such frame, and a frame without a record shows the entries
     /// of two frames before.
     pub fn record(&mut self, c: &mut SceneCompute<'_, '_>, kernels: &PoseKernels) -> Result<()> {
         assert_eq!(c.scene, self.scene, "the pool is recorded in its own scene");

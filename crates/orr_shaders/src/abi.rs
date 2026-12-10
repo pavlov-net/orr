@@ -153,14 +153,19 @@ pub struct Tlas(pub u64);
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Pod, Zeroable)]
 pub struct SpecEntry {
+    /// The specialization constant's id, as the kernel declares it.
     pub constant_id: u32,
+    /// Where its value starts in [`SpecData::bytes`].
     pub offset: u32,
+    /// Its value's size in bytes.
     pub size: u32,
 }
 
-/// Specialization constant values: entries index into `bytes`.
+/// Specialization constant values: [`Self::entries`] index into [`Self::bytes`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SpecData<'a> {
+    /// Where each constant's value is in [`Self::bytes`].
     pub entries: &'a [SpecEntry],
+    /// The constants' values, back to back.
     pub bytes: &'a [u8],
 }

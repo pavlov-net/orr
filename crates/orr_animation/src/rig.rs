@@ -12,8 +12,8 @@ use orr::scene::ClipRef;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ClipId(pub u32);
 
-/// A clip to add to a [`Rig`], in the forms the rig's users need: at least one of `cpu` and
-/// `gpu`.
+/// A clip to add to a [`Rig`], in the forms the rig's users need: at least one of
+/// [`Self::cpu`] and [`Self::gpu`].
 #[derive(Clone, Debug, Default)]
 pub struct ClipSource {
     /// The decoded clip, for [`PoseArrays::sample`](crate::PoseArrays::sample).

@@ -1,9 +1,13 @@
 //! Paints a finished GPUI scene into orr's transparent UI layer.
 //!
-//! A host implementing `gpui::PlatformWindow` returns [Painter::sprite_atlas] from its
-//! `sprite_atlas` hook and passes the scene from `draw` to [Painter::prepare].
-//! Return false from `is_subpixel_rendering_supported` so GPUI generates grayscale glyphs
-//! for the transparent layer. Record [Painter::paint] from the renderer's UI callback.
+//! A [`Painter`] owns one window's sprite atlas and the pipeline that draws GPUI's batches. A
+//! host implementing [`gpui::PlatformWindow`] returns [`Painter::sprite_atlas`] from its
+//! [`sprite_atlas`](gpui::PlatformWindow::sprite_atlas) hook and passes the scene from
+//! [`draw`](gpui::PlatformWindow::draw) to [`Painter::prepare`], which uploads new atlas pixels
+//! and returns a [`PreparedFrame`]. Return false from
+//! [`is_subpixel_rendering_supported`](gpui::PlatformWindow::is_subpixel_rendering_supported) so
+//! GPUI generates grayscale glyphs for the transparent layer. Record [`Painter::paint`] from
+//! the renderer's UI callback (`orr::ViewHooks::ui`).
 
 mod atlas;
 mod scene;
@@ -103,7 +107,7 @@ impl Painter {
     }
 
     /// Prepare the finished scene from the platform window's draw callback. New atlas pixels
-    /// are submitted to the Render queue here and are ready in queue order for [Self::paint].
+    /// are submitted to the Render queue here and are ready in queue order for [`Self::paint`].
     /// Scenes containing external surfaces or native views require host composition and
     /// return an error.
     pub fn prepare(&mut self, scene: &Scene) -> Result<PreparedFrame, Error> {
@@ -120,7 +124,7 @@ impl Painter {
 
     /// Record a prepared scene on the Render queue into `layer`. Returns without opening a pass
     /// when the scene has no batches. The layer is RGBA8 UNORM with premultiplied sRGB-encoded
-    /// color. Barrier from [Stages::COLOR_OUT] before consuming it.
+    /// color. Barrier from [`Stages::COLOR_OUT`] before consuming it.
     pub fn paint(
         &self,
         cmd: &mut CommandList<'_>,

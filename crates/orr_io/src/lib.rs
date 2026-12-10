@@ -2,6 +2,13 @@
 //! replaced by rename while open, positioned reads, and a completion ring for batched reads;
 //! and the first-fit range allocator the arena uses.
 //!
+//! - Buffers: [`ReadBuffers`], the arena, and the [`AlignedBuf`]s it hands out.
+//! - Files: [`ReadFile`] for unbuffered reads, [`open_shared`] for plain ones, and the
+//!   positioned reads [`read_at`] and [`read_exact_at`].
+//! - The ring: [`Ring`], the [`Read`]s it runs with their [`ReadDone`], and [`Wake`], which
+//!   the thread that pumps it sleeps on.
+//! - The allocator: [`RangeAllocator`].
+//!
 //! On Windows the ring is an IoRing, loaded at run time, and on Linux an io_uring. Elsewhere,
 //! and where the system refuses them, [`Ring::positioned`] runs the same reads as positioned
 //! reads.
@@ -46,8 +53,8 @@ pub const RING_DEPTH: usize = 64;
 const CHUNK: usize = 1 << 30;
 
 /// A read buffer at a [`SECTOR`] boundary, a whole number of sectors long. Reads write its
-/// uninitialized spare capacity and record what they wrote with [`AlignedBuf::set_filled`];
-/// only those filled bytes can be read.
+/// uninitialized spare capacity ([`AlignedBuf::spare_capacity_mut`]) and record what they wrote
+/// with [`AlignedBuf::set_filled`]; only those filled bytes can be read.
 // A `Vec` rather than a `Box`: the ring moves the buffer while the system writes through a
 // pointer into it, which a `Box`'s uniqueness forbids.
 pub struct AlignedBuf(Vec<u8, ReadAlloc>);
@@ -204,7 +211,8 @@ cfg_select! {
     }
 }
 
-/// Fills `buf` from `offset` like [`read_at`]; a file that ends first is `UnexpectedEof`.
+/// Fills `buf` from `offset` like [`read_at`]; a file that ends first is
+/// [`io::ErrorKind::UnexpectedEof`].
 pub fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
     if read_at(file, offset, buf)? < buf.len() {
         return Err(io::ErrorKind::UnexpectedEof.into());

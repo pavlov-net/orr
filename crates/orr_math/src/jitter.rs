@@ -10,7 +10,7 @@ pub fn jitter_phases(render: [u32; 2], output: [u32; 2]) -> u32 {
 }
 
 /// The jitter offset for `frame`, in render pixels, each axis in [-0.5, 0.5): Halton(2, 3)
-/// at index `frame % phases + 1`, minus 0.5.
+/// at index `frame % phases + 1`, minus 0.5, with `phases` from [`jitter_phases`].
 ///
 /// The offset is the negative of the sample offset: the projection places each pixel's
 /// sample at the pixel center minus this value on both axes, with y pointing down.
