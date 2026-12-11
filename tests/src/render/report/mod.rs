@@ -62,13 +62,14 @@ pub fn report_dir() -> PathBuf {
     workspace_root().join("target").join("orr-reports")
 }
 
-/// The most characters of a filtered run's report folder name that its filters spell.
-const MAX_PICKED: usize = 40;
+/// The longest report folder name [`run_report_dir`] gives, which keeps the images' paths within
+/// Windows' 260 characters.
+const MAX_RUN_NAME: usize = 72;
 
 /// Where a run's report goes: `render-<rev>` under [`report_dir`], then `-complete` for the
 /// complete playlist and `-local` for local playlists. A run with filters or skips ends the name
-/// in the filters (cut short to keep the images' paths within Windows' 260 characters) and a hash
-/// of its arguments, so that it leaves other runs' reports alone.
+/// in as much of its filters as fits and a hash of its arguments, so that it leaves other runs'
+/// reports alone.
 pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> PathBuf {
     let mut name = format!("render-{rev}");
     if complete {
@@ -78,23 +79,31 @@ pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> Pa
         name.push_str("-local");
     }
     if !args.filters.is_empty() || !args.skips.is_empty() {
+        // FNV-1a over each argument and a separator, so that the same arguments give the same
+        // folder from build to build.
+        let skips = args.skips.iter().map(|s| (b'-', s));
+        let bytes = args.filters.iter().map(|f| (b'+', f)).chain(skips);
+        let bytes = bytes.flat_map(|(kind, a)| [kind].into_iter().chain(a.bytes()));
+        let hash = bytes
+            .chain([u8::from(args.exact)])
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+        let hash = format!("-{:08x}", hash >> 32);
         let mut picked = args
             .filters
             .iter()
             .map(|f| scene_slug(f))
+            .filter(|f| !f.is_empty())
             .collect::<Vec<_>>()
             .join("-");
-        picked.truncate(MAX_PICKED);
+        picked.truncate(MAX_RUN_NAME.saturating_sub(name.len() + hash.len() + 1));
+        let picked = picked.trim_end_matches(['-', '_']);
         if !picked.is_empty() {
             name.push('-');
-            name.push_str(&picked);
+            name.push_str(picked);
         }
-        // FNV-1a, so that the same arguments give the same folder from build to build.
-        let raw = format!("{:?}", (&args.filters, &args.skips, args.exact));
-        let hash = raw.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        name.push_str(&format!("-{:08x}", hash >> 32));
+        name.push_str(&hash);
     }
     report_dir().join(name)
 }

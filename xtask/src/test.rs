@@ -1204,6 +1204,8 @@ test a::breaks ... FAILED
 test b::skipped ... ignored, needs a device
 test b::underpowered ... ignored, under noise
     tile 0,0 +2.00%
+test b::underpowered ... ignored, under noise
+    tile 1,1 +3.00%
 report: target/reports/a
 
 test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 2 filtered out; finished in 0.50s
@@ -1220,10 +1222,17 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                     "a::breaks".to_owned(),
                     vec!["it broke".to_owned(), "tile 1,5 -3.75%".to_owned()],
                 )],
-                noted_tests: vec![(
-                    "b::underpowered ... ignored, under noise".to_owned(),
-                    vec!["tile 0,0 +2.00%".to_owned()],
-                )],
+                // One entry per run of a test, as the doc job can repeat a name.
+                noted_tests: vec![
+                    (
+                        "b::underpowered ... ignored, under noise".to_owned(),
+                        vec!["tile 0,0 +2.00%".to_owned()],
+                    ),
+                    (
+                        "b::underpowered ... ignored, under noise".to_owned(),
+                        vec!["tile 1,1 +3.00%".to_owned()],
+                    ),
+                ],
                 reports: vec!["target/reports/a".to_owned()],
             }
         );

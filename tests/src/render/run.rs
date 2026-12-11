@@ -63,6 +63,8 @@ impl Tally {
     /// other threads' output can't come between them.
     #[allow(clippy::print_stdout)]
     pub fn add_noted(&mut self, name: &str, outcome: &Outcome, notes: &[String]) {
+        // Every line of a reason or note sits under the test's, where readers of the log look.
+        let indent = |t: &str| t.replace('\n', "\n    ");
         let mut text = match outcome {
             Outcome::Ok => {
                 self.passed += 1;
@@ -70,20 +72,20 @@ impl Tally {
             }
             Outcome::Known(what) => {
                 self.passed += 1;
-                format!("test {name} ... ok, {what}")
+                format!("test {name} ... ok, {}", indent(what))
             }
             Outcome::Failed(why) => {
                 self.failed.push(name.to_owned());
-                format!("test {name} ... FAILED\n    {why}")
+                format!("test {name} ... FAILED\n    {}", indent(why))
             }
             Outcome::Ignored(why) => {
                 self.ignored += 1;
-                format!("test {name} ... ignored, {why}")
+                format!("test {name} ... ignored, {}", indent(why))
             }
         };
         for note in notes {
             text.push_str("\n    ");
-            text.push_str(note);
+            text.push_str(&indent(note));
         }
         println!("{text}");
     }
