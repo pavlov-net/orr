@@ -198,7 +198,7 @@ starlight-toc a:not([aria-current="true"]) {
   color: var(--sl-color-white);
 }
 
-/* The logo's baseline is its foot. The bar centres it in the space above its 1px bottom border, so
+/* The logo's baseline is its foot. The bar centers it in the space above its 1px bottom border, so
    it is moved onto the grid line nearest its foot. */
 .site-title img {
   --logo-height: calc(var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));

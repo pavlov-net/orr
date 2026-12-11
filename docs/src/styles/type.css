@@ -672,7 +672,7 @@ main:has(.api-kind) h1#_top {
   font-size-adjust: cap-height var(--inter-cap);
 }
 /* The menu's footer is one row like the list's, seven units with the text's baseline on the fifth,
-   so its icons, centred in the row, sit on the middle of the text's capitals. Its rule is a
+   so its icons, centered in the row, sit on the middle of the text's capitals. Its rule is a
    hairline that takes no height. The theme's select is a control and can't be trimmed, so its line
    is placed from Inter's metrics, as code's are from Geist Mono's. */
 .mobile-preferences {
