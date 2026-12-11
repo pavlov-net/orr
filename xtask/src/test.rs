@@ -780,14 +780,39 @@ struct LogSummary {
     passed: u64,
     failed: u64,
     ignored: u64,
-    failed_tests: Vec<String>,
+    /// Each failed test with the indented lines under it, which a target without libtest's
+    /// harness prints to say why.
+    failed_tests: Vec<(String, Vec<String>)>,
+    /// Each other test that has indented lines under it, as its line reads after `test `.
+    noted_tests: Vec<(String, Vec<String>)>,
+    /// The reports a target names on lines starting `report: `.
+    reports: Vec<String>,
 }
 
 /// Adds up libtest's result lines. The doc job prints one per package.
 fn read_log(text: &str) -> LogSummary {
     let mut summary = LogSummary::default();
+    // The test whose indented lines follow: failed or not, and its line.
+    let mut under: Option<(bool, String)> = None;
     for line in text.lines() {
-        if let Some(result) = line.strip_prefix("test result: ") {
+        if let Some(detail) = line.strip_prefix("    ")
+            && let Some((failed, name)) = under.as_ref()
+        {
+            let tests = if *failed {
+                &mut summary.failed_tests
+            } else {
+                &mut summary.noted_tests
+            };
+            match tests.last_mut() {
+                Some((last, details)) if last == name => details.push(detail.to_owned()),
+                _ => tests.push((name.clone(), vec![detail.to_owned()])),
+            }
+            continue;
+        }
+        under = None;
+        if let Some(report) = line.strip_prefix("report: ") {
+            summary.reports.push(report.to_owned());
+        } else if let Some(result) = line.strip_prefix("test result: ") {
             for part in result.split(['.', ';']) {
                 let mut words = part.split_whitespace();
                 let count = words.next().and_then(|n| n.parse::<u64>().ok());
@@ -798,11 +823,13 @@ fn read_log(text: &str) -> LogSummary {
                     _ => {}
                 }
             }
-        } else if let Some(name) = line
-            .strip_prefix("test ")
-            .and_then(|l| l.strip_suffix(" ... FAILED"))
-        {
-            summary.failed_tests.push(name.to_owned());
+        } else if let Some(test) = line.strip_prefix("test ") {
+            if let Some(name) = test.strip_suffix(" ... FAILED") {
+                summary.failed_tests.push((name.to_owned(), Vec::new()));
+                under = Some((true, name.to_owned()));
+            } else {
+                under = Some((false, test.to_owned()));
+            }
         }
     }
     summary
@@ -980,8 +1007,32 @@ fn report(
             outcome.describe_status(),
             outcome.log.display()
         );
-        for test in &outcome.summary.failed_tests {
+        for (test, details) in &outcome.summary.failed_tests {
             println!("    {test}");
+            for detail in details {
+                println!("      {detail}");
+            }
+        }
+    }
+    let noted: Vec<_> = outcomes
+        .iter()
+        .filter(|o| !o.summary.noted_tests.is_empty())
+        .collect();
+    if !noted.is_empty() {
+        println!("\nnoted:");
+    }
+    for outcome in noted {
+        println!("  {}:", outcome.name);
+        for (test, details) in &outcome.summary.noted_tests {
+            println!("    {test}");
+            for detail in details {
+                println!("      {detail}");
+            }
+        }
+    }
+    for outcome in outcomes.iter() {
+        for report in &outcome.summary.reports {
+            println!("{} report: {report}", outcome.name);
         }
     }
     let count = |f: fn(&LogSummary) -> u64| outcomes.iter().map(|o| f(&o.summary)).sum::<u64>();
@@ -1148,7 +1199,12 @@ mod tests {
 running 3 tests
 test a::passes ... ok
 test a::breaks ... FAILED
+    it broke
+    tile 1,5 -3.75%
 test b::skipped ... ignored, needs a device
+test b::underpowered ... ignored, under noise
+    tile 0,0 +2.00%
+report: target/reports/a
 
 test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 2 filtered out; finished in 0.50s
 
@@ -1160,7 +1216,15 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                 passed: 5,
                 failed: 1,
                 ignored: 1,
-                failed_tests: vec!["a::breaks".to_owned()],
+                failed_tests: vec![(
+                    "a::breaks".to_owned(),
+                    vec!["it broke".to_owned(), "tile 1,5 -3.75%".to_owned()],
+                )],
+                noted_tests: vec![(
+                    "b::underpowered ... ignored, under noise".to_owned(),
+                    vec!["tile 0,0 +2.00%".to_owned()],
+                )],
+                reports: vec!["target/reports/a".to_owned()],
             }
         );
     }
