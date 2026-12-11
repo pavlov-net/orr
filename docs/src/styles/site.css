@@ -154,14 +154,15 @@ site-search button[data-open-modal],
   border-radius: var(--radius);
 }
 
-/* The open contents dropdown is modal: a backdrop dims the page behind it. The backdrop lies in the
-   dropdown bar's own stacking layer, under the bar, so the bar and its list stay clear; a click on
-   it closes the dropdown, as any click outside does. */
-mobile-starlight-toc nav:has(details[open])::before {
+/* The open contents dropdown is modal: a backdrop dims the page behind it. The backdrop is the
+   bar's parent's, one layer under the bar's own, so the bar, its list and the header above stay
+   clear; drawn inside the bar's layer it would dim the bar's own background. A click on it closes
+   the dropdown, as any click outside does. */
+mobile-starlight-toc:has(details[open])::before {
   content: "";
   position: fixed;
   inset: 0;
-  z-index: -1;
+  z-index: calc(var(--sl-z-index-toc) - 1);
   background-color: var(--sl-color-backdrop-overlay);
   transition: opacity 100ms ease-out;
   @starting-style {
