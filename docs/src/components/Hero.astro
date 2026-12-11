@@ -1,0 +1,31 @@
+---
+import { Image } from "astro:assets";
+import Default from "@astrojs/starlight/components/Hero.astro";
+
+const { cover } = Astro.locals.starlightRoute.entry.data;
+---
+
+{
+  cover && (
+    <Image
+      class="cover"
+      src={cover.file}
+      alt={cover.alt}
+      widths={[800, 1200, cover.file.width]}
+      sizes="(min-width: 72rem) 68rem, 100vw"
+      loading="eager"
+      fetchpriority="high"
+    />
+  )
+}
+<Default />
+
+<style>
+  .cover {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin-top: 1rem;
+    border-radius: 0.5rem;
+  }
+</style>

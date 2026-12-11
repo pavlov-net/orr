@@ -1,0 +1,10 @@
+:root {
+  --sl-nav-height: 3rem;
+  --sl-nav-pad-y: 0.875rem;
+}
+
+/* The cover image (src/components/Hero.astro) already opens the page, so the hero below it needs
+   less space above. */
+.cover + .hero {
+  padding-top: 2rem;
+}
