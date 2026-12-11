@@ -2,22 +2,22 @@
 //! data a script can read without the page. Scenes and shots come in the page's order, failures
 //! first, and each mode lists every gate worst first, with its status as the page judges it.
 //!
-//! A region gate's figures are shares of its reference's luminance, signed where they have a
-//! sign: `bias` is positive where orr is brighter than what it is compared with. A color
-//! region's are CIE76 differences, and HDR-FLIP's are the p99 of its per-pixel error. `sigmas`
-//! is how many standard errors a gate lies past its limit, absent where it measured no noise;
-//! a gate with an `expected` figure is judged, and `sigmas` counted, by its distance from it.
+//! A region gate's figures are shares of its reference's luminance, or of 5% of the whole
+//! image's mean where the region is darker, signed where they have a sign: `bias` is positive
+//! where orr is brighter than what it is compared with. A color region's are CIE76 differences,
+//! and HDR-FLIP's are the p99 of its per-pixel error. `sigmas` is how many standard errors a
+//! gate lies past its limit, absent where it measured no noise. A gate with an `expected` figure
+//! is judged by `judged`, its distance from that figure, rather than by `error`.
 //! Statuses are `fail`, `not_assessed`, `known` or `pass` for scenes, shots and modes, and
 //! `fail`, `underpowered`, `known` or `pass` for gates. Image paths are relative to the file.
 
 use serde::Serialize;
 
 use super::{
-    ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
-    StepResponse, by_severity, gate_state_label, kinds, ordered, sigmas_past,
+    CoverageVm, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
+    ShotReport, StepResponse, by_severity, gate_state_label, kinds, ordered, sigmas_past,
 };
 use crate::render::compare::Then;
-use crate::render::coverage::Cover;
 use crate::render::gates::{FlipGate, Gate, GateState, Measured, Thresholds, Verdict};
 use crate::render::masks::bit_names;
 use crate::render::run::Outcome;
@@ -49,7 +49,9 @@ struct Results<'a> {
     compared_with_error: Option<&'a str>,
     scenes: Vec<SceneResult<'a>>,
     shots: Vec<ShotResult<'a>>,
-    coverage: CoverageResult<'a>,
+    /// The page's coverage table: each cooked field and kernel gate bit, with the scenes that
+    /// cover it and their verdicts, rated by the worst (`cls`).
+    coverage: CoverageVm,
 }
 
 #[derive(Default, Serialize)]
@@ -141,7 +143,11 @@ struct FlipResult<'a> {
     #[serde(flatten)]
     gate: &'a FlipGate,
     mean: f64,
-    /// The error past which the gate fails.
+    /// Against a known difference, the error's distance from its figure, which the status is
+    /// judged on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    judged: Option<f64>,
+    /// The error, or `judged`, past which the gate fails.
     bound: f64,
 }
 
@@ -153,6 +159,10 @@ struct GateResult<'a> {
     #[serde(flatten)]
     gate: &'a Gate,
     limit: f64,
+    /// Against a known difference, the furthest channel's distance from its figure, and that
+    /// channel's noise, which the status and `sigmas` are judged on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    judged: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sigmas: Option<f64>,
     /// `[x0, y0, x1, y1]` in pixels, half-open.
@@ -172,23 +182,10 @@ struct ShotResult<'a> {
     ratios: &'a [ShotRatio],
 }
 
-#[derive(Serialize)]
-struct CoverageResult<'a> {
-    /// Fields no scene sets, and why.
-    uncovered_fields: Vec<Uncovered<'a>>,
-    /// Kernel gate bits no scene in this run sets, with why that is allowed where it is.
-    uncovered_bits: Vec<Uncovered<'a>>,
-}
-
-#[derive(Serialize)]
-struct Uncovered<'a> {
-    name: &'a str,
-    reason: Option<&'a str>,
-}
-
 impl<'a> Results<'a> {
     fn of(report: &'a RunReport) -> Self {
         let (scenes, shots) = ordered(report);
+        let coverage = CoverageVm::from_report(report, &scenes);
         let mut totals = Totals::default();
         for o in scenes
             .iter()
@@ -220,7 +217,7 @@ impl<'a> Results<'a> {
                 .map(String::as_str),
             scenes: scenes.into_iter().map(SceneResult::of).collect(),
             shots: shots.into_iter().map(ShotResult::of).collect(),
-            coverage: CoverageResult::of(report),
+            coverage,
         }
     }
 }
@@ -265,6 +262,7 @@ impl<'a> ModeResult<'a> {
                 status: gate_state_label(m.flip.state(t.flip_p99)),
                 gate: &m.flip,
                 mean: m.flip_mean,
+                judged: m.flip.expected.map(|_| m.flip.judged()),
                 bound: m.flip.bound(t.flip_p99),
             }),
             gates: mode
@@ -284,13 +282,14 @@ fn gates<'a>(m: &'a Measured, t: Thresholds, scene: &SceneReport) -> Vec<GateRes
             let limit = k.limit(t);
             let state = g.state(limit);
             let sigmas = sigmas_past(g, limit);
-            let measured = g.judged_with_noise().1 > 0.0;
+            let (judged, noise) = g.judged_with_noise();
             let gate = GateResult {
                 kind: k.name(),
                 status: gate_state_label(state),
                 gate: g,
                 limit,
-                sigmas: measured.then_some(sigmas),
+                judged: g.expected.map(|_| [judged, noise]),
+                sigmas: (noise > 0.0).then_some(sigmas),
                 rect: scene
                     .regions
                     .iter()
@@ -315,40 +314,6 @@ impl<'a> ShotResult<'a> {
             preset: shot.preset.as_deref(),
             step_response: &shot.step_response,
             ratios: &shot.ratios,
-        }
-    }
-}
-
-impl<'a> CoverageResult<'a> {
-    fn of(report: &'a RunReport) -> Self {
-        let uncovered_fields = report
-            .coverage
-            .iter()
-            .filter_map(|(name, cover)| match cover {
-                Cover::Uncovered(why) => Some(Uncovered {
-                    name,
-                    reason: Some(why),
-                }),
-                Cover::Every | Cover::By(_) => None,
-            })
-            .collect();
-        let set = report
-            .scenes
-            .iter()
-            .filter_map(SceneReport::combined_mask)
-            .fold(0, |a, m| a | m);
-        let uncovered_bits = report
-            .mask_bits
-            .iter()
-            .filter(|bit| set & bit.mask == 0)
-            .map(|bit| Uncovered {
-                name: bit.name,
-                reason: bit.exempt,
-            })
-            .collect();
-        Self {
-            uncovered_fields,
-            uncovered_bits,
         }
     }
 }
