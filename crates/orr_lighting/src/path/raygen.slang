@@ -1545,6 +1545,13 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     // A walk that stopped where it met its surface goes on with the steps it took, which the walk
     // words' last lane keeps.
     e.step = load_coherent(cold + COLD_WALK_WORD + 3).w;
+    // The walk starts from the path's throughput scaled to a mean of 1, so its steps draw their
+    // channel by the path's throughput times the walk's, as Cycles' walk does, and its channels
+    // sum to 3 at most. From 1, a path's walks can push one channel past the hot words' halves.
+    float3 path = hot_throughput(load_coherent(at + 1));
+    float sum = path.x + path.y + path.z;
+    e.throughput = sum > 0.0 ? path * (3.0 / sum) : float3(0.0);
+    float scale = sum * (1.0 / 3.0);
     Meeting meeting;
     uint way;
     walk_traced(r, slot, at, e, interior, owner, trail, h, way, meeting);
@@ -1553,7 +1560,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     uint4 w1 = load_coherent(at + 1);
     // At a meeting the path takes the walk's throughput where it reached the surface, which the
     // surface's draw there weighs.
-    float3 throughput = hot_throughput(w1) * (meeting.met ? meeting.reached : e.throughput);
+    float3 throughput = scale * (meeting.met ? meeting.reached : e.throughput);
     bool capped = e.kind == WALK_CAP;
     bool reference = path_reference(r);
     if (capped && reference)
@@ -1589,7 +1596,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
         // says whether the walk goes on.
         store_coherent(cold + COLD_WALK_WORD + 3, uint4(e.rng.seed, way, e.rng.dimension, e.step));
         store_coherent(cold + COLD_INTO_WORD, uint4(asuint(meeting.into), asuint(meeting.scattered ? meeting.t : -1.0)));
-        store_coherent(cold + COLD_STEP_WORD, asuint(float4(hot_throughput(w1) * meeting.unattenuated, meeting.t)));
+        store_coherent(cold + COLD_STEP_WORD, asuint(float4(scale * meeting.unattenuated, meeting.t)));
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, 0, carried));
         p.words = scattered_cover(r, slot, at, MASK_OPAQUE | MASK_DIELECTRIC) | uint4(PAYLOAD_EXIT, 0, 0, 0);
