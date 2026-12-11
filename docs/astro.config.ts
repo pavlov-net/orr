@@ -79,6 +79,8 @@ export default defineConfig({
       customCss: [
         "@fontsource-variable/inter/opsz.css",
         "@fontsource-variable/inter/opsz-italic.css",
+        "@fontsource-variable/geist-mono/wght.css",
+        "@fontsource-variable/geist-mono/wght-italic.css",
         "./src/styles/site.css",
         "./src/styles/type.css",
         "./src/styles/api.css",
