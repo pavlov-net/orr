@@ -681,6 +681,9 @@ pub const WALK_SPHERE: &str = "walk sphere";
 /// A subsurface sphere of radius 1 m of [`walk_material`] without specular reflection, so
 /// light crosses its surface unchanged.
 pub const WALK_FURNACE: &str = "walk furnace";
+/// A subsurface sphere of radius 1 m of [`walk_material`] with white subsurface color and its
+/// specular reflection, which OpenPBR's white furnace returns unchanged.
+pub const WHITE_WALK_FURNACE: &str = "white walk furnace";
 /// The walk models' material: gray subsurface color 0.8, isotropic, mean free paths of
 /// 10, 5 and 2.5 mm per channel, specular roughness 0.4 at IOR 1.4.
 pub fn walk_material() -> Material {
@@ -1911,6 +1914,15 @@ fn cook() -> Arc<[u8]> {
                     mesh(|b| b.sphere(0, 48, 1.0)),
                     vec![Material {
                         specular_weight: 0.0,
+                        subsurface_radius_scale: [1.0; 3],
+                        ..walk_material()
+                    }],
+                ),
+                model(
+                    WHITE_WALK_FURNACE,
+                    mesh(|b| b.sphere(0, 48, 1.0)),
+                    vec![Material {
+                        subsurface_color: [1.0; 3],
                         subsurface_radius_scale: [1.0; 3],
                         ..walk_material()
                     }],
