@@ -785,31 +785,29 @@ struct LogSummary {
     failed_tests: Vec<(String, Vec<String>)>,
     /// Each other test that has indented lines under it, as its line reads after `test `.
     noted_tests: Vec<(String, Vec<String>)>,
-    /// The reports a target names on lines starting `report: `.
-    reports: Vec<String>,
 }
 
 /// Adds up libtest's result lines. The doc job prints one per package.
 fn read_log(text: &str) -> LogSummary {
     let mut summary = LogSummary::default();
-    // The test whose indented lines follow: whether it failed, and its entry.
-    let mut under: Option<(bool, usize)> = None;
+    // Whether the test whose indented lines follow, the last of its list, failed.
+    let mut under: Option<bool> = None;
     for line in text.lines() {
         if let Some(detail) = line.strip_prefix("    ")
-            && let Some((failed, i)) = under
+            && let Some(failed) = under
         {
             let tests = if failed {
                 &mut summary.failed_tests
             } else {
                 &mut summary.noted_tests
             };
-            tests[i].1.push(detail.to_owned());
+            if let Some((_, details)) = tests.last_mut() {
+                details.push(detail.to_owned());
+            }
             continue;
         }
         under = None;
-        if let Some(report) = line.strip_prefix("report: ") {
-            summary.reports.push(report.to_owned());
-        } else if let Some(result) = line.strip_prefix("test result: ") {
+        if let Some(result) = line.strip_prefix("test result: ") {
             for part in result.split(['.', ';']) {
                 let mut words = part.split_whitespace();
                 let count = words.next().and_then(|n| n.parse::<u64>().ok());
@@ -826,13 +824,24 @@ fn read_log(text: &str) -> LogSummary {
                 None => (false, test, &mut summary.noted_tests),
             };
             tests.push((name.to_owned(), Vec::new()));
-            under = Some((failed, tests.len() - 1));
+            under = Some(failed);
         }
     }
     summary
         .noted_tests
         .retain(|(_, details)| !details.is_empty());
     summary
+}
+
+/// Prints each test with its lines under it, as the summary lists them.
+#[expect(clippy::print_stdout, reason = "part of the summary")]
+fn print_tests(tests: &[(String, Vec<String>)]) {
+    for (test, details) in tests {
+        println!("    {test}");
+        for detail in details {
+            println!("      {detail}");
+        }
+    }
 }
 
 struct Outcome {
@@ -1007,12 +1016,7 @@ fn report(
             outcome.describe_status(),
             outcome.log.display()
         );
-        for (test, details) in &outcome.summary.failed_tests {
-            println!("    {test}");
-            for detail in details {
-                println!("      {detail}");
-            }
-        }
+        print_tests(&outcome.summary.failed_tests);
     }
     let noted: Vec<_> = outcomes
         .iter()
@@ -1023,17 +1027,7 @@ fn report(
     }
     for outcome in noted {
         println!("  {}:", outcome.name);
-        for (test, details) in &outcome.summary.noted_tests {
-            println!("    {test}");
-            for detail in details {
-                println!("      {detail}");
-            }
-        }
-    }
-    for outcome in outcomes.iter() {
-        for report in &outcome.summary.reports {
-            println!("{} report: {report}", outcome.name);
-        }
+        print_tests(&outcome.summary.noted_tests);
     }
     let count = |f: fn(&LogSummary) -> u64| outcomes.iter().map(|o| f(&o.summary)).sum::<u64>();
     let total: Duration = outcomes.iter().map(|o| o.time).sum();
@@ -1206,7 +1200,8 @@ test b::underpowered ... ignored, under noise
     tile 0,0 +2.00%
 test b::underpowered ... ignored, under noise
     tile 1,1 +3.00%
-report: target/reports/a
+test playlist ... ok
+    report: target/reports/a
 
 test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 2 filtered out; finished in 0.50s
 
@@ -1232,8 +1227,11 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                         "b::underpowered ... ignored, under noise".to_owned(),
                         vec!["tile 1,1 +3.00%".to_owned()],
                     ),
+                    (
+                        "playlist ... ok".to_owned(),
+                        vec!["report: target/reports/a".to_owned()],
+                    ),
                 ],
-                reports: vec!["target/reports/a".to_owned()],
             }
         );
     }

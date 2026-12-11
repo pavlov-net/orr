@@ -5,7 +5,7 @@
 //! timings to `target/render/run.json`, and the HTML report and its `results.json` to
 //! `target/orr-reports/render-<rev>/`, named also by the playlist and filters where the run has
 //! them ([`run_report_dir`]). Under each scene's test line, the run prints the worst gates of
-//! each mode that doesn't pass, and at its end the report's path.
+//! each mode that fails or isn't assessed, and under the `playlist` test's the report's path.
 //!
 //! `cargo run -p xtask -- test render [--complete] -- [FILTER...]`: a filter picks scenes by id,
 //! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
@@ -50,9 +50,6 @@ use shot::{Rr, ShotRuns};
 /// The test name of the run as a whole: loading the playlist, starting the renderer and
 /// writing the run's timings.
 const PLAYLIST: &str = "playlist";
-
-/// What starts the line naming the report, which xtask's summary repeats.
-const REPORT_LINE: &str = "report: ";
 
 /// The test name of the run's teardown, which fails only if it hangs or the GPU doesn't drain.
 const TEARDOWN: &str = "teardown";
@@ -243,7 +240,11 @@ fn main() -> ExitCode {
         mask_bits: masks::BITS.to_vec(),
     };
     match write_report(&run_report, &report_root) {
-        Ok(path) => watch.note(&format!("{REPORT_LINE}{}", path.display())),
+        Ok(path) => watch.done_noted(
+            PLAYLIST,
+            &Outcome::Ok,
+            &[format!("report: {}", path.display())],
+        ),
         Err(e) => watch.done(PLAYLIST, &Outcome::Failed(e)),
     }
     watch.end()
@@ -1202,9 +1203,9 @@ fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
     Outcome::Failed(listed(failed.into_iter().chain(unassessed)))
 }
 
-/// Reasons one to a line under the test's, as the tally indents a reason.
+/// Reasons one to a line, which the tally indents under the test's.
 fn listed(reasons: impl IntoIterator<Item = String>) -> String {
-    reasons.into_iter().collect::<Vec<_>>().join("\n    ")
+    reasons.into_iter().collect::<Vec<_>>().join("\n")
 }
 
 /// `outcome` with `failure` added: a failure beside its other reasons.
@@ -1254,7 +1255,7 @@ impl Watchdog {
                         .map(|(name, deadline, _)| (name.clone(), *deadline));
                     if let Some((name, deadline)) = over {
                         let why = format!("still running after {deadline:?}");
-                        w.tally.add(&name, &Outcome::Failed(why));
+                        w.tally.add(&name, &Outcome::Failed(why), &[]);
                         let _ = w.tally.finish();
                         let _ = std::io::Write::flush(&mut std::io::stdout());
                         // Without unwinding or exit handlers, which a stuck driver can hang.
@@ -1273,7 +1274,7 @@ impl Watchdog {
 
     /// Counts an outcome without touching the clock.
     fn add(&self, name: &str, outcome: &Outcome) {
-        self.state.lock().unwrap().tally.add(name, outcome);
+        self.state.lock().unwrap().tally.add(name, outcome, &[]);
     }
 
     /// Counts the outcome of the test on the clock, which stops it.
@@ -1285,14 +1286,7 @@ impl Watchdog {
     fn done_noted(&self, name: &str, outcome: &Outcome, notes: &[String]) {
         let mut w = self.state.lock().unwrap();
         w.current = None;
-        w.tally.add_noted(name, outcome, notes);
-    }
-
-    /// Prints `line` between the tests' lines.
-    #[allow(clippy::print_stdout)]
-    fn note(&self, line: &str) {
-        let _w = self.state.lock().unwrap();
-        println!("{line}");
+        w.tally.add(name, outcome, notes);
     }
 
     /// Stops the clock and prints the summary.

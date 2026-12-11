@@ -33,6 +33,7 @@ use super::masks::{GateBit, bit_names};
 use super::run::Outcome;
 use super::single_frame::{Figure, SingleFrame};
 use crate::libtest::Args;
+use setup::fetch::sha256_hex;
 use setup::workspace_root;
 
 mod results;
@@ -79,17 +80,17 @@ pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> Pa
         name.push_str("-local");
     }
     if !args.filters.is_empty() || !args.skips.is_empty() {
-        // FNV-1a over each argument between its kind and a NUL, which no argument holds, so that
-        // the same arguments give the same folder from build to build and others don't.
+        // Each argument after its kind and before a NUL, which no argument holds, so that other
+        // arguments give another folder.
+        let mut raw = Vec::new();
         let skips = args.skips.iter().map(|s| (b'-', s));
-        let bytes = args.filters.iter().map(|f| (b'+', f)).chain(skips);
-        let bytes = bytes.flat_map(|(kind, a)| [kind].into_iter().chain(a.bytes()).chain([0]));
-        let hash = bytes
-            .chain([u8::from(args.exact)])
-            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-            });
-        let hash = format!("-{:08x}", hash >> 32);
+        for (kind, a) in args.filters.iter().map(|f| (b'+', f)).chain(skips) {
+            raw.push(kind);
+            raw.extend_from_slice(a.as_bytes());
+            raw.push(0);
+        }
+        raw.push(u8::from(args.exact));
+        let hash = format!("-{}", &sha256_hex(&raw)[..8]);
         let mut picked = args
             .filters
             .iter()

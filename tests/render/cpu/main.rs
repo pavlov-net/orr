@@ -85,7 +85,7 @@ fn main() -> ExitCode {
         if args.list {
             Tally::list(name);
         } else {
-            tally.add(name, &check());
+            tally.add(name, &check(), &[]);
         }
     }
     if args.list {
@@ -1269,7 +1269,8 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
         {
             return Err(format!("S07's problem lines are {s07:#?}"));
         }
-        if let chart @ [_, ..] = &lines("materials/color_chart")[..] {
+        let chart = lines("materials/color_chart");
+        if !chart.is_empty() {
             return Err(format!("a passing scene has problem lines {chart:#?}"));
         }
         Ok(())

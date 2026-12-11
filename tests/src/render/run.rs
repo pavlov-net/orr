@@ -55,14 +55,10 @@ impl Tally {
         println!("{name}: test");
     }
 
-    pub fn add(&mut self, name: &str, outcome: &Outcome) {
-        self.add_noted(name, outcome, &[]);
-    }
-
     /// Counts and prints an outcome with `notes` indented under its line, in one write so that
     /// other threads' output can't come between them.
     #[allow(clippy::print_stdout)]
-    pub fn add_noted(&mut self, name: &str, outcome: &Outcome, notes: &[String]) {
+    pub fn add(&mut self, name: &str, outcome: &Outcome, notes: &[String]) {
         // Every line of a reason or note sits under the test's, where readers of the log look.
         let indent = |t: &str| t.trim_end().replace('\n', "\n    ");
         let mut text = match outcome {
