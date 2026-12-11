@@ -46,7 +46,8 @@ const starlightToLucide = {
   "approve-check": "check",
   "question-circle": "circle-help",
   question: "circle-help",
-  rocket: "rocket",
+  // Starlight draws its tip asides with this name. A tip is advice, so it's a lightbulb.
+  rocket: "lightbulb",
   star: "star",
   puzzle: "puzzle",
   "list-format": "list",
@@ -61,16 +62,20 @@ const starlightToLucide = {
   phone: "phone",
 } as const;
 
+// Lucide icons offered under their own names, for pages that need one Starlight has no name for.
+const extraLucide = ["cpu"] as const;
+
 function lucide(name: string) {
   const data = getIconData(icons, name);
   if (!data) throw new Error(`Lucide has no icon named ${name}`);
   return iconToSVG(data);
 }
 
-/** SVG children for Starlight's icon names, for its 24 by 24 icon box. */
-export const lucideIcons: Record<string, string> = Object.fromEntries(
-  Object.entries(starlightToLucide).map(([starlight, name]) => [starlight, lucide(name).body]),
-);
+/** SVG children for Starlight's icon names and the extra Lucide names, for a 24 by 24 icon box. */
+export const lucideIcons: Record<string, string> = Object.fromEntries([
+  ...Object.entries(starlightToLucide).map(([starlight, name]) => [starlight, lucide(name).body]),
+  ...extraLucide.map((name) => [name, lucide(name).body]),
+]);
 
 /** A Lucide icon as a CSS url(), for use as a mask image. */
 export function lucideMaskUrl(name: string): string {
