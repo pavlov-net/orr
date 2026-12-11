@@ -379,7 +379,7 @@ h1#_top {
   stroke-width: 3.05;
 }
 .starlight-aside__title + .starlight-aside__content {
-  margin-top: calc(4 * var(--g));
+  margin-top: calc(5 * var(--g));
 }
 
 /* Tabs: an eight-unit bar over a hairline. Every tab keeps one weight, so choosing one moves
