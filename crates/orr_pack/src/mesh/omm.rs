@@ -50,7 +50,7 @@ const OMM_MAX_LEVEL: u16 = 12;
 pub struct MicromapEntry {
     /// Bytes from [`omm_offset`](super::PageHeader::omm_offset) to the entry's states.
     pub data_offset: u32,
-    /// Subdivision level: the micromap has `4^level` micro-triangles.
+    /// Subdivision level: the micromap has $4^{\mathit{level}}$ micro-triangles.
     pub level: u16,
     /// Always [`Self::FOUR_STATE`].
     pub format: u16,
@@ -61,7 +61,8 @@ impl MicromapEntry {
     pub const FOUR_STATE: u16 = 2;
 }
 
-/// Bytes of one 4-state micromap at `level`: 2 bits for each of its `4^level` micro-triangles.
+/// Bytes of one 4-state micromap at `level`: 2 bits for each of its $4^{\mathit{level}}$
+/// micro-triangles.
 fn micromap_len(level: u16) -> usize {
     (1usize << (2 * level)).div_ceil(4)
 }

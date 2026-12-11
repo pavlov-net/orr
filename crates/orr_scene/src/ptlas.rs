@@ -266,7 +266,7 @@ impl Kept {
     }
 }
 
-/// What the part pool may be asked for at once, per run class of `2^c` part instances: the
+/// What the part pool may be asked for at once, per run class of $2^c$ part instances: the
 /// copies that may hold a run of the class, with the far instances of fading copies in class 0.
 /// A run released in a frame returns to its class's free list in the next, so copies removed
 /// since the last build still count. The pool's bump allocator takes a run only when its
@@ -1008,9 +1008,9 @@ impl Ptlas {
 
     /// The layout the copies placed so far take: room for every slot handed out and for the
     /// part runs their copies may hold at once, which [`Self::check_runs`] keeps within the
-    /// 2^24 part instances a released run names its start in. A layout that grows takes twice
+    /// $2^{24}$ part instances a released run names its start in. A layout that grows takes twice
     /// what it held, or what it must, so the builds that grow it stay few; slots stop at what
-    /// the scene's slot tables hold, and part instances at 2^24.
+    /// the scene's slot tables hold, and part instances at $2^{24}$.
     fn wanted(&self) -> Layout {
         let mut layout = self.layout;
         let slots = self.slot_partition.len() as u32;

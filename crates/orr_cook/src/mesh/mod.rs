@@ -65,7 +65,7 @@ pub struct MeshSettings {
     pub max_vertices_foliage: u16,
     /// Cluster triangle limit, a multiple of 16 up to 128; clusters aim for at least a quarter.
     pub max_triangles: u16,
-    /// Grid step, log2 of meters. A mesh with a position past 2^23 steps from its origin gets
+    /// Grid step, log2 of meters. A mesh with a position past $2^{23}$ steps from its origin gets
     /// the smallest coarser step that holds every position in 24 bits.
     pub position_step_log2: i8,
     /// Meters a skinned vertex may move from its rest position, for every cluster of a
@@ -187,7 +187,8 @@ pub struct MeshParts {
     pub values: Vec<u16>,
     /// Declared value count; every value is below it.
     pub count: u16,
-    /// One part per (value, section): part = value x sections + section.
+    /// One part per (value, section):
+    /// $\mathit{part} = \mathit{value} \times \mathit{sections} + \mathit{section}$.
     pub by_section: bool,
     /// Per vertex: the pivot of its part, alike for every vertex of a part within one grid
     /// step. Without it pivots are the model origin.
@@ -207,7 +208,8 @@ pub(crate) struct MeshData {
     pub(crate) sections: Vec<SectionData>,
     pub(crate) skin: Option<Skin>,
     pub(crate) parts: Option<PartData>,
-    /// The grid step may not be finer than `2^min_exponent` m (models joined crack-free).
+    /// The grid step may not be finer than $2^{\mathit{min\_exponent}}\,\mathrm{m}$ (models joined
+    /// crack-free).
     pub(crate) min_exponent: Option<i8>,
 }
 
@@ -467,8 +469,8 @@ pub(crate) fn frame_key(frame: Option<Frame>) -> Option<FrameKey> {
 
 /// What the displacement of a mesh whose points `linear` takes to its vertices passes through:
 /// `linear`'s symmetric stretch ([`crate::skin::left_stretch`]), none where `linear` is a turn or
-/// collapses more than one axis. Its entries lie on a grid of 2^-20 of the largest, so prims that
-/// only rounding parts share one.
+/// collapses more than one axis. Its entries lie on a grid of $2^{-20}$ of the largest, so prims
+/// that only rounding parts share one.
 pub(crate) fn section_frame(linear: DMat3) -> Option<Frame> {
     let stretch = crate::skin::left_stretch(linear);
     let largest = crate::import::largest(stretch);
@@ -1580,9 +1582,10 @@ const IDENTITY: [u32; MAX_CLUSTER_VERTICES] = {
     a
 };
 
-/// A cluster's uvs of one set as the page stores them: per axis the point `offset + q x step`
-/// nearest each uv, q a u16, `step` a power of two and `offset` a multiple of it. Every point
-/// is exact in f32, and the points of two clusters' grids nest.
+/// A cluster's uvs of one set as the page stores them: per axis the point
+/// $\mathit{offset} + q \times \mathit{step}$ nearest each uv, q a u16, `step` a power of two and
+/// `offset` a multiple of it. Every point is exact in f32, and the points of two clusters' grids
+/// nest.
 #[derive(Copy, Clone)]
 struct ClusterUvs {
     offset: [f32; 2],
@@ -1704,7 +1707,7 @@ fn f16_next(h: half::f16, up: bool) -> u16 {
 }
 
 /// The grid exponent `k` of positions: the smallest `k` at or over `step_log2` on whose grid
-/// every position's cell is within 2^23 of the origin, so that it and every offset between two
+/// every position's cell is within $2^{23}$ of the origin, so that it and every offset between two
 /// of them is exact in an f32.
 pub(crate) fn grid_exponent(positions: &[[f32; 3]], step_log2: i8) -> i8 {
     bounds_exponent(&position_bounds(positions), step_log2)
@@ -1742,7 +1745,7 @@ fn union(a: Aabb, b: Aabb) -> Aabb {
 }
 
 /// The exponent of the grid a mesh whose positions have box `b` is stored on: its own
-/// [`bounds_exponent`], no finer than `2^min`.
+/// [`bounds_exponent`], no finer than $2^{\mathit{min}}$.
 fn mesh_exponent(b: &Aabb, step_log2: i8, min: Option<i8>) -> i8 {
     bounds_exponent(b, step_log2).max(min.unwrap_or(i8::MIN))
 }
@@ -1762,7 +1765,7 @@ pub(crate) fn bounds_exponent(b: &Aabb, step_log2: i8) -> i8 {
     k
 }
 
-/// The grid of step `2^k` m: where it puts a coordinate.
+/// The grid of step $2^k\,\mathrm{m}$: where it puts a coordinate.
 #[derive(Copy, Clone)]
 pub(crate) struct Snap {
     step: f64,
@@ -1779,7 +1782,7 @@ impl Snap {
         }
     }
 
-    /// The cell of coordinate `x`. `as` saturates, so a cell past 2^23 stays past it.
+    /// The cell of coordinate `x`. `as` saturates, so a cell past $2^{23}$ stays past it.
     fn cell(&self, x: f32) -> i32 {
         (f64::from(x) * self.inverse + 0.5).floor() as i32
     }
@@ -1794,7 +1797,7 @@ impl Snap {
     }
 }
 
-/// The mesh grid: every position as an integer multiple of `2^k` meters.
+/// The mesh grid: every position as an integer multiple of $2^k$ meters.
 struct Grid {
     k: i8,
     truncate_bits: u8,

@@ -232,7 +232,7 @@ impl SubdInfo {
         ]
     }
 
-    /// The cage points posed by a skinning palette (`model[j] x inverse_binds[j]` per joint).
+    /// The cage points posed by a skinning palette (`model[j] * inverse_binds[j]` per joint).
     pub fn skinned_points(&self, palette: &[Affine3]) -> Vec<[f32; 3]> {
         self.points
             .iter()
@@ -354,7 +354,7 @@ impl TryFrom<u8> for PatchKind {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, NoUninit, CheckedBitPattern)]
 pub struct PatchParam {
-    /// Position of the patch in its face's grid of `2^levels()` patches per side.
+    /// Position of the patch in its face's grid of $2^{\mathit{levels}()}$ patches per side.
     pub u: u16,
     /// See [`Self::u`].
     pub v: u16,
@@ -382,7 +382,7 @@ impl PatchParam {
         self.kind.cv_count()
     }
 
-    /// Subdivision levels of the face's grid of patches: `2^levels` patches per side.
+    /// Subdivision levels of the face's grid of patches: $2^{\mathit{levels}}$ patches per side.
     pub fn levels(&self) -> u8 {
         self.depth - u8::from(self.flags & Self::NON_QUAD != 0)
     }
@@ -718,8 +718,8 @@ impl Page {
     }
 }
 
-/// Points from stencils over `source`: point `i` is the sum of `weights[t] x source[points[t]]`
-/// for `t` in `offsets[i]..offsets[i + 1]`, accumulated in f64.
+/// Points from stencils over `source`: point `i` is the sum of `weights[t] * source[points[t]]` for
+/// `t` in `offsets[i]..offsets[i + 1]`, accumulated in f64.
 pub fn apply_stencils<const N: usize>(
     offsets: &[u32],
     points: &[u32],
@@ -774,7 +774,7 @@ fn bspline(s: f32, t: f32, w: &mut [f32; 20], du: &mut [f32; 20], dv: &mut [f32;
 }
 
 /// Moves the weights of points beyond boundary edges onto the points that extrapolate them:
-/// a missing point is `2 x next - next but one`.
+/// a missing point is $2 \times \text{next} - \text{next but one}$.
 fn bspline_boundary(boundary: u8, w: &mut [f32; 20]) {
     if boundary & 1 != 0 {
         for i in 0..4 {

@@ -20,7 +20,7 @@ const LEVELS: u32 = ENVIRONMENT_SIZE.trailing_zeros();
 const GROUPS: u32 = ENVIRONMENT_SIZE / 8;
 const PYRAMID_ROOTS: usize = LEVELS as usize + 1;
 
-/// Floats in the importance pyramid: every level from `ENVIRONMENT_SIZE`^2 down to 1.
+/// Floats in the importance pyramid: every level from `ENVIRONMENT_SIZE`$^2$ down to 1.
 const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 - 1) / 3;
 
 pub(crate) struct EnvironmentBake {

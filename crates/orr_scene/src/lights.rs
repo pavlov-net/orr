@@ -56,7 +56,8 @@ pub enum Light {
     /// A sphere emitting [`intensity`](Light::Sphere::intensity) candela, shaped by
     /// [`shaping`](Light::Sphere::shaping). Only the BSDF rays of paths see its body: the camera
     /// does not, and its body casts no shadow. It stays dark where f32 cannot hold its radiance,
-    /// `intensity` over π [`radius`](Light::Sphere::radius)², or `radius`² as a normal number.
+    /// `intensity` over $\pi$ [`radius`](Light::Sphere::radius)$^2$, or `radius`$^2$ as a normal
+    /// number.
     Sphere {
         /// The sphere's center in world space.
         position: DVec3,
@@ -70,7 +71,7 @@ pub enum Light {
         shadows: bool,
     },
     /// A one-sided rectangle emitting [`luminance`](Light::Rect::luminance) nits towards
-    /// [`edge_x`](Light::Rect::edge_x) x [`edge_y`](Light::Rect::edge_y), shaped by
+    /// [`edge_x`](Light::Rect::edge_x) $\times$ [`edge_y`](Light::Rect::edge_y), shaped by
     /// [`shaping`](Light::Rect::shaping). Only the BSDF rays of paths see it: the camera does not,
     /// and its body casts no shadow.
     Rect {
@@ -123,11 +124,12 @@ pub enum DiscProfile {
     },
 }
 
-/// How a light's emission falls off around its axis, as UsdLux's `ShapingAPI` defines it. In
-/// a direction `θ` off the axis, emission is scaled by `lerp(focus_tint, 1, |cos θ|^focus)` and
-/// by `1 - smoothstep(θ, cone_angle (1 - cone_softness), cone_angle)`, and is 0 past
-/// [`cone_angle`](Shaping::cone_angle). The direction is the one light leaves along: from the point
-/// of the light it leaves toward what it lights.
+/// How a light's emission falls off around its axis, as UsdLux's `ShapingAPI` defines it. In a
+/// direction $\theta$ off the axis, emission is scaled by
+/// $\operatorname{lerp}(\mathit{focus\_tint}, 1, \lvert \cos \theta \rvert^{\mathit{focus}})$ and
+/// by $1 - \operatorname{smoothstep}(\theta, \mathit{cone\_angle} (1 - \mathit{cone\_softness}),
+/// \mathit{cone\_angle})$, and is 0 past [`cone_angle`](Shaping::cone_angle). The direction is
+/// the one light leaves along: from the point of the light it leaves toward what it lights.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shaping {
     /// Unit direction the light's emission centers on.
@@ -255,7 +257,7 @@ pub(crate) fn light_gpu(light: &Light, origin_cell: IVec3, cell_log2: u32) -> Li
     g
 }
 
-/// The cosine that `light_shaping` compares with for an angle off the axis. From π on every
+/// The cosine that `light_shaping` compares with for an angle off the axis. From $\pi$ on every
 /// direction lies within it, so -2 stands below every cosine, a rounded one past -1 included;
 /// below 0 none does, so 2 stands above every cosine.
 fn angle_cos(angle: f32) -> f32 {

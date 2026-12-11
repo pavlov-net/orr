@@ -120,7 +120,7 @@ fn triangle_set(c: &Cooked) -> Vec<[[u32; 3]; 3]> {
     out
 }
 
-/// A `n` x `n` grid of quads on [0, 1]^2 in xz, uv = xz, height from `h`.
+/// A $n \times n$ grid of quads on $[0, 1]^2$ in xz, uv = xz, height from `h`.
 fn grid(n: u32, h: impl Fn(f32, f32) -> f32) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) {
     let (mut p, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());
     for j in 0..=n {
@@ -739,7 +739,7 @@ fn bary_to_index(u: f32, v: f32, level: u32) -> u32 {
     b0 | (b1 << 1)
 }
 
-/// A 4x4 card atlas of 64-texel leaves with soft, ragged edges; odd cells have a one-texel
+/// A $4 \times 4$ card atlas of 64-texel leaves with soft, ragged edges; odd cells have a one-texel
 /// transparent vein through the leaf.
 fn card_atlas() -> Vec<u8> {
     png(256, 256, |x, y| {
@@ -759,7 +759,7 @@ fn card_atlas() -> Vec<u8> {
     })
 }
 
-/// `count` cards of 2x2 quads at scattered places and turns, each over one atlas cell.
+/// `count` cards of $2 \times 2$ quads at scattered places and turns, each over one atlas cell.
 fn cards(count: u32) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>) {
     let (mut pos, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
@@ -1223,7 +1223,8 @@ fn webp_textures_replace_their_core_source() {
     }
 }
 
-/// An animated WebP of 16x16 frames from lossless stills, canvas flags on, frames not blended.
+/// An animated WebP of $16 \times 16$ frames from lossless stills, canvas flags on, frames not
+/// blended.
 fn animated_webp(frames: &[Vec<u8>]) -> Vec<u8> {
     let chunk = |tag: &[u8; 4], data: &[u8]| {
         let mut c = tag.to_vec();
@@ -1971,7 +1972,7 @@ fn meshes_layout_places_each_mesh_and_keeps_shears() {
 }
 
 /// A unit quad facing +z as a library mesh with `material`, then texture asset `texture`
-/// from `pixels` (64 x 64, one channel), cooked.
+/// from `pixels` ($64 \times 64$, one channel), cooked.
 fn library_quad(
     material: Material,
     settings: MeshSettings,
@@ -2132,7 +2133,7 @@ fn a_library_mesh_reads_a_displacement_texture_with_negative_heights() {
     }
 }
 
-/// A normal-mapped 16 x 16 grid whose tangents follow its uvs, except on the vertex column
+/// A normal-mapped $16 \times 16$ grid whose tangents follow its uvs, except on the vertex column
 /// at x = 0.5 with `seam`, where they turn 90 degrees.
 fn normal_mapped(path: &Path, seam: bool) {
     let (pos, uv, idx) = grid(16, |_, _| 0.0);

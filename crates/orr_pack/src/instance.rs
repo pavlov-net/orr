@@ -12,18 +12,18 @@
 //! - Then on an animated page a blob per window of its [`MotionRow`]s
 //!   ([`InstancePageHeader::motion_blob`]), which stream by the page's clock.
 //!
-//! A record decodes to a transform relative to the page cell (edge `2^cell_log2` m). A compact
-//! record holds its translation on the page's grid, `origin + q * step` per axis, `q` the
-//! [`POSITION_BITS`]-bit [`grid_position`] and [`step`](InstancePageHeader::step) a power of two,
-//! so every grid point is an exact f32. Its linear part is a rotation in
-//! [`rot`](InstanceRecord::rot) and per-axis scale `2^(log2_scale_min + code * log2_scale_step)`
-//! applied before it, its x negated on a mirrored record ([`InstanceRecord::MIRROR`]); the scale
-//! step is a power of two too, so a log2 scale on its grid, 0 among them, decodes exactly. The cook
-//! gives a copy a compact record only when that record puts every point of the model's bounds
-//! within its tolerance of where the source placement puts it ([`displacement`]); any other copy's
-//! whole transform is a row of the exact table, in f32 as the renderer uses it, shared by records
-//! with the same transform. [`decode`] is the reference both for the GPU decode and for consumers'
-//! CPU queries.
+//! A record decodes to a transform relative to the page cell (edge
+//! $2^{\mathit{cell\_log2}}\,\mathrm{m}$). A compact record holds its translation on the page's
+//! grid, `origin + q * step` per axis, `q` the [`POSITION_BITS`]-bit [`grid_position`] and
+//! [`step`](InstancePageHeader::step) a power of two, so every grid point is an exact f32. Its
+//! linear part is a rotation in [`rot`](InstanceRecord::rot) and per-axis scale
+//! $2^{\mathit{log2\_scale\_min} + \mathit{code} \cdot \mathit{log2\_scale\_step}}$ applied before
+//! it, its x negated on a mirrored record ([`InstanceRecord::MIRROR`]); the scale step is a power
+//! of two too, so a log2 scale on its grid, 0 among them, decodes exactly. The cook gives a copy a
+//! compact record only when that record puts every point of the model's bounds within its tolerance
+//! of where the source placement puts it ([`displacement`]); any other copy's whole transform is a
+//! row of the exact table, in f32 as the renderer uses it, shared by records with the same
+//! transform. [`decode`] is the reference both for the GPU decode and for consumers' CPU queries.
 //!
 //! An animated page moves its records over time: [`InstancePageHeader::motion_times`] starts one
 //! interval each, and every interval holds a [`MotionRow`] per record, interval-major, which
@@ -153,12 +153,13 @@ impl InstancePageHeader {
 }
 
 /// A record of an animated page over one interval, `dt` seconds after the interval starts, 88 B:
-/// position `p + dt (v + a dt / 2)`, the rotation by [`spin`](Self::spin) degrees a second about
-/// its direction, and scale `s + g dt`. Linear interpolation is a velocity, and spherical a spin,
-/// so every way an instance can move is this one formula. An instance not there has a rotation of
-/// all zeros. Position and scale take `dt` in f32, as their own rounding is relative; the turn,
-/// which only matters modulo a full turn, is `|spin| dt` with neither rounded, reduced before it is
-/// turned into a rotation.
+/// position $p + \mathit{dt} (v + a \mathit{dt} / 2)$, the rotation by [`spin`](Self::spin) degrees
+/// a second about its direction, and scale $s + g \mathit{dt}$. Linear interpolation is a velocity,
+/// and spherical a spin, so every way an instance can move is this one formula. An instance not
+/// there has a rotation of all zeros. Position and scale take `dt` in f32, as their own rounding is
+/// relative; the turn, which only matters modulo a full turn, is
+/// $\lvert \mathit{spin} \rvert \mathit{dt}$ with neither rounded, reduced before it is turned into
+/// a rotation.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct MotionRow {
@@ -496,8 +497,8 @@ pub fn decode_scale(h: &InstancePageHeader, code: u32) -> f32 {
     (h.log2_scale_min + code as f32 * h.log2_scale_step).exp2()
 }
 
-/// The step between smallest-three component codes, the f32 nearest 1/sqrt(2) / 511: codes
-/// 0..=1022 cover the components' range +-1/sqrt(2), and code 511 is 0.
+/// The step between smallest-three component codes, the f32 nearest $1/\sqrt{2} / 511$:
+/// codes 0..=1022 cover the components' range $\pm 1/\sqrt{2}$, and code 511 is 0.
 pub const ROTATION_STEP: f32 = std::f32::consts::FRAC_1_SQRT_2 / 511.0;
 
 /// The unit quaternion (x, y, z, w) of a smallest-three code. Bits 30-31 name the
@@ -577,7 +578,7 @@ pub fn axis_rotation(index: u32) -> Mat3 {
 }
 
 /// The exact axis rotation whose matrix every entry of `q`'s rotation matrix is within
-/// 1e-6 of.
+/// $10^{-6}$ of.
 pub fn exact_axis_index(q: [f32; 4]) -> Option<u32> {
     let m = DMat3::from_quat(DQuat::from_array(q.map(f64::from)).normalize());
     (0..AXIS_ROTATIONS).find(|&i| m.abs_diff_eq(axis_rotation(i).as_dmat3(), 1e-6))

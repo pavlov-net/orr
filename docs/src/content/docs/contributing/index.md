@@ -99,3 +99,8 @@ bun run build    # full production build + link validation
 
 See `docs/README.md` in the repository for details on adding pages and how `rust-api.ts` generates
 the Rust API reference.
+
+Write math in doc comments and pages as TeX between dollar signs, inline as
+`$2 \times 10^{-4}\,\mathrm{cd/m^2}$`, or with `$$` on lines of their own around a displayed
+formula. The site renders it as MathML,
+and TeX that doesn't parse fails the build. A dollar sign in a code span stays literal.

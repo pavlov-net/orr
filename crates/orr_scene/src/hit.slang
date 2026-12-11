@@ -59,7 +59,7 @@ public float3 place(Placement p, float3 x)
 }
 
 /// The coordinate scale whose rounding a point placed by `pl` from mesh-space coordinates up to
-/// `vmax` (componentwise, >= 0) carries, beside its own magnitude: the largest render-space
+/// `vmax` (componentwise, $\ge 0$) carries, beside its own magnitude: the largest render-space
 /// coordinate `pl`'s linear part makes of them, which with the point's magnitude bounds the
 /// translation too, and the PTLAS's rounding in the frame it places the copy in.
 public float coordinate_scale(Placement pl, float3 vmax)
@@ -816,7 +816,7 @@ public struct SurfaceHit
 /// offset. An area of 0 off a triangle.
 public struct HitTriangle
 {
-    float area;      ///< render-space area, m²; 0 off a triangle
+    float area;      ///< render-space area, $\mathrm{m^2}$; 0 off a triangle
     float3 normal;   ///< unit front-face normal
     float3 position; ///< the point hit, render space
 }
@@ -1894,7 +1894,7 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
     anisotropy = particle_anisotropy(m.subsurface_scatter_anisotropy * scales[1]);
 }
 
-/// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off ±1, where the
+/// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off $\pm 1$, where the
 /// phase function is a delta (0/0 at its peak). OpenPBR allows the whole range, and a texture
 /// factor can leave it.
 public float particle_anisotropy(float g)

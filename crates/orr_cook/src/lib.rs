@@ -262,8 +262,8 @@ pub struct ArchiveSpec {
     /// In TOML, a file path.
     #[serde(deserialize_with = "manifest::file_target")]
     pub output: Target,
-    /// World cells of instance pages have an edge of `2^cell_log2` m; the renderer's cell
-    /// size must match. [`Self::DEFAULT_CELL_LOG2`] is 256 m.
+    /// World cells of instance pages have an edge of $2^{\mathit{cell\_log2}}\,\mathrm{m}$; the
+    /// renderer's cell size must match. [`Self::DEFAULT_CELL_LOG2`] is 256 m.
     #[serde(default = "manifest::default_cell_log2")]
     pub cell_log2: u8,
     /// Payload blobs as GDeflate pages, decompressed on the GPU, instead of zstd. Needs the

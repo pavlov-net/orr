@@ -143,7 +143,7 @@ impl Set {
     }
 }
 
-/// The reference pyramid: finest first, each coarser level by `reduce` over 2x2 blocks.
+/// The reference pyramid: finest first, each coarser level by `reduce` over $2 \times 2$ blocks.
 fn levels<T: Copy>(
     finest: Vec<T>,
     size: u32,

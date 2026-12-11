@@ -19,15 +19,15 @@
 //!   BC4 each, each multiplying its factor. A specular weight that can read past 1 is
 //!   R16_SFLOAT.
 //! - Displacement: R16 unorm from red, never collapsed; displacement is
-//!   `displacement_scale x texel + displacement_offset`. A height `h` stores across the
-//!   range `lo..hi` the image measures, as `(h - lo) / (hi - lo)`, with the scale and offset
-//!   compensated; a range past 0..1 widens the declared one. A range holding the height that
-//!   displaces by 0 widens by under a code so that it falls on one, and the offset reads it as
-//!   exactly 0. Heights along u and v cook alike,
-//!   each from its own channel, into [`Material::displacement_tangent`].
-//! - An image whose texels all lie within 1/255 of one value collapses into the material's
-//!   factor, clamped to the input's range as a texture stores it; a constant normal image, which
-//!   has no factor, cooks at 4x4. Under `MASK` an opacity image collapses only when its texels
+//!   $\mathit{displacement\_scale} \times \mathit{texel} + \mathit{displacement\_offset}$. A height
+//!   `h` stores across the range `lo..hi` the image measures, as `(h - lo) / (hi - lo)`, with the
+//!   scale and offset compensated; a range past 0..1 widens the declared one. A range holding the
+//!   height that displaces by 0 widens by under a code so that it falls on one, and the offset
+//!   reads it as exactly 0. Heights along u and v cook alike, each from its own channel, into
+//!   [`Material::displacement_tangent`].
+//! - An image whose texels all lie within 1/255 of one value collapses into the material's factor,
+//!   clamped to the input's range as a texture stores it; a constant normal image, which has no
+//!   factor, cooks at $4 \times 4$. Under `MASK` an opacity image collapses only when its texels
 //!   fall on one side of the cutoff. An image read past 0..1 as something else ([`Wrap::Border`],
 //!   [`Wrap::Constant`]) never collapses.
 //! - A slot's wrap and filter go to its binding, as does what it reads past 0..1: the image's

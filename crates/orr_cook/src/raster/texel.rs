@@ -1,4 +1,4 @@
-//! Texel formats of raster layers, the 2x2 reductions and value ranges.
+//! Texel formats of raster layers, the $2 \times 2$ reductions and value ranges.
 
 use fearless_simd::prelude::*;
 use orr_color::{srgb8_decode, srgb8_decode_fixed, srgb8_encode_fixed};
@@ -147,7 +147,7 @@ impl Texel {
     }
 }
 
-/// How a coarser LOD texel comes from its 2x2 block of finer texels.
+/// How a coarser LOD texel comes from its $2 \times 2$ block of finer texels.
 /// Arithmetic reductions write a NaN result as `0x7fc0_0000`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,7 +177,7 @@ impl Reduction {
 }
 
 /// Builds the coarser levels of a raster from its finest rows as they arrive: level `k`
-/// (1 for half the finest size) takes a row from every `2^k` finest rows.
+/// (1 for half the finest size) takes a row from every $2^k$ finest rows.
 pub(super) struct Cascade {
     t: Texel,
     r: Reduction,

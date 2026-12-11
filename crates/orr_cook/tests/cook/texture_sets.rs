@@ -5,10 +5,10 @@
 //!
 //! - `ORR_TEXTURE_SET=<dir>`: every PNG under `dir`, usage from its file name. With
 //!   `ORR_ATLAS=<dir name>:<cells>`, images in directories of that name are atlases of
-//!   `cells` x `cells`. Checks alpha coverage per mip, and per atlas cell.
+//!   $\mathit{cells} \times \mathit{cells}$. Checks alpha coverage per mip, and per atlas cell.
 //!   `ORR_TEXTURE_ONLY=<substring>` keeps the paths that contain it.
-//! - `ORR_HDR_SET=<dir>`: every `.hdr` under `dir` as a 1024^2 environment map; prints the
-//!   PSNR of the map resampled back to a 1024 x 512 equirect against the source.
+//! - `ORR_HDR_SET=<dir>`: every `.hdr` under `dir` as a $1024^2$ environment map; prints the
+//!   PSNR of the map resampled back to a $1024 \times 512$ equirect against the source.
 //!
 //! Both check that every compressed BCn tile is stored split and decodes to its blocks.
 //!
@@ -99,7 +99,7 @@ fn decode(vk_format: u32, w: u32, h: u32, data: &[u8], c: usize) -> Vec<f32> {
     out
 }
 
-/// The cook's coverage metric: 4x4 bilinear sub-samples per texel inside the rectangle.
+/// The cook's coverage metric: $4 \times 4$ bilinear sub-samples per texel inside the rectangle.
 fn coverage(a: &[f32], w: u32, [x0, y0, rw, rh]: [u32; 4], cutoff: f32) -> f32 {
     let at = |x: i64, y: i64| {
         let x = x.clamp(i64::from(x0), i64::from(x0 + rw) - 1) as usize;

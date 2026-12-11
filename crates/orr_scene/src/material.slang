@@ -252,7 +252,7 @@ public struct MaterialGpu
     uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's
     TextureStreamGpu** texture_streams; ///< by heap index, null where it neither streams nor has a neural set; orr sets it
     uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`
-    float uv_transforms[TEXTURE_SLOTS * 6];      ///< per slot a-1 b c d e-1 f: u' = a u + b v + c, v' = d u + e v + f; 0 = identity
+    float uv_transforms[TEXTURE_SLOTS * 6];      ///< per slot $a - 1$ $b$ $c$ $d$ $e - 1$ $f$: $u' = a u + b v + c$, $v' = d u + e v + f$; 0 = identity
     float outside[TEXTURE_SLOTS * 4];            ///< per slot, what it reads past TEXTURE_CONSTANT and where a tile set has no tile
 }
 
@@ -448,8 +448,8 @@ public uint material_class(MaterialGpu* m)
     return (m.flags & MATERIAL_PRESENCE) != 0 ? CLASS_PRESENCE : CLASS_OPAQUE;
 }
 
-/// Emitted radiance of `m` in nits: `emission_color x emission_luminance` with
-/// MATERIAL_EMISSIVE, else 0.
+/// Emitted radiance of `m` in nits: $\mathit{emission\_color} \times \mathit{emission\_luminance}$
+/// with MATERIAL_EMISSIVE, else 0.
 public float3 material_emission(MaterialGpu* m)
 {
     return (m.flags & MATERIAL_EMISSIVE) != 0 ? m.emission_color * m.emission_luminance : float3(0.0);

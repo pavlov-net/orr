@@ -274,7 +274,7 @@ impl DisplayFrame<'_> {
 
     /// Seconds from the frame's own image to presented image `presented` (below
     /// [`DisplayFrame::ui_layers`]), for a frame `delta` seconds after the previous one.
-    /// Generated image k of n shows the time k / (n + 1) of the way from the previous frame
+    /// Generated image k of n shows the time $k / (n + 1)$ of the way from the previous frame
     /// to this one, so its offset is negative; the frame's own image's is 0.
     pub fn ui_time_offset(&self, presented: u32, delta: f32) -> f32 {
         let n = self.ui_layers() - 1;

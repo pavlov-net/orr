@@ -128,7 +128,7 @@ impl Projection {
 /// The lens the camera effects read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lens {
-    /// Focal length = sensor_width / (2 tan(fov_x / 2)).
+    /// Focal length $= \mathit{sensor\_width} / (2 \tan(\mathit{fov\_x} / 2))$.
     pub sensor_width_mm: f32,
     /// With the output height it gives the pixel pitch, which sets how many pixels glare
     /// reaches: the same share of the output's height at any aspect ratio. It need not follow
@@ -187,7 +187,8 @@ pub enum Focus {
         /// The point of the render focused on, from (0, 0) at the top left to (1, 1) at the bottom
         /// right.
         uv: [f32; 2],
-        /// 1/s: each second the focus closes all but e^-speed of its gap to the depth there.
+        /// $\mathrm{1/s}$: each second the focus closes all but $e^{-\mathit{speed}}$ of its gap to
+        /// the depth there.
         speed: f32,
     },
 }
@@ -202,15 +203,15 @@ pub struct Glare {
 }
 
 /// Lens distortion applied in tonemap's gather. The output pixel at radius `r` from the
-/// center, in half-diagonals, takes green from radius `s r (1 + k1 r^2 + k2 r^4)`: positive
+/// center, in half-diagonals, takes green from radius $s r (1 + k_1 r^2 + k_2 r^4)$: positive
 /// [`k1`](LensDistortion::k1) gives barrel distortion, negative pincushion. `s` scales the image so
 /// every output pixel samples inside the rendered frame, the border reaching its edge. The radius
 /// must map monotonically over the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LensDistortion {
-    /// Radial distortion, of `r^2`.
+    /// Radial distortion, of $r^2$.
     pub k1: f32,
-    /// Radial distortion, of `r^4`.
+    /// Radial distortion, of $r^4$.
     pub k2: f32,
     /// Lateral chromatic aberration: red samples at green's radius times
     /// `1 + chromatic_aberration`, blue times `1 - chromatic_aberration`.
@@ -294,7 +295,7 @@ pub struct RasterView {
     /// them ([`crate::Budgets`]), so they drop only where that is more than a cluster to each
     /// pixel of the detail target's error over the render extent, in the frames before they
     /// have grown to what the frames ask for; while device memory has no room for them; and
-    /// past the 2^25 visible clusters a visibility buffer word can name.
+    /// past the $2^{25}$ visible clusters a visibility buffer word can name.
     pub counts: GpuPtr<u32>,
     /// The view's raster state: [`gbuffer`](RasterView::gbuffer) and the culling lists, the
     /// particle list among them.

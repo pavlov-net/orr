@@ -237,7 +237,7 @@ impl FormatInfo {
         Some(Self { block, bytes })
     }
 
-    /// Bytes of a `w` x `h` mip with tightly packed block rows.
+    /// Bytes of a $w \times h$ mip with tightly packed block rows.
     pub fn mip_bytes(self, w: u32, h: u32) -> usize {
         w.div_ceil(self.block) as usize * h.div_ceil(self.block) as usize * self.bytes as usize
     }
@@ -264,12 +264,12 @@ pub fn tile_grid(h: &TextureHeader, mip: u32) -> [u32; 2] {
     [w.div_ceil(tw), hh.div_ceil(th)]
 }
 
-/// Texels per axis of `mip` of a `width` x `height` texture, at least 1.
+/// Texels per axis of `mip` of a $\mathit{width} \times \mathit{height}$ texture, at least 1.
 pub fn mip_size(width: u32, height: u32, mip: u32) -> [u32; 2] {
     [(width >> mip).max(1), (height >> mip).max(1)]
 }
 
-/// Mips down to 1x1.
+/// Mips down to $1 \times 1$.
 pub fn full_mip_count(width: u32, height: u32) -> u32 {
     width.max(height).max(1).bit_width()
 }
@@ -325,7 +325,7 @@ pub fn untile(f: FormatInfo, w: u32, h: u32, tiles: &[u8]) -> Vec<u8> {
 }
 
 /// Tangent-space normal maps: two snorm channels hold x and y as they are, so a flat normal's 0
-/// is a code, and z is rebuilt as `sqrt(1 - x^2 - y^2)`. The Slang `orr_pack.normal_map`
+/// is a code, and z is rebuilt as $\sqrt{1 - x^2 - y^2}$. The Slang `orr_pack.normal_map`
 /// module decodes alike.
 pub mod normal {
     /// The z of a normal with components `x` and `y`.
@@ -339,7 +339,7 @@ pub mod normal {
     }
 }
 
-/// Normal maps of mesh space directions: three unorm channels hold `(127 v + 128) / 255` of
+/// Normal maps of mesh space directions: three unorm channels hold $(127 v + 128) / 255$ of
 /// each component `v`, so -1, 0 and 1 are codes 1, 128 and 255 and every axis is exact. The
 /// Slang `orr_pack.normal_map` module decodes alike.
 pub mod object_normal {
@@ -355,9 +355,9 @@ pub mod object_normal {
 }
 /// The equal-area octahedral sphere mapping of environment maps (Clarberg 2008).
 ///
-/// Map coordinates `(s, t)` cover `[0, 1]^2`; `t` grows with the texel row. The center of
+/// Map coordinates `(s, t)` cover $[0, 1]^2$; `t` grows with the texel row. The center of
 /// the map is +Y, the corners are -Y, and the four edge midpoints lie on the horizon. Texels
-/// of an `n` x `n` map have equal solid angle `4 pi / n^2`. Across the map's edges, the
+/// of an $n \times n$ map have equal solid angle $4\pi / n^2$. Across the map's edges, the
 /// neighbor of texel `(-1, y)` is `(0, n - 1 - y)`, and likewise on the other three edges.
 pub mod octahedral {
     use std::f32::consts::PI;

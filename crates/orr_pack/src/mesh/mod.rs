@@ -14,8 +14,8 @@
 //!   bits of the grid offset `local` from the cluster's anchor. A page holding a cluster that spans
 //!   more than 16 bits ([`Cluster::local_max`]) has the high 16 bits of every vertex's offset at
 //!   [`highs_offset`](PageHeader::highs_offset), u16x3 per vertex alike, so `local = low | high <<
-//!   16`; on other pages that region is empty. Mesh-space position is `(anchor + local) x
-//!   2^position_exponent`.
+//!   16`; on other pages that region is empty. Mesh-space position is
+//!   $(\mathit{anchor} + \mathit{local}) \times 2^{\mathit{position\_exponent}}$.
 //! - Attributes at [`attrs_offset`](PageHeader::attrs_offset),
 //!   [`attr_stride`](PageHeader::attr_stride) bytes per vertex: normal (octahedral, 2x16 snorm,
 //!   [`oct_encode`]), tangent when the mesh has [`MeshHeader::TANGENT`] (octahedral, x 16-bit and y
@@ -71,7 +71,7 @@ pub struct MeshHeader {
     pub sphere: Sphere,
     /// The grid step the mesh was cooked asking for, log2 of meters.
     pub position_step_log2: i8,
-    /// The grid step `k`: positions are integers times `2^k` meters. Coarser than
+    /// The grid step `k`: positions are integers times $2^k$ meters. Coarser than
     /// [`position_step_log2`](Self::position_step_log2) only where a position needs it to fit 24
     /// bits.
     pub position_exponent: i8,
@@ -135,11 +135,11 @@ pub struct MeshHeader {
 
 /// What a section's displacement heights pass through: the symmetric stretch `V` of the linear
 /// transform the cook baked into its vertices, as columns, heights being lengths of the space
-/// before it. A height `h` along unit normal `n` moves a point by `V unit(V n) h`, and one along
-/// a unit tangent `t` by `t h / |V^-1 t|`: the move in the space before, taken through the
-/// transform, which `V` does to lengths and angles as the transform does without its turn. A move
-/// is never longer than `h` times `V`'s largest singular value. An axis `V` collapses takes no
-/// tangent move.
+/// before it. A height `h` along unit normal `n` moves a point by $V \operatorname{unit}(V n) h$,
+/// and one along a unit tangent `t` by $t h / \lvert V^{-1} t \rvert$: the move in the space
+/// before, taken through the transform, which `V` does to lengths and angles as the transform does
+/// without its turn. A move is never longer than `h` times `V`'s largest singular value. An axis
+/// `V` collapses takes no tangent move.
 pub type Frame = [[f32; 3]; 3];
 
 impl MeshHeader {
@@ -455,8 +455,8 @@ pub struct Cluster {
     /// [`Self::ANIMATED_PART`], [`Self::MERGED`], [`Self::SOLID`], the tangent set at
     /// [`Self::TANGENT_SET_SHIFT`] and the [`SurfaceClass`] at [`Section::CLASS_SHIFT`].
     pub flags: u8,
-    /// Rest AABB is `(anchor, anchor + local_max) x 2^k`. Past [`LOCAL_LOW_MAX`] on an axis,
-    /// the cluster's page holds high halves.
+    /// Rest AABB is $(\mathit{anchor}, \mathit{anchor} + \mathit{local\_max}) \times 2^k$. Past
+    /// [`LOCAL_LOW_MAX`] on an axis, the cluster's page holds high halves.
     pub local_max: [u32; 3],
     /// f16 bits, meters, each 0 or normal and rounded outward, so a device that flushes
     /// subnormal halves reads the same bound.
@@ -467,9 +467,9 @@ pub struct Cluster {
     pub displacement_max: u16,
     /// Zero.
     pub _pad: u16,
-    /// Per uv set, the grid its 2x16 values `q` count on: a uv is `uv_offset + q x uv_step`, with
-    /// [`uv_step`](Self::uv_step) a power of two and `uv_offset` a multiple of it, so every uv is
-    /// exact.
+    /// Per uv set, the grid its 2x16 values `q` count on: a uv is
+    /// $\mathit{uv\_offset} + q \times \mathit{uv\_step}$, with [`uv_step`](Self::uv_step) a power
+    /// of two and `uv_offset` a multiple of it, so every uv is exact.
     pub uv_offset: [[f32; 2]; 2],
     /// Per uv set: the grid step, a power of two.
     pub uv_step: [[f32; 2]; 2],
@@ -580,7 +580,7 @@ pub struct ClusterSet {
 }
 
 /// A node of a set's tree over a range of the set's clusters: a perfect binary heap, node
-/// `i`'s children at `2i + 1` and `2i + 2`, its leaves all one depth. Each node splits its
+/// `i`'s children at $2i + 1$ and $2i + 2$, its leaves all one depth. Each node splits its
 /// clusters at their median along the longest axis of their centers.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -1169,8 +1169,9 @@ impl<'a> PageView<'a> {
 }
 
 /// Linear blend skinning of a cluster's vertices: vertex `i` lands in `out[i]` at
-/// `sum_k weight_k x (palette[joint_k] x position)`, in mesh space. `palette` holds the
-/// skinning matrices ([`crate::skeleton::SkeletonInfo::palette`]).
+/// $\sum_k \mathit{weight}_k \times (\mathit{palette}[\mathit{joint}_k] \times \mathit{position})$,
+/// in mesh space. `palette` holds the skinning matrices
+/// ([`crate::skeleton::SkeletonInfo::palette`]).
 ///
 /// Panics if the mesh has no [`MeshHeader::SKIN`], a vertex names a joint past `palette`,
 /// or `out` is shorter than the cluster's vertices.
@@ -1191,7 +1192,7 @@ pub fn skin(view: &PageView<'_>, c: &Cluster, palette: &[Affine3], out: &mut [[f
     }
 }
 
-/// The value of unorm16 code `q`, `q x (1 / 65535)`: a product, which rounds alike on every
+/// The value of unorm16 code `q`, $q \times (1 / 65535)$: a product, which rounds alike on every
 /// device where a division need not, and takes 65535 to exactly 1. `orr_shaders.packing`'s
 /// `unpack_unorm4x16`.
 pub fn unorm16(q: u16) -> f32 {
@@ -1248,7 +1249,8 @@ fn oct_unwrap([mut x, mut y]: [f32; 2]) -> [f32; 3] {
     [x * inv, y * inv, z * inv]
 }
 
-/// `round(clamp(v, -1, 1) x max)` as two's complement bits.
+/// $\operatorname{round}(\operatorname{clamp}(v, -1, 1) \times \mathit{max})$ as two's complement
+/// bits.
 fn snorm(v: f32, max: f32) -> u32 {
     ((v.clamp(-1.0, 1.0) * max).round() as i32).cast_unsigned()
 }

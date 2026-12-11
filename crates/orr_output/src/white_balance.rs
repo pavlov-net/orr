@@ -31,7 +31,7 @@ pub const WHITE_BALANCE_DUV: f32 = 0.05;
 pub struct AutoWhiteBalance {
     /// Per second.
     pub speed: f32,
-    /// cd/m2.
+    /// $\mathrm{cd/m^2}$.
     pub virtual_light_nits: f32,
     /// `None` meters the histogram alone.
     pub references: Option<MeterWeights>,

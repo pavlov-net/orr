@@ -317,7 +317,7 @@ pub enum GuideKind {
     DiffuseAlbedo,
     /// Specular albedo ([`LightingView::specular_albedo`]).
     SpecularAlbedo,
-    /// 0.5 n + 0.5.
+    /// $0.5 n + 0.5$.
     Normal,
     /// Linear roughness in every channel.
     Roughness,
@@ -447,7 +447,7 @@ fn photon_bounces(features: SceneFeatures) -> u32 {
     }
 }
 
-/// The reference photon map's cell offset in frame `index` of sample set `seed`, in [0, 1)^3 of
+/// The reference photon map's cell offset in frame `index` of sample set `seed`, in $[0, 1)^3$ of
 /// a cell.
 fn photon_offset(index: u32, seed: u32) -> [f32; 3] {
     let mix = |mut h: u32| {
@@ -931,7 +931,7 @@ impl LightingView {
     }
 
     /// R16F, ray reconstruction's depth-of-field guide, held where [`Self::requests`] was
-    /// `reconstructed`: per pixel `guide_luminance(after - before)` (`(r + 2g + b) / 4`) of
+    /// `reconstructed`: per pixel `guide_luminance(after - before)` ($(r + 2g + b) / 4$) of
     /// what changed the radiance from what the other guides show. The guide resolve given the
     /// target clears it, and [`LightingKernels::record_frosted_glass`] adds the frosted-glass
     /// term.
@@ -1433,10 +1433,10 @@ fn state_may(features: SceneFeatures, lighting: &ViewLighting) -> u64 {
         | bit(interiors, MAY_INTERIORS)
 }
 
-/// `PathRoot::width_multiplier` and `width_shift` for a view `width` pixels wide: the shift is
-/// 30 plus the width's bit length and the multiplier 2^shift / width rounded up, with which a
-/// multiply and a shift divide any index below 2^30, such as a path's item index below the
-/// view's pixel count, by the width exactly.
+/// `PathRoot::width_multiplier` and `width_shift` for a view `width` pixels wide: the shift is 30
+/// plus the width's bit length and the multiplier $2^{\mathit{shift}} / \mathit{width}$ rounded up,
+/// with which a multiply and a shift divide any index below $2^{30}$, such as a path's item index
+/// below the view's pixel count, by the width exactly.
 fn pixel_divisor(width: u32) -> (u32, u32) {
     let shift = 30 + (32 - width.leading_zeros());
     let multiplier = (1u64 << shift).div_ceil(u64::from(width));
@@ -2198,20 +2198,20 @@ impl LightingKernels {
     }
 
     /// Records media apply into `view`'s radiance after [`Self::record_media`] and the paths that
-    /// wrote the radiance: each pixel's radiance x the transmittance over its camera segment to its
-    /// surface, plus the in-scatter over it, from the froxels to the scene's
+    /// wrote the radiance: each pixel's radiance $\times$ the transmittance over its camera segment
+    /// to its surface, plus the in-scatter over it, from the froxels to the scene's
     /// [`near_range`](crate::SceneLightingSettings::near_range), the aerial-perspective LUT to
     /// [`MediaSettings::ap_range`] and a march past it. Sky pixels take the froxels' whole range;
     /// the environment carries the medium beyond. Medium proxies the camera ray crosses, at most
     /// the nearest 4 per pixel, are marched per pixel at their voxel spacing, lit by the froxels'
     /// isotropic light and [`MediaSettings::proxy_shadow_rays`] shadow rays. Smoke producers come
-    /// through the froxels inside `near_range` and as
-    /// one lit layer per pixel past it. The reference's paths take the linked medium themselves,
-    /// and it marches the proxies and smoke per pixel. Where no camera segment can hold a medium
-    /// ([`Self::record_media`]) the radiance stays as the paths wrote it. Also writes the frame's
-    /// [`LightingView::particle_lighting`] for the transparency hook after it. Orders nothing after
-    /// it. Waits for media apply's pipeline where no view asked for it ahead
-    /// ([`Self::prepare_paths`]); an error where it failed to compile.
+    /// through the froxels inside `near_range` and as one lit layer per pixel past it. The
+    /// reference's paths take the linked medium themselves, and it marches the proxies and smoke
+    /// per pixel. Where no camera segment can hold a medium ([`Self::record_media`]) the radiance
+    /// stays as the paths wrote it. Also writes the frame's [`LightingView::particle_lighting`] for
+    /// the transparency hook after it. Orders nothing after it. Waits for media apply's pipeline
+    /// where no view asked for it ahead ([`Self::prepare_paths`]); an error where it failed to
+    /// compile.
     pub fn record_media_apply(
         &self,
         list: &mut CommandList<'_>,
@@ -2231,10 +2231,10 @@ impl LightingKernels {
     /// scene's [`SceneLighting::record`], the view's raster half in the same or an earlier list and
     /// [`Self::record_media`] where that runs in the frame: its local light samplers, its layer
     /// guides, the world cache's update paths and the view dispatch; orders nothing after it. The
-    /// layer guides cover the 8 x 8 tiles the G-buffer's layer tiles mark and the tiles beside
-    /// them, where a camera ray up to the opaque depth finds each pixel's first dielectric or
-    /// presence layer and leaves its guide for [`Self::record_guides`]. Every tile counts while a
-    /// layer may lie before the near plane, while [`ViewLighting::camera_medium`] is set and when
+    /// layer guides cover the $8 \times 8$ tiles the G-buffer's layer tiles mark and the tiles
+    /// beside them, where a camera ray up to the opaque depth finds each pixel's first dielectric
+    /// or presence layer and leaves its guide for [`Self::record_guides`]. Every tile counts while
+    /// a layer may lie before the near plane, while [`ViewLighting::camera_medium`] is set and when
     /// the G-buffer has no layer tiles. The scene's first real-time view of a frame then traces the
     /// frame's caustic photons ([`crate::CausticSettings`]) and resolves the scene's grid, which
     /// every view's paths of the frame gather from; the reference traces photons of its own each
@@ -2244,8 +2244,8 @@ impl LightingKernels {
     /// [`Self::record_media`] of the same frame where it ran, and those froxels hold the camera
     /// segment through an interior, which media apply adds; without them the path samples it. The
     /// scene's first view in a frame traces one update path per
-    /// [`update_block`](crate::WorldCacheSettings::update_block)^2 pixels, its later views one per
-    /// four times as many. The reference traces none, never reads the cache, builds no local
+    /// [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, its later views one
+    /// per four times as many. The reference traces none, never reads the cache, builds no local
     /// samplers and adds nothing to the scene's light feedback; it traces its camera rays through
     /// its lens in the same paths. With [`ViewPass::dof_background`] a dispatch of its own writes
     /// the view's background layer, made at the first such call; without it the layer is freed.
@@ -2991,8 +2991,10 @@ mod tests {
     use super::pixel_divisor;
 
     /// The multiplier of every width a view can have meets Granlund and Montgomery's condition
-    /// (1994, theorem 4.2) for indices below 2^30: 2^shift <= multiplier * width <=
-    /// 2^shift + 2^(shift - 30), with the shift 30 plus the width's bit length.
+    /// (1994, theorem 4.2) for indices below $2^{30}$:
+    /// $2^{\mathit{shift}} \le \mathit{multiplier} \cdot \mathit{width} \le
+    /// 2^{\mathit{shift}} + 2^{\mathit{shift} - 30}$, with the shift 30 plus the width's bit
+    /// length.
     #[test]
     fn pixel_divisors_divide_every_index_exactly() {
         for width in 1..=1 << 16 {

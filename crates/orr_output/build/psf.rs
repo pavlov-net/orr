@@ -30,7 +30,8 @@ impl Diaphragm {
     }
 
     /// The point spread function at frequency `nu` (cycles per diameter, so image radius
-    /// over lambda * N): |F|^2 / area, which integrates to 1 over the plane.
+    /// over $\lambda N$): $\lvert F \rvert^2 / \mathit{area}$, which integrates to 1 over the
+    /// plane.
     pub fn psf(&self, nu: [f64; 2]) -> f64 {
         let q = [2.0 * PI * nu[0], 2.0 * PI * nu[1]];
         let q2 = q[0] * q[0] + q[1] * q[1];

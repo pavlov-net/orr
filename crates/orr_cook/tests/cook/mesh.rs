@@ -210,8 +210,8 @@ fn key(section: u16, p: [[f32; 3]; 3]) -> (TriKey, usize) {
     )
 }
 
-/// Cooks the fixture at a scale and checks the grid, which is `2^k` m, clusters, attributes
-/// and materials against values computed here from the source; returns how many clusters
+/// Cooks the fixture at a scale and checks the grid, which is $2^k\,\mathrm{m}$, clusters,
+/// attributes and materials against values computed here from the source; returns how many clusters
 /// span more than 16 bits.
 fn check_fixture(scale: f32, translation: [f32; 3], k: i32) -> usize {
     let d = dir(&format!("mesh-{scale}-{}", translation[0]));
@@ -410,8 +410,8 @@ fn large_fixture_on_the_finest_grid() {
     assert!(check_fixture(150.0, [-2000.0, 10.0, 0.5], -11) > 0);
 }
 
-/// 2^23 steps of 2^-11 m is 4096 m: past it the step coarsens to keep every position in 24
-/// bits.
+/// $2^{23}$ steps of $2^{-11}\,\mathrm{m}$ is 4096 m: past it the step coarsens to keep every
+/// position in 24 bits.
 #[test]
 fn fixture_past_24_bits_on_a_coarser_grid() {
     assert_eq!(check_fixture(1.0, [5000.0, 0.0, 0.0], -10), 0);

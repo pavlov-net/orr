@@ -93,7 +93,7 @@ impl Profile {
         self.top - self.radius
     }
 
-    /// Rayleigh relative to the ground, aerosol per unit vertical column (1/m), ozone
+    /// Rayleigh relative to the ground, aerosol per unit vertical column ($\mathrm{1/m}$), ozone
     /// relative to its peak, fog relative to its base.
     pub(super) fn densities(&self, h: f64) -> Densities {
         [
@@ -310,7 +310,7 @@ impl Leg {
     }
 }
 
-/// A ray in the local frame: the ground plane is y = 0 with +y up, and the planet's
+/// A ray in the local frame: the ground plane is $y = 0$ with +y up, and the planet's
 /// center is at (0, -radius, 0).
 #[derive(Clone, Copy)]
 pub(super) struct Ray {
@@ -374,7 +374,7 @@ impl Ray {
         }
     }
 
-    /// Where the ray leaves the atmosphere from t = 0, and whether it leaves through the
+    /// Where the ray leaves the atmosphere from $t = 0$, and whether it leaves through the
     /// ground. In the plane geometry a ray is followed for at most `PLANE_REACH`.
     pub(super) fn exit(&self, thickness: f64) -> (f64, bool) {
         match self.geometry {
@@ -408,7 +408,7 @@ impl Ray {
 }
 
 /// Columns of the four components from a point to the top of the atmosphere, on
-/// Bruneton's (r, mu) mapping of the spherical planet with rows at sqrt(rho / H), which
+/// Bruneton's $(r, \mu)$ mapping of the spherical planet with rows at $\sqrt{\rho / H}$, which
 /// resolves thin layers near the ground; rays that hit the ground have none.
 pub(super) struct Columns {
     data: Vec<Densities>,

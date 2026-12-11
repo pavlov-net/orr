@@ -7,7 +7,7 @@
 //! segment, which shrink to nothing as `t` falls to `n - 2`, where the pattern turns into the
 //! one with `n - 2` segments. Points move continuously as factors change, and an edge's
 //! points depend only on its own factor. Inside lie rings spaced the same way at the largest
-//! factor: ring `r` has `n - 2r` segments per side and the innermost is one triangle. The
+//! factor: ring `r` has $n - 2r$ segments per side and the innermost is one triangle. The
 //! outer edges stitch to ring 1 as if they had ring 1's count plus two, with the extra
 //! points collapsed into the edge's middle segment.
 //!
@@ -92,7 +92,7 @@ fn vertex_zeros(key: u32, zeros: u32) -> u32 {
     }
 }
 
-/// `s / BARY_ONE` rounded so that r(s) + r(BARY_ONE^2 - s) == BARY_ONE.
+/// `s / BARY_ONE` rounded so that $r(s) + r(\mathit{BARY\_ONE}^2 - s) = \mathit{BARY\_ONE}$.
 fn round_symmetric(s: u64) -> u32 {
     const ONE: u64 = BARY_ONE as u64;
     if s <= ONE / 2 * ONE {
