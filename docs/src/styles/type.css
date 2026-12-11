@@ -625,6 +625,29 @@ h1#_top {
 :where(#starlight__sidebar .top-level) .group-label > .large {
   font-size: inherit;
 }
+/* The menu's footer is one row like the list's, seven units with the text's baseline on the fifth,
+   so its icons, centred in the row, sit on the middle of the text's capitals. Its rule is a
+   hairline that takes no height. The theme's select is a control and can't be trimmed, so its line
+   is placed from Inter's metrics, as code's are from Geist Mono's. */
+.mobile-preferences {
+  border-top: 0;
+  box-shadow: inset 0 1px var(--sl-color-gray-6);
+  padding-block: calc(3 * var(--g));
+}
+.mobile-preferences .social-icons {
+  padding-block: 0;
+}
+.mobile-preferences select {
+  --size: calc(3 * var(--g) / var(--inter-cap));
+  --line: calc(5 * var(--g));
+  --leading: calc(var(--line) - (var(--inter-ascent) + var(--inter-descent)) * var(--size));
+  --pt: calc(5 * var(--g) - var(--leading) / 2 - var(--inter-ascent) * var(--size));
+  font-size: var(--size);
+  line-height: var(--line);
+  padding-top: var(--pt);
+  padding-bottom: calc(2 * var(--g) - var(--pt));
+}
+
 @media (min-width: 50rem) {
   :where(#starlight__sidebar .top-level) a {
     --cap: 2.5;
