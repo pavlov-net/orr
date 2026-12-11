@@ -2,6 +2,8 @@ import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import slang from "slang-language-extension/syntaxes/slang.tmLanguage.json" with { type: "json" };
 import starlightLinksValidator from "starlight-links-validator";
+import { lucideStarlightIcons } from "./src/icons/integration.ts";
+import { lucideMaskUrl } from "./src/icons/lucide.ts";
 import { sidebar } from "./src/sidebar.ts";
 
 export default defineConfig({
@@ -12,6 +14,7 @@ export default defineConfig({
     "/guides/linking": "/guides/sky-and-environment/",
   },
   integrations: [
+    lucideStarlightIcons(),
     {
       name: "theme-debug",
       hooks: {
@@ -47,6 +50,7 @@ export default defineConfig({
           uiFontSize: "0.8125rem",
           uiLineHeight: "1.5rem",
           borderWidth: "0px",
+          frames: { copyIcon: lucideMaskUrl("copy") },
         },
       },
       components: { Hero: "./src/components/Hero.astro" },
