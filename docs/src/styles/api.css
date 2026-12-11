@@ -52,8 +52,11 @@
 }
 /* A member's name is set in code, which runs wider than prose, so it takes a step below the page's
    own third-level headings. */
+.api-member {
+  --member-cap: 3;
+}
 .sl-markdown-content .api-member > .sl-heading-wrapper.level-h3 {
-  --cap: 3;
+  --cap: var(--member-cap);
   --lh: 6;
 }
 .api-field > code,
@@ -72,6 +75,25 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+/* A source icon's page ends 22 of its 24 units down, and that foot sits on the baseline of the text
+   beside it. On the kind line the icon floats from the top of the line's box, half the leading and
+   the ascent above the baseline; beside a member's heading it floats from the heading's trimmed
+   top, its cap line. */
+.api-src {
+  --icon-foot: calc(16px * 22 / 24);
+}
+.api-kind .api-src {
+  margin-top: calc(var(--half) + var(--inter-ascent) * var(--size) - var(--icon-foot));
+}
+.api-member > .api-src {
+  margin-top: calc(var(--member-cap) * var(--g) - var(--icon-foot));
+}
+/* The item's crate or module, which the kind line names, is set in code like every API name. */
+.api-kind > a {
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+  font-size-adjust: cap-height var(--inter-cap);
 }
 /* A source link is an icon button, six units square, whose name shows below it on hover, set like
    the code blocks' "Copied" note. It sits in the line's box without growing it. */
