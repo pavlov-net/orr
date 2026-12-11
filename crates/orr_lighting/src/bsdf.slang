@@ -1399,10 +1399,13 @@ public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi)
     float sss = (1.0 - p.transmission_weight) * (1.0 - p.metalness) * p.subsurface_weight;
     if ((p.flags & BSDF_THIN_WALLED) != 0 || !(sss > 0.0) || !(dot(n, wi) > 0.0))
         return float3(0.0);
-    if (!(class_has(CLASS_COAT) && may(MAY_COAT)) || (p.flags & BSDF_COAT) == 0 || !(p.coat_weight > 0.0) || all(p.coat_color >= 1.0))
+    // The coat's color along `wi` as `Bsdf.passage` takes it from the coat's frame, in air like
+    // the rest of the exit, without the kernel's `BSDF_CLASS`: the map's gather runs in a kernel
+    // that shades no class.
+    if (!may(MAY_COAT) || (p.flags & BSDF_COAT) == 0 || !(p.coat_weight > 0.0) || all(p.coat_color >= 1.0))
         return float3(1.0);
-    Bsdf s = bsdf_prepare(p, n, wi);
-    return s.passage(s.coat_v.z);
+    float c = (p.flags & BSDF_COAT_FRAME) != 0 ? dot(p.coat_normal, wi) : dot(n, wi);
+    return lerp(float3(1.0), coat_transmittance(p.coat_color, max(p.coat_ior, MIN_IOR), max(c, MIN_COS)), p.coat_weight);
 }
 
 // `p` with its subsurface share shaded as diffuse reflection in the subsurface color, the
