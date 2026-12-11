@@ -9,7 +9,7 @@
   color: #e6edf3;
   /* Lines and padding on the 4px grid, and a hairline that takes no height (type.css). */
   font-size: 0.875rem;
-  line-height: 1.5rem;
+  line-height: 1.25rem;
   background: var(--sl-color-gray-6);
   box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
   border: 0;

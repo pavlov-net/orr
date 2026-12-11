@@ -29,7 +29,7 @@ export default defineConfig({
           codeBackground: "var(--sl-color-gray-6)",
           // Lines, padding and frame on the 4px grid (src/styles/type.css draws the hairline).
           codeFontSize: "0.875rem",
-          codeLineHeight: "1.5rem",
+          codeLineHeight: "1.25rem",
           codePaddingBlock: "1rem",
           uiFontSize: "0.8125rem",
           uiLineHeight: "1.5rem",
