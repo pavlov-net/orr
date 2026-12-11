@@ -73,7 +73,7 @@ export default defineConfig({
       head: [
         // The fonts, which `bun run fonts` copies into public/fonts.
         { tag: "link", attrs: { rel: "stylesheet", href: "/fonts/fonts.css" } },
-        ...["inter-latin-opsz-normal", "fira-code-latin-wght-normal"].map((font) => ({
+        ...["inter-latin-opsz-normal", "geist-mono-wght-normal"].map((font) => ({
           tag: "link" as const,
           attrs: {
             rel: "preload",

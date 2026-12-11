@@ -209,5 +209,6 @@ site-search button[data-close-modal]:hover {
     [href^="/slang/#"]
   ) {
   font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
   font-size: 0.875em;
 }
