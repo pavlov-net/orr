@@ -50,8 +50,11 @@
   color: var(--sl-color-gray-3);
   font-size: var(--sl-text-sm);
 }
-.api-member h3 {
-  font-size: var(--sl-text-h4);
+/* A member's name is set in code, which runs wider than prose, so it takes a step below the page's
+   own third-level headings. */
+.sl-markdown-content .api-member > .sl-heading-wrapper.level-h3 {
+  --cap: 3;
+  --lh: 6;
 }
 .api-field > code,
 .api-member h3 code {
