@@ -55,5 +55,16 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
     .has-cover :global(.hero) {
       padding-block: 0;
     }
+
+    /* Starlight enlarges hero buttons on wide screens to fill its wider text column. Beside the
+       render the column is narrower, so they keep their small size. */
+    .has-cover :global(.sl-link-button) {
+      font-size: var(--sl-text-sm);
+      padding: 0.5rem 1rem;
+    }
+
+    .has-cover :global(.sl-link-button svg) {
+      font-size: 1rem;
+    }
   }
 </style>
