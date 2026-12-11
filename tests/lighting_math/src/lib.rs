@@ -63,8 +63,6 @@ pub fn evaluate_against_spec<C: Bsdf>(
 /// The real-time BSDF, prepared once per material and view.
 pub struct RealTime {
     prepared: Vec<u128>,
-    /// What `prepared` was prepared from.
-    inputs: Inputs,
     collapse: bool,
     coefficients: Option<[f32; COEFFICIENTS]>,
 }
@@ -136,7 +134,6 @@ impl RealTime {
         );
         let mut bsdf = Self {
             prepared: vec![0; (prepared as usize).div_ceil(16)],
-            inputs: Inputs::default(),
             collapse,
             coefficients: None,
         };
@@ -162,11 +159,12 @@ impl RealTime {
         }
     }
 
-    /// The emission through the coat and fuzz (`Bsdf.emission_layer`).
-    pub fn emission(&self) -> V3 {
+    /// The emission of `inputs`, which this was prepared from, through the coat and fuzz
+    /// (`Bsdf.emission_layer`).
+    pub fn emission(&self, inputs: &Inputs) -> V3 {
         let mut e = [0.0; 3];
         // SAFETY: as in `albedo`; the output is 3 floats.
-        unsafe { ffi::lighting_bsdf_emission(&raw const self.inputs, self.ptr(), e.as_mut_ptr()) };
+        unsafe { ffi::lighting_bsdf_emission(inputs, self.ptr(), e.as_mut_ptr()) };
         e
     }
 
@@ -260,7 +258,6 @@ fn sample_with(call: impl FnOnce(*mut f32, *mut f32, *mut f32, *mut u32)) -> Opt
 
 impl Bsdf for RealTime {
     fn prepare(&mut self, inputs: &Inputs, view: V3) {
-        self.inputs = *inputs;
         if let Some(c) = self.coefficients {
             // SAFETY: `prepared` has the size the library reports, 16-byte aligned; the
             // coefficients are `COEFFICIENTS` floats.

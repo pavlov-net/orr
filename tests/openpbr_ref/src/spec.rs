@@ -36,8 +36,8 @@
 //! - **Emission passes the coat without its darkening.** The spec's emission is
 //!   lerp(1, T_coat, C) E, and its darkening scales the base's reflection alone (the coated
 //!   base's f_base-substrate); adobe scales the emission by the darkening too
-//!   (`openpbr_initialize_lobe` folds it into the base layer scale). [`Spec::emission`] takes
-//!   adobe's with no darkening.
+//!   (`openpbr_initialize_lobe` folds it into the base layer scale). [`Spec::emission_inputs`]
+//!   takes the darkening out.
 //!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
@@ -46,7 +46,7 @@ use orr_math::DVec3;
 
 use crate::film::FilmLayered;
 use crate::microsurface::{Conductor, MultipleFresnel, f82_average};
-use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
+use crate::{Bsdf, Eval, Inputs, Lobe, Sample, V3};
 
 /// Walks per prepared view for the metal's multiple-scattering Fresnel factor.
 const METAL_WALKS: usize = 1 << 18;
@@ -56,7 +56,8 @@ const METAL_WALKS: usize = 1 << 18;
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
 /// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin-walled
-/// subsurface and metal multiple scattering; [`Spec::emission`] gives the spec's emission.
+/// subsurface and metal multiple scattering. adobe's emission is the spec's for
+/// [`Spec::emission_inputs`].
 pub struct Spec {
     inner: FilmLayered,
     /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
@@ -70,6 +71,15 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// The inputs for which the reference's emission is the spec's: `inputs` without the coat's
+    /// darkening.
+    pub fn emission_inputs(inputs: &Inputs) -> Inputs {
+        Inputs {
+            coat_darkening: 0.0,
+            ..*inputs
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             inner: FilmLayered::new(),
@@ -118,21 +128,6 @@ impl Spec {
             v.specular[c] += toward.specular[c] - e.specular[c];
         }
         v
-    }
-}
-
-impl Spec {
-    /// The emission of `inputs` seen from `view` (unit, toward the viewer) through the coat and
-    /// fuzz, which it prepares `r` for.
-    pub fn emission(r: &mut Reference, inputs: &Inputs, view: V3) -> V3 {
-        r.prepare(
-            &Inputs {
-                coat_darkening: 0.0,
-                ..*inputs
-            },
-            view,
-        );
-        r.emission()
     }
 }
 

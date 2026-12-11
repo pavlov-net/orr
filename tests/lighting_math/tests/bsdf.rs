@@ -760,10 +760,8 @@ fn emission_and_subsurface_volume_match_the_reference() {
         };
         for mu in VIEW_COSINES {
             bsdf.prepare(&inputs, view(mu));
-            let (a, b) = (
-                bsdf.emission(),
-                Spec::emission(&mut reference, &inputs, view(mu)),
-            );
+            reference.prepare(&Spec::emission_inputs(&inputs), view(mu));
+            let (a, b) = (bsdf.emission(&inputs), reference.emission());
             assert!(
                 (0..3).all(|c| close(a[c], b[c])),
                 "{}: {a:?} vs {b:?}",
@@ -771,7 +769,6 @@ fn emission_and_subsurface_volume_match_the_reference() {
             );
         }
         if inputs.subsurface_weight > 0.0 && inputs.geometry_thin_walled == 0 {
-            reference.prepare(&inputs, view(1.0));
             let (a, b) = (subsurface_volume(&inputs), reference.volume());
             for c in 0..3 {
                 assert!(close(a.extinction[c], b.extinction[c]), "{a:?} vs {b:?}");
@@ -797,7 +794,7 @@ fn finite_for_any_parameters_and_directions() {
             ok3(a.diffuse) && ok3(a.specular) && ok3(a.transmission) && ok3(a.subsurface),
             "case {case}: {a:?} for {inputs:?} from {view_dir:?}"
         );
-        assert!(ok3(bsdf.emission()), "case {case}");
+        assert!(ok3(bsdf.emission(&inputs)), "case {case}");
         for _ in 0..8 {
             let wi = edge_direction(&mut rng);
             let e = bsdf.eval(wi);

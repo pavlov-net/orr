@@ -146,7 +146,7 @@ fn gpu_matches_cpu() {
             (ga.specular, ca.specular),
             (ga.transmission, ca.transmission),
             (ga.subsurface, ca.subsurface),
-            (r.emission, bsdf.emission()),
+            (r.emission, bsdf.emission(&m)),
         ] {
             errors(&mut once, g, k);
         }

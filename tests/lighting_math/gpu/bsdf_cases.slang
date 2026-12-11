@@ -73,8 +73,9 @@ void main(uint3 id: SV_DispatchThreadID)
     r.albedo_specular = a.specular;
     r.albedo_transmission = a.transmission;
     r.albedo_subsurface = a.subsurface;
-    r.emission = bsdf_params(m).emission * p.emission_layer();
-    SubsurfaceVolume v = bsdf_subsurface_volume(bsdf_params(m));
+    BsdfParams params = bsdf_params(m);
+    r.emission = params.emission * p.emission_layer();
+    SubsurfaceVolume v = bsdf_subsurface_volume(params);
     r.extinction = v.extinction;
     r.scattering_albedo = v.albedo;
     r.anisotropy = v.anisotropy;

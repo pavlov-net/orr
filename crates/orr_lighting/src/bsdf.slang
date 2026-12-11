@@ -1745,8 +1745,6 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
         s.fuzz_ltc = ltc_coeffs(p.fuzz_roughness, s.fuzz_v.z);
     float fuzz_in = 1.0 - fuzz_presence * s.fuzz_ltc.z;
     s.layer = s.inside ? float3(1.0) : coat_in * darkening * fuzz_in;
-    // Darkening is the base's own light reflected back under the coat (OpenPBR's coated base);
-    // the spec's emission passes the coat once without it.
     s.emitted_layer = s.inside ? float3(0.0) : coat_in * fuzz_in;
 
     // Specular reflection and transmission.
