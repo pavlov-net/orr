@@ -19,6 +19,7 @@ export default defineConfig({
         dark: "./src/assets/logo-dark.svg",
         replacesTitle: true,
       },
+      expressiveCode: { themes: ["github-dark", "github-light"] },
       components: { Hero: "./src/components/Hero.astro" },
       customCss: ["./src/styles/site.css", "./src/styles/api.css"],
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
