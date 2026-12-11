@@ -30,9 +30,11 @@
 // it toward the light over its average, so it weighs light near the normal more and grazing
 // light less (`openpbr_ref::spec`); a coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
 // either side, where the reference adds a share by the coat's IOR and only seen from outside
-// (`openpbr_ref::spec`); and a metal's multiple-scattering lobe takes the Fresnel factor of
+// (`openpbr_ref::spec`); a metal's multiple-scattering lobe takes the Fresnel factor of
 // Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
-// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`).
+// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`); and
+// emission passes the coat and fuzz without the coat's darkening, which OpenPBR gives the base's
+// reflection alone, where the reference darkens it too (`openpbr_ref::spec`).
 //
 // `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*` and
 // `METAL_*` constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
@@ -283,7 +285,7 @@ public struct Bsdf : IDifferentiable
     no_diff float3 n;                   // toward the view
     no_diff float3 v;                   // the view in (t, b, n)
     no_diff bool inside;
-    no_diff float3 layer;               // what the coat and fuzz pass of the view to the base
+    no_diff float3 layer;               // what the coat and fuzz pass of the view to the base, with the coat's darkening
 
     no_diff float2 alpha;
     no_diff float alpha_iso;
@@ -347,7 +349,7 @@ public struct Bsdf : IDifferentiable
     no_diff float3 fuzz_tint;
     no_diff float3 fuzz_ltc;            // a_inv, b_inv, albedo at the view
 
-    no_diff float3 emitted;
+    no_diff float3 emitted_layer;       // what the coat and fuzz pass of the base's emission to the view, without the coat's darkening
     float probability[LOBES];
     LobeAlbedo estimate;
     no_diff float3 thin_diffuse_albedo;  // the thin-walled diffuse transmission's share of `estimate.diffuse`
@@ -436,16 +438,10 @@ public struct Bsdf : IDifferentiable
         return thin_diffuse_albedo;
     }
 
-    // `BsdfParams.emission` as seen from the view: through the coat and fuzz, none from inside.
-    float3 emission()
-    {
-        return emitted;
-    }
-
-    // What `emission` scales `BsdfParams.emission` by: the coat and fuzz, 0 from inside.
+    // What the coat and fuzz pass of `BsdfParams.emission` toward the view, 0 from inside.
     float3 emission_layer()
     {
-        return inside ? float3(0.0) : layer;
+        return emitted_layer;
     }
 
     // BSDF x cos toward `wi`, over every non-delta lobe.
@@ -1741,15 +1737,17 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.coat_tint_presence = coat_weight;
     float coat_presence = s.inside ? 0.0 : coat_weight;
     float coat_reflected = coat_presence > 0.0 ? coat_presence * dielectric_energy(coat_eta, coat_alpha, s.coat_v.z) : 0.0;
-    float3 coat_in = s.passage(s.coat_v.z) * (1.0 - coat_reflected) * darkening;
+    float3 coat_in = s.passage(s.coat_v.z) * (1.0 - coat_reflected);
     float fuzz_presence = s.inside ? 0.0 : fuzz_weight;
     s.fuzz_tint = p.fuzz_color;
     s.fuzz_ltc = float3(0.0);
     if (fuzz_presence != 0.0)
         s.fuzz_ltc = ltc_coeffs(p.fuzz_roughness, s.fuzz_v.z);
     float fuzz_in = 1.0 - fuzz_presence * s.fuzz_ltc.z;
-    s.layer = s.inside ? float3(1.0) : coat_in * fuzz_in;
-    s.emitted = s.inside ? float3(0.0) : p.emission * coat_in * fuzz_in;
+    s.layer = s.inside ? float3(1.0) : coat_in * darkening * fuzz_in;
+    // Darkening is the base's own light reflected back under the coat (OpenPBR's coated base);
+    // the spec's emission passes the coat once without it.
+    s.emitted_layer = s.inside ? float3(0.0) : coat_in * fuzz_in;
 
     // Specular reflection and transmission.
     float3 specular_tint = p.specular_color;

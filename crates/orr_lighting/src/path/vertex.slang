@@ -881,7 +881,7 @@ struct GBufferLight : IVertexLight
 {
     float3 light(PathRoot r, uint4* at, Bsdf b, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
     {
-        return b.emission() / r.view.exposure[r.view.exposure_slot].pre_exposure;
+        return b.emission_layer() * g.bsdf.emission / r.view.exposure[r.view.exposure_slot].pre_exposure;
     }
 }
 

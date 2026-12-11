@@ -59,7 +59,7 @@ public struct BsdfParams
     float thin_film_weight;      ///< 0 to 1, with BSDF_THIN_FILM
     float thin_film_thickness;   ///< nm
     float thin_film_ior;         ///< the film's index of refraction
-    float3 emission;             ///< any units; `Bsdf.emission` attenuates it by the coat and fuzz
+    float3 emission;             ///< any units; `Bsdf.emission_layer` attenuates it by the coat and fuzz
     uint flags;                  ///< BSDF_*: the lobes that are on and thin-walled geometry
 }
 

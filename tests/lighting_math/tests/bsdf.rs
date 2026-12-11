@@ -14,7 +14,7 @@ use lighting_math::{
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
 use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
-use openpbr_ref::spec::{Spec, adobe_specular_roughness};
+use openpbr_ref::spec::Spec;
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
 use orr_math::Vec3;
@@ -760,13 +760,10 @@ fn emission_and_subsurface_volume_match_the_reference() {
         };
         for mu in VIEW_COSINES {
             bsdf.prepare(&inputs, view(mu));
-            // The coat's darkening, which dims the emission, reads the widened base roughness.
-            let spec = Inputs {
-                specular_roughness: adobe_specular_roughness(&inputs, view(mu)),
-                ..inputs
-            };
-            reference.prepare(&spec, view(mu));
-            let (a, b) = (bsdf.emission(), reference.emission());
+            let (a, b) = (
+                bsdf.emission(),
+                Spec::emission(&mut reference, &inputs, view(mu)),
+            );
             assert!(
                 (0..3).all(|c| close(a[c], b[c])),
                 "{}: {a:?} vs {b:?}",
@@ -774,6 +771,7 @@ fn emission_and_subsurface_volume_match_the_reference() {
             );
         }
         if inputs.subsurface_weight > 0.0 && inputs.geometry_thin_walled == 0 {
+            reference.prepare(&inputs, view(1.0));
             let (a, b) = (subsurface_volume(&inputs), reference.volume());
             for c in 0..3 {
                 assert!(close(a.extinction[c], b.extinction[c]), "{a:?} vs {b:?}");

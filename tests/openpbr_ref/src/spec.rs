@@ -33,6 +33,12 @@
 //!   base's albedo, which that copy changes, so [`Spec`] takes no such sheet under a darkening
 //!   coat.
 //!
+//! - **Emission passes the coat without its darkening.** The spec's emission is
+//!   lerp(1, T_coat, C) E, and its darkening scales the base's reflection alone (the coated
+//!   base's f_base-substrate); adobe scales the emission by the darkening too
+//!   (`openpbr_initialize_lobe` folds it into the base layer scale). [`Spec::emission`] takes
+//!   adobe's with no darkening.
+//!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
 
@@ -40,7 +46,7 @@ use orr_math::DVec3;
 
 use crate::film::FilmLayered;
 use crate::microsurface::{Conductor, MultipleFresnel, f82_average};
-use crate::{Bsdf, Eval, Inputs, Lobe, Sample, V3};
+use crate::{Bsdf, Eval, Inputs, Lobe, Reference, Sample, V3};
 
 /// Walks per prepared view for the metal's multiple-scattering Fresnel factor.
 const METAL_WALKS: usize = 1 << 18;
@@ -50,7 +56,7 @@ const METAL_WALKS: usize = 1 << 18;
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
 /// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin-walled
-/// subsurface and metal multiple scattering.
+/// subsurface and metal multiple scattering; [`Spec::emission`] gives the spec's emission.
 pub struct Spec {
     inner: FilmLayered,
     /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
@@ -115,6 +121,21 @@ impl Spec {
     }
 }
 
+impl Spec {
+    /// The emission of `inputs` seen from `view` (unit, toward the viewer) through the coat and
+    /// fuzz, which it prepares `r` for.
+    pub fn emission(r: &mut Reference, inputs: &Inputs, view: V3) -> V3 {
+        r.prepare(
+            &Inputs {
+                coat_darkening: 0.0,
+                ..*inputs
+            },
+            view,
+        );
+        r.emission()
+    }
+}
+
 impl Default for Spec {
     fn default() -> Self {
         Self::new()
@@ -155,7 +176,7 @@ fn coat_and_base_roughness(inputs: &Inputs) -> (f64, f64) {
 
 /// The specular roughness to give adobe so that its coat roughening yields the spec's, for a
 /// view from `view` (unit, toward the viewer).
-pub fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
+fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
     if inputs.coat_weight <= 0.0 {
         return inputs.specular_roughness;
     }
