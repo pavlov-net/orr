@@ -17,7 +17,7 @@ hero:
       variant: secondary
 ---
 
-import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+import { Card, CardGrid } from "@astrojs/starlight/components";
 
 orr (OpenPBR Raytracing Renderer) is an experimental renderer aimed at current high-end GPUs
 and the hardware coming next. All lighting is path traced, geometry is meshlets throughout, the GPU
@@ -45,27 +45,4 @@ path kept alongside.
     reconstruction and frame generation, and Slang shaders linked directly into orr's kernels at
     compile time.
   </Card>
-</CardGrid>
-
-<CardGrid>
-  <LinkCard
-    title="Get started"
-    description="Hardware requirements, setup (including DLSS on Windows and MetalFX on macOS), and creating your first app."
-    href="/start/introduction/"
-  />
-  <LinkCard
-    title="Features"
-    description="Full breakdown of geometry, streaming, lighting, output, asset cooking, and the No Graphics API architecture."
-    href="/start/features/"
-  />
-  <LinkCard
-    title="Try the examples"
-    description="Run the built-in demos or open your own glTF and USD scenes with scene-viewer."
-    href="/start/examples/"
-  />
-  <LinkCard
-    title="How orr works"
-    description="Core types, physical units, linear Rec.2020 color, and the fixed frame loop."
-    href="/guides/overview/"
-  />
 </CardGrid>
