@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://orr.graphics/rust/orr_metalfx/"
 
 # The crate is empty off Apple targets, where orr_gpu has no Metal backend.
 [target.'cfg(target_vendor = "apple")'.dependencies]
