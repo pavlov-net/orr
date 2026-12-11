@@ -252,6 +252,13 @@ h1#_top {
 /* A terminal is set like any other code block. Untitled, it has no title bar, so no window
    controls stand in for one. Titled, its bar is on the code's own surface, its title starts at the
    code's indent, and the code's top hairline divides the two. */
+/* The copy icon is drawn at the size of the site's other interface icons, centred in its button,
+   rather than at its drawing's own size, which the button's inset would clip. */
+.expressive-code .copy button::after {
+  margin: 0;
+  mask-size: 1rem;
+  mask-position: center;
+}
 .expressive-code .frame.is-terminal .header {
   justify-content: start;
   padding-inline: var(--ec-uiPadInl);

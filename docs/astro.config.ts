@@ -51,7 +51,14 @@ export default defineConfig({
           uiLineHeight: "1.5rem",
           borderWidth: "0px",
           borderRadius: "var(--radius)",
-          frames: { copyIcon: lucideMaskUrl("copy") },
+          frames: {
+            copyIcon: lucideMaskUrl("copy"),
+            // A terminal is set on the same surface as other code.
+            terminalBackground: "var(--sl-color-gray-6)",
+            // "Copied" is a neutral note, not a success state: it takes a raised neutral surface.
+            tooltipSuccessBackground: "var(--sl-color-gray-5)",
+            tooltipSuccessForeground: "var(--sl-color-white)",
+          },
         },
       },
       components: { Hero: "./src/components/Hero.astro" },
