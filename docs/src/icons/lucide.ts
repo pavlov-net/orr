@@ -77,9 +77,13 @@ export const lucideIcons: Record<string, string> = Object.fromEntries([
   ...extraLucide.map((name) => [name, lucide(name).body]),
 ]);
 
-/** A Lucide icon as a CSS url(), for use as a mask image. */
-export function lucideMaskUrl(name: string): string {
-  const { attributes, body } = lucide(name);
+/**
+ * A Lucide icon as a CSS url(), for use as a mask image. A stroke width other than Lucide's 2, in
+ * the icon's 24 units, matches the icon to the stems of the text beside it.
+ */
+export function lucideMaskUrl(name: string, strokeWidth = 2): string {
+  const { attributes } = lucide(name);
+  const body = lucide(name).body.replaceAll('stroke-width="2"', `stroke-width="${strokeWidth}"`);
   const svg = iconToHTML(body, { ...attributes, width: "24", height: "24" });
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }

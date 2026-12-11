@@ -1,0 +1,196 @@
+/* The search dialog, set like the rest of the site: lengths in 4px grid units (type.css), text in
+   the body and small roles' sizes and lines, Lucide icons (astro.config.ts defines the masks),
+   hairlines and the one corner radius, and states shown by shade rather than weight or outline. */
+
+#starlight__search {
+  --pagefind-ui-scale: 1;
+  --line: var(--sl-color-gray-5);
+  --sl-search-cancel-space: calc(16 * var(--g));
+  --sl-search-result-spacing: calc(4 * var(--g));
+  --sl-search-result-pad-inline-start: calc(10 * var(--g));
+  --sl-search-result-pad-inline-end: calc(4 * var(--g));
+  --sl-search-result-pad-block: calc(3 * var(--g));
+  --sl-search-result-nested-pad-block: calc(3 * var(--g));
+  --sl-search-page-icon-size: 1rem;
+  --sl-search-tree-diagram-size: calc(4 * var(--g));
+}
+
+/* ── Dialog ── */
+
+site-search dialog {
+  border: 0;
+  box-shadow: 0 0 0 1px var(--sl-color-hairline);
+}
+site-search dialog::backdrop {
+  background-color: var(--overlay-backdrop);
+  backdrop-filter: none;
+}
+site-search .dialog-frame {
+  gap: calc(4 * var(--g));
+  padding: calc(4 * var(--g));
+}
+site-search button[data-close-modal] {
+  height: calc(10 * var(--g));
+  padding-inline: calc(2 * var(--g));
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+  font-weight: 500;
+}
+site-search button[data-close-modal]:hover {
+  color: var(--sl-color-white);
+}
+@media (min-width: 50rem) {
+  #starlight__search {
+    --sl-search-cancel-space: 0px;
+  }
+  site-search .dialog-frame {
+    padding: calc(6 * var(--g));
+  }
+}
+
+/* ── Field ── */
+
+/* Ten units tall, with its icons sixteen pixels square, three units in from its edges. */
+#starlight__search .pagefind-ui__search-input {
+  height: calc(10 * var(--g));
+  padding-inline: calc(10 * var(--g));
+  border: 0;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  font-size: 1rem;
+  line-height: calc(6 * var(--g));
+  outline: 0;
+}
+#starlight__search .pagefind-ui__search-input:focus {
+  box-shadow: inset 0 0 0 1px var(--sl-color-accent);
+}
+#starlight__search .pagefind-ui__form::before {
+  top: calc(3 * var(--g));
+  inset-inline-start: calc(3 * var(--g));
+  width: 1rem;
+  height: 1rem;
+  background-color: var(--sl-color-gray-3);
+  mask: var(--icon-search) center / 1rem no-repeat;
+}
+#starlight__search .pagefind-ui__search-clear {
+  top: 0;
+  height: calc(10 * var(--g));
+  width: calc(10 * var(--g));
+  border-radius: var(--radius);
+}
+#starlight__search .pagefind-ui__search-clear::before {
+  background-color: var(--sl-color-gray-3);
+  mask: var(--icon-clear) center / 1rem no-repeat;
+}
+#starlight__search .pagefind-ui__search-clear:hover::before {
+  background-color: var(--sl-color-white);
+}
+
+/* ── Results ── */
+
+#starlight__search .pagefind-ui__message {
+  height: auto;
+  padding: calc(4 * var(--g)) 0 0;
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+  font-weight: 500;
+  line-height: calc(5 * var(--g));
+}
+#starlight__search .pagefind-ui__results-area {
+  margin-top: 0;
+}
+#starlight__search .pagefind-ui__results {
+  margin-top: calc(4 * var(--g));
+  padding: 0;
+}
+
+/* A page's row: its title in the body size, a line of six units, three units above and below. */
+#starlight__search .pagefind-ui__result-title {
+  font-weight: 500;
+}
+#starlight__search .pagefind-ui__result-link {
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+}
+/* Rows meet on a hairline drawn inside each, not a pixel of gap, so they stay on the grid. */
+#starlight__search .pagefind-ui__result-inner {
+  gap: 0;
+}
+#starlight__search .pagefind-ui__result-nested {
+  box-shadow: inset 0 1px var(--sl-color-gray-6);
+}
+#starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title {
+  font-size: 1rem;
+  line-height: calc(6 * var(--g));
+}
+#starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title::before {
+  background: var(--sl-color-gray-3);
+  mask: var(--icon-page) center / 1rem no-repeat;
+}
+
+/* A section's row: title and excerpt in the small size on five-unit lines, a unit apart. The
+   excerpt is in the muted shade and its matches in the text colour, at the excerpt's own weight. */
+#starlight__search .pagefind-ui__result-nested .pagefind-ui__result-title {
+  font-size: var(--sl-text-sm);
+  line-height: calc(5 * var(--g));
+}
+#starlight__search .pagefind-ui__result-excerpt {
+  margin-top: var(--g);
+  color: var(--sl-color-gray-3);
+  font-size: var(--sl-text-sm);
+  line-height: calc(5 * var(--g));
+}
+#starlight__search mark {
+  color: var(--sl-color-white);
+  font-weight: inherit;
+}
+
+/* The tree: one hairline down the icon's centre, and a branch to each section at its title's
+   middle. */
+#starlight__search .pagefind-ui__result-nested::before {
+  mask: none;
+  background:
+    linear-gradient(var(--line), var(--line)) center top / 1px 100% no-repeat,
+    linear-gradient(var(--line), var(--line)) right calc(5.5 * var(--g)) / 50% 1px no-repeat;
+}
+#starlight__search .pagefind-ui__result-nested:last-of-type::before {
+  mask: none;
+  background:
+    linear-gradient(var(--line), var(--line)) center top / 1px calc(5.5 * var(--g) + 1px) no-repeat,
+    linear-gradient(var(--line), var(--line)) right calc(5.5 * var(--g)) / 50% 1px no-repeat;
+}
+
+/* Hover lifts a row's shade; keyboard focus tints it and draws the accent hairline. */
+#starlight__search .pagefind-ui__result-inner > .pagefind-ui__result-title,
+#starlight__search .pagefind-ui__result-nested {
+  transition: background-color 80ms ease-out;
+}
+#starlight__search .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)):hover,
+#starlight__search .pagefind-ui__result-nested:hover {
+  outline: 0;
+  background-color: color-mix(in oklab, var(--sl-color-black), var(--sl-color-gray-5));
+}
+#starlight__search
+  .pagefind-ui__result-title:not(:where(.pagefind-ui__result-nested *)):focus-within,
+#starlight__search .pagefind-ui__result-nested:focus-within {
+  outline: 0;
+  box-shadow: inset 0 0 0 1px var(--sl-color-accent);
+}
+
+/* "Load more results" is a secondary button, as in the hero. */
+#starlight__search .pagefind-ui__button {
+  height: calc(8 * var(--g));
+  margin-top: calc(4 * var(--g));
+  padding: 0 calc(4 * var(--g));
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--sl-color-bg-inline-code);
+  color: var(--sl-color-white);
+  font-size: var(--sl-text-sm);
+  font-weight: 440;
+  line-height: calc(5 * var(--g));
+}
+#starlight__search .pagefind-ui__button:hover {
+  background: color-mix(in oklab, var(--sl-color-bg-inline-code), var(--sl-color-white) 8%);
+}

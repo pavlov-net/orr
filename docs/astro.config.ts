@@ -62,12 +62,21 @@ export default defineConfig({
         },
       },
       components: { Hero: "./src/components/Hero.astro" },
+      // The search dialog's icons, as masks for src/styles/search.css. Each stroke is a stem of
+      // Inter at the weight of the text beside it, in the icon's 24 units: 2.11 at 400, 2.58 at 500.
+      head: [
+        {
+          tag: "style",
+          content: `:root { --icon-search: ${lucideMaskUrl("search", 2.11)}; --icon-clear: ${lucideMaskUrl("x", 2.11)}; --icon-page: ${lucideMaskUrl("file-text", 2.58)}; }`,
+        },
+      ],
       customCss: [
         "@fontsource-variable/inter/opsz.css",
         "@fontsource-variable/inter/opsz-italic.css",
         "./src/styles/site.css",
         "./src/styles/type.css",
         "./src/styles/api.css",
+        "./src/styles/search.css",
       ],
       // ?grid in the URL or Ctrl+G draws the baseline grid (src/styles/type.css).
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
