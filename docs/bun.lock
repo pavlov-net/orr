@@ -16,6 +16,7 @@
       "devDependencies": {
         "@astrojs/check": "^0.9.12",
         "@biomejs/biome": "^2.6.10",
+        "sharp": "0.35.6",
         "starlight-links-validator": "^0.27.2",
         "svg-path-bbox": "2.1.0",
         "svgo": "4.1.0",
