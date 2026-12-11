@@ -124,7 +124,8 @@ h1#_top {
   h1#_top,
   .hero .tagline,
   .card .title > span,
-  .pagination-links a > span
+  .pagination-links a > span,
+  :where(#starlight__sidebar .top-level) :is(a, .group-label)
 ):not(:where(.not-content *, .sl-heading-wrapper > *, .card .title, .hero h1)) {
   --size: calc(var(--cap) * var(--g) / var(--inter-cap));
   --half: calc(
@@ -602,7 +603,33 @@ h1#_top {
 .sl-markdown-content :is(a:has(> code), code a):hover {
   text-decoration: underline;
 }
-#starlight__sidebar :is(a, summary) {
-  line-height: calc(5 * var(--g));
-  padding-block: var(--g);
+/* A sidebar row is seven units with its baseline on the fifth, whatever its role: the role's
+   trimmed text sits on two units of padding, and the padding above makes up the rest. A group's
+   label is set inside its summary, which is a flex row and can't be trimmed; a badge stays inside
+   its link's trimmed line. */
+:where(#starlight__sidebar .top-level) :is(a, .group-label) {
+  --pt: calc((5 - round(up, var(--cap), 1)) * var(--g));
+  padding-bottom: calc(2 * var(--g));
+}
+:where(#starlight__sidebar .top-level) a {
+  --cap: 3;
+  --lh: 5;
+}
+:where(#starlight__sidebar .top-level) .group-label {
+  --cap: 3.25;
+  --lh: 5;
+}
+:where(#starlight__sidebar .top-level) summary {
+  padding-block: 0;
+}
+:where(#starlight__sidebar .top-level) .group-label > .large {
+  font-size: inherit;
+}
+@media (min-width: 50rem) {
+  :where(#starlight__sidebar .top-level) a {
+    --cap: 2.5;
+  }
+  :where(#starlight__sidebar .top-level) .group-label {
+    --cap: 3;
+  }
 }
