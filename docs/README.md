@@ -21,7 +21,7 @@ Slang API pages (see below).
 
 Pages are Markdown or MDX files under `src/content/docs/`, and each needs a `title` in its front
 matter. The sidebar lists each folder's pages on its own, so a new page in `guides/` needs no
-other change. A new folder needs a group in `astro.config.ts`.
+other change. A new folder needs a section in `src/sidebar.ts`.
 
 Link between pages from the site's root, such as `/start/setup/`. The build fails on a link in a
 page's text to a page or heading that doesn't exist. It doesn't check links in front matter or in
@@ -60,6 +60,13 @@ build generates from it (whose docs end "Declared in Slang module ..."), and the
 back. A Rust path in a Slang doc's code span, as `` `orr_pack::subd` ``, links to its Rust page;
 the front of the path may leave out modules, as `` `PatchParam::levels` ``. The Slang script
 lists those it can't place. None of this changes the docs rustdoc and docs.rs show.
+
+## Markdown for agents
+
+The site also serves each page's Markdown, with its title and description on top, at its path
+with `.md` in place of the trailing slash (`/guides/scenes.md`, and `/index.md` for the home
+page), and an [`llms.txt`](https://llmstxt.org/) that lists the pages in sidebar order.
+`src/llms.ts` and the routes in `src/pages/` write them, so a new page needs nothing more.
 
 ## Checks
 

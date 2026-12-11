@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://orr.graphics/sitemap-index.xml
