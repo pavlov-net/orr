@@ -9,8 +9,19 @@ const HIGHLIGHT = "data-theme-debug-hl";
 const BOX = "data-theme-debug-box";
 
 const pageCss = `
-html[data-grid] body { position: relative; }
-html[data-grid] :is(body, dialog:modal, #starlight__sidebar:popover-open > .sidebar-content)::after {
+/* Each part of the page that scrolls or stays put on its own draws its own grid, from its own top:
+   the page, which scrolls under the rest; the fixed header and contents bar; the sidebar (or the
+   mobile menu, in the top layer above the page) and the contents column, which scroll apart from
+   the page; and search, fixed on the viewport. The page's grid sits under all of them, above the
+   page's content, so none shows another's lines. */
+html[data-grid] :where(
+  body,
+  header.header,
+  mobile-starlight-toc nav,
+  #starlight__sidebar > .sidebar-content,
+  .right-sidebar > .right-sidebar-panel,
+  dialog:modal
+)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -20,16 +31,31 @@ html[data-grid] :is(body, dialog:modal, #starlight__sidebar:popover-open > .side
     repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.35) 0 1px, transparent 1px calc(6 * var(--g))),
     repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.14) 0 1px, transparent 1px var(--g));
 }
-/* The mobile menu and search sit in the top layer, above anything the page draws, so they draw the
-   grid over themselves too. The menu scrolls, so its grid is on its content and scrolls with it,
-   from the menu's top, a grid line under the header; it reaches the menu's foot when the content
-   is shorter. Search is fixed on the viewport's grid, which the fixed header shares. */
-html[data-grid] #starlight__sidebar:popover-open > .sidebar-content {
+html[data-grid] body {
   position: relative;
 }
-html[data-grid] #starlight__sidebar:popover-open > .sidebar-content::after {
+html[data-grid] body::after {
+  z-index: calc(var(--sl-z-index-toc) - 1);
+}
+/* A scrolling part's grid is on its content, so it scrolls with it, and reaches the part's foot
+   when the content is shorter: the sidebar's content is a column whose foot can't move, so its
+   grid is as tall as the pane below the header; the contents column's panel is a plain block,
+   which can be as tall as the column. */
+html[data-grid] :is(#starlight__sidebar > .sidebar-content, .right-sidebar > .right-sidebar-panel) {
+  position: relative;
+}
+html[data-grid] #starlight__sidebar > .sidebar-content::after {
   bottom: auto;
   height: max(100%, 100dvh - var(--sl-nav-height));
+}
+html[data-grid] .right-sidebar > .right-sidebar-panel {
+  min-height: 100%;
+}
+/* The contents column is transparent and in no layer of its own, so it takes one, under the header,
+   and the page's color, so the page's grid doesn't show through it. */
+html[data-grid] .right-sidebar {
+  z-index: var(--sl-z-index-toc);
+  background-color: var(--sl-color-bg);
 }
 html[data-grid] dialog:modal::after {
   position: fixed;
