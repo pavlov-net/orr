@@ -1,37 +1,60 @@
 /* The API reference pages, which src/rust-api.ts and src/slang-api.ts write. */
+/* Signatures take their colors from the code blocks' themes, github-dark-default and
+   github-light-default. */
 .api-sig {
-  font-size: var(--sl-text-sm);
-  line-height: 1.6;
+  --api-keyword: #ff7b72;
+  --api-function: #d2a8ff;
+  --api-type: #ffa657;
+  --api-comment: #8b949e;
+  color: #e6edf3;
+  /* Lines and padding on the 4px grid, and a hairline that takes no height (type.css). */
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   background: var(--sl-color-gray-6);
-  border: 1px solid var(--sl-color-gray-5);
-  border-radius: 0.25rem;
-  padding: 0.75rem 1rem;
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  border: 0;
+  border-radius: var(--radius);
+  padding: 1rem;
   overflow-x: auto;
   white-space: pre;
 }
+:root[data-theme="light"] .api-sig {
+  --api-keyword: #cf222e;
+  --api-function: #8250df;
+  --api-type: #953800;
+  --api-comment: #6e7781;
+  color: #1f2328;
+}
+.api-sig code {
+  display: block;
+  line-height: inherit;
+}
 .api-sig a {
-  color: var(--sl-color-text-accent);
+  color: var(--api-type);
   text-decoration: none;
 }
 .api-sig a:hover {
   text-decoration: underline;
 }
 .api-sig .kw {
-  color: var(--sl-color-purple-high, var(--sl-color-text-accent));
+  color: var(--api-keyword);
 }
 .api-sig .fn {
-  font-weight: 600;
+  color: var(--api-function);
 }
 .api-sig .attr,
 .api-sig .comment {
-  color: var(--sl-color-gray-3);
+  color: var(--api-comment);
 }
 .api-kind {
   color: var(--sl-color-gray-3);
   font-size: var(--sl-text-sm);
 }
-.api-member h3 {
-  font-size: var(--sl-text-h4);
+/* A member's name is set in code, which runs wider than prose, so it takes a step below the page's
+   own third-level headings. */
+.sl-markdown-content .api-member > .sl-heading-wrapper.level-h3 {
+  --cap: 3;
+  --lh: 6;
 }
 .api-field > code,
 .api-member h3 code {
@@ -47,7 +70,54 @@
 }
 .api-kind .api-src {
   display: flex;
+  align-items: center;
   gap: 0.75rem;
+}
+/* A source link is an icon button, six units square, whose name shows below it on hover, set like
+   the code blocks' "Copied" note. It sits in the line's box without growing it. */
+.api-source {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(6 * var(--g));
+  height: calc(6 * var(--g));
+  margin-block: calc(-1 * var(--g));
+  border-radius: var(--radius);
+  color: var(--sl-color-gray-3);
+  transition:
+    color 80ms ease-out,
+    background-color 80ms ease-out;
+}
+.api-source:hover,
+.api-source:focus-visible {
+  color: var(--sl-color-white);
+  background-color: var(--sl-color-bg-inline-code);
+}
+.api-source::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + var(--g));
+  right: 0;
+  z-index: 1;
+  padding: 0 calc(2 * var(--g));
+  border-radius: var(--radius);
+  background-color: var(--sl-color-gray-5);
+  color: var(--sl-color-white);
+  font-size: var(--sl-text-xs);
+  line-height: calc(5 * var(--g));
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(calc(-1 * var(--g)));
+  transition:
+    opacity 100ms ease-out,
+    transform 100ms ease-out;
+}
+.api-source:hover::after,
+.api-source:focus-visible::after {
+  opacity: 1;
+  transform: none;
 }
 .api-field {
   border-left: 2px solid var(--sl-color-gray-5);

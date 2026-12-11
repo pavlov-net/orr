@@ -1,39 +1,192 @@
 ---
 import { Image } from "astro:assets";
-import Default from "@astrojs/starlight/components/Hero.astro";
+import { LinkButton } from "@astrojs/starlight/components";
+import DraftContentNotice from "@astrojs/starlight/components/DraftContentNotice.astro";
+import logoDark from "../assets/logo-dark.svg";
+import logoLight from "../assets/logo-light.svg";
 
-const { cover } = Astro.locals.starlightRoute.entry.data;
+// Starlight's hero, with the logo as its title. A page's `cover` takes the place of the hero image.
+const { data } = Astro.locals.starlightRoute.entry;
+const { cover } = data;
+const { title = data.title, tagline, image, actions = [] } = data.hero ?? {};
+if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.");
 ---
 
-{
-  cover && (
-    <Image
-      class="cover"
-      src={cover.file}
-      alt={cover.alt}
-      widths={[800, 1200, cover.file.width]}
-      sizes="(min-width: 72rem) 68rem, 100vw"
-      loading="eager"
-      fetchpriority="high"
-    />
-  )
-}
-<Default />
+<div class:list={["cover-hero", { "has-cover": cover }]}>
+  {
+    cover && (
+      <div class="cover-frame" style={`--ratio: ${cover.file.height / cover.file.width}`}>
+        <Image
+          class="cover"
+          src={cover.file}
+          alt={cover.alt}
+          widths={[800, 1200, cover.file.width]}
+          sizes="(min-width: 72rem) 40rem, (min-width: 50rem) 58vw, 100vw"
+          loading="eager"
+          fetchpriority="high"
+        />
+      </div>
+    )
+  }
+  <div class="hero">
+    <div class="sl-flex stack">
+      <div class="sl-flex copy">
+        <h1 id="_top" data-page-title>
+          <Image class="logo on-dark" src={logoDark} alt={title} loading="eager" />
+          <Image class="logo on-light" src={logoLight} alt={title} loading="eager" />
+        </h1>
+        <script is:inline>
+          document.documentElement.dataset.heroLogo = "";
+        </script>
+        {data.draft && <DraftContentNotice />}
+        {tagline && <div class="tagline" set:html={tagline} />}
+      </div>
+      {
+        actions.length > 0 && (
+          <div class="sl-flex actions">
+            {actions.map(
+              ({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+                <LinkButton
+                  {href}
+                  {variant}
+                  icon={icon?.name}
+                  class:list={[className]}
+                  {...attrs}
+                >
+                  {text}
+                  {icon?.html && <Fragment set:html={icon.html} />}
+                </LinkButton>
+              ),
+            )}
+          </div>
+        )
+      }
+    </div>
+  </div>
+</div>
+
+<script>
+  // The header's logo hides while this one shows below the header, so the page never shows two.
+  const title = document.getElementById("_top");
+  const header = document.querySelector<HTMLElement>("header.header");
+  if (title && header) {
+    new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) document.documentElement.dataset.heroLogo = "";
+        else delete document.documentElement.dataset.heroLogo;
+      },
+      { rootMargin: `-${header.offsetHeight}px 0px 0px 0px` },
+    ).observe(title);
+  }
+</script>
 
 <style>
+  /* Spacing here is in 4px grid units (src/styles/type.css). The render's height is rounded down
+     to whole units and the image covers it, so the hero stays on the grid at any width. */
+  .cover-frame {
+    container-type: inline-size;
+    margin-top: calc(4 * var(--g));
+  }
+
   .cover {
     display: block;
     width: 100%;
-    height: auto;
-    margin-top: 1rem;
-    border-radius: 0.5rem;
+    height: round(down, 100cqw * var(--ratio), var(--g));
+    object-fit: cover;
+    border-radius: var(--radius);
   }
 
-  /* The cover already opens the page, so the hero below it needs less space above. Starlight
-     pads the hero only on wide screens. */
+  .hero {
+    padding-block: calc(8 * var(--g)) 0;
+  }
+
+  /* The text is one left-aligned block, as wide as the tagline at its 50ch measure, and centered
+     on the page below the render. */
+  .stack {
+    flex-direction: column;
+    gap: calc(8 * var(--g));
+    width: fit-content;
+    max-width: 50ch;
+    margin-inline: auto;
+  }
+
+  .copy {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: calc(6 * var(--g));
+  }
+
+  /* The logo is a whole number of units tall, so the heading block is too. */
+  .logo {
+    display: block;
+    width: auto;
+    height: calc(10 * var(--g));
+  }
+
+  :global(:root[data-theme="light"]) .on-dark,
+  :global(:root:not([data-theme="light"])) .on-light {
+    display: none;
+  }
+
+  :global(.site-title) {
+    transition:
+      opacity 100ms ease-out,
+      visibility 100ms;
+  }
+
+  :global(:root[data-hero-logo] .site-title) {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .tagline {
+    color: var(--sl-color-gray-2);
+  }
+
+  .actions {
+    gap: calc(4 * var(--g)) calc(8 * var(--g));
+    flex-wrap: wrap;
+  }
+
+  /* Buttons are eight units tall: a five-unit line and padding that makes up three. */
+  .actions :global(.sl-link-button) {
+    font-size: var(--sl-text-sm);
+    line-height: calc(5 * var(--g));
+    padding: calc(1.5 * var(--g)) calc(4 * var(--g));
+    gap: calc(2 * var(--g));
+  }
+
+  .actions :global(.sl-link-button svg) {
+    font-size: 1rem;
+  }
+
+  /* On wide screens the render sits beside the title, so it isn't stretched past its resolution.
+     The two columns share a top line rather than being centered, which would offset one of them
+     by a fraction of a unit. */
   @media (min-width: 50rem) {
-    .cover + :global(.hero) {
-      padding-top: 2rem;
+    .has-cover {
+      display: grid;
+      grid-template-columns: 5fr 6fr;
+      align-items: start;
+      gap: calc(12 * var(--g));
+      padding-block: calc(16 * var(--g));
+    }
+
+    .cover-frame {
+      order: 2;
+      margin-top: 0;
+    }
+
+    .hero {
+      padding-block: 0;
+    }
+
+    .stack {
+      margin-inline: 0;
+    }
+
+    .logo {
+      height: calc(14 * var(--g));
     }
   }
 </style>

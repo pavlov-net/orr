@@ -601,8 +601,8 @@ float horizon_angle(float horizon, float v)
 }
 
 /// Sky-view texture coordinates of `dir` from a LUT eye at altitude h. Latitude is warped
-/// quadratically toward the horizon, which sits at v = 0.5 between two rows; longitude is
-/// absolute and wraps.
+/// quadratically toward the horizon, which sits at v = 0.5 between two rows, as in Hillaire's
+/// sky-view LUT (EGSR 2020); longitude is absolute and wraps.
 public float2 atmosphere_sky_view_uv(AtmosphereGpu* a, float h, float3 dir)
 {
     float3 t, b;

@@ -1,0 +1,51 @@
+---
+// A row of logos for the technologies a section names, set faintly below its text. The logos are
+// src/logos.ts's sanitized copies, inlined so they take the text color.
+const files = import.meta.glob<string>("../assets/logos/*.svg", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+const names: Record<string, string> = {
+  vulkan: "Vulkan",
+  metal: "Metal",
+  nvidia: "NVIDIA",
+  openpbr: "OpenPBR",
+  slang: "Slang",
+};
+const { logos } = Astro.props as { logos: (keyof typeof names)[] };
+const svg = (logo: string) => {
+  const file = files[`../assets/logos/${logo}.svg`];
+  if (!file) throw new Error(`no logo named ${logo}`);
+  return file.replace(/^<!--.*?-->\n/, "");
+};
+---
+
+<ul class="tech-logos not-content">
+  {logos.map((logo) => <li title={names[logo]} aria-label={names[logo]} set:html={svg(logo)} />)}
+</ul>
+
+<style>
+  /* Each logo is six units tall and as wide as its own shape. */
+  .tech-logos {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(6 * var(--g));
+    margin: 0;
+    margin-top: calc(6 * var(--g));
+    padding: 0;
+    list-style: none;
+    color: var(--sl-color-gray-4);
+  }
+
+  .tech-logos li {
+    display: flex;
+    margin: 0;
+  }
+
+  .tech-logos :global(svg) {
+    width: auto;
+    height: calc(6 * var(--g));
+  }
+</style>

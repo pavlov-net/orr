@@ -1,7 +1,10 @@
 //! Planetary sky and atmosphere: spectral Rayleigh, aerosol and ozone scattering over a planet,
 //! with an optional [`HeightFog`] layer, using Eric Bruneton's
 //! [Precomputed Atmospheric Scattering](https://ebruneton.github.io/precomputed_atmospheric_scattering/)
-//! distance parameterization and solar/ozone tables.
+//! distance parameterization and solar/ozone tables. The sky is drawn from a sky-view LUT marched
+//! from the eye every frame, with its latitude crowded toward the horizon, after Sébastien
+//! Hillaire's [A Scalable and Production Ready Sky and Atmosphere Rendering
+//! Technique](https://doi.org/10.1111/cgf.14050) (EGSR 2020).
 //!
 //! # Build-time linking
 //!
