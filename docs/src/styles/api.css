@@ -1,12 +1,15 @@
 /* The API reference pages, which src/rust-api.ts and src/slang-api.ts write. */
 /* Signatures take their colors from the code blocks' themes, github-dark-default and
    github-light-default. */
-.api-sig {
+.api-sig,
+.api-decl {
   --api-keyword: #ff7b72;
   --api-function: #d2a8ff;
   --api-type: #ffa657;
   --api-comment: #8b949e;
   color: #e6edf3;
+}
+.api-sig {
   /* Lines and padding on the 4px grid, and a hairline that takes no height (type.css). */
   font-size: 0.875rem;
   line-height: 1.25rem;
@@ -18,7 +21,7 @@
   overflow-x: auto;
   white-space: pre;
 }
-:root[data-theme="light"] .api-sig {
+:root[data-theme="light"] :is(.api-sig, .api-decl) {
   --api-keyword: #cf222e;
   --api-function: #8250df;
   --api-type: #953800;
@@ -29,21 +32,20 @@
   display: block;
   line-height: inherit;
 }
-.api-sig a {
+:is(.api-sig, .api-decl) a:not(.api-source) {
   color: var(--api-type);
   text-decoration: none;
 }
-.api-sig a:hover {
+:is(.api-sig, .api-decl) a:not(.api-source):hover {
   text-decoration: underline;
 }
-.api-sig .kw {
+:is(.api-sig, .api-decl) .kw {
   color: var(--api-keyword);
 }
-.api-sig .fn {
+:is(.api-sig, .api-decl) .fn {
   color: var(--api-function);
 }
-.api-sig .attr,
-.api-sig .comment {
+:is(.api-sig, .api-decl) :is(.attr, .comment) {
   color: var(--api-comment);
 }
 .api-kind {
@@ -146,28 +148,34 @@
   opacity: 1;
   transform: none;
 }
-/* Fields and cases are rows parted by hairlines, each a declaration line in code and its docs
-   below. The line takes the cap height of the text beside it and a step less leading; the docs
-   follow a line closer than a paragraph would, so a row reads as one item. */
+/* Fields and cases are rows parted by hairlines, each a declaration in a code box and its docs
+   below. The declaration is a trimmed role in code, in the signature's size and colors, so its box
+   is four units past its cap line and baseline, and its edges fall on grid lines. The docs follow
+   closer than a paragraph would, so a row reads as one item. */
 .sl-markdown-content .api-decl {
   --cap: 2.5;
   --lh: 5;
   --font-cap: var(--mono-cap);
   --font-ascent: var(--mono-ascent);
   --font-descent: var(--mono-descent);
+  --pt: calc(4 * var(--g));
+  padding-bottom: calc(4 * var(--g));
+  padding-inline: calc(4 * var(--g));
   font-family: var(--sl-font-mono);
   font-feature-settings: "ss11";
-  color: var(--sl-color-white);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
+  background: var(--sl-color-gray-6);
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  border-radius: var(--radius);
 }
 .sl-markdown-content .api-decl > code {
   font-size: inherit;
-  font-weight: 500;
   background: none;
   padding: 0;
 }
 .sl-markdown-content .api-decl + * {
-  --gap: calc(4 * var(--g));
+  --gap: calc(5 * var(--g));
 }
 /* A row's hairline sits midway between the last baseline above it and the next cap line. */
 .sl-markdown-content .api-field + .api-field {
