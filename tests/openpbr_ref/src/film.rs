@@ -112,6 +112,17 @@ impl Spectral {
             }
         }
     }
+
+    /// Scales what the prepared coat passes to the layers under it by `k` per channel, at
+    /// every wavelength.
+    pub fn scale_coat_base(&mut self, k: V3) {
+        self.rgb.scale_coat_base(k);
+        if self.film {
+            for run in &mut self.runs {
+                run.scale_coat_base(k);
+            }
+        }
+    }
 }
 
 impl Default for Spectral {
@@ -246,6 +257,12 @@ impl FilmLayered {
     /// Scales the prepared metal's multiple-scattering lobe by `k` per channel.
     pub fn scale_metal_multiple_scattering(&mut self, k: V3) {
         self.film.scale_metal_multiple_scattering(k);
+    }
+
+    /// Scales what the prepared coat passes to the layers under it by `k` per channel. A film
+    /// that [`FilmLayered`] reweighs has no coat over it.
+    pub fn scale_coat_base(&mut self, k: V3) {
+        self.film.scale_coat_base(k);
     }
 }
 
