@@ -17,7 +17,7 @@ html[data-grid] body::after {
   z-index: 9999;
   pointer-events: none;
   background:
-    repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.35) 0 1px, transparent 1px calc(7 * var(--g))),
+    repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.35) 0 1px, transparent 1px calc(6 * var(--g))),
     repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.14) 0 1px, transparent 1px var(--g));
 }
 [${BOX}] { outline: 1px dashed rgb(255 0 170 / 0.6); outline-offset: 0; }

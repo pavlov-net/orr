@@ -50,7 +50,7 @@
 .sl-markdown-content :is(p, li, dt, dd, th, td, summary, figcaption),
 .hero .tagline {
   --cap: 3;
-  --lh: 7;
+  --lh: 6;
 }
 .sl-markdown-content
   :is(
@@ -76,7 +76,7 @@
     h6:not(.sl-heading-wrapper > *)
   ) {
   --cap: 3;
-  --lh: 7;
+  --lh: 6;
 }
 h1#_top {
   --cap: 6;
