@@ -625,6 +625,15 @@ h1#_top {
 :where(#starlight__sidebar .top-level) .group-label > .large {
   font-size: inherit;
 }
+/* Only a section at the top of the list is set as a heading. A group inside one, such as a crate
+   under an API, is set like the links beside it, its caret alone marking it as a group. */
+:where(#starlight__sidebar .top-level ul) .group-label {
+  --cap: 3;
+}
+:where(#starlight__sidebar .top-level ul) .group-label > .large {
+  font-weight: inherit;
+  color: var(--sl-color-gray-2);
+}
 /* The menu's footer is one row like the list's, seven units with the text's baseline on the fifth,
    so its icons, centred in the row, sit on the middle of the text's capitals. Its rule is a
    hairline that takes no height. The theme's select is a control and can't be trimmed, so its line
@@ -654,5 +663,8 @@ h1#_top {
   }
   :where(#starlight__sidebar .top-level) .group-label {
     --cap: 3;
+  }
+  :where(#starlight__sidebar .top-level ul) .group-label {
+    --cap: 2.5;
   }
 }
