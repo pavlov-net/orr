@@ -1,4 +1,5 @@
-//! The render suite's static HTML report, written to `target/orr-reports/render-<rev>/`.
+//! The render suite's static HTML report, written to `target/orr-reports/render-<rev>/` or the
+//! folder [`run_report_dir`] names for the run.
 //!
 //! A sidebar lists every scene and shot by status, failures first, with filters; the main area
 //! shows one at a time. A scene has a tab per mode (orr reference against its oracle, real time
@@ -9,7 +10,8 @@
 //! zooms each view into the region a problem or a click picks. Every gate, timing, oracle
 //! agreement and the predicted mask stay folded. Shots show their ratios to the control arm and
 //! reference and their step response. The coverage page covers every cooked scene type, field and
-//! kernel gate bit with its scenes and verdicts.
+//! kernel gate bit with its scenes and verdicts. `results.json` beside the page holds the same
+//! verdicts as data ([`render_results`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -30,7 +32,13 @@ use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::run::Outcome;
 use super::single_frame::{Figure, SingleFrame};
+use crate::libtest::Args;
+use setup::fetch::sha256_hex;
 use setup::workspace_root;
+
+mod results;
+
+pub use results::{problem_lines, render_results};
 
 const INDEX_HTML: &str = include_str!("index.html");
 const STYLE_CSS: &str = include_str!("style.css");
@@ -55,6 +63,52 @@ pub fn report_dir() -> PathBuf {
     workspace_root().join("target").join("orr-reports")
 }
 
+/// The longest report folder name [`run_report_dir`] gives, which keeps the images' paths within
+/// Windows' 260 characters.
+const MAX_RUN_NAME: usize = 72;
+
+/// Where a run's report goes: `render-<rev>` under [`report_dir`], then `-complete` for the
+/// complete playlist and `-local` for local playlists. A run with filters or skips ends the name
+/// in as much of its filters as fits and a hash of its arguments, so that it leaves other runs'
+/// reports alone.
+pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> PathBuf {
+    let mut name = format!("render-{rev}");
+    if complete {
+        name.push_str("-complete");
+    }
+    if local {
+        name.push_str("-local");
+    }
+    if !args.filters.is_empty() || !args.skips.is_empty() {
+        // Each argument after its kind and before a NUL, which no argument holds, so that other
+        // arguments give another folder.
+        let mut raw = Vec::new();
+        let skips = args.skips.iter().map(|s| (b'-', s));
+        for (kind, a) in args.filters.iter().map(|f| (b'+', f)).chain(skips) {
+            raw.push(kind);
+            raw.extend_from_slice(a.as_bytes());
+            raw.push(0);
+        }
+        raw.push(u8::from(args.exact));
+        let hash = format!("-{}", &sha256_hex(&raw)[..8]);
+        let mut picked = args
+            .filters
+            .iter()
+            .map(|f| scene_slug(f))
+            .filter(|f| !f.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        picked.truncate(MAX_RUN_NAME.saturating_sub(name.len() + hash.len() + 1));
+        let picked = picked.trim_end_matches(['-', '_']);
+        if !picked.is_empty() {
+            name.push('-');
+            name.push_str(picked);
+        }
+        name.push_str(&hash);
+    }
+    report_dir().join(name)
+}
+
 /// Everything rendered into a render suite HTML report.
 #[derive(Clone, Debug)]
 pub struct RunReport {
@@ -77,7 +131,8 @@ pub struct RunReport {
 }
 
 /// What a scene's oracle agreement says.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OracleAgreement {
     /// Analytical closed form (e.g. uniform furnace).
     ClosedForm { radiance: f64 },
@@ -98,7 +153,7 @@ pub enum OracleAgreement {
 }
 
 /// Relative image paths inside the report directory for one mode comparison.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct ModeImages {
     pub reference: Option<String>,
     pub orr: Option<String>,
@@ -140,6 +195,13 @@ pub struct KnownNote {
     pub reason: String,
     /// The renderer it was measured against.
     pub renderer: String,
+}
+
+impl KnownNote {
+    /// The reason on one line, as the known differences' file wraps it.
+    fn reason_line(&self) -> String {
+        self.reason.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// One scene card in the report.
@@ -200,7 +262,7 @@ impl SceneReport {
 }
 
 /// One frame's luminance/error reading in a temporal shot's step response.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct StepSample {
     pub frame: u32,
     pub shipping: f64,
@@ -209,7 +271,7 @@ pub struct StepSample {
 }
 
 /// Step-response summary for a temporal shot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct StepResponse {
     pub event_frame: u32,
     pub lag_median: Option<u32>,
@@ -221,7 +283,7 @@ pub struct StepResponse {
 
 /// One gated ratio of the shipping temporal stack to the control arm, with the shipping stack's
 /// own error against the reference where the ratio is of errors.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ShotRatio {
     pub name: String,
     pub phase: String,
@@ -440,12 +502,14 @@ pub fn write_orr_only_image(
     })
 }
 
-/// Writes `index.html` into `dir` and returns its path.
+/// Writes `index.html` and `results.json` into `dir` and returns the page's path.
 pub fn write_report(report: &RunReport, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("index.html");
-    let html = render_html(report);
-    std::fs::write(&path, html).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, render_html(report)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let results = dir.join("results.json");
+    std::fs::write(&results, render_results(report))
+        .map_err(|e| format!("{}: {e}", results.display()))?;
     Ok(path)
 }
 
@@ -753,22 +817,27 @@ struct SceneChipVm {
     verdict: &'static str,
 }
 
+/// `report`'s scenes and shots in the page's order: failures first, then by name.
+fn ordered(report: &RunReport) -> (Vec<&SceneReport>, Vec<&ShotReport>) {
+    let mut scenes: Vec<&SceneReport> = report.scenes.iter().collect();
+    scenes.sort_by(|a, b| {
+        outcome_rank(&a.outcome)
+            .cmp(&outcome_rank(&b.outcome))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut shots: Vec<&ShotReport> = report.shots.iter().collect();
+    shots.sort_by(|a, b| {
+        outcome_rank(&a.outcome)
+            .cmp(&outcome_rank(&b.outcome))
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    (scenes, shots)
+}
+
 impl PageContext {
     fn from_report(report: &RunReport) -> Self {
-        let mut sorted_scenes: Vec<&SceneReport> = report.scenes.iter().collect();
-        sorted_scenes.sort_by(|a, b| {
-            outcome_rank(&a.outcome)
-                .cmp(&outcome_rank(&b.outcome))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-
-        let mut sorted_shots: Vec<&ShotReport> = report.shots.iter().collect();
-        sorted_shots.sort_by(|a, b| {
-            outcome_rank(&a.outcome)
-                .cmp(&outcome_rank(&b.outcome))
-                .then_with(|| a.id.cmp(&b.id))
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        let (sorted_scenes, sorted_shots) = ordered(report);
 
         let (mut total_failed, mut total_unassessed, mut total_known, mut total_passed) =
             (0, 0, 0, 0);
@@ -1162,10 +1231,10 @@ impl ModeVm {
             problems,
             passing,
             override_reason: mode.override_reason.clone(),
-            known: mode.known.as_ref().map(|k| {
-                let reason = k.reason.split_whitespace().collect::<Vec<_>>().join(" ");
-                format!("Measured against {}: {reason}", k.renderer)
-            }),
+            known: mode
+                .known
+                .as_ref()
+                .map(|k| format!("Measured against {}: {}", k.renderer, k.reason_line())),
             single_frame,
             viewer,
             data,
