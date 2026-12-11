@@ -20,6 +20,9 @@
   --inter-cap: 0.72754;
   --inter-ascent: 0.96875;
   --inter-descent: 0.24121;
+  /* Geist Mono's, per em: ascent 1.005, descent 0.295. */
+  --mono-ascent: 1.005;
+  --mono-descent: 0.295;
   /* The gap from a block's last baseline to the next block's cap line. */
   --sl-content-gap-y: calc(7 * var(--g));
 }
@@ -239,6 +242,61 @@ h1#_top {
 
 /* ── Code ──────────────────────────────────────────────────────────────────────────────────── */
 
+/* A block of lines whose top is on the grid lowers its first baseline onto the next grid line, by
+   padding taken from its foot so its height stays whole units. Each line is --lh tall in a font of
+   --size, --ascent and --descent; whole-unit line heights keep every later baseline on the grid
+   too. The baseline is set where the line box puts it, half the leading below the line's top plus
+   the ascent. */
+.expressive-code pre > code,
+.sl-markdown-content .crate-list,
+.expressive-code .frame.has-title:not(.is-terminal) .title,
+.expressive-code .frame.is-terminal.has-title .header {
+  --leading: calc(var(--lh) - (var(--ascent) + var(--descent)) * var(--size));
+  --baseline: calc(var(--leading) / 2 + var(--ascent) * var(--size));
+  /* In layout's own 1/64 px steps, so the top and foot still sum to twice --pad. */
+  --shift: round(calc(round(up, var(--baseline), var(--g)) - var(--baseline)), 1px / 64);
+  padding-top: calc(var(--pad) + var(--shift));
+  padding-bottom: calc(var(--pad) - var(--shift));
+}
+.expressive-code pre > code,
+.sl-markdown-content .crate-list {
+  --ascent: var(--mono-ascent);
+  --descent: var(--mono-descent);
+}
+.expressive-code pre > code {
+  --size: var(--ec-codeFontSize);
+  --lh: var(--ec-codeLineHt);
+  --pad: var(--ec-codePadBlk);
+}
+.sl-markdown-content .crate-list {
+  --size: var(--sl-text-code);
+  --lh: calc(5 * var(--g));
+  --pad: calc(4 * var(--g));
+}
+/* A code block's title bar holds one line of the text font. Where text can be trimmed, the title
+   is trimmed like running text instead, so its baseline is the font's own and not where the
+   browser rounds the line box: on the fifth grid line of the bar's eight. A file's title carries
+   the bar's padding; a terminal's bar is a flex row, which can't be trimmed, so it carries the
+   padding and its title is trimmed. */
+.expressive-code .frame.has-title:not(.is-terminal) .title,
+.expressive-code .frame.is-terminal.has-title .header {
+  --ascent: var(--inter-ascent);
+  --descent: var(--inter-descent);
+  --size: var(--ec-uiFontSize);
+  --lh: var(--ec-uiLineHt);
+  --pad: var(--ec-uiPadBlk);
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .expressive-code .frame.is-terminal.has-title .header {
+    padding-block: 0;
+  }
+  .expressive-code .frame.has-title .header .title {
+    text-box: trim-both cap alphabetic;
+    padding-top: calc(5 * var(--g) - var(--inter-cap) * var(--ec-uiFontSize));
+    padding-bottom: calc(3 * var(--g));
+  }
+}
+
 /* Inline code sits inside the line without growing it. */
 .sl-markdown-content :not(pre) > code:not(:where(.not-content *)),
 .sl-markdown-content .starlight-aside__title code {
@@ -338,7 +396,7 @@ h1#_top {
   grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
   column-gap: calc(6 * var(--g));
   margin-bottom: 0;
-  padding: calc(4 * var(--g)) calc(5 * var(--g));
+  padding-inline: calc(5 * var(--g));
   list-style: none;
   border-radius: var(--radius);
   background-color: var(--sl-color-gray-6);
