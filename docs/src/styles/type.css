@@ -1,0 +1,383 @@
+/* Type on a 4px baseline grid, after github.com/mate-h/typescale.
+ *
+ * A role sets --cap, its cap height in grid units, and --lh, its line height in grid units. The
+ * font size follows from Inter's cap height, and the box is trimmed to the first line's cap line
+ * and the last line's baseline, so a block is (lines - 1) * line height + cap height tall: whole
+ * grid units. Gaps between blocks are then whole grid units too, measured from a baseline to the
+ * next cap line, which keeps every baseline on the grid.
+ *
+ * A fractional cap height pads the top up to the next grid line, so the baseline stays on the
+ * grid and only the cap line sits a little below one.
+ *
+ * Browsers without text-box get the same trim from negative margins (--no-trim). Inter's metrics,
+ * per em, measured from the font: cap height 0.7275, ascent 0.96875, descent 0.2412. Its cap
+ * height doesn't change along the optical size axis; its x-height does, so roles align by cap
+ * height only. Hairlines are shadows, never borders, so they take no height. ?grid in the URL or
+ * Ctrl+G draws the grid. */
+
+:root {
+  --g: 0.25rem;
+  --inter-cap: 0.72754;
+  --inter-ascent: 0.96875;
+  --inter-descent: 0.24121;
+  /* The gap from a block's last baseline to the next block's cap line. */
+  --sl-content-gap-y: calc(7 * var(--g));
+}
+
+/* A block's gap and extra top padding are its own, never its parent's. */
+@property --gap {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --pt {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@supports not (text-box: trim-both cap alphabetic) {
+  :root {
+    --no-trim: 1;
+  }
+}
+
+/* ── Roles ─────────────────────────────────────────────────────────────────────────────────── */
+
+/* Starlight sets a heading inline inside a block wrapper that also holds its anchor link, so the
+   wrapper is the block that takes the role, and the heading inherits it. */
+
+.sl-markdown-content :is(p, li, dt, dd, th, td, summary, figcaption),
+.hero .tagline {
+  --cap: 3;
+  --lh: 7;
+}
+.sl-markdown-content
+  :is(
+    .sl-heading-wrapper.level-h1,
+    h1:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h2,
+    h2:not(.sl-heading-wrapper > *)
+  ) {
+  --cap: 5;
+  --lh: 8;
+}
+.sl-markdown-content :is(.sl-heading-wrapper.level-h3, h3:not(.sl-heading-wrapper > *)) {
+  --cap: 4;
+  --lh: 7;
+}
+.sl-markdown-content
+  :is(
+    .sl-heading-wrapper.level-h4,
+    h4:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h5,
+    h5:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h6,
+    h6:not(.sl-heading-wrapper > *)
+  ) {
+  --cap: 3;
+  --lh: 7;
+}
+h1#_top {
+  --cap: 6;
+  --lh: 9;
+}
+.hero h1 {
+  --cap: 7;
+  --lh: 10;
+}
+.pagination-links a > span {
+  --cap: 2.5;
+  --lh: 5;
+}
+.card .title > span {
+  --cap: 3.5;
+  --lh: 6;
+}
+.sl-markdown-content .card :is(p, li) {
+  --cap: 2.5;
+  --lh: 5;
+}
+@media (min-width: 50rem) {
+  h1#_top {
+    --cap: 7;
+    --lh: 10;
+  }
+  .hero h1 {
+    --cap: 10;
+    --lh: 14;
+  }
+  .hero .tagline {
+    --cap: 3.5;
+    --lh: 7;
+  }
+}
+
+/* Every role takes its size, line height and trim from --cap and --lh. */
+:is(
+  .sl-markdown-content
+    :is(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6, p, li, dt, dd, th, td, summary, figcaption),
+  h1#_top,
+  .hero h1,
+  .hero .tagline,
+  .card .title > span,
+  .pagination-links a > span
+):not(:where(.not-content *, .sl-heading-wrapper > *, .card .title)) {
+  --size: calc(var(--cap) * var(--g) / var(--inter-cap));
+  --half: calc(
+    (var(--lh) * var(--g) - (var(--inter-ascent) + var(--inter-descent)) * var(--size)) /
+    2
+  );
+  font-size: var(--size);
+  line-height: calc(var(--lh) * var(--g));
+  text-box: trim-both cap alphabetic;
+  padding-top: calc(var(--pt, 0px) + (round(up, var(--cap), 1) - var(--cap)) * var(--g));
+  margin-top: calc(
+    var(--gap, 0px) -
+    var(--no-trim, 0) *
+    (var(--half) + (var(--inter-ascent) - var(--inter-cap)) * var(--size))
+  );
+  margin-bottom: calc(var(--no-trim, 0) * -1 * (var(--half) + var(--inter-descent) * var(--size)));
+}
+/* Headings balance their lines; running text avoids a lone last word. */
+:is(.sl-markdown-content .sl-heading-wrapper, h1#_top, .hero h1, .hero .tagline, .card .title) {
+  text-wrap: balance;
+}
+.sl-markdown-content :is(p, li, dd, td) {
+  text-wrap: pretty;
+}
+.sl-markdown-content .sl-heading-wrapper > :is(h1, h2, h3, h4, h5, h6) {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+/* A list item holding blocks takes its trim from them, not from its own first and last lines. */
+.sl-markdown-content li:has(> :is(p, ul, ol, pre, div, table, blockquote, figure)) {
+  text-box: none;
+  margin-bottom: 0;
+}
+
+/* ── Gaps ──────────────────────────────────────────────────────────────────────────────────── */
+
+/* Starlight spaces blocks with margin-top; text roles take theirs through --gap so the fallback
+   trim can share the margin. */
+.sl-markdown-content
+  :not(a, strong, em, del, span, input, code, br)
+  + :not(a, strong, em, del, span, input, code, br, :where(.not-content *)) {
+  --gap: var(--sl-content-gap-y);
+  margin-top: var(--gap);
+}
+.sl-markdown-content
+  :not(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6)
+  + :is(
+    .sl-heading-wrapper.level-h1,
+    h1:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h2,
+    h2:not(.sl-heading-wrapper > *)
+  ) {
+  --gap: calc(16 * var(--g));
+}
+.sl-markdown-content
+  :not(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6)
+  + :is(.sl-heading-wrapper.level-h3, h3:not(.sl-heading-wrapper > *)) {
+  --gap: calc(12 * var(--g));
+}
+.sl-markdown-content
+  :not(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6)
+  + :is(
+    .sl-heading-wrapper.level-h4,
+    h4:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h5,
+    h5:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h6,
+    h6:not(.sl-heading-wrapper > *)
+  ) {
+  --gap: calc(10 * var(--g));
+}
+.sl-markdown-content
+  :is(
+    .sl-heading-wrapper.level-h1,
+    h1:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h2,
+    h2:not(.sl-heading-wrapper > *)
+  )
+  + * {
+  --gap: calc(7 * var(--g));
+}
+.sl-markdown-content :is(.sl-heading-wrapper.level-h3, h3:not(.sl-heading-wrapper > *)) + * {
+  --gap: calc(5 * var(--g));
+}
+.sl-markdown-content
+  :is(
+    .sl-heading-wrapper.level-h4,
+    h4:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h5,
+    h5:not(.sl-heading-wrapper > *),
+    .sl-heading-wrapper.level-h6,
+    h6:not(.sl-heading-wrapper > *)
+  )
+  + * {
+  --gap: calc(4 * var(--g));
+}
+/* List items step by one line, as if the list were one paragraph. */
+.sl-markdown-content :is(li + li, dt + dt, dt + dd, dd + dd):not(:where(.not-content *)) {
+  --gap: calc(4 * var(--g));
+  margin-top: var(--gap);
+}
+.sl-markdown-content
+  :is(ol, ul):has(> li > :not(a, strong, em, del, span, input, code, br, script, ol, ul))
+  > li
+  > :last-child:not(:where(.not-content *)) {
+  margin-bottom: 0;
+}
+.sl-markdown-content
+  :is(ol, ul):has(> li > :not(a, strong, em, del, span, input, code, br, script, ol, ul))
+  > li
+  + li {
+  --gap: var(--sl-content-gap-y);
+}
+
+/* ── Code ──────────────────────────────────────────────────────────────────────────────────── */
+
+/* Inline code sits inside the line without growing it. */
+.sl-markdown-content :not(pre) > code:not(:where(.not-content *)),
+.sl-markdown-content .starlight-aside__title code {
+  font-size: 0.875em;
+  line-height: 1;
+  margin-block: 0;
+}
+.expressive-code .frame pre,
+.expressive-code .frame .header {
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+}
+
+/* ── Blocks with hairlines ─────────────────────────────────────────────────────────────────── */
+
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+  --pt: calc(2 * var(--g));
+  border-bottom: 0;
+  padding-bottom: calc(2 * var(--g));
+  box-shadow: inset 0 -1px var(--sl-color-gray-5);
+}
+.sl-markdown-content hr:not(:where(.not-content *)) {
+  height: 0;
+  border: 0;
+  box-shadow: 0 0 0 0.5px var(--sl-color-hairline);
+}
+.content-panel + .content-panel {
+  border-top: 0;
+  box-shadow: inset 0 1px var(--sl-color-hairline);
+}
+.card {
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  padding: calc(6 * var(--g));
+  gap: 0;
+}
+.sl-markdown-content .card .body {
+  margin-top: calc(4 * var(--g));
+}
+/* A card's icon is six units square, so the title row is too, with the text centred on it. */
+.card .icon {
+  box-sizing: border-box;
+  width: calc(6 * var(--g));
+  height: calc(6 * var(--g));
+  padding: var(--g);
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--sl-card-border);
+}
+
+/* An aside's title is a line of text, with its icon inline, so the trim reaches its text. */
+.starlight-aside__title {
+  display: block;
+}
+.starlight-aside__title > svg {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: calc(2 * var(--g));
+  vertical-align: -0.125em;
+}
+
+/* Tabs: an eight-unit bar, with its rule drawn as a shadow. */
+[role="tablist"] {
+  border-bottom: 0;
+  box-shadow: inset 0 -2px var(--sl-color-gray-5);
+}
+.tab > [role="tab"] {
+  line-height: calc(5 * var(--g));
+  padding-block: calc(1.5 * var(--g));
+}
+
+/* ── Grid overlay ──────────────────────────────────────────────────────────────────────────── */
+
+html[data-grid] body {
+  position: relative;
+}
+html[data-grid] body::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.35) 0 1px, transparent 1px 28px),
+    repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.14) 0 1px, transparent 1px 4px);
+}
+
+/* ── Pagination ────────────────────────────────────────────────────────────────────────────── */
+
+/* Each link is a small label, a line break and a title in one span. The span takes the label's
+   role and its trim, which ends at the title's last baseline. The title is a block of its own,
+   placed so its cap line falls four grid units below the label's baseline: past the rest of the
+   label's line box and the top of the title's own. */
+.pagination-links a {
+  align-items: start;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  padding: calc(4 * var(--g));
+}
+.pagination-links a > span .link-title {
+  --t-cap: 4;
+  --t-lh: 7;
+  --t-size: calc(var(--t-cap) * var(--g) / var(--inter-cap));
+  display: block;
+  font-size: var(--t-size);
+  line-height: calc(var(--t-lh) * var(--g));
+  margin-top: calc(
+    4 *
+    var(--g) -
+    (var(--half) + var(--inter-descent) * var(--size)) -
+    (
+      (var(--t-lh) * var(--g) - (var(--inter-ascent) + var(--inter-descent)) * var(--t-size)) /
+      2 +
+      (var(--inter-ascent) - var(--inter-cap)) *
+      var(--t-size)
+    )
+  );
+}
+.pagination-links a > svg {
+  align-self: center;
+}
+.pagination-links a > span br {
+  display: none;
+}
+
+/* Navigation: each row is a whole number of units, so the sidebar and the page outline stay on
+   the grid beside the text. */
+.right-sidebar-panel h2 {
+  line-height: calc(6 * var(--g));
+  margin-bottom: calc(2 * var(--g));
+}
+.right-sidebar-panel a {
+  line-height: calc(4 * var(--g));
+  padding-block: var(--g);
+}
+#starlight__sidebar a {
+  line-height: calc(5 * var(--g));
+  padding-block: var(--g);
+}
+#starlight__sidebar summary {
+  line-height: calc(5 * var(--g));
+  padding-block: var(--g);
+}

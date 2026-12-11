@@ -24,15 +24,33 @@ export default defineConfig({
         themes: ["github-dark-default", "github-light-default"],
         // Shiki has no Slang grammar, so code uses the one from Slang's own editor extension.
         shiki: { langs: [{ ...slang, name: "slang" }] },
-        // GitHub sets code blocks on its muted background rather than the page's.
-        styleOverrides: { codeBackground: "var(--sl-color-gray-6)" },
+        styleOverrides: {
+          // GitHub sets code blocks on its muted background rather than the page's.
+          codeBackground: "var(--sl-color-gray-6)",
+          // Lines, padding and frame on the 4px grid (src/styles/type.css draws the hairline).
+          codeFontSize: "0.875rem",
+          codeLineHeight: "1.5rem",
+          codePaddingBlock: "1rem",
+          uiFontSize: "0.8125rem",
+          uiLineHeight: "1.5rem",
+          borderWidth: "0px",
+        },
       },
       components: { Hero: "./src/components/Hero.astro" },
       customCss: [
         "@fontsource-variable/inter/opsz.css",
         "@fontsource-variable/inter/opsz-italic.css",
         "./src/styles/site.css",
+        "./src/styles/type.css",
         "./src/styles/api.css",
+      ],
+      // ?grid in the URL or Ctrl+G draws the baseline grid (src/styles/type.css).
+      head: [
+        {
+          tag: "script",
+          content:
+            'const r=document.documentElement;if(new URLSearchParams(location.search).has("grid"))r.dataset.grid="";addEventListener("keydown",e=>{if(e.ctrlKey&&e.key==="g")r.toggleAttribute("data-grid")});',
+        },
       ],
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
       sidebar,

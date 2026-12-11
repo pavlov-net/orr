@@ -8,63 +8,87 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
 <div class:list={["cover-hero", { "has-cover": cover }]}>
   {
     cover && (
-      <Image
-        class="cover"
-        src={cover.file}
-        alt={cover.alt}
-        widths={[800, 1200, cover.file.width]}
-        sizes="(min-width: 72rem) 40rem, (min-width: 50rem) 58vw, 100vw"
-        loading="eager"
-        fetchpriority="high"
-      />
+      <div class="cover-frame" style={`--ratio: ${cover.file.height / cover.file.width}`}>
+        <Image
+          class="cover"
+          src={cover.file}
+          alt={cover.alt}
+          widths={[800, 1200, cover.file.width]}
+          sizes="(min-width: 72rem) 40rem, (min-width: 50rem) 58vw, 100vw"
+          loading="eager"
+          fetchpriority="high"
+        />
+      </div>
     )
   }
   <Default />
 </div>
 
 <style>
+  /* Spacing here is in 4px grid units (src/styles/type.css). The render's height is rounded down
+     to whole units and the image covers it, so the hero stays on the grid at any width. */
+  .cover-frame {
+    container-type: inline-size;
+    margin-top: calc(4 * var(--g));
+  }
+
   .cover {
     display: block;
     width: 100%;
-    height: auto;
-    margin-top: 1rem;
+    height: round(down, 100cqw * var(--ratio), var(--g));
+    object-fit: cover;
     border-radius: 0.5rem;
   }
 
   /* Starlight's hero sets a second column for its own image, which this page doesn't use. */
   .has-cover :global(.hero) {
     grid-template-columns: 100%;
-    padding-top: 2rem;
+    gap: calc(8 * var(--g));
+    padding-block: calc(8 * var(--g)) 0;
   }
 
-  /* On wide screens the render sits beside the title, so it isn't stretched past its resolution. */
+  .has-cover :global(.hero .stack) {
+    gap: calc(8 * var(--g));
+  }
+
+  .has-cover :global(.hero .copy) {
+    gap: calc(6 * var(--g));
+  }
+
+  .has-cover :global(.hero .actions) {
+    gap: calc(4 * var(--g)) calc(8 * var(--g));
+  }
+
+  /* Buttons are eight units tall: a five-unit line, and padding and border that make up three. */
+  .has-cover :global(.sl-link-button) {
+    font-size: var(--sl-text-sm);
+    line-height: calc(5 * var(--g));
+    padding: calc(1.5 * var(--g) - 1px) calc(4 * var(--g));
+  }
+
+  .has-cover :global(.sl-link-button svg) {
+    font-size: 1rem;
+  }
+
+  /* On wide screens the render sits beside the title, so it isn't stretched past its resolution.
+     The two columns share a top line rather than being centred, which would offset one of them
+     by a fraction of a unit. */
   @media (min-width: 50rem) {
     .has-cover {
       display: grid;
       grid-template-columns: 5fr 6fr;
-      align-items: center;
-      gap: 3rem;
-      padding-block: clamp(2rem, calc(1rem + 6vmin), 6rem);
+      align-items: start;
+      gap: calc(12 * var(--g));
+      padding-block: calc(16 * var(--g));
     }
 
-    .cover {
+    .cover-frame {
       order: 2;
       margin-top: 0;
     }
 
     .has-cover :global(.hero) {
       padding-block: 0;
-    }
-
-    /* Starlight enlarges hero buttons on wide screens to fill its wider text column. Beside the
-       render the column is narrower, so they keep their small size. */
-    .has-cover :global(.sl-link-button) {
-      font-size: var(--sl-text-sm);
-      padding: 0.5rem 1rem;
-    }
-
-    .has-cover :global(.sl-link-button svg) {
-      font-size: 1rem;
     }
   }
 </style>
