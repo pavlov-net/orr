@@ -234,50 +234,53 @@ const frames = at >= 0 ? args.splice(at, 2)[1] : undefined;
 const only = args;
 const work = mkdtempSync(join(tmpdir(), "orr-renders-"));
 mkdirSync(out, { recursive: true });
-for (const scene of scenes) {
-  const shots = scene.shots.filter((s) => !only.length || only.includes(s.name));
-  if (!shots.length) continue;
-  const stage = join(work, `${scene.name}.usda`);
-  writeFileSync(stage, scene.usd);
-  const list = join(work, `${scene.name}.shots`);
-  writeFileSync(
-    list,
-    shots
-      .map((s) =>
-        [
-          `${s.name}.png`,
-          "--sun",
-          s.sun.join(","),
-          ...(s.fog ? ["--fog", s.fog.join(",")] : []),
-        ].join(" "),
-      )
-      .join("\n"),
-  );
-  execFileSync(
-    "cargo",
-    [
-      "run",
-      "--release",
-      "-p",
-      "orr_examples",
-      "--example",
-      "scene-viewer",
-      "--",
-      stage,
-      "--headless",
-      "--width",
-      "1600",
-      "--shots",
+try {
+  for (const scene of scenes) {
+    const shots = scene.shots.filter((s) => !only.length || only.includes(s.name));
+    if (!shots.length) continue;
+    const stage = join(work, `${scene.name}.usda`);
+    writeFileSync(stage, scene.usd);
+    const list = join(work, `${scene.name}.shots`);
+    writeFileSync(
       list,
-      ...(frames ? ["--frames", frames] : []),
-    ],
-    { cwd: repo, stdio: "inherit" },
-  );
-  for (const s of shots) {
-    await sharp(join(work, `${s.name}.png`))
-      .webp({ quality: 86 })
-      .toFile(join(out, `${s.name}.webp`));
-    console.log(`${s.name}.webp`);
+      shots
+        .map((s) =>
+          [
+            `${s.name}.png`,
+            "--sun",
+            s.sun.join(","),
+            ...(s.fog ? ["--fog", s.fog.join(",")] : []),
+          ].join(" "),
+        )
+        .join("\n"),
+    );
+    execFileSync(
+      "cargo",
+      [
+        "run",
+        "--release",
+        "-p",
+        "orr_examples",
+        "--example",
+        "scene-viewer",
+        "--",
+        stage,
+        "--headless",
+        "--width",
+        "1600",
+        "--shots",
+        list,
+        ...(frames ? ["--frames", frames] : []),
+      ],
+      { cwd: repo, stdio: "inherit" },
+    );
+    for (const s of shots) {
+      await sharp(join(work, `${s.name}.png`))
+        .webp({ quality: 86 })
+        .toFile(join(out, `${s.name}.webp`));
+      console.log(`${s.name}.webp`);
+    }
   }
+} finally {
+  rmSync(work, { recursive: true });
 }
-rmSync(work, { recursive: true });
