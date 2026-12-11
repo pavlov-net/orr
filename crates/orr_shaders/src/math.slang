@@ -1,19 +1,19 @@
-/// Constants, normalization, bases, quaternions and 3x4 affine transforms.
+/// Constants, normalization, bases, quaternions and $3 \times 4$ affine transforms.
 ///
-/// Quaternions are float4(x, y, z, w) with w the real part and rotate by q v q*. A float3x4
-/// is a row-major affine transform: its rows are [R | t], so `mul(m, float4(p, 1))` applies
+/// Quaternions are float4(x, y, z, w) with w the real part and rotate by $q v q^*$. A float3x4
+/// is a row-major affine transform: its rows are $[R \mid t]$, so `mul(m, float4(p, 1))` applies
 /// it.
 module math;
 
 /// Pi and its multiples, reciprocals and kin.
 public static const float PI = 3.14159265358979323846;
-public static const float TWO_PI = 6.28318530717958647692;      ///< 2π
-public static const float INV_PI = 0.31830988618379067154;      ///< 1/π
-public static const float INV_TWO_PI = 0.15915494309189533577;  ///< 1/(2π)
-public static const float INV_FOUR_PI = 0.07957747154594766788; ///< 1/(4π)
-/// 1/√(2π), the standard normal density's peak
+public static const float TWO_PI = 6.28318530717958647692;      ///< $2\pi$
+public static const float INV_PI = 0.31830988618379067154;      ///< $1/\pi$
+public static const float INV_TWO_PI = 0.15915494309189533577;  ///< $1/(2\pi)$
+public static const float INV_FOUR_PI = 0.07957747154594766788; ///< $1/(4\pi)$
+/// $1/\sqrt{2\pi}$, the standard normal density's peak
 public static const float INV_SQRT_TWO_PI = 0.39894228040143267794;
-/// π(3 − √5) radians, the golden angle
+/// $\pi(3 - \sqrt{5})$ radians, the golden angle
 public static const float GOLDEN_ANGLE = 2.39996322972865332;
 /// The smallest normal f32. A device may flush a smaller magnitude to 0.
 public static const float F32_MIN_NORMAL = 1.17549435e-38;
@@ -32,9 +32,9 @@ float3 two_sum(float3 a, float3 b, out float3 e)
 }
 
 /// Translation `t`, relative to an anchor at `anchor_offset` in a cell `cells` cells (each
-/// 2^`cell_log2` m on an edge) from the cell holding `offset`, made relative to `offset`. The
-/// terms cancel where `t` lies near `offset` however far the anchor is: summed exactly and rounded
-/// once, the result rounds at its own magnitude.
+/// $2^{\mathit{cell\_log2}}\,\mathrm{m}$ on an edge) from the cell holding `offset`, made relative
+/// to `offset`. The terms cancel where `t` lies near `offset` however far the anchor is: summed
+/// exactly and rounded once, the result rounds at its own magnitude.
 public float3 rebased(float3 t, int3 cells, uint cell_log2, float3 anchor_offset, float3 offset)
 {
     float3 e0, e1, e2;
@@ -171,8 +171,8 @@ public float3x4 affine_mul(float3x4 a, float3x4 b)
     return affine(r, transform_point(a, affine_translation(b)));
 }
 
-/// The inverse of a non-singular 3 x 3 matrix, taken at unit size: the determinant of a matrix of
-/// small entries underflows long before the matrix stops inverting.
+/// The inverse of a non-singular $3 \times 3$ matrix, taken at unit size: the determinant of a
+/// matrix of small entries underflows long before the matrix stops inverting.
 public float3x3 linear_inverse(float3x3 m)
 {
     float k = unit_factor(m);
@@ -211,7 +211,7 @@ public float unit_length(float3 v)
 }
 
 /// A bound on the most `m` stretches a length, its largest singular value, tight when its columns
-/// are orthogonal: Gershgorin's on `m^T m`, at most 3^(1/4) above it. The longest column falls
+/// are orthogonal: Gershgorin's on $m^T m$, at most $3^{1/4}$ above it. The longest column falls
 /// short of it under shear.
 public float largest_scale(float3x3 m)
 {
@@ -221,11 +221,11 @@ public float largest_scale(float3x3 m)
     return sqrt(max_component(abs(a[0]) + abs(a[1]) + abs(a[2]))) / k;
 }
 
-/// A radius scale that keeps a sphere inside its preimage's bound: a sphere of radius r times this
-/// around the image of a point lies in the image of the ball of radius r around it. At most the
-/// smallest singular value σ3 = |det| / (σ1 σ2), σ1 σ2 being the cofactors' largest singular value,
-/// which `largest_scale` bounds; exact where the columns are orthogonal, a rotation and a scale
-/// along the axes.
+/// A radius scale that keeps a sphere inside its preimage's bound: a sphere of radius $r$ times
+/// this around the image of a point lies in the image of the ball of radius $r$ around it. At most
+/// the smallest singular value $\sigma_3 = \lvert \det \rvert / (\sigma_1 \sigma_2)$,
+/// $\sigma_1 \sigma_2$ being the cofactors' largest singular value, which `largest_scale` bounds;
+/// exact where the columns are orthogonal, a rotation and a scale along the axes.
 public float sphere_scale(float3x3 m)
 {
     float k = unit_factor(m);

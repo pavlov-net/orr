@@ -529,7 +529,8 @@ public struct SceneRoot
     uint* decal_refs;         ///< the global decals' (rank, id) pairs, then each bin's run
     uint decal_globals;       ///< decals too large for bins, listed first in `decal_refs`
     uint decal_bin_slots;     ///< a power of two; 0 without binned decals
-    uint decal_bin_log2;      ///< bins are 2^decal_bin_log2 m cubes on the world cell grid
+    /// bins are $2^{\mathit{decal\_bin\_log2}}\,\mathrm{m}$ cubes on the world cell grid
+    uint decal_bin_log2;
     uint proxy_base;          ///< PTLAS index of medium proxy 0
     MediumProxyGpu* proxies;  ///< by MediumProxyId
     uint proxy_capacity;      ///< entries of `proxies`
@@ -880,7 +881,7 @@ public uint2 cluster_hash(uint mesh_cluster)
 }
 
 /// The translation from `eye` to the point at `cell` + `offset`, exact in its cell part for
-/// every cell delta below 2^(24 - cell_log2) cells.
+/// every cell delta below $2^{24 - \mathit{cell\_log2}}$ cells.
 public float3 view_relative(int3 cell, float3 offset, int3 eye_cell, float3 eye_offset, uint cell_log2)
 {
     return float3((cell - eye_cell) << cell_log2) + (offset - eye_offset);

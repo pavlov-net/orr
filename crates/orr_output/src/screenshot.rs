@@ -17,8 +17,8 @@ pub enum ScreenshotRequest {
         include_ui: bool,
     },
     /// After the [`Hooks::scene_referred`](crate::Hooks::scene_referred) hook, before camera
-    /// effects: absolute luminance in cd/m2, linear Rec.2020, or Rec.709 with `rec709`. EXR
-    /// only.
+    /// effects: absolute luminance in $\mathrm{cd/m^2}$, linear Rec.2020, or Rec.709 with `rec709`.
+    /// EXR only.
     SceneReferred {
         /// Converts to Rec.709 primaries.
         rec709: bool,
@@ -33,7 +33,7 @@ pub struct Screenshot {
     /// The image's width and height in pixels.
     pub size: [u32; 2],
     /// Row-major linear RGBA, top row first; alpha is 1. Display captures are relative to
-    /// paper white, scene-referred ones in cd/m2.
+    /// paper white, scene-referred ones in $\mathrm{cd/m^2}$.
     pub rgba: Vec<f32>,
     /// From [`ScreenshotRequest::SceneReferred`]; a display capture otherwise.
     pub scene_referred: bool,
@@ -119,7 +119,7 @@ impl Screenshot {
 
     /// Writes a float RGB OpenEXR with its primaries as the `chromaticities` attribute and
     /// `whiteLuminance` the nits of 1.0: paper white for a display capture, 1 for a
-    /// scene-referred one, which holds cd/m2.
+    /// scene-referred one, which holds $\mathrm{cd/m^2}$.
     pub fn save_exr(&self, path: &Path) -> io::Result<()> {
         use exr::prelude::{Image, SpecificChannels, Vec2, WritableImage};
         let [w, h] = self.size.map(|v| v as usize);

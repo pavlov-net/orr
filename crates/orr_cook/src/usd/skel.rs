@@ -128,8 +128,8 @@ pub(super) fn prim_trs(what: &str, m: DMat4) -> Result<Trs, String> {
 }
 
 /// The Moore-Penrose inverse of rank-deficient `l`, from the characteristic polynomial of
-/// `l^T l` (Decell, 1965). The second invariant separates ranks 2 and 1 at a ratio of singular
-/// values of 1e-5, squared as `l^T l` squares them.
+/// $l^T l$ (Decell, 1965). The second invariant separates ranks 2 and 1 at a ratio of singular
+/// values of $10^{-5}$, squared as $l^T l$ squares them.
 fn pseudo_inverse(l: DMat3) -> DMat3 {
     let trace = |m: DMat3| m.x_axis.x + m.y_axis.y + m.z_axis.z;
     let g = l.transpose() * l;

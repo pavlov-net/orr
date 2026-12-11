@@ -65,7 +65,7 @@ pub struct WorldCacheSettings {
     pub capacity_log2: u32,
     /// Base voxel size as a power of two, meters.
     pub base_cell_log2: i32,
-    /// The level of a point is log2 of its distance to the nearest focus over this, in m.
+    /// The level of a point is $\log_2$ of its distance to the nearest focus over this, in m.
     pub lod_scale: f32,
     /// Frames without an update before a cell is evicted, at most 255.
     pub cell_lifetime: u32,

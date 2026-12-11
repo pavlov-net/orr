@@ -1,6 +1,6 @@
 //! KTX2 files of values PNG can't hold.
 
-/// A KTX2 of `w` x `h` float texels `f(x, y)` stored as `format`, with every mip if `mipmap`.
+/// A KTX2 of $w \times h$ float texels `f(x, y)` stored as `format`, with every mip if `mipmap`.
 pub(crate) fn float_ktx2(
     w: u32,
     h: u32,

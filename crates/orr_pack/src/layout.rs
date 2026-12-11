@@ -521,8 +521,9 @@ pub enum LightSource {
 
 /// How a light's emission falls off around [`axis`](Self::axis), in UsdLux `ShapingAPI`'s terms:
 /// none past [`cone_angle`](Self::cone_angle) (radians), smoothly to 0 over the outer
-/// [`cone_softness`](Self::cone_softness) share of it (in [0, 1]), and by `lerp(focus_tint, 1,
-/// |cos|^focus)` ([`focus`](Self::focus) at least 0).
+/// [`cone_softness`](Self::cone_softness) share of it (in [0, 1]), and by
+/// $\operatorname{lerp}(\mathit{focus\_tint}, 1, \lvert \cos \rvert^{\mathit{focus}})$
+/// ([`focus`](Self::focus) at least 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapingSource {
     /// Unit vector the emission centers on.

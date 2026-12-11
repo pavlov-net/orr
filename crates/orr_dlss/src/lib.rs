@@ -64,8 +64,8 @@ pub const MIN_OUTPUT: [u32; 2] = [64, 32];
 /// What a caller asks DLSS for: a [`Mode`], or the one that suits the output resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Quality {
-    /// By output pixels: Quality up to 2560 x 1440, Performance up to 3840 x 2160, Ultra
-    /// Performance above.
+    /// By output pixels: Quality up to $2560 \times 1440$, Performance up to $3840 \times 2160$,
+    /// Ultra Performance above.
     #[default]
     Auto,
     /// This mode at every output resolution.
@@ -99,9 +99,10 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The mode DLSS Auto picks for an output of this many pixels: Quality up to 2560 x 1440,
-    /// Performance up to 3840 x 2160, Ultra Performance above. The RTX UI Developer Guidelines'
-    /// table turns super resolution off below 1920 x 1080, which ray reconstruction can't be.
+    /// The mode DLSS Auto picks for an output of this many pixels: Quality up to
+    /// $2560 \times 1440$, Performance up to $3840 \times 2160$, Ultra Performance above. The RTX
+    /// UI Developer Guidelines' table turns super resolution off below $1920 \times 1080$, which
+    /// ray reconstruction can't be.
     fn for_output([width, height]: [u32; 2]) -> Self {
         match u64::from(width) * u64::from(height) {
             p if p <= 2560 * 1440 => Self::Quality,

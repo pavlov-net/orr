@@ -2,7 +2,7 @@
 //! map, bright regions extracted into directional lights, box mips, BC6H.
 //!
 //! Map space is the input's: for equirectangular input, row 0 is +Y and column `u` looks
-//! along `(sin theta sin phi, cos theta, -sin theta cos phi)` with `phi = 2 pi u - pi`, so
+//! along $(\sin\theta \sin\phi, \cos\theta, -\sin\theta \cos\phi)$ with $\phi = 2\pi u - \pi$, so
 //! the image center looks along -Z and `u = 0.75` along +X. Cube input uses the Vulkan
 //! face orientation.
 
@@ -176,7 +176,7 @@ fn sample_point(n: u32, x: u32, y: u32, i: u32, j: u32) -> [f32; 2] {
     ]
 }
 
-/// `n` x `n` equal-area octahedral map; each texel averages 4x4 stratified samples.
+/// $n \times n$ equal-area octahedral map; each texel averages $4 \times 4$ stratified samples.
 fn octahedral_map(input: &Input, n: u32) -> Img {
     let mut map = Img::new(n, n);
     map.px

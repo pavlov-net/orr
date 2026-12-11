@@ -12,22 +12,23 @@ use std::thread;
 const ALBEDOS: usize = 32;
 const ANISOTROPIES: usize = 8;
 const CAPS: [u32; 9] = [4, 8, 16, 32, 64, 128, 256, 512, 1024];
-/// The anisotropy axis spans -`G_MAX` to `G_MAX`, evenly in atanh(g).
+/// The anisotropy axis spans -`G_MAX` to `G_MAX`, evenly in $\operatorname{atanh}(g)$.
 const G_MAX: f64 = 0.95;
 const IORS: usize = 5;
-/// The IOR axis spans 1 - 1/ior^2 evenly from 0 to `IOR_SHARE_MAX`.
+/// The IOR axis spans $1 - 1/\mathit{ior}^2$ evenly from 0 to `IOR_SHARE_MAX`.
 const IOR_SHARE_MAX: f64 = 0.8;
 
 const WALKS: u32 = 16384;
 const MAX_STEPS: u32 = 4096;
 
-/// Albedo index `i` holds 1 - s^4 for s = i / (ALBEDOS - 1).
+/// Albedo index `i` holds $1 - s^4$ for $s = i / (\mathit{ALBEDOS} - 1)$.
 fn albedo(i: usize) -> f64 {
     let s = i as f64 / (ALBEDOS - 1) as f64;
     1.0 - s.powi(4)
 }
 
-/// Anisotropy index `j` holds tanh(x) for x from -atanh(`G_MAX`) to atanh(`G_MAX`).
+/// Anisotropy index `j` holds $\tanh(x)$ for $x$ from $-\operatorname{atanh}(\mathit{G\_MAX})$ to
+/// $\operatorname{atanh}(\mathit{G\_MAX})$.
 fn anisotropy(j: usize) -> f64 {
     let x = G_MAX.atanh();
     (-x + 2.0 * x * j as f64 / (ANISOTROPIES - 1) as f64).tanh()
@@ -142,7 +143,7 @@ fn cell(a: f64, g: f64, ior: f64, seed: u64) -> [f32; CAPS.len()] {
     })
 }
 
-/// The values, `IORS` x `CAPS.len()` x `ANISOTROPIES` x `ALBEDOS`.
+/// The values, `IORS` $\times$ `CAPS.len()` $\times$ `ANISOTROPIES` $\times$ `ALBEDOS`.
 fn table() -> Vec<f32> {
     let cells: Vec<(usize, usize, usize)> = (0..IORS)
         .flat_map(|e| (0..ANISOTROPIES).flat_map(move |j| (0..ALBEDOS).map(move |i| (e, j, i))))

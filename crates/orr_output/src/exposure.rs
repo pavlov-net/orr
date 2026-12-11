@@ -1,6 +1,6 @@
-//! Exposure units and the exposure settings of a view. Scene luminance is in cd/m2; EV100 is
-//! the reflected-light meter value at ISO 100 with K = 12.5. An exposure `s` scales luminance
-//! to exposed values, where 1.0 is paper white.
+//! Exposure units and the exposure settings of a view. Scene luminance is in $\mathrm{cd/m^2}$;
+//! EV100 is the reflected-light meter value at ISO 100 with $K = 12.5$. An exposure `s` scales
+//! luminance to exposed values, where 1.0 is paper white.
 
 use std::range::RangeInclusive;
 
@@ -16,18 +16,18 @@ pub(crate) const HISTOGRAM_BINS: u32 = 128;
 /// Words per histogram bin (`exposure.slang`).
 pub(crate) const HISTOGRAM_WORDS_PER_BIN: u64 = 7;
 
-/// The EV100 that luminance in cd/m2 meters at: `log2(luminance) + 3`.
+/// The EV100 that luminance in $\mathrm{cd/m^2}$ meters at: `log2(luminance) + 3`.
 pub fn ev100_from_luminance(luminance: f32) -> f32 {
     luminance.log2() + 3.0
 }
 
-/// The luminance in cd/m2 that meters at `ev100`: `2^(ev100 - 3)`, the inverse of
-/// [`ev100_from_luminance`].
+/// The luminance in $\mathrm{cd/m^2}$ that meters at `ev100`: $2^{\mathit{ev100} - 3}$, the inverse
+/// of [`ev100_from_luminance`].
 pub fn luminance_from_ev100(ev100: f32) -> f32 {
     (ev100 - 3.0).exp2()
 }
 
-/// Manual exposure at `ev100`: `1 / (1.2 * 2^ev100)`.
+/// Manual exposure at `ev100`: $1 / (1.2 \cdot 2^{\mathit{ev100}})$.
 pub fn exposure_from_ev100(ev100: f32) -> f32 {
     1.0 / (1.2 * ev100.exp2())
 }
@@ -38,7 +38,7 @@ pub fn ev100_from_exposure(exposure: f32) -> f32 {
 }
 
 /// The exposure, as EV100, that shows a scene metered at `metered_ev100` at
-/// [`MID_GRAY`] times `2^stops`.
+/// [`MID_GRAY`] times $2^{\mathit{stops}}$.
 pub fn keyed_ev100(metered_ev100: f32, stops: f32) -> f32 {
     ev100_from_exposure(MID_GRAY * stops.exp2() / luminance_from_ev100(metered_ev100))
 }
@@ -107,7 +107,7 @@ impl Exposure {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoExposure {
     /// The exposure a view is lit with from its start until its pre-exposure steps to the
-    /// exposure it set. Lit at exposure `s`, RGBA16F holds luminance from `2^-24 / s` to the
+    /// exposure it set. Lit at exposure `s`, RGBA16F holds luminance from $2^{-24} / s$ to the
     /// HDR ceiling's `16384 / s`: at the default, scene EV100 from about -18 to 20. Light
     /// above that meters as the top, and light below it is black.
     pub reference_ev100: f32,
@@ -154,7 +154,7 @@ impl Default for AutoExposure {
 
 /// Fixed weights mixing EV100 references. Dome: the scene's dome luminance. Directional:
 /// the illuminance of every directional light summed after the medium, as a mid-gray card,
-/// `L = 0.18 * E / pi`. A reference that is black that frame drops out of the mix.
+/// $L = 0.18 \cdot E / \pi$. A reference that is black that frame drops out of the mix.
 ///
 /// Without [`Physiological`] the mix is the target. With it, the mix is the long-term
 /// stage's target and the fast stage meters the histogram alone within its bounds.
@@ -297,7 +297,7 @@ pub struct ExposureTelemetry {
 /// The scene's sky statistics as the meter read them that frame; zero without a scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SkyTelemetry {
-    /// The domes' mean luminance over the sphere, cd/m2.
+    /// The domes' mean luminance over the sphere, $\mathrm{cd/m^2}$.
     pub dome_luminance: f32,
     /// The domes' mean chromaticity, CIE 1931 xy.
     pub dome_xy: [f32; 2],

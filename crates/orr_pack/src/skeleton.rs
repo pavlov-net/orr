@@ -1,11 +1,10 @@
 //! Skeleton class: one mount blob holding a [`SkeletonHeader`] and its tables ([`SkeletonInfo`]).
 //!
-//! Joints are ordered parents first. A joint's transform in skeleton space is its parent's
-//! times its local transform ([`Trs`]); a root joint's parent is [`SkeletonInfo::root`], which
-//! unlike a joint may shear or collapse an axis. The skinning matrix of
-//! joint `j`, the palette entry that [`crate::mesh::skin`] and GPU skinning read, is
-//! `model[j] x inverse_binds[j]`: it moves a mesh vertex from the bind pose into the pose.
-//! Mesh joint indices index this skeleton.
+//! Joints are ordered parents first. A joint's transform in skeleton space is its parent's times
+//! its local transform ([`Trs`]); a root joint's parent is [`SkeletonInfo::root`], which unlike a
+//! joint may shear or collapse an axis. The skinning matrix of joint `j`, the palette entry that
+//! [`crate::mesh::skin`] and GPU skinning read, is `model[j] * inverse_binds[j]`: it moves a mesh
+//! vertex from the bind pose into the pose. Mesh joint indices index this skeleton.
 //!
 //! Skeleton space is its model's mesh space: the space its palettes, its mesh's vertices and
 //! its model's bounds stand in. Its origin lies within the rig, so they hold small numbers
@@ -55,8 +54,8 @@ pub struct SkeletonHeader {
     pub origin: [f64; 3],
 }
 
-/// A local transform: scale and shear, then rotation, then translation, so any 3x4 matrix has
-/// one, and interpolating its fields stays a transform. 52 B, f32 throughout.
+/// A local transform: scale and shear, then rotation, then translation, so any $3 \times 4$ matrix
+/// has one, and interpolating its fields stays a transform. 52 B, f32 throughout.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Trs {
@@ -255,7 +254,7 @@ impl SkeletonInfo {
         }
     }
 
-    /// Skinning matrices from skeleton-space joint transforms: `model[j] x inverse_binds[j]`.
+    /// Skinning matrices from skeleton-space joint transforms: `model[j] * inverse_binds[j]`.
     pub fn palette(&self, model: &[Affine3], out: &mut [Affine3]) {
         for (j, ib) in self.inverse_binds.iter().enumerate() {
             out[j] = model[j] * *ib;

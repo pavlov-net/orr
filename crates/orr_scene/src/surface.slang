@@ -60,9 +60,9 @@ public bool takes_pixel(HitContext c, ViewConstants* v)
 /// The footprint of view `v`'s camera ray at its hit along `d`, where its cone is `width` m wide:
 /// one pixel along each of the image's axes, `x` and `y`, at the hit's depth along the view axis,
 /// as the raster's neighboring rays give it, before they are carried onto the surface. The cone's
-/// one-pixel spread is the center pixel's, so off the view axis, at angle a, the cone overstates
-/// the pixel by 1/cos(a) across the ray and 1/cos(a)^2 away from the view's center, which in a
-/// wide view reads a coarser mip.
+/// one-pixel spread is the center pixel's, so off the view axis, at angle $a$, the cone overstates
+/// the pixel by $1/\cos(a)$ across the ray and $1/\cos(a)^2$ away from the view's center, which in
+/// a wide view reads a coarser mip.
 public void pixel_steps(ViewConstants* v, float3 d, float width, out float3 x, out float3 y)
 {
     float3x4 r = v.view_from_world_rotation;
@@ -144,7 +144,7 @@ public static const uint COVERAGE_WHOLE = 0xffffffffu; ///< all of the hit's inp
 /// shades; each further lobe is a method of its own (`ISurface`).
 public struct PlainSurface
 {
-    float3 base_color;       ///< base_weight x base_color
+    float3 base_color;       ///< $\mathit{base\_weight} \times \mathit{base\_color}$
     float metalness;          ///< as `BsdfParams.metalness`
     float3 specular_color;    ///< as `BsdfParams.specular_color`
     float specular_weight;    ///< as `BsdfParams.specular_weight`

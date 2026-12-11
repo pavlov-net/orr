@@ -12,7 +12,7 @@ use orr_pack::material::Material;
 use orr_pack::mesh::{self, Cluster, MeshInfo, PageView};
 use orr_pack::{Aabb, Archive, AssetId, Span, Target};
 
-/// A wavy grid of `n` x `n` quads over 4 m, two sections (lower and upper half of the rows),
+/// A wavy grid of $n \times n$ quads over 4 m, two sections (lower and upper half of the rows),
 /// part value by column band.
 fn wavy(n: u32, bands: u16) -> MeshInput {
     let mut m = MeshInput::default();
@@ -366,8 +366,8 @@ fn parts_follow_the_majority_then_the_lowest_value() {
     );
 }
 
-/// The step stays 2^-11 m while every cell of a point is within 2^23 of the origin, 4096 m,
-/// whatever the mesh's extent; a point at or past it coarsens the step.
+/// The step stays $2^{-11}\,\mathrm{m}$ while every cell of a point is within $2^{23}$ of the
+/// origin, 4096 m, whatever the mesh's extent; a point at or past it coarsens the step.
 #[test]
 fn grid_steps_follow_the_24_bit_limit() {
     for (x, k) in [
@@ -388,7 +388,7 @@ fn grid_steps_follow_the_24_bit_limit() {
     }
 }
 
-/// A closed `w` x `w` x `t` box, its square faces split into `n` x `n` quads and its sides
+/// A closed $w \times w \times t$ box, its square faces split into $n \times n$ quads and its sides
 /// into `n` quads along their length, each face with its own vertices and uvs.
 fn slab(w: f32, t: f32, n: u32) -> MeshInput {
     let mut m = MeshInput::default();

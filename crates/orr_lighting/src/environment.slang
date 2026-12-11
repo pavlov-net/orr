@@ -37,8 +37,9 @@ float copy_sign(float magnitude, float sign)
 }
 
 /// The equal-area octahedral mapping (Clarberg 2008) of environment maps. Map points cover
-/// [0, 1]^2 with t growing with the texel row; the center is +Y, the corners -Y and the edge
-/// midpoints lie on the horizon. Every texel of an n x n map covers 4 pi / n^2 sr.
+/// $[0, 1]^2$ with $t$ growing with the texel row; the center is +Y, the corners -Y and the edge
+/// midpoints lie on the horizon. Every texel of an $n \times n$ map covers
+/// $4\pi / n^2\,\mathrm{sr}$.
 public float3 equal_area_to_dir(float2 st)
 {
     float u = 2.0 * st.x - 1.0;
@@ -53,7 +54,7 @@ public float3 equal_area_to_dir(float2 st)
     return float3(copy_sign(abs(cos(phi)), u) * k, y, copy_sign(abs(sin(phi)), v) * k);
 }
 
-/// The map coordinates in [0, 1]^2 of unit direction `d`, the inverse of `equal_area_to_dir`.
+/// The map coordinates in $[0, 1]^2$ of unit direction `d`, the inverse of `equal_area_to_dir`.
 public float2 equal_area_from_dir(float3 d)
 {
     float x = abs(d.x);
@@ -75,8 +76,8 @@ public float2 equal_area_from_dir(float3 d)
     return float2(0.5 * (copy_sign(u, d.x) + 1.0), 0.5 * (copy_sign(v, d.z) + 1.0));
 }
 
-/// The texel holding a texel one step outside an n x n map: across an edge, texel (-1, y)
-/// is (0, n - 1 - y), and likewise on the other edges.
+/// The texel holding a texel one step outside an $n \times n$ map: across an edge, texel
+/// $(-1, y)$ is $(0, n - 1 - y)$, and likewise on the other edges.
 public int2 equal_area_fold(int2 t, int n)
 {
     if (t.x < 0 || t.x >= n)
@@ -86,7 +87,8 @@ public int2 equal_area_fold(int2 t, int n)
     return t;
 }
 
-/// The index, in rows of `n`, of the texel of an n x n equal-area map that direction `dir` falls in.
+/// The index, in rows of `n`, of the texel of an $n \times n$ equal-area map that direction `dir`
+/// falls in.
 uint equal_area_texel_of(float3 dir, uint n)
 {
     uint2 t = min(uint2(equal_area_from_dir(dir) * float(n)), uint2(n - 1));
@@ -149,16 +151,16 @@ public struct EnvironmentGpu
 {
     /// Mean radiance over the sphere; a is its luminance.
     float4 mean;
-    /// Importance pyramid, finest level first: level 0 is `size` x `size` texels of
-    /// max(0, luminance - mean luminance), each level above sums 2 x 2 texels of the one
-    /// below, up to one texel holding the total.
+    /// Importance pyramid, finest level first: level 0 is `size` $\times$ `size` texels of
+    /// $\max(0, \text{luminance} - \text{mean luminance})$, each level above sums $2 \times 2$
+    /// texels of the one below, up to one texel holding the total.
     float* pyramid;
     /// The baked radiance map, RGBA16F.
     TextureIndex map;
     uint size;  ///< the map's width and height, a power of two
 }
 
-/// Offset of `level` in a pyramid over an n x n map (n a power of two).
+/// Offset of `level` in a pyramid over an $n \times n$ map ($n$ a power of two).
 public uint pyramid_offset(uint n, uint level)
 {
     uint m = n >> level;
@@ -241,9 +243,9 @@ public float3 environment_sample(EnvironmentGpu* e, float3 u, out float pdf)
     return equal_area_to_dir((float2(t) + u.yz) / float(n));
 }
 
-/// The radiance a texel of the baked map holds: the mean of `E.baked_radiance` at 2 x 2 points,
-/// with the domes of `scene` (nullptr for none) added, non-finite values dropped and the result
-/// capped to what RGBA16F holds.
+/// The radiance a texel of the baked map holds: the mean of `E.baked_radiance` at $2 \times 2$
+/// points, with the domes of `scene` (nullptr for none) added, non-finite values dropped and the
+/// result capped to what RGBA16F holds.
 public float3 bake_texel<E : IEnvironment>(uint64_t data, SceneRoot* scene, float3 focus, uint2 texel, uint n)
 {
     float3 sum = float3(0.0);
@@ -265,7 +267,7 @@ public struct BakeRoot
 {
     /// The scene; its `environment` is the linked environment's data.
     SceneRoot* scene;
-    /// One rgb sum per 8 x 8 workgroup.
+    /// One rgb sum per $8 \times 8$ workgroup.
     float4* partials;
     /// Level 0 of the pyramid; the bake writes luminance there.
     float* luminance;
@@ -277,7 +279,7 @@ public struct BakeRoot
 
 static groupshared float3 bake_sums[64];
 
-/// One texel of the bake, for an 8 x 8 workgroup: writes the map texel and its luminance and
+/// One texel of the bake, for an $8 \times 8$ workgroup: writes the map texel and its luminance and
 /// the workgroup's rgb sum.
 public void bake_environment<E : IEnvironment>(BakeRoot r, uint2 texel, uint lane, uint group)
 {

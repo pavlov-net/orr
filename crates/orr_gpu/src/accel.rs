@@ -103,7 +103,7 @@ pub enum ClassicGeometry {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct ClassicInstance {
-    /// Row-major 3x4 object-to-world transform.
+    /// Row-major $3 \times 4$ object-to-world transform.
     pub transform: [f32; 12],
     /// Custom index in bits 0-23, visibility mask in bits 24-31.
     pub custom_index_and_mask: u32,
@@ -198,7 +198,7 @@ pub struct MicromapDesc<'a> {
 pub struct MicromapTriangle {
     /// Where the triangle's states start in [`MicromapDesc::data`].
     pub data_offset: u32,
-    /// The subdivision level: 4^level micro-triangles.
+    /// The subdivision level: $4^{\mathit{level}}$ micro-triangles.
     pub level: u16,
     /// The [`OmmFormat`] as `VkOpacityMicromapFormatKHR` numbers it; [`Self::new`] sets it.
     pub format: u16,

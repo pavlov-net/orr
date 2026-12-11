@@ -114,7 +114,7 @@ fn read_grids(bytes: &[u8], names: &[&str]) -> Result<Vec<Grid<f32>>, String> {
     Ok(grids)
 }
 
-/// The grid's 8^3 blocks with a value other than 0: leaf buffers, and the tiles of
+/// The grid's $8^3$ blocks with a value other than 0: leaf buffers, and the tiles of
 /// internal nodes filled out.
 fn blocks(g: &Grid<f32>) -> Result<HashMap<[i32; 3], Cow<'static, Block>>, String> {
     let compact = g.descriptor.file_version < vdb_rs::OPENVDB_FILE_VERSION_NODE_MASK_COMPRESSION;

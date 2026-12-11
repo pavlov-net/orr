@@ -37,11 +37,12 @@ public interface IDisplacement
     static float3 displace(DisplacementInput i);
 }
 
-/// The material's displacement texture along the normal: `displacement_scale` x texel +
-/// `displacement_offset`, nothing for materials without DISPLACED. MATERIAL_DISPLACED_TANGENT adds
-/// a height along the tangent and one along the bitangent, read the same way. Heights are lengths
-/// of the entry's space, or with `framed` of the space before the transform the cook baked into
-/// its points, which they pass through `frame` from.
+/// The material's displacement texture along the normal:
+/// $\mathit{displacement\_scale} \times \mathit{texel} + \mathit{displacement\_offset}$, nothing
+/// for materials without DISPLACED. MATERIAL_DISPLACED_TANGENT adds a height along the tangent and
+/// one along the bitangent, read the same way. Heights are lengths of the entry's space, or with
+/// `framed` of the space before the transform the cook baked into its points, which they pass
+/// through `frame` from.
 public struct TextureDisplacement : IDisplacement
 {
     /// The material's displacement texture's offset at `i`, in the entry's space.

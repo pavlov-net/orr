@@ -44,8 +44,8 @@ impl PathPipeline {
 
 impl PathPipeline {
     /// Records `launches` launches of `root`'s source over `hits`, each after the one before it,
-    /// launch k over the slots of `header`, `slots` of them, from item k x `slots` on, as wide as
-    /// the first word of `extents[k]` on the GPU says, which a barrier with
+    /// launch $k$ over the slots of `header`, `slots` of them, from item $k \times \mathit{slots}$
+    /// on, as wide as the first word of `extents[k]` on the GPU says, which a barrier with
     /// [`Hazards::DRAW_ARGUMENTS`] orders before them. Orders nothing after them.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_indirect(
