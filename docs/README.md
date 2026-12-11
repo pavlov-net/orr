@@ -36,6 +36,13 @@ which only nightly Rust writes, so it installs the nightly it names with rustup 
 crates under that, which needs the same setup as building orr. `bun run dev` and `bun run build`
 run it first; `bun run api` runs it alone.
 
+The pages show the API on Windows and macOS, orr's primary platforms: the script documents the
+crates for each platform's target in one cargo run, and merges each platform's version of a page
+into one. A page, item or list row that only some platforms have says which, and a doc comment that
+differs by platform, as the Vulkan and Metal backends' can, shows once for each. Build scripts for a
+target other than the host's run a shell script in place of its C compiler and archiver, so nothing
+for it needs installing; that can't run on Windows, where the pages show only Windows.
+
 Link to a crate as `/rust/orr_gpu/` and to a type as `/rust/orr_gpu/commandlist/`: the paths are
 lowercase. The build checks these links like any other. The script stops on a doc link it can't
 place, and when a new nightly changes the JSON format, so moving to a newer nightly means

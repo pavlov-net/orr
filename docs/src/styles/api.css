@@ -61,3 +61,15 @@
 .api-list li + li {
   margin-top: 0.25rem;
 }
+/* Which platforms have an item, or a version of one, when not all do. */
+.api-platforms {
+  color: var(--sl-color-orange-high);
+  font-size: var(--sl-text-sm);
+}
+li .api-platforms {
+  font-size: var(--sl-text-xs);
+  border: 1px solid var(--sl-color-orange);
+  border-radius: 0.25rem;
+  padding: 0 0.25rem;
+  white-space: nowrap;
+}
