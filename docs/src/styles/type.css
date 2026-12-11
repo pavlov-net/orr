@@ -261,10 +261,7 @@ h1#_top {
   border-radius: 0 0 var(--radius) var(--radius);
 }
 
-/* A terminal is set like any other code block. Untitled, it has no title bar, so no window
-   controls stand in for one. Titled, its bar is on the code's own surface, its title starts at the
-   code's indent, and the code's top hairline divides the two. */
-/* The copy icon is drawn at the size of the site's other interface icons, centred in its button,
+/* The copy icon is drawn at the size of the site's other interface icons, centered in its button,
    rather than at its drawing's own size, which the button's inset would clip. */
 .expressive-code .copy button::after {
   margin: 0;
@@ -280,6 +277,9 @@ h1#_top {
   transition-duration: 100ms;
   transition-timing-function: ease-out;
 }
+/* A terminal is set like any other code block. Untitled, it has no title bar, so no window
+   controls stand in for one. Titled, its bar is on the code's own surface, its title starts at the
+   code's indent, and the code's top hairline divides the two. */
 .expressive-code .frame.is-terminal .header {
   justify-content: start;
   padding-inline: var(--ec-uiPadInl);
@@ -387,8 +387,8 @@ h1#_top {
 .sl-markdown-content .card .body {
   margin-top: calc(4 * var(--g));
 }
-/* A card's icon is drawn in the card's colour, at its own four units, on an eight-unit square of
-   that colour blended toward the page. The title's text box is four units, so centred on the
+/* A card's icon is drawn in the card's color, at its own four units, on an eight-unit square of
+   that color blended toward the page. The title's text box is four units, so centered on the
    square it falls on grid lines. */
 .card .icon {
   box-sizing: content-box;
@@ -404,9 +404,9 @@ h1#_top {
 /* ── Asides ───────────────────────────────────────────────────────────────────────────────── */
 
 /* An aside is set like a code block, on the same surface inside the same hairline. Its kind shows
-   in the colour of its icon and title, the colours GitHub gives its alerts, not in a tinted fill.
+   in the color of its icon and title, the colors GitHub gives its alerts, not in a tinted fill.
    Its title is a line of body text with the icon inline, so the trim reaches the text, and the
-   icon is centred on the cap height. */
+   icon is centered on the cap height. */
 .starlight-aside {
   border: 0;
   background-color: var(--sl-color-gray-6);
@@ -447,7 +447,7 @@ h1#_top {
 }
 
 /* Tabs: an eight-unit bar over a hairline. Every tab keeps one weight, so choosing one moves
-   nothing; the choice shows in shades of grey and in an underline drawn inside the tab, where the
+   nothing; the choice shows in shades of gray and in an underline drawn inside the tab, where the
    list's scroll box can't clip it. */
 [role="tablist"] {
   border-bottom: 0;
@@ -475,7 +475,6 @@ h1#_top {
 .tab > [role="tab"][aria-selected="true"] {
   --sl-tab-color-border: var(--sl-color-white);
   color: var(--sl-color-white);
-  font-weight: 500;
 }
 
 /* ── Pagination ────────────────────────────────────────────────────────────────────────────── */
@@ -538,18 +537,14 @@ h1#_top {
   line-height: calc(4 * var(--g));
   padding-block: var(--g);
 }
-/* A link set in code, around it or inside it, is marked by its colour, not an underline. */
+/* A link set in code, around it or inside it, is marked by its color, not an underline. */
 .sl-markdown-content :is(a:has(> code), code a) {
   text-decoration: none;
 }
 .sl-markdown-content :is(a:has(> code), code a):hover {
   text-decoration: underline;
 }
-#starlight__sidebar a {
-  line-height: calc(5 * var(--g));
-  padding-block: var(--g);
-}
-#starlight__sidebar summary {
+#starlight__sidebar :is(a, summary) {
   line-height: calc(5 * var(--g));
   padding-block: var(--g);
 }

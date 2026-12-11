@@ -24,9 +24,9 @@
 //! `--frames` to write one, panel included. `--shots` renders several images headless from one
 //! cook: each line of `FILE` is `OUT [--sun ELEVATION,AZIMUTH] [--fog DENSITY,FALLOFF]`, which
 //! turns the first sun to the light at `ELEVATION` and `AZIMUTH` degrees (the azimuth from -Z
-//! toward +X) and sets the height fog, or `--fog`'s, then renders the frames afresh and writes the
-//! last to `OUT`. The log gives the time per frame once exposure has
-//! settled.
+//! toward +X), or keeps the scene's, and sets the height fog, or `--fog`'s, then renders the frames
+//! afresh and writes the last to `OUT`, a path from `FILE`'s folder. The log gives the time per
+//! frame once exposure has settled.
 //!
 //! A windowed run has a panel over the view, starting where the flags put it, that changes
 //! while the view runs: the atmosphere's aerosol, air, ground and height fog; the sky's suns,
@@ -397,13 +397,12 @@ fn main() {
         }]
     });
     let per_shot = frames;
-    let frames = frames.map(|n| {
-        if options.headless {
-            n * shots.len() as u64
-        } else {
-            n
-        }
-    });
+    let frames = frames.map(|n| n * shots.len() as u64);
+    let first_sun = settings.suns.first().map(|s| s.light.direction_to_light);
+    assert!(
+        first_sun.is_some() || shots.iter().all(|s| s.sun.is_none()),
+        "--sun turns the scene's first sun"
+    );
     let mut last: Option<(u64, TimelinePoint)> = None;
     // When the frames after the first `SETTLE_FRAMES` started, to time them.
     let mut timed = None;
@@ -436,14 +435,11 @@ fn main() {
         if let Some((k, true, _)) = shot {
             let s = &shots[k];
             settings.atmosphere.height_fog = s.fog.or(fog);
-            if let Some(angles) = s.sun {
-                settings
-                    .suns
-                    .first_mut()
-                    .expect("--sun turns the scene's first sun")
-                    .light
-                    .direction_to_light = direction(angles);
+            if let (Some(sun), Some(to_light)) = (settings.suns.first_mut(), first_sun) {
+                sun.light.direction_to_light = s.sun.map_or(to_light, direction);
             }
+            // A jump in the time of day, where the sky's fades would show the last shot's lights.
+            sky.skip_fades();
         }
         rendered = i + 1;
         frame += 1;
@@ -526,9 +522,11 @@ fn main() {
             },
             camera_cut,
             not_rendering_scene: false,
-            screenshot: (capture && shot.map_or(final_frame, |(_, _, end)| end)).then_some(ScreenshotRequest::Display {
-                include_ui: !options.headless,
-            }),
+            screenshot: (capture && shot.map_or(final_frame, |(_, _, end)| end)).then_some(
+                ScreenshotRequest::Display {
+                    include_ui: !options.headless,
+                },
+            ),
             texture_filter: TextureFilter::Hardware,
             target,
         };
@@ -560,7 +558,10 @@ fn main() {
                 .expect("render queue")
                 .wait(point, Duration::from_secs(30))
                 .expect("wait");
-            let image = renderer.screenshots(history, id).pop().expect("the shot's screenshot");
+            let image = renderer
+                .screenshots(history, id)
+                .pop()
+                .expect("the shot's screenshot");
             orr_examples::Capture::from_screenshot(&image).save_png(&shots[k].out);
             log::info!("wrote {}", shots[k].out.display());
         }
@@ -788,17 +789,21 @@ fn framing_camera(pack: &Arc<[u8]>) -> CameraSource {
 
 /// `--fog`'s `DENSITY,FALLOFF` as height fog.
 fn parse_fog(f: &str) -> HeightFog {
-    let [density, falloff_height] = f
-        .split(',')
-        .map(|v| v.parse().expect("--fog takes DENSITY,FALLOFF"))
-        .collect::<Vec<f32>>()
-        .try_into()
-        .expect("--fog takes DENSITY,FALLOFF");
+    let [density, falloff_height] = parse_floats(f, "--fog takes DENSITY,FALLOFF");
     HeightFog {
         density,
         falloff_height,
         ..FOG
     }
+}
+
+/// `N` comma-separated numbers.
+fn parse_floats<const N: usize>(text: &str, usage: &str) -> [f32; N] {
+    text.split(',')
+        .map(|v| v.parse().expect(usage))
+        .collect::<Vec<f32>>()
+        .try_into()
+        .expect(usage)
 }
 
 /// One image of a `--shots` run.
@@ -811,30 +816,31 @@ struct Shot {
 
 /// The shots of a `--shots` file, one a line, blank lines skipped.
 fn read_shots(path: &Path) -> Vec<Shot> {
-    let text = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let folder = path.parent().expect("a file's folder");
     let shots: Vec<Shot> = text
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|line| {
             let mut words = line.split_whitespace();
             let mut shot = Shot {
-                out: PathBuf::from(words.next().expect("a shot names its output")),
+                out: folder.join(words.next().expect("a shot names its output")),
                 sun: None,
                 fog: None,
             };
             while let Some(flag) = words.next() {
-                let value = words.next().unwrap_or_else(|| panic!("{flag} takes a value"));
+                let value = words
+                    .next()
+                    .unwrap_or_else(|| panic!("{flag} takes a value"));
                 match flag {
                     "--sun" => {
-                        let angles: Vec<f32> = value
-                            .split(',')
-                            .map(|v| v.parse().expect("--sun takes ELEVATION,AZIMUTH"))
-                            .collect();
-                        shot.sun = Some(angles.try_into().expect("--sun takes ELEVATION,AZIMUTH"));
+                        shot.sun = Some(parse_floats(value, "--sun takes ELEVATION,AZIMUTH"));
                     }
                     "--fog" => shot.fog = Some(parse_fog(value)),
-                    _ => panic!("{}: a shot takes --sun and --fog, not {flag}", path.display()),
+                    _ => panic!(
+                        "{}: a shot takes --sun and --fog, not {flag}",
+                        path.display()
+                    ),
                 }
             }
             shot
@@ -848,7 +854,12 @@ fn read_shots(path: &Path) -> Vec<Shot> {
 /// flag's value.
 fn scene_path(options: &Options) -> PathBuf {
     const TAKE_VALUES: [&str; 6] = [
-        "--camera", "--width", "--fog", "--photons", "--ev100", "--shots",
+        "--camera",
+        "--width",
+        "--fog",
+        "--photons",
+        "--ev100",
+        "--shots",
     ];
     let mut args = options.rest.iter();
     while let Some(a) = args.next() {

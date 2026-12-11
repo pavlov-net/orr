@@ -1,5 +1,5 @@
 /* The API reference pages, which src/rust-api.ts and src/slang-api.ts write. */
-/* Signatures take their colours from the code blocks' themes, github-dark-default and
+/* Signatures take their colors from the code blocks' themes, github-dark-default and
    github-light-default. */
 .api-sig {
   --api-keyword: #ff7b72;

@@ -1,49 +1,15 @@
-/* Colours are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and light
+/* Colors are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and light
    functional themes, mapped onto Starlight's variables. */
-
-@font-face {
-  font-family: "Liga SFMono Web";
-  src: url("/fonts/LigaSFMono-Regular.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Liga SFMono Web";
-  src: url("/fonts/LigaSFMono-RegularItalic.woff2") format("woff2");
-  font-weight: 400;
-  font-style: italic;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Liga SFMono Web";
-  src: url("/fonts/LigaSFMono-Bold.woff2") format("woff2");
-  font-weight: 700;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Liga SFMono Web";
-  src: url("/fonts/LigaSFMono-BoldItalic.woff2") format("woff2");
-  font-weight: 700;
-  font-style: italic;
-  font-display: swap;
-}
 
 :root {
   --sl-nav-height: 3rem;
   --sl-nav-pad-y: 0.875rem;
 
   /* Inter's optical size axis tightens large headings on its own. */
-  --sl-font: "Inter Variable";
-  /* SF Mono can't be served to visitors, so code uses it where it's installed: a copy patched with
-     Ligaturizer first, for its ligatures, then Apple's. */
-  --sl-font-mono:
-    "Liga SFMono Web", "Liga SFMono Nerd Font", "Liga SF Mono", "SF Mono", ui-monospace,
-    SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --sl-font: "Inter Variable", system-ui, sans-serif;
+  /* Code is set in Geist Mono on every platform, so its widths and heights are the same
+     everywhere. It is an open font drawn after SF Mono, which can't be served to visitors. */
+  --sl-font-mono: "Geist Mono Variable", ui-monospace, monospace;
 }
 
 /* Screen only, so Starlight's print styles still print in light colors. */
@@ -84,7 +50,7 @@
     --sl-color-bg-nav: #010409; /* bgColor-inset */
     --sl-color-bg-inline-code: #656c7633; /* bgColor-neutral-muted */
     --sl-color-hairline: #3d444db3; /* borderColor-muted */
-    --overlay-backdrop: #01040999; /* the page dims toward black */
+    --sl-color-backdrop-overlay: #01040999; /* the page dims toward black */
   }
 
   :root[data-theme="light"],
@@ -124,7 +90,7 @@
     --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
     --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
     --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
-    --overlay-backdrop: #1f232859; /* the page dims toward its text colour */
+    --sl-color-backdrop-overlay: #1f232859; /* the page dims toward its text color */
   }
 }
 
@@ -160,7 +126,6 @@
    own components set theirs inside its CSS layers, which these unlayered rules override. */
 :root {
   --radius: 3px;
-  --sl-search-corners: var(--radius);
 }
 
 :where(#starlight__sidebar) a,
@@ -188,7 +153,7 @@ mobile-starlight-toc nav:has(details[open])::before {
   position: fixed;
   inset: 0;
   z-index: -1;
-  background-color: var(--overlay-backdrop);
+  background-color: var(--sl-color-backdrop-overlay);
   transition: opacity 100ms ease-out;
   @starting-style {
     opacity: 0;
@@ -197,7 +162,7 @@ mobile-starlight-toc nav:has(details[open])::before {
 
 /* Sections before the one being read are dimmer in the contents: a heading's earlier siblings with
    everything under them, and the headings that contain the current one. The rest are in the text
-   colour, so the two read apart. */
+   color, so the two read apart. */
 starlight-toc a:not([aria-current="true"]) {
   color: var(--sl-color-gray-2);
 }

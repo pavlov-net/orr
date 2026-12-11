@@ -4,7 +4,7 @@
 // Rendering needs a GPU and orr's setup.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,8 +58,8 @@ function outward(mesh: Mesh, center: Vec3): Mesh {
 
 /** A flat ground 80 km across in cells that grow from 2 m at the origin to 20 km at its edge.
  * A ray leaves a triangle offset past the rounding of its coordinates, so one triangle reaching
- * 40 km would start every ray from the ground over half a metre up, inside anything resting on
- * it; near the origin these cells keep that offset to a fraction of a millimetre. */
+ * 40 km would start every ray from the ground over half a meter up, inside anything resting on
+ * it; near the origin these cells keep that offset to a fraction of a millimeter. */
 function ground(): Mesh {
   const steps = [2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 40_000];
   const lines = [...steps.map((x) => -x).reverse(), 0, ...steps];
@@ -207,7 +207,7 @@ ${blocks.join("\n")}
 }
 
 /** An image: the sun's elevation and azimuth in degrees (the azimuth from -Z toward +X, as
- * `direction` has it) and height fog's density per metre at the ground and falloff height. */
+ * `direction` has it) and height fog's density per meter at the ground and falloff height. */
 type Shot = { name: string; sun: [number, number]; fog?: [number, number] };
 
 /** Stages and the images rendered from each, every image of a stage in one scene-viewer run. */
@@ -234,46 +234,53 @@ const frames = at >= 0 ? args.splice(at, 2)[1] : undefined;
 const only = args;
 const work = mkdtempSync(join(tmpdir(), "orr-renders-"));
 mkdirSync(out, { recursive: true });
-execFileSync("cargo", ["build", "--release", "-p", "orr_examples", "--example", "scene-viewer"], {
-  cwd: repo,
-  stdio: "inherit",
-});
-for (const scene of scenes) {
-  const shots = scene.shots.filter((s) => !only.length || only.includes(s.name));
-  if (!shots.length) continue;
-  const stage = join(work, `${scene.name}.usda`);
-  writeFileSync(stage, scene.usd);
-  const list = join(work, `${scene.name}.shots`);
-  writeFileSync(
-    list,
-    shots
-      .map((s) =>
-        [
-          join(work, `${s.name}.png`),
-          "--sun",
-          s.sun.join(","),
-          ...(s.fog ? ["--fog", s.fog.join(",")] : []),
-        ].join(" "),
-      )
-      .join("\n"),
-  );
-  execFileSync(
-    join(repo, "target/release/examples/scene-viewer"),
-    [
-      stage,
-      "--headless",
-      "--width",
-      "1600",
-      "--shots",
+try {
+  for (const scene of scenes) {
+    const shots = scene.shots.filter((s) => !only.length || only.includes(s.name));
+    if (!shots.length) continue;
+    const stage = join(work, `${scene.name}.usda`);
+    writeFileSync(stage, scene.usd);
+    const list = join(work, `${scene.name}.shots`);
+    writeFileSync(
       list,
-      ...(frames ? ["--frames", frames] : []),
-    ],
-    { cwd: repo, stdio: "inherit" },
-  );
-  for (const s of shots) {
-    await sharp(join(work, `${s.name}.png`))
-      .webp({ quality: 86 })
-      .toFile(join(out, `${s.name}.webp`));
-    console.log(`${s.name}.webp`);
+      shots
+        .map((s) =>
+          [
+            `${s.name}.png`,
+            "--sun",
+            s.sun.join(","),
+            ...(s.fog ? ["--fog", s.fog.join(",")] : []),
+          ].join(" "),
+        )
+        .join("\n"),
+    );
+    execFileSync(
+      "cargo",
+      [
+        "run",
+        "--release",
+        "-p",
+        "orr_examples",
+        "--example",
+        "scene-viewer",
+        "--",
+        stage,
+        "--headless",
+        "--width",
+        "1600",
+        "--shots",
+        list,
+        ...(frames ? ["--frames", frames] : []),
+      ],
+      { cwd: repo, stdio: "inherit" },
+    );
+    for (const s of shots) {
+      await sharp(join(work, `${s.name}.png`))
+        .webp({ quality: 86 })
+        .toFile(join(out, `${s.name}.webp`));
+      console.log(`${s.name}.webp`);
+    }
   }
+} finally {
+  rmSync(work, { recursive: true });
 }

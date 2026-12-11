@@ -22,7 +22,7 @@ site-search dialog {
   box-shadow: 0 0 0 1px var(--sl-color-hairline);
 }
 site-search dialog::backdrop {
-  background-color: var(--overlay-backdrop);
+  -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 site-search .dialog-frame {
@@ -130,7 +130,7 @@ site-search button[data-close-modal]:hover {
 }
 
 /* A section's row: title and excerpt in the small size on five-unit lines, a unit apart. The
-   excerpt is in the muted shade and its matches in the text colour, at the excerpt's own weight. */
+   excerpt is in the muted shade and its matches in the text color, at the excerpt's own weight. */
 #starlight__search .pagefind-ui__result-nested .pagefind-ui__result-title {
   font-size: var(--sl-text-sm);
   line-height: calc(5 * var(--g));
@@ -146,7 +146,7 @@ site-search button[data-close-modal]:hover {
   font-weight: inherit;
 }
 
-/* The tree: one hairline down the icon's centre, and a branch to each section at its title's
+/* The tree: one hairline down the icon's center, and a branch to each section at its title's
    middle. */
 #starlight__search .pagefind-ui__result-nested::before {
   mask: none;
@@ -155,10 +155,9 @@ site-search button[data-close-modal]:hover {
     linear-gradient(var(--line), var(--line)) right calc(5.5 * var(--g)) / 50% 1px no-repeat;
 }
 #starlight__search .pagefind-ui__result-nested:last-of-type::before {
-  mask: none;
-  background:
-    linear-gradient(var(--line), var(--line)) center top / 1px calc(5.5 * var(--g) + 1px) no-repeat,
-    linear-gradient(var(--line), var(--line)) right calc(5.5 * var(--g)) / 50% 1px no-repeat;
+  background-size:
+    1px calc(5.5 * var(--g) + 1px),
+    50% 1px;
 }
 
 /* Hover lifts a row's shade; keyboard focus tints it and draws the accent hairline. */

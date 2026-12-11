@@ -539,7 +539,7 @@ class PageWriter {
     this.out.push(
       kindLine(
         where,
-        [["Rust", this.model.rust.paths.get(m.name.replaceAll(".", "::"))]],
+        ["Rust", this.model.rust.paths.get(m.name.replaceAll(".", "::"))],
         source(m.file, 1),
       ),
     );
@@ -589,7 +589,7 @@ class PageWriter {
       kindLine(
         `${TYPE_KINDS[decl.kind]} in <a href="${esc(pageUrl(module.name))}">${esc(module.name)}</a>`,
         // The Rust type the build generates from this struct.
-        [["Rust", this.model.rust.slang.get(`${module.name}.${decl.name}`)]],
+        ["Rust", this.model.rust.slang.get(`${module.name}.${decl.name}`)],
         source(module.file, decl.line),
       ),
     );

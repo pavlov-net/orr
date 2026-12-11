@@ -15,19 +15,19 @@ const starlight = new URL(
   "..",
   pathToFileURL(require.resolve("@astrojs/starlight/style/markdown.css")),
 );
-const iconsModule = new URL("components-internals/Icons.js", starlight);
-const markdownIconModule = new URL("integrations/markdown-icon.js", starlight);
+const iconsModule = fileURLToPath(new URL("components-internals/Icons.js", starlight));
+const markdownIconModule = fileURLToPath(new URL("integrations/markdown-icon.js", starlight));
 const lucideModule = fileURLToPath(new URL("./lucide.ts", import.meta.url));
+// Vite names modules by path with forward slashes, Windows included.
+const vitePath = (path: string) => path.replaceAll("\\", "/");
 
 export function lucideStarlightIcons(): AstroIntegration {
   return {
     name: "lucide-starlight-icons",
     hooks: {
       "astro:config:setup": ({ updateConfig }) => {
-        const { BuiltInIcons, Icons } = require(fileURLToPath(iconsModule));
-        const { headingLinkIconChildren, parseIconChildren } = require(
-          fileURLToPath(markdownIconModule),
-        );
+        const { BuiltInIcons, Icons } = require(iconsModule);
+        const { headingLinkIconChildren, parseIconChildren } = require(markdownIconModule);
         Object.assign(BuiltInIcons, lucideIcons);
         Object.assign(Icons, lucideIcons);
         // Heading links parse their icon once, when the module loads.
@@ -43,9 +43,9 @@ export function lucideStarlightIcons(): AstroIntegration {
               {
                 name: "lucide-starlight-icons",
                 transform(code, id) {
-                  if (fileURLToPath(iconsModule) !== id.split("?")[0]) return;
+                  if (vitePath(iconsModule) !== id.split("?")[0]) return;
                   return `${code}
-import { lucideIcons as lucide$ } from ${JSON.stringify(lucideModule)};
+import { lucideIcons as lucide$ } from ${JSON.stringify(vitePath(lucideModule))};
 Object.assign(BuiltInIcons, lucide$);
 Object.assign(Icons, lucide$);
 `;

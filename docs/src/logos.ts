@@ -1,11 +1,11 @@
 // Regenerates src/assets/logos/: the logos of the technologies the home page names, each fetched
 // from its owner's repository at a pinned commit, checked against its hash and reduced to one
-// colour. Run with `bun run logos`.
+// color. Run with `bun run logos`.
 //
 // Sanitizing keeps only shape elements and the attributes that draw them, so a logo holds no
 // script, style, link or event handler and is safe to inline. Every fill and stroke is
-// `currentColor`, so the page sets the logos' colour. Every shape ends as a path with its
-// transforms applied, so a logo is cropped to what it draws and its height on the page is the
+// `currentColor`, so the page sets the logos' color. Each file's shapes end as paths with
+// their transforms applied, so a logo is cropped to what it draws and its height on the page is the
 // height of its drawing. A logo made of several files sets them side by side at one height.
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -149,25 +149,19 @@ async function part(from: Source): Promise<{ paths: string; box: number[] }> {
   if (/<(?!path|\/path)/.test(paths) || paths.includes("transform=")) {
     throw new Error(`${url}: shapes other than untransformed paths remain`);
   }
-  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
   for (const [path = ""] of paths.matchAll(/<path[^>]*>/g)) {
-    const [x0, y0, x1, y1] = svgPathBbox(/ d="([^"]*)"/.exec(path)?.[1] ?? "");
+    const [px0, py0, px1, py1] = svgPathBbox(/ d="([^"]*)"/.exec(path)?.[1] ?? "");
     // A stroke reaches half its width past the path.
     const half = path.includes("stroke=")
       ? +(/stroke-width="([^"]*)"/.exec(path)?.[1] ?? 1) / 2
       : 0;
-    box.splice(
-      0,
-      4,
-      ...[
-        Math.min(box[0] ?? 0, x0 - half),
-        Math.min(box[1] ?? 0, y0 - half),
-        Math.max(box[2] ?? 0, x1 + half),
-        Math.max(box[3] ?? 0, y1 + half),
-      ],
-    );
+    x0 = Math.min(x0, px0 - half);
+    y0 = Math.min(y0, py0 - half);
+    x1 = Math.max(x1, px1 + half);
+    y1 = Math.max(y1, py1 + half);
   }
-  return { paths, box };
+  return { paths, box: [x0, y0, x1, y1] };
 }
 
 async function fetchPinned({ url, sha256 }: { url: string; sha256: string }): Promise<string> {

@@ -18,6 +18,7 @@ export default defineConfig({
   },
   integrations: [
     lucideStarlightIcons(),
+    // In `astro dev`, the toolbar's Theme app; ?grid in the URL or Ctrl+G draws the baseline grid.
     {
       name: "theme-debug",
       hooks: {
@@ -78,12 +79,13 @@ export default defineConfig({
       customCss: [
         "@fontsource-variable/inter/opsz.css",
         "@fontsource-variable/inter/opsz-italic.css",
+        "@fontsource-variable/geist-mono/wght.css",
+        "@fontsource-variable/geist-mono/wght-italic.css",
         "./src/styles/site.css",
         "./src/styles/type.css",
         "./src/styles/api.css",
         "./src/styles/search.css",
       ],
-      // ?grid in the URL or Ctrl+G draws the baseline grid (src/styles/type.css).
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
       sidebar,
     }),

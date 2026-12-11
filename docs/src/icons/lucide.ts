@@ -82,8 +82,8 @@ export const lucideIcons: Record<string, string> = Object.fromEntries([
  * the icon's 24 units, matches the icon to the stems of the text beside it.
  */
 export function lucideMaskUrl(name: string, strokeWidth = 2): string {
-  const { attributes } = lucide(name);
-  const body = lucide(name).body.replaceAll('stroke-width="2"', `stroke-width="${strokeWidth}"`);
-  const svg = iconToHTML(body, { ...attributes, width: "24", height: "24" });
+  const { attributes, body } = lucide(name);
+  const stroked = body.replaceAll('stroke-width="2"', `stroke-width="${strokeWidth}"`);
+  const svg = iconToHTML(stroked, { ...attributes, width: "24", height: "24" });
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
