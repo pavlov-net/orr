@@ -7,12 +7,13 @@ sidebar:
 
 A scene holds everything that exists in one world: model instances, transform groups, lights,
 decals, domes, and an optional sky/environment and medium. You can have multiple scenes in one
-`Renderer` (for example, a main world and an inset preview), and every frame you choose which ones
-to update.
+[`Renderer`](/rust/orr/renderer/) (for example, a main world and an inset preview), and every frame
+you choose which ones to update.
 
 ## Create a scene
 
-Create a scene once on the `Renderer`:
+Create a scene once on the `Renderer` with a [`SceneDesc`](/rust/orr_scene/scenedesc/) and
+[`SceneLightingSettings`](/rust/orr_lighting/scenelightingsettings/):
 
 ```rust
 use orr::lighting::SceneLightingSettings;
@@ -24,21 +25,22 @@ let scene = renderer
 ```
 
 All mutations to a scene (adding instances, updating transforms, changing lights) happen inside
-a frame through a `SceneWriter`. Writes go straight into mapped GPU upload memory with no CPU-side
-scene mirror to keep in sync.
+a frame through a [`SceneWriter`](/rust/orr/scenewriter/). Writes go straight into mapped GPU upload
+memory with no CPU-side scene mirror to keep in sync.
 
 Only one `SceneWriter` can be open for a given scene at a time, and `SceneWriter` is `Send`, so
 apps with multiple scenes can update them in parallel on different threads.
 
 ## Place models with transform groups
 
-Instances don't store inline transforms; they read from a **transform group**
-(`TransformGroupId`). Separating transforms into groups lets you:
+Instances don't store inline transforms; they read from a transform group
+([`TransformGroupId`](/rust/orr_scene/transformgroupid/)). Separating transforms into groups lets
+you:
 
-- Keep **large-world precision**: every group has a double-precision `anchor: DVec3`, while each
+- Keep large-world precision: every group has a double-precision `anchor: DVec3`, while each
   entry is a compact `f32` `Affine3` relative to that anchor. Moving the anchor shifts the whole
   group cleanly without precision loss.
-- **Animate or move objects** every frame with a single flat slice write (or from a GPU compute
+- Animate or move objects every frame with a single flat slice write (or from a GPU compute
   shader when `writer: GroupWriter::Gpu`).
 
 Here is how to place a mounted model and add a sun in one frame:
@@ -108,9 +110,9 @@ f.end().expect("end frame");
 ```
 
 :::tip[What do `InstanceFlags` and `rt_range` do?]
-- `InstanceFlags::RASTER` makes the instance visible to primary camera rasterization;
-  `InstanceFlags::RAY` includes it in ray tracing acceleration structures (shadows, reflections,
-  global illumination). Most objects want `RASTER | RAY`.
+- [`InstanceFlags::RASTER`](/rust/orr_scene/instanceflags/) makes the instance visible to primary
+  camera rasterization; `InstanceFlags::RAY` includes it in ray tracing acceleration structures
+  (shadows, reflections, global illumination). Most objects want `RASTER | RAY`.
 - `rt_range` sets the distance (in meters) beyond which the instance drops out of the ray-tracing
   TLAS to save memory and traversal cost. Use `f32::INFINITY` for landmarks or small scenes that
   should always be ray traced.
@@ -119,7 +121,7 @@ f.end().expect("end frame");
 ## Moving objects from frame to frame
 
 Keep the `TransformGroupId` returned by `create_transform_group`. On any later frame, write the
-new transforms through `SceneWriter::transforms`:
+new transforms through [`SceneWriter::transforms`](/rust/orr_scene/scenewriter/):
 
 ```rust
 let mut w = f.scene(scene)?;
@@ -127,17 +129,18 @@ let slots = w.transforms(group, 0, count)?;
 slots[0] = Affine3::from_translation(pos).into();
 ```
 
-orr automatically compares each frame's transform with the previous frame's to compute **motion
-vectors** (used by DLSS/MetalFX ray reconstruction, frame generation, and motion blur).
+orr automatically compares each frame's transform with the previous frame's to compute motion
+vectors (used by DLSS/MetalFX ray reconstruction, frame generation, and motion blur).
 
-If an object **teleports** rather than moving smoothly (so it shouldn't smear across the screen),
+If an object teleports rather than moving smoothly (so it shouldn't smear across the screen),
 use `w.transforms_without_motion(group, first, count)` instead.
 
 ## Placing an entire glTF or USD scene at once
 
 If you cooked a complex glTF or USD stage (with instancers, multiple meshes, UsdLux lights, and
-environment domes), you don't need to place every piece manually. Look up its cooked `Layout` and
-place its partitions with `add_partition`:
+environment domes), you don't need to place every piece manually. Look up its cooked
+[`Layout`](/rust/orr_pack/layout/) and place its partitions with `add_partition` and
+[`PartitionRef`](/rust/orr_scene/partitionref/):
 
 ```rust
 use orr::pack::{AssetId, names};
@@ -162,23 +165,23 @@ for partition in 0..layout.partitions.len() {
 ```
 
 `add_partition` places all of the partition's instance pages, lights, decals, and domes in one
-call (and returns a `PartitionId` so you can inspect its lights via `w.partition_lights(id)` or
-remove it cleanly later).
+call (and returns a [`PartitionId`](/rust/orr_scene/partitionid/) so you can inspect its lights via
+`w.partition_lights(id)` or remove it cleanly later).
 
 ## Lights and physical units
 
-orr supports four analytic light types in `Light`, plus emissive OpenPBR meshes and HDR
-environment domes:
+orr supports four analytic light types in [`Light`](/rust/orr_scene/light/), plus emissive OpenPBR
+meshes and HDR environment domes:
 
 | Light type | Key unit | Typical values |
 | --- | --- | --- |
-| `Light::Directional` | `illuminance` in **lux** (lm/m²) | Direct sun: ~100,000 lux (or use `orr_atmosphere::presets::solar_disc(dir)`); full moon: ~0.25 lux |
-| `Light::Point` | `intensity` in **candela** (lm/sr) | 60 W bulb: ~65 cd; bright streetlamp: ~1,000–3,000 cd |
-| `Light::Sphere` | `intensity` in **candela** + `radius` in meters | Soft shadows and visible specular reflections |
-| `Light::Rect` | `luminance` in **nits** (cd/m²) + `edge_x`, `edge_y` | Softbox / ceiling panel: ~500–5,000 nits |
+| `Light::Directional` | `illuminance` in lux (lm/m²) | Direct sun: ~100,000 lux (or use [`orr_atmosphere::presets::solar_disc`](/rust/orr_atmosphere/presets/)); full moon: ~0.25 lux |
+| `Light::Point` | `intensity` in candela (lm/sr) | 60 W bulb: ~65 cd; bright streetlamp: ~1,000–3,000 cd |
+| `Light::Sphere` | `intensity` in candela + `radius` in meters | Soft shadows and visible specular reflections |
+| `Light::Rect` | `luminance` in nits (cd/m²) + `edge_x`, `edge_y` | Softbox / ceiling panel: ~500–5,000 nits |
 
-Remember that light colors are **linear Rec.2020**. Convert a linear Rec.709 / sRGB-primaries tint
-with `orr_color`:
+Remember that light colors are linear Rec.2020. Convert a linear Rec.709 / sRGB-primaries tint
+with [`orr_color`](/rust/orr_color/):
 
 ```rust
 let warm_bulb = orr_color::rec709_to_rec2020(Vec3::new(1.0, 0.72, 0.45)).as_vec3();

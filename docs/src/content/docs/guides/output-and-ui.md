@@ -28,7 +28,7 @@ use orr::output::dlss::Uuid;
 const PROJECT_ID: Uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
 ```
 
-2. **Pass NGX device hooks when creating the `Device`** (required so Vulkan enables the extensions
+2. **Pass NGX device hooks when creating the [`Device`](/rust/orr_gpu/device/)** (required so Vulkan enables the extensions
    DLSS needs):
 
 ```rust
@@ -46,7 +46,7 @@ let gpu = Device::new(&DeviceDesc {
 .expect("device");
 ```
 
-3. **Create `DlssSdk` and attach it to `Renderer`:**
+3. **Create [`DlssSdk`](/rust/orr_dlss/dlsssdk/) and attach it to [`Renderer`](/rust/orr/renderer/):**
 
 ```rust
 if let Ok(dlss) = DlssSdk::new(&gpu, PROJECT_ID) {
@@ -66,7 +66,7 @@ your app, copy `nvngx_dlss.dll`, `nvngx_dlssd.dll`, and `nvngx_dlssg.dll` from
 
 ### macOS: MetalFX (Apple silicon)
 
-MetalFX needs no extra SDK or device hooks: just construct `orr::output::MetalFx` and pass it to
+MetalFX needs no extra SDK or device hooks: just construct [`orr::output::MetalFx`](/rust/orr_metalfx/) and pass it to
 the renderer:
 
 ```rust
@@ -79,7 +79,7 @@ the renderer:
 
 ### Choosing a quality preset
 
-`ViewOutput::default()` enables ray reconstruction automatically (`Reconstruction::Upscale(UpscaleQuality::Auto)`),
+[`ViewOutput::default()`](/rust/orr_output/viewoutput/) enables ray reconstruction automatically ([`Reconstruction::Upscale`](/rust/orr_output/reconstruction/)([`UpscaleQuality::Auto`](/rust/orr_output/upscalequality/))),
 which lets the backend choose a quality mode suited to the output resolution. You can override it
 per frame:
 
@@ -95,7 +95,7 @@ let output = ViewOutput {
 
 ## Frame generation
 
-Both DLSS and MetalFX support frame generation on `Display` where the GPU supports it. Clone the
+Both DLSS and MetalFX support frame generation on [`Display`](/rust/orr_output/display/) where the GPU supports it. Clone the
 same backend (`DlssSdk` or `MetalFx`) and pass it to `display.set_frame_generation`:
 
 ```rust
@@ -110,7 +110,7 @@ if let Ok(dlss) = DlssSdk::new(&gpu, PROJECT_ID) {
 }
 ```
 
-`FrameGenerationMode::recommended` selects `Dynamic` mode (scaling generated frames automatically
+[`FrameGenerationMode::recommended`](/rust/orr_output/framegenerationmode/) selects `Dynamic` mode (scaling generated frames automatically
 to match the base cadence), or `Off` if the hardware doesn't support it. You can also pass
 `FrameGenerationMode::Fixed(n)` or `FrameGenerationMode::Off` to toggle it at runtime.
 
@@ -121,7 +121,7 @@ toggles.
 
 ### HDR and vsync (`DisplayRequest`)
 
-`DisplayRequest::default()` turns HDR on automatically whenever the OS display has HDR enabled
+[`DisplayRequest::default()`](/rust/orr_output/displayrequest/) turns HDR on automatically whenever the OS display has HDR enabled
 (using HDR10 PQ or scRGB) and falls back to SDR otherwise, with vsync on. You can change it at
 creation or anytime later with `display.set_request(...)`:
 
@@ -137,7 +137,7 @@ let request = DisplayRequest {
 
 ### Auto vs manual exposure and lens effects
 
-- **Auto exposure** is on by default (`Exposure::Auto(AutoExposure::default())`) and smoothly
+- **Auto exposure** is on by default ([`Exposure::Auto`](/rust/orr_output/exposure/)([`AutoExposure::default()`](/rust/orr_output/autoexposure/))) and smoothly
   adapts to the scene's luminance. Read back the current EV100 and pre-exposure on any frame with
   `f.exposure_telemetry(history)`.
 - **Manual exposure** locks the camera to a fixed EV100:
@@ -151,7 +151,7 @@ let output = ViewOutput {
 };
 ```
 
-- **Glare, motion blur, and depth of field** live on `LitView::lens` (`Lens::default()` enables
+- **Glare, motion blur, and depth of field** live on [`LitView::lens`](/rust/orr/litview/) ([`Lens::default()`](/rust/orr_scene/lens/) enables
   glare and shutter motion blur; set `lens.glare = None` or `lens.shutter = 0.0` to turn them off,
   and set `lens.dof` for physical depth of field).
 
@@ -161,7 +161,7 @@ orr provides a dedicated transparent **UI layer** that composites cleanly over b
 output, and over generated frames when frame generation is active (call
 `display.set_ui_per_present(true)` to re-paint UI at the full generated refresh rate).
 
-Pass a closure to `ViewHooks::ui` when calling `render_view`:
+Pass a closure to [`ViewHooks::ui`](/rust/orr/viewhooks/) when calling `render_view`:
 
 ```rust
 use orr::ViewHooks;
@@ -182,8 +182,8 @@ f.render_view(&view, &lighting, &output, &mut hooks)
 
 ### Using `orr_egui`
 
-Add `orr_egui`, `egui`, and (if using `winit`) `egui-winit` to your `Cargo.toml`. Create an
-`orr_egui::Painter::new(&gpu, desc.frames_in_flight)` once, run your `egui::Context` each frame to
+Add [`orr_egui`](/rust/orr_egui/), `egui`, and (if using `winit`) `egui-winit` to your `Cargo.toml`. Create an
+[`orr_egui::Painter::new`](/rust/orr_egui/painter/)`(&gpu, desc.frames_in_flight)` once, run your `egui::Context` each frame to
 produce `textures_delta` and tessellated `primitives`, and paint them inside `ViewHooks::ui`:
 
 ```rust
@@ -201,18 +201,18 @@ Check `examples/src/overlay.rs` for a complete, ready-to-copy wrapper.
 
 ### Using `orr_gpui`
 
-If your app uses GPUI, `orr_gpui::Painter` integrates in the same UI hook (`examples/gpui-overlay.rs`
+If your app uses GPUI, [`orr_gpui::Painter`](/rust/orr_gpui/painter/) integrates in the same UI hook (`examples/gpui-overlay.rs`
 shows the setup).
 
 ### Loading screens and menus (`Frame::ui_only`)
 
 When you have no 3D scene ready yet (for example while mounting packs on startup), pass
-`scenes: &[]` to `begin_frame` and call `f.ui_only(&mut draw_ui)` instead of `render_view` to
+`scenes: &[]` to `begin_frame` and call [`f.ui_only(&mut draw_ui)`](/rust/orr/frame/) instead of `render_view` to
 present just your UI layer.
 
 ### Other `ViewHooks`
 
-Besides `ui`, `ViewHooks` lets you insert custom GPU passes at specific points in the pipeline:
+Besides `ui`, [`ViewHooks`](/rust/orr/viewhooks/) lets you insert custom GPU passes at specific points in the pipeline:
 
 - `opaque`: draw custom procedural geometry into the visibility buffer.
 - `transparency`: draw lit, fogged transparent geometry and particles.

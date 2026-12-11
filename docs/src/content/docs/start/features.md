@@ -114,6 +114,6 @@ renderer, not just the device abstraction ([`orr_gpu`](/rust/orr_gpu/)):
   texture decoding all execute on the GPU.
 - **Compile-time shader linking.** Custom skies, media, surfaces, and displacement are
   [Slang](https://shader-slang.org/) modules compiled directly into orr's kernels via
-  [`orr_shaders`](/rust/orr_shaders/), with no node graphs or runtime plugin registries.
+  [`orr_shaders`](/rust/orr_shaders/) (see the [Slang API](/slang/)), with no node graphs or runtime plugin registries.
 
 For the hands-on developer mental model, continue to [How orr works](/guides/overview/).

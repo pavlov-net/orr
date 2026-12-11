@@ -21,7 +21,7 @@ each step records directly into the frame's GPU command lists.
 
 ## Create a view history
 
-Before entering your main loop, allocate a `ViewHistoryId` for each persistent camera (most apps
+Before entering your main loop, allocate a [`ViewHistoryId`](/rust/orr_scene/viewhistoryid/) for each persistent camera (most apps
 have one):
 
 ```rust
@@ -33,7 +33,7 @@ path-tracing kernels on your loading worker threads.
 
 A view history remembers everything that carries from one frame to the next for that camera:
 auto-exposure adaptation, light sampling feedback, and temporal reconstruction buffers. If you
-teleport the camera or cut to a different shot, set `camera_cut: true` on that frame's `LitView`
+teleport the camera or cut to a different shot, set `camera_cut: true` on that frame's [`LitView`](/rust/orr/litview/)
 so motion blur, exposure, and ray reconstruction reset cleanly instead of smearing across the cut.
 
 ## A complete frame loop
@@ -135,9 +135,9 @@ MetalFX upscaling factor) so the LOD traversal picks the right detail level for 
 
 ### Window resize and minimization
 
-You don't need to recreate swapchains manually on resize: `Display` tracks the window size on
+You don't need to recreate swapchains manually on resize: [`Display`](/rust/orr_output/display/) tracks the window size on
 `begin_frame`. When the window is minimized (zero width or height) or occluded on macOS,
-`f.display()` returns `None`; simply skip `render_view` and call `f.end()`.
+[`f.display()`](/rust/orr/frame/) returns `None`; simply skip `render_view` and call `f.end()`.
 
 ## Handling background kernel compilation
 
@@ -145,7 +145,7 @@ On a cold pipeline cache, compiling the GPU path-tracing pipelines takes a few m
 loading workers:
 
 - **In an interactive window:** Don't block! Keep pumping frames so the OS doesn't mark your
-  window "not responding." While `rendered.compiling` is `true`, the 3D view renders black, but
+  window "not responding." While [`rendered.compiling`](/rust/orr/renderedview/) is `true`, the 3D view renders black, but
   your UI overlay still draws, and you can show a status message using `renderer.paths_outstanding()`
   (or `renderer.kernels_ready()`).
 - **In a headless or fixed-frame capture:** Call `renderer.wait_paths().expect("path kernels")`
@@ -153,12 +153,12 @@ loading workers:
 
 ## Real-time vs unbiased reference rendering
 
-`ViewLighting::default()` runs real-time path tracing tuned for interactive frame rates (meant to
+[`ViewLighting::default()`](/rust/orr_lighting/viewlighting/) runs real-time path tracing tuned for interactive frame rates (meant to
 be paired with DLSS or MetalFX ray reconstruction).
 
 For ground-truth comparisons or offline renders of a still camera, enable the unbiased
-accumulation reference mode and pair it with `orr::output::Accumulator` in
-`ViewHooks::scene_referred`:
+accumulation reference mode and pair it with [`orr::output::Accumulator`](/rust/orr_output/accumulator/) in
+[`ViewHooks::scene_referred`](/rust/orr/viewhooks/):
 
 ```rust
 use orr::lighting::{ReferenceSettings, ViewLighting};
@@ -172,19 +172,19 @@ let reference_lighting = ViewLighting {
 ```
 
 See `examples/viewer.rs` (with `--reference --still`) for a complete example of averaging frames
-with `Accumulator`.
+with [`Accumulator`](/rust/orr_output/accumulator/).
 
 ## Offscreen rendering and screenshots
 
 To render without a window (or into a texture of your own), pass `display: None` to `begin_frame`
-and set `target: ViewTarget::Texture(&texture)` on `LitView` (created with
-`TextureUsage::STORAGE | TextureUsage::SAMPLED`).
+and set `target: `[`ViewTarget::Texture`](/rust/orr/viewtarget/)`(&texture)` on [`LitView`](/rust/orr/litview/) (created with
+[`TextureUsage::STORAGE`](/rust/orr_gpu/textureusage/)` | TextureUsage::SAMPLED`).
 
 To capture a frame to CPU memory (either headless or from a live window), set
-`screenshot: Some(ScreenshotRequest::Display { include_ui: true })` on that frame's `LitView`. Once
-that frame's `TimelinePoint` completes on `QueueKind::Render`, retrieve the captured image with
+`screenshot: Some(`[`ScreenshotRequest::Display`](/rust/orr_output/screenshotrequest/)` { include_ui: true })` on that frame's `LitView`. Once
+that frame's [`TimelinePoint`](/rust/orr_gpu/timelinepoint/) completes on [`QueueKind::Render`](/rust/orr_gpu/queuekind/), retrieve the captured image with
 `renderer.screenshots(history, frame_id)` and convert pixels via
-`shot.pixels_in(orr_color::Primaries::Rec709)`.
+`shot.pixels_in(`[`orr_color::Primaries::Rec709`](/rust/orr_color/primaries/)`)`.
 
 ## Next step
 

@@ -5,27 +5,29 @@ sidebar:
   order: 3
 ---
 
-orr doesn't parse `.gltf` or `.usd` files directly at render time. Instead, **`orr_cook`** converts
-your source assets into **`.orr` packs**, compact archives of GPU-ready data:
+orr doesn't parse `.gltf` or `.usd` files directly at render time. Instead,
+[`orr_cook`](/rust/orr_cook/) converts your source assets into `.orr` packs
+([`orr_pack`](/rust/orr_pack/)), compact archives of GPU-ready data:
 
-- Meshes split into **meshlets** and a **cluster LOD DAG** (for GPU culling and ray tracing)
-- **Opacity micromaps** for alpha-tested foliage and cutouts
-- **BCn** (or neural **NTC**) tiled textures ready for sparse GPU streaming
-- **Subdivision cages**, **skeletons and animation clips**, **sparse volumes**, and **scene
-  layouts** (instances, lights, cameras, domes)
+- Meshes split into meshlets and a cluster LOD DAG (for GPU culling and ray tracing)
+- Opacity micromaps for alpha-tested foliage and cutouts
+- BCn (or neural NTC) tiled textures ready for sparse GPU streaming
+- Subdivision cages, skeletons and animation clips, sparse volumes, and scene layouts (instances,
+  lights, cameras, domes)
 
 Because all the heavy preprocessing is done once during cooking, the GPU can stream pages and
 texture tiles straight from disk as the camera moves.
 
 ## Two ways to cook assets
 
-You can cook assets either **in-process at startup** (great while iterating) or **offline with the
-CLI** (great for larger projects and shipping). Both use the same incremental, content-cached
-pipeline: if a source file hasn't changed, cooking skips it in milliseconds.
+You can cook assets either in-process at startup (great while iterating) or offline with the CLI
+(great for larger projects and shipping). Both use the same incremental, content-cached pipeline:
+if a source file hasn't changed, cooking skips it in milliseconds.
 
 ### Option A: Cook in your app with `orr_cook`
 
-Calling `orr_cook::cook` from Rust is the quickest way to get started:
+Calling [`orr_cook::cook`](/rust/orr_cook/) with a [`Manifest`](/rust/orr_cook/manifest/) from Rust
+is the quickest way to get started:
 
 ```rust
 use orr::pack::Target;
@@ -47,7 +49,7 @@ let manifest = Manifest {
 orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 ```
 
-`Source` also supports:
+[`Source`](/rust/orr_cook/source/) also supports:
 
 - `Source::Usd { path, settings }`: `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
   lights, cameras, domes, and Catmull-Clark subdivision meshes when `orr_cook`'s `subd` feature is
@@ -57,8 +59,8 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 - `Source::MaterialX { path, material, textures }`: `.mtlx` materials.
 - `Source::Volume { input, settings }`: OpenVDB `.vdb` volumes.
 - `Source::Mesh { mesh, materials, settings }`: procedural geometry constructed directly in Rust
-  (with `Target::Memory`, you don't even have to write a file to disk; `examples/src/scene.rs`
-  does this).
+  (with [`Target::Memory`](/rust/orr_pack/target/), you don't even have to write a file to disk;
+  `examples/src/scene.rs` does this).
 
 ### Option B: Cook offline with the `orr_cook` CLI
 
@@ -94,8 +96,8 @@ Unoptimized texture compression and meshlet building are orders of magnitude slo
 
 ## Mount a pack and wait for it to load
 
-Tell the renderer to mount a `.orr` file (or an in-memory `Arc<[u8]>` returned by
-`Target::Memory`):
+Tell the renderer to mount a `.orr` file (or an in-memory `Arc<[u8]>` returned by `Target::Memory`)
+via [`PackSource`](/rust/orr_scene/packsource/):
 
 ```rust
 use orr::scene::{LoadState, PackSource};
@@ -104,8 +106,9 @@ let mount = renderer.mount(PackSource::File("assets/sponza.orr".into()));
 ```
 
 Mounting runs asynchronously on your loading workers so it never freezes your window. Keep pumping
-your frame loop (frames can have `scenes: &[]` and even draw a loading UI via `Frame::ui_only`)
-until `renderer.mount_state(mount)` leaves `LoadState::Pending`:
+your frame loop (frames can have `scenes: &[]` and even draw a loading UI via
+[`Frame::ui_only`](/rust/orr/frame/)) until `renderer.mount_state(mount)` leaves
+[`LoadState::Pending`](/rust/orr_scene/loadstate/):
 
 ```rust
 match renderer.mount_state(mount) {
@@ -133,13 +136,13 @@ re-cook a new `.orr` file over the path while the app is running, then `unmount`
 
 ## Look up assets by `AssetId`
 
-Every entry in a pack is addressed by an `AssetId` (`orr::pack::AssetId`) hashed from
-its name. For an asset named `"sponza"` in your manifest:
+Every entry in a pack is addressed by an [`AssetId`](/rust/orr_pack/assetid/) (`orr::pack::AssetId`)
+hashed from its name. For an asset named `"sponza"` in your manifest:
 
 | Lookup | Asset name | Method |
 | --- | --- | --- |
 | Whole-scene model | `"sponza"` | `renderer.model(mount, AssetId::from_name("sponza"))` |
-| Scene layout (partitions, instances, lights, cameras) | `orr::pack::names::layout("sponza")` (`"sponza/layout"`) | `renderer.layout(mount, ...)` |
+| Scene layout (partitions, instances, lights, cameras) | [`orr::pack::names::layout`](/rust/orr_pack/names/)`("sponza")` (`"sponza/layout"`) | `renderer.layout(mount, ...)` |
 | Standalone texture | `"sky_dome"` | `renderer.texture(mount, AssetId::from_name("sky_dome"))` |
 | Material | `"..."` | `renderer.material(mount, ...)` |
 | Skeleton / animation clip | `"<model>/skeleton"`, `"<model>/clip/<name>"` | `renderer.skeleton(...)` / `renderer.clip(...)` |
@@ -167,7 +170,7 @@ Once a pack is mounted and its models are placed in a scene, you don't have to m
 texture mip residency by hand:
 
 - As views render, the GPU requests finer meshlet pages and higher-resolution texture tiles as
-  needed, staying within the VRAM budgets in `RendererDesc::budgets`.
+  needed, staying within the VRAM budgets in [`RendererDesc::budgets`](/rust/orr_scene/rendererdesc/).
 - If you know a model or world region is about to come into view (for example after a camera cut),
   you can warm it early with `renderer.prefetch(model, cell_distance)` or
   `renderer.prefetch_region(center, radius)`.
