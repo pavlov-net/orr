@@ -29,8 +29,11 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
     border-radius: 0.5rem;
   }
 
-  /* The cover already opens the page, so the hero below it needs less space above. */
-  .cover + :global(.hero) {
-    padding-top: 2rem;
+  /* The cover already opens the page, so the hero below it needs less space above. Starlight
+     pads the hero only on wide screens. */
+  @media (min-width: 50rem) {
+    .cover + :global(.hero) {
+      padding-top: 2rem;
+    }
   }
 </style>
