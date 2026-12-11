@@ -33,6 +33,12 @@
 //!   base's albedo, which that copy changes, so [`Spec`] takes no such sheet under a darkening
 //!   coat.
 //!
+//! - **Emission passes the coat without its darkening.** The spec's emission is
+//!   lerp(1, T_coat, C) E, and its darkening scales the base's reflection alone (the coated
+//!   base's f_base-substrate); adobe scales the emission by the darkening too
+//!   (`openpbr_initialize_lobe` folds it into the base layer scale). [`Spec::emission_inputs`]
+//!   takes the darkening out.
+//!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
 
@@ -50,7 +56,8 @@ const METAL_WALKS: usize = 1 << 18;
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
 /// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin-walled
-/// subsurface and metal multiple scattering.
+/// subsurface and metal multiple scattering. adobe's emission is the spec's for
+/// [`Spec::emission_inputs`].
 pub struct Spec {
     inner: FilmLayered,
     /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
@@ -64,6 +71,15 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// The inputs for which the reference's emission is the spec's: `inputs` without the coat's
+    /// darkening.
+    pub fn emission_inputs(inputs: &Inputs) -> Inputs {
+        Inputs {
+            coat_darkening: 0.0,
+            ..*inputs
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             inner: FilmLayered::new(),
@@ -155,7 +171,7 @@ fn coat_and_base_roughness(inputs: &Inputs) -> (f64, f64) {
 
 /// The specular roughness to give adobe so that its coat roughening yields the spec's, for a
 /// view from `view` (unit, toward the viewer).
-pub fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
+fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
     if inputs.coat_weight <= 0.0 {
         return inputs.specular_roughness;
     }
