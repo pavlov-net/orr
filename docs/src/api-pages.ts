@@ -177,8 +177,8 @@ export function docMarkdown(docs: string, shift: number, rewrite: DocRewrite): s
   return out.join("\n");
 }
 
-/** A page's kind line: what it is, then links, such as to its source and to its counterpart in
- * the other language's reference. A link without a URL is left out. */
+/** A page's kind line: what it is, then a link to its counterpart in the other language's
+ * reference and a button to its source. Either is left out without a URL. */
 export function kindLine(
   text: string,
   [label, url]: [label: string, url: string | undefined],
