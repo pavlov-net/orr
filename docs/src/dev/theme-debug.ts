@@ -10,7 +10,7 @@ const BOX = "data-theme-debug-box";
 
 const pageCss = `
 html[data-grid] body { position: relative; }
-html[data-grid] body::after {
+html[data-grid] :is(body, :popover-open, dialog:modal)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -19,6 +19,12 @@ html[data-grid] body::after {
   background:
     repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.35) 0 1px, transparent 1px calc(6 * var(--g))),
     repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.14) 0 1px, transparent 1px var(--g));
+}
+/* An open popover or modal dialog (the mobile menu, search) sits in the top layer, above anything
+   the page draws, so it draws the grid over itself too: fixed, on the viewport's grid, which the
+   fixed header shares. */
+html[data-grid] :is(:popover-open, dialog:modal)::after {
+  position: fixed;
 }
 [${BOX}] { outline: 1px dashed rgb(255 0 170 / 0.6); outline-offset: 0; }
 [${HIGHLIGHT}] { outline: 2px solid rgb(255 0 170) !important; outline-offset: 0; background: rgb(255 0 170 / 0.12); }
