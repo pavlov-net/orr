@@ -373,6 +373,13 @@ html[data-grid] body::after {
   line-height: calc(4 * var(--g));
   padding-block: var(--g);
 }
+/* A link set in code, around it or inside it, is marked by its colour, not an underline. */
+.sl-markdown-content :is(a:has(> code), code a) {
+  text-decoration: none;
+}
+.sl-markdown-content :is(a:has(> code), code a):hover {
+  text-decoration: underline;
+}
 #starlight__sidebar a {
   line-height: calc(5 * var(--g));
   padding-block: var(--g);
