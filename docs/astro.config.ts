@@ -1,5 +1,6 @@
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
+import slang from "slang-language-extension/syntaxes/slang.tmLanguage.json" with { type: "json" };
 import starlightLinksValidator from "starlight-links-validator";
 import { sidebar } from "./src/sidebar.ts";
 
@@ -21,8 +22,8 @@ export default defineConfig({
       },
       expressiveCode: {
         themes: ["github-dark-default", "github-light-default"],
-        // Shiki has no Slang grammar. Slang keeps HLSL's syntax, so HLSL's highlights it.
-        shiki: { langAlias: { slang: "hlsl" } },
+        // Shiki has no Slang grammar, so code uses the one from Slang's own editor extension.
+        shiki: { langs: [{ ...slang, name: "slang" }] },
         // GitHub sets code blocks on its muted background rather than the page's.
         styleOverrides: { codeBackground: "var(--sl-color-gray-6)" },
       },
