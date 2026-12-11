@@ -1,8 +1,15 @@
 ---
 import { Image } from "astro:assets";
-import Default from "@astrojs/starlight/components/Hero.astro";
+import { LinkButton } from "@astrojs/starlight/components";
+import DraftContentNotice from "@astrojs/starlight/components/DraftContentNotice.astro";
+import logoDark from "../assets/logo-dark.svg";
+import logoLight from "../assets/logo-light.svg";
 
-const { cover } = Astro.locals.starlightRoute.entry.data;
+// Starlight's hero, with the logo as its title. A page's `cover` takes the place of the hero image.
+const { data } = Astro.locals.starlightRoute.entry;
+const { cover } = data;
+const { title = data.title, tagline, image, actions = [] } = data.hero ?? {};
+if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.");
 ---
 
 <div class:list={["cover-hero", { "has-cover": cover }]}>
@@ -21,7 +28,38 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
       </div>
     )
   }
-  <Default />
+  <div class="hero">
+    <div class="sl-flex stack">
+      <div class="sl-flex copy">
+        <h1 id="_top" data-page-title>
+          <Image class="logo on-dark" src={logoDark} alt={title} loading="eager" />
+          <Image class="logo on-light" src={logoLight} alt={title} loading="eager" />
+        </h1>
+        {data.draft && <DraftContentNotice />}
+        {tagline && <div class="tagline" set:html={tagline} />}
+      </div>
+      {
+        actions.length > 0 && (
+          <div class="sl-flex actions">
+            {actions.map(
+              ({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+                <LinkButton
+                  {href}
+                  {variant}
+                  icon={icon?.name}
+                  class:list={[className]}
+                  {...attrs}
+                >
+                  {text}
+                  {icon?.html && <Fragment set:html={icon.html} />}
+                </LinkButton>
+              ),
+            )}
+          </div>
+        )
+      }
+    </div>
+  </div>
 </div>
 
 <style>
@@ -37,36 +75,59 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
     width: 100%;
     height: round(down, 100cqw * var(--ratio), var(--g));
     object-fit: cover;
-    border-radius: 0.5rem;
+    border-radius: var(--radius);
   }
 
-  /* Starlight's hero sets a second column for its own image, which this page doesn't use. */
-  .has-cover :global(.hero) {
-    grid-template-columns: 100%;
-    gap: calc(8 * var(--g));
+  .hero {
     padding-block: calc(8 * var(--g)) 0;
   }
 
-  .has-cover :global(.hero .stack) {
+  /* The text is one left-aligned block, as wide as the tagline at its 50ch measure, and centred
+     on the page below the render. */
+  .stack {
+    flex-direction: column;
     gap: calc(8 * var(--g));
+    width: fit-content;
+    max-width: 50ch;
+    margin-inline: auto;
   }
 
-  .has-cover :global(.hero .copy) {
+  .copy {
+    flex-direction: column;
+    align-items: flex-start;
     gap: calc(6 * var(--g));
   }
 
-  .has-cover :global(.hero .actions) {
-    gap: calc(4 * var(--g)) calc(8 * var(--g));
+  /* The logo is a whole number of units tall, so the heading block is too. */
+  .logo {
+    display: block;
+    width: auto;
+    height: calc(10 * var(--g));
   }
 
-  /* Buttons are eight units tall: a five-unit line, and padding and border that make up three. */
-  .has-cover :global(.sl-link-button) {
+  :global(:root[data-theme="light"]) .on-dark,
+  :global(:root:not([data-theme="light"])) .on-light {
+    display: none;
+  }
+
+  .tagline {
+    color: var(--sl-color-gray-2);
+  }
+
+  .actions {
+    gap: calc(4 * var(--g)) calc(8 * var(--g));
+    flex-wrap: wrap;
+  }
+
+  /* Buttons are eight units tall: a five-unit line and padding that makes up three. */
+  .actions :global(.sl-link-button) {
     font-size: var(--sl-text-sm);
     line-height: calc(5 * var(--g));
-    padding: calc(1.5 * var(--g) - 1px) calc(4 * var(--g));
+    padding: calc(1.5 * var(--g)) calc(4 * var(--g));
+    gap: calc(2 * var(--g));
   }
 
-  .has-cover :global(.sl-link-button svg) {
+  .actions :global(.sl-link-button svg) {
     font-size: 1rem;
   }
 
@@ -87,8 +148,16 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
       margin-top: 0;
     }
 
-    .has-cover :global(.hero) {
+    .hero {
       padding-block: 0;
+    }
+
+    .stack {
+      margin-inline: 0;
+    }
+
+    .logo {
+      height: calc(14 * var(--g));
     }
   }
 </style>

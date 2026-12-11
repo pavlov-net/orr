@@ -50,6 +50,7 @@ export default defineConfig({
           uiFontSize: "0.8125rem",
           uiLineHeight: "1.5rem",
           borderWidth: "0px",
+          borderRadius: "var(--radius)",
           frames: { copyIcon: lucideMaskUrl("copy") },
         },
       },

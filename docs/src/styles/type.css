@@ -89,11 +89,6 @@ h1#_top {
   --cap: 6;
   --lh: 9;
 }
-/* The hero's heading is the page title too, so its role names both to outrank h1#_top. */
-.hero h1#_top {
-  --cap: 7;
-  --lh: 10;
-}
 .pagination-links a > span {
   --cap: 2.5;
   --lh: 5;
@@ -111,10 +106,6 @@ h1#_top {
     --cap: 7;
     --lh: 10;
   }
-  .hero h1#_top {
-    --cap: 10;
-    --lh: 14;
-  }
   .hero .tagline {
     --cap: 3.5;
     --lh: 7;
@@ -126,11 +117,10 @@ h1#_top {
   .sl-markdown-content
     :is(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6, p, li, dt, dd, th, td, summary, figcaption),
   h1#_top,
-  .hero h1,
   .hero .tagline,
   .card .title > span,
   .pagination-links a > span
-):not(:where(.not-content *, .sl-heading-wrapper > *, .card .title)) {
+):not(:where(.not-content *, .sl-heading-wrapper > *, .card .title, .hero h1)) {
   --size: calc(var(--cap) * var(--g) / var(--inter-cap));
   --half: calc(
     (var(--lh) * var(--g) - (var(--inter-ascent) + var(--inter-descent)) * var(--size)) /
@@ -148,7 +138,7 @@ h1#_top {
   margin-bottom: calc(var(--no-trim, 0) * -1 * (var(--half) + var(--inter-descent) * var(--size)));
 }
 /* Headings balance their lines; running text avoids a lone last word. */
-:is(.sl-markdown-content .sl-heading-wrapper, h1#_top, .hero h1, .hero .tagline, .card .title) {
+:is(.sl-markdown-content .sl-heading-wrapper, h1#_top, .hero .tagline, .card .title) {
   text-wrap: balance;
 }
 .sl-markdown-content :is(p, li, dd, td) {
@@ -290,26 +280,57 @@ h1#_top {
 .sl-markdown-content .card .body {
   margin-top: calc(4 * var(--g));
 }
-/* A card's icon is six units square, so the title row is too, with the text centred on it. */
+/* A card's icon is drawn in the card's colour, at its own four units, on an eight-unit square of
+   that colour blended toward the page. The title's text box is four units, so centred on the
+   square it falls on grid lines. */
 .card .icon {
-  box-sizing: border-box;
-  width: calc(6 * var(--g));
-  height: calc(6 * var(--g));
-  padding: var(--g);
+  box-sizing: content-box;
+  width: calc(4 * var(--g));
+  height: calc(4 * var(--g));
+  padding: calc(2 * var(--g));
   border: 0;
-  box-shadow: inset 0 0 0 1px var(--sl-card-border);
+  border-radius: var(--radius);
+  color: color-mix(in oklab, var(--sl-card-border) 70%, var(--sl-color-white));
+  background-color: color-mix(in oklab, var(--sl-card-border) 20%, var(--sl-color-black));
 }
 
-/* An aside's title is a line of text, with its icon inline, so the trim reaches its text. */
+/* ── Asides ───────────────────────────────────────────────────────────────────────────────── */
+
+/* An aside is set like a code block, on the same surface inside the same hairline. Its kind shows
+   in the colour of its icon and title, the colours GitHub gives its alerts, not in a tinted fill.
+   Its title is a line of body text with the icon inline, so the trim reaches the text, and the
+   icon is centred on the cap height. */
+.starlight-aside {
+  border: 0;
+  background-color: var(--sl-color-gray-6);
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  padding: calc(4 * var(--g));
+}
+.starlight-aside--note {
+  --sl-color-asides-text-accent: var(--sl-color-blue-high);
+}
+.starlight-aside--tip {
+  --sl-color-asides-text-accent: var(--sl-color-green-high);
+}
+.starlight-aside--caution {
+  --sl-color-asides-text-accent: var(--sl-color-orange-high);
+}
+.starlight-aside--danger {
+  --sl-color-asides-text-accent: var(--sl-color-red-high);
+}
 .starlight-aside__title {
   display: block;
 }
 .starlight-aside__title > svg {
   display: inline-block;
+  font-size: 1em;
   width: 1em;
   height: 1em;
   margin-inline-end: calc(2 * var(--g));
-  vertical-align: -0.125em;
+  vertical-align: calc(var(--inter-cap) * 0.5em - 0.5em);
+}
+.starlight-aside__title + .starlight-aside__content {
+  margin-top: calc(4 * var(--g));
 }
 
 /* Tabs: an eight-unit bar, with its rule drawn as a shadow. */
@@ -331,8 +352,11 @@ h1#_top {
 .pagination-links a {
   align-items: start;
   border: 0;
-  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  box-shadow: inset 0 0 0 1px var(--sl-color-hairline);
   padding: calc(4 * var(--g));
+}
+.pagination-links a:where(:hover) {
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
 }
 .pagination-links a > span .link-title {
   --t-cap: 4;
