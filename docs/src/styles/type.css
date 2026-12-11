@@ -245,9 +245,19 @@ h1#_top {
   line-height: 1;
   margin-block: 0;
 }
-.expressive-code .frame pre,
-.expressive-code .frame .header {
+/* The code's outline is drawn over the frame rather than inside the code, whose horizontal
+   scrollbar would cover its foot. It starts below a title bar, which is eight units tall. */
+.expressive-code .frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
   box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  pointer-events: none;
+}
+.expressive-code .frame.has-title::after {
+  top: calc(8 * var(--g));
+  border-radius: 0 0 var(--radius) var(--radius);
 }
 
 /* A terminal is set like any other code block. Untitled, it has no title bar, so no window
@@ -295,7 +305,7 @@ h1#_top {
 }
 /* A file's name is a tab on the code's own surface, outlined on three sides and open into the
    code below. The bar beside it is the page, ruled along its foot where it meets the code, and the
-   code's own outline drops its top edge for that rule. */
+   code's outline drops its top edge for that rule. */
 .expressive-code .frame.has-title:not(.is-terminal) .header {
   background: none;
   box-shadow: inset 0 -1px var(--sl-color-gray-5);
@@ -313,7 +323,7 @@ h1#_top {
     inset 1px 0 var(--sl-color-gray-5),
     inset -1px 0 var(--sl-color-gray-5);
 }
-.expressive-code .frame.has-title:not(.is-terminal) pre {
+.expressive-code .frame.has-title:not(.is-terminal)::after {
   box-shadow:
     inset 0 -1px var(--sl-color-gray-5),
     inset 1px 0 var(--sl-color-gray-5),
