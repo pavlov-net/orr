@@ -209,3 +209,27 @@ starlight-toc a:not([aria-current="true"]) {
   );
   translate: 0 calc(round(var(--foot), var(--g)) - var(--foot));
 }
+
+/* On a phone the header and the contents bar below it are ten units each rather than twelve, so
+   together they leave more of the screen to the page. The logo keeps its height. */
+@media (width < 50rem) {
+  :root {
+    --sl-nav-height: 2.5rem;
+    --sl-nav-pad-y: 0.625rem;
+    --sl-mobile-toc-height: 2.5rem;
+  }
+  mobile-starlight-toc summary {
+    padding-block: 0.25rem;
+  }
+  mobile-starlight-toc .toggle {
+    padding-block: 0.375rem;
+  }
+}
+
+/* The contents bar names the section being read in code when it is an API member, as the
+   contents list does. */
+mobile-starlight-toc:has(a[aria-current="true"][href*="."]) .display-current {
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+  font-size-adjust: cap-height var(--inter-cap);
+}
