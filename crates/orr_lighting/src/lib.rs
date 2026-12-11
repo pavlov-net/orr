@@ -95,6 +95,7 @@ mod probe;
 mod scene;
 mod specialize;
 mod subsurface;
+mod subsurface_albedo_table;
 mod subsurface_table;
 mod support;
 mod view;
@@ -115,7 +116,7 @@ pub use scene::{
 };
 pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
-pub use subsurface::{SSS_STEPS, SubsurfaceDepth, SubsurfaceTable};
+pub use subsurface::{SSS_STEPS, SubsurfaceDepth, SubsurfaceTable, subsurface_albedo};
 pub use view::{
     CameraJump, CompilingKernels, DofBackgroundPass, ExtraGuides, GuideKind, GuideSettings,
     LightingDebugView, LightingKernels, LightingView, MAX_BOUNCES, MAX_LOCAL_LIGHT_SHARE,

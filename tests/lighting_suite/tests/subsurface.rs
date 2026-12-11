@@ -8,17 +8,19 @@ use lighting_suite::bed::{
     FURNACE_RADIANCE, GLASS_PANE, Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK,
     MILK_SPHERE, PANE_IOR, Paths, ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE,
     Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS,
-    VERY_ROUGH_JADE_SPHERE, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX, WHITE_WALK_FURNACE,
-    assert_within_noise, look,
+    VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX,
+    WHITE_WALK_FURNACE, assert_within_noise, look, walk_block_material,
 };
 use lighting_suite::shaders::walk_probe;
 use lighting_suite::{assert_clean, device, pipeline, readback, render, run, upload};
-use openpbr_ref::Inputs;
 use openpbr_ref::walk::{
     DielectricWalks, Interface, Light as CpuLight, Medium, Shape, Walks, fresnel, top_exit,
 };
+use openpbr_ref::{Bsdf, Inputs, Reference};
 use orr_gpu::{Hazards, KernelSet, Stages};
-use orr_lighting::{LightingDebugView, ReferenceSettings, SubsurfaceTable, ViewLighting};
+use orr_lighting::{
+    LightingDebugView, ReferenceSettings, SubsurfaceTable, ViewLighting, subsurface_albedo,
+};
 use orr_math::{DVec3, Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 
@@ -205,6 +207,23 @@ fn walk_inputs(specular_weight: f32, radius_scale: [f32; 3]) -> Inputs {
     }
 }
 
+/// openpbr_ref's walks of `inputs` in `shape` through the medium orr's paths walk: the albedo
+/// `subsurface_albedo` gives for the surface the walk enters through.
+fn cpu_walks<'a>(inputs: &'a Inputs, shape: Shape, interface: &'a Interface) -> Walks<'a> {
+    let mut walks = Walks::new(inputs, shape, interface);
+    let f0 = (inputs.specular_ior - 1.0) / (inputs.specular_ior + 1.0);
+    let f0 = (f0 * f0 * inputs.specular_weight).min(0.9999).sqrt();
+    let ior = (1.0 + f0) / (1.0 - f0);
+    let albedo = subsurface_albedo(
+        inputs.subsurface_color,
+        walks.medium.anisotropy as f32,
+        inputs.specular_roughness,
+        ior,
+    );
+    walks.medium.albedo = DVec3::from_array(albedo.map(f64::from));
+    walks
+}
+
 const SUN_DIRECTION: Vec3 = Vec3::new(0.5, 0.8, -0.3);
 const SUN_LUX: f32 = 1000.0;
 
@@ -285,11 +304,12 @@ fn the_opaque_path_walks_as_the_cpu_walk_does() {
     );
     lit_slabs_match_the_cpu_walk(&paths);
     a_lit_sphere_matches_the_cpu_walk(&paths);
+    a_block_seen_head_on_returns_its_subsurface_color(&paths);
     paths.settings = real_time(LightingDebugView::None);
     paths.settings.sss_max_steps = 16;
-    a_furnace_sphere_returns_the_subsurface_color(&paths, WALK_FURNACE, 0.8);
+    a_furnace_sphere_returns(&paths, WALK_FURNACE, cpu_furnace_sphere());
     // OpenPBR's white furnace: the specular layer and the walk under it lose nothing.
-    a_furnace_sphere_returns_the_subsurface_color(&paths, WHITE_WALK_FURNACE, 1.0);
+    a_furnace_sphere_returns(&paths, WHITE_WALK_FURNACE, DVec3::ONE);
     assert_clean();
 }
 
@@ -351,7 +371,7 @@ fn lit_slabs_match_the_cpu_walk(paths: &Paths) {
         let window = (cy - half..cy + half)
             .flat_map(|y| (cx - half..cx + half).map(move |x| (y * EXTENT[0] + x) as usize));
         let gpu = mean_rgb(&gpu, window);
-        let walks = Walks::new(
+        let walks = cpu_walks(
             &inputs,
             Shape::Slab {
                 thickness: f64::from(thickness),
@@ -424,7 +444,7 @@ fn a_lit_sphere_matches_the_cpu_walk(paths: &Paths) {
     let gpu = mean_rgb(&gpu, pixels.iter().map(|p| p.0));
     let inputs = walk_inputs(1.0, [1.0, 0.5, 0.25]);
     let interface = Interface::new(&inputs, 20_000);
-    let walks = Walks::new(
+    let walks = cpu_walks(
         &inputs,
         Shape::Sphere {
             radius: f64::from(radius),
@@ -885,9 +905,78 @@ fn specialized_pipelines_trace_the_paths_the_general_ones_do() {
     assert_clean();
 }
 
-/// Sphere `model` in a furnace returns `color` times its radiance. With the default cap, so the
+/// OpenPBR's subsurface color: what a semi-infinite medium seen head-on under uniform light
+/// returns of the light its surface lets in, here between the subsurface color table's entries.
+fn a_block_seen_head_on_returns_its_subsurface_color(paths: &Paths) {
+    let (eye, target, fov_y) = (Vec3::new(0.0, 1.0, 0.05), Vec3::ZERO, 0.1);
+    for (model, specular_weight) in WALK_BLOCKS {
+        let spec = Spec {
+            copies: vec![Item {
+                model,
+                linear: Mat3::IDENTITY,
+                at: Vec3::ZERO,
+            }],
+            lights: Vec::new(),
+            environment: Some(FURNACE_RADIANCE),
+            eye,
+            target,
+            fov_y,
+            focus: None,
+        };
+        let image = render_spec(paths, spec, 128);
+        let mean = mean_rgb(&image, 0..(EXTENT[0] * EXTENT[1]) as usize);
+        let m = walk_block_material(specular_weight);
+        let inputs = Inputs {
+            subsurface_weight: m.subsurface_weight,
+            subsurface_color: m.subsurface_color,
+            subsurface_radius: m.subsurface_radius,
+            subsurface_scatter_anisotropy: m.subsurface_scatter_anisotropy,
+            specular_weight: m.specular_weight,
+            specular_roughness: m.specular_roughness,
+            specular_ior: m.specular_ior,
+            ..Inputs::default()
+        };
+        // What crosses the surface into the medium from straight above.
+        let mut bsdf = Reference::new();
+        bsdf.prepare(&inputs, [0.0, 0.0, 1.0]);
+        let mut rng = openpbr_ref::walk::rng(23, 0);
+        let samples = 1 << 20;
+        let mut into = DVec3::ZERO;
+        for _ in 0..samples {
+            if let Some(s) = bsdf.sample([rng.f32(), rng.f32(), rng.f32()])
+                && s.wi[2] < 0.0
+            {
+                into += DVec3::from_array(s.weight.map(f64::from));
+            }
+        }
+        let color = DVec3::from_array(m.subsurface_color.map(f64::from));
+        let wanted = f64::from(FURNACE_RADIANCE[0]) * into / f64::from(samples) * color;
+        let e = relative(mean, wanted);
+        assert!(e < 0.01, "{model}: {mean:?}, wanted {wanted:?} ({e:.4})");
+    }
+}
+
+/// What the CPU walk of [`WALK_FURNACE`] returns in a furnace, per unit radiance, over the
+/// sphere's pixels as `a_furnace_sphere_returns` sees them: more than its color, which it
+/// returns seen head-on alone.
+fn cpu_furnace_sphere() -> DVec3 {
+    let (eye, target, fov_y) = (Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 0.6);
+    let inputs = walk_inputs(0.0, [1.0; 3]);
+    let interface = Interface::new(&inputs, 20_000);
+    let walks = cpu_walks(&inputs, Shape::Sphere { radius: 1.0 }, &interface);
+    let pixels = sphere_pixels(eye, target, fov_y, 1.0);
+    let light = CpuLight::Uniform {
+        radiance: DVec3::ONE,
+    };
+    walks.mean(1_000_000, light, 19, |rng| {
+        let (_, p, n, v) = pixels[(rng.f64() * pixels.len() as f64) as usize];
+        (p, n, v)
+    })
+}
+
+/// Sphere `model` in a furnace returns `share` of its radiance. With the default cap, so the
 /// subsurface table takes part.
-fn a_furnace_sphere_returns_the_subsurface_color(paths: &Paths, model: &'static str, color: f64) {
+fn a_furnace_sphere_returns(paths: &Paths, model: &'static str, share: DVec3) {
     let (eye, target, fov_y) = (Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 0.6);
     let spec = Spec {
         copies: vec![Item {
@@ -905,8 +994,8 @@ fn a_furnace_sphere_returns_the_subsurface_color(paths: &Paths, model: &'static 
     let image = render_spec(paths, spec, 64);
     let pixels = sphere_pixels(eye, target, fov_y, 1.0);
     let mean = mean_rgb(&image, pixels.iter().map(|p| p.0));
-    let wanted = f64::from(FURNACE_RADIANCE[0]) * color;
-    let e = relative(mean, DVec3::splat(wanted));
+    let wanted = f64::from(FURNACE_RADIANCE[0]) * share;
+    let e = relative(mean, wanted);
     assert!(
         e < 0.01,
         "the {model} sphere returns {mean:?}, wanted {wanted}"

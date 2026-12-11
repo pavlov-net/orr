@@ -30,9 +30,13 @@
 // it toward the light over its average, so it weighs light near the normal more and grazing
 // light less (`openpbr_ref::spec`); a coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
 // either side, where the reference adds a share by the coat's IOR and only seen from outside
-// (`openpbr_ref::spec`); and a metal's multiple-scattering lobe takes the Fresnel factor of
-// Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
-// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`).
+// (`openpbr_ref::spec`); a random walk's single-scattering albedo comes from a table fitted so a
+// thick slab seen head-on through the material's own interface returns the subsurface color, as
+// OpenPBR defines that color (`orr_lighting.subsurface`), where the reference uses van de Hulst's
+// mapping, which ignores the interface and falls up to 20% short of it; and a metal's
+// multiple-scattering lobe takes the Fresnel factor of Heitz et al.'s random walk, the spec's
+// accurate model, where the reference's average Fresnel squared assumes the light meets exactly
+// two microfacets (`openpbr_ref::spec`, `METAL_*`).
 //
 // `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*` and
 // `METAL_*` constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;

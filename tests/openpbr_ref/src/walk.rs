@@ -1,7 +1,7 @@
 //! A CPU reference of the real-time subsurface walk on analytic shapes.
 //!
-//! A walk enters along the transmission of adobe's BSDF from the view, weighted by that
-//! transmission's albedo; it steps through the interior medium adobe maps from the
+//! A walk enters along the transmission of adobe's BSDF from the view, weighted as the BSDF
+//! weighs that direction; it steps through the interior medium adobe maps from the
 //! subsurface parameters, one walk per color channel, distances by the channel's extinction
 //! and directions by Henyey-Greenstein; it leaves at the first boundary it reaches as Lambert
 //! reflection on the boundary's normal, as OpenPBR scales the subsurface by the layers above it
@@ -234,10 +234,10 @@ fn inside_toward(n: DVec3, ior: f64, out: DVec3) -> DVec3 {
     (out * eta - n * (eta * cos - t)).normalize()
 }
 
-/// The share of light crossing a subsurface material's surface into its medium, by the cosine
-/// to the surface: the albedo of adobe's transmission from that direction, per channel.
+/// The share of samples of adobe's BSDF of a subsurface material that cross its surface into its
+/// medium, by the cosine of the view to the surface.
 pub struct Interface {
-    table: Vec<DVec3>,
+    table: Vec<f64>,
 }
 
 const INTERFACE_BINS: usize = 64;
@@ -251,27 +251,27 @@ impl Interface {
             let mu = (i as f64 + 0.5) / INTERFACE_BINS as f64;
             bsdf.prepare(inputs, [(1.0 - mu * mu).sqrt() as f32, 0.0, mu as f32]);
             let mut rng = rng(17, i as u64);
-            let mut sum = DVec3::ZERO;
+            let mut entering = 0;
             for _ in 0..samples {
                 let u = [rng.f32(), rng.f32(), rng.f32()];
                 if let Some(s) = bsdf.sample(u)
                     && s.wi[2] < 0.0
                 {
-                    sum += DVec3::from_array(s.weight.map(f64::from));
+                    entering += 1;
                 }
             }
-            sum / samples as f64
+            f64::from(entering) / samples as f64
         });
         Self { table }
     }
 
     /// The share at cosine `mu`, interpolated between bins.
-    pub fn at(&self, mu: f64) -> DVec3 {
+    pub fn at(&self, mu: f64) -> f64 {
         let last = (INTERFACE_BINS - 1) as f64;
         let x = (mu.clamp(0.0, 1.0) * INTERFACE_BINS as f64 - 0.5).clamp(0.0, last);
         let i = (x as usize).min(INTERFACE_BINS - 2);
         let f = x - i as f64;
-        self.table[i].lerp(self.table[i + 1], f)
+        self.table[i] + (self.table[i + 1] - self.table[i]) * f
     }
 }
 
@@ -353,15 +353,17 @@ impl<'a> Walks<'a> {
             return out;
         }
         bsdf.prepare(self.inputs, local_view.as_vec3().to_array());
-        let entry = loop {
+        // A sample that enters, weighted as the BSDF weighs it, times the share that enter.
+        let (entry, weight) = loop {
             let u = [rng.f32(), rng.f32(), rng.f32()];
             if let Some(s) = bsdf.sample(u)
                 && s.wi[2] < 0.0
             {
-                break to_world(DVec3::from_array(s.wi.map(f64::from)), n0).normalize();
+                let entry = to_world(DVec3::from_array(s.wi.map(f64::from)), n0).normalize();
+                let weight = DVec3::from_array(s.weight.map(f64::from));
+                break (entry, weight * self.interface.at(local_view.z));
             }
         };
-        let weight = self.interface.at(local_view.z);
         for c in 0..3 {
             let Some((n, throughput)) =
                 walk_channel(self.shape, &self.medium, c, p0, entry, self.max_steps, rng)
@@ -910,36 +912,6 @@ mod tests {
                 error < tolerance,
                 "slab {thickness} m, sun {direction}: conditioned {conditioned}, exact {exact}"
             );
-        }
-    }
-
-    #[test]
-    fn furnace_slab_returns_the_subsurface_color() {
-        for c in [0.2f32, 0.5, 0.8, 0.95] {
-            let inputs = Inputs {
-                subsurface_weight: 1.0,
-                subsurface_color: [c; 3],
-                subsurface_radius: 0.01,
-                subsurface_radius_scale: [1.0; 3],
-                specular_weight: 0.0,
-                ..Inputs::default()
-            };
-            let interface = Interface::new(&inputs, 4_000);
-            let walks = Walks::new(
-                &inputs,
-                Shape::Slab {
-                    thickness: f64::INFINITY,
-                },
-                &interface,
-            );
-            let light = Light::Uniform {
-                radiance: DVec3::ONE,
-            };
-            let r = walks.mean(400_000, light, 3, |rng| {
-                (DVec3::ZERO, DVec3::Z, cosine_direction(rng))
-            });
-            let error = (r.x / f64::from(c) - 1.0).abs();
-            assert!(error < 0.01, "C {c}: the slab returns {r:?}");
         }
     }
 }

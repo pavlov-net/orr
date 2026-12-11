@@ -46,6 +46,16 @@ public struct SubsurfaceTableGpu
     uint iors;
     float ior_share_max;
     uint _pad0;
+    // The single-scattering albedo for which a walk entered through its surface from straight
+    // above carries the subsurface color out of a semi-infinite medium, as van de Hulst's
+    // s = sqrt((1 - albedo) / (1 - g albedo)): for each of `iors` surface IORs (as above),
+    // `roughnesses` specular roughnesses k / (`roughnesses` - 1) of `color_anisotropies` rows (as
+    // above) of `colors` values, color i / (`colors` - 1) fastest.
+    float* color_values;
+    uint colors;
+    uint color_anisotropies;
+    uint roughnesses;
+    uint color_iors;
 }
 
 // What a step does at a surface it reaches: WALK_NONE, WALK_BOUNDARY, WALK_REFLECT or WALK_LEAVE,
@@ -156,6 +166,52 @@ public float3 capped_walk_share(SubsurfaceTableGpu* t, float3 albedo, float g, u
         r[c] = v;
     }
     return r;
+}
+
+float color_value(SubsurfaceTableGpu* t, uint e, uint k, uint j, uint i)
+{
+    return t.color_values[((e * t.roughnesses + k) * t.color_anisotropies + j) * t.colors + i];
+}
+
+// The single-scattering albedo for which a walk entered from straight above through a surface of
+// specular roughness `roughness` and IOR `ior` against the outside's carries per-channel `color`
+// back out of a semi-infinite medium of anisotropy `g`: OpenPBR's definition of the subsurface
+// color. Interpolated linearly between table entries; values outside the table take its nearest.
+public float3 subsurface_albedo(SubsurfaceTableGpu* t, float3 color, float g, float roughness, float ior)
+{
+    uint e, k, j;
+    float fe = lerp_index(max(1.0 - 1.0 / (ior * ior), 0.0) / t.ior_share_max * float(t.color_iors - 1), t.color_iors, e);
+    float fk = lerp_index(roughness * float(t.roughnesses - 1), t.roughnesses, k);
+    float x_max = atanh(t.g_max);
+    float x = atanh(clamp(g, -t.g_max, t.g_max));
+    float fj = lerp_index((x + x_max) / (2.0 * x_max) * float(t.color_anisotropies - 1), t.color_anisotropies, j);
+    float3 albedo;
+    for (uint c = 0; c < 3; c++)
+    {
+        uint i;
+        float fi = lerp_index(color[c] * float(t.colors - 1), t.colors, i);
+        float s = 0.0;
+        for (uint de = 0; de < 2; de++)
+            for (uint dk = 0; dk < 2; dk++)
+                for (uint dj = 0; dj < 2; dj++)
+                    for (uint di = 0; di < 2; di++)
+                    {
+                        float w = (de == 0 ? 1.0 - fe : fe) * (dk == 0 ? 1.0 - fk : fk) * (dj == 0 ? 1.0 - fj : fj) * (di == 0 ? 1.0 - fi : fi);
+                        s += w * color_value(t, e + de, k + dk, j + dj, i + di);
+                    }
+        albedo[c] = (1.0 - s * s) / (1.0 - g * s * s);
+    }
+    return albedo;
+}
+
+// The interior medium a walk through subsurface material `p` steps through, entered through a
+// surface of specular roughness `roughness` and IOR `ior` against the outside's: adobe's
+// extinction and anisotropy, and `subsurface_albedo`'s albedo for its color.
+public SubsurfaceVolume walk_volume(SubsurfaceTableGpu* t, BsdfParams p, float roughness, float ior)
+{
+    SubsurfaceVolume v = bsdf_subsurface_volume(p);
+    v.albedo = subsurface_albedo(t, p.subsurface_color, v.anisotropy, roughness, ior);
+    return v;
 }
 
 // Whether `h` lies on instance `instance`: a slot copy for cooked instances (part instances

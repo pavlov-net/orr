@@ -5,8 +5,8 @@ use std::process::ExitCode;
 const HELP: &str = "\
 Rewrites the committed generated sources from the tests that check them:
 crates/orr_output/src/glare_tables.rs from the glare fit, and
-crates/orr_lighting/src/subsurface_table.rs from the subsurface simulation, which takes
-about a minute.
+crates/orr_lighting/src/subsurface_table.rs and subsurface_albedo_table.rs from the
+subsurface simulations, which take a few minutes.
 
 usage: cargo run -p xtask -- regen
 ";
@@ -28,6 +28,12 @@ const GENERATORS: &[(&str, &str, &[&str], &str)] = &[
         "orr_lighting",
         &["--test", "subsurface_table"],
         "the_committed_table_matches_the_simulation",
+    ),
+    (
+        "crates/orr_lighting/src/subsurface_albedo_table.rs",
+        "openpbr_ref",
+        &["--test", "subsurface_albedo"],
+        "the_committed_albedo_table_matches_the_simulation",
     ),
 ];
 
