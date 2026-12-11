@@ -196,3 +196,15 @@ starlight-toc a:not([aria-current="true"]) {
   > a:not([aria-current]):is(:hover, :focus-visible) {
   color: var(--sl-color-white);
 }
+
+/* The logo's baseline is its foot. The bar centres it in the space above its 1px bottom border, so
+   it is moved onto the grid line nearest its foot. */
+.site-title img {
+  --logo-height: calc(var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));
+  --foot: calc(
+    var(--sl-nav-pad-y) +
+    (var(--sl-nav-height) - 2 * var(--sl-nav-pad-y) - 1px + var(--logo-height)) /
+    2
+  );
+  translate: 0 calc(round(var(--foot), var(--g)) - var(--foot));
+}
