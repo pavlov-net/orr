@@ -399,6 +399,10 @@ fn main() {
     let per_shot = frames;
     let frames = frames.map(|n| n * shots.len() as u64);
     let first_sun = settings.suns.first().map(|s| s.light.direction_to_light);
+    assert!(
+        first_sun.is_some() || shots.iter().all(|s| s.sun.is_none()),
+        "--sun turns the scene's first sun"
+    );
     let mut last: Option<(u64, TimelinePoint)> = None;
     // When the frames after the first `SETTLE_FRAMES` started, to time them.
     let mut timed = None;
@@ -431,10 +435,6 @@ fn main() {
         if let Some((k, true, _)) = shot {
             let s = &shots[k];
             settings.atmosphere.height_fog = s.fog.or(fog);
-            assert!(
-                s.sun.is_none() || first_sun.is_some(),
-                "--sun turns the scene's first sun"
-            );
             if let (Some(sun), Some(to_light)) = (settings.suns.first_mut(), first_sun) {
                 sun.light.direction_to_light = s.sun.map_or(to_light, direction);
             }
