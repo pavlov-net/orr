@@ -82,7 +82,8 @@ h1#_top {
   --cap: 6;
   --lh: 9;
 }
-.hero h1 {
+/* The hero's heading is the page title too, so its role names both to outrank h1#_top. */
+.hero h1#_top {
   --cap: 7;
   --lh: 10;
 }
@@ -103,7 +104,7 @@ h1#_top {
     --cap: 7;
     --lh: 10;
   }
-  .hero h1 {
+  .hero h1#_top {
     --cap: 10;
     --lh: 14;
   }
