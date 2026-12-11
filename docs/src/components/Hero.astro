@@ -5,20 +5,22 @@ import Default from "@astrojs/starlight/components/Hero.astro";
 const { cover } = Astro.locals.starlightRoute.entry.data;
 ---
 
-{
-  cover && (
-    <Image
-      class="cover"
-      src={cover.file}
-      alt={cover.alt}
-      widths={[800, 1200, cover.file.width]}
-      sizes="(min-width: 72rem) 68rem, 100vw"
-      loading="eager"
-      fetchpriority="high"
-    />
-  )
-}
-<Default />
+<div class:list={["cover-hero", { "has-cover": cover }]}>
+  {
+    cover && (
+      <Image
+        class="cover"
+        src={cover.file}
+        alt={cover.alt}
+        widths={[800, 1200, cover.file.width]}
+        sizes="(min-width: 72rem) 40rem, (min-width: 50rem) 58vw, 100vw"
+        loading="eager"
+        fetchpriority="high"
+      />
+    )
+  }
+  <Default />
+</div>
 
 <style>
   .cover {
@@ -29,11 +31,29 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
     border-radius: 0.5rem;
   }
 
-  /* The cover already opens the page, so the hero below it needs less space above. Starlight
-     pads the hero only on wide screens. */
+  /* Starlight's hero sets a second column for its own image, which this page doesn't use. */
+  .has-cover :global(.hero) {
+    grid-template-columns: 100%;
+    padding-top: 2rem;
+  }
+
+  /* On wide screens the render sits beside the title, so it isn't stretched past its resolution. */
   @media (min-width: 50rem) {
-    .cover + :global(.hero) {
-      padding-top: 2rem;
+    .has-cover {
+      display: grid;
+      grid-template-columns: 5fr 6fr;
+      align-items: center;
+      gap: 3rem;
+      padding-block: clamp(2rem, calc(1rem + 6vmin), 6rem);
+    }
+
+    .cover {
+      order: 2;
+      margin-top: 0;
+    }
+
+    .has-cover :global(.hero) {
+      padding-block: 0;
     }
   }
 </style>
