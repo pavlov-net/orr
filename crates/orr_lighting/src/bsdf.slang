@@ -1386,20 +1386,23 @@ public SubsurfaceVolume bsdf_subsurface_volume(BsdfParams p)
     return r;
 }
 
-// One estimate of the share of what reaches a subsurface material's surface from inside
-// that leaves toward `wi` (unit, on the side of shading normal `n`): the weight of the walk
-// lobe, prepared from `wi`, for the direction `u` samples from it, over the subsurface
-// weight. Its mean over `u` is the walk lobe's directional albedo from `wi`, so the
-// interface and the layers above it as light from `wi` crosses them. 0 for materials
-// without a walk lobe.
-public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi, float3 u)
+// The share of what a subsurface walk carries to its material's surface that leaves toward `wi`
+// (unit, on the side of shading normal `n`): the coat's color along `wi`, and nothing more of the
+// layers above the medium. OpenPBR scales the subsurface by the specular layer's, coat's and
+// fuzz's albedo complements at the view alone, its non-reciprocal albedo scaling: the walk's entry
+// takes them, and its `subsurface_color` is what comes back out of a semi-infinite medium of that
+// color through the boundary, (1 - E_spec) C, so the exit doesn't take them again. This keeps the
+// walk's albedo that of `bsdf_subsurface_diffuse`, its limit at a vanishing mean free path. 0 for
+// materials without a walk lobe.
+public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi)
 {
-    Bsdf s = bsdf_prepare(p, n, wi);
-    float sss = max_component(s.walk);
-    if (!(sss > 0.0))
+    float sss = (1.0 - p.transmission_weight) * (1.0 - p.metalness) * p.subsurface_weight;
+    if ((p.flags & BSDF_THIN_WALLED) != 0 || !(sss > 0.0) || !(dot(n, wi) > 0.0))
         return float3(0.0);
-    BsdfSample e = s.subsurface_entry(u);
-    return e.pdf > 0.0 ? e.weight / sss : float3(0.0);
+    if (!(class_has(CLASS_COAT) && may(MAY_COAT)) || (p.flags & BSDF_COAT) == 0 || !(p.coat_weight > 0.0) || all(p.coat_color >= 1.0))
+        return float3(1.0);
+    Bsdf s = bsdf_prepare(p, n, wi);
+    return s.passage(s.coat_v.z);
 }
 
 // `p` with its subsurface share shaded as diffuse reflection in the subsurface color, the
