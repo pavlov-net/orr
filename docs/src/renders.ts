@@ -56,6 +56,23 @@ function outward(mesh: Mesh, center: Vec3): Mesh {
   return { ...mesh, faces };
 }
 
+/** A flat ground 80 km across in cells that grow from 2 m at the origin to 20 km at its edge.
+ * A ray leaves a triangle offset past the rounding of its coordinates, so one triangle reaching
+ * 40 km would start every ray from the ground over half a metre up, inside anything resting on
+ * it; near the origin these cells keep that offset to a fraction of a millimetre. */
+function ground(): Mesh {
+  const steps = [2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 40_000];
+  const lines = [...steps.map((x) => -x).reverse(), 0, ...steps];
+  const points: Vec3[] = [];
+  for (const z of lines) for (const x of lines) points.push([x, 0, z]);
+  const n = lines.length;
+  const faces: number[][] = [];
+  for (let j = 0; j + 1 < n; j++)
+    for (let i = 0; i + 1 < n; i++)
+      faces.push([j * n + i, (j + 1) * n + i, (j + 1) * n + i + 1, j * n + i + 1]);
+  return outward({ points, faces }, [0, -1, 0]);
+}
+
 function box(center: Vec3, size: Vec3): Mesh {
   const [cx, cy, cz] = center;
   const [sx, sy, sz] = size.map((s) => s / 2) as Vec3;
@@ -156,7 +173,6 @@ function plain() {
       box([d * Math.sin(rad(azimuth)), h / 2, -d * Math.cos(rad(azimuth))], [0.5 * d, h, 0.25 * d]),
     );
   });
-  const ground = 40_000;
   return `#usda 1.0
 (
     defaultPrim = "World"
@@ -182,15 +198,7 @@ def Xform "World" (prepend apiSchemas = ["ColorSpaceAPI"])
         bool inputs:normalize = 1
         ${facing(direction(35, 5).map((x) => -x) as Vec3)}
     }
-${usdMesh("Ground", matte([0.16, 0.15, 0.12], 0.9), {
-  points: [
-    [-ground, 0, ground],
-    [ground, 0, ground],
-    [ground, 0, -ground],
-    [-ground, 0, -ground],
-  ],
-  faces: [[0, 1, 2, 3]],
-})}
+${usdMesh("Ground", matte([0.16, 0.15, 0.12], 0.9), ground())}
 ${usdMesh("Chrome", chrome, sphere([-1.4, 0.7, -9], 0.7))}
 ${usdMesh("Plaster", matte([0.8, 0.8, 0.78], 0.5), sphere([0.6, 0.7, -10], 0.7))}
 ${blocks.join("\n")}
@@ -207,13 +215,13 @@ const scenes: { name: string; usd: string; shots: Shot[] }[] = [
   {
     name: "plain",
     usd: plain(),
-    // The sun stands to the right of the view, low suns in frame.
+    // The sun stands to the right of the view, low suns in frame and clear of the ridges.
     shots: [
       { name: "sky-noon", sun: [60, 150] },
       { name: "sky-afternoon", sun: [20, 60] },
-      { name: "sky-golden", sun: [5, 35] },
-      { name: "sky-sunset", sun: [0.5, 30] },
-      { name: "sky-fog", sun: [5, 35], fog: [0.01, 40] },
+      { name: "sky-golden", sun: [5, 42] },
+      { name: "sky-sunset", sun: [0.5, 42] },
+      { name: "sky-fog", sun: [5, 42], fog: [0.01, 40] },
     ],
   },
 ];
