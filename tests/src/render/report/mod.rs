@@ -9,7 +9,8 @@
 //! zooms each view into the region a problem or a click picks. Every gate, timing, oracle
 //! agreement and the predicted mask stay folded. Shots show their ratios to the control arm and
 //! reference and their step response. The coverage page covers every cooked scene type, field and
-//! kernel gate bit with its scenes and verdicts.
+//! kernel gate bit with its scenes and verdicts. `results.json` beside the page holds the same
+//! verdicts as data ([`render_results`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -31,6 +32,10 @@ use super::masks::{GateBit, bit_names};
 use super::run::Outcome;
 use super::single_frame::{Figure, SingleFrame};
 use setup::workspace_root;
+
+mod results;
+
+pub use results::render_results;
 
 const INDEX_HTML: &str = include_str!("index.html");
 const STYLE_CSS: &str = include_str!("style.css");
@@ -77,7 +82,8 @@ pub struct RunReport {
 }
 
 /// What a scene's oracle agreement says.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OracleAgreement {
     /// Analytical closed form (e.g. uniform furnace).
     ClosedForm { radiance: f64 },
@@ -98,7 +104,7 @@ pub enum OracleAgreement {
 }
 
 /// Relative image paths inside the report directory for one mode comparison.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct ModeImages {
     pub reference: Option<String>,
     pub orr: Option<String>,
@@ -140,6 +146,13 @@ pub struct KnownNote {
     pub reason: String,
     /// The renderer it was measured against.
     pub renderer: String,
+}
+
+impl KnownNote {
+    /// The reason on one line, as the known differences' file wraps it.
+    fn reason_line(&self) -> String {
+        self.reason.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// One scene card in the report.
@@ -200,7 +213,7 @@ impl SceneReport {
 }
 
 /// One frame's luminance/error reading in a temporal shot's step response.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct StepSample {
     pub frame: u32,
     pub shipping: f64,
@@ -209,7 +222,7 @@ pub struct StepSample {
 }
 
 /// Step-response summary for a temporal shot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct StepResponse {
     pub event_frame: u32,
     pub lag_median: Option<u32>,
@@ -221,7 +234,7 @@ pub struct StepResponse {
 
 /// One gated ratio of the shipping temporal stack to the control arm, with the shipping stack's
 /// own error against the reference where the ratio is of errors.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ShotRatio {
     pub name: String,
     pub phase: String,
@@ -440,12 +453,14 @@ pub fn write_orr_only_image(
     })
 }
 
-/// Writes `index.html` into `dir` and returns its path.
+/// Writes `index.html` and `results.json` into `dir` and returns the page's path.
 pub fn write_report(report: &RunReport, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("index.html");
-    let html = render_html(report);
-    std::fs::write(&path, html).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, render_html(report)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let results = dir.join("results.json");
+    std::fs::write(&results, render_results(report))
+        .map_err(|e| format!("{}: {e}", results.display()))?;
     Ok(path)
 }
 
@@ -753,22 +768,27 @@ struct SceneChipVm {
     verdict: &'static str,
 }
 
+/// `report`'s scenes and shots in the page's order: failures first, then by name.
+fn ordered(report: &RunReport) -> (Vec<&SceneReport>, Vec<&ShotReport>) {
+    let mut scenes: Vec<&SceneReport> = report.scenes.iter().collect();
+    scenes.sort_by(|a, b| {
+        outcome_rank(&a.outcome)
+            .cmp(&outcome_rank(&b.outcome))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut shots: Vec<&ShotReport> = report.shots.iter().collect();
+    shots.sort_by(|a, b| {
+        outcome_rank(&a.outcome)
+            .cmp(&outcome_rank(&b.outcome))
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    (scenes, shots)
+}
+
 impl PageContext {
     fn from_report(report: &RunReport) -> Self {
-        let mut sorted_scenes: Vec<&SceneReport> = report.scenes.iter().collect();
-        sorted_scenes.sort_by(|a, b| {
-            outcome_rank(&a.outcome)
-                .cmp(&outcome_rank(&b.outcome))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-
-        let mut sorted_shots: Vec<&ShotReport> = report.shots.iter().collect();
-        sorted_shots.sort_by(|a, b| {
-            outcome_rank(&a.outcome)
-                .cmp(&outcome_rank(&b.outcome))
-                .then_with(|| a.id.cmp(&b.id))
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        let (sorted_scenes, sorted_shots) = ordered(report);
 
         let (mut total_failed, mut total_unassessed, mut total_known, mut total_passed) =
             (0, 0, 0, 0);
@@ -1162,10 +1182,10 @@ impl ModeVm {
             problems,
             passing,
             override_reason: mode.override_reason.clone(),
-            known: mode.known.as_ref().map(|k| {
-                let reason = k.reason.split_whitespace().collect::<Vec<_>>().join(" ");
-                format!("Measured against {}: {reason}", k.renderer)
-            }),
+            known: mode
+                .known
+                .as_ref()
+                .map(|k| format!("Measured against {}: {}", k.renderer, k.reason_line())),
             single_frame,
             viewer,
             data,

@@ -59,7 +59,7 @@ struct Mode {
 }
 
 /// A scene's figures in an earlier run.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Then {
     pub figures: SingleFrame,
     /// The revision that rendered them.

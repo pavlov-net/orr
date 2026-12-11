@@ -2,7 +2,7 @@
 //! real time without reconstruction, then gated against its oracle and, in real time, against
 //! orr's own reference mean. Temporal shots run after the scenes, with ray reconstruction
 //! ([`shot`]). Each scene's record and mean images go to `target/render/<path>.run/`, the run's
-//! timings to `target/render/run.json`, and the HTML report to
+//! timings to `target/render/run.json`, and the HTML report and its `results.json` to
 //! `target/orr-reports/render-<rev>/`.
 //!
 //! `cargo run -p xtask -- test render [--complete] -- [FILTER...]`: a filter picks scenes by id,

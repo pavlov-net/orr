@@ -3,6 +3,8 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use serde::Serialize;
+
 /// The environment variable that, set to `1`, runs the complete playlist with its budget
 /// instead of the quick ones. xtask's `--complete` sets it.
 pub const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
@@ -12,14 +14,19 @@ pub fn complete() -> bool {
     std::env::var_os(COMPLETE_VAR).is_some_and(|v| v == "1")
 }
 
-/// A test's outcome.
-#[derive(Clone, Debug)]
+/// A test's outcome, which the report's `results.json` writes as a verdict's status and reason.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", content = "reason")]
 pub enum Outcome {
+    #[serde(rename = "pass")]
     Ok,
     /// Passed, at a known difference, which it lists.
+    #[serde(rename = "known")]
     Known(String),
+    #[serde(rename = "fail")]
     Failed(String),
     /// Not assessed, and why.
+    #[serde(rename = "not_assessed")]
     Ignored(String),
 }
 
