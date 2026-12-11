@@ -646,7 +646,7 @@ class PageWriter {
     const front = {
       title: decl.name,
       description: summary(decl.doc),
-      sidebar: { order: 100, badge: BADGES[decl.kind] },
+      sidebar: { order: 100, badge: BADGES[decl.kind], attrs: { class: "api-name" } },
     };
     return frontMatter(front) + this.out.join("\n\n");
   }

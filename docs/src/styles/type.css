@@ -20,7 +20,8 @@
   --inter-cap: 0.72754;
   --inter-ascent: 0.96875;
   --inter-descent: 0.24121;
-  /* Geist Mono's, per em: ascent 1.005, descent 0.295. */
+  /* Geist Mono's, per em: cap height 0.71, ascent 1.005, descent 0.295. */
+  --mono-cap: 0.71;
   --mono-ascent: 1.005;
   --mono-descent: 0.295;
   /* The gap from a block's last baseline to the next block's cap line. */
@@ -117,7 +118,8 @@ h1#_top {
   }
 }
 
-/* Every role takes its size, line height and trim from --cap and --lh. */
+/* Every role takes its size, line height and trim from --cap and --lh, in the metrics of its font:
+   Inter's, unless the role is set in code. */
 :is(
   .sl-markdown-content
     :is(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6, p, li, dt, dd, th, td, summary, figcaption),
@@ -127,9 +129,14 @@ h1#_top {
   .pagination-links a > span,
   :where(#starlight__sidebar .top-level) :is(a, .group-label)
 ):not(:where(.not-content *, .sl-heading-wrapper > *, .card .title, .hero h1)) {
-  --size: calc(var(--cap) * var(--g) / var(--inter-cap));
+  --size: calc(var(--cap) * var(--g) / var(--font-cap, var(--inter-cap)));
   --half: calc(
-    (var(--lh) * var(--g) - (var(--inter-ascent) + var(--inter-descent)) * var(--size)) /
+    (
+      var(--lh) *
+      var(--g) -
+      (var(--font-ascent, var(--inter-ascent)) + var(--font-descent, var(--inter-descent))) *
+      var(--size)
+    ) /
     2
   );
   font-size: var(--size);
@@ -139,9 +146,17 @@ h1#_top {
   margin-top: calc(
     var(--gap, 0px) -
     var(--no-trim, 0) *
-    (var(--half) + (var(--inter-ascent) - var(--inter-cap)) * var(--size))
+    (
+      var(--half) +
+      (var(--font-ascent, var(--inter-ascent)) - var(--font-cap, var(--inter-cap))) *
+      var(--size)
+    )
   );
-  margin-bottom: calc(var(--no-trim, 0) * -1 * (var(--half) + var(--inter-descent) * var(--size)));
+  margin-bottom: calc(
+    var(--no-trim, 0) *
+    -1 *
+    (var(--half) + var(--font-descent, var(--inter-descent)) * var(--size))
+  );
 }
 /* Headings balance their lines; running text avoids a lone last word. */
 :is(.sl-markdown-content .sl-heading-wrapper, h1#_top, .hero .tagline, .card .title) {
@@ -611,12 +626,16 @@ h1#_top {
   --pt: calc((5 - round(up, var(--cap), 1)) * var(--g));
   padding-bottom: calc(2 * var(--g));
 }
+:where(#starlight__sidebar .top-level) {
+  --link-cap: 3;
+  --label-cap: 3.25;
+}
 :where(#starlight__sidebar .top-level) a {
-  --cap: 3;
+  --cap: var(--link-cap);
   --lh: 5;
 }
 :where(#starlight__sidebar .top-level) .group-label {
-  --cap: 3.25;
+  --cap: var(--label-cap);
   --lh: 5;
 }
 :where(#starlight__sidebar .top-level) summary {
@@ -628,11 +647,29 @@ h1#_top {
 /* Only a section at the top of the list is set as a heading. A group inside one, such as a crate
    under an API, is set like the links beside it, its caret alone marking it as a group. */
 :where(#starlight__sidebar .top-level ul) .group-label {
-  --cap: 3;
+  --cap: var(--link-cap);
 }
 :where(#starlight__sidebar .top-level ul) .group-label > .large {
   font-weight: inherit;
   color: var(--sl-color-gray-2);
+}
+/* In the API references a crate's, module's, item's or member's name is set in code, at the cap
+   height of the text beside it: in the sidebar each crate and module group and each item page,
+   whose link is marked api-name; a page's title; and its members in the contents. */
+:where(#starlight__sidebar .top-level > li:has(a[href^="/rust/"], a[href^="/slang/"]) ul)
+  .group-label,
+:where(#starlight__sidebar .top-level) a.api-name,
+main:has(.api-kind) h1#_top {
+  --font-cap: var(--mono-cap);
+  --font-ascent: var(--mono-ascent);
+  --font-descent: var(--mono-descent);
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+}
+:is(starlight-toc, mobile-starlight-toc) a[href*="."] {
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+  font-size-adjust: cap-height var(--inter-cap);
 }
 /* The menu's footer is one row like the list's, seven units with the text's baseline on the fifth,
    so its icons, centred in the row, sit on the middle of the text's capitals. Its rule is a
@@ -658,13 +695,8 @@ h1#_top {
 }
 
 @media (min-width: 50rem) {
-  :where(#starlight__sidebar .top-level) a {
-    --cap: 2.5;
-  }
-  :where(#starlight__sidebar .top-level) .group-label {
-    --cap: 3;
-  }
-  :where(#starlight__sidebar .top-level ul) .group-label {
-    --cap: 2.5;
+  :where(#starlight__sidebar .top-level) {
+    --link-cap: 2.5;
+    --label-cap: 3;
   }
 }

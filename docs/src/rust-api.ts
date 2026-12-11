@@ -1220,7 +1220,9 @@ class PageWriter {
       title: isModule ? path.join("::") : (path.at(-1) ?? ""),
       description: summary(item.docs),
       // A module's overview comes first in its group, then its modules, then its items.
-      sidebar: isModule ? { label: "Overview", order: path.length - 1 } : { order: 100, badge },
+      sidebar: isModule
+        ? { label: "Overview", order: path.length - 1 }
+        : { order: 100, badge, attrs: { class: "api-name" } },
     };
     const parent = path.slice(0, -1);
     // The Slang module of the same path, or the Slang struct a type is generated from.
