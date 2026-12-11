@@ -14,7 +14,7 @@ use lighting_suite::bed::{
 use lighting_suite::shaders::walk_probe;
 use lighting_suite::{assert_clean, device, pipeline, readback, render, run, upload};
 use openpbr_ref::walk::{
-    DielectricWalks, Interface, Light as CpuLight, Medium, Shape, Walks, fresnel, top_exit,
+    DielectricWalks, Light as CpuLight, Medium, Shape, Walks, base_ior, fresnel, top_exit,
 };
 use openpbr_ref::{Bsdf, Inputs, Reference};
 use orr_gpu::{Hazards, KernelSet, Stages};
@@ -208,17 +208,14 @@ fn walk_inputs(specular_weight: f32, radius_scale: [f32; 3]) -> Inputs {
 }
 
 /// openpbr_ref's walks of `inputs` in `shape` through the medium orr's paths walk: the albedo
-/// `subsurface_albedo` gives for the surface the walk enters through.
-fn cpu_walks<'a>(inputs: &'a Inputs, shape: Shape, interface: &'a Interface) -> Walks<'a> {
-    let mut walks = Walks::new(inputs, shape, interface);
-    let f0 = (inputs.specular_ior - 1.0) / (inputs.specular_ior + 1.0);
-    let f0 = (f0 * f0 * inputs.specular_weight).min(0.9999).sqrt();
-    let ior = (1.0 + f0) / (1.0 - f0);
+/// `subsurface_albedo` gives behind the material's own surface.
+fn cpu_walks(inputs: &Inputs, shape: Shape) -> Walks<'_> {
+    let mut walks = Walks::new(inputs, shape);
     let albedo = subsurface_albedo(
         inputs.subsurface_color,
         walks.medium.anisotropy as f32,
         inputs.specular_roughness,
-        ior,
+        base_ior(inputs) as f32,
     );
     walks.medium.albedo = DVec3::from_array(albedo.map(f64::from));
     walks
@@ -349,7 +346,6 @@ fn mean_rgb(a: &Accumulated, pixels: impl Iterator<Item = usize>) -> DVec3 {
 fn lit_slabs_match_the_cpu_walk(paths: &Paths) {
     let (eye, target, fov_y) = (Vec3::new(0.0, 1.0, 0.25), Vec3::ZERO, 0.6);
     let inputs = walk_inputs(1.0, [1.0, 0.5, 0.25]);
-    let interface = Interface::new(&inputs, 20_000);
     // The window of pixels around the image's center that the comparison averages.
     let half = 16u32;
     let (cx, cy) = (EXTENT[0] / 2, EXTENT[1] / 2);
@@ -376,7 +372,6 @@ fn lit_slabs_match_the_cpu_walk(paths: &Paths) {
             Shape::Slab {
                 thickness: f64::from(thickness),
             },
-            &interface,
         );
         let cpu = walks.mean(1_000_000, cpu_sun(), 13, |rng| {
             let x = f64::from(cx - half) + (rng.f64() * f64::from(2 * half)).floor() + 0.5;
@@ -443,13 +438,11 @@ fn a_lit_sphere_matches_the_cpu_walk(paths: &Paths) {
     let pixels = sphere_pixels(eye, target, fov_y, radius);
     let gpu = mean_rgb(&gpu, pixels.iter().map(|p| p.0));
     let inputs = walk_inputs(1.0, [1.0, 0.5, 0.25]);
-    let interface = Interface::new(&inputs, 20_000);
     let walks = cpu_walks(
         &inputs,
         Shape::Sphere {
             radius: f64::from(radius),
         },
-        &interface,
     );
     let cpu = walks.mean(2_000_000, cpu_sun(), 17, |rng| {
         let (_, p, n, v) = pixels[(rng.f64() * pixels.len() as f64) as usize];
@@ -962,8 +955,7 @@ fn a_block_seen_head_on_returns_its_subsurface_color(paths: &Paths) {
 fn cpu_furnace_sphere() -> DVec3 {
     let (eye, target, fov_y) = (Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 0.6);
     let inputs = walk_inputs(0.0, [1.0; 3]);
-    let interface = Interface::new(&inputs, 20_000);
-    let walks = cpu_walks(&inputs, Shape::Sphere { radius: 1.0 }, &interface);
+    let walks = cpu_walks(&inputs, Shape::Sphere { radius: 1.0 });
     let pixels = sphere_pixels(eye, target, fov_y, 1.0);
     let light = CpuLight::Uniform {
         radiance: DVec3::ONE,

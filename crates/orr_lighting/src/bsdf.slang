@@ -1392,7 +1392,8 @@ public float bsdf_base_ior(BsdfParams p)
     return openpbr_apply_specular_weight_to_ior(p.specular_ior, p.specular_weight);
 }
 
-// The interior medium of a subsurface material (adobe's mapping from color and radius).
+// The interior medium of a subsurface material: adobe's mapping from color and radius, whose
+// albedo (van de Hulst's) a walk replaces with `walk_volume`'s.
 public SubsurfaceVolume bsdf_subsurface_volume(BsdfParams p)
 {
     OpenPBR_HomogeneousVolume m = openpbr_create_subsurface_volume_from_openpbr_params(
@@ -1409,9 +1410,9 @@ public SubsurfaceVolume bsdf_subsurface_volume(BsdfParams p)
 // layers above the medium. OpenPBR scales the subsurface by the specular layer's, coat's and
 // fuzz's albedo complements at the view alone, its non-reciprocal albedo scaling: the walk's entry
 // takes them, and its `subsurface_color` is what comes back out of a semi-infinite medium of that
-// color through the boundary, (1 - E_spec) C, so the exit doesn't take them again. This keeps the
-// walk's albedo that of `bsdf_subsurface_diffuse`, its limit at a vanishing mean free path. 0 for
-// materials without a walk lobe.
+// color through the boundary, (1 - E_spec) C, so the exit doesn't take them again. Seen head-on a
+// thick medium then returns what `bsdf_subsurface_diffuse`, its limit at a vanishing mean free
+// path, does. 0 for materials without a walk lobe.
 public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi)
 {
     float sss = (1.0 - p.transmission_weight) * (1.0 - p.metalness) * p.subsurface_weight;

@@ -61,6 +61,16 @@ impl Shape {
     }
 }
 
+/// The IOR of the base of `inputs` in vacuum, its specular weight applied as a change of IOR
+/// (adobe's `openpbr_apply_specular_weight_to_ior`).
+pub fn base_ior(inputs: &Inputs) -> f64 {
+    let ior = f64::from(inputs.specular_ior);
+    let f0 = ((ior - 1.0) / (ior + 1.0)).powi(2) * f64::from(inputs.specular_weight);
+    let r = f0.min(0.9999).sqrt();
+    let external = (1.0 + r) / (1.0 - r);
+    if ior < 1.0 { 1.0 / external } else { external }
+}
+
 /// A homogeneous interior medium.
 #[derive(Clone, Copy, Debug)]
 pub struct Medium {
@@ -88,15 +98,19 @@ impl Medium {
     }
 }
 
-/// A direction scattered from unit `w` by Henyey-Greenstein `g`.
-fn sample_hg(w: DVec3, g: f64, rng: &mut Rng) -> DVec3 {
-    let u = rng.f64();
-    let c = if g.abs() < 1e-3 {
+/// The cosine between a direction and its Henyey-Greenstein `g` scatter, for uniform `u`.
+pub fn hg_cosine(g: f64, u: f64) -> f64 {
+    if g.abs() < 1e-3 {
         1.0 - 2.0 * u
     } else {
         let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
         ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
-    };
+    }
+}
+
+/// A direction scattered from unit `w` by Henyey-Greenstein `g`.
+fn sample_hg(w: DVec3, g: f64, rng: &mut Rng) -> DVec3 {
+    let c = hg_cosine(g, rng.f64());
     let sine = (1.0 - c * c).max(0.0).sqrt();
     let phi = TAU * rng.f64();
     to_world(DVec3::new(sine * phi.cos(), sine * phi.sin(), c), w).normalize()
@@ -236,45 +250,6 @@ fn inside_toward(n: DVec3, ior: f64, out: DVec3) -> DVec3 {
 
 /// The share of samples of adobe's BSDF of a subsurface material that cross its surface into its
 /// medium, by the cosine of the view to the surface.
-pub struct Interface {
-    table: Vec<f64>,
-}
-
-const INTERFACE_BINS: usize = 64;
-
-impl Interface {
-    /// From `samples` of adobe's BSDF of `inputs` per cosine bin. `inputs` has no
-    /// transmission weight, so every direction below the surface enters the medium.
-    pub fn new(inputs: &Inputs, samples: usize) -> Self {
-        assert_eq!(inputs.transmission_weight, 0.0);
-        let table = in_parallel(INTERFACE_BINS, &Reference::new, |bsdf, i| {
-            let mu = (i as f64 + 0.5) / INTERFACE_BINS as f64;
-            bsdf.prepare(inputs, [(1.0 - mu * mu).sqrt() as f32, 0.0, mu as f32]);
-            let mut rng = rng(17, i as u64);
-            let mut entering = 0;
-            for _ in 0..samples {
-                let u = [rng.f32(), rng.f32(), rng.f32()];
-                if let Some(s) = bsdf.sample(u)
-                    && s.wi[2] < 0.0
-                {
-                    entering += 1;
-                }
-            }
-            f64::from(entering) / samples as f64
-        });
-        Self { table }
-    }
-
-    /// The share at cosine `mu`, interpolated between bins.
-    pub fn at(&self, mu: f64) -> f64 {
-        let last = (INTERFACE_BINS - 1) as f64;
-        let x = (mu.clamp(0.0, 1.0) * INTERFACE_BINS as f64 - 0.5).clamp(0.0, last);
-        let i = (x as usize).min(INTERFACE_BINS - 2);
-        let f = x - i as f64;
-        self.table[i] + (self.table[i + 1] - self.table[i]) * f
-    }
-}
-
 /// What reaches a walk's exit: a directional light with nothing in its way but the shape
 /// (unit direction toward it and illuminance), the same over a disc of angular `radius`, or
 /// uniform radiance from every direction.
@@ -318,20 +293,18 @@ pub struct Walks<'a> {
     pub inputs: &'a Inputs,
     pub shape: Shape,
     pub medium: Medium,
-    pub interface: &'a Interface,
     /// Steps before a walk is dropped.
     pub max_steps: u32,
 }
 
 impl<'a> Walks<'a> {
     /// Walks of `inputs`, which has no coat: the exit leaves out a coat's color.
-    pub fn new(inputs: &'a Inputs, shape: Shape, interface: &'a Interface) -> Self {
+    pub fn new(inputs: &'a Inputs, shape: Shape) -> Self {
         assert_eq!(inputs.coat_weight, 0.0);
         Self {
             inputs,
             shape,
             medium: Medium::of(inputs),
-            interface,
             max_steps: u32::MAX,
         }
     }
@@ -353,17 +326,13 @@ impl<'a> Walks<'a> {
             return out;
         }
         bsdf.prepare(self.inputs, local_view.as_vec3().to_array());
-        // A sample that enters, weighted as the BSDF weighs it, times the share that enter.
-        let (entry, weight) = loop {
-            let u = [rng.f32(), rng.f32(), rng.f32()];
-            if let Some(s) = bsdf.sample(u)
-                && s.wi[2] < 0.0
-            {
-                let entry = to_world(DVec3::from_array(s.wi.map(f64::from)), n0).normalize();
-                let weight = DVec3::from_array(s.weight.map(f64::from));
-                break (entry, weight * self.interface.at(local_view.z));
-            }
+        // One sample of the BSDF, which enters with its weight or carries none of the walks'.
+        let u = [rng.f32(), rng.f32(), rng.f32()];
+        let Some(s) = bsdf.sample(u).filter(|s| s.wi[2] < 0.0) else {
+            return out;
         };
+        let entry = to_world(DVec3::from_array(s.wi.map(f64::from)), n0).normalize();
+        let weight = DVec3::from_array(s.weight.map(f64::from));
         for c in 0..3 {
             let Some((n, throughput)) =
                 walk_channel(self.shape, &self.medium, c, p0, entry, self.max_steps, rng)
@@ -806,15 +775,7 @@ impl DielectricWalks {
     }
 }
 
-/// A cosine-distributed direction about +z.
-pub fn cosine_direction(rng: &mut Rng) -> DVec3 {
-    let r = rng.f64().sqrt();
-    let phi = TAU * rng.f64();
-    DVec3::new(r * phi.cos(), r * phi.sin(), (1.0 - r * r).max(0.0).sqrt())
-}
-
-/// In a furnace, a thick slab behind an index-matched interface returns the subsurface
-/// color, as adobe's volume mapping intends. A dense interior's way out, conditioned on the walk's
+/// A dense interior's way out, conditioned on the walk's
 /// last scatter, lets in what the walks' own ways out send into a sun's disc where its surface is
 /// smooth, and what next-event estimation at every meeting takes where it is rough.
 #[cfg(test)]

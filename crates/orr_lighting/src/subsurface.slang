@@ -137,6 +137,22 @@ float lerp_index(float x, uint n, out uint i)
     return c - float(i);
 }
 
+// The entry of the tables' IOR axis below `ior` against the outside's, `n` entries spanning
+// 1 - 1/ior^2 evenly from 0 to `t.ior_share_max`, and the fraction past it.
+float ior_index(SubsurfaceTableGpu* t, float ior, uint n, out uint e)
+{
+    return lerp_index(max(1.0 - 1.0 / (ior * ior), 0.0) / t.ior_share_max * float(n - 1), n, e);
+}
+
+// The entry of the tables' anisotropy axis below `g`, `n` entries spanning atanh(g) evenly from
+// -atanh(`t.g_max`) to atanh(`t.g_max`), and the fraction past it.
+float anisotropy_index(SubsurfaceTableGpu* t, float g, uint n, out uint j)
+{
+    float x_max = atanh(t.g_max);
+    float x = atanh(clamp(g, -t.g_max, t.g_max));
+    return lerp_index((x + x_max) / (2.0 * x_max) * float(n - 1), n, j);
+}
+
 // The share of its throughput a walk stopped at step cap `cap` would yet carry out, for
 // per-channel single-scattering `albedo`, anisotropy `g` and the surface's `ior` against the
 // outside's, interpolated linearly between table entries; values outside the table take its
@@ -144,11 +160,9 @@ float lerp_index(float x, uint n, out uint i)
 public float3 capped_walk_share(SubsurfaceTableGpu* t, float3 albedo, float g, uint cap, float ior)
 {
     uint e, k, j;
-    float fe = lerp_index(max(1.0 - 1.0 / (ior * ior), 0.0) / t.ior_share_max * float(t.iors - 1), t.iors, e);
+    float fe = ior_index(t, ior, t.iors, e);
     float fk = lerp_index(log2(float(max(cap, 1u))) - log2(float(t.first_cap)), t.caps, k);
-    float x_max = atanh(t.g_max);
-    float x = atanh(clamp(g, -t.g_max, t.g_max));
-    float fj = lerp_index((x + x_max) / (2.0 * x_max) * float(t.anisotropies - 1), t.anisotropies, j);
+    float fj = anisotropy_index(t, g, t.anisotropies, j);
     float3 r;
     for (uint c = 0; c < 3; c++)
     {
@@ -183,11 +197,9 @@ float color_value(SubsurfaceTableGpu* t, uint e, uint k, uint j, uint i)
 public float3 subsurface_albedo(SubsurfaceTableGpu* t, float3 color, float g, float roughness, float ior)
 {
     uint e, k, j;
-    float fe = lerp_index(max(1.0 - 1.0 / (ior * ior), 0.0) / t.ior_share_max * float(t.color_iors - 1), t.color_iors, e);
+    float fe = ior_index(t, ior, t.color_iors, e);
     float fk = lerp_index(roughness * float(t.roughnesses - 1), t.roughnesses, k);
-    float x_max = atanh(t.g_max);
-    float x = atanh(clamp(g, -t.g_max, t.g_max));
-    float fj = lerp_index((x + x_max) / (2.0 * x_max) * float(t.color_anisotropies - 1), t.color_anisotropies, j);
+    float fj = anisotropy_index(t, g, t.color_anisotropies, j);
     float3 albedo;
     for (uint c = 0; c < 3; c++)
     {

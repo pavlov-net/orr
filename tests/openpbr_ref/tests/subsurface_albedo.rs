@@ -14,9 +14,9 @@
 
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
-use std::thread;
 
-use openpbr_ref::{Bsdf, Inputs, Reference};
+use openpbr_ref::walk::{hg_cosine, rng};
+use openpbr_ref::{Bsdf, Inputs, Reference, in_parallel};
 use shader_math::stats::Rng;
 
 const COLORS: usize = 32;
@@ -67,13 +67,7 @@ fn ior(e: usize) -> f64 {
 /// The cosine to the slab's normal of a direction scattered by Henyey-Greenstein `g` from one at
 /// cosine `mu`.
 fn scatter(mu: f64, g: f64, rng: &mut Rng) -> f64 {
-    let u = rng.f64();
-    let c = if g.abs() < 1e-3 {
-        1.0 - 2.0 * u
-    } else {
-        let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
-        ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
-    };
+    let c = hg_cosine(g, rng.f64());
     let sine = (1.0 - c * c).max(0.0).sqrt();
     let phi = TAU * rng.f64();
     (mu * c + (1.0 - mu * mu).max(0.0).sqrt() * sine * phi.cos()).clamp(-1.0, 1.0)
@@ -113,7 +107,7 @@ fn depth(k: usize) -> f64 {
 
 /// Walks entered downward at cosine `entry` with anisotropy `g`.
 fn scatters(entry: f64, g: f64, seed: u64) -> Walks {
-    let mut rng = Rng::new(seed);
+    let mut rng = rng(1, seed);
     let mut walks = Walks::zero();
     let share = 1.0 / WALKS as f64;
     'walk: for _ in 0..WALKS {
@@ -137,9 +131,8 @@ fn scatters(entry: f64, g: f64, seed: u64) -> Walks {
     walks
 }
 
-/// The weight of each entry cosine in the transmission of adobe's BSDF of specular `roughness`
-/// and `ior` seen from the normal, spread linearly between neighboring cosines and summing to 1.
-fn entries(roughness: f64, ior: f64, seed: u64) -> [f64; COSINES] {
+/// adobe's BSDF of specular `roughness` and `ior`, seen from the normal.
+fn seen_head_on(roughness: f64, ior: f64) -> Reference {
     let inputs = Inputs {
         subsurface_weight: 1.0,
         specular_roughness: roughness as f32,
@@ -148,16 +141,28 @@ fn entries(roughness: f64, ior: f64, seed: u64) -> [f64; COSINES] {
     };
     let mut bsdf = Reference::new();
     bsdf.prepare(&inputs, [0.0, 0.0, 1.0]);
-    let mut rng = Rng::new(seed);
+    bsdf
+}
+
+/// One sample of `bsdf`: the cosine to the normal it enters along (below 0) and its weight,
+/// the mean of its channels', or none where it reflects.
+fn enter(bsdf: &Reference, rng: &mut Rng) -> Option<(f64, f64)> {
+    let s = bsdf.sample([rng.f32(), rng.f32(), rng.f32()])?;
+    let w = s.weight.iter().map(|&w| f64::from(w)).sum::<f64>() / 3.0;
+    (s.wi[2] < 0.0).then_some((f64::from(s.wi[2]), w))
+}
+
+/// The weight of each entry cosine in the transmission of adobe's BSDF of specular `roughness`
+/// and `ior` seen from the normal, spread linearly between neighboring cosines and summing to 1.
+fn entries(roughness: f64, ior: f64, seed: u64) -> [f64; COSINES] {
+    let bsdf = seen_head_on(roughness, ior);
+    let mut rng = rng(2, seed);
     let mut weights = [0.0; COSINES];
     for _ in 0..ENTRY_SAMPLES {
-        let u = [rng.f32(), rng.f32(), rng.f32()];
-        let Some(s) = bsdf.sample(u) else { continue };
-        if s.wi[2] >= 0.0 {
+        let Some((mu, w)) = enter(&bsdf, &mut rng) else {
             continue;
-        }
-        let w = s.weight.iter().map(|&w| f64::from(w)).sum::<f64>() / 3.0;
-        let x = -f64::from(s.wi[2]) * (COSINES - 1) as f64;
+        };
+        let x = -mu * (COSINES - 1) as f64;
         let k = (x as usize).min(COSINES - 2);
         let f = x - k as f64;
         weights[k] += w * (1.0 - f);
@@ -202,42 +207,27 @@ fn invert(walks: &Walks, g: f64, color: f64) -> f64 {
     0.5 * (lo + hi)
 }
 
-/// Runs `f` over `items` on every thread, in order.
-fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = thread::available_parallelism().map_or(4, usize::from);
-    let per = items.len().div_ceil(threads).max(1);
-    thread::scope(|scope| {
-        let f = &f;
-        let handles: Vec<_> = items
-            .chunks(per)
-            .map(|chunk| scope.spawn(move || chunk.iter().map(f).collect::<Vec<_>>()))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("simulation thread"))
-            .collect()
-    })
-}
-
 /// The values, `IORS` x `ROUGHNESSES` x `ANISOTROPIES` x `COLORS`.
 fn table() -> Vec<f32> {
     let walk_cells: Vec<(usize, usize)> = (0..ANISOTROPIES)
         .flat_map(|j| (0..COSINES).map(move |c| (j, c)))
         .collect();
-    let walks = parallel(&walk_cells, |&(j, c)| {
-        let entry = c as f64 / (COSINES - 1) as f64;
-        scatters(entry, anisotropy(j), (j * COSINES + c) as u64)
+    let walks = in_parallel(walk_cells.len(), &|| (), |_, n| {
+        let (j, c) = walk_cells[n];
+        scatters(c as f64 / (COSINES - 1) as f64, anisotropy(j), n as u64)
     });
     let entry_cells: Vec<(usize, usize)> = (0..IORS)
         .flat_map(|e| (0..ROUGHNESSES).map(move |k| (e, k)))
         .collect();
-    let spreads = parallel(&entry_cells, |&(e, k)| {
-        entries(roughness(k), ior(e), (e * ROUGHNESSES + k) as u64)
+    let spreads = in_parallel(entry_cells.len(), &|| (), |_, n| {
+        let (e, k) = entry_cells[n];
+        entries(roughness(k), ior(e), n as u64)
     });
     let cells: Vec<(usize, usize)> = (0..entry_cells.len())
         .flat_map(|ek| (0..ANISOTROPIES).map(move |j| (ek, j)))
         .collect();
-    let rows = parallel(&cells, |&(ek, j)| {
+    let rows = in_parallel(cells.len(), &|| (), |_, n| {
+        let (ek, j) = cells[n];
         let mut mixed = Walks::zero();
         for (c, &w) in spreads[ek].iter().enumerate() {
             mixed.add(w, &walks[j * COSINES + c]);
@@ -327,46 +317,49 @@ mod committed;
 /// What walks of albedo `a` and anisotropy `g`, entered along the transmission of adobe's BSDF of
 /// specular `roughness` and `ior` seen from the normal and weighted by it, carry out of a
 /// semi-infinite slab per unit of what enters: each scatter takes `a` of the walk until it leaves,
-/// with no scatter count kept and nothing taken from diffusion theory.
-fn returned(roughness: f64, ior: f64, g: f64, a: f64, walks: usize, seed: u64) -> f64 {
-    let inputs = Inputs {
-        subsurface_weight: 1.0,
-        specular_roughness: roughness as f32,
-        specular_ior: ior as f32,
-        ..Inputs::default()
-    };
-    let mut bsdf = Reference::new();
-    bsdf.prepare(&inputs, [0.0, 0.0, 1.0]);
-    let mut rng = Rng::new(seed);
-    let (mut entered, mut out) = (0.0, 0.0);
+/// with no scatter count kept and nothing taken from diffusion theory; and that ratio's standard
+/// error about `color`.
+fn returned(
+    roughness: f64,
+    ior: f64,
+    g: f64,
+    a: f64,
+    color: f64,
+    walks: usize,
+    seed: u64,
+) -> (f64, f64) {
+    let bsdf = seen_head_on(roughness, ior);
+    let mut rng = rng(3, seed);
+    let (mut entered, mut out, mut spread) = (0.0, 0.0, 0.0);
     let mut started = 0;
     while started < walks {
-        let u = [rng.f32(), rng.f32(), rng.f32()];
-        let Some(s) = bsdf.sample(u) else { continue };
-        if s.wi[2] >= 0.0 {
+        let Some((mu, w)) = enter(&bsdf, &mut rng) else {
             continue;
-        }
+        };
         started += 1;
-        let w = s.weight.iter().map(|&w| f64::from(w)).sum::<f64>() / 3.0;
         entered += w;
-        let (mut depth, mut mu, mut carried) = (0.0f64, f64::from(s.wi[2]), w);
+        let (mut depth, mut mu, mut carried) = (0.0f64, mu, w);
+        let mut left = 0.0;
         // A walk below a thousandth of its entry carries too little to matter.
         while carried > 1e-3 * w {
             let t = -(1.0 - rng.f64()).ln();
             if mu > 0.0 && t * mu >= depth {
-                out += carried;
+                left = carried;
                 break;
             }
             depth -= mu * t;
             carried *= a;
             mu = scatter(mu, g, &mut rng);
         }
+        out += left;
+        spread += (left - color * w).powi(2);
     }
-    out / entered
+    (out / entered, spread.sqrt() / entered)
 }
 
-/// The committed table's albedos carry their colors out of a slab seen head-on, at table nodes
-/// where walks are long: forward scattering, bright colors, smooth and rough surfaces.
+/// The committed table's albedos carry their colors out of a slab seen head-on, within 3.5
+/// standard errors, at table nodes where walks are long: forward scattering, bright colors, smooth
+/// and rough surfaces.
 #[test]
 fn walks_of_the_committed_albedos_return_their_colors() {
     assert_eq!(
@@ -384,18 +377,19 @@ fn walks_of_the_committed_albedos_return_their_colors() {
     );
     // IOR, roughness, anisotropy and color indices.
     let nodes = [(0, 0, 8, 29), (4, 7, 8, 29), (2, 3, 6, 25), (0, 0, 4, 6)];
-    let checks = parallel(&nodes, |&(e, k, j, i)| {
+    let checks = in_parallel(nodes.len(), &|| (), |_, n| {
+        let (e, k, j, i) = nodes[n];
         let s =
             f64::from(committed::VALUES[((e * ROUGHNESSES + k) * ANISOTROPIES + j) * COLORS + i]);
         let g = anisotropy(j);
         let a = (1.0 - s * s) / (1.0 - g * s * s);
-        returned(roughness(k), ior(e), g, a, 1 << 14, (e * 1000 + i) as u64)
+        returned(roughness(k), ior(e), g, a, color(i), 1 << 14, n as u64)
     });
-    for (&(e, k, j, i), &out) in nodes.iter().zip(&checks) {
-        let e_rel = out / color(i) - 1.0;
+    for (&(e, k, j, i), &(out, error)) in nodes.iter().zip(&checks) {
         assert!(
-            e_rel.abs() < 0.01,
-            "IOR {:.3}, roughness {:.3}, anisotropy {:.3}: color {:.4} returns {out:.4}",
+            (out - color(i)).abs() < 3.5 * error,
+            "IOR {:.3}, roughness {:.3}, anisotropy {:.3}: color {:.4} returns {out:.4} \
+             (standard error {error:.4})",
             ior(e),
             roughness(k),
             anisotropy(j),
