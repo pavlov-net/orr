@@ -1,4 +1,4 @@
-/* Colours and font stacks are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and
+/* Colors and font stacks are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and
    light functional themes, mapped onto Starlight's variables. The fonts leave out Primer's web
    fonts, which GitHub serves itself. */
 
@@ -95,15 +95,8 @@
   border-radius: 0.375rem;
 }
 
-.sl-link-button.primary,
-.sl-link-button.primary:hover {
+.sl-link-button.primary {
   background: var(--sl-color-bg-accent);
   border-color: var(--sl-color-bg-accent);
   color: var(--sl-color-text-invert);
-}
-
-/* The cover image (src/components/Hero.astro) already opens the page, so the hero below it needs
-   less space above. */
-.cover + .hero {
-  padding-top: 2rem;
 }

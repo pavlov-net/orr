@@ -28,4 +28,9 @@ const { cover } = Astro.locals.starlightRoute.entry.data;
     margin-top: 1rem;
     border-radius: 0.5rem;
   }
+
+  /* The cover already opens the page, so the hero below it needs less space above. */
+  .cover + :global(.hero) {
+    padding-top: 2rem;
+  }
 </style>

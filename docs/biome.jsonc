@@ -15,15 +15,8 @@
       "enabled": false
     }
   },
-  // Biome reads only an Astro file's front matter, so it can't see what the template uses.
-  "overrides": [
-    {
-      "includes": ["**/*.astro"],
-      "linter": {
-        "rules": {
-          "correctness": { "noUnusedImports": "off", "noUnusedVariables": "off" }
-        }
-      }
-    }
-  ]
+  // Lets Biome read Astro templates, so its unused-import checks see what a template uses.
+  "html": {
+    "experimentalFullSupportEnabled": true
+  }
 }
