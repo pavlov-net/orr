@@ -26,7 +26,23 @@ html[data-grid] :is(body, :popover-open, dialog:modal)::after {
 html[data-grid] :is(:popover-open, dialog:modal)::after {
   position: fixed;
 }
-[${BOX}] { outline: 1px dashed rgb(255 0 170 / 0.6); outline-offset: 0; }
+/* A box marks a role's trimmed text, its content box, so padding around it (a sidebar row's, a
+   fractional cap height's) stays outside. An outline can only take the border box, so its dashes
+   are four gradients over the content box, and the element's own color keeps its border box. */
+[${BOX}] {
+  --dash: rgb(255 0 170 / 0.6) 0 4px, transparent 4px 7px;
+  background-image:
+    repeating-linear-gradient(to right, var(--dash)),
+    repeating-linear-gradient(to right, var(--dash)),
+    repeating-linear-gradient(to bottom, var(--dash)),
+    repeating-linear-gradient(to bottom, var(--dash)),
+    none;
+  background-size: 100% 1px, 100% 1px, 1px 100%, 1px 100%, auto;
+  background-position: top, bottom, left, right, 0 0;
+  background-repeat: no-repeat;
+  background-origin: content-box;
+  background-clip: content-box, content-box, content-box, content-box, border-box;
+}
 [${HIGHLIGHT}] { outline: 2px solid rgb(255 0 170) !important; outline-offset: 0; background: rgb(255 0 170 / 0.12); }
 `;
 
