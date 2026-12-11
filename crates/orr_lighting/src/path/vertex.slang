@@ -1864,7 +1864,7 @@ public void path_gather(PathRoot r, uint slot, GatherCall c)
 // What a vertex hands the gather of the reference's map of caustic photons (`path_map_gather`):
 // the parameters its BSDF was prepared from, with the IOR outside it, and what the grid's gather
 // takes (`GatherCall`) but the albedos, which the BSDF gives per photon: of a thin wall from both
-// sides; or where a subsurface walk leaves, the exit lobe of those parameters, whose seed it takes.
+// sides; or where a subsurface walk leaves, the exit lobe of those parameters.
 public struct MapGatherCall
 {
     BsdfParams p;
@@ -1873,7 +1873,6 @@ public struct MapGatherCall
     float3 view;
     uint flags;              // MAP_GATHER_*
     float3 throughput;
-    uint seed;
     uint4 at;
 }
 
@@ -1892,7 +1891,6 @@ MapGatherCall map_gather_call(GatherCall c, BsdfParams p, PathVertex x, float ex
     m.view = x.view;
     m.flags = (thin ? MAP_GATHER_THIN : 0) | (exit ? MAP_GATHER_EXIT : 0);
     m.throughput = throughput;
-    m.seed = 0;
     m.at = c.at;
     return m;
 }
@@ -1930,7 +1928,7 @@ struct MapReceiver : IPhotonReceiver
 public void path_map_gather(PathRoot r, uint slot, MapGatherCall c)
 {
     bool exit = (c.flags & MAP_GATHER_EXIT) != 0;
-    MapReceiver receiver = { bsdf_prepare(c.p, c.normal, c.view, c.exterior), c.normal, exit, { c.p, c.normal, c.seed } };
+    MapReceiver receiver = { bsdf_prepare(c.p, c.normal, c.view, c.exterior), c.normal, exit, { c.p, c.normal } };
     float3 e = map_radiance(r.caustics, asfloat(c.at.xyz), oct_decode_snorm16(c.at.w), (c.flags & MAP_GATHER_THIN) != 0, receiver);
     add_radiance(path_hot(r, slot), c.throughput * e);
 }
@@ -3354,7 +3352,7 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
     uint opaque = (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     bool counted = path_counted(r, opaque - 1, true);
     flags = counted ? flags | HOT_COUNTED : flags & ~HOT_COUNTED;
-    WalkExitScatter f = walk_exit(x, g.bsdf, rng);
+    WalkExitScatter f = walk_exit(x, g.bsdf);
     // What the exit hands the gather of the caustic photons' grid: its own lobe, which the light
     // pick evaluates toward its normal.
     GatherCall gather = {};
@@ -3384,9 +3382,7 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
         if (may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP)
         {
             gathers = false;
-            MapGatherCall m = map_gather_call(gather, g.bsdf, x, 1.0, true, false, throughput);
-            m.seed = f.seed;
-            call_map_gather(m);
+            call_map_gather(map_gather_call(gather, g.bsdf, x, 1.0, true, false, throughput));
         }
     }
     if (may2(MAY2_MANIFOLDS))

@@ -4,8 +4,8 @@
 //! transmission's albedo; it steps through the interior medium adobe maps from the
 //! subsurface parameters, one walk per color channel, distances by the channel's extinction
 //! and directions by Henyey-Greenstein; it leaves at the first boundary it reaches as Lambert
-//! reflection on the boundary's normal times the transmission's albedo seen from the light,
-//! over the subsurface weight. Lengths are in m.
+//! reflection on the boundary's normal, as OpenPBR scales the subsurface by the layers above it
+//! at the view alone. Lengths are in m.
 
 use std::f64::consts::{PI, TAU};
 
@@ -234,9 +234,8 @@ fn inside_toward(n: DVec3, ior: f64, out: DVec3) -> DVec3 {
     (out * eta - n * (eta * cos - t)).normalize()
 }
 
-/// The share of light crossing a subsurface material's surface into or out of its medium,
-/// by the cosine to the surface: the albedo of adobe's transmission from that direction
-/// over the subsurface weight, per channel.
+/// The share of light crossing a subsurface material's surface into its medium, by the cosine
+/// to the surface: the albedo of adobe's transmission from that direction, per channel.
 pub struct Interface {
     table: Vec<DVec3>,
 }
@@ -248,7 +247,6 @@ impl Interface {
     /// transmission weight, so every direction below the surface enters the medium.
     pub fn new(inputs: &Inputs, samples: usize) -> Self {
         assert_eq!(inputs.transmission_weight, 0.0);
-        let weight = f64::from(inputs.subsurface_weight * (1.0 - inputs.base_metalness));
         let table = in_parallel(INTERFACE_BINS, &Reference::new, |bsdf, i| {
             let mu = (i as f64 + 0.5) / INTERFACE_BINS as f64;
             bsdf.prepare(inputs, [(1.0 - mu * mu).sqrt() as f32, 0.0, mu as f32]);
@@ -262,7 +260,7 @@ impl Interface {
                     sum += DVec3::from_array(s.weight.map(f64::from));
                 }
             }
-            sum / (samples as f64 * weight)
+            sum / samples as f64
         });
         Self { table }
     }
@@ -274,15 +272,6 @@ impl Interface {
         let i = (x as usize).min(INTERFACE_BINS - 2);
         let f = x - i as f64;
         self.table[i].lerp(self.table[i + 1], f)
-    }
-
-    /// The cosine-weighted mean of the share over the hemisphere: what a Lambert exit returns
-    /// under uniform unit radiance.
-    pub fn hemisphere(&self) -> DVec3 {
-        let n = INTERFACE_BINS as f64;
-        (0..INTERFACE_BINS)
-            .map(|i| self.table[i] * 2.0 * (i as f64 + 0.5) / n / n)
-            .sum()
     }
 }
 
@@ -335,7 +324,9 @@ pub struct Walks<'a> {
 }
 
 impl<'a> Walks<'a> {
+    /// Walks of `inputs`, which has no coat: the exit leaves out a coat's color.
     pub fn new(inputs: &'a Inputs, shape: Shape, interface: &'a Interface) -> Self {
+        assert_eq!(inputs.coat_weight, 0.0);
         Self {
             inputs,
             shape,
@@ -371,7 +362,6 @@ impl<'a> Walks<'a> {
             }
         };
         let weight = self.interface.at(local_view.z);
-        let sss = f64::from(self.inputs.subsurface_weight * (1.0 - self.inputs.base_metalness));
         for c in 0..3 {
             let Some((n, throughput)) =
                 walk_channel(self.shape, &self.medium, c, p0, entry, self.max_steps, rng)
@@ -382,14 +372,14 @@ impl<'a> Walks<'a> {
                 Some((direction, illuminance)) => {
                     let cos = n.dot(direction);
                     if cos > 0.0 {
-                        self.interface.at(cos)[c] * cos / PI * illuminance[c]
+                        cos / PI * illuminance[c]
                     } else {
                         0.0
                     }
                 }
-                None => self.interface.hemisphere()[c] * uniform_radiance(light)[c],
+                None => uniform_radiance(light)[c],
             };
-            out[c] = weight[c] * sss * throughput * exit;
+            out[c] = weight[c] * throughput * exit;
         }
         out
     }

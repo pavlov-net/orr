@@ -729,22 +729,18 @@ Sampler walk_sampler(inout Sampler rng)
 }
 
 // A walk's exit: Lambert reflection on the exit's shading normal `n`, times the share of
-// the subsurface material `p` that leaves toward each direction, estimated with numbers
-// hashed from `seed` and the direction.
+// the subsurface material `p` that leaves toward each direction (`bsdf_walk_exit`).
 public struct WalkExitScatter : IScatter
 {
     BsdfParams p;
     float3 n;
-    uint seed;
 
     float3 eval(float3 wi)
     {
         float c = dot(n, wi);
         if (!(c > 0.0))
             return float3(0.0);
-        uint3 h = pcg3d(asuint(wi) ^ seed);
-        float3 u = float3(unit_float(h.x), unit_float(h.y), unit_float(h.z));
-        return bsdf_walk_exit(p, n, wi, u) * (c * INV_PI);
+        return bsdf_walk_exit(p, n, wi) * (c * INV_PI);
     }
 
     float pdf(float3 wi)
@@ -775,11 +771,10 @@ public Walk walk_from(PathVertex x, BsdfParams p, float3 wi, inout Sampler rng)
     return walk_start(origin, wi, bsdf_subsurface_volume(p), 1.0, walk_sampler(rng));
 }
 
-// The exit scatter of a walk leaving at `x` with parameters `p`; draws one sampler
-// dimension for its estimates.
-public WalkExitScatter walk_exit(PathVertex x, BsdfParams p, inout Sampler rng)
+// The exit scatter of a walk leaving at `x` with parameters `p`.
+public WalkExitScatter walk_exit(PathVertex x, BsdfParams p)
 {
-    WalkExitScatter f = { p, x.surface.normal, asuint(rng.next()) };
+    WalkExitScatter f = { p, x.surface.normal };
     return f;
 }
 

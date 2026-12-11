@@ -8,8 +8,8 @@ use lighting_suite::bed::{
     FURNACE_RADIANCE, GLASS_PANE, Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK,
     MILK_SPHERE, PANE_IOR, Paths, ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE,
     Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, VERY_ROUGH_JADE_ROUGHNESS,
-    VERY_ROUGH_JADE_SPHERE, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX, assert_within_noise,
-    look,
+    VERY_ROUGH_JADE_SPHERE, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX, WHITE_WALK_FURNACE,
+    assert_within_noise, look,
 };
 use lighting_suite::shaders::walk_probe;
 use lighting_suite::{assert_clean, device, pipeline, readback, render, run, upload};
@@ -287,7 +287,9 @@ fn the_opaque_path_walks_as_the_cpu_walk_does() {
     a_lit_sphere_matches_the_cpu_walk(&paths);
     paths.settings = real_time(LightingDebugView::None);
     paths.settings.sss_max_steps = 16;
-    a_furnace_sphere_returns_the_subsurface_color(&paths);
+    a_furnace_sphere_returns_the_subsurface_color(&paths, WALK_FURNACE, 0.8);
+    // OpenPBR's white furnace: the specular layer and the walk under it lose nothing.
+    a_furnace_sphere_returns_the_subsurface_color(&paths, WHITE_WALK_FURNACE, 1.0);
     assert_clean();
 }
 
@@ -883,12 +885,13 @@ fn specialized_pipelines_trace_the_paths_the_general_ones_do() {
     assert_clean();
 }
 
-/// With the default cap, so the subsurface table takes part.
-fn a_furnace_sphere_returns_the_subsurface_color(paths: &Paths) {
+/// Sphere `model` in a furnace returns `color` times its radiance. With the default cap, so the
+/// subsurface table takes part.
+fn a_furnace_sphere_returns_the_subsurface_color(paths: &Paths, model: &'static str, color: f64) {
     let (eye, target, fov_y) = (Vec3::new(0.0, 0.0, 4.0), Vec3::ZERO, 0.6);
     let spec = Spec {
         copies: vec![Item {
-            model: WALK_FURNACE,
+            model,
             linear: Mat3::IDENTITY,
             at: Vec3::ZERO,
         }],
@@ -902,10 +905,10 @@ fn a_furnace_sphere_returns_the_subsurface_color(paths: &Paths) {
     let image = render_spec(paths, spec, 64);
     let pixels = sphere_pixels(eye, target, fov_y, 1.0);
     let mean = mean_rgb(&image, pixels.iter().map(|p| p.0));
-    let wanted = f64::from(FURNACE_RADIANCE[0]) * 0.8;
+    let wanted = f64::from(FURNACE_RADIANCE[0]) * color;
     let e = relative(mean, DVec3::splat(wanted));
     assert!(
         e < 0.01,
-        "the furnace sphere returns {mean:?}, wanted {wanted}"
+        "the {model} sphere returns {mean:?}, wanted {wanted}"
     );
 }
