@@ -1,0 +1,103 @@
+/* Colors and font stacks are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and
+   light functional themes, mapped onto Starlight's variables. The fonts leave out Primer's web
+   fonts, which GitHub serves itself. */
+
+:root {
+  --sl-nav-height: 3rem;
+  --sl-nav-pad-y: 0.875rem;
+
+  --sl-font:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji";
+  --sl-font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* Screen only, so Starlight's print styles still print in light colors. */
+@media screen {
+  :root,
+  ::backdrop {
+    --sl-color-white: #f0f6fc; /* fgColor-default */
+    --sl-color-gray-1: #f0f6fc; /* fgColor-default */
+    --sl-color-gray-2: #f0f6fc; /* fgColor-default */
+    --sl-color-gray-3: #9198a1; /* fgColor-muted */
+    --sl-color-gray-4: #656c76; /* fgColor-disabled */
+    --sl-color-gray-5: #3d444d; /* borderColor-default */
+    --sl-color-gray-6: #151b23; /* bgColor-muted */
+    --sl-color-black: #0d1117; /* bgColor-default */
+
+    --sl-color-accent-low: #388bfd1a; /* bgColor-accent-muted */
+    --sl-color-accent: #1f6feb; /* bgColor-accent-emphasis */
+    --sl-color-accent-high: #4493f8; /* fgColor-accent */
+
+    --sl-color-blue-low: #388bfd1a;
+    --sl-color-blue: #1f6feb;
+    --sl-color-blue-high: #4493f8;
+    --sl-color-purple-low: #ab7df826; /* done */
+    --sl-color-purple: #8957e5;
+    --sl-color-purple-high: #ab7df8;
+    --sl-color-green-low: #2ea04326; /* success */
+    --sl-color-green: #238636;
+    --sl-color-green-high: #3fb950;
+    --sl-color-orange-low: #bb800926; /* attention */
+    --sl-color-orange: #9e6a03;
+    --sl-color-orange-high: #d29922;
+    --sl-color-red-low: #f851491a; /* danger */
+    --sl-color-red: #da3633;
+    --sl-color-red-high: #f85149;
+
+    --sl-color-text-invert: var(--sl-color-black); /* on accent-high, as the current sidebar page */
+    --sl-color-bg-nav: #010409; /* bgColor-inset */
+    --sl-color-bg-inline-code: #656c7633; /* bgColor-neutral-muted */
+    --sl-color-hairline: #3d444db3; /* borderColor-muted */
+  }
+
+  :root[data-theme="light"],
+  [data-theme="light"] ::backdrop {
+    --sl-color-white: #1f2328; /* fgColor-default */
+    --sl-color-gray-1: #1f2328; /* fgColor-default */
+    --sl-color-gray-2: #1f2328; /* fgColor-default */
+    --sl-color-gray-3: #59636e; /* fgColor-muted */
+    --sl-color-gray-4: #818b98; /* fgColor-disabled */
+    --sl-color-gray-5: #d1d9e0; /* borderColor-default */
+    --sl-color-gray-6: #f6f8fa; /* bgColor-muted */
+    --sl-color-gray-7: #f6f8fa; /* bgColor-muted */
+    --sl-color-black: #ffffff; /* bgColor-default */
+
+    --sl-color-accent-low: #ddf4ff; /* bgColor-accent-muted */
+    --sl-color-accent: #0969da; /* bgColor-accent-emphasis */
+    --sl-color-accent-high: #0969da; /* fgColor-accent */
+
+    --sl-color-blue-low: #ddf4ff;
+    --sl-color-blue: #0969da;
+    --sl-color-blue-high: #0969da;
+    --sl-color-purple-low: #fbefff; /* done */
+    --sl-color-purple: #8250df;
+    --sl-color-purple-high: #8250df;
+    --sl-color-green-low: #dafbe1; /* success */
+    --sl-color-green: #1f883d;
+    --sl-color-green-high: #1a7f37;
+    --sl-color-orange-low: #fff8c5; /* attention */
+    --sl-color-orange: #9a6700;
+    --sl-color-orange-high: #9a6700;
+    --sl-color-red-low: #ffebe9; /* danger */
+    --sl-color-red: #cf222e;
+    --sl-color-red-high: #d1242f;
+
+    --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
+    --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
+    --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
+    --sl-color-hairline-shade: var(--sl-color-hairline);
+  }
+
+  /* Primer's buttons: accent-emphasis with onEmphasis text, and borderRadius-medium. */
+  .sl-link-button {
+    border-radius: 0.375rem;
+  }
+
+  .sl-link-button.primary {
+    background: var(--sl-color-accent);
+    border-color: var(--sl-color-accent);
+    color: #ffffff; /* fgColor-onEmphasis */
+  }
+}
