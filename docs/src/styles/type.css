@@ -20,6 +20,10 @@
   --inter-cap: 0.72754;
   --inter-ascent: 0.96875;
   --inter-descent: 0.24121;
+  /* Geist Mono's, per em: cap height 0.71, ascent 1.005, descent 0.295. */
+  --mono-cap: 0.71;
+  --mono-ascent: 1.005;
+  --mono-descent: 0.295;
   /* The gap from a block's last baseline to the next block's cap line. */
   --sl-content-gap-y: calc(7 * var(--g));
 }
@@ -114,18 +118,25 @@ h1#_top {
   }
 }
 
-/* Every role takes its size, line height and trim from --cap and --lh. */
+/* Every role takes its size, line height and trim from --cap and --lh, in the metrics of its font:
+   Inter's, unless the role is set in code. */
 :is(
   .sl-markdown-content
     :is(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6, p, li, dt, dd, th, td, summary, figcaption),
   h1#_top,
   .hero .tagline,
   .card .title > span,
-  .pagination-links a > span
+  .pagination-links a > span,
+  :where(#starlight__sidebar .top-level) :is(a, .group-label)
 ):not(:where(.not-content *, .sl-heading-wrapper > *, .card .title, .hero h1)) {
-  --size: calc(var(--cap) * var(--g) / var(--inter-cap));
+  --size: calc(var(--cap) * var(--g) / var(--font-cap, var(--inter-cap)));
   --half: calc(
-    (var(--lh) * var(--g) - (var(--inter-ascent) + var(--inter-descent)) * var(--size)) /
+    (
+      var(--lh) *
+      var(--g) -
+      (var(--font-ascent, var(--inter-ascent)) + var(--font-descent, var(--inter-descent))) *
+      var(--size)
+    ) /
     2
   );
   font-size: var(--size);
@@ -135,9 +146,17 @@ h1#_top {
   margin-top: calc(
     var(--gap, 0px) -
     var(--no-trim, 0) *
-    (var(--half) + (var(--inter-ascent) - var(--inter-cap)) * var(--size))
+    (
+      var(--half) +
+      (var(--font-ascent, var(--inter-ascent)) - var(--font-cap, var(--inter-cap))) *
+      var(--size)
+    )
   );
-  margin-bottom: calc(var(--no-trim, 0) * -1 * (var(--half) + var(--inter-descent) * var(--size)));
+  margin-bottom: calc(
+    var(--no-trim, 0) *
+    -1 *
+    (var(--half) + var(--font-descent, var(--inter-descent)) * var(--size))
+  );
 }
 /* Headings balance their lines; running text avoids a lone last word. */
 :is(.sl-markdown-content .sl-heading-wrapper, h1#_top, .hero .tagline, .card .title) {
@@ -239,6 +258,61 @@ h1#_top {
 
 /* ── Code ──────────────────────────────────────────────────────────────────────────────────── */
 
+/* A block of lines whose top is on the grid lowers its first baseline onto the next grid line, by
+   padding taken from its foot so its height stays whole units. Each line is --lh tall in a font of
+   --size, --ascent and --descent; whole-unit line heights keep every later baseline on the grid
+   too. The baseline is set where the line box puts it, half the leading below the line's top plus
+   the ascent. */
+.expressive-code pre > code,
+.sl-markdown-content .crate-list,
+.expressive-code .frame.has-title:not(.is-terminal) .title,
+.expressive-code .frame.is-terminal.has-title .header {
+  --leading: calc(var(--lh) - (var(--ascent) + var(--descent)) * var(--size));
+  --baseline: calc(var(--leading) / 2 + var(--ascent) * var(--size));
+  /* In layout's own 1/64 px steps, so the top and foot still sum to twice --pad. */
+  --shift: round(calc(round(up, var(--baseline), var(--g)) - var(--baseline)), 1px / 64);
+  padding-top: calc(var(--pad) + var(--shift));
+  padding-bottom: calc(var(--pad) - var(--shift));
+}
+.expressive-code pre > code,
+.sl-markdown-content .crate-list {
+  --ascent: var(--mono-ascent);
+  --descent: var(--mono-descent);
+}
+.expressive-code pre > code {
+  --size: var(--ec-codeFontSize);
+  --lh: var(--ec-codeLineHt);
+  --pad: var(--ec-codePadBlk);
+}
+.sl-markdown-content .crate-list {
+  --size: var(--sl-text-code);
+  --lh: calc(5 * var(--g));
+  --pad: calc(4 * var(--g));
+}
+/* A code block's title bar holds one line of the text font. Where text can be trimmed, the title
+   is trimmed like running text instead, so its baseline is the font's own and not where the
+   browser rounds the line box: on the fifth grid line of the bar's eight. A file's title carries
+   the bar's padding; a terminal's bar is a flex row, which can't be trimmed, so it carries the
+   padding and its title is trimmed. */
+.expressive-code .frame.has-title:not(.is-terminal) .title,
+.expressive-code .frame.is-terminal.has-title .header {
+  --ascent: var(--inter-ascent);
+  --descent: var(--inter-descent);
+  --size: var(--ec-uiFontSize);
+  --lh: var(--ec-uiLineHt);
+  --pad: var(--ec-uiPadBlk);
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .expressive-code .frame.is-terminal.has-title .header {
+    padding-block: 0;
+  }
+  .expressive-code .frame.has-title .header .title {
+    text-box: trim-both cap alphabetic;
+    padding-top: calc(5 * var(--g) - var(--inter-cap) * var(--ec-uiFontSize));
+    padding-bottom: calc(3 * var(--g));
+  }
+}
+
 /* Inline code sits inside the line without growing it. */
 .sl-markdown-content :not(pre) > code:not(:where(.not-content *)),
 .sl-markdown-content .starlight-aside__title code {
@@ -338,7 +412,7 @@ h1#_top {
   grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
   column-gap: calc(6 * var(--g));
   margin-bottom: 0;
-  padding: calc(4 * var(--g)) calc(5 * var(--g));
+  padding-inline: calc(5 * var(--g));
   list-style: none;
   border-radius: var(--radius);
   background-color: var(--sl-color-gray-6);
@@ -544,7 +618,85 @@ h1#_top {
 .sl-markdown-content :is(a:has(> code), code a):hover {
   text-decoration: underline;
 }
-#starlight__sidebar :is(a, summary) {
-  line-height: calc(5 * var(--g));
-  padding-block: var(--g);
+/* A sidebar row is seven units with its baseline on the fifth, whatever its role: the role's
+   trimmed text sits on two units of padding, and the padding above makes up the rest. A group's
+   label is set inside its summary, which is a flex row and can't be trimmed; a badge stays inside
+   its link's trimmed line. */
+:where(#starlight__sidebar .top-level) :is(a, .group-label) {
+  --pt: calc((5 - round(up, var(--cap), 1)) * var(--g));
+  padding-bottom: calc(2 * var(--g));
+}
+:where(#starlight__sidebar .top-level) {
+  --link-cap: 3;
+  --label-cap: 3.25;
+}
+:where(#starlight__sidebar .top-level) a {
+  --cap: var(--link-cap);
+  --lh: 5;
+}
+:where(#starlight__sidebar .top-level) .group-label {
+  --cap: var(--label-cap);
+  --lh: 5;
+}
+:where(#starlight__sidebar .top-level) summary {
+  padding-block: 0;
+}
+:where(#starlight__sidebar .top-level) .group-label > .large {
+  font-size: inherit;
+}
+/* Only a section at the top of the list is set as a heading. A group inside one, such as a crate
+   under an API, is set like the links beside it, its caret alone marking it as a group. */
+:where(#starlight__sidebar .top-level ul) .group-label {
+  --cap: var(--link-cap);
+}
+:where(#starlight__sidebar .top-level ul) .group-label > .large {
+  font-weight: inherit;
+  color: var(--sl-color-gray-2);
+}
+/* In the API references a crate's, module's, item's or member's name is set in code, at the cap
+   height of the text beside it: in the sidebar each crate and module group and each item page,
+   whose link is marked api-name; a page's title; and its members in the contents. */
+:where(#starlight__sidebar .top-level > li:has(a[href^="/rust/"], a[href^="/slang/"]) ul)
+  .group-label,
+:where(#starlight__sidebar .top-level) a.api-name,
+main:has(.api-kind) h1#_top {
+  --font-cap: var(--mono-cap);
+  --font-ascent: var(--mono-ascent);
+  --font-descent: var(--mono-descent);
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+}
+:is(starlight-toc, mobile-starlight-toc) a[href*="."] {
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+  font-size-adjust: cap-height var(--inter-cap);
+}
+/* The menu's footer is one row like the list's, seven units with the text's baseline on the fifth,
+   so its icons, centered in the row, sit on the middle of the text's capitals. Its rule is a
+   hairline that takes no height. The theme's select is a control and can't be trimmed, so its line
+   is placed from Inter's metrics, as code's are from Geist Mono's. */
+.mobile-preferences {
+  border-top: 0;
+  box-shadow: inset 0 1px var(--sl-color-gray-6);
+  padding-block: calc(3 * var(--g));
+}
+.mobile-preferences .social-icons {
+  padding-block: 0;
+}
+.mobile-preferences select {
+  --size: calc(3 * var(--g) / var(--inter-cap));
+  --line: calc(5 * var(--g));
+  --leading: calc(var(--line) - (var(--inter-ascent) + var(--inter-descent)) * var(--size));
+  --pt: calc(5 * var(--g) - var(--leading) / 2 - var(--inter-ascent) * var(--size));
+  font-size: var(--size);
+  line-height: var(--line);
+  padding-top: var(--pt);
+  padding-bottom: calc(2 * var(--g) - var(--pt));
+}
+
+@media (min-width: 50rem) {
+  :where(#starlight__sidebar .top-level) {
+    --link-cap: 2.5;
+    --label-cap: 3;
+  }
 }

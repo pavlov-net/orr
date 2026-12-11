@@ -1,12 +1,15 @@
 /* The API reference pages, which src/rust-api.ts and src/slang-api.ts write. */
 /* Signatures take their colors from the code blocks' themes, github-dark-default and
    github-light-default. */
-.api-sig {
+.api-sig,
+.api-decl {
   --api-keyword: #ff7b72;
   --api-function: #d2a8ff;
   --api-type: #ffa657;
   --api-comment: #8b949e;
   color: #e6edf3;
+}
+.api-sig {
   /* Lines and padding on the 4px grid, and a hairline that takes no height (type.css). */
   font-size: 0.875rem;
   line-height: 1.25rem;
@@ -18,7 +21,7 @@
   overflow-x: auto;
   white-space: pre;
 }
-:root[data-theme="light"] .api-sig {
+:root[data-theme="light"] :is(.api-sig, .api-decl) {
   --api-keyword: #cf222e;
   --api-function: #8250df;
   --api-type: #953800;
@@ -29,21 +32,20 @@
   display: block;
   line-height: inherit;
 }
-.api-sig a {
+:is(.api-sig, .api-decl) a:not(.api-source) {
   color: var(--api-type);
   text-decoration: none;
 }
-.api-sig a:hover {
+:is(.api-sig, .api-decl) a:not(.api-source):hover {
   text-decoration: underline;
 }
-.api-sig .kw {
+:is(.api-sig, .api-decl) .kw {
   color: var(--api-keyword);
 }
-.api-sig .fn {
+:is(.api-sig, .api-decl) .fn {
   color: var(--api-function);
 }
-.api-sig .attr,
-.api-sig .comment {
+:is(.api-sig, .api-decl) :is(.attr, .comment) {
   color: var(--api-comment);
 }
 .api-kind {
@@ -52,11 +54,13 @@
 }
 /* A member's name is set in code, which runs wider than prose, so it takes a step below the page's
    own third-level headings. */
+.api-member {
+  --member-cap: 3;
+}
 .sl-markdown-content .api-member > .sl-heading-wrapper.level-h3 {
-  --cap: 3;
+  --cap: var(--member-cap);
   --lh: 6;
 }
-.api-field > code,
 .api-member h3 code {
   background: none;
   padding: 0;
@@ -72,6 +76,31 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+/* A source icon's page ends 22 of its 24 units down, and that foot sits on the baseline of the text
+   beside it. On the kind line the icon floats from the top of the line's box, half the leading and
+   the ascent above the baseline; beside a member's heading it floats from the heading's trimmed
+   top, its cap line; inside a field's declaration line it floats from the line's box, which the
+   trim leaves above the cap line. */
+.api-src {
+  --icon-foot: calc(16px * 22 / 24);
+}
+.api-kind .api-src {
+  margin-top: calc(var(--half) + var(--inter-ascent) * var(--size) - var(--icon-foot));
+}
+.api-member > .api-src {
+  margin-top: calc(var(--member-cap) * var(--g) - var(--icon-foot));
+}
+.api-decl > .api-src {
+  margin-top: calc(
+    var(--cap) *
+    var(--g) -
+    var(--icon-foot) +
+    var(--half) +
+    (var(--font-ascent) - var(--font-cap)) *
+    var(--size)
+  );
+  margin-left: calc(4 * var(--g));
 }
 /* A source link is an icon button, six units square, whose name shows below it on hover, set like
    the code blocks' "Copied" note. It sits in the line's box without growing it. */
@@ -119,10 +148,49 @@
   opacity: 1;
   transform: none;
 }
-.api-field {
-  border-left: 2px solid var(--sl-color-gray-5);
-  padding-left: 1rem;
-  margin-top: 1.25rem;
+/* Fields and cases are rows, each a declaration in a code box and its docs
+   below. The declaration is a trimmed role in code, in the signature's size and colors, so its box
+   is four units past its cap line and baseline, and its edges fall on grid lines. The docs follow
+   closer than a paragraph would, so a row reads as one item. */
+.sl-markdown-content .api-decl {
+  --cap: 2.5;
+  --lh: 5;
+  --font-cap: var(--mono-cap);
+  --font-ascent: var(--mono-ascent);
+  --font-descent: var(--mono-descent);
+  --pt: calc(4 * var(--g));
+  padding-bottom: calc(4 * var(--g));
+  padding-inline: calc(4 * var(--g));
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--sl-color-gray-6);
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  border-radius: var(--radius);
+}
+.sl-markdown-content .api-decl > code {
+  font-size: inherit;
+  background: none;
+  padding: 0;
+}
+.sl-markdown-content .api-decl + * {
+  --gap: calc(5 * var(--g));
+}
+/* Rows stand further apart than a declaration from its docs, so each reads as one item. */
+.sl-markdown-content .api-field + .api-field {
+  --gap: calc(8 * var(--g));
+}
+/* A case's own fields nest under it, indented, closer than the rows around it; the row after
+   them stands further off, so the group ends clearly. */
+.sl-markdown-content .api-field:has(.api-field) + .api-field {
+  --gap: calc(12 * var(--g));
+}
+.sl-markdown-content .api-field .api-field:first-of-type {
+  --gap: calc(5 * var(--g));
+}
+.sl-markdown-content .api-field .api-field {
+  margin-left: calc(4 * var(--g));
 }
 .api-list {
   list-style: none;

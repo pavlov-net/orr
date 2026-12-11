@@ -154,14 +154,15 @@ site-search button[data-open-modal],
   border-radius: var(--radius);
 }
 
-/* The open contents dropdown is modal: a backdrop dims the page behind it. The backdrop lies in the
-   dropdown bar's own stacking layer, under the bar, so the bar and its list stay clear; a click on
-   it closes the dropdown, as any click outside does. */
-mobile-starlight-toc nav:has(details[open])::before {
+/* The open contents dropdown is modal: a backdrop dims the page behind it. The backdrop is the
+   bar's parent's, one layer under the bar's own, so the bar, its list and the header above stay
+   clear; drawn inside the bar's layer it would dim the bar's own background. A click on it closes
+   the dropdown, as any click outside does. */
+mobile-starlight-toc:has(details[open])::before {
   content: "";
   position: fixed;
   inset: 0;
-  z-index: -1;
+  z-index: calc(var(--sl-z-index-toc) - 1);
   background-color: var(--sl-color-backdrop-overlay);
   transition: opacity 100ms ease-out;
   @starting-style {
@@ -195,4 +196,40 @@ starlight-toc a:not([aria-current="true"]) {
   > li
   > a:not([aria-current]):is(:hover, :focus-visible) {
   color: var(--sl-color-white);
+}
+
+/* The logo's baseline is its foot. The bar centers it in the space above its 1px bottom border, so
+   it is moved onto the grid line nearest its foot. */
+.site-title img {
+  --logo-height: calc(var(--sl-nav-height) - 2 * var(--sl-nav-pad-y));
+  --foot: calc(
+    var(--sl-nav-pad-y) +
+    (var(--sl-nav-height) - 2 * var(--sl-nav-pad-y) - 1px + var(--logo-height)) /
+    2
+  );
+  translate: 0 calc(round(var(--foot), var(--g)) - var(--foot));
+}
+
+/* On a phone the header and the contents bar below it are ten units each rather than twelve, so
+   together they leave more of the screen to the page. The logo keeps its height. */
+@media (width < 50rem) {
+  :root {
+    --sl-nav-height: 2.5rem;
+    --sl-nav-pad-y: 0.625rem;
+    --sl-mobile-toc-height: 2.5rem;
+  }
+  mobile-starlight-toc summary {
+    padding-block: 0.25rem;
+  }
+  mobile-starlight-toc .toggle {
+    padding-block: 0.375rem;
+  }
+}
+
+/* The contents bar names the section being read in code when it is an API member, as the
+   contents list does. */
+mobile-starlight-toc:has(a[aria-current="true"][href*="."]) .display-current {
+  font-family: var(--sl-font-mono);
+  font-feature-settings: "ss11";
+  font-size-adjust: cap-height var(--inter-cap);
 }
