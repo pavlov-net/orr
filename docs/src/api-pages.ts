@@ -181,10 +181,10 @@ export function docMarkdown(docs: string, shift: number, rewrite: DocRewrite): s
  * the other language's reference. A link without a URL is left out. */
 export function kindLine(
   text: string,
-  links: [label: string, url: string | undefined][],
+  [label, url]: [label: string, url: string | undefined],
   source: string | undefined,
 ): string {
-  const as = links.flatMap(([label, url]) => (url ? [`<a href="${esc(url)}">${label}</a>`] : []));
+  const as = url ? [`<a href="${esc(url)}">${label}</a>`] : [];
   if (source) as.push(sourceButton(source));
   return `<p class="api-kind">${text}${as.length ? `<span class="api-src" data-pagefind-ignore>${as.join("")}</span>` : ""}</p>`;
 }

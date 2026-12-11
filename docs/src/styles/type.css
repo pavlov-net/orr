@@ -261,9 +261,6 @@ h1#_top {
   border-radius: 0 0 var(--radius) var(--radius);
 }
 
-/* A terminal is set like any other code block. Untitled, it has no title bar, so no window
-   controls stand in for one. Titled, its bar is on the code's own surface, its title starts at the
-   code's indent, and the code's top hairline divides the two. */
 /* The copy icon is drawn at the size of the site's other interface icons, centered in its button,
    rather than at its drawing's own size, which the button's inset would clip. */
 .expressive-code .copy button::after {
@@ -280,6 +277,9 @@ h1#_top {
   transition-duration: 100ms;
   transition-timing-function: ease-out;
 }
+/* A terminal is set like any other code block. Untitled, it has no title bar, so no window
+   controls stand in for one. Titled, its bar is on the code's own surface, its title starts at the
+   code's indent, and the code's top hairline divides the two. */
 .expressive-code .frame.is-terminal .header {
   justify-content: start;
   padding-inline: var(--ec-uiPadInl);
@@ -475,7 +475,6 @@ h1#_top {
 .tab > [role="tab"][aria-selected="true"] {
   --sl-tab-color-border: var(--sl-color-white);
   color: var(--sl-color-white);
-  font-weight: 500;
 }
 
 /* ── Pagination ────────────────────────────────────────────────────────────────────────────── */
@@ -545,11 +544,7 @@ h1#_top {
 .sl-markdown-content :is(a:has(> code), code a):hover {
   text-decoration: underline;
 }
-#starlight__sidebar a {
-  line-height: calc(5 * var(--g));
-  padding-block: var(--g);
-}
-#starlight__sidebar summary {
+#starlight__sidebar :is(a, summary) {
   line-height: calc(5 * var(--g));
   padding-block: var(--g);
 }

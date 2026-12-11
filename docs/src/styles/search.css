@@ -22,7 +22,6 @@ site-search dialog {
   box-shadow: 0 0 0 1px var(--sl-color-hairline);
 }
 site-search dialog::backdrop {
-  background-color: var(--overlay-backdrop);
   backdrop-filter: none;
 }
 site-search .dialog-frame {
@@ -155,10 +154,9 @@ site-search button[data-close-modal]:hover {
     linear-gradient(var(--line), var(--line)) right calc(5.5 * var(--g)) / 50% 1px no-repeat;
 }
 #starlight__search .pagefind-ui__result-nested:last-of-type::before {
-  mask: none;
-  background:
-    linear-gradient(var(--line), var(--line)) center top / 1px calc(5.5 * var(--g) + 1px) no-repeat,
-    linear-gradient(var(--line), var(--line)) right calc(5.5 * var(--g)) / 50% 1px no-repeat;
+  background-size:
+    1px calc(5.5 * var(--g) + 1px),
+    50% 1px;
 }
 
 /* Hover lifts a row's shade; keyboard focus tints it and draws the accent hairline. */
