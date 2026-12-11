@@ -10,7 +10,7 @@
 //!
 //! `scene-viewer SCENE [--camera NAME] [--hull] [--width W] [--fog DENSITY,FALLOFF]
 //! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--frames N] [--headless]
-//! [--out file.png]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook as USD, `.gltf` and `.glb`
+//! [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook as USD, `.gltf` and `.glb`
 //! as glTF. The camera is the scene's camera `NAME`, by its name or the end of its USD prim path,
 //! or its only one; a scene with no camera is seen from one that frames what it places. `--hull`
 //! cooks a stage's Catmull-Clark meshes as their control faces. The image is `W` pixels wide,
@@ -21,7 +21,11 @@
 //! frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the exposure, which is automatic
 //! without it. Headless runs render [`HEADLESS_FRAMES`] frames, or [`REFERENCE_FRAMES`] with
 //! `--reference`, unless told otherwise, and write the last as a PNG; a windowed run needs
-//! `--frames` to write one, panel included. The log gives the time per frame once exposure has
+//! `--frames` to write one, panel included. `--shots` renders several images headless from one
+//! cook: each line of `FILE` is `OUT [--sun ELEVATION,AZIMUTH] [--fog DENSITY,FALLOFF]`, which
+//! turns the first sun to the light at `ELEVATION` and `AZIMUTH` degrees (the azimuth from -Z
+//! toward +X) and sets the height fog, or `--fog`'s, then renders the frames afresh and writes the
+//! last to `OUT`. The log gives the time per frame once exposure has
 //! settled.
 //!
 //! A windowed run has a panel over the view, starting where the flags put it, that changes
@@ -109,18 +113,10 @@ fn main() {
     let width: u32 = options
         .value("--width")
         .map_or(WIDTH, |w| w.parse().expect("--width takes a pixel count"));
-    let fog = options.value("--fog").map(|f| {
-        let [density, falloff_height] = f
-            .split(',')
-            .map(|v| v.parse().expect("--fog takes DENSITY,FALLOFF"))
-            .collect::<Vec<f32>>()
-            .try_into()
-            .expect("--fog takes DENSITY,FALLOFF");
-        HeightFog {
-            density,
-            falloff_height,
-            ..FOG
-        }
+    let fog = options.value("--fog").map(parse_fog);
+    let shots = options.value("--shots").map(|path| {
+        assert!(options.headless, "--shots renders headless");
+        read_shots(Path::new(path))
     });
     let reference = options.has("--reference");
     let exposure = options
@@ -392,6 +388,22 @@ fn main() {
         })
     });
     let capture = options.headless || options.out.is_some();
+    // A headless run without `--shots` is one shot, as the flags have it.
+    let shots = shots.unwrap_or_else(|| {
+        vec![Shot {
+            out: options.out_path("scene-viewer"),
+            sun: None,
+            fog: None,
+        }]
+    });
+    let per_shot = frames;
+    let frames = frames.map(|n| {
+        if options.headless {
+            n * shots.len() as u64
+        } else {
+            n
+        }
+    });
     let mut last: Option<(u64, TimelinePoint)> = None;
     // When the frames after the first `SETTLE_FRAMES` started, to time them.
     let mut timed = None;
@@ -417,6 +429,22 @@ fn main() {
             w.run_egui(|input| p.show(input, &mut settings, mean_frames));
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
+        // Headless, the shot this frame renders and whether it starts or ends it.
+        let shot = per_shot
+            .filter(|_| options.headless)
+            .map(|n| ((i / n) as usize, i % n == 0, (i + 1) % n == 0));
+        if let Some((k, true, _)) = shot {
+            let s = &shots[k];
+            settings.atmosphere.height_fog = s.fog.or(fog);
+            if let Some(angles) = s.sun {
+                settings
+                    .suns
+                    .first_mut()
+                    .expect("--sun turns the scene's first sun")
+                    .light
+                    .direction_to_light = direction(angles);
+            }
+        }
         rendered = i + 1;
         frame += 1;
         let mut f = renderer
@@ -430,7 +458,8 @@ fn main() {
         if let Some(p) = panel.as_mut() {
             p.telemetry = f.exposure_telemetry(history);
         }
-        let mut camera_cut = false;
+        // Ray reconstruction's history and the exposure start over with each shot after the first.
+        let mut camera_cut = matches!(shot, Some((k, true, _)) if k > 0);
         if settings != applied {
             if settings.atmosphere != applied.atmosphere {
                 sky.set(&settings.atmosphere);
@@ -453,7 +482,7 @@ fn main() {
                 sky.set_lights(&sun_ids(&settings.suns));
             }
             // Ray reconstruction's history and the exposure start over with the mode.
-            camera_cut = settings.reference != applied.reference;
+            camera_cut |= settings.reference != applied.reference;
             if settings.reference {
                 average.restart(SETTLE_FRAMES);
             }
@@ -497,7 +526,7 @@ fn main() {
             },
             camera_cut,
             not_rendering_scene: false,
-            screenshot: (capture && final_frame).then_some(ScreenshotRequest::Display {
+            screenshot: (capture && shot.map_or(final_frame, |(_, _, end)| end)).then_some(ScreenshotRequest::Display {
                 include_ui: !options.headless,
             }),
             texture_filter: TextureFilter::Hardware,
@@ -524,7 +553,17 @@ fn main() {
         };
         f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
-        last = Some((id, f.end().expect("end frame")));
+        let point = f.end().expect("end frame");
+        last = Some((id, point));
+        if let Some((k, _, true)) = shot {
+            gpu.queue(QueueKind::Render)
+                .expect("render queue")
+                .wait(point, Duration::from_secs(30))
+                .expect("wait");
+            let image = renderer.screenshots(history, id).pop().expect("the shot's screenshot");
+            orr_examples::Capture::from_screenshot(&image).save_png(&shots[k].out);
+            log::info!("wrote {}", shots[k].out.display());
+        }
     }
 
     if let Some(d) = display.as_ref() {
@@ -544,7 +583,7 @@ fn main() {
         );
     }
     let captured = last
-        .filter(|_| capture)
+        .filter(|_| capture && !options.headless)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| orr_examples::Capture::from_screenshot(&shot));
     if let Some(c) = captured {
@@ -747,10 +786,70 @@ fn framing_camera(pack: &Arc<[u8]>) -> CameraSource {
     }
 }
 
+/// `--fog`'s `DENSITY,FALLOFF` as height fog.
+fn parse_fog(f: &str) -> HeightFog {
+    let [density, falloff_height] = f
+        .split(',')
+        .map(|v| v.parse().expect("--fog takes DENSITY,FALLOFF"))
+        .collect::<Vec<f32>>()
+        .try_into()
+        .expect("--fog takes DENSITY,FALLOFF");
+    HeightFog {
+        density,
+        falloff_height,
+        ..FOG
+    }
+}
+
+/// One image of a `--shots` run.
+struct Shot {
+    out: PathBuf,
+    /// Elevation and azimuth of the first sun, degrees.
+    sun: Option<[f32; 2]>,
+    fog: Option<HeightFog>,
+}
+
+/// The shots of a `--shots` file, one a line, blank lines skipped.
+fn read_shots(path: &Path) -> Vec<Shot> {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let shots: Vec<Shot> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let mut shot = Shot {
+                out: PathBuf::from(words.next().expect("a shot names its output")),
+                sun: None,
+                fog: None,
+            };
+            while let Some(flag) = words.next() {
+                let value = words.next().unwrap_or_else(|| panic!("{flag} takes a value"));
+                match flag {
+                    "--sun" => {
+                        let angles: Vec<f32> = value
+                            .split(',')
+                            .map(|v| v.parse().expect("--sun takes ELEVATION,AZIMUTH"))
+                            .collect();
+                        shot.sun = Some(angles.try_into().expect("--sun takes ELEVATION,AZIMUTH"));
+                    }
+                    "--fog" => shot.fog = Some(parse_fog(value)),
+                    _ => panic!("{}: a shot takes --sun and --fog, not {flag}", path.display()),
+                }
+            }
+            shot
+        })
+        .collect();
+    assert!(!shots.is_empty(), "{}: no shots", path.display());
+    shots
+}
+
 /// The scene's path: the first of the example's own arguments that is neither a flag nor a
 /// flag's value.
 fn scene_path(options: &Options) -> PathBuf {
-    const TAKE_VALUES: [&str; 5] = ["--camera", "--width", "--fog", "--photons", "--ev100"];
+    const TAKE_VALUES: [&str; 6] = [
+        "--camera", "--width", "--fog", "--photons", "--ev100", "--shots",
+    ];
     let mut args = options.rest.iter();
     while let Some(a) = args.next() {
         if TAKE_VALUES.contains(&a.as_str()) {
