@@ -2,6 +2,7 @@
 // front matter are written, so both references look alike.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { lucideIcons } from "./icons/lucide.ts";
 
 declare global {
   interface ImportMeta {
@@ -115,14 +116,15 @@ export function numbered<T extends { anchor: string }>(items: T[]): T[] {
 /** The start of a member shown in full: its source link and heading. Its declaration follows. */
 export const memberStart = (anchor: string, name: string, src: string | undefined): string[] => [
   `<div class="api-member">`,
-  ...(src ? [`<div class="api-src"><a href="${esc(src)}">Source</a></div>`] : []),
-  // The heading takes a slug of its own for the table of contents; links use the span's id.
-  `### <span id="${esc(anchor)}"></span>\`${name}\``,
+  ...(src ? [`<div class="api-src" data-pagefind-ignore>${sourceButton(src)}</div>`] : []),
+  // The anchor is the heading's id, so the contents and search link to it. It holds a dot, as
+  // rustdoc's anchors do, which no slug has.
+  `### \`${name}\` {#${anchor}}`,
 ];
 
 /** The start of a field or case: its declaration, as HTML, and its source link. */
 export const fieldStart = (anchor: string, code: string, src: string | undefined): string =>
-  `<div class="api-field" id="${esc(anchor)}">\n<code>${code}</code>${src ? ` <a class="api-src" href="${esc(src)}">Source</a>` : ""}`;
+  `<div class="api-field" id="${esc(anchor)}">\n<code>${code}</code>${src ? ` <span class="api-src" data-pagefind-ignore>${sourceButton(src)}</span>` : ""}`;
 
 /** How a doc comment's lines change on a page. */
 export interface DocRewrite {
@@ -175,9 +177,19 @@ export function docMarkdown(docs: string, shift: number, rewrite: DocRewrite): s
   return out.join("\n");
 }
 
-/** A page's kind line: what it is, then links, such as to its source and to its counterpart in
- * the other language's reference. A link without a URL is left out. */
-export function kindLine(text: string, links: [label: string, url: string | undefined][]): string {
-  const as = links.flatMap(([label, url]) => (url ? [`<a href="${esc(url)}">${label}</a>`] : []));
-  return `<p class="api-kind">${text}${as.length ? `<span class="api-src">${as.join("")}</span>` : ""}</p>`;
+/** A page's kind line: what it is, then a link to its counterpart in the other language's
+ * reference and a button to its source. Either is left out without a URL. */
+export function kindLine(
+  text: string,
+  [label, url]: [label: string, url: string | undefined],
+  source: string | undefined,
+): string {
+  const as = url ? [`<a href="${esc(url)}">${label}</a>`] : [];
+  if (source) as.push(sourceButton(source));
+  return `<p class="api-kind">${text}${as.length ? `<span class="api-src" data-pagefind-ignore>${as.join("")}</span>` : ""}</p>`;
+}
+
+/** A link to an item's source, drawn as an icon button whose name shows on hover. */
+function sourceButton(url: string): string {
+  return `<a class="api-source" href="${esc(url)}" aria-label="Source" data-tooltip="Source"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">${lucideIcons["file-code"]}</svg></a>`;
 }

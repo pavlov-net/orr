@@ -2,12 +2,11 @@
 title: orr
 description: A path-tracing renderer for Rust, Vulkan, and Metal 4, built around OpenPBR materials and modern GPUs.
 template: splash
+cover:
+  file: ../../assets/hero.webp
+  alt: A glass prism, a mirror sphere and a teal glass torus on a reflective floor at sunset, rendered in real time by orr
 hero:
   tagline: A path-tracing renderer for Rust, Vulkan, and Metal 4, built around OpenPBR materials and modern GPUs.
-  image:
-    light: ../../assets/mark-light.svg
-    dark: ../../assets/mark-dark.svg
-    alt: The orr mark, a triangle cut into three blades around a triangular opening
   actions:
     - text: Get started
       link: /start/introduction/
@@ -18,6 +17,7 @@ hero:
 ---
 
 import { Card, CardGrid } from "@astrojs/starlight/components";
+import TechLogos from "../../components/TechLogos.astro";
 
 orr (OpenPBR Raytracing Renderer) is an experimental renderer aimed at current high-end GPUs
 and the hardware coming next. All lighting is path traced, geometry is meshlets throughout, the GPU
@@ -25,15 +25,17 @@ drives LOD, culling, and streaming, and there is no shadow-map fallback or older
 path kept alongside.
 
 <CardGrid>
-  <Card title="Modern Vulkan & Metal 4" icon="rocket">
+  <Card title="Modern Vulkan & Metal 4" icon="cpu">
     Cluster acceleration structures, opacity micromaps, cooperative-vector neural textures, shader
     execution reordering, and GPU-driven visibility buffers, written directly against current
     hardware features.
+    <TechLogos logos={["vulkan", "metal"]} />
   </Card>
   <Card title="Real-time path tracing & OpenPBR" icon="sun">
     Verified real-time OpenPBR materials, dispersive glass with manifold next-event estimation,
     real-time caustics, random-walk subsurface scattering, volumetric media, and a spectral
     planetary sky.
+    <TechLogos logos={["openpbr"]} />
   </Card>
   <Card title="GPU-driven geometry & streaming" icon="database">
     Cluster LOD DAGs, hybrid mesh-shader and compute rasterization, sparse texture and meshlet
@@ -41,8 +43,9 @@ path kept alongside.
     precision.
   </Card>
   <Card title="HDR output, reconstruction & Slang" icon="puzzle">
-    Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, native DLSS and MetalFX ray
-    reconstruction and frame generation, and Slang shaders linked directly into orr's kernels at
-    compile time.
+    Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, native NVIDIA DLSS and MetalFX
+    ray reconstruction and frame generation, and Slang shaders linked directly into orr's kernels
+    at compile time.
+    <TechLogos logos={["nvidia", "slang"]} />
   </Card>
 </CardGrid>

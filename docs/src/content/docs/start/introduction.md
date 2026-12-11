@@ -60,12 +60,21 @@ apps start with three or four:
 | [`orr_egui`](/rust/orr_egui/) | Paints an `egui` UI into orr's transparent UI layer. |
 | [`orr_gpui`](/rust/orr_gpui/) | Paints a `gpui` UI into orr's transparent UI layer. |
 
-Lower-level crates ([`orr_gpu`](/rust/orr_gpu/), [`orr_scene`](/rust/orr_scene/),
-[`orr_pack`](/rust/orr_pack/), [`orr_lighting`](/rust/orr_lighting/),
-[`orr_output`](/rust/orr_output/), [`orr_math`](/rust/orr_math/), [`orr_dlss`](/rust/orr_dlss/),
-[`orr_metalfx`](/rust/orr_metalfx/), [`orr_io`](/rust/orr_io/), [`orr_memory`](/rust/orr_memory/),
-[`orr_window`](/rust/orr_window/)) are implementation layers that `orr` ties together and exposes
-through its modules.
+`orr` ties these lower-level crates together and exposes them through its modules:
+
+<ul class="crate-list not-content">
+  <li><a href="/rust/orr_gpu/"><code>orr_gpu</code></a></li>
+  <li><a href="/rust/orr_scene/"><code>orr_scene</code></a></li>
+  <li><a href="/rust/orr_pack/"><code>orr_pack</code></a></li>
+  <li><a href="/rust/orr_lighting/"><code>orr_lighting</code></a></li>
+  <li><a href="/rust/orr_output/"><code>orr_output</code></a></li>
+  <li><a href="/rust/orr_math/"><code>orr_math</code></a></li>
+  <li><a href="/rust/orr_dlss/"><code>orr_dlss</code></a></li>
+  <li><a href="/rust/orr_metalfx/"><code>orr_metalfx</code></a></li>
+  <li><a href="/rust/orr_io/"><code>orr_io</code></a></li>
+  <li><a href="/rust/orr_memory/"><code>orr_memory</code></a></li>
+  <li><a href="/rust/orr_window/"><code>orr_window</code></a></li>
+</ul>
 
 ## Two ways to get started
 

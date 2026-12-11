@@ -47,7 +47,7 @@ orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
   as you need them.
 :::
 
-## 3. Configure `.cargo/config.toml`
+## 3. Configure Cargo
 
 Create `.cargo/config.toml` in your project root for two things:
 
@@ -81,7 +81,7 @@ When you bump `rev = "<commit>"` to a newer orr commit, update your local `orr` 
 commit and re-run `cargo run -p setup`.
 :::
 
-## 4. Speed up dev builds (`[profile.dev]`)
+## 4. Speed up dev builds
 
 Unoptimized debug builds make CPU-heavy work (especially cooking meshes and textures with
 `orr_cook` and unpacking geometry in `orr_pack`) dramatically slower. Just like in `orr`'s own

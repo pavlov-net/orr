@@ -1,0 +1,198 @@
+/* Colors are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and light
+   functional themes, mapped onto Starlight's variables. */
+
+:root {
+  --sl-nav-height: 3rem;
+  --sl-nav-pad-y: 0.875rem;
+
+  /* Inter's optical size axis tightens large headings on its own. */
+  --sl-font: "Inter Variable", system-ui, sans-serif;
+  /* Code is set in Geist Mono on every platform, so its widths, heights and ligatures are the
+     same everywhere. */
+  --sl-font-mono: "Geist Mono Variable", ui-monospace, monospace;
+}
+
+/* Geist Mono keeps its coding ligatures in a stylistic set, off unless asked for. */
+code,
+kbd,
+pre,
+samp,
+.sl-markdown-content .crate-list {
+  font-feature-settings: "ss11";
+}
+
+/* Screen only, so Starlight's print styles still print in light colors. */
+@media screen {
+  :root,
+  ::backdrop {
+    --sl-color-white: #f0f6fc; /* fgColor-default */
+    --sl-color-gray-1: #f0f6fc; /* fgColor-default */
+    --sl-color-gray-2: #f0f6fc; /* fgColor-default */
+    --sl-color-gray-3: #9198a1; /* fgColor-muted */
+    --sl-color-gray-4: #656c76; /* fgColor-disabled */
+    --sl-color-gray-5: #3d444d; /* borderColor-default */
+    --sl-color-gray-6: #151b23; /* bgColor-muted */
+    --sl-color-black: #0d1117; /* bgColor-default */
+
+    --sl-color-accent-low: #388bfd1a; /* bgColor-accent-muted */
+    --sl-color-accent: #1f6feb; /* bgColor-accent-emphasis */
+    --sl-color-accent-high: #4493f8; /* fgColor-accent */
+
+    --sl-color-blue-low: #388bfd1a;
+    --sl-color-blue: #1f6feb;
+    --sl-color-blue-high: #4493f8;
+    --sl-color-purple-low: #ab7df826; /* done */
+    --sl-color-purple: #8957e5;
+    --sl-color-purple-high: #ab7df8;
+    --sl-color-green-low: #2ea04326; /* success */
+    --sl-color-green: #238636;
+    --sl-color-green-high: #3fb950;
+    --sl-color-orange-low: #bb800926; /* attention */
+    --sl-color-orange: #9e6a03;
+    --sl-color-orange-high: #d29922;
+    --sl-color-red-low: #f851491a; /* danger */
+    --sl-color-red: #da3633;
+    --sl-color-red-high: #f85149;
+
+    --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
+    --sl-color-bg-accent: #1f6feb; /* bgColor-accent-emphasis */
+    --sl-color-bg-nav: #010409; /* bgColor-inset */
+    --sl-color-bg-inline-code: #656c7633; /* bgColor-neutral-muted */
+    --sl-color-hairline: #3d444db3; /* borderColor-muted */
+    --sl-color-backdrop-overlay: #01040999; /* the page dims toward black */
+  }
+
+  :root[data-theme="light"],
+  [data-theme="light"] ::backdrop {
+    --sl-color-white: #1f2328; /* fgColor-default */
+    --sl-color-gray-1: #1f2328; /* fgColor-default */
+    --sl-color-gray-2: #1f2328; /* fgColor-default */
+    --sl-color-gray-3: #59636e; /* fgColor-muted */
+    --sl-color-gray-4: #818b98; /* fgColor-disabled */
+    --sl-color-gray-5: #d1d9e0; /* borderColor-default */
+    --sl-color-gray-6: #f6f8fa; /* bgColor-muted */
+    --sl-color-gray-7: #f6f8fa; /* bgColor-muted */
+    --sl-color-black: #ffffff; /* bgColor-default */
+
+    --sl-color-accent-low: #ddf4ff; /* bgColor-accent-muted */
+    --sl-color-accent: #0969da; /* bgColor-accent-emphasis */
+    --sl-color-accent-high: #0969da; /* fgColor-accent */
+
+    --sl-color-blue-low: #ddf4ff;
+    --sl-color-blue: #0969da;
+    --sl-color-blue-high: #0969da;
+    --sl-color-purple-low: #fbefff; /* done */
+    --sl-color-purple: #8250df;
+    --sl-color-purple-high: #8250df;
+    --sl-color-green-low: #dafbe1; /* success */
+    --sl-color-green: #1f883d;
+    --sl-color-green-high: #1a7f37;
+    --sl-color-orange-low: #fff8c5; /* attention */
+    --sl-color-orange: #9a6700;
+    --sl-color-orange-high: #9a6700;
+    --sl-color-red-low: #ffebe9; /* danger */
+    --sl-color-red: #cf222e;
+    --sl-color-red-high: #d1242f;
+
+    --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
+    --sl-color-bg-accent: #0969da; /* bgColor-accent-emphasis */
+    --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
+    --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
+    --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
+    --sl-color-backdrop-overlay: #1f232859; /* the page dims toward its text color */
+  }
+}
+
+/* Buttons are square and borderless, filled rather than outlined. The primary fill is the accent
+   darkened toward black, so white text clears 6.5:1 on both themes; the secondary takes the
+   neutral fill inline code uses. Inter at weight 440 has a stem as wide as a 16px Lucide icon's
+   2px stroke at the 14px text size, so label and arrow read at one weight. */
+.sl-link-button {
+  border: 0;
+  border-radius: var(--radius);
+  font-weight: 440;
+}
+
+.sl-link-button.primary {
+  background: color-mix(in oklab, var(--sl-color-bg-accent) 85%, black);
+  color: var(--sl-color-text-invert);
+}
+
+.sl-link-button.primary:hover {
+  background: color-mix(in oklab, var(--sl-color-bg-accent) 75%, black);
+}
+
+.sl-link-button.secondary {
+  background: var(--sl-color-bg-inline-code);
+  color: var(--sl-color-white);
+}
+
+.sl-link-button.secondary:hover {
+  background: color-mix(in oklab, var(--sl-color-bg-inline-code), var(--sl-color-white) 8%);
+}
+
+/* One corner radius for every surface: buttons, blocks, cards, panels and highlights. Starlight's
+   own components set theirs inside its CSS layers, which these unlayered rules override. */
+:root {
+  --radius: 3px;
+}
+
+:where(#starlight__sidebar) a,
+starlight-toc a,
+starlight-menu-button button,
+site-search button > kbd,
+site-search dialog,
+.starlight-aside,
+.card,
+.sl-link-card,
+.sl-badge,
+.pagination-links a,
+mobile-starlight-toc .toggle,
+starlight-file-tree .highlight,
+site-search button[data-open-modal],
+.sl-markdown-content :not(pre) > code {
+  border-radius: var(--radius);
+}
+
+/* The open contents dropdown is modal: a backdrop dims the page behind it. The backdrop lies in the
+   dropdown bar's own stacking layer, under the bar, so the bar and its list stay clear; a click on
+   it closes the dropdown, as any click outside does. */
+mobile-starlight-toc nav:has(details[open])::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-color: var(--sl-color-backdrop-overlay);
+  transition: opacity 100ms ease-out;
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+/* Sections before the one being read are dimmer in the contents: a heading's earlier siblings with
+   everything under them, and the headings that contain the current one. The rest are in the text
+   color, so the two read apart. */
+starlight-toc a:not([aria-current="true"]) {
+  color: var(--sl-color-gray-2);
+}
+:is(starlight-toc, mobile-starlight-toc) li:has(~ li a[aria-current="true"]) a,
+:is(starlight-toc, mobile-starlight-toc) li:has(> ul a[aria-current="true"]) > a {
+  color: var(--sl-color-gray-3);
+}
+
+/* The current page in the sidebar is marked by shade alone, at the weight of the other links: it
+   is white, and the other pages in its list are dimmed. */
+:where(#starlight__sidebar) a[aria-current="page"] {
+  font-weight: inherit;
+  color: var(--sl-color-white);
+  background-color: transparent;
+}
+:where(#starlight__sidebar) ul:has(> li > a[aria-current="page"]) > li > a:not([aria-current]) {
+  color: var(--sl-color-gray-3);
+}
+:where(#starlight__sidebar)
+  ul:has(> li > a[aria-current="page"])
+  > li
+  > a:not([aria-current]):is(:hover, :focus-visible) {
+  color: var(--sl-color-white);
+}

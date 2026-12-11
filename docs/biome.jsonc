@@ -14,5 +14,9 @@
     "formatter": {
       "enabled": false
     }
+  },
+  // Lets Biome read Astro templates, so its unused-import checks see what a template uses.
+  "html": {
+    "experimentalFullSupportEnabled": true
   }
 }
