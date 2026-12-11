@@ -1,6 +1,7 @@
-// Renders the docs' illustrations with orr itself: `bun run renders [NAME...]`. Each shot is a USD
-// stage written here and rendered headless by the scene-viewer example under orr_atmosphere's
-// sky, then saved as WebP in src/assets/renders/. Rendering needs a GPU and orr's setup.
+// Renders the docs' illustrations with orr itself: `bun run renders [--frames N] [NAME...]`.
+// Each stage is written here as USD and rendered headless by the scene-viewer example under
+// orr_atmosphere's sky, all of its images in one run, then saved as WebP in src/assets/renders/.
+// Rendering needs a GPU and orr's setup.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -134,15 +135,25 @@ const chrome = `            color3f inputs:base_color = (0.93, 0.93, 0.94)
             float inputs:base_metalness = 1
             float inputs:specular_roughness = 0.02`;
 
-/** The open plain: a pair of spheres near the camera and stone towers out to 20 km. */
-function plain(sun: Vec3) {
-  const towers = [80, 250, 700, 2_000, 5_000, 11_000, 20_000].map((d, i) => {
-    const across = (i % 2 ? 1 : -1) * (0.1 + 0.02 * i) * d;
-    const h = Math.max(30, 0.07 * d);
+/** Wide stone blocks from 400 m to 24 km, left and right of the view, each farther one rising
+ * higher, to `top` degrees above the horizon, so every layer shows over the ones in front. */
+const ridges = [
+  { distance: 400, azimuth: -14, top: 2 },
+  { distance: 1_200, azimuth: 16, top: 3 },
+  { distance: 3_000, azimuth: -6, top: 4.2 },
+  { distance: 6_000, azimuth: 24, top: 5.4 },
+  { distance: 12_000, azimuth: -22, top: 6.8 },
+  { distance: 24_000, azimuth: 6, top: 8.5 },
+];
+
+/** The open plain: a chrome and a plaster sphere near the camera and the ridges beyond. */
+function plain() {
+  const blocks = ridges.map(({ distance: d, azimuth, top }, i) => {
+    const h = d * Math.tan(rad(top));
     return usdMesh(
-      `Tower${i}`,
-      matte([0.55, 0.53, 0.5]),
-      box([across + 0.3 * d, h / 2, -d], [0.12 * h, h, 0.12 * h]),
+      `Ridge${i}`,
+      matte([0.5, 0.47, 0.43], 0.8),
+      box([d * Math.sin(rad(azimuth)), h / 2, -d * Math.cos(rad(azimuth))], [0.5 * d, h, 0.25 * d]),
     );
   });
   const ground = 40_000;
@@ -169,7 +180,7 @@ def Xform "World" (prepend apiSchemas = ["ColorSpaceAPI"])
         float inputs:angle = 0.53
         float inputs:intensity = 120000
         bool inputs:normalize = 1
-        ${facing(sun.map((x) => -x) as Vec3)}
+        ${facing(direction(35, 5).map((x) => -x) as Vec3)}
     }
 ${usdMesh("Ground", matte([0.16, 0.15, 0.12], 0.9), {
   points: [
@@ -182,41 +193,79 @@ ${usdMesh("Ground", matte([0.16, 0.15, 0.12], 0.9), {
 })}
 ${usdMesh("Chrome", chrome, sphere([-1.4, 0.7, -9], 0.7))}
 ${usdMesh("Plaster", matte([0.8, 0.8, 0.78], 0.5), sphere([0.6, 0.7, -10], 0.7))}
-${towers.join("\n")}
+${blocks.join("\n")}
 }
 `;
 }
 
-type Shot = { name: string; usd: string; args?: string[] };
+/** An image: the sun's elevation and azimuth in degrees (the azimuth from -Z toward +X, as
+ * `direction` has it) and height fog's density per metre at the ground and falloff height. */
+type Shot = { name: string; sun: [number, number]; fog?: [number, number] };
 
-// The sun stands to the right of the view, low suns in frame.
-const shots: Shot[] = [
-  { name: "sky-noon", usd: plain(direction(150, 60)) },
-  { name: "sky-afternoon", usd: plain(direction(60, 20)) },
-  { name: "sky-golden", usd: plain(direction(35, 5)) },
-  { name: "sky-sunset", usd: plain(direction(30, 0.5)) },
-  { name: "sky-fog", usd: plain(direction(35, 5)), args: ["--fog", "0.01,40"] },
+/** Stages and the images rendered from each, every image of a stage in one scene-viewer run. */
+const scenes: { name: string; usd: string; shots: Shot[] }[] = [
+  {
+    name: "plain",
+    usd: plain(),
+    // The sun stands to the right of the view, low suns in frame.
+    shots: [
+      { name: "sky-noon", sun: [60, 150] },
+      { name: "sky-afternoon", sun: [20, 60] },
+      { name: "sky-golden", sun: [5, 35] },
+      { name: "sky-sunset", sun: [0.5, 30] },
+      { name: "sky-fog", sun: [5, 35], fog: [0.01, 40] },
+    ],
+  },
 ];
 
-const only = process.argv.slice(2);
-const chosen = only.length ? shots.filter((s) => only.includes(s.name)) : shots;
+// `--frames N` renders each image in N frames rather than scene-viewer's default, for a quick
+// draft; any other arguments name the images to render.
+const args = process.argv.slice(2);
+const at = args.indexOf("--frames");
+const frames = at >= 0 ? args.splice(at, 2)[1] : undefined;
+const only = args;
 const work = mkdtempSync(join(tmpdir(), "orr-renders-"));
 mkdirSync(out, { recursive: true });
 execFileSync("cargo", ["build", "--release", "-p", "orr_examples", "--example", "scene-viewer"], {
   cwd: repo,
   stdio: "inherit",
 });
-for (const shot of chosen) {
-  const stage = join(work, `${shot.name}.usda`);
-  const png = join(work, `${shot.name}.png`);
-  writeFileSync(stage, shot.usd);
+for (const scene of scenes) {
+  const shots = scene.shots.filter((s) => !only.length || only.includes(s.name));
+  if (!shots.length) continue;
+  const stage = join(work, `${scene.name}.usda`);
+  writeFileSync(stage, scene.usd);
+  const list = join(work, `${scene.name}.shots`);
+  writeFileSync(
+    list,
+    shots
+      .map((s) =>
+        [
+          join(work, `${s.name}.png`),
+          "--sun",
+          s.sun.join(","),
+          ...(s.fog ? ["--fog", s.fog.join(",")] : []),
+        ].join(" "),
+      )
+      .join("\n"),
+  );
   execFileSync(
     join(repo, "target/release/examples/scene-viewer"),
-    [stage, "--headless", "--width", "1600", "--out", png, ...(shot.args ?? [])],
+    [
+      stage,
+      "--headless",
+      "--width",
+      "1600",
+      "--shots",
+      list,
+      ...(frames ? ["--frames", frames] : []),
+    ],
     { cwd: repo, stdio: "inherit" },
   );
-  await sharp(png)
-    .webp({ quality: 86 })
-    .toFile(join(out, `${shot.name}.webp`));
-  console.log(`${shot.name}.webp`);
+  for (const s of shots) {
+    await sharp(join(work, `${s.name}.png`))
+      .webp({ quality: 86 })
+      .toFile(join(out, `${s.name}.webp`));
+    console.log(`${s.name}.webp`);
+  }
 }

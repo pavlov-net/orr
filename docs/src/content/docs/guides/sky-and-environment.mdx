@@ -74,12 +74,12 @@ both the sky background and path-traced bounce lighting.
 
 <Renders
   shots={[
-    { name: "sky-noon", label: "Sun 60° up", alt: "A plain under a deep blue midday sky, with a chrome and a white sphere in front and stone towers receding into pale haze." },
+    { name: "sky-noon", label: "Sun 60° up", alt: "A plain under a deep blue midday sky, with a chrome and a white sphere in front and stone ridges stepping back into pale haze." },
     { name: "sky-afternoon", label: "20°", alt: "The same plain in the afternoon: the sky pales toward the sun and the spheres cast long shadows." },
-    { name: "sky-golden", label: "5°", alt: "The plain at golden hour: a warm glow around the sun, dark towers against it and the distant ones fading into amber haze." },
+    { name: "sky-golden", label: "5°", alt: "The plain at golden hour: a warm glow around the sun, the near ridges dark against it and the far ones fading into amber haze." },
     { name: "sky-sunset", label: "0.5°", alt: "The plain at sunset: the sun's disc on the horizon under an orange band and a pink and violet sky." },
   ]}
-  caption="One sun moving down through orr_atmosphere's sky. The towers stand from 80 m to 20 km away, and the farther they are the more of the air's own colour they take on."
+  caption="One sun moving down through orr_atmosphere's sky. The ridges stand from 400 m to 24 km away, and the farther they are the more of the air's own colour they take on."
 />
 
 ### 1. Add dependencies in `Cargo.toml`
@@ -182,7 +182,7 @@ add height fog by updating [`Atmosphere`](/rust/orr_atmosphere/atmosphere/) and 
 
 <Renders
   shots={[
-    { name: "sky-fog", alt: "The golden-hour plain in height fog: the sun is a wide glow, the nearest tower is grey and the farther ones are nearly gone." },
+    { name: "sky-fog", alt: "The golden-hour plain in height fog: the sun is a wide glow, the nearest ridge is grey and the farther ones are nearly gone." },
   ]}
   caption="The golden-hour scene in height fog whose extinction is 0.01 per metre at the ground, falling by e every 40 m up."
 />
