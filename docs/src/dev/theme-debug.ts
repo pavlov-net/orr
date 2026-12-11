@@ -10,7 +10,7 @@ const BOX = "data-theme-debug-box";
 
 const pageCss = `
 html[data-grid] body { position: relative; }
-html[data-grid] :is(body, :popover-open, dialog:modal)::after {
+html[data-grid] :is(body, dialog:modal, #starlight__sidebar:popover-open > .sidebar-content)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -20,10 +20,18 @@ html[data-grid] :is(body, :popover-open, dialog:modal)::after {
     repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.35) 0 1px, transparent 1px calc(6 * var(--g))),
     repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.14) 0 1px, transparent 1px var(--g));
 }
-/* An open popover or modal dialog (the mobile menu, search) sits in the top layer, above anything
-   the page draws, so it draws the grid over itself too: fixed, on the viewport's grid, which the
-   fixed header shares. */
-html[data-grid] :is(:popover-open, dialog:modal)::after {
+/* The mobile menu and search sit in the top layer, above anything the page draws, so they draw the
+   grid over themselves too. The menu scrolls, so its grid is on its content and scrolls with it,
+   from the menu's top, a grid line under the header; it reaches the menu's foot when the content
+   is shorter. Search is fixed on the viewport's grid, which the fixed header shares. */
+html[data-grid] #starlight__sidebar:popover-open > .sidebar-content {
+  position: relative;
+}
+html[data-grid] #starlight__sidebar:popover-open > .sidebar-content::after {
+  bottom: auto;
+  height: max(100%, 100dvh - var(--sl-nav-height));
+}
+html[data-grid] dialog:modal::after {
   position: fixed;
 }
 /* A box marks a role's trimmed text, its content box, so padding around it (a sidebar row's, a
