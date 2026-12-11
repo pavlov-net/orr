@@ -14,7 +14,8 @@ import { fileURLToPath } from "node:url";
 import { svgPathBbox } from "svg-path-bbox";
 import { optimize } from "svgo";
 
-type Source = { url: string; sha256: string };
+// A logo file fetched from its owner, or one drawn here from an image the source names.
+type Source = { url: string; sha256: string } | { traced: string; svg: string };
 
 const simpleIcons = (name: string, sha256: string): Source => ({
   url: `https://raw.githubusercontent.com/simple-icons/simple-icons/e3b386971d784df2da5144b592cdda58c4fb1c75/icons/${name}.svg`,
@@ -51,6 +52,17 @@ const logos: Record<string, { parts: Source[]; license: string }> = {
       ),
     ],
     license: "Apache-2.0",
+  },
+  // Apple publishes Metal's logo only as an image: a rounded square with an M cut through it.
+  // This is that square with the M's outline, measured from the 128-pixel image, as a hole.
+  metal: {
+    parts: [
+      {
+        traced: "https://commons.wikimedia.org/wiki/File:Apple_Metal_logo,_version_2.png",
+        svg: `<svg viewBox="0 0 128 128"><path fill-rule="evenodd" d="M28 0h72a28 28 0 0 1 28 28v72a28 28 0 0 1-28 28H28A28 28 0 0 1 0 100V28A28 28 0 0 1 28 0ZM25 24.5V97h11l.4-41.6L69.7 96l.8-32.9 30.9 33.7h13.8L59.5 35l-1 28.9-32.6-39.4Z"/></svg>`,
+      },
+    ],
+    license: "public domain on Wikimedia Commons; a trademark of Apple",
   },
   slang: {
     parts: [
@@ -89,12 +101,9 @@ const outDir = fileURLToPath(new URL("assets/logos/", import.meta.url));
 mkdirSync(outDir, { recursive: true });
 
 /** One file's drawing as untransformed paths, and the box they cover. */
-async function part({ url, sha256 }: Source): Promise<{ paths: string; box: number[] }> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url}: ${response.status}`);
-  const source = await response.text();
-  const hash = createHash("sha256").update(source).digest("hex");
-  if (hash !== sha256) throw new Error(`${url}: sha256 is ${hash}, expected ${sha256}`);
+async function part(from: Source): Promise<{ paths: string; box: number[] }> {
+  const url = "url" in from ? from.url : from.traced;
+  const source = "url" in from ? await fetchPinned(from) : from.svg;
 
   const { data } = optimize(source, {
     multipass: true,
@@ -161,6 +170,15 @@ async function part({ url, sha256 }: Source): Promise<{ paths: string; box: numb
   return { paths, box };
 }
 
+async function fetchPinned({ url, sha256 }: { url: string; sha256: string }): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  const source = await response.text();
+  const hash = createHash("sha256").update(source).digest("hex");
+  if (hash !== sha256) throw new Error(`${url}: sha256 is ${hash}, expected ${sha256}`);
+  return source;
+}
+
 const round = (v: number) => +v.toFixed(3);
 
 for (const [name, { parts, license }] of Object.entries(logos)) {
@@ -185,7 +203,7 @@ for (const [name, { parts, license }] of Object.entries(logos)) {
     "<svg ",
     '<svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" fill="currentColor" ',
   );
-  const sources = parts.map((p) => p.url).join(", ");
+  const sources = parts.map((p) => ("url" in p ? p.url : `traced from ${p.traced}`)).join(", ");
   writeFileSync(join(outDir, `${name}.svg`), `<!-- ${sources} (${license}) -->\n${svg}\n`);
   console.log(`${name}: ${svg.length} bytes`);
 }
