@@ -1362,8 +1362,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // What the scatter leaves of the light past chain vertices: an ideal window and a walk keep
     // what the path had.
     bool walking = path_walks(LAYER) && walks && (s.lobe & LOBE_VOLUME) != 0;
-    // The surface the walk enters through, which sets its medium's albedo (`walk_volume`).
-    float2 walk_entry = walking ? float2(sqrt(b.alpha_iso), b.eta_refraction) : float2(0.0);
     bool window = LAYER && may2(MAY2_THIN_DIELECTRICS) && (s.lobe & (LOBE_SPECULAR | LOBE_TRANSMISSION)) == (LOBE_SPECULAR | LOBE_TRANSMISSION) && thin_walled(g);
     PathChain after = chain;
     if (goes)
@@ -1422,7 +1420,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             flags = on.cross(r, s, cold, inside, past) ? flags | HOT_INTERIOR : flags & ~HOT_INTERIOR;
         if (walking)
         {
-            store_walk(r, cold, x, s.wi, walk_entry, FIRST == 1, rng);
+            store_walk(r, cold, x, s.wi, FIRST == 1, rng);
             left = PAYLOAD_WALKS;
         }
         bool delta = (s.lobe & LOBE_SPECULAR) != 0;
@@ -2375,9 +2373,9 @@ bool path_walks(bool layer)
 }
 
 // Stores in a path's cold words `cold` the subsurface walk vertex `x` starts along `wi`, into its
-// surface of specular roughness and IOR `entry`: on the G-buffer's surface where `gbuffer`, else on
-// a hit's. Draws one sampler dimension of `rng`, which keys the walk's own sampler.
-void store_walk(PathRoot r, uint4* cold, PathVertex x, float3 wi, float2 entry, bool gbuffer, inout Sampler rng)
+// surface: on the G-buffer's surface where `gbuffer`, else on a hit's. Draws one sampler dimension
+// of `rng`, which keys the walk's own sampler.
+void store_walk(PathRoot r, uint4* cold, PathVertex x, float3 wi, bool gbuffer, inout Sampler rng)
 {
     GSurface g = x.surface;
     // A walk stays on its copy, which a hit names by its instance.
@@ -2385,7 +2383,7 @@ void store_walk(PathRoot r, uint4* cold, PathVertex x, float3 wi, float2 entry, 
     uint copy;
     if (!gbuffer && hit_copy(r.scene, g.instance, copy))
         owner = copy;
-    store_walk_words(cold, walk_from(r, x, g.bsdf, wi, entry.x, entry.y, rng), owner);
+    store_walk_words(cold, walk_from(r, x, g.bsdf, wi, rng), owner);
 }
 
 // Stores walk `e`, which has taken no step, in a path's cold words `cold`, with what it stays in,

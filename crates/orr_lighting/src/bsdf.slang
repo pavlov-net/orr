@@ -31,9 +31,10 @@
 // light less (`openpbr_ref::spec`); a coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
 // either side, where the reference adds a share by the coat's IOR and only seen from outside
 // (`openpbr_ref::spec`); a random walk's single-scattering albedo comes from a table fitted so a
-// thick slab seen head-on through the material's own interface returns the subsurface color, as
+// thick slab seen head-on through the material's own surface returns the subsurface color, as
 // OpenPBR defines that color (`orr_lighting.subsurface`), where the reference uses van de Hulst's
-// mapping, which ignores the interface and falls up to 20% short of it; and a metal's
+// mapping, which returns the color under light from every direction, ignoring the surface, and
+// seen head-on falls up to 20% short of it; and a metal's
 // multiple-scattering lobe takes the Fresnel factor of Heitz et al.'s random walk, the spec's
 // accurate model, where the reference's average Fresnel squared assumes the light meets exactly
 // two microfacets (`openpbr_ref::spec`, `METAL_*`).
@@ -1383,6 +1384,12 @@ public BsdfParams bsdf_collapse(BsdfParams p)
 {
     p.flags = (p.flags | BSDF_COLLAPSED) & ~BSDF_THIN_FILM;
     return p;
+}
+
+// The IOR of `p`'s base in vacuum, its specular weight applied as a change of IOR.
+public float bsdf_base_ior(BsdfParams p)
+{
+    return openpbr_apply_specular_weight_to_ior(p.specular_ior, p.specular_weight);
 }
 
 // The interior medium of a subsurface material (adobe's mapping from color and radius).

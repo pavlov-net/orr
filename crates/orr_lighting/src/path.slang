@@ -761,15 +761,15 @@ public struct WalkExitScatter : IScatter
     }
 }
 
-// The subsurface walk of vertex `x` (parameters `p`) entered along `wi` through a surface of
-// specular roughness `roughness` and IOR `ior` against the outside's (`walk_volume`). It starts
-// inside the traced surface, past the raster's error and float32 rounding at `x`'s magnitude and
-// coordinate scale, and draws from a sampler of its own, keyed on one dimension of `rng`.
-public Walk walk_from(PathRoot r, PathVertex x, BsdfParams p, float3 wi, float roughness, float ior, inout Sampler rng)
+// The subsurface walk of vertex `x` (parameters `p`) entered along `wi`, through the medium of
+// `walk_volume`. It starts inside the traced surface, past the raster's error and float32 rounding
+// at `x`'s magnitude and coordinate scale, and draws from a sampler of its own, keyed on one
+// dimension of `rng`.
+public Walk walk_from(PathRoot r, PathVertex x, BsdfParams p, float3 wi, inout Sampler rng)
 {
     GSurface g = x.surface;
     float3 origin = vertex_origin(x, -g.geometric_normal);
-    return walk_start(origin, wi, walk_volume(r.subsurface_table, p, roughness, ior), 1.0, walk_sampler(rng));
+    return walk_start(origin, wi, walk_volume(r.subsurface_table, p), 1.0, walk_sampler(rng));
 }
 
 // The exit scatter of a walk leaving at `x` with parameters `p`.

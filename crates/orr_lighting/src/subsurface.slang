@@ -176,7 +176,10 @@ float color_value(SubsurfaceTableGpu* t, uint e, uint k, uint j, uint i)
 // The single-scattering albedo for which a walk entered from straight above through a surface of
 // specular roughness `roughness` and IOR `ior` against the outside's carries per-channel `color`
 // back out of a semi-infinite medium of anisotropy `g`: OpenPBR's definition of the subsurface
-// color. Interpolated linearly between table entries; values outside the table take its nearest.
+// color. Interpolated linearly between table entries; values outside the table take its nearest,
+// so an IOR below 1 takes the index-matched entries. Past the anisotropy axis the edge's `s` holds
+// with `g` itself in the conversion, which strong forward scattering keeps near the color (by
+// similarity; 0.2% off at g = 0.99).
 public float3 subsurface_albedo(SubsurfaceTableGpu* t, float3 color, float g, float roughness, float ior)
 {
     uint e, k, j;
@@ -204,13 +207,14 @@ public float3 subsurface_albedo(SubsurfaceTableGpu* t, float3 color, float g, fl
     return albedo;
 }
 
-// The interior medium a walk through subsurface material `p` steps through, entered through a
-// surface of specular roughness `roughness` and IOR `ior` against the outside's: adobe's
-// extinction and anisotropy, and `subsurface_albedo`'s albedo for its color.
-public SubsurfaceVolume walk_volume(SubsurfaceTableGpu* t, BsdfParams p, float roughness, float ior)
+// The interior medium a walk through subsurface material `p` steps through: adobe's extinction
+// and anisotropy, and `subsurface_albedo`'s albedo for its color behind `p`'s own specular surface
+// in vacuum, where OpenPBR defines the color. A coat, fuzz or surrounding medium changes what the
+// walk carries out, as layering on the slab does.
+public SubsurfaceVolume walk_volume(SubsurfaceTableGpu* t, BsdfParams p)
 {
     SubsurfaceVolume v = bsdf_subsurface_volume(p);
-    v.albedo = subsurface_albedo(t, p.subsurface_color, v.anisotropy, roughness, ior);
+    v.albedo = subsurface_albedo(t, p.subsurface_color, v.anisotropy, p.specular_roughness, bsdf_base_ior(p));
     return v;
 }
 
