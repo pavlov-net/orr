@@ -146,6 +146,12 @@
   background: color-mix(in oklab, var(--sl-color-bg-accent) 75%, black);
 }
 
+/* The current page in the sidebar is filled like a primary button: Starlight fills it with the
+   accent text colour, on which white text falls short of 4.5:1. */
+:where(#starlight__sidebar) a[aria-current="page"] {
+  background-color: color-mix(in oklab, var(--sl-color-bg-accent) 85%, black);
+}
+
 .sl-link-button.secondary {
   background: var(--sl-color-bg-inline-code);
   color: var(--sl-color-white);
