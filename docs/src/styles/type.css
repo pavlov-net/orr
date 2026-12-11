@@ -12,8 +12,8 @@
  * Browsers without text-box get the same trim from negative margins (--no-trim). Inter's metrics,
  * per em, measured from the font: cap height 0.7275, ascent 0.96875, descent 0.2412. Its cap
  * height doesn't change along the optical size axis; its x-height does, so roles align by cap
- * height only. Hairlines are shadows, never borders, so they take no height. ?grid in the URL or
- * Ctrl+G draws the grid. */
+ * height only. Hairlines are shadows, never borders, so they take no height. In `astro dev`, the
+ * toolbar's Theme app draws the grid (src/dev/theme-debug.ts). */
 
 :root {
   --g: 0.25rem;
@@ -308,22 +308,6 @@ h1#_top {
 .tab > [role="tab"] {
   line-height: calc(5 * var(--g));
   padding-block: calc(1.5 * var(--g));
-}
-
-/* ── Grid overlay ──────────────────────────────────────────────────────────────────────────── */
-
-html[data-grid] body {
-  position: relative;
-}
-html[data-grid] body::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 9999;
-  pointer-events: none;
-  background:
-    repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.35) 0 1px, transparent 1px 28px),
-    repeating-linear-gradient(to bottom, rgb(0 140 255 / 0.14) 0 1px, transparent 1px 4px);
 }
 
 /* ── Pagination ────────────────────────────────────────────────────────────────────────────── */

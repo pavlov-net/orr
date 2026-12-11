@@ -12,6 +12,19 @@ export default defineConfig({
     "/guides/linking": "/guides/sky-and-environment/",
   },
   integrations: [
+    {
+      name: "theme-debug",
+      hooks: {
+        "astro:config:setup": ({ addDevToolbarApp }) => {
+          addDevToolbarApp({
+            id: "theme-debug",
+            name: "Theme",
+            icon: "grid",
+            entrypoint: new URL("./src/dev/theme-debug.ts", import.meta.url),
+          });
+        },
+      },
+    },
     starlight({
       plugins: [starlightLinksValidator()],
       title: "orr",
@@ -45,13 +58,6 @@ export default defineConfig({
         "./src/styles/api.css",
       ],
       // ?grid in the URL or Ctrl+G draws the baseline grid (src/styles/type.css).
-      head: [
-        {
-          tag: "script",
-          content:
-            'const r=document.documentElement;if(new URLSearchParams(location.search).has("grid"))r.dataset.grid="";addEventListener("keydown",e=>{if(e.ctrlKey&&e.key==="g")r.toggleAttribute("data-grid")});',
-        },
-      ],
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
       sidebar,
     }),
