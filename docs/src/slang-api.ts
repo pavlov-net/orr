@@ -526,7 +526,7 @@ class PageWriter {
   modulePage(): string {
     const m = this.module;
     const crate = this.model.modules.get(crateOf(m.name));
-    const link = (x: Module) => `<a href="${esc(pageUrl(x.name))}">${esc(x.name)}</a>`;
+    const link = (x: Module) => `<a href="${esc(pageUrl(x.name))}"><code>${esc(x.name)}</code></a>`;
     const where =
       crate === m
         ? "Crate"
@@ -587,7 +587,7 @@ class PageWriter {
     const { decl, module } = t;
     this.out.push(
       kindLine(
-        `${TYPE_KINDS[decl.kind]} in <a href="${esc(pageUrl(module.name))}">${esc(module.name)}</a>`,
+        `${TYPE_KINDS[decl.kind]} in <a href="${esc(pageUrl(module.name))}"><code>${esc(module.name)}</code></a>`,
         // The Rust type the build generates from this struct.
         ["Rust", this.model.rust.slang.get(`${module.name}.${decl.name}`)],
         source(module.file, decl.line),

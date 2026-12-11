@@ -89,12 +89,6 @@
 .api-member > .api-src {
   margin-top: calc(var(--member-cap) * var(--g) - var(--icon-foot));
 }
-/* The item's crate or module, which the kind line names, is set in code like every API name. */
-.api-kind > a {
-  font-family: var(--sl-font-mono);
-  font-feature-settings: "ss11";
-  font-size-adjust: cap-height var(--inter-cap);
-}
 /* A source link is an icon button, six units square, whose name shows below it on hover, set like
    the code blocks' "Copied" note. It sits in the line's box without growing it. */
 .api-source {

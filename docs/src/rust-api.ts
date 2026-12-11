@@ -1233,7 +1233,7 @@ class PageWriter {
     this.out.push(
       kindLine(
         parent.length
-          ? `${KIND_NAMES[kind] ?? kind} in <a href="${esc(pageUrl(parent))}">${esc(parent.join("::"))}</a>`
+          ? `${KIND_NAMES[kind] ?? kind} in <a href="${esc(pageUrl(parent))}"><code>${esc(parent.join("::"))}</code></a>`
           : "Crate",
         ["Slang", slang],
         sourceLink(item),
