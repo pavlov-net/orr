@@ -1073,7 +1073,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         added += throughput * emits.light(r, at, b, g, pixel, w0, first, scattered, mode.one_technique);
 
     // The cache holds the light a vertex scatters by its albedo: a path ends in it past its first
-    // vertex where its ray was diffuse or its footprint has outgrown the cell.
+    // vertex where its ray was diffuse or its footprint has outgrown the cell, at a surface that
+    // scatters mostly through broad lobes (`cache_takes`).
     float3 u_cell = rng.next4().xyz;
     // Past the root's dielectric depth a path ends at its layer, with the cache's light for the
     // interior there.
@@ -1104,11 +1105,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (update)
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
-            ends = scattered >= 2 && (last || apart) && any(cell.key != load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xy);
+            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && any(cell.key != load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xy);
         }
         else
         {
-            ends = last || ((was_diffuse || cone.x > cell.size) && apart);
+            ends = last || ((was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
         }
         float3 cached;
         if (ends && cache_lookup(r.cache, cell.key, cached))

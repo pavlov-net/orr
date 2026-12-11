@@ -488,6 +488,19 @@ public struct Bsdf : IDifferentiable
             || probability[THIN_DIFFUSE] > 0.0 || probability[DIELECTRIC_MS] > 0.0);
     }
 
+    // The share of `draw`'s directions that come from lobes whose width across their narrower axis,
+    // twice its alpha, is below `spread`: the specular lobe and the thin wall's specular
+    // transmission at the base's alpha, and the coat at its own. The other lobes count as broad.
+    float narrow_share(float spread)
+    {
+        float share = 0.0;
+        if (2.0 * min(alpha.x, alpha.y) < spread)
+            share += probability[SPECULAR] + probability[THIN_SPECULAR];
+        if (class_has(CLASS_COAT) && may(MAY_COAT) && 2.0 * min(coat_alpha.x, coat_alpha.y) < spread)
+            share += probability[COAT];
+        return share;
+    }
+
     // The density `sample` draws `wi` with, over every non-delta lobe.
     [ForwardDifferentiable]
     float pdf(no_diff float3 wi)
