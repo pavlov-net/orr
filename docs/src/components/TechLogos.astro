@@ -16,7 +16,7 @@ const { logos } = Astro.props as { logos: (keyof typeof names)[] };
 const svg = (logo: string) => {
   const file = files[`../assets/logos/${logo}.svg`];
   if (!file) throw new Error(`no logo named ${logo}`);
-  return file.replace(/^<!--.*?-->\n/, "").replace("<svg ", '<svg aria-hidden="true" ');
+  return file.replace(/^<!--.*?-->\n/, "");
 };
 ---
 

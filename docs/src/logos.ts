@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { svgPathBbox } from "svg-path-bbox";
 import { optimize } from "svgo";
 
@@ -52,7 +53,7 @@ const geometry = new Set([
   "clip-rule",
 ]);
 
-const outDir = join(import.meta.dir, "assets", "logos");
+const outDir = fileURLToPath(new URL("assets/logos/", import.meta.url));
 mkdirSync(outDir, { recursive: true });
 
 for (const [name, { url, sha256, license }] of Object.entries(logos)) {
@@ -103,19 +104,16 @@ for (const [name, { url, sha256, license }] of Object.entries(logos)) {
   if (/<(?!svg|path|\/)/.test(data) || data.includes("transform=")) {
     throw new Error(`${name}: shapes other than untransformed paths remain`);
   }
-  const box = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const [, d] of data.matchAll(/ d="([^"]*)"/g)) {
-    const [x0, y0, x1, y1] = svgPathBbox(d ?? "");
-    box[0] = Math.min(box[0]!, x0);
-    box[1] = Math.min(box[1]!, y0);
-    box[2] = Math.max(box[2]!, x1);
-    box[3] = Math.max(box[3]!, y1);
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [, d = ""] of data.matchAll(/ d="([^"]*)"/g)) {
+    const [px0, py0, px1, py1] = svgPathBbox(d);
+    [x0, y0, x1, y1] = [Math.min(x0, px0), Math.min(y0, py0), Math.max(x1, px1), Math.max(y1, py1)];
   }
-  const [x0, y0, x1, y1] = box.map((v) => +v!.toFixed(3)) as [number, number, number, number];
-  const svg = data.replace(
-    /viewBox="[^"]*"/,
-    `viewBox="${x0} ${y0} ${+(x1 - x0).toFixed(3)} ${+(y1 - y0).toFixed(3)}"`,
-  );
+  const box = [x0, y0, x1 - x0, y1 - y0].map((v) => +v.toFixed(3)).join(" ");
+  // The page names each logo, so the drawing itself is hidden from assistive technology.
+  const svg = data
+    .replace(/viewBox="[^"]*"/, `viewBox="${box}"`)
+    .replace("<svg ", '<svg aria-hidden="true" ');
   writeFileSync(join(outDir, `${name}.svg`), `<!-- ${url} (${license}) -->\n${svg}\n`);
-  console.log(`${name}: ${svg.length} bytes, ${(x1 - x0) / (y1 - y0)} wide per unit of height`);
+  console.log(`${name}: ${svg.length} bytes`);
 }
