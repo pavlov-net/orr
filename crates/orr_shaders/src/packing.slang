@@ -411,7 +411,7 @@ public float3 grid_position(int3 anchor, uint3 local, float step)
 // AXIS_PERMUTATIONS[permutation][i]; bit 0 of `signs` negates row 0, bit 1 row 1, and row
 // 2's sign makes the determinant +1. Index 0 is the identity.
 
-/// orr_pack::instance::ROTATION_STEP, the f32 nearest 1/sqrt(2) / 511.
+/// `orr_pack::instance::ROTATION_STEP`, the f32 nearest 1/sqrt(2) / 511.
 static const float ROTATION_STEP = 0.0013837706064805388;
 
 static const uint3 AXIS_PERMUTATIONS[6] = {

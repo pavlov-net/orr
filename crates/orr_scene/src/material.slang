@@ -28,7 +28,7 @@ public static const uint MATERIAL_ANISOTROPY = 1 << 12; ///< the specular lobe i
 /// Ray origin policy (gbuffer ORIGIN_*), 2 bits.
 public static const uint MATERIAL_ORIGIN_SHIFT = 13;
 public static const uint MATERIAL_ORIGIN_MASK = 3 << 13;  ///< the ray origin policy's bits
-/// `MaterialGpu.lobes` (orr_scene::material_lobes): what the material's surface may show beyond
+/// `MaterialGpu.lobes` (`orr_scene::material_lobes`): what the material's surface may show beyond
 /// the plain part, by its record's weights where the standard surface shades it and by what its
 /// linked surface type declares.
 public static const uint MATERIAL_LOBE_TRANSMISSION = 1 << 0;
@@ -50,7 +50,7 @@ public static const uint MATERIAL_OBJECT_COAT_NORMAL = 1 << 26;
 public static const uint MATERIAL_HAS_BACK = 1 << 28;
 /// Light leaves the surface as a caustic where its roughness falls below CHAIN_ROUGHNESS.
 public static const uint MATERIAL_CASTER = 1 << 29;
-/// orr_pack::material::CHAIN_ROUGHNESS: a lobe smoother than this carries light on as a caustic.
+/// `orr_pack::material::CHAIN_ROUGHNESS`: a lobe smoother than this carries light on as a caustic.
 public static const float CHAIN_ROUGHNESS = 0.1;
 /// Displacement reads TEXTURE_DISPLACEMENT_U and TEXTURE_DISPLACEMENT_V too.
 public static const uint MATERIAL_DISPLACED_TANGENT = 1 << 30;
@@ -112,7 +112,7 @@ public static const uint TEXTURE_DISPERSION_ABBE = 42;
 public static const uint TEXTURE_SLOTS = 43;  ///< texture slots per material
 
 /// `TextureSamplerGpu.modes`: what u and v read past 0..1, 3 bits each
-/// (orr_pack::material::wrap), then the filter's bits (orr_pack::material::filter).
+/// (`orr_pack::material::wrap`), then the filter's bits (`orr_pack::material::filter`).
 public static const uint TEXTURE_REPEAT = 0;
 public static const uint TEXTURE_CLAMP = 1;            ///< clamps to the edge
 public static const uint TEXTURE_MIRROR = 2;           ///< mirrors
@@ -133,11 +133,11 @@ public static const uint TEXTURE_CHANNEL_SHIFT = 12;   ///< where the first chan
 public static const uint TEXTURE_CHANNEL_MASK = 15;    ///< the first channel's bits
 public static const uint TEXTURE_PRIMARIES_SHIFT = 16; ///< where the primaries start
 public static const uint TEXTURE_PRIMARIES_MASK = 3;   ///< the primaries' bits
-/// orr_pack::material::TextureBinding::vertex.
+/// `orr_pack::material::TextureBinding::vertex`.
 public static const uint TEXTURE_VERTEX_SHIFT = 18;
 /// the vertex color binding's bits, at TEXTURE_VERTEX_SHIFT
 public static const uint TEXTURE_VERTEX_MASK = 7;
-/// orr_pack::material::TextureBinding::vertex_complement.
+/// `orr_pack::material::TextureBinding::vertex_complement`.
 public static const uint TEXTURE_VERTEX_COMPLEMENT_SHIFT = 21;
 /// the complement binding's bits, at TEXTURE_VERTEX_COMPLEMENT_SHIFT
 public static const uint TEXTURE_VERTEX_COMPLEMENT_MASK = 255;

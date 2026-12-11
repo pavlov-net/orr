@@ -14,6 +14,7 @@ import {
   esc,
   fieldStart,
   frontMatter,
+  kindLine,
   kw,
   LINE,
   list,
@@ -27,6 +28,7 @@ import {
   Urls,
   writePages,
 } from "./api-pages.ts";
+import { type RustIndex, rustIndex } from "./rust-api.ts";
 
 /** The site folder the pages go under. */
 const BASE = "slang";
@@ -174,8 +176,15 @@ const moduleDir = (name: string): string => name.replaceAll(".", "/").toLowerCas
 const pageUrl = (module: string, type?: string): string =>
   `/${BASE}/${moduleDir(module)}/${type ? `${type.toLowerCase()}/` : ""}`;
 
+/** Each Slang module's and type's URL by its full name, for links from the Rust pages. */
+export const slangIndex = (): Map<string, string> => new Model(readApi()).index();
+
 class Model {
   readonly modules = new Map<string, Module>();
+  /** The Rust pages, for links to them. */
+  rust: RustIndex = { paths: new Map(), slang: new Map() };
+  /** Rust paths the docs name that no Rust page has. */
+  readonly unlinked = new Set<string>();
   readonly types: TypePage[] = [];
   /** Each declaration's anchor on its module's or type's page. */
   readonly anchors = new Map<Decl, string>();
@@ -271,6 +280,32 @@ class Model {
       pick(list.filter((t) => crateOf(t.module.name) === crateOf(module.name))) ??
       pick(list)
     );
+  }
+
+  index(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const m of this.modules.values()) out.set(m.name, pageUrl(m.name));
+    for (const t of this.types) out.set(`${t.module.name}.${t.decl.name}`, t.url);
+    return out;
+  }
+
+  /**
+   * The Rust page of `path`, as a Slang doc names it in `module`: the one item whose path ends
+   * with it, as written, in the crate it names, or else in the module's crate and then in any.
+   * Only modules may be left out of its front.
+   */
+  rustUrl(path: string, module: Module): string | undefined {
+    const { paths } = this.rust;
+    const exact = paths.get(path);
+    if (exact) return exact;
+    const [first = "", ...rest] = path.split("::");
+    const find = (within: string, tail: string) => {
+      const urls = new Set<string>();
+      for (const [p, url] of paths) if (p.startsWith(within) && p.endsWith(tail)) urls.add(url);
+      return urls.size === 1 ? [...urls][0] : undefined;
+    };
+    if (paths.has(first)) return find(`${first}::`, `::${rest.join("::")}`);
+    return find(`${crateOf(module.name)}::`, `::${path}`) ?? find("", `::${path}`);
   }
 
   /** A member's anchor on its type's page, for links from that page. */
@@ -413,13 +448,23 @@ function docMarkdown(
     // A bare fence in a Slang doc holds Slang.
     fence: (info) => ({ info: info || "slang" }),
     text: (line) =>
-      line.replace(
-        /(?<![[`])`([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)`(?![\]`])/g,
-        (span, name: string) => {
-          const url = link(name);
-          return url ? `[${span}](${url})` : span;
-        },
-      ),
+      line
+        .replace(
+          /(?<![[`])`([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)`(?![\]`])/g,
+          (span, name: string) => {
+            const url = link(name);
+            return url ? `[${span}](${url})` : span;
+          },
+        )
+        // A Rust path, as `orr_pack::PatchParam::basis`, links to its Rust page.
+        .replace(
+          /(?<![[`])`([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)`(?![\]`])/g,
+          (span, path: string) => {
+            const url = model.rustUrl(path, module);
+            if (!url) model.unlinked.add(`${module.name}: ${span}`);
+            return url ? `[${span}](${url})` : span;
+          },
+        ),
   });
 }
 
@@ -428,9 +473,6 @@ function docMarkdown(
 
 /** A link to a line of a file on GitHub. */
 const source = (file: string, line: number): string => sourceUrl(relative(root, file), line);
-
-const kindLine = (text: string, src: string): string =>
-  `<p class="api-kind">${text}<a class="api-src" href="${esc(src)}">Source</a></p>`;
 
 /** The modules a crate's `lib.slang` exports, through the modules it exports in turn. */
 function closure(model: Model, crate: Module): Module[] {
@@ -494,7 +536,12 @@ class PageWriter {
               .filter((x) => x.exports.includes(m.name))
               .map(link)
               .join(", ")}`;
-    this.out.push(kindLine(where, source(m.file, 1)));
+    this.out.push(
+      kindLine(where, [
+        ["Rust", this.model.rust.paths.get(m.name.replaceAll(".", "::"))],
+        ["Source", source(m.file, 1)],
+      ]),
+    );
     this.docs(m, 1);
     const modules = crate === m ? closure(this.model, m) : [];
     if (modules.length) {
@@ -540,7 +587,11 @@ class PageWriter {
     this.out.push(
       kindLine(
         `${TYPE_KINDS[decl.kind]} in <a href="${esc(pageUrl(module.name))}">${esc(module.name)}</a>`,
-        source(module.file, decl.line),
+        [
+          // The Rust type the build generates from this struct.
+          ["Rust", this.model.rust.slang.get(`${module.name}.${decl.name}`)],
+          ["Source", source(module.file, decl.line)],
+        ],
       ),
     );
     // The declaration with its fields, or an interface's with its requirements.
@@ -651,14 +702,23 @@ ${list(crates.map((m) => summaryRow(pageUrl(m.name), m.name, m.doc)))}
 
 // ---------------------------------------------------------------------------------------------
 
-const model = new Model(readApi());
-const files = new Map<string, string>([["index.md", cratesPage(model)]]);
-for (const m of model.modules.values()) {
-  files.set(`${moduleDir(m.name)}/index.md`, new PageWriter(model, m).modulePage());
+// Run, not imported by rust-api.ts for its index.
+if (import.meta.main) {
+  const model = new Model(readApi());
+  model.rust = rustIndex();
+  const files = new Map<string, string>([["index.md", cratesPage(model)]]);
+  for (const m of model.modules.values()) {
+    files.set(`${moduleDir(m.name)}/index.md`, new PageWriter(model, m).modulePage());
+  }
+  for (const t of model.types) {
+    const file = `${moduleDir(t.module.name)}/${t.decl.name.toLowerCase()}.md`;
+    files.set(file, new PageWriter(model, t.module, t).typePage());
+  }
+  if (model.unlinked.size) {
+    console.log(
+      `Rust paths in Slang docs that no Rust page has:\n${[...model.unlinked].join("\n")}`,
+    );
+  }
+  writePages(outDir, files);
+  console.log(`Wrote ${files.size} Slang API pages to src/content/docs/${BASE}/`);
 }
-for (const t of model.types) {
-  const file = `${moduleDir(t.module.name)}/${t.decl.name.toLowerCase()}.md`;
-  files.set(file, new PageWriter(model, t.module, t).typePage());
-}
-writePages(outDir, files);
-console.log(`Wrote ${files.size} Slang API pages to src/content/docs/${BASE}/`);

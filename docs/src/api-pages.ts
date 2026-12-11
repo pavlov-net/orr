@@ -3,6 +3,13 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+declare global {
+  interface ImportMeta {
+    /** Whether this module is the script Bun runs, rather than one it imports. */
+    main: boolean;
+  }
+}
+
 const REPO_URL = "https://github.com/pavlov-net/orr";
 /** Source links point at the commit CI builds the site from, so their line numbers hold. */
 const COMMIT = process.env.GITHUB_SHA ?? "main";
@@ -166,4 +173,11 @@ export function docMarkdown(docs: string, shift: number, rewrite: DocRewrite): s
     out.push(prefix + rewrite.text(text, heading !== null));
   }
   return out.join("\n");
+}
+
+/** A page's kind line: what it is, then links, such as to its source and to its counterpart in
+ * the other language's reference. A link without a URL is left out. */
+export function kindLine(text: string, links: [label: string, url: string | undefined][]): string {
+  const as = links.flatMap(([label, url]) => (url ? [`<a href="${esc(url)}">${label}</a>`] : []));
+  return `<p class="api-kind">${text}${as.length ? `<span class="api-src">${as.join("")}</span>` : ""}</p>`;
 }

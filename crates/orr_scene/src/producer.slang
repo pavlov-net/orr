@@ -54,15 +54,15 @@ public struct ProducerBatch
 {
     ProducerClusterGpu* clusters;   ///< the emitted clusters
     float3* positions;    ///< relative to the entry's transform
-    float3* previous;     ///< each vertex's position last frame; null unless ProducerDesc::previous_positions
+    float3* previous;     ///< each vertex's position last frame; null unless `ProducerDesc::previous_positions`
     uint3* attrs;         ///< normal oct 2x16 snorm, then uv 2x f32 (uv set 1 too where `uv1` is null)
     float2* uv1;          ///< uv set 1; null but on a subdivision copy that carries it
     uint2* colors;        ///< the vertex color stream, 4x f16 (`producer_color_word`); null where it reads 1
-    uint* vertex_user;    ///< null unless ProducerDesc::vertex_user
+    uint* vertex_user;    ///< null unless `ProducerDesc::vertex_user`
     uint* cluster_count;            ///< clusters emitted, counting past `max_clusters`
     uint* vertex_count;             ///< vertices emitted, counting past `max_vertices`
     TopologyGpu* topologies;        ///< the entry's topologies
-    GeneratedClusterGpu* generated; ///< per cluster of a tessellated entry's batch; null unless ProducerDesc::generated_records
+    GeneratedClusterGpu* generated; ///< per cluster of a tessellated entry's batch; null unless `ProducerDesc::generated_records`
     uint* segments;       ///< per segment: its first vertex, from which it runs to the next; null outside strand entries
     uint* segment_user;   ///< per segment: the producer's word
     float* radii;         ///< per vertex of a strand or point entry: the strand's or point's radius, m, relative to the entry's transform
