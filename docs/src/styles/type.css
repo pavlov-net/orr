@@ -92,6 +92,7 @@ h1#_top {
 .pagination-links a > span {
   --cap: 2.5;
   --lh: 5;
+  min-width: 0;
   color: var(--sl-color-gray-3);
 }
 .card .title > span {
@@ -498,6 +499,11 @@ h1#_top {
   --t-lh: 6;
   --t-size: calc(var(--t-cap) * var(--g) / var(--inter-cap));
   display: block;
+  /* A title longer than its link is cut to one line; the link's text keeps all of it. Only its
+     width clips, as its descenders fall outside its trimmed box. */
+  overflow-x: clip;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--sl-color-white);
   font-size: var(--t-size);
   font-weight: 500;
