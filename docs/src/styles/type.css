@@ -348,7 +348,7 @@ h1#_top {
   border: 0;
   background-color: var(--sl-color-gray-6);
   box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
-  padding: calc(4 * var(--g));
+  padding: calc(6 * var(--g));
 }
 .starlight-aside--note {
   --sl-color-asides-text-accent: var(--sl-color-blue-high);
@@ -372,6 +372,11 @@ h1#_top {
   height: 1em;
   margin-inline-end: calc(2 * var(--g));
   vertical-align: calc(var(--inter-cap) * 0.5em - 0.5em);
+}
+/* The icon is one em wide, so its stroke matches the title's stems when it is as wide as a stem of
+   Inter at the title's weight 600, 0.127em, on the icon's 24-unit drawing. */
+.starlight-aside__icon :where(*) {
+  stroke-width: 3.05;
 }
 .starlight-aside__title + .starlight-aside__content {
   margin-top: calc(4 * var(--g));
