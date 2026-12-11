@@ -7,9 +7,9 @@
 
   /* Inter's optical size axis tightens large headings on its own. */
   --sl-font: "Inter Variable", system-ui, sans-serif;
-  /* Code is set in Geist Mono on every platform, so its widths and heights are the same
-     everywhere. It is an open font drawn after SF Mono, which can't be served to visitors. */
-  --sl-font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  /* Code is set in Fira Code on every platform, so its widths, heights and ligatures are the
+     same everywhere. */
+  --sl-font-mono: "Fira Code Variable", ui-monospace, monospace;
 }
 
 /* Screen only, so Starlight's print styles still print in light colors. */
