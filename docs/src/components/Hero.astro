@@ -35,6 +35,9 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
           <Image class="logo on-dark" src={logoDark} alt={title} loading="eager" />
           <Image class="logo on-light" src={logoLight} alt={title} loading="eager" />
         </h1>
+        <script is:inline>
+          document.documentElement.dataset.heroLogo = "";
+        </script>
         {data.draft && <DraftContentNotice />}
         {tagline && <div class="tagline" set:html={tagline} />}
       </div>
@@ -61,6 +64,21 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
     </div>
   </div>
 </div>
+
+<script>
+  // The header's logo hides while this one shows below the header, so the page never shows two.
+  const title = document.getElementById("_top");
+  const header = document.querySelector<HTMLElement>("header.header");
+  if (title && header) {
+    new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) document.documentElement.dataset.heroLogo = "";
+        else delete document.documentElement.dataset.heroLogo;
+      },
+      { rootMargin: `-${header.offsetHeight}px 0px 0px 0px` },
+    ).observe(title);
+  }
+</script>
 
 <style>
   /* Spacing here is in 4px grid units (src/styles/type.css). The render's height is rounded down
@@ -108,6 +126,17 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
   :global(:root[data-theme="light"]) .on-dark,
   :global(:root:not([data-theme="light"])) .on-light {
     display: none;
+  }
+
+  :global(.site-title) {
+    transition:
+      opacity 100ms ease-out,
+      visibility 100ms;
+  }
+
+  :global(:root[data-hero-logo] .site-title) {
+    opacity: 0;
+    visibility: hidden;
   }
 
   .tagline {
