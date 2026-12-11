@@ -1404,7 +1404,7 @@ public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi)
     // that shades no class.
     if (!may(MAY_COAT) || (p.flags & BSDF_COAT) == 0 || !(p.coat_weight > 0.0) || all(p.coat_color >= 1.0))
         return float3(1.0);
-    float c = (p.flags & BSDF_COAT_FRAME) != 0 ? dot(p.coat_normal, wi) : dot(n, wi);
+    float c = abs(dot((p.flags & BSDF_COAT_FRAME) != 0 ? p.coat_normal : n, wi));
     return lerp(float3(1.0), coat_transmittance(p.coat_color, max(p.coat_ior, MIN_IOR), max(c, MIN_COS)), p.coat_weight);
 }
 
