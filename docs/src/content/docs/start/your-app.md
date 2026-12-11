@@ -36,14 +36,14 @@ orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
 ```
 
 :::tip[Which crates do you actually need?]
-- **`orr`** is always required and exposes its sub-crates as modules (`orr::gpu`, `orr::scene`,
-  `orr::lighting`, `orr::output`, `orr::pack`, and `orr::math` for `glam` vector/quaternion types
+- **[`orr`](/rust/orr/)** is always required and exposes its sub-crates as modules ([`orr::gpu`](/rust/orr_gpu/), [`orr::scene`](/rust/orr_scene/),
+  [`orr::lighting`](/rust/orr_lighting/), [`orr::output`](/rust/orr_output/), [`orr::pack`](/rust/orr_pack/), and [`orr::math`](/rust/orr_math/) for `glam` vector/quaternion types
   and camera helpers).
-- **`orr_cook`** lets you cook glTF, USD, and procedural meshes at startup. If you only cook assets
+- **[`orr_cook`](/rust/orr_cook/)** lets you cook glTF, USD, and procedural meshes at startup. If you only cook assets
   offline with the `orr_cook` CLI, you can leave it out of your runtime dependencies.
-- **`orr_color`** provides helpers like `rec709_to_rec2020` for specifying colors in orr's linear
+- **[`orr_color`](/rust/orr_color/)** provides helpers like `rec709_to_rec2020` for specifying colors in orr's linear
   Rec.2020 working space.
-- You can add **`orr_atmosphere`**, **`orr_shaders`**, **`orr_egui`**, or **`orr_animation`** later
+- You can add **[`orr_atmosphere`](/rust/orr_atmosphere/)**, **[`orr_shaders`](/rust/orr_shaders/)**, **[`orr_egui`](/rust/orr_egui/)**, or **[`orr_animation`](/rust/orr_animation/)** later
   as you need them.
 :::
 

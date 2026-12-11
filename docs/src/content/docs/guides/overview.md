@@ -22,24 +22,27 @@ Device (GPU, queues, pipeline cache/store)
       └── ViewHistoryId ──▶ persistent per-camera temporal state
 ```
 
-- **`Device`** (`orr::gpu::Device`): The GPU, its command queues, and its disk pipeline
-  cache/store. Created once per process.
-- **`Display`** (`orr::output::Display`): Owns the swapchain and presentation thread for one
-  window (borrowed via `raw-window-handle`). Optional: headless or texture-only apps don't need
-  one.
-- **`Renderer`** (`orr::Renderer`): Holds mounted asset packs, streaming pools, and any number of
-  scenes. Drives the frame loop.
-- **Pack (`MountId`):** An archive file (or in-memory buffer) produced ahead of time by
-  `orr_cook`. You mount packs on the renderer and look up their models, layouts, and textures.
-- **Scene (`SceneId`):** A world containing placed model instances, transform groups, lights,
-  decals, domes, and an optional sky/environment and medium.
-- **View history (`ViewHistoryId`):** Carries temporal state from one frame to the next for a
-  camera: auto-exposure adaptation, light sampling feedback, and the temporal history that DLSS or
-  MetalFX blends.
+- **Device** ([`orr::gpu::Device`](/rust/orr_gpu/device/)): The GPU, its command queues, and its disk
+  pipeline cache/store. Created once per process.
+- **Display** ([`orr::output::Display`](/rust/orr_output/display/)): Owns the swapchain and
+  presentation thread for one window (borrowed via `raw-window-handle`). Optional: headless or
+  texture-only apps don't need one.
+- **Renderer** ([`orr::Renderer`](/rust/orr/renderer/)): Holds mounted asset packs, streaming
+  pools, and any number of scenes. Drives the frame loop.
+- **Pack** ([`MountId`](/rust/orr_scene/mountid/)): An archive file (or in-memory buffer) produced
+  ahead of time by [`orr_cook`](/rust/orr_cook/). You mount packs on the renderer and look up their
+  models, layouts, and textures.
+- **Scene** ([`SceneId`](/rust/orr_scene/sceneid/)): A world containing placed model instances,
+  transform groups, lights, decals, domes, and an optional sky/environment and medium.
+- **View history** ([`ViewHistoryId`](/rust/orr_scene/viewhistoryid/)): Carries temporal state from
+  one frame to the next for a camera: auto-exposure adaptation, light sampling feedback, and the
+  temporal history that DLSS or MetalFX blends.
 
-orr's own types live at its root (`orr::Renderer`, `orr::Frame`, `orr::LitView`), while its
-sub-crates are exposed as short modules (`orr::gpu`, `orr::scene`, `orr::lighting`, `orr::output`,
-`orr::pack`, and `orr::math`).
+orr's own types live at its root ([`orr::Renderer`](/rust/orr/renderer/),
+[`orr::Frame`](/rust/orr/frame/), [`orr::LitView`](/rust/orr/litview/)), while its sub-crates are
+exposed as short modules ([`orr::gpu`](/rust/orr_gpu/), [`orr::scene`](/rust/orr_scene/),
+[`orr::lighting`](/rust/orr_lighting/), [`orr::output`](/rust/orr_output/),
+[`orr::pack`](/rust/orr_pack/), and [`orr::math`](/rust/orr_math/)).
 
 ## Things to know upfront
 
@@ -49,19 +52,20 @@ A few design choices affect how you write code from day one:
 
 orr doesn't use arbitrary intensity sliders:
 
-- **Distances** are in **meters** (`DVec3` in world space so large worlds stay jitter-free).
-- **Directional lights** (like the sun) use **lux** (`illuminance`).
-- **Point and sphere lights** use **candela** (`intensity`).
-- **Area lights and emissive materials** use **nits** (`cd/m²`, `luminance` /
+- **Distances** are in meters (`DVec3` in world space so large worlds stay jitter-free).
+- **Directional lights** (like the sun) use lux (`illuminance`).
+- **Point and sphere lights** use candela (`intensity`).
+- **Area lights and emissive materials** use nits (`cd/m²`, `luminance` /
   `emission_luminance`).
 - **Auto exposure** adapts to real-world luminance automatically (starting from a configurable
   EV100), just like a camera.
 
 ### 2. Colors are linear Rec.2020
 
-All lighting, materials, and light colors in orr are in **linear Rec.2020**, not sRGB / Rec.709.
-`orr_cook` converts imported textures and materials from glTF/USD automatically. When you specify
-RGB colors in Rust code by hand, convert familiar linear Rec.709 values with `orr_color`:
+All lighting, materials, and light colors in orr are in linear Rec.2020, not sRGB / Rec.709.
+[`orr_cook`](/rust/orr_cook/) converts imported textures and materials from glTF/USD automatically.
+When you specify RGB colors in Rust code by hand, convert familiar linear Rec.709 values with
+[`orr_color`](/rust/orr_color/):
 
 ```rust
 let gold = orr_color::rec709_to_rec2020(orr::math::Vec3::new(1.0, 0.77, 0.34)).as_vec3();
@@ -70,7 +74,8 @@ let gold = orr_color::rec709_to_rec2020(orr::math::Vec3::new(1.0, 0.77, 0.34)).a
 ### 3. Right-handed, Y-up coordinates
 
 World space is right-handed with `+Y` up (matching glTF and `orr::math::camera::rh`). A camera's
-`rotation` in `LitView` is the **world-from-view** quaternion (so `look_at_quat(eye, target, Vec3::Y).inverse()`).
+`rotation` in [`LitView`](/rust/orr/litview/) is the world-from-view quaternion (so
+`look_at_quat(eye, target, Vec3::Y).inverse()`).
 
 ### 4. Fixed frame order, no render graph
 
@@ -89,8 +94,9 @@ Your render thread drives every frame in the same sequence:
 
 orr never stalls your window while reading archives, streaming meshlets/textures, or compiling
 heavy GPU path-tracing pipelines. Instead, you lend worker threads to `renderer.loading()`. On a
-cold pipeline cache, views render black (reporting `RenderedView::compiling == true`) while the
-window and UI stay completely responsive, then light up the moment compilation finishes.
+cold pipeline cache, views render black (reporting [`RenderedView::compiling`](/rust/orr/renderedview/)
+`== true`) while the window and UI stay completely responsive, then light up the moment compilation
+finishes.
 
 ## Roadmap
 
@@ -105,9 +111,10 @@ The rest of the guides walk through building a complete base application, step b
 4. [The frame loop and camera](/guides/frames/): drive the frame loop, control the camera, handle
    resizes/minimizing, and capture screenshots.
 5. [Sky, atmosphere, and environments](/guides/sky-and-environment/): add a physical sky with
-   `orr_atmosphere` or an HDR environment dome.
+   [`orr_atmosphere`](/rust/orr_atmosphere/) or an HDR environment dome.
 6. [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/): wire up ray reconstruction,
-   frame generation, HDR/exposure settings, and an `egui` or `gpui` overlay.
+   frame generation, HDR/exposure settings, and an [`orr_egui`](/rust/orr_egui/) or
+   [`orr_gpui`](/rust/orr_gpui/) overlay.
 7. [Custom Slang shaders](/guides/custom-shaders/): link custom surfaces, displacement, geometry,
    and compute passes into orr.
 

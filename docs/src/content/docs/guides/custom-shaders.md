@@ -7,10 +7,10 @@ sidebar:
 
 orr has no runtime node-based material graph or shader plugin registry. Instead, custom rendering
 logic is written in **[Slang](https://shader-slang.org/)** and **linked directly into orr's
-kernels** when your crate builds, using `orr_shaders::build::Build` in your `build.rs`.
+kernels** when your crate builds, using [`orr_shaders::build::Build`](/rust/orr_shaders/build/build/) in your `build.rs`.
 
 This gives your custom shaders full access to orr's data structures and zero runtime dispatch
-overhead, while `orr_shaders` validates struct layouts and generates matching Rust bindings
+overhead, while [`orr_shaders`](/rust/orr_shaders/) validates struct layouts and generates matching Rust bindings
 automatically.
 
 ## Two ways to write Slang for orr
@@ -19,19 +19,19 @@ automatically.
    five extension points (surfaces, displacement, procedural geometry, environment, medium).
 2. **Compile standalone kernels (`Build::kernels`):** build your own compute or mesh shaders
    (for example to animate transforms, generate procedural fields, or run a post-processing hook)
-   and invoke them through `orr::gpu`.
+   and invoke them through [`orr::gpu`](/rust/orr_gpu/).
 
 ## 1. Linking into orr's kernels
 
-`orr_shaders::build::LinkPoint` exposes five extension points:
+[`orr_shaders::build::LinkPoint`](/rust/orr_shaders/build/linkpoint/) exposes five extension points:
 
 | `LinkPoint` | Slang interface | What it lets you customize |
 | --- | --- | --- |
-| `LinkPoint::Surface` | `ISurface` | Custom shading models / procedural surface evaluation (multiple types per build) |
-| `LinkPoint::Displacement` | `IDisplacement` | Custom procedural displacement on tessellated/subdivided geometry (multiple types) |
-| `LinkPoint::Drawn` | `IDrawn` | Procedural geometry drawn into the visibility buffer and resolved in shading (multiple types) |
-| `LinkPoint::Environment` | `IEnvironment` | Sky / background environment evaluation (at most one per build, e.g. `AtmosphereSky`) |
-| `LinkPoint::Medium` | `IMedium` | Participating medium / atmospheric scattering (at most one per build, e.g. `AtmosphereMedium`) |
+| `LinkPoint::Surface` | [`ISurface`](/slang/orr_scene/surface/isurface/) | Custom shading models / procedural surface evaluation (multiple types per build) |
+| `LinkPoint::Displacement` | [`IDisplacement`](/slang/orr_scene/displacement/idisplacement/) | Custom procedural displacement on tessellated/subdivided geometry (multiple types) |
+| `LinkPoint::Drawn` | [`IDrawn`](/slang/orr_scene/drawn/idrawn/) | Procedural geometry drawn into the visibility buffer and resolved in shading (multiple types) |
+| `LinkPoint::Environment` | [`IEnvironment`](/slang/orr_lighting/environment/ienvironment/) | Sky / background environment evaluation (at most one per build, e.g. [`AtmosphereSky`](/slang/orr_atmosphere/atmosphere/atmospheresky/)) |
+| `LinkPoint::Medium` | [`IMedium`](/slang/orr_lighting/media/imedium/) | Participating medium / atmospheric scattering (at most one per build, e.g. [`AtmosphereMedium`](/slang/orr_atmosphere/atmosphere/atmospheremedium/)) |
 
 ### Registering your shader directory and linking types
 
@@ -63,7 +63,7 @@ fn main() {
 With `include_as("my_app", dir.join("shaders"))`, a file at `shaders/terrain_surface.slang` is
 imported and linked as `"my_app.terrain_surface"`.
 
-Then include the generated `orr_kernels.rs` and pass `&KERNELS` in `RendererDesc::kernels`:
+Then include the generated `orr_kernels.rs` and pass `&KERNELS` in [`RendererDesc::kernels`](/rust/orr_scene/rendererdesc/):
 
 ```rust
 mod linked {
@@ -76,14 +76,14 @@ let desc = RendererDesc {
 };
 ```
 
-For a complete working example of linking custom procedural geometry (`IDrawn`) and shading
-(`ISurface`) alongside `orr_atmosphere`, look at `examples/build.rs` and `examples/grass/` in the
+For a complete working example of linking custom procedural geometry ([`IDrawn`](/slang/orr_scene/drawn/idrawn/)) and shading
+([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside [`orr_atmosphere`](/rust/orr_atmosphere/), look at `examples/build.rs` and `examples/grass/` in the
 repository.
 
 ## 2. Compiling standalone compute or mesh kernels
 
-If you want to run your own GPU compute passes in `Frame::update_scenes`, `ViewHooks::scene_referred`,
-or `ViewHooks::display_linear`, use `Build::kernels` in `build.rs`:
+If you want to run your own GPU compute passes in [`Frame::update_scenes`](/rust/orr/frame/), [`ViewHooks::scene_referred`](/rust/orr/viewhooks/),
+or `ViewHooks::display_linear`, use [`Build::kernels`](/rust/orr_shaders/build/build/) in `build.rs`:
 
 ```rust
 // build.rs
@@ -102,7 +102,7 @@ fn main() {
 }
 ```
 
-The [Slang API](/slang/) lists what each crate's module exports to your shaders.
+The [Slang API](/slang/) lists what each crate's module exports to your shaders (including [`orr_scene`](/slang/orr_scene/), [`orr_lighting`](/slang/orr_lighting/), [`orr_color`](/slang/orr_color/), and [`orr_atmosphere`](/slang/orr_atmosphere/)).
 
 Include the generated `orr_shaders.rs` in your crate:
 
@@ -126,4 +126,4 @@ If your `build.rs` compiles both standalone kernels (`orr_shaders.rs`) and linke
 
 Enable the `hot-reload` feature on `orr` in dev builds to watch your Slang sources on disk,
 recompile modified kernels automatically, and swap their GPU pipelines at the start of the next
-frame (`Frame::reloads()` reports what reloaded).
+frame ([`Frame::reloads()`](/rust/orr/frame/) reports what reloaded).

@@ -9,9 +9,9 @@ By default, a fresh scene has no environment and no participating medium, so ray
 see pure black. You have two main options to light your background and ambient bounce light:
 
 - **Option 1: Environment domes (`add_dome`).** Simplest! Works out of the box with
-  `RendererDesc::default()` and requires **no `build.rs` or shader linking**. Great for studio
+  [`RendererDesc::default()`](/rust/orr_scene/rendererdesc/) and requires **no `build.rs` or shader linking**. Great for studio
   HDRIs, skyboxes, or getting your first lit scene on screen fast.
-- **Option 2: Physical sky & air (`orr_atmosphere`).** Physically based spectral sky, Rayleigh
+- **Option 2: Physical sky & air ([`orr_atmosphere`](/rust/orr_atmosphere/)).** Physically based spectral sky, Rayleigh
   and Mie scattering, sun/moon discs, aerial perspective haze, and optional height fog. Requires
   linking `orr_atmosphere` into orr's kernels in a tiny `build.rs`.
 
@@ -19,7 +19,7 @@ see pure black. You have two main options to light your background and ambient b
 
 ### Quick constant ambient sky
 
-Even without an HDR texture, you can add a uniform sky dome in three lines inside a frame so
+Even without an HDR texture, you can add a uniform sky [`Dome`](/rust/orr_scene/dome/) in three lines inside a frame so
 ambient lighting and reflections are immediately visible:
 
 ```rust
@@ -39,8 +39,8 @@ w.add_dome(&Dome {
 
 ### Cooked HDRI environment map
 
-To use an `.exr` or `.hdr` panorama, cook it with `orr_cook` as an environment texture (or let a
-USD stage's dome light cook it automatically), mount the pack, and pass its `TextureIndex` to
+To use an `.exr` or `.hdr` panorama, cook it with [`orr_cook`](/rust/orr_cook/) as an environment texture (or let a
+USD stage's dome light cook it automatically), mount the pack, and pass its [`TextureIndex`](/rust/orr_shaders/abi/textureindex/) to
 `add_dome`:
 
 ```rust
@@ -66,13 +66,13 @@ w.add_dome(&Dome {
 
 ## Option 2: Physical sky and air with `orr_atmosphere`
 
-For outdoor worlds, `orr_atmosphere` gives you a physically based spectral sky, realistic sunrise
+For outdoor worlds, [`orr_atmosphere`](/rust/orr_atmosphere/) gives you a physically based spectral sky, realistic sunrise
 and sunset colors, aerial perspective over kilometers, and optional height fog, all evaluated in
 both the sky background and path-traced bounce lighting.
 
 ### 1. Add dependencies in `Cargo.toml`
 
-Add `orr_atmosphere` and `orr_shaders` to `[dependencies]`, and `orr_shaders` with its `build`
+Add `orr_atmosphere` and [`orr_shaders`](/rust/orr_shaders/) to `[dependencies]`, and `orr_shaders` with its `build`
 feature to `[build-dependencies]`:
 
 ```toml
@@ -86,8 +86,8 @@ orr_shaders = { git = "https://github.com/pavlov-net/orr", rev = "<commit>", fea
 
 ### 2. Link the sky and medium in `build.rs`
 
-Create a `build.rs` next to `Cargo.toml` that links `AtmosphereSky` (as the environment) and
-`AtmosphereMedium` (as the atmospheric medium) into orr's kernels:
+Create a `build.rs` next to `Cargo.toml` that links [`AtmosphereSky`](/slang/orr_atmosphere/atmosphere/atmospheresky/) (as the environment) and
+[`AtmosphereMedium`](/slang/orr_atmosphere/atmosphere/atmospheremedium/) (as the atmospheric medium) into orr's kernels:
 
 ```rust
 // build.rs
@@ -117,7 +117,7 @@ fn main() {
 ### 3. Pass the linked `KERNELS` to `RendererDesc`
 
 Include the generated `orr_kernels.rs` in your crate and pass `&linked::KERNELS` when creating the
-`Renderer`:
+[`Renderer`](/rust/orr/renderer/):
 
 ```rust
 mod linked {
@@ -166,7 +166,7 @@ f.update_scenes(&mut |cx| {
 
 Move the sun anytime with `w.set_light(sun, &Light::Directional(solar_disc(new_dir)))` and the sky
 color, shadows, and haze update automatically! You can also tune haze, aerosols, ground albedo, or
-add height fog by updating `Atmosphere` and calling `sky.set(&atmosphere)`.
+add height fog by updating [`Atmosphere`](/rust/orr_atmosphere/atmosphere/) and calling [`sky.set(&atmosphere)`](/rust/orr_atmosphere/atmospherestate/).
 
 ## Next step
 

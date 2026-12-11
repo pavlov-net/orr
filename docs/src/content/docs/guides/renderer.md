@@ -5,18 +5,21 @@ sidebar:
   order: 2
 ---
 
-Your application starts by creating three objects: an `orr::gpu::Device`, an optional `Display`
-tied to your window, and the `Renderer` itself, then lending a few threads to `renderer.loading()`.
+Your application starts by creating three objects: an [`orr::gpu::Device`](/rust/orr_gpu/device/),
+an optional [`Display`](/rust/orr_output/display/) tied to your window, and the
+[`Renderer`](/rust/orr/renderer/) itself, then lending a few threads to
+[`renderer.loading()`](/rust/orr_scene/loading/).
 
 ## 1. Create the GPU device (and enable pipeline caching)
 
 Path-tracing pipelines are expensive for the GPU driver to compile from scratch. Always give
-`DeviceDesc` a persistent disk cache path so only the very first launch pays that cost:
+[`DeviceDesc`](/rust/orr_gpu/devicedesc/) a persistent disk cache path so only the very first
+launch pays that cost:
 
 - **Vulkan (Windows / Linux)** uses `pipeline_store`: a directory holding one file per compiled
   pipeline. Each pipeline is saved as soon as it compiles, so even an interrupted run keeps its
-  progress. Use `orr::gpu::trim_pipeline_store` at startup to cap its size on disk (for example
-  1 GiB).
+  progress. Use [`orr::gpu::trim_pipeline_store`](/rust/orr_gpu/) at startup to cap its size on
+  disk (for example 1 GiB).
 - **Metal (macOS)** uses `pipeline_cache`: a single binary archive file per executable.
 
 Setting both fields is safe and cross-platform: each backend uses the one it supports and ignores
@@ -46,17 +49,17 @@ let gpu = Device::new(&DeviceDesc {
 ```
 
 :::tip[Enabling DLSS hooks on Windows]
-If you plan to use DLSS Ray Reconstruction or Frame Generation on Windows, you **must** pass
-`DlssSdk::device_hooks(project_id)` in `DeviceDesc::hooks` when creating the `Device`, because
-NGX registers its required Vulkan extensions at device creation time. See
+If you plan to use DLSS Ray Reconstruction or Frame Generation on Windows, you must pass
+[`DlssSdk::device_hooks`](/rust/orr_dlss/dlsssdk/) in `DeviceDesc::hooks` when creating the
+`Device`, because NGX registers its required Vulkan extensions at device creation time. See
 [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/) for the exact snippet.
 :::
 
 ## 2. Attach your window with `Display`
 
 orr never creates or owns your OS window. Use whatever windowing library you prefer (such as
-`winit`, `sdl3`, or native platform APIs) and hand `Display::new` its `RawWindowHandle` and
-`RawDisplayHandle` from `raw-window-handle`:
+`winit`, `sdl3`, or native platform APIs) and hand [`Display::new`](/rust/orr_output/display/) its
+`RawWindowHandle` and `RawDisplayHandle` from `raw-window-handle`:
 
 ```rust
 use orr::Renderer;
@@ -80,18 +83,20 @@ let mut renderer = Renderer::new(&gpu, desc).expect("create renderer");
 
 A few important details:
 
-- `display`'s `frames_in_flight` **must match** `desc.frames_in_flight`.
-- `DisplayRequest::default()` automatically enables HDR when the OS and monitor have HDR turned
-  on, and falls back to SDR otherwise, with vsync on.
-- **Headless / offscreen apps** can skip creating `Display` completely and pass `display: None` in
-  `FrameDesc` (and set `present: false` on `QueueRequest`).
-- Keep your window alive until **after** `Display` is dropped!
+- `display`'s `frames_in_flight` must match [`RendererDesc::frames_in_flight`](/rust/orr_scene/rendererdesc/).
+- [`DisplayRequest::default()`](/rust/orr_output/displayrequest/) automatically enables HDR when the
+  OS and monitor have HDR turned on, and falls back to SDR otherwise, with vsync on.
+- Headless / offscreen apps can skip creating `Display` completely and pass `display: None` in
+  [`FrameDesc`](/rust/orr/framedesc/) (and set `present: false` on
+  [`QueueRequest`](/rust/orr_gpu/queuerequest/)).
+- Keep your window alive until after `Display` is dropped!
 
 ## 3. Lend worker threads to `renderer.loading()`
 
 orr starts only two lightweight threads of its own (one to coordinate loading, one to present).
 Heavy background work (archive reads, decompression, mesh/texture decoding, and GPU pipeline
-compilation) runs as jobs on threads **your application** lends to `Renderer::loading()`:
+compilation) runs as jobs on threads your application lends to [`Loading`](/rust/orr_scene/loading/)
+via `Renderer::loading()`:
 
 ```rust
 use std::sync::Arc;
@@ -147,7 +152,8 @@ pipeline compiles will never make progress.
 ## 4. Shut down cleanly
 
 Because the GPU runs frames asynchronously ahead of the CPU, wait for presentation and your last
-submitted `TimelinePoint` before dropping `Display`, `Renderer`, and your window:
+submitted [`TimelinePoint`](/rust/orr_gpu/timelinepoint/) before dropping `Display`, `Renderer`,
+and your window:
 
 ```rust
 use std::time::Duration;
