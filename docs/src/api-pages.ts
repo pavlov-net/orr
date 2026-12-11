@@ -122,9 +122,10 @@ export const memberStart = (anchor: string, name: string, src: string | undefine
   `### \`${name}\` {#${anchor}}`,
 ];
 
-/** The start of a field or case: its declaration, as HTML, and its source link. */
+/** The start of a field or case: its declaration, as HTML, on a line of its own with its source
+ * link. */
 export const fieldStart = (anchor: string, code: string, src: string | undefined): string =>
-  `<div class="api-field" id="${esc(anchor)}">\n<code>${code}</code>${src ? ` <span class="api-src" data-pagefind-ignore>${sourceButton(src)}</span>` : ""}`;
+  `<div class="api-field" id="${esc(anchor)}">\n<p class="api-decl">${src ? `<span class="api-src" data-pagefind-ignore>${sourceButton(src)}</span>` : ""}<code>${code}</code></p>`;
 
 /** How a doc comment's lines change on a page. */
 export interface DocRewrite {
