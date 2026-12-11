@@ -1,16 +1,17 @@
-/* Colors and font stacks are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and
-   light functional themes, mapped onto Starlight's variables. The fonts leave out Primer's web
-   fonts, which GitHub serves itself. */
+/* Colours are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and light
+   functional themes, mapped onto Starlight's variables. */
 
 :root {
   --sl-nav-height: 3rem;
   --sl-nav-pad-y: 0.875rem;
 
-  --sl-font:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji";
+  /* Inter's optical size axis tightens large headings on its own. */
+  --sl-font: "Inter Variable";
+  /* SF Mono can't be served to visitors, so code uses it where it's installed: a copy patched with
+     Ligaturizer first, for its ligatures, then Apple's. */
   --sl-font-mono:
-    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    "Liga SFMono Nerd Font", "Liga SF Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo,
+    Consolas, "Liberation Mono", monospace;
 }
 
 /* Screen only, so Starlight's print styles still print in light colors. */
