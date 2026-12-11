@@ -7,12 +7,9 @@
 
   /* Inter's optical size axis tightens large headings on its own. */
   --sl-font: "Inter Variable", system-ui, sans-serif;
-  /* SF Mono can't be served to visitors, so code uses it where it's installed: a copy patched with
-     Ligaturizer first, for its ligatures, then Apple's. Elsewhere it's Geist Mono, an open font
-     drawn after SF Mono with nearly its proportions. */
-  --sl-font-mono:
-    "Liga SFMono Nerd Font", "Liga SF Mono", "SF Mono", ui-monospace, SFMono-Regular,
-    "Geist Mono Variable", monospace;
+  /* Code is set in Geist Mono on every platform, so its widths and heights are the same
+     everywhere. It is an open font drawn after SF Mono, which can't be served to visitors. */
+  --sl-font-mono: "Geist Mono Variable", ui-monospace, monospace;
 }
 
 /* Screen only, so Starlight's print styles still print in light colors. */
