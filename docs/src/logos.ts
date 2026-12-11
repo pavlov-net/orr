@@ -64,6 +64,15 @@ const logos: Record<string, { parts: Source[]; license: string }> = {
     ],
     license: "public domain on Wikimedia Commons; a trademark of Apple",
   },
+  gt7: {
+    parts: [
+      {
+        url: "https://upload.wikimedia.org/wikipedia/commons/f/f9/Gran_Turismo_7_logo_%28square%29.svg",
+        sha256: "f5d1b680970625bcd0c56181c477f117e136a4426c8556304e842987f6ee500a",
+      },
+    ],
+    license: "public domain on Wikimedia Commons; a trademark of Sony Interactive Entertainment",
+  },
   slang: {
     parts: [
       {
@@ -171,7 +180,8 @@ async function part(from: Source): Promise<{ paths: string; box: number[] }> {
 }
 
 async function fetchPinned({ url, sha256 }: { url: string; sha256: string }): Promise<string> {
-  const response = await fetch(url);
+  // Wikimedia refuses requests without a user agent of their own.
+  const response = await fetch(url, { headers: { "User-Agent": "orr-docs-logos" } });
   if (!response.ok) throw new Error(`${url}: ${response.status}`);
   const source = await response.text();
   const hash = createHash("sha256").update(source).digest("hex");
