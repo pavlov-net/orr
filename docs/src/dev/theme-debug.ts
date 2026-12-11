@@ -349,7 +349,7 @@ export default defineToolbarApp({
               )
               .join("")}</tbody></table>
           </section>
-          <section><h2>Colours</h2>${tokenRows(colors, (t) => `<span class="swatch" style="background:${esc(t.value)}"></span> ${esc(t.value)}`)}</section>
+          <section><h2>Colors</h2>${tokenRows(colors, (t) => `<span class="swatch" style="background:${esc(t.value)}"></span> ${esc(t.value)}`)}</section>
           <section><h2>Lengths</h2>${tokenRows(lengths, (t) => `${t.px?.toFixed(2)}px · ${units(t.px ?? 0)} <span class="meta">${esc(t.value)}</span>`)}</section>
           <section><h2>Fonts</h2>${tokenRows(fonts, (t) => esc(t.value))}
             <p class="meta">Loaded: ${esc(loaded.join(", ") || "none")}</p></section>

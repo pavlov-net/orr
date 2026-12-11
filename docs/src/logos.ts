@@ -1,10 +1,10 @@
 // Regenerates src/assets/logos/: the logos of the technologies the home page names, each fetched
 // from its owner's repository at a pinned commit, checked against its hash and reduced to one
-// colour. Run with `bun run logos`.
+// color. Run with `bun run logos`.
 //
 // Sanitizing keeps only shape elements and the attributes that draw them, so a logo holds no
 // script, style, link or event handler and is safe to inline. Every fill and stroke is
-// `currentColor`, so the page sets the logos' colour. Every shape ends as a path with its
+// `currentColor`, so the page sets the logos' color. Every shape ends as a path with its
 // transforms applied, so a logo is cropped to what it draws and its height on the page is the
 // height of its drawing. A logo made of several files sets them side by side at one height.
 import { createHash } from "node:crypto";

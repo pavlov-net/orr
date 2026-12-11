@@ -1,4 +1,4 @@
-/* Colours are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and light
+/* Colors are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and light
    functional themes, mapped onto Starlight's variables. */
 
 @font-face {
@@ -124,7 +124,7 @@
     --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
     --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
     --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
-    --overlay-backdrop: #1f232859; /* the page dims toward its text colour */
+    --overlay-backdrop: #1f232859; /* the page dims toward its text color */
   }
 }
 
@@ -197,7 +197,7 @@ mobile-starlight-toc nav:has(details[open])::before {
 
 /* Sections before the one being read are dimmer in the contents: a heading's earlier siblings with
    everything under them, and the headings that contain the current one. The rest are in the text
-   colour, so the two read apart. */
+   color, so the two read apart. */
 starlight-toc a:not([aria-current="true"]) {
   color: var(--sl-color-gray-2);
 }
