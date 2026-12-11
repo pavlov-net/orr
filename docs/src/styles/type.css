@@ -30,6 +30,13 @@
   inherits: false;
   initial-value: 0px;
 }
+/* How far below its top edge a block's first cap line sits, where nothing is drawn at that edge,
+   so the gap above it reaches the text. */
+@property --lead {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @property --pt {
   syntax: "<length>";
   inherits: false;
@@ -166,7 +173,7 @@ h1#_top {
   :not(a, strong, em, del, span, input, code, br)
   + :not(a, strong, em, del, span, input, code, br, :where(.not-content *)) {
   --gap: var(--sl-content-gap-y);
-  margin-top: var(--gap);
+  margin-top: calc(var(--gap) - var(--lead));
 }
 .sl-markdown-content
   :not(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6)
@@ -254,6 +261,11 @@ h1#_top {
 
 /* ── Blocks with hairlines ─────────────────────────────────────────────────────────────────── */
 
+/* A table's header row has no rule above it, so its text, two units into the cell, is what the gap
+   above reaches. Its last row ends on a rule, which the gap below starts from. */
+.sl-markdown-content table:not(:where(.not-content *)) {
+  --lead: calc(2 * var(--g));
+}
 .sl-markdown-content :is(th, td):not(:where(.not-content *)) {
   --pt: calc(2 * var(--g));
   border-bottom: 0;
