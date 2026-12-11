@@ -5,7 +5,7 @@
 //! timings to `target/render/run.json`, and the HTML report and its `results.json` to
 //! `target/orr-reports/render-<rev>/`, named also by the playlist and filters where the run has
 //! them ([`run_report_dir`]). Under each scene's test line, the run prints the worst gates of
-//! each mode that fails or isn't assessed, and under the `playlist` test's the report's path.
+//! each mode that fails or isn't assessed, and at its end the report's path.
 //!
 //! `cargo run -p xtask -- test render [--complete] -- [FILTER...]`: a filter picks scenes by id,
 //! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
@@ -240,11 +240,8 @@ fn main() -> ExitCode {
         mask_bits: masks::BITS.to_vec(),
     };
     match write_report(&run_report, &report_root) {
-        Ok(path) => watch.done_noted(
-            PLAYLIST,
-            &Outcome::Ok,
-            &[format!("report: {}", path.display())],
-        ),
+        // Not a test of its own, so that a run's count holds its scenes alone; xtask repeats it.
+        Ok(path) => watch.note(&format!("report: {}", path.display())),
         Err(e) => watch.done(PLAYLIST, &Outcome::Failed(e)),
     }
     watch.end()
@@ -1287,6 +1284,13 @@ impl Watchdog {
         let mut w = self.state.lock().unwrap();
         w.current = None;
         w.tally.add(name, outcome, notes);
+    }
+
+    /// Prints `line` between the tests' lines.
+    #[allow(clippy::print_stdout)]
+    fn note(&self, line: &str) {
+        let _w = self.state.lock().unwrap();
+        println!("{line}");
     }
 
     /// Stops the clock and prints the summary.
