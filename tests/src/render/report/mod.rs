@@ -79,11 +79,11 @@ pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> Pa
         name.push_str("-local");
     }
     if !args.filters.is_empty() || !args.skips.is_empty() {
-        // FNV-1a over each argument and a separator, so that the same arguments give the same
-        // folder from build to build.
+        // FNV-1a over each argument between its kind and a NUL, which no argument holds, so that
+        // the same arguments give the same folder from build to build and others don't.
         let skips = args.skips.iter().map(|s| (b'-', s));
         let bytes = args.filters.iter().map(|f| (b'+', f)).chain(skips);
-        let bytes = bytes.flat_map(|(kind, a)| [kind].into_iter().chain(a.bytes()));
+        let bytes = bytes.flat_map(|(kind, a)| [kind].into_iter().chain(a.bytes()).chain([0]));
         let hash = bytes
             .chain([u8::from(args.exact)])
             .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
