@@ -792,21 +792,18 @@ struct LogSummary {
 /// Adds up libtest's result lines. The doc job prints one per package.
 fn read_log(text: &str) -> LogSummary {
     let mut summary = LogSummary::default();
-    // The test whose indented lines follow: failed or not, and its line.
-    let mut under: Option<(bool, String)> = None;
+    // The test whose indented lines follow: whether it failed, and its entry.
+    let mut under: Option<(bool, usize)> = None;
     for line in text.lines() {
         if let Some(detail) = line.strip_prefix("    ")
-            && let Some((failed, name)) = under.as_ref()
+            && let Some((failed, i)) = under
         {
-            let tests = if *failed {
+            let tests = if failed {
                 &mut summary.failed_tests
             } else {
                 &mut summary.noted_tests
             };
-            match tests.last_mut() {
-                Some((last, details)) if last == name => details.push(detail.to_owned()),
-                _ => tests.push((name.clone(), vec![detail.to_owned()])),
-            }
+            tests[i].1.push(detail.to_owned());
             continue;
         }
         under = None;
@@ -824,14 +821,17 @@ fn read_log(text: &str) -> LogSummary {
                 }
             }
         } else if let Some(test) = line.strip_prefix("test ") {
-            if let Some(name) = test.strip_suffix(" ... FAILED") {
-                summary.failed_tests.push((name.to_owned(), Vec::new()));
-                under = Some((true, name.to_owned()));
-            } else {
-                under = Some((false, test.to_owned()));
-            }
+            let (failed, name, tests) = match test.strip_suffix(" ... FAILED") {
+                Some(name) => (true, name, &mut summary.failed_tests),
+                None => (false, test, &mut summary.noted_tests),
+            };
+            tests.push((name.to_owned(), Vec::new()));
+            under = Some((failed, tests.len() - 1));
         }
     }
+    summary
+        .noted_tests
+        .retain(|(_, details)| !details.is_empty());
     summary
 }
 
