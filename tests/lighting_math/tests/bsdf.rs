@@ -769,6 +769,7 @@ fn emission_and_subsurface_volume_match_the_reference() {
             );
         }
         if inputs.subsurface_weight > 0.0 && inputs.geometry_thin_walled == 0 {
+            reference.prepare(&inputs, view(1.0));
             let (a, b) = (subsurface_volume(&inputs), reference.volume());
             for c in 0..3 {
                 assert!(close(a.extinction[c], b.extinction[c]), "{a:?} vs {b:?}");
