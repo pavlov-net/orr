@@ -117,8 +117,9 @@ export function numbered<T extends { anchor: string }>(items: T[]): T[] {
 export const memberStart = (anchor: string, name: string, src: string | undefined): string[] => [
   `<div class="api-member">`,
   ...(src ? [`<div class="api-src" data-pagefind-ignore>${sourceButton(src)}</div>`] : []),
-  // The heading takes a slug of its own for the table of contents; links use the span's id.
-  `### <span id="${esc(anchor)}"></span>\`${name}\``,
+  // The anchor is the heading's id, so the contents and search link to it. It holds a dot, as
+  // rustdoc's anchors do, which no slug has.
+  `### \`${name}\` {#${anchor}}`,
 ];
 
 /** The start of a field or case: its declaration, as HTML, and its source link. */

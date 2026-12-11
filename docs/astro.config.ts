@@ -1,3 +1,4 @@
+import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import slang from "slang-language-extension/syntaxes/slang.tmLanguage.json" with { type: "json" };
@@ -7,6 +8,8 @@ import { lucideMaskUrl } from "./src/icons/lucide.ts";
 import { sidebar } from "./src/sidebar.ts";
 
 export default defineConfig({
+  // `### text {#id}` gives a heading its own id: the API pages' member anchors, such as `method.new`.
+  markdown: { processor: satteri({ features: { headingAttributes: true } }) },
   site: "https://orr.graphics",
   redirects: {
     "/start/build": "/start/setup/",

@@ -194,3 +194,21 @@ site-search button[data-close-modal]:hover {
 #starlight__search .pagefind-ui__button:hover {
   background: color-mix(in oklab, var(--sl-color-bg-inline-code), var(--sl-color-white) 8%);
 }
+
+/* Results that are code are set in the code font, at inline code's size: an API page's title, and
+   its members, whose anchors (src/api-pages.ts) hold a dot that no slug has. Pagefind
+   keeps no markup in what it indexes, so excerpts carry no trace of code and stay in the text
+   font. */
+#starlight__search
+  .pagefind-ui__result-inner
+  > .pagefind-ui__result-title
+  a:is([href^="/rust/"], [href^="/slang/"]):not([href="/rust/"], [href="/slang/"]),
+#starlight__search
+  .pagefind-ui__result-nested
+  a:is([href^="/rust/"], [href^="/slang/"]):is([href*="."], [href$="/#_top"]):not(
+    [href^="/rust/#"],
+    [href^="/slang/#"]
+  ) {
+  font-family: var(--sl-font-mono);
+  font-size: 0.875em;
+}
