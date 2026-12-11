@@ -47,7 +47,7 @@ orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
   as you need them.
 :::
 
-## 3. Configure `.cargo/config.toml`
+## 3. Configure Cargo
 
 Create `.cargo/config.toml` in your project root for two things:
 
