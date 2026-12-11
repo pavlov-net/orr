@@ -293,6 +293,31 @@ h1#_top {
   --button-spacing: 0.4rem;
 }
 
+/* A list of names set like a code block: code lines in columns as wide as the longest name, as
+   many as fit, wrapping to the width. */
+.sl-markdown-content .crate-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  column-gap: calc(6 * var(--g));
+  margin-bottom: 0;
+  padding: calc(4 * var(--g)) calc(5 * var(--g));
+  list-style: none;
+  border-radius: var(--radius);
+  background-color: var(--sl-color-gray-6);
+  box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
+  font-family: var(--sl-font-mono);
+  font-size: var(--sl-text-code);
+  line-height: calc(5 * var(--g));
+}
+.sl-markdown-content .crate-list li {
+  margin: 0;
+}
+.sl-markdown-content .crate-list code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+
 /* ── Blocks with hairlines ─────────────────────────────────────────────────────────────────── */
 
 /* A table's header row has no rule above it, so its text, two units into the cell, is what the gap
