@@ -92,6 +92,7 @@ h1#_top {
 .pagination-links a > span {
   --cap: 2.5;
   --lh: 5;
+  color: var(--sl-color-gray-3);
 }
 .card .title > span {
   --cap: 3.5;
@@ -443,9 +444,10 @@ h1#_top {
 /* ── Pagination ────────────────────────────────────────────────────────────────────────────── */
 
 /* Each link is a small label, a line break and a title in one span. The span takes the label's
-   role and its trim, which ends at the title's last baseline. The title is a block of its own,
-   placed so its cap line falls four grid units below the label's baseline: past the rest of the
-   label's line box and the top of the title's own. */
+   role and its trim, which ends at the title's last baseline. The title is a block of its own in
+   the body role, at medium weight against the muted label, placed so its cap line falls three grid
+   units below the label's baseline: past the rest of the label's line box and the top of the
+   title's own. */
 .pagination-links a {
   align-items: start;
   border: 0;
@@ -456,14 +458,16 @@ h1#_top {
   box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
 }
 .pagination-links a > span .link-title {
-  --t-cap: 4;
-  --t-lh: 7;
+  --t-cap: 3;
+  --t-lh: 6;
   --t-size: calc(var(--t-cap) * var(--g) / var(--inter-cap));
   display: block;
+  color: var(--sl-color-white);
   font-size: var(--t-size);
+  font-weight: 500;
   line-height: calc(var(--t-lh) * var(--g));
   margin-top: calc(
-    4 *
+    3 *
     var(--g) -
     (var(--half) + var(--inter-descent) * var(--size)) -
     (
@@ -475,6 +479,7 @@ h1#_top {
   );
 }
 .pagination-links a > svg {
+  --sl-icon-size: 1rem;
   align-self: center;
 }
 .pagination-links a > span br {
