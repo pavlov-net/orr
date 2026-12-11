@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "api": "bun src/rust-api.ts && bun src/slang-api.ts",
+    "logos": "bun src/logos.ts",
     "dev": "bun run api && astro dev",
     "build": "bun run api && astro build",
     "check": "bun install --frozen-lockfile && biome check && astro check"
@@ -21,6 +22,8 @@
     "@astrojs/check": "^0.9.12",
     "@biomejs/biome": "^2.6.10",
     "starlight-links-validator": "^0.27.2",
+    "svg-path-bbox": "2.1.0",
+    "svgo": "4.1.0",
     "typescript": "^6.0.3"
   }
 }

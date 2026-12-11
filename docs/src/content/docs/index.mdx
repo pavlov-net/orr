@@ -17,6 +17,7 @@ hero:
 ---
 
 import { Card, CardGrid } from "@astrojs/starlight/components";
+import TechLogos from "../../components/TechLogos.astro";
 
 orr (OpenPBR Raytracing Renderer) is an experimental renderer aimed at current high-end GPUs
 and the hardware coming next. All lighting is path traced, geometry is meshlets throughout, the GPU
@@ -28,11 +29,13 @@ path kept alongside.
     Cluster acceleration structures, opacity micromaps, cooperative-vector neural textures, shader
     execution reordering, and GPU-driven visibility buffers, written directly against current
     hardware features.
+    <TechLogos logos={["vulkan"]} />
   </Card>
   <Card title="Real-time path tracing & OpenPBR" icon="sun">
     Verified real-time OpenPBR materials, dispersive glass with manifold next-event estimation,
     real-time caustics, random-walk subsurface scattering, volumetric media, and a spectral
     planetary sky.
+    <TechLogos logos={["openpbr"]} />
   </Card>
   <Card title="GPU-driven geometry & streaming" icon="database">
     Cluster LOD DAGs, hybrid mesh-shader and compute rasterization, sparse texture and meshlet
@@ -43,5 +46,6 @@ path kept alongside.
     Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, native DLSS and MetalFX ray
     reconstruction and frame generation, and Slang shaders linked directly into orr's kernels at
     compile time.
+    <TechLogos logos={["nvidia", "slang"]} />
   </Card>
 </CardGrid>
