@@ -115,14 +115,16 @@ export function numbered<T extends { anchor: string }>(items: T[]): T[] {
 /** The start of a member shown in full: its source link and heading. Its declaration follows. */
 export const memberStart = (anchor: string, name: string, src: string | undefined): string[] => [
   `<div class="api-member">`,
-  ...(src ? [`<div class="api-src"><a href="${esc(src)}">Source</a></div>`] : []),
+  ...(src
+    ? [`<div class="api-src" data-pagefind-ignore><a href="${esc(src)}">Source</a></div>`]
+    : []),
   // The heading takes a slug of its own for the table of contents; links use the span's id.
   `### <span id="${esc(anchor)}"></span>\`${name}\``,
 ];
 
 /** The start of a field or case: its declaration, as HTML, and its source link. */
 export const fieldStart = (anchor: string, code: string, src: string | undefined): string =>
-  `<div class="api-field" id="${esc(anchor)}">\n<code>${code}</code>${src ? ` <a class="api-src" href="${esc(src)}">Source</a>` : ""}`;
+  `<div class="api-field" id="${esc(anchor)}">\n<code>${code}</code>${src ? ` <a class="api-src" href="${esc(src)}" data-pagefind-ignore>Source</a>` : ""}`;
 
 /** How a doc comment's lines change on a page. */
 export interface DocRewrite {
@@ -179,5 +181,5 @@ export function docMarkdown(docs: string, shift: number, rewrite: DocRewrite): s
  * the other language's reference. A link without a URL is left out. */
 export function kindLine(text: string, links: [label: string, url: string | undefined][]): string {
   const as = links.flatMap(([label, url]) => (url ? [`<a href="${esc(url)}">${label}</a>`] : []));
-  return `<p class="api-kind">${text}${as.length ? `<span class="api-src">${as.join("")}</span>` : ""}</p>`;
+  return `<p class="api-kind">${text}${as.length ? `<span class="api-src" data-pagefind-ignore>${as.join("")}</span>` : ""}</p>`;
 }
