@@ -32,7 +32,10 @@
 // either side, where the reference adds a share by the coat's IOR and only seen from outside
 // (`openpbr_ref::spec`); a metal's multiple-scattering lobe takes the Fresnel factor of
 // Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
-// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`); and
+// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`);
+// coat darkening takes the spec's K and E_b (the view's Fresnel, the hemispherical Fresnel
+// albedo, the unwidened specular roughness and normal-incidence albedos), where the reference
+// uses average Fresnel factors throughout and the widened roughness (`openpbr_ref::spec`); and
 // emission passes the coat and fuzz without the coat's darkening, which OpenPBR gives the base's
 // reflection alone, where the reference darkens it too (`openpbr_ref::spec`).
 //
@@ -97,7 +100,7 @@ static const uint FILM_POINTS = 16;
 // to the eval of the reference changed to follow the spec (`openpbr_ref::spec`) over the harness
 // grid (`bsdf-fit` in tests/lighting_math).
 public static const float FOLD_COAT = 0.48744425;
-public static const float FOLD_COAT_SLOPE = 2.6950462;
+public static const float FOLD_COAT_SLOPE = 2.708838;
 public static const float FOLD_FUZZ = 0.53082126;
 
 // A metal's multiple scattering. Light that has met one microfacet and not left meets another,
@@ -1327,6 +1330,26 @@ float fourth_root(float x)
     return sqrt(sqrt(x));
 }
 
+// 8-point Gauss-Legendre nodes on [0, 1], and their weights times 2 mu.
+static const float GAUSS8_NODES[8] = { 0.019855072, 0.10166676, 0.2372338, 0.40828268,
+                                       0.5917173, 0.7627662, 0.8983332, 0.9801449 };
+static const float GAUSS8_ALBEDO_WEIGHTS[8] = { 0.0020098999, 0.02260876, 0.07442182, 0.14807751,
+                                                0.21460628, 0.23928483, 0.19977228, 0.09921864 };
+
+// The hemispherical albedo of the Fresnel factor of relative IOR `eta`, 2 ∫ F(mu) mu dmu, which
+// OpenPBR's coat darkening reads. Above 1 the integrand is smooth, and Gauss-Legendre over mu
+// stays within 1e-4 at any IOR; below 1 the albedo follows from reciprocity,
+// 1 - eta^2 (1 - E(1 / eta)) (d'Eon, "A Hitchhiker's Guide to Multiple Scattering", eq. 11.12).
+float fresnel_albedo(float eta)
+{
+    float e = eta < 1.0 ? 1.0 / eta : eta;
+    float albedo = 0.0;
+    [unroll]
+    for (uint i = 0; i < 8; i++)
+        albedo += GAUSS8_ALBEDO_WEIGHTS[i] * openpbr_fresnel(e, GAUSS8_NODES[i]);
+    return eta < 1.0 ? 1.0 - sq(eta) * (1.0 - albedo) : albedo;
+}
+
 // A thin wall's tint along the refracted path, from its tint at normal incidence.
 float3 view_tint(float3 tint, bool thin, float c, float eta)
 {
@@ -1733,16 +1756,29 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     // OpenPBR takes the metal's weight in 0..1; only the dielectric's goes past it.
     float darkened_metal = p.metalness * saturate(p.specular_weight);
     float3 edge = p.specular_color;
-    float3 metal_average = openpbr_metal_average_fresnel_with_f82_tint(p.base_color, edge);
 
-    // Coat darkening from internal reflections (OpenPBR 1.1.2).
-    float k_smooth = openpbr_average_fresnel(coat_eta);
-    float k_rough = 1.0 - (1.0 - k_smooth) / sq(coat_eta);
-    float specularity = opaque * openpbr_average_fresnel(eta_o) + (sss + trans) * openpbr_average_fresnel(eta_t) + p.metalness;
-    float k = lerp(k_smooth, k_rough, lerp(1.0, roughness, specularity));
-    float3 base_albedo = darkened_metal * metal_average + opaque * lerp(p.base_color, float3(1.0), openpbr_average_fresnel(eta_o))
-        + sss * p.subsurface_color + float3(trans);
-    float3 darkening = lerp(float3(1.0), (1.0 - k) / (1.0 - base_albedo * k), coat_weight * p.coat_darkening);
+    // Coat darkening from internal reflections, as OpenPBR's coat "Darkening" section recommends:
+    // K blends the view's Fresnel and the internal diffuse reflection by a base roughness
+    // estimate from the unwidened specular roughness, and E_b is the base's albedo at normal
+    // incidence, each dielectric slab's interface over its body (a transmissive slab's body is
+    // its transmission color, as in Cycles). F_s takes the spec's IOR ratio for a partial coat,
+    // lerp(n_b / n_a, n_b / n_c, C), where the specular lobe divides by the blended IOR.
+    float3 darkening = float3(1.0);
+    float darkening_presence = coat_weight * p.coat_darkening;
+    if (!s.inside && darkening_presence > 0.0)
+    {
+        float k_smooth = openpbr_fresnel(coat_eta, s.coat_v.z);
+        float k_rough = 1.0 - (1.0 - fresnel_albedo(coat_eta)) / sq(coat_eta);
+        float eta_s = lerp(p.specular_ior / exterior_ior, p.specular_ior / max(p.coat_ior, MIN_IOR), coat_weight);
+        float f_s = saturate(p.specular_weight * openpbr_f0_from_ior(eta_s));
+        float k = lerp(k_smooth, k_rough, lerp(lerp(1.0, p.specular_roughness, f_s), p.specular_roughness, p.metalness));
+        float3 bodies = opaque * p.base_color + sss * p.subsurface_color + trans * p.transmission_color;
+        float3 base_albedo = darkened_metal * p.base_color + dielectric * f_s * p.specular_color + (1.0 - f_s) * bodies;
+        // A base that reflects everything loses nothing, even where the coat reflects everything
+        // back to it (K = 1, past the critical angle of a coat below the medium's IOR).
+        float3 delta = select(base_albedo >= 1.0, float3(1.0), (1.0 - k) / (1.0 - base_albedo * k));
+        darkening = lerp(float3(1.0), delta, darkening_presence);
+    }
 
     // The coat and fuzz seen from the view.
     s.coat_tint = p.coat_color;

@@ -332,6 +332,15 @@ impl Reference {
         }
     }
 
+    /// Scales what the prepared coat passes to the layers under it by `k` per channel, where its
+    /// darkening goes.
+    pub fn scale_coat_base(&mut self, k: V3) {
+        // SAFETY: `prepared` holds a prepared BSDF; `k` is 3 floats.
+        unsafe {
+            ffi::ref_openpbr_scale_coat_base(self.prepared.as_mut_ptr().cast(), k.as_ptr());
+        }
+    }
+
     /// What scales the prepared diffuse lobes toward `wi` to the spec's non-reciprocal albedo
     /// scaling ([`layering`]).
     pub fn diffuse_view_side_scale(&self, wi: V3) -> f32 {
@@ -445,6 +454,7 @@ mod ffi {
 
     unsafe extern "C" {
         pub(crate) fn ref_openpbr_scale_metal_multiple_scattering(p: *mut c_void, k: *const f32);
+        pub(crate) fn ref_openpbr_scale_coat_base(p: *mut c_void, k: *const f32);
         pub(crate) fn ref_openpbr_diffuse_view_side_scale(p: *const c_void, wi: *const f32) -> f32;
     }
 }
