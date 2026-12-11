@@ -259,6 +259,15 @@ h1#_top {
   mask-size: 1rem;
   mask-position: center;
 }
+/* The button and its note answer the pointer at once: short fades that start fast. */
+.expressive-code .frame .copy button {
+  transition-duration: 80ms;
+  transition-timing-function: ease-out;
+}
+.expressive-code .frame .copy .feedback {
+  transition-duration: 100ms;
+  transition-timing-function: ease-out;
+}
 .expressive-code .frame.is-terminal .header {
   justify-content: start;
   padding-inline: var(--ec-uiPadInl);
