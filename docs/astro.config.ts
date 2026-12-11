@@ -19,7 +19,13 @@ export default defineConfig({
         dark: "./src/assets/logo-dark.svg",
         replacesTitle: true,
       },
-      expressiveCode: { themes: ["github-dark-default", "github-light-default"] },
+      expressiveCode: {
+        themes: ["github-dark-default", "github-light-default"],
+        // Shiki has no Slang grammar. Slang keeps HLSL's syntax, so HLSL's highlights it.
+        shiki: { langAlias: { slang: "hlsl" } },
+        // GitHub sets code blocks on its muted background rather than the page's.
+        styleOverrides: { codeBackground: "var(--sl-color-gray-6)" },
+      },
       components: { Hero: "./src/components/Hero.astro" },
       customCss: [
         "@fontsource-variable/inter/opsz.css",

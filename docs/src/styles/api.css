@@ -1,5 +1,12 @@
 /* The API reference pages, which src/rust-api.ts and src/slang-api.ts write. */
+/* Signatures take their colours from the code blocks' themes, github-dark-default and
+   github-light-default. */
 .api-sig {
+  --api-keyword: #ff7b72;
+  --api-function: #d2a8ff;
+  --api-type: #ffa657;
+  --api-comment: #8b949e;
+  color: #e6edf3;
   font-size: var(--sl-text-sm);
   line-height: 1.6;
   background: var(--sl-color-gray-6);
@@ -9,22 +16,29 @@
   overflow-x: auto;
   white-space: pre;
 }
+:root[data-theme="light"] .api-sig {
+  --api-keyword: #cf222e;
+  --api-function: #8250df;
+  --api-type: #953800;
+  --api-comment: #6e7781;
+  color: #1f2328;
+}
 .api-sig a {
-  color: var(--sl-color-text-accent);
+  color: var(--api-type);
   text-decoration: none;
 }
 .api-sig a:hover {
   text-decoration: underline;
 }
 .api-sig .kw {
-  color: var(--sl-color-purple-high, var(--sl-color-text-accent));
+  color: var(--api-keyword);
 }
 .api-sig .fn {
-  font-weight: 600;
+  color: var(--api-function);
 }
 .api-sig .attr,
 .api-sig .comment {
-  color: var(--sl-color-gray-3);
+  color: var(--api-comment);
 }
 .api-kind {
   color: var(--sl-color-gray-3);
