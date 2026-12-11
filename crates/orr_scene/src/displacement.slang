@@ -18,7 +18,7 @@ public struct DisplacementInput
     float3 normal;        ///< unit: interpolated from the patch's corners, or a subdivision copy's limit normal
     uint material;        ///< MaterialId
     float3x3 linear;      ///< what places the entry, last frame with `previous`
-    float3x3 frame;       ///< with `framed`: what the heights pass through, orr_pack's mesh::Frame (symmetric)
+    float3x3 frame;       ///< with `framed`: what the heights pass through, `orr_pack::mesh::Frame` (symmetric)
     float3 tangent;       ///< unit: where u of the set the displacement texture reads grows, in the surface
     float3 bitangent;     ///< unit: where that set's t grows, in the surface
     UvFootprint uv[2];    ///< per uv set: uv and its change over one generated vertex step; hardware filtering

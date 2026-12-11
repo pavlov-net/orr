@@ -54,6 +54,13 @@ Link to a module as `/slang/orr_scene/hit/` and to a type as `/slang/orr_shaders
 the paths are lowercase, with the module path's dots as slashes. Both references share their
 page helpers (`src/api-pages.ts`) and styles (`src/styles/api.css`).
 
+The two references link to each other, so each script also reads what the other one reads.
+A Slang module links to the Rust module with the same path, a Slang struct to the Rust type the
+build generates from it (whose docs end "Declared in Slang module ..."), and the Rust pages link
+back. A Rust path in a Slang doc's code span, as `` `orr_pack::subd` ``, links to its Rust page;
+the front of the path may leave out modules, as `` `PatchParam::levels` ``. The Slang script
+lists those it can't place. None of this changes the docs rustdoc and docs.rs show.
+
 ## Checks
 
 `bun run check` runs `bun install --frozen-lockfile`, so it checks against the locked

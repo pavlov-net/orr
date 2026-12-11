@@ -323,7 +323,7 @@ public uint8_t* previous_page(MeshGpu* mesh, uint8_t* page)
     return edit_copy(mesh, page) ? (uint8_t*)((uint64_t)page + mesh.edit.pages_bytes) : page;
 }
 
-/// The cooked sets of one purpose, in blob 0 (orr_pack::mesh::ClusterSets).
+/// The cooked sets of one purpose, in blob 0 (`orr_pack::mesh::ClusterSets`).
 public struct SetTablesGpu
 {
     uint8_t* sets;          ///< ClusterSet per row * count + rank

@@ -1,11 +1,11 @@
 /// RGB primaries: matrices between linear RGB spaces and CIE XYZ, `mul(M, rgb)`. They are
-/// orr_color::RgbPrimaries's f64 matrices rounded to f32. Every space here has D65 white.
+/// `orr_color::RgbPrimaries`'s f64 matrices rounded to f32. Every space here has D65 white.
 module primaries;
 
 /// CIE 1931 xy of the D65 white point.
 public static const float2 D65_XY = float2(0.3127, 0.329);
 
-/// The primaries ids stored in cooked textures, orr_color::Primaries.
+/// The primaries ids stored in cooked textures, `orr_color::Primaries`.
 public static const uint PRIMARIES_REC709 = 0;
 public static const uint PRIMARIES_DISPLAY_P3 = 1; ///< Display P3 (DCI-P3 primaries, D65 white)
 public static const uint PRIMARIES_REC2020 = 2;    ///< Rec. 2020

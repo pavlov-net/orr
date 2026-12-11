@@ -1,5 +1,5 @@
-/// Subdivision cage pages (orr_pack::subd): patch kinds, the patch basis `PatchParam::basis`
-/// is the reference for, and per-point skin influences. Patch coordinates (s, t) are in
+/// Subdivision cage pages (`orr_pack::subd`, which also holds the patch basis's CPU reference):
+/// patch kinds, the patch basis and per-point skin influences. Patch coordinates (s, t) are in
 /// [0, 1] over one patch; the basis is bicubic B-spline (missing points beyond boundary edges
 /// extrapolated), Gregory basis or bilinear.
 module subd;

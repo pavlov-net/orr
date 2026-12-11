@@ -14,6 +14,7 @@ import {
   esc,
   fieldStart,
   frontMatter,
+  kindLine,
   kw,
   LINE,
   list,
@@ -27,6 +28,7 @@ import {
   Urls,
   writePages,
 } from "./api-pages.ts";
+import { slangIndex } from "./slang-api.ts";
 
 const NIGHTLY = "nightly-2026-12-10";
 const FORMAT_VERSION = 61;
@@ -563,6 +565,20 @@ function associatedItems(c: CrateDocs, item: Item): { item: Item; anchor: string
   return numbered(out);
 }
 
+/** The sentence that ends the docs of a type generated from a Slang struct. */
+const DECLARED_IN_SLANG = /Declared in Slang module `([^`]+)`\./;
+
+/** What the Rust pages hold, for links from the Slang pages. */
+export interface RustIndex {
+  /** Each item's URL by its public path and its definition path, as `orr_pack::subd::PatchParam::levels`. */
+  paths: Map<string, string>;
+  /** Each type generated from a Slang struct, by the struct's full name, as `orr_scene.hit.Hit`. */
+  slang: Map<string, string>;
+}
+
+/** The Rust pages' index, for the Slang pages. */
+export const rustIndex = (): RustIndex => new Model(rustdoc()).index();
+
 class Model {
   readonly pages: Page[] = [];
   /** URL of each documented item by its definition path, for links between the crates. */
@@ -587,6 +603,27 @@ class Model {
           for (const id of impl.items) page.crate.urls.set(id, `${url}#trait-implementations`);
       }
     }
+  }
+
+  index(): RustIndex {
+    const paths = new Map(this.byPath);
+    const slang = new Map<string, string>();
+    const add = (path: string, url: string | undefined) => {
+      if (url && !paths.has(path)) paths.set(path, url);
+    };
+    for (const page of this.pages) {
+      const path = page.path.join("::");
+      add(path, page.url);
+      for (const [id, anchor] of page.anchors) {
+        const name = page.crate.item(id)?.name;
+        if (name) add(`${path}::${name}`, `${page.url}#${anchor}`);
+      }
+      for (const m of page.members)
+        if ("item" in m) add(`${path}::${m.name}`, page.crate.urls.get(m.item.id));
+      const module = DECLARED_IN_SLANG.exec(page.item.docs ?? "")?.[1];
+      if (module && page.kind !== "module") slang.set(`${module}.${page.path.at(-1)}`, page.url);
+    }
+    return { paths, slang };
   }
 
   /** Walks a crate's public modules breadth first, so each item's page is at its shortest path. */
@@ -1162,6 +1199,7 @@ class PageWriter {
     private readonly model: Model,
     private readonly impls: ReturnType<typeof traitImpls>,
     private readonly page: Page,
+    private readonly slang: Map<string, string>,
   ) {
     this.p = new Printer((id) => this.resolve(id));
   }
@@ -1185,13 +1223,21 @@ class PageWriter {
       sidebar: isModule ? { label: "Overview", order: path.length - 1 } : { order: 100, badge },
     };
     const parent = path.slice(0, -1);
-    const src = sourceLink(item);
+    // The Slang module of the same path, or the Slang struct a type is generated from.
+    const slangModule = DECLARED_IN_SLANG.exec(item.docs ?? "")?.[1];
+    const slang = isModule
+      ? this.slang.get(path.join("."))
+      : slangModule && this.slang.get(`${slangModule}.${path.at(-1)}`);
     this.out.push(
-      `<p class="api-kind">${
+      kindLine(
         parent.length
           ? `${KIND_NAMES[kind] ?? kind} in <a href="${esc(pageUrl(parent))}">${esc(parent.join("::"))}</a>`
-          : "Crate"
-      }${src ? `<a class="api-src" href="${esc(src)}">Source</a>` : ""}</p>`,
+          : "Crate",
+        [
+          ["Slang", slang],
+          ["Source", sourceLink(item)],
+        ],
+      ),
     );
     if (isModule) {
       this.docs(item, 1);
@@ -1524,11 +1570,15 @@ ${list(rows)}
 
 // ---------------------------------------------------------------------------------------------
 
-const model = new Model(rustdoc());
-const impls = traitImpls(model);
-const files = new Map<string, string>([["index.md", cratesPage(model)]]);
-for (const page of model.pages) {
-  files.set(page.file, new PageWriter(model, impls, page).write());
+// Run, not imported by slang-api.ts for its index.
+if (import.meta.main) {
+  const model = new Model(rustdoc());
+  const slang = slangIndex();
+  const impls = traitImpls(model);
+  const files = new Map<string, string>([["index.md", cratesPage(model)]]);
+  for (const page of model.pages) {
+    files.set(page.file, new PageWriter(model, impls, page, slang).write());
+  }
+  writePages(outDir, files);
+  console.log(`Wrote ${files.size} Rust API pages to src/content/docs/${BASE}/`);
 }
-writePages(outDir, files);
-console.log(`Wrote ${files.size} Rust API pages to src/content/docs/${BASE}/`);

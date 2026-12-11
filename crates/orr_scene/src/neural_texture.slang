@@ -7,7 +7,7 @@ import orr_color.transfer;
 import orr_shaders.coopvec;
 import orr_pack.neural;
 
-/// Where a color mip's texels read the latents (orr_pack::neural::ColorMip).
+/// Where a color mip's texels read the latents (`orr_pack::neural::ColorMip`).
 public struct NeuralMipGpu
 {
     int latent_mip;     ///< the latent mip it reads
