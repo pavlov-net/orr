@@ -79,13 +79,13 @@
     --sl-color-red: #da3633;
     --sl-color-red-high: #f85149;
 
-  --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
-  --sl-color-bg-accent: #1f6feb; /* bgColor-accent-emphasis */
-  --sl-color-bg-nav: #010409; /* bgColor-inset */
-  --sl-color-bg-inline-code: #656c7633; /* bgColor-neutral-muted */
-  --sl-color-hairline: #3d444db3; /* borderColor-muted */
-  --overlay-backdrop: #01040999; /* the page dims toward black */
-}
+    --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
+    --sl-color-bg-accent: #1f6feb; /* bgColor-accent-emphasis */
+    --sl-color-bg-nav: #010409; /* bgColor-inset */
+    --sl-color-bg-inline-code: #656c7633; /* bgColor-neutral-muted */
+    --sl-color-hairline: #3d444db3; /* borderColor-muted */
+    --overlay-backdrop: #01040999; /* the page dims toward black */
+  }
 
   :root[data-theme="light"],
   [data-theme="light"] ::backdrop {
@@ -119,12 +119,13 @@
     --sl-color-red: #cf222e;
     --sl-color-red-high: #d1242f;
 
-  --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
-  --sl-color-bg-accent: #0969da; /* bgColor-accent-emphasis */
-  --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
-  --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
-  --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
-  --overlay-backdrop: #1f232859; /* the page dims toward its text colour */
+    --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
+    --sl-color-bg-accent: #0969da; /* bgColor-accent-emphasis */
+    --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
+    --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
+    --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
+    --overlay-backdrop: #1f232859; /* the page dims toward its text colour */
+  }
 }
 
 /* Buttons are square and borderless, filled rather than outlined. The primary fill is the accent
