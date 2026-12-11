@@ -249,6 +249,34 @@ h1#_top {
   box-shadow: inset 0 0 0 1px var(--sl-color-gray-5);
 }
 
+/* A terminal is set like any other code block. Untitled, it has no title bar, so no window
+   controls stand in for one. Titled, its bar is on the code's own surface, its title starts at the
+   code's indent, and the code's top hairline divides the two. */
+.expressive-code .frame.is-terminal .header {
+  justify-content: start;
+  padding-inline: var(--ec-uiPadInl);
+  background: var(--code-background);
+  color: var(--sl-color-gray-3);
+  box-shadow:
+    inset 0 1px var(--sl-color-gray-5),
+    inset 1px 0 var(--sl-color-gray-5),
+    inset -1px 0 var(--sl-color-gray-5);
+}
+.expressive-code .frame.is-terminal .header::before,
+.expressive-code .frame.is-terminal .header::after {
+  display: none;
+}
+.expressive-code .frame.is-terminal:not(.has-title) .header {
+  display: none;
+}
+.expressive-code .frame.is-terminal:not(.has-title) :is(pre, code) {
+  border-top-left-radius: var(--radius);
+  border-top-right-radius: var(--radius);
+}
+.expressive-code .frame.is-terminal:not(.has-title) {
+  --button-spacing: 0.4rem;
+}
+
 /* ── Blocks with hairlines ─────────────────────────────────────────────────────────────────── */
 
 /* A table's header row has no rule above it, so its text, two units into the cell, is what the gap
