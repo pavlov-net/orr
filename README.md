@@ -1,4 +1,9 @@
-# orr
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/logo-dark.svg">
+    <img src="docs/src/assets/logo-light.svg" alt="orr" height="72">
+  </picture>
+</h1>
 
 orr (OpenPBR Raytracing Renderer) is an experimental path-tracing renderer for Rust, Vulkan, and
 Apple silicon (Metal 4), built around OpenPBR materials and aimed at today's top-end GPUs and
