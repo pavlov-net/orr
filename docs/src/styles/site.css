@@ -79,11 +79,13 @@
     --sl-color-red: #da3633;
     --sl-color-red-high: #f85149;
 
-    --sl-color-text-invert: var(--sl-color-black); /* on accent-high, as the current sidebar page */
-    --sl-color-bg-nav: #010409; /* bgColor-inset */
-    --sl-color-bg-inline-code: #656c7633; /* bgColor-neutral-muted */
-    --sl-color-hairline: #3d444db3; /* borderColor-muted */
-  }
+  --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
+  --sl-color-bg-accent: #1f6feb; /* bgColor-accent-emphasis */
+  --sl-color-bg-nav: #010409; /* bgColor-inset */
+  --sl-color-bg-inline-code: #656c7633; /* bgColor-neutral-muted */
+  --sl-color-hairline: #3d444db3; /* borderColor-muted */
+  --overlay-backdrop: #01040999; /* the page dims toward black */
+}
 
   :root[data-theme="light"],
   [data-theme="light"] ::backdrop {
@@ -117,11 +119,13 @@
     --sl-color-red: #cf222e;
     --sl-color-red-high: #d1242f;
 
-    --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
-    --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
-    --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
-    --sl-color-hairline-shade: var(--sl-color-hairline);
-  }
+  --sl-color-text-invert: #ffffff; /* fgColor-onEmphasis */
+  --sl-color-bg-accent: #0969da; /* bgColor-accent-emphasis */
+  --sl-color-bg-nav: #f6f8fa; /* bgColor-muted */
+  --sl-color-bg-inline-code: #818b981f; /* bgColor-neutral-muted */
+  --sl-color-hairline: #d1d9e0b3; /* borderColor-muted */
+  --overlay-backdrop: #1f232859; /* the page dims toward its text colour */
+}
 
 /* Buttons are square and borderless, filled rather than outlined. The primary fill is the accent
    darkened toward black, so white text clears 6.5:1 on both themes; the secondary takes the
@@ -158,6 +162,7 @@
   --sl-search-corners: var(--radius);
 }
 
+:where(#starlight__sidebar) a,
 starlight-toc a,
 starlight-menu-button button,
 site-search button > kbd,
@@ -170,7 +175,32 @@ site-search dialog,
 mobile-starlight-toc .toggle,
 starlight-file-tree .highlight,
 site-search button[data-open-modal],
-.sl-markdown-content :not(pre) > code,
-#starlight__sidebar a {
+.sl-markdown-content :not(pre) > code {
   border-radius: var(--radius);
+}
+
+/* The open contents dropdown is modal: a backdrop dims the page behind it. The backdrop lies in the
+   dropdown bar's own stacking layer, under the bar, so the bar and its list stay clear; a click on
+   it closes the dropdown, as any click outside does. */
+mobile-starlight-toc nav:has(details[open])::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-color: var(--overlay-backdrop);
+  transition: opacity 100ms ease-out;
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+/* Sections before the one being read are dimmer in the contents: a heading's earlier siblings with
+   everything under them, and the headings that contain the current one. The rest are in the text
+   colour, so the two read apart. */
+starlight-toc a:not([aria-current="true"]) {
+  color: var(--sl-color-gray-2);
+}
+:is(starlight-toc, mobile-starlight-toc) li:has(~ li a[aria-current="true"]) a,
+:is(starlight-toc, mobile-starlight-toc) li:has(> ul a[aria-current="true"]) > a {
+  color: var(--sl-color-gray-3);
 }
