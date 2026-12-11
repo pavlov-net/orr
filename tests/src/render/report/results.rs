@@ -15,13 +15,44 @@ use serde::Serialize;
 
 use super::{
     CoverageVm, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
-    ShotReport, StepResponse, by_severity, gate_state_label, kinds, ordered, sigmas_past,
+    ShotReport, StepResponse, build_gates, by_severity, gate_state_label, kinds, ordered,
+    sigmas_past,
 };
 use crate::render::compare::Then;
 use crate::render::gates::{FlipGate, Gate, GateState, Measured, Thresholds, Verdict};
 use crate::render::masks::bit_names;
 use crate::render::run::Outcome;
 use crate::render::single_frame::SingleFrame;
+
+/// The most problems [`problem_lines`] lists for a mode.
+const PROBLEM_LINES: usize = 5;
+
+/// `scene`'s problems in each mode that fails or isn't assessed, worst first, as the page words
+/// them: what a run prints under the scene's test line.
+pub fn problem_lines(scene: &SceneReport) -> Vec<String> {
+    let mut lines = Vec::new();
+    for mode in [&scene.reference, &scene.real_time].into_iter().flatten() {
+        let Some(m) = &mode.measured else { continue };
+        if matches!(mode.verdict, Verdict::Pass | Verdict::Known(_)) {
+            continue;
+        }
+        let (problems, ..) = build_gates(m, mode.thresholds);
+        let label = &mode.label;
+        for p in problems.iter().take(PROBLEM_LINES) {
+            lines.push(format!(
+                "{label}: {} {} {}: {}",
+                p.status, p.name, p.value, p.detail
+            ));
+        }
+        if problems.len() > PROBLEM_LINES {
+            lines.push(format!(
+                "{label}: and {} more",
+                problems.len() - PROBLEM_LINES
+            ));
+        }
+    }
+    lines
+}
 
 /// Renders `report`'s results as pretty-printed JSON.
 pub fn render_results(report: &RunReport) -> String {

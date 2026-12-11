@@ -20,7 +20,8 @@ use tests::render::image::Image;
 use tests::render::known;
 use tests::render::report::{
     KnownNote, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
-    ShotReport, StepResponse, StepSample, render_html, render_results, write_mode_images,
+    ShotReport, StepResponse, StepSample, problem_lines, render_html, render_results,
+    write_mode_images,
 };
 use tests::render::run::{Outcome, Tally};
 use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
@@ -1249,6 +1250,27 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             return Err(format!(
                 "results.json misjudges S07's reference mode: {cornell}"
             ));
+        }
+
+        // 8. The lines a run prints under a scene's test: its worst problems, for a failing mode
+        // only.
+        let lines = |path: &str| {
+            report
+                .scenes
+                .iter()
+                .find(|s| s.path == path)
+                .map_or_default(problem_lines)
+        };
+        let s07 = lines("transport/cornell");
+        if s07.len() != 4
+            || !s07[0].starts_with("orr reference vs Karma: fail HDR-FLIP p99 0.1100: ")
+            || !s07[1].starts_with("orr reference vs Karma: fail tile 1,5 -3.75% ±0.20%: darker")
+            || !s07[3].starts_with("orr reference vs Karma: known tile 2,3 ")
+        {
+            return Err(format!("S07's problem lines are {s07:#?}"));
+        }
+        if let chart @ [_, ..] = &lines("materials/color_chart")[..] {
+            return Err(format!("a passing scene has problem lines {chart:#?}"));
         }
         Ok(())
     };

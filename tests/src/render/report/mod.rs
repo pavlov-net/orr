@@ -35,7 +35,7 @@ use setup::workspace_root;
 
 mod results;
 
-pub use results::render_results;
+pub use results::{problem_lines, render_results};
 
 const INDEX_HTML: &str = include_str!("index.html");
 const STYLE_CSS: &str = include_str!("style.css");
@@ -58,6 +58,38 @@ pub fn git_rev() -> String {
 /// Where reports go (`target/orr-reports/`).
 pub fn report_dir() -> PathBuf {
     workspace_root().join("target").join("orr-reports")
+}
+
+/// The longest report folder name [`run_report_dir`] gives, which keeps the images' paths
+/// within Windows' 260 characters.
+const MAX_RUN_NAME: usize = 64;
+
+/// Where a run's report goes: `render-<rev>` under [`report_dir`], with `-complete` for the
+/// complete playlist and the run's filters and skips after it, so that a run of a few scenes
+/// leaves the whole playlist's report alone. A name past [`MAX_RUN_NAME`] keeps its start and
+/// ends in a hash of the whole.
+pub fn run_report_dir(rev: &str, complete: bool, filters: &[String], skips: &[String]) -> PathBuf {
+    let mut name = format!("render-{rev}");
+    if complete {
+        name.push_str("-complete");
+    }
+    for f in filters {
+        name.push('-');
+        name.push_str(&scene_slug(f));
+    }
+    for s in skips {
+        name.push_str("-skip-");
+        name.push_str(&scene_slug(s));
+    }
+    if name.len() > MAX_RUN_NAME {
+        // FNV-1a, so that the same filters give the same folder from build to build.
+        let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        name.truncate(MAX_RUN_NAME - 17);
+        name.push_str(&format!("-{hash:016x}"));
+    }
+    report_dir().join(name)
 }
 
 /// Everything rendered into a render suite HTML report.

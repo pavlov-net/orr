@@ -3,7 +3,9 @@
 //! orr's own reference mean. Temporal shots run after the scenes, with ray reconstruction
 //! ([`shot`]). Each scene's record and mean images go to `target/render/<path>.run/`, the run's
 //! timings to `target/render/run.json`, and the HTML report and its `results.json` to
-//! `target/orr-reports/render-<rev>/`.
+//! `target/orr-reports/render-<rev>/`, named also by the playlist and filters where the run has
+//! them ([`run_report_dir`]). Under each scene's test line, the run prints the worst gates of
+//! each mode that doesn't pass, and at its end the report's path.
 //!
 //! `cargo run -p xtask -- test render [--complete] -- [FILTER...]`: a filter picks scenes by id,
 //! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
@@ -33,8 +35,8 @@ use tests::render::known;
 use tests::render::reference::{Missing, Reference};
 use tests::render::report::{
     KnownNote, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
-    StepResponse, StepSample, git_rev, report_dir, write_mode_images, write_orr_only_image,
-    write_report,
+    StepResponse, StepSample, git_rev, problem_lines, run_report_dir, write_mode_images,
+    write_orr_only_image, write_report,
 };
 use tests::render::run::{self, Outcome, Tally};
 use tests::render::scene::{Oracle, Scene};
@@ -48,6 +50,9 @@ use shot::{Rr, ShotRuns};
 /// The test name of the run as a whole: loading the playlist, starting the renderer and
 /// writing the run's timings.
 const PLAYLIST: &str = "playlist";
+
+/// What starts the line naming the report, which xtask's summary repeats.
+const REPORT_LINE: &str = "report: ";
 
 /// The test name of the run's teardown, which fails only if it hangs or the GPU doesn't drain.
 const TEARDOWN: &str = "teardown";
@@ -99,7 +104,7 @@ fn main() -> ExitCode {
     }
     let out = workspace_root().join("target").join("render");
     let rev = git_rev();
-    let report_root = report_dir().join(format!("render-{rev}"));
+    let report_root = run_report_dir(&rev, complete, &args.filters, &args.skips);
     // Before the records go, so that they stay for a run that compares with a copy instead.
     if let Some(dir) = requested()
         && let (Ok(d), Ok(o)) = (dir.canonicalize(), out.canonicalize())
@@ -238,7 +243,7 @@ fn main() -> ExitCode {
         mask_bits: masks::BITS.to_vec(),
     };
     match write_report(&run_report, &report_root) {
-        Ok(path) => log::info!("wrote render report to {}", path.display()),
+        Ok(path) => watch.note([format!("{REPORT_LINE}{}", path.display())]),
         Err(e) => watch.done(PLAYLIST, &Outcome::Failed(e)),
     }
     watch.end()
@@ -383,6 +388,7 @@ fn render(
             append_error(&mut report.error, &why);
         }
         report.outcome = outcome.clone();
+        let problems = problem_lines(&report);
         scene_reports.push(report);
         if let Ok(r) = &rendered {
             let real_time = r.real_time.as_ref().ok();
@@ -399,6 +405,8 @@ fn render(
             contents.insert(scene.path.clone(), r.content.clone());
         }
         watch.done(&scene.name(), &outcome);
+        // Under the test's line, as its reason is.
+        watch.note(problems.into_iter().map(|p| format!("    {p}")));
         if gpu.is_lost() {
             // What has finished keeps its record; nothing more can render.
             not_run(
@@ -1275,6 +1283,15 @@ impl Watchdog {
         let mut w = self.state.lock().unwrap();
         w.current = None;
         w.tally.add(name, outcome);
+    }
+
+    /// Prints `lines` between the tests' lines.
+    #[allow(clippy::print_stdout)]
+    fn note(&self, lines: impl IntoIterator<Item = String>) {
+        let _w = self.state.lock().unwrap();
+        for line in lines {
+            println!("{line}");
+        }
     }
 
     /// Stops the clock and prints the summary.
