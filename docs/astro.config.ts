@@ -56,6 +56,8 @@ export default defineConfig({
           borderRadius: "var(--radius)",
           frames: {
             copyIcon: lucideMaskUrl("copy"),
+            // Code sits flat on the page, outlined by its hairline alone.
+            frameBoxShadowCssValue: "none",
             // A terminal is set on the same surface as other code.
             terminalBackground: "var(--sl-color-gray-6)",
             // "Copied" is a neutral note, not a success state: it takes a raised neutral surface.
