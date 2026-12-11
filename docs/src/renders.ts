@@ -4,7 +4,7 @@
 // Rendering needs a GPU and orr's setup.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -234,10 +234,6 @@ const frames = at >= 0 ? args.splice(at, 2)[1] : undefined;
 const only = args;
 const work = mkdtempSync(join(tmpdir(), "orr-renders-"));
 mkdirSync(out, { recursive: true });
-execFileSync("cargo", ["build", "--release", "-p", "orr_examples", "--example", "scene-viewer"], {
-  cwd: repo,
-  stdio: "inherit",
-});
 for (const scene of scenes) {
   const shots = scene.shots.filter((s) => !only.length || only.includes(s.name));
   if (!shots.length) continue;
@@ -249,7 +245,7 @@ for (const scene of scenes) {
     shots
       .map((s) =>
         [
-          join(work, `${s.name}.png`),
+          `${s.name}.png`,
           "--sun",
           s.sun.join(","),
           ...(s.fog ? ["--fog", s.fog.join(",")] : []),
@@ -258,8 +254,15 @@ for (const scene of scenes) {
       .join("\n"),
   );
   execFileSync(
-    join(repo, "target/release/examples/scene-viewer"),
+    "cargo",
     [
+      "run",
+      "--release",
+      "-p",
+      "orr_examples",
+      "--example",
+      "scene-viewer",
+      "--",
       stage,
       "--headless",
       "--width",
@@ -277,3 +280,4 @@ for (const scene of scenes) {
     console.log(`${s.name}.webp`);
   }
 }
+rmSync(work, { recursive: true });
