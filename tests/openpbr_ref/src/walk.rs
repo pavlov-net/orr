@@ -235,8 +235,7 @@ fn inside_toward(n: DVec3, ior: f64, out: DVec3) -> DVec3 {
 }
 
 /// The share of light crossing a subsurface material's surface into its medium, by the cosine
-/// to the surface: the albedo of adobe's transmission from that direction
-/// over the subsurface weight, per channel.
+/// to the surface: the albedo of adobe's transmission from that direction, per channel.
 pub struct Interface {
     table: Vec<DVec3>,
 }
@@ -248,7 +247,6 @@ impl Interface {
     /// transmission weight, so every direction below the surface enters the medium.
     pub fn new(inputs: &Inputs, samples: usize) -> Self {
         assert_eq!(inputs.transmission_weight, 0.0);
-        let weight = f64::from(inputs.subsurface_weight * (1.0 - inputs.base_metalness));
         let table = in_parallel(INTERFACE_BINS, &Reference::new, |bsdf, i| {
             let mu = (i as f64 + 0.5) / INTERFACE_BINS as f64;
             bsdf.prepare(inputs, [(1.0 - mu * mu).sqrt() as f32, 0.0, mu as f32]);
@@ -262,7 +260,7 @@ impl Interface {
                     sum += DVec3::from_array(s.weight.map(f64::from));
                 }
             }
-            sum / (samples as f64 * weight)
+            sum / samples as f64
         });
         Self { table }
     }
@@ -364,7 +362,6 @@ impl<'a> Walks<'a> {
             }
         };
         let weight = self.interface.at(local_view.z);
-        let sss = f64::from(self.inputs.subsurface_weight * (1.0 - self.inputs.base_metalness));
         for c in 0..3 {
             let Some((n, throughput)) =
                 walk_channel(self.shape, &self.medium, c, p0, entry, self.max_steps, rng)
@@ -382,7 +379,7 @@ impl<'a> Walks<'a> {
                 }
                 None => uniform_radiance(light)[c],
             };
-            out[c] = weight[c] * sss * throughput * exit;
+            out[c] = weight[c] * throughput * exit;
         }
         out
     }

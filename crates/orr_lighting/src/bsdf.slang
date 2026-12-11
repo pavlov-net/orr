@@ -1227,10 +1227,17 @@ public struct Bsdf : IDifferentiable
     // The coat's color along a direction at cosine `c` > 0 outside the base.
     float3 passage(float c)
     {
-        if (coat_tint_presence == 0.0 || all(coat_tint >= 1.0))
-            return float3(1.0);
-        return lerp(float3(1.0), coat_transmittance(coat_tint, coat_eta, c), coat_tint_presence);
+        return coat_passage(coat_tint, coat_eta, coat_tint_presence, c);
     }
+}
+
+// The color of a coat of `color`, relative IOR `eta` and weight `presence` along a direction at
+// cosine `c` > 0 outside the base.
+float3 coat_passage(float3 color, float eta, float presence, float c)
+{
+    if (presence == 0.0 || all(color >= 1.0))
+        return float3(1.0);
+    return lerp(float3(1.0), coat_transmittance(color, eta, c), presence);
 }
 
 // The transmittance of one passage through a coat of relative IOR `eta`, along a direction at
@@ -1399,13 +1406,12 @@ public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi)
     float sss = (1.0 - p.transmission_weight) * (1.0 - p.metalness) * p.subsurface_weight;
     if ((p.flags & BSDF_THIN_WALLED) != 0 || !(sss > 0.0) || !(dot(n, wi) > 0.0))
         return float3(0.0);
-    // The coat's color along `wi` as `Bsdf.passage` takes it from the coat's frame, in air like
-    // the rest of the exit, without the kernel's `BSDF_CLASS`: the map's gather runs in a kernel
-    // that shades no class.
-    if (!may(MAY_COAT) || (p.flags & BSDF_COAT) == 0 || !(p.coat_weight > 0.0) || all(p.coat_color >= 1.0))
+    // The coat's color along `wi` from the coat's frame, in air like the rest of the exit, without
+    // the kernel's `BSDF_CLASS`: the map's gather runs in a kernel that shades no class.
+    if (!may(MAY_COAT) || (p.flags & BSDF_COAT) == 0)
         return float3(1.0);
     float c = abs(dot((p.flags & BSDF_COAT_FRAME) != 0 ? p.coat_normal : n, wi));
-    return lerp(float3(1.0), coat_transmittance(p.coat_color, max(p.coat_ior, MIN_IOR), max(c, MIN_COS)), p.coat_weight);
+    return coat_passage(p.coat_color, max(p.coat_ior, MIN_IOR), p.coat_weight, max(c, MIN_COS));
 }
 
 // `p` with its subsurface share shaded as diffuse reflection in the subsurface color, the
