@@ -146,12 +146,6 @@
   background: color-mix(in oklab, var(--sl-color-bg-accent) 75%, black);
 }
 
-/* The current page in the sidebar is filled like a primary button: Starlight fills it with the
-   accent text colour, on which white text falls short of 4.5:1. */
-:where(#starlight__sidebar) a[aria-current="page"] {
-  background-color: color-mix(in oklab, var(--sl-color-bg-accent) 85%, black);
-}
-
 .sl-link-button.secondary {
   background: var(--sl-color-bg-inline-code);
   color: var(--sl-color-white);
@@ -209,4 +203,21 @@ starlight-toc a:not([aria-current="true"]) {
 :is(starlight-toc, mobile-starlight-toc) li:has(~ li a[aria-current="true"]) a,
 :is(starlight-toc, mobile-starlight-toc) li:has(> ul a[aria-current="true"]) > a {
   color: var(--sl-color-gray-3);
+}
+
+/* The current page in the sidebar is marked by shade alone, at the weight of the other links: it
+   is white, and the other pages in its list are dimmed. */
+:where(#starlight__sidebar) a[aria-current="page"] {
+  font-weight: inherit;
+  color: var(--sl-color-white);
+  background-color: transparent;
+}
+:where(#starlight__sidebar) ul:has(> li > a[aria-current="page"]) > li > a:not([aria-current]) {
+  color: var(--sl-color-gray-3);
+}
+:where(#starlight__sidebar)
+  ul:has(> li > a[aria-current="page"])
+  > li
+  > a:not([aria-current]):is(:hover, :focus-visible) {
+  color: var(--sl-color-white);
 }
