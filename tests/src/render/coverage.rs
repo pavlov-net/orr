@@ -272,7 +272,7 @@ pub fn table() -> Vec<(String, Cover)> {
             subsurface_weight: By(&["materials/subsurface", "materials/thin_walled"]),
             subsurface_radius_scale: By(&["materials/subsurface"]),
             subsurface_radius: By(&["materials/subsurface"]),
-            coat_color: By(&["materials/coat", "materials/emission"]),
+            coat_color: By(&["materials/coat"]),
             coat_weight: By(&[
                 "camera/depth_of_field",
                 "furnace/lobes",
