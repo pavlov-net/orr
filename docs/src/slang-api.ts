@@ -537,10 +537,11 @@ class PageWriter {
               .map(link)
               .join(", ")}`;
     this.out.push(
-      kindLine(where, [
-        ["Rust", this.model.rust.paths.get(m.name.replaceAll(".", "::"))],
-        ["Source", source(m.file, 1)],
-      ]),
+      kindLine(
+        where,
+        [["Rust", this.model.rust.paths.get(m.name.replaceAll(".", "::"))]],
+        source(m.file, 1),
+      ),
     );
     this.docs(m, 1);
     const modules = crate === m ? closure(this.model, m) : [];
@@ -587,11 +588,9 @@ class PageWriter {
     this.out.push(
       kindLine(
         `${TYPE_KINDS[decl.kind]} in <a href="${esc(pageUrl(module.name))}">${esc(module.name)}</a>`,
-        [
-          // The Rust type the build generates from this struct.
-          ["Rust", this.model.rust.slang.get(`${module.name}.${decl.name}`)],
-          ["Source", source(module.file, decl.line)],
-        ],
+        // The Rust type the build generates from this struct.
+        [["Rust", this.model.rust.slang.get(`${module.name}.${decl.name}`)]],
+        source(module.file, decl.line),
       ),
     );
     // The declaration with its fields, or an interface's with its requirements.

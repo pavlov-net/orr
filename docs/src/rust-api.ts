@@ -1233,10 +1233,8 @@ class PageWriter {
         parent.length
           ? `${KIND_NAMES[kind] ?? kind} in <a href="${esc(pageUrl(parent))}">${esc(parent.join("::"))}</a>`
           : "Crate",
-        [
-          ["Slang", slang],
-          ["Source", sourceLink(item)],
-        ],
+        [["Slang", slang]],
+        sourceLink(item),
       ),
     );
     if (isModule) {

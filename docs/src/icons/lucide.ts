@@ -63,7 +63,7 @@ const starlightToLucide = {
 } as const;
 
 // Lucide icons offered under their own names, for pages that need one Starlight has no name for.
-const extraLucide = ["cpu"] as const;
+const extraLucide = ["cpu", "file-code"] as const;
 
 function lucide(name: string) {
   const data = getIconData(icons, name);

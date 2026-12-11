@@ -67,7 +67,54 @@
 }
 .api-kind .api-src {
   display: flex;
+  align-items: center;
   gap: 0.75rem;
+}
+/* A source link is an icon button, six units square, whose name shows below it on hover, set like
+   the code blocks' "Copied" note. It sits in the line's box without growing it. */
+.api-source {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(6 * var(--g));
+  height: calc(6 * var(--g));
+  margin-block: calc(-1 * var(--g));
+  border-radius: var(--radius);
+  color: var(--sl-color-gray-3);
+  transition:
+    color 80ms ease-out,
+    background-color 80ms ease-out;
+}
+.api-source:hover,
+.api-source:focus-visible {
+  color: var(--sl-color-white);
+  background-color: var(--sl-color-bg-inline-code);
+}
+.api-source::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + var(--g));
+  right: 0;
+  z-index: 1;
+  padding: 0 calc(2 * var(--g));
+  border-radius: var(--radius);
+  background-color: var(--sl-color-gray-5);
+  color: var(--sl-color-white);
+  font-size: var(--sl-text-xs);
+  line-height: calc(5 * var(--g));
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(calc(-1 * var(--g)));
+  transition:
+    opacity 100ms ease-out,
+    transform 100ms ease-out;
+}
+.api-source:hover::after,
+.api-source:focus-visible::after {
+  opacity: 1;
+  transform: none;
 }
 .api-field {
   border-left: 2px solid var(--sl-color-gray-5);
