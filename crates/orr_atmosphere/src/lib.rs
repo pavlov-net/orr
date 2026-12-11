@@ -104,8 +104,8 @@ pub struct Atmosphere {
     pub ozone: Ozone,
     /// A fog layer near the ground.
     pub height_fog: Option<HeightFog>,
-    /// Airglow, zodiacal light and starlight in the sky: 2e-4 cd/m^2 at the ground zenith with
-    /// the Earth defaults, dimmer through a denser medium.
+    /// Airglow, zodiacal light and starlight in the sky: $2 \times 10^{-4}\,\mathrm{cd/m^2}$ at the
+    /// ground zenith with the Earth defaults, dimmer through a denser medium.
     pub night_background: bool,
     /// Lights folded into the sky-view LUT, `1..=MAX_FOLDED_LIGHTS`.
     pub sky_lights: u32,

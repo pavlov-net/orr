@@ -5,11 +5,15 @@ import slang from "slang-language-extension/syntaxes/slang.tmLanguage.json" with
 import starlightLinksValidator from "starlight-links-validator";
 import { lucideStarlightIcons } from "./src/icons/integration.ts";
 import { lucideMaskUrl } from "./src/icons/lucide.ts";
+import { math } from "./src/math.ts";
 import { sidebar } from "./src/sidebar.ts";
 
 export default defineConfig({
   // `### text {#id}` gives a heading its own id: the API pages' member anchors, such as `method.new`.
-  markdown: { processor: satteri({ features: { headingAttributes: true } }) },
+  // `$...$` and `$$...$$` are TeX, rendered as MathML.
+  markdown: {
+    processor: satteri({ features: { headingAttributes: true, math: true }, hastPlugins: [math] }),
+  },
   site: "https://orr.graphics",
   redirects: {
     "/start/build": "/start/setup/",
