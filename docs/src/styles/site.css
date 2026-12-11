@@ -1,6 +1,38 @@
 /* Colours are GitHub's Primer design tokens (@primer/primitives, MIT): the dark and light
    functional themes, mapped onto Starlight's variables. */
 
+@font-face {
+  font-family: "Liga SFMono Web";
+  src: url("/fonts/LigaSFMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Liga SFMono Web";
+  src: url("/fonts/LigaSFMono-RegularItalic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Liga SFMono Web";
+  src: url("/fonts/LigaSFMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Liga SFMono Web";
+  src: url("/fonts/LigaSFMono-BoldItalic.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+
 :root {
   --sl-nav-height: 3rem;
   --sl-nav-pad-y: 0.875rem;
@@ -10,8 +42,8 @@
   /* SF Mono can't be served to visitors, so code uses it where it's installed: a copy patched with
      Ligaturizer first, for its ligatures, then Apple's. */
   --sl-font-mono:
-    "Liga SFMono Nerd Font", "Liga SF Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo,
-    Consolas, "Liberation Mono", monospace;
+    "Liga SFMono Web", "Liga SFMono Nerd Font", "Liga SF Mono", "SF Mono", ui-monospace,
+    SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 /* Screen only, so Starlight's print styles still print in light colors. */
