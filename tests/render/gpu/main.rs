@@ -104,7 +104,7 @@ fn main() -> ExitCode {
     }
     let out = workspace_root().join("target").join("render");
     let rev = git_rev();
-    let report_root = run_report_dir(&rev, complete, &args.filters, &args.skips);
+    let report_root = run_report_dir(&rev, complete, local(), &args);
     // Before the records go, so that they stay for a run that compares with a copy instead.
     if let Some(dir) = requested()
         && let (Ok(d), Ok(o)) = (dir.canonicalize(), out.canonicalize())
@@ -243,7 +243,7 @@ fn main() -> ExitCode {
         mask_bits: masks::BITS.to_vec(),
     };
     match write_report(&run_report, &report_root) {
-        Ok(path) => watch.note([format!("{REPORT_LINE}{}", path.display())]),
+        Ok(path) => watch.note(&format!("{REPORT_LINE}{}", path.display())),
         Err(e) => watch.done(PLAYLIST, &Outcome::Failed(e)),
     }
     watch.end()
@@ -404,9 +404,7 @@ fn render(
             masks.push((scene.name(), mask));
             contents.insert(scene.path.clone(), r.content.clone());
         }
-        watch.done(&scene.name(), &outcome);
-        // Under the test's line, as its reason is.
-        watch.note(problems.into_iter().map(|p| format!("    {p}")));
+        watch.done_noted(&scene.name(), &outcome, &problems);
         if gpu.is_lost() {
             // What has finished keeps its record; nothing more can render.
             not_run(
@@ -1280,18 +1278,21 @@ impl Watchdog {
 
     /// Counts the outcome of the test on the clock, which stops it.
     fn done(&self, name: &str, outcome: &Outcome) {
-        let mut w = self.state.lock().unwrap();
-        w.current = None;
-        w.tally.add(name, outcome);
+        self.done_noted(name, outcome, &[]);
     }
 
-    /// Prints `lines` between the tests' lines.
+    /// [`Self::done`], with `notes` under the test's line.
+    fn done_noted(&self, name: &str, outcome: &Outcome, notes: &[String]) {
+        let mut w = self.state.lock().unwrap();
+        w.current = None;
+        w.tally.add_noted(name, outcome, notes);
+    }
+
+    /// Prints `line` between the tests' lines.
     #[allow(clippy::print_stdout)]
-    fn note(&self, lines: impl IntoIterator<Item = String>) {
+    fn note(&self, line: &str) {
         let _w = self.state.lock().unwrap();
-        for line in lines {
-            println!("{line}");
-        }
+        println!("{line}");
     }
 
     /// Stops the clock and prints the summary.

@@ -55,26 +55,37 @@ impl Tally {
         println!("{name}: test");
     }
 
-    #[allow(clippy::print_stdout)]
     pub fn add(&mut self, name: &str, outcome: &Outcome) {
-        match outcome {
+        self.add_noted(name, outcome, &[]);
+    }
+
+    /// Counts and prints an outcome with `notes` indented under its line, in one write so that
+    /// other threads' output can't come between them.
+    #[allow(clippy::print_stdout)]
+    pub fn add_noted(&mut self, name: &str, outcome: &Outcome, notes: &[String]) {
+        let mut text = match outcome {
             Outcome::Ok => {
                 self.passed += 1;
-                println!("test {name} ... ok");
+                format!("test {name} ... ok")
             }
             Outcome::Known(what) => {
                 self.passed += 1;
-                println!("test {name} ... ok, {what}");
+                format!("test {name} ... ok, {what}")
             }
             Outcome::Failed(why) => {
                 self.failed.push(name.to_owned());
-                println!("test {name} ... FAILED\n    {why}");
+                format!("test {name} ... FAILED\n    {why}")
             }
             Outcome::Ignored(why) => {
                 self.ignored += 1;
-                println!("test {name} ... ignored, {why}");
+                format!("test {name} ... ignored, {why}")
             }
+        };
+        for note in notes {
+            text.push_str("\n    ");
+            text.push_str(note);
         }
+        println!("{text}");
     }
 
     /// Prints libtest's summary and returns the exit code it calls for.

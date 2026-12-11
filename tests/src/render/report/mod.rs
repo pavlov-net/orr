@@ -1,4 +1,5 @@
-//! The render suite's static HTML report, written to `target/orr-reports/render-<rev>/`.
+//! The render suite's static HTML report, written to `target/orr-reports/render-<rev>/` or the
+//! folder [`run_report_dir`] names for the run.
 //!
 //! A sidebar lists every scene and shot by status, failures first, with filters; the main area
 //! shows one at a time. A scene has a tab per mode (orr reference against its oracle, real time
@@ -31,6 +32,7 @@ use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::run::Outcome;
 use super::single_frame::{Figure, SingleFrame};
+use crate::libtest::Args;
 use setup::workspace_root;
 
 mod results;
@@ -60,34 +62,39 @@ pub fn report_dir() -> PathBuf {
     workspace_root().join("target").join("orr-reports")
 }
 
-/// The longest report folder name [`run_report_dir`] gives, which keeps the images' paths
-/// within Windows' 260 characters.
-const MAX_RUN_NAME: usize = 64;
+/// The most characters of a filtered run's report folder name that its filters spell.
+const MAX_PICKED: usize = 40;
 
-/// Where a run's report goes: `render-<rev>` under [`report_dir`], with `-complete` for the
-/// complete playlist and the run's filters and skips after it, so that a run of a few scenes
-/// leaves the whole playlist's report alone. A name past [`MAX_RUN_NAME`] keeps its start and
-/// ends in a hash of the whole.
-pub fn run_report_dir(rev: &str, complete: bool, filters: &[String], skips: &[String]) -> PathBuf {
+/// Where a run's report goes: `render-<rev>` under [`report_dir`], then `-complete` for the
+/// complete playlist and `-local` for local playlists. A run with filters or skips ends the name
+/// in the filters (cut short to keep the images' paths within Windows' 260 characters) and a hash
+/// of its arguments, so that it leaves other runs' reports alone.
+pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> PathBuf {
     let mut name = format!("render-{rev}");
     if complete {
         name.push_str("-complete");
     }
-    for f in filters {
-        name.push('-');
-        name.push_str(&scene_slug(f));
+    if local {
+        name.push_str("-local");
     }
-    for s in skips {
-        name.push_str("-skip-");
-        name.push_str(&scene_slug(s));
-    }
-    if name.len() > MAX_RUN_NAME {
-        // FNV-1a, so that the same filters give the same folder from build to build.
-        let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+    if !args.filters.is_empty() || !args.skips.is_empty() {
+        let mut picked = args
+            .filters
+            .iter()
+            .map(|f| scene_slug(f))
+            .collect::<Vec<_>>()
+            .join("-");
+        picked.truncate(MAX_PICKED);
+        if !picked.is_empty() {
+            name.push('-');
+            name.push_str(&picked);
+        }
+        // FNV-1a, so that the same arguments give the same folder from build to build.
+        let raw = format!("{:?}", (&args.filters, &args.skips, args.exact));
+        let hash = raw.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
-        name.truncate(MAX_RUN_NAME - 17);
-        name.push_str(&format!("-{hash:016x}"));
+        name.push_str(&format!("-{:08x}", hash >> 32));
     }
     report_dir().join(name)
 }
