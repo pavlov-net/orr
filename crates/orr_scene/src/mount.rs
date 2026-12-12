@@ -42,7 +42,7 @@ use crate::edit::{
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
     ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
-    decoded, decodes_on_gpu, read_stored, read_stored_into, settled, stored_room,
+    decoded, decodes_on_gpu, read_stored, read_stored_into, stored_room,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -302,11 +302,11 @@ pub(crate) enum StagedCopy {
         texture: Arc<Texture>,
         region: TextureRegion,
     },
-    /// A blob the loading queue decompresses ahead of the batch's copies: its stored bytes,
-    /// what decompresses them, and the scratch the decompression, the undo of its filter or
-    /// [`StagedCopy::Decompressed`] copies read.
+    /// A blob the loading queue decompresses ahead of the batch's copies: its stored bytes in
+    /// upload memory, what decompresses them, and the scratch the decompression, the undo of
+    /// its filter or [`StagedCopy::Decompressed`] copies read.
     Decompress {
-        stored: Stored,
+        stored: Allocation<u8>,
         scratch: Vec<Allocation<u8>>,
         work: Decompressions,
     },
@@ -329,22 +329,6 @@ impl StagedCopy {
             Self::Decompress {
                 stored, scratch, ..
             } => stored.size() + scratch.iter().map(Allocation::size).sum::<u64>(),
-        }
-    }
-}
-
-/// Where a [`StagedCopy::Decompress`] holds its stored bytes: the read arena where the device
-/// imports it, else upload memory.
-pub(crate) enum Stored {
-    Arena(AlignedBuf),
-    Upload(Allocation<u8>),
-}
-
-impl Stored {
-    fn size(&self) -> u64 {
-        match self {
-            Self::Arena(buf) => buf.capacity() as u64,
-            Self::Upload(a) => a.size(),
         }
     }
 }
@@ -713,17 +697,8 @@ fn fetch_gpu(
     let t = Arc::clone(task);
     let read = move |ticket: Option<Ticket>| {
         let device = &t.device;
-        let memory = t
-            .loading
-            .upgrade()
-            .and_then(|l| l.staging(room))
-            .map_or_else(
-                || {
-                    let upload = device.gpu_malloc(MemoryKind::Upload, room, "loading stored")?;
-                    Ok::<_, orr_gpu::Error>((Block::of(&upload), Stored::Upload(upload)))
-                },
-                |(buf, block)| Ok((block, Stored::Arena(buf))),
-            )
+        let memory = device
+            .gpu_malloc::<u8>(MemoryKind::Upload, room, "loading stored")
             .and_then(|stored| {
                 let scratch = (0..scratches)
                     .map(|_| {
@@ -733,7 +708,7 @@ fn fetch_gpu(
                     .collect::<std::result::Result<Vec<_>, orr_gpu::Error>>()?;
                 Ok((stored, scratch))
             });
-        let ((block, stored), scratch) = match memory {
+        let (stored, scratch) = match memory {
             Ok(m) => m,
             Err(e) => {
                 t.fail(Error::from(e));
@@ -741,6 +716,7 @@ fn fetch_gpu(
                 return;
             }
         };
+        let block = Block::of(&stored);
         let t2 = Arc::clone(&t);
         read_stored_into(
             &source,
@@ -752,9 +728,6 @@ fn fetch_gpu(
                 let t = t2;
                 t.step(|| {
                     let (at, _) = read?;
-                    if let Some(l) = t.loading.upgrade() {
-                        l.flush(&block)?;
-                    }
                     let address = |a: &Allocation<u8>| a.gpu().address().0;
                     let to = dst.unwrap_or_else(|| address(&scratch[0]));
                     let decompressed = scratch.get(usize::from(dst.is_none())).map_or(to, address);
@@ -811,9 +784,9 @@ fn texture_copies(
     };
     for mip in (0..u32::from(h.mip_count)).filter(|&m| h.mip_blob(m) == blob) {
         let [w, hh] = h.mip_size(mip);
-        // The tail is a mount blob, which is never GDeflate.
+        // `place_texture` leaves the tail's blob to the CPU.
         if mip >= tail {
-            return Err(orr_pack::Error::Malformed("GDeflate texture tail").into());
+            return Err(orr_pack::Error::Malformed("texture tail mip in a mip blob").into());
         }
         let [tw, th] = orr_pack::texture::tile_shape(f);
         let [gx, gy] = orr_pack::texture::tile_grid(h, mip);
@@ -1624,7 +1597,11 @@ fn place_texture(
     }
     // Blobs the loading queue decompresses copy on it; the others the CPU writes, by host
     // copy where the texture allows one.
-    let gpu: Vec<_> = (1..h.blob_count()).map(|b| t.gpu_blob(entry, b)).collect();
+    // The tail, a mount blob in cooked packs, copies from the CPU.
+    let tail = (h.tail_first_mip < h.mip_count).then(|| h.mip_blob(u32::from(h.tail_first_mip)));
+    let gpu: Vec<_> = (1..h.blob_count())
+        .map(|b| t.gpu_blob(entry, b).filter(|_| tail != Some(b)))
+        .collect();
     let host_copy = t.host_copy && gpu.iter().all(Option::is_none);
     if host_copy {
         desc.usage |= TextureUsage::HOST_COPY;
@@ -2495,9 +2472,9 @@ pub(crate) fn submit_staged<'a>(
             task.fail(e);
             // What a submitted decompression uses stays until it has run.
             let (tables, point) = decompressed?;
-            task.staging.lock().unwrap().last = Some(point);
             return Some(Box::pin(async move {
-                settled(device, point).await;
+                // The mount has failed already.
+                let _ = completion(device, point).await;
                 drop((copies, ticket, tables));
             }));
         }
@@ -2506,8 +2483,6 @@ pub(crate) fn submit_staged<'a>(
     Some(Box::pin(async move {
         if let Err(e) = completion(device, point).await {
             task.fail(e);
-            // The read arena's ranges return as they drop, before a late GPU is done with them.
-            settled(device, point).await;
         }
         drop((copies, ticket, decompressed));
     }))

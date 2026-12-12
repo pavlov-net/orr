@@ -724,12 +724,6 @@ pub(crate) fn completion(device: &Device, point: TimelinePoint) -> Completion<'_
     }
 }
 
-/// Completes once `point` has, or the device is lost, however long that takes: for memory
-/// the GPU may still read or write, which must not return before then.
-pub(crate) async fn settled(device: &Device, point: TimelinePoint) {
-    while let Err(Error::Gpu(orr_gpu::Error::Timeout)) = completion(device, point).await {}
-}
-
 pub(crate) struct Completion<'d> {
     device: &'d Device,
     point: TimelinePoint,
