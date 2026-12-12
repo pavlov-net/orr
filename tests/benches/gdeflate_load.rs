@@ -31,8 +31,19 @@ struct Blob {
 
 fn class_name(c: u16) -> String {
     let names = [
-        "mesh", "texture", "material", "model", "instances", "raster", "skeleton", "clip",
-        "neural", "subd", "volume", "tiles", "layout",
+        "mesh",
+        "texture",
+        "material",
+        "model",
+        "instances",
+        "raster",
+        "skeleton",
+        "clip",
+        "neural",
+        "subd",
+        "volume",
+        "tiles",
+        "layout",
     ];
     names
         .get(usize::from(c).wrapping_sub(1))
@@ -180,9 +191,7 @@ fn main() {
         pages.len(),
         other as f64 / 1e6
     );
-    println!(
-        "GDeflate level {LEVEL} encode: {encode_s:.1} s on {threads} threads"
-    );
+    println!("GDeflate level {LEVEL} encode: {encode_s:.1} s on {threads} threads");
     println!("class        raw MB   zstd+filter  GDeflate 64K");
     for (c, (r, z, g)) in &classes {
         println!(
@@ -243,8 +252,16 @@ fn main() {
     };
     let (z1, zn) = (zstd(1), zstd(threads));
     let (g1, gn) = (gdeflate_cpu(1), gdeflate_cpu(threads));
-    println!("CPU zstd+filter:   1 thread {:.2} GB/s, {threads} threads {:.2} GB/s", rate(z1), rate(zn));
-    println!("CPU GDeflate:      1 thread {:.2} GB/s, {threads} threads {:.2} GB/s", rate(g1), rate(gn));
+    println!(
+        "CPU zstd+filter:   1 thread {:.2} GB/s, {threads} threads {:.2} GB/s",
+        rate(z1),
+        rate(zn)
+    );
+    println!(
+        "CPU GDeflate:      1 thread {:.2} GB/s, {threads} threads {:.2} GB/s",
+        rate(g1),
+        rate(gn)
+    );
 
     // GPU.
     let d = device();
@@ -270,7 +287,11 @@ fn main() {
         }
     }
     let local = d
-        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, total as u64, "gdeflate pages local")
+        .gpu_malloc::<u8>(
+            MemoryKind::DeviceLocal,
+            total as u64,
+            "gdeflate pages local",
+        )
         .unwrap();
     // Decoded pages at 64 KiB strides, and the decoded bytes in staging for the copy the CPU
     // path makes.
@@ -295,7 +316,9 @@ fn main() {
     let mut list = loading.command_list().unwrap();
     list.copy(local.gpu(), staging.gpu(), total as u64);
     list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
-    loading.wait(loading.submit(vec![list], &[]).unwrap(), WAIT).unwrap();
+    loading
+        .wait(loading.submit(vec![list], &[]).unwrap(), WAIT)
+        .unwrap();
 
     let regions_for = |src: u64| {
         Vec::from_fn(pages.len(), |i| DecompressRegion {
@@ -395,7 +418,9 @@ fn main() {
     list.barrier(Stages::DECOMPRESS, Stages::TRANSFER, Hazards::empty());
     list.copy(host.gpu(), out.gpu(), out_len);
     list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
-    loading.wait(loading.submit(vec![list], &[]).unwrap(), WAIT).unwrap();
+    loading
+        .wait(loading.submit(vec![list], &[]).unwrap(), WAIT)
+        .unwrap();
     let got = host.as_slice().unwrap();
     let bad = (0..pages.len())
         .filter(|&i| {
