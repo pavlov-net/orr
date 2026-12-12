@@ -3873,9 +3873,39 @@ impl<'f> HitTableWriter<'f> {
         pipeline: &RayPipeline,
         groups: &HitGroups,
     ) -> Result<HitTable> {
+        self.write_table(
+            &mut self.scene.cpu.lock().unwrap().hits,
+            list,
+            pipeline,
+            groups,
+        )
+    }
+
+    /// Writes a complete table independent of the scene's cached tables for this list.
+    #[cfg(feature = "testing")]
+    pub fn fresh_table(
+        &self,
+        list: &mut CommandList<'_>,
+        pipeline: &RayPipeline,
+        groups: &HitGroups,
+    ) -> Result<HitTable> {
+        self.write_table(
+            &mut crate::hits::HitTables::default(),
+            list,
+            pipeline,
+            groups,
+        )
+    }
+
+    fn write_table(
+        &self,
+        tables: &mut crate::hits::HitTables,
+        list: &mut CommandList<'_>,
+        pipeline: &RayPipeline,
+        groups: &HitGroups,
+    ) -> Result<HitTable> {
         let s = self.scene;
-        let cpu = &mut *s.cpu.lock().unwrap();
-        cpu.hits.table(
+        tables.table(
             self.device,
             list,
             self.window,
