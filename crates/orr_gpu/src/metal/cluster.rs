@@ -40,6 +40,7 @@ use objc2_metal::{
     MTLIndexType, MTLResidencySet,
 };
 
+use super::accel::usage;
 use super::command::CommandList;
 use super::device::{Device, Shared};
 use super::heap::id_bits;
@@ -327,7 +328,14 @@ fn max_args(d: &RtasOpDesc) -> u32 {
 }
 
 /// The Metal BLAS of the CLAS at `at`, one geometry per run.
-fn clas_structure(shared: &Shared, at: u64, tris: u32, verts: u32, runs: &[Run]) -> Build {
+fn clas_structure(
+    shared: &Shared,
+    flags: RtasFlags,
+    at: u64,
+    tris: u32,
+    verts: u32,
+    runs: &[Run],
+) -> Build {
     let vertices = at + HEADER;
     let indices = vertices + 12 * u64::from(verts);
     let data = indices + 12 * u64::from(tris);
@@ -358,7 +366,7 @@ fn clas_structure(shared: &Shared, at: u64, tris: u32, verts: u32, runs: &[Run])
     } else {
         runs.iter().map(geometry).collect()
     };
-    let desc = primitive(&geometries, false);
+    let desc = primitive(&geometries, flags);
     let (s, scratch) = shared.structure(&desc);
     (s, desc, scratch)
 }
@@ -400,13 +408,11 @@ fn triangles(
 
 fn primitive(
     geometries: &[Retained<MTL4AccelerationStructureGeometryDescriptor>],
-    fast_build: bool,
+    flags: RtasFlags,
 ) -> Retained<MTL4AccelerationStructureDescriptor> {
     let p = MTL4PrimitiveAccelerationStructureDescriptor::new();
     p.setGeometryDescriptors(Some(&NSArray::from_retained_slice(geometries)));
-    if fast_build {
-        p.setUsage(MTLAccelerationStructureUsage::PreferFastBuild);
-    }
+    p.setUsage(usage(flags));
     Retained::into_super(p)
 }
 
@@ -865,7 +871,7 @@ impl CommandList<'_> {
                 (if tris == 0 { Vec::new() } else { vec![run] }, Vec::new())
             };
             let raw = structures.then(|| {
-                let (s, desc, scratch) = clas_structure(&shared, at, tris, verts, &runs);
+                let (s, desc, scratch) = clas_structure(&shared, d.flags, at, tris, verts, &runs);
                 ids.push((at, id_bits(s.gpuResourceID())));
                 builds.push((s.clone(), desc, scratch));
                 s
@@ -963,6 +969,7 @@ impl CommandList<'_> {
                 offset += 8 * u64::from(n);
             }
             let io = *io;
+            let flags = d.flags;
             self.split(Box::new(move |list: &mut CommandList<'_>| {
                 let bytes = memory.as_slice().expect("readback is mapped");
                 let mut at = 0;
@@ -978,7 +985,7 @@ impl CommandList<'_> {
                         v
                     })
                     .collect();
-                list.build_flat(&clas, &addresses);
+                list.build_flat(flags, &clas, &addresses);
                 list.write_results(&io, &addresses, &sizes);
             }));
         }
@@ -1031,7 +1038,7 @@ impl CommandList<'_> {
     }
 
     /// Flat BLAS over the triangles of each list of CLAS addresses.
-    fn build_flat(&mut self, clas: &[Vec<u64>], addresses: &[u64]) {
+    fn build_flat(&mut self, flags: RtasFlags, clas: &[Vec<u64>], addresses: &[u64]) {
         let shared = Arc::clone(&self.queue.shared);
         // Each BLAS's CLAS runs by (geometry index, opacity), each gathered unindexed into one
         // geometry.
@@ -1101,7 +1108,7 @@ impl CommandList<'_> {
                 // No triangles: an instance structure over none.
                 (instances(v_at, 0), Kind::BlasInstanced)
             } else {
-                (primitive(&geometries, false), Kind::BlasFlat)
+                (primitive(&geometries, flags), Kind::BlasFlat)
             };
             let (raw, scratch) = shared.structure(&s);
             let id = id_bits(raw.gpuResourceID());
