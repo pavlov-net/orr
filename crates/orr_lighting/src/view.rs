@@ -1961,6 +1961,10 @@ impl Paths {
             "a path root asks for {asks:#x}, beyond the {may:#x} its pipeline holds"
         );
         let launch = set.member(0).get().expect("the set's pipeline is ready");
+        assert!(
+            launch.has_first_vertex || root.dielectric_flags & DIELECTRIC_REFERENCE != 0,
+            "a real-time view requires the first vertex callable"
+        );
         let (pipeline, groups) = launch.hit_pipeline();
         let table = hits.table(list, pipeline, groups)?;
         record(launch, list, &table);

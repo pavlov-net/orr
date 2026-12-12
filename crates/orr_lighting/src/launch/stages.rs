@@ -386,8 +386,10 @@ impl Table {
                 folded("manifold_walk", Role::ManifoldWalk),
             ));
         }
-        // Any surface of the G-buffer may be a path's first vertex.
-        let first = viewed.then(|| {
+        // Reference views trace the first surface. A covering pipeline with updates can
+        // also serve real-time views, which can start at any surface of the G-buffer.
+        let reference_only = may & MAY_REFERENCE != 0 && may & MAY_UPDATE == 0;
+        let first = (viewed && !reference_only).then(|| {
             Self::stage(
                 &mut specs,
                 Spec {
@@ -1047,6 +1049,7 @@ pub(crate) struct PathPipeline {
     pub(super) pipeline: RayPipeline,
     /// The raygen record of each source by its id.
     pub(super) raygens: [Option<u32>; 5],
+    pub(crate) has_first_vertex: bool,
     groups: HitGroups,
 }
 
@@ -1167,6 +1170,7 @@ impl PathPipeline {
         Ok(Self {
             pipeline,
             raygens,
+            has_first_vertex: table.first.is_some(),
             groups: table.groups,
         })
     }
