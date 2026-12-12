@@ -1,9 +1,11 @@
 //! What an editor's Slang language server, slangd, needs to read the workspace's modules as its
 //! builds do.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::{Error, Manifest, SLANGC_OPTIONS};
+use super::compile::canonical_lossy;
+use super::{Error, Manifest, SLANG_STD};
 
 /// The roots, language version and language server of the builds whose manifests it is made
 /// from. slangd takes plain search paths only, so the roots with a prefix need a directory that
@@ -34,8 +36,8 @@ impl Editor {
     ///
     /// When `manifests` is empty.
     pub fn new(manifests: &[Manifest], outputs: &[&Path]) -> Result<Self, Error> {
-        let mut prefixed: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut conflicting: Vec<(PathBuf, Vec<PathBuf>)> = Vec::new();
+        let outputs: Vec<PathBuf> = outputs.iter().map(|o| canonical_lossy(o)).collect();
+        let mut dirs: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
         let mut search: Vec<PathBuf> = Vec::new();
         for m in manifests
             .iter()
@@ -44,24 +46,21 @@ impl Editor {
         {
             if m.prefixed() {
                 let at = PathBuf::from(m.at.trim_start_matches('/'));
-                if let Some((_, dirs)) = conflicting.iter_mut().find(|(p, _)| *p == at) {
-                    if !dirs.contains(&m.dir) {
-                        dirs.push(m.dir.clone());
-                    }
-                } else if let Some(i) = prefixed.iter().position(|(p, _)| *p == at) {
-                    if prefixed[i].1 != m.dir {
-                        let (at, first) = prefixed.remove(i);
-                        conflicting.push((at, vec![first, m.dir.clone()]));
-                    }
-                } else {
-                    prefixed.push((at, m.dir.clone()));
-                }
+                dirs.entry(at).or_default().insert(m.dir.clone());
             } else if m.search && !search.contains(&m.dir) {
                 search.push(m.dir.clone());
             }
         }
-        prefixed.sort();
-        conflicting.sort();
+        let (prefixed, conflicting): (Vec<_>, Vec<_>) =
+            dirs.into_iter().partition(|(_, dirs)| dirs.len() == 1);
+        let prefixed = prefixed
+            .into_iter()
+            .filter_map(|(at, dirs)| Some((at, dirs.into_iter().next()?)))
+            .collect();
+        let conflicting = conflicting
+            .into_iter()
+            .map(|(at, dirs)| (at, dirs.into_iter().collect()))
+            .collect();
         let library = &manifests
             .first()
             .expect("some build compiles Slang")
@@ -80,12 +79,7 @@ impl Editor {
             prefixed,
             conflicting,
             search,
-            std: SLANGC_OPTIONS
-                .iter()
-                .skip_while(|o| **o != "-std")
-                .nth(1)
-                .copied()
-                .expect("the session options set -std"),
+            std: SLANG_STD,
             slangd: slangd(library),
         })
     }

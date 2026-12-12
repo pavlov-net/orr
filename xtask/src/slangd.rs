@@ -99,6 +99,13 @@ fn setup(editor: &str) -> Result<String, String> {
             fs::create_dir_all(parent).map_err(at)?;
         }
         link_dir(dir, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+        // The build serves the root's lib.slang as `import orr_scene;` loads it.
+        if dir.join("lib.slang").is_file() {
+            let module = prefix.to_string_lossy().replace(['/', '\\'], ".");
+            let stub = link.with_extension("slang");
+            fs::write(&stub, format!("__exported import {module}.lib;\n"))
+                .map_err(|e| format!("{}: {e}", stub.display()))?;
+        }
     }
 
     let search: Vec<String> = std::iter::once(links.as_path())
@@ -138,11 +145,10 @@ fn link_dir(dir: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(dir, link)
 }
 
-/// A directory symbolic link, which Windows lets an account make in Developer Mode or as an
-/// administrator.
+/// A junction, which unlike a symbolic link needs neither Developer Mode nor an administrator.
 #[cfg(windows)]
 fn link_dir(dir: &Path, link: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_dir(dir, link)
+    junction::create(dir, link)
 }
 
 fn fail(message: &str) -> ExitCode {
