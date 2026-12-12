@@ -3,6 +3,7 @@
 use std::ffi::CStr;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::{DeviceHooks, Diagnostics, Error, QueueRequest};
 
@@ -26,12 +27,13 @@ pub struct DeviceDesc<'a> {
     /// no cache beyond the driver's own.
     pub pipeline_cache: Option<&'a Path>,
     /// A directory holding each pipeline's compiled code in a file of its own, which takes the
-    /// place of [`Self::pipeline_cache`]. The device loads all of it at creation, so its size is a
-    /// cost to every process. A pipeline's file is written when the pipeline compiles, so nothing
-    /// needs saving and a killed process keeps what it finished. Processes share it: one compiles a
-    /// pipeline while the others wait for it, for as long as what they wait for hits. Files stay
-    /// until the caller removes them, as [`trim_pipeline_store`] does; a file's modification time
-    /// says when a pipeline last came from it. Vulkan only.
+    /// place of [`Self::pipeline_cache`]. The device reads a pipeline's file when the pipeline is
+    /// first asked for, so the store's size costs only disk. A pipeline's file is written when the
+    /// pipeline compiles, so nothing needs saving and a killed process keeps what it finished.
+    /// Processes share it: one compiles a pipeline while the others wait for it, for as long as
+    /// what they wait for hits. Files stay until the caller removes them, as
+    /// [`trim_pipeline_store`] does; a file's modification time says when a pipeline last came
+    /// from it. Vulkan only.
     pub pipeline_store: Option<&'a Path>,
     /// A file the device adds a [`CompileRecord`](crate::CompileRecord) line to for each
     /// pipeline it compiles, and once for each pipeline it takes from a cache, created if
@@ -132,11 +134,12 @@ pub enum Validation {
     Full,
 }
 
-/// Removes the files of the pipeline store at `dir` used longest ago, by modification time,
-/// until the rest hold at most `max_bytes`; a missing `dir` is an empty store. A file the OS
-/// won't remove, as Windows won't one another process holds open, stays; one removed while
-/// another process reads the store is only a miss there.
-pub fn trim_pipeline_store(dir: &Path, max_bytes: u64) -> Result<(), Error> {
+/// Removes the files of the pipeline store at `dir` that nothing has used for longer than
+/// `max_age`, then those used longest ago until the rest hold at most `max_bytes`. A file's
+/// modification time says when a pipeline last came from it. A missing `dir` is an empty store.
+/// A file the OS won't remove, as Windows won't one another process holds open, stays; one
+/// removed while another process uses the store is only a miss there.
+pub fn trim_pipeline_store(dir: &Path, max_age: Duration, max_bytes: u64) -> Result<(), Error> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -148,23 +151,13 @@ pub fn trim_pipeline_store(dir: &Path, max_bytes: u64) -> Result<(), Error> {
         }
     };
     // An entry whose metadata is gone was removed since the listing.
-    let mut files: Vec<_> = entries
+    let files = entries
         .flatten()
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
             Some((meta.modified().ok()?, meta.len(), entry.path()))
         })
         .collect();
-    files.sort();
-    let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
-    for (_, len, path) in files {
-        if total <= max_bytes {
-            break;
-        }
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {}
-            _ => total -= len,
-        }
-    }
+    orr_shaders::lru::trim(files, max_age, max_bytes);
     Ok(())
 }

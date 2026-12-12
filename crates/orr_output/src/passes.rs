@@ -519,7 +519,7 @@ pub struct CapturePass<'a> {
 /// A scene-referred capture
 /// ([`ScreenshotRequest::SceneReferred`](crate::ScreenshotRequest::SceneReferred)): the view's
 /// pre-exposed radiance after the [`Hooks::scene_referred`] hook divided by the current
-/// pre-exposure, in cd/m2.
+/// pre-exposure, in $\mathrm{cd/m^2}$.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneCapturePass<'a> {
     /// Pre-exposed linear Rec.2020 radiance.
@@ -1285,7 +1285,7 @@ fn adapt_params(auto: &AutoExposure) -> AdaptParams {
 }
 
 /// The scale on green's sample radius that keeps every tap of `lens` inside an image of
-/// `extent`: one over the largest radial factor `1 + k1 u + k2 u^2` on the image's border
+/// `extent`: one over the largest radial factor $1 + k_1 u + k_2 u^2$ on the image's border
 /// (u the squared radius in half-diagonals, from the long edges' midpoints to the corners)
 /// times the wider of the red and blue scales. The edge then samples the source's edge. It
 /// assumes the radius maps monotonically.

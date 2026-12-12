@@ -1236,6 +1236,35 @@ fn a_white_line_seen_through_a_prism_splits_by_the_abbe_number() {
 /// code, may round a pixel's radiance: now and then a pixel lands a step apart.
 const BUILD_STEPS: u16 = 1;
 
+/// Without raster marks a reference traces all tiles with glass and none in the next
+/// scene. A reused view must not blend the slab's guides into the opaque floor.
+#[test]
+fn an_unlayered_reference_clears_the_previous_views_traced_tiles() {
+    let mut p = paths(reference(2));
+    p.every_tile = true;
+    let mut spare = SpareView::new();
+    let mut glass = Bed::new(Analytic::DielectricSlab);
+    glass.accumulate(1, 1, &mut |list, f| p.record_on(list, f, &mut spare));
+
+    let mut floor = Bed::with(from_above(vec![at(FLOOR, Vec3::ZERO)], Vec::new(), 5.0));
+    let (mut fresh, mut reused) = (Capture::new(), Capture::new());
+    floor.accumulate(1, 1, &mut |list, f| {
+        p.record(list, f);
+        p.record_on(list, f, &mut spare);
+        list.barrier(
+            Stages::ALL,
+            Stages::COMPUTE | Stages::TRANSFER,
+            Hazards::empty(),
+        );
+        fresh.record(list, f.target);
+        reused.record(list, &spare.view);
+    });
+    let (a, b) = (fresh.guides(), reused.guides());
+    assert!(a.depth == b.depth, "stale layer depth");
+    assert!(a.specular_albedo == b.specular_albedo, "stale layer albedo");
+    assert_clean();
+}
+
 /// The layer tile marks one frame of `spec` rasters, the word marking every tile last.
 fn layer_tile_marks(spec: Spec) -> Vec<u32> {
     const TILES: u64 = (EXTENT[0].div_ceil(8) * EXTENT[1].div_ceil(8)) as u64;
@@ -1332,8 +1361,8 @@ fn layer_tiles_trace_what_every_tile_traces() {
         ),
     ];
     let paths = |every_tile| {
-        // Real time, whose paths start on the layers the guides find: the reference lists every
-        // tile. No local light samplers, which follow each view's history.
+        // Real-time paths start on the layers the guides find. Reference views with layers
+        // list every tile. No local light samplers, which follow each view's history.
         let lighting = ViewLighting {
             max_bounces: 2,
             local_light_share: 0.0,

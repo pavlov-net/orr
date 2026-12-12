@@ -166,11 +166,12 @@ impl RealTime {
         }
     }
 
-    /// `Bsdf.emission`.
-    pub fn emission(&self) -> V3 {
+    /// The emission of `inputs`, which this was prepared from, through the coat and fuzz
+    /// (`Bsdf.emission_layer`).
+    pub fn emission(&self, inputs: &Inputs) -> V3 {
         let mut e = [0.0; 3];
         // SAFETY: as in `albedo`; the output is 3 floats.
-        unsafe { ffi::lighting_bsdf_emission(self.ptr(), e.as_mut_ptr()) };
+        unsafe { ffi::lighting_bsdf_emission(inputs, self.ptr(), e.as_mut_ptr()) };
         e
     }
 
@@ -600,7 +601,7 @@ mod ffi {
             out: *mut f32,
         );
         pub(crate) fn lighting_bsdf_albedo(p: *const c_void, out: *mut f32);
-        pub(crate) fn lighting_bsdf_emission(p: *const c_void, out: *mut f32);
+        pub(crate) fn lighting_bsdf_emission(m: *const Inputs, p: *const c_void, out: *mut f32);
         pub(crate) fn lighting_bsdf_fit_coefficients() -> u32;
         pub(crate) fn lighting_bsdf_layers_size() -> u32;
         pub(crate) fn lighting_bsdf_fit_constants(out: *mut f32);

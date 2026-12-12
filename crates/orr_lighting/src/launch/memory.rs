@@ -185,7 +185,7 @@ impl SourceMemory {
         let extents = std::mem::offset_of!(CompanionList, extents) as u64;
         Some((
             c.list.gpu().cast::<u8>().offset(extents).cast(),
-            c.capacity.div_ceil(self.slots),
+            companion_capacity(c.snapshot_capacity, self.slots).div_ceil(self.slots),
         ))
     }
 

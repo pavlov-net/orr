@@ -9,17 +9,15 @@
 //! keeps its file whatever else changes. A kill while writing leaves a bad checksum, which reads
 //! as a miss.
 //!
-//! A device merges the whole store into one `VkPipelineCache` before it creates any pipeline, and
-//! creates pipelines through that. The order comes from measurement, not from Vulkan: on an RTX
-//! 5090 with driver 621.14 every pipeline hit from a store merged before the device's first
-//! pipeline, while files loaded only when their pipelines were asked for left many path and media
-//! kernels missing. Other drivers may differ. A miss costs only a compile: the driver decides
-//! every hit by its own keys, so nothing here can change what a pipeline computes.
+//! A device reads a pipeline's file when the pipeline is first asked for, merges it into one
+//! `VkPipelineCache` and creates the pipeline through that, so a process reads only the files of
+//! the pipelines it uses and a store's size costs only disk. A miss costs only a compile: the
+//! driver decides every hit by its own keys, so nothing here can change what a pipeline computes.
 //!
 //! A process waits for a pipeline another one is compiling, on the lock of its file, so that it
 //! hits instead of compiling too. The system drops the lock of a process that dies. A wait pays
-//! only if the file then hits, so nothing waits on a store that was empty at open, and the first
-//! file from another process that misses ends waiting for the rest of the process.
+//! only if the file then hits, so the first file from another process that misses ends waiting for
+//! the rest of the process.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -89,7 +87,7 @@ pub(super) struct PipelineCache {
     merged: RwLock<HashMap<blake3::Hash, AtomicBool>>,
     /// Whether to wait for a pipeline another process is compiling.
     waits: AtomicBool,
-    /// The file or the store held pipelines at open.
+    /// The file held pipelines at open, or the store held files.
     loaded: bool,
     rejected: Option<String>,
     hits: AtomicU32,
@@ -227,7 +225,7 @@ impl PipelineCache {
             },
             cache: vk::PipelineCache::null(),
             merged: RwLock::default(),
-            waits: AtomicBool::new(false),
+            waits: AtomicBool::new(store.is_some()),
             loaded: false,
             rejected: None,
             hits: AtomicU32::new(0),
@@ -240,7 +238,22 @@ impl PipelineCache {
             match create_cache(device, &[]) {
                 Ok(pc) => {
                     cache.cache = pc;
-                    cache.load_store(device, dir);
+                    cache.loaded = std::fs::read_dir(dir).is_ok_and(|entries| {
+                        entries.flatten().any(|entry| {
+                            let path = entry.path();
+                            let key = path.file_stem().and_then(|stem| stem.to_str());
+                            key.is_some_and(|key| blake3::Hash::from_hex(key).is_ok())
+                        })
+                    });
+                    log::info!(
+                        "pipeline store {}: {}",
+                        dir.display(),
+                        if cache.loaded {
+                            "pipelines read as they are asked for"
+                        } else {
+                            "empty"
+                        }
+                    );
                 }
                 Err(e) => {
                     log::warn!("pipeline store: vkCreatePipelineCache failed ({e:?})");
@@ -326,52 +339,6 @@ impl PipelineCache {
             .unwrap()
             .insert(key);
         CompileGuard { cache: self, key }
-    }
-
-    /// Merges every usable file in `dir` into the cache. A file being compiled or written, or
-    /// one the driver refuses, stays out: its pipeline misses and the file is rewritten.
-    fn load_store(&mut self, device: &lye::Device, dir: &Path) {
-        let start = Instant::now();
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let merged = self.merged.get_mut().unwrap();
-        let mut size = 0;
-        for path in entries.flatten().map(|entry| entry.path()) {
-            let key = path.file_stem().and_then(|stem| stem.to_str());
-            let Some(key) = key.and_then(|key| blake3::Hash::from_hex(key).ok()) else {
-                continue;
-            };
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(data) = decode(&bytes, &self.identity) else {
-                continue;
-            };
-            let Ok(file) = create_cache(device, data) else {
-                continue;
-            };
-            // SAFETY: the device has just opened, so nothing else uses the destination; the
-            // source is live.
-            let result = unsafe { device.merge_pipeline_caches(self.cache, &[file]) };
-            // SAFETY: nothing else uses the source, and the merge has returned.
-            unsafe { device.destroy_pipeline_cache(file, None) };
-            match result {
-                Ok(()) => {
-                    merged.insert(key, AtomicBool::new(false));
-                    size += data.len();
-                }
-                Err(e) => log::warn!("pipeline store: vkMergePipelineCaches failed ({e:?})"),
-            }
-        }
-        self.loaded = !merged.is_empty();
-        *self.waits.get_mut() = self.loaded;
-        log::info!(
-            "pipeline store {}: {} pipelines, {size} bytes, loaded in {:.0} ms",
-            dir.display(),
-            merged.len(),
-            start.elapsed().as_secs_f64() * 1e3
-        );
     }
 
     /// Takes `file`'s lock, waiting for a process that holds it, unless waiting has ended. Returns

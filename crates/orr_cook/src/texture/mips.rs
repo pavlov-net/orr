@@ -109,7 +109,7 @@ fn raw_chain(base: Img, spec: &MipSpec, count: u32) -> Vec<Img> {
     raw
 }
 
-/// Whether a `w` x `h` mip has whole cells of at least one 4x4 block.
+/// Whether a $w \times h$ mip has whole cells of at least one $4 \times 4$ block.
 fn cell_mip(w: u32, h: u32, [gx, gy]: [u32; 2]) -> bool {
     w.is_multiple_of(gx) && h.is_multiple_of(gy) && w / gx >= 4 && h / gy >= 4
 }
@@ -354,10 +354,10 @@ const SUB: usize = 4;
 
 /// Per sub-sample position along an axis, at -3/8, -1/8, 1/8 and 3/8 texel from the
 /// texel's center: the bilinear weight of the second texel of its pair, and where the pair
-/// starts in the texel's 3x3 neighborhood.
+/// starts in the texel's $3 \times 3$ neighborhood.
 const TAPS: [(f32, usize); SUB] = [(0.625, 0), (0.875, 0), (0.125, 1), (0.375, 1)];
 
-/// A texel's 3x3 neighborhood, scaled and clamped to [0, 1].
+/// A texel's $3 \times 3$ neighborhood, scaled and clamped to [0, 1].
 type Neighborhood = [[f32; 3]; 3];
 
 /// The bilinear sub-sample values of a neighborhood's center texel, row by row.
@@ -393,7 +393,7 @@ struct Pending {
     hit: u16,
 }
 
-/// The coverage of one rectangle of a channel: 4x4 bilinear sub-samples per texel, clamped
+/// The coverage of one rectangle of a channel: $4 \times 4$ bilinear sub-samples per texel, clamped
 /// to the rectangle, after scaling texels and clamping them to [0, 1]. A sub-sample that
 /// reaches the cutoff at one scale reaches it at every larger scale.
 struct Coverage<'a> {
@@ -403,7 +403,7 @@ struct Coverage<'a> {
     cutoff: f32,
     /// Every sub-sample of a neighborhood whose values are all at or over `all_hit` reaches
     /// the cutoff; none does when they are all at or under `none_hit`. A bilinear sum of
-    /// non-negative values rounds four times, each within a relative 2^-24.
+    /// non-negative values rounds four times, each within a relative $2^{-24}$.
     all_hit: f32,
     none_hit: f32,
 }
@@ -724,11 +724,11 @@ fn coverage_scale(c: &Coverage, target: f32) -> f32 {
 }
 
 impl Toksvig {
-    /// Adds the normal variance of each mip from mip `first` on to the roughness channel:
-    /// with `r` the length of the averaged unit normals, `var = (1 - r) / r` and
-    /// `alpha'^2 = alpha^2 + 2 var`, where `alpha` is roughness squared. The normals average
-    /// with a box whatever `spec.filter` is: `r` measures spread only under positive weights,
-    /// and a sharpening filter's negative lobes push it to 1 where the normals still vary.
+    /// Adds the normal variance of each mip from mip `first` on to the roughness channel: with `r`
+    /// the length of the averaged unit normals, $\mathit{var} = (1 - r) / r$ and
+    /// $\alpha'^2 = \alpha^2 + 2\,\mathit{var}$, where $\alpha$ is roughness squared. The normals
+    /// average with a box whatever `spec.filter` is: `r` measures spread only under positive
+    /// weights, and a sharpening filter's negative lobes push it to 1 where the normals still vary.
     pub(super) fn apply(
         &self,
         chain: &mut [Img],

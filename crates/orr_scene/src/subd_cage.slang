@@ -24,7 +24,7 @@ public struct SubdPartGpu
 {
     uint bits;     ///< kind | boundary << 8 | channels << 16
     uint cvs;      ///< its first point in the cage's `part_cvs`
-    float2 offset; ///< its coordinates are st * scale - offset
+    float2 offset; ///< its coordinates are $\mathit{st} \cdot \mathit{scale} - \mathit{offset}$
     float scale;   ///< see `offset`
     uint _pad;     ///< zero
 }
@@ -40,11 +40,12 @@ public struct SubdVertexGpu
 }
 
 /// A base triangle: its patch and its corners' patch coordinates in halves, s | t << 2 per
-/// corner from bit 4 x corner.
+/// corner from bit $4 \times \mathit{corner}$.
 public struct SubdTriangleGpu
 {
     uint patch;  ///< its patch
-    /// its corners' coordinates in halves, s | t << 2 per corner from bit 4 x corner
+    /// its corners' coordinates in halves, s | t << 2 per corner from bit
+    /// $4 \times \mathit{corner}$
     uint corners;
 }
 

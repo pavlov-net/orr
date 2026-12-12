@@ -21,10 +21,10 @@ fn xyz(v: [f64; 3]) -> [f32; 4] {
     [v[0] as f32, v[1] as f32, v[2] as f32, 0.0]
 }
 
-/// Night background luminance at the ground zenith with the Earth defaults, cd/m^2.
+/// Night background luminance at the ground zenith with the Earth defaults, $\mathrm{cd/m^2}$.
 const NIGHT_ZENITH: f64 = 2e-4;
 
-/// Ozone molecules per m^3 at the tent's peak.
+/// Ozone molecules per $\mathrm{m^3}$ at the tent's peak.
 pub(crate) fn ozone_peak(a: &Atmosphere) -> f64 {
     f64::from(a.ozone.column) * DOBSON_UNIT / f64::from(a.ozone.half_width)
 }

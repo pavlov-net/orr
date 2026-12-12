@@ -35,8 +35,9 @@
 //!   `SpecData`).
 //! - [`ShaderModule`], [`EntryPoint`] and [`KernelSet`] — generated module descriptors passed
 //!   to `orr_gpu` pipeline builders and `orr`'s linked kernel sets.
-//! - [`ShaderModule::code`], [`add_store`] and [`kernel_store`] — look up precompiled [`Code`]
-//!   for a [`Variant`] from registered kernel stores.
+//! - [`ShaderModule::code`], [`add_store`], [`set_kernel_store`] and [`trim_kernel_store`] —
+//!   look up precompiled [`Code`] for a [`Variant`] from registered kernel stores, and keep and
+//!   trim what a process compiles.
 //!
 //! # Slang modules
 //!
@@ -59,12 +60,17 @@ pub mod abi;
 #[cfg(feature = "build")]
 pub mod build;
 mod kernel;
+#[doc(hidden)]
+pub mod lru;
 mod module;
 mod store;
 
 #[cfg(feature = "hot-reload")]
 pub use build::{Reload, Watcher};
-pub use kernel::{Code, DebugInfo, KernelError, Variant, add_store, kernel_store};
+pub use kernel::{
+    Code, DebugInfo, KernelError, Variant, add_store, kernel_store, set_kernel_store,
+    trim_kernel_store,
+};
 pub use module::{
     DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, EntryPoint, KernelMismatch, KernelSet, Mismatch,
     ShaderModule, Stage, surface_declares,

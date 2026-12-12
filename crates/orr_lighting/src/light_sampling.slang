@@ -970,9 +970,9 @@ public EmitterHit point_emitter_hit(LightSetGpu* set, uint producer, uint v, flo
 }
 
 // What the coat and fuzz of emissive candidate `c`'s side pass of its emission toward the
-// vertex, whose medium has IOR `exterior_ior`: the share `Bsdf.emission` of a BSDF ray along
-// `c.dir` keeps. The point's barycentrics come back from the traced corners it was drawn
-// from, to rounding.
+// vertex, whose medium has IOR `exterior_ior`: the `Bsdf.emission_layer` of a BSDF ray along
+// `c.dir`. The point's barycentrics come back from the traced corners it was drawn from, to
+// rounding.
 public float3 emitter_view_layer<S : ISurfaces>(LightSetGpu* set, ResolvedLightSample c, float exterior_ior)
 {
     // No sample is drawn with LIGHT_SAMPLE_VIEW where no emitter has a coat or fuzz.

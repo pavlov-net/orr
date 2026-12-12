@@ -96,7 +96,7 @@ pub struct MediumProxy {
     pub scale: f32,
     /// What fills the box.
     pub density: ProxyDensity,
-    /// Extinction per unit density, 1/m.
+    /// Extinction per unit density, $\mathrm{1/m}$.
     pub extinction: Vec3,
     /// Scattering over extinction.
     pub albedo: Vec3,
@@ -140,7 +140,7 @@ pub(crate) fn proxy_gpu(proxy: &MediumProxy, cell_log2: u32) -> MediumProxyGpu {
     }
 }
 
-/// The BLAS of one AABB over the cube [-1, 1]^3, which every proxy instance traces.
+/// The BLAS of one AABB over the cube $[-1, 1]^3$, which every proxy instance traces.
 pub(crate) struct ProxyBlas {
     blas: ClassicAs,
     built: bool,

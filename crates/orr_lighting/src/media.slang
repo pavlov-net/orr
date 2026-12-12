@@ -49,7 +49,7 @@ public interface IMedium
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin);
     /// The distance along unit `dir` from `origin` at which channel `channel`'s optical depth
     /// reaches `depth`, or +inf where it stays below it over the finite `t_max` meters: with
-    /// `depth` drawn as -log(1 - u), a free flight of that channel.
+    /// `depth` drawn as $-\log(1 - u)$, a free flight of that channel.
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth);
     /// A unit direction for the next ray of a path that scatters at a point sampled as `m`, which
     /// it reached along unit `dir`, from three uniform numbers, and its density per steradian,
@@ -231,7 +231,7 @@ public float3 direction_about(float3 d, float c, float phi)
 }
 
 /// The cosine of a draw of the Rayleigh phase function from a uniform number: the root of
-/// c^3 + 3c + 4 - 8u, its distribution's inverse, by Cardano's formula.
+/// $c^3 + 3c + 4 - 8u$, its distribution's inverse, by Cardano's formula.
 public float sample_rayleigh_cosine(float u)
 {
     float a = 4.0 * u - 2.0;
@@ -254,15 +254,16 @@ public float rayleigh_phase(float cos_theta)
     return 3.0 / (16.0 * PI) * (1.0 + cos_theta * cos_theta);
 }
 
-/// Cornette and Shanks' phase function, per steradian: Draine's with alpha 1.
+/// Cornette and Shanks' phase function, per steradian: Draine's with $\alpha = 1$.
 public float cornette_shanks_phase(float g, float cos_theta)
 {
     return draine_phase(g, 1.0, cos_theta);
 }
 
-/// Cloud and fog droplet phase function for droplet diameter `diameter_um` (clamped to
-/// 5-50 um): `(1 - w_D) HG(g_HG) + w_D Draine(g_D, alpha)`, with Jendersie and d'Eon's (2023)
-/// fit of Mie scattering.
+/// Cloud and fog droplet phase function for droplet diameter `diameter_um` (clamped to 5-50
+/// $\mu\mathrm{m}$): $(1 - w_D) \operatorname{HG}(g_\mathrm{HG}) +
+/// w_D \operatorname{Draine}(g_D, \alpha)$, with Jendersie and d'Eon's (2023) fit of Mie
+/// scattering.
 public float fog_phase(float diameter_um, float cos_theta)
 {
     float4 p = fog_phase_parameters(diameter_um);
@@ -288,7 +289,7 @@ public float fog_phase_pdf(float diameter_um, float cos_theta)
     return (1.0 - p.w) * hg_phase(p.x, cos_theta) + p.w * hg_phase(p.y, cos_theta);
 }
 
-/// `fog_phase`'s (g_HG, g_D, alpha, w_D).
+/// `fog_phase`'s $(g_\mathrm{HG}, g_D, \alpha, w_D)$.
 public float4 fog_phase_parameters(float diameter_um)
 {
     float d = clamp(diameter_um, 5.0, 50.0);
@@ -306,10 +307,11 @@ public void march_step(float3 sigma_t, float3 source, float dt, inout float3 ins
     transmittance *= step;
 }
 
-/// Froxels: a view's volume of ceil(width / FROXEL_TILE) x ceil(height / FROXEL_TILE) columns
-/// along unjittered rays spread evenly from one edge of the image to the other, each cut
-/// into `slices` shells of distance from the eye to the scene's `near_range`, squared toward
-/// the far end: slice coordinate c in [0, slices] lies at near_range (c / slices)^2.
+/// Froxels: a view's volume of $\lceil \mathit{width} / \mathit{FROXEL\_TILE} \rceil \times
+/// \lceil \mathit{height} / \mathit{FROXEL\_TILE} \rceil$ columns along unjittered rays spread
+/// evenly from one edge of the image to the other, each cut into `slices` shells of distance from
+/// the eye to the scene's `near_range`, squared toward the far end: slice coordinate $c$ in
+/// $[0, \mathit{slices}]$ lies at $\mathit{near\_range} (c / \mathit{slices})^2$.
 public static const uint FROXEL_TILE = 8;
 
 /// Most directional lights the froxels trace shadow rays toward.
@@ -382,11 +384,12 @@ public float froxel_slice(float t, uint slices, float near_range)
     return float(slices) * sqrt(saturate(t / near_range));
 }
 
-/// The aerial-perspective LUT: AERIAL_SIZE x AERIAL_SIZE columns along unjittered rays spread
-/// evenly from one image edge to the other, as the froxels' are, each cut into AERIAL_SIZE
-/// shells of distance from the eye between the scene's `near_range` and the view's
-/// `ap_range`, squared toward the far end: slice coordinate c in [0, AERIAL_SIZE] lies at
-/// near_range + (ap_range - near_range) (c / AERIAL_SIZE)^2.
+/// The aerial-perspective LUT: $\mathit{AERIAL\_SIZE} \times \mathit{AERIAL\_SIZE}$ columns along
+/// unjittered rays spread evenly from one image edge to the other, as the froxels' are, each cut
+/// into AERIAL_SIZE shells of distance from the eye between the scene's `near_range` and the view's
+/// `ap_range`, squared toward the far end: slice coordinate $c$ in $[0, \mathit{AERIAL\_SIZE}]$
+/// lies at $\mathit{near\_range} + (\mathit{ap\_range} - \mathit{near\_range})
+/// (c / \mathit{AERIAL\_SIZE})^2$.
 public static const uint AERIAL_SIZE = 32;
 
 /// Distance from the eye of aerial slice coordinate `c`.
@@ -402,12 +405,12 @@ public float aerial_slice(float t, float near_range, float ap_range)
     return float(AERIAL_SIZE) * sqrt(saturate((t - near_range) / (ap_range - near_range)));
 }
 
-/// A froxel's medium: `sigma` (RGBA16F) holds sigma_s rgb and the luminance of sigma_t, both
+/// A froxel's medium: `sigma` (RGBA16F) holds $\sigma_s$ rgb and the luminance of $\sigma_t$, both
 /// times FROXEL_SIGMA_SCALE; `words` (RGBA32_UINT) the emission as rgb9e5, the phase
 /// parameter as f16, and the two share triples at 10 bits per channel.
 public struct FroxelMaterial
 {
-    float4 sigma; ///< sigma_s rgb and sigma_t's luminance, times FROXEL_SIGMA_SCALE
+    float4 sigma; ///< $\sigma_s$ rgb and $\sigma_t$'s luminance, times FROXEL_SIGMA_SCALE
     uint4 words;  ///< emission, phase parameter and phase shares, packed
 }
 
@@ -433,8 +436,8 @@ public FroxelMaterial froxel_material(MediumPoint m)
 }
 
 /// The point a froxel's material describes. Its extinction is gray, the stored luminance;
-/// with `chromatic`, sigma_s per channel plus gray absorption, the luminance's excess over
-/// sigma_s's.
+/// with `chromatic`, $\sigma_s$ per channel plus gray absorption, the luminance's excess over
+/// $\sigma_s$'s.
 public MediumPoint froxel_point(FroxelMaterial f, bool chromatic)
 {
     MediumPoint m;

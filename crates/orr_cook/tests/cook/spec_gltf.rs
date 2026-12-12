@@ -174,7 +174,7 @@ fn assert_has(got: &[[Vec3; 3]], want: Vec3) {
     );
 }
 
-/// `n` x `n` PNG bytes.
+/// $n \times n$ PNG bytes.
 fn png(n: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_fn(n, n, |x, y| image::Rgba(f(x, y)))
@@ -371,7 +371,7 @@ fn texture_transforms_turn_the_uvs() {
 }
 
 /// A quarter and a half turn store the transform of the stated angle: at a scale of 1000 an f32
-/// sine or cosine of it would shear the uvs by 4e-5 per unit.
+/// sine or cosine of it would shear the uvs by $4 \times 10^{-5}$ per unit.
 #[test]
 fn texture_transform_turns_store_their_own_sine_and_cosine() {
     let d = dir("turns");
@@ -2579,7 +2579,7 @@ fn malformed_images_do_not_panic() {
 }
 
 /// L979: "Computing local and global transformation matrices **SHOULD** be done in double
-/// precision". 2^24 + 1 has no f32, so a world transform in f32 loses the middle node.
+/// precision". $2^{24} + 1$ has no f32, so a world transform in f32 loses the middle node.
 #[test]
 fn node_transforms_compose_in_double_precision() {
     let path = dir("double").join("double.glb");
@@ -2713,7 +2713,7 @@ fn image_color_metadata_is_ignored() {
 }
 
 /// `WEIGHTS_n` holds floats, or unsigned bytes or shorts normalized. The cooked unorm16 weights,
-/// whose codes sum to 65535, hold a byte weight `k / 255` exactly as `257 k` and a short one as
+/// whose codes sum to 65535, hold a byte weight `k / 255` exactly as $257 k$ and a short one as
 /// itself, a float one within a step by largest remainder, and a lone weight as exactly 1.
 #[test]
 fn skin_weights_hold_byte_and_short_weights_exactly() {

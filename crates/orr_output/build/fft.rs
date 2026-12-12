@@ -1,10 +1,10 @@
 //! The FFT glare's kernel: per Rec.2020 channel, the energy the diaphragm's PSF puts into each
 //! pixel around a source, at any F-number. The Fraunhofer pattern scales with N, so a pixel at
-//! F-number N covers a box REFERENCE_F / N times its size in the pattern at REFERENCE_F. Near
-//! the source that box's energy comes from a table of the PSF's energy over small boxes at
-//! REFERENCE_F; past the table, from the diffraction spikes taken as thin lines whose energy
-//! per unit length falls as 1 / r^2, which carry the tail's energy (between the spikes the
-//! pattern falls as 1 / r^4). `post/fft_glare.slang` reads the table and spikes that way. Shared
+//! F-number N covers a box $\mathit{REFERENCE\_F} / N$ times its size in the pattern at
+//! REFERENCE_F. Near the source that box's energy comes from a table of the PSF's energy over small
+//! boxes at REFERENCE_F; past the table, from the diffraction spikes taken as thin lines whose
+//! energy per unit length falls as $1 / r^2$, which carry the tail's energy (between the spikes the
+//! pattern falls as $1 / r^4$). `post/fft_glare.slang` reads the table and spikes that way. Shared
 //! by the build script and the output suite.
 
 use super::psf::Diaphragm;
@@ -16,9 +16,10 @@ pub const REFERENCE_F: f64 = 22.0;
 pub const TEXELS_PER_PIXEL: f64 = 2.0;
 /// Texels along each axis of the table's quadrant at level 0.
 pub const TABLE: usize = 256;
-/// Level k of the table sums 2^k by 2^k texels of level 0.
+/// Level k of the table sums $2^k$ by $2^k$ texels of level 0.
 pub const LEVELS: usize = 9;
-/// A box is summed at the coarsest level whose texels are at most 1 / BOX_TEXELS of its side.
+/// A box is summed at the coarsest level whose texels are at most $1 / \mathit{BOX\_TEXELS}$ of its
+/// side.
 pub const BOX_TEXELS: f64 = 8.0;
 
 /// Gauss-Legendre nodes and weights on [-1, 1].
@@ -29,9 +30,9 @@ const GAUSS: [(f64, f64); 3] = [
 ];
 
 pub struct Kernel {
-    /// Per level, its quadrant's texels row by row: the energy per channel in texel (i, j),
-    /// which covers [i, i + 1] x [j, j + 1] in units of its texels (x, y >= 0). The pattern is
-    /// mirror symmetric in both axes, which extends the quadrant to the plane.
+    /// Per level, its quadrant's texels row by row: the energy per channel in texel $(i, j)$,
+    /// which covers $[i, i + 1] \times [j, j + 1]$ in units of its texels ($x, y \ge 0$). The
+    /// pattern is mirror symmetric in both axes, which extends the quadrant to the plane.
     pub levels: Vec<Vec<[f64; 3]>>,
     /// Per channel, each spike's energy per unit length past the table times the distance
     /// squared, in level-0 texels.

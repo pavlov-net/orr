@@ -49,7 +49,7 @@ const COLOR_MATCHING: [[f64; 3]; BINS] = {
     out
 };
 
-/// Rayleigh scattering of Earth's sea-level air at 1 um, 1/m (scales as lambda^-4).
+/// Rayleigh scattering of Earth's sea-level air at 1 um, $\mathrm{1/m}$ (scales as $\lambda^{-4}$).
 const RAYLEIGH_1UM: f64 = 1.24062e-6;
 
 /// Top-of-atmosphere solar illuminance from the spectrum, lux.
@@ -158,11 +158,12 @@ fn bands<const N: usize>(
 pub struct Bands<const N: usize> {
     /// Center wavelength, nm: the bin's wavelength, or the weighted mean over a band.
     pub wavelength: [f64; N],
-    /// Rayleigh scattering of Earth's sea-level air, 1/m.
+    /// Rayleigh scattering of Earth's sea-level air, $\mathrm{1/m}$.
     pub rayleigh: [f64; N],
-    /// Ozone absorption cross section, m^2.
+    /// Ozone absorption cross section, $\mathrm{m^2}$.
     pub ozone_cross_section: [f64; N],
-    /// Mean of `(lambda / 550 nm)^-alpha` over the band, at `alpha = i * ANGSTROM_STEP`.
+    /// Mean of $(\lambda / 550\,\mathrm{nm})^{-\alpha}$ over the band, at
+    /// $\alpha = i \cdot \mathit{ANGSTROM\_STEP}$.
     pub aerosol: [[f64; N]; ANGSTROM_STEPS],
     /// The band's share of a solar-colored light, linear Rec.2020 per lux of
     /// top-of-atmosphere illuminance.

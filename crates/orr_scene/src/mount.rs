@@ -221,10 +221,11 @@ pub struct SkeletonRef {
     pub blob: GpuPtr<u8>,
     /// Joints in the skeleton.
     pub joint_count: u32,
-    /// Where the skeleton's space, which its model's mesh and its palettes stand in, stands in
-    /// the space the model was cooked in (`SkeletonInfo::origin`): a copy placed by `T` stands
-    /// where `T x translation(origin)` would put the model as cooked, and a palette group that
-    /// cooked pages hang from takes the origin, placed as the pages are, as its anchor.
+    /// Where the skeleton's space, which its model's mesh and its palettes stand in, stands in the
+    /// space the model was cooked in (`SkeletonInfo::origin`): a copy placed by `T` stands where
+    /// $T \times \mathit{translation}(\mathit{origin})$ would put the model as cooked, and a
+    /// palette group that cooked pages hang from takes the origin, placed as the pages are, as its
+    /// anchor.
     pub origin: DVec3,
 }
 

@@ -1,7 +1,8 @@
 /**
  * Copies the site's fonts from their packages into public/fonts, with one stylesheet that names
- * them there, so every page loads its fonts from the site's own /fonts path. Run as
- * `bun run fonts`; dev and build run it first.
+ * them there, so every page loads its fonts from the site's own /fonts path. The stylesheet also
+ * carries Temml's rules for the MathML it writes (src/math.ts). Run as `bun run fonts`; dev and
+ * build run it first.
  */
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -40,4 +41,24 @@ css.push(`@font-face {
   src: url(/fonts/geist-mono-wght-normal.woff2) format("woff2-variations");
 }
 `);
+// Noto Sans Math, a sans math font beside Inter, under the family name Temml's stylesheet asks for.
+// Fontsource's one subset is the whole font, MATH table included.
+await copyFile(
+  join(root, "node_modules/@fontsource/noto-sans-math/files/noto-sans-math-latin-400-normal.woff2"),
+  join(out, "noto-sans-math-normal.woff2"),
+);
+css.push(`@font-face {
+  font-family: "NotoSans Math";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(/fonts/noto-sans-math-normal.woff2) format("woff2");
+}
+`);
+// Temml's rules for its MathML in that font, without the font face it names by a file it doesn't
+// ship.
+const temml = await readFile(join(root, "node_modules/temml/dist/Temml-NotoSans.css"), "utf8");
+const face = /@font-face\s*\{[^}]*\}/g;
+if (temml.match(face)?.length !== 1) throw new Error("Temml-NotoSans.css: expected one font face");
+css.push(temml.replace(face, ""));
 await writeFile(join(out, "fonts.css"), css.join("\n"));

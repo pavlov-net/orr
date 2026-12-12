@@ -2073,12 +2073,13 @@ impl Mapper<'_, '_> {
     /// stands in.
     ///
     /// Nodes `rotate3d` turns `in` about `axis` by `amount` degrees, and the library's
-    /// implementation, `v cos a + (v x axis) sin a + ...`, turns it clockwise seen from the
-    /// axis's tip. The layer's BSDF reads the tangent's direction across its normal, so with
-    /// `axis` the normal the layer shades with, the direction is `in` turned toward `-(N x T)`.
-    /// The material's rotation turns toward the bitangent, which is `N x T` or, where the uvs
-    /// mirror, `-(N x T)`: the two agree whatever the mirroring only where a turn and its opposite
-    /// name one line, at multiples of 90 degrees, and the BSDF's anisotropy reads a line.
+    /// implementation, $v \cos a + (v \times \mathit{axis}) \sin a + \dots$, turns it clockwise
+    /// seen from the axis's tip. The layer's BSDF reads the tangent's direction across its normal,
+    /// so with `axis` the normal the layer shades with, the direction is `in` turned toward
+    /// $-(N \times T)$. The material's rotation turns toward the bitangent, which is $N \times T$
+    /// or, where the uvs mirror, $-(N \times T)$: the two agree whatever the mirroring only where a
+    /// turn and its opposite name one line, at multiples of 90 degrees, and the BSDF's anisotropy
+    /// reads a line.
     fn rotated_tangent(
         &mut self,
         n: usize,

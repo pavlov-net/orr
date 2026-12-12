@@ -182,9 +182,23 @@ h1#_top {
    trim can share the margin. */
 .sl-markdown-content
   :not(a, strong, em, del, span, input, code, br)
-  + :not(a, strong, em, del, span, input, code, br, :where(.not-content *)) {
+  + :not(a, strong, em, del, span, input, code, br, :where(.not-content *, math *)) {
   --gap: var(--sl-content-gap-y);
   margin-top: calc(var(--gap) - var(--lead));
+}
+/* A formula's MathML elements are laid out by the browser's math layout, not spaced as blocks, so
+   Starlight's own gap between them is cleared. */
+.sl-markdown-content math * {
+  margin-top: 0;
+}
+/* A formula takes the cap height of the text around it, as code does. */
+.sl-markdown-content math {
+  font-size-adjust: cap-height var(--inter-cap);
+}
+/* A displayed formula is as tall as it draws, rounded up to whole grid units, so the text after it
+   stays on the grid. */
+.sl-markdown-content math.tml-display {
+  height: calc-size(auto, round(up, size, var(--g)));
 }
 .sl-markdown-content
   :not(.sl-heading-wrapper, h1, h2, h3, h4, h5, h6)

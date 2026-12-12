@@ -50,6 +50,11 @@ impl ViewLayered {
     pub fn scale_metal_multiple_scattering(&mut self, k: V3) {
         self.inner.scale_metal_multiple_scattering(k);
     }
+
+    /// [`Reference::scale_coat_base`].
+    pub fn scale_coat_base(&mut self, k: V3) {
+        self.inner.scale_coat_base(k);
+    }
 }
 
 impl Default for ViewLayered {

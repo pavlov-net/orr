@@ -15,6 +15,8 @@ use orr_gpu::{
 };
 
 use crate::Loading;
+/// Bytes of run data immediately after a hit record's handle.
+pub const HIT_DATA_BYTES: u32 = crate::shaders::runs::HIT_DATA_BYTES;
 use crate::residency::InFlight;
 
 struct StderrLog;

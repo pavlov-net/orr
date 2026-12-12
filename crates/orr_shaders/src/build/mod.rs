@@ -7,6 +7,7 @@ mod codegen;
 mod compile;
 mod cpu;
 mod doc;
+mod editor;
 mod layout;
 mod link;
 mod lint;
@@ -29,12 +30,13 @@ pub use compile::{
     Build, MANIFEST_VAR_PREFIX, Manifest, ManifestModule, Output, concurrently, publish_union,
 };
 pub use cpu::CpuLibrary;
+pub use editor::Editor;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
 use locate::SLANG_VERSION;
 #[cfg(feature = "hot-reload")]
 pub use reload::{Reload, Watcher};
-use toolchain::SLANGC_OPTIONS;
+use toolchain::{SLANG_STD, SLANGC_OPTIONS};
 
 use std::path::{Path, PathBuf};
 use std::{env, io};

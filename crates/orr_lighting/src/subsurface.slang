@@ -95,7 +95,7 @@ public interface IWalkTrace
 public struct Walk
 {
     uint kind;                   // WALK_*
-    float3 throughput;           // of the walk alone
+    float3 throughput;           // the walk's, times what it started from
     float3 dir;                  // the next step's direction; at the end the last step's, or the way out
     float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started its query
     float3 clear;                // where the first step's query starts, from `origin` on the surface the walk entered: past that surface's rounding; 0 after the first step

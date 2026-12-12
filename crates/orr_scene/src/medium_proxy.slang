@@ -1,6 +1,6 @@
 /// Medium proxies: boxes of participating medium that shadow and camera rays march through
 /// (TLAS mask MASK_MEDIUM, candidate class CLASS_MEDIUM). A proxy's PTLAS instance places the
-/// cube [-1, 1]^3 of its object space; the cube maps onto a box of the proxy's volume space,
+/// cube $[-1, 1]^3$ of its object space; the cube maps onto a box of the proxy's volume space,
 /// where its density is a grid of a resident volume, or 1 without one.
 module medium_proxy;
 
@@ -27,7 +27,7 @@ public struct MediumProxyGpu
     uint _pad2;        ///< zero
     float3 box_half;   ///< the box's half extents in the volume's space, m
     uint _pad3;        ///< zero
-    float3 extinction; ///< per unit density, 1/m, linear Rec.2020
+    float3 extinction; ///< per unit density, $\mathrm{1/m}$, linear Rec.2020
     uint _pad4;        ///< zero
     float3 albedo;     ///< scattering over extinction
     uint _pad5;        ///< zero
@@ -93,7 +93,7 @@ public float proxy_majorant_span(MediumProxyGpu p, float3 o, float3 d, float t, 
     return e * max(volume_majorant_span(v, p.grid, u0, du, t, t_exit), 0.0);
 }
 
-/// The span [t0, t1] of the object-space ray `o + d * t` inside the cube [-1, 1]^3, from 0 to
+/// The span [t0, t1] of the object-space ray `o + d * t` inside the cube $[-1, 1]^3$, from 0 to
 /// at most `t_max`; false where the ray misses it.
 public bool proxy_span(float3 o, float3 d, float t_max, out float t0, out float t1)
 {

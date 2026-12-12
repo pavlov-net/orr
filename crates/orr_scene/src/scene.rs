@@ -349,8 +349,8 @@ pub struct InstancesDesc {
     pub copies: u32,
     /// One anchor-relative transform per copy, from [`first`](InstancesDesc::first) on. It places
     /// the model's mesh space, which for a model with a skeleton is the skeleton's: a copy at `T`
-    /// stands where `T x translation(origin)` would put the model as it was cooked
-    /// ([`SkeletonRef::origin`](crate::SkeletonRef::origin)).
+    /// stands where $T \times \mathit{translation}(\mathit{origin})$ would put the model as it was
+    /// cooked ([`SkeletonRef::origin`](crate::SkeletonRef::origin)).
     pub transforms: TransformGroupId,
     /// The first of the copies' transforms in [`Self::transforms`].
     pub first: u32,
@@ -379,7 +379,7 @@ pub(crate) struct Tables {
     pub(crate) groups: Column<GroupGpu>,
     /// The consumer's material sets, which hold every entry a write or a copy has named.
     pub(crate) material_sets: Column<MaterialId>,
-    /// The material sets of placed pages' prototypes, below the 2^31 a base names.
+    /// The material sets of placed pages' prototypes, below the $2^{31}$ a base names.
     pub(crate) page_sets: Table<MaterialId>,
     /// The runs of the scene's hit tables (`orr_scene.runs`), by run: the fixed runs, then each
     /// row's from when it was made until it goes. Below what an instance's 24-bit contribution
@@ -1360,7 +1360,7 @@ impl Scene {
     }
 
     /// Gives the consumer's material sets every entry below `end`, growing the table as
-    /// [`grown`] says. Fails for an entry past the 2^31 a base names, or without device memory.
+    /// [`grown`] says. Fails for an entry past the $2^{31}$ a base names, or without device memory.
     fn reserve_material_sets(&self, device: &Device, end: u64) -> Result<()> {
         let sets = &self.tables.material_sets;
         let held = sets.capacity();

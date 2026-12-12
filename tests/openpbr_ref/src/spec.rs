@@ -29,9 +29,21 @@
 //!   multiple-scattering lobe (`openpbr_bsdf.h` weighs it by `tinted_trans_including_sss`, not
 //!   the thin-wall-aware weight its specular lobe takes), which adds up to 45% at roughness 1.
 //!   [`Spec`] takes the rest of the lobes from adobe with that share made opaque, whose specular
-//!   reflection is the same lobe and IOR and which has no such lobe. Coat darkening reads the
-//!   base's albedo, which that copy changes, so [`Spec`] takes no such sheet under a darkening
-//!   coat.
+//!   reflection is the same lobe and IOR and which has no such lobe.
+//!
+//! - **Coat darkening** takes the spec's internal reflection coefficient K = lerp(K_s, K_r, r_b)
+//!   and base albedo E_b ("Darkening"): K_s is the coat's Fresnel factor at the view, K_r reads
+//!   the coat's hemispherical Fresnel albedo, r_b the unwidened `specular_roughness`, and E_b
+//!   each slab's albedo at normal incidence, a dielectric's interface F_s over its body. adobe
+//!   uses its average Fresnel fit for all of them and the widened roughness. [`Spec`] prepares
+//!   adobe without darkening and scales what its coat passes below by `coat_darkening`,
+//!   leaving the emission undarkened.
+//!
+//! - **Emission passes the coat without its darkening.** The spec's emission is
+//!   lerp(1, T_coat, C) E, and its darkening scales the base's reflection alone (the coated
+//!   base's f_base-substrate); adobe scales the emission by the darkening too
+//!   (`openpbr_initialize_lobe` folds it into the base layer scale). [`Spec::emission_inputs`]
+//!   takes the darkening out.
 //!
 //! r_C is the coat's roughness once the fuzz widens it, adobe's empirical widening, which the
 //! spec has no formula for.
@@ -40,6 +52,7 @@ use orr_math::DVec3;
 
 use crate::film::FilmLayered;
 use crate::microsurface::{Conductor, MultipleFresnel, f82_average};
+use crate::walk::fresnel;
 use crate::{Bsdf, Eval, Inputs, Lobe, Sample, V3};
 
 /// Walks per prepared view for the metal's multiple-scattering Fresnel factor.
@@ -50,7 +63,8 @@ const METAL_WALKS: usize = 1 << 18;
 const MIN_MS_ALPHA: f64 = 0.04 * 0.04;
 
 /// adobe's reference with the spec's diffuse layering, coat roughening, thin film, thin-walled
-/// subsurface and metal multiple scattering.
+/// subsurface and metal multiple scattering. adobe's emission is the spec's for
+/// [`Spec::emission_inputs`].
 pub struct Spec {
     inner: FilmLayered,
     /// adobe with a thin wall's subsurface share made opaque, whose lobes but the diffuse ones
@@ -64,6 +78,15 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// The inputs for which the reference's emission is the spec's: `inputs` without the coat's
+    /// darkening.
+    pub fn emission_inputs(inputs: &Inputs) -> Inputs {
+        Inputs {
+            coat_darkening: 0.0,
+            ..*inputs
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             inner: FilmLayered::new(),
@@ -155,7 +178,7 @@ fn coat_and_base_roughness(inputs: &Inputs) -> (f64, f64) {
 
 /// The specular roughness to give adobe so that its coat roughening yields the spec's, for a
 /// view from `view` (unit, toward the viewer).
-pub fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
+fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
     if inputs.coat_weight <= 0.0 {
         return inputs.specular_roughness;
     }
@@ -180,6 +203,65 @@ pub fn adobe_specular_roughness(inputs: &Inputs, view: V3) -> f32 {
         }
     }
     (0.5 * (low + high)) as f32
+}
+
+/// The hemispherical albedo of the Fresnel factor of relative IOR `eta`, 2 ∫ F(mu) mu dmu, by
+/// the midpoint rule in mu^2, where the integrand is F alone.
+fn fresnel_albedo(eta: f64) -> f64 {
+    const POINTS: usize = 1 << 16;
+    (0..POINTS)
+        .map(|i| fresnel(eta, ((i as f64 + 0.5) / POINTS as f64).sqrt()))
+        .sum::<f64>()
+        / POINTS as f64
+}
+
+/// What the spec's coat darkening scales everything under the coat by, per channel, seen from
+/// `view`: lerp(1, (1 - K) / (1 - E_b K), coat_weight coat_darkening).
+fn coat_darkening(inputs: &Inputs, view: V3) -> V3 {
+    let presence = f64::from(inputs.coat_weight * inputs.coat_darkening);
+    if presence == 0.0 {
+        return [1.0; 3];
+    }
+    let f = |x: f32| f64::from(x);
+    let eta_c = f(inputs.coat_ior) / f(inputs.exterior_ior);
+    let mu = (0..3)
+        .map(|i| f(view[i]) * f(inputs.coat_normal[i]))
+        .sum::<f64>()
+        .abs();
+    let k_smooth = fresnel(eta_c, mu);
+    let k_rough = 1.0 - (1.0 - fresnel_albedo(eta_c)) / (eta_c * eta_c);
+    // The base's IOR ratio to the coat or the medium around it ("Coat"), and its normal
+    // incidence Fresnel factor modulated by specular_weight.
+    let n_b = f(inputs.specular_ior);
+    let coat = f(inputs.coat_weight);
+    let eta_s = n_b / f(inputs.exterior_ior) * (1.0 - coat) + n_b / f(inputs.coat_ior) * coat;
+    let f0 = ((eta_s - 1.0) / (eta_s + 1.0)).powi(2);
+    let f_s = (f(inputs.specular_weight) * f0).clamp(0.0, 1.0);
+    let r = f(inputs.specular_roughness);
+    let metalness = f(inputs.base_metalness);
+    let r_b = (1.0 + (r - 1.0) * f_s) * (1.0 - metalness) + r * metalness;
+    let k = k_smooth + (k_rough - k_smooth) * r_b;
+    let transmission = f(inputs.transmission_weight);
+    let subsurface = f(inputs.subsurface_weight);
+    let metal = metalness * f(inputs.specular_weight).min(1.0);
+    let dielectric = 1.0 - metalness;
+    let opaque = dielectric * (1.0 - transmission) * (1.0 - subsurface);
+    let sss = dielectric * (1.0 - transmission) * subsurface;
+    let trans = dielectric * transmission;
+    std::array::from_fn(|c| {
+        let base = f(inputs.base_color[c] * inputs.base_weight);
+        let bodies = opaque * base
+            + sss * f(inputs.subsurface_color[c])
+            + trans * f(inputs.transmission_color[c]);
+        let e_b =
+            metal * base + dielectric * f_s * f(inputs.specular_color[c]) + (1.0 - f_s) * bodies;
+        let delta = if e_b >= 1.0 {
+            1.0
+        } else {
+            (1.0 - k) / (1.0 - e_b * k)
+        };
+        (1.0 + (delta - 1.0) * presence) as f32
+    })
 }
 
 /// The random walk's Fresnel factor of a metal's multiple scattering and what scales adobe's
@@ -227,15 +309,14 @@ impl Bsdf for Spec {
     fn prepare(&mut self, inputs: &Inputs, view: V3) {
         let spec = Inputs {
             specular_roughness: adobe_specular_roughness(inputs, view),
+            coat_darkening: 0.0,
             ..*inputs
         };
+        let darkening = coat_darkening(inputs, view);
         self.inner.prepare(&spec, view);
+        self.inner.scale_coat_base(darkening);
         self.thin_subsurface = spec.geometry_thin_walled != 0 && spec.subsurface_weight > 0.0;
         if self.thin_subsurface {
-            assert!(
-                spec.coat_weight * spec.coat_darkening == 0.0,
-                "Spec takes no thin-walled subsurface under a darkening coat: {inputs:?}"
-            );
             self.opaque.prepare(
                 &Inputs {
                     subsurface_weight: 0.0,
@@ -243,6 +324,7 @@ impl Bsdf for Spec {
                 },
                 view,
             );
+            self.opaque.scale_coat_base(darkening);
         }
         self.metal = None;
         if inputs.base_metalness > 0.0
@@ -253,6 +335,7 @@ impl Bsdf for Spec {
                 self.opaque.scale_metal_multiple_scattering(scale);
             }
             self.without_metal.prepare(&spec, view);
+            self.without_metal.scale_coat_base(darkening);
             self.without_metal.scale_metal_multiple_scattering([0.0; 3]);
             self.metal = Some(walk);
         }

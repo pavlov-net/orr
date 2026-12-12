@@ -2,8 +2,10 @@
 /// grid positions and instance rotations. Encoders and decoders are pure functions and
 /// compile for the CPU target.
 ///
-/// Quantizers follow Vulkan's conversion rules: unorm is round(clamp(x, 0, 1) x max),
-/// snorm is round(clamp(x, -1, 1) x max) and decodes as max(q / max, -1).
+/// Quantizers follow Vulkan's conversion rules: unorm is
+/// $\operatorname{round}(\operatorname{clamp}(x, 0, 1) \times \mathit{max})$, snorm is
+/// $\operatorname{round}(\operatorname{clamp}(x, -1, 1) \times \mathit{max})$ and decodes as
+/// $\max(q / \mathit{max}, -1)$.
 module packing;
 
 import orr_shaders.math;
@@ -95,7 +97,7 @@ public float2 unpack_unorm2x16(uint p)
     return float2(uint2(p & 0xFFFF, p >> 16)) / 65535.0;
 }
 
-/// Four unorm16 values, the first in the low half of `p.x`, each `q x (1 / 65535)`: a product,
+/// Four unorm16 values, the first in the low half of `p.x`, each $q \times (1 / 65535)$: a product,
 /// which rounds alike on every device where a division need not, and takes 65535 to exactly 1.
 /// Bit for bit `orr_pack::mesh::unorm16` on the CPU.
 public float4 unpack_unorm4x16(uint2 p)
@@ -340,7 +342,7 @@ uint pack_signed9e5(float3 v, float u, float most)
     return uint(q.x) | (uint(q.y) << 9) | (uint(q.z) << 18) | (uint(e + 15) << 27);
 }
 
-/// Each component to half its step, at most 2^-8 of the largest.
+/// Each component to half its step, at most $2^{-8}$ of the largest.
 public uint pack_signed9e5(float3 v)
 {
     return pack_signed9e5(v, 0.5, asfloat(0x437F7FFF)); // the largest f32 below 255.5
@@ -362,7 +364,7 @@ public float3 unpack_signed9e5(uint p)
 
 /// R, G and B in bytes 0 to 2 under the shared exponent in byte 3, bias 128 (Ward's RGBE): a
 /// color of any magnitude a float holds, each channel to half its largest channel's 8-bit step.
-/// Colors below 2^-118 are 0; negative and NaN channels are 0.
+/// Colors below $2^{-118}$ are 0; negative and NaN channels are 0.
 public uint pack_rgbe(float3 c)
 {
     float3 rc = float3(c.r > 0.0 ? c.r : 0.0, c.g > 0.0 ? c.g : 0.0, c.b > 0.0 ? c.b : 0.0);
@@ -388,7 +390,7 @@ public float3 unpack_rgbe(uint p)
 // Cluster grid positions (orr_pack's resident mesh pages): a vertex is (anchor + local) x
 // 2^k in mesh space, with anchor + local within 24 bits signed, so every value is exact.
 
-/// The grid step 2^k, k = the mesh's position exponent.
+/// The grid step $2^k$, $k =$ the mesh's position exponent.
 public float grid_step(int k)
 {
     return exp2i(k);
@@ -411,7 +413,7 @@ public float3 grid_position(int3 anchor, uint3 local, float step)
 // AXIS_PERMUTATIONS[permutation][i]; bit 0 of `signs` negates row 0, bit 1 row 1, and row
 // 2's sign makes the determinant +1. Index 0 is the identity.
 
-/// `orr_pack::instance::ROTATION_STEP`, the f32 nearest 1/sqrt(2) / 511.
+/// `orr_pack::instance::ROTATION_STEP`, the f32 nearest $1/\sqrt{2} / 511$.
 static const float ROTATION_STEP = 0.0013837706064805388;
 
 static const uint3 AXIS_PERMUTATIONS[6] = {

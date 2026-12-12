@@ -50,6 +50,9 @@ prek install
 The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, and (when files under `docs/` change)
 the docs check. Fix any failure rather than skipping the hook.
 
+To get diagnostics and completion in `.slang` files, set up your editor's Slang language server
+with [Slang in your editor](/contributing/editors/).
+
 ## Running tests
 
 Run tests through `xtask`. Use a narrow filter while iterating, and run the full suite before
@@ -90,6 +93,7 @@ The site at [orr.graphics](https://orr.graphics/) lives in `docs/` (Astro Starli
 [Bun](https://bun.sh/)), so documentation updates ship in the same PR as the code they describe:
 
 ```sh
+cargo run -p setup   # once, from the repository root: fetches the Slang grammar the site uses
 cd docs
 bun install
 bun run dev      # local preview at http://localhost:4321/ (generates Rust API pages first)
@@ -99,3 +103,8 @@ bun run build    # full production build + link validation
 
 See `docs/README.md` in the repository for details on adding pages and how `rust-api.ts` generates
 the Rust API reference.
+
+Write math in doc comments and pages as TeX between dollar signs, inline as
+`$2 \times 10^{-4}\,\mathrm{cd/m^2}$`, or with `$$` on lines of their own around a displayed
+formula. The site renders it as MathML,
+and TeX that doesn't parse fails the build. A dollar sign in a code span stays literal.

@@ -1128,8 +1128,8 @@ impl CommandList<'_> {
         self.keep.push(Box::new(data));
     }
 
-    /// Moves of CLAS, templates and cluster BLAS: copies through scratch, so destinations
-    /// may overlap sources.
+    /// Moves of CLAS, templates and cluster BLAS, through scratch only where a destination
+    /// may overlap a source.
     fn move_objects(&mut self, d: &RtasOpDesc, io: &RtasIo, rb: &Readback, count: usize) {
         let shared = Arc::clone(&self.queue.shared);
         let sources: Vec<u64> = Vec::from_fn(count, |i| word64(rb.record(i), 0));
@@ -1151,32 +1151,37 @@ impl CommandList<'_> {
             return;
         }
         let addresses = Self::destinations(d, io, rb, &sizes);
-        let total: u64 = sizes.iter().sum();
-        let temp = self.scratch_memory(MemoryKind::DeviceLocal, total, "cluster moves");
-        let mut at = temp.gpu().address().0;
-        let (mut there, mut back) = (Vec::new(), Vec::new());
-        for ((&src, &dst), &size) in sources.iter().zip(&addresses).zip(&sizes) {
-            let words = (size / 4) as u32;
-            there.push(CopyJob {
+        let RtasLimits::Move(limits) = d.limits else {
+            unreachable!("max_args checks the limits")
+        };
+        let mut jobs: Vec<_> = sources
+            .iter()
+            .zip(&addresses)
+            .zip(&sizes)
+            .map(|((&src, &dst), &size)| CopyJob {
                 src,
-                dst: at,
-                words,
-                pad: 0,
-            });
-            back.push(CopyJob {
-                src: at,
                 dst,
-                words,
+                words: (size / 4) as u32,
                 pad: 0,
-            });
-            at += size;
-        }
+            })
+            .collect();
         let copy = Kernels::get(&shared).copy_words.clone();
         self.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        self.run_jobs(&copy, &there);
-        self.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        self.run_jobs(&copy, &back);
-        self.keep.push(Box::new(temp));
+        if !limits.no_overlap {
+            let temp =
+                self.scratch_memory(MemoryKind::DeviceLocal, sizes.iter().sum(), "cluster moves");
+            let mut at = temp.gpu().address().0;
+            let mut stage = Vec::with_capacity(count);
+            for (job, &size) in jobs.iter_mut().zip(&sizes) {
+                stage.push(CopyJob { dst: at, ..*job });
+                job.src = at;
+                at += size;
+            }
+            self.run_jobs(&copy, &stage);
+            self.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            self.keep.push(Box::new(temp));
+        }
+        self.run_jobs(&copy, &jobs);
         // The objects keep their structures at their new addresses.
         let moved: Vec<Object> = {
             let mut objects = lock(&shared.objects);

@@ -364,6 +364,8 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
         // A hit object's trace runs no miss shader, whose mark the ray takes here.
         p.words.w |= SHADOW_MISSED;
     }
+    else if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
+        p.words.w |= SHADOW_MISSED;
     else
         trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
@@ -1566,6 +1568,13 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
         e.clear = e.origin - entry;
         e.origin = entry;
     }
+    // The walk starts from the path's throughput scaled to a mean of 1, so its steps draw their
+    // channel by the path's throughput times the walk's, as Cycles' walk does, and its channels
+    // sum to 3 at most. From 1, a path's walks can push one channel past the hot words' halves.
+    float3 path = hot_throughput(load_coherent(at + 1));
+    float sum = path.x + path.y + path.z;
+    e.throughput = sum > 0.0 ? path * (3.0 / sum) : float3(0.0);
+    float scale = sum * (1.0 / 3.0);
     Meeting meeting;
     uint way;
     walk_traced(r, slot, at, e, interior, owner, trail, h, way, meeting);
@@ -1574,7 +1583,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     uint4 w1 = load_coherent(at + 1);
     // At a meeting the path takes the walk's throughput where it reached the surface, which the
     // surface's draw there weighs.
-    float3 throughput = hot_throughput(w1) * (meeting.met ? meeting.reached : e.throughput);
+    float3 throughput = scale * (meeting.met ? meeting.reached : e.throughput);
     bool capped = e.kind == WALK_CAP;
     bool reference = path_reference(r);
     if (capped && reference)
@@ -1610,7 +1619,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
         // says whether the walk goes on.
         store_coherent(cold + COLD_WALK_WORD + 3, uint4(e.rng.seed, way, e.rng.dimension, e.step));
         store_coherent(cold + COLD_INTO_WORD, uint4(asuint(meeting.into), asuint(meeting.scattered ? meeting.t : -1.0)));
-        store_coherent(cold + COLD_STEP_WORD, asuint(float4(hot_throughput(w1) * meeting.unattenuated, meeting.t)));
+        store_coherent(cold + COLD_STEP_WORD, asuint(float4(scale * meeting.unattenuated, meeting.t)));
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, 0, carried));
         p.words = scattered_cover(r, slot, at, MASK_OPAQUE | MASK_DIELECTRIC) | uint4(PAYLOAD_EXIT, 0, 0, 0);
@@ -2282,7 +2291,10 @@ bool photon_light_reaches(PathRoot r, uint4* at)
     cover.product = float3(1.0);
     Payload p;
     p.words = cover.words();
-    trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+    if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
+        p.words.w |= SHADOW_MISSED;
+    else
+        trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
         return false;
     float3 passed = asfloat(p.words.xyz);

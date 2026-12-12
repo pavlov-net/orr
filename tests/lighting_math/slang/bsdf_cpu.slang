@@ -127,9 +127,9 @@ export __extern_cpp void lighting_bsdf_albedo(Bsdf* p, float* out)
     store3(out + 9, a.subsurface);
 }
 
-export __extern_cpp void lighting_bsdf_emission(Bsdf* p, float* out)
+export __extern_cpp void lighting_bsdf_emission(Inputs* m, Bsdf* p, float* out)
 {
-    store3(out, p.emission());
+    store3(out, bsdf_params(*m).emission * p.emission_layer());
 }
 
 // Along `wi`, through a surface whose geometric normal is the shading normal.

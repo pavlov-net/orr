@@ -102,6 +102,7 @@ libloading = "0.9"
 windows-core = { version = "0.101.0", default-features = false, features = ["std"] }
 windows-future = "0.101.0"
 windows-link = "0.101.0"
+junction = "2.1.0"
 windows-result = "0.101.0"
 vulkan-memory-allocator-sys = "0.2.0"
 # Metal
@@ -383,6 +384,10 @@ vulkan-headers = { repo = "https://github.com/KhronosGroup/Vulkan-Headers", tag 
 # through its submodule; the sparse path leaves out its samples and other submodules.
 # renovate: datasource=github-releases depName=NVIDIA-RTX/RTXNTC
 RTXNTC = { repo = "https://github.com/NVIDIA-RTX/RTXNTC", tag = "v0.10.1-beta", commit = "8311b54b4ae6ff54e488799f18ffd12b40e7742d", paths = ["libraries/RTXNTC-Library"], submodules = ["libraries/RTXNTC-Library"], set = "ntc" }
+# Slang's editor extension (Apache-2.0 WITH LLVM-exception): the TextMate grammar the docs site
+# highlights Slang with.
+# renovate: datasource=github-tags depName=shader-slang/slang-vscode-extension
+slang-vscode-extension = { repo = "https://github.com/shader-slang/slang-vscode-extension", tag = "v2.0.10", commit = "59c86839b1367ddcdac8f568c37b4412a935aea4", paths = ["syntaxes"] }
 # ASTM G173 solar spectrum, ozone cross sections and CIE 1931 2-deg tables, which the committed
 # spectrum and glare tables are checked against.
 precomputed_atmospheric_scattering = { repo = "https://github.com/ebruneton/precomputed_atmospheric_scattering", commit = "34f14e745cff948f4ca3157d1b62a445ffa7286f", set = "validation" }

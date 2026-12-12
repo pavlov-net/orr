@@ -175,4 +175,10 @@ void ref_openpbr_scale_metal_multiple_scattering(void* p, const float* k) {
     lobe.scale *= load3(k);
 }
 
+// Scales what the prepared coat passes to the layers under it per channel, as its darkening does
+// (`openpbr_ref::spec`). The emission it caches keeps its value: the darkening leaves it alone.
+void ref_openpbr_scale_coat_base(void* p, const float* k) {
+    static_cast<OpenPBR_PreparedBsdf*>(p)->fuzz_lobe.coating_lobe.in_base_layer_scale *= load3(k);
+}
+
 }
