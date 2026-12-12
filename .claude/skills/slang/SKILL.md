@@ -21,8 +21,11 @@ and generates Rust for roots, records and modules. It compiles no code.
   (`Variant::requested`) on every core. `--variant` picks others, and `--narrowed` adds what a
   device without micromaps, cooperative vectors or shader aborts runs.
 - Code is kept in the kernel store, under a key of the content of every file the compile read:
-  `ORR_KERNEL_STORE`, else `orr/kernels` in the user's cache directory. An edit needs no cleanup.
-  `xtask test` fills the store before GPU tests run.
+  `ORR_KERNEL_STORE`, else the directory the program names with `orr_shaders::set_kernel_store`,
+  else nowhere (code compiles in memory each run). `xtask test`, `xtask kernels` and the examples
+  use `target/kernels` in the main checkout, which every worktree shares and `xtask test` trims of
+  code unused for a week. An edit needs no cleanup. `xtask test` fills the store before GPU tests
+  run.
 - A program that can't read its build's sources, such as a cross-built Windows executable or a
   binary moved to another machine, reads a store filled with `xtask kernels --store DIR`, named
   by `ORR_KERNEL_STORE` or added with `orr_shaders::add_store`.

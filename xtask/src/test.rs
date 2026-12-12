@@ -51,8 +51,10 @@ ORR_TEST_WRAPPER is a command, split on spaces, that every test executable runs 
 under nextest as the host's target runner. It is the place for a time limit: the runner
 sets none. Doc tests run without it.
 
-ORR_TEST_PIPELINE_STORE is the directory where test devices keep compiled pipelines, shared
-by targets, worktrees and commits. It defaults to target/test-pipelines in the main checkout.
+ORR_TEST_PIPELINE_STORE is the directory where test devices keep compiled pipelines, and
+ORR_KERNEL_STORE the one where every test process keeps compiled kernel code, shared by
+targets, worktrees and commits. They default to target/test-pipelines and target/kernels in the
+main checkout. Each run first removes from both what no run has used for a week.
 
 nextest prints its tests' results as they finish. Each target run directly writes its output
 to target/test-logs/<target>.log, and a line for each pipeline its test devices create,
@@ -626,6 +628,7 @@ const NEXTEST_FAILED: i32 = 100;
 /// finds them built. Whether every test passed, or why they didn't all run.
 fn run_nextest(
     ws: &Workspace,
+    stores: &Stores,
     targets: &[&Target],
     test_args: &[String],
     wrapper: &str,
@@ -652,6 +655,7 @@ fn run_nextest(
         .arg("--")
         .args(test_args)
         .current_dir(&ws.root)
+        .env(KERNEL_VAR, &stores.kernels)
         .stdin(Stdio::null());
     if !wrapper.is_empty() {
         command.env(host_runner_var(ws)?, wrapper);
@@ -677,47 +681,40 @@ const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
 /// Names the directory of the pipeline store to test devices.
 const STORE_VAR: &str = "ORR_TEST_PIPELINE_STORE";
 
+/// Names the kernel store to every process the run starts.
+pub(crate) const KERNEL_VAR: &str = "ORR_KERNEL_STORE";
+
 /// Names to test devices the file they add a line to for each pipeline they compile.
 const RECORDS_VAR: &str = "ORR_TEST_COMPILE_RECORDS";
 
-/// How long the pipeline store keeps a pipeline no worktree has used. Every run marks the files
-/// its pipelines come from, so a worktree that runs keeps its pipelines; the rest are kernel
-/// versions no worktree builds any more.
-const STORE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// The stores every process of a run shares.
+struct Stores {
+    pipelines: PathBuf,
+    kernels: PathBuf,
+}
 
-/// The most the pipeline store keeps, which bounds its disk use when many kernel versions run
-/// within [`STORE_AGE`].
-const STORE_BYTES: u64 = 16 << 30;
-
-/// The pipeline store test devices share: `STORE_VAR` if set, else one directory for every
-/// worktree of the clone, or in the workspace outside a clone. NVIDIA's driver keeps its shader
-/// cache per executable file name, and a process can't read the cache of another that is running,
-/// so targets that build the same kernels would each compile them, for many minutes.
-fn pipeline_store(ws: &Workspace) -> Result<PathBuf, String> {
-    if let Some(dir) = env::var_os(STORE_VAR) {
-        // Each test runs in its package's directory, which a relative path would follow.
-        return std::path::absolute(dir).map_err(|e| format!("{STORE_VAR}: {e}"));
+impl Stores {
+    /// The run's stores, each trimmed of what no worktree has used for [`setup::STORE_AGE`].
+    fn trimmed() -> Result<Self, String> {
+        let stores = Self {
+            pipelines: setup::shared_store(STORE_VAR, "test-pipelines")?,
+            kernels: setup::shared_store(KERNEL_VAR, "kernels")?,
+        };
+        orr_gpu::trim_pipeline_store(&stores.pipelines, setup::STORE_AGE, setup::STORE_BYTES)
+            .map_err(|e| e.to_string())?;
+        orr_shaders::trim_kernel_store(&stores.kernels, setup::STORE_AGE, setup::STORE_BYTES)
+            .map_err(|e| e.to_string())?;
+        Ok(stores)
     }
-    let git = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&ws.root)
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()));
-    // A tree that isn't a clone has no other worktree to share with.
-    let clone = git.as_deref().and_then(Path::parent).unwrap_or(&ws.root);
-    Ok(clone.join("target").join("test-pipelines"))
 }
 
 /// Each executable runs as under `cargo test`: in its package's directory, with
 /// `CARGO_MANIFEST_DIR` and `CARGO_PKG_NAME` set and the dependency directory on `PATH`, and
-/// with the pipeline store in `STORE_VAR`.
+/// with the stores in `STORE_VAR` and `KERNEL_VAR`.
 fn test_job(
     target: &Target,
     exe: &Path,
-    store: &Path,
+    stores: &Stores,
     wrapper: &[String],
     test_args: &[String],
 ) -> Job {
@@ -740,7 +737,8 @@ fn test_job(
         .current_dir(&target.dir)
         .env("CARGO_MANIFEST_DIR", &target.dir)
         .env("CARGO_PKG_NAME", &target.package)
-        .env(STORE_VAR, store)
+        .env(STORE_VAR, &stores.pipelines)
+        .env(KERNEL_VAR, &stores.kernels)
         .env(
             "PATH",
             env::join_paths(paths).unwrap_or_else(|_| OsString::from(&path)),
@@ -753,12 +751,13 @@ fn test_job(
 
 /// Doc tests go through cargo without the wrapper: rustdoc compiles them as they run, which
 /// no `--no-run` build can do first, and none of them touches the GPU.
-fn doc_job(ws: &Workspace, test_args: &[String]) -> Job {
+fn doc_job(ws: &Workspace, stores: &Stores, test_args: &[String]) -> Job {
     let mut command = cargo();
     command
         .args(["test", "--doc", "--locked", "--no-fail-fast"])
         .args(WORKSPACE)
-        .current_dir(&ws.root);
+        .current_dir(&ws.root)
+        .env(KERNEL_VAR, &stores.kernels);
     if !test_args.is_empty() {
         command.arg("--").args(test_args);
     }
@@ -1111,6 +1110,7 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     }
     fetch_playlists(&ws, &options)?;
 
+    let stores = Stores::trimmed()?;
     let start = Instant::now();
     let Built {
         features,
@@ -1130,8 +1130,7 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
             requested
         };
         let jobs = crate::kernels::default_jobs();
-        let store = orr_shaders::kernel_store().map_err(|e| e.to_string())?;
-        crate::kernels::precompile(&manifests, &[variant], jobs, &store)?;
+        crate::kernels::precompile(&manifests, &[variant], jobs, &stores.kernels)?;
     }
     let build_time = start.elapsed();
 
@@ -1141,21 +1140,19 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
         .filter(|t| t.exe.is_some())
         .partition(|t| under_nextest(&t.name));
     let nextest = (!nextest_targets.is_empty())
-        .then(|| run_nextest(&ws, &nextest_targets, &options.test_args, &wrapper));
+        .then(|| run_nextest(&ws, &stores, &nextest_targets, &options.test_args, &wrapper));
 
     let wrapper: Vec<String> = wrapper.split_whitespace().map(str::to_owned).collect();
 
-    let store = pipeline_store(&ws)?;
-    orr_gpu::trim_pipeline_store(&store, STORE_AGE, STORE_BYTES).map_err(|e| e.to_string())?;
     let mut jobs: Vec<Job> = direct
         .iter()
         .filter_map(|t| {
             let exe = t.exe.as_ref()?;
-            Some(test_job(t, exe, &store, &wrapper, &options.test_args))
+            Some(test_job(t, exe, &stores, &wrapper, &options.test_args))
         })
         .collect();
     if doc {
-        jobs.push(doc_job(&ws, &options.test_args));
+        jobs.push(doc_job(&ws, &stores, &options.test_args));
     }
     if options.complete {
         for job in &mut jobs {

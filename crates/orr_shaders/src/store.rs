@@ -2,8 +2,8 @@
 //! sections' tags and lengths, the sections, and a blake3 hash of all of it before.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{env, fs};
 
 use crate::kernel::{Code, KernelError};
 
@@ -141,32 +141,56 @@ pub(crate) fn decode(bytes: &[u8], key: &Key) -> Result<Code, String> {
     Ok(code)
 }
 
-/// The store: `ORR_KERNEL_STORE`, else `orr/kernels` in the user's cache directory.
-pub(crate) fn dir() -> Result<PathBuf, KernelError> {
-    if let Some(dir) = env::var_os("ORR_KERNEL_STORE").filter(|d| !d.is_empty()) {
-        return Ok(PathBuf::from(dir));
-    }
-    let var = |name| {
-        env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let cache = if cfg!(windows) {
-        var("LOCALAPPDATA")
-    } else if cfg!(target_vendor = "apple") {
-        var("HOME").map(|h| h.join("Library").join("Caches"))
-    } else {
-        var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| h.join(".cache")))
-    };
-    cache
-        .map(|c| c.join("orr").join("kernels"))
-        .ok_or(KernelError::NoStore)
-}
+/// The extensions of an entry, the lock its writers take, and an entry being written. A shard
+/// folder is named by an entry name's first two hex digits.
+const ENTRY: &str = "orrk";
+const LOCK: &str = "lock";
+const TMP: &str = "tmp";
 
 /// Where the store keeps the variant `key`.
 pub(crate) fn entry_path(dir: &Path, key: &Key) -> PathBuf {
     let name = blake3::Hash::from_bytes(*key).to_hex();
-    dir.join(&name[..2]).join(format!("{name}.orrk"))
+    dir.join(&name[..2])
+        .join(name.as_str())
+        .with_extension(ENTRY)
+}
+
+/// The lock writers of the entry at `path` take.
+#[cfg(any(test, feature = "build"))]
+pub(crate) fn lock_path(path: &Path) -> PathBuf {
+    path.with_extension(LOCK)
+}
+
+/// Every file of the store in `dir`, each its modification time, length and path: entries,
+/// their locks and leftover temporary files, in the shard folders. Nothing else in `dir` is the
+/// store's. A missing `dir` is an empty store; a file whose metadata is gone was removed since
+/// the listing.
+pub(crate) fn files(dir: &Path) -> std::io::Result<Vec<(std::time::SystemTime, u64, PathBuf)>> {
+    let shards = match fs::read_dir(dir) {
+        Ok(shards) => shards,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut files = Vec::new();
+    for shard in shards.flatten() {
+        let name = shard.file_name();
+        let is_shard = name
+            .to_str()
+            .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Some(entries) = is_shard.then(|| fs::read_dir(shard.path()).ok()).flatten() else {
+            continue;
+        };
+        files.extend(entries.flatten().filter_map(|entry| {
+            let path = entry.path();
+            let ext = path.extension()?;
+            if ![ENTRY, LOCK, TMP].iter().any(|e| ext == *e) {
+                return None;
+            }
+            let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+            Some((meta.modified().ok()?, meta.len(), path))
+        }));
+    }
+    Ok(files)
 }
 
 /// What a store holds for a variant key.
@@ -196,7 +220,7 @@ pub(crate) fn write_entry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().expect("an entry is in a directory");
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{TMP}",
         path.file_name().expect("a file").to_string_lossy(),
         std::process::id()
     ));
@@ -225,7 +249,7 @@ mod tests {
             omm: true,
             id: 0,
         };
-        let dir = env::temp_dir().join(format!("orr-store-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("orr-store-{}", std::process::id()));
         let path = entry_path(&dir, &[3; 32]);
         let mut bytes = encode(&code);
         write_entry(&path, &bytes).unwrap();

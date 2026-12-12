@@ -11,6 +11,8 @@ pub mod playlist;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -23,6 +25,46 @@ pub fn workspace_root() -> PathBuf {
         .nth(2)
         .expect("tools/setup sits in the workspace")
         .to_owned()
+}
+
+/// How long a development store keeps a pipeline or kernel nothing has used. Every run marks the
+/// files it reads, so a worktree that runs keeps its own; the rest are kernel versions no worktree
+/// builds any more.
+pub const STORE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The most each development store keeps, which bounds its disk use when many kernel versions
+/// run within [`STORE_AGE`].
+pub const STORE_BYTES: u64 = 16 << 30;
+
+/// The store the test runner, `xtask kernels` and the examples share: the one `var` names if
+/// set, else the directory `name` in the target directory of the clone this workspace belongs
+/// to, which every worktree of it shares, or of the workspace outside a clone. The stores are shared so: NVIDIA's driver keeps its shader cache per executable file
+/// name, and a process can't read the cache of another that is running, so targets that build
+/// the same kernels would each compile them, for many minutes; and a worktree whose kernels match
+/// another's finds their code and pipelines.
+pub fn shared_store(var: &str, name: &str) -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os(var).filter(|dir| !dir.is_empty()) {
+        // Each test runs in its package's directory, which a relative path would follow.
+        return std::path::absolute(dir).map_err(|e| format!("{var}: {e}"));
+    }
+    static CLONE_TARGET: OnceLock<PathBuf> = OnceLock::new();
+    let target = CLONE_TARGET.get_or_init(|| {
+        let root = workspace_root();
+        let git = std::process::Command::new("git")
+            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .current_dir(&root)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()));
+        // A tree that isn't a clone has no other worktree to share with.
+        git.as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(&root)
+            .join("target")
+    });
+    Ok(target.join(name))
 }
 
 /// Where fetches go, where build scripts look: `ORR_TOOLS`, else the nearest `.tools` in or above

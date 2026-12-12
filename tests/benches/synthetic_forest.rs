@@ -1299,6 +1299,9 @@ fn main() {
     let args = Args::parse();
     #[cfg(windows)]
     tests::gpu::log_to_stderr();
+    // Kernel code compiled here is kept where the test runner keeps it, for the next run.
+    let kernels = setup::shared_store("ORR_KERNEL_STORE", "kernels").expect("kernel store");
+    orr_gpu::set_kernel_store(&kernels);
     let device: &'static Device = Box::leak(Box::new(
         Device::new(&DeviceDesc {
             name: "synthetic forest",

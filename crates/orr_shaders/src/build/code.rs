@@ -699,14 +699,18 @@ pub(super) fn manifest(path: &str) -> Result<Arc<Manifest>, Error> {
 }
 
 /// `variant` of `module`, which the kernel store in `dir` lacks from the build's sources,
-/// compiled into it.
+/// compiled into it, or only in memory without a store.
 pub(crate) fn compile_variant(
-    dir: &Path,
+    dir: Option<&Path>,
     module: &'static ShaderModule,
     variant: Variant,
 ) -> Result<Code, KernelError> {
     let (manifest, index) = Manifest::of(module, variant)?;
-    stored_code(dir, &manifest, &manifest.modules[index], variant)
+    let entry = &manifest.modules[index];
+    match dir {
+        Some(dir) => stored_code(dir, &manifest, entry, variant),
+        None => manifest.compile(entry, variant),
+    }
 }
 
 /// `variant` of `entry`, a module of `manifest`, from the kernel store in `dir`, else compiled
