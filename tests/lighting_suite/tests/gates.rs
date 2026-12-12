@@ -303,19 +303,22 @@ fn gates() -> Vec<Row> {
             "a floor whose base weight a texture past the transmission slot sets",
             &[view | may2(SceneFeatures::MORE_TEXTURES)],
             || {
-                Bed::with(Spec {
-                    copies: vec![Item {
-                        model: WEIGHTED_FLOOR,
-                        linear: Mat3::IDENTITY,
-                        at: Vec3::ZERO,
-                    }],
-                    lights: vec![Light::Directional(SUN)],
-                    environment: None,
-                    eye: Vec3::new(0.0, 3.0, 3.0),
-                    target: Vec3::ZERO,
-                    fov_y: 0.8,
-                    focus: None,
-                })
+                Bed::with_features(
+                    Spec {
+                        copies: vec![Item {
+                            model: WEIGHTED_FLOOR,
+                            linear: Mat3::IDENTITY,
+                            at: Vec3::ZERO,
+                        }],
+                        lights: vec![Light::Directional(SUN)],
+                        environment: None,
+                        eye: Vec3::new(0.0, 3.0, 3.0),
+                        target: Vec3::ZERO,
+                        fov_y: 0.8,
+                        focus: None,
+                    },
+                    &[],
+                )
             },
             dim,
             real_time,

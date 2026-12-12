@@ -397,9 +397,6 @@ pub const MIRROR_FIELD_FACING: Vec3 = Vec3::new(0.0, 1.0, 2.0);
 pub const SMOOTH_FLOOR: &str = "smooth floor";
 /// The floor with a strong bump normal map.
 pub const BUMPY_FLOOR: &str = "bumpy floor";
-/// The floor with its base weight from a texture whose halves read 0.5 and 1: a slot only a
-/// material with more textures than the first ones binds.
-pub const WEIGHTED_FLOOR: &str = "weighted floor";
 /// The floor as a glossy black dielectric, roughness [`GLOSSY_ROUGHNESS`]: it shows lights by a
 /// blurred reflection that next-event estimation and BSDF rays both find.
 pub const GLOSSY_FLOOR: &str = "glossy floor";
@@ -1258,8 +1255,6 @@ fn cook() -> Arc<[u8]> {
     };
     let mut bumpy = floor;
     bumpy.textures[slot::NORMAL].texture = AssetId::from_name("bumps");
-    let mut weighted = floor;
-    weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("split");
     let panel = Material {
         base_color: [0.0; 3],
         surface: 1,
@@ -1709,11 +1704,6 @@ fn cook() -> Arc<[u8]> {
                     mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
                     vec![bumpy],
                 ),
-                model(
-                    WEIGHTED_FLOOR,
-                    mesh(|b| b.quad(0, square(5.0, 0.0), y, 8)),
-                    vec![weighted],
-                ),
                 model(PANEL, upright(0.5), vec![panel]),
                 model(
                     LIGHT_FLOOR,
@@ -1978,6 +1968,11 @@ pub const TINTED_FLOOR: &str = "tinted floor";
 /// the half at +x. A model of the feature pack.
 pub const TILED_FLOOR: &str = "tiled floor";
 
+/// [`FLOOR`]'s square with its base weight from a texture whose halves read 0.5 and 1: a slot
+/// past the transmission slot, which a material binds only with more textures than the first
+/// ones. A model of the feature pack.
+pub const WEIGHTED_FLOOR: &str = "weighted floor";
+
 /// The material of the feature pack that [`TILED_FLOOR`] shows.
 const TILED: &str = "tiled";
 
@@ -2029,6 +2024,8 @@ fn feature_pack() -> &'static Arc<[u8]> {
         tinted.colors = Some(colors.collect());
         let mut material = diffuse([0.8; 3]);
         material.textures[slot::BASE_COLOR].vertex = 1;
+        let mut weighted = diffuse([0.8; 3]);
+        weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("halves");
         // Across x the tiled floor's uv runs over two unit squares, inside both.
         let mut tiled = mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8));
         for uv in tiled.uvs.iter_mut().flatten() {
@@ -2052,6 +2049,24 @@ fn feature_pack() -> &'static Arc<[u8]> {
                             mesh: tiled,
                             materials: vec![diffuse([0.8; 3])],
                             settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: WEIGHTED_FLOOR.into(),
+                        source: Source::Mesh {
+                            mesh: mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8)),
+                            materials: vec![weighted],
+                            settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: "halves".into(),
+                        source: Source::Texture {
+                            path: halves_png("halves", 128, 255),
+                            settings: TextureSettings {
+                                usage: Usage::Data(orr_cook::DataFormat::R8),
+                                ..TextureSettings::default()
+                            },
                         },
                     },
                     AssetSpec {
