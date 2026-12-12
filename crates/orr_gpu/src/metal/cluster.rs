@@ -326,6 +326,43 @@ fn max_args(d: &RtasOpDesc) -> u32 {
     }
 }
 
+/// The Metal BLAS of the CLAS at `at`, one geometry per run.
+fn clas_structure(shared: &Shared, at: u64, tris: u32, verts: u32, runs: &[Run]) -> Build {
+    let vertices = at + HEADER;
+    let indices = vertices + 12 * u64::from(verts);
+    let data = indices + 12 * u64::from(tris);
+    // A CLAS is traced only below an instance structure, whose hits Metal sends to the hit
+    // table's prefix record of the ray type when its geometry and instance offsets are 0
+    // (`orr_shaders::abi::METAL_HIT_PREFIX`).
+    let geometry = |r: &Run| {
+        triangles(
+            vertices,
+            u64::from(verts),
+            indices + 12 * u64::from(r.first),
+            r.count,
+            data + DATA_BYTES * u64::from(r.first),
+            r.opaque,
+            0,
+        )
+    };
+    let geometries: Vec<_> = if runs.is_empty() {
+        vec![triangles(
+            vertices,
+            u64::from(verts),
+            indices,
+            0,
+            data,
+            true,
+            0,
+        )]
+    } else {
+        runs.iter().map(geometry).collect()
+    };
+    let desc = primitive(&geometries, false);
+    let (s, scratch) = shared.structure(&desc);
+    (s, desc, scratch)
+}
+
 /// The triangle geometry of a run of a CLAS, or of a flat BLAS's triangles of one geometry index
 /// and opacity: unindexed when `indices` is 0. `geometry` is its intersection function table
 /// offset: a flat BLAS's orr geometry index.
@@ -772,7 +809,9 @@ impl CommandList<'_> {
         }
     }
 
-    /// Describe the runs before packing so the builds can follow it on the GPU.
+    /// CLAS builds, template builds and instantiations. Each object's runs come from the readback,
+    /// so `pack` writes its triangles in run order and a CLAS's Metal BLAS, one geometry per run,
+    /// builds in the same list.
     fn build_objects(&mut self, d: &RtasOpDesc, io: &RtasIo, rb: &Readback, count: usize) {
         let shared = Arc::clone(&self.queue.shared);
         let clas = d.op != RtasOp::BuildTemplates;
@@ -806,7 +845,8 @@ impl CommandList<'_> {
         }
         let addresses = Self::destinations(d, io, rb, &sizes);
         let mut jobs = Vec::with_capacity(count);
-        let mut batch = Vec::with_capacity(count);
+        let mut builds = Vec::new();
+        let mut ids = Vec::new();
         for (i, (&(tris, verts), &at)) in shapes.iter().zip(&addresses).enumerate() {
             let record = rb.record(i);
             let (runs, order) = if d.op == RtasOp::InstantiateTemplates {
@@ -824,7 +864,12 @@ impl CommandList<'_> {
                 };
                 (if tris == 0 { Vec::new() } else { vec![run] }, Vec::new())
             };
-            batch.push(runs);
+            let raw = structures.then(|| {
+                let (s, desc, scratch) = clas_structure(&shared, at, tris, verts, &runs);
+                ids.push((at, id_bits(s.gpuResourceID())));
+                builds.push((s.clone(), desc, scratch));
+                s
+            });
             shared.place(
                 at,
                 Object {
@@ -832,8 +877,8 @@ impl CommandList<'_> {
                     kind: if clas { Kind::Clas } else { Kind::Template },
                     tris,
                     verts,
-                    runs: Vec::new(),
-                    raw: None,
+                    runs,
+                    raw,
                 },
             );
             jobs.push(PackJob {
@@ -856,79 +901,6 @@ impl CommandList<'_> {
         self.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         self.run_jobs(&pack, &jobs);
         self.write_results(io, &addresses, &sizes);
-        self.place_runs(batch, &shapes, &addresses, structures);
-    }
-
-    fn place_runs(
-        &mut self,
-        batch: Vec<Vec<Run>>,
-        shapes: &[(u32, u32)],
-        addresses: &[u64],
-        structures: bool,
-    ) {
-        let shared = Arc::clone(&self.queue.shared);
-        let mut builds = Vec::new();
-        let mut ids = Vec::new();
-        let mut placed = Vec::with_capacity(shapes.len());
-        for ((&(tris, verts), &at), runs) in shapes.iter().zip(addresses).zip(batch) {
-            let mut raw = None;
-            if structures {
-                let vertices = at + HEADER;
-                let indices = vertices + 12 * u64::from(verts);
-                let data = indices + 12 * u64::from(tris);
-                // A CLAS is traced only below an instance structure, whose hits Metal sends to
-                // the hit table's prefix record of the ray type when its geometry and instance
-                // offsets are 0 (`orr_shaders::abi::METAL_HIT_PREFIX`).
-                let geometry = |r: &Run| {
-                    triangles(
-                        vertices,
-                        u64::from(verts),
-                        indices + 12 * u64::from(r.first),
-                        r.count,
-                        data + DATA_BYTES * u64::from(r.first),
-                        r.opaque,
-                        0,
-                    )
-                };
-                let geometries: Vec<_> = if runs.is_empty() {
-                    vec![triangles(
-                        vertices,
-                        u64::from(verts),
-                        indices,
-                        0,
-                        data,
-                        true,
-                        0,
-                    )]
-                } else {
-                    runs.iter().map(geometry).collect()
-                };
-                let desc = primitive(&geometries, false);
-                let (s, scratch) = shared.structure(&desc);
-                ids.push((at, id_bits(s.gpuResourceID())));
-                builds.push((s.clone(), desc, scratch));
-                raw = Some(s);
-            }
-            placed.push((at, runs, raw));
-        }
-        {
-            let mut r = lock(&shared.residency);
-            for raw in placed.iter().filter_map(|(.., raw)| raw.as_ref()) {
-                r.set.addAllocation(ProtocolObject::from_ref(&**raw));
-                r.dirty = true;
-            }
-        }
-        {
-            let mut objects = lock(&shared.objects);
-            for (at, runs, raw) in placed {
-                let object = objects
-                    .by_start
-                    .get_mut(&at)
-                    .unwrap_or_else(|| panic!("the CLAS at {at:#x} is gone before its build"));
-                object.runs = runs;
-                object.raw = raw;
-            }
-        }
         if ids.is_empty() {
             return;
         }
