@@ -570,7 +570,7 @@ float3 streamed_color(float3 color, float3 stream)
 // `material_more_color` of `slot`, with `surface_color`'s vertex color.
 float3 surface_more_color(SurfaceInput i, MaterialGpu* m, uint slot, float3 factor)
 {
-    if ((m.flags & ((may2(MAY2_MORE_TEXTURES) ? MATERIAL_MORE_TEXTURES : 0u) | (may2(MAY2_VERTEX_COLORS) ? MATERIAL_VERTEX : 0u))) == 0)
+    if (!material_more(m) && !(may2(MAY2_VERTEX_COLORS) && (m.flags & MATERIAL_VERTEX) != 0))
         return factor;
     return surface_color(i, m, slot, factor);
 }
@@ -1175,7 +1175,10 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     // MATERIAL_MORE_TEXTURES, transmission depth aside.
     bool vertex = may2(MAY2_VERTEX_COLORS) && (m.flags & MATERIAL_VERTEX) != 0;
     uint bindable = more ? TEXTURE_SLOTS : TEXTURE_TRANSMISSION + 2;
-    uint count = vertex ? TEXTURE_SLOTS : bindable;
+    // Without `more` or `vertex` the slot is transmission depth or one up to
+    // TEXTURE_TRANSMISSION, so the cases past those are tested apart, where both fold away.
+    bool wide = more || vertex;
+    uint count = wide ? TEXTURE_SLOTS : bindable;
     [loop]
     for (uint k = 0; k < count; k++)
     {
@@ -1200,15 +1203,10 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
                 material_feedback(m, slot, wanted);
             }
         }
-        // Without `more` or `vertex` the slot is transmission depth or one up to
-        // TEXTURE_TRANSMISSION, so the cases past those are tested apart, where both fold away.
-        bool wide = more || vertex;
         bool read = slot != TEXTURE_OPACITY && slot != TEXTURE_DISPLACEMENT;
         if (wide)
         switch (slot)
         {
-        case TEXTURE_OPACITY:
-        case TEXTURE_DISPLACEMENT:
         case TEXTURE_DISPLACEMENT_U:
         case TEXTURE_DISPLACEMENT_V:
         case TEXTURE_TRANSMISSION_SCATTER:
@@ -1228,7 +1226,6 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
             read = m.coat_weight * coat > 0.0 && m.coat_anisotropy * coat_anisotropy > 0.0;
             break;
         default:
-            read = true;
             break;
         }
         read = read && bound;

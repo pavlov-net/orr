@@ -523,11 +523,6 @@ impl MaterialTable {
         self.hit_epoch.load(Ordering::Relaxed)
     }
 
-    /// Whether any material may write the extended G-buffer targets.
-    pub(crate) fn any_extended(&self) -> bool {
-        self.features().contains(SceneFeatures::EXTENDED)
-    }
-
     /// What any material may show a path.
     pub(crate) fn features(&self) -> SceneFeatures {
         self.features.lock().unwrap().any()

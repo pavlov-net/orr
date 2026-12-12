@@ -757,7 +757,7 @@ public float4 texture_footprint(TextureIndex t, TextureSamplerGpu s, UvFootprint
     return texture.SampleGrad(s.sampler.get_nonuniform(), f.uv, f.dx, f.dy, int2(0), min_lod);
 }
 
-/// Whether `m` may bind a slot past TEXTURE_TRANSMISSION but transmission depth.
+/// Whether `m` may bind a slot past TEXTURE_TRANSMISSION (MATERIAL_MORE_TEXTURES).
 public bool material_more(MaterialGpu* m)
 {
     return may2(MAY2_MORE_TEXTURES) && (m.flags & MATERIAL_MORE_TEXTURES) != 0;

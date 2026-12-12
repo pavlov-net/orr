@@ -60,7 +60,7 @@ impl SceneFeatures {
     pub const VERTEX_COLORS: Self = Self(1 << 16);
     /// A material's texture slot reads a tile set.
     pub const TILED_TEXTURES: Self = Self(1 << 17);
-    /// A material binds a texture slot past the transmission slot but transmission depth.
+    /// A material binds a texture slot past the transmission slot.
     pub const MORE_TEXTURES: Self = Self(1 << 24);
     /// The scene lists a decal.
     pub const DECALS: Self = Self(1 << 18);
