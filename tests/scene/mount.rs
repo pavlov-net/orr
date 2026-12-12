@@ -26,7 +26,9 @@ use orr_pack::mesh::{MeshInfo, decode_page, in_cut};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::ModelName;
 use orr_pack::texture::TextureInfo;
-use orr_pack::{Archive, ArchiveWriter, AssetId, BlobIn, Class, Codec, Entry, Span, Target};
+use orr_pack::{
+    Archive, ArchiveWriter, AssetId, BlobIn, Class, Codec, Entry, Filter, Span, Target,
+};
 use orr_scene::PageId;
 use orr_scene::testing::{
     assert_clean, assert_clean_on, device, global_tables, mesh_page_tables, mount_pending,
@@ -2246,10 +2248,24 @@ fn add_texture(
     w: &mut ArchiveWriter,
     name: &str,
     vk_format: u32,
-    [width, height]: [u32; 2],
+    size: [u32; 2],
     layers: u32,
     cube: bool,
     texels: impl Fn(u32, u32) -> Vec<u8>,
+) -> u32 {
+    let shape = (layers, cube);
+    add_filtered_texture(w, name, vk_format, size, shape, texels, Filter::None)
+}
+
+/// [`add_texture`] with `filter` on the blobs of the mips above the tail.
+fn add_filtered_texture(
+    w: &mut ArchiveWriter,
+    name: &str,
+    vk_format: u32,
+    [width, height]: [u32; 2],
+    (layers, cube): (u32, bool),
+    texels: impl Fn(u32, u32) -> Vec<u8>,
+    filter: Filter,
 ) -> u32 {
     use orr_pack::texture::{
         FormatInfo, TILE_BYTES, TextureHeader, TextureInfo, full_mip_count, tail_first_mip, tile,
@@ -2301,6 +2317,7 @@ fn add_texture(
     }];
     blobs.extend(mip_blobs.iter().map(|b| BlobIn {
         chunk_len: TILE_BYTES as u32,
+        filter,
         ..BlobIn::new(b)
     }));
     blobs.push(BlobIn {
@@ -2321,62 +2338,77 @@ fn add_texture(
 /// A memory pack of the `TILED` textures ([`add_texture`]), a material binding each, and a
 /// consumer asset.
 fn tiled_pack() -> &'static Arc<[u8]> {
-    use orr_pack::texture::vk;
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
-    PACK.get_or_init(|| {
-        let mut w = ArchiveWriter::create(Target::Memory).unwrap();
-        for (t, &(name, width, height, layers, cube)) in TILED.iter().enumerate() {
-            let tail = add_texture(
-                &mut w,
-                name,
-                vk::R8G8B8A8_UNORM,
-                [width, height],
-                layers,
-                cube,
-                |mip, layer| tiled_texels(t, mip, layer),
-            );
-            assert_eq!(tail, 2, "{name} streams two mips");
-        }
-        // The textures stream because a material binds them.
-        for (name, ..) in TILED {
-            let mut m = Material::default();
-            m.textures[slot::BASE_COLOR].texture = AssetId::from_name(name);
-            let bytes = bytemuck::bytes_of(&m);
-            w.add(
-                &format!("{name}/material"),
-                Class::Material as u16,
-                orr_pack::material::SCHEMA,
-                orr_pack::Hash32([0; 32]),
-                &[BlobIn {
-                    mount: true,
-                    ..BlobIn::new(bytes)
-                }],
-            )
-            .unwrap();
-        }
-        let (texels, data) = consumer_blobs();
-        let head = [0u8; 16];
+    PACK.get_or_init(|| tiled(false))
+}
+
+/// [`tiled_pack`] with its tiles stored as GDeflate pages in byte planes.
+fn tiled_gdeflate_pack() -> &'static Arc<[u8]> {
+    static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
+    PACK.get_or_init(|| tiled(true))
+}
+
+/// The tiled pack's textures, as GDeflate pages in byte planes with `gdeflate`.
+fn tiled(gdeflate: bool) -> Arc<[u8]> {
+    use orr_pack::texture::vk;
+    let mut w = ArchiveWriter::create(Target::Memory).unwrap();
+    let mut filter = Filter::None;
+    if gdeflate {
+        let encoder = orr_cook::gdeflate::Libdeflate::new(12).unwrap();
+        w.set_gdeflate(Some(Arc::new(encoder)));
+        filter = Filter::BytePlanes4;
+    }
+    for (t, &(name, width, height, layers, cube)) in TILED.iter().enumerate() {
+        let tail = add_filtered_texture(
+            &mut w,
+            name,
+            vk::R8G8B8A8_UNORM,
+            [width, height],
+            (layers, cube),
+            |mip, layer| tiled_texels(t, mip, layer),
+            filter,
+        );
+        assert_eq!(tail, 2, "{name} streams two mips");
+    }
+    // The textures stream because a material binds them.
+    for (name, ..) in TILED {
+        let mut m = Material::default();
+        m.textures[slot::BASE_COLOR].texture = AssetId::from_name(name);
+        let bytes = bytemuck::bytes_of(&m);
         w.add(
-            CONSUMER,
-            CONSUMER_CLASS,
-            1,
+            &format!("{name}/material"),
+            Class::Material as u16,
+            orr_pack::material::SCHEMA,
             orr_pack::Hash32([0; 32]),
-            &[
-                BlobIn {
-                    mount: true,
-                    ..BlobIn::new(&head)
-                },
-                BlobIn::new(&texels),
-                // Stored as it decodes, so file mounts read it straight into staging.
-                BlobIn {
-                    codec: Codec::None,
-                    ..BlobIn::new(&data)
-                },
-            ],
+            &[BlobIn {
+                mount: true,
+                ..BlobIn::new(bytes)
+            }],
         )
         .unwrap();
-        w.finish().unwrap().unwrap()
-    })
+    }
+    let (texels, data) = consumer_blobs();
+    let head = [0u8; 16];
+    w.add(
+        CONSUMER,
+        CONSUMER_CLASS,
+        1,
+        orr_pack::Hash32([0; 32]),
+        &[
+            BlobIn {
+                mount: true,
+                ..BlobIn::new(&head)
+            },
+            BlobIn::new(&texels),
+            // Stored as it decodes, so file mounts read it straight into staging.
+            BlobIn {
+                codec: Codec::None,
+                ..BlobIn::new(&data)
+            },
+        ],
+    )
+    .unwrap();
+    w.finish().unwrap().unwrap()
 }
 
 /// A consumer asset of the tiled pack: a class orr does not place, whose blob 1 holds
@@ -2484,10 +2516,23 @@ fn residency_map(scenes: &Scenes, gpu: &Gpu<'_>, index: TextureIndex) -> Vec<u32
 #[test]
 fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
     let _serial = serial();
-    let bytes = tiled_pack();
-    let path = write_pack("tiled.orr", bytes);
+    let path = write_pack("tiled.orr", tiled_pack());
+    let gdeflate = write_pack("tiled_gdeflate.orr", tiled_gdeflate_pack());
+    let a = Archive::from_memory(Arc::clone(tiled_gdeflate_pack())).unwrap();
+    assert!(
+        a.entries()
+            .iter()
+            .flat_map(|e| a.blobs(e))
+            .any(|b| { (b.codec(), b.filter()) == (Codec::GDeflate, Filter::BytePlanes4) }),
+        "the GDeflate pack's tiles are filtered GDeflate pages"
+    );
     let staged = staged_device();
-    for (dev, positioned_reads) in [(device(), false), (device(), true), (&staged, false)] {
+    for (dev, positioned_reads, path) in [
+        (device(), false, &path),
+        (device(), true, &path),
+        (&staged, false, &path),
+        (device(), false, &gdeflate),
+    ] {
         let layouts: Vec<(u64, u64)> = Vec::from_fn(TILED.len(), |t| tiled_layout(dev, t));
         let tile = orr_pack::texture::TILE_BYTES as u64;
         let tails: u64 = layouts.iter().map(|l| l.1).sum();
