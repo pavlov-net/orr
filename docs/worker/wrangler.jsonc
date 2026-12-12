@@ -1,0 +1,10 @@
+// The worker that serves orr.graphics (index.ts). CI deploys it from main with the wrangler that
+// ci.yml names.
+{
+  "name": "orr-docs",
+  "main": "index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "orr.graphics", "custom_domain": true }],
+  "r2_buckets": [{ "binding": "DOCS", "bucket_name": "orr-docs" }]
+}

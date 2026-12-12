@@ -1,0 +1,59 @@
+---
+// The version menu: in the header beside the theme menu, and in the mobile menu. It takes the place
+// of Starlight's language menu, which a site in one language doesn't show. A build at the root, as
+// in `bun run dev`, belongs to no version and has no menu.
+import Select from "@astrojs/starlight/components/Select.astro";
+import { label } from "../versions.ts";
+
+const folder = import.meta.env.BASE_URL.replaceAll("/", "");
+---
+
+{
+  folder && (
+    <orr-version-select data-folder={folder}>
+      <Select
+        icon="code-branch"
+        label="Version"
+        options={[{ label: label(folder), value: folder, selected: true }]}
+        width="7em"
+      />
+    </orr-version-select>
+  )
+}
+
+<script>
+  import { label, type Versions } from "../versions.ts";
+
+  // Lists the versions from versions.json, which the worker serves beside the folders, and goes to
+  // the same page in the version picked.
+  class VersionSelect extends HTMLElement {
+    constructor() {
+      super();
+      const select = this.querySelector("select");
+      const current = this.dataset["folder"];
+      if (!select || !current) return;
+      select.addEventListener("change", () => {
+        const rest = location.pathname.slice(current.length + 1);
+        location.assign(`/${select.value}${rest}${location.hash}`);
+      });
+      // Back from another version brings this page from the cache with that version picked.
+      window.addEventListener("pageshow", () => {
+        select.value = current;
+      });
+      void fetch("/versions.json")
+        .then((response) => (response.ok ? (response.json() as Promise<Versions>) : undefined))
+        .then((versions) => {
+          if (!versions) return;
+          const names = ["main", ...versions.releases];
+          if (!names.includes(current)) names.push(current);
+          select.replaceChildren(
+            ...names.map((name) => {
+              const text = name === versions.latest ? `${label(name)} (latest)` : label(name);
+              return new Option(text, name, false, name === current);
+            }),
+          );
+        });
+    }
+  }
+  customElements.define("orr-version-select", VersionSelect);
+</script>

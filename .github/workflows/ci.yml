@@ -69,7 +69,10 @@ jobs:
         run: bun install --cwd docs --frozen-lockfile
       - name: Check the site
         run: bun run --cwd docs check
+      # Into main's folder, as the publish job serves it, so pull requests check that build too.
       - name: Build the site
+        env:
+          ORR_DOCS_VERSION: main
         run: bun run --cwd docs build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
@@ -104,38 +107,41 @@ jobs:
           cargo test --locked --doc --workspace --profile docs --no-fail-fast
           --features lighting_math/gpu,openpbr_ref/gpu
 
-  # Packs the site from main for GitHub Pages, and `pages-deploy` publishes it. They wait for
-  # docs, so a site with broken doc links isn't published, but not for the tests: the docs show
-  # main as it is.
-  pages:
+  # Publishes main's site to orr.graphics/main/ (docs/src/publish.ts) and deploys the worker that
+  # serves orr.graphics (docs/worker/). It waits for docs, so a site with broken doc links isn't
+  # published, but not for the tests: the docs show main as it is.
+  publish:
     needs: [site, docs]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Holds the Cloudflare account's id and the keys below; only main and release tags may use it.
+    environment: docs
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: docs/.bun-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: site
-          path: site
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: site
-
-  # In a job of its own: the deploy-pages action looks the artifact up by name, and in the job
-  # that uploaded it, GitHub's artifact list sometimes doesn't show it yet.
-  pages-deploy:
-    needs: pages
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write # deploy-pages creates the Pages deployment
-      id-token: write # and proves with an OIDC token that this run made it
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+          path: docs/dist
+      - name: Publish the site
+        env:
+          R2_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: bun docs/src/publish.ts main
+      - name: Deploy the worker
+        working-directory: docs/worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        # renovate: datasource=npm depName=wrangler
+        run: bunx wrangler@4.173.1 deploy
 
   test:
     name: test (${{ matrix.os }})

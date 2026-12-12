@@ -201,12 +201,12 @@ site-search button[data-close-modal]:hover {
 #starlight__search
   .pagefind-ui__result-inner
   > .pagefind-ui__result-title
-  a:is([href^="/rust/"], [href^="/slang/"]):not([href="/rust/"], [href="/slang/"]),
+  a:is([href*="/rust/"], [href*="/slang/"]):not([href$="/rust/"], [href$="/slang/"]),
 #starlight__search
   .pagefind-ui__result-nested
-  a:is([href^="/rust/"], [href^="/slang/"]):is([href*="."], [href$="/#_top"]):not(
-    [href^="/rust/#"],
-    [href^="/slang/#"]
+  a:is([href*="/rust/"], [href*="/slang/"]):is([href*="."], [href$="/#_top"]):not(
+    [href*="/rust/#"],
+    [href*="/slang/#"]
   ) {
   font-family: var(--sl-font-mono);
   font-feature-settings: "ss11";

@@ -670,7 +670,7 @@ h1#_top {
 /* In the API references a crate's, module's, item's or member's name is set in code, at the cap
    height of the text beside it: in the sidebar each crate and module group and each item page,
    whose link is marked api-name; a page's title; and its members in the contents. */
-:where(#starlight__sidebar .top-level > li:has(a[href^="/rust/"], a[href^="/slang/"]) ul)
+:where(#starlight__sidebar .top-level > li:has(a[href*="/rust/"], a[href*="/slang/"]) ul)
   .group-label,
 :where(#starlight__sidebar .top-level) a.api-name,
 main:has(.api-kind) h1#_top {

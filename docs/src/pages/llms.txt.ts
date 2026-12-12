@@ -1,5 +1,5 @@
 import type { APIRoute } from "astro";
-import { bySection, home, markdownPath, type Page, pages } from "../llms.ts";
+import { base, bySection, home, markdownPath, type Page, pages } from "../llms.ts";
 
 export const GET: APIRoute = async ({ site }) => {
   const all = await pages();
@@ -9,7 +9,7 @@ export const GET: APIRoute = async ({ site }) => {
     "# orr",
     "",
     ...(description ? [`> ${description}`, ""] : []),
-    `Each page is also served as Markdown: replace the trailing slash of its path with \`.md\`, as in ${url("/guides/scenes.md")}, or use ${url("/index.md")} for the home page. Links inside the pages use site paths such as \`/guides/scenes/\`, which convert the same way.`,
+    `Each page is also served as Markdown: replace the trailing slash of its path with \`.md\`, as in ${url(`${base}/guides/scenes.md`)}, or use ${url(`${base}/index.md`)} for the home page. Links inside the pages use site paths such as \`${base}/guides/scenes/\`, which convert the same way.`,
   ];
   for (const { section, pages } of bySection(all)) {
     // A reference lists its index and the pages one folder down, which link the rest.

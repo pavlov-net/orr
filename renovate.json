@@ -40,10 +40,11 @@
     },
     {
       "customType": "regex",
-      "description": "Tools that taiki-e/install-action installs, one per step, each under a `# renovate:` comment",
+      "description": "Tools that taiki-e/install-action installs or bunx runs, one per step, each under a `# renovate:` comment",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.yml$/"],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*tool: [\\w-]+@(?<currentValue>\\S+)\\n"
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*tool: [\\w-]+@(?<currentValue>\\S+)\\n",
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*run: bunx [\\w-]+@(?<currentValue>\\S+)"
       ]
     },
     {
