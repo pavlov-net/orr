@@ -85,6 +85,8 @@ fn cases() -> Vec<Case> {
         (Codec::Zstd, Filter::BcSplit(BcLayout::Bc5), "zstd-bc5"),
         (Codec::Zstd, Filter::BcSplit(BcLayout::Bc7), "zstd-bc7"),
         (Codec::None, Filter::BcSplit(BcLayout::Bc6h), "none-bc6h"),
+        (Codec::Zstd, Filter::BytePlanes16, "zstd-planes16"),
+        (Codec::None, Filter::BytePlanes16, "none-planes16"),
     ] {
         let b = |v: Vec<u8>, mount, chunk| (v, codec, filter, mount, chunk);
         add(&format!("{tag}/empty"), vec![b(Vec::new(), false, 0)]);

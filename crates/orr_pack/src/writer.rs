@@ -143,16 +143,21 @@ struct Plan {
 
 impl Plan {
     /// With a GDeflate codec, payload blobs the GPU reads asked for as zstd are stored as
-    /// GDeflate without a filter. Mount blobs are one chunk; GDeflate chunks are at most 64 KiB.
+    /// GDeflate, with the filter [`Filter::for_gdeflate`] gives. Mount blobs are one chunk;
+    /// GDeflate chunks are at most 64 KiB.
     fn new(b: &BlobIn, gdeflate: bool) -> Result<Self> {
         let (codec, filter) = match b.codec {
             _ if b.bytes.is_empty() => (Codec::None, Filter::None),
-            Codec::Zstd if gdeflate && !b.mount && !b.cpu => (Codec::GDeflate, Filter::None),
+            Codec::Zstd if gdeflate && !b.mount && !b.cpu => {
+                (Codec::GDeflate, b.filter.for_gdeflate())
+            }
             Codec::GDeflate if b.mount => {
                 return Err(Error::InvalidBlob("GDeflate blob in the mount section"));
             }
-            Codec::GDeflate if b.filter != Filter::None => {
-                return Err(Error::InvalidBlob("filter on a GDeflate blob"));
+            Codec::GDeflate if b.filter != b.filter.for_gdeflate() => {
+                return Err(Error::InvalidBlob(
+                    "a filter the GPU can't undo on a GDeflate blob",
+                ));
             }
             c => (c, b.filter),
         };

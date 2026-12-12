@@ -21,6 +21,7 @@ impl Filter {
             Self::None => 0,
             Self::BytePlanes4 => 1,
             Self::BcSplit(l) => 2 + l as u8,
+            Self::BytePlanes16 => 9,
         }
     }
 
@@ -28,6 +29,7 @@ impl Filter {
         match code {
             0 => Some(Self::None),
             1 => Some(Self::BytePlanes4),
+            9 => Some(Self::BytePlanes16),
             c => BcLayout::ALL
                 .get(usize::from(c) - 2)
                 .map(|&l| Self::BcSplit(l)),
@@ -43,6 +45,7 @@ impl Filter {
             }
             Self::BytePlanes4 => split_planes(level, src, dst),
             Self::BcSplit(l) => l.split(level, src, dst),
+            Self::BytePlanes16 => split_planes16(src, dst),
         }
     }
 
@@ -61,6 +64,7 @@ impl Filter {
         check_len(src.len(), dst.len())?;
         match self {
             Self::BytePlanes4 => join_planes(src, dst),
+            Self::BytePlanes16 => join_planes16(src, dst),
             _ => dst.copy_from_slice(src),
         }
         Ok(())
@@ -77,6 +81,32 @@ fn split_planes(level: Level, src: &[u8], dst: &mut Vec<u8>) {
     let (b, a) = ba.split_at_mut(n);
     dispatch!(level, s => split(s, pixels, [r, g, b, a]));
     out_tail.copy_from_slice(tail);
+}
+
+/// Byte `i` of every whole 16-byte block of `src` into plane `i` of `dst`; the bytes after the
+/// last whole block at the end.
+fn split_planes16(src: &[u8], dst: &mut Vec<u8>) {
+    let (blocks, tail) = src.as_chunks::<16>();
+    let n = blocks.len();
+    dst.resize(src.len(), 0);
+    for (i, plane) in dst[..16 * n].chunks_exact_mut(n.max(1)).enumerate() {
+        for (out, block) in plane.iter_mut().zip(blocks) {
+            *out = block[i];
+        }
+    }
+    dst[16 * n..].copy_from_slice(tail);
+}
+
+/// Undoes [`split_planes16`] into `dst`, of `src`'s length.
+fn join_planes16(src: &[u8], dst: &mut [u8]) {
+    let (blocks, tail) = dst.as_chunks_mut::<16>();
+    let n = blocks.len();
+    for (i, plane) in src[..16 * n].chunks_exact(n.max(1)).enumerate() {
+        for (block, &b) in blocks.iter_mut().zip(plane) {
+            block[i] = b;
+        }
+    }
+    tail.copy_from_slice(&src[16 * n..]);
 }
 
 fn join_planes(src: &[u8], dst: &mut [u8]) {
@@ -192,6 +222,47 @@ fn decompress(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every filter the GPU undoes puts each byte where its field table says, and the CPU undoes
+    /// it; the others have no table.
+    #[test]
+    fn gpu_field_tables_place_every_byte_where_the_filter_does() {
+        let mut filters = vec![Filter::None, Filter::BytePlanes4, Filter::BytePlanes16];
+        filters.extend(BcLayout::ALL.map(Filter::BcSplit));
+        for filter in filters {
+            let Some((log2, table)) = filter.gpu_fields() else {
+                assert!(matches!(
+                    filter,
+                    Filter::None | Filter::BcSplit(BcLayout::Bc4 | BcLayout::Bc6h | BcLayout::Bc7)
+                ));
+                continue;
+            };
+            assert_eq!(filter.for_gdeflate(), filter);
+            let block = 1 << log2;
+            let src: Vec<u8> = (0..1000 * block + 5)
+                .map(|i| ((i * 7) ^ (i >> 9)) as u8)
+                .collect();
+            let mut filtered = Vec::new();
+            filter.apply(Level::new(), &src, &mut filtered);
+            let n = src.len() / block;
+            for (o, &byte) in src.iter().enumerate() {
+                let at = if o < n * block {
+                    let f = table[o % block] as usize;
+                    (f & 0xff) * n + o / block * ((f >> 8) & 0xff) + (f >> 16)
+                } else {
+                    o
+                };
+                assert_eq!(filtered[at], byte, "{filter:?} byte {o}");
+            }
+            let mut back = vec![0; src.len()];
+            filter.undo(&filtered, &mut back).unwrap();
+            assert_eq!(back, src, "{filter:?}");
+        }
+        let gdeflate = |l| Filter::BcSplit(l).for_gdeflate();
+        assert_eq!(gdeflate(BcLayout::Bc7), Filter::BytePlanes16);
+        assert_eq!(gdeflate(BcLayout::Bc6h), Filter::BytePlanes16);
+        assert_eq!(gdeflate(BcLayout::Bc4), Filter::None);
+    }
 
     #[test]
     fn fixed_filters_match_the_stored_field_order() {

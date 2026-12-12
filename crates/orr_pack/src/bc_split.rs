@@ -87,6 +87,12 @@ impl BcLayout {
         }
     }
 
+    /// The block bytes and fixed byte fields `(offset, len)` of a layout split without modes.
+    pub(crate) fn fields(self) -> Option<(usize, impl Iterator<Item = (usize, usize)> + Clone)> {
+        let fields = self.byte_fields()?;
+        Some((self.block_bytes(), fields.iter().flatten().copied()))
+    }
+
     fn byte_fields(self) -> Option<&'static ByteFields> {
         match self {
             Self::Bc1 => Some(&BC1),

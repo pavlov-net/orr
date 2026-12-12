@@ -311,9 +311,11 @@ pub(crate) fn validate(h: &Header, index: &[u8]) -> Result<Layout> {
                     "GDeflate chunk length not a multiple of 4",
                 ));
             }
-            if b.chunk_raw_len() > GDEFLATE_PAGE || b.filter() != Filter::None || b.is_mount() {
+            let f = b.filter();
+            if b.chunk_raw_len() > GDEFLATE_PAGE || f != f.for_gdeflate() || b.is_mount() {
                 return Err(Error::Malformed(
-                    "GDeflate blob with a filter, in the mount section or over 64 KiB chunks",
+                    "GDeflate blob with a filter the GPU can't undo, in the mount section or over \
+                     64 KiB chunks",
                 ));
             }
         }

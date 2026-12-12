@@ -103,7 +103,8 @@ pub(crate) fn stored_as(key: Hash32, zstd_level: i32, gdeflate: Option<i32>) -> 
     let Some(level) = gdeflate else {
         return k.hash(key).finish();
     };
-    k.str("gdeflate")
+    // "filtered": GDeflate blobs keep the filters the GPU undoes (`Filter::for_gdeflate`).
+    k.str("gdeflate filtered")
         .str(crate::gdeflate::COMMIT)
         .bytes(&level.to_le_bytes())
         .hash(key)
