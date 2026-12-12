@@ -355,7 +355,18 @@ fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Co
         }
     }
     #[cfg(feature = "build")]
-    return crate::build::compile_variant(dir.as_deref(), module, variant);
+    {
+        if dir.is_none() {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                log::warn!(
+                    "no kernel store is named (set_kernel_store or ORR_KERNEL_STORE): kernel code \
+                     compiled now is not kept, and compiles again on the next launch"
+                );
+            });
+        }
+        crate::build::compile_variant(dir.as_deref(), module, variant)
+    }
     #[cfg(not(feature = "build"))]
     Err(KernelError::Missing {
         module: module.name.to_owned(),
