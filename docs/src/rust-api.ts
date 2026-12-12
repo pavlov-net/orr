@@ -6,7 +6,7 @@
 // the script stops on any other version. Fields that later formats add are ignored, so only a
 // renamed or reshaped field needs a change here.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -312,8 +312,48 @@ function dependencies(
   return deps;
 }
 
-/** Runs rustdoc over the published crates and reads its JSON. */
-function rustdoc(): CrateDocs[] {
+/**
+ * The platforms whose APIs the pages show, each by the target rustdoc documents it as. Where
+ * their versions of a page differ, the first's heads and source links show.
+ */
+const PLATFORMS = [
+  { name: "Windows", target: "x86_64-pc-windows-msvc" },
+  { name: "macOS", target: "aarch64-apple-darwin" },
+] as const;
+
+type Platform = (typeof PLATFORMS)[number];
+
+/** One platform's crates, as rustdoc documents them for its target. */
+interface Build {
+  platform: Platform;
+  crates: CrateDocs[];
+}
+
+/**
+ * Stands in for another target's C compiler and archiver, which build scripts of the crates'
+ * dependencies run: rustdoc only needs their outputs to exist, as nothing is linked. It answers
+ * cc's compiler probe as clang.
+ */
+const STAND_IN = `#!/bin/sh
+out=
+for a; do
+  case $a in
+    -E) echo '"clang"'; exit 0 ;;
+    '-?') exit 1 ;;
+  esac
+  case $prev in -o | cq | cr | crs) out=$a ;; esac
+  case $a in -Fo* | /Fo*) out=\${a#???} ;; -out:* | /OUT:*) out=\${a#*:} ;; esac
+  prev=$a
+done
+[ -z "$out" ] || : >"$out"
+`;
+
+/**
+ * Runs rustdoc over the published crates for each platform's target, in one cargo run, and
+ * reads its JSON. Other targets' C and Metal compilers are stood in for by a shell script, so a
+ * Windows host documents only Windows.
+ */
+function rustdoc(): Build[] {
   const meta: Metadata = JSON.parse(
     execFileSync("cargo", ["metadata", "--locked", "--format-version", "1"], {
       cwd: root,
@@ -338,12 +378,52 @@ function rustdoc(): CrateDocs[] {
       .flatMap((d) => d.features.map((f) => `${d.name}/${f}`)),
   );
 
-  const run = (cmd: string, args: string[]) =>
-    execFileSync(cmd, args, { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
+  const run = (cmd: string, args: string[], env = process.env) =>
+    execFileSync(cmd, args, { cwd: root, env, stdio: ["ignore", "inherit", "inherit"] });
+  const platforms =
+    process.platform === "win32" ? PLATFORMS.filter((p) => p.name === "Windows") : PLATFORMS;
+  const targets = platforms.map((p) => p.target);
+  let installed: string[] = [];
   try {
-    execFileSync("rustup", ["run", NIGHTLY, "rustc", "--version"], { stdio: "ignore" });
+    installed = execFileSync("rustup", ["target", "list", "--installed", "--toolchain", NIGHTLY], {
+      encoding: "utf8",
+      // Fails, rather than installing the nightly's default profile, when it isn't installed.
+      env: { ...process.env, RUSTUP_AUTO_INSTALL: "0" },
+      stdio: ["ignore", "pipe", "ignore"],
+    }).split(/\s+/);
   } catch {
-    run("rustup", ["toolchain", "install", NIGHTLY, "--profile", "minimal", "--no-self-update"]);
+    // The nightly isn't installed.
+  }
+  if (!targets.every((t) => installed.includes(t))) {
+    run("rustup", [
+      "toolchain",
+      "install",
+      NIGHTLY,
+      "--profile",
+      "minimal",
+      "--no-self-update",
+      ...targets.flatMap((t) => ["--target", t]),
+    ]);
+  }
+  const host = /^host: (\S+)$/m.exec(
+    execFileSync("rustup", ["run", NIGHTLY, "rustc", "-vV"], { encoding: "utf8" }),
+  )?.[1];
+  // Documenting needs no Metal libraries, so no Metal compiler either.
+  const env: Record<string, string | undefined> = { ...process.env, ORR_METAL_CHECK: "0" };
+  // A host's own tools build for its OS on any architecture; other OSes get the stand-in.
+  const os = (target = "") => target.split("-")[2];
+  const others = targets.filter((t) => os(t) !== os(host));
+  if (others.length) {
+    const standIn = join(targetDir, "stand-in");
+    mkdirSync(targetDir, { recursive: true });
+    writeFileSync(standIn, STAND_IN, { mode: 0o755 });
+    for (const t of others) {
+      const key = t.replaceAll("-", "_");
+      for (const v of ["CC", "CXX", "AR"]) env[`${v}_${key}`] = standIn;
+    }
+    // cc asks `xcrun` for an Apple target's SDK unless SDKROOT names a folder. Only a host
+    // without Apple's tools gets here with one, so the host's own builds don't read it.
+    if (others.some((t) => os(t) === "darwin")) env.SDKROOT = targetDir;
   }
   const excluded = members
     .filter((p) => !publishedNames.has(p.name))
@@ -351,37 +431,58 @@ function rustdoc(): CrateDocs[] {
   const featureArgs = features.size ? ["--features", [...features].sort().join(",")] : [];
   // Cargo's own flag, unlike RUSTDOCFLAGS, tells it to expect JSON, so an unchanged crate isn't
   // documented again.
-  run("cargo", [
-    `+${NIGHTLY}`,
-    "doc",
-    "-Z",
-    "unstable-options",
-    "--output-format",
-    "json",
-    "--locked",
-    "--no-deps",
-    "--lib",
-    "--workspace",
-    ...excluded,
-    "--profile",
-    "docs",
-    ...featureArgs,
-    "--target-dir",
-    targetDir,
-  ]);
+  run(
+    "cargo",
+    [
+      `+${NIGHTLY}`,
+      "doc",
+      "-Z",
+      "unstable-options",
+      "--output-format",
+      "json",
+      "--locked",
+      "--no-deps",
+      "--lib",
+      "--workspace",
+      ...excluded,
+      "--profile",
+      "docs",
+      ...featureArgs,
+      ...targets.flatMap((t) => ["--target", t]),
+      "--target-dir",
+      targetDir,
+    ],
+    env,
+  );
 
-  return published
-    .map((p) => {
-      const name = libName(p) ?? p.name;
-      const json: Crate = JSON.parse(readFileSync(join(targetDir, "doc", `${name}.json`), "utf8"));
-      if (json.format_version !== FORMAT_VERSION) {
-        throw new Error(
-          `${name}.json is rustdoc JSON format ${json.format_version}; this script reads format ${FORMAT_VERSION}`,
-        );
-      }
-      return new CrateDocs(name, json, dependencies(packages, nodes, p));
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const deps = new Map(published.map((p) => [p.name, dependencies(packages, nodes, p)]));
+  const builds = platforms.map((platform) => ({
+    platform,
+    crates: published
+      .map((p) => {
+        const name = libName(p) ?? p.name;
+        const file = join(targetDir, platform.target, "doc", `${name}.json`);
+        const json: Crate = JSON.parse(readFileSync(file, "utf8"));
+        if (json.format_version !== FORMAT_VERSION) {
+          throw new Error(
+            `${file} is rustdoc JSON format ${json.format_version}; this script reads format ${FORMAT_VERSION}`,
+          );
+        }
+        return new CrateDocs(name, json, deps.get(p.name) ?? new Map());
+      })
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  }));
+  // A crate that compiles to nothing on a platform, as `#![cfg(target_vendor = "apple")]` makes
+  // it, isn't on that platform, when it has items on another.
+  const empty = (c: CrateDocs) => {
+    const root = c.item(c.json.root);
+    return !(root && body(root, "module")?.items.length);
+  };
+  const somewhere = new Set(
+    builds.flatMap((b) => b.crates.flatMap((c) => (empty(c) ? [] : [c.name]))),
+  );
+  for (const b of builds) b.crates = b.crates.filter((c) => !empty(c) || !somewhere.has(c.name));
+  return builds;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -577,7 +678,15 @@ export interface RustIndex {
 }
 
 /** The Rust pages' index, for the Slang pages. */
-export const rustIndex = (): RustIndex => new Model(rustdoc()).index();
+export function rustIndex(): RustIndex {
+  const index: RustIndex = { paths: new Map(), slang: new Map() };
+  for (const { crates } of rustdoc()) {
+    const { paths, slang } = new Model(crates).index();
+    for (const [k, v] of paths) if (!index.paths.has(k)) index.paths.set(k, v);
+    for (const [k, v] of slang) if (!index.slang.has(k)) index.slang.set(k, v);
+  }
+  return index;
+}
 
 class Model {
   readonly pages: Page[] = [];
@@ -970,6 +1079,18 @@ class Printer {
       : "";
     return `${unsafe}${kw("impl")}${this.generics(impl.generics)} ${trait}${this.type(impl.for)}${this.where(impl.generics)}`;
   }
+
+  /**
+   * An impl's head, then `extra`, as plain text with lifetimes elided, to key it by: one impl
+   * can name them differently on each platform, as `impl<'q> X<'q>` and `impl X<'_>`.
+   */
+  implKey(impl: Impl, extra = ""): string {
+    const params = impl.generics.params.filter((p) => !("lifetime" in p.kind));
+    const head = this.implHead({ ...impl, generics: { ...impl.generics, params } });
+    return keyOf(head + extra)
+      .replaceAll(/'(?!static\b)\w+/g, "'_")
+      .replaceAll("&'_ ", "&");
+  }
 }
 
 const isSelf = (t: Type): boolean =>
@@ -1190,9 +1311,66 @@ function sourceLink(item: Item): string | undefined {
   return sourceUrl(file, item.span?.begin[0] ?? 1);
 }
 
+/** Markdown blocks, keyed by their text as written. */
+interface Text {
+  key: string;
+  blocks: string[];
+  /** How many doc links resolve, which can differ by platform for one text. */
+  links: number;
+}
+
+/**
+ * Printed HTML's text with its links to these pages, to match platforms' versions of a piece
+ * by: `From<Error>` is a different impl for each orr `Error` it links to. Other crates' links
+ * are left out, as they can go to a different module per target, as glam's SIMD types do.
+ */
+const keyOf = (html: string): string =>
+  plain(html.replaceAll(/<a href="(\/rust\/[^"]*)">/g, "<a>$1 "));
+
+/** A list row: a link or code, and a summary that can differ by platform. */
+interface Row {
+  key: string;
+  head: string;
+  summary: string;
+}
+
+/** A row of `head` and a doc comment's first sentence. */
+const row = (head: string, docs?: string | null): Row => ({
+  key: keyOf(head),
+  head,
+  summary: esc(summary(docs) ?? ""),
+});
+
+/**
+ * A piece of a page: a head, such as a heading, then a body, such as a signature and doc
+ * comment. Each platform's version of a page is merged piece by piece: pieces with the same key
+ * are one piece with one head, and a body that differs by platform shows once for each.
+ */
+type Part =
+  | { key: string; head: string[]; body: Text; tail: string[] }
+  /** A list's rows, merged one by one. */
+  | { key: string; rows: Row[] };
+
+const NO_BODY: Text = { key: "", blocks: [], links: 0 };
+
+const part = (key: string, head: string[], body = NO_BODY, tail: string[] = []): Part => ({
+  key,
+  head,
+  body,
+  tail,
+});
+
+/** A page as one platform has it: its front matter and its pieces. */
+interface PageText {
+  front: Record<string, unknown>;
+  parts: Part[];
+}
+
 /** Writes one page's Markdown: blocks of HTML for signatures, and the doc comments as written. */
 class PageWriter {
-  private readonly out: string[] = [];
+  private readonly parts: Part[] = [];
+  /** The section being written, which keys its lists. */
+  private current = "";
   private readonly p: Printer;
 
   constructor(
@@ -1212,7 +1390,7 @@ class PageWriter {
     return this.model.resolve(this.c, id);
   }
 
-  write(): string {
+  write(): PageText {
     const { item, kind, path } = this.page;
     const isModule = kind === "module";
     const badge = BADGES[kind];
@@ -1230,40 +1408,49 @@ class PageWriter {
     const slang = isModule
       ? this.slang.get(path.join("."))
       : slangModule && this.slang.get(`${slangModule}.${path.at(-1)}`);
-    this.out.push(
-      kindLine(
-        parent.length
-          ? `${KIND_NAMES[kind] ?? kind} in <a href="${esc(pageUrl(parent))}"><code>${esc(parent.join("::"))}</code></a>`
-          : "Crate",
-        ["Slang", slang],
-        sourceLink(item),
-      ),
+    const line = kindLine(
+      parent.length
+        ? `${KIND_NAMES[kind] ?? kind} in <a href="${esc(pageUrl(parent))}"><code>${esc(parent.join("::"))}</code></a>`
+        : "Crate",
+      ["Slang", slang],
+      sourceLink(item),
     );
+    // One piece on every platform: an item cfg'd per platform has its source at other lines.
+    this.add("kind line", [line]);
     if (isModule) {
-      this.docs(item, 1);
+      this.add("docs", [], this.docs(item, 1));
       this.module();
     } else {
-      this.out.push(block(this.declaration()));
-      this.docs(item, 1);
+      const decl = this.declaration();
+      this.add("declaration", [], { key: keyOf(decl), blocks: [block(decl)], links: 0 });
+      this.add("docs", [], this.docs(item, 1));
       if (kind === "trait") this.trait();
       else this.type();
     }
-    return frontMatter(front) + this.out.join("\n\n");
+    return { front, parts: this.parts };
   }
 
-  /** Adds an item's doc comment, its headings moved under `depth`. */
-  private docs(item: Item, depth: number): void {
+  private add(key: string, head: string[], body = NO_BODY, tail: string[] = []): void {
+    this.parts.push(part(key, head, body, tail));
+  }
+
+  /** An item's doc comment, its headings moved under `depth`. */
+  private docs(item: Item, depth: number): Text {
     const where =
       this.page.path.join("::") + (item.id === this.page.item.id ? "" : ` (${item.name})`);
     const resolve = (id: Id) => this.resolve(id);
+    const out: string[] = [];
     if (item.deprecation) {
       // rustdoc resolves no intra-doc links in a deprecation note.
       const { since, note } = item.deprecation;
-      this.out.push(
+      out.push(
         `:::caution[${since ? `Deprecated since ${since}` : "Deprecated"}]\n${docMarkdown(note ?? "", {}, resolve, 0, where)}\n:::`,
       );
     }
-    if (item.docs) this.out.push(docMarkdown(item.docs, item.links, resolve, depth, where));
+    if (item.docs) out.push(docMarkdown(item.docs, item.links, resolve, depth, where));
+    // Keyed as written, as links can differ by platform.
+    const key = `${item.docs ?? ""}${item.deprecation ? `\n${JSON.stringify(item.deprecation)}` : ""}`;
+    return { key, blocks: out, links: Object.keys(item.links).length };
   }
 
   /** The anchor the page gives a field, variant or associated item. */
@@ -1281,18 +1468,19 @@ class PageWriter {
   }
 
   private section(title: string): void {
-    this.out.push(`## ${title}`);
+    this.current = title;
+    this.add(`## ${title}`, [`## ${title}`]);
   }
 
-  private list(rows: string[]): void {
-    this.out.push(list(rows));
+  private list(rows: Row[]): void {
+    this.parts.push({ key: `list\n${this.current}`, rows });
   }
 
   private module(): void {
     const reexports = this.page.members.flatMap((m) => ("reexport" in m ? [m.reexport] : []));
     if (reexports.length) {
       this.section("Re-exports");
-      this.list(reexports.map((r) => `<code>${this.reexport(r)}</code>`));
+      this.list(reexports.map((r) => row(`<code>${this.reexport(r)}</code>`)));
     }
     const named = this.page.members.flatMap((m) => ("item" in m ? [m] : []));
     for (const [title, kinds] of MODULE_SECTIONS) {
@@ -1306,7 +1494,9 @@ class PageWriter {
         this.member(m.item, m.name, anchor(kindOf(m.item), m.name), "pub");
       const rows = members.filter((m) => !here(m));
       if (rows.length)
-        this.list(rows.map((m) => summaryRow(this.resolve(m.item.id) ?? "", m.name, m.item.docs)));
+        this.list(
+          rows.map((m) => row(summaryRow(this.resolve(m.item.id) ?? "", m.name, ""), m.item.docs)),
+        );
     }
   }
 
@@ -1324,12 +1514,15 @@ class PageWriter {
 
   /** A function, constant, static, macro or associated item: a heading, its signature and docs. */
   private member(item: Item, name: string, id: string, vis: string): void {
-    this.out.push(
-      ...memberStart(id, name, sourceLink(item)),
-      block(attributes(item.attrs) + this.signature(item, name, vis)),
-    );
-    this.docs(item, 3);
-    this.out.push("</div>");
+    const start = memberStart(id, name, sourceLink(item));
+    const sig = attributes(item.attrs) + this.signature(item, name, vis);
+    const docs = this.docs(item, 3);
+    const body = {
+      key: `${keyOf(sig)}\n${docs.key}`,
+      blocks: [block(sig), ...docs.blocks],
+      links: docs.links,
+    };
+    this.add(`${this.current}\n${id}`, start, body, ["</div>"]);
   }
 
   private signature(item: Item, name: string, vis: string): string {
@@ -1440,10 +1633,24 @@ class PageWriter {
 
   /** A field or variant: its declaration and docs, with any fields of its own nested. */
   private field(item: Item, code: string, nested: Item[] = []): void {
-    this.out.push(fieldStart(this.idOf(item), code, sourceLink(item)));
-    this.docs(item, 4);
-    for (const f of nested) this.field(f, this.fieldText(f));
-    this.out.push("</div>");
+    // The body holds the field's whole element, as its declaration can differ by platform.
+    this.add(this.idOf(item), [], this.fieldBody(item, code, nested));
+  }
+
+  private fieldBody(item: Item, code: string, nested: Item[]): Text {
+    const id = this.idOf(item);
+    const docs = this.docs(item, 4);
+    const inner = nested.map((f) => this.fieldBody(f, this.fieldText(f), []));
+    return {
+      key: [`${id}\n${keyOf(code)}\n${docs.key}`, ...inner.map((f) => f.key)].join("\n"),
+      links: inner.reduce((n, f) => n + f.links, docs.links),
+      blocks: [
+        fieldStart(id, code, sourceLink(item)),
+        ...docs.blocks,
+        ...inner.flatMap((f) => f.blocks),
+        "</div>",
+      ],
+    };
   }
 
   private type(): void {
@@ -1461,13 +1668,15 @@ class PageWriter {
     }
 
     // Members grouped by their impl block's header, merging blocks that read the same.
-    const groups = new Map<string, { head: string; bounded: boolean; members: Item[] }>();
+    type Group = { head: string; key: string; bounded: boolean; members: Item[] };
+    const groups = new Map<string, Group>();
     for (const { impl, m } of inherentMembers(this.c, item)) {
       const head = this.p.implHead(impl);
-      const group = groups.get(plain(head)) ?? { head, bounded: false, members: [] };
+      const key = this.p.implKey(impl);
+      const group = groups.get(keyOf(head)) ?? { head, key, bounded: false, members: [] };
       group.bounded ||= bounded(impl);
       group.members.push(m);
-      groups.set(plain(head), group);
+      groups.set(keyOf(head), group);
     }
     // A lone block shows its header only when it's bounded, as `impl Foo<T>` adds nothing.
     const headed = groups.size > 1 || [...groups.values()].some((g) => g.bounded);
@@ -1484,7 +1693,8 @@ class PageWriter {
       this.section(title);
       for (const g of list) {
         if (!g.members.length) continue;
-        if (headed) this.out.push(block(g.head));
+        // Emitted unshown too, as another platform's version can show it.
+        this.add(`${this.current}\n${g.key}`, headed ? [block(g.head)] : []);
         for (const m of g.members) this.member(m, m.name ?? "", this.idOf(m), "pub");
       }
     }
@@ -1502,7 +1712,9 @@ class PageWriter {
     });
     if (auto.length) {
       this.section("Auto traits");
-      this.out.push(`<p>${auto.join(", ")}</p>`);
+      const text = `<p>${auto.join(", ")}</p>`;
+      // As a type's fields can differ by platform, so can its auto traits.
+      this.add("auto traits", [], { key: keyOf(text), blocks: [text], links: 0 });
     }
   }
 
@@ -1510,9 +1722,8 @@ class PageWriter {
     const t = body(this.page.item, "trait");
     if (!t) return;
     if (!t.is_dyn_compatible) {
-      this.out.push(
-        `<p>This trait isn't dyn compatible: it can't be used as <code>dyn ${esc(this.page.path.at(-1) ?? "")}</code>.</p>`,
-      );
+      const text = `<p>This trait isn't dyn compatible: it can't be used as <code>dyn ${esc(this.page.path.at(-1) ?? "")}</code>.</p>`;
+      this.add(plain(text), [text]);
     }
     const items = this.c.items(t.items);
     const provided = (m: Item) =>
@@ -1535,50 +1746,236 @@ class PageWriter {
 
   /** Trait implementations, each with the associated types it sets, sorted by their text. */
   private implList(list: ImplOf[]): void {
-    const rows = list.map(({ crate, impl }) => {
+    const rows = list.map(({ crate, impl }): Row => {
       // An implementation's ids are those of the crate whose JSON holds it.
       const p = crate === this.c ? this.p : new Printer((id) => this.model.resolve(crate, id));
       const types = crate.items(impl.items).flatMap((m) => {
         const at = body(m, "assoc_type");
         return at?.type ? [`${kw("type")} ${esc(m.name ?? "")} = ${p.type(at.type)};`] : [];
       });
-      return `<code>${p.implHead(impl)}${types.length ? ` { ${types.join(" ")} }` : ""}</code>`;
+      const set = types.length ? ` { ${types.join(" ")} }` : "";
+      return {
+        ...row(`<code>${p.implHead(impl)}${set}</code>`),
+        key: p.implKey(impl, set),
+      };
     });
-    const keyed = rows.map((row) => ({ row, key: plain(row) }));
-    keyed.sort((a, b) => a.key.localeCompare(b.key));
-    this.list(keyed.map((k) => k.row));
+    this.list(rows.toSorted((a, b) => plain(a.head).localeCompare(plain(b.head))));
   }
 }
 
-/** The page listing every crate. */
-function cratesPage(model: Model): string {
+/** The page listing every crate, as one platform has them. */
+function cratesPage(model: Model, all: Platform[]): PageText {
   const rows = model.pages
     .filter((p) => p.path.length === 1)
-    .map((p) => summaryRow(p.url, p.path[0] ?? "", p.item.docs));
+    .map((p) => row(summaryRow(p.url, p.path[0] ?? "", ""), p.item.docs));
   const front = {
     title: "Rust API",
     description: "The API of each crate that orr publishes.",
     sidebar: { label: "All crates", order: -1 },
   };
-  return `${frontMatter(front)}The API of each crate that orr publishes, built from the same commit as this site.
+  const intro = `The API of each crate that orr publishes on ${platformNames(all)}, built from the same commit as this site. An item that only some of them have says which.`;
+  return {
+    front,
+    parts: [
+      part("intro", [intro]),
+      part("## Crates", ["## Crates"]),
+      { key: "list\nCrates", rows },
+    ],
+  };
+}
 
-## Crates
+// ---------------------------------------------------------------------------------------------
+// One page from each platform's version of it
 
-${list(rows)}
-`;
+/** A piece of a page, or a row of a list, with the platforms that have it. */
+interface On<T> {
+  value: T;
+  on: Platform[];
+}
+
+/** A piece of a page, with the platforms that have each of its bodies or list rows. */
+type Merged =
+  | { key: string; head: string[]; bodies: On<Text>[]; tail: string[] }
+  | { key: string; rows: On<MergedRow>[] };
+
+interface MergedRow {
+  key: string;
+  head: string;
+  summaries: On<string>[];
+}
+
+/**
+ * Merges two sequences: items with the same key become one, in the first sequence's order, as
+ * platforms can declare the same items in different orders. An item only the second has follows
+ * the one before it there.
+ */
+function merge<T>(a: On<T>[], b: On<T>[], key: (t: T) => string, join: (x: T, y: T) => T): On<T>[] {
+  const slots = a.map((item) => ({ item, after: [] as On<T>[] }));
+  const free = new Map<string, number[]>();
+  slots.forEach((s, i) => {
+    const k = key(s.item.value);
+    const list = free.get(k);
+    if (list) list.push(i);
+    else free.set(k, [i]);
+  });
+  const first: On<T>[] = [];
+  let after = first;
+  for (const y of b) {
+    const slot = slots[free.get(key(y.value))?.shift() ?? -1];
+    if (!slot) {
+      after.push(y);
+      continue;
+    }
+    slot.item = { value: join(slot.item.value, y.value), on: [...slot.item.on, ...y.on] };
+    after = slot.after;
+  }
+  return [...first, ...slots.flatMap((s) => [s.item, ...s.after])];
+}
+
+/** One of a text's versions: the one more of whose doc links resolve, or the first. */
+const moreLinked = (x: Text, y: Text): Text => (y.links > x.links ? y : x);
+
+/**
+ * Two platforms' versions of a piece: one head, the first's unless it shows none, and their
+ * bodies or list rows merged.
+ */
+function joinParts(x: Merged, y: Merged): Merged {
+  if ("rows" in x && "rows" in y) {
+    const rows = merge(
+      x.rows,
+      y.rows,
+      (r) => r.key,
+      (a, b) => ({
+        ...a,
+        summaries: merge(
+          a.summaries,
+          b.summaries,
+          (t) => t,
+          (t) => t,
+        ),
+      }),
+    );
+    return { key: x.key, rows };
+  }
+  if ("bodies" in x && "bodies" in y) {
+    const head = x.head.length ? x.head : y.head;
+    return { ...x, head, bodies: merge(x.bodies, y.bodies, (b) => b.key, moreLinked) };
+  }
+  return x;
+}
+
+/** The platforms in a phrase, as "macOS" or "Linux and Windows". */
+function platformNames(on: readonly Platform[]): string {
+  const names = PLATFORMS.filter((p) => on.includes(p)).map((p) => p.name);
+  const last = names.pop() ?? "";
+  return names.length ? `${names.join(", ")} and ${last}` : last;
+}
+
+/** A note that only `on` have the item that follows, or this version of it. */
+const platformNote = (on: Platform[], version = false): string =>
+  `<p class="api-platforms">${version ? `On ${platformNames(on)}:` : `Available on ${platformNames(on)} only.`}</p>`;
+
+/** The id of a field's element, as `fieldStart` writes it. */
+const FIELD_ID = /^(<div class="api-field") id="([^"]*)"/gm;
+
+/** Orders versions by their first platform. */
+const byPlatform = (x: On<unknown>, y: On<unknown>): number =>
+  PLATFORMS.findIndex((p) => x.on.includes(p)) - PLATFORMS.findIndex((p) => y.on.includes(p));
+
+/**
+ * A page from each platform's version of it. A page, piece or list row that only some
+ * platforms have says which; pieces that differ by platform each show, with their platforms.
+ */
+function mergePage(versions: { platform: Platform; text: PageText }[], all: Platform[]): string {
+  let parts: On<Merged>[] = [];
+  for (const { platform, text } of versions) {
+    const next = text.parts.map((part): On<Merged> => {
+      if ("rows" in part) {
+        const rows = part.rows.map(({ key, head, summary }) => ({
+          value: { key, head, summaries: [{ value: summary, on: [platform] }] },
+          on: [platform],
+        }));
+        return { value: { key: part.key, rows }, on: [platform] };
+      }
+      const { body, ...rest } = part;
+      return { value: { ...rest, bodies: [{ value: body, on: [platform] }] }, on: [platform] };
+    });
+    parts = merge(parts, next, (m) => m.key, joinParts);
+  }
+  const on = versions.map((v) => v.platform);
+  const out: string[] = [];
+  // The platforms of the section heading last written.
+  let heading = on;
+  // Field element ids written, which links go to: a later version of a field drops its id.
+  const ids = new Set<string>();
+  for (const { value, on: has } of parts) {
+    if ("rows" in value) {
+      const badge = (text: string) => `<span class="api-platforms">${text}</span>`;
+      const rows = value.rows.map(({ value: r, on: rowOn }) => {
+        const summaries = r.summaries.filter((t) => t.value).toSorted(byPlatform);
+        const text =
+          r.summaries.length > 1
+            ? summaries.map((t) => ` ${badge(`${platformNames(t.on)}:`)} ${t.value}`).join("")
+            : summaries.map((t) => ` ${t.value}`).join("");
+        const only = rowOn.length < has.length ? ` ${badge(`${platformNames(rowOn)} only`)}` : "";
+        return r.head + text + only;
+      });
+      // A list's note is its section heading's, unless the list is on fewer platforms.
+      const noted = has.length < on.length && platformNames(has) !== platformNames(heading);
+      out.push(...(noted ? [platformNote(has)] : []), list(rows));
+    } else {
+      // Such as an impl block's heading that no platform shows.
+      if (!value.head.length && value.bodies.every((b) => !b.value.blocks.length)) continue;
+      out.push(...value.head);
+      const section = value.key.startsWith("## ");
+      // A piece's note is its section heading's, unless the piece is on fewer platforms.
+      if (has.length < on.length && (section || platformNames(has) !== platformNames(heading)))
+        out.push(platformNote(has));
+      if (section) heading = has;
+      // A doc comment that differs by platform shows once for each.
+      const many = value.bodies.length > 1;
+      value.bodies.toSorted(byPlatform).forEach((b) => {
+        if (!b.value.blocks.length) return;
+        const blocks = b.value.blocks.map((x) =>
+          x.replace(FIELD_ID, (tag, start: string, id: string) => {
+            if (ids.has(id)) return start;
+            ids.add(id);
+            return tag;
+          }),
+        );
+        out.push(...(many ? [platformNote(b.on, true)] : []), ...blocks);
+      });
+      out.push(...value.tail);
+    }
+  }
+  // A page that only some platforms have says so under its kind line.
+  if (on.length < all.length) out.splice(1, 0, platformNote(on));
+  return frontMatter(versions[0]?.text.front ?? {}) + out.join("\n\n");
 }
 
 // ---------------------------------------------------------------------------------------------
 
 // Run, not imported by slang-api.ts for its index.
 if (import.meta.main) {
-  const model = new Model(rustdoc());
+  const builds = rustdoc();
   const slang = slangIndex();
-  const impls = traitImpls(model);
-  const files = new Map<string, string>([["index.md", cratesPage(model)]]);
-  for (const page of model.pages) {
-    files.set(page.file, new PageWriter(model, impls, page, slang).write());
+  const versions = new Map<string, { platform: Platform; text: PageText }[]>();
+  const add = (file: string, platform: Platform, text: PageText) => {
+    const list = versions.get(file);
+    if (list) list.push({ platform, text });
+    else versions.set(file, [{ platform, text }]);
+  };
+  const all = builds.map((b) => b.platform);
+  for (const { platform, crates } of builds) {
+    const model = new Model(crates);
+    const impls = traitImpls(model);
+    add("index.md", platform, cratesPage(model, all));
+    for (const page of model.pages)
+      add(page.file, platform, new PageWriter(model, impls, page, slang).write());
   }
+  const files = new Map([...versions].map(([file, v]) => [file, mergePage(v, all)]));
   writePages(outDir, files);
-  console.log(`Wrote ${files.size} Rust API pages to src/content/docs/${BASE}/`);
+  console.log(
+    `Wrote ${files.size} Rust API pages for ${platformNames(all)} to src/content/docs/${BASE}/`,
+  );
 }
