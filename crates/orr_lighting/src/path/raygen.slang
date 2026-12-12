@@ -2000,35 +2000,6 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
     return trail.rays;
 }
 
-// Adds the light of the view's split pixels' companions to their texels, an entry a thread
-// (`CompanionList`): the thread of a pixel's first companion sums them all.
-void resolve_companions(PathRoot r, uint slot)
-{
-    CompanionList* list = r.launch.companions;
-    uint item = r.slice_base + slot;
-    if (slot >= r.slice_count || !companion_listed(list, item))
-        return;
-    uint word = list.entries[item].x;
-    if (!companion_first(word))
-        return;
-    float3 lit = float3(0.0);
-    for (uint i = 0; i < companion_count(word); i++)
-        lit += unpack_signed9e5(list.entries[item + i].y);
-    uint2 pixel = item_pixel(r, companion_item(word));
-    RWTexture2D<float4> target = r.radiance.get<RWTexture2D<float4>>();
-    float4 texel = target[pixel];
-    texel.rgb = quantize_half(apply_hdr_ceiling(texel.rgb + lit), 0.5);
-    target[pixel] = texel;
-    // A pixel with no frosted-glass pass keeps its own luminance in the layer memory. A split
-    // path's camera ray is never a thin lens's, which runs only in the reference.
-    if (frost_pass(r))
-    {
-        float depth = traces_primary(r) ? 0.0 : r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
-        if (!frosted_twice(r, pixel, depth > 0.0))
-            r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background = guide_luminance(texel.rgb);
-    }
-}
-
 // Runs the `slot`th companion of a launch over the view's companions (`CompanionList`) from its
 // hero's snapshot, and keeps its light for its pixel's sum, under the ceiling as a texel's. Under
 // UNIFORM_REORDER a thread past the listed ones runs its group's loops with no path of its own.
@@ -2036,7 +2007,11 @@ void run_companion(PathRoot r, uint slot)
 {
     CompanionList* list = r.launch.companions;
     uint item = r.slice_base + slot;
-    bool own = slot < r.slice_count && companion_listed(list, item);
+    bool own = launch_inside();
+    // The ordered slices publish only successful reservations. The last nonempty
+    // slice leaves the exact end, even when a rejected reservation advanced count.
+    if (slot == 0 && own)
+        list.resolve = list_dispatch(r.slice_base + launch_size().x);
     if (!own && !UNIFORM_REORDER)
         return;
     uint4* at = path_hot(r, slot);
@@ -2055,11 +2030,6 @@ void run_companion(PathRoot r, uint slot)
 public void view_paths(PathRoot r)
 {
     uint slot = launch_index().x;
-    if (may(MAY_DISPERSION) && r.companions == COMPANIONS_RESOLVE)
-    {
-        resolve_companions(r, slot);
-        return;
-    }
     if (companion_launch(r))
     {
         run_companion(r, slot);
@@ -2115,7 +2085,7 @@ public void view_paths(PathRoot r)
     // A real-time view's path splits by wavelength at its first ideal refraction by a dispersive
     // layer (`PathSpectral.splits`): each companion that lives past it runs in a launch of its own
     // after the view's paths, from the hero's snapshot there, and adds to the pixel's texel in
-    // another (COMPANIONS_*). The light feedback, the first distance and the layer view follow the
+    // the compute resolve. The light feedback, the first distance and the layer view follow the
     // hero's path. A thin lens's background layer and the debug views do not split.
     bool splits = may(MAY_DISPERSION) && path_disperses(r) && list != nullptr && !path_reference(r) && !path_layer_view(r)
         && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);

@@ -172,6 +172,7 @@ public struct CompanionList
     uint slots;
     uint snapshot_count;
     RayList extents[COMPANION_LAUNCHES];
+    RayList resolve;  // the compute dispatch over all entries the launches ran
     uint2* entries;
     uint4* snapshots;
     uint snapshot_capacity;
