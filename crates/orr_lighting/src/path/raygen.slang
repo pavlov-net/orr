@@ -255,29 +255,13 @@ ShadowWalk shadow_walk_of(RayDesc ray, Payload e)
     return s;
 }
 
-bool inline_shadow_miss()
-{
-    __target_switch
-    {
-    case metal:
-        return true;
-    default:
-        return false;
-    }
-}
-
+// Traces a visibility ray to its first hit and marks a miss in the payload, as the shadow miss
+// shader would, without running a stage.
 void trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
 {
-    const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER;
-    if (inline_shadow_miss())
-    {
-        // The shadow miss only marks the payload. Avoid dispatching the stage through the table.
-        Traced h = trace_hit(r.scene.tlas, flags, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
-        if (h.miss())
-            p.words.w |= SHADOW_MISSED;
-    }
-    else
-        trace(r.scene.tlas, flags, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+    Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+    if (h.miss())
+        p.words.w |= SHADOW_MISSED;
 }
 
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
