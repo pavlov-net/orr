@@ -119,3 +119,125 @@ fn cooked_pages_decompress_on_the_loading_queue() {
     }
     assert_clean();
 }
+
+/// Corrupt pages, as an untrusted archive can hold, leave the device working and write
+/// nothing past their regions: random, flipped, truncated and zeroed bytes, and lengths that
+/// don't match the page.
+#[test]
+fn corrupt_pages_stay_in_their_regions() {
+    let d = device();
+    if !require(
+        d.caps().memory_decompression,
+        "GDeflate needs memory decompression",
+    ) {
+        return;
+    }
+    let source = source();
+    let a = cooked(&source, 12);
+    let b = a.blobs(&a.entries()[0])[0];
+    let stored = a.stored(&b, None).unwrap();
+    let mut pages: Vec<&[u8]> = Vec::new();
+    let mut at = 0;
+    for c in a.chunks(&b) {
+        pages.push(&stored[at..at + c.stored_len as usize]);
+        at += c.stored_len as usize;
+    }
+    let page = GDEFLATE_PAGE as usize;
+    let last = pages.len() - 1;
+    let mut x = 5u64;
+    let mut noise = |n: usize| {
+        Vec::from_fn(n, |_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+    };
+    // (what, compressed bytes, decompressed length claimed)
+    let mut cases: Vec<(String, Vec<u8>, usize)> = Vec::new();
+    for (i, &p) in pages.iter().take(6).enumerate() {
+        cases.push((format!("random {i}"), noise(p.len()), page));
+        let mut flipped = p.to_vec();
+        for k in (0..flipped.len()).step_by(97) {
+            flipped[k] ^= 0x5a;
+        }
+        cases.push((format!("flipped {i}"), flipped, page));
+        let half = (p.len() / 2).next_multiple_of(4);
+        cases.push((format!("truncated {i}"), p[..half].to_vec(), page));
+        cases.push((format!("zeroed {i}"), vec![0; p.len()], page));
+        cases.push((format!("short claim {i}"), p.to_vec(), page - 4096));
+    }
+    cases.push(("long claim".into(), pages[last].to_vec(), page));
+    cases.push(("one packet".into(), pages[0][..4].to_vec(), page));
+
+    let mut src = Vec::new();
+    let mut offsets = Vec::new();
+    for (_, bytes, _) in &cases {
+        offsets.push(src.len() as u64);
+        src.extend_from_slice(bytes);
+        src.resize(src.len().next_multiple_of(4), 0);
+    }
+    let src = upload(&src, "corrupt pages");
+    // Each region writes at a stride of two pages, so the second page of each is a guard.
+    let stride = 2 * page;
+    let out_len = (cases.len() * stride) as u64;
+    let out = d
+        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, out_len, "corrupt out")
+        .unwrap();
+    let regions: Vec<DecompressRegion> = Vec::from_fn(cases.len(), |i| DecompressRegion {
+        src: src.gpu().address().0 + offsets[i],
+        dst: out.gpu().address().0 + (i * stride) as u64,
+        compressed_bytes: cases[i].1.len() as u64,
+        decompressed_bytes: cases[i].2 as u64,
+    });
+    let n = regions.len() as u32;
+    let regions = upload(&regions, "corrupt regions");
+    let count_at = upload(&[n], "corrupt count");
+    let cleared = upload(&vec![0xcdu8; out_len as usize], "corrupt clear");
+    let host = readback::<u8>(out_len, "corrupt readback");
+    let loading = d.queue(QueueKind::Loading).unwrap();
+    let mut list = loading.command_list().unwrap();
+    list.copy(out.gpu(), cleared.gpu(), out_len);
+    list.barrier(Stages::TRANSFER, Stages::DECOMPRESS, Hazards::empty());
+    list.decompress(regions.gpu(), count_at.gpu(), n);
+    list.barrier(Stages::DECOMPRESS, Stages::TRANSFER, Hazards::empty());
+    list.copy(host.gpu(), out.gpu(), out_len);
+    list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+    let done = loading.submit(vec![list], &[]).unwrap();
+    loading
+        .wait(done, WAIT)
+        .expect("corrupt pages lost the device");
+    let got = host.as_slice().unwrap();
+    for (i, (what, _, claim)) in cases.iter().enumerate() {
+        let region = &got[i * stride..i * stride + claim];
+        let guard = &got[i * stride + claim..(i + 1) * stride];
+        let written = region.iter().filter(|&&v| v != 0xcd).count();
+        log::info!("{what}: {written} of {claim} bytes written");
+        assert!(
+            guard.iter().all(|&v| v == 0xcd),
+            "{what}: wrote past its region"
+        );
+    }
+
+    // The device still decompresses good pages.
+    let good = upload(pages[0], "good page");
+    let region = upload(
+        &[DecompressRegion {
+            src: good.gpu().address().0,
+            dst: out.gpu().address().0,
+            compressed_bytes: pages[0].len() as u64,
+            decompressed_bytes: page as u64,
+        }],
+        "good region",
+    );
+    let count_at = upload(&[1u32], "good count");
+    let mut list = loading.command_list().unwrap();
+    list.decompress(region.gpu(), count_at.gpu(), 1);
+    list.barrier(Stages::DECOMPRESS, Stages::TRANSFER, Hazards::empty());
+    list.copy(host.gpu(), out.gpu(), page as u64);
+    list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+    let done = loading.submit(vec![list], &[]).unwrap();
+    loading.wait(done, WAIT).unwrap();
+    assert!(host.as_slice().unwrap()[..page] == source[..page]);
+    assert_clean();
+}

@@ -1,18 +1,20 @@
 #![allow(clippy::print_stdout)] // the bench reports measured figures
 
 //! CPU zstd against GPU GDeflate on the payload blobs of the `.orr` archives under
-//! `ORR_COOKED_SET` (cooked with the default zstd codec). Each zstd blob is decoded once on
+//! `ORR_COOKED_SET` (cooked with `codec = "zstd"`). Each zstd blob is decoded once on
 //! the CPU, then re-encoded as GDeflate 64 KiB pages at the cook's level. Prints sizes per
 //! class, CPU decode rates (one thread and every thread) for zstd with its filters and for
 //! libdeflate's GDeflate, and the GPU's GDeflate rate on the loading queue from staging
-//! (system) memory and from device-local memory, beside the copy of the decoded bytes that the
-//! CPU path needs instead. Rates are decoded GB/s, medians of `RUNS` after a warm-up.
+//! (system) memory, from imported host memory as the read arena is, and from device-local
+//! memory, beside the copy of the decoded bytes that the CPU path needs instead. Rates are decoded GB/s, medians of `RUNS` after a warm-up.
 
+use std::alloc::Layout;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use orr_cook::gdeflate::Libdeflate;
-use orr_gpu::{DecompressRegion, Hazards, MemoryKind, QueueKind, Stages};
+use orr_gpu::{DecompressRegion, Hazards, ImportedMemory, MemoryKind, QueueKind, Stages};
 use orr_pack::{Archive, Codec, GDEFLATE_PAGE, GDeflate};
 use tests::gpu::{device, readback};
 
@@ -337,6 +339,13 @@ fn main() {
     };
     let from_staging = upload(&regions_for(staging.gpu().address().0), "regions staging");
     let from_local = upload(&regions_for(local.gpu().address().0), "regions local");
+    let imported = d
+        .caps()
+        .host_memory_import
+        .then(|| import_pages(&compressed, &offsets, total));
+    let from_imported = imported
+        .as_ref()
+        .map(|m| upload(&regions_for(m.gpu().0), "regions imported"));
     let counts: Vec<u32> = (0..pages.len())
         .step_by(limit)
         .map(|s| (pages.len() - s).min(limit) as u32)
@@ -398,6 +407,12 @@ fn main() {
         "GPU GDeflate from staging",
         gpu_timed(&decompress(from_staging.gpu())),
     );
+    if let Some(regions) = &from_imported {
+        report(
+            "GPU GDeflate from imported memory",
+            gpu_timed(&decompress(regions.gpu())),
+        );
+    }
     report(
         "GPU GDeflate from device-local",
         gpu_timed(&decompress(from_local.gpu())),
@@ -429,4 +444,43 @@ fn main() {
         })
         .count();
     println!("GPU output check: {bad} of {} pages differ", pages.len());
+}
+
+/// Host memory the device imports, as the read arena is, holding the compressed pages at
+/// `offsets`.
+fn import_pages(compressed: &[Vec<u8>], offsets: &[usize], total: usize) -> ImportedMemory {
+    struct Pages(NonNull<u8>, Layout);
+    // SAFETY: the pages are plain bytes that only the import reads.
+    unsafe impl Send for Pages {}
+    // SAFETY: as above.
+    unsafe impl Sync for Pages {}
+    impl Drop for Pages {
+        fn drop(&mut self) {
+            // SAFETY: allocated below with this layout and freed once.
+            unsafe { std::alloc::dealloc(self.0.as_ptr(), self.1) }
+        }
+    }
+    let d = device();
+    let align = d.caps().limits.host_import_align as usize;
+    let layout = Layout::from_size_align(total.next_multiple_of(align), align).unwrap();
+    // SAFETY: the layout is not empty.
+    let ptr = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).expect("memory");
+    // SAFETY: the allocation holds `layout.size()` bytes, past every page.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(ptr.as_ptr(), layout.size()) };
+    for (c, &o) in compressed.iter().zip(offsets) {
+        bytes[o..o + c.len()].copy_from_slice(c);
+    }
+    let len = layout.size() as u64;
+    // SAFETY: `Pages` keeps the allocation until the import drops it.
+    let m = unsafe {
+        d.import_host_memory(
+            ptr,
+            len,
+            Box::new(Pages(ptr, layout)),
+            "gdeflate pages imported",
+        )
+    }
+    .expect("host memory import");
+    m.flush(0, len).unwrap();
+    m
 }
