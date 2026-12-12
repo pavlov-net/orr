@@ -1013,6 +1013,106 @@ pub(crate) fn read_into(
     );
 }
 
+/// Whether the device decompresses blob `b` itself: a GDeflate blob without a filter, on a
+/// device with [`orr_gpu::Caps::memory_decompression`]. Elsewhere the CPU decodes it.
+pub(crate) fn decodes_on_gpu(device: &Device, b: &Blob) -> bool {
+    b.codec() == Codec::GDeflate && b.filter() == Filter::None && device.caps().memory_decompression
+}
+
+/// What [`read_stored_into`] hands the stored bytes to: where they start in its `dst`, and
+/// the bytes themselves there; with the stored bytes its read returned, 0 where it failed.
+pub(crate) type StoredAt = Box<dyn FnOnce(Result<(u64, &[u8])>, u64) + Send>;
+
+/// Bytes of mapped memory [`read_stored_into`] needs for blob `b` or chunk `chunk`.
+pub(crate) fn stored_room(src: &BlobSource, b: &Blob, chunk: Option<u32>) -> u64 {
+    u64::from(src.archive.stored_range(b, chunk).len)
+}
+
+/// Reads the stored bytes of blob `b`, or of its chunk `chunk`, into `dst` for the GPU to
+/// decode, and hands them and where they start in `dst` to `then` in a job on `queue`. `dst`
+/// is mapped memory of at least [`stored_room`] bytes, which nothing else uses until `then`
+/// returns; the read goes straight into it where it can, else through a read buffer. A read
+/// error goes to `then` on the thread that saw it. Without a loading side `then` is not
+/// called.
+pub(crate) fn read_stored_into(
+    src: &BlobSource,
+    b: Blob,
+    chunk: Option<u32>,
+    dst: Block,
+    queue: Queue,
+    then: StoredAt,
+) {
+    let range = src.archive.stored_range(&b, chunk);
+    assert!(
+        u64::from(range.len) <= dst.size(),
+        "a read outside its slot"
+    );
+    let at = dst.cpu().expect("mapped staging");
+    let straight = src.archive.stored(&b, chunk).is_none()
+        && at.is_multiple_of(SECTOR)
+        && src
+            .file
+            .as_ref()
+            .is_some_and(|f| dst.own_pages() || f.reads.reads_into_driver_mappings());
+    if !straight {
+        read_stored(
+            src,
+            b,
+            chunk,
+            queue,
+            Box::new(move |stored| match stored {
+                Err(e) => then(Err(e), 0),
+                Ok(s) => {
+                    // SAFETY: the caller gives this load the first `range.len` bytes at `at`,
+                    // which hold the stored bytes.
+                    let out = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, s.len()) };
+                    out.copy_from_slice(s);
+                    then(Ok((0, out)), s.len() as u64);
+                }
+            }),
+        );
+        return;
+    }
+    let Some(loading) = src.loading.upgrade() else {
+        return;
+    };
+    let stored_len = match chunk {
+        Some(i) => src.archive.chunks(&b)[i as usize].stored_len,
+        None => b.stored_len,
+    } as usize;
+    let skip = range.skip as usize;
+    let end = skip + stored_len;
+    let ptr = NonNull::new(at as *mut u8).expect("a mapping");
+    // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, which only this read
+    // uses until `then` returns.
+    let buf = unsafe { AlignedBuf::borrowed(ptr, range.len as usize) };
+    let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
+    read_file(
+        &loading,
+        src.ring,
+        file,
+        range.offset,
+        range.len as usize,
+        Some(buf),
+        queue,
+        move |r| match r {
+            Err(e) => then(Err(e), 0),
+            Ok(buf) if buf.len() < end => then(
+                Err(orr_pack::Error::Truncated {
+                    need: range.offset + end as u64,
+                    have: range.offset + buf.len() as u64,
+                }
+                .into()),
+                0,
+            ),
+            Ok(buf) => then(
+                Ok((skip as u64, &buf.as_slice()[skip..end])),
+                stored_len as u64,
+            ),
+        },
+    );
+}
+
 /// Reads the `len` stored bytes of blob `b` or chunk `chunk`, which need no decode, straight
 /// into the mapped memory at `at`, on the ring or a worker, as [`read_into`] does.
 fn read_straight(

@@ -37,7 +37,7 @@ mod omm;
 use bytemuck::{Pod, Zeroable};
 use orr_math::{Affine3, Vec3};
 
-pub use codec::{check_stored_page, decode_page, encode_page};
+pub use codec::{check_stored_head, check_stored_page, decode_page, encode_page, stored_head_len};
 pub use omm::*;
 
 use crate::blob::{put_table, put_table_aligned, read, table};
