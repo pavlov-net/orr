@@ -3942,7 +3942,11 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
         }
         p.radiance += p.throughput * e;
     }
-    store_hot(at, p);
+    store_coherent(at, uint4(asuint(p.origin), p.flags));
+    // The reference sky draw reads the direction after the miss packs it again.
+    if (may(MAY_REFERENCE) && (pending.w & SKY_PENDING) != 0)
+        store_coherent(at + 1, uint4(oct_encode_snorm16(p.dir), 0, 0, 0));
+    store_coherent(at + 3, uint4(asuint(p.radiance), asuint(p.pdf)));
     return pending;
 }
 
