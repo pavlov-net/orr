@@ -1,7 +1,8 @@
 //! An open sea under the planet's sky: `orr_ocean`'s cascades displace rings of patches that
 //! follow the camera, shaded by its `OceanSurface`, with a buoy riding the waves on a surface
-//! query. `--wind M_PER_S` sets the wind, and `--still` holds the camera and the sea and averages
-//! the frames.
+//! query. `--wind M_PER_S` sets the wind, `--sun DEGREES` the sun's elevation, and `--still` holds
+//! the camera and the sea and averages the frames. `--dive` puts the camera under the surface,
+//! looking up at the buoy across the sunlight, and `--size WxH` sizes a headless run's image.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,8 +17,8 @@ use orr::output::{
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
 use orr::scene::{
-    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, PackSource,
-    ProducerId, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Light, PackSource, ProducerId,
+    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
@@ -28,7 +29,9 @@ use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::direction;
 use orr_examples::sea::water;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{
+    Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
+};
 use orr_ocean::{Ocean, OceanPatches, OceanQueries, OceanState, Spectrum};
 
 const SEABED: &str = "seabed";
@@ -44,8 +47,10 @@ const ACCUMULATE_AFTER: u32 = 30;
 /// The reference's bounces and dielectric vertices.
 const REFERENCE_DEPTH: u32 = 64;
 const FOV_Y: f32 = 0.8;
-/// The sun's elevation and azimuth, degrees.
+/// The sun's elevation unless `--sun` gives one, and its azimuth, degrees.
 const SUN: [f32; 2] = [14.0, 25.0];
+/// How far under the resting surface the diving camera is, m.
+const DIVE_DEPTH: f32 = 3.0;
 /// m.
 const SEA_DEPTH: f32 = 60.0;
 /// Half the seabed's width, m.
@@ -70,8 +75,17 @@ fn main() {
     assert_clean();
 }
 
-/// The camera at time `t`, on a circle around the buoy, and what it looks at.
-fn camera(t: f64, still: bool) -> (Vec3, Vec3) {
+/// The camera at time `t` and what it looks at: on a circle around the buoy, or under the
+/// surface beside the buoy, looking up at it across the light from `sun`.
+fn camera(t: f64, still: bool, dive: bool, sun: Vec3) -> (Vec3, Vec3) {
+    if dive {
+        // Across the sun's azimuth, so the sun lights the scene from the side of the frame.
+        let across = Vec2::new(-sun.z, sun.x).normalize() * 6.0;
+        return (
+            Vec3::new(BUOY_AT.x + across.x, -DIVE_DEPTH, BUOY_AT.y + across.y),
+            Vec3::new(BUOY_AT.x, 0.0, BUOY_AT.y),
+        );
+    }
     let angle = if still { 0.0 } else { t * ORBIT_RATE };
     let eye = Vec3::new(angle.sin() as f32 * 30.0, 4.0, angle.cos() as f32 * 30.0);
     (eye, Vec3::new(BUOY_AT.x, 1.0, BUOY_AT.y))
@@ -99,6 +113,16 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
 
+    let to_sun = direction([
+        options
+            .value("--sun")
+            .map_or(SUN[0], |e| e.parse().expect("--sun takes degrees")),
+        SUN[1],
+    ]);
+    let extent = options.value("--size").map_or(HEADLESS_EXTENT, |s| {
+        let (w, h) = s.split_once('x').expect("--size takes WxH");
+        [w, h].map(|n| n.parse().expect("--size takes WxH"))
+    });
     let atmosphere = Atmosphere::earth(DVec3::ZERO, Vec3::Y);
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
     let sea = Ocean {
@@ -185,7 +209,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     )
     .expect("water");
     let sun = w
-        .add_light(&Light::Directional(solar_disc(direction(SUN))))
+        .add_light(&Light::Directional(solar_disc(to_sun)))
         .expect("sun");
     sky.set_lights(&[sun]);
     w.set_environment(sky.data());
@@ -194,7 +218,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = extent;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -209,6 +233,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     });
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
+    let dive = options.has("--dive");
+    let lens = LensSwitches::new(options).lens();
     let mut average = Accumulator::new(
         gpu,
         desc.frames_in_flight,
@@ -256,7 +282,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             delta,
         };
         previous = t;
-        let (eye, target) = camera(t, still);
+        let (eye, target) = camera(t, still, dive, to_sun);
+        let lighting = ViewLighting {
+            camera_medium: dive.then_some(water),
+            ..lighting
+        };
 
         let mut f = renderer
             .begin_frame(FrameDesc {
@@ -267,7 +297,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("begin frame");
         let id = f.id();
         let (extent, view_target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (extent, ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
             (None, None) => {
                 last = Some((id, f.end().expect("end frame")));
@@ -301,7 +331,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 fov_y: FOV_Y,
                 near: 0.05,
             },
-            lens: Lens::default(),
+            lens,
             camera_cut: false,
             not_rendering_scene: false,
             screenshot: (capture && final_frame)
