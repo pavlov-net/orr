@@ -4,10 +4,17 @@ import { satteri } from "@astrojs/markdown-satteri";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import starlightLinksValidator from "starlight-links-validator";
+import { basePaths } from "./src/base.ts";
 import { lucideStarlightIcons } from "./src/icons/integration.ts";
 import { lucideMaskUrl } from "./src/icons/lucide.ts";
 import { math } from "./src/math.ts";
 import { sidebar } from "./src/sidebar.ts";
+import { folder } from "./src/versions.ts";
+
+// CI names the version it builds, `main` or a release such as 0.2.1, and the site is built into that
+// version's folder (src/versions.ts). Without it, as in `bun run dev`, the site is at the root.
+const version = process.env["ORR_DOCS_VERSION"];
+const base = version ? `/${folder(version)}` : "";
 
 /**
  * Where `cargo run -p setup` fetches to: `ORR_TOOLS`, else the nearest `.tools` directory in or
@@ -35,13 +42,18 @@ export default defineConfig({
   // `### text {#id}` gives a heading its own id: the API pages' member anchors, such as `method.new`.
   // `$...$` and `$$...$$` are TeX, rendered as MathML.
   markdown: {
-    processor: satteri({ features: { headingAttributes: true, math: true }, hastPlugins: [math] }),
+    processor: satteri({
+      features: { headingAttributes: true, math: true },
+      hastPlugins: base ? [math, basePaths(base)] : [math],
+    }),
   },
   site: "https://orr.graphics",
+  ...(base && { base }),
+  // Astro puts the base in front of each old path, but not of where it goes.
   redirects: {
-    "/start/build": "/start/setup/",
-    "/start/your-crate": "/start/your-app/",
-    "/guides/linking": "/guides/sky-and-environment/",
+    "/start/build": `${base}/start/setup/`,
+    "/start/your-crate": `${base}/start/your-app/`,
+    "/guides/linking": `${base}/guides/sky-and-environment/`,
   },
   integrations: [
     lucideStarlightIcons(),
@@ -93,17 +105,20 @@ export default defineConfig({
           },
         },
       },
-      components: { Hero: "./src/components/Hero.astro" },
+      components: {
+        Hero: "./src/components/Hero.astro",
+        LanguageSelect: "./src/components/VersionSelect.astro",
+      },
       // The search dialog's icons, as masks for src/styles/search.css. Each stroke is a stem of
       // Inter at the weight of the text beside it, in the icon's 24 units: 2.11 at 400, 2.58 at 500.
       head: [
         // The fonts, which `bun run fonts` copies into public/fonts.
-        { tag: "link", attrs: { rel: "stylesheet", href: "/fonts/fonts.css" } },
+        { tag: "link", attrs: { rel: "stylesheet", href: `${base}/fonts/fonts.css` } },
         ...["inter-latin-opsz-normal", "geist-mono-wght-normal"].map((font) => ({
           tag: "link" as const,
           attrs: {
             rel: "preload",
-            href: `/fonts/${font}.woff2`,
+            href: `${base}/fonts/${font}.woff2`,
             as: "font",
             type: "font/woff2",
             crossorigin: true,

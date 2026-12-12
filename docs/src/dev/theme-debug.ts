@@ -309,7 +309,7 @@ export default defineToolbarApp({
       localStorage.getItem(GRID_KEY) === "1" || new URLSearchParams(location.search).has("grid"),
     );
     let boxes = localStorage.getItem(BOXES_KEY) === "1";
-    addEventListener("keydown", (e) => {
+    window.addEventListener("keydown", (e) => {
       if (e.ctrlKey && e.key === "g") {
         e.preventDefault();
         setGrid(!root.hasAttribute("data-grid"));

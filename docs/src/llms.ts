@@ -1,11 +1,15 @@
 import { type CollectionEntry, getCollection } from "astro:content";
+import { rebaseMarkdown } from "./base.ts";
 import { type Section, sections } from "./sidebar.ts";
 
 export type Page = CollectionEntry<"docs">;
 
 export const pages = (): Promise<Page[]> => getCollection("docs", (page) => !page.data.draft);
 
-export const markdownPath = (page: Page): string => `/${page.id}.md`;
+/** The site's folder (src/versions.ts), or nothing at the root. */
+export const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+export const markdownPath = (page: Page): string => `${base}/${page.id}.md`;
 
 export function home(all: Page[]): Page {
   const page = all.find((p) => p.id === "index");
@@ -17,6 +21,8 @@ export function home(all: Page[]): Page {
 export function markdown(page: Page): string {
   let body = page.body ?? "";
   if (page.filePath?.endsWith(".mdx")) body = body.replace(/^(\s*import [^\n]*\n)+/, "");
+  // Links from the site's root go into the version's folder, as on the HTML pages (src/base.ts).
+  if (base) body = rebaseMarkdown(body, base);
   const { title, description } = page.data;
   const parts = [`# ${title}`, description && `> ${description}`, body.trim()];
   return `${parts.filter(Boolean).join("\n\n")}\n`;
