@@ -4,6 +4,7 @@ use orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
 
 use super::memory::SourceMemory;
 use super::stages::PathPipeline;
+use crate::shaders::path::common::COMPANIONS_RESOLVE;
 use crate::shaders::types::{LaunchHeader, PathRoot, RayList};
 
 impl PathPipeline {
@@ -43,7 +44,7 @@ impl PathPipeline {
 }
 
 impl PathPipeline {
-    /// Records `launches` launches of `root`'s source over `hits`, each after the one before it,
+    /// Records `launches` launches of `root`'s source over `hits`, ordered where they reuse slots,
     /// launch $k$ over the slots of `header`, `slots` of them, from item $k \times \mathit{slots}$
     /// on, as wide as the first word of `extents[k]` on the GPU says, which a barrier with
     /// [`Hazards::DRAW_ARGUMENTS`] orders before them. Orders nothing after them.
@@ -61,7 +62,8 @@ impl PathPipeline {
         let raygen =
             self.raygens[root.source as usize].expect("the pipeline runs the root's source");
         for k in 0..launches {
-            if k > 0 {
+            // Resolve only reads the finished list and writes one pixel per hero.
+            if k > 0 && root.companions != COMPANIONS_RESOLVE {
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
             let root = PathRoot {
