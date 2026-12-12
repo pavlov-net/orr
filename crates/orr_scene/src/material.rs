@@ -637,11 +637,11 @@ mod tests {
         assert_eq!(features(3, |m| m.emission_luminance = 2.0), linked);
         assert_eq!(
             features(2, |_| {}),
-            linked | F::SUBSURFACE | F::EMISSIVE | F::WALKING
+            linked | F::SUBSURFACE | F::EMISSIVE | F::WALKING | F::EXTENDED
         );
         assert_eq!(
             features(2, |m| m.flags = f::THIN_WALLED),
-            linked | F::SUBSURFACE | F::EMISSIVE
+            linked | F::SUBSURFACE | F::EMISSIVE | F::EXTENDED
         );
         assert_eq!(features(4, |_| {}), linked, "an id nothing links");
         assert_eq!(
