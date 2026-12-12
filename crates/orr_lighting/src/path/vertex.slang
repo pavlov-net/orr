@@ -1056,6 +1056,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             spectral = start_spectral(r, slot, at, pixel);
     }
     Bsdf b = on.prepare(r, x, cold, inside, dispersive ? spectral.hero() : 0.0);
+    // The walks this vertex starts bring all of its walk lobe's light.
+    b.walk_apart = walks;
     if (LAYER && first && path_layer_view(r))
     {
         LobeAlbedo albedo = b.albedo();

@@ -311,6 +311,9 @@ public struct Bsdf : IDifferentiable
     no_diff float3 transmit;
     no_diff float3 walk;
     no_diff float walk_ms_share;
+    // Where a path walks the walk lobe: its light comes only by the walks it starts, so `eval`,
+    // `pdf` and `density` leave it out, and a draw below that does not walk keeps its own value.
+    no_diff bool walk_apart;
     float3 fold;                        // collapsed coat and fuzz albedo on the specular shape, over its single-scattering albedo
     float3 fold_diffuse;                // collapsed coat and fuzz albedo on a cosine lobe
 
@@ -488,7 +491,7 @@ public struct Bsdf : IDifferentiable
         bool glossy = (probability[SPECULAR] > 0.0 || probability[THIN_SPECULAR] > 0.0) && !mirror;
         bool coat = probability[COAT] > 0.0 && !coat_mirror;
         // At a mirror the walk lobe evaluates its multiple-scattering share alone.
-        bool walk = probability[WALK] > 0.0 && !(mirror && dms_ec == 0.0);
+        bool walk = probability[WALK] > 0.0 && !walk_apart && !(mirror && dms_ec == 0.0);
         return !(glossy || coat || walk || probability[FUZZ] > 0.0 || probability[DIFFUSE] > 0.0 || probability[METAL_MS] > 0.0
             || probability[THIN_DIFFUSE] > 0.0 || probability[DIELECTRIC_MS] > 0.0);
     }
@@ -533,7 +536,7 @@ public struct Bsdf : IDifferentiable
             pdf += probability[THIN_DIFFUSE] * m.z * INV_PI;
             if (probability[THIN_SPECULAR] > 0.0 && !mirror)
                 pdf += probability[THIN_SPECULAR] * ggx_vndf_bounded_pdf(v, m, alpha);
-            if (probability[WALK] > 0.0)
+            if (probability[WALK] > 0.0 && !walk_apart)
             {
                 float lobe = walk_ms_share * INV_TWO_PI;
                 if (class_has(CLASS_SUBSURFACE) && !mirror)
@@ -749,13 +752,14 @@ public struct Bsdf : IDifferentiable
         {
             // A draw below the surface of a material that walks goes on by a walk or as a ray,
             // so it takes only its own lobes' value and density: the walk lobe's where it walks,
-            // the rest (a transmission's, or a coat's tilted below the base) where it doesn't.
-            if (class_has(CLASS_SUBSURFACE) && d.l.z < 0.0 && probability[WALK] > 0.0)
+            // the rest (a transmission's, or a coat's tilted below the base) where it doesn't,
+            // which the evaluation gave alone where the walk lobe is apart.
+            bool walks = (d.lobe & LOBE_VOLUME) != 0;
+            if (class_has(CLASS_SUBSURFACE) && d.l.z < 0.0 && probability[WALK] > 0.0 && (walks || !walk_apart))
             {
                 float walk_pdf;
                 float3 walk_f = walk_lobe(d.l, facet_coefficients(d.l), walk_pdf) * layer * leaving(d.l);
                 walk_pdf *= probability[WALK];
-                bool walks = (d.lobe & LOBE_VOLUME) != 0;
                 f = walks ? walk_f : max(f - walk_f, 0.0);
                 pdf = walks ? walk_pdf : pdf - walk_pdf;
             }
@@ -955,7 +959,7 @@ public struct Bsdf : IDifferentiable
         float lobe_pdf;
         // The specular and walk lobes share the microfacet toward `l` and its coefficients.
         bool specular = probability[SPECULAR] > 0.0 && !mirror;
-        bool walks = class_has(CLASS_SUBSURFACE) && !(l.z > 0.0) && probability[WALK] > 0.0 && !mirror;
+        bool walks = class_has(CLASS_SUBSURFACE) && !(l.z > 0.0) && probability[WALK] > 0.0 && !walk_apart && !mirror;
         // A class that lets no light through has nothing below the surface.
         if (!class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE) && !(l.z > 0.0))
             return float3(0.0);
@@ -1010,7 +1014,7 @@ public struct Bsdf : IDifferentiable
                 base += thin_specular * ggx_reflection(m, lobe_pdf);
                 pdf += probability[THIN_SPECULAR] * lobe_pdf;
             }
-            if (probability[WALK] > 0.0)
+            if (probability[WALK] > 0.0 && !walk_apart)
             {
                 base += walk_lobe(l, micro, lobe_pdf);
                 pdf += probability[WALK] * lobe_pdf;
@@ -1806,6 +1810,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     bool walk_on = !s.inside && !thin && sss > 0.0;
     s.transmit = thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
     s.walk = float3(walk_on ? sss : 0.0);
+    s.walk_apart = false;
     s.bounded = all(s.transmit == 0.0);
     s.metal = darkened_metal;
     s.f0 = p.base_color;

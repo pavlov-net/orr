@@ -752,7 +752,8 @@ fn subsurface_entry_carries_the_reference_transmission() {
 /// A walk starts only where the walk lobe drew, and takes that lobe's whole light: the draws
 /// that start walks carry what the walk lobe alone does, and all the draws together what eval
 /// integrates to, on a rough surface whose multiple scattering draws below it too, with and
-/// without transmission beside the walk.
+/// without transmission beside the walk; and where the walk lobe is apart, the other draws carry
+/// what eval then integrates to, at the density pdf and density give.
 #[test]
 fn walks_take_the_walk_lobes_whole_light() {
     let material = grid().into_iter().find(|m| m.name == "subsurface").unwrap();
@@ -811,6 +812,36 @@ fn walks_take_the_walk_lobes_whole_light() {
                     "transmission {transmission_weight}, mu {mu}: walks take {a:.4}, the walk lobe {b:.4}"
                 );
             }
+            // Where the path walks, the rest of the BSDF's draws and its evaluation leave the
+            // walk lobe out alike, so light sampling weighs each direction as those draws do.
+            bsdf.walk_apart();
+            let rest = mean(
+                &|u| {
+                    let s = bsdf.sample(u).filter(|s| !s.lobe.is(Lobe::VOLUME))?;
+                    for (name, pdf) in [("pdf", bsdf.pdf(s.wi)), ("density", bsdf.density(s.wi))] {
+                        assert!(
+                            (s.pdf - pdf).abs() <= 1e-4 * s.pdf.max(pdf),
+                            "transmission {transmission_weight}, mu {mu}: drawn at {}, {name} {pdf} toward {:?}",
+                            s.pdf,
+                            s.wi
+                        );
+                    }
+                    Some(s.weight)
+                },
+                &mut rng,
+            );
+            let (sampled, se) = rest
+                .iter()
+                .fold((0.0, 0.0), |(m, s), &(a, sa)| (m + a, s + sa));
+            let integrated: f64 = integrate_cells(&cells, |d| {
+                f64::from(bsdf.eval(d).total().iter().sum::<f32>())
+            })
+            .iter()
+            .sum();
+            assert!(
+                (sampled - integrated).abs() <= 0.01 * integrated + 3.0 * se,
+                "transmission {transmission_weight}, mu {mu}, walk apart: sampled {sampled:.4}, integrated {integrated:.4}"
+            );
         }
     }
 }
