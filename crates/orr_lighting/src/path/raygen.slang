@@ -1558,9 +1558,8 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     // words' last lane keeps.
     e.step = load_coherent(cold + COLD_WALK_WORD + 3).w;
     // A subsurface walk's words hold where its first query starts, past the rounding of the
-    // surface it entered; the medium starts at that surface, on the plane of the triangle seen,
-    // whose point the exit words hold from the vertex that started the walk (`exit_vertex_of`),
-    // so its steps count from there.
+    // surface it entered; the medium starts at that surface, whose point the exit words hold from
+    // the vertex that started the walk (`exit_vertex_of`), so its steps count from there.
     if (!interior && e.step == 0)
     {
         float3 entry = asfloat(load_coherent(cold + COLD_EXIT_WORD).xyz);

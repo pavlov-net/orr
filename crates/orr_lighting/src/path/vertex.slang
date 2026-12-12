@@ -3732,8 +3732,9 @@ public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, uint4 input)
 
 // Vertex `x` where a subsurface walk leaves, reached along `dir`: its normals face out, along the
 // walk's last step, or, `capped` where the walk leaves by the surface it entered, along which `dir`
-// reached it, against `dir`, the way it was seen from. There it lies on the plane of the triangle
-// seen, where the walk's medium starts, and its rays leave from where they did.
+// reached it, against `dir`, the way it was seen from. There a vertex that leaves from the plane of
+// the triangle seen lies on that plane, where the walk's medium starts, and its rays leave from
+// where they did.
 PathVertex exit_vertex_of(PathVertex x, float3 dir, bool capped)
 {
     float3 out = capped ? -dir : dir;
