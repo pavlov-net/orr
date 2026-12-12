@@ -34,10 +34,9 @@
 // thick slab seen head-on through the material's own surface returns the subsurface color, as
 // OpenPBR defines that color (`orr_lighting.subsurface`), where the reference uses van de Hulst's
 // mapping, which returns the color under light from every direction, ignoring the surface, and
-// seen head-on falls up to 20% short of it; and a metal's
-// multiple-scattering lobe takes the Fresnel factor of Heitz et al.'s random walk, the spec's
-// accurate model, where the reference's average Fresnel squared assumes the light meets exactly
-// two microfacets (`openpbr_ref::spec`, `METAL_*`).
+// falls short of it seen head-on; and a metal's multiple-scattering lobe takes the Fresnel factor
+// of Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
+// squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`).
 //
 // `bsdf_prepare` is `bsdf_prepare_layers` followed by `Bsdf.finish` with the fitted `FOLD_*` and
 // `METAL_*` constants. `finish`, `eval` and `pdf` are forward-differentiable in `finish`'s `BsdfFit`;
@@ -748,10 +747,10 @@ public struct Bsdf : IDifferentiable
         }
         else
         {
-            // A draw below the surface of a material that both walks and transmits goes on by a
-            // walk or as a ray, so it takes only its own lobes' value and density: the walk
-            // lobe's where it walks, the rest where it doesn't.
-            if (class_has(CLASS_SUBSURFACE) && class_has(CLASS_TRANSMISSION) && d.l.z < 0.0 && probability[WALK] > 0.0 && any(transmit != 0.0))
+            // A draw below the surface of a material that walks goes on by a walk or as a ray,
+            // so it takes only its own lobes' value and density: the walk lobe's where it walks,
+            // the rest (a transmission's, or a coat's tilted below the base) where it doesn't.
+            if (class_has(CLASS_SUBSURFACE) && d.l.z < 0.0 && probability[WALK] > 0.0)
             {
                 float walk_pdf;
                 float3 walk_f = walk_lobe(d.l, facet_coefficients(d.l), walk_pdf) * layer * leaving(d.l);

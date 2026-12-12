@@ -193,7 +193,7 @@ float color_value(SubsurfaceTableGpu* t, uint e, uint k, uint j, uint i)
 // color. Interpolated linearly between table entries; values outside the table take its nearest,
 // so an IOR below 1 takes the index-matched entries. Past the anisotropy axis the edge's `s` holds
 // with `g` itself in the conversion, which strong forward scattering keeps near the color (by
-// similarity; 0.2% off at g = 0.99).
+// similarity).
 public float3 subsurface_albedo(SubsurfaceTableGpu* t, float3 color, float g, float roughness, float ior)
 {
     uint e, k, j;

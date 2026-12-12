@@ -248,8 +248,6 @@ fn inside_toward(n: DVec3, ior: f64, out: DVec3) -> DVec3 {
     (out * eta - n * (eta * cos - t)).normalize()
 }
 
-/// The share of samples of adobe's BSDF of a subsurface material that cross its surface into its
-/// medium, by the cosine of the view to the surface.
 /// What reaches a walk's exit: a directional light with nothing in its way but the shape
 /// (unit direction toward it and illuminance), the same over a disc of angular `radius`, or
 /// uniform radiance from every direction.

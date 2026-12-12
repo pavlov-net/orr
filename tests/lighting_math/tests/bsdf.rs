@@ -750,8 +750,9 @@ fn subsurface_entry_carries_the_reference_transmission() {
 }
 
 /// A walk starts only where the walk lobe drew, and takes that lobe's whole light: the draws
-/// that start walks carry what the walk lobe alone does, on a rough surface whose
-/// multiple scattering draws below it too, with and without transmission beside the walk.
+/// that start walks carry what the walk lobe alone does, and all the draws together what eval
+/// integrates to, on a rough surface whose multiple scattering draws below it too, with and
+/// without transmission beside the walk.
 #[test]
 fn walks_take_the_walk_lobes_whole_light() {
     let material = grid().into_iter().find(|m| m.name == "subsurface").unwrap();
@@ -763,6 +764,19 @@ fn walks_take_the_walk_lobes_whole_light() {
             ..material.inputs
         };
         for (v, mu) in VIEW_COSINES.into_iter().enumerate() {
+            let all = harness::albedo(&mut bsdf, &inputs, view(mu), 200_000, v as u64);
+            let (sampled, se): (f64, f64) =
+                (all.total.mean.iter().sum(), all.total.se.iter().sum());
+            let cells = SphereGrid { nz: 32, nphi: 64 };
+            let integrated: f64 = integrate_cells(&cells, |d| {
+                f64::from(bsdf.eval(d).total().iter().sum::<f32>())
+            })
+            .iter()
+            .sum();
+            assert!(
+                (sampled - integrated).abs() <= 0.01 * integrated + 3.0 * se,
+                "transmission {transmission_weight}, mu {mu}: sampled {sampled:.4}, integrated {integrated:.4}"
+            );
             bsdf.prepare(&inputs, view(mu));
             let mut rng = Rng::new(v as u64);
             let n = 400_000;
