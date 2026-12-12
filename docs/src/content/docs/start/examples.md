@@ -76,6 +76,7 @@ Most examples accept:
 | Example | What it demonstrates |
 | --- | --- |
 | `sky` | `orr_atmosphere`'s spectral sky and aerial haze, with towers fading into the air (`--fog` adds height fog). |
+| `ocean` | `orr_ocean`'s FFT sea under the sky: wave cascades displacing patches that follow the camera, whitecaps, and a buoy riding the waves on a surface query (`--wind`). |
 | `dielectrics` | Displaced water, nested glass, absorption, caustics, and random-walk subsurface scattering (`--dive`, `--turbid`). |
 | `many-lights` | Night square lit by many local lights and emissive signs guided by per-pixel light feedback. |
 

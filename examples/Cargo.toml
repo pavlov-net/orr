@@ -32,6 +32,7 @@ orr_shaders.workspace = true
 orr_atmosphere.workspace = true
 # Finds the stores the test runner shares.
 setup.workspace = true
+orr_ocean.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
 half.workspace = true
@@ -84,6 +85,10 @@ path = "producer-field.rs"
 [[example]]
 name = "dielectrics"
 path = "dielectrics.rs"
+
+[[example]]
+name = "ocean"
+path = "ocean.rs"
 
 [[example]]
 name = "many-lights"

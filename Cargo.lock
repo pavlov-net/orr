@@ -3286,6 +3286,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocean_suite"
+version = "0.0.1"
+dependencies = [
+ "half",
+ "orr",
+ "orr_math",
+ "orr_ocean",
+ "orr_scene",
+ "orr_shaders",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3501,6 +3513,7 @@ dependencies = [
  "orr_cook",
  "orr_egui",
  "orr_gpui",
+ "orr_ocean",
  "orr_scene",
  "orr_shaders",
  "png",
@@ -3612,6 +3625,16 @@ dependencies = [
  "orr_gpu",
  "orr_math",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "orr_ocean"
+version = "0.0.1"
+dependencies = [
+ "orr",
+ "orr_gpu",
+ "orr_scene",
+ "orr_shaders",
 ]
 
 [[package]]

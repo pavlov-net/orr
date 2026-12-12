@@ -15,6 +15,9 @@ mod dielectrics;
 #[path = "../gpu-basics.rs"]
 mod gpu_basics;
 #[allow(dead_code)]
+#[path = "../ocean.rs"]
+mod ocean;
+#[allow(dead_code)]
 #[path = "../producer-field.rs"]
 mod producer_field;
 #[allow(dead_code)]
@@ -176,6 +179,16 @@ fn skinned_runs() {
 fn sky_runs() {
     let _serial = serial();
     smoke("sky", sky::run(&headless(&[])).expect("headless capture"));
+    assert_clean();
+}
+
+#[test]
+fn ocean_runs() {
+    let _serial = serial();
+    smoke(
+        "ocean",
+        ocean::run(&headless(&[])).expect("headless capture"),
+    );
     assert_clean();
 }
 

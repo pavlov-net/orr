@@ -63,8 +63,8 @@
 //!
 //! Companion workspace crates sit beside `orr` when needed: `orr_cook` (cooking USD, glTF,
 //! MaterialX and OpenVDB into `.orr` packs), `orr_animation` (skeletal playback and IK),
-//! `orr_atmosphere` (physical planetary sky and haze), `orr_egui` and `orr_gpui` (UI
-//! overlays), and `orr_shaders` (compiling custom [Slang](https://shader-slang.org/) kernels
+//! `orr_atmosphere` (physical planetary sky and haze), `orr_ocean` (FFT ocean waves),
+//! `orr_egui` and `orr_gpui` (UI overlays), and `orr_shaders` (compiling custom [Slang](https://shader-slang.org/) kernels
 //! in `build.rs`). The [docs site](https://orr.graphics/) lists them all.
 //!
 //! # Feature flags
@@ -1301,6 +1301,12 @@ impl<'a> Frame<'a> {
     /// orr's frame id: strictly increasing from 1.
     pub fn id(&self) -> u64 {
         self.scenes.id()
+    }
+
+    /// The newest frame whose work had completed when this one began: what a readback recorded
+    /// into that frame or an earlier one holds can be read.
+    pub fn completed(&self) -> u64 {
+        self.scenes.completed()
     }
 
     /// The exposure telemetry of the view's newest completed render. Read it before the

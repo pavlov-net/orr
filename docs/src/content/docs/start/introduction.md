@@ -55,7 +55,8 @@ apps start with three or four:
 | Crate | When to add it |
 | --- | --- |
 | [`orr_atmosphere`](/rust/orr_atmosphere/) | Physically based spectral sky, sun, moon, and aerial perspective (haze/fog). |
-| [`orr_shaders`](/rust/orr_shaders/) | Used in `build.rs` to link `orr_atmosphere` or your own Slang shaders into orr's kernels. |
+| [`orr_ocean`](/rust/orr_ocean/) | FFT ocean: a wind sea's waves as displacement for a tessellated water surface, with whitecaps. |
+| [`orr_shaders`](/rust/orr_shaders/) | Used in `build.rs` to link `orr_atmosphere`, `orr_ocean` or your own Slang shaders into orr's kernels. |
 | [`orr_animation`](/rust/orr_animation/) | Skeletal animation playback, nested crossfades, two-bone IK, and GPU skinning pools. |
 | [`orr_egui`](/rust/orr_egui/) | Paints an `egui` UI into orr's transparent UI layer. |
 | [`orr_gpui`](/rust/orr_gpui/) | Paints a `gpui` UI into orr's transparent UI layer. |
