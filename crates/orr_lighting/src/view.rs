@@ -69,7 +69,9 @@ pub struct ViewLighting {
     pub max_bounces: u32,
     /// Dielectric and presence vertices a path may have, its first included, at least 64 under
     /// the reference. Past them it ends in the world cache's light at that point, where a cell
-    /// covers it.
+    /// covers it. The default, 48, holds a rough glass sphere's rim to its reference: paths
+    /// that graze the rim reflect inside many times, and 16 lost 5% of its light there. A path
+    /// costs only the vertices it meets, but its warp waits for its longest path.
     pub dielectric_depth: u32,
     /// Whether dielectrics with a dispersion (an Abbe number and a dispersion scale above 0)
     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.
@@ -170,7 +172,7 @@ impl Default for ViewLighting {
             bounce_di_candidates: 4,
             local_light_share: 0.5,
             max_bounces: 3,
-            dielectric_depth: 16,
+            dielectric_depth: 48,
             dispersion: true,
             sss_max_steps: 16,
             sss_depth: SubsurfaceDepth::FirstEvent,
