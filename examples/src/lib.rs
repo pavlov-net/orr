@@ -40,6 +40,7 @@ pub mod overlay;
 pub mod perf;
 pub mod quality;
 pub mod scene;
+pub mod sea;
 pub mod sun_shade;
 pub mod town;
 pub mod vegetation;
@@ -60,6 +61,11 @@ pub mod linked {
 /// ([`grass`]).
 pub mod linked_blades {
     include!(concat!(env!("OUT_DIR"), "/linked_blades/orr_kernels.rs"));
+}
+
+/// [`linked`]'s kernels with the ocean's `OceanDisplacement` and `OceanSurface` linked too.
+pub mod linked_ocean {
+    include!(concat!(env!("OUT_DIR"), "/linked_ocean/orr_kernels.rs"));
 }
 
 /// The examples' NGX project id.

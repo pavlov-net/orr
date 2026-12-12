@@ -15,6 +15,9 @@ mod dielectrics;
 #[path = "../gpu-basics.rs"]
 mod gpu_basics;
 #[allow(dead_code)]
+#[path = "../ocean.rs"]
+mod ocean;
+#[allow(dead_code)]
 #[cfg(feature = "jolt")]
 #[path = "../physics.rs"]
 mod physics;
@@ -191,6 +194,16 @@ fn physics_runs() {
 fn sky_runs() {
     let _serial = serial();
     smoke("sky", sky::run(&headless(&[])).expect("headless capture"));
+    assert_clean();
+}
+
+#[test]
+fn ocean_runs() {
+    let _serial = serial();
+    smoke(
+        "ocean",
+        ocean::run(&headless(&[])).expect("headless capture"),
+    );
     assert_clean();
 }
 

@@ -5,6 +5,7 @@ members = [
     "crates/*",
     "tests",
     "tests/lighting_math",
+    "tests/ocean_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
     "tests/test_util",
@@ -16,6 +17,7 @@ members = [
 default-members = [
     "crates/*",
     "tests",
+    "tests/ocean_suite",
     "tests/shader_math",
     "tests/test_util",
     "examples",
@@ -51,6 +53,7 @@ orr_math = { path = "crates/orr_math", version = "0.0.3" }
 orr_output = { path = "crates/orr_output", version = "0.0.3", default-features = false }
 orr_memory = { path = "crates/orr_memory", version = "0.0.3" }
 orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.3" }
+orr_ocean = { path = "crates/orr_ocean", version = "0.0.3" }
 orr_pack = { path = "crates/orr_pack", version = "0.0.3" }
 orr_scene = { path = "crates/orr_scene", version = "0.0.3" }
 orr_shaders = { path = "crates/orr_shaders", version = "0.0.3" }
@@ -228,6 +231,12 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev.package.orr_jolt]
+opt-level = 0
+
+[profile.dev.package.orr_ocean]
+opt-level = 0
+
+[profile.dev.package.ocean_suite]
 opt-level = 0
 
 [profile.dev.package.orr_egui]

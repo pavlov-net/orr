@@ -1,0 +1,153 @@
+//! Helpers for the ocean suite: a scene with one ocean and frames that advance it.
+
+#![allow(missing_docs, reason = "not an API")]
+
+use orr_math::{DVec3, Quat, UVec2, Vec2, Vec3};
+use orr_ocean::{Ocean, OceanState};
+use orr_scene::testing::{device, wait};
+use orr_scene::{
+    FocusPoint, Frame, FrameDesc, FrameTime, Lens, Projection, RasterView, RendererDesc,
+    SceneCompute, SceneDesc, SceneId, Scenes, TextureFilter, ViewDesc, ViewHistoryId,
+};
+
+/// orr's kernels with `OceanDisplacement` and `OceanSurface` linked.
+pub mod linked {
+    include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
+}
+
+const EXTENT: [u32; 2] = [256, 256];
+const FOV_Y: f32 = 0.9;
+
+/// Scenes with orr's kernels linked to the ocean, one scene and one ocean.
+pub struct Rig {
+    pub scenes: Scenes,
+    pub scene: SceneId,
+    pub history: ViewHistoryId,
+    pub ocean: OceanState,
+    /// Frames begun.
+    pub frames: u32,
+    seconds: f64,
+}
+
+impl Rig {
+    pub fn new(ocean: &Ocean) -> Self {
+        let desc = RendererDesc {
+            kernels: &linked::KERNELS,
+            ..RendererDesc::default()
+        };
+        let mut scenes = Scenes::new(device(), &desc).unwrap();
+        let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
+        let history = scenes.create_view_history().unwrap();
+        Self {
+            scenes,
+            scene,
+            history,
+            ocean: OceanState::new(device(), ocean).unwrap(),
+            frames: 0,
+            seconds: 0.0,
+        }
+    }
+
+    /// One frame that advances the ocean by `dt` seconds; waits for it.
+    pub fn frame(&mut self, dt: f32) {
+        self.frame_with(dt, None, &mut |_| {}, &mut |_, _| {});
+    }
+
+    /// One frame: `write` before the scenes update, then the ocean advanced by `dt` seconds
+    /// and `compute` at the scene compute point, then a view from `eye` straight down where
+    /// there is one. Waits for the frame.
+    pub fn frame_with(
+        &mut self,
+        dt: f32,
+        eye: Option<Vec3>,
+        write: &mut dyn FnMut(&mut Frame<'_>),
+        compute: &mut dyn FnMut(&mut SceneCompute<'_, '_>, &OceanState),
+    ) -> Option<RasterView> {
+        self.seconds += f64::from(dt);
+        self.frames += 1;
+        let listed = [self.scene];
+        let mut f = self
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: FrameTime {
+                    absolute: self.seconds,
+                    delta: dt,
+                },
+                scenes: &listed,
+                low_latency: None,
+            })
+            .unwrap();
+        f.add_focus(
+            self.scene,
+            FocusPoint {
+                position: eye.map_or(DVec3::ZERO, |e| e.as_dvec3() * DVec3::new(1.0, 0.0, 1.0)),
+                pixels_per_radian: EXTENT[1] as f32 / FOV_Y,
+            },
+        )
+        .unwrap();
+        write(&mut f);
+        let ocean = &mut self.ocean;
+        f.update_scenes(&mut |cx| {
+            ocean.record(cx, dt).unwrap();
+            compute(cx, ocean);
+        })
+        .unwrap();
+        let view = eye.map(|eye| {
+            f.raster_view(&ViewDesc {
+                scene: self.scene,
+                history: self.history,
+                position: eye.as_dvec3(),
+                // Down, with -z up the image.
+                rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+                projection: Projection {
+                    fov_y: FOV_Y,
+                    near: 0.05,
+                },
+                lens: Lens::default(),
+                render_extent: UVec2::from(EXTENT),
+                output_extent: UVec2::from(EXTENT),
+                jitter: Vec2::ZERO,
+                camera_cut: self.frames <= 2,
+                mip_bias: 0.0,
+                texture_filter: TextureFilter::Hardware,
+                sample_index: self.frames,
+                seed: 0,
+            })
+            .unwrap()
+        });
+        wait(f.end(&[]).unwrap());
+        view
+    }
+}
+
+/// Level `level` of `t` as rows of `channels` floats per texel.
+pub fn read(t: &orr::gpu::Texture, level: u32, channels: usize) -> Vec<f32> {
+    use orr::gpu::{Format, TextureRegion};
+    let size = t.desc().extent[0] >> level;
+    let bytes = orr_scene::testing::read_texture(
+        t,
+        &TextureRegion {
+            mip: level,
+            base_layer: 0,
+            layers: 1,
+            offset: [0; 3],
+            extent: [size, size, 1],
+        },
+    );
+    let out: Vec<f32> = match t.desc().format {
+        Format::Rgba32Float => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect(),
+        _ => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| half::f16::from_le_bytes(*b).to_f32())
+            .collect(),
+    };
+    assert_eq!(out.len(), (size * size) as usize * channels);
+    out
+}

@@ -33,6 +33,7 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+orr_ocean.workspace = true
 test_util.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
@@ -85,6 +86,10 @@ path = "producer-field.rs"
 [[example]]
 name = "dielectrics"
 path = "dielectrics.rs"
+
+[[example]]
+name = "ocean"
+path = "ocean.rs"
 
 [[example]]
 name = "many-lights"
