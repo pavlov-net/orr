@@ -14,7 +14,6 @@ pub fn zstd_level(q: Quality) -> i32 {
 }
 
 /// GDeflate level of the GPU-read payload blobs a cook at `q` writes in GDeflate archives.
-/// Levels below 6 encode no faster, and 12 still encodes faster than zstd at 19.
 pub fn gdeflate_level(q: Quality) -> i32 {
     match q {
         Quality::UltraFast | Quality::VeryFast | Quality::Fast | Quality::Basic => 6,

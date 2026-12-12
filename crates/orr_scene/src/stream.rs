@@ -3683,7 +3683,8 @@ pub(crate) fn pool_block(device: &Device, b: &Budgets, pools: PoolBytes) -> u64 
     let full = pools.mesh
         + pools.textures
         + b.instance_page_pool
-        + 2 * b.in_flight_bytes
+        // Staging, and the scratch decompressions take: up to twice the loads' bytes.
+        + 4 * b.in_flight_bytes
         + ClusterTable::max_bytes(pools.mesh);
     let max = device.caps().limits.max_memory_allocations;
     block_bytes(b.stream_block, full, max)

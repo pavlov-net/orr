@@ -42,7 +42,7 @@ use crate::edit::{
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
     ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
-    decoded, decodes_on_gpu, read_stored, read_stored_into, stored_room,
+    decoded, decodes_on_gpu, read_stored, read_stored_into, settled, stored_room,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -782,7 +782,7 @@ fn fetch_gpu(
 }
 
 /// The copies of texture blob `blob`, which a decompression put at `src`, into `texture`:
-/// each tile of a mip above the tail, or each mip of the tail, of every layer.
+/// each tile of its mips, all above the tail, of every layer.
 fn texture_copies(
     info: &TextureInfo,
     texture: &Arc<Texture>,
@@ -811,13 +811,9 @@ fn texture_copies(
     };
     for mip in (0..u32::from(h.mip_count)).filter(|&m| h.mip_blob(m) == blob) {
         let [w, hh] = h.mip_size(mip);
+        // The tail is a mount blob, which is never GDeflate.
         if mip >= tail {
-            let size = f.mip_bytes(w, hh) as u64;
-            for layer in 0..layers {
-                copies.push(copy(at, mip, layer, [0; 2], [w, hh], 0));
-                at += size;
-            }
-            continue;
+            return Err(orr_pack::Error::Malformed("GDeflate texture tail").into());
         }
         let [tw, th] = orr_pack::texture::tile_shape(f);
         let [gx, gy] = orr_pack::texture::tile_grid(h, mip);
@@ -1840,12 +1836,7 @@ fn place_streamed(
         texture: Arc::clone(&texture),
         stream: Some(stream),
     });
-    let gpu_tail = (tail < desc.mips)
-        .then(|| h.mip_blob(tail))
-        .and_then(|blob| Some((blob, t.gpu_blob(entry, blob)?)));
-    if let Some(tail_blob) = gpu_tail {
-        fetch_texture_blob(t, tail_blob, info, &texture);
-    } else if tail < desc.mips {
+    if tail < desc.mips {
         let info = Arc::clone(info);
         fetch(t, entry, h.mip_blob(tail), true, move |t, bytes| {
             let h = &info.header;
@@ -2506,8 +2497,7 @@ pub(crate) fn submit_staged<'a>(
             let (tables, point) = decompressed?;
             task.staging.lock().unwrap().last = Some(point);
             return Some(Box::pin(async move {
-                // The mount has failed already.
-                let _ = completion(device, point).await;
+                settled(device, point).await;
                 drop((copies, ticket, tables));
             }));
         }
@@ -2516,6 +2506,8 @@ pub(crate) fn submit_staged<'a>(
     Some(Box::pin(async move {
         if let Err(e) = completion(device, point).await {
             task.fail(e);
+            // The read arena's ranges return as they drop, before a late GPU is done with them.
+            settled(device, point).await;
         }
         drop((copies, ticket, decompressed));
     }))
