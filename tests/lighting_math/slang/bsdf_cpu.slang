@@ -26,6 +26,12 @@ export __extern_cpp void lighting_bsdf_prepare(Inputs* m, float* view, uint coll
     *out = prepare(*m, load3(view), collapse != 0);
 }
 
+// Leaves the walk lobe to walks, as a path does where its vertex walks.
+export __extern_cpp void lighting_bsdf_walk_apart(Bsdf* p)
+{
+    p.walk_apart = true;
+}
+
 export __extern_cpp void lighting_bsdf_eval(Bsdf* p, float* wi, float* diffuse, float* specular)
 {
     float3 d;

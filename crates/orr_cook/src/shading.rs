@@ -117,7 +117,9 @@
 //!
 //! A network's colors are linear Rec.709, which MaterialX and UsdShade values convert to from
 //! their spaces and which primvars and fallbacks hold; the mapped material holds them in linear
-//! Rec.2020.
+//! Rec.2020. `subsurface_radius_scale` is a color3, whose authored values MaterialX translates
+//! like any color's ("implementations are expected to translate those color values"), so it
+//! converts with them; its nodedef default names no color space and stands as stated.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
@@ -721,6 +723,10 @@ pub(crate) fn map(
         m.displacement(d)?;
     }
     crate::shading_model::colors_to_rec2020(&mut m.material);
+    if m.source(surface, "subsurface_radius_scale").is_some() {
+        let s = &mut m.material.subsurface_radius_scale;
+        *s = crate::shading_model::rec2020(*s);
+    }
     Ok(Mapped {
         material: m.material,
         textures: m.textures,

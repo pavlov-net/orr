@@ -684,6 +684,23 @@ pub const WALK_FURNACE: &str = "walk furnace";
 /// A subsurface sphere of radius 1 m of [`walk_material`] with white subsurface color and its
 /// specular reflection, which OpenPBR's white furnace returns unchanged.
 pub const WHITE_WALK_FURNACE: &str = "white walk furnace";
+/// Subsurface blocks 10 m square and 4 m deep with their top face at y = 0, a semi-infinite
+/// medium near its center: [`walk_block_material`] without and with specular reflection.
+pub const WALK_BLOCKS: [(&str, f32); 2] = [("walk block", 0.0), ("specular walk block", 1.0)];
+/// The walk blocks' material of specular weight `specular_weight`: a color, anisotropy, specular
+/// roughness and IOR between the entries of the subsurface color table.
+pub fn walk_block_material(specular_weight: f32) -> Material {
+    Material {
+        subsurface_weight: 1.0,
+        subsurface_color: [0.25, 0.55, 0.85],
+        subsurface_radius: 0.01,
+        subsurface_scatter_anisotropy: 0.5,
+        specular_weight,
+        specular_roughness: 0.5,
+        specular_ior: 1.4,
+        ..Material::default()
+    }
+}
 /// The walk models' material: gray subsurface color 0.8, isotropic, mean free paths of
 /// 10, 5 and 2.5 mm per channel, specular roughness 0.4 at IOR 1.4.
 pub fn walk_material() -> Material {
@@ -1457,6 +1474,15 @@ fn cook() -> Arc<[u8]> {
         });
         model(name, slab, vec![walk_material()])
     });
+    let walk_blocks = WALK_BLOCKS.map(|(name, specular_weight)| {
+        let block = mesh(|b| {
+            b.cuboid(0, Vec3::new(5.0, 2.0, 5.0));
+            for p in &mut b.positions {
+                p.y -= 2.0;
+            }
+        });
+        model(name, block, vec![walk_block_material(specular_weight)])
+    });
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
@@ -1943,6 +1969,7 @@ fn cook() -> Arc<[u8]> {
             ]
             .into_iter()
             .chain(walk_slabs)
+            .chain(walk_blocks)
             .chain([plume()])
             .collect(),
         )],

@@ -24,3 +24,46 @@ they are not marked.
 "tile 6,4" = [0.0292, 0.0296, 0.0305]
 "tile 4,5" = [0.0996, 0.0996, 0.0996]
 "tile 6,5" = [0.0933, 0.0939, 0.0952]
+
+[[difference]]
+scene = "materials/subsurface"
+renderer = "Cycles, Blender 5.4.0 Alpha"
+reason = """
+OpenPBR defines subsurface_color as the color a thick slab of the material returns seen head-on
+under uniform light, and names van de Hulst's albedo inversion as one approximate way to meet
+that. Cycles uses that inversion, which alone returns 3-14% less than the color asked for at this
+scene's color (20% at g 0.8), and enters every walk through a fixed GGX roughness 1, IOR 1.4
+interface rather than the material's own. orr fits its albedo so the slab returns the color through the material's own interface. A path
+tracing model of the scene, run once with Cycles' walk (inversion, fixed entry, similarity after
+9 scatters, 256-step cap) and once with the spec's slab fit, and using nothing of orr, matches
+Cycles within 1.1% on all 42 inner tiles and predicts orr within 1% on 41. The figures are orr's,
+measured at 1024 frames. Tile 4,3 differs from its prediction by 1.1% in red, so it is not marked,
+nor are tiles 3,1, 5,1 and 5,6, whose differences are within twice the gate's threshold.
+"""
+
+[difference.expected]
+"tile 1,1" = [0.0253, 0.0297, 0.0303]
+"tile 4,1" = [0.0231, 0.0247, 0.0365]
+"tile 6,1" = [0.0217, 0.0318, 0.0340]
+"tile 1,2" = [0.0201, 0.0250, 0.0252]
+"tile 2,2" = [0.0207, 0.0215, 0.0193]
+"tile 3,2" = [0.0264, 0.0256, 0.0149]
+"tile 4,2" = [0.0438, 0.0361, 0.0389]
+"tile 5,2" = [0.0258, 0.0246, 0.0220]
+"tile 6,2" = [0.0175, 0.0254, 0.0246]
+"tile 1,3" = [0.0332, 0.0330, 0.0337]
+"tile 2,3" = [0.0268, 0.0225, 0.0192]
+"tile 3,3" = [0.0241, 0.0223, 0.0118]
+"tile 5,3" = [0.0342, 0.0362, 0.0247]
+"tile 6,3" = [0.0277, 0.0368, 0.0391]
+"tile 1,4" = [0.0190, 0.0216, 0.0183]
+"tile 4,4" = [0.0108, 0.0269, 0.0258]
+"tile 5,4" = [0.0236, 0.0227, 0.0118]
+"tile 6,4" = [0.0164, 0.0200, 0.0198]
+"tile 1,5" = [0.0328, 0.0415, 0.0322]
+"tile 2,5" = [0.0108, 0.0320, 0.0250]
+"tile 3,5" = [0.0307, 0.0314, 0.0164]
+"tile 4,5" = [0.0082, 0.0519, 0.0840]
+"tile 5,5" = [0.0398, 0.0530, 0.0501]
+"tile 6,5" = [0.0340, 0.0429, 0.0525]
+"tile 4,6" = [0.0367, 0.0303, 0.0238]

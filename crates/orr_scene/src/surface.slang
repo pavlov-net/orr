@@ -1150,12 +1150,12 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     float coat_ior = 1.0, coat_darkening = 1.0, coat_anisotropy = 1.0, fuzz_weight = 1.0;
     float fuzz_roughness = 1.0, thin_film_weight = 1.0, thin_film_thickness = 1.0;
     float thin_film_ior = 1.0, emission_luminance = 1.0, specular_anisotropy = 1.0;
-    float3 subsurface_radius_scale = float3(1.0);
     float subsurface_anisotropy = 1.0;
     float3 base_color = m.base_color;
     float3 specular_color = m.specular_color;
     float3 transmission_color = m.transmission_color;
     float3 subsurface_color = m.subsurface_color;
+    float3 subsurface_radius_scale = m.subsurface_radius_scale;
     float3 coat_color = m.coat_color;
     float3 fuzz_color = m.fuzz_color;
     float3 emission = material_emission(m);
@@ -1261,7 +1261,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
         case TEXTURE_TRANSMISSION_COLOR: transmission_color = slot_color(m, slot, read, v.rgb, streamed, stream, transmission_color); break;
         case TEXTURE_SUBSURFACE_WEIGHT: subsurface_weight = scaled; break;
         case TEXTURE_SUBSURFACE_RADIUS: subsurface_radius = scaled; break;
-        case TEXTURE_SUBSURFACE_RADIUS_SCALE: if (read) subsurface_radius_scale = v.rgb; break;
+        case TEXTURE_SUBSURFACE_RADIUS_SCALE: if (read) subsurface_radius_scale = material_tint(m, slot, v.rgb, subsurface_radius_scale); break;
         case TEXTURE_SUBSURFACE_ANISOTROPY: if (read) subsurface_anisotropy = v.x; break;
         case TEXTURE_COAT_COLOR: coat_color = slot_color(m, slot, read, v.rgb, streamed, stream, coat_color); break;
         case TEXTURE_COAT_ROUGHNESS: coat_roughness = scaled; break;
@@ -1298,9 +1298,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.subsurface_weight = m.subsurface_weight * subsurface_weight;
     p.subsurface_color = subsurface_color;
     p.subsurface_anisotropy = m.subsurface_scatter_anisotropy * subsurface_anisotropy;
-    p.subsurface_radius = m.subsurface_radius * subsurface_radius * m.subsurface_radius_scale;
-    if (more)
-        p.subsurface_radius *= subsurface_radius_scale;
+    p.subsurface_radius = m.subsurface_radius * subsurface_radius * subsurface_radius_scale;
     p.coat_weight = m.coat_weight * coat;
     p.coat_color = coat_color;
     p.coat_roughness = m.coat_roughness * coat_roughness;

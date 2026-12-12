@@ -380,7 +380,7 @@ openpbr_bsdf!(
 
 /// `job(state, i)` for every i below `count` on up to the machine's parallelism threads,
 /// each with its own `make()`; results in index order.
-pub(crate) fn in_parallel<S, T: Send>(
+pub fn in_parallel<S, T: Send>(
     count: usize,
     make: &(impl Fn() -> S + Sync),
     job: impl Fn(&mut S, usize) -> T + Sync,

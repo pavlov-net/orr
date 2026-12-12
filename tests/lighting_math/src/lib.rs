@@ -110,6 +110,13 @@ impl RealTime {
         unsafe { ffi::lighting_bsdf_density(self.ptr(), wi.as_ptr()) }
     }
 
+    /// Sets `Bsdf.walk_apart` on the prepared BSDF, as a path does where its vertex walks: the
+    /// walk lobe's light then comes only by the draws that start walks.
+    pub fn walk_apart(&mut self) {
+        // SAFETY: `prepared` holds a prepared BSDF.
+        unsafe { ffi::lighting_bsdf_walk_apart(self.prepared.as_mut_ptr().cast()) };
+    }
+
     /// Prepares every material through `bsdf_collapse` first.
     pub fn collapsed() -> Self {
         Self::with_collapse(true)
@@ -548,6 +555,7 @@ mod ffi {
         pub(crate) fn lighting_bsdf_pdf(p: *const c_void, wi: *const f32) -> f32;
         pub(crate) fn lighting_bsdf_density(p: *const c_void, wi: *const f32) -> f32;
         pub(crate) fn lighting_bsdf_specular_only(p: *const c_void) -> u32;
+        pub(crate) fn lighting_bsdf_walk_apart(p: *mut c_void);
         pub(crate) fn lighting_bsdf_sample(
             p: *const c_void,
             u: *const f32,

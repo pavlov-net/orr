@@ -1412,6 +1412,40 @@ public float2 resolve_shifts(SceneRoot* s, TracedTriangle tri, float2 bary)
     return float2(w >= step.x ? step.x : -step.x, w >= step.y ? step.y : -step.y);
 }
 
+/// The render-space unit vertex normals of triangle `tri`'s corners, `fallback` for a corner with
+/// none.
+public float3[3] corner_normals(TracedTriangle tri, float3 fallback)
+{
+    float3x3 normals = normal_matrix(tri.placement.linear);
+    float3 n[3];
+    for (uint c = 0; c < 3; c++)
+        n[c] = unit_direction(mul(normals, tri.corners.attributes[c].normal), fallback);
+    return n;
+}
+
+/// The mean curvature (1/m) of the surface that triangle `tri`'s interpolated vertex normals `n`
+/// (`corner_normals`) describe: half the trace of the normal's change across the triangle, before
+/// it is made unit, positive where convex. 0 on a triangle with no area.
+public float mean_curvature(TracedTriangle tri, float3 n[3])
+{
+    float3 d1 = mul(tri.placement.linear, tri.corners.position[1] - tri.corners.position[0]);
+    float3 d2 = mul(tri.placement.linear, tri.corners.position[2] - tri.corners.position[0]);
+    float g11 = dot(d1, d1);
+    float g12 = dot(d1, d2);
+    float g22 = dot(d2, d2);
+    // The Gram determinant, from the cross product, which keeps a sliver's.
+    float3 area = cross(d1, d2);
+    float det = dot(area, area);
+    // A normal det keeps 1 / det finite.
+    if (!(det >= F32_MIN_NORMAL))
+        return 0.0;
+    float3 e1 = n[1] - n[0];
+    float3 e2 = n[2] - n[0];
+    // The trace of the map that takes each edge to its change of normal, through the edges' dual
+    // basis: the inverse of their Gram matrix.
+    return 0.5 * (g22 * dot(e1, d1) - g12 * (dot(e1, d2) + dot(e2, d1)) + g11 * dot(e2, d2)) / det;
+}
+
 /// How the surface of solid glass that `resolve_hit_traced` resolved to `g` at `bary` on triangle
 /// `tri` changes about the hit (`SurfaceChange`), its material's kind of change being `kind`
 /// (`change_kind`): where that is CHANGE_RESOLVED from the two more resolves the hit's stage ran at
@@ -1434,10 +1468,7 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
     float4 e2 = shifted[1];
     if (plain)
     {
-        float3x3 normals = normal_matrix(tri.placement.linear);
-        float3 n[3];
-        for (uint c = 0; c < 3; c++)
-            n[c] = unit_direction(mul(normals, k.attributes[c].normal), g.geometric_normal);
+        float3 n[3] = corner_normals(tri, g.geometric_normal);
         change.normal = (1.0 - bary.x - bary.y) * n[0] + bary.x * n[1] + bary.y * n[2];
         d1 = mul(tri.placement.linear, k.position[1] - k.position[0]);
         d2 = mul(tri.placement.linear, k.position[2] - k.position[0]);

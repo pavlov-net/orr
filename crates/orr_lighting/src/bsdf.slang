@@ -30,7 +30,11 @@
 // it toward the light over its average, so it weighs light near the normal more and grazing
 // light less (`openpbr_ref::spec`); a coat widens the base's roughness by OpenPBR's coat "Roughening", twice the coat's r^4 from
 // either side, where the reference adds a share by the coat's IOR and only seen from outside
-// (`openpbr_ref::spec`); a metal's multiple-scattering lobe takes the Fresnel factor of
+// (`openpbr_ref::spec`); a random walk's single-scattering albedo comes from a table fitted so a
+// thick slab seen head-on through the material's own surface returns the subsurface color, as
+// OpenPBR defines that color (`orr_lighting.subsurface`), where the reference uses van de Hulst's
+// mapping, which returns the color under light from every direction, ignoring the surface, and
+// falls short of it seen head-on; a metal's multiple-scattering lobe takes the Fresnel factor of
 // Heitz et al.'s random walk, the spec's accurate model, where the reference's average Fresnel
 // squared assumes the light meets exactly two microfacets (`openpbr_ref::spec`, `METAL_*`);
 // coat darkening takes the spec's K and E_b (the view's Fresnel, the hemispherical Fresnel
@@ -312,6 +316,9 @@ public struct Bsdf : IDifferentiable
     no_diff float3 transmit;
     no_diff float3 walk;
     no_diff float walk_ms_share;
+    // Where a path walks the walk lobe: its light comes only by the walks that `sample`'s
+    // `LOBE_VOLUME` draws start, so `eval`, `pdf` and `density` leave it out.
+    no_diff bool walk_apart;
     float3 fold;                        // collapsed coat and fuzz albedo on the specular shape, over its single-scattering albedo
     float3 fold_diffuse;                // collapsed coat and fuzz albedo on a cosine lobe
 
@@ -483,7 +490,7 @@ public struct Bsdf : IDifferentiable
         bool glossy = (probability[SPECULAR] > 0.0 || probability[THIN_SPECULAR] > 0.0) && !mirror;
         bool coat = probability[COAT] > 0.0 && !coat_mirror;
         // At a mirror the walk lobe evaluates its multiple-scattering share alone.
-        bool walk = probability[WALK] > 0.0 && !(mirror && dms_ec == 0.0);
+        bool walk = probability[WALK] > 0.0 && !walk_apart && !(mirror && dms_ec == 0.0);
         return !(glossy || coat || walk || probability[FUZZ] > 0.0 || probability[DIFFUSE] > 0.0 || probability[METAL_MS] > 0.0
             || probability[THIN_DIFFUSE] > 0.0 || probability[DIELECTRIC_MS] > 0.0);
     }
@@ -541,7 +548,7 @@ public struct Bsdf : IDifferentiable
             pdf += probability[THIN_DIFFUSE] * m.z * INV_PI;
             if (probability[THIN_SPECULAR] > 0.0 && !mirror)
                 pdf += probability[THIN_SPECULAR] * ggx_vndf_bounded_pdf(v, m, alpha);
-            if (probability[WALK] > 0.0)
+            if (probability[WALK] > 0.0 && !walk_apart)
             {
                 float lobe = walk_ms_share * INV_TWO_PI;
                 if (class_has(CLASS_SUBSURFACE) && !mirror)
@@ -570,7 +577,7 @@ public struct Bsdf : IDifferentiable
             }
         }
         if (probability[DIELECTRIC_MS] > 0.0)
-            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * (l.z > 0.0 ? dms_ratio : 1.0 - dms_ratio);
+            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * dms_drawn(l.z);
         return pdf;
     }
 
@@ -687,8 +694,9 @@ public struct Bsdf : IDifferentiable
             break;
         case DIELECTRIC_MS:
         {
-            bool up = !class_has(CLASS_TRANSMISSION | CLASS_SUBSURFACE) || uv.x < dms_ratio;
-            float z = up ? uv.x / dms_ratio : (uv.x - dms_ratio) / (1.0 - dms_ratio);
+            float above = dms_drawn(1.0);
+            bool up = uv.x < above;
+            float z = up ? uv.x / above : (uv.x - above) / (1.0 - above);
             z = min(z, LARGEST_BELOW_ONE);
             l = sample_uniform_hemisphere(float2(z, uv.y));
             if (!up)
@@ -754,6 +762,14 @@ public struct Bsdf : IDifferentiable
         }
         else
         {
+            // Where the walk lobe is apart, a draw that walks takes that lobe's value and density
+            // alone, as the evaluation gave the rest without it.
+            if (class_has(CLASS_SUBSURFACE) && walk_apart && (d.lobe & LOBE_VOLUME) != 0)
+            {
+                f = walk_lobe(d.l, facet_coefficients(d.l), pdf) * layer * leaving(d.l);
+                pdf *= probability[WALK];
+                diffuse = float3(0.0);
+            }
             if (!(pdf > 0.0))
                 return r;
             r.pdf = pdf;
@@ -950,7 +966,7 @@ public struct Bsdf : IDifferentiable
         float lobe_pdf;
         // The specular and walk lobes share the microfacet toward `l` and its coefficients.
         bool specular = probability[SPECULAR] > 0.0 && !mirror;
-        bool walks = class_has(CLASS_SUBSURFACE) && !(l.z > 0.0) && probability[WALK] > 0.0 && !mirror;
+        bool walks = class_has(CLASS_SUBSURFACE) && !(l.z > 0.0) && probability[WALK] > 0.0 && !walk_apart && !mirror;
         // A class that lets no light through has nothing below the surface.
         if (!class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE) && !(l.z > 0.0))
             return float3(0.0);
@@ -1005,7 +1021,7 @@ public struct Bsdf : IDifferentiable
                 base += thin_specular * ggx_reflection(m, lobe_pdf);
                 pdf += probability[THIN_SPECULAR] * lobe_pdf;
             }
-            if (probability[WALK] > 0.0)
+            if (probability[WALK] > 0.0 && !walk_apart)
             {
                 base += walk_lobe(l, micro, lobe_pdf);
                 pdf += probability[WALK] * lobe_pdf;
@@ -1021,7 +1037,7 @@ public struct Bsdf : IDifferentiable
         if (probability[DIELECTRIC_MS] > 0.0)
         {
             base += (l.z > 0.0 ? dms_reflect : dms_transmit * radiance_scale) * dielectric_ms(l.z) * abs(l.z) * INV_PI;
-            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * (l.z > 0.0 ? dms_ratio : 1.0 - dms_ratio);
+            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * dms_drawn(l.z);
         }
         float3 below = layer * leaving(l);
         diffuse_share = diffuse_base * below + diffuse_top;
@@ -1184,6 +1200,16 @@ public struct Bsdf : IDifferentiable
     {
         float f = mms_ec * openpbr_look_up_ideal_metal_energy_complement(alpha_iso, cos_l) / mms_average;
         return min(f, 1.0 / cos_l);
+    }
+
+    // The share of the dielectric multiple scattering's draws that go to the side of cosine
+    // `cos_l`: below the surface its transmission's share, where it transmits any. A walk's
+    // light below is the walk lobe's, whose draws alone start walks.
+    [TreatAsDifferentiable]
+    private float dms_drawn(float cos_l)
+    {
+        float below = class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE) && any(dms_transmit > 0.0) ? 1.0 - dms_ratio : 0.0;
+        return cos_l > 0.0 ? 1.0 - below : below;
     }
 
     // adobe's dielectric multiple-scattering factor toward cosine `cos_l` (negative below),
@@ -1413,7 +1439,14 @@ public BsdfParams bsdf_collapse(BsdfParams p)
     return p;
 }
 
-// The interior medium of a subsurface material (adobe's mapping from color and radius).
+// The IOR of `p`'s base in vacuum, its specular weight applied as a change of IOR.
+public float bsdf_base_ior(BsdfParams p)
+{
+    return openpbr_apply_specular_weight_to_ior(p.specular_ior, p.specular_weight);
+}
+
+// The interior medium of a subsurface material: adobe's mapping from color and radius, whose
+// albedo (van de Hulst's) a walk replaces with `walk_volume`'s.
 public SubsurfaceVolume bsdf_subsurface_volume(BsdfParams p)
 {
     OpenPBR_HomogeneousVolume m = openpbr_create_subsurface_volume_from_openpbr_params(
@@ -1430,9 +1463,9 @@ public SubsurfaceVolume bsdf_subsurface_volume(BsdfParams p)
 // layers above the medium. OpenPBR scales the subsurface by the specular layer's, coat's and
 // fuzz's albedo complements at the view alone, its non-reciprocal albedo scaling: the walk's entry
 // takes them, and its `subsurface_color` is what comes back out of a semi-infinite medium of that
-// color through the boundary, (1 - E_spec) C, so the exit doesn't take them again. This keeps the
-// walk's albedo that of `bsdf_subsurface_diffuse`, its limit at a vanishing mean free path. 0 for
-// materials without a walk lobe.
+// color through the boundary, (1 - E_spec) C, so the exit doesn't take them again. Seen head-on a
+// thick medium then returns what `bsdf_subsurface_diffuse`, its limit at a vanishing mean free
+// path, does. 0 for materials without a walk lobe.
 public float3 bsdf_walk_exit(BsdfParams p, float3 n, float3 wi)
 {
     float sss = (1.0 - p.transmission_weight) * (1.0 - p.metalness) * p.subsurface_weight;
@@ -1817,6 +1850,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     bool walk_on = !s.inside && !thin && sss > 0.0;
     s.transmit = thin ? float3(0.0) : tinted + (walk_on ? 0.0 : sss);
     s.walk = float3(walk_on ? sss : 0.0);
+    s.walk_apart = false;
     s.bounded = all(s.transmit == 0.0);
     s.metal = darkened_metal;
     s.f0 = p.base_color;
