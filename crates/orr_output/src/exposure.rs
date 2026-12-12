@@ -274,8 +274,10 @@ impl Default for Grade {
 /// from [`MID_GRAY`]: a value `v` becomes `MID_GRAY * 2^curve(log2(|v| / MID_GRAY))` with the
 /// sign of `v`. Between its knots it is a monotone cubic (Fritsch–Carlson): it passes through
 /// every knot and stays between each pair's outputs, so rising knots give a rising curve. Past the
-/// first and last knot it continues straight at its slope there, a power law in linear light. One
-/// knot shifts every value by its offset, and no knots leave the channel unchanged.
+/// first and last knot it continues straight at its slope there, a power law in linear light; an
+/// end whose segment falls holds flat instead, so zero light and the brightest light keep the end
+/// knot's output rather than running off to infinity. One knot shifts every value by its offset,
+/// and no knots leave the channel unchanged. NaN stays NaN.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GradeCurve {
     /// Sorted by input, at least two when there are any.
@@ -320,6 +322,9 @@ impl GradeCurve {
         let (Some(first), Some(last)) = (self.knots.first(), self.knots.last()) else {
             return x;
         };
+        if x.is_nan() {
+            return x;
+        }
         let n = self.knots.len();
         if x <= first[0] {
             return extend(first[1], self.slopes[0], x - first[0]);
@@ -375,8 +380,9 @@ fn extend(y: f32, slope: f32, dx: f32) -> f32 {
     if slope == 0.0 { y } else { y + slope * dx }
 }
 
-/// Fritsch–Carlson slopes at sorted `knots`, at least two: one-sided at the ends, the mean of
-/// the neighboring secants inside, zero where the secants change sign, then scaled down where a
+/// Fritsch–Carlson slopes at sorted `knots`, at least two: one-sided at the ends, or zero where
+/// the end segment falls so the straight continuation past it holds flat, the mean of the
+/// neighboring secants inside, zero where the secants change sign, then scaled down where a
 /// segment would overshoot.
 fn fritsch_carlson(knots: &[[f32; 2]]) -> Vec<f32> {
     let n = knots.len();
@@ -386,8 +392,8 @@ fn fritsch_carlson(knots: &[[f32; 2]]) -> Vec<f32> {
         .collect();
     let mut m: Vec<f32> = (0..n)
         .map(|i| match i {
-            0 => secant[0],
-            _ if i == n - 1 => secant[n - 2],
+            0 => secant[0].max(0.0),
+            _ if i == n - 1 => secant[n - 2].max(0.0),
             _ if secant[i - 1] * secant[i] <= 0.0 => 0.0,
             _ => 0.5 * (secant[i - 1] + secant[i]),
         })
@@ -514,5 +520,22 @@ mod tests {
         assert_eq!(none.apply(0.7), 0.7);
         let t = none.bake();
         assert_eq!((t[4], t[3 + GRADE_CURVE_ENTRIES]), (t[0], t[0] + 1.0));
+    }
+
+    #[test]
+    fn grade_curve_holds_past_falling_ends_and_keeps_nan() {
+        let c = GradeCurve::new([
+            (-8.0, -7.8),
+            (-6.0, -8.0),
+            (0.0, 0.0),
+            (6.0, 2.0),
+            (8.0, 1.5),
+        ]);
+        assert_eq!(c.stops(f32::NEG_INFINITY), -7.8);
+        assert_eq!(c.stops(f32::INFINITY), 1.5);
+        assert!((c.apply(0.0) - MID_GRAY * (-7.8f32).exp2()).abs() < 1e-9);
+        assert!(c.apply(f32::NAN).is_nan());
+        let t = c.bake();
+        assert_eq!((t[2], t[3]), (0.0, 0.0));
     }
 }

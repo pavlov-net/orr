@@ -191,9 +191,11 @@ float3 heatmap(float exposed_luminance)
 
 // Linear `v` through the grade curve at float `at` of `c` (`GradeCurve::bake`): output stops by
 // input stops from MID_GRAY, from its table between the end knots and straight at the end slopes
-// past them, with the sign of `v`.
+// past them, with the sign of `v`. NaN stays NaN rather than indexing the table.
 float grade_curve(float* c, uint at, float v)
 {
+    if (isnan(v))
+        return v;
     float x = log2(abs(v) / MID_GRAY);
     float x0 = c[at];
     float per_stop = c[at + 1];
