@@ -372,19 +372,32 @@ void vis_call(inout Payload p)
 [shader("raygeneration")]
 void visibility()
 {
-    if (!launch_inside())
-        return;
+    bool live = launch_inside();
     uint3 launch = launch_index();
     uint i = index(launch);
-    uint* w = vis(launch);
-    vis_store(w, vis_value(i, 0));
     Payload p;
     p.words = 0;
-    // `ray_type` names the miss record here.
-    Traced t = trace_hit(root.scene, RAY_FLAG_NONE, 0xff, 0, 1, root.ray_type, ray_at(launch), p);
+    Traced t = traced_nothing();
+    if (live)
+    {
+        vis_store(vis(launch), vis_value(i, 0));
+        // `ray_type` names the miss record here.
+        t = trace_hit(root.scene, RAY_FLAG_NONE, 0xff, 0, 1, root.ray_type, ray_at(launch), p);
+    }
     uint hint = (i * 0x2545f491u) >> 29;
-    t.reorder(hint, 3);
-    t.invoke(p);
+    if (UNIFORM_REORDER)
+    {
+        if (group_any(live))
+            reorder_invoke(t, p);
+    }
+    else
+    {
+        t.reorder(hint, 3);
+        t.invoke(p);
+    }
+    if (!live)
+        return;
+    uint* w = vis(launch);
     uint flags = p.words.y;
     if (vis_load(w + 1) == vis_value(i, 1))
         flags |= VIS_RETURNED;

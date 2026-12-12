@@ -313,9 +313,6 @@ public void pipeline_launch(uint3 index, uint lane)
 {
     orr_index = index;
     orr_lane = lane;
-    if (lane == 0)
-        orr_any[0] = 0;
-    GroupMemoryBarrierWithGroupSync();
 }
 
 // The thread's index in the launch, in any shader of the pipeline. A launch runs whole groups of 64
@@ -454,7 +451,11 @@ public Traced traced_nothing()
 // Runs the closest-hit or miss stage of `h`'s record with `payload`, for launch index `index`.
 void invoke_as<P>(Traced h, uint3 index, inout P payload)
 {
-    uint stage = h.stage();
+    invoke_stage(h, h.stage(), index, payload);
+}
+
+void invoke_stage<P>(Traced h, uint stage, uint3 index, inout P payload)
+{
     if (stage != 0)
         table_call(stage - 1, payload, h, h.record_address(), index);
 }
@@ -483,23 +484,23 @@ public static const bool UNIFORM_REORDER = true;
 
 static const uint GROUP = 64;
 
-// `group_any`'s words, a round's in turn; a round clears the next one's.
-groupshared uint orr_any[3];
 static uint orr_any_round = 0;
+// One writer per lane. The next vote's barrier retires readers of the previous bank.
+groupshared uint orr_votes[2 * GROUP];
 
-// Whether `live` holds on any thread of the group, under UNIFORM_REORDER, where every thread calls
-// it together.
+// Each SIMD group scans the whole threadgroup, including a partial SIMD group's share.
+// The active ranks are independent of the assignment of threadgroup lanes to SIMD groups.
 public bool group_any(bool live)
 {
-    uint round = orr_any_round;
-    uint next = round == 2 ? 0 : round + 1;
-    orr_any_round = next;
-    if (orr_lane == 0)
-        orr_any[next] = 0;
-    if (live)
-        orr_any[round] = 1;
+    uint base = orr_any_round;
+    orr_any_round = GROUP - base;
+    orr_votes[base + orr_lane] = live ? 1 : 0;
     GroupMemoryBarrierWithGroupSync();
-    return orr_any[round] != 0;
+    uint stride = WaveActiveSum(1u);
+    uint any_live = 0;
+    for (uint i = WavePrefixSum(1u); i < GROUP; i += stride)
+        any_live |= orr_votes[base + i];
+    return WaveActiveMax(any_live) != 0;
 }
 
 // `reorder_invoke`'s exchange: each thread's sort key and work by its lane, and the lane whose
@@ -508,7 +509,6 @@ groupshared uint orr_keys[GROUP];
 groupshared uint orr_order[GROUP];
 groupshared Traced orr_work[GROUP];
 groupshared uint4 orr_payloads[GROUP];
-groupshared uint3 orr_indices[GROUP];
 
 // `h.reorder()` then `h.invoke(payload)`, as one step every thread of the group takes together
 // (UNIFORM_REORDER): the group's work is sorted by the stage it runs, and each thread runs the
@@ -528,20 +528,32 @@ void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
     orr_keys[lane] = key;
     orr_work[lane] = h;
     orr_payloads[lane] = reinterpret<uint4>(payload);
-    orr_indices[lane] = orr_index;
     // The owner's stores to its path's memory reach the thread that runs its work past this.
     AllMemoryBarrierWithGroupSync();
-    uint place = 0;
-    for (uint i = 0; i < GROUP; i++)
+    // Each SIMD group sees the same test, so either all threads rank or none do.
+    uint stride = WaveActiveSum(1u);
+    uint different = 0;
+    for (uint i = WavePrefixSum(1u); i < GROUP; i += stride)
+        different |= orr_keys[i] ^ orr_keys[0];
+    uint owner = lane;
+    if (WaveActiveMax(different) != 0)
     {
-        uint k = orr_keys[i];
-        place += k < key || (k == key && i < lane) ? 1 : 0;
+        uint place = 0;
+        for (uint i = 0; i < GROUP; i++)
+        {
+            uint k = orr_keys[i];
+            place += k < key || (k == key && i < lane) ? 1 : 0;
+        }
+        orr_order[place] = lane;
+        GroupMemoryBarrierWithGroupSync();
+        owner = orr_order[lane];
     }
-    orr_order[place] = lane;
-    GroupMemoryBarrierWithGroupSync();
-    uint owner = orr_order[lane];
+    // Launch groups cover one row. Without a hint the key is the complete stage handle.
+    uint3 index = uint3(orr_index.x - lane + owner, orr_index.yz);
+    Traced work = orr_work[owner];
+    uint stage = bits == 0 ? orr_keys[owner] : work.stage();
     P p = reinterpret<P>(orr_payloads[owner]);
-    invoke_as(orr_work[owner], orr_indices[owner], p);
+    invoke_stage(work, stage, index, p);
     orr_payloads[owner] = reinterpret<uint4>(p);
     // The stage's stores, made on the owner's behalf, reach the owner past this.
     AllMemoryBarrierWithGroupSync();
