@@ -367,8 +367,10 @@ void vis_call(inout Payload p)
     vis_store(w + 2, vis_value(i, 2));
 }
 
-// Every thread stores, traces, reorders, invokes, calls and reorders again; each shader reads
-// what the one before it stored. Counts the threads with an atomic after the last reorder.
+// Each thread inside the launch stores, traces, reorders, invokes, calls and reorders again; each
+// shader reads what the one before it stored. Under UNIFORM_REORDER the threads past the launch
+// join their group's first reorder with nothing to invoke. Counts the threads inside the launch
+// with an atomic after the last reorder.
 [shader("raygeneration")]
 void visibility()
 {

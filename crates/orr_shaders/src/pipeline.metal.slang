@@ -479,7 +479,7 @@ public void reorder(uint hint, uint bits)
 // as a form that reorders invokes across its group needs: a raygen loop that reorders runs while
 // `group_any` says any thread's work goes on and reaches one `reorder_invoke` an iteration, where
 // a thread with nothing to invoke, or whose work ended, passes `traced_nothing()`. Here the
-// group's threads sort their invokes by the stage each runs, then by hint.
+// group's threads sort their invokes by the stage each runs.
 public static const bool UNIFORM_REORDER = true;
 
 static const uint GROUP = 64;
@@ -516,15 +516,9 @@ groupshared uint4 orr_payloads[GROUP];
 // The payload is at most 16 bytes, as `Payload`.
 public void reorder_invoke<P>(Traced h, inout P payload)
 {
-    reorder_invoke(h, 0, 0, payload);
-}
-
-// As above, sorted by the stage, then by `hint`'s low `bits` bits.
-void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
-{
     payload_fits<P>();
     uint lane = orr_lane;
-    uint key = (h.stage() << bits) | (hint & ((1u << bits) - 1));
+    uint key = h.stage();
     orr_keys[lane] = key;
     orr_work[lane] = h;
     orr_payloads[lane] = reinterpret<uint4>(payload);
@@ -548,12 +542,10 @@ void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
         GroupMemoryBarrierWithGroupSync();
         owner = orr_order[lane];
     }
-    // Launch groups cover one row. Without a hint the key is the complete stage handle.
+    // Launch groups cover one row.
     uint3 index = uint3(orr_index.x - lane + owner, orr_index.yz);
-    Traced work = orr_work[owner];
-    uint stage = bits == 0 ? orr_keys[owner] : work.stage();
     P p = reinterpret<P>(orr_payloads[owner]);
-    invoke_stage(work, stage, index, p);
+    invoke_stage(orr_work[owner], orr_keys[owner], index, p);
     orr_payloads[owner] = reinterpret<uint4>(p);
     // The stage's stores, made on the owner's behalf, reach the owner past this.
     AllMemoryBarrierWithGroupSync();
