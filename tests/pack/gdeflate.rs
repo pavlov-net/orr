@@ -143,6 +143,9 @@ enum Corrupt {
 /// write nothing past their regions. Each kind is its own test, so a run in a process per test
 /// shows which kinds lose the device.
 fn corrupt_pages_stay_in_their_regions(kind: Corrupt) {
+    if !tests::gpu::fault_allowed() {
+        return;
+    }
     let d = device();
     if !require(
         d.caps().memory_decompression,
@@ -266,36 +269,43 @@ fn corrupt_pages_stay_in_their_regions(kind: Corrupt) {
 }
 
 #[test]
+#[ignore = "can lose the device; ORR_GPU_EXPECT_FAULT=1 runs it"]
 fn random_pages_stay_in_their_regions() {
     corrupt_pages_stay_in_their_regions(Corrupt::Random);
 }
 
 #[test]
+#[ignore = "can lose the device; ORR_GPU_EXPECT_FAULT=1 runs it"]
 fn flipped_pages_stay_in_their_regions() {
     corrupt_pages_stay_in_their_regions(Corrupt::Flipped);
 }
 
 #[test]
+#[ignore = "can lose the device; ORR_GPU_EXPECT_FAULT=1 runs it"]
 fn truncated_pages_stay_in_their_regions() {
     corrupt_pages_stay_in_their_regions(Corrupt::Truncated);
 }
 
 #[test]
+#[ignore = "can lose the device; ORR_GPU_EXPECT_FAULT=1 runs it"]
 fn zeroed_pages_stay_in_their_regions() {
     corrupt_pages_stay_in_their_regions(Corrupt::Zeroed);
 }
 
 #[test]
+#[ignore = "can lose the device; ORR_GPU_EXPECT_FAULT=1 runs it"]
 fn short_claims_stay_in_their_regions() {
     corrupt_pages_stay_in_their_regions(Corrupt::ShortClaim);
 }
 
 #[test]
+#[ignore = "can lose the device; ORR_GPU_EXPECT_FAULT=1 runs it"]
 fn long_claims_stay_in_their_regions() {
     corrupt_pages_stay_in_their_regions(Corrupt::LongClaim);
 }
 
 #[test]
+#[ignore = "can lose the device; ORR_GPU_EXPECT_FAULT=1 runs it"]
 fn one_packet_stays_in_its_region() {
     corrupt_pages_stay_in_their_regions(Corrupt::OnePacket);
 }
