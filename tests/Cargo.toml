@@ -191,6 +191,10 @@ path = "render/cpu/main.rs"
 harness = false
 
 [[bench]]
+name = "gdeflate_load"
+harness = false
+
+[[bench]]
 name = "page_codec"
 harness = false
 
