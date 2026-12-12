@@ -76,8 +76,6 @@ const STUDIO_EDGE: u32 = 2048;
 /// The scene's renders read the map at `u = 0.5 - atan2(z, x) / 2 pi`, a mirror image of the
 /// cook's `u = 0.5 + atan2(x, -z) / 2 pi`.
 const STUDIO_FROM_WORLD: Mat3 = Mat3::from_cols(Vec3::NEG_Z, Vec3::Y, Vec3::NEG_X);
-/// A ray through the glass block can reflect inside it many times.
-const DIELECTRIC_DEPTH: u32 = 16;
 const MAX_BOUNCES: u32 = 8;
 const REFERENCE_DEPTH: u32 = 64;
 
@@ -319,11 +317,6 @@ fn run(options: &Options) -> Option<Capture> {
             REFERENCE_DEPTH
         } else {
             MAX_BOUNCES
-        },
-        dielectric_depth: if reference {
-            REFERENCE_DEPTH
-        } else {
-            DIELECTRIC_DEPTH
         },
         reference: reference.then(ReferenceSettings::default),
         ..ViewLighting::default()

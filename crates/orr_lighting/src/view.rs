@@ -71,7 +71,8 @@ pub struct ViewLighting {
     /// the reference. Past them it ends in the world cache's light at that point, where a cell
     /// covers it. The default, 48, holds a rough glass sphere's rim to its reference: paths
     /// that graze the rim reflect inside many times, and 16 lost 5% of its light there. A path
-    /// costs only the vertices it meets, but its warp waits for its longest path.
+    /// costs only the vertices it meets, but its warp waits for its longest path. The guide
+    /// resolve's refraction chain stops at the same depth.
     pub dielectric_depth: u32,
     /// Whether dielectrics with a dispersion (an Abbe number and a dispersion scale above 0)
     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.
