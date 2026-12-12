@@ -245,7 +245,7 @@ fn main() {
                 let n = page_raw(i).len();
                 DST.with_borrow_mut(|dst| {
                     dst.resize(page, 0);
-                    codec.decompress(&compressed[i], &mut dst[..n]).unwrap();
+                    orr_pack::gdeflate::decompress(&compressed[i], &mut dst[..n]).unwrap();
                 });
             })
         })

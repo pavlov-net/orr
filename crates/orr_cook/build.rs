@@ -13,9 +13,10 @@
 //! checkout in `ORR_OPENSUBDIV` (else `OpenSubdiv-<tag>` under `ORR_TOOLS` or the nearest
 //! `.tools`) with the Far shim, and sets `ORR_COOK_SUBD_LIBS` to the release it read.
 //!
-//! With the `gdeflate` feature, compiles the GDeflate codec of NVIDIA's libdeflate fork from
+//! With the `gdeflate` feature, compiles the GDeflate encoder of NVIDIA's libdeflate fork from
 //! the checkout in `ORR_GDEFLATE` (else `libdeflate-gdeflate` under `ORR_TOOLS` or the
-//! nearest `.tools`) and sets `ORR_COOK_GDEFLATE` to its commit.
+//! nearest `.tools`) and sets `ORR_COOK_GDEFLATE` to its commit. orr_pack builds the rest of
+//! the fork the encoder needs (CPU feature detection and allocator hooks).
 
 use std::path::Path;
 
@@ -196,19 +197,8 @@ fn gdeflate() {
             panic!("the gdeflate feature needs a NVIDIA/libdeflate gdeflate checkout: {e}")
         });
     println!("cargo::rustc-env=ORR_COOK_GDEFLATE={}", commit(&src));
-    let cpu = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
-        "lib/arm/cpu_features.c"
-    } else {
-        "lib/x86/cpu_features.c"
-    };
     // The GDeflate page bound calls the plain DEFLATE bound in `deflate_compress.c`.
-    let files = [
-        "lib/gdeflate_compress.c",
-        "lib/gdeflate_decompress.c",
-        "lib/deflate_compress.c",
-        "lib/utils.c",
-        cpu,
-    ];
+    let files = ["lib/gdeflate_compress.c", "lib/deflate_compress.c"];
     for f in files {
         println!("cargo::rerun-if-changed={}", src.join(f).display());
     }

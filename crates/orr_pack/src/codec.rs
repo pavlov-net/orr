@@ -1,7 +1,7 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch};
 
-use crate::{BcLayout, Codec, DEFAULT_CHUNK, Error, Filter, GDeflate, Result};
+use crate::{BcLayout, Codec, DEFAULT_CHUNK, Error, Filter, Result};
 
 impl Codec {
     pub(crate) fn from_code(code: u8) -> Option<Self> {
@@ -133,25 +133,18 @@ fn join<S: Simd>(s: S, planes: [&[u8]; 4], dst: &mut [u8]) {
 }
 
 /// Decodes one stored chunk into `dst`, whose length is the chunk's decoded length.
-/// GDeflate chunks need `gdeflate`.
-pub(crate) fn decode_chunk(
-    codec: Codec,
-    filter: Filter,
-    gdeflate: Option<&dyn GDeflate>,
-    src: &[u8],
-    dst: &mut [u8],
-) -> Result<()> {
+pub(crate) fn decode_chunk(codec: Codec, filter: Filter, src: &[u8], dst: &mut [u8]) -> Result<()> {
     match (codec, filter) {
         (Codec::None, _) => filter.undo(src, dst),
         (_, Filter::None) => {
-            let n = decompress(codec, gdeflate, src, dst)?;
+            let n = decompress(codec, src, dst)?;
             check_len(n, dst.len())
         }
         _ => {
             let len = filter.max_len(dst.len());
             let own = dst.len() > DEFAULT_CHUNK as usize;
             let mut undo = move |scratch: &mut [u8]| {
-                let n = decompress(codec, gdeflate, src, scratch)?;
+                let n = decompress(codec, src, scratch)?;
                 filter.undo(&scratch[..n], dst)
             };
             if own {
@@ -183,19 +176,14 @@ fn check_len(n: usize, want: usize) -> Result<()> {
 }
 
 /// Decompresses `src` into the front of `dst` and returns the decoded length.
-fn decompress(
-    codec: Codec,
-    gdeflate: Option<&dyn GDeflate>,
-    src: &[u8],
-    dst: &mut [u8],
-) -> Result<usize> {
+fn decompress(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<usize> {
     match codec {
         Codec::None => unreachable!("stored chunks are not decompressed"),
         Codec::Zstd => {
             zstd::bulk::decompress_to_buffer(src, dst).map_err(|e| Error::Decode(e.to_string()))
         }
         Codec::GDeflate => {
-            gdeflate.ok_or(Error::GDeflate)?.decompress(src, dst)?;
+            crate::gdeflate::decompress(src, dst)?;
             Ok(dst.len())
         }
     }

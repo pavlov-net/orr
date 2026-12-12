@@ -58,8 +58,8 @@ use orr_gpu::{
     SparseBinds, Stages, Texture, TextureRegion, TileBind, TimelinePoint,
 };
 use orr_io::{AlignedBuf, SECTOR};
+use orr_pack::Blob;
 use orr_pack::mesh::{Group, MeshHeader, StoredPage};
-use orr_pack::{Blob, Codec};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
@@ -3192,9 +3192,6 @@ fn source_of(load: &StreamLoad) -> Result<(Blob, Option<u32>, u64, u64)> {
             (*blob, None, len, len)
         }
     };
-    if b.codec() == Codec::GDeflate {
-        return Err(orr_pack::Error::GDeflate.into());
-    }
     if u64::from(chunk.map_or(b.raw_len, |i| b.chunk_len(i))) != len {
         return Err(orr_pack::Error::Malformed("streamed blob length").into());
     }

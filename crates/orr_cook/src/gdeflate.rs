@@ -1,5 +1,6 @@
-//! GDeflate 1.0 pages through NVIDIA's libdeflate fork (`gdeflate` branch), compiled from the
-//! checkout found at build time.
+//! The GDeflate 1.0 encoder: NVIDIA's libdeflate fork (`gdeflate` branch), compiled from the
+//! checkout found at build time. orr_pack builds the fork's decoder, CPU feature detection and
+//! allocator hooks, which this links against.
 //!
 //! Each page is one raw `libdeflate_gdeflate_compress_ex` page with no stream framing,
 //! written into a buffer of `page_bound` bytes: the fork's Huffman path does not clamp its
@@ -40,16 +41,6 @@ unsafe extern "system" {
         out_pages: *mut OutPage,
         npages: usize,
     ) -> usize;
-    fn libdeflate_alloc_gdeflate_decompressor() -> *mut c_void;
-    fn libdeflate_free_gdeflate_decompressor(d: *mut c_void);
-    fn libdeflate_gdeflate_decompress(
-        d: *mut c_void,
-        in_pages: *mut InPage,
-        in_npages: usize,
-        out: *mut c_void,
-        out_nbytes_avail: usize,
-        actual_out_nbytes_ret: *mut usize,
-    ) -> c_int;
 }
 
 /// Largest compressed page of at most 64 KiB, at any level: 65,964 bytes.
@@ -92,28 +83,20 @@ impl Libdeflate {
     }
 }
 
-/// A compressor or decompressor, freed on drop. Neither is safe to share between threads,
-/// so each thread keeps its own.
-struct State {
-    ptr: NonNull<c_void>,
-    free: unsafe extern "system" fn(*mut c_void),
-}
+/// A compressor, freed on drop. It is not safe to share between threads, so each thread
+/// keeps its own.
+struct Compressor(NonNull<c_void>);
 
-impl Drop for State {
+impl Drop for Compressor {
     fn drop(&mut self) {
-        // SAFETY: `ptr` came from the allocator `free` belongs to and is freed once.
-        unsafe { (self.free)(self.ptr.as_ptr()) }
+        // SAFETY: the pointer came from the fork's allocator and is freed once.
+        unsafe { libdeflate_free_gdeflate_compressor(self.0.as_ptr()) }
     }
 }
 
 thread_local! {
-    /// Compressors by level (index 0 unused) and the decompressor.
-    static STATES: RefCell<(Vec<Option<State>>, Option<State>)> =
-        const { RefCell::new((Vec::new(), None)) };
-}
-
-fn out_of_memory() -> Error {
-    Error::Encode("cannot allocate a GDeflate codec".into())
+    /// Compressors by level (index 0 unused).
+    static COMPRESSORS: RefCell<Vec<Option<Compressor>>> = const { RefCell::new(Vec::new()) };
 }
 
 impl GDeflate for Libdeflate {
@@ -124,7 +107,7 @@ impl GDeflate for Libdeflate {
                 page.len()
             )));
         }
-        STATES.with_borrow_mut(|(compressors, _)| {
+        COMPRESSORS.with_borrow_mut(|compressors| {
             let level = self.level as usize;
             if compressors.len() <= level {
                 compressors.resize_with(level + 1, || None);
@@ -134,10 +117,10 @@ impl GDeflate for Libdeflate {
                 slot => {
                     // SAFETY: the level was checked to be in range.
                     let ptr = unsafe { libdeflate_alloc_gdeflate_compressor(self.level) };
-                    slot.insert(State {
-                        ptr: NonNull::new(ptr).ok_or_else(out_of_memory)?,
-                        free: libdeflate_free_gdeflate_compressor,
-                    })
+                    let ptr = NonNull::new(ptr).ok_or_else(|| {
+                        Error::Encode("cannot allocate a GDeflate encoder".into())
+                    })?;
+                    slot.insert(Compressor(ptr))
                 }
             };
             let bound = page_bound();
@@ -154,12 +137,7 @@ impl GDeflate for Libdeflate {
             // SAFETY: one page of at most 64 KiB in, into a buffer of the bound's length; the
             // compressor is this thread's.
             let done = unsafe {
-                libdeflate_gdeflate_compress_ex(
-                    c.ptr.as_ptr(),
-                    &raw const input,
-                    &raw mut output,
-                    1,
-                )
+                libdeflate_gdeflate_compress_ex(c.0.as_ptr(), &raw const input, &raw mut output, 1)
             };
             if done != 1 || output.nbytes == 0 || output.nbytes > bound {
                 out.truncate(at);
@@ -170,46 +148,6 @@ impl GDeflate for Libdeflate {
                 )));
             }
             out.truncate(at + output.nbytes);
-            Ok(())
-        })
-    }
-
-    fn decompress(&self, page: &[u8], dst: &mut [u8]) -> Result<()> {
-        STATES.with_borrow_mut(|(_, decompressor)| {
-            let d = match decompressor {
-                Some(d) => d,
-                slot => {
-                    // SAFETY: takes no arguments.
-                    let ptr = unsafe { libdeflate_alloc_gdeflate_decompressor() };
-                    slot.insert(State {
-                        ptr: NonNull::new(ptr).ok_or_else(out_of_memory)?,
-                        free: libdeflate_free_gdeflate_decompressor,
-                    })
-                }
-            };
-            let mut input = InPage {
-                data: page.as_ptr().cast(),
-                nbytes: page.len(),
-            };
-            let mut written = 0;
-            // SAFETY: one page in, `dst` as the output with its length; the decompressor is
-            // this thread's.
-            let r = unsafe {
-                libdeflate_gdeflate_decompress(
-                    d.ptr.as_ptr(),
-                    &raw mut input,
-                    1,
-                    dst.as_mut_ptr().cast(),
-                    dst.len(),
-                    &raw mut written,
-                )
-            };
-            if r != 0 || written != dst.len() {
-                return Err(Error::Decode(format!(
-                    "GDeflate page gave {written} of {} bytes (result {r})",
-                    dst.len()
-                )));
-            }
             Ok(())
         })
     }
@@ -242,7 +180,7 @@ mod tests {
             page_bound()
         );
         let mut back = vec![0; page.len()];
-        g.decompress(stored, &mut back).unwrap();
+        orr_pack::gdeflate::decompress(stored, &mut back).unwrap();
         assert!(back == page, "level {} page differs", g.level);
         stored.len()
     }
@@ -276,7 +214,8 @@ mod tests {
         assert!(g.compress(&vec![0; 65537], &mut Vec::new()).is_err());
         let mut out = Vec::new();
         g.compress(&[5; 1000], &mut out).unwrap();
-        assert!(g.decompress(&out, &mut [0; 999]).is_err());
-        assert!(g.decompress(&out, &mut [0; 1001]).is_err());
+        let decompress = orr_pack::gdeflate::decompress;
+        assert!(decompress(&out, &mut [0; 999]).is_err());
+        assert!(decompress(&out, &mut [0; 1001]).is_err());
     }
 }

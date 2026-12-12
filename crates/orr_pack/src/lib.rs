@@ -38,6 +38,7 @@ mod blob;
 pub mod clip;
 mod codec;
 mod format;
+pub mod gdeflate;
 pub mod instance;
 pub mod layout;
 pub mod material;
@@ -310,18 +311,16 @@ pub enum Codec {
     None = 0,
     /// Zstandard, one frame per chunk.
     Zstd = 1,
-    /// GDeflate 1.0 pages of at most 64 KiB, decompressed on the GPU. [`Archive::decode`]
-    /// refuses them; [`Archive::verify_with`] decodes them with a [`GDeflate`] codec.
+    /// GDeflate 1.0 pages of at most 64 KiB, which the GPU decompresses where it can;
+    /// [`Archive`] reads decode them on the CPU.
     GDeflate = 2,
 }
 
-/// A CPU GDeflate 1.0 codec. orr_pack has none of its own; orr_cook's `gdeflate` feature
-/// provides one.
+/// A GDeflate 1.0 encoder for [`ArchiveWriter`]. orr_pack decodes GDeflate itself but has no
+/// encoder; orr_cook provides one.
 pub trait GDeflate: Send + Sync {
     /// Appends the compressed form of `page`, at most [`GDEFLATE_PAGE`] bytes, to `out`.
     fn compress(&self, page: &[u8], out: &mut Vec<u8>) -> Result<()>;
-    /// Decompresses one page into `dst`, which holds exactly its decoded length.
-    fn decompress(&self, page: &[u8], dst: &mut [u8]) -> Result<()>;
 }
 
 /// Largest decoded GDeflate page and chunk: the decompression region limit.
@@ -411,10 +410,6 @@ pub enum Error {
     /// A value cannot be encoded in the format; the text says which.
     #[error("blob does not encode: {0}")]
     Encode(String),
-    /// [`Archive::decode`] was asked for a [`Codec::GDeflate`] blob, which only the GPU
-    /// decodes. [`Archive::verify_with`] takes a CPU codec for checks.
-    #[error("GDeflate blobs are decoded on the GPU")]
-    GDeflate,
     /// A source or destination buffer is shorter than, or not, the length the call needs.
     #[error("buffer holds {have} bytes, needs {need}")]
     BufferSize {
@@ -428,7 +423,7 @@ pub enum Error {
     #[error("asset {0} was already added")]
     Duplicate(String),
     /// A blob or chunk request is out of range, or the writer cannot store a blob as asked
-    /// (such as a [`Codec::GDeflate`] blob without a [`GDeflate`] codec or in the mount section).
+    /// (such as a [`Codec::GDeflate`] blob without a [`GDeflate`] encoder or in the mount section).
     #[error("invalid blob: {0}")]
     InvalidBlob(&'static str),
     /// The finished archive could not be moved over the file at `path`. It waits next to it at

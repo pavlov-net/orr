@@ -605,7 +605,6 @@ fn accessors_past_their_views_fail_to_import() {
 #[cfg(feature = "gdeflate")]
 #[test]
 fn gdeflate_archives_store_payload_pages() {
-    use orr_cook::gdeflate::Libdeflate;
     use orr_pack::Codec;
 
     let d = dir("incremental-gdeflate");
@@ -646,13 +645,12 @@ fn gdeflate_archives_store_payload_pages() {
     .unwrap();
     let zstd = Archive::from_memory(std::sync::Arc::clone(&cooked.memory[0])).unwrap();
     let gd = Archive::from_memory(std::sync::Arc::clone(&cooked.memory[1])).unwrap();
-    let codec = Libdeflate::new(1).unwrap();
     let mut gdeflate_blobs = 0;
     for (z, e) in zstd.entries().iter().zip(gd.entries()) {
         assert_eq!(zstd.name(z), gd.name(e));
         assert_eq!(z.content_hash, e.content_hash, "{}", gd.name(e));
         assert_ne!(z.cook_key, e.cook_key, "{}", gd.name(e));
-        gd.verify_with(e, &codec).unwrap();
+        gd.verify(e).unwrap();
         for b in gd.blobs(e) {
             if b.is_mount() {
                 assert_ne!(b.codec(), Codec::GDeflate, "{}", gd.name(e));
@@ -672,7 +670,6 @@ fn gdeflate_archives_store_payload_pages() {
         .unwrap();
     let b = gd.blobs(e)[0];
     assert_eq!((b.codec(), b.chunk_count), (Codec::GDeflate, 5));
-    assert_matches!(gd.verify(e), Err(orr_pack::Error::GDeflate));
 
     let file = d.join("out.orr");
     let cook_file = |gdeflate| {

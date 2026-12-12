@@ -21,5 +21,9 @@ thiserror.workspace = true
 zstd.workspace = true
 orr_color.workspace = true
 
+[build-dependencies]
+cc.workspace = true
+orr_shaders = { workspace = true, features = ["build"] }
+
 [lints]
 workspace = true

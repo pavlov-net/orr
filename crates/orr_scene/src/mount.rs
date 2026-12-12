@@ -29,7 +29,7 @@ use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
-use orr_pack::{Aabb, Archive, AssetId, Class, Codec};
+use orr_pack::{Aabb, Archive, AssetId, Class};
 use rustc_hash::FxHashMap;
 
 use crate::accel::{
@@ -612,10 +612,6 @@ fn fetch(
         task.fail(orr_pack::Error::Malformed("blob index outside its entry").into());
         return;
     };
-    if b.codec() == Codec::GDeflate {
-        task.fail(orr_pack::Error::GDeflate.into());
-        return;
-    }
     task.begin();
     let t = Arc::clone(task);
     let source = task.source();
