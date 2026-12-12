@@ -615,13 +615,6 @@ public bool path_counted(PathRoot r, uint scattered, bool walked = false)
     return mode == PATH_DIRECT ? scattered == 0 : mode == PATH_INDIRECT ? scattered > 0 : mode != PATH_SUBSURFACE || walked;
 }
 
-// Whether the view's paths trace their camera rays, whose hits are their first vertices and
-// write the view's G-buffer.
-public bool traces_primary(PathRoot r)
-{
-    return may(MAY_TRACED) && (r.light_flags & LIGHT_TRACED_PRIMARY) != 0;
-}
-
 // Writes the hit `sh` of `slot`'s camera ray along `dir` as `pixel`'s G-buffer surface, as the
 // material resolve writes a rastered one: the visibility word, naming the pixel's own visible
 // cluster, the surface's words, its origin word, its motion and its depth, into the HZB's mip 0

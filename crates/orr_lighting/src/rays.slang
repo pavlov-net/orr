@@ -189,15 +189,23 @@ public uint wave_append(RayList* list, bool take, out uint end)
     return base + WavePrefixSum(one);
 }
 
+// The dispatch and count of a nonempty list.
+public RayList list_dispatch(uint end)
+{
+    uint groups = (end + RAY_GROUP - 1) / RAY_GROUP;
+    RayList list = { min(groups, RAY_ROW), (groups - 1) / RAY_ROW + 1, 1, end };
+    return list;
+}
+
 // Grows `list`'s dispatch to cover `end` entries, from the wave's first lane. It grows with
 // `end`, so its largest is the final count's.
 public void cover(RayList* list, uint end)
 {
     if (!WaveIsFirstLane() || end == 0)
         return;
-    uint groups = (end + RAY_GROUP - 1) / RAY_GROUP;
-    InterlockedMax(list.groups_x, min(groups, RAY_ROW));
-    InterlockedMax(list.groups_y, (groups - 1) / RAY_ROW + 1);
+    RayList dispatch = list_dispatch(end);
+    InterlockedMax(list.groups_x, dispatch.groups_x);
+    InterlockedMax(list.groups_y, dispatch.groups_y);
 }
 
 // The entry of a list that lane `lane` of workgroup `group` of a dispatch `cover` sized takes.

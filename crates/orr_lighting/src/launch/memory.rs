@@ -87,6 +87,14 @@ struct Companions {
     asked: Allocation<u32>,
 }
 
+pub(crate) struct CompanionDispatches {
+    pub(crate) header: GpuPtr<LaunchHeader>,
+    pub(crate) slots: u32,
+    pub(crate) extents: GpuPtr<RayList>,
+    pub(crate) launches: u32,
+    pub(crate) resolve: GpuPtr<RayList>,
+}
+
 impl SourceMemory {
     /// The slots of `items` paths, at most [`MAX_SLOTS`], laid out as `layout`, with their cold
     /// words where `cold` holds, their manifold words where `manifold` does, their chain word
@@ -160,19 +168,19 @@ impl SourceMemory {
 
     /// Empties its companions' list for the paths of a frame in frame slot `slot`, where it
     /// keeps one, ordered before launches that read or append to it: the extents of the launches
-    /// over them and how many there are. The snapshots first grow to what the slot's last frame
-    /// asked for (`read_back_companions`).
+    /// over them, how many there are and the dispatch of their resolve. The snapshots
+    /// first grow to what the slot's last frame asked for (`read_back_companions`).
     pub(crate) fn clear_companions(
         &mut self,
         device: &Device,
         list: &mut CommandList<'_>,
         slot: usize,
-    ) -> Option<(GpuPtr<RayList>, u32)> {
+    ) -> Option<CompanionDispatches> {
         let c = self.companions.as_mut()?;
         c.grow(device, slot);
         // After the frame before read back what it asked for.
         list.barrier(
-            Stages::RAY | Stages::TRANSFER,
+            Stages::RAY | Stages::COMPUTE | Stages::TRANSFER,
             Stages::TRANSFER,
             Hazards::empty(),
         );
@@ -181,12 +189,20 @@ impl SourceMemory {
             c.empty.gpu().cast(),
             size_of::<CompanionList>() as u64,
         );
-        list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
+        list.barrier(
+            Stages::TRANSFER,
+            Stages::RAY | Stages::COMPUTE,
+            Hazards::DRAW_ARGUMENTS,
+        );
+        let resolve = std::mem::offset_of!(CompanionList, resolve) as u64;
         let extents = std::mem::offset_of!(CompanionList, extents) as u64;
-        Some((
-            c.list.gpu().cast::<u8>().offset(extents).cast(),
-            companion_capacity(c.snapshot_capacity, self.slots).div_ceil(self.slots),
-        ))
+        Some(CompanionDispatches {
+            header: self.header.gpu(),
+            slots: self.slots,
+            extents: c.list.gpu().cast::<u8>().offset(extents).cast(),
+            launches: companion_capacity(c.snapshot_capacity, self.slots).div_ceil(self.slots),
+            resolve: c.list.gpu().cast::<u8>().offset(resolve).cast(),
+        })
     }
 
     /// Reads back the snapshots the companions' heroes asked for in a frame in frame slot `slot`,
@@ -382,6 +398,7 @@ fn empty_list(
         slots,
         snapshot_count: 0,
         extents: [none; COMPANION_LAUNCHES as usize],
+        resolve: none,
         entries,
         snapshots: snapshots.gpu(),
         snapshot_capacity,

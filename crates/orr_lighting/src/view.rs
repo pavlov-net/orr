@@ -35,8 +35,8 @@ use crate::shaders::types::{
 };
 use crate::shaders::{
     path::common::{
-        COMPANIONS_NONE, COMPANIONS_RESOLVE, COMPANIONS_RUN, PATH_SOURCE_BACKGROUND,
-        PATH_SOURCE_FROXEL, PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
+        COMPANIONS_NONE, COMPANIONS_RUN, PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL,
+        PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
     },
     path::state::HOT_DEPTH_MASK,
 };
@@ -1695,6 +1695,7 @@ fn support_runs(
             || reference && features.contains(SceneFeatures::INTERIORS),
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
+        companions: disperses(features, lighting) && !reference,
     }
 }
 
@@ -1985,8 +1986,8 @@ impl LightingKernels {
     /// Compiles the kernels every scene runs alike one after another on the calling thread.
     /// `kernels` replaces modules as [`SceneLighting::new`] does. The kernels read `tables` and
     /// keep them alive. The path pipelines, the guide resolve, the layer guides, the froxels'
-    /// light pass and media apply compile for what a scene may hold when a view first asks for
-    /// them ([`Self::prepare_paths`]).
+    /// light pass, media apply and the companion wavelengths' resolve compile for what a scene
+    /// may hold when a view first asks for them ([`Self::prepare_paths`]).
     pub fn new(device: &Device, kernels: &KernelSet, tables: &BsdfTables) -> Result<Self, Error> {
         Ok(Self {
             paths: Arc::new(Paths::new(device, kernels)),
@@ -2547,13 +2548,12 @@ impl LightingKernels {
             ..parts
         };
         let memory = view.launched.view(&view.device, pixels, view_parts)?;
-        let extents = if view_parts.companions {
+        let companions = if view_parts.companions {
             memory.clear_companions(&view.device, list, slot)
         } else {
             None
         };
         let memory = &*memory;
-        let companions = extents.map(|extents| (extents, memory.header(), memory.slots()));
         paths.record(list, hits, ran, features, &root, may, &set, memory, pixels)?;
         if update > 0 && lighting.stage_passes {
             list.end_pass();
@@ -2583,38 +2583,42 @@ impl LightingKernels {
             )?;
         }
         // The companions run after the update paths, which need nothing of theirs.
-        if let Some(((extents, launches), header, slots)) = companions {
+        if let Some(c) = companions {
             if lighting.stage_passes {
                 list.end_pass();
                 list.begin_pass("companion wavelengths", false);
             }
             list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
-            for companions in [COMPANIONS_RUN, COMPANIONS_RESOLVE] {
-                let companion_root = PathRoot { companions, ..root };
-                let record =
-                    |launch: &PathPipeline, list: &mut CommandList<'_>, table: &HitTable| {
-                        launch.record_indirect(
-                            list,
-                            table,
-                            &companion_root,
-                            header,
-                            slots,
-                            extents,
-                            launches,
-                        );
-                    };
-                paths.launch(
+            let companion_root = PathRoot {
+                companions: COMPANIONS_RUN,
+                launch: c.header,
+                ..root
+            };
+            let record = |launch: &PathPipeline, list: &mut CommandList<'_>, table: &HitTable| {
+                launch.record_indirect(
                     list,
-                    hits,
-                    ran,
-                    features,
+                    table,
                     &companion_root,
-                    may,
-                    &set,
-                    record,
-                )?;
-                list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
-            }
+                    c.header,
+                    c.slots,
+                    c.extents,
+                    c.launches,
+                );
+            };
+            paths.launch(
+                list,
+                hits,
+                ran,
+                features,
+                &companion_root,
+                may,
+                &set,
+                record,
+            )?;
+            list.barrier(Stages::RAY, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
+            let masked = self.masked_frame(pass, lighting).take(Masked::Companions)?;
+            let pipeline = masked.get(Masked::Companions).expect("taken above");
+            list.dispatch_indirect_inline(pipeline, &companion_root, c.resolve.cast());
             view.launched.read_back_companions(list, slot);
         }
         list.end_pass();
@@ -2642,7 +2646,11 @@ impl LightingKernels {
             )?;
             list.end_pass();
         }
-        list.barrier(Stages::RAY, Stages::COMPUTE | Stages::RAY, Hazards::empty());
+        list.barrier(
+            Stages::RAY | Stages::COMPUTE,
+            Stages::COMPUTE | Stages::RAY,
+            Hazards::empty(),
+        );
         Ok(())
     }
 

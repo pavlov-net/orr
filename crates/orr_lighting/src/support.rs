@@ -1,8 +1,6 @@
-//! The support kernels made for what a scene may hold: the guide resolve, the layer guides, the
-//! froxels' light pass with the thin shadow tracer, and media apply. Each inlines hit
-//! resolution, surface evaluation or shadow rays, so like the path pipelines it compiles for a
-//! mask (`specialize.slang`) when a view first needs it, and a view renders lit once the ones its
-//! frame runs are ready.
+//! The support kernels share the path pipelines' feature gates. Each compiles for a mask
+//! (`specialize.slang`) when a view first needs it. A view renders lit once the kernels
+//! its frame runs are ready.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,6 +15,7 @@ use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
 use crate::shaders::media::{apply, froxel_light};
+use crate::shaders::path::resolve_companions;
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet, module};
@@ -33,9 +32,10 @@ pub(crate) enum Masked {
     FroxelRetrace,
     FroxelAccumulate,
     MediaApply,
+    Companions,
 }
 
-const MASKED: [Masked; 9] = [
+const MASKED: [Masked; 10] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelWalk,
@@ -45,6 +45,7 @@ const MASKED: [Masked; 9] = [
     Masked::FroxelRetrace,
     Masked::FroxelAccumulate,
     Masked::MediaApply,
+    Masked::Companions,
 ];
 
 /// The froxels' light pass, which runs from one set.
@@ -105,6 +106,13 @@ impl Masked {
             ),
             Self::FroxelRetrace => froxel("retrace_main", "froxel retrace"),
             Self::FroxelAccumulate => froxel("accumulate_main", "froxel accumulate"),
+            Self::Companions => (
+                &resolve_companions::MODULE,
+                resolve_companions::Spec::ENTRIES,
+                resolve_companions::Spec::default().bytes().to_vec(),
+                "main",
+                "resolve companion wavelengths",
+            ),
             Self::MediaApply => (
                 &apply::MODULE,
                 apply::Spec::ENTRIES,
@@ -154,6 +162,7 @@ pub(crate) struct Runs {
     pub(crate) layer_guides: bool,
     pub(crate) froxel_light: bool,
     pub(crate) media_apply: bool,
+    pub(crate) companions: bool,
 }
 
 impl Runs {
@@ -161,6 +170,7 @@ impl Runs {
         layer_guides: true,
         froxel_light: true,
         media_apply: true,
+        companions: true,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -174,6 +184,7 @@ impl Runs {
             | Masked::FroxelRetrace
             | Masked::FroxelAccumulate => self.froxel_light,
             Masked::MediaApply => self.media_apply,
+            Masked::Companions => self.companions,
         })
     }
 }
@@ -201,7 +212,7 @@ impl MaskedFrame<'_> {
 /// The masked kernels' pipelines for one mask, each made when a view first runs it.
 pub(crate) struct SupportSet {
     may: u64,
-    pipelines: [Late<ComputePipeline>; 9],
+    pipelines: [Late<ComputePipeline>; MASKED.len()],
 }
 
 impl SupportSet {

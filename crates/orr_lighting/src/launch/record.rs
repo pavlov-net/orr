@@ -4,7 +4,6 @@ use orr_gpu::{CommandList, GpuPtr, Hazards, HitTable, Stages};
 
 use super::memory::SourceMemory;
 use super::stages::PathPipeline;
-use crate::shaders::path::common::COMPANIONS_RESOLVE;
 use crate::shaders::types::{LaunchHeader, PathRoot, RayList};
 
 impl PathPipeline {
@@ -62,8 +61,7 @@ impl PathPipeline {
         let raygen =
             self.raygens[root.source as usize].expect("the pipeline runs the root's source");
         for k in 0..launches {
-            // Resolve only reads the finished list and writes one pixel per hero.
-            if k > 0 && root.companions != COMPANIONS_RESOLVE {
+            if k > 0 {
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
             let root = PathRoot {
