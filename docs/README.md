@@ -88,21 +88,26 @@ releases. A Cloudflare worker, `worker/index.ts`, serves them at orr.graphics. `
 uploads a build into its folder, sending only the files that changed, so publishing one version
 never rebuilds or touches another. CI's publish job publishes main after each push. Publishing a
 GitHub release runs release.yml, which builds the site at the release's tag and publishes it.
-worker.yml deploys the worker when it changes on main.
+Cloudflare's Workers Builds deploys the worker from main when it changes, with the wrangler that
+`worker/package.json` pins. That file and its npm lockfile serve only that build, so they need no
+Bun version set in Cloudflare, and Dependabot bumps them.
 
-Cloudflare and GitHub need this set up once, before this lands on main, since the publish job
-fails without it, and GitHub makes an environment that has no branch rules for a job that names
-one that doesn't exist:
+Cloudflare and GitHub need this set up once. Before this lands on main:
 
-- An R2 bucket named `orr-docs`, and an R2 API token that can read and write its objects.
-- A Cloudflare API token from the "Edit Cloudflare Workers" template, for the account and the
-  orr.graphics zone.
-- No other DNS record for orr.graphics itself: the worker's custom domain adds its own. Remove
-  the GitHub Pages records just before this lands, since landing it deploys the worker, and then
-  switch Pages off. worker.yml can be run by hand to deploy again.
+- An R2 bucket named `orr-docs`, and an R2 API token with Object Read & Write on that bucket alone.
 - A GitHub environment named `docs` that only `main` and `v*` tags may use, with the account's id in
-  the variable `CLOUDFLARE_ACCOUNT_ID`, the R2 token's keys in the secrets `R2_ACCESS_KEY_ID` and
-  `R2_SECRET_ACCESS_KEY`, and the API token in the secret `CLOUDFLARE_API_TOKEN`.
+  the variable `CLOUDFLARE_ACCOUNT_ID` and the R2 token's keys in the secrets `R2_ACCESS_KEY_ID` and
+  `R2_SECRET_ACCESS_KEY`. Without it the publish jobs fail, and GitHub makes the environment for
+  them with no branch rules.
+
+After it lands, which leaves GitHub Pages serving its last build:
+
+- Remove the GitHub Pages DNS records for orr.graphics, since the worker's custom domain adds its
+  own, and switch Pages off.
+- Connect orr to a Worker named `orr-docs` (the name in `worker/wrangler.jsonc`) through
+  Cloudflare's GitHub app, which deploys it: production branch `main`, root directory
+  `docs/worker`, build watch paths `docs/worker/*` and `docs/src/versions.ts`, and builds for
+  non-production branches off.
 
 ## Checks
 
