@@ -1196,7 +1196,7 @@ public struct Bsdf : IDifferentiable
     [TreatAsDifferentiable]
     private float dms_drawn(float cos_l)
     {
-        float below = class_has(CLASS_TRANSMISSION | CLASS_SUBSURFACE) && any(dms_transmit > 0.0) ? 1.0 - dms_ratio : 0.0;
+        float below = class_has(CLASS_TRANSMISSION | CLASS_THIN | CLASS_SUBSURFACE) && any(dms_transmit > 0.0) ? 1.0 - dms_ratio : 0.0;
         return cos_l > 0.0 ? 1.0 - below : below;
     }
 
