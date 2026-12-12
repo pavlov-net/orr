@@ -66,7 +66,6 @@ use orr_math::Affine3;
 pub use archive::{Archive, StoredRange};
 pub use bc_split::BcLayout;
 pub use format::{Blob, Chunk, Entry, Header, StrRef};
-pub use gdeflate::decompress_gdeflate;
 pub use writer::{ArchiveWriter, BlobIn, DEFAULT_CHUNK, EncodedBlob, EntryBlobs, Target};
 
 /// Stable asset identity: the first 16 bytes of blake3 of the logical name.
@@ -351,7 +350,7 @@ impl Filter {
     /// The filter GDeflate blobs store in place of `self`: the byte planes of BC6H and BC7
     /// blocks, none for BC4 (its split leaves GDeflate's match finder less than the plain
     /// blocks) and for filters the GPU can't undo, else `self`.
-    pub fn for_gdeflate(self) -> Self {
+    pub(crate) fn for_gdeflate(self) -> Self {
         match self {
             Self::BcSplit(BcLayout::Bc6h | BcLayout::Bc7) => Self::BytePlanes16,
             Self::BcSplit(BcLayout::Bc4) => Self::None,
@@ -361,7 +360,7 @@ impl Filter {
     }
 
     /// Whether the GPU undoes the filter: none, or one [`Filter::gpu_fields`] describes.
-    pub fn gpu_undoes(self) -> bool {
+    pub(crate) fn gpu_undoes(self) -> bool {
         self == Self::None || self.gpu_fields().is_some()
     }
 

@@ -10,12 +10,15 @@
 
 use std::alloc::Layout;
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use orr_cook::gdeflate::Libdeflate;
 use orr_gpu::{DecompressRegion, Hazards, ImportedMemory, MemoryKind, QueueKind, Stages};
-use orr_pack::{Archive, Codec, GDEFLATE_PAGE, GDeflate};
+use orr_pack::{
+    Archive, ArchiveWriter, AssetId, BlobIn, Class, Codec, GDEFLATE_PAGE, Hash32, Target,
+};
 use tests::gpu::{device, readback};
 
 const RUNS: usize = 7;
@@ -144,33 +147,44 @@ fn main() {
         }
     }
 
-    // GDeflate pages of each blob's decoded bytes, compressed in parallel.
-    let codec = Libdeflate::new(LEVEL).unwrap();
+    // Each blob's decoded bytes again as GDeflate 64 KiB pages at the cook's level, in an
+    // archive the CPU decodes through as a loader does.
     let page = GDEFLATE_PAGE as usize;
-    let mut pages: Vec<(usize, usize)> = Vec::new(); // (blob, page index)
+    let start = Instant::now();
+    let mut w = ArchiveWriter::create(Target::Memory).unwrap();
+    w.set_gdeflate(Some(Arc::new(Libdeflate::new(LEVEL).unwrap())));
+    let name = |bi: usize| format!("blob {bi}");
     for (bi, b) in blobs.iter().enumerate() {
-        pages.extend((0..b.raw.len().div_ceil(page)).map(|p| (bi, p)));
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&(bi as u64).to_le_bytes());
+        let head = BlobIn {
+            mount: true,
+            ..BlobIn::new(&[0])
+        };
+        let blobs = [head, BlobIn::new(&b.raw)];
+        w.add(&name(bi), Class::USER_FIRST, 1, Hash32(key), &blobs)
+            .unwrap();
     }
-    let compressed: Vec<std::sync::Mutex<Vec<u8>>> =
-        pages.iter().map(|_| Default::default()).collect();
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let encode_s = parallel(threads, pages.len(), &|i| {
-        let (bi, p) = pages[i];
-        let raw = &blobs[bi].raw;
-        let src = &raw[p * page..raw.len().min((p + 1) * page)];
-        let mut out = Vec::new();
-        codec.compress(src, &mut out).unwrap();
-        *compressed[i].lock().unwrap() = out;
-    });
-    let compressed: Vec<Vec<u8>> = compressed
-        .into_iter()
-        .map(|m| m.into_inner().unwrap())
+    let gd = Archive::from_memory(w.finish().unwrap().unwrap()).unwrap();
+    let encode_s = start.elapsed().as_secs_f64();
+    // (blob, its GDeflate blob, chunk) per page.
+    let mut pages: Vec<(usize, orr_pack::Blob, u32)> = Vec::new();
+    for bi in 0..blobs.len() {
+        let e = gd.find(AssetId::from_name(&name(bi))).unwrap();
+        let b = gd.blobs(e)[1];
+        assert_eq!(b.codec(), Codec::GDeflate);
+        pages.extend((0..u32::from(b.chunk_count)).map(|c| (bi, b, c)));
+    }
+    let compressed: Vec<&[u8]> = pages
+        .iter()
+        .map(|(_, b, c)| gd.stored(b, Some(*c)).unwrap())
         .collect();
     let page_raw = |i: usize| {
-        let (bi, p) = pages[i];
-        let raw = &blobs[bi].raw;
-        &raw[p * page..raw.len().min((p + 1) * page)]
+        let (bi, b, c) = pages[i];
+        let at = c as usize * page;
+        &blobs[bi].raw[at..at + b.chunk_len(c) as usize]
     };
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
 
     // Sizes per class.
     let mut classes: std::collections::BTreeMap<u16, (u64, u64, u64)> = Default::default();
@@ -193,7 +207,7 @@ fn main() {
         pages.len(),
         other as f64 / 1e6
     );
-    println!("GDeflate level {LEVEL} encode: {encode_s:.1} s on {threads} threads");
+    println!("GDeflate level {LEVEL} encode: {encode_s:.1} s");
     println!("class        raw MB   zstd+filter  GDeflate 64K");
     for (c, (r, z, g)) in &classes {
         println!(
@@ -244,10 +258,12 @@ fn main() {
                 thread_local! {
                     static DST: std::cell::RefCell<Vec<u8>> = Default::default();
                 }
+                let (_, b, c) = pages[i];
                 let n = page_raw(i).len();
                 DST.with_borrow_mut(|dst| {
                     dst.resize(page, 0);
-                    orr_pack::decompress_gdeflate(&compressed[i], &mut dst[..n]).unwrap();
+                    gd.decode(&b, Some(c), compressed[i], &mut dst[..n])
+                        .unwrap();
                 });
             })
         })
@@ -448,7 +464,7 @@ fn main() {
 
 /// Host memory the device imports, as the read arena is, holding the compressed pages at
 /// `offsets`.
-fn import_pages(compressed: &[Vec<u8>], offsets: &[usize], total: usize) -> ImportedMemory {
+fn import_pages(compressed: &[&[u8]], offsets: &[usize], total: usize) -> ImportedMemory {
     struct Pages(NonNull<u8>, Layout);
     // SAFETY: the pages are plain bytes that only the import reads.
     unsafe impl Send for Pages {}

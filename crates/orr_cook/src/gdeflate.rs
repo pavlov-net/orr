@@ -167,10 +167,27 @@ mod tests {
         })
     }
 
+    /// Stores `page` as the second GDeflate chunk of an archive blob, after a page of zeros
+    /// that keeps the blob GDeflate however little `page` compresses, and decodes it back
+    /// through the archive; returns its stored bytes.
     fn round_trip(g: Libdeflate, page: &[u8]) -> usize {
-        let mut out = vec![7];
-        g.compress(page, &mut out).unwrap();
-        let stored = &out[1..];
+        use orr_pack::{Archive, ArchiveWriter, BlobIn, Class, Codec, Hash32, Target};
+
+        let mut bytes = vec![0; GDEFLATE_PAGE as usize];
+        bytes.extend_from_slice(page);
+        let mut w = ArchiveWriter::create(Target::Memory).unwrap();
+        w.set_gdeflate(Some(std::sync::Arc::new(g)));
+        let head = BlobIn {
+            mount: true,
+            ..BlobIn::new(&[0])
+        };
+        let blobs = [head, BlobIn::new(&bytes)];
+        w.add("p", Class::USER_FIRST, 1, Hash32([0; 32]), &blobs)
+            .unwrap();
+        let a = Archive::from_memory(w.finish().unwrap().unwrap()).unwrap();
+        let b = a.blobs(&a.entries()[0])[1];
+        assert_eq!((b.codec(), b.chunk_count), (Codec::GDeflate, 2));
+        let stored = a.stored(&b, Some(1)).unwrap();
         assert!(
             stored.len().is_multiple_of(4) && stored.len() <= page_bound(),
             "level {}: {} byte page stored in {} bytes (bound {})",
@@ -180,7 +197,7 @@ mod tests {
             page_bound()
         );
         let mut back = vec![0; page.len()];
-        orr_pack::decompress_gdeflate(stored, &mut back).unwrap();
+        a.decode(&b, Some(1), stored, &mut back).unwrap();
         assert!(back == page, "level {} page differs", g.level);
         stored.len()
     }
@@ -208,15 +225,10 @@ mod tests {
     }
 
     #[test]
-    fn wrong_lengths_fail() {
+    fn bad_levels_and_oversized_pages_fail() {
         let g = Libdeflate::new(6).unwrap();
         assert!(Libdeflate::new(0).is_err() && Libdeflate::new(13).is_err());
         assert!(g.compress(&vec![0; 65537], &mut Vec::new()).is_err());
-        let mut out = Vec::new();
-        g.compress(&[5; 1000], &mut out).unwrap();
-        let decompress = orr_pack::decompress_gdeflate;
-        assert!(decompress(&out, &mut [0; 999]).is_err());
-        assert!(decompress(&out, &mut [0; 1001]).is_err());
     }
 
     /// A writer with an encoder stores payload blobs the GPU reads as GDeflate, and keeps

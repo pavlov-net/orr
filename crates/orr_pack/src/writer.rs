@@ -377,8 +377,10 @@ impl ArchiveWriter {
     }
 
     /// GDeflate codec for blobs added from now on (default none). With one, payload blobs
-    /// added as zstd that the CPU doesn't parse ([`BlobIn::cpu`]) are stored as GDeflate pages
-    /// with the filter [`Filter::for_gdeflate`] gives, and blobs added as GDeflate are accepted.
+    /// added as zstd that the CPU doesn't parse ([`BlobIn::cpu`]) are stored as GDeflate pages,
+    /// with their filter where the GPU undoes it ([`Filter::gpu_fields`]): BC6H and BC7 splits
+    /// become [`Filter::BytePlanes16`], and BC4 splits are dropped. Blobs added as GDeflate are
+    /// accepted.
     pub fn set_gdeflate(&mut self, gdeflate: Option<Arc<dyn GDeflate>>) {
         self.gdeflate = gdeflate;
     }

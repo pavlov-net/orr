@@ -294,7 +294,7 @@ impl ArchiveSpec {
     }
 
     /// The codec of the payload blobs the GPU reads: [`Self::codec`], else the platform's.
-    pub fn payload_codec(&self) -> PayloadCodec {
+    pub(crate) fn payload_codec(&self) -> PayloadCodec {
         self.codec.unwrap_or(match self.platform {
             Platform::Vulkan => PayloadCodec::GDeflate,
             Platform::Metal => PayloadCodec::Zstd,

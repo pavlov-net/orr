@@ -515,7 +515,7 @@ material = { base_color = [0.5, 0.25, 0.125], surface = 4 }
     assert_matches!(&a.output, Target::File(p) if *p == d.join("out.orr"));
     assert_eq!(a.cell_log2, 7);
     assert_eq!(a.platform, Platform::Metal);
-    assert_eq!(a.payload_codec(), PayloadCodec::GDeflate);
+    assert_eq!(a.codec, Some(PayloadCodec::GDeflate));
     let Source::Gltf { path: p, settings } = &a.assets[0].source else {
         panic!("gltf");
     };

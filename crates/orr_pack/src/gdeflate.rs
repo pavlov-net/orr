@@ -43,7 +43,7 @@ thread_local! {
 }
 
 /// Decompresses one GDeflate page into `dst`, which holds exactly its decoded length.
-pub fn decompress_gdeflate(page: &[u8], dst: &mut [u8]) -> Result<()> {
+pub(crate) fn decompress(page: &[u8], dst: &mut [u8]) -> Result<()> {
     DECOMPRESSOR.with_borrow_mut(|slot| {
         let d = match slot {
             Some(d) => d,

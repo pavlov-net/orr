@@ -188,7 +188,7 @@ fn decompress(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<usize> {
             zstd::bulk::decompress_to_buffer(src, dst).map_err(|e| Error::Decode(e.to_string()))
         }
         Codec::GDeflate => {
-            crate::decompress_gdeflate(src, dst)?;
+            crate::gdeflate::decompress(src, dst)?;
             Ok(dst.len())
         }
     }
