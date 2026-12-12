@@ -903,6 +903,7 @@ impl Folded {
         may: u64,
         variant: Variant,
         threads: CompileThreads<'_>,
+        compare: bool,
     ) -> Result<Self, Error> {
         let table = Table::new(may, kernels);
         let specs = &table.specs;
@@ -935,7 +936,7 @@ impl Folded {
                     },
                     ..*spec
                 };
-                (!std::ptr::eq(modules[at], own)).then(|| fold(own, standard))
+                (compare && !std::ptr::eq(modules[at], own)).then(|| fold(own, standard))
             })
             .collect();
         // A stage made for a linked surface is measured against the standard surface's stage of
@@ -944,7 +945,7 @@ impl Folded {
         let standard: Vec<Option<usize>> = specs
             .iter()
             .map(|spec| {
-                spec.linked(kernels.surfaces)
+                (compare && spec.linked(kernels.surfaces))
                     .then(|| {
                         let standard = Spec {
                             hit_surface: 0,
@@ -1036,7 +1037,7 @@ pub fn path_stage_sizes(
     may: u64,
     variant: Variant,
 ) -> Result<PathStageSizes, Error> {
-    Folded::new(kernels, may, variant, CompileThreads::default())
+    Folded::new(kernels, may, variant, CompileThreads::default(), true)
         .map(|f| PathStageSizes::new(f.sizes))
 }
 
@@ -1064,8 +1065,13 @@ impl PathPipeline {
         may: u64,
     ) -> Result<Self, Error> {
         let started = Instant::now();
-        let Folded { table, code, sizes } =
-            Folded::new(kernels, may, device.caps().kernels, threads)?;
+        let Folded { table, code, sizes } = Folded::new(
+            kernels,
+            may,
+            device.caps().kernels,
+            threads,
+            log::log_enabled!(log::Level::Info),
+        )?;
         let sizes = PathStageSizes::new(sizes);
         let folded = started.elapsed().as_secs_f64();
         let name = format!("path pipeline {may:#x}");
