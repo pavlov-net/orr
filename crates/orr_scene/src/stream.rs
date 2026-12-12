@@ -70,8 +70,9 @@ use crate::clusters::ClusterTable;
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
-    BlobSource, Loading, Msg, Queue, Resumable, decodes_on_gpu, decompress_regions, landed,
-    read_into, read_stored_into, reads_straight, record_unfilter, stored_room, unfilter_chunks,
+    BlobSource, Loading, Msg, Queue, Resumable, UNFILTER_CHUNKS, decodes_on_gpu,
+    decompress_regions, landed, read_into, read_stored_into, reads_straight, record_unfilter,
+    stored_room, unfilter_chunks,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -3862,18 +3863,24 @@ fn decompress(
     let counts: Vec<u32> = list.chunks(limit).map(|c| c.len() as u32).collect();
     let table = size_of_val(list.as_slice()) as u64;
     let undo_at = (table + size_of_val(counts.as_slice()) as u64).next_multiple_of(16);
-    let root_at = undo_at + size_of_val(undo.as_slice()) as u64;
-    let bytes = root_at + size_of::<UnfilterRoot>() as u64;
+    let roots_at = undo_at + size_of_val(undo.as_slice()) as u64;
+    let root_bytes = size_of::<UnfilterRoot>() as u64;
+    // A root per dispatch of the undo.
+    let dispatches = undo.len().div_ceil(UNFILTER_CHUNKS);
+    let bytes = roots_at + dispatches as u64 * root_bytes;
     let (slot, block) = task.staging.lock().unwrap().alloc(device, bytes, None)?;
     *regions = Some(slot);
-    let root = UnfilterRoot {
-        chunks: address(block.gpu() + undo_at),
-        _pad: 0,
-    };
+    let chunk_bytes = (UNFILTER_CHUNKS * size_of::<UnfilterChunk>()) as u64;
+    let roots: Vec<UnfilterRoot> = (0..dispatches as u64)
+        .map(|k| UnfilterRoot {
+            chunks: address(block.gpu() + undo_at + k * chunk_bytes),
+            _pad: 0,
+        })
+        .collect();
     let wrote = block.write_mapped(0, bytemuck::cast_slice(&list))
         && block.write_mapped(table, bytemuck::cast_slice(&counts))
         && block.write_mapped(undo_at, bytemuck::cast_slice(&undo))
-        && block.write_mapped(root_at, bytemuck::bytes_of(&root));
+        && block.write_mapped(roots_at, bytemuck::cast_slice(&roots));
     assert!(wrote, "a mapped staging slot");
     let queue = first_queue(device, &[QueueKind::Loading, QueueKind::Render]);
     let mut cmd = queue.command_list()?;
@@ -3885,14 +3892,10 @@ fn decompress(
             n,
         );
     }
-    if !undo.is_empty() {
-        let kernel = &task.accel.kernels.unfilter;
-        record_unfilter(
-            &mut cmd,
-            kernel,
-            address(block.gpu() + root_at),
-            undo.len() as u32,
-        );
+    let kernel = &task.accel.kernels.unfilter;
+    for (k, chunks) in (0..).zip(undo.chunks(UNFILTER_CHUNKS)) {
+        let root = address(block.gpu() + roots_at + k * root_bytes);
+        record_unfilter(&mut cmd, kernel, (root, chunks.len()), k == 0);
     }
     cmd.barrier(
         Stages::DECOMPRESS | Stages::COMPUTE,

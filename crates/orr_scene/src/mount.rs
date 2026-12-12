@@ -305,9 +305,10 @@ pub(crate) enum StagedCopy {
         region: TextureRegion,
     },
     /// A blob the loading queue decompresses ahead of the batch's copies: its stored bytes in
-    /// upload memory, with its `count` regions at `table`, their count at `count_at`, and for a
-    /// filtered blob the root of the filter's undo at `unfilter`, one chunk a region; and the
-    /// scratch the decompression, the undo or [`StagedCopy::Decompressed`] copies read.
+    /// upload memory, with its `count` regions at `table`, at `count_at` the count of each run of
+    /// them one decompression takes, and for a filtered blob the root of the filter's undo at
+    /// `unfilter`, one chunk a region; and the scratch the decompression, the undo or
+    /// [`StagedCopy::Decompressed`] copies read.
     Decompress {
         src: Allocation<u8>,
         table: u64,
@@ -709,14 +710,19 @@ fn fetch_gpu(
     // Upload memory: the stored bytes, the region table and its count, then the records of the
     // filter's undo and their root.
     let count = u32::from(b.chunk_count);
+    let limit = task.device.caps().limits.max_decompress_regions;
+    let runs: Vec<u32> = (0..count)
+        .step_by(limit as usize)
+        .map(|first| (count - first).min(limit))
+        .collect();
     let table = stored_room(&source, &b, None).next_multiple_of(16);
     let count_at = table + u64::from(count) * size_of::<DecompressRegion>() as u64;
-    let undo_at = (count_at + 4).next_multiple_of(16);
+    let undo_at = (count_at + 4 * runs.len() as u64).next_multiple_of(16);
     let (room, root_at) = if filtered {
         let root_at = undo_at + u64::from(count) * size_of::<UnfilterChunk>() as u64;
         (root_at + size_of::<UnfilterRoot>() as u64, root_at)
     } else {
-        (count_at + 4, 0)
+        (undo_at, 0)
     };
     let scratches = usize::from(dst.is_none()) + usize::from(filtered);
     let scratch_bytes = scratches as u64 * u64::from(b.raw_len);
@@ -771,7 +777,7 @@ fn fetch_gpu(
                         unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + undo_at)) };
                     let root = UnfilterRoot { chunks, _pad: 0 };
                     let wrote = block.write_mapped(table, bytemuck::cast_slice(&regions))
-                        && block.write_mapped(count_at, &count.to_le_bytes())
+                        && block.write_mapped(count_at, bytemuck::cast_slice(&runs))
                         && (!filtered
                             || block.write_mapped(undo_at, bytemuck::cast_slice(&undo))
                                 && block.write_mapped(root_at, bytemuck::bytes_of(&root)));
@@ -2457,9 +2463,16 @@ pub(crate) fn submit_copies(
     let decompress = copies
         .iter()
         .any(|c| matches!(c, StagedCopy::Decompress { .. }));
+    // A mount's batches run in order on one queue: one that runs shaders where its batches may
+    // decompress.
+    let shaders = unfilter.is_some() && device.caps().memory_decompression;
+    assert!(
+        shaders || !decompress,
+        "decompression in a batch for the copy queue"
+    );
     let kind = [QueueKind::Copy, QueueKind::Loading, QueueKind::Render]
         .into_iter()
-        .skip(usize::from(decompress))
+        .skip(usize::from(shaders))
         .find(|&k| device.queue(k).is_some())
         .expect("render queue");
     let queue = device.queue(kind).expect("chosen queue");
@@ -2479,18 +2492,21 @@ pub(crate) fn submit_copies(
         else {
             continue;
         };
-        assert!(*count <= limit, "{count} regions in a blob");
         fn ptr<T>(src: &Allocation<u8>, at: u64) -> GpuPtr<T> {
-            // SAFETY: the region table, its count and the undo's root lie inside `src`.
+            // SAFETY: the region table, its counts and the undo's root lie inside `src`.
             unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(src.gpu().address().0 + at)) }
         }
-        list.decompress(ptr(src, *table), ptr(src, *count_at), *count);
-        undos.extend(unfilter.map(|root| (ptr(src, root), *count)));
+        let run = u64::from(limit) * size_of::<DecompressRegion>() as u64;
+        for (k, first) in (0..).zip((0..*count).step_by(limit as usize)) {
+            let n = (*count - first).min(limit);
+            list.decompress(ptr(src, table + k * run), ptr(src, count_at + 4 * k), n);
+        }
+        undos.extend(unfilter.map(|root| (ptr(src, root), *count as usize)));
     }
     if !undos.is_empty() {
         let kernel = unfilter.expect("the unfilter kernel for filtered decompressions");
-        for (root, count) in undos {
-            record_unfilter(&mut list, kernel, root, count);
+        for (k, undo) in undos.into_iter().enumerate() {
+            record_unfilter(&mut list, kernel, undo, k == 0);
         }
     }
     if decompress {

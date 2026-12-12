@@ -1020,7 +1020,8 @@ pub(crate) fn read_into(
 /// Whether the device decompresses blob `b` itself: a GDeflate blob, on a device with
 /// [`orr_gpu::Caps::memory_decompression`], which also undoes its filter
 /// ([`unfilter_chunks`]); an archive holds GDeflate blobs only with filters the GPU undoes.
-/// Elsewhere the CPU decodes it.
+/// Elsewhere the CPU decodes it. Packs are trusted: nothing checks a page before the GPU
+/// decompresses it, and one that doesn't decode can lose the device.
 pub(crate) fn decodes_on_gpu(device: &Device, b: &Blob) -> bool {
     b.codec() == Codec::GDeflate && device.caps().memory_decompression
 }
@@ -1055,17 +1056,27 @@ pub(crate) fn unfilter_chunks(
     }
 }
 
-/// Records the undo of the `count` filtered chunks `root` names, which decompressions recorded
-/// before it wrote, behind a barrier from them; work that reads the chunks follows a barrier
-/// from compute.
+/// Chunks one undo dispatch takes at most: the least group count on y every device allows.
+pub(crate) const UNFILTER_CHUNKS: usize = 65_535;
+
+/// Records the undo of the `count` filtered chunks, at most [`UNFILTER_CHUNKS`], that `root`
+/// names, which decompressions recorded before it wrote; `barrier` puts a barrier from those
+/// first, once per run of undos. Work that reads the chunks follows a barrier from compute.
 pub(crate) fn record_unfilter(
     list: &mut CommandList<'_>,
     kernel: &ComputePipeline,
-    root: GpuPtr<UnfilterRoot>,
-    count: u32,
+    (root, count): (GpuPtr<UnfilterRoot>, usize),
+    barrier: bool,
 ) {
-    list.barrier(Stages::DECOMPRESS, Stages::COMPUTE, Hazards::empty());
-    list.dispatch(kernel, root, [orr_pack::GDEFLATE_PAGE / 1024, count, 1]);
+    assert!(count <= UNFILTER_CHUNKS, "{count} chunks in one undo");
+    if barrier {
+        list.barrier(Stages::DECOMPRESS, Stages::COMPUTE, Hazards::empty());
+    }
+    list.dispatch(
+        kernel,
+        root,
+        [orr_pack::GDEFLATE_PAGE / 1024, count as u32, 1],
+    );
 }
 
 /// What [`read_stored_into`] hands the stored bytes to: where they start in its `dst`, and

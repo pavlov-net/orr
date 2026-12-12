@@ -378,7 +378,7 @@ impl ArchiveWriter {
 
     /// GDeflate codec for blobs added from now on (default none). With one, payload blobs
     /// added as zstd that the CPU doesn't parse ([`BlobIn::cpu`]) are stored as GDeflate pages
-    /// without a filter, and blobs added as GDeflate are accepted.
+    /// with the filter [`Filter::for_gdeflate`] gives, and blobs added as GDeflate are accepted.
     pub fn set_gdeflate(&mut self, gdeflate: Option<Arc<dyn GDeflate>>) {
         self.gdeflate = gdeflate;
     }
