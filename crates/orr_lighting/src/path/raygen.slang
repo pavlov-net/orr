@@ -255,6 +255,15 @@ ShadowWalk shadow_walk_of(RayDesc ray, Payload e)
     return s;
 }
 
+// Traces a visibility ray to its first hit and marks a miss in the payload, as the shadow miss
+// shader would, without running a stage.
+void trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
+{
+    Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+    if (h.miss())
+        p.words.w |= SHADOW_MISSED;
+}
+
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
 // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
 // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
@@ -264,8 +273,8 @@ ShadowWalk shadow_walk_of(RayDesc ray, Payload e)
 // it ended at something: solid glass nearer than what it ended at bends the light past it, and
 // the job's light comes by the manifold walk that solid glass starts (`path_manifold_walk`); one
 // that starts in an interior and meets nothing left that interior through none of its surfaces:
-// it lies in no closed interior and takes no light. Every other job's ray is a plain one, whose
-// miss shader says it met nothing. Returns the walk the job asks for, which the caller runs.
+// it lies in no closed interior and takes no light. Every other job's ray marks a miss
+// in the payload. Returns the walk the job asks for, which the caller runs.
 ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exterior)
 {
     uint4 w4 = load_coherent(at + 4);
@@ -367,7 +376,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
     else if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
         p.words.w |= SHADOW_MISSED;
     else
-        trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+        trace_visibility(r, mask, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
         return no_shadow_walk();
     float3 passed = asfloat(p.words.xyz);
@@ -2243,7 +2252,7 @@ bool photon_light_reaches(PathRoot r, uint4* at)
     if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
         p.words.w |= SHADOW_MISSED;
     else
-        trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+        trace_visibility(r, mask, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
         return false;
     float3 passed = asfloat(p.words.xyz);
