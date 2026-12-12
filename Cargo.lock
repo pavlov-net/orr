@@ -3642,12 +3642,14 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "bytemuck",
+ "cc",
  "fearless_simd",
  "half",
  "meshopt",
  "orr_color",
  "orr_io",
  "orr_math",
+ "orr_shaders",
  "thiserror 2.0.21",
  "zstd",
 ]

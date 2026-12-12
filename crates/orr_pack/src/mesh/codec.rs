@@ -120,10 +120,11 @@ struct Stored {
     streams_end: usize,
 }
 
-/// Checks everything of a stored page that [`decode_page`] checks before it decodes the
-/// streams: header, regions, stream table, every cluster's ranges and stream offsets, and
-/// each vertex stream's codec version.
-fn check_stored(stored: &[u8]) -> Result<Stored> {
+/// Checks everything of a stored page of `len` bytes that [`decode_page`] checks before it
+/// decodes the streams: header, regions, stream table, every cluster's ranges and stream
+/// offsets, and the codec version of each vertex stream that starts in `stored`, the front
+/// of the page.
+fn check_stored(stored: &[u8], len: usize) -> Result<Stored> {
     let bad = |what| Err(Error::Malformed(what));
     let Some(h) = read::<PageHeader>(stored, 0) else {
         return bad("page shorter than its header");
@@ -136,9 +137,7 @@ fn check_stored(stored: &[u8]) -> Result<Stored> {
         return bad("page stream table");
     };
     let tail = (h.attrs_offset - h.highs_offset + h.len - h.omm_offset) as usize;
-    if offset(0) != Some(table + (2 * n + 1) * 4)
-        || streams_end > stored.len()
-        || stored.len() - streams_end != tail
+    if offset(0) != Some(table + (2 * n + 1) * 4) || streams_end > len || len - streams_end != tail
     {
         return bad("page stream table");
     }
@@ -155,7 +154,7 @@ fn check_stored(stored: &[u8]) -> Result<Stored> {
         {
             return bad("cluster streams");
         }
-        if a == b || stored[a] != VERTEX_CODEC_HEADER {
+        if a == b || stored.get(a).is_some_and(|&v| v != VERTEX_CODEC_HEADER) {
             return bad("cluster vertex stream");
         }
         clusters.push(c);
@@ -169,13 +168,21 @@ fn check_stored(stored: &[u8]) -> Result<Stored> {
     })
 }
 
-/// Checks a stored page as far as it can without decoding its streams, as a caller of
-/// `orr_pack.page_codec` does before handing the page to the GPU: a page that passes
-/// can still fail there on a stream's contents. Returns its header and cluster records,
-/// which the resident page holds unchanged.
-pub fn check_stored_page(stored: &[u8]) -> Result<(PageHeader, Vec<Cluster>)> {
-    let s = check_stored(stored)?;
+/// Checks a stored page of `len` bytes as far as it can without decoding its streams, as a
+/// caller of `orr_pack.page_codec` does before handing the page to the GPU: a page that passes
+/// can still fail there on a stream's contents. `stored` is the page, or its front of at least
+/// [`stored_head_len`] bytes when the GPU decompresses the rest. Returns its header and cluster
+/// records, which the resident page holds unchanged.
+pub fn check_stored_page(stored: &[u8], len: usize) -> Result<(PageHeader, Vec<Cluster>)> {
+    let s = check_stored(stored, len)?;
     Ok((s.h, s.clusters))
+}
+
+/// Bytes from the front of a stored page that [`check_stored_page`] needs, read from the page
+/// header at the front of `head`; `None` when `head` is shorter than a page header.
+pub fn stored_head_len(head: &[u8]) -> Option<usize> {
+    let h = read::<PageHeader>(head, 0)?;
+    Some(h.positions_offset as usize + (2 * h.cluster_count as usize + 1) * 4)
 }
 
 /// Decodes a stored page (from [`crate::Archive::decode`] or [`crate::Archive::read`]) into
@@ -188,7 +195,7 @@ pub fn decode_page(stored: &[u8], dst: &mut [u8]) -> Result<PageLayout> {
         clusters,
         streams,
         streams_end,
-    } = check_stored(stored)?;
+    } = check_stored(stored, stored.len())?;
     let len = h.len as usize;
     if dst.len() < len {
         return Err(Error::BufferSize {

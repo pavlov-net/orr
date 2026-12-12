@@ -144,10 +144,10 @@ pub struct RasterLayerReport {
     pub raw: u64,
     /// Stored bytes of its tiles as written.
     pub stored: u64,
-    /// Stored bytes with plain zstd (GDeflate pages in GDeflate archives) and with zstd over
-    /// byte planes, for lossless layers of zstd archives.
+    /// Stored bytes with plain zstd (GDeflate pages in GDeflate archives) and over byte planes,
+    /// for lossless layers.
     pub zstd: u64,
-    /// See [`Self::zstd`]; `None` where the layer is not lossless or the archive is not zstd.
+    /// See [`Self::zstd`]; `None` where the layer is not lossless.
     pub byte_planes: Option<u64>,
     /// Tiles stored with byte planes.
     pub byte_plane_tiles: usize,
@@ -597,8 +597,8 @@ struct Encoded<'a> {
     planes: Option<usize>,
 }
 
-/// zstd, and for lossless layers of multi-byte texels also zstd over byte planes; the
-/// smaller one is kept. With a GDeflate codec, GDeflate pages alone.
+/// zstd, or GDeflate pages with a GDeflate codec, and for lossless layers of multi-byte texels
+/// also over byte planes; the smaller one is kept.
 fn encode<'a>(
     raw: &'a [u8],
     l: &Layer,
@@ -607,7 +607,7 @@ fn encode<'a>(
 ) -> Result<Encoded<'a>> {
     let plain = BlobIn::new(raw).encode(level, gdeflate)?;
     let zstd = plain.stored_len();
-    if !l.tries_byte_planes() || gdeflate.is_some() {
+    if !l.tries_byte_planes() {
         return Ok(Encoded {
             best: plain,
             zstd,
@@ -618,7 +618,7 @@ fn encode<'a>(
         filter: Filter::BytePlanes4,
         ..BlobIn::new(raw)
     }
-    .encode_with_simd(level, None, crate::simd::level())?;
+    .encode_with_simd(level, gdeflate, crate::simd::level())?;
     let p = planes.stored_len();
     Ok(Encoded {
         best: if p < zstd { planes } else { plain },

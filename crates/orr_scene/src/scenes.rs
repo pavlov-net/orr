@@ -205,7 +205,8 @@ pub struct Budgets {
     /// units' staging take, which the system's ring registers and, where the device imports
     /// host memory, the GPU reads in place: room for the limit's worth of streamed units'
     /// staging and as much again of the stored bytes archive reads take. Reads and staging that
-    /// find no room take memory of their own. Above 0.
+    /// find no room take memory of their own. Loads the GPU decompresses also take device-local
+    /// scratch of up to twice their bytes until they land. Above 0.
     pub in_flight_bytes: u64,
     /// Bytes per block of the streamed pools and the resident cluster table, each block device
     /// memory of its own that goes back to the system once eviction empties it. Where the pools

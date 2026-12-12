@@ -38,6 +38,7 @@ mod blob;
 pub mod clip;
 mod codec;
 mod format;
+pub mod gdeflate;
 pub mod instance;
 pub mod layout;
 pub mod material;
@@ -310,18 +311,16 @@ pub enum Codec {
     None = 0,
     /// Zstandard, one frame per chunk.
     Zstd = 1,
-    /// GDeflate 1.0 pages of at most 64 KiB, decompressed on the GPU. [`Archive::decode`]
-    /// refuses them; [`Archive::verify_with`] decodes them with a [`GDeflate`] codec.
+    /// GDeflate 1.0 pages of at most 64 KiB, which the GPU decompresses where it can;
+    /// [`Archive`] reads decode them on the CPU.
     GDeflate = 2,
 }
 
-/// A CPU GDeflate 1.0 codec. orr_pack has none of its own; orr_cook's `gdeflate` feature
-/// provides one.
+/// A GDeflate 1.0 encoder for [`ArchiveWriter`]. orr_pack decodes GDeflate itself but has no
+/// encoder; orr_cook provides one.
 pub trait GDeflate: Send + Sync {
     /// Appends the compressed form of `page`, at most [`GDEFLATE_PAGE`] bytes, to `out`.
     fn compress(&self, page: &[u8], out: &mut Vec<u8>) -> Result<()>;
-    /// Decompresses one page into `dst`, which holds exactly its decoded length.
-    fn decompress(&self, page: &[u8], dst: &mut [u8]) -> Result<()>;
 }
 
 /// Largest decoded GDeflate page and chunk: the decompression region limit.
@@ -341,6 +340,55 @@ pub enum Filter {
     /// block, so the split is longer than the blocks. Bytes after the last whole block stay
     /// at the end.
     BcSplit(BcLayout),
+    /// Splits each chunk into sixteen planes of byte 0 to 15 of every 16-byte block; bytes
+    /// after the last whole block stay at the end. BC6H and BC7 take it in GDeflate blobs, whose
+    /// filters the GPU undoes (see [`Filter::gpu_fields`]).
+    BytePlanes16,
+}
+
+impl Filter {
+    /// The filter GDeflate blobs store in place of `self`: the byte planes of BC6H and BC7
+    /// blocks, none for BC4 (its split leaves GDeflate's match finder less than the plain
+    /// blocks) and for filters the GPU can't undo, else `self`.
+    pub fn for_gdeflate(self) -> Self {
+        match self {
+            Self::BcSplit(BcLayout::Bc6h | BcLayout::Bc7) => Self::BytePlanes16,
+            Self::BcSplit(BcLayout::Bc4) => Self::None,
+            f if f.gpu_undoes() => f,
+            _ => Self::None,
+        }
+    }
+
+    /// Whether the GPU undoes the filter: none, or one [`Filter::gpu_fields`] describes.
+    pub fn gpu_undoes(self) -> bool {
+        self == Self::None || self.gpu_fields().is_some()
+    }
+
+    /// How the GPU undoes the filter, as a byte permutation of each chunk's whole blocks, for
+    /// every filter but none and the mode-grouped splits of BC6H and BC7. The filtered chunk
+    /// holds fields one after another, each a run of bytes of every block in order, and the
+    /// bytes after the last whole block at the end. Returns log2 of the block bytes, at least 4
+    /// bytes, and for each byte of a block: the bytes per block of the fields before its field
+    /// (bits 0 to 7), its field's bytes per block (bits 8 to 15) and its offset in the field
+    /// (bits 16 to 23). Byte `p` of block `k` of a chunk of `n` whole blocks is then at
+    /// `before * n + k * len + offset`.
+    pub fn gpu_fields(self) -> Option<(u32, [u32; 16])> {
+        let (block, fields) = match self {
+            Self::BytePlanes4 => (4, &bc_split::PLANES4),
+            Self::BytePlanes16 => (16, &bc_split::PLANES16),
+            Self::BcSplit(l) => l.fields()?,
+            Self::None => return None,
+        };
+        let mut table = [0; 16];
+        let mut before = 0;
+        for &(offset, len) in fields.iter().flatten() {
+            for i in 0..len {
+                table[offset + i] = (before | len << 8 | i << 16) as u32;
+            }
+            before += len;
+        }
+        Some((block.trailing_zeros(), table))
+    }
 }
 
 /// Why reading or writing an archive failed.
@@ -411,10 +459,6 @@ pub enum Error {
     /// A value cannot be encoded in the format; the text says which.
     #[error("blob does not encode: {0}")]
     Encode(String),
-    /// [`Archive::decode`] was asked for a [`Codec::GDeflate`] blob, which only the GPU
-    /// decodes. [`Archive::verify_with`] takes a CPU codec for checks.
-    #[error("GDeflate blobs are decoded on the GPU")]
-    GDeflate,
     /// A source or destination buffer is shorter than, or not, the length the call needs.
     #[error("buffer holds {have} bytes, needs {need}")]
     BufferSize {
@@ -428,7 +472,7 @@ pub enum Error {
     #[error("asset {0} was already added")]
     Duplicate(String),
     /// A blob or chunk request is out of range, or the writer cannot store a blob as asked
-    /// (such as a [`Codec::GDeflate`] blob without a [`GDeflate`] codec or in the mount section).
+    /// (such as a [`Codec::GDeflate`] blob without a [`GDeflate`] encoder or in the mount section).
     #[error("invalid blob: {0}")]
     InvalidBlob(&'static str),
     /// The finished archive could not be moved over the file at `path`. It waits next to it at

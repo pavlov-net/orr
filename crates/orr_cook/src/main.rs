@@ -14,12 +14,12 @@ use orr_pack::raster::{RasterLayer, RasterSetInfo};
 use orr_pack::skeleton::{NO_PARENT, SkeletonInfo};
 use orr_pack::texture::TextureInfo;
 use orr_pack::volume::VolumeInfo;
-use orr_pack::{Archive, Class, Codec, Entry};
+use orr_pack::{Archive, Class, Entry};
 
 const USAGE: &str = "usage:
   orr_cook build <manifest.toml> [--jobs N] [--force] [--cache DIR] [--cache-cap BYTES]
-                 [--working-set BYTES] [--quality Q] [--zstd-level L] [--report r.json]
-                 [--simd LEVEL]
+                 [--working-set BYTES] [--quality Q] [--zstd-level L] [--gdeflate-level L]
+                 [--report r.json] [--simd LEVEL]
       Q: ultrafast, veryfast, fast (the default), basic, slow or veryslow
       LEVEL: the vector instructions of the cook's loops, in place of the best the CPU has:
              sse2, sse4.2, avx2, avx512, neon or (built with simd-fallback) fallback
@@ -77,6 +77,9 @@ fn build(args: &[String]) -> Result<bool> {
             }
             "--zstd-level" => {
                 opts.zstd_level = Some(it.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?);
+            }
+            "--gdeflate-level" => {
+                opts.gdeflate_level = Some(it.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?);
             }
             "--report" => opts.report = Some(it.next().ok_or(USAGE)?.into()),
             "--simd" => orr_cook::force_simd_level(it.next().ok_or(USAGE)?)?,
@@ -625,9 +628,6 @@ fn bench_decode(args: &[String]) -> Result<bool> {
     let mut page = Vec::new();
     for e in a.entries() {
         let blobs = a.blobs(e);
-        if blobs.iter().any(|b| b.codec() == Codec::GDeflate) {
-            continue;
-        }
         let mesh = (e.class == Class::Mesh as u16)
             .then(|| MeshInfo::parse(&mount_blob(&a, e).ok()?).ok())
             .flatten();
@@ -674,40 +674,18 @@ fn verify(args: &[String]) -> Result<bool> {
     };
     let a = Archive::open(Path::new(path))?;
     let mut out = io::stdout().lock();
-    let (mut bad, mut unchecked) = (0, 0);
-    let gdeflate = gdeflate();
+    let mut bad = 0;
     for e in a.entries() {
-        let result = if a.blobs(e).iter().any(|b| b.codec() == Codec::GDeflate) {
-            match &gdeflate {
-                Some(g) => a.verify_with(e, g.as_ref()),
-                None => {
-                    unchecked += 1;
-                    continue;
-                }
-            }
-        } else {
-            a.verify(e)
-        };
-        if let Err(err) = result {
+        if let Err(err) = a.verify(e) {
             writeln!(out, "FAIL {} ({}): {err}", a.name(e), e.id)?;
             bad += 1;
         }
     }
     writeln!(
         out,
-        "{} entries: {} ok, {bad} failed, {unchecked} not checked (GDeflate without the gdeflate feature)",
+        "{} entries: {} ok, {bad} failed",
         a.entries().len(),
-        a.entries().len() - bad - unchecked
+        a.entries().len() - bad
     )?;
     Ok(bad == 0)
-}
-
-/// The CPU GDeflate decoder, with the `gdeflate` feature.
-fn gdeflate() -> Option<Box<dyn orr_pack::GDeflate>> {
-    #[cfg(feature = "gdeflate")]
-    return orr_cook::gdeflate::Libdeflate::new(1)
-        .ok()
-        .map(|g| Box::new(g) as _);
-    #[cfg(not(feature = "gdeflate"))]
-    None
 }

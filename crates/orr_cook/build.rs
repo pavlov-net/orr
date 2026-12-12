@@ -13,9 +13,10 @@
 //! checkout in `ORR_OPENSUBDIV` (else `OpenSubdiv-<tag>` under `ORR_TOOLS` or the nearest
 //! `.tools`) with the Far shim, and sets `ORR_COOK_SUBD_LIBS` to the release it read.
 //!
-//! With the `gdeflate` feature, compiles the GDeflate codec of NVIDIA's libdeflate fork from
+//! Compiles the GDeflate encoder of NVIDIA's libdeflate fork from
 //! the checkout in `ORR_GDEFLATE` (else `libdeflate-gdeflate` under `ORR_TOOLS` or the
-//! nearest `.tools`) and sets `ORR_COOK_GDEFLATE` to its commit.
+//! nearest `.tools`) and sets `ORR_COOK_GDEFLATE` to its commit. orr_pack builds the rest of
+//! the fork the encoder needs (CPU feature detection and allocator hooks).
 
 use std::path::Path;
 
@@ -189,26 +190,14 @@ fn subd() {
     println!("cargo::rustc-env=ORR_COOK_SUBD_LIBS=");
 }
 
-#[cfg(feature = "gdeflate")]
 fn gdeflate() {
     let src =
         orr_shaders::build::fetched("ORR_GDEFLATE", "libdeflate-gdeflate").unwrap_or_else(|e| {
-            panic!("the gdeflate feature needs a NVIDIA/libdeflate gdeflate checkout: {e}")
+            panic!("orr_cook needs a NVIDIA/libdeflate gdeflate checkout (cargo run -p setup): {e}")
         });
     println!("cargo::rustc-env=ORR_COOK_GDEFLATE={}", commit(&src));
-    let cpu = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
-        "lib/arm/cpu_features.c"
-    } else {
-        "lib/x86/cpu_features.c"
-    };
     // The GDeflate page bound calls the plain DEFLATE bound in `deflate_compress.c`.
-    let files = [
-        "lib/gdeflate_compress.c",
-        "lib/gdeflate_decompress.c",
-        "lib/deflate_compress.c",
-        "lib/utils.c",
-        cpu,
-    ];
+    let files = ["lib/gdeflate_compress.c", "lib/deflate_compress.c"];
     for f in files {
         println!("cargo::rerun-if-changed={}", src.join(f).display());
     }
@@ -220,7 +209,6 @@ fn gdeflate() {
 }
 
 /// The commit a git checkout has checked out, from its `HEAD` and refs.
-#[cfg(feature = "gdeflate")]
 fn commit(checkout: &Path) -> String {
     let git = checkout.join(".git");
     let read = |f: &Path| std::fs::read_to_string(f).map(|s| s.trim().to_owned());
@@ -241,6 +229,3 @@ fn commit(checkout: &Path) -> String {
         })
         .unwrap_or_else(|| panic!("{}: cannot resolve {name}", checkout.display()))
 }
-
-#[cfg(not(feature = "gdeflate"))]
-fn gdeflate() {}
