@@ -8,18 +8,22 @@
 //! NGX is available, and an overlay shows frame and GPU pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
-//! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--frames N] [--headless]
-//! [--out file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download
-//! from the sample's repository into a temporary directory, removed once they cook. `--fabric`
-//! cooks the cloth as fabric, which the sample's opaque materials leave out: translucent and with
-//! sheen, both colored by the cloth's own base color, and seen from both sides. `NAME` is the
-//! view to start from, `--view` one logged by C. The sun's angles are in degrees, its azimuth
-//! from -Z toward +X. `--reference` renders the accumulation reference at 64 bounces and 64
-//! dielectric vertices. Keys 1 to 3 jump between the views, WASD moves, Q and E sink and rise,
-//! shift moves faster and dragging with the right mouse button looks around. The arrow keys move
-//! the sun. C logs the view as a `--view` value and appends it to `sponza-views.txt` beside the
-//! executable. Headless runs render 960 x 540, for 120 frames without `--frames`, and write the
-//! last frame as a PNG; a windowed run needs `--frames` to write one.
+//! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--sdr] [--grade FILE] [--frames N]
+//! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download from
+//! the sample's repository into a temporary directory, removed once they cook. `--fabric` cooks the
+//! cloth as fabric, which the sample's opaque materials leave out: translucent and with sheen, both
+//! colored by the cloth's own base color, and seen from both sides. `NAME` is the view to start
+//! from, `--view` one logged by L. The sun's angles are in degrees, its azimuth from -Z toward +X.
+//! `--reference` renders the accumulation reference at 64 bounces and 64 dielectric vertices. Keys
+//! 1 to 3 jump between the views, WASD moves, Q and E sink and rise, shift moves faster and
+//! dragging with the right mouse button looks around. The arrow keys move the sun. L logs the view
+//! as a `--view` value and appends it to `sponza-views.txt` beside the executable. `--sdr` presents
+//! SDR even with the OS's HDR on, and H switches between SDR and HDR. `--grade FILE` grades the
+//! view from a text file (`orr_examples::grade` describes it), reread whenever it changes and
+//! written with a starter grade if it doesn't exist; C shows the view with or without it. Headless
+//! runs render 960 x 540, for 120 frames without `--frames`, and write the last frame as a PNG; a
+//! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
+//! PNG, as the display showed it: HDR from a window on an HDR display.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -30,8 +34,8 @@ use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, Time
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, HookPass,
-    LocalExposure, MeterWeights, ScreenshotRequest, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
+    HookPass, LocalExposure, MeterWeights, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -44,6 +48,7 @@ use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source};
 use orr_examples::fetch::{TempDir, download_all};
 use orr_examples::fly::{Camera, note_view};
+use orr_examples::grade::GradeFile;
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
@@ -94,6 +99,18 @@ const METER: MeterWeights = MeterWeights {
 /// The sunlit floor sits about 6 stops above the shaded arcades, more than one exposure holds;
 /// local exposure brings them halfway together, as an eye adapting to each would.
 const LOCAL_EXPOSURE: LocalExposure = LocalExposure { strength: 0.5 };
+/// GT7 with a stronger look than its reference: a longer, steeper toe that sinks the shadows, a
+/// shoulder from 30% of the peak that rolls the highlights off sooner, and more of the
+/// per-channel curve, which bends bright colors toward white.
+const TONEMAP: Gt7Params = Gt7Params {
+    blend_ratio: 0.4,
+    fade_start: 0.98,
+    fade_end: 1.16,
+    alpha: 0.25,
+    mid_point: 0.7,
+    linear_section: 0.3,
+    toe_strength: 1.6,
+};
 const WALK_SPEED: f32 = 2.0;
 const NEAR: f32 = 0.05;
 const REFERENCE_DEPTH: u32 = 64;
@@ -282,15 +299,21 @@ fn run(options: &Options) -> Option<Capture> {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
+    let request = |hdr: bool| DisplayRequest {
+        hdr,
+        vsync: !options.has("--no-vsync"),
+        ..DisplayRequest::default()
+    };
+    let mut hdr = !options.has("--sdr");
+    let mut grade = options
+        .value("--grade")
+        .map(|p| GradeFile::new(Path::new(p), TONEMAP));
     let mut display = window.as_ref().map(|w| {
         Display::new(
             gpu,
             w.window_handle(),
             w.display_handle(),
-            &DisplayRequest {
-                vsync: !options.has("--no-vsync"),
-                ..DisplayRequest::default()
-            },
+            &request(hdr),
             desc.frames_in_flight,
         )
         .expect("display")
@@ -391,7 +414,8 @@ fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
-    let capture = options.headless || options.out.is_some();
+    let out_hdr = options.value("--out-hdr").map(PathBuf::from);
+    let capture = options.headless || options.out.is_some() || out_hdr.is_some();
     let mut average = Accumulator::new(
         gpu,
         desc.frames_in_flight,
@@ -432,11 +456,24 @@ fn run(options: &Options) -> Option<Capture> {
                     camera_cut = true;
                     w.set_title(&title(&camera));
                 }
-                if key == KeyCode::KeyC {
+                if key == KeyCode::KeyL {
                     note_view("sponza", &camera);
+                }
+                if key == KeyCode::KeyH
+                    && let Some(d) = display.as_mut()
+                {
+                    hdr = !hdr;
+                    log::info!("HDR requested: {hdr}");
+                    d.set_request(&request(hdr));
+                }
+                if let Some(g) = grade.as_mut() {
+                    g.key(key);
                 }
             }
             camera.fly(w, WALK_SPEED, dt as f32);
+            if let Some(g) = grade.as_mut() {
+                g.poll();
+            }
             sun = steer_sun(w, sun, dt as f32);
             if camera_cut || camera != was || sun != sun_was {
                 average.restart(ACCUMULATE_AFTER);
@@ -466,7 +503,10 @@ fn run(options: &Options) -> Option<Capture> {
         let (extent, target) = match (&headless_target, f.display()) {
             (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
-                let label = format!("{}  sun {:.0}, {:.0} deg", camera.name, sun[0], sun[1]);
+                let mut label = format!("{}  sun {:.0}, {:.0} deg", camera.name, sun[0], sun[1]);
+                if let Some(g) = &grade {
+                    label += &format!("\n{}", g.status());
+                }
                 let text = perf.readout(
                     &label,
                     extent,
@@ -511,6 +551,8 @@ fn run(options: &Options) -> Option<Capture> {
                 ..AutoExposure::default()
             }),
             local_exposure: Some(LOCAL_EXPOSURE),
+            grade: grade.as_ref().map_or_default(GradeFile::grade),
+            gt7: grade.as_ref().map_or(TONEMAP, GradeFile::tonemap),
             ..ViewOutput::default()
         };
         f.prepare_view(&view, &lighting, &output)
@@ -548,10 +590,15 @@ fn run(options: &Options) -> Option<Capture> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
-    let captured = last
+    let shot = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
+    if let (Some(shot), Some(path)) = (&shot, &out_hdr) {
+        shot.save_png_pq(path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        log::info!("wrote {}", path.display());
+    }
+    let captured = shot.map(|shot| Capture::from_screenshot(&shot));
     drop(average);
     drop(overlay);
     drop(headless_target);
