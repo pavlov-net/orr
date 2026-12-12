@@ -98,8 +98,7 @@ impl Patterns {
         let topologies_at = (TABLE.len() as u64).next_multiple_of(16);
         let record_at = topologies_at + n * size_of::<TopologyGpu>() as u64;
         let curve_at = (record_at + size_of::<PatternTable>() as u64).next_multiple_of(16);
-        let caps = device.caps().cluster;
-        let traced = caps.max_tris > 0 && caps.max_partitions > 0;
+        let traced = device.caps().cluster.traced();
         let curve_len = if traced {
             12 * u64::from(max_vertices)
         } else {

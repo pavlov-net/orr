@@ -506,6 +506,10 @@ impl Device {
                 if let Some(max) = desc.max_partitions {
                     cluster.max_partitions = cluster.max_partitions.min(max);
                 }
+                if !desc.ray_tracing {
+                    cluster.max_tris = 0;
+                    cluster.max_partitions = 0;
+                }
                 cluster
             },
             limits: Limits {

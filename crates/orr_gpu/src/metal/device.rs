@@ -434,7 +434,7 @@ fn caps(
         // Emulated over classic structures (cluster.rs).
         cluster: ClusterCaps {
             formats: &[ClusterVertexFormat::F32x3],
-            max_tris: 256,
+            max_tris: if desc.ray_tracing { 256 } else { 0 },
             max_verts: 256,
             align_clas: cluster::ALIGN,
             align_template: cluster::ALIGN,
@@ -443,7 +443,11 @@ fn caps(
             align_bounds: 32,
             max_geometry_index: (1 << 24) - 1,
             omm_in_clusters: false,
-            max_partitions: desc.max_partitions.map_or(1 << 16, |max| max.min(1 << 16)),
+            max_partitions: if desc.ray_tracing {
+                desc.max_partitions.map_or(1 << 16, |max| max.min(1 << 16))
+            } else {
+                0
+            },
         },
         limits: Limits {
             max_image_slots: desc.image_heap_slots,

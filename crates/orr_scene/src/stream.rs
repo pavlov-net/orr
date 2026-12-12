@@ -674,7 +674,7 @@ impl Streaming {
             block,
             "stream pool",
         )));
-        let clas = if caps.cluster.max_tris > 0 && caps.cluster.max_partitions > 0 {
+        let clas = if caps.cluster.traced() {
             let pool = ClasPool::new(device, pools.mesh, block)?;
             Some(Arc::new(pool))
         } else {

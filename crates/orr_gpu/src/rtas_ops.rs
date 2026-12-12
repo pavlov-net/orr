@@ -249,3 +249,10 @@ pub struct ClusterCaps {
     /// Partitions a PTLAS holds at most ([`PtlasLimits::partitions`]).
     pub max_partitions: u32,
 }
+
+impl ClusterCaps {
+    /// The device builds cluster and partitioned acceleration structures, so scenes trace.
+    pub fn traced(&self) -> bool {
+        self.max_tris > 0 && self.max_partitions > 0
+    }
+}

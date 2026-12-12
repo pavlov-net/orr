@@ -10,7 +10,8 @@ use orr_gpu::{
     ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureIndex,
 };
 use orr_scene::{
-    DepthOfField, Lens, LensDistortion, Projection, SkyStats, ViewArena, ViewConstants,
+    DepthOfField, GBufferChannel, Lens, LensDistortion, Projection, SkyStats, ViewArena,
+    ViewConstants,
 };
 
 use crate::dof::{DofKernels, DofTargets};
@@ -25,6 +26,7 @@ use crate::shaders::exposure::adapt::{self, AdaptParams, ExposureTelemetryGpu};
 use crate::shaders::exposure::meter;
 use crate::shaders::hook_inputs;
 use crate::shaders::tonemap::{self, TonemapConstants};
+use crate::shaders::unlit;
 use crate::{
     AutoExposure, ChainImages, CompensationCurve, DepthOfFieldPass, DistortionField,
     DofGuideImages, DofHoleMask, DofPath, Exposure, ExposureTelemetry, GlareComposite, GlareMethod,
@@ -46,6 +48,7 @@ pub struct OutputKernels {
     tonemap_hook_source: ComputePipeline,
     compose: ComposeKernel,
     scene_referred: ComputePipeline,
+    unlit: ComputePipeline,
 }
 
 /// `ExposureState::initialized` (`adapt.slang`): no exposure set, the exposure set with the
@@ -89,7 +92,9 @@ const _: () =
 const ZEROS: u64 = COMPENSATION + 4 * COMPENSATION_ENTRIES as u64;
 const BLACK_ROOTS: u64 = (ZEROS + 4 * HISTOGRAM_WORDS).next_multiple_of(256);
 const BLACK_ROOT_STRIDE: u64 = 256;
-const UPLOAD_BYTES: u64 = BLACK_ROOTS + 2 * BLACK_ROOT_STRIDE;
+const UNLIT_ROOT: u64 = BLACK_ROOTS + 2 * BLACK_ROOT_STRIDE;
+const UPLOAD_BYTES: u64 = UNLIT_ROOT + 256;
+const _: () = assert!(size_of::<unlit::Root>() as u64 <= 256);
 const _: () = assert!(size_of::<compose::Root>() as u64 <= BLACK_ROOT_STRIDE);
 const _: () =
     assert!(size_of::<crate::shaders::post::dof::Root>() as u64 <= GLARE_ROOTS - DOF_ROOT);
@@ -612,6 +617,7 @@ impl OutputKernels {
                 &ShaderStage::new(gpu, &compose::MODULE, "scene_referred", SpecData::default())?,
                 "screenshot_scene_referred",
             )?,
+            unlit: pipeline(&unlit::MODULE, "unlit")?,
         })
     }
 
@@ -636,6 +642,40 @@ impl OutputKernels {
             let root = roots.put(BLACK_ROOTS + i as u64 * BLACK_ROOT_STRIDE, &root);
             list.dispatch(&self.compose.0, root, groups(extent, 8));
         }
+        list.end_pass();
+    }
+
+    /// Records an unlit view's image ([`orr_scene::ViewDesc`] rendered at `extent`): each
+    /// pixel's `channel` of its `gbuffer` surface at paper white, into `radiance` in Rec.2020
+    /// and into `linear` in the primaries of `display`. Orders nothing after it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn unlit(
+        &self,
+        list: &mut CommandList<'_>,
+        view: &mut OutputView,
+        frame: u64,
+        constants: GpuPtr<ViewConstants>,
+        gbuffer: GpuPtr<orr_scene::GBufferGpu>,
+        channel: GBufferChannel,
+        targets: [StorageImageIndex; 2],
+        extent: [u32; 2],
+        display: &ResolvedDisplay,
+    ) {
+        let root = unlit::Root {
+            view: constants,
+            gbuffer,
+            radiance: targets[0],
+            linear: targets[1],
+            width: extent[0],
+            height: extent[1],
+            encoding: encoding_id(display.encoding),
+            channel: channel as u32,
+            _pad0: 0,
+            _pad1: 0,
+        };
+        let root = view.roots(frame).put(UNLIT_ROOT, &root);
+        list.begin_pass("unlit", false);
+        list.dispatch(&self.unlit, root, groups(extent, 8));
         list.end_pass();
     }
 
