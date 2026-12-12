@@ -1,0 +1,42 @@
+name: worker
+
+# Deploys the worker that serves orr.graphics from the bucket the ci workflow publishes the site
+# into (docs/README.md, Versions). It runs only when the worker changes, and by hand for the first
+# deploy.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/worker.yml
+      - docs/worker/**
+      - docs/src/versions.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds the Cloudflare account's id and the token below; only main and release tags may use it.
+    environment: docs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: docs/.bun-version
+      - name: Deploy the worker
+        working-directory: docs/worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        # renovate: datasource=npm depName=wrangler
+        run: bunx wrangler@4.173.1 deploy

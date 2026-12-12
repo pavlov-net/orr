@@ -19,11 +19,12 @@ export function folder(version: string): string {
 
 /** versions.json, at the top of the bucket, which the version menu and the worker read. */
 export interface Versions {
-  /** The newest release's folder; none before the first release. */
-  latest: string | null;
   /** The release folders, newest first. */
   releases: string[];
 }
+
+/** The folder the site's other paths lead to: the newest release's, or main's before the first. */
+export const latest = (versions: Versions): string => versions.releases[0] ?? "main";
 
 /** How the version menu names a folder: main, 1, 0.2 or 0.0.3. */
 export const label = (name: string): string =>

@@ -8,11 +8,17 @@
  */
 import { join } from "node:path";
 import { CryptoHasher, file, Glob, S3Client } from "bun";
-import { folder, type Versions } from "./versions.ts";
+import { folder, label, type Versions } from "./versions.ts";
 
 const version = process.argv[2];
 if (!version) throw new Error("usage: bun src/publish.ts <main | release version>");
 const prefix = `${folder(version)}/`;
+const dist = join(import.meta.dir, "../dist");
+
+// A missing or partial build, or one for another version, would empty or overwrite the folder.
+const home = file(join(dist, "index.html"));
+if (!(await home.exists()) || !(await home.text()).includes(`"/${prefix}`))
+  throw new Error(`dist/ holds no build for /${prefix}: build with ORR_DOCS_VERSION=${version}`);
 
 const env = (name: string): string => {
   const value = process.env[name];
@@ -25,7 +31,6 @@ const bucket = new S3Client({
   endpoint: `https://${env("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com`,
   bucket: "orr-docs",
 });
-const dist = join(import.meta.dir, "../dist");
 
 /** Runs `work` on each item, `width` at a time. */
 async function each<T>(items: T[], work: (item: T) => Promise<unknown>, width = 32) {
@@ -73,20 +78,14 @@ await each(stale, (key) => bucket.delete(key));
 console.log(`${prefix}: ${changed.length} of ${paths.length} files sent, ${stale.length} removed`);
 
 if (version !== "main") {
-  // Release folders sort by their numbers: v1 after v0-2, which comes after v0-0-3.
-  const numbers = (name: string) => name.slice(1).split("-").map(Number);
-  const newer = (a: string, b: string) => {
-    const [x, y] = [numbers(a), numbers(b)];
-    for (let i = 0; i < Math.max(x.length, y.length); i++)
-      if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0);
-    return 0;
-  };
   const list = bucket.file("versions.json");
-  const versions: Versions = (await list.exists())
-    ? await list.json()
-    : { latest: null, releases: [] };
-  const releases = [...new Set([...versions.releases, folder(version)])].sort(newer);
-  const next: Versions = { latest: releases[0] ?? null, releases };
-  await list.write(`${JSON.stringify(next, null, 2)}\n`, { type: "application/json" });
-  console.log(`versions.json: latest ${next.latest}, releases ${releases.join(", ")}`);
+  const versions: Versions = (await list.exists()) ? await list.json() : { releases: [] };
+  // Newest first, by the numbers in the folders' names: v1, v0-2, v0-0-3.
+  const releases = [...new Set([...versions.releases, folder(version)])].sort((a, b) =>
+    label(b).localeCompare(label(a), "en", { numeric: true }),
+  );
+  await list.write(`${JSON.stringify({ releases } satisfies Versions, null, 2)}\n`, {
+    type: "application/json",
+  });
+  console.log(`versions.json: ${releases.join(", ")}`);
 }

@@ -3,9 +3,10 @@
 // of Starlight's language menu, which a site in one language doesn't show. A build at the root, as
 // in `bun run dev`, belongs to no version and has no menu.
 import Select from "@astrojs/starlight/components/Select.astro";
+import { base } from "../llms.ts";
 import { label } from "../versions.ts";
 
-const folder = import.meta.env.BASE_URL.replaceAll("/", "");
+const folder = base.slice(1);
 ---
 
 {
@@ -24,8 +25,10 @@ const folder = import.meta.env.BASE_URL.replaceAll("/", "");
 <script>
   import { label, type Versions } from "../versions.ts";
 
-  // Lists the versions from versions.json, which the worker serves beside the folders, and goes to
-  // the same page in the version picked.
+  // versions.json, which the worker serves beside the folders, read once for both copies of the menu.
+  let read: Promise<Versions | undefined> | undefined;
+
+  // Lists the versions, and goes to the same page in the version picked.
   class VersionSelect extends HTMLElement {
     constructor() {
       super();
@@ -40,19 +43,21 @@ const folder = import.meta.env.BASE_URL.replaceAll("/", "");
       window.addEventListener("pageshow", () => {
         select.value = current;
       });
-      void fetch("/versions.json")
-        .then((response) => (response.ok ? (response.json() as Promise<Versions>) : undefined))
-        .then((versions) => {
-          if (!versions) return;
-          const names = ["main", ...versions.releases];
-          if (!names.includes(current)) names.push(current);
-          select.replaceChildren(
-            ...names.map((name) => {
-              const text = name === versions.latest ? `${label(name)} (latest)` : label(name);
-              return new Option(text, name, false, name === current);
-            }),
-          );
-        });
+      read ??= fetch("/versions.json").then((response) =>
+        response.ok ? (response.json() as Promise<Versions>) : undefined,
+      );
+      void read.then((versions) => {
+        if (!versions) return;
+        const names = ["main", ...versions.releases];
+        if (!names.includes(current)) names.push(current);
+        const [newest] = versions.releases;
+        select.replaceChildren(
+          ...names.map((name) => {
+            const text = name === newest ? `${label(name)} (latest)` : label(name);
+            return new Option(text, name, false, name === current);
+          }),
+        );
+      });
     }
   }
   customElements.define("orr-version-select", VersionSelect);

@@ -135,13 +135,6 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: bun docs/src/publish.ts main
-      - name: Deploy the worker
-        working-directory: docs/worker
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        # renovate: datasource=npm depName=wrangler
-        run: bunx wrangler@4.173.1 deploy
 
   test:
     name: test (${{ matrix.os }})
