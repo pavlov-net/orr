@@ -70,8 +70,8 @@ use crate::clusters::ClusterTable;
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
-    BlobSource, Loading, Msg, Queue, Resumable, decodes_on_gpu, landed, read_into,
-    read_stored_into, reads_straight, stored_room,
+    BlobSource, Loading, Msg, Queue, Resumable, decodes_on_gpu, decompress_regions, landed,
+    read_into, read_stored_into, reads_straight, stored_room,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -3569,36 +3569,6 @@ fn page_head(a: &Archive, b: &Blob, stored: &[u8]) -> Result<Vec<u8>> {
         }
     }
     Ok(head)
-}
-
-/// One region per GDeflate chunk of blob `b`, or of its chunk `chunk`, whose stored bytes
-/// start at `src`, decompressing to `dst`.
-fn decompress_regions(
-    a: &Archive,
-    b: &Blob,
-    chunk: Option<u32>,
-    src: u64,
-    dst: u64,
-) -> Vec<DecompressRegion> {
-    let chunks = a.chunks(b);
-    let region = |j: u32, src: u64, dst: u64| DecompressRegion {
-        src,
-        dst,
-        compressed_bytes: u64::from(chunks[j as usize].stored_len),
-        decompressed_bytes: u64::from(b.chunk_len(j)),
-    };
-    if let Some(j) = chunk {
-        return vec![region(j, src, dst)];
-    }
-    let mut src = src;
-    let step = u64::from(b.chunk_raw_len());
-    (0..b.chunk_count.into())
-        .map(|j: u32| {
-            let r = region(j, src, dst + u64::from(j) * step);
-            src += r.compressed_bytes;
-            r
-        })
-        .collect()
 }
 
 /// Queues the decode of a streamed mesh page's stored bytes at `stored` (address and bytes),

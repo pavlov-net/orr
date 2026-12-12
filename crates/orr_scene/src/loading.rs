@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use orr_io::{AlignedBuf, ReadBuffers, ReadFile, Ring, SECTOR, Wake};
 
-use orr_gpu::{Device, ImportedMemory, QueueKind, TimelinePoint};
+use orr_gpu::{DecompressRegion, Device, ImportedMemory, QueueKind, TimelinePoint};
 use orr_pack::{Archive, Blob, Codec, Filter};
 
 use crate::edit::{self, EditBatch, EditTask};
@@ -1111,6 +1111,36 @@ pub(crate) fn read_stored_into(
             ),
         },
     );
+}
+
+/// One region per GDeflate chunk of blob `b`, or of its chunk `chunk`, whose stored bytes
+/// start at `src`, decompressing to `dst`.
+pub(crate) fn decompress_regions(
+    a: &Archive,
+    b: &Blob,
+    chunk: Option<u32>,
+    src: u64,
+    dst: u64,
+) -> Vec<DecompressRegion> {
+    let chunks = a.chunks(b);
+    let region = |j: u32, src: u64, dst: u64| DecompressRegion {
+        src,
+        dst,
+        compressed_bytes: u64::from(chunks[j as usize].stored_len),
+        decompressed_bytes: u64::from(b.chunk_len(j)),
+    };
+    if let Some(j) = chunk {
+        return vec![region(j, src, dst)];
+    }
+    let mut src = src;
+    let step = u64::from(b.chunk_raw_len());
+    (0..b.chunk_count.into())
+        .map(|j: u32| {
+            let r = region(j, src, dst + u64::from(j) * step);
+            src += r.compressed_bytes;
+            r
+        })
+        .collect()
 }
 
 /// Reads the `len` stored bytes of blob `b` or chunk `chunk`, which need no decode, straight

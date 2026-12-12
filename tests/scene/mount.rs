@@ -1184,6 +1184,48 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
     assert_clean();
 }
 
+/// A device without memory decompression decodes a cooked pack's GDeflate blobs on the CPU and
+/// places the same assets as one that decompresses them on the loading queue.
+#[cfg(not(target_vendor = "apple"))]
+#[test]
+fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
+    let _serial = serial();
+    assert!(
+        device().caps().memory_decompression,
+        "the test device decompresses"
+    );
+    let bytes = pack();
+    let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
+    assert!(
+        a.entries()
+            .iter()
+            .flat_map(|e| a.blobs(e))
+            .any(|b| b.codec() == Codec::GDeflate),
+        "the cooked pack holds GDeflate blobs"
+    );
+    let cpu = second_device(DeviceDesc {
+        name: "orr-test-no-decompression",
+        skip_extensions: &[c"VK_EXT_memory_decompression"],
+        ..DeviceDesc::default()
+    });
+    assert!(!cpu.caps().memory_decompression);
+    let mounted = |dev: &Device| {
+        let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
+        let _workers = Workers::start(&scenes, 2);
+        let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
+        ready_whole(&mut scenes, m, &a);
+        snapshot(&scenes, &Gpu(dev), m, &a)
+    };
+    let on_cpu = mounted(&cpu);
+    assert!(on_cpu == mounted(device()), "CPU and GPU decodes differ");
+    assert_eq!(
+        cpu.validation_messages(),
+        0,
+        "validation messages (see the log)"
+    );
+    assert_clean();
+}
+
 fn upload_bytes() -> u64 {
     device().memory_report().kinds[0].bytes
 }
