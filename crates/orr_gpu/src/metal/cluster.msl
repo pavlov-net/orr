@@ -6,7 +6,7 @@
 // A CLAS follows it with its vertices (f32x3), its indices (u32x3) and per-triangle data
 // (cluster ID, geometry index and flags, triangle in the cluster, then the three corners for
 // hits to fetch: DATA_WORDS words); a template has no vertices and leaves the corners. The
-// triangles are in runs of one geometry index and opacity (`run_key`), each a Metal geometry.
+// triangles are in runs of one geometry index and opacity, each a Metal geometry.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -35,8 +35,8 @@ ulong resolve(ulong a, thread bool& cluster) {
 
 // --- CLAS, templates and instantiations -------------------------------------------------
 
-// `keys`, when not 0, takes each triangle's geometry word in the object's order.
-struct PackJob { ulong dst; ulong record; ulong keys; uint kind; uint pad; };
+// Only a cluster whose input order changes has a permutation.
+struct PackJob { ulong dst; ulong record; ulong order; uint kind; uint pad; };
 struct PackArgs { device const PackJob* jobs; };
 
 uint load_index(ulong base, uint i, uint bytes) {
@@ -51,10 +51,34 @@ uint geometry_word(uint base, uint t) {
     return (((base & 0xffffff) + (t & 0xffffff)) & 0xffffff) | ((base | t) & 0xe0000000u);
 }
 
-// The order of a triangle's geometry word: by geometry index, then opaque before not, so each
-// (geometry, opacity) run is one Metal geometry with its own function table offset.
-uint run_key(uint w) {
-    return ((w & 0xffffff) << 1) | ((w & GEOMETRY_OPAQUE_BIT) != 0 ? 0u : 1u);
+// Read per-triangle geometry with the records, before the CPU describes the builds.
+// The count bounds the records, and max_total_tris bounds the shared word pool.
+struct GeometryArgs {
+    device const uint* records;
+    device const uint* count;
+    device atomic_uint* used;
+    device uint* starts;
+    device uint* words;
+    uint stride;
+    uint capacity;
+};
+
+kernel void read_geometry(constant GeometryArgs& a [[buffer(0)]],
+                          uint g [[threadgroup_position_in_grid]],
+                          uint tid [[thread_position_in_threadgroup]]) {
+    if (g >= min(*a.count, a.capacity)) return;
+    device const uint* r = a.records + ulong(g) * a.stride;
+    ulong flags = ulong(r[10]) | ulong(r[11]) << 32;
+    if (flags == 0) return;
+    uint tris = r[2] & 0x1ff;
+    threadgroup uint first;
+    if (tid == 0) {
+        first = atomic_fetch_add_explicit(a.used, tris, memory_order_relaxed);
+        a.starts[g] = first;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint t = tid; t < tris; t += 64)
+        a.words[first + t] = geometry_word(r[3], at<uint>(flags)[t]);
 }
 
 // One threadgroup per job: a ClasBuild or TemplateBuild record (kind 1 or 2) or an
@@ -116,35 +140,17 @@ kernel void pack(constant PackArgs& a [[buffer(0)]], uint g [[threadgroup_positi
             for (uint c = 0; c < 3; c++) v_out[i * 3 + c] = as_type<float>(as_type<uint>(src[c]) & keep);
         }
     }
-    // Each triangle's geometry word, then the triangles sorted by it (stable), each keeping
-    // its index in the cluster: a template's are sorted already, and its triangles carry
-    // their indices to its instantiations.
-    threadgroup uint words[256];
     device const uint* ti = tmpl != nullptr ? tmpl + HEADER / 4 : nullptr;
     device const uint* tp = tmpl != nullptr ? tmpl + HEADER / 4 + tris * 3 : nullptr;
-    for (uint t = tid; t < tris; t += 64) {
-        if (tmpl != nullptr) {
-            uint w = tp[t * DATA_WORDS + 1];
-            words[t] = (((w & 0xffffff) + geometry_offset) & 0xffffff) | (w & 0xe0000000u);
-        } else {
-            words[t] = flags != 0 ? geometry_word(base, at<uint>(flags)[t]) : base;
-        }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint t = tid; t < tris; t += 64) {
-        uint w = words[t];
-        uint key = run_key(w);
-        uint r = 0;
-        for (uint u = 0; u < tris; u++) {
-            uint k = run_key(words[u]);
-            r += k < key || (k == key && u < t) ? 1 : 0;
-        }
+    for (uint rank = tid; rank < tris; rank += 64) {
+        uint t = job.order == 0 ? rank : at<uint>(job.order)[rank];
+        uint w = tmpl != nullptr ? geometry_word(geometry_offset, tp[t * DATA_WORDS + 1])
+                                 : flags != 0 ? geometry_word(base, at<uint>(flags)[t]) : base;
         for (uint c = 0; c < 3; c++)
-            i_out[r * 3 + c] = tmpl != nullptr ? ti[t * 3 + c] : load_index(indices, t * 3 + c, ibytes);
-        p_out[r * DATA_WORDS] = cluster;
-        p_out[r * DATA_WORDS + 1] = w;
-        p_out[r * DATA_WORDS + 2] = tmpl != nullptr ? tp[t * DATA_WORDS + 2] : t;
-        if (job.keys != 0) at<uint>(job.keys)[r] = w;
+            i_out[rank * 3 + c] = tmpl != nullptr ? ti[t * 3 + c] : load_index(indices, t * 3 + c, ibytes);
+        p_out[rank * DATA_WORDS] = cluster;
+        p_out[rank * DATA_WORDS + 1] = w;
+        p_out[rank * DATA_WORDS + 2] = tmpl != nullptr ? tp[t * DATA_WORDS + 2] : t;
     }
     if (!clas) return;
     // The corners, once every vertex is written.
