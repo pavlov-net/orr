@@ -20,7 +20,8 @@ import orr_lighting.interiors;
 import orr_lighting.guides;
 
 // `LayerTilesRoot.flags`.
-static const uint LAYER_TILES_EVERYWHERE = 1 << 0; // the eye lies in a medium: trace every tile
+static const uint LAYER_TILES_EVERYWHERE = 1 << 0;
+static const uint LAYER_TILES_NONE = 1 << 1;
 
 // What picks the tiles the view's paths look for layers in.
 public struct LayerTilesRoot
@@ -45,6 +46,12 @@ public void layer_tiles_body(LayerTilesRoot r, uint2 tile)
     if (tile.x >= columns || tile.y >= rows)
         return;
     uint index = tile.y * columns + tile.x;
+    // No guides are written, even when the G-buffer has no marks.
+    if ((r.flags & LAYER_TILES_NONE) != 0)
+    {
+        traced_tiles(r.layers, extent)[index] = 0;
+        return;
+    }
     uint* marks = r.gbuffer.layer_tiles;
     bool traced = marks == nullptr || (r.flags & LAYER_TILES_EVERYWHERE) != 0 || marks[count] != 0;
     for (int dy = -1; dy <= 1 && !traced; dy++)

@@ -1105,6 +1105,7 @@ const LAYER_TILE: u32 = 8;
 
 /// `LayerTilesRoot.flags` (`dielectric.slang`).
 const LAYER_TILES_EVERYWHERE: u32 = 1 << 0;
+const LAYER_TILES_NONE: u32 = 1 << 1;
 
 /// What the view's paths and the guide resolve read for one view and frame.
 #[derive(Clone, Copy, Debug)]
@@ -1673,8 +1674,8 @@ fn support_may(
 /// Which masked support kernels a frame of a scene that may hold `features` runs under
 /// `lighting`, with [`ViewPass::particle_lighting`] as `particle_lighting`: what a view asks for
 /// ahead and what its frame's records take. The layer guides run where a tile can be listed:
-/// the scene may hold a layer, or the view names the eye's interior or is the reference, which
-/// list every tile.
+/// the scene may hold a layer, the view names the eye's interior or the reference may cross
+/// an interior near the eye.
 fn support_runs(
     masked: &MaskedSupport,
     features: SceneFeatures,
@@ -1691,7 +1692,7 @@ fn support_runs(
     Runs {
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
-            || reference,
+            || reference && features.contains(SceneFeatures::INTERIORS),
         froxel_light: readers.lit,
         media_apply: readers.fogged && shows_media(lighting),
     }
@@ -2807,10 +2808,13 @@ impl LightingKernels {
             None
         };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
-        let mut tile_flags = 0;
-        if lighting.camera_medium.is_some() || lighting.reference.is_some() {
-            tile_flags |= LAYER_TILES_EVERYWHERE;
-        }
+        let tile_flags = if guides.is_none() {
+            LAYER_TILES_NONE
+        } else if lighting.camera_medium.is_some() || lighting.reference.is_some() {
+            LAYER_TILES_EVERYWHERE
+        } else {
+            0
+        };
         let tiles_root = view.layer_tile_roots.write(
             slot,
             LayerTilesRoot {
@@ -2844,14 +2848,14 @@ impl LightingKernels {
             tiles_root,
             [tx.div_ceil(gx), ty.div_ceil(gy), 1],
         );
-        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&self.support.layer_args, tiles_root, [1, 1, 1]);
-        list.barrier(
-            Stages::COMPUTE,
-            Stages::COMPUTE | Stages::RAY,
-            Hazards::DRAW_ARGUMENTS,
-        );
         if let Some(set) = &guides {
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(&self.support.layer_args, tiles_root, [1, 1, 1]);
+            list.barrier(
+                Stages::COMPUTE,
+                Stages::COMPUTE | Stages::RAY,
+                Hazards::DRAW_ARGUMENTS,
+            );
             let guides = set.get(Masked::LayerGuides).expect("taken above");
             list.dispatch_indirect_inline(guides, path, args.offset(4).cast());
         }
