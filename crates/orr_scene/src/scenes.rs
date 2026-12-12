@@ -3213,7 +3213,7 @@ impl<'a> Frame<'a> {
         };
         let sizes = TargetSizes {
             extent: view.render_extent.to_array(),
-            extended: core.materials.any_extended(),
+            extended: features.contains(SceneFeatures::EXTENDED),
             bins: core.raster.bins,
         };
         let resolve = core.raster.choose_resolve(

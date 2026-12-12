@@ -71,6 +71,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_TILES => "no quick scene's textures cook as tiles",
     path_may2::MAY2_STREAMS,
     path_may2::MAY2_DECALS => "no quick scene has a decal",
+    path_may2::MAY2_MORE_TEXTURES,
     path_may2::MAY2_PRODUCERS => "producers are the consumer's, not the stage's",
     path_may2::MAY2_STRANDS => "producers are the consumer's, not the stage's",
     path_may2::MAY2_SKINNING => "the harness places no posed content",
@@ -88,6 +89,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_MANIFOLDS,
     path_may2::MAY2_DOMES,
     path_may2::MAY2_POINTS => "producers are the consumer's, not the stage's",
+    path_may2::MAY2_EXTENDED,
 ];
 
 /// Names of every bit set in `mask`, in [`BITS`] order.

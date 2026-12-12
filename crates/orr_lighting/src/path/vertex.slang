@@ -643,7 +643,7 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
     }
     g.raster_error = sh.geometric_error;
     g.bsdf.emission = apply_hdr_ceiling(g.bsdf.emission * v.exposure[v.exposure_slot].pre_exposure);
-    GBufferWords words = encode_gsurface(g, raster.x.index != IMAGE_NONE);
+    GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && raster.x.index != IMAGE_NONE);
     uint flags = words.a.w >> 24;
     raster.a.get<RWTexture2D<uint4>>()[pixel] = words.a;
     raster.b.get<RWTexture2D<uint2>>()[pixel] = words.b;
