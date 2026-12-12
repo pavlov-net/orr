@@ -1161,7 +1161,7 @@ void froxel_chain(uint4* at, float u, bool seeded)
     store_coherent(at + MANIFOLD_BENT_WORD + 1, asuint(float4(arrival, total)));
 }
 
-// Leaves a froxel job's chains in manifold words `at` as one walk's (`froxel_walk_job`): their sum
+// Leaves a froxel job's chains in manifold words `at` as one walk's (`path_froxel_walks`): their sum
 // as the through word's light at density 1, and the kept chain's first leg and start.
 void froxel_end(uint4* at)
 {
@@ -2119,13 +2119,13 @@ public void view_paths(PathRoot r)
     // hero's path. A thin lens's background layer and the debug views do not split.
     bool splits = may(MAY_DISPERSION) && path_disperses(r) && list != nullptr && !path_reference(r) && !path_layer_view(r)
         && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);
-    uint passes = two ? 2u : 1u;
-    for (uint pass = 0; UNIFORM_REORDER ? group_any(pass < passes) : pass < passes; pass++)
+    for (uint pass = 0; pass < 2; pass++)
     {
         bool second = pass == 1;
-        // Under UNIFORM_REORDER a thread past its own passes runs its group's with no path.
-        bool here = !UNIFORM_REORDER || pass < passes;
-        bool live = runs && here;
+        if (second && (!frost_pass(r) || !group_any(two)))
+            break;
+        // A thread without a second path still reaches its group's invokes.
+        bool live = second ? two : runs;
         if (UNIFORM_REORDER || live)
         {
             bool starts_inside = false;
@@ -2155,7 +2155,7 @@ public void view_paths(PathRoot r)
         }
         if (second)
         {
-            if (here)
+            if (two)
                 r.layers[index].background = guide_luminance(pre_exposure * radiance);
             break;
         }
@@ -2324,67 +2324,78 @@ public void path_froxel_walks(PathRoot r)
     bool inside = launch_inside();
     for (uint n = slot; group_any(inside && n < count); n += launch_size().x)
     {
-        if (inside && n < count)
-            froxel_walk_job(r, slot, f, f.walks.jobs[n]);
-        else
-        {
-            Payload e;
-            e.words = uint4(0);
-            reorder_invoke(traced_nothing(), e);
-        }
+        bool live = inside && n < count;
+        uint i = 0;
+        if (live)
+            i = f.walks.jobs[n];
+        froxel_walk_job(r, slot, f, live, i);
     }
 }
 
-// Walks froxel job `i` in `slot` (`path_froxel_walks`).
-void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, uint i)
+// Walks froxel job `i` in `slot` (`path_froxel_walks`) where `live`. Every thread of the group
+// reaches the one reorder, a thread with no job with nothing to invoke.
+void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
 {
-    RayJob job = f.trace.jobs[i];
-    Interior around = may(MAY_INTERIORS) ? Interior(f.around[job.user]) : Interior();
-    bool point = may(MAY_LOCAL_LIGHTS) && (job.flags & JOB_RECALL) == 0 && job.extra != 0;
-    // A winner's ray stops short of the point drawn on its light by a part in 10^4.
-    float3 target = point ? job.origin + job.direction * (job.t_max / (1.0 - 1e-4)) : job.direction;
-    uint4* at = path_hot(r, slot);
-    store_coherent(at, uint4(0));
-    store_coherent(at + 2, uint4(0));
-    store_coherent(at + 4, uint4(asuint(job.origin), 0));
-    store_coherent(at + 5, uint4(asuint(target), 0));
-    uint4* words = path_manifold(r, slot);
-    bool inside = around.count > 0;
-    if (inside)
-        store_list(words + MANIFOLD_LIST_WORD, around);
-    uint source = (inside ? MANIFOLD_LIST_JOB : MANIFOLD_LIST_NONE) | (point ? job.extra << MANIFOLD_LIGHT_SHIFT : 0);
-    store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(job.origin), source));
-    store_coherent(words + WALK_DIR, uint4(0));
-    // A job whose seeds look for its light's chains where its ray met no solid glass has its
-    // straight way's result from the thin tracer or the full handling: that way's light starts the
-    // chains' sum, as the walk's would, and stands for their first legs as one of them, with no leg
-    // in the froxel's interior, which a straight way leaving it meets solid glass on.
-    ShadowResult traced = f.trace.results[i];
-    bool recalls = (job.flags & JOB_RECALL) != 0 && traced.status != SHADOW_WALKS;
-    bool seeds_only = ((job.flags & JOB_SEEDS) != 0 || recalls) && traced.status != SHADOW_WALKS;
+    RayJob job = RayJob();
+    Interior around = Interior();
+    bool point = false;
+    bool inside = false;
     float3 straight = float3(0.0);
-    if (seeds_only)
-    {
-        float3 depth;
-        float3 t = thin_outcome(r.scene, job.t_max, SHADOW_UNBENT, traced, around, depth);
-        if (traced.status == SHADOW_FULL)
-        {
-            t = traced.transmittance;
-            depth = f.trace.full[i].depth;
-        }
-        if (any(t > 0.0))
-            straight = t * exp(-depth) * (point ? f.rays[job.user].radiance : float3(1.0));
-    }
-    float chance = f.rays[job.user].seeding;
-    store_coherent(words + FROXEL_SEED_WORD, uint4(asuint(chance > 0.0 ? 1.0 / chance : 0.0), 0, 0, 0));
-    store_coherent(words + MANIFOLD_BENT_WORD, asuint(float4(straight, 0.0)));
-    store_coherent(words + MANIFOLD_BENT_WORD + 1, asuint(float4(job.direction, luminance_rec2020(straight))));
-    store_coherent(words + FROXEL_CHAIN_WORD, uint4(NO_CHAIN, 0, 0, 0));
-    if (recalls)
-        store_coherent(words + MANIFOLD_THROUGH_WORD, uint4(asuint(oct_decode_snorm16(job.extra)), 0));
+    uint4* words = path_manifold(r, slot);
     Payload e;
-    e.words = uint4(WALK_CALL_ESTIMATE, shadow_cover(SHADOW_PATH, SHADOW_MASK, job.depth, false).word, (point ? ESTIMATE_POINT : 0) | (seeds_only ? ESTIMATE_SEEDS : 0) | (recalls ? ESTIMATE_RECALL : 0) | (recalls && (job.flags & JOB_RECALL_SEEDED) != 0 ? ESTIMATE_RECALL_SEEDED : 0), 0);
-    reorder_invoke(traced_miss(MISS_WALK, path_ray(job.origin, job.direction, 0.0)), e);
+    e.words = uint4(0);
+    Traced h = traced_nothing();
+    if (live)
+    {
+        job = f.trace.jobs[i];
+        around = may(MAY_INTERIORS) ? Interior(f.around[job.user]) : Interior();
+        point = may(MAY_LOCAL_LIGHTS) && (job.flags & JOB_RECALL) == 0 && job.extra != 0;
+        // A winner's ray stops short of the point drawn on its light by a part in 10^4.
+        float3 target = point ? job.origin + job.direction * (job.t_max / (1.0 - 1e-4)) : job.direction;
+        uint4* at = path_hot(r, slot);
+        store_coherent(at, uint4(0));
+        store_coherent(at + 2, uint4(0));
+        store_coherent(at + 4, uint4(asuint(job.origin), 0));
+        store_coherent(at + 5, uint4(asuint(target), 0));
+        inside = around.count > 0;
+        if (inside)
+            store_list(words + MANIFOLD_LIST_WORD, around);
+        uint source = (inside ? MANIFOLD_LIST_JOB : MANIFOLD_LIST_NONE) | (point ? job.extra << MANIFOLD_LIGHT_SHIFT : 0);
+        store_coherent(words + MANIFOLD_FROM_WORD, uint4(asuint(job.origin), source));
+        store_coherent(words + WALK_DIR, uint4(0));
+        // A job whose seeds look for its light's chains where its ray met no solid glass has its
+        // straight way's result from the thin tracer or the full handling: that way's light
+        // starts the chains' sum, as the walk's would, and stands for their first legs as one of
+        // them, with no leg in the froxel's interior, which a straight way leaving it meets solid
+        // glass on.
+        ShadowResult traced = f.trace.results[i];
+        bool recalls = (job.flags & JOB_RECALL) != 0 && traced.status != SHADOW_WALKS;
+        bool seeds_only = ((job.flags & JOB_SEEDS) != 0 || recalls) && traced.status != SHADOW_WALKS;
+        if (seeds_only)
+        {
+            float3 depth;
+            float3 t = thin_outcome(r.scene, job.t_max, SHADOW_UNBENT, traced, around, depth);
+            if (traced.status == SHADOW_FULL)
+            {
+                t = traced.transmittance;
+                depth = f.trace.full[i].depth;
+            }
+            if (any(t > 0.0))
+                straight = t * exp(-depth) * (point ? f.rays[job.user].radiance : float3(1.0));
+        }
+        float chance = f.rays[job.user].seeding;
+        store_coherent(words + FROXEL_SEED_WORD, uint4(asuint(chance > 0.0 ? 1.0 / chance : 0.0), 0, 0, 0));
+        store_coherent(words + MANIFOLD_BENT_WORD, asuint(float4(straight, 0.0)));
+        store_coherent(words + MANIFOLD_BENT_WORD + 1, asuint(float4(job.direction, luminance_rec2020(straight))));
+        store_coherent(words + FROXEL_CHAIN_WORD, uint4(NO_CHAIN, 0, 0, 0));
+        if (recalls)
+            store_coherent(words + MANIFOLD_THROUGH_WORD, uint4(asuint(oct_decode_snorm16(job.extra)), 0));
+        e.words = uint4(WALK_CALL_ESTIMATE, shadow_cover(SHADOW_PATH, SHADOW_MASK, job.depth, false).word, (point ? ESTIMATE_POINT : 0) | (seeds_only ? ESTIMATE_SEEDS : 0) | (recalls ? ESTIMATE_RECALL : 0) | (recalls && (job.flags & JOB_RECALL_SEEDED) != 0 ? ESTIMATE_RECALL_SEEDED : 0), 0);
+        h = traced_miss(MISS_WALK, path_ray(job.origin, job.direction, 0.0));
+    }
+    reorder_invoke(h, e);
+    if (!live)
+        return;
     ShadowResult result = { straight, SHADOW_FULL };
     ShadowFull full = { float3(0.0), 1, job.direction, load_coherent(words + FROXEL_CHAIN_WORD).x };
     if (e.words.x != 0)
