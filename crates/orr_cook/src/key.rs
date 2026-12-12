@@ -9,9 +9,6 @@
 
 use orr_pack::{Class, Hash32};
 
-/// GDeflate level of the payload blobs of GDeflate archives.
-pub(crate) const GDEFLATE_LEVEL: i32 = 12;
-
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
@@ -99,20 +96,16 @@ impl Key {
     }
 }
 
-/// The key of an entry in an archive of blobs at zstd level `zstd_level`, with or without
-/// GDeflate payload blobs.
-pub(crate) fn stored_as(key: Hash32, zstd_level: i32, gdeflate: bool) -> Hash32 {
+/// The key of an entry in an archive of blobs at zstd level `zstd_level`, with GDeflate
+/// payload blobs at level `gdeflate` or none.
+pub(crate) fn stored_as(key: Hash32, zstd_level: i32, gdeflate: Option<i32>) -> Hash32 {
     let k = Key(blake3::Hasher::new()).bytes(&zstd_level.to_le_bytes());
-    if !gdeflate {
+    let Some(level) = gdeflate else {
         return k.hash(key).finish();
-    }
-    #[cfg(feature = "gdeflate")]
-    let commit = crate::gdeflate::COMMIT;
-    #[cfg(not(feature = "gdeflate"))]
-    let commit = "";
+    };
     k.str("gdeflate")
-        .str(commit)
-        .bytes(&GDEFLATE_LEVEL.to_le_bytes())
+        .str(crate::gdeflate::COMMIT)
+        .bytes(&level.to_le_bytes())
         .hash(key)
         .finish()
 }

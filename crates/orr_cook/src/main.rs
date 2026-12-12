@@ -18,8 +18,8 @@ use orr_pack::{Archive, Class, Entry};
 
 const USAGE: &str = "usage:
   orr_cook build <manifest.toml> [--jobs N] [--force] [--cache DIR] [--cache-cap BYTES]
-                 [--working-set BYTES] [--quality Q] [--zstd-level L] [--report r.json]
-                 [--simd LEVEL]
+                 [--working-set BYTES] [--quality Q] [--zstd-level L] [--gdeflate-level L]
+                 [--report r.json] [--simd LEVEL]
       Q: ultrafast, veryfast, fast (the default), basic, slow or veryslow
       LEVEL: the vector instructions of the cook's loops, in place of the best the CPU has:
              sse2, sse4.2, avx2, avx512, neon or (built with simd-fallback) fallback
@@ -77,6 +77,9 @@ fn build(args: &[String]) -> Result<bool> {
             }
             "--zstd-level" => {
                 opts.zstd_level = Some(it.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?);
+            }
+            "--gdeflate-level" => {
+                opts.gdeflate_level = Some(it.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?);
             }
             "--report" => opts.report = Some(it.next().ok_or(USAGE)?.into()),
             "--simd" => orr_cook::force_simd_level(it.next().ok_or(USAGE)?)?,

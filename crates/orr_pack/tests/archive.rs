@@ -61,6 +61,7 @@ impl Case {
                 codec: *codec,
                 filter: *filter,
                 mount: *mount,
+                cpu: false,
                 chunk_len: *chunk_len,
             })
             .collect()

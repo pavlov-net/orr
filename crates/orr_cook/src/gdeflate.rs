@@ -218,4 +218,33 @@ mod tests {
         assert!(decompress(&out, &mut [0; 999]).is_err());
         assert!(decompress(&out, &mut [0; 1001]).is_err());
     }
+
+    /// A writer with an encoder stores payload blobs the GPU reads as GDeflate, and keeps
+    /// mount blobs and blobs the CPU parses as asked.
+    #[test]
+    fn blobs_the_cpu_parses_stay_zstd() {
+        use orr_pack::{Archive, ArchiveWriter, BlobIn, Class, Codec, Hash32, Target};
+
+        let bytes = vec![0; 100_000];
+        let mut w = ArchiveWriter::create(Target::Memory).unwrap();
+        w.set_gdeflate(Some(std::sync::Arc::new(Libdeflate::new(6).unwrap())));
+        let blobs = [
+            BlobIn {
+                mount: true,
+                ..BlobIn::new(&bytes)
+            },
+            BlobIn::new(&bytes),
+            BlobIn {
+                cpu: true,
+                ..BlobIn::new(&bytes)
+            },
+        ];
+        w.add("a", Class::USER_FIRST, 1, Hash32([0; 32]), &blobs)
+            .unwrap();
+        let a = Archive::from_memory(w.finish().unwrap().unwrap()).unwrap();
+        let e = &a.entries()[0];
+        let codecs: Vec<Codec> = a.blobs(e).iter().map(orr_pack::Blob::codec).collect();
+        assert_eq!(codecs, [Codec::Zstd, Codec::GDeflate, Codec::Zstd]);
+        a.verify(e).unwrap();
+    }
 }

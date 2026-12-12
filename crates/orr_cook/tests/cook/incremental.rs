@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use orr_cook::{
     ArchiveSpec, AssemblySettings, AssetSpec, CookOptions, Cooked, DataFormat, GltfSettings,
-    Instances, Linear, LodMode, Manifest, MipFilter, Outcome, Placement, PrototypeSpec, Quality,
-    Source, TextureSettings, Usage,
+    Instances, Linear, LodMode, Manifest, MipFilter, Outcome, PayloadCodec, Placement, Platform,
+    PrototypeSpec, Quality, Source, TextureSettings, Usage,
 };
 use orr_math::{DVec3, Quat, Vec3};
 use orr_pack::names::ModelName;
@@ -370,11 +370,12 @@ fn rebuilds_cook_only_what_changed() {
     assert_eq!(cooked.len(), quad + all_pages);
     assert_eq!(*fresh(MipFilter::Box), *std::fs::read(&file).unwrap());
 
-    // Another quality at the same zstd level cooks every texture anew, and what reads
-    // them; the user entry links.
+    // Another quality at the same compression levels cooks every texture anew, and what
+    // reads them; the user entry links.
     let o = CookOptions {
         quality: Quality::Slow,
         zstd_level: Some(orr_cook::zstd_level(opts(0).quality)),
+        gdeflate_level: Some(orr_cook::gdeflate_level(opts(0).quality)),
         ..opts(0)
     };
     let m = manifest(&d, Target::File(file.clone()), MipFilter::Box);
@@ -475,7 +476,8 @@ fn manifests_load_from_toml() {
 [[archive]]
 output = "out.orr"
 cell_log2 = 7
-gdeflate = true
+platform = "metal"
+codec = "gdeflate"
 
 [[archive.asset]]
 name = "quad"
@@ -512,7 +514,8 @@ material = { base_color = [0.5, 0.25, 0.125], surface = 4 }
     let a = &m.archives[0];
     assert_matches!(&a.output, Target::File(p) if *p == d.join("out.orr"));
     assert_eq!(a.cell_log2, 7);
-    assert!(a.gdeflate);
+    assert_eq!(a.platform, Platform::Metal);
+    assert_eq!(a.payload_codec(), PayloadCodec::GDeflate);
     let Source::Gltf { path: p, settings } = &a.assets[0].source else {
         panic!("gltf");
     };
@@ -602,7 +605,6 @@ fn accessors_past_their_views_fail_to_import() {
 /// GDeflate archives: payload blobs are GDeflate pages of at most 64 KiB in whole 4-byte
 /// packets, mount blobs stay zstd, the decoded bytes equal the zstd archive's, and the keys
 /// differ, so switching an archive to GDeflate recooks it.
-#[cfg(feature = "gdeflate")]
 #[test]
 fn gdeflate_archives_store_payload_pages() {
     use orr_pack::Codec;
@@ -632,7 +634,10 @@ fn gdeflate_archives_store_payload_pages() {
             },
         });
         ArchiveSpec {
-            gdeflate,
+            codec: Some(match gdeflate {
+                true => PayloadCodec::GDeflate,
+                false => PayloadCodec::Zstd,
+            }),
             ..ArchiveSpec::new(output, assets)
         }
     };

@@ -27,6 +27,9 @@ pub struct BlobIn<'a> {
     pub filter: Filter,
     /// Store the blob in the mount section, resident from mount.
     pub mount: bool,
+    /// The CPU parses the decoded bytes, so a writer with a GDeflate encoder keeps the blob
+    /// as asked instead of storing it as GDeflate pages for the GPU.
+    pub cpu: bool,
     /// Decoded chunk length: a power of two from 4096 up, or 0 for the default (256 KiB
     /// chunks for payload blobs over 256 KiB, else one chunk). Mount blobs are one chunk;
     /// GDeflate chunks are at most 64 KiB, and 64 KiB by default.
@@ -41,6 +44,7 @@ impl<'a> BlobIn<'a> {
             codec: Codec::Zstd,
             filter: Filter::None,
             mount: false,
+            cpu: false,
             chunk_len: 0,
         }
     }
@@ -138,12 +142,12 @@ struct Plan {
 }
 
 impl Plan {
-    /// With a GDeflate codec, payload blobs asked for as zstd are stored as GDeflate without
-    /// a filter. Mount blobs are one chunk; GDeflate chunks are at most 64 KiB.
+    /// With a GDeflate codec, payload blobs the GPU reads asked for as zstd are stored as
+    /// GDeflate without a filter. Mount blobs are one chunk; GDeflate chunks are at most 64 KiB.
     fn new(b: &BlobIn, gdeflate: bool) -> Result<Self> {
         let (codec, filter) = match b.codec {
             _ if b.bytes.is_empty() => (Codec::None, Filter::None),
-            Codec::Zstd if gdeflate && !b.mount => (Codec::GDeflate, Filter::None),
+            Codec::Zstd if gdeflate && !b.mount && !b.cpu => (Codec::GDeflate, Filter::None),
             Codec::GDeflate if b.mount => {
                 return Err(Error::InvalidBlob("GDeflate blob in the mount section"));
             }
@@ -368,8 +372,8 @@ impl ArchiveWriter {
     }
 
     /// GDeflate codec for blobs added from now on (default none). With one, payload blobs
-    /// added as zstd are stored as GDeflate pages without a filter, and blobs added as
-    /// GDeflate are accepted.
+    /// added as zstd that the CPU doesn't parse ([`BlobIn::cpu`]) are stored as GDeflate pages
+    /// without a filter, and blobs added as GDeflate are accepted.
     pub fn set_gdeflate(&mut self, gdeflate: Option<Arc<dyn GDeflate>>) {
         self.gdeflate = gdeflate;
     }

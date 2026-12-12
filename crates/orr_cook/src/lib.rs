@@ -36,9 +36,6 @@
 //!   Catmull-Clark subdivision cages ([`Source::Subd`] and [`Subdivision::Cage`]).
 //! - `ntc` — enables [NVIDIA RTXNTC](https://github.com/NVIDIA-RTX/RTXNTC) neural texture
 //!   compression (loads `LibNTC` dynamically when a neural texture set cooks).
-//! - `gdeflate` — compiles NVIDIA's
-//!   [libdeflate GDeflate fork](https://github.com/NVIDIA/libdeflate/tree/gdeflate) for
-//!   GPU-decompressible payload blobs ([`ArchiveSpec::gdeflate`]).
 //! - `tracy` — emits CPU zones, plots and thread names for Tracy.
 //!
 //! # Asset naming
@@ -132,23 +129,26 @@
 //!
 //! # Compression and quality
 //!
-//! An archive with [`ArchiveSpec::gdeflate`] stores its payload blobs as GDeflate pages of
-//! 64 KiB, which the GPU decompresses, instead of [zstd](https://facebook.github.io/zstd/);
-//! mount blobs stay zstd, and a blob that does not compress is stored raw. The codec is NVIDIA's
-//! [libdeflate fork](https://github.com/NVIDIA/libdeflate/tree/gdeflate), built with the
-//! `gdeflate` feature (module `gdeflate`).
+//! Each archive is cooked for a [`Platform`], which picks the codec of the payload blobs the
+//! GPU reads ([`ArchiveSpec::codec`] overrides it): GDeflate pages of 64 KiB on Vulkan, which
+//! the GPU decompresses, and [zstd](https://facebook.github.io/zstd/) on Metal. Mount blobs and
+//! payload blobs the CPU parses stay zstd, and a blob that does not compress is stored raw.
+//! Any archive loads on either platform; orr_pack decodes GDeflate on the CPU where the GPU
+//! can't. The encoder is NVIDIA's
+//! [libdeflate fork](https://github.com/NVIDIA/libdeflate/tree/gdeflate) (module `gdeflate`).
 //!
 //! [`CookOptions::quality`] sets how much work the cook spends, on ctt's preset scale. The
 //! level is the preset of every BCn encode, sets the zstd level of every blob ([`zstd_level`];
-//! [`CookOptions::zstd_level`] overrides it), and decides what happens to textures whose
+//! [`CookOptions::zstd_level`] overrides it) and the GDeflate level ([`gdeflate_level`];
+//! [`CookOptions::gdeflate_level`] overrides it), and decides what happens to textures whose
 //! source images hold every mip in a block format:
 //!
-//! | Quality | zstd | Mips of block-compressed sources with every mip |
-//! | --- | --- | --- |
-//! | `UltraFast`, `VeryFast`, `Fast` (the default) | 1 | kept |
-//! | `Basic` | 6 | kept |
-//! | `Slow` | 19 | made from mip 0 |
-//! | `VerySlow` | 22 | made from mip 0 |
+//! | Quality | zstd | GDeflate | Mips of block-compressed sources with every mip |
+//! | --- | --- | --- | --- |
+//! | `UltraFast`, `VeryFast`, `Fast` (the default) | 1 | 6 | kept |
+//! | `Basic` | 6 | 6 | kept |
+//! | `Slow` | 19 | 12 | made from mip 0 |
+//! | `VerySlow` | 22 | 12 | made from mip 0 |
 //!
 //! Kept mips are the source's own: its blocks pass through when the texture has the
 //! source's format, and are decoded and encoded again when it does not. They get no
@@ -178,7 +178,6 @@ mod alloc;
 mod assembly;
 mod cache;
 mod decoded;
-#[cfg(feature = "gdeflate")]
 pub mod gdeflate;
 mod gltf;
 mod import;
@@ -221,7 +220,7 @@ pub use instances::{
 };
 pub use mesh::{LodMode, MeshInput, MeshParts, MeshSettings, OmmSettings, StaticDisplacement};
 pub use patch::{MaterialPatch, MeshPatch};
-pub use quality::zstd_level;
+pub use quality::{gdeflate_level, zstd_level};
 pub use raster::{
     RasterCompression, RasterFormat, RasterInput, RasterLayerReport, RasterLayerSpec, RasterReport,
     RasterSet, Reduction,
@@ -266,10 +265,14 @@ pub struct ArchiveSpec {
     /// renderer's cell size must match. [`Self::DEFAULT_CELL_LOG2`] is 256 m.
     #[serde(default = "manifest::default_cell_log2")]
     pub cell_log2: u8,
-    /// Payload blobs as GDeflate pages, decompressed on the GPU, instead of zstd. Needs the
-    /// `gdeflate` feature.
+    /// The platform the archive is for, which picks [`Self::codec`]'s default. In TOML,
+    /// `"vulkan"` (the default) or `"metal"`.
     #[serde(default)]
-    pub gdeflate: bool,
+    pub platform: Platform,
+    /// The codec of the payload blobs the GPU reads, instead of the platform's. In TOML,
+    /// `"gdeflate"` or `"zstd"`.
+    #[serde(default)]
+    pub codec: Option<PayloadCodec>,
     /// The assets the archive holds, every one's entries; in TOML, `[[archive.asset]]` tables.
     #[serde(rename = "asset", default)]
     pub assets: Vec<AssetSpec>,
@@ -279,15 +282,46 @@ impl ArchiveSpec {
     /// The default [`Self::cell_log2`].
     pub const DEFAULT_CELL_LOG2: u8 = 8;
 
-    /// An archive of `assets` written to `output`, with the default cell size and zstd blobs.
+    /// An archive of `assets` written to `output` for Vulkan, with the default cell size.
     pub fn new(output: Target, assets: Vec<AssetSpec>) -> Self {
         Self {
             output,
             cell_log2: Self::DEFAULT_CELL_LOG2,
-            gdeflate: false,
+            platform: Platform::Vulkan,
+            codec: None,
             assets,
         }
     }
+
+    /// The codec of the payload blobs the GPU reads: [`Self::codec`], else the platform's.
+    pub fn payload_codec(&self) -> PayloadCodec {
+        self.codec.unwrap_or(match self.platform {
+            Platform::Vulkan => PayloadCodec::GDeflate,
+            Platform::Metal => PayloadCodec::Zstd,
+        })
+    }
+}
+
+/// The GPU API an archive is cooked for.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    /// GDeflate payload blobs, which the loading queue decompresses.
+    #[default]
+    Vulkan,
+    /// zstd payload blobs, which the CPU decodes.
+    Metal,
+}
+
+/// How the payload blobs the GPU reads are compressed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PayloadCodec {
+    /// zstd chunks of 256 KiB, decoded on the CPU.
+    Zstd,
+    /// GDeflate pages of 64 KiB, decompressed on the GPU where it can.
+    #[serde(rename = "gdeflate")]
+    GDeflate,
 }
 
 /// One source to cook under a name.
@@ -454,6 +488,8 @@ pub struct CookOptions {
     pub quality: Quality,
     /// zstd level of every cooked blob, up to 22; `None` takes the quality's level.
     pub zstd_level: Option<i32>,
+    /// GDeflate level of every GDeflate blob, 1 to 12; `None` takes the quality's level.
+    pub gdeflate_level: Option<i32>,
 }
 
 impl Default for CookOptions {
@@ -468,6 +504,7 @@ impl Default for CookOptions {
             reorder_window: 1 << 30,
             quality: Quality::Fast,
             zstd_level: None,
+            gdeflate_level: None,
         }
     }
 }
@@ -608,12 +645,6 @@ pub enum Error {
         asset: String,
         /// The class it names.
         class: u16,
-    },
-    /// An archive asks for GDeflate in a cook built without the `gdeflate` feature.
-    #[error("archive {archive} asks for GDeflate; orr_cook is built without the gdeflate feature")]
-    NoGDeflate {
-        /// Index of the archive in [`Manifest::archives`].
-        archive: usize,
     },
 }
 

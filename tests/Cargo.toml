@@ -36,7 +36,7 @@ nv-flip.workspace = true
 openusd = { workspace = true, features = ["serde"] }
 orr.workspace = true
 orr_color.workspace = true
-orr_cook = { workspace = true, features = ["gdeflate", "subd"] }
+orr_cook = { workspace = true, features = ["subd"] }
 orr_gpu.workspace = true
 orr_math.workspace = true
 orr_output.workspace = true

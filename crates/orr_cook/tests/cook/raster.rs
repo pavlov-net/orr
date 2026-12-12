@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use orr_cook::{
-    ArchiveSpec, AssetSpec, CookOptions, Cooked, Error, Manifest, Outcome, RasterCompression,
-    RasterInput, RasterLayerSpec, RasterSet, Reduction, Source,
+    ArchiveSpec, AssetSpec, CookOptions, Cooked, Error, Manifest, Outcome, PayloadCodec,
+    RasterCompression, RasterInput, RasterLayerSpec, RasterSet, Reduction, Source,
 };
 use orr_pack::raster::RasterSetInfo;
 use orr_pack::texture::vk;
@@ -90,14 +90,19 @@ fn set(layers: Vec<RasterLayerSpec>) -> RasterSet {
 }
 
 fn cook_to(target: Target, set: RasterSet) -> Result<Cooked, Error> {
+    cook_spec(ArchiveSpec::new(target, terrain(set)))
+}
+
+fn terrain(set: RasterSet) -> Vec<AssetSpec> {
+    vec![AssetSpec {
+        name: "terrain".into(),
+        source: Source::Raster(set),
+    }]
+}
+
+fn cook_spec(spec: ArchiveSpec) -> Result<Cooked, Error> {
     let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(
-            target,
-            vec![AssetSpec {
-                name: "terrain".into(),
-                source: Source::Raster(set),
-            }],
-        )],
+        archives: vec![spec],
     };
     orr_cook::cook(&manifest, &CookOptions::default())
 }
@@ -506,7 +511,15 @@ fn lossless_tiles_take_byte_planes_where_they_shrink() {
     });
     let raw = d.join("h.r32");
     write_raw(&raw, 256, "r32f", bytemuck::cast_slice(&v));
-    let c = cook_to(Target::Memory, set(vec![layer("height", whole(&raw, 128))])).unwrap();
+    // Byte planes are for zstd archives.
+    let spec = ArchiveSpec {
+        codec: Some(PayloadCodec::Zstd),
+        ..ArchiveSpec::new(
+            Target::Memory,
+            terrain(set(vec![layer("height", whole(&raw, 128))])),
+        )
+    };
+    let c = cook_spec(spec).unwrap();
     let r = c.report.assets[0].entries[0].raster.clone().unwrap();
     let l = &r.layers[0];
     assert_eq!(l.tiles, 5);
