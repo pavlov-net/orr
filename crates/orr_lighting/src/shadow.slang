@@ -468,7 +468,7 @@ public float3 surface_visibility<S : ISurfaces, M : IMedium, let MODE : uint>(Sc
     overflow = false;
     uint mask = media_only ? MASK_MEDIUM : MODE == SHADOW_UNBENT ? SHADOW_MASK & ~MASK_DIELECTRIC : SHADOW_MASK;
     uint pass_flags = flags;
-    for (uint pass = 0; pass < 2; pass++)
+    for (uint pass = 0; pass < 2 && (!media_only || may(MAY_PROXIES)); pass++)
     {
         bool more;
         uint c;

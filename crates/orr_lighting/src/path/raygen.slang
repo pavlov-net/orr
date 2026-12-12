@@ -364,6 +364,8 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
         // A hit object's trace runs no miss shader, whose mark the ray takes here.
         p.words.w |= SHADOW_MISSED;
     }
+    else if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
+        p.words.w |= SHADOW_MISSED;
     else
         trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
@@ -2268,7 +2270,10 @@ bool photon_light_reaches(PathRoot r, uint4* at)
     cover.product = float3(1.0);
     Payload p;
     p.words = cover.words();
-    trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+    if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
+        p.words.w |= SHADOW_MISSED;
+    else
+        trace(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     if ((p.words.w & SHADOW_MISSED) == 0)
         return false;
     float3 passed = asfloat(p.words.xyz);
