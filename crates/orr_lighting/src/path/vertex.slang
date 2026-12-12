@@ -3661,7 +3661,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     else
         left = path_vertex<M, 2, NoLight, OnOpaque, false>(r, slot, at, x, dir, t, footprint, NoLight(), OnOpaque(), payload, exterior);
     // The surface the vertex where a walk leaves takes: this one, where a walk leaves here, or
-    // where one starts here, this one seen from the ray, for where it stops at its cap.
+    // where one starts here, this one seen from the ray, for where it stops at its cap and the
+    // point its steps count from.
     if (path_walks(LAYER) && left != 0)
         store_exit(path_cold(r, slot), exit_vertex_of(x, dir, !exits));
     payload.y = left;
@@ -3840,7 +3841,8 @@ public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
         store_coherent(at + 2, uint4(w2.xy, 0, w2.w));
     float exterior;
     payload.y = path_vertex<M, 1, GBufferLight, OnOpaque, false>(r, slot, at, x, -x.view, behind ? 0.0 : distance, footprint, GBufferLight(), OnOpaque(), payload, exterior);
-    // Where the walk the vertex starts stops at its cap it leaves here.
+    // Where the walk the vertex starts stops at its cap it leaves here, and its steps count from
+    // here.
     if (path_walks(false) && payload.y == PAYLOAD_WALKS)
         store_exit(path_cold(r, slot), exit_vertex_of(x, -x.view, true));
 }

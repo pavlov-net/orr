@@ -98,7 +98,7 @@ public struct Walk
     float3 throughput;           // of the walk alone
     float3 dir;                  // the next step's direction; at the end the last step's, or the way out
     float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started its query
-    float3 clear;                // where the next step's query starts, from `origin`: past the rounding of the surface a walk entered at `origin`, 0 after its first step
+    float3 clear;                // where the next step's query starts, from `origin`: into the medium, to past the rounding of the surface the walk entered; 0 once the walk is past it
     float3 normal;               // WALK_LEAVE: the surface's outward normal
     Hit hit;                     // WALK_BOUNDARY: the query that reached the surface
     float3 positions[3];         // and its triangle's fetched object-space corners
@@ -339,6 +339,42 @@ public struct WalkDraw
     float2 u;
 }
 
+// The closest-hit query of a walk's step: a walk entered through a surface counts its distances
+// from that surface, but its queries start past the surface's rounding (`Walk.clear`); each one
+// ends where its step does, so a step that finds no surface scatters at the point its query
+// reached.
+public struct WalkQuery
+{
+    float3 origin;
+    float3 dir;
+    float length;
+}
+
+// The query of step `d` of walk `e`.
+public WalkQuery walk_query(Walk e, WalkDraw d)
+{
+    WalkQuery q = { e.origin + e.clear, e.dir, d.t };
+    if (all(e.clear == 0.0))
+        return q;
+    float3 span = e.dir * d.t - e.clear;
+    float l = length(span);
+    // A step that ends where its query starts traces nothing.
+    if (l > 0.0)
+    {
+        q.dir = span / l;
+        q.length = l;
+    }
+    else
+        q.length = 0.0;
+    return q;
+}
+
+// How far step `d` went where its query `q` met a surface `t` along.
+public float walk_distance(WalkDraw d, WalkQuery q, float t)
+{
+    return q.length > 0.0 ? d.t * (t / q.length) : 0.0;
+}
+
 // The walk's densities, kept above 0.
 float3 walk_sigma(Walk e)
 {
@@ -393,26 +429,18 @@ public float3 walk_unattenuated(Walk e, WalkDraw d, float t)
     return e.throughput / dot(d.choose, exp(-walk_excess(e) * t));
 }
 
-// Step `d` of walk `e` reached a surface `t` along and did `met` there: true where the walk goes
-// on, else it ended with `met.kind`.
-public bool walk_met(inout Walk e, WalkDraw d, float t, WalkMeet met)
+// Step `d` of walk `e`, whose query `q` met a surface `t` along, did `met` there: true where the
+// walk goes on, else it ended with `met.kind`, its origin and direction the query's.
+public bool walk_met(inout Walk e, WalkDraw d, WalkQuery q, float t, WalkMeet met)
 {
     float3 reached;
-    bool reaches = walk_reached(e, d, t, reached);
-    return walk_went(e, met, reached, reaches);
-}
-
-// `walk_met` of a step that reached the surface with throughput `reached`, where `reaches` (as
-// `walk_reached` gives them).
-bool walk_went(inout Walk e, WalkMeet met, float3 reached, bool reaches)
-{
-    if (met.kind == WALK_NONE || !reaches)
+    if (met.kind == WALK_NONE || !walk_reached(e, d, walk_distance(d, q, t), reached))
     {
         walk_end(e);
         return false;
     }
-    // The step's query started past the surface it entered at.
-    e.origin += e.clear;
+    e.origin = q.origin;
+    e.dir = q.dir;
     e.clear = float3(0.0);
     e.throughput = reached * met.weight;
     if (met.kind == WALK_REFLECT)
@@ -448,7 +476,13 @@ public bool walk_scattered(inout Walk e, WalkDraw d, bool share)
     }
     e.throughput *= e.volume.albedo * sigma * a / mix;
     e.origin += e.dir * d.t;
-    e.clear = float3(0.0);
+    // Its next query starts as far into the medium as this one did, until the walk is past that.
+    float c = length(e.clear);
+    if (c > 0.0)
+    {
+        float3 inward = e.clear / c;
+        e.clear = inward * max(c - dot(e.dir, inward) * d.t, 0.0);
+    }
     e.dir = sample_hg(e.volume.anisotropy, e.dir, d.u);
     if (share)
         return true;
@@ -480,11 +514,12 @@ public void walk_steps<T : IWalkTrace>(inout Walk e, T tracer, uint steps, uint 
             return;
         rays++;
         float3 positions[3];
-        Hit h = tracer.trace(e.origin + e.clear, e.dir, d.t, positions);
+        WalkQuery q = walk_query(e, d);
+        Hit h = tracer.trace(q.origin, q.dir, q.length, positions);
         if (h.hit)
         {
-            WalkMeet met = tracer.meet(h, e.origin + e.clear, e.dir, positions, e.rng);
-            if (walk_met(e, d, h.t, met))
+            WalkMeet met = tracer.meet(h, q.origin, q.dir, positions, e.rng);
+            if (walk_met(e, d, q, h.t, met))
                 continue;
             if (e.kind != WALK_NONE)
             {

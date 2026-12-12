@@ -766,9 +766,9 @@ public struct WalkExitScatter : IScatter
 }
 
 // The subsurface walk of vertex `x` (parameters `p`) entered along `wi`, through the medium of
-// `walk_volume`. Its queries start inside the traced surface, past the raster's error and float32
-// rounding at `x`'s magnitude and coordinate scale, and its distances count from `x` (`run_walk`).
-// It draws from a sampler of its own, keyed on one dimension of `rng`.
+// `walk_volume`, from inside the traced surface, past the raster's error and float32 rounding at
+// `x`'s magnitude and coordinate scale, where its first query starts (`run_walk` counts its steps
+// from `x`). It draws from a sampler of its own, keyed on one dimension of `rng`.
 public Walk walk_from(PathRoot r, PathVertex x, BsdfParams p, float3 wi, inout Sampler rng)
 {
     GSurface g = x.surface;

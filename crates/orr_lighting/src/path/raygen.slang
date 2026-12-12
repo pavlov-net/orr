@@ -1492,11 +1492,15 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
         WalkDraw d;
         if (!walk_draw(e, d))
             return;
-        way = oct_encode_snorm16(e.dir);
-        e.dir = oct_decode_snorm16(way);
+        WalkQuery q = walk_query(e, d);
+        way = oct_encode_snorm16(q.dir);
+        q.dir = oct_decode_snorm16(way);
+        // Past its entry's rounding a walk steps along its queries, whose way the words keep.
+        if (all(e.clear == 0.0))
+            e.dir = q.dir;
         Payload p;
         p.words = cover;
-        last = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(e.origin + e.clear, e.dir, d.t), p);
+        last = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(q.origin, q.dir, q.length), p);
         count_ray(r, trail);
         if (!last.hit())
         {
@@ -1511,7 +1515,7 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
         WalkMeet met = WalkMeet(WALK_BOUNDARY);
         if (!interior)
             met = WalkMeet(on_instance(r.scene, b.instance, owner) ? WALK_BOUNDARY : WALK_NONE);
-        else if (share && b.triangle && b.material == owner && dot(boundary_normal(r.scene, last, b, e.dir), e.dir) > 0.0)
+        else if (share && b.triangle && b.material == owner && dot(boundary_normal(r.scene, last, b, q.dir), q.dir) > 0.0)
         {
             meeting.met = walk_reached(e, d, b.t, meeting.reached);
             if (!meeting.met)
@@ -1527,7 +1531,7 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
             e.step++;
             return;
         }
-        walk_met(e, d, b.t, met);
+        walk_met(e, d, q, b.t, met);
         return;
     }
     e.kind = all(e.throughput == 0.0) ? WALK_NONE : WALK_CAP;
@@ -1548,9 +1552,10 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     // A walk that stopped where it met its surface goes on with the steps it took, which the walk
     // words' last lane keeps.
     e.step = load_coherent(cold + COLD_WALK_WORD + 3).w;
-    // A subsurface walk's words hold where its queries start, past the rounding of the surface it
-    // entered; its distances count from that surface's point, which its exit words hold for where
-    // it stops at its cap, so the medium starts at the surface wherever the surface lies.
+    // A subsurface walk's words hold where its first query starts, past the rounding of the
+    // surface it entered; the medium starts at that surface, whose point the exit words hold from
+    // the vertex that started the walk (for where it stops at its cap), so its steps count from
+    // there.
     if (!interior && e.step == 0)
     {
         float3 entry = asfloat(load_coherent(cold + COLD_EXIT_WORD).xyz);
