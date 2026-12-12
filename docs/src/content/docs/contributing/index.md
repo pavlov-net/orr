@@ -90,6 +90,7 @@ The site at [orr.graphics](https://orr.graphics/) lives in `docs/` (Astro Starli
 [Bun](https://bun.sh/)), so documentation updates ship in the same PR as the code they describe:
 
 ```sh
+cargo run -p setup   # once, from the repository root: fetches the Slang grammar the site uses
 cd docs
 bun install
 bun run dev      # local preview at http://localhost:4321/ (generates Rust API pages first)

@@ -21,7 +21,6 @@
     "astro": "^7.5.0",
     "geist": "^1.10.0",
     "satteri": "0.11.7",
-    "slang-language-extension": "github:shader-slang/slang-vscode-extension#v2.0.10",
     "temml": "0.14.1"
   },
   "devDependencies": {

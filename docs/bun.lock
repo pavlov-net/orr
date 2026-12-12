@@ -14,7 +14,6 @@
         "astro": "^7.5.0",
         "geist": "^1.10.0",
         "satteri": "0.11.7",
-        "slang-language-extension": "github:shader-slang/slang-vscode-extension#v2.0.10",
         "temml": "0.14.1",
       },
       "devDependencies": {
@@ -768,8 +767,6 @@
     "sisteransi": ["sisteransi@2.0.1", "", {}, "sha512-Xeg0ma58PRiVJnAZKotI4Re8LKcjRIvle3ynYviPguyb7NVYgMqnhCf0zQxxkKj26vxL0ZPsC9cicDyRDeZbwA=="],
 
     "sitemap": ["sitemap@10.0.0", "", { "dependencies": { "@types/node": "^22.0.0 || ^24.0.0 || ^26.0.0", "@types/sax": "^1.2.1", "sax": "^1.4.1" }, "bin": { "sitemap": "dist/cli.js" } }, "sha512-KSjl4H4KBEnGX5KXgzInPAycdOFhwLar0EmksDcYn6NqW2O+zLiMGeV2THE6tpuv3LCVdv+6xsSo2SWLGaBDKw=="],
-
-    "slang-language-extension": ["slang-language-extension@github:shader-slang/slang-vscode-extension#93dc366", { "hasInstallScript": true }, "shader-slang-slang-vscode-extension-93dc366", "sha512-AsmuLzUQl6ef7wApbULa691zKdDFEi7M0KNBgcPbNZ3RC6jmSFBkDWQevVdboGYMiYxhSpPhUrM1TjrxveOaoA=="],
 
     "smol-toml": ["smol-toml@1.9.1", "", {}, "sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ=="],
 
