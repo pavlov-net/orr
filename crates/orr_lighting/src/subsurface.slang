@@ -97,7 +97,8 @@ public struct Walk
     uint kind;                   // WALK_*
     float3 throughput;           // of the walk alone
     float3 dir;                  // the next step's direction; at the end the last step's, or the way out
-    float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started
+    float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started its query
+    float3 clear;                // where the next step's query starts, from `origin`: past the rounding of the surface a walk entered at `origin`, 0 after its first step
     float3 normal;               // WALK_LEAVE: the surface's outward normal
     Hit hit;                     // WALK_BOUNDARY: the query that reached the surface
     float3 positions[3];         // and its triangle's fetched object-space corners
@@ -112,6 +113,7 @@ public struct Walk
         throughput = float3(0.0);
         dir = float3(0.0);
         origin = float3(0.0);
+        clear = float3(0.0);
         normal = float3(0.0);
         hit = Hit();
         positions = { float3(0.0), float3(0.0), float3(0.0) };
@@ -313,6 +315,7 @@ public Walk walk_start(float3 origin, float3 dir, SubsurfaceVolume volume, float
     e.kind = WALK_RUNNING;
     e.throughput = float3(1.0);
     e.origin = origin;
+    e.clear = float3(0.0);
     e.dir = dir;
     e.ior = ior;
     e.volume = volume;
@@ -408,6 +411,9 @@ bool walk_went(inout Walk e, WalkMeet met, float3 reached, bool reaches)
         walk_end(e);
         return false;
     }
+    // The step's query started past the surface it entered at.
+    e.origin += e.clear;
+    e.clear = float3(0.0);
     e.throughput = reached * met.weight;
     if (met.kind == WALK_REFLECT)
     {
@@ -442,6 +448,7 @@ public bool walk_scattered(inout Walk e, WalkDraw d, bool share)
     }
     e.throughput *= e.volume.albedo * sigma * a / mix;
     e.origin += e.dir * d.t;
+    e.clear = float3(0.0);
     e.dir = sample_hg(e.volume.anisotropy, e.dir, d.u);
     if (share)
         return true;
@@ -473,10 +480,10 @@ public void walk_steps<T : IWalkTrace>(inout Walk e, T tracer, uint steps, uint 
             return;
         rays++;
         float3 positions[3];
-        Hit h = tracer.trace(e.origin, e.dir, d.t, positions);
+        Hit h = tracer.trace(e.origin + e.clear, e.dir, d.t, positions);
         if (h.hit)
         {
-            WalkMeet met = tracer.meet(h, e.origin, e.dir, positions, e.rng);
+            WalkMeet met = tracer.meet(h, e.origin + e.clear, e.dir, positions, e.rng);
             if (walk_met(e, d, h.t, met))
                 continue;
             if (e.kind != WALK_NONE)

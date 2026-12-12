@@ -300,7 +300,10 @@ fn the_opaque_path_walks_as_the_cpu_walk_does() {
         settings(LightingDebugView::Subsurface),
     );
     lit_slabs_match_the_cpu_walk(&paths);
-    a_lit_sphere_matches_the_cpu_walk(&paths);
+    a_lit_sphere_matches_the_cpu_walk(&paths, Vec3::ZERO);
+    // 64 m out, the rounding margin a walk's rays start past is about 1 mm, a good part of the
+    // sphere's mean free paths.
+    a_lit_sphere_matches_the_cpu_walk(&paths, Vec3::new(64.0, 0.0, 0.0));
     a_block_seen_head_on_returns_its_subsurface_color(&paths);
     paths.settings = real_time(LightingDebugView::None);
     paths.settings.sss_max_steps = 16;
@@ -418,19 +421,20 @@ fn sphere_pixels(
     out
 }
 
-fn a_lit_sphere_matches_the_cpu_walk(paths: &Paths) {
+/// A sphere of [`WALK_SPHERE`] centered at `at`, lit by the sun, against the CPU walk.
+fn a_lit_sphere_matches_the_cpu_walk(paths: &Paths, at: Vec3) {
     let radius = 0.04f32;
     let (eye, target, fov_y) = (Vec3::new(0.0, 0.05, 0.25), Vec3::ZERO, 0.4);
     let spec = Spec {
         copies: vec![Item {
             model: WALK_SPHERE,
             linear: Mat3::from_diagonal(Vec3::splat(radius)),
-            at: Vec3::ZERO,
+            at,
         }],
         lights: vec![Light::Directional(sun())],
         environment: None,
-        eye,
-        target,
+        eye: at + eye,
+        target: at + target,
         fov_y,
         focus: None,
     };
@@ -449,7 +453,10 @@ fn a_lit_sphere_matches_the_cpu_walk(paths: &Paths) {
         (p, n, v)
     });
     let e = relative(gpu, cpu);
-    assert!(e < 0.02, "sphere: GPU {gpu:?}, CPU {cpu:?} ({e:.4})");
+    assert!(
+        e < 0.02,
+        "sphere at {at}: GPU {gpu:?}, CPU {cpu:?} ({e:.4})"
+    );
 }
 
 /// The path shaders' `INTERIOR_EXACT_ROUGHNESS`: from it real-time walks take a sun through their
