@@ -1,0 +1,73 @@
+---
+title: Slang in your editor
+description: Set up slangd, Slang's language server, in Zed or VS Code so it resolves orr's Slang modules as the build does.
+sidebar:
+  label: Slang in your editor
+  order: 2
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+slangd, Slang's language server, gives diagnostics, completion, hover and go to definition in
+`.slang` files. orr's builds don't find modules the way slangd does on its own:
+
+- **Module prefixes.** `import orr_scene.surface;` loads `crates/orr_scene/src/surface.slang`. The
+  build mounts each crate's `src` at its prefix, but slangd only takes plain search paths.
+- **Language version.** The build parses with `-std 2026`, which slangd needs as a setting.
+- **Release.** The build checks for the exact Slang release in `Cargo.toml`. An older slangd
+  reports errors the build doesn't, and the other way round.
+
+## Generate the settings
+
+After [Developer setup](/contributing/#developer-setup), run:
+
+```sh
+cargo run -p xtask -- slangd zed
+```
+
+Pass `vscode` in place of `zed` for VS Code. The task runs `cargo check` to read every crate's
+Slang roots, links each prefix to its directory under `.tools/slangd/roots`, and prints the
+settings that point slangd at those links. The settings hold this checkout's absolute paths, and
+git ignores both editors' project settings, so they stay on your machine.
+
+Run it again after adding a crate with Slang modules, or after `setup` fetches a new Slang release.
+
+## Install and configure
+
+<Tabs syncKey="editor">
+  <TabItem label="Zed">
+    1. Install the **Slang** extension from the Extensions panel (`zed: extensions`). It adds
+       Slang's syntax and starts slangd.
+    2. Paste the task's output into `.zed/settings.json` at the root of the checkout, merging it
+       with any `lsp` settings you have there.
+    3. Run `editor: restart language server` with a `.slang` file open.
+
+    The output names the pinned release's slangd under `lsp.slangd.binary.path`, so the extension
+    doesn't look for one on `PATH`. It gives each setting twice, as `slang.additionalSearchPaths`
+    and nested under `slang`: slangd asks Zed for each setting by its dotted name, which Zed
+    answers from nested objects, and reads the flat names when Zed sends a change.
+  </TabItem>
+  <TabItem label="VS Code">
+    1. Install the **Slang** extension (`shader-slang.slang-language-extension`) from the
+       Extensions view.
+    2. Paste the task's output into `.vscode/settings.json` at the root of the checkout, merging
+       it with the settings you have there.
+    3. Run **Developer: Reload Window**.
+
+    The output sets `slang.slangdLocation` to the pinned release's slangd, in place of the one
+    the extension bundles. VS Code marks `slang.predefinedLanguageVersion` as an unknown setting
+    because the extension doesn't declare it, but slangd still reads it.
+  </TabItem>
+</Tabs>
+
+## What it can't resolve
+
+slangd parses every file in one session with one set of search paths, so a few things differ from
+the build:
+
+- **Per-target modules.** A module with a form per target, such as `orr_shaders.pipeline`, loads
+  as its plain `.slang` file, so slangd checks the SPIR-V form, not the Metal or CPU form.
+- **Test fixtures with one prefix.** Some tests mount different directories at one prefix, such as
+  `shaders_abi`. The task prints each such prefix and links none of them.
+- **Build output.** The task leaves out directories under `target/`, such as the copies of sources
+  that hot-reload tests edit.

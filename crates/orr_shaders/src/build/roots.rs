@@ -229,7 +229,7 @@ pub(crate) struct Mount {
 impl Mount {
     /// Whether a root with a prefix is mounted here, not one without or a directory the build
     /// loads modules from by path.
-    fn prefixed(&self) -> bool {
+    pub(crate) fn prefixed(&self) -> bool {
         !self.at.starts_with("/@")
     }
 }
@@ -239,6 +239,10 @@ impl Mount {
 pub(crate) struct Mounts(Vec<Mount>);
 
 impl Mounts {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Mount> {
+        self.0.iter()
+    }
+
     /// `/@<name>` for each of `extra`, directories the build loads modules from by path, then
     /// the mounts of `roots`. Directories are canonical.
     pub(crate) fn new(roots: &[Root], extra: &[(&str, &Path)]) -> Result<Self, Error> {
