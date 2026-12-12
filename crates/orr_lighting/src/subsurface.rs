@@ -22,16 +22,10 @@ pub enum SubsurfaceDepth {
     PrimaryOnly,
 }
 
-/// The range of [`ViewLighting::sss_max_steps`](crate::ViewLighting::sss_max_steps): the
-/// step caps the subsurface table covers.
-pub const SSS_STEPS: std::range::RangeInclusive<u32> = std::range::RangeInclusive {
-    start: table::CAPS[0],
-    last: table::CAPS[table::CAPS.len() - 1],
-};
-
 /// The subsurface tables on the GPU, which every walk reads through the path kernels' root,
-/// `PathRoot.subsurface_table`: what a walk stopped at its step cap would yet carry out, by
-/// single-scattering albedo, anisotropy, cap and the IOR of the surface it meets; and the
+/// `PathRoot.subsurface_table`: what a walk stopped at its step cap would yet carry out of a half
+/// space, by the IOR of its surface, anisotropy, albedo, depth and the direction it reached its
+/// last scatter along, with each IOR's diffusion extrapolation distance; and the
 /// single-scattering albedo that carries a subsurface color out, by color, anisotropy, specular
 /// roughness and IOR.
 #[doc(hidden)]
@@ -44,15 +38,18 @@ pub struct SubsurfaceTable {
 impl SubsurfaceTable {
     /// Uploads the table.
     pub fn new(device: &Device) -> Result<Self, Error> {
+        // The extrapolation distances follow the shares, as `SubsurfaceTableGpu` says.
         let mut values = device.gpu_malloc::<f32>(
             MemoryKind::Upload,
-            table::VALUES.len() as u64,
+            (table::VALUES.len() + table::EXTRAPOLATIONS.len()) as u64,
             "subsurface table",
         )?;
-        values
+        let (shares, extrapolations) = values
             .as_mut_slice()
             .expect("upload memory is mapped")
-            .copy_from_slice(&table::VALUES);
+            .split_at_mut(table::VALUES.len());
+        shares.copy_from_slice(&table::VALUES);
+        extrapolations.copy_from_slice(&table::EXTRAPOLATIONS);
         let mut color_values = device.gpu_malloc::<f32>(
             MemoryKind::Upload,
             colors::VALUES.len() as u64,
@@ -69,13 +66,13 @@ impl SubsurfaceTable {
         )?;
         header.as_mut_slice().expect("upload memory is mapped")[0] = SubsurfaceTableGpu {
             values: values.gpu(),
-            albedos: table::ALBEDOS,
-            anisotropies: table::ANISOTROPIES,
-            caps: table::CAPS.len() as u32,
-            first_cap: table::CAPS[0],
-            g_max: table::G_MAX,
             iors: table::IORS,
             ior_share_max: table::IOR_SHARE_MAX,
+            anisotropies: table::ANISOTROPIES,
+            g_max: table::G_MAX,
+            albedos: table::ALBEDOS,
+            depths: table::DEPTHS,
+            cosines: table::COSINES,
             _pad0: 0,
             color_values: color_values.gpu(),
             colors: colors::COLORS,

@@ -841,10 +841,8 @@ fn walks_take_the_light_a_manifold_walk_bends() {
     assert_clean();
 }
 
-/// A walk stopped at the default step cap leaves at its entry with the subsurface table's share
-/// of what it would yet carry out through the Fresnel surface. The table is that of a half space
-/// entered from every angle of view, which this sphere, many diffusion lengths in radius, stays
-/// within 12% of; without it the milk sphere is a third darker.
+/// A walk stopped at the default step cap leaves at its entry with the share of what it would yet
+/// carry out through the Fresnel surface; without it the milk sphere is a third darker.
 #[test]
 fn capped_interior_walks_keep_the_table_share() {
     let mut paths = Paths::new(
