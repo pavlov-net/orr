@@ -30,6 +30,6 @@
     "starlight-links-validator": "^0.27.2",
     "svg-path-bbox": "2.1.0",
     "svgo": "4.1.0",
-    "typescript": "^6.0.3"
+    "typescript": "^7.0.2"
   }
 }
