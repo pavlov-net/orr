@@ -6,11 +6,11 @@
 //! - `exposure EV`: a bias in stops.
 //! - `saturation S`: scales color away from gray, keeping luminance; 1 leaves it.
 //! - `all IN OUT IN OUT ...`, `red ...`, `green ...`, `blue ...`: a tone curve through knots of
-//!   input and output stops (`orr::output::GradeCurve`), on every channel or on one channel of linear
-//!   Rec.2020. A later line replaces an earlier one's curve on the channels it names.
+//!   input and output stops (`orr::output::GradeCurve`), on every channel or on one channel of
+//!   linear Rec.2020. A later line replaces an earlier one's curve on the channels it names.
 //!
-//! The file can also change GT7, the tonemapper after the grade (`orr::output::Gt7Params`), from the
-//! example's own settings: `toe S` (the toe's exponent), `toe_end X` (where the toe ends, in
+//! The file can also change GT7, the tonemapper after the grade (`orr::output::Gt7Params`), from
+//! the example's own settings: `toe S` (the toe's exponent), `toe_end X` (where the toe ends, in
 //! frame-buffer units), `shoulder F` (where the shoulder starts, as a fraction of the display's
 //! peak), `convergence A` (how fast the shoulder converges on the peak) and `chroma B` (how much
 //! of the chroma-preserving mapping it blends against the per-channel curve).
@@ -31,7 +31,9 @@ const STARTER: &str = include_str!("../grades/cinematic.grade");
 /// grade.
 pub struct GradeFile {
     path: PathBuf,
-    modified: Option<SystemTime>,
+    /// The modification time at the last read, `None` inside when the file had none; `None`
+    /// before the first read.
+    modified: Option<Option<SystemTime>>,
     /// The tonemapper's settings where the file names none.
     base: Gt7Params,
     grade: Grade,
@@ -69,10 +71,10 @@ impl GradeFile {
         let modified = std::fs::metadata(&self.path)
             .and_then(|m| m.modified())
             .ok();
-        if modified.is_some() && modified == self.modified {
+        if self.modified == Some(modified) {
             return;
         }
-        self.modified = modified;
+        self.modified = Some(modified);
         let read = std::fs::read_to_string(&self.path).map_err(|e| e.to_string());
         match read.and_then(|text| parse(&text, self.base)) {
             Ok((grade, tonemap)) => {
@@ -104,9 +106,9 @@ impl GradeFile {
         }
     }
 
-    /// The tonemapper's settings, with or without the grade.
+    /// The tonemapper's settings: the file's with the grade, the example's own without it.
     pub fn tonemap(&self) -> Gt7Params {
-        self.tonemap
+        if self.on { self.tonemap } else { self.base }
     }
 
     /// A line for an overlay.
