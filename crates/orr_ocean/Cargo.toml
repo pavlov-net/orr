@@ -1,0 +1,24 @@
+[package]
+name = "orr_ocean"
+description = "FFT ocean for orr: a wind-sea spectrum, cascades of inverse FFT passes, and the displacement and surface types that render them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://orr.graphics/rust/orr_ocean/"
+links = "orr_ocean"
+
+[dependencies]
+orr.workspace = true
+orr_shaders.workspace = true
+
+[dev-dependencies]
+orr_scene = { workspace = true, features = ["testing"] }
+orr_gpu = { workspace = true, features = ["compile-kernels"] }
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

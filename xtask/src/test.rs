@@ -88,7 +88,7 @@ const SLOW: &[&str] = &[
 ];
 
 /// Packages whose integration tests all need a GPU. Their libraries' tests don't.
-const GPU_PACKAGES: &[&str] = &["atmosphere_suite", "lighting_suite"];
+const GPU_PACKAGES: &[&str] = &["atmosphere_suite", "lighting_suite", "ocean_suite"];
 
 /// The other targets that need a GPU, or for the `orr_window` watches, a real display.
 const GPU_TARGETS: &[&str] = &[
