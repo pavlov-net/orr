@@ -47,7 +47,7 @@ use crate::specialize::{
     MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE,
     MAY_VIEW, MAY_WALK, may_manifolds,
 };
-use crate::subsurface::{SSS_STEPS, SubsurfaceDepth, SubsurfaceTable};
+use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
 use crate::{BsdfTables, CompilePipeline, Error, KernelSet, SceneLighting, pipeline};
 
@@ -75,9 +75,8 @@ pub struct ViewLighting {
     /// split light by wavelength. Off, they refract at their IOR at 587.6 nm.
     pub dispersion: bool,
     /// Steps of a walk through a subsurface material or a dense dielectric interior before it
-    /// stops and keeps the share it would yet carry out, clamped to
-    /// [`SSS_STEPS`](crate::SSS_STEPS). The reference walks up to 65,536 steps, past what the
-    /// subsurface table covers, and ends a path whose walk reaches them, counting it in
+    /// stops and keeps the share it would yet carry out, from 1 to 65,536. The reference walks up
+    /// to 65,536 steps and ends a path whose walk reaches them, counting it in
     /// [`LightingStats::capped_walks`](crate::LightingStats::capped_walks).
     pub sss_max_steps: u32,
     /// Which subsurface vertices of a path walk; under the reference, every one.
@@ -172,7 +171,7 @@ impl Default for ViewLighting {
             max_bounces: 3,
             dielectric_depth: 16,
             dispersion: true,
-            sss_max_steps: 16,
+            sss_max_steps: 64,
             sss_depth: SubsurfaceDepth::FirstEvent,
             pixel_fraction: 1.0,
             camera_medium: None,
@@ -2464,9 +2463,7 @@ impl LightingKernels {
             sss_max_steps: if reference {
                 REFERENCE_SSS_STEPS
             } else {
-                lighting
-                    .sss_max_steps
-                    .clamp(SSS_STEPS.start, SSS_STEPS.last)
+                lighting.sss_max_steps.clamp(1, REFERENCE_SSS_STEPS)
             },
             subsurface_table: self.support.subsurface_table.gpu(),
             sss_flags: match lighting.sss_depth {

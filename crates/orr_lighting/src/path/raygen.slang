@@ -1476,12 +1476,14 @@ struct Meeting
 // shader: in interior `owner`, a material, where `interior`, else on copy `owner`. `last` is the
 // hit its last step met, along `way` from the walk's origin: each step goes along a direction the
 // path's words hold exactly, so a re-run that weighs the light of a job a manifold walk bent traces
-// it again to the same hit. A walk stopped at its cap keeps its throughput: outside the reference
-// the vertex where it leaves takes the subsurface table's share of it. Where a step meets the
-// interior's own surface from inside, the reference's walk ends there, which shades as the hit of
-// a ray from inside, and a real-time walk stops there (`meeting`), whose surface's stage then
-// draws what the walk does from the surface's BSDF there.
-void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, uint owner, inout PathTrail trail, out Traced last, out uint way, out Meeting meeting)
+// it again to the same hit. A walk stopped at its cap keeps its throughput, and `way` holds the
+// direction its last step went along: outside the reference the vertex where it leaves takes the
+// share the walk would yet carry out (`capped_share`). Where a step meets the interior's own
+// surface from inside, the reference's walk ends there, which shades as the hit of a ray from
+// inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
+// walk does from the surface's BSDF there. Its first query starts `clear` from its origin
+// (`walk_query`).
+void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, float3 clear, bool interior, uint owner, inout PathTrail trail, out Traced last, out uint way, out Meeting meeting)
 {
     bool share = !path_reference(r);
     uint mask = interior ? MASK_OPAQUE | MASK_DIELECTRIC : MASK_OPAQUE;
@@ -1495,20 +1497,32 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
     float3 into = float3(0.0);
     if (scattered)
         into = asfloat(load_coherent(path_cold(r, slot) + COLD_INTO_WORD).xyz);
-    for (; e.step < r.sss_max_steps; e.step++)
+    // A walk that goes on from where it met its surface takes a step at least, so it stops at its
+    // cap at a scatter.
+    for (uint cap = max(r.sss_max_steps, e.step + 1); e.step < cap; e.step++)
     {
         WalkDraw d;
         if (!walk_draw(e, d))
             return;
-        way = oct_encode_snorm16(e.dir);
-        e.dir = oct_decode_snorm16(way);
+        WalkQuery q = walk_query(e, d, clear);
+        way = oct_encode_snorm16(q.dir);
+        q.dir = oct_decode_snorm16(way);
+        // Past its first query, which starts past its entry's rounding, a walk steps along its
+        // queries, whose way the words keep.
+        bool first = any(clear != 0.0);
+        clear = float3(0.0);
+        if (!first)
+            e.dir = q.dir;
         Payload p;
         p.words = cover;
-        last = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(e.origin, e.dir, d.t), p);
+        last = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(q.origin, q.dir, q.length), p);
         count_ray(r, trail);
         if (!last.hit())
         {
             float3 travel = e.dir;
+            // A walk stopped at its cap arrived at its last scatter along its step.
+            if (first)
+                way = oct_encode_snorm16(travel);
             if (!walk_scattered(e, d, share))
                 return;
             into = travel;
@@ -1519,7 +1533,7 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
         WalkMeet met = WalkMeet(WALK_BOUNDARY);
         if (!interior)
             met = WalkMeet(on_instance(r.scene, b.instance, owner) ? WALK_BOUNDARY : WALK_NONE);
-        else if (share && b.triangle && b.material == owner && dot(boundary_normal(r.scene, last, b, e.dir), e.dir) > 0.0)
+        else if (share && b.triangle && b.material == owner && dot(boundary_normal(r.scene, last, b, q.dir), q.dir) > 0.0)
         {
             meeting.met = walk_reached(e, d, b.t, meeting.reached);
             if (!meeting.met)
@@ -1535,7 +1549,7 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
             e.step++;
             return;
         }
-        walk_met(e, d, b.t, met);
+        walk_met(e, d, q, b.t, met);
         return;
     }
     e.kind = all(e.throughput == 0.0) ? WALK_NONE : WALK_CAP;
@@ -1556,6 +1570,16 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     // A walk that stopped where it met its surface goes on with the steps it took, which the walk
     // words' last lane keeps.
     e.step = load_coherent(cold + COLD_WALK_WORD + 3).w;
+    // A subsurface walk's words hold where its first query starts, past the rounding of the
+    // surface it entered; the medium starts at that surface, whose point the exit words hold from
+    // the vertex that started the walk (`exit_vertex_of`), so its steps count from there.
+    float3 clear = float3(0.0);
+    if (!interior && e.step == 0)
+    {
+        float3 entry = asfloat(load_coherent(cold + COLD_EXIT_WORD).xyz);
+        clear = e.origin - entry;
+        e.origin = entry;
+    }
     // The walk starts from the path's throughput scaled to a mean of 1, so its steps draw their
     // channel by the path's throughput times the walk's, as Cycles' walk does, and its channels
     // sum to 3 at most. From 1, a path's walks can push one channel past the hot words' halves.
@@ -1565,7 +1589,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     float scale = sum * (1.0 / 3.0);
     Meeting meeting;
     uint way;
-    walk_traced(r, slot, at, e, interior, owner, trail, h, way, meeting);
+    walk_traced(r, slot, at, e, clear, interior, owner, trail, h, way, meeting);
     trail.walked = true;
     uint4 w0 = load_coherent(at);
     uint4 w1 = load_coherent(at + 1);

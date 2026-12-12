@@ -107,7 +107,7 @@ pub struct Material {
     pub subsurface_color: [f32; 3],
     /// Mix of subsurface scattering into the dielectric base, 0..1.
     pub subsurface_weight: f32,
-    /// Scales [`Self::subsurface_radius`] per channel.
+    /// Scales [`Self::subsurface_radius`] per channel of linear Rec.2020.
     pub subsurface_radius_scale: [f32; 3],
     /// Mean free path of the subsurface medium, in meters.
     pub subsurface_radius: f32,

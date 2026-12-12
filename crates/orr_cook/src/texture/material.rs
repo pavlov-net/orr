@@ -153,12 +153,10 @@ pub(crate) enum ImageRules {
     MaterialX,
 }
 
-/// Factor `f` of color slot `s` times `by`, a value in `primaries`, as the record multiplies
-/// them: a radius scale's channel by channel as they stand, and a color's in those primaries
-/// (`material_tint`). Rec.2020 multiplies directly, so its factors stay exact.
-fn tinted(f: [f32; 3], by: [f32; 3], s: usize, primaries: Primaries) -> [f32; 3] {
+/// Factor `f` of a color slot times `by`, a value in `primaries`, as the record multiplies them:
+/// in those primaries (`material_tint`). Rec.2020 multiplies directly, so its factors stay exact.
+fn tinted(f: [f32; 3], by: [f32; 3], primaries: Primaries) -> [f32; 3] {
     match primaries {
-        _ if s == slot::SUBSURFACE_RADIUS_SCALE => std::array::from_fn(|c| f[c] * by[c]),
         Primaries::Rec2020 => std::array::from_fn(|c| f[c] * by[c]),
         p => {
             let (rec2020, p) = (RgbPrimaries::REC2020, p.rgb());
@@ -2286,9 +2284,8 @@ impl<'a> Packer<'a> {
         ids
     }
 
-    /// A color texture whose value multiplies the material color of slot `s` (base color,
-    /// emission or subsurface color); a constant image folds into that color, multiplied in
-    /// the image's primaries, or channel by channel for the subsurface radius scale.
+    /// A color texture whose value multiplies the material color of slot `s`; a constant image
+    /// folds into that color, multiplied in the image's primaries.
     fn color(
         &mut self,
         material: &MaterialName,
@@ -2316,7 +2313,7 @@ impl<'a> Packer<'a> {
             _ => ("subsurface_color", |m| &mut m.subsurface_color),
         };
         let primaries = self.slot_primaries(r);
-        let r = &self.factored(r, s, primaries, color(m));
+        let r = &self.factored(r, primaries, color(m));
         let (read, _, gamut) = self.color_read(r);
         let hdr = s == slot::EMISSION && self.past_one(r);
         let top = if hdr { f32::INFINITY } else { 1.0 };
@@ -2339,13 +2336,11 @@ impl<'a> Packer<'a> {
             }
             let texel = texel.map(|v| self.held(r, v, top));
             let target = color(m);
-            *target = tinted(*target, texel, s, primaries);
+            *target = tinted(*target, texel, primaries);
             return Ok(());
         }
-        // Texels read in their texture's primaries, and a slot's value past 0..1 with them; a
-        // radius scale's stands as stated, as its texels do.
+        // Texels read in their texture's primaries, and a slot's value past 0..1 with them.
         let outside = match primaries {
-            _ if s == slot::SUBSURFACE_RADIUS_SCALE => r.outside,
             Primaries::Rec709 => r.outside,
             p => {
                 let [x, y, z, w] = r.outside;
@@ -2380,29 +2375,22 @@ impl<'a> Packer<'a> {
         Ok(())
     }
 
-    /// Color input `r` of slot `s`, whose texels read in `primaries`, with the scale and bias of
-    /// each channel its remap states divided between its texels and `factor`. The factor tints
-    /// the texels channel by channel in their primaries (`material_tint`), so where they hold the
-    /// file's channels as they stand, unmixed by a matrix or profile, it takes each channel's own
-    /// scale and leaves the texels their full range; a bias stays in the texels, which store
-    /// 0..1, and the factor holds what a channel reaches past 1. Elsewhere a channel of the
-    /// factor scales a mix of the file's channels, so it takes one scale, the most any channel
-    /// reaches past 1, and the texels the rest.
-    fn factored(
-        &self,
-        r: &TexRef,
-        s: usize,
-        primaries: Primaries,
-        factor: &mut [f32; 3],
-    ) -> TexRef {
+    /// Color input `r`, whose texels read in `primaries`, with the scale and bias of each channel
+    /// its remap states divided between its texels and `factor`. The factor tints the texels
+    /// channel by channel in their primaries (`material_tint`), so where they hold the file's
+    /// channels as they stand, unmixed by a matrix or profile, it takes each channel's own scale
+    /// and leaves the texels their full range; a bias stays in the texels, which store 0..1, and
+    /// the factor holds what a channel reaches past 1. Elsewhere a channel of the factor scales a
+    /// mix of the file's channels, so it takes one scale, the most any channel reaches past 1, and
+    /// the texels the rest.
+    fn factored(&self, r: &TexRef, primaries: Primaries, factor: &mut [f32; 3]) -> TexRef {
         let Some(map) = r.remap else {
             return *r;
         };
-        let unmixed = s == slot::SUBSURFACE_RADIUS_SCALE
-            || self.each(r).iter().all(|t| {
-                let (read, p, gamut) = self.color_read(t);
-                read.icc.is_none() && gamut.is_none() && p == primaries
-            });
+        let unmixed = self.each(r).iter().all(|t| {
+            let (read, p, gamut) = self.color_read(t);
+            read.icc.is_none() && gamut.is_none() && p == primaries
+        });
         let reach = |[a, b]: [f32; 2]| a.max(a + b).max(1.0);
         let (remap, scale) = if unmixed && map.iter().all(|m| m[0] == 0.0) {
             (None, map.map(|m| m[1]))
@@ -2414,7 +2402,7 @@ impl<'a> Packer<'a> {
             let peak = map.into_iter().map(reach).fold(1.0, f32::max);
             (Some(map.map(|m| m.map(|v| v / peak))), [peak; 3])
         };
-        *factor = tinted(*factor, scale, s, primaries);
+        *factor = tinted(*factor, scale, primaries);
         TexRef { remap, ..*r }
     }
 
