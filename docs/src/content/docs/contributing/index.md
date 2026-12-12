@@ -50,6 +50,9 @@ prek install
 The `prek` commit hook runs `rustfmt`, `clippy`, `typos`, and (when files under `docs/` change)
 the docs check. Fix any failure rather than skipping the hook.
 
+To get diagnostics and completion in `.slang` files, set up your editor's Slang language server
+with [Slang in your editor](/contributing/editors/).
+
 ## Running tests
 
 Run tests through `xtask`. Use a narrow filter while iterating, and run the full suite before

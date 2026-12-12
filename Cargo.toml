@@ -102,6 +102,7 @@ libloading = "0.9"
 windows-core = { version = "0.101.0", default-features = false, features = ["std"] }
 windows-future = "0.101.0"
 windows-link = "0.101.0"
+junction = "2.1.0"
 windows-result = "0.101.0"
 vulkan-memory-allocator-sys = "0.2.0"
 # Metal

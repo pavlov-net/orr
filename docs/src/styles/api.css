@@ -42,6 +42,9 @@
 :is(.api-sig, .api-decl) .kw {
   color: var(--api-keyword);
 }
+:is(.api-sig, .api-decl) .ty {
+  color: var(--api-type);
+}
 :is(.api-sig, .api-decl) .fn {
   color: var(--api-function);
 }

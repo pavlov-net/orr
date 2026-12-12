@@ -11,6 +11,7 @@ mod kernels;
 mod load;
 mod regen;
 mod slang_api;
+mod slangd;
 mod test;
 #[cfg(windows)]
 mod windows_bindings;
@@ -25,8 +26,9 @@ fn main() -> ExitCode {
         Some("kernels") => kernels::run(args.collect()),
         Some("regen") => regen::run(args.collect()),
         Some("slang-api") => slang_api::run(args.collect()),
+        Some("slangd") => slangd::run(args.collect()),
         _ => {
-            eprintln!("usage: cargo run -p xtask -- test|kernels|regen|slang-api [--help]");
+            eprintln!("usage: cargo run -p xtask -- test|kernels|regen|slang-api|slangd [--help]");
             ExitCode::from(2)
         }
     }
