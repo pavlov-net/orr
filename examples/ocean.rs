@@ -207,7 +207,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("headless target")
     });
     let capture = options.headless || options.out.is_some();
-    let still = options.has("--still");
+    let still = options.headless || options.has("--still");
     let mut average = Accumulator::new(
         gpu,
         desc.frames_in_flight,
