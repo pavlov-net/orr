@@ -38,7 +38,7 @@ mod blob;
 pub mod clip;
 mod codec;
 mod format;
-pub mod gdeflate;
+mod gdeflate;
 pub mod instance;
 pub mod layout;
 pub mod material;
@@ -66,6 +66,7 @@ use orr_math::Affine3;
 pub use archive::{Archive, StoredRange};
 pub use bc_split::BcLayout;
 pub use format::{Blob, Chunk, Entry, Header, StrRef};
+pub use gdeflate::decompress_gdeflate;
 pub use writer::{ArchiveWriter, BlobIn, DEFAULT_CHUNK, EncodedBlob, EntryBlobs, Target};
 
 /// Stable asset identity: the first 16 bytes of blake3 of the logical name.

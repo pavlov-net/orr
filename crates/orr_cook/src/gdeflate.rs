@@ -180,7 +180,7 @@ mod tests {
             page_bound()
         );
         let mut back = vec![0; page.len()];
-        orr_pack::gdeflate::decompress(stored, &mut back).unwrap();
+        orr_pack::decompress_gdeflate(stored, &mut back).unwrap();
         assert!(back == page, "level {} page differs", g.level);
         stored.len()
     }
@@ -214,7 +214,7 @@ mod tests {
         assert!(g.compress(&vec![0; 65537], &mut Vec::new()).is_err());
         let mut out = Vec::new();
         g.compress(&[5; 1000], &mut out).unwrap();
-        let decompress = orr_pack::gdeflate::decompress;
+        let decompress = orr_pack::decompress_gdeflate;
         assert!(decompress(&out, &mut [0; 999]).is_err());
         assert!(decompress(&out, &mut [0; 1001]).is_err());
     }
