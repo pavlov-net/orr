@@ -654,9 +654,6 @@ fn pack(
             src: GpuAddress(0),
         },
     );
-    // Later builds in the same list read the moved structures.
-    step.list()?
-        .barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     Ok(dst)
 }
 
