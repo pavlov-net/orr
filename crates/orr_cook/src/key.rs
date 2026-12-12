@@ -16,8 +16,8 @@ pub(crate) const GDEFLATE_LEVEL: i32 = 12;
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
     (Class::Mesh, 42),
-    (Class::Texture, 15),
-    (Class::Material, 19),
+    (Class::Texture, 16),
+    (Class::Material, 20),
     (Class::Model, 8),
     (Class::InstancePage, 15),
     (Class::RasterSet, 5),
