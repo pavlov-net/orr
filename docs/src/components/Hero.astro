@@ -12,6 +12,8 @@ const { data } = Astro.locals.starlightRoute.entry;
 const { cover } = data;
 const { title = data.title, tagline, image, actions = [] } = data.hero ?? {};
 if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.");
+// Links from the site's root go into the version's folder, unless src/base.ts, which shows the links
+// to the link checker with the folder, has already put it in a Markdown page's front matter.
 ---
 
 <div class:list={["cover-hero", { "has-cover": cover }]}>
@@ -49,7 +51,7 @@ if (image) throw new Error("The hero shows the page's `cover`, not `hero.image`.
             {actions.map(
               ({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
                 <LinkButton
-                  href={rooted(href) ? base + href : href}
+                  href={rooted(href) && !href.startsWith(`${base}/`) ? base + href : href}
                   {variant}
                   icon={icon?.name}
                   class:list={[className]}

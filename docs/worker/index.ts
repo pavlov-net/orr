@@ -9,19 +9,21 @@ interface Env {
   DOCS: R2Bucket;
 }
 
-/** versions.json, read at most once a minute in each copy of the worker. */
-let versions: { value: Promise<Versions>; read: number } | undefined;
+/**
+ * versions.json, read at most once a minute in each copy of the worker. The value is kept, not the
+ * read's promise, since a request can't wait on I/O that another request started.
+ */
+let versions: { value: Versions; read: number } | undefined;
 
-function readVersions(env: Env): Promise<Versions> {
+async function readVersions(env: Env): Promise<Versions> {
   if (!versions || Date.now() - versions.read > 60_000) {
-    const value = env.DOCS.get("versions.json").then(
-      (object) => object?.json<Versions>() ?? { releases: [] },
-    );
-    // A failed read is tried again at the next request.
-    value.catch(() => {
-      versions = undefined;
-    });
-    versions = { value, read: Date.now() };
+    try {
+      const object = await env.DOCS.get("versions.json");
+      versions = { value: (await object?.json<Versions>()) ?? { releases: [] }, read: Date.now() };
+    } catch (error) {
+      // A failed read keeps the last list, and is tried again at the next request.
+      if (!versions) throw error;
+    }
   }
   return versions.value;
 }

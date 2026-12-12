@@ -37,7 +37,7 @@ const folder = base.slice(1);
       if (!select || !current) return;
       select.addEventListener("change", () => {
         const rest = location.pathname.slice(current.length + 1);
-        location.assign(`/${select.value}${rest}${location.hash}`);
+        location.assign(`/${select.value}${rest}${location.search}${location.hash}`);
       });
       // Back from another version brings this page from the cache with that version picked.
       window.addEventListener("pageshow", () => {

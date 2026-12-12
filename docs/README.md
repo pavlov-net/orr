@@ -98,8 +98,8 @@ one that doesn't exist:
 - A Cloudflare API token from the "Edit Cloudflare Workers" template, for the account and the
   orr.graphics zone.
 - No other DNS record for orr.graphics itself: the worker's custom domain adds its own. Remove
-  the GitHub Pages records just before the first deploy, which is worker.yml run by hand, and
-  then switch Pages off.
+  the GitHub Pages records just before this lands, since landing it deploys the worker, and then
+  switch Pages off. worker.yml can be run by hand to deploy again.
 - A GitHub environment named `docs` that only `main` and `v*` tags may use, with the account's id in
   the variable `CLOUDFLARE_ACCOUNT_ID`, the R2 token's keys in the secrets `R2_ACCESS_KEY_ID` and
   `R2_SECRET_ACCESS_KEY`, and the API token in the secret `CLOUDFLARE_API_TOKEN`.

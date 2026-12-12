@@ -107,8 +107,8 @@ jobs:
           cargo test --locked --doc --workspace --profile docs --no-fail-fast
           --features lighting_math/gpu,openpbr_ref/gpu
 
-  # Publishes main's site to orr.graphics/main/ (docs/src/publish.ts) and deploys the worker that
-  # serves orr.graphics (docs/worker/). It waits for docs, so a site with broken doc links isn't
+  # Publishes main's site to orr.graphics/main/ (docs/src/publish.ts); worker.yml deploys the worker
+  # that serves it. It waits for docs, so a site with broken doc links isn't
   # published, but not for the tests: the docs show main as it is.
   publish:
     needs: [site, docs]
