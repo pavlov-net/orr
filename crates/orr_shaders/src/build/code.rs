@@ -609,7 +609,7 @@ fn compile_in(
         || entries_hash(&compiled.model) != entry.entries
     {
         return Err(format!(
-            "its interface or entry points with {variant} differ from the build's; rebuild"
+            "rebuild required: its interface or entry points with {variant} differ from the build's"
         ));
     }
     let mut inputs = compiled.inputs;
