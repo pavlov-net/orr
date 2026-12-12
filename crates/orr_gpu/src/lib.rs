@@ -70,6 +70,9 @@
 mod accel;
 mod cache_file;
 mod caps;
+#[cfg(any(target_vendor = "apple", test))]
+#[path = "metal/cluster_runs.rs"]
+mod cluster_runs;
 mod command;
 mod compile;
 mod coopvec;
