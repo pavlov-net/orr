@@ -1,6 +1,7 @@
 //! An open sea under the planet's sky: `orr_ocean`'s cascades displace rings of patches that
 //! follow the camera, shaded by its `OceanSurface`, with a buoy riding the waves on a surface
-//! query. `--wind M_PER_S` sets the wind and `--still` holds the camera.
+//! query. `--wind M_PER_S` sets the wind, and `--still` holds the camera and the sea and averages
+//! the frames.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -313,7 +314,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             .expect("prepare view");
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
-            ocean.record(c, delta).expect("ocean cascades");
+            // A still camera's frames average, so its sea holds still too.
+            ocean
+                .record(c, if still { 0.0 } else { delta })
+                .expect("ocean cascades");
             patches
                 .record(c, WATER, Vec2::new(eye.x, eye.z))
                 .expect("ocean patches");
