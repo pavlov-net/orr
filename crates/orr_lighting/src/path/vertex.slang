@@ -3742,10 +3742,11 @@ PathVertex exit_vertex_of(PathVertex x, float3 dir, bool capped)
     if (dot(x.surface.geometric_normal, out) < 0.0)
         flip_geometric_normal(x);
     float3 ng = x.surface.geometric_normal;
-    if (capped && gsurface_origin(x.surface) == ORIGIN_TRIANGLE)
+    if (capped)
     {
-        x.surface.position -= ng * x.origin_margin;
-        x.origin_margin = 0.0;
+        SurfaceOrigin o = vertex_surface_origin(x);
+        x.surface.position -= ng * o.plane;
+        x.origin_margin = o.error;
     }
     x.surface.normal = dot(x.surface.normal, ng) < 0.0 ? -x.surface.normal : x.surface.normal;
     x.view = x.surface.normal;

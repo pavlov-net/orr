@@ -2375,14 +2375,14 @@ impl<'a> Packer<'a> {
         Ok(())
     }
 
-    /// Color input `r`, whose texels read in `primaries`, with the scale and bias of
-    /// each channel its remap states divided between its texels and `factor`. The factor tints
-    /// the texels channel by channel in their primaries (`material_tint`), so where they hold the
-    /// file's channels as they stand, unmixed by a matrix or profile, it takes each channel's own
-    /// scale and leaves the texels their full range; a bias stays in the texels, which store
-    /// 0..1, and the factor holds what a channel reaches past 1. Elsewhere a channel of the
-    /// factor scales a mix of the file's channels, so it takes one scale, the most any channel
-    /// reaches past 1, and the texels the rest.
+    /// Color input `r`, whose texels read in `primaries`, with the scale and bias of each channel
+    /// its remap states divided between its texels and `factor`. The factor tints the texels
+    /// channel by channel in their primaries (`material_tint`), so where they hold the file's
+    /// channels as they stand, unmixed by a matrix or profile, it takes each channel's own scale
+    /// and leaves the texels their full range; a bias stays in the texels, which store 0..1, and
+    /// the factor holds what a channel reaches past 1. Elsewhere a channel of the factor scales a
+    /// mix of the file's channels, so it takes one scale, the most any channel reaches past 1, and
+    /// the texels the rest.
     fn factored(&self, r: &TexRef, primaries: Primaries, factor: &mut [f32; 3]) -> TexRef {
         let Some(map) = r.remap else {
             return *r;

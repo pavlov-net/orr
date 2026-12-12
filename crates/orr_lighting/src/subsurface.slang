@@ -98,7 +98,6 @@ public struct Walk
     float3 throughput;           // the walk's, times what it started from
     float3 dir;                  // the next step's direction; at the end the last step's, or the way out
     float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started its query
-    float3 clear;                // where the first step's query starts, from `origin` on the surface the walk entered: past that surface's rounding; 0 after the first step
     float3 normal;               // WALK_LEAVE: the surface's outward normal
     Hit hit;                     // WALK_BOUNDARY: the query that reached the surface
     float3 positions[3];         // and its triangle's fetched object-space corners
@@ -113,7 +112,6 @@ public struct Walk
         throughput = float3(0.0);
         dir = float3(0.0);
         origin = float3(0.0);
-        clear = float3(0.0);
         normal = float3(0.0);
         hit = Hit();
         positions = { float3(0.0), float3(0.0), float3(0.0) };
@@ -315,7 +313,6 @@ public Walk walk_start(float3 origin, float3 dir, SubsurfaceVolume volume, float
     e.kind = WALK_RUNNING;
     e.throughput = float3(1.0);
     e.origin = origin;
-    e.clear = float3(0.0);
     e.dir = dir;
     e.ior = ior;
     e.volume = volume;
@@ -340,39 +337,33 @@ public struct WalkDraw
 }
 
 // The closest-hit query of a walk's step: a walk entered through a surface counts its distances
-// from that surface, but its first query starts past the surface's rounding (`Walk.clear`) and
-// ends where the step does, so a step that finds no surface scatters at the point its query
-// reached. Later queries start at the walk's scatters.
+// from that surface, but its first query starts past the surface's rounding and ends where the
+// step does, so a step that finds no surface scatters at the point its query reached. Later
+// queries start at the walk's scatters.
 public struct WalkQuery
 {
     float3 origin;
     float3 dir;
     float length;
+    float scale;                 // the step's length per unit of the query's
 }
 
-// The query of step `d` of walk `e`.
-public WalkQuery walk_query(Walk e, WalkDraw d)
+// The query of step `d` of walk `e`, which starts `clear` from the walk's origin: past the
+// rounding of the surface the walk entered for its first step, else 0.
+public WalkQuery walk_query(Walk e, WalkDraw d, float3 clear)
 {
-    WalkQuery q = { e.origin + e.clear, e.dir, d.t };
-    if (all(e.clear == 0.0))
+    WalkQuery q = { e.origin + clear, e.dir, d.t, 1.0 };
+    if (all(clear == 0.0))
         return q;
-    float3 span = e.dir * d.t - e.clear;
-    float l = length(span);
+    float3 span = e.dir * d.t - clear;
     // A step that ends where its query starts traces nothing.
-    if (l > 0.0)
+    q.length = length(span);
+    if (q.length > 0.0)
     {
-        q.dir = span / l;
-        q.length = l;
+        q.dir = span / q.length;
+        q.scale = d.t / q.length;
     }
-    else
-        q.length = 0.0;
     return q;
-}
-
-// How far step `d` went where its query `q` met a surface `t` along.
-public float walk_distance(WalkDraw d, WalkQuery q, float t)
-{
-    return q.length > 0.0 ? d.t * (t / q.length) : 0.0;
 }
 
 // The walk's densities, kept above 0.
@@ -434,14 +425,11 @@ public float3 walk_unattenuated(Walk e, WalkDraw d, float t)
 public bool walk_met(inout Walk e, WalkDraw d, WalkQuery q, float t, WalkMeet met)
 {
     float3 reached;
-    if (met.kind == WALK_NONE || !walk_reached(e, d, walk_distance(d, q, t), reached))
+    if (met.kind == WALK_NONE || !walk_reached(e, d, t * q.scale, reached))
     {
         walk_end(e);
         return false;
     }
-    e.origin = q.origin;
-    e.dir = q.dir;
-    e.clear = float3(0.0);
     e.throughput = reached * met.weight;
     if (met.kind == WALK_REFLECT)
     {
@@ -450,9 +438,13 @@ public bool walk_met(inout Walk e, WalkDraw d, WalkQuery q, float t, WalkMeet me
         return true;
     }
     e.kind = met.kind;
-    // A ray from the step's origin reaches the surface it met.
+    // A ray from the step's query origin reaches the surface it met.
     if (met.kind == WALK_BOUNDARY)
+    {
+        e.origin = q.origin;
+        e.dir = q.dir;
         return false;
+    }
     if (met.kind == WALK_LEAVE)
         e.dir = met.dir;
     e.origin = met.origin;
@@ -476,7 +468,6 @@ public bool walk_scattered(inout Walk e, WalkDraw d, bool share)
     }
     e.throughput *= e.volume.albedo * sigma * a / mix;
     e.origin += e.dir * d.t;
-    e.clear = float3(0.0);
     e.dir = sample_hg(e.volume.anisotropy, e.dir, d.u);
     if (share)
         return true;
@@ -508,7 +499,7 @@ public void walk_steps<T : IWalkTrace>(inout Walk e, T tracer, uint steps, uint 
             return;
         rays++;
         float3 positions[3];
-        WalkQuery q = walk_query(e, d);
+        WalkQuery q = walk_query(e, d, float3(0.0));
         Hit h = tracer.trace(q.origin, q.dir, q.length, positions);
         if (h.hit)
         {

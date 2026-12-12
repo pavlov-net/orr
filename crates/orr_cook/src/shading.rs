@@ -723,7 +723,6 @@ pub(crate) fn map(
         m.displacement(d)?;
     }
     crate::shading_model::colors_to_rec2020(&mut m.material);
-    // An authored radius scale converts as the colors do; the default stands (module doc).
     if m.source(surface, "subsurface_radius_scale").is_some() {
         let s = &mut m.material.subsurface_radius_scale;
         *s = crate::shading_model::rec2020(*s);

@@ -1472,8 +1472,9 @@ struct Meeting
 // share the walk would yet carry out (`capped_share`). Where a step meets the interior's own
 // surface from inside, the reference's walk ends there, which shades as the hit of a ray from
 // inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
-// walk does from the surface's BSDF there.
-void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, uint owner, inout PathTrail trail, out Traced last, out uint way, out Meeting meeting)
+// walk does from the surface's BSDF there. Its first query starts `clear` from its origin
+// (`walk_query`).
+void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, float3 clear, bool interior, uint owner, inout PathTrail trail, out Traced last, out uint way, out Meeting meeting)
 {
     bool share = !path_reference(r);
     uint mask = interior ? MASK_OPAQUE | MASK_DIELECTRIC : MASK_OPAQUE;
@@ -1494,12 +1495,13 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
         WalkDraw d;
         if (!walk_draw(e, d))
             return;
-        WalkQuery q = walk_query(e, d);
+        WalkQuery q = walk_query(e, d, clear);
         way = oct_encode_snorm16(q.dir);
         q.dir = oct_decode_snorm16(way);
         // Past its first query, which starts past its entry's rounding, a walk steps along its
         // queries, whose way the words keep.
-        bool first = any(e.clear != 0.0);
+        bool first = any(clear != 0.0);
+        clear = float3(0.0);
         if (!first)
             e.dir = q.dir;
         Payload p;
@@ -1562,10 +1564,11 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     // A subsurface walk's words hold where its first query starts, past the rounding of the
     // surface it entered; the medium starts at that surface, whose point the exit words hold from
     // the vertex that started the walk (`exit_vertex_of`), so its steps count from there.
+    float3 clear = float3(0.0);
     if (!interior && e.step == 0)
     {
         float3 entry = asfloat(load_coherent(cold + COLD_EXIT_WORD).xyz);
-        e.clear = e.origin - entry;
+        clear = e.origin - entry;
         e.origin = entry;
     }
     // The walk starts from the path's throughput scaled to a mean of 1, so its steps draw their
@@ -1577,7 +1580,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     float scale = sum * (1.0 / 3.0);
     Meeting meeting;
     uint way;
-    walk_traced(r, slot, at, e, interior, owner, trail, h, way, meeting);
+    walk_traced(r, slot, at, e, clear, interior, owner, trail, h, way, meeting);
     trail.walked = true;
     uint4 w0 = load_coherent(at);
     uint4 w1 = load_coherent(at + 1);
