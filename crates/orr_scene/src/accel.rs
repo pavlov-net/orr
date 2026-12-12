@@ -36,9 +36,6 @@ const CLAS_MICROMAP: u32 = 1;
 const CLAS_NON_OPAQUE: u32 = 2;
 
 const CLAS_TEMPLATE: u32 = 4;
-/// `AccelRoot.op` of `records`.
-const ACCEL_BLAS: u32 = 0;
-const ACCEL_MOVE: u32 = 1;
 /// Cuts a DAG mesh caches, at most.
 const DAG_CUTS: usize = 12;
 /// Clusters in one CLAS batch, at most.
@@ -578,17 +575,21 @@ impl<'d> Step<'d> {
     }
 }
 
-/// Moves the implicit results of one batch (addresses and sizes read back) into one block
-/// of exactly their aligned size; returns their new addresses.
+struct Implicit {
+    addresses: GpuPtr<u64>,
+    count: GpuPtr<u32>,
+    sizes: Allocation<u32>,
+}
+
+/// Moves one batch into a block of exactly its aligned size and returns the new addresses.
 fn pack(
     step: &mut Step<'_>,
-    k: &AccelKernels,
     kind: MoveKind,
     align: u64,
-    addresses: &[u64],
-    sizes: &[u32],
+    built: Implicit,
     keep: &mut Vec<Allocation<u8>>,
 ) -> Result<Vec<u64>> {
+    let sizes = built.sizes.as_slice().expect("readback is mapped");
     let mut offsets = Vec::with_capacity(sizes.len());
     let mut total = 0u64;
     for &s in sizes {
@@ -604,29 +605,12 @@ fn pack(
     let base = block.gpu().address().0;
     keep.push(block);
     let dst: Vec<u64> = offsets.iter().map(|o| base + o).collect();
-    let jobs: Vec<AddressJob> = addresses
-        .iter()
-        .map(|&a| AddressJob {
-            address: a,
-            count: 0,
-            _pad: 0,
-        })
-        .collect();
-    let n = jobs.len() as u32;
-    let stride = u64::from(step.device.rtas_args_stride(RtasOp::Move));
-    let records = step.block(MemoryKind::DeviceLocal, stride * u64::from(n), "moves")?;
-    let count = step
-        .block(MemoryKind::DeviceLocal, 4, "move count")?
-        .cast::<u32>();
-    let root = AccelRoot {
-        addresses: step.upload(&jobs, "move jobs")?,
-        records,
-        record_count: count,
-        count: n,
-        op: ACCEL_MOVE,
-        ..bytemuck::Zeroable::zeroed()
-    };
-    step.dispatch(&k.records, &root, n.div_ceil(64))?;
+    // The implicit output already holds one source address per move record.
+    assert_eq!(
+        step.device.rtas_args_stride(RtasOp::Move),
+        size_of::<u64>() as u32
+    );
+    let n = sizes.len() as u32;
     let dst_addresses = step.upload(&dst, "move destinations")?;
     let desc = RtasOpDesc {
         op: RtasOp::Move,
@@ -645,8 +629,8 @@ fn pack(
     step.list()?.rtas_execute(
         &desc,
         &RtasIo {
-            args: records.address(),
-            count,
+            args: built.addresses.address(),
+            count: built.count,
             dst_implicit: GpuAddress(0),
             dst_addresses,
             dst_sizes: GpuPtr::NULL,
@@ -657,14 +641,13 @@ fn pack(
     Ok(dst)
 }
 
-/// Runs one implicit cluster op over `n` records the `dispatch` closure writes and, once it
-/// has run, returns each result's address and size.
+/// Runs one implicit cluster op and reads back only the sizes needed to pack its results.
 async fn implicit(
     step: &mut Step<'_>,
     desc: &RtasOpDesc,
     n: u32,
     write: impl FnOnce(&mut Step<'_>, GpuPtr<u8>, GpuPtr<u32>) -> Result<()>,
-) -> Result<(Vec<u64>, Vec<u32>)> {
+) -> Result<Implicit> {
     let d = step.device;
     let stride = u64::from(d.rtas_args_stride(desc.op));
     let records = step.block(MemoryKind::DeviceLocal, stride * u64::from(n), "records")?;
@@ -679,7 +662,9 @@ async fn implicit(
         "implicit results",
     )?;
     let scratch = step.block(MemoryKind::DeviceLocal, sizes.scratch, "build scratch")?;
-    let addresses = d.gpu_malloc::<u64>(MemoryKind::Readback, u64::from(n), "addresses")?;
+    let addresses = step
+        .block(MemoryKind::DeviceLocal, 8 * u64::from(n), "addresses")?
+        .cast::<u64>();
     let built = d.gpu_malloc::<u32>(MemoryKind::Readback, u64::from(n), "built sizes")?;
     step.list()?.rtas_execute(
         desc,
@@ -687,7 +672,7 @@ async fn implicit(
             args: records.address(),
             count,
             dst_implicit: dst.address(),
-            dst_addresses: addresses.gpu(),
+            dst_addresses: addresses,
             dst_sizes: built.gpu(),
             scratch: scratch.address(),
             src: GpuAddress(0),
@@ -696,10 +681,11 @@ async fn implicit(
     step.list()?
         .barrier(Stages::AS_BUILD, Stages::HOST, Hazards::empty());
     step.submit_and_wait().await?;
-    Ok((
-        addresses.as_slice().expect("readback is mapped").to_vec(),
-        built.as_slice().expect("readback is mapped").to_vec(),
-    ))
+    Ok(Implicit {
+        addresses,
+        count,
+        sizes: built,
+    })
 }
 
 /// What [`build`] made.
@@ -1047,28 +1033,19 @@ impl BlasJobs {
                 max_total_clas: self.lists.len() as u32,
             }),
         };
-        let (addresses, sizes) = implicit(step, &desc, n, |step, records, count| {
+        let built = implicit(step, &desc, n, |step, records, count| {
             let root = AccelRoot {
                 addresses: step.upload(&blas_jobs, "BLAS jobs")?,
                 records,
                 record_count: count,
                 count: n,
-                op: ACCEL_BLAS,
                 ..bytemuck::Zeroable::zeroed()
             };
             step.dispatch(&k.records, &root, n.div_ceil(64))
         })
         .await?;
         let align = u64::from(step.device.caps().cluster.align_blas);
-        pack(
-            step,
-            k,
-            MoveKind::ClusterBlas,
-            align,
-            &addresses,
-            &sizes,
-            keep,
-        )
+        pack(step, MoveKind::ClusterBlas, align, built, keep)
     }
 }
 
@@ -1256,7 +1233,6 @@ pub(crate) fn build_masks(
         records,
         record_count: count,
         count: n,
-        op: ACCEL_BLAS,
         ..bytemuck::Zeroable::zeroed()
     };
     let root = window.put_root(device, &root)?;
@@ -1492,7 +1468,7 @@ async fn build_clas(
         triangles,
     } = clas_batch(sources, build);
     let n = jobs.len() as u32;
-    let (addresses, sizes) = implicit(step, &desc, n, |step, records, count| {
+    let built = implicit(step, &desc, n, |step, records, count| {
         let root = AccelRoot {
             clas: step.upload(&jobs, "CLAS jobs")?,
             records,
@@ -1528,7 +1504,7 @@ async fn build_clas(
     } else {
         (MoveKind::Clas, caps.cluster.align_clas)
     };
-    let moved = pack(step, k, kind, u64::from(align), &addresses, &sizes, keep)?;
+    let moved = pack(step, kind, u64::from(align), built, keep)?;
     for (&(mi, ci), a) in batch.iter().zip(moved) {
         clas[mi][ci] = a;
     }
