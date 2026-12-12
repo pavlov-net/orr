@@ -1465,11 +1465,12 @@ struct Meeting
 // shader: in interior `owner`, a material, where `interior`, else on copy `owner`. `last` is the
 // hit its last step met, along `way` from the walk's origin: each step goes along a direction the
 // path's words hold exactly, so a re-run that weighs the light of a job a manifold walk bent traces
-// it again to the same hit. A walk stopped at its cap keeps its throughput: outside the reference
-// the vertex where it leaves takes the subsurface table's share of it. Where a step meets the
-// interior's own surface from inside, the reference's walk ends there, which shades as the hit of
-// a ray from inside, and a real-time walk stops there (`meeting`), whose surface's stage then
-// draws what the walk does from the surface's BSDF there.
+// it again to the same hit. A walk stopped at its cap keeps its throughput, and `way` holds the
+// direction its last step went along: outside the reference the vertex where it leaves takes the
+// share the walk would yet carry out (`capped_share`). Where a step meets the interior's own
+// surface from inside, the reference's walk ends there, which shades as the hit of a ray from
+// inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
+// walk does from the surface's BSDF there.
 void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, uint owner, inout PathTrail trail, out Traced last, out uint way, out Meeting meeting)
 {
     bool share = !path_reference(r);
@@ -1484,7 +1485,9 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
     float3 into = float3(0.0);
     if (scattered)
         into = asfloat(load_coherent(path_cold(r, slot) + COLD_INTO_WORD).xyz);
-    for (; e.step < r.sss_max_steps; e.step++)
+    // A walk that goes on from where it met its surface takes a step at least, so it stops at its
+    // cap at a scatter.
+    for (uint cap = max(r.sss_max_steps, e.step + 1); e.step < cap; e.step++)
     {
         WalkDraw d;
         if (!walk_draw(e, d))
