@@ -18,19 +18,41 @@ launch pays that cost:
 
 - **Vulkan (Windows / Linux)** uses `pipeline_store`: a directory holding one file per compiled
   pipeline. Each pipeline is saved as soon as it compiles, so even an interrupted run keeps its
-  progress. Use [`orr::gpu::trim_pipeline_store`](/rust/orr_gpu/) at startup to cap its size on
-  disk (for example 1 GiB).
+  progress. A pipeline's file is read only when the pipeline is first needed, so the store's size
+  costs disk space, not launch time.
 - **Metal (macOS)** uses `pipeline_cache`: a single binary archive file per executable.
 
 Setting both fields is safe and cross-platform: each backend uses the one it supports and ignores
 the other.
 
+Keep the store in your application's own cache directory, not the temporary directory, whose
+cleaners remove files by age. orr never removes a pipeline on its own: old ones, such as those an
+update replaced, stay until you remove them. To bound them, call
+[`orr::gpu::trim_pipeline_store`](/rust/orr_gpu/) at startup, which removes the pipelines nothing
+has used for the time you give, then the ones used longest ago until the store fits the size you
+give.
+
+With the default `compile-kernels` feature, orr compiles a kernel's Slang code the first time a
+launch needs it, which can take minutes. Name a kernel store with
+[`orr::gpu::set_kernel_store`](/rust/orr_gpu/) before you create the device, so that code is kept
+for the next launch; without one it is compiled again on every launch. Trim it the same way, with
+`trim_kernel_store`.
+
 ```rust
 use std::path::PathBuf;
-use orr::gpu::{Device, DeviceDesc, QueueRequest, trim_pipeline_store};
+use std::time::Duration;
+use orr::gpu::{
+    Device, DeviceDesc, QueueRequest, set_kernel_store, trim_kernel_store, trim_pipeline_store,
+};
 
-let store_dir = std::env::temp_dir().join("my-orr-app-pipelines");
-let _ = trim_pipeline_store(&store_dir, 1 << 30); // keep at most 1 GiB
+// Your application's own cache directory.
+let cache_dir: PathBuf = my_app_cache_dir();
+let unused = Duration::from_secs(90 * 24 * 60 * 60);
+let kernel_dir = cache_dir.join("kernels");
+let _ = trim_kernel_store(&kernel_dir, unused, 8 << 30); // keep at most 8 GiB
+set_kernel_store(&kernel_dir);
+let store_dir = cache_dir.join("pipelines");
+let _ = trim_pipeline_store(&store_dir, unused, 8 << 30);
 let cache_file = store_dir.join("my-orr-app.cache");
 
 let gpu = Device::new(&DeviceDesc {

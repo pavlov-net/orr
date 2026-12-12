@@ -71,24 +71,17 @@ pub fn request_perf_counters() {
 #[cfg(feature = "nsight-perf")]
 static PERF_COUNTERS: AtomicBool = AtomicBool::new(false);
 
-/// The most the examples' pipeline store keeps. A device loads the whole store at creation, at
-/// about 0.45 ms per MB, so a full store adds about half a second to a launch, against minutes
-/// to compile. An example's pipelines take 350 to 500 MB, so the store holds the current set
-/// and one or two left from kernel changes or other settings.
-const STORE_BYTES: u64 = 1 << 30;
-
-/// The directory the device keeps compiled pipelines in: the screenshot tests' shared store in
-/// `ORR_TEST_PIPELINE_STORE`, which the test runner trims, else the examples' own in the
-/// temporary directory, trimmed to [`STORE_BYTES`] here. Vulkan reads it as the pipeline store;
-/// Metal keeps a pipeline cache file in it per executable, as one file holds only the pipelines
-/// of the process that saved it.
-fn pipeline_store() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ORR_TEST_PIPELINE_STORE") {
-        return PathBuf::from(dir);
-    }
-    let dir = std::env::temp_dir().join("orr-pipelines");
-    if let Err(e) = orr::gpu::trim_pipeline_store(&dir, STORE_BYTES) {
-        log::warn!("pipeline store not trimmed: {e}");
+/// The store the test runner's processes share for `var` and `name`
+/// ([`setup::shared_store`]), so examples and tests find each other's pipelines and kernel
+/// code. Trims it, as the test runner does at the start of each run.
+fn shared_store(
+    var: &str,
+    name: &str,
+    trim: fn(&Path, Duration, u64) -> Result<(), String>,
+) -> PathBuf {
+    let dir = setup::shared_store(var, name).unwrap_or_else(|e| panic!("{name} store: {e}"));
+    if let Err(e) = trim(&dir, setup::STORE_AGE, setup::STORE_BYTES) {
+        log::warn!("{} not trimmed: {e}", dir.display());
     }
     dir
 }
@@ -115,7 +108,19 @@ pub fn device() -> &'static Device {
         init_logging();
         #[cfg(dlss)]
         let hooks = DlssSdk::device_hooks(PROJECT_ID);
-        let store = pipeline_store();
+        let kernels = shared_store("ORR_KERNEL_STORE", "kernels", |dir, age, bytes| {
+            orr::gpu::trim_kernel_store(dir, age, bytes).map_err(|e| e.to_string())
+        });
+        orr::gpu::set_kernel_store(&kernels);
+        // Vulkan reads it as the pipeline store; Metal keeps a pipeline cache file in it per
+        // executable, as one file holds only the pipelines of the process that saved it.
+        let store = shared_store(
+            "ORR_TEST_PIPELINE_STORE",
+            "test-pipelines",
+            |dir, age, bytes| {
+                orr::gpu::trim_pipeline_store(dir, age, bytes).map_err(|e| e.to_string())
+            },
+        );
         let exe = std::env::current_exe().expect("the executable's path");
         let mut name = exe.file_stem().expect("the executable's name").to_owned();
         name.push(".cache");

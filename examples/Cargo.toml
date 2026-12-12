@@ -30,6 +30,8 @@ orr_cook = { workspace = true, features = ["subd"] }
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+# Finds the stores the test runner shares.
+setup.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
 half.workspace = true

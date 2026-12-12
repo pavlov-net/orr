@@ -1,7 +1,8 @@
 //! A module's code. The build names it by content: [`ShaderModule::key`] hashes everything
 //! compiling the module reads. Each [`Variant`] of the code is found by that key and the
-//! variant in the stores [`add_store`] adds, else in the kernel store ([`kernel_store`]), else
-//! compiled from the module's sources (with the `build` feature) into the kernel store.
+//! variant in the stores [`add_store`] adds, else in the kernel store ([`kernel_store`]) if the
+//! program names one, else compiled from the module's sources (with the `build` feature) into
+//! that store, or only into memory where there is none.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
@@ -215,8 +216,6 @@ pub enum KernelError {
         /// The variant asked for.
         variant: Variant,
     },
-    /// Neither `ORR_KERNEL_STORE` nor a user cache directory is set.
-    NoStore,
     /// A store entry, its lock or the build manifest could not be read or written, or an entry
     /// that cannot be replaced is damaged.
     Io {
@@ -248,10 +247,6 @@ impl fmt::Display for KernelError {
                 f,
                 "kernel {module} ({variant}) is in no kernel store, and this process does not compile kernels: add a store that holds it (`orr_shaders::add_store`), or build with orr_gpu's compile-kernels feature on the machine that built this program"
             ),
-            Self::NoStore => write!(
-                f,
-                "no kernel store: set ORR_KERNEL_STORE, or HOME (LOCALAPPDATA on Windows)"
-            ),
             Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
             Self::Compile { module, message } => write!(f, "kernel {module}: {message}"),
             Self::Variable { var, value } => {
@@ -277,10 +272,46 @@ pub fn add_store(dir: &Path) {
     STORES.write().expect("stores").push(dir.to_path_buf());
 }
 
-/// The kernel store, which code compiles into: `ORR_KERNEL_STORE`, else `orr/kernels` in the
-/// user's cache directory.
-pub fn kernel_store() -> Result<PathBuf, KernelError> {
-    store::dir()
+/// The directory [`set_kernel_store`] names.
+static KERNEL_STORE: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Names the kernel store: the directory code a process compiles is kept in, and read from after
+/// the stores [`add_store`] adds. `ORR_KERNEL_STORE` takes its place when set. Without either,
+/// code compiles in memory and nothing is kept. Call it before the first [`ShaderModule::code`].
+pub fn set_kernel_store(dir: &Path) {
+    *KERNEL_STORE.write().expect("kernel store") = Some(dir.to_path_buf());
+}
+
+/// The kernel store: `ORR_KERNEL_STORE`, else what [`set_kernel_store`] named, else none.
+pub fn kernel_store() -> Option<PathBuf> {
+    std::env::var_os("ORR_KERNEL_STORE")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| KERNEL_STORE.read().expect("kernel store").clone())
+}
+
+/// Marks the entry at `path`, which code was just read from, as used, for [`trim_kernel_store`].
+fn mark_used(path: &Path) {
+    // A failure, as when another process replaced the entry meanwhile, only leaves the entry
+    // looking older to a trim.
+    let _ = crate::lru::mark_used(path);
+}
+
+/// Removes the entries of the kernel store at `dir` that nothing has read or written for longer
+/// than `max_age`, then those used longest ago until the rest hold at most `max_bytes`. A missing
+/// `dir` is an empty store. A file the OS won't remove, as Windows won't one another process
+/// holds open, stays; one removed while another process uses the store only compiles again there.
+pub fn trim_kernel_store(
+    dir: &Path,
+    max_age: std::time::Duration,
+    max_bytes: u64,
+) -> Result<(), KernelError> {
+    let files = store::files(dir).map_err(|e| KernelError::Io {
+        path: dir.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    crate::lru::trim(files, max_age, max_bytes);
+    Ok(())
 }
 
 impl ShaderModule {
@@ -309,20 +340,38 @@ fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Co
             Entry::Damaged(message) => return Err(KernelError::Io { path, message }),
         }
     }
-    let dir = store::dir()?;
-    let path = store::entry_path(&dir, key);
-    match store::read_entry(&path, key)? {
-        Entry::Code(code) => Ok(code),
-        #[cfg(feature = "build")]
-        Entry::None | Entry::Damaged(_) => crate::build::compile_variant(&dir, module, variant),
-        #[cfg(not(feature = "build"))]
-        Entry::None => Err(KernelError::Missing {
-            module: module.name.to_owned(),
-            variant,
-        }),
-        #[cfg(not(feature = "build"))]
-        Entry::Damaged(message) => Err(KernelError::Io { path, message }),
+    let dir = kernel_store();
+    if let Some(dir) = &dir {
+        let path = store::entry_path(dir, key);
+        match store::read_entry(&path, key)? {
+            Entry::Code(code) => {
+                mark_used(&path);
+                return Ok(code);
+            }
+            // With the build, a damaged entry is compiled again and replaced.
+            #[cfg(not(feature = "build"))]
+            Entry::Damaged(message) => return Err(KernelError::Io { path, message }),
+            _ => {}
+        }
     }
+    #[cfg(feature = "build")]
+    {
+        if dir.is_none() {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                log::warn!(
+                    "no kernel store is named (set_kernel_store or ORR_KERNEL_STORE): kernel code \
+                     compiled now is not kept, and compiles again on the next launch"
+                );
+            });
+        }
+        crate::build::compile_variant(dir.as_deref(), module, variant)
+    }
+    #[cfg(not(feature = "build"))]
+    Err(KernelError::Missing {
+        module: module.name.to_owned(),
+        variant,
+    })
 }
 
 /// The code of variant key `key` from the store in `dir`, else from `compile`, which gives the
@@ -340,9 +389,10 @@ pub(crate) fn stored(
     };
     let path = store::entry_path(dir, key);
     if let Entry::Code(code) = store::read_entry(&path, key)? {
+        mark_used(&path);
         return Ok(code);
     }
-    let lock_path = path.with_extension("lock");
+    let lock_path = store::lock_path(&path);
     std::fs::create_dir_all(lock_path.parent().expect("an entry is in a directory"))
         .map_err(|e| io(&lock_path, e))?;
     let lock = std::fs::File::create(&lock_path).map_err(|e| io(&lock_path, e))?;
@@ -364,4 +414,39 @@ pub(crate) fn put(dir: &Path, key: &Key, code: &Code) -> Result<(), KernelError>
         path,
         message: e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    /// A trim removes the store's old entries and their locks, and nothing else in its folder.
+    #[test]
+    fn a_trim_removes_only_the_stores_files() {
+        let dir = std::env::temp_dir().join(format!("orr-kernel-trim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let entry = store::entry_path(&dir, &[7; 32]);
+        let lock = store::lock_path(&entry);
+        let shard = entry.parent().unwrap();
+        let foreign = [
+            dir.join("notes.txt"),
+            shard.join("notes.txt"),
+            dir.join("shaders").join("a.orrk"),
+        ];
+        for path in [&entry, &lock].into_iter().chain(&foreign) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = File::create(path).unwrap();
+            file.set_modified(SystemTime::now() - 40 * DAY).unwrap();
+        }
+
+        trim_kernel_store(&dir, 30 * DAY, u64::MAX).unwrap();
+        assert!(!entry.exists() && !lock.exists());
+        assert!(foreign.iter().all(|path| path.exists()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

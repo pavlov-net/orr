@@ -163,7 +163,7 @@ pub use orr_shaders::abi::{
 };
 pub use orr_shaders::{
     Code, DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, DebugInfo, EntryPoint, KernelError, KernelSet,
-    ShaderModule, Stage, Variant,
+    ShaderModule, Stage, Variant, add_store, set_kernel_store, trim_kernel_store,
 };
 pub use present::{
     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,
