@@ -897,8 +897,9 @@ struct Folded {
 }
 
 impl Folded {
-    /// Folds every stage the sizes need on `threads`, in the code of `variant`: the table's, and
-    /// those they are measured against.
+    /// Folds the stages on `threads`, in the code of `variant`: the table's, and with `compare`
+    /// those they are measured against. Metal takes its stages unfolded, so there it folds only
+    /// with `compare`, for the sizes.
     fn new(
         kernels: &KernelSet,
         may: u64,
@@ -1071,7 +1072,7 @@ impl PathPipeline {
     }
 
     /// Compiles the pipeline from `kernels` on `threads` for paths that may meet `may`: the
-    /// stages a scene of that mask can reach, each folded with it.
+    /// stages a scene of that mask can reach, each folded with it where the driver takes SPIR-V.
     pub(crate) fn new(
         device: &Device,
         kernels: &KernelSet,
@@ -1084,7 +1085,7 @@ impl PathPipeline {
             may,
             device.caps().kernels,
             threads,
-            log::log_enabled!(log::Level::Info) || log::log_enabled!(log::Level::Debug),
+            log::log_enabled!(log::Level::Info),
         )?;
         let sizes = PathStageSizes::new(sizes);
         let folded = started.elapsed().as_secs_f64();
