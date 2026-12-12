@@ -1019,69 +1019,160 @@ pub(crate) fn read_into(
 
 /// Whether the device decompresses blob `b` itself: a GDeflate blob, on a device with
 /// [`orr_gpu::Caps::memory_decompression`], which also undoes its filter
-/// ([`unfilter_chunks`]); an archive holds GDeflate blobs only with filters the GPU undoes.
+/// ([`Decompressions`]); an archive holds GDeflate blobs only with filters the GPU undoes.
 /// Elsewhere the CPU decodes it. Packs are trusted: nothing checks a page before the GPU
 /// decompresses it, and one that doesn't decode can lose the device.
 pub(crate) fn decodes_on_gpu(device: &Device, b: &Blob) -> bool {
     b.codec() == Codec::GDeflate && device.caps().memory_decompression
 }
 
-/// One record per chunk of blob `b`, or of its chunk `chunk`, whose decompressed, filtered
-/// bytes start at `src`, undoing its filter into `dst`; none for a blob without a filter.
-pub(crate) fn unfilter_chunks(
-    b: &Blob,
-    chunk: Option<u32>,
-    src: u64,
-    dst: u64,
-) -> Vec<UnfilterChunk> {
-    let Some((block_log2, fields)) = b.filter().gpu_fields() else {
-        return Vec::new();
-    };
-    let record = |j: u32, at: u64| {
-        // SAFETY: the caller's addresses, which hold the chunk until the undo has run.
-        let ptr = |a: u64| unsafe { GpuPtr::from_address(GpuAddress(a)) };
-        UnfilterChunk {
-            src: ptr(src + at),
-            dst: ptr(dst + at),
-            len: b.chunk_len(j),
-            block_log2,
-            fields,
-        }
-    };
-    match chunk {
-        Some(j) => vec![record(j, 0)],
-        None => (0..b.chunk_count.into())
-            .map(|j: u32| record(j, u64::from(j) * u64::from(b.chunk_raw_len())))
-            .collect(),
-    }
+/// GDeflate decompressions and the undos of their filters, which [`Decompressions::record`]
+/// records from tables it lays out in one block of mapped memory.
+#[derive(Default)]
+pub(crate) struct Decompressions {
+    regions: Vec<DecompressRegion>,
+    undo: Vec<UnfilterChunk>,
 }
 
 /// Chunks one undo dispatch takes at most: the least group count on y every device allows.
-pub(crate) const UNFILTER_CHUNKS: usize = 65_535;
+const UNFILTER_CHUNKS: usize = 65_535;
 
-/// Records the undo of the `count` filtered chunks, at most [`UNFILTER_CHUNKS`], that `root`
-/// names, which decompressions recorded before it wrote; `barrier` puts a barrier from those
-/// first, once per run of undos. Work that reads the chunks follows a barrier from compute.
-pub(crate) fn record_unfilter(
-    list: &mut CommandList<'_>,
-    kernel: &ComputePipeline,
-    (root, count): (GpuPtr<UnfilterRoot>, usize),
-    barrier: bool,
-) {
-    assert!(count <= UNFILTER_CHUNKS, "{count} chunks in one undo");
-    if barrier {
-        list.barrier(Stages::DECOMPRESS, Stages::COMPUTE, Hazards::empty());
+/// Where [`Decompressions::record`] puts its tables in its block.
+struct Tables {
+    /// The count of each run of regions one decompression takes, which follow the regions.
+    runs: Vec<u32>,
+    undo_at: u64,
+    roots_at: u64,
+    bytes: u64,
+}
+
+impl Decompressions {
+    /// Adds blob `b`, or its chunk `chunk`, whose stored bytes start at `stored`: one region
+    /// per chunk, decompressing to `decompressed`, and for a filtered blob one undo per chunk
+    /// from there into `dst`. Without a filter `decompressed` is `dst`.
+    pub(crate) fn add(
+        &mut self,
+        a: &Archive,
+        b: &Blob,
+        chunk: Option<u32>,
+        stored: u64,
+        decompressed: u64,
+        dst: u64,
+    ) {
+        let chunks = a.chunks(b);
+        let filter = b.filter().gpu_fields();
+        debug_assert!(filter.is_some() || decompressed == dst);
+        let (js, step) = match chunk {
+            Some(j) => (j..j + 1, 0),
+            None => (0..b.chunk_count.into(), u64::from(b.chunk_raw_len())),
+        };
+        let mut src = stored;
+        for (k, j) in (0u64..).zip(js) {
+            let len = b.chunk_len(j);
+            let compressed = chunks[j as usize].stored_len;
+            self.regions.push(DecompressRegion {
+                src,
+                dst: decompressed + k * step,
+                compressed_bytes: u64::from(compressed),
+                decompressed_bytes: u64::from(len),
+            });
+            src += u64::from(compressed);
+            if let Some((block_log2, fields)) = filter {
+                self.undo.push(UnfilterChunk {
+                    src: ptr(decompressed + k * step),
+                    dst: ptr(dst + k * step),
+                    len,
+                    block_log2,
+                    fields,
+                });
+            }
+        }
     }
-    list.dispatch(
-        kernel,
-        root,
-        [orr_pack::GDEFLATE_PAGE / 1024, count as u32, 1],
-    );
+
+    /// Adds what `other` holds.
+    pub(crate) fn append(&mut self, mut other: Self) {
+        self.regions.append(&mut other.regions);
+        self.undo.append(&mut other.undo);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.regions.is_empty()
+    }
+
+    fn tables(&self, device: &Device) -> Tables {
+        let limit = device.caps().limits.max_decompress_regions as usize;
+        let runs: Vec<u32> = self.regions.chunks(limit).map(|c| c.len() as u32).collect();
+        let undo_at = (size_of_val(self.regions.as_slice()) + size_of_val(runs.as_slice()))
+            .next_multiple_of(16) as u64;
+        let roots_at = undo_at + size_of_val(self.undo.as_slice()) as u64;
+        let roots = self.undo.len().div_ceil(UNFILTER_CHUNKS);
+        let bytes = roots_at + (roots * size_of::<UnfilterRoot>()) as u64;
+        Tables {
+            runs,
+            undo_at,
+            roots_at,
+            bytes,
+        }
+    }
+
+    /// Bytes of mapped memory [`Decompressions::record`] needs.
+    pub(crate) fn bytes(&self, device: &Device) -> u64 {
+        self.tables(device).bytes
+    }
+
+    /// Writes the tables into `tables`, mapped memory of at least [`Decompressions::bytes`]
+    /// that stays until the work has run, and records the decompressions, then the undos with
+    /// `unfilter`, into `list`. Work that reads what they write waits on the list's submission.
+    pub(crate) fn record(
+        &self,
+        device: &Device,
+        list: &mut CommandList<'_>,
+        unfilter: &ComputePipeline,
+        tables: &Block,
+    ) {
+        let t = self.tables(device);
+        let at = tables.gpu();
+        let roots: Vec<UnfilterRoot> = (0..self.undo.len().div_ceil(UNFILTER_CHUNKS) as u64)
+            .map(|k| UnfilterRoot {
+                chunks: ptr(at
+                    + t.undo_at
+                    + k * (UNFILTER_CHUNKS * size_of::<UnfilterChunk>()) as u64),
+                _pad: 0,
+            })
+            .collect();
+        let runs_at = size_of_val(self.regions.as_slice()) as u64;
+        let wrote = tables.write_mapped(0, bytemuck::cast_slice(&self.regions))
+            && tables.write_mapped(runs_at, bytemuck::cast_slice(&t.runs))
+            && tables.write_mapped(t.undo_at, bytemuck::cast_slice(&self.undo))
+            && tables.write_mapped(t.roots_at, bytemuck::cast_slice(&roots));
+        assert!(wrote, "mapped memory of the decompression tables");
+        let limit = u64::from(device.caps().limits.max_decompress_regions);
+        let run = limit * size_of::<DecompressRegion>() as u64;
+        for (k, &n) in (0..).zip(&t.runs) {
+            list.decompress(ptr(at + k * run), ptr(at + runs_at + 4 * k), n);
+        }
+        if !self.undo.is_empty() {
+            list.barrier(Stages::DECOMPRESS, Stages::COMPUTE, Hazards::empty());
+        }
+        for (k, chunks) in (0..).zip(self.undo.chunks(UNFILTER_CHUNKS)) {
+            let root: GpuPtr<UnfilterRoot> =
+                ptr(at + t.roots_at + k * size_of::<UnfilterRoot>() as u64);
+            let groups = [orr_pack::GDEFLATE_PAGE / 1024, chunks.len() as u32, 1];
+            list.dispatch(unfilter, root, groups);
+        }
+    }
+}
+
+/// A device address in memory a decompression holds until it has run.
+fn ptr<T>(at: u64) -> GpuPtr<T> {
+    // SAFETY: callers name addresses in their tables, stored bytes, scratch or destinations,
+    // which they hold until the work has run.
+    unsafe { GpuPtr::from_address(GpuAddress(at)) }
 }
 
 /// What [`read_stored_into`] hands the stored bytes to: where they start in its `dst`, and
-/// the bytes themselves there; with the stored bytes its read returned, 0 where it failed.
-pub(crate) type StoredAt = Box<dyn FnOnce(Result<(u64, &[u8])>, u64) + Send>;
+/// the bytes themselves there.
+pub(crate) type StoredAt = Box<dyn FnOnce(Result<(u64, &[u8])>) + Send>;
 
 /// Bytes of mapped memory [`read_stored_into`] needs for blob `b` or chunk `chunk`.
 pub(crate) fn stored_room(src: &BlobSource, b: &Blob, chunk: Option<u32>) -> u64 {
@@ -1120,15 +1211,14 @@ pub(crate) fn read_stored_into(
             b,
             chunk,
             queue,
-            Box::new(move |stored| match stored {
-                Err(e) => then(Err(e), 0),
-                Ok(s) => {
+            Box::new(move |stored| {
+                then(stored.map(|s| {
                     // SAFETY: the caller gives this load the first `range.len` bytes at `at`,
                     // which hold the stored bytes.
                     let out = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, s.len()) };
                     out.copy_from_slice(s);
-                    then(Ok((0, out)), s.len() as u64);
-                }
+                    (0, &*out)
+                }));
             }),
         );
         return;
@@ -1156,51 +1246,15 @@ pub(crate) fn read_stored_into(
         Some(buf),
         queue,
         move |r| match r {
-            Err(e) => then(Err(e), 0),
-            Ok(buf) if buf.len() < end => then(
-                Err(orr_pack::Error::Truncated {
-                    need: range.offset + end as u64,
-                    have: range.offset + buf.len() as u64,
-                }
-                .into()),
-                0,
-            ),
-            Ok(buf) => then(
-                Ok((skip as u64, &buf.as_slice()[skip..end])),
-                stored_len as u64,
-            ),
+            Err(e) => then(Err(e)),
+            Ok(buf) if buf.len() < end => then(Err(orr_pack::Error::Truncated {
+                need: range.offset + end as u64,
+                have: range.offset + buf.len() as u64,
+            }
+            .into())),
+            Ok(buf) => then(Ok((skip as u64, &buf.as_slice()[skip..end]))),
         },
     );
-}
-
-/// One region per GDeflate chunk of blob `b`, or of its chunk `chunk`, whose stored bytes
-/// start at `src`, decompressing to `dst`.
-pub(crate) fn decompress_regions(
-    a: &Archive,
-    b: &Blob,
-    chunk: Option<u32>,
-    src: u64,
-    dst: u64,
-) -> Vec<DecompressRegion> {
-    let chunks = a.chunks(b);
-    let region = |j: u32, src: u64, dst: u64| DecompressRegion {
-        src,
-        dst,
-        compressed_bytes: u64::from(chunks[j as usize].stored_len),
-        decompressed_bytes: u64::from(b.chunk_len(j)),
-    };
-    if let Some(j) = chunk {
-        return vec![region(j, src, dst)];
-    }
-    let mut src = src;
-    let step = u64::from(b.chunk_raw_len());
-    (0..b.chunk_count.into())
-        .map(|j: u32| {
-            let r = region(j, src, dst + u64::from(j) * step);
-            src += r.compressed_bytes;
-            r
-        })
-        .collect()
 }
 
 /// Reads the `len` stored bytes of blob `b` or chunk `chunk`, which need no decode, straight

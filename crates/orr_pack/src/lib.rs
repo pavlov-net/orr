@@ -367,10 +367,10 @@ impl Filter {
     /// How the GPU undoes the filter, as a byte permutation of each chunk's whole blocks, for
     /// every filter but none and the mode-grouped splits of BC6H and BC7. The filtered chunk
     /// holds fields one after another, each a run of bytes of every block in order, and the
-    /// bytes after the last whole block at the end. Returns log2 of the block bytes, and for
-    /// each byte of a block: the bytes per block of the fields before its field (bits 0 to 7),
-    /// its field's bytes per block (bits 8 to 15) and its offset in the field (bits 16 to 23).
-    /// Byte `p` of block `k` of a chunk of `n` whole blocks is then at
+    /// bytes after the last whole block at the end. Returns log2 of the block bytes, at least 4
+    /// bytes, and for each byte of a block: the bytes per block of the fields before its field
+    /// (bits 0 to 7), its field's bytes per block (bits 8 to 15) and its offset in the field
+    /// (bits 16 to 23). Byte `p` of block `k` of a chunk of `n` whole blocks is then at
     /// `before * n + k * len + offset`.
     pub fn gpu_fields(self) -> Option<(u32, [u32; 16])> {
         let (block, fields) = match self {

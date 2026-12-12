@@ -54,8 +54,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use orr_gpu::{
-    Allocation, CommandList, DecompressRegion, Device, GpuAddress, GpuPtr, Hazards, MemoryKind,
-    QueueKind, SparseBinds, Stages, Texture, TextureRegion, TileBind, TimelinePoint,
+    Allocation, CommandList, Device, GpuAddress, GpuPtr, Hazards, MemoryKind, QueueKind,
+    SparseBinds, Stages, Texture, TextureRegion, TileBind, TimelinePoint,
 };
 use orr_io::{AlignedBuf, SECTOR};
 use orr_pack::mesh::{Cluster, Group, MeshHeader, PageHeader, StoredPage};
@@ -70,9 +70,8 @@ use crate::clusters::ClusterTable;
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
-    BlobSource, Loading, Msg, Queue, Resumable, UNFILTER_CHUNKS, decodes_on_gpu,
-    decompress_regions, landed, read_into, read_stored_into, reads_straight, record_unfilter,
-    stored_room, unfilter_chunks,
+    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, decodes_on_gpu, landed, read_into,
+    read_stored_into, reads_straight, stored_room,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -83,7 +82,6 @@ use crate::residency::{
 };
 use crate::scenes::PoolBytes;
 use crate::shaders::page_decode::PageDecodeRoot;
-use crate::shaders::unfilter::{UnfilterChunk, UnfilterRoot};
 use crate::shares::HeapShare;
 use crate::tiles::{TexResidency, TexStream, TextureFeedback, Tile, compaction_move};
 use crate::upload::{Op, Record};
@@ -2134,8 +2132,7 @@ impl Streaming {
                 done: Mutex::new(Vec::with_capacity(loads.len())),
                 copies: Mutex::new(Vec::new()),
                 decodes: Mutex::new(Vec::new()),
-                regions: Mutex::new(Vec::new()),
-                unfilters: Mutex::new(Vec::new()),
+                decompressions: Mutex::default(),
                 unbinds: std::mem::take(&mut unbinds),
                 near: Arc::clone(&near),
                 loads,
@@ -3037,10 +3034,8 @@ pub(crate) struct StreamTask {
     copies: Mutex<Vec<Copy>>,
     /// The staged mesh pages to decode, and each one's cluster count.
     decodes: Mutex<Vec<(StoredPage, u32)>>,
-    /// The GDeflate chunks to decompress before the copies and decodes, and the filters to
-    /// undo after.
-    regions: Mutex<Vec<DecompressRegion>>,
-    unfilters: Mutex<Vec<UnfilterChunk>>,
+    /// What the loading queue decompresses before the copies and decodes.
+    decompressions: Mutex<Decompressions>,
 }
 
 /// A finished load.
@@ -3512,7 +3507,8 @@ fn start_gpu(
         chunk,
         staged,
         Queue::Stream,
-        Box::new(move |stored, read| {
+        Box::new(move |stored| {
+            let read = stored.as_ref().map_or_default(|s| s.1.len() as u64);
             let load = &t.loads[i];
             let a = &load.source.archive;
             let mut mesh = None;
@@ -3527,10 +3523,9 @@ fn start_gpu(
                     let stored = (dst, b.raw_len);
                     mesh = Some(stage_page(stream, *page, checked, stored, to, &t.decodes)?);
                 }
-                let regions = decompress_regions(a, &b, chunk, staged.gpu() + at, decompressed);
-                t.regions.lock().unwrap().extend(regions);
-                let undo = unfilter_chunks(&b, chunk, decompressed, dst);
-                t.unfilters.lock().unwrap().extend(undo);
+                let stored = staged.gpu() + at;
+                let mut d = t.decompressions.lock().unwrap();
+                d.add(a, &b, chunk, stored, decompressed, dst);
                 Ok(())
             });
             let mut landed = Landed {
@@ -3845,8 +3840,7 @@ fn submit(
 }
 
 /// Decompresses the task's GDeflate chunks on the loading queue and undoes their filters.
-/// Returns the submission's point; `regions` takes the staging slot of the region table and
-/// the undo's records.
+/// Returns the submission's point; `regions` takes the staging slot of its tables.
 fn decompress(
     device: &Device,
     task: &StreamTask,
@@ -3854,55 +3848,17 @@ fn decompress(
     points: &mut Vec<TimelinePoint>,
 ) -> Result<Option<TimelinePoint>> {
     let _zone = orr_gpu::zone!("decompress");
-    let list = std::mem::take(&mut *task.regions.lock().unwrap());
-    let undo = std::mem::take(&mut *task.unfilters.lock().unwrap());
-    if list.is_empty() {
+    let d = std::mem::take(&mut *task.decompressions.lock().unwrap());
+    if d.is_empty() {
         return Ok(None);
     }
-    let limit = device.caps().limits.max_decompress_regions as usize;
-    let counts: Vec<u32> = list.chunks(limit).map(|c| c.len() as u32).collect();
-    let table = size_of_val(list.as_slice()) as u64;
-    let undo_at = (table + size_of_val(counts.as_slice()) as u64).next_multiple_of(16);
-    let roots_at = undo_at + size_of_val(undo.as_slice()) as u64;
-    let root_bytes = size_of::<UnfilterRoot>() as u64;
-    // A root per dispatch of the undo.
-    let dispatches = undo.len().div_ceil(UNFILTER_CHUNKS);
-    let bytes = roots_at + dispatches as u64 * root_bytes;
-    let (slot, block) = task.staging.lock().unwrap().alloc(device, bytes, None)?;
+    let bytes = d.bytes(device);
+    let (slot, tables) = task.staging.lock().unwrap().alloc(device, bytes, None)?;
     *regions = Some(slot);
-    let chunk_bytes = (UNFILTER_CHUNKS * size_of::<UnfilterChunk>()) as u64;
-    let roots: Vec<UnfilterRoot> = (0..dispatches as u64)
-        .map(|k| UnfilterRoot {
-            chunks: address(block.gpu() + undo_at + k * chunk_bytes),
-            _pad: 0,
-        })
-        .collect();
-    let wrote = block.write_mapped(0, bytemuck::cast_slice(&list))
-        && block.write_mapped(table, bytemuck::cast_slice(&counts))
-        && block.write_mapped(undo_at, bytemuck::cast_slice(&undo))
-        && block.write_mapped(roots_at, bytemuck::cast_slice(&roots));
-    assert!(wrote, "a mapped staging slot");
     let queue = first_queue(device, &[QueueKind::Loading, QueueKind::Render]);
-    let mut cmd = queue.command_list()?;
-    let stride = (limit * size_of::<DecompressRegion>()) as u64;
-    for (k, &n) in (0..).zip(&counts) {
-        cmd.decompress(
-            address(block.gpu() + k * stride),
-            address(block.gpu() + table + 4 * k),
-            n,
-        );
-    }
-    let kernel = &task.accel.kernels.unfilter;
-    for (k, chunks) in (0..).zip(undo.chunks(UNFILTER_CHUNKS)) {
-        let root = address(block.gpu() + roots_at + k * root_bytes);
-        record_unfilter(&mut cmd, kernel, (root, chunks.len()), k == 0);
-    }
-    cmd.barrier(
-        Stages::DECOMPRESS | Stages::COMPUTE,
-        Stages::ALL,
-        Hazards::empty(),
-    );
-    let point = queue.submit(vec![cmd], &[])?;
+    let mut list = queue.command_list()?;
+    d.record(device, &mut list, &task.accel.kernels.unfilter, &tables);
+    let point = queue.submit(vec![list], &[])?;
     points.push(point);
     Ok(Some(point))
 }

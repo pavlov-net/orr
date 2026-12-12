@@ -10,7 +10,7 @@ struct UnfilterChunk
     uint8_t* src; // 4-aligned
     uint8_t* dst; // 4-aligned
     uint len;
-    uint block_log2; // log2 of the block bytes
+    uint block_log2; // log2 of the block bytes, at least 2
     // Per byte of a block: the bytes per block of the fields before its field (bits 0-7), its
     // field's bytes per block (bits 8-15) and its offset in the field (bits 16-23).
     uint fields[16];
@@ -35,23 +35,26 @@ void unfilter(uint3 id: SV_DispatchThreadID)
     uint log2 = c.block_log2;
     uint blocks = len >> log2;
     uint whole = blocks << log2;
-    uint v = 0;
-    for (uint j = 0; j < 4 && at + j < len; j++)
+    // Blocks are at least 4 bytes, so a dword lies in one block or in the bytes after the last.
+    if (at >= whole)
     {
-        uint o = at + j;
-        uint s = o;
-        if (o < whole)
+        if (at + 4 <= len)
+            ((uint*)c.dst)[id.x] = ((uint*)c.src)[id.x];
+        else
         {
-            uint f = c.fields[o & ((1u << log2) - 1)];
-            s = (f & 0xff) * blocks + (o >> log2) * ((f >> 8) & 0xff) + (f >> 16);
+            for (uint o = at; o < len; o++)
+                c.dst[o] = c.src[o];
         }
+        return;
+    }
+    uint p = at & ((1u << log2) - 1);
+    uint k = at >> log2;
+    uint v = 0;
+    for (uint j = 0; j < 4; j++)
+    {
+        uint f = c.fields[p + j];
+        uint s = (f & 0xff) * blocks + k * ((f >> 8) & 0xff) + (f >> 16);
         v |= uint(c.src[s]) << (8 * j);
     }
-    if (at + 4 <= len)
-        ((uint*)c.dst)[id.x] = v;
-    else
-    {
-        for (uint j = 0; at + j < len; j++)
-            c.dst[at + j] = uint8_t(v >> (8 * j));
-    }
+    ((uint*)c.dst)[id.x] = v;
 }

@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use orr_gpu::{
-    Allocation, ComputePipeline, DecompressRegion, Device, GpuPtr, Hazards, MemoryKind,
-    MemoryPriority, QueueKind, SamplerIndex, SparseBinds, Stages, Texture, TextureDesc,
-    TextureIndex, TextureKind, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    Allocation, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, MemoryPriority, QueueKind,
+    SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
 };
 use orr_io::{AlignedBuf, Read, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
@@ -29,7 +29,7 @@ use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
-use orr_pack::{Aabb, Archive, AssetId, Class};
+use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Filter};
 use rustc_hash::FxHashMap;
 
 use crate::accel::{
@@ -41,9 +41,8 @@ use crate::edit::{
 };
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
-    ArchiveFile, BlobSource, Loading, Msg, Queue, Resumable, Ticket, completion, decoded,
-    decodes_on_gpu, decompress_regions, read_stored, read_stored_into, record_unfilter,
-    stored_room, unfilter_chunks,
+    ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
+    decoded, decodes_on_gpu, read_stored, read_stored_into, stored_room,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -52,7 +51,6 @@ use crate::neural::{self, NeuralLink, Precision};
 use crate::residency::{Key, RequestSource, ResidencyClass, Start, UnitDesc};
 use crate::scene::{ModelCpu, ModelId, SkinShape};
 use crate::shaders::types::SubdCageGpu;
-use crate::shaders::unfilter::{UnfilterChunk, UnfilterRoot};
 use crate::skin;
 use crate::stream::{
     FineInit, Hold, MeshStream, MountUnits, PageClusters, PoolTarget, StreamUnit, StreamedPage,
@@ -304,18 +302,13 @@ pub(crate) enum StagedCopy {
         texture: Arc<Texture>,
         region: TextureRegion,
     },
-    /// A blob the loading queue decompresses ahead of the batch's copies: its stored bytes in
-    /// upload memory, with its `count` regions at `table`, at `count_at` the count of each run of
-    /// them one decompression takes, and for a filtered blob the root of the filter's undo at
-    /// `unfilter`, one chunk a region; and the scratch the decompression, the undo or
+    /// A blob the loading queue decompresses ahead of the batch's copies: its stored bytes,
+    /// what decompresses them, and the scratch the decompression, the undo of its filter or
     /// [`StagedCopy::Decompressed`] copies read.
     Decompress {
-        src: Allocation<u8>,
-        table: u64,
-        count: u32,
-        count_at: u64,
-        unfilter: Option<u64>,
+        stored: Stored,
         scratch: Vec<Allocation<u8>>,
+        work: Decompressions,
     },
     /// Texels that a [`StagedCopy::Decompress`] of the same batch writes at `src`, whose rows
     /// start `row_texels` texels apart (0 when tightly packed).
@@ -333,9 +326,25 @@ impl StagedCopy {
         match self {
             Self::Discard { .. } | Self::Decompressed { .. } => 0,
             Self::Buffer { src, .. } | Self::Texture { src, .. } => src.size(),
-            Self::Decompress { src, scratch, .. } => {
-                src.size() + scratch.iter().map(Allocation::size).sum::<u64>()
-            }
+            Self::Decompress {
+                stored, scratch, ..
+            } => stored.size() + scratch.iter().map(Allocation::size).sum::<u64>(),
+        }
+    }
+}
+
+/// Where a [`StagedCopy::Decompress`] holds its stored bytes: the read arena where the device
+/// imports it, else upload memory.
+pub(crate) enum Stored {
+    Arena(AlignedBuf),
+    Upload(Allocation<u8>),
+}
+
+impl Stored {
+    fn size(&self) -> u64 {
+        match self {
+            Self::Arena(buf) => buf.capacity() as u64,
+            Self::Upload(a) => a.size(),
         }
     }
 }
@@ -513,13 +522,12 @@ impl MountTask {
         }
     }
 
-    /// Whether the loading queue decompresses blob `blob` of entry `entry` (see
+    /// Blob `blob` of entry `entry` where the loading queue decompresses it (see
     /// [`decodes_on_gpu`]).
-    fn decodes(&self, entry: usize, blob: usize) -> bool {
+    fn gpu_blob(&self, entry: usize, blob: usize) -> Option<Blob> {
         let a = self.archive();
-        a.blobs(&a.entries()[entry])
-            .get(blob)
-            .is_some_and(|b| decodes_on_gpu(&self.device, b))
+        let b = *a.blobs(&a.entries()[entry]).get(blob)?;
+        decodes_on_gpu(&self.device, &b).then_some(b)
     }
 
     fn block(&self, bytes: u64, name: &str) -> Result<Block> {
@@ -678,25 +686,19 @@ fn fetch(
     }
 }
 
-/// Reads blob `blob` of entry `entry`, which the loading queue decompresses (see
-/// [`MountTask::decodes`]), into upload memory and stages its decompression to `dst`, a
-/// multiple of 4 in a block of the mount, or without one into scratch; a filtered blob
-/// decompresses into scratch of its own, from which the undo of its filter writes there. Then
-/// runs `then` on a worker with where the blob lands; the copies it returns, which read
-/// scratch, land in the decompression's batch. The read waits for room in the in-flight limit,
-/// which its stored bytes, tables and scratch take until their batch completes.
+/// Reads blob `b`, which the loading queue decompresses (see [`MountTask::gpu_blob`]), into
+/// staging and stages its decompression to `dst`, a multiple of 4 in a block of the mount, or
+/// without one into scratch; a filtered blob decompresses into scratch of its own, from which
+/// the undo of its filter writes there. Then runs `then` on a worker with where the blob lands;
+/// the copies it returns, which read scratch, land in the decompression's batch. The read waits
+/// for room in the in-flight limit, which its stored bytes and scratch take until their batch
+/// completes.
 fn fetch_gpu(
     task: &Arc<MountTask>,
-    entry: usize,
-    blob: usize,
+    b: Blob,
     dst: Option<u64>,
     then: impl FnOnce(&Arc<MountTask>, u64) -> Result<Vec<StagedCopy>> + Send + 'static,
 ) {
-    let archive = task.archive();
-    let Some(&b) = archive.blobs(&archive.entries()[entry]).get(blob) else {
-        task.fail(orr_pack::Error::Malformed("blob index outside its entry").into());
-        return;
-    };
     assert!(
         dst.is_none_or(|d| d.is_multiple_of(4)),
         "decompression to {dst:?}"
@@ -706,52 +708,39 @@ fn fetch_gpu(
     };
     task.begin();
     let source = task.source();
-    let filtered = b.filter() != orr_pack::Filter::None;
-    // Upload memory: the stored bytes, the region table and its count, then the records of the
-    // filter's undo and their root.
-    let count = u32::from(b.chunk_count);
-    let limit = task.device.caps().limits.max_decompress_regions;
-    let runs: Vec<u32> = (0..count)
-        .step_by(limit as usize)
-        .map(|first| (count - first).min(limit))
-        .collect();
-    let table = stored_room(&source, &b, None).next_multiple_of(16);
-    let count_at = table + u64::from(count) * size_of::<DecompressRegion>() as u64;
-    let undo_at = (count_at + 4 * runs.len() as u64).next_multiple_of(16);
-    let (room, root_at) = if filtered {
-        let root_at = undo_at + u64::from(count) * size_of::<UnfilterChunk>() as u64;
-        (root_at + size_of::<UnfilterRoot>() as u64, root_at)
-    } else {
-        (undo_at, 0)
-    };
-    let scratches = usize::from(dst.is_none()) + usize::from(filtered);
-    let scratch_bytes = scratches as u64 * u64::from(b.raw_len);
+    let room = stored_room(&source, &b, None);
+    let scratches = usize::from(dst.is_none()) + usize::from(b.filter() != Filter::None);
     let t = Arc::clone(task);
     let read = move |ticket: Option<Ticket>| {
         let device = &t.device;
-        let memory = device
-            .gpu_malloc::<u8>(MemoryKind::Upload, room, "loading decompress")
-            .and_then(|src| {
+        let memory = t
+            .loading
+            .upgrade()
+            .and_then(|l| l.staging(room))
+            .map_or_else(
+                || {
+                    let upload = device.gpu_malloc(MemoryKind::Upload, room, "loading stored")?;
+                    Ok::<_, orr_gpu::Error>((Block::of(&upload), Stored::Upload(upload)))
+                },
+                |(buf, block)| Ok((block, Stored::Arena(buf))),
+            )
+            .and_then(|stored| {
                 let scratch = (0..scratches)
                     .map(|_| {
-                        device.gpu_malloc::<u8>(
-                            MemoryKind::DeviceLocal,
-                            u64::from(b.raw_len),
-                            "loading scratch",
-                        )
+                        let len = u64::from(b.raw_len);
+                        device.gpu_malloc(MemoryKind::DeviceLocal, len, "loading scratch")
                     })
                     .collect::<std::result::Result<Vec<_>, orr_gpu::Error>>()?;
-                Ok((src, scratch))
+                Ok((stored, scratch))
             });
-        let (src, scratch) = match memory {
+        let ((block, stored), scratch) = match memory {
             Ok(m) => m,
             Err(e) => {
-                t.fail(e.into());
+                t.fail(Error::from(e));
                 t.end();
                 return;
             }
         };
-        let block = Block::of(&src);
         let t2 = Arc::clone(&t);
         read_stored_into(
             &source,
@@ -759,37 +748,23 @@ fn fetch_gpu(
             None,
             block,
             Queue::Mount,
-            Box::new(move |stored, _| {
+            Box::new(move |read| {
                 let t = t2;
                 t.step(|| {
-                    let (at, _) = stored?;
+                    let (at, _) = read?;
+                    if let Some(l) = t.loading.upgrade() {
+                        l.flush(&block)?;
+                    }
                     let address = |a: &Allocation<u8>| a.gpu().address().0;
                     let to = dst.unwrap_or_else(|| address(&scratch[0]));
-                    let decompressed = match filtered {
-                        true => address(scratch.last().expect("a filtered blob's scratch")),
-                        false => to,
-                    };
-                    let regions =
-                        decompress_regions(t.archive(), &b, None, block.gpu() + at, decompressed);
-                    let undo = unfilter_chunks(&b, None, decompressed, to);
-                    // SAFETY: the records lie in the upload memory the root's batch holds.
-                    let chunks =
-                        unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + undo_at)) };
-                    let root = UnfilterRoot { chunks, _pad: 0 };
-                    let wrote = block.write_mapped(table, bytemuck::cast_slice(&regions))
-                        && block.write_mapped(count_at, bytemuck::cast_slice(&runs))
-                        && (!filtered
-                            || block.write_mapped(undo_at, bytemuck::cast_slice(&undo))
-                                && block.write_mapped(root_at, bytemuck::bytes_of(&root)));
-                    assert!(wrote, "mapped upload memory");
+                    let decompressed = scratch.get(usize::from(dst.is_none())).map_or(to, address);
+                    let mut work = Decompressions::default();
+                    work.add(t.archive(), &b, None, block.gpu() + at, decompressed, to);
                     let copies = then(&t, to)?;
                     let decompress = StagedCopy::Decompress {
-                        src,
-                        table,
-                        count,
-                        count_at,
-                        unfilter: filtered.then_some(root_at),
+                        stored,
                         scratch,
+                        work,
                     };
                     t.stage_all(std::iter::once(decompress).chain(copies));
                     Ok(())
@@ -802,6 +777,7 @@ fn fetch_gpu(
         task: Arc::clone(task),
         read: Box::new(read),
     };
+    let scratch_bytes = scratches as u64 * u64::from(b.raw_len);
     loading.send(Msg::MountRead(room + scratch_bytes, read));
 }
 
@@ -860,23 +836,20 @@ fn texture_copies(
     Ok(copies)
 }
 
-/// Copies texture blob `blob` of entry `entry` into `texture` after the loading queue
-/// decompresses it (see [`fetch_gpu`]).
+/// Copies texture blob `blob`, `b`, into `texture` after the loading queue decompresses it
+/// (see [`fetch_gpu`]).
 fn fetch_texture_blob(
     t: &Arc<MountTask>,
-    entry: usize,
-    blob: usize,
+    (blob, b): (usize, Blob),
     info: &Arc<TextureInfo>,
     texture: &Arc<Texture>,
 ) {
-    let a = t.archive();
-    let raw = a.blobs(&a.entries()[entry])[blob].raw_len as usize;
-    if info.blob_lens().get(blob - 1) != Some(&raw) {
+    if info.blob_lens().get(blob - 1) != Some(&(b.raw_len as usize)) {
         t.fail(orr_pack::Error::Malformed("texture mip blob length").into());
         return;
     }
     let (info, texture) = (Arc::clone(info), Arc::clone(texture));
-    fetch_gpu(t, entry, blob, None, move |_, src| {
+    fetch_gpu(t, b, None, move |_, src| {
         texture_copies(&info, &texture, blob, src)
     });
 }
@@ -893,14 +866,12 @@ fn fetch_into(
     then: impl FnOnce(&Arc<MountTask>) -> Result<()> + Send + 'static,
 ) {
     let dst = block.gpu() + at;
-    if task.decodes(entry, blob) && dst.is_multiple_of(4) {
-        let a = task.archive();
-        let raw = a.blobs(&a.entries()[entry])[blob].raw_len as usize;
-        if raw != len {
+    if let Some(b) = task.gpu_blob(entry, blob).filter(|_| dst.is_multiple_of(4)) {
+        if b.raw_len as usize != len {
             task.fail(orr_pack::Error::Malformed(what).into());
             return;
         }
-        fetch_gpu(task, entry, blob, Some(dst), move |t, _| {
+        fetch_gpu(task, b, Some(dst), move |t, _| {
             then(t)?;
             Ok(Vec::new())
         });
@@ -1657,10 +1628,8 @@ fn place_texture(
     }
     // Blobs the loading queue decompresses copy on it; the others the CPU writes, by host
     // copy where the texture allows one.
-    let gpu: Vec<bool> = (0..h.blob_count())
-        .map(|b| b > 0 && t.decodes(entry, b))
-        .collect();
-    let host_copy = t.host_copy && !gpu.contains(&true);
+    let gpu: Vec<_> = (1..h.blob_count()).map(|b| t.gpu_blob(entry, b)).collect();
+    let host_copy = t.host_copy && gpu.iter().all(Option::is_none);
     if host_copy {
         desc.usage |= TextureUsage::HOST_COPY;
     }
@@ -1685,9 +1654,9 @@ fn place_texture(
             stream: None,
         });
     }
-    for (blob, gpu) in gpu.into_iter().enumerate().skip(1) {
-        if gpu {
-            fetch_texture_blob(t, entry, blob, &info, &texture);
+    for (blob, gpu) in (1..).zip(gpu) {
+        if let Some(b) = gpu {
+            fetch_texture_blob(t, (blob, b), &info, &texture);
             continue;
         }
         let (info, texture) = (Arc::clone(&info), Arc::clone(&texture));
@@ -1871,8 +1840,11 @@ fn place_streamed(
         texture: Arc::clone(&texture),
         stream: Some(stream),
     });
-    if tail < desc.mips && t.decodes(entry, h.mip_blob(tail)) {
-        fetch_texture_blob(t, entry, h.mip_blob(tail), info, &texture);
+    let gpu_tail = (tail < desc.mips)
+        .then(|| h.mip_blob(tail))
+        .and_then(|blob| Some((blob, t.gpu_blob(entry, blob)?)));
+    if let Some(tail_blob) = gpu_tail {
+        fetch_texture_blob(t, tail_blob, info, &texture);
     } else if tail < desc.mips {
         let info = Arc::clone(info);
         fetch(t, entry, h.mip_blob(tail), true, move |t, bytes| {
@@ -2448,74 +2420,22 @@ async fn build_accel(
 }
 
 /// Records staged copies and discards, in their order, in one list on the copy queue, else the
-/// loading queue, else the render queue, submitted after `wait`; decompressions, which need a
-/// queue that runs shaders, go first, then the undo of their filters with `unfilter`. None when
-/// there are none.
+/// loading queue, else the render queue, submitted after `wait`. None when there are none.
+/// Decompressions are left to [`decompress`], which the list waits on.
 pub(crate) fn submit_copies(
     device: &Device,
     copies: &[StagedCopy],
-    unfilter: Option<&ComputePipeline>,
     wait: &[TimelinePoint],
 ) -> Result<Option<TimelinePoint>> {
     if copies.is_empty() {
         return Ok(None);
     }
-    let decompress = copies
-        .iter()
-        .any(|c| matches!(c, StagedCopy::Decompress { .. }));
-    // A mount's batches run in order on one queue: one that runs shaders where its batches may
-    // decompress.
-    let shaders = unfilter.is_some() && device.caps().memory_decompression;
-    assert!(
-        shaders || !decompress,
-        "decompression in a batch for the copy queue"
-    );
     let kind = [QueueKind::Copy, QueueKind::Loading, QueueKind::Render]
         .into_iter()
-        .skip(usize::from(shaders))
         .find(|&k| device.queue(k).is_some())
         .expect("render queue");
     let queue = device.queue(kind).expect("chosen queue");
     let mut list = queue.command_list()?;
-    // Decompressions and undos write only scratch and blocks no copy touches.
-    let limit = device.caps().limits.max_decompress_regions;
-    let mut undos = Vec::new();
-    for c in copies {
-        let StagedCopy::Decompress {
-            src,
-            table,
-            count,
-            count_at,
-            unfilter,
-            ..
-        } = c
-        else {
-            continue;
-        };
-        fn ptr<T>(src: &Allocation<u8>, at: u64) -> GpuPtr<T> {
-            // SAFETY: the region table, its counts and the undo's root lie inside `src`.
-            unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(src.gpu().address().0 + at)) }
-        }
-        let run = u64::from(limit) * size_of::<DecompressRegion>() as u64;
-        for (k, first) in (0..).zip((0..*count).step_by(limit as usize)) {
-            let n = (*count - first).min(limit);
-            list.decompress(ptr(src, table + k * run), ptr(src, count_at + 4 * k), n);
-        }
-        undos.extend(unfilter.map(|root| (ptr(src, root), *count as usize)));
-    }
-    if !undos.is_empty() {
-        let kernel = unfilter.expect("the unfilter kernel for filtered decompressions");
-        for (k, undo) in undos.into_iter().enumerate() {
-            record_unfilter(&mut list, kernel, undo, k == 0);
-        }
-    }
-    if decompress {
-        list.barrier(
-            Stages::DECOMPRESS | Stages::COMPUTE,
-            Stages::ALL,
-            Hazards::empty(),
-        );
-    }
     for c in copies {
         match c {
             StagedCopy::Decompress { .. } => {}
@@ -2554,7 +2474,7 @@ pub(crate) fn submit_staged<'a>(
     device: &'a Device,
     task: &Arc<MountTask>,
 ) -> Option<Resumable<'a>> {
-    let (copies, ticket, bound) = {
+    let (mut copies, ticket, bound) = {
         let mut s = task.staging.lock().unwrap();
         if s.copies.is_empty() {
             return None;
@@ -2564,17 +2484,14 @@ pub(crate) fn submit_staged<'a>(
     if !task.live() {
         return None;
     }
+    // Copies wait on the batch's decompressions, which run on a queue that runs shaders.
+    let mut decompressed = None;
     let submitted = bind_tails(device, &copies).and_then(|binds| {
         let bound = binds.or(bound);
-        Ok((
-            submit_copies(
-                device,
-                &copies,
-                Some(&task.accel.kernels.unfilter),
-                bound.as_slice(),
-            )?,
-            bound,
-        ))
+        decompressed = decompress(device, &task.accel.kernels.unfilter, &mut copies)?;
+        let after = decompressed.as_ref().map(|d| d.1);
+        let wait: Vec<_> = bound.into_iter().chain(after).collect();
+        Ok((submit_copies(device, &copies, &wait)?, bound))
     });
     let point = match submitted {
         Ok((point, bound)) => {
@@ -2585,7 +2502,14 @@ pub(crate) fn submit_staged<'a>(
         }
         Err(e) => {
             task.fail(e);
-            return None;
+            // What a submitted decompression uses stays until it has run.
+            let (tables, point) = decompressed?;
+            task.staging.lock().unwrap().last = Some(point);
+            return Some(Box::pin(async move {
+                // The mount has failed already.
+                let _ = completion(device, point).await;
+                drop((copies, ticket, tables));
+            }));
         }
     };
     let task = Arc::clone(task);
@@ -2593,8 +2517,36 @@ pub(crate) fn submit_staged<'a>(
         if let Err(e) = completion(device, point).await {
             task.fail(e);
         }
-        drop((copies, ticket));
+        drop((copies, ticket, decompressed));
     }))
+}
+
+/// Submits the decompressions of `copies` on the loading queue, else the render queue. Returns
+/// the upload memory of their tables, which stays until they have run, and the submission's
+/// point; none when `copies` decompress nothing.
+fn decompress(
+    device: &Device,
+    unfilter: &ComputePipeline,
+    copies: &mut [StagedCopy],
+) -> Result<Option<(Allocation<u8>, TimelinePoint)>> {
+    let mut all = Decompressions::default();
+    for c in copies {
+        if let StagedCopy::Decompress { work, .. } = c {
+            all.append(std::mem::take(work));
+        }
+    }
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let tables = device.gpu_malloc(MemoryKind::Upload, all.bytes(device), "loading tables")?;
+    let queue = [QueueKind::Loading, QueueKind::Render]
+        .into_iter()
+        .find_map(|k| device.queue(k))
+        .expect("render queue");
+    let mut list = queue.command_list()?;
+    all.record(device, &mut list, unfilter, &Block::of(&tables));
+    let point = queue.submit(vec![list], &[])?;
+    Ok(Some((tables, point)))
 }
 
 /// Binds the mip tails of the streamed textures `copies` discards; none when they have none.
