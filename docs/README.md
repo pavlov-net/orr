@@ -6,7 +6,9 @@ site that runs on [Bun](https://bun.sh/).
 
 ## Set up
 
-Install Bun, then install the site's dependencies once, and again after `bun.lock` changes:
+Run `cargo run -p setup` from the repository root first, which fetches the Slang grammar the site
+highlights code with. Then install Bun, and install the site's dependencies once, and again after
+`bun.lock` changes:
 
 ```sh
 cd docs
