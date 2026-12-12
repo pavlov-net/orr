@@ -1495,8 +1495,10 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
         WalkQuery q = walk_query(e, d);
         way = oct_encode_snorm16(q.dir);
         q.dir = oct_decode_snorm16(way);
-        // Past its entry's rounding a walk steps along its queries, whose way the words keep.
-        if (all(e.clear == 0.0))
+        // Past its first query, which starts past its entry's rounding, a walk steps along its
+        // queries, whose way the words keep.
+        bool first = any(e.clear != 0.0);
+        if (!first)
             e.dir = q.dir;
         Payload p;
         p.words = cover;
@@ -1505,6 +1507,9 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, bool interior, 
         if (!last.hit())
         {
             float3 travel = e.dir;
+            // A walk stopped at its cap arrived at its last scatter along its step.
+            if (first)
+                way = oct_encode_snorm16(travel);
             if (!walk_scattered(e, d, share))
                 return;
             into = travel;
@@ -1553,9 +1558,9 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     // words' last lane keeps.
     e.step = load_coherent(cold + COLD_WALK_WORD + 3).w;
     // A subsurface walk's words hold where its first query starts, past the rounding of the
-    // surface it entered; the medium starts at that surface, whose point the exit words hold from
-    // the vertex that started the walk (for where it stops at its cap), so its steps count from
-    // there.
+    // surface it entered; the medium starts at that surface, on the plane of the triangle seen,
+    // whose point the exit words hold from the vertex that started the walk (`exit_vertex_of`),
+    // so its steps count from there.
     if (!interior && e.step == 0)
     {
         float3 entry = asfloat(load_coherent(cold + COLD_EXIT_WORD).xyz);

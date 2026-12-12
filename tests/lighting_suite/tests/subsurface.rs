@@ -301,9 +301,9 @@ fn the_opaque_path_walks_as_the_cpu_walk_does() {
     );
     lit_slabs_match_the_cpu_walk(&paths);
     a_lit_sphere_matches_the_cpu_walk(&paths, Vec3::ZERO);
-    // 64 m out, the rounding margin a walk's rays start past is about 1 mm, a good part of the
-    // sphere's mean free paths.
-    a_lit_sphere_matches_the_cpu_walk(&paths, Vec3::new(64.0, 0.0, 0.0));
+    // 256 m out, the rounding margin a walk's first query starts past is about 4 mm, past the
+    // sphere's shortest mean free path.
+    a_lit_sphere_matches_the_cpu_walk(&paths, Vec3::new(256.0, 0.0, 0.0));
     a_block_seen_head_on_returns_its_subsurface_color(&paths);
     paths.settings = real_time(LightingDebugView::None);
     paths.settings.sss_max_steps = 16;

@@ -98,7 +98,7 @@ public struct Walk
     float3 throughput;           // of the walk alone
     float3 dir;                  // the next step's direction; at the end the last step's, or the way out
     float3 origin;               // where the next step starts; WALK_LEAVE: where it leaves from; WALK_BOUNDARY: where the step that met the surface started its query
-    float3 clear;                // where the next step's query starts, from `origin`: into the medium, to past the rounding of the surface the walk entered; 0 once the walk is past it
+    float3 clear;                // where the first step's query starts, from `origin` on the surface the walk entered: past that surface's rounding; 0 after the first step
     float3 normal;               // WALK_LEAVE: the surface's outward normal
     Hit hit;                     // WALK_BOUNDARY: the query that reached the surface
     float3 positions[3];         // and its triangle's fetched object-space corners
@@ -340,9 +340,9 @@ public struct WalkDraw
 }
 
 // The closest-hit query of a walk's step: a walk entered through a surface counts its distances
-// from that surface, but its queries start past the surface's rounding (`Walk.clear`); each one
-// ends where its step does, so a step that finds no surface scatters at the point its query
-// reached.
+// from that surface, but its first query starts past the surface's rounding (`Walk.clear`) and
+// ends where the step does, so a step that finds no surface scatters at the point its query
+// reached. Later queries start at the walk's scatters.
 public struct WalkQuery
 {
     float3 origin;
@@ -476,13 +476,7 @@ public bool walk_scattered(inout Walk e, WalkDraw d, bool share)
     }
     e.throughput *= e.volume.albedo * sigma * a / mix;
     e.origin += e.dir * d.t;
-    // Its next query starts as far into the medium as this one did, until the walk is past that.
-    float c = length(e.clear);
-    if (c > 0.0)
-    {
-        float3 inward = e.clear / c;
-        e.clear = inward * max(c - dot(e.dir, inward) * d.t, 0.0);
-    }
+    e.clear = float3(0.0);
     e.dir = sample_hg(e.volume.anisotropy, e.dir, d.u);
     if (share)
         return true;
