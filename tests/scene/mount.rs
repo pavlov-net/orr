@@ -4780,14 +4780,18 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
         );
         streamed_frame(&mut scenes, scene, |_| {});
     }
-    for c in built(&scenes) {
+    let near = built(&scenes);
+    for c in &near {
         assert!(c.clusters > 0, "a built cut holds clusters");
     }
-    check_rows(&built(&scenes));
-    // The copy leaves: once its hold passes the cut goes, and its pages may evict.
+    check_rows(&near);
+    let near: Vec<u32> = near.iter().map(|c| c.row).collect();
+    // The copy moves away: once their hold passes, the cuts it wanted up close go and their
+    // pages may evict. It may want a coarser finer cut there: the sheet's pinned cut is too
+    // coarse for it anywhere in its ray range.
     streamed_frame(&mut scenes, scene, |s| move_copy(s, group, 0, 800.0));
     let start = Instant::now();
-    while !built(&scenes).is_empty() {
+    while built(&scenes).iter().any(|c| near.contains(&c.row)) {
         assert!(
             start.elapsed() < Duration::from_secs(60),
             "the finer cut never left"
