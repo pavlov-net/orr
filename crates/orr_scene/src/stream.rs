@@ -71,7 +71,7 @@ use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
     BlobSource, Loading, Msg, Queue, Resumable, decodes_on_gpu, decompress_regions, landed,
-    read_into, read_stored_into, reads_straight, stored_room,
+    read_into, read_stored_into, reads_straight, record_unfilter, stored_room, unfilter_chunks,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -82,6 +82,7 @@ use crate::residency::{
 };
 use crate::scenes::PoolBytes;
 use crate::shaders::page_decode::PageDecodeRoot;
+use crate::shaders::unfilter::{UnfilterChunk, UnfilterRoot};
 use crate::shares::HeapShare;
 use crate::tiles::{TexResidency, TexStream, TextureFeedback, Tile, compaction_move};
 use crate::upload::{Op, Record};
@@ -1863,7 +1864,7 @@ impl Streaming {
                 if let Some(Staged::Pool(s)) = l.staging.take() {
                     staging.free(s);
                 }
-                if let Some(s) = l.scratch.take() {
+                for s in l.scratch.drain(..) {
                     scratch.free(s);
                 }
             }
@@ -2133,6 +2134,7 @@ impl Streaming {
                 copies: Mutex::new(Vec::new()),
                 decodes: Mutex::new(Vec::new()),
                 regions: Mutex::new(Vec::new()),
+                unfilters: Mutex::new(Vec::new()),
                 unbinds: std::mem::take(&mut unbinds),
                 near: Arc::clone(&near),
                 loads,
@@ -3034,8 +3036,10 @@ pub(crate) struct StreamTask {
     copies: Mutex<Vec<Copy>>,
     /// The staged mesh pages to decode, and each one's cluster count.
     decodes: Mutex<Vec<(StoredPage, u32)>>,
-    /// The GDeflate chunks to decompress before the copies and decodes.
+    /// The GDeflate chunks to decompress before the copies and decodes, and the filters to
+    /// undo after.
     regions: Mutex<Vec<DecompressRegion>>,
+    unfilters: Mutex<Vec<UnfilterChunk>>,
 }
 
 /// A finished load.
@@ -3050,7 +3054,8 @@ struct Landed {
     staging: Option<Staged>,
     /// Where its copy or decode reads: in staging, or in scratch for a decompressed load.
     staged_at: u64,
-    scratch: Option<PoolSlot>,
+    /// The scratch its decompression writes and, for a filtered blob, its undo.
+    scratch: Vec<PoolSlot>,
     /// A mesh page's clusters as it decoded, and what its CLAS build made.
     mesh: Option<MeshLanded>,
     /// The stored bytes its read returned.
@@ -3144,7 +3149,7 @@ impl StreamTask {
             tile: None,
             staging: None,
             staged_at: 0,
-            scratch: None,
+            scratch: Vec::new(),
             mesh: None,
             read: 0,
             result: Err(Arc::new(e)),
@@ -3152,10 +3157,12 @@ impl StreamTask {
     }
 
     /// Returns what a failed load took.
-    fn free(&self, placed: Option<Placed>, staging: Option<Staged>, scratch: Option<PoolSlot>) {
-        if let Some(s) = scratch {
-            self.scratch.lock().unwrap().free(s);
+    fn free(&self, placed: Option<Placed>, staging: Option<Staged>, scratch: Vec<PoolSlot>) {
+        let mut pool = self.scratch.lock().unwrap();
+        for s in scratch {
+            pool.free(s);
         }
+        drop(pool);
         match placed {
             Some(Placed::Pool(slot, _)) => self.units.lock().unwrap().free(slot),
             Some(Placed::Tile(slot)) => self.tiles.lock().unwrap().free(slot),
@@ -3323,7 +3330,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
             match stage(loading, task, staged_len) {
                 Ok((staging, staged)) => (Some(staging), staged),
                 Err(e) => {
-                    task.free(placed, None, None);
+                    task.free(placed, None, Vec::new());
                     task.fail(load.what, e);
                     continue;
                 }
@@ -3363,13 +3370,13 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                     },
                     staging,
                     staged_at: staged.gpu(),
-                    scratch: None,
+                    scratch: Vec::new(),
                     mesh,
                     read,
                     result: result.map_err(Arc::new),
                 };
                 if landed.result.is_err() {
-                    t.free(landed.placed.take(), landed.staging.take(), None);
+                    t.free(landed.placed.take(), landed.staging.take(), Vec::new());
                 } else if !direct {
                     let copy = match (&load.kind, block) {
                         (LoadKind::Pool { .. }, Some(block)) => Some(Copy::Buffer {
@@ -3434,7 +3441,8 @@ fn stage(loading: &Loading, task: &StreamTask, len: u64) -> Result<(Staged, Bloc
 /// Starts load `i` of `task`, of chunk `chunk` of blob `b`, which the loading queue
 /// decompresses: reads its stored bytes into staging, then queues the decompression of its
 /// `len` decoded bytes into its pool slot (`block`, of `slot_len` bytes) or the user's buffer,
-/// or into scratch that the tile copy, the texture copy or the mesh page decode reads.
+/// or into scratch that the tile copy, the texture copy or the mesh page decode reads. A
+/// filtered blob decompresses into scratch of its own, which the undo of its filter reads.
 #[allow(clippy::too_many_arguments)]
 fn start_gpu(
     loading: &Arc<Loading>,
@@ -3448,36 +3456,44 @@ fn start_gpu(
     block: Option<Block>,
 ) {
     let load = &task.loads[i];
-    let scratch = match &load.kind {
+    let copied = matches!(
+        &load.kind,
         LoadKind::Tile { .. }
-        | LoadKind::MeshPage { .. }
-        | LoadKind::User {
-            target: BlobTarget::Texture { .. },
-            ..
-        } => match task.scratch.lock().unwrap().alloc(&task.device, len, None) {
-            Ok(s) => Some(s),
+            | LoadKind::MeshPage { .. }
+            | LoadKind::User {
+                target: BlobTarget::Texture { .. },
+                ..
+            }
+    );
+    let filtered = b.filter() != orr_pack::Filter::None;
+    let mut scratch = Vec::new();
+    let mut at = Vec::new();
+    for _ in 0..usize::from(copied) + usize::from(filtered) {
+        match task.scratch.lock().unwrap().alloc(&task.device, len, None) {
+            Ok((slot, s)) => {
+                scratch.push(slot);
+                at.push(s.gpu());
+            }
             Err(e) => {
-                task.free(placed, None, None);
+                task.free(placed, None, scratch);
                 task.fail(load.what, e);
                 return;
             }
-        },
-        _ => None,
-    };
-    let dst = match (&load.kind, &scratch, block) {
-        (_, Some((_, s)), _) => s.gpu(),
+        }
+    }
+    let dst = match (&load.kind, block) {
+        _ if copied => at[0],
         (
             LoadKind::User {
                 target: BlobTarget::Buffer { at, .. },
                 ..
             },
-            None,
             _,
         ) => at.address().0,
-        (_, None, Some(block)) => block.gpu(),
+        (_, Some(block)) => block.gpu(),
         _ => unreachable!("every load has somewhere to land"),
     };
-    let scratch = scratch.map(|(slot, _)| slot);
+    let decompressed = at.last().copied().filter(|_| filtered).unwrap_or(dst);
     let (staging, staged) = match stage(loading, task, stored_room(&load.source, &b, chunk)) {
         Ok(s) => s,
         Err(e) => {
@@ -3510,8 +3526,10 @@ fn start_gpu(
                     let stored = (dst, b.raw_len);
                     mesh = Some(stage_page(stream, *page, checked, stored, to, &t.decodes)?);
                 }
-                let regions = decompress_regions(a, &b, chunk, staged.gpu() + at, dst);
+                let regions = decompress_regions(a, &b, chunk, staged.gpu() + at, decompressed);
                 t.regions.lock().unwrap().extend(regions);
+                let undo = unfilter_chunks(&b, chunk, decompressed, dst);
+                t.unfilters.lock().unwrap().extend(undo);
                 Ok(())
             });
             let mut landed = Landed {
@@ -3533,7 +3551,7 @@ fn start_gpu(
                 t.free(
                     landed.placed.take(),
                     landed.staging.take(),
-                    landed.scratch.take(),
+                    std::mem::take(&mut landed.scratch),
                 );
             } else if let LoadKind::User {
                 target: BlobTarget::Texture { texture, region },
@@ -3825,8 +3843,9 @@ fn submit(
     Ok(())
 }
 
-/// Decompresses the task's GDeflate chunks on the loading queue. Returns the submission's
-/// point; `regions` takes the staging slot of the region table.
+/// Decompresses the task's GDeflate chunks on the loading queue and undoes their filters.
+/// Returns the submission's point; `regions` takes the staging slot of the region table and
+/// the undo's records.
 fn decompress(
     device: &Device,
     task: &StreamTask,
@@ -3835,17 +3854,26 @@ fn decompress(
 ) -> Result<Option<TimelinePoint>> {
     let _zone = orr_gpu::zone!("decompress");
     let list = std::mem::take(&mut *task.regions.lock().unwrap());
+    let undo = std::mem::take(&mut *task.unfilters.lock().unwrap());
     if list.is_empty() {
         return Ok(None);
     }
     let limit = device.caps().limits.max_decompress_regions as usize;
     let counts: Vec<u32> = list.chunks(limit).map(|c| c.len() as u32).collect();
     let table = size_of_val(list.as_slice()) as u64;
-    let bytes = table + size_of_val(counts.as_slice()) as u64;
+    let undo_at = (table + size_of_val(counts.as_slice()) as u64).next_multiple_of(16);
+    let root_at = undo_at + size_of_val(undo.as_slice()) as u64;
+    let bytes = root_at + size_of::<UnfilterRoot>() as u64;
     let (slot, block) = task.staging.lock().unwrap().alloc(device, bytes, None)?;
     *regions = Some(slot);
+    let root = UnfilterRoot {
+        chunks: address(block.gpu() + undo_at),
+        _pad: 0,
+    };
     let wrote = block.write_mapped(0, bytemuck::cast_slice(&list))
-        && block.write_mapped(table, bytemuck::cast_slice(&counts));
+        && block.write_mapped(table, bytemuck::cast_slice(&counts))
+        && block.write_mapped(undo_at, bytemuck::cast_slice(&undo))
+        && block.write_mapped(root_at, bytemuck::bytes_of(&root));
     assert!(wrote, "a mapped staging slot");
     let queue = first_queue(device, &[QueueKind::Loading, QueueKind::Render]);
     let mut cmd = queue.command_list()?;
@@ -3857,7 +3885,20 @@ fn decompress(
             n,
         );
     }
-    cmd.barrier(Stages::DECOMPRESS, Stages::ALL, Hazards::empty());
+    if !undo.is_empty() {
+        let kernel = &task.accel.kernels.unfilter;
+        record_unfilter(
+            &mut cmd,
+            kernel,
+            address(block.gpu() + root_at),
+            undo.len() as u32,
+        );
+    }
+    cmd.barrier(
+        Stages::DECOMPRESS | Stages::COMPUTE,
+        Stages::ALL,
+        Hazards::empty(),
+    );
     let point = queue.submit(vec![cmd], &[])?;
     points.push(point);
     Ok(Some(point))

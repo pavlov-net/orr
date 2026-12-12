@@ -21,13 +21,17 @@ use std::time::{Duration, Instant};
 
 use orr_io::{AlignedBuf, ReadBuffers, ReadFile, Ring, SECTOR, Wake};
 
-use orr_gpu::{DecompressRegion, Device, ImportedMemory, QueueKind, TimelinePoint};
+use orr_gpu::{
+    CommandList, ComputePipeline, DecompressRegion, Device, GpuAddress, GpuPtr, Hazards,
+    ImportedMemory, QueueKind, Stages, TimelinePoint,
+};
 use orr_pack::{Archive, Blob, Codec, Filter};
 
 use crate::edit::{self, EditBatch, EditTask};
 use crate::memory::Block;
 use crate::mount::{Batch, MountRead, MountTask, finish, start, submit_staged};
 use crate::residency::InFlight;
+use crate::shaders::unfilter::{UnfilterChunk, UnfilterRoot};
 use crate::stream::{self, CutBatch, CutTask, StreamBatch, StreamTask};
 use crate::{Error, PackSource, Result};
 
@@ -1013,10 +1017,55 @@ pub(crate) fn read_into(
     );
 }
 
-/// Whether the device decompresses blob `b` itself: a GDeflate blob without a filter, on a
-/// device with [`orr_gpu::Caps::memory_decompression`]. Elsewhere the CPU decodes it.
+/// Whether the device decompresses blob `b` itself: a GDeflate blob, on a device with
+/// [`orr_gpu::Caps::memory_decompression`], which also undoes its filter
+/// ([`unfilter_chunks`]); an archive holds GDeflate blobs only with filters the GPU undoes.
+/// Elsewhere the CPU decodes it.
 pub(crate) fn decodes_on_gpu(device: &Device, b: &Blob) -> bool {
-    b.codec() == Codec::GDeflate && b.filter() == Filter::None && device.caps().memory_decompression
+    b.codec() == Codec::GDeflate && device.caps().memory_decompression
+}
+
+/// One record per chunk of blob `b`, or of its chunk `chunk`, whose decompressed, filtered
+/// bytes start at `src`, undoing its filter into `dst`; none for a blob without a filter.
+pub(crate) fn unfilter_chunks(
+    b: &Blob,
+    chunk: Option<u32>,
+    src: u64,
+    dst: u64,
+) -> Vec<UnfilterChunk> {
+    let Some((block_log2, fields)) = b.filter().gpu_fields() else {
+        return Vec::new();
+    };
+    let record = |j: u32, at: u64| {
+        // SAFETY: the caller's addresses, which hold the chunk until the undo has run.
+        let ptr = |a: u64| unsafe { GpuPtr::from_address(GpuAddress(a)) };
+        UnfilterChunk {
+            src: ptr(src + at),
+            dst: ptr(dst + at),
+            len: b.chunk_len(j),
+            block_log2,
+            fields,
+        }
+    };
+    match chunk {
+        Some(j) => vec![record(j, 0)],
+        None => (0..b.chunk_count.into())
+            .map(|j: u32| record(j, u64::from(j) * u64::from(b.chunk_raw_len())))
+            .collect(),
+    }
+}
+
+/// Records the undo of the `count` filtered chunks `root` names, which decompressions recorded
+/// before it wrote, behind a barrier from them; work that reads the chunks follows a barrier
+/// from compute.
+pub(crate) fn record_unfilter(
+    list: &mut CommandList<'_>,
+    kernel: &ComputePipeline,
+    root: GpuPtr<UnfilterRoot>,
+    count: u32,
+) {
+    list.barrier(Stages::DECOMPRESS, Stages::COMPUTE, Hazards::empty());
+    list.dispatch(kernel, root, [orr_pack::GDEFLATE_PAGE / 1024, count, 1]);
 }
 
 /// What [`read_stored_into`] hands the stored bytes to: where they start in its `dst`, and

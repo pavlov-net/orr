@@ -50,6 +50,8 @@ pub(crate) struct AccelKernels {
     /// Streamed mesh pages from their stored form: the copy pass, then the cluster decode.
     pub(crate) page_copy: ComputePipeline,
     pub(crate) page_decode: ComputePipeline,
+    /// The filters of decompressed GDeflate chunks undone.
+    pub(crate) unfilter: ComputePipeline,
     /// An edit's rebuild: the culling data of its clusters, then their CLAS addresses.
     pub(crate) edit_bounds: ComputePipeline,
     pub(crate) edit_refs: ComputePipeline,
@@ -68,6 +70,7 @@ impl AccelKernels {
             allocate: pipeline(&crate::shaders::clas_pool::MODULE, "allocate")?,
             page_copy: pipeline(&crate::shaders::page_decode::MODULE, "copy")?,
             page_decode: pipeline(&crate::shaders::page_decode::MODULE, "decode")?,
+            unfilter: pipeline(&crate::shaders::unfilter::MODULE, "unfilter")?,
             edit_bounds: pipeline(&crate::shaders::edit::MODULE, "bounds")?,
             edit_refs: pipeline(&crate::shaders::edit::MODULE, "refs")?,
         })
