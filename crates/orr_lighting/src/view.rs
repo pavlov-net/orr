@@ -2559,6 +2559,12 @@ impl LightingKernels {
             if lighting.traced_primary {
                 list.barrier(Stages::RAY, Stages::RAY, Hazards::empty());
             }
+            // Neither path_disperses nor path_layer_view can hold for an update source.
+            let update_parts = SlotParts {
+                spectral: false,
+                debug: false,
+                ..parts
+            };
             paths.record(
                 list,
                 hits,
@@ -2567,7 +2573,7 @@ impl LightingKernels {
                 &update_root(&root),
                 may,
                 &set,
-                view.launched.update(&view.device, update, parts)?,
+                view.launched.update(&view.device, update, update_parts)?,
                 update,
             )?;
         }
