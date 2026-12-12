@@ -71,23 +71,24 @@ pub fn request_perf_counters() {
 #[cfg(feature = "nsight-perf")]
 static PERF_COUNTERS: AtomicBool = AtomicBool::new(false);
 
-/// The most the examples' pipeline store keeps. A device loads the whole store at creation, at
-/// about 0.45 ms per MB, so a full store adds about half a second to a launch, against minutes
-/// to compile. An example's pipelines take 350 to 500 MB, so the store holds the current set
-/// and one or two left from kernel changes or other settings.
-const STORE_BYTES: u64 = 1 << 30;
+/// How long the examples' pipeline store keeps a pipeline no example has used.
+const STORE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The most the examples' pipeline store keeps, which bounds its disk use when many kernel
+/// versions run within [`STORE_AGE`].
+const STORE_BYTES: u64 = 4 << 30;
 
 /// The directory the device keeps compiled pipelines in: the screenshot tests' shared store in
 /// `ORR_TEST_PIPELINE_STORE`, which the test runner trims, else the examples' own in the
-/// temporary directory, trimmed to [`STORE_BYTES`] here. Vulkan reads it as the pipeline store;
-/// Metal keeps a pipeline cache file in it per executable, as one file holds only the pipelines
-/// of the process that saved it.
+/// temporary directory, trimmed to [`STORE_AGE`] and [`STORE_BYTES`] here. Vulkan reads it as the
+/// pipeline store; Metal keeps a pipeline cache file in it per executable, as one file holds only
+/// the pipelines of the process that saved it.
 fn pipeline_store() -> PathBuf {
     if let Some(dir) = std::env::var_os("ORR_TEST_PIPELINE_STORE") {
         return PathBuf::from(dir);
     }
     let dir = std::env::temp_dir().join("orr-pipelines");
-    if let Err(e) = orr::gpu::trim_pipeline_store(&dir, STORE_BYTES) {
+    if let Err(e) = orr::gpu::trim_pipeline_store(&dir, STORE_AGE, STORE_BYTES) {
         log::warn!("pipeline store not trimmed: {e}");
     }
     dir

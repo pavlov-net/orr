@@ -3,6 +3,7 @@
 use std::ffi::CStr;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use crate::{DeviceHooks, Diagnostics, Error, QueueRequest};
 
@@ -26,12 +27,13 @@ pub struct DeviceDesc<'a> {
     /// no cache beyond the driver's own.
     pub pipeline_cache: Option<&'a Path>,
     /// A directory holding each pipeline's compiled code in a file of its own, which takes the
-    /// place of [`Self::pipeline_cache`]. The device loads all of it at creation, so its size is a
-    /// cost to every process. A pipeline's file is written when the pipeline compiles, so nothing
-    /// needs saving and a killed process keeps what it finished. Processes share it: one compiles a
-    /// pipeline while the others wait for it, for as long as what they wait for hits. Files stay
-    /// until the caller removes them, as [`trim_pipeline_store`] does; a file's modification time
-    /// says when a pipeline last came from it. Vulkan only.
+    /// place of [`Self::pipeline_cache`]. The device reads a pipeline's file when the pipeline is
+    /// first asked for, so the store's size costs only disk. A pipeline's file is written when the
+    /// pipeline compiles, so nothing needs saving and a killed process keeps what it finished.
+    /// Processes share it: one compiles a pipeline while the others wait for it, for as long as
+    /// what they wait for hits. Files stay until the caller removes them, as
+    /// [`trim_pipeline_store`] does; a file's modification time says when a pipeline last came
+    /// from it. Vulkan only.
     pub pipeline_store: Option<&'a Path>,
     /// A file the device adds a [`CompileRecord`](crate::CompileRecord) line to for each
     /// pipeline it compiles, and once for each pipeline it takes from a cache, created if
@@ -132,11 +134,12 @@ pub enum Validation {
     Full,
 }
 
-/// Removes the files of the pipeline store at `dir` used longest ago, by modification time,
-/// until the rest hold at most `max_bytes`; a missing `dir` is an empty store. A file the OS
-/// won't remove, as Windows won't one another process holds open, stays; one removed while
-/// another process reads the store is only a miss there.
-pub fn trim_pipeline_store(dir: &Path, max_bytes: u64) -> Result<(), Error> {
+/// Removes the files of the pipeline store at `dir` that nothing has used for longer than
+/// `max_age`, then those used longest ago until the rest hold at most `max_bytes`. A file's
+/// modification time says when a pipeline last came from it. A missing `dir` is an empty store.
+/// A file the OS won't remove, as Windows won't one another process holds open, stays; one
+/// removed while another process uses the store is only a miss there.
+pub fn trim_pipeline_store(dir: &Path, max_age: Duration, max_bytes: u64) -> Result<(), Error> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
@@ -156,9 +159,10 @@ pub fn trim_pipeline_store(dir: &Path, max_bytes: u64) -> Result<(), Error> {
         })
         .collect();
     files.sort();
+    let cutoff = SystemTime::now().checked_sub(max_age);
     let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
-    for (_, len, path) in files {
-        if total <= max_bytes {
+    for (modified, len, path) in files {
+        if total <= max_bytes && cutoff.is_none_or(|cutoff| modified >= cutoff) {
             break;
         }
         match std::fs::remove_file(&path) {
@@ -167,4 +171,41 @@ pub fn trim_pipeline_store(dir: &Path, max_bytes: u64) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+
+    use super::*;
+
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    #[test]
+    fn a_trim_removes_files_unused_for_the_age_then_the_oldest_past_the_size() {
+        let dir = std::env::temp_dir().join(format!("orr-trim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Name, days since last use, bytes.
+        let files = [("a", 40, 1), ("b", 20, 10), ("c", 10, 10), ("d", 1, 10)];
+        for (name, days, len) in files {
+            let file = File::create(dir.join(name)).unwrap();
+            file.set_len(len).unwrap();
+            file.set_modified(SystemTime::now() - days * DAY).unwrap();
+        }
+        let left = || {
+            let mut names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+
+        trim_pipeline_store(&dir, 30 * DAY, 100).unwrap();
+        assert_eq!(left(), ["b", "c", "d"]);
+        trim_pipeline_store(&dir, 30 * DAY, 20).unwrap();
+        assert_eq!(left(), ["c", "d"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

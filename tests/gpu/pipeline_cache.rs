@@ -514,10 +514,8 @@ fn store_dir(test: &str) -> PathBuf {
 }
 
 /// A pipeline reaches the store when it compiles, with no save, and a cached-only handle finds
-/// it there. A device loads the store at creation, before any pipeline: on NVIDIA's driver many
-/// path kernels miss from files loaded only when they are asked for, which small pipelines like
-/// these don't show. A file whose data the driver refuses costs one compile, which rewrites it;
-/// only NVIDIA's driver is known to refuse such data.
+/// it there. A file whose data the driver refuses costs one compile, which rewrites it; only
+/// NVIDIA's driver is known to refuse such data.
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_store_keeps_each_pipeline_as_it_compiles() {
@@ -580,14 +578,11 @@ fn a_store_keeps_each_pipeline_as_it_compiles() {
     warm("after a refused file");
 }
 
-/// Devices sharing a store that held something at open compile a pipeline once: the second waits
-/// for the first and hits.
+/// Devices sharing a store compile a pipeline once: the second waits for the first and hits.
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn devices_sharing_a_store_compile_a_pipeline_once() {
     let dir = store_dir("store_shared");
-    let d = open_store(&dir);
-    drop((Set::new(&d, 23), d));
     let devices = [open_store(&dir), open_store(&dir)];
     let n = std::thread::scope(|s| {
         let made = devices

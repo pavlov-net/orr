@@ -117,8 +117,8 @@ fn needs_gpu(name: &str) -> bool {
 }
 
 /// Whether nextest runs the target: it needs no GPU, and the workspace pass builds it. Run a
-/// process per test, a GPU target would create a device and merge the pipeline store for every
-/// test, so those run directly, a process per target.
+/// process per test, a GPU target would create a device for every test, so those run directly, a
+/// process per target.
 fn under_nextest(name: &str) -> bool {
     !needs_gpu(name) && workspace_pass_builds(name)
 }
@@ -680,10 +680,13 @@ const STORE_VAR: &str = "ORR_TEST_PIPELINE_STORE";
 /// Names to test devices the file they add a line to for each pipeline they compile.
 const RECORDS_VAR: &str = "ORR_TEST_COMPILE_RECORDS";
 
-/// The most the pipeline store keeps. What bounds it is that every test device merges the whole
-/// store when it is created; what fills it is a set of path stages for each scene mask the
-/// tests render, a rest kernel for many of them, and each bed mode's own sets, which a pass
-/// over the modes must find again.
+/// How long the pipeline store keeps a pipeline no worktree has used. Every run marks the files
+/// its pipelines come from, so a worktree that runs keeps its pipelines; the rest are kernel
+/// versions no worktree builds any more.
+const STORE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The most the pipeline store keeps, which bounds its disk use when many kernel versions run
+/// within [`STORE_AGE`].
 const STORE_BYTES: u64 = 16 << 30;
 
 /// The pipeline store test devices share: `STORE_VAR` if set, else one directory for every
@@ -1143,7 +1146,7 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     let wrapper: Vec<String> = wrapper.split_whitespace().map(str::to_owned).collect();
 
     let store = pipeline_store(&ws)?;
-    orr_gpu::trim_pipeline_store(&store, STORE_BYTES).map_err(|e| e.to_string())?;
+    orr_gpu::trim_pipeline_store(&store, STORE_AGE, STORE_BYTES).map_err(|e| e.to_string())?;
     let mut jobs: Vec<Job> = direct
         .iter()
         .filter_map(|t| {
