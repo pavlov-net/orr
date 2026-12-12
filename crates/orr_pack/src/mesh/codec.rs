@@ -168,24 +168,17 @@ fn check_stored(stored: &[u8], len: usize) -> Result<Stored> {
     })
 }
 
-/// Checks a stored page as far as it can without decoding its streams, as a caller of
-/// `orr_pack.page_codec` does before handing the page to the GPU: a page that passes
-/// can still fail there on a stream's contents. Returns its header and cluster records,
-/// which the resident page holds unchanged.
-pub fn check_stored_page(stored: &[u8]) -> Result<(PageHeader, Vec<Cluster>)> {
-    let s = check_stored(stored, stored.len())?;
+/// Checks a stored page of `len` bytes as far as it can without decoding its streams, as a
+/// caller of `orr_pack.page_codec` does before handing the page to the GPU: a page that passes
+/// can still fail there on a stream's contents. `stored` is the page, or its front of at least
+/// [`stored_head_len`] bytes when the GPU decompresses the rest. Returns its header and cluster
+/// records, which the resident page holds unchanged.
+pub fn check_stored_page(stored: &[u8], len: usize) -> Result<(PageHeader, Vec<Cluster>)> {
+    let s = check_stored(stored, len)?;
     Ok((s.h, s.clusters))
 }
 
-/// [`check_stored_page`] on the front of a stored page of `len` bytes, for a page the GPU
-/// decompresses: `head` needs at least [`stored_head_len`] bytes, its header, cluster records
-/// and stream table. The streams past `head` are left to the GPU's decode.
-pub fn check_stored_head(head: &[u8], len: usize) -> Result<(PageHeader, Vec<Cluster>)> {
-    let s = check_stored(head, len)?;
-    Ok((s.h, s.clusters))
-}
-
-/// Bytes from the front of a stored page that [`check_stored_head`] needs, read from the page
+/// Bytes from the front of a stored page that [`check_stored_page`] needs, read from the page
 /// header at the front of `head`; `None` when `head` is shorter than a page header.
 pub fn stored_head_len(head: &[u8]) -> Option<usize> {
     let h = read::<PageHeader>(head, 0)?;

@@ -154,7 +154,7 @@ impl Plan {
             Codec::GDeflate if b.mount => {
                 return Err(Error::InvalidBlob("GDeflate blob in the mount section"));
             }
-            Codec::GDeflate if b.filter != b.filter.for_gdeflate() => {
+            Codec::GDeflate if !b.filter.gpu_undoes() => {
                 return Err(Error::InvalidBlob(
                     "a filter the GPU can't undo on a GDeflate blob",
                 ));

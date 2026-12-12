@@ -24,10 +24,10 @@ pub enum BcLayout {
 }
 
 /// Byte fields `(offset, len)` of a block, endpoints before indices.
-type ByteFields = [Option<(usize, usize)>; 4];
+pub(crate) type ByteFields = [Option<(usize, usize)>; 16];
 
 const fn fixed_fields<const N: usize>(fields: [(usize, usize); N]) -> ByteFields {
-    let mut fixed = [None; 4];
+    let mut fixed = [None; 16];
     assert!(N <= fixed.len());
     let mut i = 0;
     while i < N {
@@ -42,6 +42,18 @@ const BC2: ByteFields = fixed_fields([(8, 4), (0, 8), (12, 4)]);
 const BC3: ByteFields = fixed_fields([(0, 2), (8, 4), (2, 6), (12, 4)]);
 const BC4: ByteFields = fixed_fields([(0, 2), (2, 6)]);
 const BC5: ByteFields = fixed_fields([(0, 2), (8, 2), (2, 6), (10, 6)]);
+/// The four byte planes of [`crate::Filter::BytePlanes4`].
+pub(crate) const PLANES4: ByteFields = fixed_fields([(0, 1), (1, 1), (2, 1), (3, 1)]);
+/// The sixteen byte planes of [`crate::Filter::BytePlanes16`].
+pub(crate) const PLANES16: ByteFields = {
+    let mut planes = [None; 16];
+    let mut i = 0;
+    while i < 16 {
+        planes[i] = Some((i, 1));
+        i += 1;
+    }
+    planes
+};
 
 /// Mode bytes run 0..MODES.
 const MODES: usize = 32;
@@ -87,10 +99,9 @@ impl BcLayout {
         }
     }
 
-    /// The block bytes and fixed byte fields `(offset, len)` of a layout split without modes.
-    pub(crate) fn fields(self) -> Option<(usize, impl Iterator<Item = (usize, usize)> + Clone)> {
-        let fields = self.byte_fields()?;
-        Some((self.block_bytes(), fields.iter().flatten().copied()))
+    /// The block bytes and fixed byte fields of a layout split without modes.
+    pub(crate) fn fields(self) -> Option<(usize, &'static ByteFields)> {
+        Some((self.block_bytes(), self.byte_fields()?))
     }
 
     fn byte_fields(self) -> Option<&'static ByteFields> {
@@ -168,41 +179,37 @@ impl BcLayout {
     }
 
     pub(crate) fn split(self, level: Level, src: &[u8], dst: &mut Vec<u8>) {
-        let bb = self.block_bytes();
-        let n = src.len() / bb;
+        if let Some((bb, fields)) = self.fields() {
+            return split_blocks(level, bb, fields, src, dst);
+        }
+        let n = src.len() / 16;
         dst.clear();
-        if let Some(fields) = self.byte_fields() {
-            dst.resize(n * bb, 0);
-            let shuffle = byte_shuffle(level);
-            dispatch!(level, s => split_fields(s, &src[..n * bb], dst, bb, fields, shuffle));
-        } else {
-            let blocks: Vec<u128> = src[..n * 16]
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .map(|&b| u128::from_le_bytes(b))
-                .collect();
-            dst.extend(blocks.iter().map(|&b| self.mode_of(b)));
-            let mut cursors = self.cursors(dst);
-            let start = dst.len();
-            dst.resize(start + cursors.1, 0);
-            for &b in &blocks {
-                let code = self.mode_of(b);
-                let m = self
-                    .mode(code)
-                    .expect("mode_of gives mode bytes that have a mode");
-                let mut v = b >> m.bits;
-                for (f, &w) in m.fields.iter().enumerate() {
-                    let fb = Self::field_bytes(w);
-                    let at = start + cursors.0[usize::from(code)][f];
-                    let x = v & ((1u128 << w) - 1);
-                    dst[at..at + fb].copy_from_slice(&x.to_le_bytes()[..fb]);
-                    cursors.0[usize::from(code)][f] += fb;
-                    v >>= w;
-                }
+        let blocks: Vec<u128> = src[..n * 16]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|&b| u128::from_le_bytes(b))
+            .collect();
+        dst.extend(blocks.iter().map(|&b| self.mode_of(b)));
+        let mut cursors = self.cursors(dst);
+        let start = dst.len();
+        dst.resize(start + cursors.1, 0);
+        for &b in &blocks {
+            let code = self.mode_of(b);
+            let m = self
+                .mode(code)
+                .expect("mode_of gives mode bytes that have a mode");
+            let mut v = b >> m.bits;
+            for (f, &w) in m.fields.iter().enumerate() {
+                let fb = Self::field_bytes(w);
+                let at = start + cursors.0[usize::from(code)][f];
+                let x = v & ((1u128 << w) - 1);
+                dst[at..at + fb].copy_from_slice(&x.to_le_bytes()[..fb]);
+                cursors.0[usize::from(code)][f] += fb;
+                v >>= w;
             }
         }
-        dst.extend_from_slice(&src[n * bb..]);
+        dst.extend_from_slice(&src[n * 16..]);
     }
 
     /// Start of each mode's field streams after the mode bytes, and their total length.
@@ -225,54 +232,77 @@ impl BcLayout {
     }
 
     pub(crate) fn join(self, src: &[u8], dst: &mut [u8]) -> Result<()> {
-        let bb = self.block_bytes();
-        let n = dst.len() / bb;
-        let tail = dst.len() - n * bb;
         let bad = || {
             Error::Decode(format!(
                 "{self:?} split of {} bytes is malformed",
                 src.len()
             ))
         };
-        if let Some(fields) = self.byte_fields() {
+        if let Some((bb, fields)) = self.fields() {
             if src.len() != dst.len() {
                 return Err(bad());
             }
-            let level = Level::new();
-            let shuffle = byte_shuffle(level);
-            dispatch!(level, s => join_fields(s, &src[..n * bb], &mut dst[..n * bb], bb, fields, shuffle));
-        } else {
-            let modes = src.get(..n).ok_or_else(bad)?;
-            if modes.iter().any(|&c| self.mode(c).is_none()) {
-                return Err(bad());
-            }
-            let (mut cursors, len) = self.cursors(modes);
-            if src.len() != n + len + tail {
-                return Err(bad());
-            }
-            let streams = &src[n..n + len];
-            for (b, &code) in dst[..n * 16].as_chunks_mut::<16>().0.iter_mut().zip(modes) {
-                let m = self.mode(code).ok_or_else(bad)?;
-                let (mut v, mut shift) = (m.value, m.bits);
-                for (f, &w) in m.fields.iter().enumerate() {
-                    let fb = Self::field_bytes(w);
-                    let at = &mut cursors[usize::from(code)][f];
-                    let mut x = [0; 16];
-                    x[..fb].copy_from_slice(&streams[*at..*at + fb]);
-                    *at += fb;
-                    let x = u128::from_le_bytes(x);
-                    if x >> w != 0 {
-                        return Err(bad());
-                    }
-                    v |= x << shift;
-                    shift += w;
-                }
-                b.copy_from_slice(&v.to_le_bytes());
-            }
+            join_blocks(bb, fields, src, dst);
+            return Ok(());
         }
-        dst[n * bb..].copy_from_slice(&src[src.len() - tail..]);
+        let n = dst.len() / 16;
+        let tail = dst.len() - n * 16;
+        let modes = src.get(..n).ok_or_else(bad)?;
+        if modes.iter().any(|&c| self.mode(c).is_none()) {
+            return Err(bad());
+        }
+        let (mut cursors, len) = self.cursors(modes);
+        if src.len() != n + len + tail {
+            return Err(bad());
+        }
+        let streams = &src[n..n + len];
+        for (b, &code) in dst[..n * 16].as_chunks_mut::<16>().0.iter_mut().zip(modes) {
+            let m = self.mode(code).ok_or_else(bad)?;
+            let (mut v, mut shift) = (m.value, m.bits);
+            for (f, &w) in m.fields.iter().enumerate() {
+                let fb = Self::field_bytes(w);
+                let at = &mut cursors[usize::from(code)][f];
+                let mut x = [0; 16];
+                x[..fb].copy_from_slice(&streams[*at..*at + fb]);
+                *at += fb;
+                let x = u128::from_le_bytes(x);
+                if x >> w != 0 {
+                    return Err(bad());
+                }
+                v |= x << shift;
+                shift += w;
+            }
+            b.copy_from_slice(&v.to_le_bytes());
+        }
+        dst[n * 16..].copy_from_slice(&src[src.len() - tail..]);
         Ok(())
     }
+}
+
+/// Splits the whole `block`-byte blocks of `src` into streams of `fields` in `dst`; the bytes
+/// after the last whole block at the end.
+pub(crate) fn split_blocks(
+    level: Level,
+    block: usize,
+    fields: &ByteFields,
+    src: &[u8],
+    dst: &mut Vec<u8>,
+) {
+    let whole = src.len() / block * block;
+    dst.clear();
+    dst.resize(whole, 0);
+    let shuffle = byte_shuffle(level);
+    dispatch!(level, s => split_fields(s, &src[..whole], dst, block, fields, shuffle));
+    dst.extend_from_slice(&src[whole..]);
+}
+
+/// Undoes [`split_blocks`] into `dst`, of `src`'s length.
+pub(crate) fn join_blocks(block: usize, fields: &ByteFields, src: &[u8], dst: &mut [u8]) {
+    let whole = dst.len() / block * block;
+    let level = Level::new();
+    let shuffle = byte_shuffle(level);
+    dispatch!(level, s => join_fields(s, &src[..whole], &mut dst[..whole], block, fields, shuffle));
+    dst[whole..].copy_from_slice(&src[whole..]);
 }
 
 fn byte_shuffle(level: Level) -> bool {

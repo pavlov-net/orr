@@ -3355,7 +3355,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                     }
                     if let LoadKind::MeshPage { stream, page, .. } = &load.kind {
                         let to = (block.expect("a pool slot").gpu(), slot_len);
-                        let checked = orr_pack::mesh::check_stored_page(bytes)?;
+                        let checked = orr_pack::mesh::check_stored_page(bytes, bytes.len())?;
                         let stored = (staged.gpu(), bytes.len() as u32);
                         mesh = Some(stage_page(stream, *page, checked, stored, to, &t.decodes)?);
                     }
@@ -3522,7 +3522,7 @@ fn start_gpu(
                 }
                 if let LoadKind::MeshPage { stream, page, .. } = &load.kind {
                     let head = page_head(a, &b, bytes)?;
-                    let checked = orr_pack::mesh::check_stored_head(&head, b.raw_len as usize)?;
+                    let checked = orr_pack::mesh::check_stored_page(&head, b.raw_len as usize)?;
                     let to = (block.expect("a pool slot").gpu(), slot_len);
                     let stored = (dst, b.raw_len);
                     mesh = Some(stage_page(stream, *page, checked, stored, to, &t.decodes)?);

@@ -347,39 +347,41 @@ pub enum Filter {
 }
 
 impl Filter {
-    /// The filter GDeflate blobs store in place of `self`: itself where the GPU undoes it
-    /// ([`Filter::gpu_fields`]), else the byte planes of BC6H and BC7 blocks, or none.
+    /// The filter GDeflate blobs store in place of `self`: the byte planes of BC6H and BC7
+    /// blocks, none for BC4 (its split leaves GDeflate's match finder less than the plain
+    /// blocks) and for filters the GPU can't undo, else `self`.
     pub fn for_gdeflate(self) -> Self {
         match self {
             Self::BcSplit(BcLayout::Bc6h | BcLayout::Bc7) => Self::BytePlanes16,
-            f if f.gpu_fields().is_some() => f,
+            Self::BcSplit(BcLayout::Bc4) => Self::None,
+            f if f.gpu_undoes() => f,
             _ => Self::None,
         }
     }
 
+    /// Whether the GPU undoes the filter: none, or one [`Filter::gpu_fields`] describes.
+    pub fn gpu_undoes(self) -> bool {
+        self == Self::None || self.gpu_fields().is_some()
+    }
+
     /// How the GPU undoes the filter, as a byte permutation of each chunk's whole blocks, for
-    /// every filter but none, BC4's split, and the mode-grouped splits of BC6H and BC7. The
-    /// filtered chunk holds fields one after another, each a run of bytes of every block in
-    /// order, and the bytes after the last whole block at the end. Returns log2 of the block
-    /// bytes, and for each byte of a block: the bytes per block of the fields before its field
-    /// (bits 0 to 7), its field's bytes per block (bits 8 to 15) and its offset in the field
-    /// (bits 16 to 23). Byte `p` of block `k` of a chunk of `n` whole blocks is then at
+    /// every filter but none and the mode-grouped splits of BC6H and BC7. The filtered chunk
+    /// holds fields one after another, each a run of bytes of every block in order, and the
+    /// bytes after the last whole block at the end. Returns log2 of the block bytes, and for
+    /// each byte of a block: the bytes per block of the fields before its field (bits 0 to 7),
+    /// its field's bytes per block (bits 8 to 15) and its offset in the field (bits 16 to 23).
+    /// Byte `p` of block `k` of a chunk of `n` whole blocks is then at
     /// `before * n + k * len + offset`.
     pub fn gpu_fields(self) -> Option<(u32, [u32; 16])> {
-        let planes = |n: usize| (0..n).map(|i| (i, 1)).collect::<Vec<_>>();
         let (block, fields) = match self {
-            Self::BytePlanes4 => (4, planes(4)),
-            Self::BytePlanes16 => (16, planes(16)),
-            // BC4's split leaves GDeflate's match finder less than the plain blocks.
-            Self::BcSplit(l) if l != BcLayout::Bc4 => {
-                let (block, fields) = l.fields()?;
-                (block, fields.collect())
-            }
-            _ => return None,
+            Self::BytePlanes4 => (4, &bc_split::PLANES4),
+            Self::BytePlanes16 => (16, &bc_split::PLANES16),
+            Self::BcSplit(l) => l.fields()?,
+            Self::None => return None,
         };
         let mut table = [0; 16];
         let mut before = 0;
-        for (offset, len) in fields {
+        for &(offset, len) in fields.iter().flatten() {
             for i in 0..len {
                 table[offset + i] = (before | len << 8 | i << 16) as u32;
             }

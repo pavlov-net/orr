@@ -1,6 +1,7 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch};
 
+use crate::bc_split::{PLANES16, join_blocks, split_blocks};
 use crate::{BcLayout, Codec, DEFAULT_CHUNK, Error, Filter, Result};
 
 impl Codec {
@@ -45,7 +46,7 @@ impl Filter {
             }
             Self::BytePlanes4 => split_planes(level, src, dst),
             Self::BcSplit(l) => l.split(level, src, dst),
-            Self::BytePlanes16 => split_planes16(src, dst),
+            Self::BytePlanes16 => split_blocks(level, 16, &PLANES16, src, dst),
         }
     }
 
@@ -64,7 +65,7 @@ impl Filter {
         check_len(src.len(), dst.len())?;
         match self {
             Self::BytePlanes4 => join_planes(src, dst),
-            Self::BytePlanes16 => join_planes16(src, dst),
+            Self::BytePlanes16 => join_blocks(16, &PLANES16, src, dst),
             _ => dst.copy_from_slice(src),
         }
         Ok(())
@@ -81,32 +82,6 @@ fn split_planes(level: Level, src: &[u8], dst: &mut Vec<u8>) {
     let (b, a) = ba.split_at_mut(n);
     dispatch!(level, s => split(s, pixels, [r, g, b, a]));
     out_tail.copy_from_slice(tail);
-}
-
-/// Byte `i` of every whole 16-byte block of `src` into plane `i` of `dst`; the bytes after the
-/// last whole block at the end.
-fn split_planes16(src: &[u8], dst: &mut Vec<u8>) {
-    let (blocks, tail) = src.as_chunks::<16>();
-    let n = blocks.len();
-    dst.resize(src.len(), 0);
-    for (i, plane) in dst[..16 * n].chunks_exact_mut(n.max(1)).enumerate() {
-        for (out, block) in plane.iter_mut().zip(blocks) {
-            *out = block[i];
-        }
-    }
-    dst[16 * n..].copy_from_slice(tail);
-}
-
-/// Undoes [`split_planes16`] into `dst`, of `src`'s length.
-fn join_planes16(src: &[u8], dst: &mut [u8]) {
-    let (blocks, tail) = dst.as_chunks_mut::<16>();
-    let n = blocks.len();
-    for (i, plane) in src[..16 * n].chunks_exact(n.max(1)).enumerate() {
-        for (block, &b) in blocks.iter_mut().zip(plane) {
-            block[i] = b;
-        }
-    }
-    tail.copy_from_slice(&src[16 * n..]);
 }
 
 fn join_planes(src: &[u8], dst: &mut [u8]) {
@@ -233,11 +208,11 @@ mod tests {
             let Some((log2, table)) = filter.gpu_fields() else {
                 assert!(matches!(
                     filter,
-                    Filter::None | Filter::BcSplit(BcLayout::Bc4 | BcLayout::Bc6h | BcLayout::Bc7)
+                    Filter::None | Filter::BcSplit(BcLayout::Bc6h | BcLayout::Bc7)
                 ));
                 continue;
             };
-            assert_eq!(filter.for_gdeflate(), filter);
+            assert!(filter.gpu_undoes());
             let block = 1 << log2;
             let src: Vec<u8> = (0..1000 * block + 5)
                 .map(|i| ((i * 7) ^ (i >> 9)) as u8)
@@ -279,8 +254,10 @@ mod tests {
         let levels = [Some(level)];
 
         use BcLayout::{Bc1, Bc2, Bc3, Bc4, Bc5};
-        let cases: [(Filter, &[(usize, usize)]); 6] = [
+        let planes16: Vec<_> = (0..16).map(|i| (i, 1)).collect();
+        let cases: [(Filter, &[(usize, usize)]); 7] = [
             (Filter::BytePlanes4, &[(0, 1), (1, 1), (2, 1), (3, 1)]),
+            (Filter::BytePlanes16, &planes16),
             (Filter::BcSplit(Bc1), &[(0, 4), (4, 4)]),
             (Filter::BcSplit(Bc2), &[(8, 4), (0, 8), (12, 4)]),
             (Filter::BcSplit(Bc3), &[(0, 2), (8, 4), (2, 6), (12, 4)]),

@@ -320,7 +320,6 @@ pub enum PayloadCodec {
     /// zstd chunks of 256 KiB, decoded on the CPU.
     Zstd,
     /// GDeflate pages of 64 KiB, decompressed on the GPU where it can.
-    #[serde(rename = "gdeflate")]
     GDeflate,
 }
 
