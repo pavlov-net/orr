@@ -749,11 +749,11 @@ fn subsurface_entry_carries_the_reference_transmission() {
     }
 }
 
-/// A walk starts only where the walk lobe drew, and takes that lobe's whole light: the draws
-/// that start walks carry what the walk lobe alone does, and all the draws together what eval
-/// integrates to, on a rough surface whose multiple scattering draws below it too, with and
-/// without transmission beside the walk; and where the walk lobe is apart, the other draws carry
-/// what eval then integrates to, at the density pdf and density give.
+/// The draws integrate to what eval does, and where the walk lobe is apart, as at a vertex that
+/// walks, a walk starts only where the walk lobe drew and takes that lobe's whole light: the
+/// draws that start walks carry what the walk lobe alone does, and the others what eval then
+/// integrates to, at the density pdf and density give. On a rough surface whose multiple
+/// scattering draws below it too, with and without transmission beside the walk.
 #[test]
 fn walks_take_the_walk_lobes_whole_light() {
     let material = grid().into_iter().find(|m| m.name == "subsurface").unwrap();
@@ -778,7 +778,9 @@ fn walks_take_the_walk_lobes_whole_light() {
                 (sampled - integrated).abs() <= 0.01 * integrated + 3.0 * se,
                 "transmission {transmission_weight}, mu {mu}: sampled {sampled:.4}, integrated {integrated:.4}"
             );
+            // Where the path walks, the walk lobe is apart.
             bsdf.prepare(&inputs, view(mu));
+            bsdf.walk_apart();
             let mut rng = Rng::new(v as u64);
             let n = 400_000;
             let mean = |draw: &dyn Fn([f32; 3]) -> Option<[f32; 3]>, rng: &mut Rng| {
@@ -812,9 +814,8 @@ fn walks_take_the_walk_lobes_whole_light() {
                     "transmission {transmission_weight}, mu {mu}: walks take {a:.4}, the walk lobe {b:.4}"
                 );
             }
-            // Where the path walks, the rest of the BSDF's draws and its evaluation leave the
-            // walk lobe out alike, so light sampling weighs each direction as those draws do.
-            bsdf.walk_apart();
+            // The rest of the draws and the evaluation leave the walk lobe out alike, so light
+            // sampling weighs each direction as those draws do.
             let rest = mean(
                 &|u| {
                     let s = bsdf.sample(u).filter(|s| !s.lobe.is(Lobe::VOLUME))?;

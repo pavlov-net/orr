@@ -311,8 +311,8 @@ public struct Bsdf : IDifferentiable
     no_diff float3 transmit;
     no_diff float3 walk;
     no_diff float walk_ms_share;
-    // Where a path walks the walk lobe: its light comes only by the walks it starts, so `eval`,
-    // `pdf` and `density` leave it out, and a draw below that does not walk keeps its own value.
+    // Where a path walks the walk lobe: its light comes only by the walks that `sample`'s
+    // `LOBE_VOLUME` draws start, so `eval`, `pdf` and `density` leave it out.
     no_diff bool walk_apart;
     float3 fold;                        // collapsed coat and fuzz albedo on the specular shape, over its single-scattering albedo
     float3 fold_diffuse;                // collapsed coat and fuzz albedo on a cosine lobe
@@ -750,18 +750,13 @@ public struct Bsdf : IDifferentiable
         }
         else
         {
-            // A draw below the surface of a material that walks goes on by a walk or as a ray,
-            // so it takes only its own lobes' value and density: the walk lobe's where it walks,
-            // the rest (a transmission's, or a coat's tilted below the base) where it doesn't,
-            // which the evaluation gave alone where the walk lobe is apart.
-            bool walks = (d.lobe & LOBE_VOLUME) != 0;
-            if (class_has(CLASS_SUBSURFACE) && d.l.z < 0.0 && probability[WALK] > 0.0 && (walks || !walk_apart))
+            // Where the walk lobe is apart, a draw that walks takes that lobe's value and density
+            // alone, as the evaluation gave the rest without it.
+            if (class_has(CLASS_SUBSURFACE) && walk_apart && (d.lobe & LOBE_VOLUME) != 0)
             {
-                float walk_pdf;
-                float3 walk_f = walk_lobe(d.l, facet_coefficients(d.l), walk_pdf) * layer * leaving(d.l);
-                walk_pdf *= probability[WALK];
-                f = walks ? walk_f : max(f - walk_f, 0.0);
-                pdf = walks ? walk_pdf : pdf - walk_pdf;
+                f = walk_lobe(d.l, facet_coefficients(d.l), pdf) * layer * leaving(d.l);
+                pdf *= probability[WALK];
+                diffuse = float3(0.0);
             }
             if (!(pdf > 0.0))
                 return r;
