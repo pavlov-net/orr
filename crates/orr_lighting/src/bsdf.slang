@@ -563,7 +563,7 @@ public struct Bsdf : IDifferentiable
             }
         }
         if (probability[DIELECTRIC_MS] > 0.0)
-            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * (l.z > 0.0 ? dms_ratio : 1.0 - dms_ratio);
+            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * dms_drawn(l.z);
         return pdf;
     }
 
@@ -680,8 +680,9 @@ public struct Bsdf : IDifferentiable
             break;
         case DIELECTRIC_MS:
         {
-            bool up = !class_has(CLASS_TRANSMISSION | CLASS_SUBSURFACE) || uv.x < dms_ratio;
-            float z = up ? uv.x / dms_ratio : (uv.x - dms_ratio) / (1.0 - dms_ratio);
+            float above = dms_drawn(1.0);
+            bool up = uv.x < above;
+            float z = up ? uv.x / above : (uv.x - above) / (1.0 - above);
             z = min(z, LARGEST_BELOW_ONE);
             l = sample_uniform_hemisphere(float2(z, uv.y));
             if (!up)
@@ -747,6 +748,18 @@ public struct Bsdf : IDifferentiable
         }
         else
         {
+            // A draw below the surface of a material that both walks and transmits goes on by a
+            // walk or as a ray, so it takes only its own lobes' value and density: the walk
+            // lobe's where it walks, the rest where it doesn't.
+            if (class_has(CLASS_SUBSURFACE) && class_has(CLASS_TRANSMISSION) && d.l.z < 0.0 && probability[WALK] > 0.0 && any(transmit != 0.0))
+            {
+                float walk_pdf;
+                float3 walk_f = walk_lobe(d.l, facet_coefficients(d.l), walk_pdf) * layer * leaving(d.l);
+                walk_pdf *= probability[WALK];
+                bool walks = (d.lobe & LOBE_VOLUME) != 0;
+                f = walks ? walk_f : max(f - walk_f, 0.0);
+                pdf = walks ? walk_pdf : pdf - walk_pdf;
+            }
             if (!(pdf > 0.0))
                 return r;
             r.pdf = pdf;
@@ -1014,7 +1027,7 @@ public struct Bsdf : IDifferentiable
         if (probability[DIELECTRIC_MS] > 0.0)
         {
             base += (l.z > 0.0 ? dms_reflect : dms_transmit * radiance_scale) * dielectric_ms(l.z) * abs(l.z) * INV_PI;
-            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * (l.z > 0.0 ? dms_ratio : 1.0 - dms_ratio);
+            pdf += probability[DIELECTRIC_MS] * INV_TWO_PI * dms_drawn(l.z);
         }
         float3 below = layer * leaving(l);
         diffuse_share = diffuse_base * below + diffuse_top;
@@ -1177,6 +1190,16 @@ public struct Bsdf : IDifferentiable
     {
         float f = mms_ec * openpbr_look_up_ideal_metal_energy_complement(alpha_iso, cos_l) / mms_average;
         return min(f, 1.0 / cos_l);
+    }
+
+    // The share of the dielectric multiple scattering's draws that go to the side of cosine
+    // `cos_l`: below the surface its transmission's share, where it transmits any. A walk's
+    // light below is the walk lobe's, whose draws alone start walks.
+    [TreatAsDifferentiable]
+    private float dms_drawn(float cos_l)
+    {
+        float below = class_has(CLASS_TRANSMISSION | CLASS_SUBSURFACE) && any(dms_transmit > 0.0) ? 1.0 - dms_ratio : 0.0;
+        return cos_l > 0.0 ? 1.0 - below : below;
     }
 
     // adobe's dielectric multiple-scattering factor toward cosine `cos_l` (negative below),

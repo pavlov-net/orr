@@ -749,6 +749,58 @@ fn subsurface_entry_carries_the_reference_transmission() {
     }
 }
 
+/// A walk starts only where the walk lobe drew, and takes that lobe's whole light: the draws
+/// that start walks carry what the walk lobe alone does, on a rough surface whose
+/// multiple scattering draws below it too, with and without transmission beside the walk.
+#[test]
+fn walks_take_the_walk_lobes_whole_light() {
+    let material = grid().into_iter().find(|m| m.name == "subsurface").unwrap();
+    let mut bsdf = RealTime::new();
+    for transmission_weight in [0.0, 0.5] {
+        let inputs = Inputs {
+            specular_roughness: 0.9,
+            transmission_weight,
+            ..material.inputs
+        };
+        for (v, mu) in VIEW_COSINES.into_iter().enumerate() {
+            bsdf.prepare(&inputs, view(mu));
+            let mut rng = Rng::new(v as u64);
+            let n = 400_000;
+            let mean = |draw: &dyn Fn([f32; 3]) -> Option<[f32; 3]>, rng: &mut Rng| {
+                let (mut sum, mut squares) = ([0.0f64; 3], [0.0f64; 3]);
+                for _ in 0..n {
+                    let w = draw([rng.f32(), rng.f32(), rng.f32()]).unwrap_or_default();
+                    for c in 0..3 {
+                        sum[c] += f64::from(w[c]);
+                        squares[c] += f64::from(w[c]).powi(2);
+                    }
+                }
+                let n = f64::from(n);
+                [0, 1, 2].map(|c| {
+                    let m = sum[c] / n;
+                    (m, ((squares[c] / n - m * m) / n).sqrt())
+                })
+            };
+            let walked = mean(
+                &|u| {
+                    bsdf.sample(u)
+                        .filter(|s| s.lobe.is(Lobe::VOLUME))
+                        .map(|s| s.weight)
+                },
+                &mut rng,
+            );
+            let entry = mean(&|u| bsdf.subsurface_entry(u).map(|s| s.weight), &mut rng);
+            for c in 0..3 {
+                let ((a, sa), (b, sb)) = (walked[c], entry[c]);
+                assert!(
+                    (a - b).abs() <= 3.5 * sa.hypot(sb),
+                    "transmission {transmission_weight}, mu {mu}: walks take {a:.4}, the walk lobe {b:.4}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn emission_and_subsurface_volume_match_the_reference() {
     let (mut bsdf, mut reference) = (RealTime::new(), Reference::new());
