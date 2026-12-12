@@ -120,11 +120,29 @@ fn cooked_pages_decompress_on_the_loading_queue() {
     assert_clean();
 }
 
-/// Corrupt pages, as an untrusted archive can hold, leave the device working and write
-/// nothing past their regions: random, flipped, truncated and zeroed bytes, and lengths that
-/// don't match the page.
-#[test]
-fn corrupt_pages_stay_in_their_regions() {
+/// The bad input a corrupt-page test feeds the decompression.
+#[derive(Copy, Clone)]
+enum Corrupt {
+    /// Random bytes of a page's stored length.
+    Random,
+    /// A page with every 97th byte flipped.
+    Flipped,
+    /// The first half of a page.
+    Truncated,
+    /// Zero bytes of a page's stored length.
+    Zeroed,
+    /// A good page, with 4 KiB fewer decoded bytes claimed than it holds.
+    ShortClaim,
+    /// The short last page, claiming a whole page.
+    LongClaim,
+    /// The first packet of a page alone.
+    OnePacket,
+}
+
+/// Corrupt pages of one kind, as an untrusted archive can hold, leave the device working and
+/// write nothing past their regions. Each kind is its own test, so a run in a process per test
+/// shows which kinds lose the device.
+fn corrupt_pages_stay_in_their_regions(kind: Corrupt) {
     let d = device();
     if !require(
         d.caps().memory_decompression,
@@ -143,7 +161,6 @@ fn corrupt_pages_stay_in_their_regions() {
         at += c.stored_len as usize;
     }
     let page = GDEFLATE_PAGE as usize;
-    let last = pages.len() - 1;
     let mut x = 5u64;
     let mut noise = |n: usize| {
         Vec::from_fn(n, |_| {
@@ -153,26 +170,32 @@ fn corrupt_pages_stay_in_their_regions() {
             x as u8
         })
     };
-    // (what, compressed bytes, decompressed length claimed)
-    let mut cases: Vec<(String, Vec<u8>, usize)> = Vec::new();
-    for (i, &p) in pages.iter().take(6).enumerate() {
-        cases.push((format!("random {i}"), noise(p.len()), page));
-        let mut flipped = p.to_vec();
-        for k in (0..flipped.len()).step_by(97) {
-            flipped[k] ^= 0x5a;
-        }
-        cases.push((format!("flipped {i}"), flipped, page));
-        let half = (p.len() / 2).next_multiple_of(4);
-        cases.push((format!("truncated {i}"), p[..half].to_vec(), page));
-        cases.push((format!("zeroed {i}"), vec![0; p.len()], page));
-        cases.push((format!("short claim {i}"), p.to_vec(), page - 4096));
-    }
-    cases.push(("long claim".into(), pages[last].to_vec(), page));
-    cases.push(("one packet".into(), pages[0][..4].to_vec(), page));
+    // (compressed bytes, decompressed length claimed), for the text, zero and random pages.
+    let cases: Vec<(Vec<u8>, usize)> = match kind {
+        Corrupt::LongClaim => vec![(pages[pages.len() - 1].to_vec(), page)],
+        Corrupt::OnePacket => vec![(pages[0][..4].to_vec(), page)],
+        _ => pages
+            .iter()
+            .take(6)
+            .map(|&p| match kind {
+                Corrupt::Random => (noise(p.len()), page),
+                Corrupt::Flipped => {
+                    let mut flipped = p.to_vec();
+                    for k in (0..flipped.len()).step_by(97) {
+                        flipped[k] ^= 0x5a;
+                    }
+                    (flipped, page)
+                }
+                Corrupt::Truncated => (p[..(p.len() / 2).next_multiple_of(4)].to_vec(), page),
+                Corrupt::Zeroed => (vec![0; p.len()], page),
+                _ => (p.to_vec(), page - 4096),
+            })
+            .collect(),
+    };
 
     let mut src = Vec::new();
     let mut offsets = Vec::new();
-    for (_, bytes, _) in &cases {
+    for (bytes, _) in &cases {
         offsets.push(src.len() as u64);
         src.extend_from_slice(bytes);
         src.resize(src.len().next_multiple_of(4), 0);
@@ -187,8 +210,8 @@ fn corrupt_pages_stay_in_their_regions() {
     let regions: Vec<DecompressRegion> = Vec::from_fn(cases.len(), |i| DecompressRegion {
         src: src.gpu().address().0 + offsets[i],
         dst: out.gpu().address().0 + (i * stride) as u64,
-        compressed_bytes: cases[i].1.len() as u64,
-        decompressed_bytes: cases[i].2 as u64,
+        compressed_bytes: cases[i].0.len() as u64,
+        decompressed_bytes: cases[i].1 as u64,
     });
     let n = regions.len() as u32;
     let regions = upload(&regions, "corrupt regions");
@@ -208,14 +231,14 @@ fn corrupt_pages_stay_in_their_regions() {
         .wait(done, WAIT)
         .expect("corrupt pages lost the device");
     let got = host.as_slice().unwrap();
-    for (i, (what, _, claim)) in cases.iter().enumerate() {
+    for (i, (_, claim)) in cases.iter().enumerate() {
         let region = &got[i * stride..i * stride + claim];
         let guard = &got[i * stride + claim..(i + 1) * stride];
         let written = region.iter().filter(|&&v| v != 0xcd).count();
-        log::info!("{what}: {written} of {claim} bytes written");
+        log::info!("page {i}: {written} of {claim} bytes written");
         assert!(
             guard.iter().all(|&v| v == 0xcd),
-            "{what}: wrote past its region"
+            "page {i}: wrote past its region"
         );
     }
 
@@ -240,4 +263,39 @@ fn corrupt_pages_stay_in_their_regions() {
     loading.wait(done, WAIT).unwrap();
     assert!(host.as_slice().unwrap()[..page] == source[..page]);
     assert_clean();
+}
+
+#[test]
+fn random_pages_stay_in_their_regions() {
+    corrupt_pages_stay_in_their_regions(Corrupt::Random);
+}
+
+#[test]
+fn flipped_pages_stay_in_their_regions() {
+    corrupt_pages_stay_in_their_regions(Corrupt::Flipped);
+}
+
+#[test]
+fn truncated_pages_stay_in_their_regions() {
+    corrupt_pages_stay_in_their_regions(Corrupt::Truncated);
+}
+
+#[test]
+fn zeroed_pages_stay_in_their_regions() {
+    corrupt_pages_stay_in_their_regions(Corrupt::Zeroed);
+}
+
+#[test]
+fn short_claims_stay_in_their_regions() {
+    corrupt_pages_stay_in_their_regions(Corrupt::ShortClaim);
+}
+
+#[test]
+fn long_claims_stay_in_their_regions() {
+    corrupt_pages_stay_in_their_regions(Corrupt::LongClaim);
+}
+
+#[test]
+fn one_packet_stays_in_its_region() {
+    corrupt_pages_stay_in_their_regions(Corrupt::OnePacket);
 }
