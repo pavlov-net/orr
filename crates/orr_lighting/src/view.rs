@@ -1986,8 +1986,8 @@ impl LightingKernels {
     /// Compiles the kernels every scene runs alike one after another on the calling thread.
     /// `kernels` replaces modules as [`SceneLighting::new`] does. The kernels read `tables` and
     /// keep them alive. The path pipelines, the guide resolve, the layer guides, the froxels'
-    /// light pass and media apply compile for what a scene may hold when a view first asks for
-    /// them ([`Self::prepare_paths`]).
+    /// light pass, media apply and the companion wavelengths' resolve compile for what a scene
+    /// may hold when a view first asks for them ([`Self::prepare_paths`]).
     pub fn new(device: &Device, kernels: &KernelSet, tables: &BsdfTables) -> Result<Self, Error> {
         Ok(Self {
             paths: Arc::new(Paths::new(device, kernels)),
