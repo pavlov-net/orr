@@ -4,7 +4,7 @@ Color for orr: RGB primaries and the matrices between them and CIE XYZ, the CIE 
 matching functions and illuminant D65, luminance, sRGB and PQ transfer functions and HLG
 decoding, in Rust and Slang. orr renders in linear Rec.2020.
 
-Every orr shader build can import its Slang modules.
+Shaders built with `orr_shaders` can also `import orr_color;`.
 
 orr_color is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_color/).
