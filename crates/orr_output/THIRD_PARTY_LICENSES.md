@@ -14,8 +14,8 @@ Licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 sampled every 5 nm from 360 to 830 nm.
 
 `orr_color::d65_rec2020_density` computes spectral weights from that file and the CIE 1931 color
-matching functions. orr_lighting's spectral table, which `crates/orr_lighting/build.rs` writes, is
-those weights, and `crates/orr_output/build/spectral_weights.rs` normalizes them; the glare FFT table
+matching functions. orr_lighting's spectral table, which its build script writes, is those
+weights, and `crates/orr_output/build/spectral_weights.rs` normalizes them; the glare FFT table
 generated at build time and `crates/orr_output/src/glare_tables.rs` are computed from orr_output's.
 
 ## Precomputed Atmospheric Scattering
@@ -24,8 +24,9 @@ generated at build time and `crates/orr_output/src/glare_tables.rs` are computed
 `crates/orr_color/src/cmf.rs` the CIE 1931 color matching functions, from
 <https://github.com/ebruneton/precomputed_atmospheric_scattering> at commit
 `34f14e745cff948f4ca3157d1b62a445ffa7286f`.
+
 What the D65 section above lists as computed from `orr_color::d65_rec2020_density` comes from these
-color matching functions too: the table `crates/orr_lighting/build.rs` writes, the weights
+color matching functions too: the table orr_lighting's build script writes, the weights
 `crates/orr_output/build/spectral_weights.rs` computes, the glare FFT table and
 `crates/orr_output/src/glare_tables.rs`.
 
