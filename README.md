@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+[![crates.io](https://img.shields.io/crates/v/orr.svg)](https://crates.io/crates/orr)
+
 orr (OpenPBR Raytracing Renderer) is an experimental path-tracing renderer for Rust, Vulkan, and
 Apple silicon (Metal 4), built around OpenPBR materials and aimed at today's top-end GPUs and
 tomorrow's hardware.
