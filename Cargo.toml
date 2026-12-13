@@ -352,17 +352,17 @@ typos = { version = "1.52.0", crate = "typos-cli", command = "typos --version" }
 # host by sha256. `SLANG_ASSET=glibc-2.28` picks the Linux build for glibc older than 2.34.
 [workspace.metadata.setup.slang]
 # renovate: datasource=github-releases depName=shader-slang/slang
-version = "2026.23.1"
+version = "2026.24"
 
 [workspace.metadata.setup.slang.sha256]
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
-"linux-x86_64.tar.gz" = "2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea"
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
-"linux-x86_64-glibc-2.28.tar.gz" = "1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42"
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
-"macos-aarch64.tar.gz" = "34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6"
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.23.1
-"windows-x86_64.zip" = "88957ecbd51e0c45f6eab1c884138dc8a8f77a7f6b8963c9f01931a12e2eca43"
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
+"linux-x86_64.tar.gz" = "3fca796a0b71bee278f1cde48fd8fb4e3d18033dd62cd3e556a2661377dc5b47"
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
+"linux-x86_64-glibc-2.28.tar.gz" = "8b3c87074254079f532c71e27fe3d1af5d085e790560f1e64b7cc609cdc2dc30"
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
+"macos-aarch64.tar.gz" = "6cff7c443e2e670bf166d300501c9061ce7627685046be6951aecd22098c284b"
+# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
+"windows-x86_64.zip" = "3866878c106ec82fae7cc2f5e000c588358c23f99f4a89032661085653ae2254"
 
 # Repositories at a commit, into .tools/<name>, or `dir` with `{tag}` replaced. Git checks every
 # object against its hash, so the commit is the digest. `paths` limits the checkout to those
