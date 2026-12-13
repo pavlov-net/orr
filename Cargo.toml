@@ -108,9 +108,7 @@ windows-link = "0.101.0"
 junction = "2.1.0"
 windows-result = "0.101.0"
 vulkan-memory-allocator-sys = "0.2.0"
-# NVIDIA/libdeflate's gdeflate branch: orr_pack's GDeflate decoder and orr_cook's encoder.
 libdeflate-gdeflate-sys = "0.1.0"
-# adobe/openpbr-bsdf's headers and tables, for the build scripts that compile against them.
 openpbr-bsdf-src = "0.1.0"
 # Metal
 objc2 = "0.6"

@@ -13,8 +13,7 @@ parameters, and the GPU shades only OpenPBR.
 - **The current OpenPBR spec** (academysoftwarefoundation.github.io/OpenPBR), for parameter
   meanings, units and the layer model.
 - **adobe/openpbr-bsdf**, from the `openpbr-bsdf-src` crate (`SOURCE_DIR`), is the reference
-  BSDF. It is under Apache-2.0, and the tables derived from it carry its license.
-  `tests/openpbr_ref` builds it. To try an edited copy, point a `[patch.crates-io]` entry at a
+  BSDF. `tests/openpbr_ref` builds it. To try an edited copy, point a `[patch.crates-io]` entry at a
   local checkout of pavlov-net/orr_deps.
 - **MaterialX** spec and its standard library, for nodes, `colorspace`, `unit` and `unittype`.
 
