@@ -2,8 +2,10 @@
 //! real time without reconstruction, then gated against its oracle and, in real time, against
 //! orr's own reference mean. Temporal shots run after the scenes, with ray reconstruction
 //! ([`shot`]). Each scene's record and mean images go to `target/render/<path>.run/`, the run's
-//! timings to `target/render/run.json`, and the HTML report to
-//! `target/orr-reports/render-<rev>/`.
+//! timings to `target/render/run.json`, and the HTML report and its `results.json` to
+//! `target/orr-reports/render-<rev>/`, named also by the playlist and filters where the run has
+//! them ([`run_report_dir`]). Under each scene's test line, the run prints the worst gates of
+//! each mode that fails or isn't assessed, and at its end the report's path.
 //!
 //! `cargo run -p xtask -- test render [--complete] -- [FILTER...]`: a filter picks scenes by id,
 //! path or tag; `--complete` runs the complete playlist with its budget. `ORR_PLAYLISTS` names a
@@ -33,8 +35,8 @@ use tests::render::known;
 use tests::render::reference::{Missing, Reference};
 use tests::render::report::{
     KnownNote, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio, ShotReport,
-    StepResponse, StepSample, git_rev, report_dir, write_mode_images, write_orr_only_image,
-    write_report,
+    StepResponse, StepSample, git_rev, problem_lines, run_report_dir, write_mode_images,
+    write_orr_only_image, write_report,
 };
 use tests::render::run::{self, Outcome, Tally};
 use tests::render::scene::{Oracle, Scene};
@@ -99,7 +101,7 @@ fn main() -> ExitCode {
     }
     let out = workspace_root().join("target").join("render");
     let rev = git_rev();
-    let report_root = report_dir().join(format!("render-{rev}"));
+    let report_root = run_report_dir(&rev, complete, local(), &args);
     // Before the records go, so that they stay for a run that compares with a copy instead.
     if let Some(dir) = requested()
         && let (Ok(d), Ok(o)) = (dir.canonicalize(), out.canonicalize())
@@ -238,7 +240,8 @@ fn main() -> ExitCode {
         mask_bits: masks::BITS.to_vec(),
     };
     match write_report(&run_report, &report_root) {
-        Ok(path) => log::info!("wrote render report to {}", path.display()),
+        // Not a test of its own, so that a run's count holds its scenes alone; xtask repeats it.
+        Ok(path) => watch.note(&format!("report: {}", path.display())),
         Err(e) => watch.done(PLAYLIST, &Outcome::Failed(e)),
     }
     watch.end()
@@ -383,6 +386,7 @@ fn render(
             append_error(&mut report.error, &why);
         }
         report.outcome = outcome.clone();
+        let problems = problem_lines(&report);
         scene_reports.push(report);
         if let Ok(r) = &rendered {
             let real_time = r.real_time.as_ref().ok();
@@ -398,7 +402,7 @@ fn render(
             masks.push((scene.name(), mask));
             contents.insert(scene.path.clone(), r.content.clone());
         }
-        watch.done(&scene.name(), &outcome);
+        watch.done_noted(&scene.name(), &outcome, &problems);
         if gpu.is_lost() {
             // What has finished keeps its record; nothing more can render.
             not_run(
@@ -1196,9 +1200,9 @@ fn combine(verdicts: &[(&str, &Verdict)]) -> Outcome {
     Outcome::Failed(listed(failed.into_iter().chain(unassessed)))
 }
 
-/// Reasons one to a line under the test's, as the tally indents a reason.
+/// Reasons one to a line, which the tally indents under the test's.
 fn listed(reasons: impl IntoIterator<Item = String>) -> String {
-    reasons.into_iter().collect::<Vec<_>>().join("\n    ")
+    reasons.into_iter().collect::<Vec<_>>().join("\n")
 }
 
 /// `outcome` with `failure` added: a failure beside its other reasons.
@@ -1248,7 +1252,7 @@ impl Watchdog {
                         .map(|(name, deadline, _)| (name.clone(), *deadline));
                     if let Some((name, deadline)) = over {
                         let why = format!("still running after {deadline:?}");
-                        w.tally.add(&name, &Outcome::Failed(why));
+                        w.tally.add(&name, &Outcome::Failed(why), &[]);
                         let _ = w.tally.finish();
                         let _ = std::io::Write::flush(&mut std::io::stdout());
                         // Without unwinding or exit handlers, which a stuck driver can hang.
@@ -1267,14 +1271,26 @@ impl Watchdog {
 
     /// Counts an outcome without touching the clock.
     fn add(&self, name: &str, outcome: &Outcome) {
-        self.state.lock().unwrap().tally.add(name, outcome);
+        self.state.lock().unwrap().tally.add(name, outcome, &[]);
     }
 
     /// Counts the outcome of the test on the clock, which stops it.
     fn done(&self, name: &str, outcome: &Outcome) {
+        self.done_noted(name, outcome, &[]);
+    }
+
+    /// [`Self::done`], with `notes` under the test's line.
+    fn done_noted(&self, name: &str, outcome: &Outcome, notes: &[String]) {
         let mut w = self.state.lock().unwrap();
         w.current = None;
-        w.tally.add(name, outcome);
+        w.tally.add(name, outcome, notes);
+    }
+
+    /// Prints `line` between the tests' lines.
+    #[allow(clippy::print_stdout)]
+    fn note(&self, line: &str) {
+        let _w = self.state.lock().unwrap();
+        println!("{line}");
     }
 
     /// Stops the clock and prints the summary.

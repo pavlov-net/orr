@@ -30,7 +30,7 @@ use orr_pack::AffineRows;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
+use orr_scene::testing::mount_pending;
 use orr_scene::{
     BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
     GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
@@ -42,6 +42,7 @@ use orr_scene::{
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
+use test_image_compare::{FlipError, Image, Pixels, flip};
 
 use crate::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,
@@ -681,6 +682,26 @@ pub const WALK_SPHERE: &str = "walk sphere";
 /// A subsurface sphere of radius 1 m of [`walk_material`] without specular reflection, so
 /// light crosses its surface unchanged.
 pub const WALK_FURNACE: &str = "walk furnace";
+/// A subsurface sphere of radius 1 m of [`walk_material`] with white subsurface color and its
+/// specular reflection, which OpenPBR's white furnace returns unchanged.
+pub const WHITE_WALK_FURNACE: &str = "white walk furnace";
+/// Subsurface blocks 10 m square and 4 m deep with their top face at y = 0, a semi-infinite
+/// medium near its center: [`walk_block_material`] without and with specular reflection.
+pub const WALK_BLOCKS: [(&str, f32); 2] = [("walk block", 0.0), ("specular walk block", 1.0)];
+/// The walk blocks' material of specular weight `specular_weight`: a color, anisotropy, specular
+/// roughness and IOR between the entries of the subsurface color table.
+pub fn walk_block_material(specular_weight: f32) -> Material {
+    Material {
+        subsurface_weight: 1.0,
+        subsurface_color: [0.25, 0.55, 0.85],
+        subsurface_radius: 0.01,
+        subsurface_scatter_anisotropy: 0.5,
+        specular_weight,
+        specular_roughness: 0.5,
+        specular_ior: 1.4,
+        ..Material::default()
+    }
+}
 /// The walk models' material: gray subsurface color 0.8, isotropic, mean free paths of
 /// 10, 5 and 2.5 mm per channel, specular roughness 0.4 at IOR 1.4.
 pub fn walk_material() -> Material {
@@ -1454,6 +1475,15 @@ fn cook() -> Arc<[u8]> {
         });
         model(name, slab, vec![walk_material()])
     });
+    let walk_blocks = WALK_BLOCKS.map(|(name, specular_weight)| {
+        let block = mesh(|b| {
+            b.cuboid(0, Vec3::new(5.0, 2.0, 5.0));
+            for p in &mut b.positions {
+                p.y -= 2.0;
+            }
+        });
+        model(name, block, vec![walk_block_material(specular_weight)])
+    });
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
@@ -1915,6 +1945,15 @@ fn cook() -> Arc<[u8]> {
                         ..walk_material()
                     }],
                 ),
+                model(
+                    WHITE_WALK_FURNACE,
+                    mesh(|b| b.sphere(0, 48, 1.0)),
+                    vec![Material {
+                        subsurface_color: [1.0; 3],
+                        subsurface_radius_scale: [1.0; 3],
+                        ..walk_material()
+                    }],
+                ),
                 AssetSpec {
                     name: TROUGH.into(),
                     source: Source::Mesh {
@@ -1931,6 +1970,7 @@ fn cook() -> Arc<[u8]> {
             ]
             .into_iter()
             .chain(walk_slabs)
+            .chain(walk_blocks)
             .chain([plume()])
             .collect(),
         )],
@@ -1955,6 +1995,11 @@ pub const TINTED_FLOOR: &str = "tinted floor";
 /// binds in place of its own material: a dark tile under the half at -x and a bright one under
 /// the half at +x. A model of the feature pack.
 pub const TILED_FLOOR: &str = "tiled floor";
+
+/// [`FLOOR`]'s square with its base weight from a texture whose halves read 0.5 and 1: a slot
+/// past the transmission slot, which a material binds only with more textures than the first
+/// ones. A model of the feature pack.
+pub const WEIGHTED_FLOOR: &str = "weighted floor";
 
 /// The material of the feature pack that [`TILED_FLOOR`] shows.
 const TILED: &str = "tiled";
@@ -2007,6 +2052,8 @@ fn feature_pack() -> &'static Arc<[u8]> {
         tinted.colors = Some(colors.collect());
         let mut material = diffuse([0.8; 3]);
         material.textures[slot::BASE_COLOR].vertex = 1;
+        let mut weighted = diffuse([0.8; 3]);
+        weighted.textures[slot::BASE_WEIGHT].texture = AssetId::from_name("halves");
         // Across x the tiled floor's uv runs over two unit squares, inside both.
         let mut tiled = mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8));
         for uv in tiled.uvs.iter_mut().flatten() {
@@ -2030,6 +2077,24 @@ fn feature_pack() -> &'static Arc<[u8]> {
                             mesh: tiled,
                             materials: vec![diffuse([0.8; 3])],
                             settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: WEIGHTED_FLOOR.into(),
+                        source: Source::Mesh {
+                            mesh: mesh(|b| b.quad(0, square(5.0, 0.0), Vec3::Y, 8)),
+                            materials: vec![weighted],
+                            settings: MeshSettings::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: "halves".into(),
+                        source: Source::Texture {
+                            path: halves_png("halves", 128, 255),
+                            settings: TextureSettings {
+                                usage: Usage::Data(orr_cook::DataFormat::R8),
+                                ..TextureSettings::default()
+                            },
                         },
                     },
                     AssetSpec {

@@ -1,7 +1,8 @@
 use fearless_simd::prelude::*;
 use fearless_simd::{Level, dispatch};
 
-use crate::{BcLayout, Codec, DEFAULT_CHUNK, Error, Filter, GDeflate, Result};
+use crate::bc_split::{PLANES16, join_blocks, split_blocks};
+use crate::{BcLayout, Codec, DEFAULT_CHUNK, Error, Filter, Result};
 
 impl Codec {
     pub(crate) fn from_code(code: u8) -> Option<Self> {
@@ -21,6 +22,7 @@ impl Filter {
             Self::None => 0,
             Self::BytePlanes4 => 1,
             Self::BcSplit(l) => 2 + l as u8,
+            Self::BytePlanes16 => 9,
         }
     }
 
@@ -28,6 +30,7 @@ impl Filter {
         match code {
             0 => Some(Self::None),
             1 => Some(Self::BytePlanes4),
+            9 => Some(Self::BytePlanes16),
             c => BcLayout::ALL
                 .get(usize::from(c) - 2)
                 .map(|&l| Self::BcSplit(l)),
@@ -43,6 +46,7 @@ impl Filter {
             }
             Self::BytePlanes4 => split_planes(level, src, dst),
             Self::BcSplit(l) => l.split(level, src, dst),
+            Self::BytePlanes16 => split_blocks(level, 16, &PLANES16, src, dst),
         }
     }
 
@@ -61,6 +65,7 @@ impl Filter {
         check_len(src.len(), dst.len())?;
         match self {
             Self::BytePlanes4 => join_planes(src, dst),
+            Self::BytePlanes16 => join_blocks(16, &PLANES16, src, dst),
             _ => dst.copy_from_slice(src),
         }
         Ok(())
@@ -133,25 +138,18 @@ fn join<S: Simd>(s: S, planes: [&[u8]; 4], dst: &mut [u8]) {
 }
 
 /// Decodes one stored chunk into `dst`, whose length is the chunk's decoded length.
-/// GDeflate chunks need `gdeflate`.
-pub(crate) fn decode_chunk(
-    codec: Codec,
-    filter: Filter,
-    gdeflate: Option<&dyn GDeflate>,
-    src: &[u8],
-    dst: &mut [u8],
-) -> Result<()> {
+pub(crate) fn decode_chunk(codec: Codec, filter: Filter, src: &[u8], dst: &mut [u8]) -> Result<()> {
     match (codec, filter) {
         (Codec::None, _) => filter.undo(src, dst),
         (_, Filter::None) => {
-            let n = decompress(codec, gdeflate, src, dst)?;
+            let n = decompress(codec, src, dst)?;
             check_len(n, dst.len())
         }
         _ => {
             let len = filter.max_len(dst.len());
             let own = dst.len() > DEFAULT_CHUNK as usize;
             let mut undo = move |scratch: &mut [u8]| {
-                let n = decompress(codec, gdeflate, src, scratch)?;
+                let n = decompress(codec, src, scratch)?;
                 filter.undo(&scratch[..n], dst)
             };
             if own {
@@ -183,19 +181,14 @@ fn check_len(n: usize, want: usize) -> Result<()> {
 }
 
 /// Decompresses `src` into the front of `dst` and returns the decoded length.
-fn decompress(
-    codec: Codec,
-    gdeflate: Option<&dyn GDeflate>,
-    src: &[u8],
-    dst: &mut [u8],
-) -> Result<usize> {
+fn decompress(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<usize> {
     match codec {
         Codec::None => unreachable!("stored chunks are not decompressed"),
         Codec::Zstd => {
             zstd::bulk::decompress_to_buffer(src, dst).map_err(|e| Error::Decode(e.to_string()))
         }
         Codec::GDeflate => {
-            gdeflate.ok_or(Error::GDeflate)?.decompress(src, dst)?;
+            crate::gdeflate::decompress(src, dst)?;
             Ok(dst.len())
         }
     }
@@ -204,6 +197,47 @@ fn decompress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every filter the GPU undoes puts each byte where its field table says, and the CPU undoes
+    /// it; the others have no table.
+    #[test]
+    fn gpu_field_tables_place_every_byte_where_the_filter_does() {
+        let mut filters = vec![Filter::None, Filter::BytePlanes4, Filter::BytePlanes16];
+        filters.extend(BcLayout::ALL.map(Filter::BcSplit));
+        for filter in filters {
+            let Some((log2, table)) = filter.gpu_fields() else {
+                assert!(matches!(
+                    filter,
+                    Filter::None | Filter::BcSplit(BcLayout::Bc6h | BcLayout::Bc7)
+                ));
+                continue;
+            };
+            assert!(filter.gpu_undoes());
+            let block = 1 << log2;
+            let src: Vec<u8> = (0..1000 * block + 5)
+                .map(|i| ((i * 7) ^ (i >> 9)) as u8)
+                .collect();
+            let mut filtered = Vec::new();
+            filter.apply(Level::new(), &src, &mut filtered);
+            let n = src.len() / block;
+            for (o, &byte) in src.iter().enumerate() {
+                let at = if o < n * block {
+                    let f = table[o % block] as usize;
+                    (f & 0xff) * n + o / block * ((f >> 8) & 0xff) + (f >> 16)
+                } else {
+                    o
+                };
+                assert_eq!(filtered[at], byte, "{filter:?} byte {o}");
+            }
+            let mut back = vec![0; src.len()];
+            filter.undo(&filtered, &mut back).unwrap();
+            assert_eq!(back, src, "{filter:?}");
+        }
+        let gdeflate = |l| Filter::BcSplit(l).for_gdeflate();
+        assert_eq!(gdeflate(BcLayout::Bc7), Filter::BytePlanes16);
+        assert_eq!(gdeflate(BcLayout::Bc6h), Filter::BytePlanes16);
+        assert_eq!(gdeflate(BcLayout::Bc4), Filter::None);
+    }
 
     #[test]
     fn fixed_filters_match_the_stored_field_order() {
@@ -220,8 +254,10 @@ mod tests {
         let levels = [Some(level)];
 
         use BcLayout::{Bc1, Bc2, Bc3, Bc4, Bc5};
-        let cases: [(Filter, &[(usize, usize)]); 6] = [
+        let planes16: Vec<_> = (0..16).map(|i| (i, 1)).collect();
+        let cases: [(Filter, &[(usize, usize)]); 7] = [
             (Filter::BytePlanes4, &[(0, 1), (1, 1), (2, 1), (3, 1)]),
+            (Filter::BytePlanes16, &planes16),
             (Filter::BcSplit(Bc1), &[(0, 4), (4, 4)]),
             (Filter::BcSplit(Bc2), &[(8, 4), (0, 8), (12, 4)]),
             (Filter::BcSplit(Bc3), &[(0, 2), (8, 4), (2, 6), (12, 4)]),

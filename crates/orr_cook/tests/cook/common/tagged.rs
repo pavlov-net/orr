@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-/// A PNG of `w` x `h` `texels`, with `icc` and `chunks` ahead of its image data.
+/// A PNG of $w \times h$ `texels`, with `icc` and `chunks` ahead of its image data.
 pub(crate) fn png(
     (color, depth): (png::ColorType, png::BitDepth),
     [w, h]: [u32; 2],
@@ -32,12 +32,12 @@ pub(crate) fn png(
 pub(crate) const RGB8: (png::ColorType, png::BitDepth) =
     (png::ColorType::Rgb, png::BitDepth::Eight);
 
-/// A flat 8 x 8 8-bit RGB PNG.
+/// A flat $8 \times 8$ 8-bit RGB PNG.
 pub(crate) fn flat_rgb(rgb: [u8; 3], chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     png(RGB8, [8, 8], &rgb.repeat(64), None, chunks)
 }
 
-/// An 8 x 8 8-bit RGB PNG whose texels all differ.
+/// An $8 \times 8$ 8-bit RGB PNG whose texels all differ.
 pub(crate) fn varying_rgb(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let texels: Vec<u8> = (0..64u8).flat_map(|i| [i * 4, 255 - i * 3, i]).collect();
     png(RGB8, [8, 8], &texels, None, chunks)

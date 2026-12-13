@@ -30,6 +30,8 @@ orr_cook = { workspace = true, features = ["subd"] }
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+# Finds the stores the test runner shares.
+setup.workspace = true
 bytemuck.workspace = true
 env_logger.workspace = true
 half.workspace = true
@@ -45,8 +47,8 @@ tracy-client = { workspace = true, optional = true, features = ["default"] }
 
 [dev-dependencies]
 orr_animation.workspace = true
-orr_scene = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
+test_image_compare.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }

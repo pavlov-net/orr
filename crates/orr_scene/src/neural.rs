@@ -126,7 +126,7 @@ const WIDTH: usize = 64;
 /// the multiples of 16 kernels read them at.
 const BIAS_BYTES: usize = 2 * WIDTH;
 
-/// `rows` x `cols` row-major `elements` of `bytes` each, padded to [`WIDTH`] square.
+/// `rows` $\times$ `cols` row-major `elements` of `bytes` each, padded to [`WIDTH`] square.
 fn padded(m: &[u8], rows: usize, cols: usize, bytes: usize) -> Vec<u8> {
     let mut out = vec![0; WIDTH * WIDTH * bytes];
     for r in 0..rows {

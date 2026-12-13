@@ -100,8 +100,8 @@ public static const uint LIGHT_ENVIRONMENT_BY_RAYS = 1 << 2;
 // `PathRoot.sss_flags`: only the first vertex walks.
 static const uint SSS_PRIMARY_ONLY = 1 << 0;
 
-// Outside the reference, subsurface surfaces whose largest mean free path is below this share
-// of the ray cone's width shade their subsurface share as diffuse reflection instead of walking.
+// Outside the reference, subsurface surfaces whose light spreads less than this share of the ray
+// cone's width shade their subsurface share as diffuse reflection instead of walking.
 static const float WALK_FOOTPRINT = 0.25;
 
 // Separates a walk's samples from the path's.
@@ -172,6 +172,7 @@ public struct CompanionList
     uint slots;
     uint snapshot_count;
     RayList extents[COMPANION_LAUNCHES];
+    RayList resolve;  // the compute dispatch over all entries the launches ran
     uint2* entries;
     uint4* snapshots;
     uint snapshot_capacity;
@@ -707,8 +708,12 @@ public bool may_walk(PathRoot r, GSurface s, uint depth, bool walked, float cone
         return true;
     if ((r.sss_flags & SSS_PRIMARY_ONLY) != 0 ? depth != 0 : walked)
         return false;
-    float3 sigma = bsdf_subsurface_volume(p).extinction;
-    return WALK_FOOTPRINT * cone_width * min(sigma.x, min(sigma.y, sigma.z)) <= 1.0;
+    // Light carried through the volume spreads over its diffusion length, 1 / (sigma sqrt(3 (1 - a)
+    // (1 - g a))), and at least a mean free path where it is absorbed sooner.
+    SubsurfaceVolume v = walk_volume(r.subsurface_table, p);
+    float3 a = saturate(v.albedo);
+    float3 decay = v.extinction * min(sqrt(3.0 * (1.0 - a) * (1.0 - v.anisotropy * a)), 1.0);
+    return WALK_FOOTPRINT * cone_width * min(decay.x, min(decay.y, decay.z)) <= 1.0;
 }
 
 // The parameters a vertex shades with: its subsurface share as diffuse reflection unless it
@@ -729,22 +734,18 @@ Sampler walk_sampler(inout Sampler rng)
 }
 
 // A walk's exit: Lambert reflection on the exit's shading normal `n`, times the share of
-// the subsurface material `p` that leaves toward each direction, estimated with numbers
-// hashed from `seed` and the direction.
+// the subsurface material `p` that leaves toward each direction (`bsdf_walk_exit`).
 public struct WalkExitScatter : IScatter
 {
     BsdfParams p;
     float3 n;
-    uint seed;
 
     float3 eval(float3 wi)
     {
         float c = dot(n, wi);
         if (!(c > 0.0))
             return float3(0.0);
-        uint3 h = pcg3d(asuint(wi) ^ seed);
-        float3 u = float3(unit_float(h.x), unit_float(h.y), unit_float(h.z));
-        return bsdf_walk_exit(p, n, wi, u) * (c * INV_PI);
+        return bsdf_walk_exit(p, n, wi) * (c * INV_PI);
     }
 
     float pdf(float3 wi)
@@ -765,21 +766,22 @@ public struct WalkExitScatter : IScatter
     }
 }
 
-// The subsurface walk of vertex `x` (parameters `p`) entered along `wi`. It starts inside the
-// traced surface, past the raster's error and float32 rounding at `x`'s magnitude and coordinate
-// scale, and draws from a sampler of its own, keyed on one dimension of `rng`.
-public Walk walk_from(PathVertex x, BsdfParams p, float3 wi, inout Sampler rng)
+// The subsurface walk of vertex `x` (parameters `p`) entered along `wi`, through the medium of
+// `walk_volume`, from inside the traced surface, past the raster's error and float32 rounding at
+// `x`'s magnitude and coordinate scale, where its first query starts; its steps count from the
+// surface (`exit_vertex_of`, `run_walk`). It draws from a sampler of its own, keyed on one
+// dimension of `rng`.
+public Walk walk_from(PathRoot r, PathVertex x, BsdfParams p, float3 wi, inout Sampler rng)
 {
     GSurface g = x.surface;
     float3 origin = vertex_origin(x, -g.geometric_normal);
-    return walk_start(origin, wi, bsdf_subsurface_volume(p), 1.0, walk_sampler(rng));
+    return walk_start(origin, wi, walk_volume(r.subsurface_table, p), 1.0, walk_sampler(rng));
 }
 
-// The exit scatter of a walk leaving at `x` with parameters `p`; draws one sampler
-// dimension for its estimates.
-public WalkExitScatter walk_exit(PathVertex x, BsdfParams p, inout Sampler rng)
+// The exit scatter of a walk leaving at `x` with parameters `p`.
+public WalkExitScatter walk_exit(PathVertex x, BsdfParams p)
 {
-    WalkExitScatter f = { p, x.surface.normal, asuint(rng.next()) };
+    WalkExitScatter f = { p, x.surface.normal };
     return f;
 }
 

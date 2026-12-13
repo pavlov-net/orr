@@ -168,7 +168,7 @@ struct Table {
     handle_table: Allocation<u8>,
     /// The records the backend's traces read before record 0
     /// (`RayPipeline::write_hit_prefix`), which `records` starts with.
-    prefix: Allocation<u8>,
+    prefix: Option<Allocation<u8>>,
     /// `records` holds `prefix`.
     prefixed: bool,
     records: Allocation<u8>,
@@ -244,7 +244,10 @@ impl HitTables {
         let at = match self.tables.iter().position(|t| {
             t.handles == handles
                 && t.stride == stride
-                && t.prefix.as_slice().expect("upload is mapped") == &prefix[..]
+                && t.prefix
+                    .as_ref()
+                    .map_or(&[][..], |p| p.as_slice().expect("upload is mapped"))
+                    == prefix
         }) {
             Some(at) => at,
             None => {
@@ -257,13 +260,20 @@ impl HitTables {
                     .as_mut_slice()
                     .expect("upload is mapped")
                     .copy_from_slice(&handles);
-                let mut prefix_table = device.gpu_malloc::<u8>(
-                    MemoryKind::Upload,
-                    prefix_bytes.max(1),
-                    "hit table prefix",
-                )?;
-                prefix_table.as_mut_slice().expect("upload is mapped")[..prefix.len()]
-                    .copy_from_slice(&prefix);
+                let prefix_table = if prefix.is_empty() {
+                    None
+                } else {
+                    let mut table = device.gpu_malloc::<u8>(
+                        MemoryKind::Upload,
+                        prefix_bytes,
+                        "hit table prefix",
+                    )?;
+                    table
+                        .as_mut_slice()
+                        .expect("upload is mapped")
+                        .copy_from_slice(&prefix);
+                    Some(table)
+                };
                 self.tables.push(Table {
                     handles,
                     stride,
@@ -311,9 +321,9 @@ impl HitTables {
             count: u64::from(runs) * u64::from(RAY_TYPES),
         };
         if !t.prefixed {
-            if prefix_bytes > 0 {
+            if let Some(prefix) = &t.prefix {
                 list.barrier(Stages::RAY, Stages::TRANSFER, Hazards::empty());
-                list.copy(t.records.gpu(), t.prefix.gpu(), prefix_bytes);
+                list.copy(t.records.gpu(), prefix.gpu(), prefix_bytes);
                 list.barrier(Stages::TRANSFER, Stages::RAY, Hazards::empty());
             }
             t.prefixed = true;

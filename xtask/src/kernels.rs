@@ -17,8 +17,8 @@ use crate::test::cargo;
 
 const HELP: &str = "\
 Runs the workspace's build scripts with `cargo check --workspace --all-targets`, then compiles
-the code of every module their manifests list into the kernel store, which programs and test
-runs read before compiling a module themselves.
+the code of every module their manifests list into a kernel store, where a program that reads
+that store finds it instead of compiling the module.
 
 usage: cargo run -p xtask -- kernels [OPTIONS] [-- CARGO_ARGS...]
 
@@ -33,9 +33,9 @@ usage: cargo run -p xtask -- kernels [OPTIONS] [-- CARGO_ARGS...]
   --jobs N        modules compiled at once (default CARGO_BUILD_JOBS, else the CPUs)
   CARGO_ARGS      passed to cargo check, such as --target or --release
 
-The store is otherwise the kernel store: ORR_KERNEL_STORE, else orr/kernels in the user's cache
-directory. Exits 0
-when every module compiles, 1 when one fails, and 2 when the build scripts fail.
+The store is otherwise the kernel store the test runner uses: ORR_KERNEL_STORE, else
+target/kernels in the main checkout. Exits 0 when every module compiles, 1 when one fails, and 2
+when the build scripts fail.
 ";
 
 struct Options {
@@ -69,7 +69,11 @@ pub(crate) fn run(args: Vec<String>) -> ExitCode {
     if options.narrowed {
         variants = narrowings(&variants);
     }
-    let store = match options.store.map_or_else(orr_shaders::kernel_store, Ok) {
+    let store = options.store.map_or_else(
+        || setup::shared_store(crate::test::KERNEL_VAR, "kernels"),
+        Ok,
+    );
+    let store = match store {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: {e}");

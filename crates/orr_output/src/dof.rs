@@ -90,7 +90,7 @@ pub struct DofHoleMask {
 pub struct DofGuideImages<'a> {
     /// Blurred radiance, RGBA16F at render resolution.
     pub color: &'a Texture,
-    /// R16F `luminance(after - before)` with luminance `(r + 2g + b) / 4`.
+    /// R16F `luminance(after - before)` with luminance $(r + 2g + b) / 4$.
     pub guide: &'a Texture,
 }
 

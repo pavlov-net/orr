@@ -345,8 +345,8 @@ public float cluster_area(ProducerBatch b, ProducerClusterGpu k, float3x3 linear
     return cluster_area(b, k, linear, centroid);
 }
 
-/// Segments per raster cluster of a strand entry: raster cluster g draws segments
-/// 64 g to 64 g + 63 as two ribbon triangles each.
+/// Segments per raster cluster of a strand entry: raster cluster $g$ draws segments
+/// $64 g$ to $64 g + 63$ as two ribbon triangles each.
 public static const uint STRAND_GROUP = 64;
 
 /// Where strands trace as triangles, each segment is a closed tube: TUBE_SIDES quads between
@@ -466,7 +466,7 @@ public float3 swept_normal(float3 a, float3 b, float ra, float rb, float3 p, out
     return safe_normalize(p - (a + c * e), side);
 }
 
-/// The first hit with `t > 0` along the unit ray `o + t d` on the sphere swept from `a` with
+/// The first hit with `t > 0` along the unit ray $o + t d$ on the sphere swept from `a` with
 /// radius `ra` to `b` with radius `rb`, end spheres included: `t` and the unit normal there.
 /// False on a miss.
 public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, float rb, out float t, out float3 n)
@@ -532,7 +532,7 @@ public bool swept_intersect(float3 o, float3 d, float3 a, float3 b, float ra, fl
     return true;
 }
 
-/// The distance along the unit ray `o + t d` to its point nearest the segment from `a` to `b`.
+/// The distance along the unit ray $o + t d$ to its point nearest the segment from `a` to `b`.
 public float ray_axis_closest(float3 o, float3 d, float3 a, float3 b)
 {
     float3 ba = b - a;
@@ -544,8 +544,8 @@ public float ray_axis_closest(float3 o, float3 d, float3 a, float3 b)
     return max(dot(a + u * ba - o, d), 0.0);
 }
 
-/// Points per raster cluster of a point entry: raster cluster g draws points 64 g to 64 g + 63
-/// as a quad of two triangles each.
+/// Points per raster cluster of a point entry: raster cluster $g$ draws points $64 g$ to
+/// $64 g + 63$ as a quad of two triangles each.
 public static const uint POINT_GROUP = 64;
 
 /// The points of the batch that count: a point entry's vertices below both the count and the

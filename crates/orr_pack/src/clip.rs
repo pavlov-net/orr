@@ -1,10 +1,10 @@
 //! Clip class: a skeleton's local joint transforms sampled at a fixed rate.
 //!
 //! - Blob 0 (mount): a [`ClipHeader`].
-//! - Blob 1: `frame_count x joint_count` [`Trs`] records, frame-major: joint `j` at frame `f`
-//!   is record `f x joint_count + j`, thirteen f32 (rotation xyzw, translation, scale, shear)
-//!   that a consumer kernel reads in place. Joints follow the skeleton's order; joints the source
-//!   does not animate hold their rest transform.
+//! - Blob 1: $\mathit{frame\_count} \times \mathit{joint\_count}$ [`Trs`] records, frame-major:
+//!   joint `j` at frame `f` is record $f \times \mathit{joint\_count} + j$, thirteen f32 (rotation
+//!   xyzw, translation, scale, shear) that a consumer kernel reads in place. Joints follow the
+//!   skeleton's order; joints the source does not animate hold their rest transform.
 //!
 //! Frame `f` is the pose `f / sample_rate` seconds after the clip starts, and the last frame is its
 //! end, so a looping clip wraps from [`duration`](ClipHeader::duration) to 0. Consecutive frames of

@@ -71,7 +71,7 @@ pub(super) struct Blocks {
 }
 
 impl Blocks {
-    /// Every mip down to 1x1 is present.
+    /// Every mip down to $1 \times 1$ is present.
     pub(super) fn complete(&self) -> bool {
         self.levels[0].len() as u32 == full_mip_count(self.w, self.h)
     }
@@ -512,7 +512,7 @@ pub(crate) struct Scan {
     pub(super) w: u32,
     pub(super) h: u32,
     pub(super) vk_format: u32,
-    /// Every mip down to 1x1 is present.
+    /// Every mip down to $1 \times 1$ is present.
     pub(super) complete: bool,
     pub(super) color: FileColor,
     pub(super) rg: bool,
@@ -1376,8 +1376,8 @@ mod tests {
         );
     }
 
-    /// 32x32, each quadrant a flat color and alpha, from libwebp at quality 90 with lossless
-    /// alpha: a VP8X file with ALPH and VP8 chunks.
+    /// $32 \times 32$, each quadrant a flat color and alpha, from libwebp at quality 90 with
+    /// lossless alpha: a VP8X file with ALPH and VP8 chunks.
     const LOSSY_WEBP: &str = concat!(
         "524946469e00000057454250565038580a000000100000001f00001f0000414c5048140000000120",
         "d2b6b132a9777e383c161113703ddd1bba2f56503820640000005005009d012a200020003e291086",
@@ -1444,7 +1444,8 @@ mod tests {
         out
     }
 
-    /// An uncompressed 256 x 1 KTX2 of `texels` in R8G8B8A8_SRGB, premultiplied if it says so.
+    /// An uncompressed $256 \times 1$ KTX2 of `texels` in R8G8B8A8_SRGB, premultiplied if it says
+    /// so.
     fn srgb_ktx2(texels: &[u8], premultiplied: bool) -> Vec<u8> {
         let image = ctt::ImageRef {
             surfaces: vec![vec![ctt::SurfaceRef {

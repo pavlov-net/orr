@@ -123,7 +123,7 @@ impl PoolBytes {
 /// back what it grew by after a long run of frames that want far less. The estimate takes a
 /// cluster to cover the square of the error it is drawn at,
 /// [`RendererDesc::raster_error_pixels`] on a side: a view's visible clusters over the pixels
-/// of its render extent, 2^25 at most, the clusters a visibility buffer word can name; a
+/// of its render extent, $2^{25}$ at most, the clusters a visibility buffer word can name; a
 /// scene's traversal over the pixels of the spheres of directions around its foci, each at its
 /// own detail, since it chooses geometry whatever the views face, beside the roots
 /// and the one candidate item every copy asks however coarse it draws; texture feedback a
@@ -205,7 +205,8 @@ pub struct Budgets {
     /// units' staging take, which the system's ring registers and, where the device imports
     /// host memory, the GPU reads in place: room for the limit's worth of streamed units'
     /// staging and as much again of the stored bytes archive reads take. Reads and staging that
-    /// find no room take memory of their own. Above 0.
+    /// find no room take memory of their own. Loads the GPU decompresses also take device-local
+    /// scratch of up to twice their bytes until they land. Above 0.
     pub in_flight_bytes: u64,
     /// Bytes per block of the streamed pools and the resident cluster table, each block device
     /// memory of its own that goes back to the system once eviction empties it. Where the pools
@@ -255,7 +256,7 @@ pub struct RendererDesc {
     /// first view asks for, which come from the caches as jobs. Off, the calling thread never
     /// touches the driver for them: they always start as jobs too.
     pub try_cached_paths: bool,
-    /// World cells are 2^cell_log2 m on a side.
+    /// World cells are $2^{\mathit{cell\_log2}}\,\mathrm{m}$ on a side.
     pub cell_log2: u32,
     /// Archive reads are positioned reads on workers even where the system's completion
     /// ring (IoRing, io_uring) is available.
@@ -3213,7 +3214,7 @@ impl<'a> Frame<'a> {
         };
         let sizes = TargetSizes {
             extent: view.render_extent.to_array(),
-            extended: core.materials.any_extended(),
+            extended: features.contains(SceneFeatures::EXTENDED),
             bins: core.raster.bins,
         };
         let resolve = core.raster.choose_resolve(
@@ -3873,9 +3874,39 @@ impl<'f> HitTableWriter<'f> {
         pipeline: &RayPipeline,
         groups: &HitGroups,
     ) -> Result<HitTable> {
+        self.write_table(
+            &mut self.scene.cpu.lock().unwrap().hits,
+            list,
+            pipeline,
+            groups,
+        )
+    }
+
+    /// Writes a complete table independent of the scene's cached tables for this list.
+    #[cfg(feature = "testing")]
+    pub fn fresh_table(
+        &self,
+        list: &mut CommandList<'_>,
+        pipeline: &RayPipeline,
+        groups: &HitGroups,
+    ) -> Result<HitTable> {
+        self.write_table(
+            &mut crate::hits::HitTables::default(),
+            list,
+            pipeline,
+            groups,
+        )
+    }
+
+    fn write_table(
+        &self,
+        tables: &mut crate::hits::HitTables,
+        list: &mut CommandList<'_>,
+        pipeline: &RayPipeline,
+        groups: &HitGroups,
+    ) -> Result<HitTable> {
         let s = self.scene;
-        let cpu = &mut *s.cpu.lock().unwrap();
-        cpu.hits.table(
+        tables.table(
             self.device,
             list,
             self.window,

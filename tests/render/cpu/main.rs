@@ -1,6 +1,6 @@
 //! The render area's checks that need no GPU: the pinned playlists' manifests, which scenes
 //! cover what orr cooks, the gates' noise and CIELAB, the temporal shots' error and windows, and
-//! the HTML report's rendering and images.
+//! the HTML report's rendering, results and images.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -20,7 +20,8 @@ use tests::render::image::Image;
 use tests::render::known;
 use tests::render::report::{
     KnownNote, ModeImages, ModeReport, OracleAgreement, RunReport, SceneReport, ShotRatio,
-    ShotReport, StepResponse, StepSample, render_html, write_mode_images,
+    ShotReport, StepResponse, StepSample, problem_lines, render_html, render_results,
+    write_mode_images,
 };
 use tests::render::run::{Outcome, Tally};
 use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
@@ -84,7 +85,7 @@ fn main() -> ExitCode {
         if args.list {
             Tally::list(name);
         } else {
-            tally.add(name, &check());
+            tally.add(name, &check(), &[]);
         }
     }
     if args.list {
@@ -1195,6 +1196,82 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             if !cov_html.contains(&needle) {
                 return Err(format!("coverage section is missing gate bit {}", bit.name));
             }
+        }
+
+        // 7. results.json orders and judges as the page does, with each gate's figures.
+        let results: serde_json::Value = serde_json::from_str(&render_results(&report))
+            .map_err(|e| format!("results.json doesn't parse: {e}"))?;
+        let order: Vec<&str> = results["scenes"]
+            .as_array()
+            .ok_or("results.json has no scenes")?
+            .iter()
+            .filter_map(|s| s["path"].as_str())
+            .collect();
+        let page = [
+            "furnace/lobes",
+            "transport/cornell",
+            "lights/dome",
+            "materials/color_chart",
+        ];
+        if order != page {
+            return Err(format!(
+                "results.json orders scenes {order:?}, the page {page:?}"
+            ));
+        }
+        let totals = &results["totals"];
+        if (
+            totals["fail"].as_u64(),
+            totals["not_assessed"].as_u64(),
+            totals["pass"].as_u64(),
+        ) != (Some(3), Some(1), Some(2))
+        {
+            return Err(format!("results.json's totals are {totals}"));
+        }
+        let cornell = &results["scenes"][1]["reference"];
+        let worst = &cornell["gates"][0];
+        let gate = |name: &str| {
+            cornell["gates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|g| g["name"] == name)
+        };
+        if cornell["status"] != "fail"
+            || cornell["provisional"] != true
+            || cornell["against"] != "Karma"
+            || cornell["flip"]["status"] != "fail"
+            || worst["name"] != "tile 1,5"
+            || worst["status"] != "fail"
+            || worst["bias"].as_f64() != Some(-0.0375)
+            || worst["rect"] != serde_json::json!([32, 160, 64, 192])
+            || gate("tile 2,3").map(|g| &g["status"]) != Some(&"known".into())
+            || gate("tile 0,0").map(|g| &g["status"]) != Some(&"fail".into())
+        {
+            return Err(format!(
+                "results.json misjudges S07's reference mode: {cornell}"
+            ));
+        }
+
+        // 8. The lines a run prints under a scene's test: its worst problems, for a failing mode
+        // only.
+        let lines = |path: &str| {
+            report
+                .scenes
+                .iter()
+                .find(|s| s.path == path)
+                .map_or_default(problem_lines)
+        };
+        let s07 = lines("transport/cornell");
+        if s07.len() != 4
+            || !s07[0].starts_with("orr reference vs Karma: fail HDR-FLIP p99 0.1100: ")
+            || !s07[1].starts_with("orr reference vs Karma: fail tile 1,5 -3.75% ±0.20%: darker")
+            || !s07[3].starts_with("orr reference vs Karma: known tile 2,3 ")
+        {
+            return Err(format!("S07's problem lines are {s07:#?}"));
+        }
+        let chart = lines("materials/color_chart");
+        if !chart.is_empty() {
+            return Err(format!("a passing scene has problem lines {chart:#?}"));
         }
         Ok(())
     };

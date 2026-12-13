@@ -15,7 +15,7 @@ fn path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
 
-/// An HDR display capture: hues ramping to 4 x paper white, some outside Rec.709, one
+/// An HDR display capture: hues ramping to $4 \times$ paper white, some outside Rec.709, one
 /// out-of-gamut texel past PQ's range and one hot texel at the top-left.
 fn hdr_capture() -> Screenshot {
     let hues = [

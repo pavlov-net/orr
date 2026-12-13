@@ -495,7 +495,7 @@ fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
 
 /// The outcome of a scene's gates in one mode.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "verdict", content = "reason", rename_all = "snake_case")]
+#[serde(tag = "status", content = "reason", rename_all = "snake_case")]
 pub enum Verdict {
     Pass,
     /// Passes, with gates at a known difference's figures, which it lists.

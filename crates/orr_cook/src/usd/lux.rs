@@ -6,25 +6,27 @@
 //! text leaves a formula's details to it. An attribute not authored takes the fallback its schema
 //! declares, ShadowAPI's `inputs:shadow:enable` `true` without the schema applied.
 //!
-//! - Emission is `L = intensity · 2^exposure · color / sizeFactor` (LightAPI `inputs:intensity`,
-//!   `inputs:exposure`, `inputs:color`), luminance in nits, where `sizeFactor` is 1 without
-//!   `inputs:normalize`, and with it a SphereLight's or RectLight's world-space surface area
-//!   (m², the stage's `metersPerUnit` and the light's transform applied) and a DistantLight's
-//!   `π sin²θmax`.
-//! - A SphereLight emits `L` from its sphere: `L π r²` candela toward any point outside it, which
-//!   the scene's sphere takes. With `treatAsPoint` it is a point of that intensity, the sphere it
-//!   stands for as seen from outside it, and so is a sphere of radius 0.
+//! - Emission is
+//!   $L = \mathit{intensity} \cdot 2^{\mathit{exposure}} \cdot \mathit{color}/\mathit{sizeFactor}$
+//!   (LightAPI `inputs:intensity`, `inputs:exposure`, `inputs:color`), luminance in nits, where
+//!   `sizeFactor` is 1 without `inputs:normalize`, and with it a SphereLight's or RectLight's
+//!   world-space surface area ($\mathrm{m^2}$, the stage's `metersPerUnit` and the light's
+//!   transform applied) and a DistantLight's $\pi \sin^2 \theta_\mathrm{max}$.
+//! - A SphereLight emits `L` from its sphere: $L \pi r^2$ candela toward any point outside it,
+//!   which the scene's sphere takes. With `treatAsPoint` it is a point of that intensity, the
+//!   sphere it stands for as seen from outside it, and so is a sphere of radius 0.
 //! - `inputs:enableColorTemperature` multiplies `inputs:color` by `inputs:colorTemperature`'s
 //!   color: `UsdLuxBlackbodyTemperatureAsRgb`'s linear Rec.709 color, D65 white, "normalized
 //!   such that the default value of 6500 will always result in white", so divided by its color
 //!   at 6500 K.
 //! - ShadowAPI `inputs:shadow:enable = false` makes a sphere, point or rect light one surfaces
 //!   cast no shadow from.
-//! - A RectLight emits `L` from one side of its `width` x `height` rectangle in its XY plane,
-//!   along its −Z axis.
+//! - A RectLight emits `L` from one side of its $\mathit{width} \times \mathit{height}$ rectangle
+//!   in its XY plane, along its −Z axis.
 //! - A DistantLight shines along its −Z axis from a disc of angular diameter `inputs:angle`
-//!   (degrees, clipped to [0, 360)): with `θmax = angle / 2`, a surface facing it receives
-//!   `L π sin²θmax` lux, `intensity · 2^exposure` with `normalize`.
+//!   (degrees, clipped to [0, 360)): with $\theta_\mathrm{max} = \mathit{angle} / 2$, a surface
+//!   facing it receives $L \pi \sin^2 \theta_\mathrm{max}$ lux,
+//!   $\mathit{intensity} \cdot 2^{\mathit{exposure}}$ with `normalize`.
 //! - `ShapingAPI` shapes a sphere, point or rect light around its −Z axis as
 //!   `orr_pack::layout::ShapingSource` states, `inputs:shaping:cone:softness` clamped to
 //!   [0, 1] and an `inputs:shaping:focus` below 0 ignored, as the schema says.
@@ -32,18 +34,18 @@
 //!   resolves for them ([`PrimReader::color`]) and convert to the linear Rec.2020 layout records
 //!   take; the color temperature's color multiplies in linear Rec.709, the space it is in.
 //! - A `DomeLight` or `DomeLight_1` is light from a distant environment
-//!   ([`orr_pack::layout::EnvironmentSource`]): `inputs:texture:file` times `L`, or `L` from
-//!   every direction without one. `inputs:normalize` leaves it as it is (its `sizeFactor` is 1).
-//!   Its texture is a latlong map as the OpenEXR text the schema quotes lays it out: the left
-//!   column at longitude +π, the top row at latitude +π/2, which is +Y, and latitude 0 looking
-//!   along +Z at longitude 0 and +X at π/2. Storm's `domeLight.glslfx` and hdEmbree's
-//!   `_SampleDomeLight` read it so, x as longitude, where the `texture:format` doc says
-//!   "Latitude as X, longitude as Y". `inputs:texture:format` `automatic` is that map, as both
-//!   read every texture; the other formats fail. `DomeLight_1`'s `poleAxis` turns the dome alone
-//!   before its transform, `scene` to the stage's `upAxis`: with Z, its +Y to +Z and its +Z to
-//!   −Y, as `UsdImagingDomeLight_1Adapter`'s dome offset does. `portals` and `guideRadius`
-//!   guide sampling and viewport guides, and are not cooked; neither are `PortalLight` prims.
-//!   A transform that stretches, mirrors or moves it over time fails.
+//!   ([`orr_pack::layout::EnvironmentSource`]): `inputs:texture:file` times `L`, or `L` from every
+//!   direction without one. `inputs:normalize` leaves it as it is (its `sizeFactor` is 1). Its
+//!   texture is a latlong map as the OpenEXR text the schema quotes lays it out: the left column at
+//!   longitude $+\pi$, the top row at latitude $+\pi/2$, which is +Y, and latitude 0 looking along
+//!   +Z at longitude 0 and +X at $\pi/2$. Storm's `domeLight.glslfx` and hdEmbree's
+//!   `_SampleDomeLight` read it so, x as longitude, where the `texture:format` doc says "Latitude
+//!   as X, longitude as Y". `inputs:texture:format` `automatic` is that map, as both read every
+//!   texture; the other formats fail. `DomeLight_1`'s `poleAxis` turns the dome alone before its
+//!   transform, `scene` to the stage's `upAxis`: with Z, its +Y to +Z and its +Z to −Y, as
+//!   `UsdImagingDomeLight_1Adapter`'s dome offset does. `portals` and `guideRadius` guide sampling
+//!   and viewport guides, and are not cooked; neither are `PortalLight` prims. A transform that
+//!   stretches, mirrors or moves it over time fails.
 //! - A `Mesh` with `LightAPI` (`MeshLightAPI`) is no record: its faces emit as their bound
 //!   materials do, which is the light where its terms leave that glow as it is ([`mesh_light`]).
 //!
@@ -261,7 +263,8 @@ pub(super) struct Dome {
     /// Takes a scene direction to the direction of the cooked environment map that looks up the
     /// dome's texel there.
     pub(super) rotation: DQuat,
-    /// `intensity · 2^exposure · color`, linear Rec.2020, that the texture multiplies.
+    /// $\mathit{intensity} \cdot 2^{\mathit{exposure}} \cdot \mathit{color}$, linear Rec.2020, that
+    /// the texture multiplies.
     pub(super) color: DVec3,
 }
 
@@ -353,8 +356,8 @@ pub(super) fn dome(
     })
 }
 
-/// `intensity · 2^exposure · color`, `color` multiplied by its temperature's where that is
-/// enabled.
+/// $\mathit{intensity} \cdot 2^{\mathit{exposure}} \cdot \mathit{color}$, `color` multiplied by its
+/// temperature's where that is enabled.
 fn emission(r: &PrimReader<'_>) -> Result<DVec3, String> {
     // LightAPI `inputs:intensity`, `inputs:exposure`, `inputs:color`.
     let intensity = number(r, "inputs:intensity")?;
@@ -374,16 +377,16 @@ fn emission(r: &PrimReader<'_>) -> Result<DVec3, String> {
 /// bound material as it is.
 ///
 /// LightAPI `light:materialSyncMode` (`materialGlowTintsLight` under `MeshLightAPI`,
-/// `noMaterialResponse` otherwise): with `materialGlowTintsLight` "all primary and secondary
-/// rays see the emissive/glow response as dictated by the bound Material while the base color
-/// seen by light rays (which is then modulated by all of the other LightAPI controls) is the
-/// multiplication of the color feeding the emission/glow input of the Material [...] with the
-/// scalar or pattern input to *inputs:color*". The scene's emitters show light rays what other
-/// rays see, so only a light whose terms multiply that glow by 1 cooks: `intensity · 2^exposure
-/// · color` (and its temperature's color) of 1, without `inputs:normalize`, ShapingAPI or
-/// shadows turned off. Where no face's material `glows`, light rays see none of the light's
-/// terms, as no rays do. The other modes give light rays the light's own color, which differs
-/// from what the bound Material shows.
+/// `noMaterialResponse` otherwise): with `materialGlowTintsLight` "all primary and secondary rays
+/// see the emissive/glow response as dictated by the bound Material while the base color seen by
+/// light rays (which is then modulated by all of the other LightAPI controls) is the multiplication
+/// of the color feeding the emission/glow input of the Material [...] with the scalar or pattern
+/// input to *inputs:color*". The scene's emitters show light rays what other rays see, so only a
+/// light whose terms multiply that glow by 1 cooks:
+/// $\mathit{intensity} \cdot 2^{\mathit{exposure}} \cdot \mathit{color}$ (and its temperature's
+/// color) of 1, without `inputs:normalize`, ShapingAPI or shadows turned off. Where no face's
+/// material `glows`, light rays see none of the light's terms, as no rays do. The other modes give
+/// light rays the light's own color, which differs from what the bound Material shows.
 pub(super) fn mesh_light(r: &PrimReader<'_>, glows: bool) -> Result<(), String> {
     let path = r.path();
     let fail = |what: &str| Err(format!("{path}: {what}"));

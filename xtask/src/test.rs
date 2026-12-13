@@ -51,8 +51,10 @@ ORR_TEST_WRAPPER is a command, split on spaces, that every test executable runs 
 under nextest as the host's target runner. It is the place for a time limit: the runner
 sets none. Doc tests run without it.
 
-ORR_TEST_PIPELINE_STORE is the directory where test devices keep compiled pipelines, shared
-by targets, worktrees and commits. It defaults to target/test-pipelines in the main checkout.
+ORR_TEST_PIPELINE_STORE is the directory where test devices keep compiled pipelines, and
+ORR_KERNEL_STORE the one where every test process keeps compiled kernel code, shared by
+targets, worktrees and commits. They default to target/test-pipelines and target/kernels in the
+main checkout. Each run first removes from both what no run has used for a week.
 
 nextest prints its tests' results as they finish. Each target run directly writes its output
 to target/test-logs/<target>.log, and a line for each pipeline its test devices create,
@@ -117,8 +119,8 @@ fn needs_gpu(name: &str) -> bool {
 }
 
 /// Whether nextest runs the target: it needs no GPU, and the workspace pass builds it. Run a
-/// process per test, a GPU target would create a device and merge the pipeline store for every
-/// test, so those run directly, a process per target.
+/// process per test, a GPU target would create a device for every test, so those run directly, a
+/// process per target.
 fn under_nextest(name: &str) -> bool {
     !needs_gpu(name) && workspace_pass_builds(name)
 }
@@ -360,6 +362,12 @@ pub(crate) fn metadata() -> Result<Value, String> {
         return Err(format!("cargo metadata: {}", output.status));
     }
     serde_json::from_slice(&output.stdout).map_err(|e| format!("cargo metadata: {e}"))
+}
+
+/// Whether `cargo publish` publishes the package, from its `cargo metadata` entry: `publish =
+/// false` reads as an empty list.
+pub(crate) fn published(package: &Value) -> bool {
+    package["publish"].as_array().is_none_or(|p| !p.is_empty())
 }
 
 fn workspace() -> Result<Workspace, String> {
@@ -626,6 +634,7 @@ const NEXTEST_FAILED: i32 = 100;
 /// finds them built. Whether every test passed, or why they didn't all run.
 fn run_nextest(
     ws: &Workspace,
+    stores: &Stores,
     targets: &[&Target],
     test_args: &[String],
     wrapper: &str,
@@ -652,6 +661,7 @@ fn run_nextest(
         .arg("--")
         .args(test_args)
         .current_dir(&ws.root)
+        .env(KERNEL_VAR, &stores.kernels)
         .stdin(Stdio::null());
     if !wrapper.is_empty() {
         command.env(host_runner_var(ws)?, wrapper);
@@ -677,44 +687,40 @@ const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
 /// Names the directory of the pipeline store to test devices.
 const STORE_VAR: &str = "ORR_TEST_PIPELINE_STORE";
 
+/// Names the kernel store to every process the run starts.
+pub(crate) const KERNEL_VAR: &str = "ORR_KERNEL_STORE";
+
 /// Names to test devices the file they add a line to for each pipeline they compile.
 const RECORDS_VAR: &str = "ORR_TEST_COMPILE_RECORDS";
 
-/// The most the pipeline store keeps. What bounds it is that every test device merges the whole
-/// store when it is created; what fills it is a set of path stages for each scene mask the
-/// tests render, a rest kernel for many of them, and each bed mode's own sets, which a pass
-/// over the modes must find again.
-const STORE_BYTES: u64 = 16 << 30;
+/// The stores every process of a run shares.
+struct Stores {
+    pipelines: PathBuf,
+    kernels: PathBuf,
+}
 
-/// The pipeline store test devices share: `STORE_VAR` if set, else one directory for every
-/// worktree of the clone, or in the workspace outside a clone. NVIDIA's driver keeps its shader
-/// cache per executable file name, and a process can't read the cache of another that is running,
-/// so targets that build the same kernels would each compile them, for many minutes.
-fn pipeline_store(ws: &Workspace) -> Result<PathBuf, String> {
-    if let Some(dir) = env::var_os(STORE_VAR) {
-        // Each test runs in its package's directory, which a relative path would follow.
-        return std::path::absolute(dir).map_err(|e| format!("{STORE_VAR}: {e}"));
+impl Stores {
+    /// The run's stores, each trimmed of what no worktree has used for [`setup::STORE_AGE`].
+    fn trimmed() -> Result<Self, String> {
+        let stores = Self {
+            pipelines: setup::shared_store(STORE_VAR, "test-pipelines")?,
+            kernels: setup::shared_store(KERNEL_VAR, "kernels")?,
+        };
+        orr_gpu::trim_pipeline_store(&stores.pipelines, setup::STORE_AGE, setup::STORE_BYTES)
+            .map_err(|e| e.to_string())?;
+        orr_shaders::trim_kernel_store(&stores.kernels, setup::STORE_AGE, setup::STORE_BYTES)
+            .map_err(|e| e.to_string())?;
+        Ok(stores)
     }
-    let git = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&ws.root)
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()));
-    // A tree that isn't a clone has no other worktree to share with.
-    let clone = git.as_deref().and_then(Path::parent).unwrap_or(&ws.root);
-    Ok(clone.join("target").join("test-pipelines"))
 }
 
 /// Each executable runs as under `cargo test`: in its package's directory, with
 /// `CARGO_MANIFEST_DIR` and `CARGO_PKG_NAME` set and the dependency directory on `PATH`, and
-/// with the pipeline store in `STORE_VAR`.
+/// with the stores in `STORE_VAR` and `KERNEL_VAR`.
 fn test_job(
     target: &Target,
     exe: &Path,
-    store: &Path,
+    stores: &Stores,
     wrapper: &[String],
     test_args: &[String],
 ) -> Job {
@@ -737,7 +743,8 @@ fn test_job(
         .current_dir(&target.dir)
         .env("CARGO_MANIFEST_DIR", &target.dir)
         .env("CARGO_PKG_NAME", &target.package)
-        .env(STORE_VAR, store)
+        .env(STORE_VAR, &stores.pipelines)
+        .env(KERNEL_VAR, &stores.kernels)
         .env(
             "PATH",
             env::join_paths(paths).unwrap_or_else(|_| OsString::from(&path)),
@@ -750,12 +757,13 @@ fn test_job(
 
 /// Doc tests go through cargo without the wrapper: rustdoc compiles them as they run, which
 /// no `--no-run` build can do first, and none of them touches the GPU.
-fn doc_job(ws: &Workspace, test_args: &[String]) -> Job {
+fn doc_job(ws: &Workspace, stores: &Stores, test_args: &[String]) -> Job {
     let mut command = cargo();
     command
         .args(["test", "--doc", "--locked", "--no-fail-fast"])
         .args(WORKSPACE)
-        .current_dir(&ws.root);
+        .current_dir(&ws.root)
+        .env(KERNEL_VAR, &stores.kernels);
     if !test_args.is_empty() {
         command.arg("--").args(test_args);
     }
@@ -780,14 +788,38 @@ struct LogSummary {
     passed: u64,
     failed: u64,
     ignored: u64,
-    failed_tests: Vec<String>,
+    /// Each failed test with the indented lines under it, which a target without libtest's
+    /// harness prints to say why.
+    failed_tests: Vec<(String, Vec<String>)>,
+    /// Each other test that has indented lines under it, as its line reads after `test `.
+    noted_tests: Vec<(String, Vec<String>)>,
+    /// The reports a target names on lines starting `report: `, as the render targets print.
+    reports: Vec<String>,
 }
 
 /// Adds up libtest's result lines. The doc job prints one per package.
 fn read_log(text: &str) -> LogSummary {
     let mut summary = LogSummary::default();
+    // Whether the test whose indented lines follow, the last of its list, failed.
+    let mut under: Option<bool> = None;
     for line in text.lines() {
-        if let Some(result) = line.strip_prefix("test result: ") {
+        if let Some(detail) = line.strip_prefix("    ")
+            && let Some(failed) = under
+        {
+            let tests = if failed {
+                &mut summary.failed_tests
+            } else {
+                &mut summary.noted_tests
+            };
+            if let Some((_, details)) = tests.last_mut() {
+                details.push(detail.to_owned());
+            }
+            continue;
+        }
+        under = None;
+        if let Some(report) = line.strip_prefix("report: ") {
+            summary.reports.push(report.to_owned());
+        } else if let Some(result) = line.strip_prefix("test result: ") {
             for part in result.split(['.', ';']) {
                 let mut words = part.split_whitespace();
                 let count = words.next().and_then(|n| n.parse::<u64>().ok());
@@ -798,14 +830,30 @@ fn read_log(text: &str) -> LogSummary {
                     _ => {}
                 }
             }
-        } else if let Some(name) = line
-            .strip_prefix("test ")
-            .and_then(|l| l.strip_suffix(" ... FAILED"))
-        {
-            summary.failed_tests.push(name.to_owned());
+        } else if let Some(test) = line.strip_prefix("test ") {
+            let (failed, name, tests) = match test.strip_suffix(" ... FAILED") {
+                Some(name) => (true, name, &mut summary.failed_tests),
+                None => (false, test, &mut summary.noted_tests),
+            };
+            tests.push((name.to_owned(), Vec::new()));
+            under = Some(failed);
         }
     }
     summary
+        .noted_tests
+        .retain(|(_, details)| !details.is_empty());
+    summary
+}
+
+/// Prints each test with its lines under it, as the summary lists them.
+#[expect(clippy::print_stdout, reason = "part of the summary")]
+fn print_tests(tests: &[(String, Vec<String>)]) {
+    for (test, details) in tests {
+        println!("    {test}");
+        for detail in details {
+            println!("      {detail}");
+        }
+    }
 }
 
 struct Outcome {
@@ -980,8 +1028,22 @@ fn report(
             outcome.describe_status(),
             outcome.log.display()
         );
-        for test in &outcome.summary.failed_tests {
-            println!("    {test}");
+        print_tests(&outcome.summary.failed_tests);
+    }
+    let noted: Vec<_> = outcomes
+        .iter()
+        .filter(|o| !o.summary.noted_tests.is_empty())
+        .collect();
+    if !noted.is_empty() {
+        println!("\nnoted:");
+    }
+    for outcome in noted {
+        println!("  {}:", outcome.name);
+        print_tests(&outcome.summary.noted_tests);
+    }
+    for outcome in outcomes.iter() {
+        for report in &outcome.summary.reports {
+            println!("{} report: {report}", outcome.name);
         }
     }
     let count = |f: fn(&LogSummary) -> u64| outcomes.iter().map(|o| f(&o.summary)).sum::<u64>();
@@ -1054,6 +1116,7 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
     }
     fetch_playlists(&ws, &options)?;
 
+    let stores = Stores::trimmed()?;
     let start = Instant::now();
     let Built {
         features,
@@ -1073,8 +1136,7 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
             requested
         };
         let jobs = crate::kernels::default_jobs();
-        let store = orr_shaders::kernel_store().map_err(|e| e.to_string())?;
-        crate::kernels::precompile(&manifests, &[variant], jobs, &store)?;
+        crate::kernels::precompile(&manifests, &[variant], jobs, &stores.kernels)?;
     }
     let build_time = start.elapsed();
 
@@ -1084,21 +1146,19 @@ fn try_run(args: Vec<String>) -> Result<ExitCode, String> {
         .filter(|t| t.exe.is_some())
         .partition(|t| under_nextest(&t.name));
     let nextest = (!nextest_targets.is_empty())
-        .then(|| run_nextest(&ws, &nextest_targets, &options.test_args, &wrapper));
+        .then(|| run_nextest(&ws, &stores, &nextest_targets, &options.test_args, &wrapper));
 
     let wrapper: Vec<String> = wrapper.split_whitespace().map(str::to_owned).collect();
 
-    let store = pipeline_store(&ws)?;
-    orr_gpu::trim_pipeline_store(&store, STORE_BYTES).map_err(|e| e.to_string())?;
     let mut jobs: Vec<Job> = direct
         .iter()
         .filter_map(|t| {
             let exe = t.exe.as_ref()?;
-            Some(test_job(t, exe, &store, &wrapper, &options.test_args))
+            Some(test_job(t, exe, &stores, &wrapper, &options.test_args))
         })
         .collect();
     if doc {
-        jobs.push(doc_job(&ws, &options.test_args));
+        jobs.push(doc_job(&ws, &stores, &options.test_args));
     }
     if options.complete {
         for job in &mut jobs {
@@ -1148,7 +1208,14 @@ mod tests {
 running 3 tests
 test a::passes ... ok
 test a::breaks ... FAILED
+    it broke
+    tile 1,5 -3.75%
 test b::skipped ... ignored, needs a device
+test b::underpowered ... ignored, under noise
+    tile 0,0 +2.00%
+test b::underpowered ... ignored, under noise
+    tile 1,1 +3.00%
+report: target/reports/a
 
 test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 2 filtered out; finished in 0.50s
 
@@ -1160,7 +1227,22 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
                 passed: 5,
                 failed: 1,
                 ignored: 1,
-                failed_tests: vec!["a::breaks".to_owned()],
+                failed_tests: vec![(
+                    "a::breaks".to_owned(),
+                    vec!["it broke".to_owned(), "tile 1,5 -3.75%".to_owned()],
+                )],
+                // One entry per run of a test, as the doc job can repeat a name.
+                noted_tests: vec![
+                    (
+                        "b::underpowered ... ignored, under noise".to_owned(),
+                        vec!["tile 0,0 +2.00%".to_owned()],
+                    ),
+                    (
+                        "b::underpowered ... ignored, under noise".to_owned(),
+                        vec!["tile 1,1 +3.00%".to_owned()],
+                    ),
+                ],
+                reports: vec!["target/reports/a".to_owned()],
             }
         );
     }

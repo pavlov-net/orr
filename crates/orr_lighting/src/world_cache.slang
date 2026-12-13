@@ -415,6 +415,27 @@ public bool cache_lookup(WorldCacheGpu* c, uint2 key, out float3 radiance)
     return found;
 }
 
+// A cell holds light by albedo alone, as a Lambertian surface scatters it, which a surface that
+// scatters through narrow lobes does not: what it sends on follows the light around its mirror
+// direction. Paths end in the cache only at surfaces that draw less than `CACHE_NARROW_SHARE` of
+// their directions from lobes narrower than `CACHE_BROAD_SPREAD` (`Bsdf.narrow_share`), but at
+// their last bounce, which ends in the cache whatever it meets. The draws favor glossy lobes by
+// up to twice their albedo, less the rougher they are, so half the draws is a third to nearly half
+// of the albedo: an isotropic metal smoother than roughness 0.71 is narrow (an anisotropic one by
+// its narrower axis, after the coat and fuzz widen it), and so is a dielectric whose diffuse
+// albedo is below about twice its specular one, as a light paint or plastic's is at grazing views.
+// A lobe as wide as `CACHE_BROAD_SPREAD` (alpha 0.5) mixes enough of the hemisphere's light that
+// the cell's mean stands in for it.
+static const float CACHE_BROAD_SPREAD = 1.0;
+static const float CACHE_NARROW_SHARE = 0.5;
+
+// Whether a path may end in the cache at a surface prepared as `b`: one that scatters mostly
+// through broad lobes.
+public bool cache_takes(Bsdf b)
+{
+    return b.narrow_share(CACHE_BROAD_SPREAD) < CACHE_NARROW_SHARE;
+}
+
 // The albedo a cell's E / pi scales by for a surface of lobe albedos `a` and parameters `p`:
 // every reflection lobe, the subsurface share taken as diffuse reflection of its color.
 public float3 cache_albedo(LobeAlbedo a, BsdfParams p)

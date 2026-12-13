@@ -26,6 +26,12 @@ export __extern_cpp void lighting_bsdf_prepare(Inputs* m, float* view, uint coll
     *out = prepare(*m, load3(view), collapse != 0);
 }
 
+// Leaves the walk lobe to walks, as a path does where its vertex walks.
+export __extern_cpp void lighting_bsdf_walk_apart(Bsdf* p)
+{
+    p.walk_apart = true;
+}
+
 export __extern_cpp void lighting_bsdf_eval(Bsdf* p, float* wi, float* diffuse, float* specular)
 {
     float3 d;
@@ -121,9 +127,9 @@ export __extern_cpp void lighting_bsdf_albedo(Bsdf* p, float* out)
     store3(out + 9, a.subsurface);
 }
 
-export __extern_cpp void lighting_bsdf_emission(Bsdf* p, float* out)
+export __extern_cpp void lighting_bsdf_emission(Inputs* m, Bsdf* p, float* out)
 {
-    store3(out, p.emission());
+    store3(out, bsdf_params(*m).emission * p.emission_layer());
 }
 
 // Along `wi`, through a surface whose geometric normal is the shading normal.

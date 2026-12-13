@@ -160,7 +160,7 @@ pub(super) fn plan(
     }))
 }
 
-/// Bytes of a BC texture's mips from `size` down to 1x1.
+/// Bytes of a BC texture's mips from `size` down to $1 \times 1$.
 fn bc_bytes(e: Encoding, [w, h]: [u32; 2]) -> u64 {
     let f = FormatInfo::of(e.vk_format()).expect("cooked formats are known");
     (0..orr_pack::texture::full_mip_count(w, h))

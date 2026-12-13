@@ -1922,7 +1922,7 @@ def Mesh "Bare"
 #[cfg(feature = "subd")]
 type LimitSample = (u32, [f32; 3], Option<[f32; 2]>, [f32; 4]);
 
-/// Both uv sets of every face of a subdivision cage entry on a 3x3 grid.
+/// Both uv sets of every face of a subdivision cage entry on a $3 \times 3$ grid.
 #[cfg(feature = "subd")]
 fn uv_samples(a: &Archive, name: &str) -> Vec<(u32, [[f32; 2]; 2])> {
     use orr_pack::subd::{Page, SubdInfo};
@@ -2044,7 +2044,8 @@ fn a_cages_uv_sets_cook_by_each_meshs_interpolation() {
     );
 }
 
-/// The limit positions, uvs and colors of every face of a subdivision cage entry on a 3x3 grid.
+/// The limit positions, uvs and colors of every face of a subdivision cage entry on a $3 \times 3$
+/// grid.
 #[cfg(feature = "subd")]
 fn limit_samples(a: &Archive, name: &str) -> Vec<LimitSample> {
     use orr_pack::subd::{Page, SubdInfo};
@@ -2569,17 +2570,18 @@ def Scope "Layers"
 }
 
 /// UsdLux lights cook into their partitions' layout records in scene space, each value as the
-/// UsdLux schema (OpenUSD v26.05 `usdLux/schema.usda`) defines it: luminance `intensity ·
-/// 2^exposure · color`, divided under `normalize` by the world-space area (a sphere's 4π r², a
-/// rect's width x height) or a distant light's π sin²θmax; a sphere emits that luminance over
-/// its disc π r²; lights emit along their −Z axis; a DistantLight's `angle` is a diameter in
-/// degrees; `ShapingAPI` takes its fallbacks where applied; a normalized sphere of radius 0 is
-/// the point every larger one is from afar; `colorTemperature` is white at 6500 K; ShadowAPI's
-/// `shadow:enable` turns shadows off. Colors convert to linear Rec.2020 from the space
-/// `UsdColorSpaceAPI` resolves for them (`pxr/usd/usd/schema.usda`): an attribute's own
-/// `colorSpace` over its prim's or an ancestor's `colorSpace:name`. Invisible lights are not
-/// cooked,
-/// a light in a group lands in its partition, and a prototype's light lands once per copy.
+/// UsdLux schema (OpenUSD v26.05 `usdLux/schema.usda`) defines it: luminance
+/// $\mathit{intensity} \cdot 2^{\mathit{exposure}} \cdot \mathit{color}$, divided under `normalize`
+/// by the world-space area (a sphere's $4\pi r^2$, a rect's
+/// $\mathit{width} \times \mathit{height}$) or a distant light's $\pi \sin^2 \theta_\mathrm{max}$;
+/// a sphere emits that luminance over its disc $\pi r^2$; lights emit along their −Z axis; a
+/// DistantLight's `angle` is a diameter in degrees; `ShapingAPI` takes its fallbacks where applied;
+/// a normalized sphere of radius 0 is the point every larger one is from afar; `colorTemperature`
+/// is white at 6500 K; ShadowAPI's `shadow:enable` turns shadows off. Colors convert to linear
+/// Rec.2020 from the space `UsdColorSpaceAPI` resolves for them (`pxr/usd/usd/schema.usda`): an
+/// attribute's own `colorSpace` over its prim's or an ancestor's `colorSpace:name`. Invisible
+/// lights are not cooked, a light in a group lands in its partition, and a prototype's light lands
+/// once per copy.
 #[test]
 fn usd_lights_cook_into_layout_records_as_usdlux_defines_them() {
     use orr_color::RgbPrimaries;
@@ -3320,12 +3322,13 @@ def Xform "World"
 }
 
 /// UsdLux `DomeLight` and `DomeLight_1` cook into the layout's environment: their texture as an
-/// environment map that a scene direction finds through the record's rotation, where the
-/// OpenEXR latlong text the schema quotes puts it, times `intensity · 2^exposure · color`.
-/// Latitude 0 looks along +Z at longitude 0 and +X at π/2; the left column is longitude +π and
-/// the top row latitude +π/2, +Y. `DomeLight_1`'s `poleAxis` "scene" turns the dome alone to a
-/// Z-up stage's +Z, its longitude 0 to −Y; a `DomeLight` keeps +Y. A dome without a texture is its
-/// color from every direction.
+/// environment map that a scene direction finds through the record's rotation, where the OpenEXR
+/// latlong text the schema quotes puts it, times
+/// $\mathit{intensity} \cdot 2^{\mathit{exposure}} \cdot \mathit{color}$. Latitude 0 looks along +Z
+/// at longitude 0 and +X at $\pi/2$; the left column is longitude $+\pi$ and the top row latitude
+/// $+\pi/2$, +Y. `DomeLight_1`'s `poleAxis` "scene" turns the dome alone to a Z-up stage's +Z, its
+/// longitude 0 to −Y; a `DomeLight` keeps +Y. A dome without a texture is its color from every
+/// direction.
 #[test]
 fn usd_domes_cook_into_layout_environments_as_usdlux_defines_them() {
     use orr_pack::layout::LayoutInfo;

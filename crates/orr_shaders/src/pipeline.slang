@@ -284,23 +284,6 @@ public void reorder_invoke<P>(Traced h, inout P payload)
     payload = p;
 }
 
-/// As above, after `h.reorder(hint, bits)`.
-[ForceInline]
-void reorder_invoke<P>(Traced h, uint hint, uint bits, inout P payload)
-{
-    payload_fits<P>();
-    [__vulkanRayPayload]
-    static P p;
-    p = payload;
-    spirv_asm
-    {
-        OpExtension "SPV_EXT_shader_invocation_reorder";
-        OpCapability ShaderInvocationReorderEXT;
-        OpHitObjectReorderExecuteShaderEXT &h &p $hint $bits
-    };
-    payload = p;
-}
-
 /// Whether every thread of a group reaches `group_any` and `reorder_invoke` in the same sequence,
 /// as a form that reorders invokes across its group needs: a raygen loop that reorders runs while
 /// `group_any` says any thread's work goes on and reaches one `reorder_invoke` an iteration, where

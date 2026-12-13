@@ -552,8 +552,8 @@ impl SkinnedPool {
 
     /// The GPU-written group of the copies' palette entries. The entries of a piece of
     /// `joints` joints start after `capacity` times the joints of the pieces before it, and
-    /// slot `i`'s are the `joints` entries from `i x joints` there, in the piece's own joint
-    /// order.
+    /// slot `i`'s are the `joints` entries from $i \times \mathit{joints}$ there, in the piece's
+    /// own joint order.
     pub fn palette(&self) -> TransformGroupId {
         self.palette
     }

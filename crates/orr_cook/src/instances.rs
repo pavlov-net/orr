@@ -121,17 +121,18 @@ const SCALE_RANGE: f32 = 6.0;
 
 /// How a record holds the linear transform of a placement.
 enum Form {
-    /// `R diag(s)`: a rotation and per-axis scale, the x scale negative on a mirrored copy,
-    /// which a compact record holds if its decode stays within the copy's [`tolerance`].
+    /// $R \operatorname{diag}(s)$: a rotation and per-axis scale, the x scale negative on a
+    /// mirrored copy, which a compact record holds if its decode stays within the copy's
+    /// [`tolerance`].
     Compact(Quat, Vec3),
     /// The whole transform in a row of the page's exact table.
     Exact,
 }
 
 impl Form {
-    /// The form of `l`, which [`collapses`] passes: `R diag(s)` with `R` the rotation nearest
-    /// `l diag(1 / s)`, unless `s` is past the range of a float. What `R diag(s)` leaves out of
-    /// `l`, a shear, counts in the record's error.
+    /// The form of `l`, which [`collapses`] passes: $R \operatorname{diag}(s)$ with `R` the
+    /// rotation nearest $l \operatorname{diag}(1 / s)$, unless `s` is past the range of a float.
+    /// What $R \operatorname{diag}(s)$ leaves out of `l`, a shear, counts in the record's error.
     fn of(l: DMat3) -> Self {
         let mut s = column_lengths(l);
         if l.determinant() < 0.0 {
@@ -182,10 +183,10 @@ pub(crate) struct ModelFacts {
     /// PTLAS instances one copy costs: its body plus one per animated part.
     pub(crate) instances: u32,
     pub(crate) sections: u32,
-    /// Grid step 2^k of the model's mesh, the coarsest when it has several; `i8::MIN` for a
+    /// Grid step $2^k$ of the model's mesh, the coarsest when it has several; `i8::MIN` for a
     /// subdivision cage.
     pub(crate) position_exponent: i8,
-    /// Grid step 2^k of the finest of its meshes; `i8::MIN` with a subdivision cage, whose
+    /// Grid step $2^k$ of the finest of its meshes; `i8::MIN` with a subdivision cage, whose
     /// points are on no grid.
     pub(crate) finest_exponent: i8,
     /// Rest-pose bounds, model space.

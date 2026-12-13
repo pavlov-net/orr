@@ -56,8 +56,8 @@ public float3 sample_uniform_sphere(float2 u)
     return float3(r * cos(phi), r * sin(phi), z);
 }
 
-/// Uniform over the cone around +z with half angle t, given `one_minus_cos` = 1 - cos(t), which
-/// stays accurate for small cones.
+/// Uniform over the cone around +z with half angle $t$, given `one_minus_cos` $= 1 - \cos(t)$,
+/// which stays accurate for small cones.
 public float3 sample_cone(float2 u, float one_minus_cos)
 {
     float one_minus_z = u.x * one_minus_cos;
@@ -130,14 +130,14 @@ public float mis_balance(float pdf_a, float pdf_b)
 }
 
 /// Share `share` in [0, 1] of a fixed-point CDF whose last value is 0xffffffff. A float holds
-/// 0xffffffff only as 2^32, past what a conversion to uint is defined for, so the largest value
+/// 0xffffffff only as $2^{32}$, past what a conversion to uint is defined for, so the largest value
 /// this gives is the largest float below it; a CDF's last position takes 0xffffffff itself.
 public uint fixed_point_share(float share)
 {
     return uint(min(round(share * 4294967295.0), 4294967040.0));
 }
 
-/// The high 32 bits of `a` x `b`: a uniform `a` maps to [0, b) in proportion.
+/// The high 32 bits of $a \times b$: a uniform `a` maps to $[0, b)$ in proportion.
 public uint mulhi(uint a, uint b)
 {
     return uint((uint64_t(a) * uint64_t(b)) >> 32);
@@ -185,9 +185,9 @@ public float3 facet_change(float3 n, float2 slope, float3 dn, float2 dslope)
     return fwd_diff(facet)(diffPair(n, dn), diffPair(slope, dslope)).d;
 }
 
-/// A slope of the GGX distribution of alpha 1, from two uniform numbers: a surface of alpha `a`
-/// scales it by `a`, which then has the density of that alpha's distribution of microfacet normals,
-/// GGX's D(m) cos(m) (`facet_density`).
+/// A slope of the GGX distribution of $\alpha$ 1, from two uniform numbers: a surface of $\alpha$
+/// `a` scales it by `a`, which then has the density of that $\alpha$'s distribution of microfacet
+/// normals, GGX's $D(m) \cos(m)$ (`facet_density`).
 public float2 unit_slope(float2 u)
 {
     float r = sqrt(u.x / (1.0 - u.x));

@@ -317,7 +317,7 @@ static DECODED: [f32; 256] = {
 /// The bits of 1.0.
 const ONE: u32 = 0x3F80_0000;
 
-/// The bits of 2^-13, where [`BUCKETS`] start, below the least threshold.
+/// The bits of $2^{-13}$, where [`BUCKETS`] start, below the least threshold.
 const LOW: u32 = 0x3900_0000;
 
 /// The low bits of f32s that share a bucket, which leave 7 bits of the mantissa to index them.
@@ -325,7 +325,7 @@ const SPAN: u32 = 16;
 
 /// The f32s from [`LOW`] to 1 in buckets of 2^[`SPAN`], each holding at most one threshold. An
 /// entry holds the code where its bucket starts above `SPAN + 1` bits of the threshold's offset in
-/// the bucket, which are 2^`SPAN` in a bucket with none.
+/// the bucket, which are $2^{\mathit{SPAN}}$ in a bucket with none.
 static BUCKETS: [u32; ((ONE - LOW) >> SPAN) as usize + 1] = {
     const N: usize = ((ONE - LOW) >> SPAN) as usize + 1;
     assert!(THRESHOLDS[0] > LOW);
@@ -371,14 +371,14 @@ pub fn srgb8_decode(code: u8) -> f32 {
     DECODED[usize::from(code)]
 }
 
-/// The integer nearest 2^`bits` times the linear value of 8-bit sRGB code `code`, for `bits` below
-/// 127.
+/// The integer nearest $2^{\mathit{bits}}$ times the linear value of 8-bit sRGB code `code`, for
+/// `bits` below 127.
 pub fn srgb8_decode_fixed(code: u8, bits: u32) -> u128 {
     let shift = POINT - bits;
     (LINEAR[usize::from(code)] + (1 << (shift - 1))) >> shift
 }
 
-/// [`srgb8_encode`] of `value` / 2^`bits`, exactly, for `bits` up to 127.
+/// [`srgb8_encode`] of $\mathit{value} / 2^{\mathit{bits}}$, exactly, for `bits` up to 127.
 pub fn srgb8_encode_fixed(value: u128, bits: u32) -> u8 {
     if value >> bits != 0 {
         return 255;
@@ -399,20 +399,20 @@ mod tests {
         BigUint::from(v)
     }
 
-    /// `x` as `n / 2^POINT`.
+    /// `x` as $n / 2^{\mathit{POINT}}$.
     fn grid(x: f32) -> BigUint {
         let (m, e) = (x.to_bits() & 0x7F_FFFF | 1 << 23, x.to_bits() >> 23);
         big(m.into()) << (e + POINT - 127 - 23)
     }
 
-    /// 255 times the linear segment of the encoding, 12.92 = 323/25 times `n / d`, against
+    /// 255 times the linear segment of the encoding, $12.92 = 323/25$ times `n / d`, against
     /// `c - 1/2`.
     fn linear_vs(n: &BigUint, d: &BigUint, c: u32) -> Ordering {
         (n * big(2 * 255 * 323)).cmp(&(d * big(25 * (2 * u128::from(c) - 1))))
     }
 
-    /// 255 times the power segment of the encoding, `1.055 x^(5/12) - 0.055` of `x = n / d`,
-    /// against `c - 1/2`: `x^(5/12)` against `(40c + 541) / 10761`, raised to the 12th power.
+    /// 255 times the power segment of the encoding, $1.055 x^{5/12} - 0.055$ of `x = n / d`,
+    /// against `c - 1/2`: $x^{5/12}$ against $(40c + 541) / 10761$, raised to the 12th power.
     fn power_vs(n: &BigUint, d: &BigUint, c: u32) -> Ordering {
         let r = big(40 * u128::from(c) + 541);
         (n.pow(5) * big(10761).pow(12)).cmp(&(r.pow(12) * d.pow(5)))
@@ -427,9 +427,9 @@ mod tests {
         }
     }
 
-    /// `n / 2^POINT` against the decoding of `b / 255`: `b / 255 / 12.92` to code 10, the last
-    /// at or below 0.04045, and `((b / 255 + 0.055) / 1.055)^2.4 = ((40b + 561) / 10761)^(12/5)`
-    /// above.
+    /// $n / 2^{\mathit{POINT}}$ against the decoding of `b / 255`: `b / 255 / 12.92` to code 10,
+    /// the last at or below 0.04045, and
+    /// $((b / 255 + 0.055) / 1.055)^{2.4} = ((40b + 561) / 10761)^{12/5}$ above.
     fn vs_linear(n: &BigUint, b: u32) -> Ordering {
         let one = big(1) << POINT;
         if b <= 10 {
@@ -440,8 +440,8 @@ mod tests {
         }
     }
 
-    /// The greatest `n` to 2^POINT where `below(n)`, which holds from 0 to some point and not
-    /// past it.
+    /// The greatest `n` to $2^{\mathit{POINT}}$ where `below(n)`, which holds from 0 to some point
+    /// and not past it.
     fn last(below: impl Fn(&BigUint) -> bool) -> u128 {
         let (mut lo, mut hi) = (0, 1 << POINT);
         if below(&big(hi)) {

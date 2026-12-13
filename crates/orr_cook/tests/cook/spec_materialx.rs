@@ -2683,3 +2683,20 @@ fn color_values_read_in_their_space() {
     );
     assert_eq!(m.specular_color, rec2020([0.5, 0.25, 0.125]));
 }
+
+/// `subsurface_radius_scale` is a color3, whose values L184 has translated like any color's; the
+/// nodedef's default names no color space, so it stands as the spec's own numbers.
+#[test]
+fn an_authored_radius_scale_converts_as_a_color() {
+    let (a, _) = cook_body(
+        "",
+        r#"<input name="subsurface_radius_scale" type="color3" value="0.2,0.5,1"/>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        material(&a).subsurface_radius_scale,
+        rec2020([0.2, 0.5, 1.0])
+    );
+    let (a, _) = cook_body("", "").unwrap();
+    assert_eq!(material(&a).subsurface_radius_scale, [1.0, 0.5, 0.25]);
+}

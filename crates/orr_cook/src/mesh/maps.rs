@@ -1102,7 +1102,8 @@ impl Emission {
     }
 }
 
-/// A section's displacement: `scale x texel + offset` meters, within the declared range.
+/// A section's displacement: $\mathit{scale} \times \mathit{texel} + \mathit{offset}$ meters,
+/// within the declared range.
 pub(crate) struct Displacement {
     pub(crate) scale: f32,
     pub(crate) offset: f32,

@@ -150,6 +150,9 @@ const KEYWORDS = new Set([
   "set",
   "This",
   "register",
+  "nointerpolation",
+  "noperspective",
+  "centroid",
 ]);
 
 /** A declaration with a URL: a page, or an anchor on its module's or type's page. */
@@ -388,9 +391,77 @@ function parameters(d: Decl): string[] {
 
 const lastLine = (text: string): string => text.split("\n").at(-1) ?? "";
 
+/** The kinds of declaration whose name is a type's. */
+const TYPE_DECLS = new Set(["struct", "interface", "typealias"]);
+
+/**
+ * The indices of the tokens in a declaration's head that name a type, where Slang's tree-sitter
+ * grammar puts a type (Zed's `@type` and `@type.builtin`): a name before another name, `*` or
+ * `<` (`float4 x`, `Ptr<T>`), every name in type arguments but the value a `let` parameter
+ * names, and the names after `:`, `->` and `where`, or a type alias's `=`. `::` scopes a name and
+ * marks nothing. A default value after any other `=` is an expression, with no types, up to its
+ * `,` or `)`. A type's own name is one too; `at` is the token that names the declaration.
+ */
+function typeTokens(toks: string[], at: number, kind: string): Set<number> {
+  const types = new Set<number>();
+  const sig = toks.flatMap((t, i) => (t.trim() ? [i] : []));
+  const tok = (k: number): string => toks[sig[k] ?? -1] ?? "";
+  // The values `let` parameters name, which type arguments pass as values.
+  const values = new Set(sig.flatMap((i, k) => (tok(k - 1) === "let" ? [toks[i]] : [])));
+  let angle = 0;
+  let paren = 0;
+  // Whether names are types until the list they're in ends: after `:`, `->`, `where` or a type
+  // alias's `=`.
+  let typed = false;
+  // The parenthesis depth of the default value being read, or -1 outside one.
+  let value = -1;
+  for (let k = 0; k < sig.length; k++) {
+    const i = sig[k] ?? 0;
+    const t = tok(k);
+    if (value >= 0) {
+      if (t === "(") paren++;
+      else if (t === ")" && paren-- === value) value = -1;
+      else if (t === "," && paren === value) value = -1;
+      if (value < 0) typed = false;
+      continue;
+    }
+    if (t === "-" && tok(k + 1) === ">") {
+      typed = true;
+      k++;
+    } else if (t === ":" && tok(k + 1) === ":") k++;
+    else if (t === "<") angle++;
+    else if (t === ">") angle = Math.max(0, angle - 1);
+    else if (t === "(") {
+      paren++;
+      typed = false;
+    } else if (t === ")") paren--;
+    else if (t === ":" || t === "where") typed = true;
+    else if (t === "{" || t === ";") typed = false;
+    else if (t === "," && paren > 0 && angle === 0) typed = false;
+    else if (t === "=") {
+      if (kind === "typealias" && angle === 0 && paren === 0) typed = true;
+      else if (angle === 0) value = paren;
+    } else if (isIdent(t) && !KEYWORDS.has(t) && !values.has(t)) {
+      const next = tok(k + 1);
+      if (i === at) {
+        if (TYPE_DECLS.has(kind)) types.add(i);
+      } else if (
+        typed ||
+        angle > 0 ||
+        (isIdent(next) && !KEYWORDS.has(next)) ||
+        next === "*" ||
+        next === "<"
+      ) {
+        types.add(i);
+      }
+    }
+  }
+  return types;
+}
+
 /**
  * A declaration as HTML: attribute lines dimmed, keywords marked, its name bold when it's a
- * function, and the types and constants it names linked. A function longer than LINE puts each
+ * function, the types and constants it names linked, and the types it can't link marked. A function longer than LINE puts each
  * parameter on its own line.
  */
 function declarationHtml(d: Decl, model: Model, module: Module, params: string[]): string {
@@ -399,6 +470,7 @@ function declarationHtml(d: Decl, model: Model, module: Module, params: string[]
   const own = new Set([...params, ...genericParams(d)]);
   const toks = tokens(head);
   const at = nameAt(d, toks);
+  const types = typeTokens(toks, at, d.kind);
   const html = toks.map((t, i) => {
     if (i === at && (d.kind === "function" || d.kind === "init" || d.kind === "subscript")) {
       return `<span class="fn">${esc(t)}</span>`;
@@ -408,7 +480,7 @@ function declarationHtml(d: Decl, model: Model, module: Module, params: string[]
       const url = model.resolve(t, module, true);
       if (url) return `<a href="${esc(url)}">${esc(t)}</a>`;
     }
-    return esc(t);
+    return types.has(i) ? `<span class="ty">${esc(t)}</span>` : esc(t);
   });
   let text = html.join("");
   const open = toks.indexOf("(", at);

@@ -66,8 +66,8 @@ pub struct UpscaleInputs<'a> {
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Texture,
-    /// 1x1; its first channel is the exposure that brings `color / pre_exposure` to the range
-    /// the tonemapper takes (mid gray near 0.18). `None` for color already exposed, such as
+    /// $1 \times 1$; its first channel is the exposure that brings `color / pre_exposure` to the
+    /// range the tonemapper takes (mid gray near 0.18). `None` for color already exposed, such as
     /// display-linear color with 1.0 at paper white.
     pub exposure: Option<&'a Texture>,
     /// The factor [`Self::color`] was multiplied by, which the backend divides out; 1 when it

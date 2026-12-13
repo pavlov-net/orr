@@ -2,7 +2,7 @@
 // cluster's grid positions to f32, writes its per-triangle flags, geometry index (the cluster's
 // section) and micromap indices, and stores its CLAS build, or with CLAS_TEMPLATE its cluster
 // template build over the rest positions, bounded by its rest box grown by its deformation
-// bound; `records` stores cluster BLAS and move records from address jobs.
+// bound. `records` stores cluster BLAS records from address jobs.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.packing;
@@ -29,17 +29,13 @@ struct ClasJob
     uint _pad;
 }
 
-// A cluster BLAS (`count` CLAS addresses at `address`) or a move (from `address`).
+// A cluster BLAS (`count` CLAS addresses at `address`).
 struct AddressJob
 {
     uint64_t address;
     uint count;
     uint _pad;
 }
-
-// `AccelRoot.op` of `records`.
-static const uint ACCEL_BLAS = 0;
-static const uint ACCEL_MOVE = 1;
 
 struct AccelRoot
 {
@@ -52,8 +48,8 @@ struct AccelRoot
     int* omm_indices;
     float* bounds;          // CLAS_TEMPLATE: 8 floats per job, min xyz and max xyz first
     uint count;
-    uint op;
-    uint64_t _pad;
+    uint _pad;
+    uint64_t _pad1;
 }
 ORR_ROOT(AccelRoot);
 
@@ -144,18 +140,9 @@ void records(uint3 id: SV_DispatchThreadID)
     if (i >= root.count)
         return;
     AddressJob job = root.addresses[i];
-    if (root.op == ACCEL_BLAS)
-    {
-        ClusterBlas b;
-        b.clas_addresses = job.address;
-        b.clas_count = job.count;
-        b.pad = 0;
-        store((uint64_t)root.records, i, b);
-    }
-    else
-    {
-        Move m;
-        m.src = job.address;
-        store((uint64_t)root.records, i, m);
-    }
+    ClusterBlas b;
+    b.clas_addresses = job.address;
+    b.clas_count = job.count;
+    b.pad = 0;
+    store((uint64_t)root.records, i, b);
 }

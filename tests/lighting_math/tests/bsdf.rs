@@ -14,7 +14,7 @@ use lighting_math::{
 use openpbr_ref::harness::{self, Estimate, integrate_cells};
 use openpbr_ref::materials::{Material, VIEW_COSINES, grid, view};
 use openpbr_ref::report::{Counts, TABLE_TOLERANCE};
-use openpbr_ref::spec::{Spec, adobe_specular_roughness};
+use openpbr_ref::spec::Spec;
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
 use orr_math::Vec3;
@@ -749,6 +749,104 @@ fn subsurface_entry_carries_the_reference_transmission() {
     }
 }
 
+/// The draws integrate to what eval does, and where the walk lobe is apart, as at a vertex that
+/// walks, a walk starts only where the walk lobe drew and takes that lobe's whole light: the
+/// draws that start walks carry what the walk lobe alone does, and the others what eval then
+/// integrates to, at the density pdf and density give. On a rough surface whose multiple
+/// scattering draws below it too, with and without transmission beside the walk.
+#[test]
+fn walks_take_the_walk_lobes_whole_light() {
+    let material = grid().into_iter().find(|m| m.name == "subsurface").unwrap();
+    let mut bsdf = RealTime::new();
+    for transmission_weight in [0.0, 0.5] {
+        let inputs = Inputs {
+            specular_roughness: 0.9,
+            transmission_weight,
+            ..material.inputs
+        };
+        for (v, mu) in VIEW_COSINES.into_iter().enumerate() {
+            let all = harness::albedo(&mut bsdf, &inputs, view(mu), 200_000, v as u64);
+            let (sampled, se): (f64, f64) =
+                (all.total.mean.iter().sum(), all.total.se.iter().sum());
+            let cells = SphereGrid { nz: 32, nphi: 64 };
+            let integrated: f64 = integrate_cells(&cells, |d| {
+                f64::from(bsdf.eval(d).total().iter().sum::<f32>())
+            })
+            .iter()
+            .sum();
+            assert!(
+                (sampled - integrated).abs() <= 0.01 * integrated + 3.0 * se,
+                "transmission {transmission_weight}, mu {mu}: sampled {sampled:.4}, integrated {integrated:.4}"
+            );
+            // Where the path walks, the walk lobe is apart.
+            bsdf.prepare(&inputs, view(mu));
+            bsdf.walk_apart();
+            let mut rng = Rng::new(v as u64);
+            let n = 400_000;
+            let mean = |draw: &dyn Fn([f32; 3]) -> Option<[f32; 3]>, rng: &mut Rng| {
+                let (mut sum, mut squares) = ([0.0f64; 3], [0.0f64; 3]);
+                for _ in 0..n {
+                    let w = draw([rng.f32(), rng.f32(), rng.f32()]).unwrap_or_default();
+                    for c in 0..3 {
+                        sum[c] += f64::from(w[c]);
+                        squares[c] += f64::from(w[c]).powi(2);
+                    }
+                }
+                let n = f64::from(n);
+                [0, 1, 2].map(|c| {
+                    let m = sum[c] / n;
+                    (m, ((squares[c] / n - m * m) / n).sqrt())
+                })
+            };
+            let walked = mean(
+                &|u| {
+                    bsdf.sample(u)
+                        .filter(|s| s.lobe.is(Lobe::VOLUME))
+                        .map(|s| s.weight)
+                },
+                &mut rng,
+            );
+            let entry = mean(&|u| bsdf.subsurface_entry(u).map(|s| s.weight), &mut rng);
+            for c in 0..3 {
+                let ((a, sa), (b, sb)) = (walked[c], entry[c]);
+                assert!(
+                    (a - b).abs() <= 3.5 * sa.hypot(sb),
+                    "transmission {transmission_weight}, mu {mu}: walks take {a:.4}, the walk lobe {b:.4}"
+                );
+            }
+            // The rest of the draws and the evaluation leave the walk lobe out alike, so light
+            // sampling weighs each direction as those draws do.
+            let rest = mean(
+                &|u| {
+                    let s = bsdf.sample(u).filter(|s| !s.lobe.is(Lobe::VOLUME))?;
+                    for (name, pdf) in [("pdf", bsdf.pdf(s.wi)), ("density", bsdf.density(s.wi))] {
+                        assert!(
+                            (s.pdf - pdf).abs() <= 1e-4 * s.pdf.max(pdf),
+                            "transmission {transmission_weight}, mu {mu}: drawn at {}, {name} {pdf} toward {:?}",
+                            s.pdf,
+                            s.wi
+                        );
+                    }
+                    Some(s.weight)
+                },
+                &mut rng,
+            );
+            let (sampled, se) = rest
+                .iter()
+                .fold((0.0, 0.0), |(m, s), &(a, sa)| (m + a, s + sa));
+            let integrated: f64 = integrate_cells(&cells, |d| {
+                f64::from(bsdf.eval(d).total().iter().sum::<f32>())
+            })
+            .iter()
+            .sum();
+            assert!(
+                (sampled - integrated).abs() <= 0.01 * integrated + 3.0 * se,
+                "transmission {transmission_weight}, mu {mu}, walk apart: sampled {sampled:.4}, integrated {integrated:.4}"
+            );
+        }
+    }
+}
+
 #[test]
 fn emission_and_subsurface_volume_match_the_reference() {
     let (mut bsdf, mut reference) = (RealTime::new(), Reference::new());
@@ -760,13 +858,8 @@ fn emission_and_subsurface_volume_match_the_reference() {
         };
         for mu in VIEW_COSINES {
             bsdf.prepare(&inputs, view(mu));
-            // The coat's darkening, which dims the emission, reads the widened base roughness.
-            let spec = Inputs {
-                specular_roughness: adobe_specular_roughness(&inputs, view(mu)),
-                ..inputs
-            };
-            reference.prepare(&spec, view(mu));
-            let (a, b) = (bsdf.emission(), reference.emission());
+            reference.prepare(&Spec::emission_inputs(&inputs), view(mu));
+            let (a, b) = (bsdf.emission(&inputs), reference.emission());
             assert!(
                 (0..3).all(|c| close(a[c], b[c])),
                 "{}: {a:?} vs {b:?}",
@@ -774,6 +867,7 @@ fn emission_and_subsurface_volume_match_the_reference() {
             );
         }
         if inputs.subsurface_weight > 0.0 && inputs.geometry_thin_walled == 0 {
+            reference.prepare(&inputs, view(1.0));
             let (a, b) = (subsurface_volume(&inputs), reference.volume());
             for c in 0..3 {
                 assert!(close(a.extinction[c], b.extinction[c]), "{a:?} vs {b:?}");
@@ -799,7 +893,7 @@ fn finite_for_any_parameters_and_directions() {
             ok3(a.diffuse) && ok3(a.specular) && ok3(a.transmission) && ok3(a.subsurface),
             "case {case}: {a:?} for {inputs:?} from {view_dir:?}"
         );
-        assert!(ok3(bsdf.emission()), "case {case}");
+        assert!(ok3(bsdf.emission(&inputs)), "case {case}");
         for _ in 0..8 {
             let wi = edge_direction(&mut rng);
             let e = bsdf.eval(wi);

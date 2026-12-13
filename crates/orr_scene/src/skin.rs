@@ -36,12 +36,12 @@ const SKIN_BUCKETS: u64 = 64;
 
 /// [`copies`](SkinnedDesc::copies) skinned copies of [`model`](SkinnedDesc::model), one instance
 /// slot each. Copy `i` is placed by transform `first + i` of
-/// [`transforms`](SkinnedDesc::transforms) and posed by palette entries `palette_first + i x
-/// joints..` of [`palette`](SkinnedDesc::palette), one skinning matrix per skeleton joint
-/// ([`orr_pack::skeleton`]), which a consumer's pose kernel or the CPU writes. The palettes and the
-/// mesh stand in the skeleton's space, which the transform places: a copy at `T` stands where
-/// `T x translation(origin)` would put the model as it was cooked
-/// ([`SkeletonRef::origin`](crate::SkeletonRef::origin)).
+/// [`transforms`](SkinnedDesc::transforms) and posed by palette entries
+/// `palette_first + i * joints..` of [`palette`](SkinnedDesc::palette), one skinning matrix per
+/// skeleton joint ([`orr_pack::skeleton`]), which a consumer's pose kernel or the CPU writes. The
+/// palettes and the mesh stand in the skeleton's space, which the transform places: a copy at `T`
+/// stands where $T \times \mathit{translation}(\mathit{origin})$ would put the model as it was
+/// cooked ([`SkeletonRef::origin`](crate::SkeletonRef::origin)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinnedDesc {
     /// The skinned model to place.

@@ -2,14 +2,15 @@
 
 use orr_math::{DVec3, IVec3, Vec3};
 
-/// Render origins sit on a grid of 2^9 = 512 m, or on the cell grid when cells are larger.
+/// Render origins sit on a grid of $2^9 = 512\,\mathrm{m}$, or on the cell grid when cells are
+/// larger.
 pub(crate) const REBASE_GRID_LOG2: u32 = 9;
 
-/// A world position: cell [`cell`](WorldPos::cell) of edge 2^cell_log2 m plus
-/// [`offset`](WorldPos::offset) inside it.
+/// A world position: cell [`cell`](WorldPos::cell) of edge $2^{\mathit{cell\_log2}}\,\mathrm{m}$
+/// plus [`offset`](WorldPos::offset) inside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorldPos {
-    /// The cell, in units of 2^cell_log2 m.
+    /// The cell, in units of $2^{\mathit{cell\_log2}}\,\mathrm{m}$.
     pub cell: IVec3,
     /// m from the cell's lowest corner, within the cell.
     pub offset: Vec3,
@@ -27,7 +28,7 @@ impl WorldPos {
     }
 
     /// The translation from `from` to `self` as kernels compute it: the cell part is exact
-    /// for cell deltas below 2^(24 - cell_log2) cells, so only the offsets round.
+    /// for cell deltas below $2^{24 - \mathit{cell\_log2}}$ cells, so only the offsets round.
     pub fn relative_to(self, from: WorldPos, cell_log2: u32) -> Vec3 {
         ((self.cell - from.cell) << cell_log2).as_vec3() + (self.offset - from.offset)
     }

@@ -306,7 +306,7 @@ pub(crate) fn covers_once(
 }
 
 /// Covered pixels of triangles projected along each axis onto a square of side `view.1`
-/// centered on `view.0`, `n` x `n` pixels: the six axis views, since opposite orthographic
+/// centered on `view.0`, $n \times n$ pixels: the six axis views, since opposite orthographic
 /// views cover the same pixels mirrored.
 pub(crate) fn coverage(tris: &[[[f32; 3]; 3]], view: (Vec3, f32), n: usize) -> [usize; 3] {
     let (center, size) = view;

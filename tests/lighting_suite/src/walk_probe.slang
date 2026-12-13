@@ -1,6 +1,7 @@
 // orr_lighting's subsurface walk in analytic slabs: per case, walks entered at the top face
 // (z = 0) straight down; each lane sums the throughput that leaves through the top, a capped
-// walk counting as leaving there, and counts walks whose throughput is not finite.
+// walk counting its half-space share (`capped_walk_share`) as leaving there, and counts walks
+// whose throughput is not finite.
 #include "orr_root.h"
 import orr_shaders.random;
 import orr_shaders.trace;
@@ -75,7 +76,9 @@ void main(uint3 id: SV_DispatchThreadID)
         uint rays = 0;
         Walk e = walk_start(float3(0.0), float3(0.0, 0.0, -1.0), volume, 1.0, rng);
         while (e.kind == WALK_RUNNING)
-            walk_steps(e, slab, WALK_POINT_STEPS, root.table, c.max_steps, true, rays);
+            walk_steps(e, slab, WALK_POINT_STEPS, c.max_steps, true, rays);
+        if (e.kind == WALK_CAP)
+            e.throughput *= capped_walk_share(root.table, e, e.origin, e.dir, float3(0.0), float3(0.0, 0.0, 1.0), 0.0);
         if (!all(isfinite(e.throughput)))
             bad += 1.0;
         else if (e.kind == WALK_CAP || (e.kind == WALK_BOUNDARY && e.dir.z > 0.0))

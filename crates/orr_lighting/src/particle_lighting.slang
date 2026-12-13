@@ -1,11 +1,10 @@
-/// Light and fog for blended particles drawn at the transparency point. Inside the view's
-/// froxel volume a particle takes the froxels' isotropic incident light and the visibility of
-/// their shadowed directional lights; beyond it, the world cache's light on two opposed faces,
-/// one shadow ray from its point toward each shadowed light and the other directional lights
-/// unshadowed. Its fog is the in-scatter and transmittance from the eye, the froxels' to the
-/// scene's `near_range` and the aerial-perspective LUT's past it, so a particle writes
-/// a x (C x T + S) into the overlay, which composites over radiance that media apply already
-/// fogged.
+/// Light and fog for blended particles drawn at the transparency point. Inside the view's froxel
+/// volume a particle takes the froxels' isotropic incident light and the visibility of their
+/// shadowed directional lights; beyond it, the world cache's light on two opposed faces, one shadow
+/// ray from its point toward each shadowed light and the other directional lights unshadowed. Its
+/// fog is the in-scatter and transmittance from the eye, the froxels' to the scene's `near_range`
+/// and the aerial-perspective LUT's past it, so a particle writes $a \times (C \times T + S)$ into
+/// the overlay, which composites over radiance that media apply already fogged.
 module particle_lighting;
 
 import orr_shaders.abi;
@@ -226,11 +225,12 @@ float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint m
 
 /// The overlay value, premultiplied and pre-exposed, of a particle fragment at image point `p`
 /// (render pixels, `SV_Position.xy`) and render-space `x`, of `albedo`, `emission` (nits,
-/// unexposed), `opacity` and directional response `anisotropy`: opacity x (C x T + S), with C
-/// its light and emission and T and S its fog. Its shadow rays leave `x` by `clear`: a fragment
-/// of a traced particle triangle's `particle_clearance`. Nothing behind the dielectric or presence
-/// layer the pixel shades, which shows what lies behind it through its own rays; no fog where the
-/// dispatch's path carried the camera segment through an interior.
+/// unexposed), `opacity` and directional response `anisotropy`:
+/// $\mathit{opacity} \times (C \times T + S)$, with $C$ its light and emission and $T$ and $S$ its
+/// fog. Its shadow rays leave `x` by `clear`: a fragment of a traced particle triangle's
+/// `particle_clearance`. Nothing behind the dielectric or presence layer the pixel shades, which
+/// shows what lies behind it through its own rays; no fog where the dispatch's path carried the
+/// camera segment through an interior.
 public float4 particle_shade<S : ISurfaces, M : IMedium>(ParticleLighting* l, float2 p, float3 x, float3 clear, float3 albedo, float3 emission, float opacity, float anisotropy)
 {
     ViewConstants* v = l.view;

@@ -147,7 +147,7 @@ public Guides surface_guides(GSurface s, Bsdf b, float exposure)
     g.specular = a.specular;
     g.normal = s.normal;
     g.roughness = s.bsdf.specular_roughness;
-    g.emission = exposure * b.emission();
+    g.emission = exposure * b.emission_layer() * s.bsdf.emission;
     return g;
 }
 

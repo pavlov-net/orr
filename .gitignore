@@ -5,3 +5,5 @@ target/
 !/.claude/rules/
 /.beads/
 /.beads.gate.lock
+/.zed/
+/.vscode/

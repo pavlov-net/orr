@@ -6,7 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr/"
+readme = "../../README.md"
+keywords = ["path-tracing", "ray-tracing", "openpbr", "vulkan", "metal"]
+categories = ["rendering::engine", "graphics"]
 links = "orr"
 
 [features]

@@ -3590,8 +3590,8 @@ fn a_udim_tile_appearing_cooks_the_set_again() {
     assert_eq!(tiles(), 2);
 }
 
-/// A 16 x 16 grid of quads with `st` running 1/8 to 7/8 from `(s, t)`, under a preview surface
-/// with `wired`, whose `T` reads `file` clamped.
+/// A $16 \times 16$ grid of quads with `st` running 1/8 to 7/8 from `(s, t)`, under a preview
+/// surface with `wired`, whose `T` reads `file` clamped.
 fn grid_stage(file: &str, at: [f32; 2], wired: &str) -> String {
     grid_over(file, at, [0.125, 0.75], wired)
 }

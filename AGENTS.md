@@ -56,6 +56,7 @@ setup. It has no users yet.
 
 - Commit titles are one line saying what the change does to the code. No body, no attribution
   lines, and no issue, plan or milestone ids. History stays linear: rebase, never merge.
+- Pull request bodies follow `.github/pull_request_template.md`.
 - `git commit` runs fmt, clippy and typos through a prek hook and can take minutes. If it fails, fix
   the cause; never skip it. `docs/src/content/docs/contributing/index.md` covers installing it.
 - Don't commit plans, notes or reports. Working documents stay out of the repo, and code, tests,

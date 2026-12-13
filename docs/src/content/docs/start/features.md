@@ -38,9 +38,10 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Instance pages and animation windows that stream and evict, plus custom blobs streamed into your
   own buffers and images
 - Fast async file I/O via Win32 IoRing on Windows and `io_uring` on Linux
-  ([`orr_io`](/rust/orr_io/)), optional
-  [GDeflate](https://github.com/NVIDIA/libdeflate/tree/gdeflate) GPU decompression alongside
-  Zstandard, and VRAM budgets that adapt when memory runs short
+  ([`orr_io`](/rust/orr_io/)),
+  [GDeflate](https://github.com/NVIDIA/libdeflate/tree/gdeflate) GPU decompression for Vulkan packs
+  (decoded on the CPU where the GPU can't), Zstandard where the CPU reads, and VRAM budgets that
+  adapt when memory runs short
 
 ## Lighting and materials
 

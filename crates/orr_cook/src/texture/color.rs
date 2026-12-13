@@ -33,7 +33,7 @@ use super::mips::settled;
 pub(crate) enum Transfer {
     Linear,
     Srgb,
-    /// `signal ^ exponent`.
+    /// $\mathit{signal}^{\mathit{exponent}}$.
     Gamma(f32),
     /// The inverse of the ITU-R BT.709 OETF.
     Itu,
@@ -398,7 +398,7 @@ impl Decode {
 }
 
 /// Values an image stores as unsigned integer codes of this many bits: the f32 nearest
-/// `code / (2^bits - 1)`.
+/// $\mathit{code} / (2^{\mathit{bits}} - 1)$.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Codes(u8);
 

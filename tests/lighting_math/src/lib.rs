@@ -110,6 +110,13 @@ impl RealTime {
         unsafe { ffi::lighting_bsdf_density(self.ptr(), wi.as_ptr()) }
     }
 
+    /// Sets `Bsdf.walk_apart` on the prepared BSDF, as a path does where its vertex walks: the
+    /// walk lobe's light then comes only by the draws that start walks.
+    pub fn walk_apart(&mut self) {
+        // SAFETY: `prepared` holds a prepared BSDF.
+        unsafe { ffi::lighting_bsdf_walk_apart(self.prepared.as_mut_ptr().cast()) };
+    }
+
     /// Prepares every material through `bsdf_collapse` first.
     pub fn collapsed() -> Self {
         Self::with_collapse(true)
@@ -159,11 +166,12 @@ impl RealTime {
         }
     }
 
-    /// `Bsdf.emission`.
-    pub fn emission(&self) -> V3 {
+    /// The emission of `inputs`, which this was prepared from, through the coat and fuzz
+    /// (`Bsdf.emission_layer`).
+    pub fn emission(&self, inputs: &Inputs) -> V3 {
         let mut e = [0.0; 3];
         // SAFETY: as in `albedo`; the output is 3 floats.
-        unsafe { ffi::lighting_bsdf_emission(self.ptr(), e.as_mut_ptr()) };
+        unsafe { ffi::lighting_bsdf_emission(inputs, self.ptr(), e.as_mut_ptr()) };
         e
     }
 
@@ -547,6 +555,7 @@ mod ffi {
         pub(crate) fn lighting_bsdf_pdf(p: *const c_void, wi: *const f32) -> f32;
         pub(crate) fn lighting_bsdf_density(p: *const c_void, wi: *const f32) -> f32;
         pub(crate) fn lighting_bsdf_specular_only(p: *const c_void) -> u32;
+        pub(crate) fn lighting_bsdf_walk_apart(p: *mut c_void);
         pub(crate) fn lighting_bsdf_sample(
             p: *const c_void,
             u: *const f32,
@@ -592,7 +601,7 @@ mod ffi {
             out: *mut f32,
         );
         pub(crate) fn lighting_bsdf_albedo(p: *const c_void, out: *mut f32);
-        pub(crate) fn lighting_bsdf_emission(p: *const c_void, out: *mut f32);
+        pub(crate) fn lighting_bsdf_emission(m: *const Inputs, p: *const c_void, out: *mut f32);
         pub(crate) fn lighting_bsdf_fit_coefficients() -> u32;
         pub(crate) fn lighting_bsdf_layers_size() -> u32;
         pub(crate) fn lighting_bsdf_fit_constants(out: *mut f32);

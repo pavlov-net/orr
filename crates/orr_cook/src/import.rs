@@ -40,7 +40,8 @@ pub struct PartAttribute {
     /// Declared value count; every value is below it, and values without triangles stay as
     /// empty parts.
     pub parts: u16,
-    /// One part per (value, section): part = value x sections + section.
+    /// One part per (value, section):
+    /// $\mathit{part} = \mathit{value} \times \mathit{sections} + \mathit{section}$.
     pub by_section: bool,
     /// Custom per-vertex vec3 pivot attribute, read without a skin.
     pub pivot: Option<String>,
@@ -309,10 +310,11 @@ fn rig_exponent(grids: &[(Aabb, i8, i8)], delta: DVec3) -> Option<i8> {
         .max()
 }
 
-/// The farthest a copy of `motion`'s rows comes from the origin of the space `ib` takes theirs
-/// to, while the clock runs over `clock` (s), for a model whose points `right` takes within
-/// `radius` of its origin. A row at `dt` into its interval stands at `p + dt (v + a dt / 2)`
-/// from its anchor, turned, and scaled by at most the largest of `s + g dt` on an axis.
+/// The farthest a copy of `motion`'s rows comes from the origin of the space `ib` takes theirs to,
+/// while the clock runs over `clock` (s), for a model whose points `right` takes within `radius` of
+/// its origin. A row at `dt` into its interval stands at
+/// $p + \mathit{dt}\,(v + a\,\mathit{dt} / 2)$ from its anchor, turned, and scaled by at most the
+/// largest of $s + g\,\mathit{dt}$ on an axis.
 fn moving_reach(ib: DMat4, motion: &InstanceMotion, clock: (f64, f64), radius: f64) -> f64 {
     let to = ib * motion.left;
     let stretch = spectral_norm(DMat3::from_mat4(to));
@@ -476,11 +478,11 @@ pub(crate) fn column_lengths(l: DMat3) -> DVec3 {
 
 /// Whether finite `l` does not invert in f32, the arithmetic of ray tracing instances and the
 /// shaders' `linear_inverse`, which is the one rule for what cannot be an instance. Scale, on
-/// either side, costs nothing there, so `diag(1, 1e-12, 1)` inverts in any orientation it can be
-/// stored in. Inverting needs a determinant: at unit size a normal f32, and above the rounding of
-/// the six products it sums, which is all that is left of a product of transforms that flattens.
-/// It needs an inverse that fits an f32, which small entries that nearly cancel do not leave.
-/// Shader arithmetic need not keep subnormal entries.
+/// either side, costs nothing there, so $\operatorname{diag}(1, 10^{-12}, 1)$ inverts in any
+/// orientation it can be stored in. Inverting needs a determinant: at unit size a normal f32, and
+/// above the rounding of the six products it sums, which is all that is left of a product of
+/// transforms that flattens. It needs an inverse that fits an f32, which small entries that nearly
+/// cancel do not leave. Shader arithmetic need not keep subnormal entries.
 pub(crate) fn collapses(l: DMat3) -> bool {
     let floor = f64::from(f32::MIN_POSITIVE);
     let [x, y, z] = l

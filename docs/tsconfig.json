@@ -1,3 +1,5 @@
 {
-  "extends": "astro/tsconfigs/strictest"
+  "extends": "astro/tsconfigs/strictest",
+  // The worker runs on Cloudflare, with types of its own (worker/tsconfig.json).
+  "exclude": ["${configDir}/dist", "${configDir}/worker"]
 }

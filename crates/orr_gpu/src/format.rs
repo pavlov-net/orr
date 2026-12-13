@@ -1,6 +1,6 @@
 /// A texel format. Names give the channels and their bits in memory order from the lowest byte;
 /// packed formats name them from the texel's top bit down. Block-compressed (BC) formats store
-/// 4x4 texel blocks.
+/// $4 \times 4$ texel blocks.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Format {
     /// One 8-bit channel, unsigned normalized to `[0, 1]`.
@@ -104,7 +104,7 @@ pub enum Format {
 }
 
 impl Format {
-    /// Bytes per texel, or per 4x4 block for block-compressed formats. Depth-stencil
+    /// Bytes per texel, or per $4 \times 4$ block for block-compressed formats. Depth-stencil
     /// formats count the depth aspect, the one copies move.
     pub const fn block_bytes(self) -> u32 {
         use Format::*;

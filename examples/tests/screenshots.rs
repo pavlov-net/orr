@@ -63,7 +63,7 @@ use orr_examples::{
     Capture, LinearCapture, Options, Workers, assert_clean, device, enable_reconstruction,
     fixed_time, mount_at,
 };
-use orr_scene::testing::{Image, Pixels, flip};
+use test_image_compare::{Image, Pixels, flip};
 
 /// One example runs at a time on the shared device.
 fn serial() -> MutexGuard<'static, ()> {

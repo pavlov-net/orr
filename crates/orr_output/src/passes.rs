@@ -14,7 +14,9 @@ use orr_scene::{
 };
 
 use crate::dof::{DofKernels, DofTargets};
-use crate::exposure::{COMPENSATION_ENTRIES, HISTOGRAM_BINS, HISTOGRAM_WORDS_PER_BIN};
+use crate::exposure::{
+    COMPENSATION_ENTRIES, GRADE_CURVE_FLOATS, HISTOGRAM_BINS, HISTOGRAM_WORDS_PER_BIN,
+};
 use crate::fft_glare::{FftGlareKernels, FftGlareTargets, FftLayout};
 use crate::glare::{GLARE_DISPATCHES, GlareKernels, GlareTargets, ViewGlare, levels};
 use crate::hooks::{HOOK_DEPTH, HOOK_MOTION};
@@ -28,8 +30,8 @@ use crate::shaders::tonemap::{self, TonemapConstants};
 use crate::{
     AutoExposure, ChainImages, CompensationCurve, DepthOfFieldPass, DistortionField,
     DofGuideImages, DofHoleMask, DofPath, Exposure, ExposureTelemetry, GlareComposite, GlareMethod,
-    GlarePass, Gt7Curve, HookInputs, Hooks, MeterWeights, MotionBlurPass, OutputDebug, Primaries,
-    ResolvedDisplay, Result, Screenshot, SkyTelemetry, ViewOutput,
+    GlarePass, GradeCurve, Gt7Curve, HookInputs, Hooks, MeterWeights, MotionBlurPass, OutputDebug,
+    Primaries, ResolvedDisplay, Result, Screenshot, SkyTelemetry, ViewOutput,
 };
 
 /// Output's compute pipelines on one device.
@@ -87,7 +89,8 @@ const COMPENSATION: u64 = LOCAL_ROOT + 256;
 const _: () =
     assert!(size_of::<crate::shaders::post::fft_glare::Root>() as u64 <= GLARE_ROOT_STRIDE);
 const ZEROS: u64 = COMPENSATION + 4 * COMPENSATION_ENTRIES as u64;
-const BLACK_ROOTS: u64 = (ZEROS + 4 * HISTOGRAM_WORDS).next_multiple_of(256);
+const GRADE_CURVES: u64 = ZEROS + 4 * HISTOGRAM_WORDS;
+const BLACK_ROOTS: u64 = (GRADE_CURVES + 3 * 4 * GRADE_CURVE_FLOATS as u64).next_multiple_of(256);
 const BLACK_ROOT_STRIDE: u64 = 256;
 const UPLOAD_BYTES: u64 = BLACK_ROOTS + 2 * BLACK_ROOT_STRIDE;
 const _: () = assert!(size_of::<compose::Root>() as u64 <= BLACK_ROOT_STRIDE);
@@ -519,7 +522,7 @@ pub struct CapturePass<'a> {
 /// A scene-referred capture
 /// ([`ScreenshotRequest::SceneReferred`](crate::ScreenshotRequest::SceneReferred)): the view's
 /// pre-exposed radiance after the [`Hooks::scene_referred`] hook divided by the current
-/// pre-exposure, in cd/m2.
+/// pre-exposure, in $\mathrm{cd/m^2}$.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneCapturePass<'a> {
     /// Pre-exposed linear Rec.2020 radiance.
@@ -1102,6 +1105,13 @@ impl OutputKernels {
             local_width: roots.local.map_or_default(|l| l.cells[0]),
             local_height: roots.local.map_or_default(|l| l.cells[1]),
         };
+        let grade_curves = if o.grade.curves.iter().all(GradeCurve::is_identity) {
+            GpuPtr::NULL
+        } else {
+            let baked: [[f32; GRADE_CURVE_FLOATS]; 3] =
+                o.grade.curves.each_ref().map(GradeCurve::bake);
+            roots.put(GRADE_CURVES, &baked)
+        };
         let (field, field_source) = match (lens, field) {
             (Some(_), Some(f)) => {
                 assert_eq!(
@@ -1120,6 +1130,7 @@ impl OutputKernels {
             glare_weights: pass.glare.map_or(GpuPtr::NULL, |g| g.weights),
             local_grid: roots.local.map_or(GpuPtr::NULL, |l| l.grid),
             local_pivot: roots.local.map_or(GpuPtr::NULL, |l| l.pivot),
+            grade_curves: grade_curves.cast(),
             source: pass.source,
             target: pass.target,
             hook_source: pass.hook_source.unwrap_or(StorageImageIndex::NONE),
@@ -1130,8 +1141,6 @@ impl OutputKernels {
             width: pass.extent[0],
             height: pass.extent[1],
             _pad0: 0,
-            _pad1: 0,
-            _pad2: 0,
         };
         let root = roots.put(TONEMAP_ROOT, &root);
         list.begin_pass("tonemap", false);
@@ -1285,7 +1294,7 @@ fn adapt_params(auto: &AutoExposure) -> AdaptParams {
 }
 
 /// The scale on green's sample radius that keeps every tap of `lens` inside an image of
-/// `extent`: one over the largest radial factor `1 + k1 u + k2 u^2` on the image's border
+/// `extent`: one over the largest radial factor $1 + k_1 u + k_2 u^2$ on the image's border
 /// (u the squared radius in half-diagonals, from the long edges' midpoints to the corners)
 /// times the wider of the red and blue scales. The edge then samples the source's edge. It
 /// assumes the radius maps monotonically.

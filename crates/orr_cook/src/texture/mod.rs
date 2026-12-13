@@ -49,7 +49,7 @@ pub struct TextureSettings {
     /// rounded down to a power of two (1024 when unset).
     pub max_size: Option<u32>,
     /// Cells per axis of an atlas that divides the texture evenly. Mips whose cells are a
-    /// whole number of texels and at least 4x4 filter each cell alone and match alpha
+    /// whole number of texels and at least $4 \times 4$ filter each cell alone and match alpha
     /// coverage per cell; smaller mips filter the whole texture.
     pub atlas_grid: Option<[u16; 2]>,
     /// Source primaries of color texels; overrides what the file states. Files that state none
@@ -97,7 +97,7 @@ pub enum Usage {
     /// sRGB color with linear alpha to BC7 sRGB.
     ColorAlpha,
     /// Tangent-space normal (RGB, or x and y alone from a two-channel source) to BC5 snorm
-    /// holding x and y; z is reconstructed. Unsigned sources store components at `0.5 v + 0.5`
+    /// holding x and y; z is reconstructed. Unsigned sources store components at $0.5 v + 0.5$
     /// and signed ones as they are. No format says which a float source that can hold negatives
     /// does, so its vectors decide.
     Normal,
@@ -334,7 +334,7 @@ struct Plan {
     mips: MipSpec,
     quality: Quality,
     max_size: Option<u32>,
-    /// Mips down to 1x1; without them the texture is the first mip that fits `max_size`.
+    /// Mips down to $1 \times 1$; without them the texture is the first mip that fits `max_size`.
     full_chain: bool,
     toksvig: Option<Toksvig>,
     lights: Vec<ExtractedLight>,
@@ -426,8 +426,8 @@ fn split_by_default(_: BcLayout) -> bool {
     true
 }
 
-/// Mips a `w` x `h` texture keeps: down to 1x1 with `full_chain`, else down to the first
-/// that fits `max_size`.
+/// Mips a $w \times h$ texture keeps: down to $1 \times 1$ with `full_chain`, else down to the
+/// first that fits `max_size`.
 fn kept_mip_count(w: u32, h: u32, max_size: Option<u32>, full_chain: bool) -> u32 {
     if full_chain {
         full_mip_count(w, h)

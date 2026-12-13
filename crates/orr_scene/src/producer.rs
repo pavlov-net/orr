@@ -522,7 +522,7 @@ fn tube_triangles() -> Vec<[u8; 3]> {
     t
 }
 
-/// Vertex `i` of `n` on the moment curve (t, t², t³): no three distinct points are
+/// Vertex `i` of `n` on the moment curve $(t, t^2, t^3)$: no three distinct points are
 /// collinear, so every template triangle is a proper triangle whatever its corners.
 pub(crate) fn curve(n: usize) -> Vec<[f32; 3]> {
     Vec::from_fn(n, |i| {

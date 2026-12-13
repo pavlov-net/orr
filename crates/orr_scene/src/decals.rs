@@ -69,7 +69,7 @@ pub struct Decal {
     pub order: i32,
 }
 
-/// Bins are 2^4 = 16 m cubes, or world cells where those are smaller.
+/// Bins are $2^4 = 16\,\mathrm{m}$ cubes, or world cells where those are smaller.
 const BIN_LOG2: u32 = 4;
 
 /// A decal touching more bins than this goes on the global list, which every lookup reads.

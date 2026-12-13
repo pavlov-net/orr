@@ -386,10 +386,10 @@ pub struct SrInputs<'a> {
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Texture,
-    /// 1x1; its first channel is the exposure that brings `color / pre_exposure` to the range
-    /// the tonemapper takes (mid gray near 0.18). `None` for color already exposed, such as
-    /// display-linear color with 1.0 at paper white: the feature binds its own texture
-    /// holding 1. Presets J and K read it; L meters the color itself.
+    /// $1 \times 1$; its first channel is the exposure that brings `color / pre_exposure` to the
+    /// range the tonemapper takes (mid gray near 0.18). `None` for color already exposed, such as
+    /// display-linear color with 1.0 at paper white: the feature binds its own texture holding 1.
+    /// Presets J and K read it; L meters the color itself.
     pub exposure: Option<&'a Texture>,
     /// The factor [`Self::color`] was multiplied by, which NGX divides out; 1 when it was not.
     pub pre_exposure: f32,
@@ -408,7 +408,7 @@ pub struct SrInputs<'a> {
 /// completed.
 pub struct SuperResolution {
     feature: Owned<raw::SuperResolution>,
-    /// R32F 1x1 holding 1, bound when [`SrInputs::exposure`] is `None`.
+    /// R32F $1 \times 1$ holding 1, bound when [`SrInputs::exposure`] is `None`.
     unit_exposure: Texture,
 }
 

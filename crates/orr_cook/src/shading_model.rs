@@ -76,7 +76,7 @@ fn max3(c: [f32; 3]) -> f32 {
 }
 
 /// Linear Rec.709 `c` in linear Rec.2020.
-fn rec2020(c: [f32; 3]) -> [f32; 3] {
+pub(crate) fn rec2020(c: [f32; 3]) -> [f32; 3] {
     rec709_to_rec2020(c.map(f64::from)).as_vec3().to_array()
 }
 

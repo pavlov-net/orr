@@ -107,9 +107,9 @@ struct At {
 }
 
 /// A height `h` along unit tangent `t`, under the inverse of the section's frame `V` where it has
-/// one: `t h / |V^-1 t|`, the move the height makes in the space before the frame taken through
-/// it. Uvs that span no surface leave `t` 0, which moves nothing, as does a frame that collapses
-/// an axis.
+/// one: $t h / \lvert V^{-1} t \rvert$, the move the height makes in the space before the frame
+/// taken through it. Uvs that span no surface leave `t` 0, which moves nothing, as does a frame
+/// that collapses an axis.
 fn tangent_move(inverse: Option<DMat3>, t: DVec3, h: f32) -> DVec3 {
     let k = inverse.map_or(1.0, |inverse| (inverse * t).length());
     let step = t * (f64::from(h) / k);

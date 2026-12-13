@@ -557,10 +557,20 @@ fn descriptor(
             Retained::into_super(t)
         }
     };
-    if d.flags.contains(RtasFlags::FAST_BUILD) {
-        desc.setUsage(MTLAccelerationStructureUsage::PreferFastBuild);
-    }
+    desc.setUsage(usage(d.flags));
     desc
+}
+
+/// The Metal usage `flags` ask a build for.
+pub(super) fn usage(flags: RtasFlags) -> MTLAccelerationStructureUsage {
+    let mut u = MTLAccelerationStructureUsage::None;
+    if flags.contains(RtasFlags::FAST_TRACE) {
+        u |= MTLAccelerationStructureUsage::PreferFastIntersection;
+    }
+    if flags.contains(RtasFlags::FAST_BUILD) {
+        u |= MTLAccelerationStructureUsage::PreferFastBuild;
+    }
+    u
 }
 
 fn primitive(

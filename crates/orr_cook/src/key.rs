@@ -9,25 +9,22 @@
 
 use orr_pack::{Class, Hash32};
 
-/// GDeflate level of the payload blobs of GDeflate archives.
-pub(crate) const GDEFLATE_LEVEL: i32 = 12;
-
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
-    (Class::Mesh, 42),
-    (Class::Texture, 15),
-    (Class::Material, 19),
-    (Class::Model, 8),
-    (Class::InstancePage, 15),
-    (Class::RasterSet, 5),
-    (Class::Skeleton, 5),
-    (Class::Clip, 6),
-    (Class::NeuralTextureSet, 7),
-    (Class::Subd, 5),
-    (Class::Volume, 2),
+    (Class::Mesh, 1),
+    (Class::Texture, 1),
+    (Class::Material, 1),
+    (Class::Model, 1),
+    (Class::InstancePage, 1),
+    (Class::RasterSet, 1),
+    (Class::Skeleton, 1),
+    (Class::Clip, 1),
+    (Class::NeuralTextureSet, 1),
+    (Class::Subd, 1),
+    (Class::Volume, 1),
     (Class::TextureTiles, 1),
-    (Class::Layout, 4),
+    (Class::Layout, 1),
 ];
 
 /// Cook version of user classes, which the cook stores as given.
@@ -99,20 +96,17 @@ impl Key {
     }
 }
 
-/// The key of an entry in an archive of blobs at zstd level `zstd_level`, with or without
-/// GDeflate payload blobs.
-pub(crate) fn stored_as(key: Hash32, zstd_level: i32, gdeflate: bool) -> Hash32 {
+/// The key of an entry in an archive of blobs at zstd level `zstd_level`, with GDeflate
+/// payload blobs at level `gdeflate` or none.
+pub(crate) fn stored_as(key: Hash32, zstd_level: i32, gdeflate: Option<i32>) -> Hash32 {
     let k = Key(blake3::Hasher::new()).bytes(&zstd_level.to_le_bytes());
-    if !gdeflate {
+    let Some(level) = gdeflate else {
         return k.hash(key).finish();
-    }
-    #[cfg(feature = "gdeflate")]
-    let commit = crate::gdeflate::COMMIT;
-    #[cfg(not(feature = "gdeflate"))]
-    let commit = "";
-    k.str("gdeflate")
-        .str(commit)
-        .bytes(&GDEFLATE_LEVEL.to_le_bytes())
+    };
+    // "filtered": GDeflate blobs keep the filters the GPU undoes (`Filter::for_gdeflate`).
+    k.str("gdeflate filtered")
+        .str(crate::gdeflate::COMMIT)
+        .bytes(&level.to_le_bytes())
         .hash(key)
         .finish()
 }

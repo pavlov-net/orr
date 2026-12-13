@@ -454,7 +454,8 @@ impl RigSpace {
         space
     }
 
-    /// The point of the mesh grid of step `2^k` m nearest bind space origin `bind_origin`.
+    /// The point of the mesh grid of step $2^k\,\mathrm{m}$ nearest bind space origin
+    /// `bind_origin`.
     pub(crate) fn snapped(bind_origin: DVec3, k: i8) -> DVec3 {
         let step = 2f64.powi(i32::from(k));
         (bind_origin / step).round() * step
@@ -1071,14 +1072,15 @@ fn linear(m: &Affine3) -> DMat3 {
 /// How far apart two joint transforms put what the joint moves, at most (m), and the rotation
 /// angle between them (degrees); `ib` is the linear part of its inverse bind.
 ///
-/// A point `x` of the joint's space lands `|(a - b) x|` apart, which is at most the distance of
-/// the origins and the most the difference of the linear parts stretches a vector of length
-/// `reach.carried`: that covers turns, scales and shears alike. An offset of `reach.lift` along
-/// the posed normal lands at most `lift |n_a - n_b|` apart. With `M` the skinning matrices'
-/// linear parts, `n` the unit of `M n0` or of `M^-T n0`, and `|u / |u| - v / |v|| <= 2 |u - v| /
-/// |v|`, that is at most `2 |M_a - M_b| / s` with `s` the smaller of their least singular values,
-/// and never past 2. Whatever stands between the skinning matrix and the normal, such as a copy's
-/// record, leaves that bound as it is.
+/// A point `x` of the joint's space lands $\lvert (a - b) x \rvert$ apart, which is at most the
+/// distance of the origins and the most the difference of the linear parts stretches a vector of
+/// length `reach.carried`: that covers turns, scales and shears alike. An offset of `reach.lift`
+/// along the posed normal lands at most $\mathit{lift}\,\lvert n_a - n_b \rvert$ apart. With `M`
+/// the skinning matrices' linear parts, `n` the unit of $M n_0$ or of $M^{-T} n_0$, and
+/// $\lvert u/\lvert u\rvert - v/\lvert v\rvert \rvert \le 2 \lvert u - v\rvert / \lvert v\rvert$,
+/// that is at most $2 \lvert M_a - M_b \rvert / s$ with `s` the smaller of their least singular
+/// values, and never past 2. Whatever stands between the skinning matrix and the normal, such as a
+/// copy's record, leaves that bound as it is.
 ///
 /// The angle is the larger of the angle between the frames of their linear parts, which a
 /// collapsed axis still completes, and the angle between any axis and its counterpart, which shows
@@ -1116,15 +1118,15 @@ pub(crate) fn spectral_norm(m: DMat3) -> f64 {
     singular_values(m).1
 }
 
-/// The least and largest singular values of `m`: the roots of the least and largest eigenvalues
-/// of `m^T m`, from the closed form of a symmetric 3 x 3 matrix's (Smith, 1961). The least keeps
-/// its digits down to about 1e-8 of the largest.
+/// The least and largest singular values of `m`: the roots of the least and largest eigenvalues of
+/// $m^T m$, from the closed form of a symmetric $3 \times 3$ matrix's (Smith, 1961). The least
+/// keeps its digits down to about $10^{-8}$ of the largest.
 pub(crate) fn singular_values(m: DMat3) -> (f64, f64) {
     let [least, _, largest] = squared_singular_values(m);
     (least.sqrt(), largest.sqrt())
 }
 
-/// The eigenvalues of `m^T m`, least first.
+/// The eigenvalues of $m^T m$, least first.
 fn squared_singular_values(m: DMat3) -> [f64; 3] {
     let s = m.transpose() * m;
     let diagonal = DVec3::new(s.x_axis.x, s.y_axis.y, s.z_axis.z);
@@ -1146,11 +1148,11 @@ fn squared_singular_values(m: DMat3) -> [f64; 3] {
     [least, middle, largest]
 }
 
-/// The symmetric stretch `V` of `m = V R`, with `R` a rotation: `sqrt(m m^T)`, from its singular
+/// The symmetric stretch `V` of $m = V R$, with `R` a rotation: $\sqrt{m m^T}$, from its singular
 /// values without eigenvectors (Hoger and Carlson, 1984). It differs from `m` by a turn of the
 /// space `m` takes vectors from, so it holds what `m` does to lengths and angles in the space it
-/// takes them to. Its entries hold their digits down to about 1e-8 of the largest singular value,
-/// and `m` may collapse one axis but not two.
+/// takes them to. Its entries hold their digits down to about $10^{-8}$ of the largest singular
+/// value, and `m` may collapse one axis but not two.
 pub(crate) fn left_stretch(m: DMat3) -> DMat3 {
     let [a, b, c] = squared_singular_values(m).map(f64::sqrt);
     let (i1, i2, i3) = (a + b + c, a * b + b * c + c * a, a * b * c);
@@ -1448,8 +1450,8 @@ mod tests {
         )
     }
 
-    /// A turn about z of `amplitude` degrees, `sin(2 pi t / period)`, keyed `rate` times a
-    /// second for `length` seconds and slerped between keys.
+    /// A turn about z of `amplitude` degrees, $\sin(2 \pi t / \mathit{period})$, keyed `rate` times
+    /// a second for `length` seconds and slerped between keys.
     fn swing(rate: f64, amplitude: f64, period: f64, length: f64) -> (SkeletonInfo, ClipSource) {
         let keys = (length * rate).round() as usize;
         let times: Vec<f32> = (0..=keys).map(|k| (k as f64 / rate) as f32).collect();

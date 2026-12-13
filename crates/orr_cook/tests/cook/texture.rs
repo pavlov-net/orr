@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use float_ktx2::{float_ktx2, with_swizzle};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, DataFormat, GltfSettings, InputChannels, Manifest,
-    MaterialPatch, Primaries, Quality, Source, TextureOverride, TextureRules, TextureSettings,
-    Usage,
+    MaterialPatch, PayloadCodec, Primaries, Quality, Source, TextureOverride, TextureRules,
+    TextureSettings, Usage,
 };
 use orr_math::Vec3;
 use orr_pack::material::{Material, slot};
@@ -31,14 +31,22 @@ fn cook(assets: Vec<AssetSpec>) -> Archive {
 }
 
 fn cook_at(assets: Vec<AssetSpec>, quality: Quality) -> Archive {
+    cook_with(ArchiveSpec::new(Target::Memory, assets), quality)
+}
+
+/// A zstd archive, whose payload blobs keep their filters.
+fn cook_zstd(assets: Vec<AssetSpec>) -> Archive {
+    let spec = ArchiveSpec {
+        codec: Some(PayloadCodec::Zstd),
+        ..ArchiveSpec::new(Target::Memory, assets)
+    };
+    cook_with(spec, CookOptions::default().quality)
+}
+
+fn cook_with(spec: ArchiveSpec, quality: Quality) -> Archive {
     let cooked = orr_cook::cook(
         &Manifest {
-            archives: vec![ArchiveSpec {
-                output: Target::Memory,
-                cell_log2: ArchiveSpec::DEFAULT_CELL_LOG2,
-                gdeflate: false,
-                assets,
-            }],
+            archives: vec![spec],
         },
         &CookOptions {
             quality,
@@ -193,7 +201,7 @@ fn bc_split_keeps_the_blocks() {
         (Usage::Normal, BcLayout::Bc5),
         (Usage::Linear1, BcLayout::Bc4),
     ] {
-        let a = cook(
+        let a = cook_zstd(
             [None, Some(false), Some(true)]
                 .into_iter()
                 .enumerate()
@@ -384,7 +392,7 @@ fn sample_octahedral(map: &[[f32; 4]], n: u32, d: [f32; 3]) -> [f32; 3] {
 }
 
 /// PSNR of `x / (1 + x)` between a source equirect and the map resampled back, both at
-/// `w` x `w / 2`.
+/// $w \times w / 2$.
 fn equirect_round_trip_psnr(
     src: impl Fn(f32, f32) -> [f32; 3],
     map: &[[f32; 4]],
@@ -447,7 +455,7 @@ fn environment_map_resamples_back_to_the_source() {
 
 /// Each light holds its disc's energy, points at it and takes its radius: at the zenith, off
 /// axis and on the horizon. The source's texel `a` and its bilinear read widen a disc of radius
-/// `r` to `sqrt(r^2 + a^2)`, under 0.5% at 11 texels; the bound leaves room for the texels at
+/// `r` to $\sqrt{r^2 + a^2}$, under 0.5% at 11 texels; the bound leaves room for the texels at
 /// its rim that fall under the threshold.
 #[test]
 fn environment_lights_keep_energy_direction_and_size() {
@@ -592,7 +600,7 @@ fn chain_bytes(format: u32, w: u32, h: u32) -> u64 {
         .sum()
 }
 
-/// A KTX2 of `w` x `h` RGBA8 texels `f(mip, x, y)` in `format` with every mip, and its mips
+/// A KTX2 of $w \times h$ RGBA8 texels `f(mip, x, y)` in `format` with every mip, and its mips
 /// as blocks.
 fn ktx2(
     w: u32,
@@ -1055,7 +1063,7 @@ fn unsigned_normal_codes_store_on_the_snorm_codes_around_them() {
 }
 
 /// A direction in the tangent plane stores its components themselves, so one along u reads 0
-/// across: glTF's anisotropy texture holds them at `0.5 v + 0.5`, where 128 reads 1/255.
+/// across: glTF's anisotropy texture holds them at $0.5 v + 0.5$, where 128 reads 1/255.
 #[test]
 fn anisotropy_directions_hold_zero_components_on_a_code() {
     let d = dir("direction-codes");

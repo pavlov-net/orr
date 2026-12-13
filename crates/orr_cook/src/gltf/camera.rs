@@ -30,12 +30,13 @@ use serde_json::Value;
 use crate::skin::{self, Graph};
 
 /// How close to 1 the determinant of the node's transform, its columns made unit length, is to
-/// define a view. glTF says only "close to"; this admits the rounding of f32 rotations, and
-/// skews up to about 0.25° (det ≈ 1 − θ²/2), whose rotation `from_mat3` takes as near as it is.
+/// define a view. glTF says only "close to"; this admits the rounding of f32 rotations, and skews
+/// up to about 0.25° ($\det \approx 1 - \theta^2/2$), whose rotation `from_mat3` takes as near as
+/// it is.
 const EPSILON: f64 = 1e-5;
 
-/// The rotation of the view that a node of global transform `l` (its upper 3×3) defines, or
-/// `None` where glTF 2.0's View Matrix section leaves it undefined: a column of zeros, or a
+/// The rotation of the view that a node of global transform `l` (its upper $3 \times 3$) defines,
+/// or `None` where glTF 2.0's View Matrix section leaves it undefined: a column of zeros, or a
 /// determinant of the column-normalized matrix not close to +1.
 fn view_rotation(l: DMat3) -> Option<DQuat> {
     let unit = |c: orr_math::DVec3| (c.length() > 0.0).then(|| c / c.length());

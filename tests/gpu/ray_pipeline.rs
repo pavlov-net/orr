@@ -607,7 +607,8 @@ fn stores_reach_the_shaders_that_follow() {
     let mut b = Builder::new();
     let (tlas, _) = base_scene(&mut b, [0, 16]);
     let t = hit_table(&p, 32, |_| Some((GROUP_VIS, Vec::new())));
-    let (w, h) = (1024u32, 1024u32);
+    // One live lane in the last Metal group exercises the exchange with padded lanes.
+    let (w, h) = (1025u32, 1024u32);
     let mut failed = Vec::new();
     for access in [0, MODE_SHADER_CALL, MODE_DEVICE] {
         for read in [0, MODE_READ_AFTER_CALL] {

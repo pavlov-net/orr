@@ -326,8 +326,8 @@ pub(crate) struct SrInputs<'a> {
     pub(crate) depth: &'a Image,
     /// Unjittered motion, previous UV minus current UV.
     pub(crate) motion: &'a Image,
-    /// 1x1; its first channel is the exposure that brings `color / pre_exposure` to the range
-    /// the tonemapper takes (mid gray near 0.18). Presets J and K read it; L meters the color
+    /// $1 \times 1$; its first channel is the exposure that brings `color / pre_exposure` to the
+    /// range the tonemapper takes (mid gray near 0.18). Presets J and K read it; L meters the color
     /// itself.
     pub(crate) exposure: &'a Image,
     /// The factor `color` was multiplied by, which NGX divides out.

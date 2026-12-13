@@ -1,0 +1,64 @@
+---
+// The version menu: in the header beside the theme menu, and in the mobile menu. It takes the place
+// of Starlight's language menu, which a site in one language doesn't show. A build at the root, as
+// in `bun run dev`, belongs to no version and has no menu.
+import Select from "@astrojs/starlight/components/Select.astro";
+import { base } from "../llms.ts";
+import { label } from "../versions.ts";
+
+const folder = base.slice(1);
+---
+
+{
+  folder && (
+    <orr-version-select data-folder={folder}>
+      <Select
+        icon="code-branch"
+        label="Version"
+        options={[{ label: label(folder), value: folder, selected: true }]}
+        width="7em"
+      />
+    </orr-version-select>
+  )
+}
+
+<script>
+  import { label, type Versions } from "../versions.ts";
+
+  // versions.json, which the worker serves beside the folders, read once for both copies of the menu.
+  let read: Promise<Versions | undefined> | undefined;
+
+  // Lists the versions, and goes to the same page in the version picked.
+  class VersionSelect extends HTMLElement {
+    constructor() {
+      super();
+      const select = this.querySelector("select");
+      const current = this.dataset["folder"];
+      if (!select || !current) return;
+      select.addEventListener("change", () => {
+        const rest = location.pathname.slice(current.length + 1);
+        location.assign(`/${select.value}${rest}${location.search}${location.hash}`);
+      });
+      // Back from another version brings this page from the cache with that version picked.
+      window.addEventListener("pageshow", () => {
+        select.value = current;
+      });
+      read ??= fetch("/versions.json").then((response) =>
+        response.ok ? (response.json() as Promise<Versions>) : undefined,
+      );
+      void read.then((versions) => {
+        if (!versions) return;
+        const names = ["main", ...versions.releases];
+        if (!names.includes(current)) names.push(current);
+        const [newest] = versions.releases;
+        select.replaceChildren(
+          ...names.map((name) => {
+            const text = name === newest ? `${label(name)} (latest)` : label(name);
+            return new Option(text, name, false, name === current);
+          }),
+        );
+      });
+    }
+  }
+  customElements.define("orr-version-select", VersionSelect);
+</script>

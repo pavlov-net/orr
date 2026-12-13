@@ -117,7 +117,9 @@
 //!
 //! A network's colors are linear Rec.709, which MaterialX and UsdShade values convert to from
 //! their spaces and which primvars and fallbacks hold; the mapped material holds them in linear
-//! Rec.2020.
+//! Rec.2020. `subsurface_radius_scale` is a color3, whose authored values MaterialX translates
+//! like any color's ("implementations are expected to translate those color values"), so it
+//! converts with them; its nodedef default names no color space and stands as stated.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
@@ -721,6 +723,10 @@ pub(crate) fn map(
         m.displacement(d)?;
     }
     crate::shading_model::colors_to_rec2020(&mut m.material);
+    if m.source(surface, "subsurface_radius_scale").is_some() {
+        let s = &mut m.material.subsurface_radius_scale;
+        *s = crate::shading_model::rec2020(*s);
+    }
     Ok(Mapped {
         material: m.material,
         textures: m.textures,
@@ -2066,12 +2072,13 @@ impl Mapper<'_, '_> {
     /// stands in.
     ///
     /// Nodes `rotate3d` turns `in` about `axis` by `amount` degrees, and the library's
-    /// implementation, `v cos a + (v x axis) sin a + ...`, turns it clockwise seen from the
-    /// axis's tip. The layer's BSDF reads the tangent's direction across its normal, so with
-    /// `axis` the normal the layer shades with, the direction is `in` turned toward `-(N x T)`.
-    /// The material's rotation turns toward the bitangent, which is `N x T` or, where the uvs
-    /// mirror, `-(N x T)`: the two agree whatever the mirroring only where a turn and its opposite
-    /// name one line, at multiples of 90 degrees, and the BSDF's anisotropy reads a line.
+    /// implementation, $v \cos a + (v \times \mathit{axis}) \sin a + \dots$, turns it clockwise
+    /// seen from the axis's tip. The layer's BSDF reads the tangent's direction across its normal,
+    /// so with `axis` the normal the layer shades with, the direction is `in` turned toward
+    /// $-(N \times T)$. The material's rotation turns toward the bitangent, which is $N \times T$
+    /// or, where the uvs mirror, $-(N \times T)$: the two agree whatever the mirroring only where a
+    /// turn and its opposite name one line, at multiples of 90 degrees, and the BSDF's anisotropy
+    /// reads a line.
     fn rotated_tangent(
         &mut self,
         n: usize,

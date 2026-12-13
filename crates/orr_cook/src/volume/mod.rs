@@ -1,6 +1,6 @@
 //! Volume cook: scalar grids from OpenVDB files or memory into one volume entry
 //! (`orr_pack::volume`): sparse bricks with aprons, quantized per grid, in pages, with a
-//! majorant per 4^3 bricks.
+//! majorant per $4^3$ bricks.
 
 mod vdb;
 
@@ -22,7 +22,7 @@ use crate::key::Key;
 use crate::state::{Memo, read_checked};
 use crate::{Error, Result, mount};
 
-/// Voxels of one 8^3 block, x fastest.
+/// Voxels of one $8^3$ block, x fastest.
 pub type Block = [f32; 512];
 
 /// A volume source.
@@ -76,7 +76,7 @@ pub enum GridVoxels {
         /// One value per voxel.
         values: Vec<f32>,
     },
-    /// 8^3 blocks by block coordinate: block `b` holds voxels `8 b` to `8 b + 7`.
+    /// $8^3$ blocks by block coordinate: block `b` holds voxels $8 b$ to $8 b + 7$.
     Blocks(Vec<([i32; 3], Box<Block>)>),
 }
 
@@ -146,7 +146,7 @@ pub struct VolumeGridReport {
     pub name: String,
     /// Its storage format, as a [`vk`] format.
     pub vk_format: u32,
-    /// Input blocks of 8^3 voxels with a value other than the background.
+    /// Input blocks of $8^3$ voxels with a value other than the background.
     pub blocks: usize,
     /// Bricks stored, each with its apron.
     pub bricks: usize,
@@ -239,7 +239,7 @@ pub(crate) fn plan<'m>(
     })
 }
 
-/// One input grid as 8^3 blocks with a value other than its background.
+/// One input grid as $8^3$ blocks with a value other than its background.
 struct SourceGrid<'a> {
     name: String,
     background: f32,

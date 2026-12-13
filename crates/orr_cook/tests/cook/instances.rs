@@ -102,7 +102,7 @@ fn rotation(rng: &mut Rng) -> Quat {
     if rng.next().is_multiple_of(2) { -q } else { q }
 }
 
-/// The grid step of the fixture models' meshes, 2^-11 m.
+/// The grid step of the fixture models' meshes, $2^{-11}\,\mathrm{m}$.
 const GRID_STEP: f64 = 1.0 / 2048.0;
 
 /// The bounds of the block fixture.
@@ -612,7 +612,8 @@ fn an_outlying_scale_leaves_the_range_to_the_rest() {
 }
 
 /// The page's box holds every decoded translation: the highest copy here is two thirds of the
-/// 2^-13 m step past a grid point, so its compact record rounds up past where it was placed.
+/// $2^{-13}\,\mathrm{m}$ step past a grid point, so its compact record rounds up past where it was
+/// placed.
 #[test]
 fn the_page_box_holds_a_copy_its_record_rounds_up() {
     let at = |x: f64| Placement {

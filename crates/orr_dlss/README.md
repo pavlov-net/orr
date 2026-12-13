@@ -3,6 +3,11 @@
 DLSS ray reconstruction, super resolution, DLAA and frame generation through NVIDIA NGX on
 Vulkan, without Streamline.
 
+orr_dlss is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
+Metal. See its [API docs](https://orr.graphics/rust/orr_dlss/).
+
+Applications using `orr` get DLSS through its default `dlss` feature, as `orr::output::dlss`.
+
 ## Building
 
 The DLSS SDK is not part of this crate. Download it from NVIDIA under its license and set
@@ -30,7 +35,7 @@ then `DlssSdk::new` on it. `RayReconstruction::record`, `SuperResolution::record
 traced views; super resolution upscales views that are not path traced, such as raster debug
 views. Frame generation is usually driven by orr_output's `Display`, which presents the
 generated images. The `raw` module offers the same features on lye handles for programs
-without orr_gpu. Its `lye::` types are lye at the git rev the workspace pins.
+without orr_gpu. Its `lye::` types come from lye 0.1.
 
 ## Runtime DLLs
 

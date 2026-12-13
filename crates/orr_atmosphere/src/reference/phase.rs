@@ -31,7 +31,7 @@ fn sample_henyey_greenstein(g: f64, rng: &mut Rng) -> f64 {
     ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
 }
 
-/// Henyey-Greenstein proposals accepted in proportion to `1 + alpha cos^2`.
+/// Henyey-Greenstein proposals accepted in proportion to $1 + \alpha \cos^2$.
 fn sample_draine(g: f64, alpha: f64, rng: &mut Rng) -> f64 {
     loop {
         let cos = sample_henyey_greenstein(g, rng);
@@ -41,7 +41,7 @@ fn sample_draine(g: f64, alpha: f64, rng: &mut Rng) -> f64 {
     }
 }
 
-/// Cornette-Shanks is Draine with alpha 1; Rayleigh is Cornette-Shanks with g 0.
+/// Cornette-Shanks is Draine with $\alpha$ 1; Rayleigh is Cornette-Shanks with $g$ 0.
 pub(super) fn sample_cornette_shanks(g: f64, rng: &mut Rng) -> f64 {
     sample_draine(g, 1.0, rng)
 }

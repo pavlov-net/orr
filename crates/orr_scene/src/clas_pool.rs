@@ -845,7 +845,6 @@ impl ClasPool {
                 src: GpuAddress(0),
             },
         );
-        list.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
     }
 
     /// Replays a landed batch on the reference: its frees, takes and allocations, given

@@ -615,13 +615,6 @@ public bool path_counted(PathRoot r, uint scattered, bool walked = false)
     return mode == PATH_DIRECT ? scattered == 0 : mode == PATH_INDIRECT ? scattered > 0 : mode != PATH_SUBSURFACE || walked;
 }
 
-// Whether the view's paths trace their camera rays, whose hits are their first vertices and
-// write the view's G-buffer.
-public bool traces_primary(PathRoot r)
-{
-    return may(MAY_TRACED) && (r.light_flags & LIGHT_TRACED_PRIMARY) != 0;
-}
-
 // Writes the hit `sh` of `slot`'s camera ray along `dir` as `pixel`'s G-buffer surface, as the
 // material resolve writes a rastered one: the visibility word, naming the pixel's own visible
 // cluster, the surface's words, its origin word, its motion and its depth, into the HZB's mip 0
@@ -650,7 +643,7 @@ void write_primary(PathRoot r, uint slot, uint2 pixel, SurfaceHit sh)
     }
     g.raster_error = sh.geometric_error;
     g.bsdf.emission = apply_hdr_ceiling(g.bsdf.emission * v.exposure[v.exposure_slot].pre_exposure);
-    GBufferWords words = encode_gsurface(g, raster.x.index != IMAGE_NONE);
+    GBufferWords words = encode_gsurface(g, may2(MAY2_EXTENDED) && raster.x.index != IMAGE_NONE);
     uint flags = words.a.w >> 24;
     raster.a.get<RWTexture2D<uint4>>()[pixel] = words.a;
     raster.b.get<RWTexture2D<uint2>>()[pixel] = words.b;
@@ -881,7 +874,7 @@ struct GBufferLight : IVertexLight
 {
     float3 light(PathRoot r, uint4* at, Bsdf b, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
     {
-        return b.emission() / r.view.exposure[r.view.exposure_slot].pre_exposure;
+        return b.emission_layer() * g.bsdf.emission / r.view.exposure[r.view.exposure_slot].pre_exposure;
     }
 }
 
@@ -1056,6 +1049,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             spectral = start_spectral(r, slot, at, pixel);
     }
     Bsdf b = on.prepare(r, x, cold, inside, dispersive ? spectral.hero() : 0.0);
+    // The walks this vertex starts bring all of its walk lobe's light.
+    b.walk_apart = walks;
     if (LAYER && first && path_layer_view(r))
     {
         LobeAlbedo albedo = b.albedo();
@@ -1073,7 +1068,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         added += throughput * emits.light(r, at, b, g, pixel, w0, first, scattered, mode.one_technique);
 
     // The cache holds the light a vertex scatters by its albedo: a path ends in it past its first
-    // vertex where its ray was diffuse or its footprint has outgrown the cell.
+    // vertex where its ray was diffuse or its footprint has outgrown the cell, at a surface that
+    // scatters mostly through broad lobes (`cache_takes`).
     float3 u_cell = rng.next4().xyz;
     // Past the root's dielectric depth a path ends at its layer, with the cache's light for the
     // interior there.
@@ -1104,11 +1100,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         if (update)
         {
             // An update path also skips the cell it last added to, whose light would feed on itself.
-            ends = scattered >= 2 && (last || apart) && any(cell.key != load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xy);
+            ends = scattered >= 2 && (last || (apart && cache_takes(b))) && any(cell.key != load_coherent(path_record(r, slot) + UPDATE_CELL_AT).xy);
         }
         else
         {
-            ends = last || ((was_diffuse || cone.x > cell.size) && apart);
+            // Update paths shade subsurface as diffuse reflection, so a cell holds none of the
+            // light a walk carries in from elsewhere on the surface: a vertex that may walk goes on.
+            ends = last || (!walks && (was_diffuse || cone.x > cell.size) && apart && cache_takes(b));
         }
         float3 cached;
         if (ends && cache_lookup(r.cache, cell.key, cached))
@@ -1864,7 +1862,7 @@ public void path_gather(PathRoot r, uint slot, GatherCall c)
 // What a vertex hands the gather of the reference's map of caustic photons (`path_map_gather`):
 // the parameters its BSDF was prepared from, with the IOR outside it, and what the grid's gather
 // takes (`GatherCall`) but the albedos, which the BSDF gives per photon: of a thin wall from both
-// sides; or where a subsurface walk leaves, the exit lobe of those parameters, whose seed it takes.
+// sides; or where a subsurface walk leaves, the exit lobe of those parameters.
 public struct MapGatherCall
 {
     BsdfParams p;
@@ -1873,7 +1871,6 @@ public struct MapGatherCall
     float3 view;
     uint flags;              // MAP_GATHER_*
     float3 throughput;
-    uint seed;
     uint4 at;
 }
 
@@ -1892,7 +1889,6 @@ MapGatherCall map_gather_call(GatherCall c, BsdfParams p, PathVertex x, float ex
     m.view = x.view;
     m.flags = (thin ? MAP_GATHER_THIN : 0) | (exit ? MAP_GATHER_EXIT : 0);
     m.throughput = throughput;
-    m.seed = 0;
     m.at = c.at;
     return m;
 }
@@ -1930,7 +1926,7 @@ struct MapReceiver : IPhotonReceiver
 public void path_map_gather(PathRoot r, uint slot, MapGatherCall c)
 {
     bool exit = (c.flags & MAP_GATHER_EXIT) != 0;
-    MapReceiver receiver = { bsdf_prepare(c.p, c.normal, c.view, c.exterior), c.normal, exit, { c.p, c.normal, c.seed } };
+    MapReceiver receiver = { bsdf_prepare(c.p, c.normal, c.view, c.exterior), c.normal, exit, { c.p, c.normal } };
     float3 e = map_radiance(r.caustics, asfloat(c.at.xyz), oct_decode_snorm16(c.at.w), (c.flags & MAP_GATHER_THIN) != 0, receiver);
     add_radiance(path_hot(r, slot), c.throughput * e);
 }
@@ -2385,7 +2381,7 @@ void store_walk(PathRoot r, uint4* cold, PathVertex x, float3 wi, bool gbuffer, 
     uint copy;
     if (!gbuffer && hit_copy(r.scene, g.instance, copy))
         owner = copy;
-    store_walk_words(cold, walk_from(x, g.bsdf, wi, rng), owner);
+    store_walk_words(cold, walk_from(r, x, g.bsdf, wi, rng), owner);
 }
 
 // Stores walk `e`, which has taken no step, in a path's cold words `cold`, with what it stays in,
@@ -2632,10 +2628,10 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
 // transmittance dims, and its next ray from the phase function. A scatter that walks the
 // interior's dense medium leaves the walk in the path's cold words (`MEDIUM_WALKS`) for its raygen
 // to run. Where a walk stops at its cap (`MEDIUM_CAPPED`) it leaves where the path entered the
-// interior, along a cosine draw, with the subsurface table's share; the path then lies past that
-// surface, and the vertex takes the lights but the environment as `InteriorExitScatter` gathers
-// them, which its ray meets for nothing (`PDF_LIT`). The walk was the bounce of the vertex where
-// it leaves.
+// interior, along a cosine draw, with the share it would yet carry out (`capped_share`); the path
+// then lies past that surface, and the vertex takes the lights but the environment as
+// `InteriorExitScatter` gathers them, which its ray meets for nothing (`PDF_LIT`). The walk was
+// the bounce of the vertex where it leaves.
 public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
 {
     // The reference's flight through the linked medium runs the vertex where it scatters.
@@ -2668,7 +2664,8 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     bool along = (flags & HOT_COUNTED) != 0;
     flags &= ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
     uint2 pixel = slot_pixel(r, slot);
-    bool capped = kind == MEDIUM_CAPPED;
+    // Only an interior's dense walk stops at its cap.
+    bool capped = may(MAY_SCATTERING) && kind == MEDIUM_CAPPED;
     bool walked = capped || words.w != 0;
     float3 dir = oct_decode_snorm16(w1.x);
     float3 point = asfloat(w0.xyz) + (capped ? float3(0.0) : dir * asfloat(word));
@@ -2728,10 +2725,10 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         uint4 entry = load_coherent(cold + COLD_ENTERED_WORD);
         point = asfloat(entry.xyz);
         normal = oct_decode_snorm16(entry.w);
+        throughput *= capped_share(r, e, asfloat(w0.xyz), dir, point, normal, true, medium);
         float3 tangent, bitangent;
         orthonormal_basis(normal, tangent, bitangent);
         dir = normalize(from_local(sample_cosine_hemisphere(rng.next2()), tangent, bitangent, normal));
-        throughput *= capped_walk_share(r.subsurface_table, e.volume.albedo, e.volume.anisotropy, r.sss_max_steps, ior);
         // The light lies past the surface, outside the interior the walk went through, which the
         // path leaves.
         Interior interior = load_interior(cold);
@@ -3304,12 +3301,40 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     store_coherent(at + 2, uint4(as_halves(cone), asuint(job_blue), offset, job_light));
 }
 
+// `capped_walk_share` of real-time walk `e`, stopped at its cap at `origin` having reached the
+// scatter there along `arrival`, through the walk's own surface (in interior `owner` where
+// `interior`, else on copy `owner`) where a query from `origin` along the normal it entered by
+// meets it, with that hit's vertex-normal curvature; else through the plane it entered by, at
+// `surface` with outward `normal`. The path still leaves where it entered: the hit's material
+// stays unresolved. The query takes every surface as opaque, as the walk takes its own.
+float3 capped_share(PathRoot r, Walk e, float3 origin, float3 arrival, float3 surface, float3 normal, bool interior, uint owner)
+{
+    float curvature = 0.0;
+    uint mask = interior ? MASK_OPAQUE | MASK_DIELECTRIC : MASK_OPAQUE;
+    Hit h = trace_closest(scene_traced(r.scene), path_ray(origin, normal, positive_infinity()), mask, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());
+    TracedTriangle tri;
+    if (h.hit && h.cluster_id >= 0 && (interior || on_instance(r.scene, h.instance_index, owner))
+        && traced_triangle(r.scene, h.instance_index, uint(h.cluster_id), h.primitive_index, false, tri)
+        && (!interior || tri.material == owner))
+    {
+        float3 n[3] = corner_normals(tri, normal);
+        float2 u = h.barycentrics;
+        float3 at = unit_direction((1.0 - u.x - u.y) * n[0] + u.x * n[1] + u.y * n[2], normal);
+        // The query leaves from inside, so the surface's outward side is the query's.
+        float side = dot(at, normal) >= 0.0 ? 1.0 : -1.0;
+        surface = origin + normal * h.t;
+        normal = side * at;
+        curvature = side * mean_curvature(tri, n);
+    }
+    return capped_walk_share(r.subsurface_table, e, origin, arrival, surface, normal, curvature);
+}
+
 // The vertex of `slot`'s path where a subsurface walk leaves through surface `x`, in hot words
 // `at` whose throughput holds the walk's, its ray's cone `cone` there: it scatters by the walk's
 // exit (`WalkExitScatter`) with the surface's parameters, takes light only along a way its normals
 // agree on, by next-event estimation every time, and draws its next ray by the exit's cosine lobe.
 // The exit is the walk's bounce, which its entry counted. A walk `capped` at its cap takes the
-// subsurface table's share of its throughput here.
+// share of its throughput it would yet carry out here (`capped_share`).
 void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex x, float2 cone, uint4 input)
 {
     bool capped = input.x != 0;
@@ -3335,11 +3360,12 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
         if (bent)
             throughput = float3(1.0);
     }
-    if (capped)
+    // A re-run's light took the share in the run that kept it.
+    if (capped && !bent)
     {
         uint owner;
         Walk e = load_walk(path_cold(r, slot), r.frame, owner);
-        throughput *= capped_walk_share(r.subsurface_table, e.volume.albedo, e.volume.anisotropy, r.sss_max_steps, 1.0);
+        throughput *= capped_share(r, e, asfloat(w0.xyz), oct_decode_snorm16(w1.x), x.surface.position, x.surface.geometric_normal, false, owner);
     }
     GSurface g = x.surface;
     Sampler rng = path_sampler(r, pixel);
@@ -3354,7 +3380,7 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
     uint opaque = (flags >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     bool counted = path_counted(r, opaque - 1, true);
     flags = counted ? flags | HOT_COUNTED : flags & ~HOT_COUNTED;
-    WalkExitScatter f = walk_exit(x, g.bsdf, rng);
+    WalkExitScatter f = walk_exit(x, g.bsdf);
     // What the exit hands the gather of the caustic photons' grid: its own lobe, which the light
     // pick evaluates toward its normal.
     GatherCall gather = {};
@@ -3384,9 +3410,7 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
         if (may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP)
         {
             gathers = false;
-            MapGatherCall m = map_gather_call(gather, g.bsdf, x, 1.0, true, false, throughput);
-            m.seed = f.seed;
-            call_map_gather(m);
+            call_map_gather(map_gather_call(gather, g.bsdf, x, 1.0, true, false, throughput));
         }
     }
     if (may2(MAY2_MANIFOLDS))
@@ -3631,7 +3655,8 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     else
         left = path_vertex<M, 2, NoLight, OnOpaque, false>(r, slot, at, x, dir, t, footprint, NoLight(), OnOpaque(), payload, exterior);
     // The surface the vertex where a walk leaves takes: this one, where a walk leaves here, or
-    // where one starts here, this one seen from the ray, for where it stops at its cap.
+    // where one starts here, this one seen from the ray, for where it stops at its cap and the
+    // point its steps count from.
     if (path_walks(LAYER) && left != 0)
         store_exit(path_cold(r, slot), exit_vertex_of(x, dir, !exits));
     payload.y = left;
@@ -3701,13 +3726,21 @@ public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, uint4 input)
 
 // Vertex `x` where a subsurface walk leaves, reached along `dir`: its normals face out, along the
 // walk's last step, or, `capped` where the walk leaves by the surface it entered, along which `dir`
-// reached it, against `dir`, the way it was seen from.
+// reached it, against `dir`, the way it was seen from. There a vertex that leaves from the plane of
+// the triangle seen lies on that plane, where the walk's medium starts, and its rays leave from
+// where they did.
 PathVertex exit_vertex_of(PathVertex x, float3 dir, bool capped)
 {
     float3 out = capped ? -dir : dir;
     if (dot(x.surface.geometric_normal, out) < 0.0)
         flip_geometric_normal(x);
     float3 ng = x.surface.geometric_normal;
+    if (capped)
+    {
+        SurfaceOrigin o = vertex_surface_origin(x);
+        x.surface.position -= ng * o.plane;
+        x.origin_margin = o.error;
+    }
     x.surface.normal = dot(x.surface.normal, ng) < 0.0 ? -x.surface.normal : x.surface.normal;
     x.view = x.surface.normal;
     return x;
@@ -3810,7 +3843,8 @@ public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
         store_coherent(at + 2, uint4(w2.xy, 0, w2.w));
     float exterior;
     payload.y = path_vertex<M, 1, GBufferLight, OnOpaque, false>(r, slot, at, x, -x.view, behind ? 0.0 : distance, footprint, GBufferLight(), OnOpaque(), payload, exterior);
-    // Where the walk the vertex starts stops at its cap it leaves here.
+    // Where the walk the vertex starts stops at its cap it leaves here, and its steps count from
+    // here.
     if (path_walks(false) && payload.y == PAYLOAD_WALKS)
         store_exit(path_cold(r, slot), exit_vertex_of(x, -x.view, true));
 }
@@ -3945,7 +3979,11 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
         }
         p.radiance += p.throughput * e;
     }
-    store_hot(at, p);
+    store_coherent(at, uint4(asuint(p.origin), p.flags));
+    // The reference sky draw reads the direction after the miss packs it again.
+    if (may(MAY_REFERENCE) && (pending.w & SKY_PENDING) != 0)
+        store_coherent(at + 1, uint4(oct_encode_snorm16(p.dir), 0, 0, 0));
+    store_coherent(at + 3, uint4(asuint(p.radiance), asuint(p.pdf)));
     return pending;
 }
 

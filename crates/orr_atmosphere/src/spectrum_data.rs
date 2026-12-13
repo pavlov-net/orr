@@ -54,7 +54,7 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-/// Solar irradiance averaged over each bin, W m^-2 nm^-1.
+/// Solar irradiance averaged over each bin, $\mathrm{W\,m^{-2}\,nm^{-1}}$.
 pub(crate) const SOLAR_IRRADIANCE: [f64; 48] = [
     1.11776, 1.14259, 1.01249, 1.14716, 1.72765, 1.73054, 1.6887, 1.61253, 1.91198, 2.03474,
     2.02042, 2.02212, 1.93377, 1.95809, 1.91686, 1.8298, 1.8685, 1.8931, 1.85149, 1.8504, 1.8341,
@@ -63,7 +63,7 @@ pub(crate) const SOLAR_IRRADIANCE: [f64; 48] = [
     1.14683, 1.12362, 1.1058, 1.07124, 1.04992,
 ];
 
-/// Ozone absorption cross section at 233 K averaged over each bin, m^2.
+/// Ozone absorption cross section at 233 K averaged over each bin, $\mathrm{m^2}$.
 pub(crate) const OZONE_CROSS_SECTION: [f64; 48] = [
     1.18e-27, 2.182e-28, 2.818e-28, 6.636e-28, 1.527e-27, 2.763e-27, 5.52e-27, 8.451e-27,
     1.582e-26, 2.316e-26, 3.669e-26, 4.924e-26, 7.752e-26, 9.016e-26, 1.48e-25, 1.602e-25,

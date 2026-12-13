@@ -726,7 +726,7 @@ fn read_rows<S: Simd>(
 
 #[cfg(test)]
 mod tests {
-    /// L1738 allows uint32 indices, and 2^24 + 1 has no f32.
+    /// L1738 allows uint32 indices, and $2^{24} + 1$ has no f32.
     #[test]
     fn sparse_u32_indices_stay_exact() {
         let json = r#"{"asset":{"version":"2.0"},

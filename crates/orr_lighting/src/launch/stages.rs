@@ -386,8 +386,10 @@ impl Table {
                 folded("manifold_walk", Role::ManifoldWalk),
             ));
         }
-        // Any surface of the G-buffer may be a path's first vertex.
-        let first = viewed.then(|| {
+        // Reference views trace the first surface. A covering pipeline with updates can
+        // also serve real-time views, which can start at any surface of the G-buffer.
+        let reference_only = may & MAY_REFERENCE != 0 && may & MAY_UPDATE == 0;
+        let first = (viewed && !reference_only).then(|| {
             Self::stage(
                 &mut specs,
                 Spec {
@@ -886,8 +888,7 @@ pub struct StageSize {
     pub own: Option<i64>,
 }
 
-/// The stages of the pipeline of paths that may meet `may`, from `kernels`: each folded with its
-/// constants once, for the sizes and for the driver, and what each hands the driver.
+/// The pipeline's stages, with SPIR-V folded when the backend or diagnostics need it.
 struct Folded {
     table: Table,
     /// Each stage's code as the driver is handed it; none where that is its module's code.
@@ -896,13 +897,15 @@ struct Folded {
 }
 
 impl Folded {
-    /// Folds every stage the sizes need on `threads`, in the code of `variant`: the table's, and
-    /// those they are measured against.
+    /// Folds the stages on `threads`, in the code of `variant`: the table's, and with `compare`
+    /// those they are measured against. Metal takes its stages unfolded, so there it folds only
+    /// with `compare`, for the sizes.
     fn new(
         kernels: &KernelSet,
         may: u64,
         variant: Variant,
         threads: CompileThreads<'_>,
+        compare: bool,
     ) -> Result<Self, Error> {
         let table = Table::new(may, kernels);
         let specs = &table.specs;
@@ -935,7 +938,7 @@ impl Folded {
                     },
                     ..*spec
                 };
-                (!std::ptr::eq(modules[at], own)).then(|| fold(own, standard))
+                (compare && !std::ptr::eq(modules[at], own)).then(|| fold(own, standard))
             })
             .collect();
         // A stage made for a linked surface is measured against the standard surface's stage of
@@ -944,7 +947,7 @@ impl Folded {
         let standard: Vec<Option<usize>> = specs
             .iter()
             .map(|spec| {
-                spec.linked(kernels.surfaces)
+                (compare && spec.linked(kernels.surfaces))
                     .then(|| {
                         let standard = Spec {
                             hit_surface: 0,
@@ -955,7 +958,6 @@ impl Folded {
                     .transpose()
             })
             .collect::<Result<_, Error>>()?;
-        let constants: Vec<_> = folds.iter().map(|(_, spec)| spec.constants()).collect();
         // The code of each module once, in parallel: a module no kernel store has compiles.
         let mut unique: Vec<&'static orr_shaders::ShaderModule> = Vec::new();
         for &(m, _) in &folds {
@@ -964,6 +966,19 @@ impl Folded {
             }
         }
         let codes = threads.map(unique.len(), |i| unique[i].code(variant));
+        // Metal specializes its libraries with function constants. Only the instruction
+        // diagnostics need the SPIR-V of each stage.
+        if cfg!(target_vendor = "apple") && !compare {
+            for code in codes {
+                code.map_err(orr_gpu::Error::from)?;
+            }
+            return Ok(Self {
+                code: vec![None; specs.len()],
+                table,
+                sizes: Vec::new(),
+            });
+        }
+        let constants: Vec<_> = folds.iter().map(|(_, spec)| spec.constants()).collect();
         let stages = folds
             .iter()
             .zip(&constants)
@@ -1036,7 +1051,7 @@ pub fn path_stage_sizes(
     may: u64,
     variant: Variant,
 ) -> Result<PathStageSizes, Error> {
-    Folded::new(kernels, may, variant, CompileThreads::default())
+    Folded::new(kernels, may, variant, CompileThreads::default(), true)
         .map(|f| PathStageSizes::new(f.sizes))
 }
 
@@ -1046,6 +1061,7 @@ pub(crate) struct PathPipeline {
     pub(super) pipeline: RayPipeline,
     /// The raygen record of each source by its id.
     pub(super) raygens: [Option<u32>; 5],
+    pub(crate) has_first_vertex: bool,
     groups: HitGroups,
 }
 
@@ -1056,7 +1072,7 @@ impl PathPipeline {
     }
 
     /// Compiles the pipeline from `kernels` on `threads` for paths that may meet `may`: the
-    /// stages a scene of that mask can reach, each folded with it.
+    /// stages a scene of that mask can reach, each folded with it where the driver takes SPIR-V.
     pub(crate) fn new(
         device: &Device,
         kernels: &KernelSet,
@@ -1064,8 +1080,13 @@ impl PathPipeline {
         may: u64,
     ) -> Result<Self, Error> {
         let started = Instant::now();
-        let Folded { table, code, sizes } =
-            Folded::new(kernels, may, device.caps().kernels, threads)?;
+        let Folded { table, code, sizes } = Folded::new(
+            kernels,
+            may,
+            device.caps().kernels,
+            threads,
+            log::log_enabled!(log::Level::Info),
+        )?;
         let sizes = PathStageSizes::new(sizes);
         let folded = started.elapsed().as_secs_f64();
         let name = format!("path pipeline {may:#x}");
@@ -1097,10 +1118,13 @@ impl PathPipeline {
             .map(|(((spec, (bytes, entries)), label), code)| {
                 let m = module(kernels, spec.kernel.own())?;
                 let stage = ShaderStage::new(device, m, spec.entry, SpecData { entries, bytes })?;
-                let spirv = stage.spirv;
-                Ok(stage
-                    .folded(code.as_deref().unwrap_or(spirv))
-                    .labeled(label))
+                let stage = if cfg!(target_vendor = "apple") {
+                    stage
+                } else {
+                    let spirv = stage.spirv;
+                    stage.folded(code.as_deref().unwrap_or(spirv))
+                };
+                Ok(stage.labeled(label))
             })
             .collect::<Result<Vec<_>, Error>>()?;
         // A source's record is its place among the raygens the pipeline holds.
@@ -1151,7 +1175,7 @@ impl PathPipeline {
         };
         let pipeline = device.create_ray_pipeline(&desc, &name)?;
         log::info!(
-            "{name}: {} stages, {} instructions handed over, made in {:.1} s, {folded:.1} s of \
+            "{name}: {} stages, {} SPIR-V instructions, made in {:.1} s, {folded:.1} s of \
              it folding{}",
             stages.len(),
             sizes.instructions,
@@ -1161,6 +1185,7 @@ impl PathPipeline {
         Ok(Self {
             pipeline,
             raygens,
+            has_first_vertex: table.first.is_some(),
             groups: table.groups,
         })
     }

@@ -59,7 +59,7 @@ public float3 place(Placement p, float3 x)
 }
 
 /// The coordinate scale whose rounding a point placed by `pl` from mesh-space coordinates up to
-/// `vmax` (componentwise, >= 0) carries, beside its own magnitude: the largest render-space
+/// `vmax` (componentwise, $\ge 0$) carries, beside its own magnitude: the largest render-space
 /// coordinate `pl`'s linear part makes of them, which with the point's magnitude bounds the
 /// translation too, and the PTLAS's rounding in the frame it places the copy in.
 public float coordinate_scale(Placement pl, float3 vmax)
@@ -816,7 +816,7 @@ public struct SurfaceHit
 /// offset. An area of 0 off a triangle.
 public struct HitTriangle
 {
-    float area;      ///< render-space area, m²; 0 off a triangle
+    float area;      ///< render-space area, $\mathrm{m^2}$; 0 off a triangle
     float3 normal;   ///< unit front-face normal
     float3 position; ///< the point hit, render space
 }
@@ -1412,6 +1412,40 @@ public float2 resolve_shifts(SceneRoot* s, TracedTriangle tri, float2 bary)
     return float2(w >= step.x ? step.x : -step.x, w >= step.y ? step.y : -step.y);
 }
 
+/// The render-space unit vertex normals of triangle `tri`'s corners, `fallback` for a corner with
+/// none.
+public float3[3] corner_normals(TracedTriangle tri, float3 fallback)
+{
+    float3x3 normals = normal_matrix(tri.placement.linear);
+    float3 n[3];
+    for (uint c = 0; c < 3; c++)
+        n[c] = unit_direction(mul(normals, tri.corners.attributes[c].normal), fallback);
+    return n;
+}
+
+/// The mean curvature (1/m) of the surface that triangle `tri`'s interpolated vertex normals `n`
+/// (`corner_normals`) describe: half the trace of the normal's change across the triangle, before
+/// it is made unit, positive where convex. 0 on a triangle with no area.
+public float mean_curvature(TracedTriangle tri, float3 n[3])
+{
+    float3 d1 = mul(tri.placement.linear, tri.corners.position[1] - tri.corners.position[0]);
+    float3 d2 = mul(tri.placement.linear, tri.corners.position[2] - tri.corners.position[0]);
+    float g11 = dot(d1, d1);
+    float g12 = dot(d1, d2);
+    float g22 = dot(d2, d2);
+    // The Gram determinant, from the cross product, which keeps a sliver's.
+    float3 area = cross(d1, d2);
+    float det = dot(area, area);
+    // A normal det keeps 1 / det finite.
+    if (!(det >= F32_MIN_NORMAL))
+        return 0.0;
+    float3 e1 = n[1] - n[0];
+    float3 e2 = n[2] - n[0];
+    // The trace of the map that takes each edge to its change of normal, through the edges' dual
+    // basis: the inverse of their Gram matrix.
+    return 0.5 * (g22 * dot(e1, d1) - g12 * (dot(e1, d2) + dot(e2, d1)) + g11 * dot(e2, d2)) / det;
+}
+
 /// How the surface of solid glass that `resolve_hit_traced` resolved to `g` at `bary` on triangle
 /// `tri` changes about the hit (`SurfaceChange`), its material's kind of change being `kind`
 /// (`change_kind`): where that is CHANGE_RESOLVED from the two more resolves the hit's stage ran at
@@ -1434,10 +1468,7 @@ public SurfaceChange surface_change(SceneRoot* s, TracedTriangle tri, uint kind,
     float4 e2 = shifted[1];
     if (plain)
     {
-        float3x3 normals = normal_matrix(tri.placement.linear);
-        float3 n[3];
-        for (uint c = 0; c < 3; c++)
-            n[c] = unit_direction(mul(normals, k.attributes[c].normal), g.geometric_normal);
+        float3 n[3] = corner_normals(tri, g.geometric_normal);
         change.normal = (1.0 - bary.x - bary.y) * n[0] + bary.x * n[1] + bary.y * n[2];
         d1 = mul(tri.placement.linear, k.position[1] - k.position[0]);
         d2 = mul(tri.placement.linear, k.position[2] - k.position[0]);
@@ -1880,7 +1911,7 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
     MaterialGpu* m = i.scene.materials + i.material;
     // The base weight's and the anisotropy's texels, through one texture read.
     float scales[2] = { 1.0, 1.0 };
-    if ((m.flags & MATERIAL_MORE_TEXTURES) != 0)
+    if (material_more(m))
     {
         [loop]
         for (uint k = 0; k < 2; k++)
@@ -1894,7 +1925,7 @@ public void smoke_look(SurfaceInput i, out float3 albedo, out float3 emission, o
     anisotropy = particle_anisotropy(m.subsurface_scatter_anisotropy * scales[1]);
 }
 
-/// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off ±1, where the
+/// A particle's Henyey-Greenstein anisotropy from its material's `g`, kept off $\pm 1$, where the
 /// phase function is a delta (0/0 at its peak). OpenPBR allows the whole range, and a texture
 /// factor can leave it.
 public float particle_anisotropy(float g)

@@ -209,9 +209,9 @@ pub fn geometry_index_and_flags(index: u32, flags: u32) -> u32 {
 }
 
 /// The translation of a partition whose cell is `cell` while the origin sits in
-/// `origin_cell`, for cells of 2^`cell_log2` meters, as
+/// `origin_cell`, for cells of $2^{\mathit{cell\_log2}}$ meters, as
 /// [`PtlasTranslate::translation`] takes it; `rtas`
-/// `partition_translation` on the GPU. Exact in f32 while the offset stays within 2^24 meters.
+/// `partition_translation` on the GPU. Exact in f32 while the offset stays within $2^{24}$ meters.
 pub fn partition_translation(cell: [i32; 3], origin_cell: [i32; 3], cell_log2: u32) -> [f32; 3] {
     std::array::from_fn(|i| ((cell[i] - origin_cell[i]) << cell_log2) as f32)
 }

@@ -1,20 +1,21 @@
-//! Volume class: scalar grids on one voxel lattice, stored as sparse 8^3-voxel bricks.
+//! Volume class: scalar grids on one voxel lattice, stored as sparse $8^3$-voxel bricks.
 //!
 //! - Voxel `i` (integer index coordinates) has its center at `origin + i * voxel_size`;
 //!   values between centers are trilinear in the eight voxels around them.
-//! - Brick `b` covers voxels `brick_min + 8 b` to `brick_min + 8 b + 7` and holds 10^3
-//!   texels, x fastest: texel `t` per axis is voxel `brick_min + 8 b + t - 1`. The one-voxel
-//!   apron on each side keeps the taps of any trilinear sample in the brick inside it.
+//! - Brick `b` covers voxels $\mathit{brick\_min} + 8 b$ to $\mathit{brick\_min} + 8 b + 7$ and
+//!   holds $10^3$ texels, x fastest: texel `t` per axis is voxel
+//!   $\mathit{brick\_min} + 8 b + t - 1$. The one-voxel apron on each side keeps the taps of any
+//!   trilinear sample in the brick inside it.
 //! - A grid stores only bricks with a texel other than its background. Absent bricks and
 //!   voxels outside the brick grid read the background.
 //! - A value is the texel as a shader reads it (unorm 0-1, or the half) times
 //!   [`scale`](VolumeGrid::scale) plus [`offset`](VolumeGrid::offset).
 //!
 //! Blob 0 holds a [`VolumeHeader`] and its tables ([`VolumeInfo`]). Blob 1 holds the
-//! majorants: per grid, one f32 per cell of 4^3 bricks, x fastest, at least every value a
+//! majorants: per grid, one f32 per cell of $4^3$ bricks, x fastest, at least every value a
 //! sample in the cell can return. The blobs after them are pages of at most 64 KiB, grid by
-//! grid: page `p` of a grid holds its bricks `p n` to `p n + n - 1` in table order, brick
-//! `p n + s` at byte `s * brick_bytes`, with `n = 65536 / brick_bytes`.
+//! grid: page `p` of a grid holds its bricks $p n$ to $p n + n - 1$ in table order, brick
+//! $p n + s$ at byte `s * brick_bytes`, with `n = 65536 / brick_bytes`.
 //!
 //! Resident on the GPU ([`ResidentLayout`]), a volume is one [`VolumeGpu`] record, its
 //! [`VolumeGridGpu`] records, per grid a slot table (the position of every lattice brick
@@ -212,7 +213,7 @@ pub struct VolumeGridEncoder(VolumeGrid);
 impl VolumeGridEncoder {
     /// Quantization of a grid with values in `range` (background included). R8 maps `[min,
     /// max]` onto 0-1. R16F has offset 0 and a power-of-two scale that brings the largest
-    /// magnitude into [2^14, 2^15), clear of the half's overflow.
+    /// magnitude into $[2^{14}, 2^{15})$, clear of the half's overflow.
     pub fn fit(vk_format: u32, range: [f32; 2], background: f32) -> Result<Self> {
         if !range[0].is_finite() || !range[1].is_finite() || range[0] > range[1] {
             return Err(Error::Encode(format!("volume value range {range:?}")));
@@ -373,7 +374,7 @@ fn scale_for_half<S: Simd>(s: S, src: &[f32], dst: &mut [f32], scale: f32) -> f3
     max
 }
 
-/// Exponent of the binade holding the positive finite `m`: `floor(log2 m)`.
+/// Exponent of the binade holding the positive finite `m`: $\lfloor \log_2 m \rfloor$.
 fn binade(m: f32) -> i32 {
     let bits = m.to_bits();
     let e = ((bits >> 23) & 0xff) as i32;

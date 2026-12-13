@@ -29,7 +29,7 @@ public static const uint BSDF_COAT_FRAME = 1 << 6;
 /// OpenPBR inputs at a shading point, linear Rec.2020 and absolute units.
 public struct BsdfParams
 {
-    float3 base_color;           ///< base_weight x base_color
+    float3 base_color;           ///< $\mathit{base\_weight} \times \mathit{base\_color}$
     float metalness;             ///< 0 dielectric to 1 metal
     float3 specular_color;       ///< F0 tint of the specular lobe
     float specular_weight;       ///< scales the specular lobe
@@ -44,7 +44,8 @@ public struct BsdfParams
     float subsurface_weight;
     float3 subsurface_color;     ///< the subsurface albedo
     float subsurface_anisotropy; ///< Henyey-Greenstein g of the subsurface medium
-    float3 subsurface_radius;    ///< m, mean free path per channel (radius x radius_scale)
+    /// m, mean free path per channel ($\mathit{radius} \times \mathit{radius\_scale}$)
+    float3 subsurface_radius;
     float coat_weight;           ///< 0 to 1, with BSDF_COAT
     float3 coat_color;           ///< the coat's transmission tint
     float coat_roughness;        ///< 0 to 1
@@ -59,7 +60,7 @@ public struct BsdfParams
     float thin_film_weight;      ///< 0 to 1, with BSDF_THIN_FILM
     float thin_film_thickness;   ///< nm
     float thin_film_ior;         ///< the film's index of refraction
-    float3 emission;             ///< any units; `Bsdf.emission` attenuates it by the coat and fuzz
+    float3 emission;             ///< any units; `Bsdf.emission_layer` attenuates it by the coat and fuzz
     uint flags;                  ///< BSDF_*: the lobes that are on and thin-walled geometry
 }
 
@@ -487,7 +488,7 @@ public uint gsurface_origin(GSurface s)
     return (s.flags & GBUFFER_ORIGIN_MASK) >> GBUFFER_ORIGIN_SHIFT;
 }
 
-/// `n` turned toward unit `v` until dot(n, v) >= 0.01.
+/// `n` turned toward unit `v` until $n \cdot v \ge 0.01$.
 public float3 lean_normal(float3 n, float3 v)
 {
     float nv = dot(n, v);
@@ -499,7 +500,7 @@ public float3 lean_normal(float3 n, float3 v)
 }
 
 /// The pixel's surface: render-space position from the depth target, the shading normal
-/// leaned so that dot(N, V) >= 0.01, the visible triangle and its material. A pixel with no
+/// leaned so that $N \cdot V \ge 0.01$, the visible triangle and its material. A pixel with no
 /// geometry (depth 0) returns a surface whose material is MATERIAL_NONE.
 public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
 {

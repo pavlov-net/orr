@@ -40,11 +40,13 @@ use objc2_metal::{
     MTLIndexType, MTLResidencySet,
 };
 
+use super::accel::usage;
 use super::command::CommandList;
 use super::device::{Device, Shared};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::{GpuWord, Obj, lock};
+use crate::cluster_runs::{Run, cluster_runs, instance_runs};
 use crate::rtas_ops::{PtlasArgs, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, RtasSizes};
 use crate::{Error, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, Stages};
 
@@ -113,38 +115,9 @@ pub(super) struct Object {
     kind: Kind,
     tris: u32,
     verts: u32,
-    /// A CLAS's triangles in runs, as `pack` sorts them.
+    /// A CLAS or template's triangles in the order written by `pack`.
     runs: Vec<Run>,
     raw: Option<Obj<Structure>>,
-}
-
-/// Triangles of a CLAS of one geometry index and opacity, in a row: one Metal geometry, whose
-/// intersection function table offset is the geometry index, so a trace's intersection
-/// function buffer index is the hit record orr's geometry index names.
-#[derive(Clone, Copy, Debug)]
-struct Run {
-    geometry: u32,
-    opaque: bool,
-    first: u32,
-    count: u32,
-}
-
-/// The runs of a CLAS whose triangles' geometry words are `words`, in `pack`'s order.
-fn runs(words: &[u32]) -> Vec<Run> {
-    let mut out: Vec<Run> = Vec::new();
-    for (t, &w) in words.iter().enumerate() {
-        let (geometry, opaque) = (w & 0xff_ffff, w >> 31 != 0);
-        match out.last_mut() {
-            Some(r) if r.geometry == geometry && r.opaque == opaque => r.count += 1,
-            _ => out.push(Run {
-                geometry,
-                opaque,
-                first: t as u32,
-                count: 1,
-            }),
-        }
-    }
-    out
 }
 
 /// The objects the backend placed, by start address.
@@ -224,6 +197,7 @@ impl Shared {
 
 /// The kernels of `cluster.msl`, compiled once per device.
 pub(super) struct Kernels {
+    read_geometry: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     pack: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     blas_instances: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
     blas_gather: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
@@ -252,6 +226,7 @@ impl Kernels {
             shared.compute_state(&f, [GROUP, 1, 1], name)
         };
         Ok(Kernels {
+            read_geometry: state("read_geometry")?,
             pack: state("pack")?,
             blas_instances: state("blas_instances")?,
             blas_gather: state("blas_gather")?,
@@ -352,6 +327,50 @@ fn max_args(d: &RtasOpDesc) -> u32 {
     }
 }
 
+/// The Metal BLAS of the CLAS at `at`, one geometry per run.
+fn clas_structure(
+    shared: &Shared,
+    flags: RtasFlags,
+    at: u64,
+    tris: u32,
+    verts: u32,
+    runs: &[Run],
+) -> Build {
+    let vertices = at + HEADER;
+    let indices = vertices + 12 * u64::from(verts);
+    let data = indices + 12 * u64::from(tris);
+    // A CLAS is traced only below an instance structure, whose hits Metal sends to the hit
+    // table's prefix record of the ray type when its geometry and instance offsets are 0
+    // (`orr_shaders::abi::METAL_HIT_PREFIX`).
+    let geometry = |r: &Run| {
+        triangles(
+            vertices,
+            u64::from(verts),
+            indices + 12 * u64::from(r.first),
+            r.count,
+            data + DATA_BYTES * u64::from(r.first),
+            r.opaque,
+            0,
+        )
+    };
+    let geometries: Vec<_> = if runs.is_empty() {
+        vec![triangles(
+            vertices,
+            u64::from(verts),
+            indices,
+            0,
+            data,
+            true,
+            0,
+        )]
+    } else {
+        runs.iter().map(geometry).collect()
+    };
+    let desc = primitive(&geometries, flags);
+    let (s, scratch) = shared.structure(&desc);
+    (s, desc, scratch)
+}
+
 /// The triangle geometry of a run of a CLAS, or of a flat BLAS's triangles of one geometry index
 /// and opacity: unindexed when `indices` is 0. `geometry` is its intersection function table
 /// offset: a flat BLAS's orr geometry index.
@@ -389,13 +408,11 @@ fn triangles(
 
 fn primitive(
     geometries: &[Retained<MTL4AccelerationStructureGeometryDescriptor>],
-    fast_build: bool,
+    flags: RtasFlags,
 ) -> Retained<MTL4AccelerationStructureDescriptor> {
     let p = MTL4PrimitiveAccelerationStructureDescriptor::new();
     p.setGeometryDescriptors(Some(&NSArray::from_retained_slice(geometries)));
-    if fast_build {
-        p.setUsage(MTLAccelerationStructureUsage::PreferFastBuild);
-    }
+    p.setUsage(usage(flags));
     Retained::into_super(p)
 }
 
@@ -517,6 +534,8 @@ struct Readback {
     stride: usize,
     /// Byte offset of the explicit destinations, after the records.
     destinations: usize,
+    starts: usize,
+    words: usize,
 }
 
 impl Readback {
@@ -530,6 +549,12 @@ impl Readback {
 
     fn record(&self, i: usize) -> &[u8] {
         &self.bytes()[16 + i * self.stride..][..self.stride]
+    }
+
+    fn geometry(&self, i: usize, tris: u32) -> &[u32] {
+        let first = word(&self.bytes()[self.starts..], i) as usize;
+        let words: &[u32] = bytemuck::cast_slice(&self.bytes()[self.words..]);
+        &words[first..first + tris as usize]
     }
 
     fn destination(&self, i: usize) -> u64 {
@@ -565,8 +590,20 @@ impl CommandList<'_> {
         let stride = u64::from(args_stride(d.op));
         let explicit = d.mode == RtasMode::Explicit;
         let destinations = 16 + n * stride;
-        let bytes = destinations + if explicit { 8 * n } else { 0 };
-        let memory = malloc::<u8>(
+        let starts = destinations + if explicit { 8 * n } else { 0 };
+        let geometry = matches!(d.op, RtasOp::BuildClas | RtasOp::BuildTemplates)
+            && d.mode != RtasMode::GetSizes
+            && n != 0;
+        let (words, bytes) = if geometry {
+            let RtasLimits::Cluster(l) = d.limits else {
+                unreachable!("max_args checks the limits")
+            };
+            let words = starts + 4 * n;
+            (words, words + 4 * u64::from(l.max_total_tris))
+        } else {
+            (starts, starts)
+        };
+        let mut memory = malloc::<u8>(
             &self.queue.shared,
             MemoryKind::Readback,
             bytes,
@@ -575,7 +612,11 @@ impl CommandList<'_> {
         )
         .expect("rtas readback");
         let at = memory.gpu().address().0;
-        self.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+        self.barrier(
+            Stages::ALL,
+            Stages::TRANSFER | Stages::COMPUTE,
+            Hazards::empty(),
+        );
         // SAFETY: each range lies in memory the caller or this list owns.
         unsafe {
             let ptr = |a: u64| GpuPtr::<u8>::from_address(GpuAddress(a));
@@ -587,7 +628,29 @@ impl CommandList<'_> {
                 self.copy(ptr(at + destinations), io.dst_addresses.cast(), 8 * n);
             }
         }
+        if geometry {
+            // The word after the count allocates slices of the triangle pool.
+            memory.as_mut_slice().expect("mapped")[4..8].fill(0);
+            let args = GeometryArgs {
+                records: io.args.0,
+                count: io.count.address().0,
+                used: at + 4,
+                starts: at + starts,
+                words: at + words,
+                stride: (stride / 4) as u32,
+                capacity: n as u32,
+            };
+            let state = Kernels::get(&self.queue.shared).read_geometry.clone();
+            self.dispatch_state(
+                &state,
+                bytemuck::bytes_of(&args),
+                [n as u32, 1, 1],
+                [GROUP, 1, 1],
+            );
+        }
         Readback {
+            starts: starts as usize,
+            words: words as usize,
             memory,
             stride: stride as usize,
             destinations: destinations as usize,
@@ -752,14 +815,15 @@ impl CommandList<'_> {
         }
     }
 
-    /// CLAS builds, template builds and instantiations. A CLAS's triangles come back as their
-    /// geometry words in `pack`'s order, from which a second step makes its runs and its Metal
-    /// BLAS.
+    /// CLAS builds, template builds and instantiations. Each object's runs come from the readback,
+    /// so `pack` writes its triangles in run order and a CLAS's Metal BLAS, one geometry per run,
+    /// builds in the same list.
     fn build_objects(&mut self, d: &RtasOpDesc, io: &RtasIo, rb: &Readback, count: usize) {
         let shared = Arc::clone(&self.queue.shared);
         let clas = d.op != RtasOp::BuildTemplates;
         let structures = clas && !d.flags.contains(RtasFlags::FLAT_ONLY);
         // Triangles and vertices of each record.
+        let mut templates = Vec::new();
         let shapes: Vec<(u32, u32)> = Vec::from_fn(count, |i| {
             let r = rb.record(i);
             if d.op == RtasOp::InstantiateTemplates {
@@ -768,6 +832,9 @@ impl CommandList<'_> {
                 let t = objects.by_start.get(&template).unwrap_or_else(|| {
                     panic!("instantiating {template:#x}, which holds no template")
                 });
+                if d.mode != RtasMode::GetSizes {
+                    templates.push(t.runs.clone());
+                }
                 (t.tris, t.verts)
             } else {
                 let bits = word(r, 2);
@@ -783,12 +850,32 @@ impl CommandList<'_> {
             return;
         }
         let addresses = Self::destinations(d, io, rb, &sizes);
-        let total: u64 = shapes.iter().map(|&(t, _)| 4 * u64::from(t)).sum();
-        let keys = clas
-            .then(|| self.scratch_memory(MemoryKind::Readback, total, "cluster triangle words"));
-        let mut key_at = keys.as_ref().map_or(0, |k| k.gpu().address().0);
         let mut jobs = Vec::with_capacity(count);
+        let mut builds = Vec::new();
+        let mut ids = Vec::new();
         for (i, (&(tris, verts), &at)) in shapes.iter().zip(&addresses).enumerate() {
+            let record = rb.record(i);
+            let (runs, order) = if d.op == RtasOp::InstantiateTemplates {
+                let runs = std::mem::take(&mut templates[i]);
+                instance_runs(runs, word(record, 1) & 0xff_ffff, tris)
+            } else if word64(record, 10) != 0 {
+                cluster_runs(rb.geometry(i, tris))
+            } else {
+                let w = word(record, 3);
+                let run = Run {
+                    geometry: w & 0xff_ffff,
+                    opaque: w >> 31 != 0,
+                    first: 0,
+                    count: tris,
+                };
+                (if tris == 0 { Vec::new() } else { vec![run] }, Vec::new())
+            };
+            let raw = structures.then(|| {
+                let (s, desc, scratch) = clas_structure(&shared, d.flags, at, tris, verts, &runs);
+                ids.push((at, id_bits(s.gpuResourceID())));
+                builds.push((s.clone(), desc, scratch));
+                s
+            });
             shared.place(
                 at,
                 Object {
@@ -796,14 +883,18 @@ impl CommandList<'_> {
                     kind: if clas { Kind::Clas } else { Kind::Template },
                     tris,
                     verts,
-                    runs: Vec::new(),
-                    raw: None,
+                    runs,
+                    raw,
                 },
             );
             jobs.push(PackJob {
                 dst: at,
                 record: io.args.0 + i as u64 * u64::from(args_stride(d.op)),
-                keys: key_at,
+                order: if order.is_empty() {
+                    0
+                } else {
+                    self.inline_bytes(bytemuck::cast_slice(&order))
+                },
                 kind: match d.op {
                     RtasOp::BuildClas => 1,
                     RtasOp::BuildTemplates => 2,
@@ -811,96 +902,11 @@ impl CommandList<'_> {
                 },
                 pad: 0,
             });
-            if clas {
-                key_at += 4 * u64::from(tris);
-            }
         }
         let pack = Kernels::get(&shared).pack.clone();
         self.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         self.run_jobs(&pack, &jobs);
         self.write_results(io, &addresses, &sizes);
-        let Some(keys) = keys else { return };
-        self.split(Box::new(move |list: &mut CommandList<'_>| {
-            list.place_runs(&keys, &shapes, &addresses, structures);
-        }));
-    }
-
-    /// The second step of a CLAS build: each CLAS's runs, from the geometry words `pack` wrote
-    /// to `keys`, and with `structures` its Metal BLAS, one geometry per run.
-    fn place_runs(
-        &mut self,
-        keys: &Allocation<u8>,
-        shapes: &[(u32, u32)],
-        addresses: &[u64],
-        structures: bool,
-    ) {
-        let shared = Arc::clone(&self.queue.shared);
-        let words: &[u32] = bytemuck::cast_slice(keys.as_slice().expect("readback is mapped"));
-        let mut first = 0;
-        let mut builds = Vec::new();
-        let mut ids = Vec::new();
-        let mut placed = Vec::with_capacity(shapes.len());
-        for (&(tris, verts), &at) in shapes.iter().zip(addresses) {
-            let runs = runs(&words[first..first + tris as usize]);
-            first += tris as usize;
-            let mut raw = None;
-            if structures {
-                let vertices = at + HEADER;
-                let indices = vertices + 12 * u64::from(verts);
-                let data = indices + 12 * u64::from(tris);
-                // A CLAS is traced only below an instance structure, whose hits Metal sends to
-                // the hit table's prefix record of the ray type when its geometry and instance
-                // offsets are 0 (`orr_shaders::abi::METAL_HIT_PREFIX`).
-                let geometry = |r: &Run| {
-                    triangles(
-                        vertices,
-                        u64::from(verts),
-                        indices + 12 * u64::from(r.first),
-                        r.count,
-                        data + DATA_BYTES * u64::from(r.first),
-                        r.opaque,
-                        0,
-                    )
-                };
-                let geometries: Vec<_> = if runs.is_empty() {
-                    vec![triangles(
-                        vertices,
-                        u64::from(verts),
-                        indices,
-                        0,
-                        data,
-                        true,
-                        0,
-                    )]
-                } else {
-                    runs.iter().map(geometry).collect()
-                };
-                let desc = primitive(&geometries, false);
-                let (s, scratch) = shared.structure(&desc);
-                ids.push((at, id_bits(s.gpuResourceID())));
-                builds.push((s.clone(), desc, scratch));
-                raw = Some(s);
-            }
-            placed.push((at, runs, raw));
-        }
-        {
-            let mut r = lock(&shared.residency);
-            for raw in placed.iter().filter_map(|(.., raw)| raw.as_ref()) {
-                r.set.addAllocation(ProtocolObject::from_ref(&**raw));
-                r.dirty = true;
-            }
-        }
-        {
-            let mut objects = lock(&shared.objects);
-            for (at, runs, raw) in placed {
-                let object = objects
-                    .by_start
-                    .get_mut(&at)
-                    .unwrap_or_else(|| panic!("the CLAS at {at:#x} is gone before its build"));
-                object.runs = runs;
-                object.raw = raw;
-            }
-        }
         if ids.is_empty() {
             return;
         }
@@ -963,6 +969,7 @@ impl CommandList<'_> {
                 offset += 8 * u64::from(n);
             }
             let io = *io;
+            let flags = d.flags;
             self.split(Box::new(move |list: &mut CommandList<'_>| {
                 let bytes = memory.as_slice().expect("readback is mapped");
                 let mut at = 0;
@@ -978,7 +985,7 @@ impl CommandList<'_> {
                         v
                     })
                     .collect();
-                list.build_flat(&clas, &addresses);
+                list.build_flat(flags, &clas, &addresses);
                 list.write_results(&io, &addresses, &sizes);
             }));
         }
@@ -1031,7 +1038,7 @@ impl CommandList<'_> {
     }
 
     /// Flat BLAS over the triangles of each list of CLAS addresses.
-    fn build_flat(&mut self, clas: &[Vec<u64>], addresses: &[u64]) {
+    fn build_flat(&mut self, flags: RtasFlags, clas: &[Vec<u64>], addresses: &[u64]) {
         let shared = Arc::clone(&self.queue.shared);
         // Each BLAS's CLAS runs by (geometry index, opacity), each gathered unindexed into one
         // geometry.
@@ -1101,7 +1108,7 @@ impl CommandList<'_> {
                 // No triangles: an instance structure over none.
                 (instances(v_at, 0), Kind::BlasInstanced)
             } else {
-                (primitive(&geometries, false), Kind::BlasFlat)
+                (primitive(&geometries, flags), Kind::BlasFlat)
             };
             let (raw, scratch) = shared.structure(&s);
             let id = id_bits(raw.gpuResourceID());
@@ -1128,8 +1135,8 @@ impl CommandList<'_> {
         self.keep.push(Box::new(data));
     }
 
-    /// Moves of CLAS, templates and cluster BLAS: copies through scratch, so destinations
-    /// may overlap sources.
+    /// Moves of CLAS, templates and cluster BLAS, through scratch only where a destination
+    /// may overlap a source.
     fn move_objects(&mut self, d: &RtasOpDesc, io: &RtasIo, rb: &Readback, count: usize) {
         let shared = Arc::clone(&self.queue.shared);
         let sources: Vec<u64> = Vec::from_fn(count, |i| word64(rb.record(i), 0));
@@ -1151,32 +1158,37 @@ impl CommandList<'_> {
             return;
         }
         let addresses = Self::destinations(d, io, rb, &sizes);
-        let total: u64 = sizes.iter().sum();
-        let temp = self.scratch_memory(MemoryKind::DeviceLocal, total, "cluster moves");
-        let mut at = temp.gpu().address().0;
-        let (mut there, mut back) = (Vec::new(), Vec::new());
-        for ((&src, &dst), &size) in sources.iter().zip(&addresses).zip(&sizes) {
-            let words = (size / 4) as u32;
-            there.push(CopyJob {
+        let RtasLimits::Move(limits) = d.limits else {
+            unreachable!("max_args checks the limits")
+        };
+        let mut jobs: Vec<_> = sources
+            .iter()
+            .zip(&addresses)
+            .zip(&sizes)
+            .map(|((&src, &dst), &size)| CopyJob {
                 src,
-                dst: at,
-                words,
-                pad: 0,
-            });
-            back.push(CopyJob {
-                src: at,
                 dst,
-                words,
+                words: (size / 4) as u32,
                 pad: 0,
-            });
-            at += size;
-        }
+            })
+            .collect();
         let copy = Kernels::get(&shared).copy_words.clone();
         self.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        self.run_jobs(&copy, &there);
-        self.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        self.run_jobs(&copy, &back);
-        self.keep.push(Box::new(temp));
+        if !limits.no_overlap {
+            let temp =
+                self.scratch_memory(MemoryKind::DeviceLocal, sizes.iter().sum(), "cluster moves");
+            let mut at = temp.gpu().address().0;
+            let mut stage = Vec::with_capacity(count);
+            for (job, &size) in jobs.iter_mut().zip(&sizes) {
+                stage.push(CopyJob { dst: at, ..*job });
+                job.src = at;
+                at += size;
+            }
+            self.run_jobs(&copy, &stage);
+            self.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            self.keep.push(Box::new(temp));
+        }
+        self.run_jobs(&copy, &jobs);
         // The objects keep their structures at their new addresses.
         let moved: Vec<Object> = {
             let mut objects = lock(&shared.objects);
@@ -1335,10 +1347,22 @@ impl CommandList<'_> {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GeometryArgs {
+    records: u64,
+    count: u64,
+    used: u64,
+    starts: u64,
+    words: u64,
+    stride: u32,
+    capacity: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PackJob {
     dst: u64,
     record: u64,
-    keys: u64,
+    order: u64,
     kind: u32,
     pad: u32,
 }

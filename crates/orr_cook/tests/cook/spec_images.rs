@@ -372,8 +372,8 @@ fn open_pbr_specular_weight_keeps_values_above_1() {
 /// BC6H: "encoders ... should convert that data to the maximum allowable non-INF representation
 /// value, and map NaN to 0 prior to compression". The clause covers BC6H encoders; the mip filter
 /// comes before them, so the cook applies it there, and to every format with that format's range.
-/// White 64x64 with one bad red texel has 4095 ones and one replaced value, so a stored value `v`
-/// leaves the 1x1 at `(4095 + v) / 4096`.
+/// White $64 \times 64$ with one bad red texel has 4095 ones and one replaced value, so a stored
+/// value `v` leaves the $1 \times 1$ at `(4095 + v) / 4096`.
 #[test]
 fn non_finite_texels_stay_out_of_the_mips() {
     let d = dir("spec-non-finite");
@@ -687,7 +687,7 @@ fn ktx_swizzle_is_applied() {
     assert_eq!(levels[0][0][..], src.surfaces[0][0].data[..]);
 }
 
-/// Decodes one 4x4 block file through the cook, as floats.
+/// Decodes one $4 \times 4$ block file through the cook, as floats.
 fn decoded_block(d: &Path, format: u32, block: &[u8]) -> Vec<[f32; 4]> {
     let mut f = float_ktx2(
         4,
@@ -1436,7 +1436,7 @@ fn ktx2_dfd_states_primaries_and_transfer() {
     assert_rgb(t, decoded, "sRGB transfer on a format without an sRGB form");
 }
 
-/// A KTX2 of 8 x 8 BC7 sRGB blocks, every mip, of stored texels `f(x, y)`.
+/// A KTX2 of $8 \times 8$ BC7 sRGB blocks, every mip, of stored texels `f(x, y)`.
 fn bc7_srgb(f: impl Fn(u32, u32) -> [f32; 4]) -> Vec<u8> {
     let bc7 = ctt::TargetFormat::Compressed {
         format: ctt::Format::BC7_UNORM_BLOCK,
@@ -1466,7 +1466,7 @@ fn ktx2_blocks_state_primaries_to_importers_that_read_them() {
     assert_eq!(mips(&a, a.name(e)).0.header.primaries, 0);
 }
 
-/// A DDS of `w` x `h` `data`: legacy FourCC `four_cc`, or with `dx10` the DXGI format and alpha
+/// A DDS of $w \times h$ `data`: legacy FourCC `four_cc`, or with `dx10` the DXGI format and alpha
 /// mode of a `DDS_HEADER_DXT10`.
 fn dds(four_cc: [u8; 4], dx10: Option<(u32, u32)>, [w, h]: [u32; 2], data: &[u8]) -> Vec<u8> {
     let mut f = vec![0u8; 128];
@@ -1489,7 +1489,7 @@ fn dds(four_cc: [u8; 4], dx10: Option<(u32, u32)>, [w, h]: [u32; 2], data: &[u8]
     f
 }
 
-/// An EXR of 8 x 8 texels `f(x)`.
+/// An EXR of $8 \times 8$ texels `f(x)`.
 fn exr_image(
     f: impl Fn(usize) -> (f32, f32, f32, f32) + Sync,
     edit: impl FnOnce(&mut exr::meta::header::LayerAttributes, &mut exr::meta::header::ImageAttributes),
@@ -1681,7 +1681,7 @@ fn png_chunks_read_by_priority() {
 }
 
 /// PNG §11.3.2.6: "If Video Full Range Flag value is 0, then the image is a narrow-range image",
-/// which H.273 scales as `D = 2^(n - 8) (219 E + 16)`. Alpha is no color signal.
+/// which H.273 scales as $D = 2^{n - 8} (219 E + 16)$. Alpha is no color signal.
 #[test]
 fn cicp_narrow_range_expands() {
     let d = dir("cicp_narrow");
@@ -1751,7 +1751,8 @@ fn exr_states_chromaticities_and_interop_id() {
     assert_rgb(t, [0.5, 0.25, 0.125], "colorInteropID");
 }
 
-/// A Radiance picture of 4 x 4 texels of RGBE (128, 128, 128, 129), 1.0, under header `lines`.
+/// A Radiance picture of $4 \times 4$ texels of RGBE (128, 128, 128, 129), 1.0, under header
+/// `lines`.
 fn radiance(lines: &str) -> Vec<u8> {
     let mut f = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n{lines}\n-Y 4 +X 4\n").into_bytes();
     f.extend([128u8, 128, 128, 129].repeat(16));

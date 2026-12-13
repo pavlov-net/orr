@@ -16,7 +16,7 @@ use crate::assembly::Assembly;
 use crate::key::{from_hex, hex};
 use crate::{Error, Result};
 
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 1;
 
 /// Files modified this recently are not memoised: a write within the clock's resolution
 /// could keep size and time and change the bytes.

@@ -69,7 +69,7 @@ use crate::texture::{self, Img, Wrap};
 use crate::volume::{self, VolumeReport};
 use crate::{
     AssetSpec, CookOptions, Cooked, Error, GltfSettings, Instances, Linear, Manifest, MeshSettings,
-    Placement, PrototypeSpec, Result, Source, TextureSettings, UsdSettings, mount,
+    PayloadCodec, Placement, PrototypeSpec, Result, Source, TextureSettings, UsdSettings, mount,
 };
 
 /// Each of the [`DECODED_CACHES`] caches of decoded data holds up to this part of the working
@@ -145,6 +145,9 @@ pub(crate) fn cook(manifest: &Manifest, opts: &CookOptions) -> Result<Cooked> {
         zstd_level: opts
             .zstd_level
             .unwrap_or_else(|| crate::quality::zstd_level(opts.quality)),
+        gdeflate_level: opts
+            .gdeflate_level
+            .unwrap_or_else(|| crate::quality::gdeflate_level(opts.quality)),
         images: Decoded::new(opts.working_set / DECODED_SHARE, Img::bytes),
         opacity: Decoded::new(opts.working_set / DECODED_SHARE, OpacityMap::bytes),
         emission: Decoded::new(opts.working_set / DECODED_SHARE, EmissionMap::bytes),
@@ -177,6 +180,7 @@ struct Shared {
     cache: Option<Cache>,
     quality: Quality,
     zstd_level: i32,
+    gdeflate_level: i32,
     /// Source images by content hash and mip, for the texture jobs that read them.
     images: Decoded<Img>,
     /// Cooked opacity mips by cook key and cutoff, for the mesh jobs that read them.
@@ -212,10 +216,20 @@ struct Unit<'m> {
     texture: Option<orr_pack::texture::TextureHeader>,
 }
 
+/// Where a planned blob is stored and who reads it.
+#[derive(Copy, Clone)]
+enum Stored {
+    Mount,
+    /// A payload blob the GPU may read, in the archive's payload codec.
+    Payload,
+    /// A payload blob the CPU parses, which stays zstd.
+    CpuPayload,
+}
+
 enum Work<'m> {
     Blobs {
         schema: u16,
-        blobs: Vec<(Vec<u8>, bool)>,
+        blobs: Vec<(Vec<u8>, Stored)>,
     },
     /// The mesh, its settings and the archives holding the cooked texture units its
     /// sections read, by unit name, filled when it starts.
@@ -547,14 +561,11 @@ impl<'m, 's> Run<'m, 's> {
             window: 0,
         };
         for (a, spec) in manifest.archives.iter().enumerate() {
-            let codec: Option<Arc<dyn GDeflate>> = match spec.gdeflate {
-                false => None,
-                #[cfg(feature = "gdeflate")]
-                true => Some(Arc::new(crate::gdeflate::Libdeflate::new(
-                    key::GDEFLATE_LEVEL,
+            let codec: Option<Arc<dyn GDeflate>> = match spec.payload_codec() {
+                PayloadCodec::Zstd => None,
+                PayloadCodec::GDeflate => Some(Arc::new(crate::gdeflate::Libdeflate::new(
+                    shared.gdeflate_level,
                 )?)),
-                #[cfg(not(feature = "gdeflate"))]
-                true => return Err(Error::NoGDeflate { archive: a }),
             };
             run.codecs.push(codec);
             run.scratch.push(match (&spec.output, &shared.cache) {
@@ -666,7 +677,7 @@ impl<'m, 's> Run<'m, 's> {
                     .finish();
                 let work = Work::Blobs {
                     schema: *schema,
-                    blobs: vec![(bytes.clone(), false)],
+                    blobs: vec![(bytes.clone(), Stored::Payload)],
                 };
                 let unit = NewUnit::leaf(name, *class, key, bytes.len() as u64, work);
                 self.add_units(a, index, vec![unit]);
@@ -863,7 +874,8 @@ impl<'m, 's> Run<'m, 's> {
 
     /// The key archive `a` stores an entry of key `key` under.
     fn stored(&self, a: usize, key: Hash32) -> Hash32 {
-        key::stored_as(key, self.shared.zstd_level, self.codecs[a].is_some())
+        let gdeflate = self.codecs[a].as_ref().map(|_| self.shared.gdeflate_level);
+        key::stored_as(key, self.shared.zstd_level, gdeflate)
     }
 
     /// The entries holding `key`: in the replaced archive, else in the cache.
@@ -1823,7 +1835,7 @@ impl<'m, 's> Run<'m, 's> {
         let unit = &self.units[u];
         let work = Work::Blobs {
             schema: orr_pack::model::SCHEMA,
-            blobs: vec![(bytes, true)],
+            blobs: vec![(bytes, Stored::Mount)],
         };
         let gdeflate = self.codecs[unit.archive].clone();
         let (from, _) = cook_unit(
@@ -2171,7 +2183,7 @@ fn plan_scene(
         let working_set = bytes.len() as u64;
         let work = Work::Blobs {
             schema: orr_pack::skeleton::SCHEMA,
-            blobs: vec![(bytes, true)],
+            blobs: vec![(bytes, Stored::Mount)],
         };
         let class = Class::Skeleton as u16;
         units.push(NewUnit::leaf(&skeleton_name, class, key, working_set, work));
@@ -2187,7 +2199,7 @@ fn plan_scene(
             let working_set = (head.len() + samples.len()) as u64;
             let work = Work::Blobs {
                 schema: orr_pack::clip::SCHEMA,
-                blobs: vec![(head, true), (samples, false)],
+                blobs: vec![(head, Stored::Mount), (samples, Stored::CpuPayload)],
             };
             let class = Class::Clip as u16;
             units.push(NewUnit::leaf(&clip_name, class, key, working_set, work));
@@ -2431,7 +2443,7 @@ fn plan_scene(
         textures.insert(AssetId::from_name(&set.name), texture);
         let work = Work::Blobs {
             schema: orr_pack::tiles::SCHEMA,
-            blobs: vec![(set.bytes, true)],
+            blobs: vec![(set.bytes, Stored::Mount)],
         };
         let class = Class::TextureTiles as u16;
         units.push(NewUnit::leaf(&set.name, class, set.key, 0, work));
@@ -2608,7 +2620,7 @@ fn layout_unit(name: String, info: &LayoutInfo) -> NewUnit<'static> {
     let working_set = bytes.len() as u64;
     let work = Work::Blobs {
         schema: layout::SCHEMA,
-        blobs: vec![(bytes, true)],
+        blobs: vec![(bytes, Stored::Mount)],
     };
     NewUnit::leaf(&name, Class::Layout as u16, key, working_set, work)
 }
@@ -2703,7 +2715,7 @@ fn material_unit(name: String, m: &Material) -> NewUnit<'static> {
     let working_set = bytes.len() as u64;
     let work = Work::Blobs {
         schema: orr_pack::material::SCHEMA,
-        blobs: vec![(bytes, true)],
+        blobs: vec![(bytes, Stored::Mount)],
     };
     NewUnit::leaf(&name, Class::Material as u16, key, working_set, work)
 }
@@ -3694,7 +3706,14 @@ fn cook_unit(
         Work::Blobs { schema, blobs } => {
             let blobs: Vec<BlobIn> = blobs
                 .iter()
-                .map(|(b, m)| if *m { mount(b) } else { BlobIn::new(b) })
+                .map(|(b, stored)| match stored {
+                    Stored::Mount => mount(b),
+                    Stored::Payload => BlobIn::new(b),
+                    Stored::CpuPayload => BlobIn {
+                        cpu: true,
+                        ..BlobIn::new(b)
+                    },
+                })
                 .collect();
             w.add(name, class, schema, key, &blobs)?;
         }
@@ -3794,7 +3813,11 @@ fn cook_unit(
             detail.warnings = cooked.warnings;
             let info = cooked.info.to_bytes();
             let mut blobs = vec![mount(&info)];
-            blobs.extend(cooked.pages.iter().map(|p| BlobIn::new(p)));
+            // The mount parses subdivision pages on the CPU.
+            blobs.extend(cooked.pages.iter().map(|p| BlobIn {
+                cpu: true,
+                ..BlobIn::new(p)
+            }));
             w.add(name, class, orr_pack::subd::SCHEMA, key, &blobs)?;
         }
         Work::Model(..) | Work::Same => unreachable!("finished on the coordinator"),

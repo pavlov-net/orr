@@ -89,7 +89,7 @@ fn unmatched_edges(d: &Dag, selected: &[usize], rim: impl Fn([f32; 3]) -> bool) 
         .count()
 }
 
-/// A wavy grid of `n` x `n` quads over 4 m in xz; two sections split at z = 0 when `split`.
+/// A wavy grid of $n \times n$ quads over 4 m in xz; two sections split at z = 0 when `split`.
 fn wavy(n: u32, split: bool) -> MeshInput {
     let mut m = MeshInput::default();
     for j in 0..=n {
@@ -349,7 +349,7 @@ fn cuts_cover_the_surface_once() {
     );
 }
 
-/// A `size` m square of `n` x `n` quads over hills, every point moved off the coarser grids
+/// A `size` m square of $n \times n$ quads over hills, every point moved off the coarser grids
 /// by under a millimeter, the rim kept on its square.
 fn hills(n: u32, size: f32) -> MeshInput {
     let mut m = wavy(n, false);
@@ -374,9 +374,9 @@ fn hills(n: u32, size: f32) -> MeshInput {
     m
 }
 
-/// A 200 m DAG mesh stays on the 2^-11 m grid: its finest clusters are the source triangles
-/// on it, every point of every level is a source point on it, the coarse clusters span more
-/// than 16 bits of it, and its cuts cover the surface once with no open edge inside.
+/// A 200 m DAG mesh stays on the $2^{-11}\,\mathrm{m}$ grid: its finest clusters are the source
+/// triangles on it, every point of every level is a source point on it, the coarse clusters span
+/// more than 16 bits of it, and its cuts cover the surface once with no open edge inside.
 #[test]
 fn a_large_mesh_keeps_the_finest_step_at_every_level() {
     let input = hills(96, 200.0);
@@ -710,7 +710,7 @@ fn paged_hierarchy_keeps_children_together() {
     }
 }
 
-/// Leaves of a crown: `count` 4 x 4 quad leaves, curved, in a pseudo-random spread over a
+/// Leaves of a crown: `count` $4 \times 4$ quad leaves, curved, in a pseudo-random spread over a
 /// 2 m ball; with two sections each leaf's rows from row 2 are the second.
 fn crown(count: u32, sections: u32) -> MeshInput {
     let mut m = MeshInput::default();
@@ -796,10 +796,10 @@ fn double_sided_foliage_keeps_its_coverage() {
     assert!(levels > 2);
 }
 
-/// Overlapping thin plates, as a tiled roof lays them: `rows` x `cols` plates of 6 x 4 quads,
-/// 30 cm long and 4 mm thick at the middle, each a top and an underside that meet at its rim,
-/// where each side has its own normal and uvs. Rows step up the slope by half a plate and lie
-/// on the row below.
+/// Overlapping thin plates, as a tiled roof lays them: $\mathit{rows} \times \mathit{cols}$ plates
+/// of $6 \times 4$ quads, 30 cm long and 4 mm thick at the middle, each a top and an underside that
+/// meet at its rim, where each side has its own normal and uvs. Rows step up the slope by half a
+/// plate and lie on the row below.
 fn plates(rows: u32, cols: u32) -> MeshInput {
     let (nu, nv) = (6u32, 4u32);
     let mut m = MeshInput::default();
@@ -883,9 +883,10 @@ fn thin_plates_keep_their_normals_on_their_faces() {
     }
 }
 
-/// A rough log: a cylinder 0.6 m long of `around` x `along` quads whose 0.1 m radius varies by
-/// `amplitude` of it from vertex to vertex, with smooth normals. Its side is `charts` strips
-/// around, each on a cell of its own of an 8 x 8 atlas, with the vertices where they meet apart.
+/// A rough log: a cylinder 0.6 m long of $\mathit{around} \times \mathit{along}$ quads whose 0.1 m
+/// radius varies by `amplitude` of it from vertex to vertex, with smooth normals. Its side is
+/// `charts` strips around, each on a cell of its own of an $8 \times 8$ atlas, with the vertices
+/// where they meet apart.
 fn log(around: u32, along: u32, charts: u32, amplitude: f32) -> MeshInput {
     let mut seed = 0x2545_F491u32;
     let mut next = || {
@@ -1196,9 +1197,9 @@ fn halves_stay_closed(halves: &[Dag; 2]) {
     assert!(levels >= 4);
 }
 
-/// Open pieces as vegetation has them, 8 x 8 of them 0.3 m apart in x and y: twigs, open tubes
-/// 4 cm across along z from 0 to 0.5 m of 16 x 8 quads with their uv seam where u wraps, or
-/// with `cards`, flat square cards 5 cm a side of 4 x 4 quads.
+/// Open pieces as vegetation has them, $8 \times 8$ of them 0.3 m apart in x and y: twigs, open
+/// tubes 4 cm across along z from 0 to 0.5 m of $16 \times 8$ quads with their uv seam where u
+/// wraps, or with `cards`, flat square cards 5 cm a side of $4 \times 4$ quads.
 fn open_pieces(cards: bool) -> MeshInput {
     let (w, h) = if cards { (4, 4) } else { (16, 8) };
     let mut m = MeshInput::default();
@@ -1472,9 +1473,9 @@ fn static_displacement_bakes_a_crack_free_surface() {
 }
 
 /// Plates on a barrel vault of radius [`R`] about the x axis, as a vaulted roof lays them:
-/// `rows` x `cols` plates of 6 x 4 quads, 20 cm along the axis and 30 cm around it, 1 cm
-/// apart. Each is an outer and an inner sheet 4 mm apart whose normals point out and in
-/// along the radius, joined by a rim of flat quads with normals of their own.
+/// $\mathit{rows} \times \mathit{cols}$ plates of $6 \times 4$ quads, 20 cm along the axis and
+/// 30 cm around it, 1 cm apart. Each is an outer and an inner sheet 4 mm apart whose normals point
+/// out and in along the radius, joined by a rim of flat quads with normals of their own.
 fn barrel_plates(rows: u32, cols: u32) -> MeshInput {
     let (nu, nv) = (6u32, 4u32);
     let (arc, step) = (0.3 / R, 0.31 / R);

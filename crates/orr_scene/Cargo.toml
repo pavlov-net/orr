@@ -6,12 +6,15 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_scene/"
+keywords = ["scene", "streaming", "gpu", "lod"]
+categories = ["rendering::engine", "graphics"]
 links = "orr_scene"
 
 [features]
-# `orr_scene::testing`: headless device, readback and image comparison.
-testing = ["dep:nv-flip"]
+# `orr_scene::testing`: headless device and readback.
+testing = []
 # Recompiles kernels whose sources change and swaps their pipelines at step 1, for dev builds.
 hot-reload = ["orr_shaders/hot-reload"]
 # Switches only the test suite turns: holding back the binds that finish tile moves, and
@@ -29,7 +32,6 @@ orr_math.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
 rustc-hash.workspace = true
 thiserror.workspace = true
-nv-flip = { workspace = true, optional = true }
 log.workspace = true
 
 [build-dependencies]

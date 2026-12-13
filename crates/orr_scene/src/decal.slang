@@ -21,11 +21,11 @@ public struct DecalGpu
     float3 offset;    ///< the box center's offset in `cell`, m
     uint channels;    ///< DECAL_*
     float3 axis_x;    ///< unit box axes
-    float inv_half_x; ///< 1 / half extent, 1/m
+    float inv_half_x; ///< $1 / \text{half extent}$, $\mathrm{1/m}$
     float3 axis_y;    ///< unit box axis
-    float inv_half_y; ///< 1 / half extent along y, 1/m
+    float inv_half_y; ///< $1 / \text{half extent}$ along $y$, $\mathrm{1/m}$
     float3 axis_z;    ///< unit box axis; the decal projects along -z
-    float inv_half_z; ///< 1 / half extent along z, 1/m
+    float inv_half_z; ///< $1 / \text{half extent}$ along $z$, $\mathrm{1/m}$
     float opacity;    ///< how much of the material it writes, in [0, 1]
     float cos_full;   ///< full strength where the surface faces +z within this cosine
     float cos_none;   ///< none from this cosine on

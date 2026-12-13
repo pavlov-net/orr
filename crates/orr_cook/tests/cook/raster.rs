@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use orr_cook::{
-    ArchiveSpec, AssetSpec, CookOptions, Cooked, Error, Manifest, Outcome, RasterCompression,
-    RasterInput, RasterLayerSpec, RasterSet, Reduction, Source,
+    ArchiveSpec, AssetSpec, CookOptions, Cooked, Error, Manifest, Outcome, PayloadCodec,
+    RasterCompression, RasterInput, RasterLayerSpec, RasterSet, Reduction, Source,
 };
 use orr_pack::raster::RasterSetInfo;
 use orr_pack::texture::vk;
@@ -90,14 +90,19 @@ fn set(layers: Vec<RasterLayerSpec>) -> RasterSet {
 }
 
 fn cook_to(target: Target, set: RasterSet) -> Result<Cooked, Error> {
+    cook_spec(ArchiveSpec::new(target, terrain(set)))
+}
+
+fn terrain(set: RasterSet) -> Vec<AssetSpec> {
+    vec![AssetSpec {
+        name: "terrain".into(),
+        source: Source::Raster(set),
+    }]
+}
+
+fn cook_spec(spec: ArchiveSpec) -> Result<Cooked, Error> {
     let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(
-            target,
-            vec![AssetSpec {
-                name: "terrain".into(),
-                source: Source::Raster(set),
-            }],
-        )],
+        archives: vec![spec],
     };
     orr_cook::cook(&manifest, &CookOptions::default())
 }
@@ -143,7 +148,7 @@ impl Set {
     }
 }
 
-/// The reference pyramid: finest first, each coarser level by `reduce` over 2x2 blocks.
+/// The reference pyramid: finest first, each coarser level by `reduce` over $2 \times 2$ blocks.
 fn levels<T: Copy>(
     finest: Vec<T>,
     size: u32,
@@ -506,26 +511,35 @@ fn lossless_tiles_take_byte_planes_where_they_shrink() {
     });
     let raw = d.join("h.r32");
     write_raw(&raw, 256, "r32f", bytemuck::cast_slice(&v));
-    let c = cook_to(Target::Memory, set(vec![layer("height", whole(&raw, 128))])).unwrap();
-    let r = c.report.assets[0].entries[0].raster.clone().unwrap();
-    let l = &r.layers[0];
-    assert_eq!(l.tiles, 5);
-    let planes = l.byte_planes.unwrap();
-    assert_eq!(l.stored, l.zstd.min(planes).min(l.stored));
-    assert!(l.byte_plane_tiles > 0 && planes < l.zstd, "{l:?}");
-    let a = Archive::from_memory(std::sync::Arc::clone(&c.memory[0])).unwrap();
-    let e = a.find(AssetId::from_name("terrain")).unwrap();
-    let planed = a.blobs(e)[1..]
-        .iter()
-        .filter(|b| b.filter() == Filter::BytePlanes4)
-        .count();
-    assert_eq!(planed, l.byte_plane_tiles);
-    let s = Set::new(a);
-    let want: Vec<u32> = cut(&v, 256, 128, 1, 1, 0)
-        .iter()
-        .map(|f| f.to_bits())
-        .collect();
-    assert_eq!(s.tile_f32(0, 1, 1, 0), want);
+    for codec in [PayloadCodec::Zstd, PayloadCodec::GDeflate] {
+        let spec = ArchiveSpec {
+            codec: Some(codec),
+            ..ArchiveSpec::new(
+                Target::Memory,
+                terrain(set(vec![layer("height", whole(&raw, 128))])),
+            )
+        };
+        let c = cook_spec(spec).unwrap();
+        let r = c.report.assets[0].entries[0].raster.clone().unwrap();
+        let l = &r.layers[0];
+        assert_eq!(l.tiles, 5);
+        let planes = l.byte_planes.unwrap();
+        assert_eq!(l.stored, l.zstd.min(planes).min(l.stored));
+        assert!(l.byte_plane_tiles > 0 && planes < l.zstd, "{codec:?} {l:?}");
+        let a = Archive::from_memory(std::sync::Arc::clone(&c.memory[0])).unwrap();
+        let e = a.find(AssetId::from_name("terrain")).unwrap();
+        let planed = a.blobs(e)[1..]
+            .iter()
+            .filter(|b| b.filter() == Filter::BytePlanes4)
+            .count();
+        assert_eq!(planed, l.byte_plane_tiles);
+        let s = Set::new(a);
+        let want: Vec<u32> = cut(&v, 256, 128, 1, 1, 0)
+            .iter()
+            .map(|f| f.to_bits())
+            .collect();
+        assert_eq!(s.tile_f32(0, 1, 1, 0), want);
+    }
 }
 
 #[test]

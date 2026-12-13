@@ -2,9 +2,9 @@
 //! the world. Blob 0 holds a [`RasterSetHeader`], the layer table, the layer names and the
 //! tile table ([`RasterSetInfo`]); every later blob is one tile.
 //!
-//! - LOD 0 is the coarsest: one tile. LOD `l` has `2^l` tiles per axis, and its level is
+//! - LOD 0 is the coarsest: one tile. LOD `l` has $2^l$ tiles per axis, and its level is
 //!   `tile_size << l` texels per axis. Each coarser level was built by the layer's
-//!   reduction: over 2x2 blocks of the next finer level, or for an integer mean over the
+//!   reduction: over $2 \times 2$ blocks of the next finer level, or for an integer mean over the
 //!   finest texels under each texel.
 //! - A tile holds `tile_size + 2 * border` texels per axis: tile `(x, y)` covers level
 //!   texels `x * tile_size - border` to `(x + 1) * tile_size + border`, so border texels
@@ -70,7 +70,7 @@ pub struct RasterLayer {
 }
 
 impl RasterLayer {
-    /// For f32, the average of the 2x2 block, `(a + b + c + d) * 0.25` in that order with
+    /// For f32, the average of the $2 \times 2$ block, `(a + b + c + d) * 0.25` in that order with
     /// `a` the top-left texel, `b` its right, `c` below, `d` diagonal; for integers, the mean
     /// of the finest texels under the texel, rounded once with ties to even, and sRGB color
     /// averaged in linear light.

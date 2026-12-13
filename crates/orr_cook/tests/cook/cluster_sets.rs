@@ -57,7 +57,7 @@ fn glass() -> Material {
     }
 }
 
-/// An `n` x `n` wavy grid in `sections` bands along z, facing +y.
+/// An $n \times n$ wavy grid in `sections` bands along z, facing +y.
 fn grid(n: u32, sections: u32) -> MeshInput {
     let mut m = MeshInput::default();
     let mut uvs = Vec::new();
@@ -287,7 +287,7 @@ fn a_dag_with_streamed_pages_has_a_row_for_its_pinned_cut() {
     );
 }
 
-/// A lamp whose emission texture is 64 x 64 texels of `texel(x, y)`.
+/// A lamp whose emission texture is $64 \times 64$ texels of `texel(x, y)`.
 fn emitter(path: &std::path::Path, texel: impl Fn(u32, u32) -> u8) -> Vec<AssetSpec> {
     let img = image::RgbaImage::from_fn(64, 64, |x, y| {
         let v = texel(x, y);

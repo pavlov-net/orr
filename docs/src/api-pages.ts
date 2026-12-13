@@ -12,8 +12,13 @@ declare global {
 }
 
 const REPO_URL = "https://github.com/pavlov-net/orr";
-/** Source links point at the commit CI builds the site from, so their line numbers hold. */
-const COMMIT = process.env.GITHUB_SHA ?? "main";
+/**
+ * Where source links point. A release's pages link to the commit it was built from. Main's link to
+ * main, and their line numbers hold too: an item that moves changes its page, which the next
+ * publish (src/publish.ts) sends. A commit in every link would change every API page at each push,
+ * and send them all, which would take the bucket's writes past R2's free tier.
+ */
+const COMMIT = (process.env.ORR_DOCS_VERSION !== "main" && process.env.GITHUB_SHA) || "main";
 
 /** A link to line `line` of `file`, a path from the repository's root, on GitHub. */
 export const sourceUrl = (file: string, line: number): string =>

@@ -2,8 +2,9 @@
 //! factor and the texture LOD bias that goes with rendering below the output, and the endless
 //! seeded sequence of a view no upscaler jitters.
 
-/// Number of jitter phases before the sequence repeats: 32, or `ceil(8 * scale^2)` when that
-/// is larger, where `scale` is output width over render width.
+/// Number of jitter phases before the sequence repeats: 32, or
+/// $\lceil 8 \cdot \mathit{scale}^2 \rceil$ when that is larger, where `scale` is output width over
+/// render width.
 pub fn jitter_phases(render: [u32; 2], output: [u32; 2]) -> u32 {
     let scale = f64::from(output[0]) / f64::from(render[0]);
     32u32.max((8.0 * scale * scale).ceil() as u32)
@@ -75,9 +76,9 @@ mod tests {
         assert_eq!(super::jitter(u64::from(phases), phases), cycle[0]);
     }
 
-    /// Each seed's jitter fills the pixel's 8 x 8 cells evenly within six samples over 4096
+    /// Each seed's jitter fills the pixel's $8 \times 8$ cells evenly within six samples over 4096
     /// samples, as a low-discrepancy sequence does and the same count of independent uniform
-    /// points (64 ± 8 per cell) would not; seeds draw different points.
+    /// points ($64 \pm 8$ per cell) would not; seeds draw different points.
     #[test]
     fn pixel_jitter_covers_the_pixel_evenly_for_each_seed() {
         const N: u32 = 4096;

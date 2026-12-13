@@ -3,6 +3,8 @@
 use std::process::ExitCode;
 use std::time::Instant;
 
+use serde::Serialize;
+
 /// The environment variable that, set to `1`, runs the complete playlist with its budget
 /// instead of the quick ones. xtask's `--complete` sets it.
 pub const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
@@ -12,14 +14,19 @@ pub fn complete() -> bool {
     std::env::var_os(COMPLETE_VAR).is_some_and(|v| v == "1")
 }
 
-/// A test's outcome.
-#[derive(Clone, Debug)]
+/// A test's outcome, which the report's `results.json` writes as a verdict's status and reason.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", content = "reason")]
 pub enum Outcome {
+    #[serde(rename = "pass")]
     Ok,
     /// Passed, at a known difference, which it lists.
+    #[serde(rename = "known")]
     Known(String),
+    #[serde(rename = "fail")]
     Failed(String),
     /// Not assessed, and why.
+    #[serde(rename = "not_assessed")]
     Ignored(String),
 }
 
@@ -48,26 +55,35 @@ impl Tally {
         println!("{name}: test");
     }
 
+    /// Counts and prints an outcome with `notes` indented under its line, in one write so that
+    /// other threads' output can't come between them.
     #[allow(clippy::print_stdout)]
-    pub fn add(&mut self, name: &str, outcome: &Outcome) {
-        match outcome {
+    pub fn add(&mut self, name: &str, outcome: &Outcome, notes: &[String]) {
+        // Every line of a reason or note sits under the test's, where readers of the log look.
+        let indent = |t: &str| t.trim_end().replace('\n', "\n    ");
+        let mut text = match outcome {
             Outcome::Ok => {
                 self.passed += 1;
-                println!("test {name} ... ok");
+                format!("test {name} ... ok")
             }
             Outcome::Known(what) => {
                 self.passed += 1;
-                println!("test {name} ... ok, {what}");
+                format!("test {name} ... ok, {}", indent(what))
             }
             Outcome::Failed(why) => {
                 self.failed.push(name.to_owned());
-                println!("test {name} ... FAILED\n    {why}");
+                format!("test {name} ... FAILED\n    {}", indent(why))
             }
             Outcome::Ignored(why) => {
                 self.ignored += 1;
-                println!("test {name} ... ignored, {why}");
+                format!("test {name} ... ignored, {}", indent(why))
             }
+        };
+        for note in notes {
+            text.push_str("\n    ");
+            text.push_str(&indent(note));
         }
+        println!("{text}");
     }
 
     /// Prints libtest's summary and returns the exit code it calls for.

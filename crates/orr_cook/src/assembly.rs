@@ -440,7 +440,7 @@ fn refine(a: &Piece, b: &Piece, grid: &PointGrid<'_>, r: &mut DQuat) -> bool {
 }
 
 /// Whether every triangle of `a` under `r` lands on its own triangle of `b`: corners within
-/// `tol`, the same section, uvs within 1e-4, normals and tangents within 0.9995, in a section
+/// `tol`, the same section, uvs within $10^{-4}$, normals and tangents within 0.9995, in a section
 /// whose displacement frame `r` leaves as it is.
 fn matches(m: &MeshData, a: &Piece, b: &Piece, r: DQuat, tol: f64) -> bool {
     let cell = 2.0 * tol;

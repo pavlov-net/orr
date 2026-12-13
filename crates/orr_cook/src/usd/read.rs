@@ -337,7 +337,7 @@ pub(super) fn numbers(v: &vt::Value) -> Option<Vec<f64>> {
     }
 }
 
-/// Every integer of a value, as stored: an id past 2^53 does not survive an `f64`.
+/// Every integer of a value, as stored: an id past $2^{53}$ does not survive an `f64`.
 pub(super) fn integers(v: &vt::Value) -> Option<Vec<i64>> {
     use vt::Value as V;
     Some(match v {

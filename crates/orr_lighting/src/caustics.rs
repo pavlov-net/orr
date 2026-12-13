@@ -81,7 +81,7 @@ pub struct CausticSettings {
     pub capacity_log2: u32,
     /// Base voxel size as a power of two, meters.
     pub base_cell_log2: i32,
-    /// The level of a point is log2 of its distance to the nearest focus over this, in m, at
+    /// The level of a point is $\log_2$ of its distance to the nearest focus over this, in m, at
     /// least twenty-four base cells, so every photon in a cell a point reads deposited there; a
     /// caster's share of the photons falls with the square of its distance from the nearest
     /// focus over it.
@@ -735,12 +735,12 @@ pub(crate) struct PhotonMap {
     resolve_roots: Ring<resolve::Root>,
     capacity: u32,
     heads_log2: u32,
-    /// The squared radius of the next frame, m^2, and the frames before it.
+    /// The squared radius of the next frame, $\mathrm{m^2}$, and the frames before it.
     radius2: f64,
     frames: u32,
 }
 
-/// Progressive photon mapping's alpha: each frame keeps this share of the photons a disc of
+/// Progressive photon mapping's $\alpha$: each frame keeps this share of the photons a disc of
 /// the last radius would hold.
 const PROGRESSIVE_ALPHA: f64 = 2.0 / 3.0;
 

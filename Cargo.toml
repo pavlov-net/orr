@@ -9,6 +9,7 @@ members = [
     "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
+    "tests/test_image_compare",
     "examples",
     "tools/setup",
     "xtask",
@@ -21,6 +22,7 @@ default-members = [
     "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
+    "tests/test_image_compare",
     "examples",
 ]
 resolver = "3"
@@ -31,36 +33,37 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pavlov-net/orr"
+homepage = "https://orr.graphics/"
 
 [workspace.dependencies]
 # Default features off, so a member that doesn't name `dlss` doesn't turn it back on under
 # `--no-default-features`.
-orr = { path = "crates/orr", default-features = false }
-orr_animation = { path = "crates/orr_animation" }
-orr_atmosphere = { path = "crates/orr_atmosphere" }
+orr = { path = "crates/orr", version = "0.0.1", default-features = false }
+orr_animation = { path = "crates/orr_animation", version = "0.0.1" }
+orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.1" }
 orr_color = { path = "crates/orr_color", version = "0.0.1" }
-orr_cook = { path = "crates/orr_cook" }
+orr_cook = { path = "crates/orr_cook", version = "0.0.1" }
 orr_dlss = { path = "crates/orr_dlss", version = "0.0.1" }
-orr_egui = { path = "crates/orr_egui" }
-orr_gpui = { path = "crates/orr_gpui" }
-orr_gpu = { path = "crates/orr_gpu" }
+orr_egui = { path = "crates/orr_egui", version = "0.0.1" }
+orr_gpui = { path = "crates/orr_gpui", version = "0.0.1" }
+orr_gpu = { path = "crates/orr_gpu", version = "0.0.1" }
 orr_io = { path = "crates/orr_io", version = "0.0.1" }
-orr_lighting = { path = "crates/orr_lighting" }
+orr_lighting = { path = "crates/orr_lighting", version = "0.0.1" }
 orr_math = { path = "crates/orr_math", version = "0.0.1" }
-orr_output = { path = "crates/orr_output", default-features = false }
+orr_output = { path = "crates/orr_output", version = "0.0.1", default-features = false }
 orr_memory = { path = "crates/orr_memory", version = "0.0.1" }
-orr_metalfx = { path = "crates/orr_metalfx" }
-orr_pack = { path = "crates/orr_pack" }
-orr_scene = { path = "crates/orr_scene" }
-orr_shaders = { path = "crates/orr_shaders" }
-orr_window = { path = "crates/orr_window" }
+orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.1" }
+orr_pack = { path = "crates/orr_pack", version = "0.0.1" }
+orr_scene = { path = "crates/orr_scene", version = "0.0.1" }
+orr_shaders = { path = "crates/orr_shaders", version = "0.0.1" }
+orr_window = { path = "crates/orr_window", version = "0.0.1" }
 lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
+test_image_compare = { path = "tests/test_image_compare" }
 setup = { path = "tools/setup" }
-# lye, ash's successor, has no crates.io release yet, so it is pinned by git rev.
-lye = { git = "https://tangled.org/lye-rs.tngl.sh/lye", rev = "dc219ebe383a7d749f039225f5944eb89b990e2b" }
+lye = "0.1"
 raw-window-handle = "0.6"
 thiserror = "2"
 log = "0.4"
@@ -102,6 +105,7 @@ libloading = "0.9"
 windows-core = { version = "0.101.0", default-features = false, features = ["std"] }
 windows-future = "0.101.0"
 windows-link = "0.101.0"
+junction = "2.1.0"
 windows-result = "0.101.0"
 vulkan-memory-allocator-sys = "0.2.0"
 # Metal
@@ -239,6 +243,9 @@ opt-level = 0
 [profile.dev.package.shader_math]
 opt-level = 0
 
+[profile.dev.package.test_image_compare]
+opt-level = 0
+
 [profile.dev.package.orr_examples]
 opt-level = 0
 
@@ -366,8 +373,8 @@ version = "2026.23.1"
 openpbr-bsdf = { repo = "https://github.com/adobe/openpbr-bsdf", branch = "main", commit = "c91aad1d1ce1693e803f039d7c92c2965c4eb013" }
 # renovate: datasource=github-releases depName=g-truc/glm
 glm = { repo = "https://github.com/g-truc/glm", tag = "1.0.3", commit = "8d1fd52e5ab5590e2c81768ace50c72bae28f2ed" }
-# NVIDIA/libdeflate's gdeflate branch (MIT and Apache-2.0): the GDeflate codec of orr_cook's
-# `gdeflate` feature.
+# NVIDIA/libdeflate's gdeflate branch (MIT and Apache-2.0): orr_pack's GDeflate decoder and
+# orr_cook's encoder.
 # renovate: datasource=git-refs depName=NVIDIA/libdeflate packageName=https://github.com/NVIDIA/libdeflate
 libdeflate-gdeflate = { repo = "https://github.com/NVIDIA/libdeflate", branch = "gdeflate", commit = "8ba9502fb30d2bf728592d121f0d402e40c8cb05" }
 # Tomorrow Open Source Technology License 1.0: the Far library of orr_cook's `subd` feature.
@@ -383,6 +390,10 @@ vulkan-headers = { repo = "https://github.com/KhronosGroup/Vulkan-Headers", tag 
 # through its submodule; the sparse path leaves out its samples and other submodules.
 # renovate: datasource=github-releases depName=NVIDIA-RTX/RTXNTC
 RTXNTC = { repo = "https://github.com/NVIDIA-RTX/RTXNTC", tag = "v0.10.1-beta", commit = "8311b54b4ae6ff54e488799f18ffd12b40e7742d", paths = ["libraries/RTXNTC-Library"], submodules = ["libraries/RTXNTC-Library"], set = "ntc" }
+# Slang's editor extension (Apache-2.0 WITH LLVM-exception): the TextMate grammar the docs site
+# highlights Slang with.
+# renovate: datasource=github-tags depName=shader-slang/slang-vscode-extension
+slang-vscode-extension = { repo = "https://github.com/shader-slang/slang-vscode-extension", tag = "v2.0.10", commit = "59c86839b1367ddcdac8f568c37b4412a935aea4", paths = ["syntaxes"] }
 # ASTM G173 solar spectrum, ozone cross sections and CIE 1931 2-deg tables, which the committed
 # spectrum and glare tables are checked against.
 precomputed_atmospheric_scattering = { repo = "https://github.com/ebruneton/precomputed_atmospheric_scattering", commit = "34f14e745cff948f4ca3157d1b62a445ffa7286f", set = "validation" }

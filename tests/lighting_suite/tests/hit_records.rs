@@ -207,9 +207,23 @@ fn trace_both(
     let paths = pipeline(&hit_inline::MODULE, "inline_paths");
     let shadows = pipeline(&hit_inline::MODULE, "inline_shadows");
     bed.set_hit_pipeline(Some((p, groups)));
+    let mut records = None;
     bed.accumulate(1, 0, &mut |list, f| {
         let pass = f.pass();
         let hits = f.hits.expect("the bed's hit table");
+        let reused = f.scene_hits.table(list, p, groups).unwrap();
+        assert_eq!(hits.address, reused.address);
+        let fresh = f.scene_hits.fresh_table(list, p, groups).unwrap();
+        let bytes = hits.count * hits.stride;
+        let copy = readback::<u8>(2 * bytes, "hit table comparison");
+        list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+        for (offset, table) in [(0, hits), (bytes, fresh)] {
+            // SAFETY: both tables hold this frame's runs for the same pipeline.
+            let src = unsafe { orr_gpu::GpuPtr::from_address(table.address) };
+            list.copy(copy.gpu().offset(offset), src, bytes);
+        }
+        list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+        records = Some((copy, hits.stride as usize));
         let root = |paths: &Allocation<PathOut>, shadows: &Allocation<ShadowOut>| HitRaysRoot {
             scene: pass.scene,
             view: pass.view,
@@ -240,6 +254,18 @@ fn trace_both(
             Hazards::empty(),
         );
     });
+    let (records, stride) = records.unwrap();
+    let bytes = records.as_slice().unwrap();
+    let (cached, fresh) = bytes.split_at(bytes.len() / 2);
+    let used =
+        (device().caps().limits.ray_handle_bytes + orr_scene::testing::HIT_DATA_BYTES) as usize;
+    for (i, (a, b)) in cached
+        .chunks_exact(stride)
+        .zip(fresh.chunks_exact(stride))
+        .enumerate()
+    {
+        assert_eq!(&a[..used], &b[..used], "hit record {i}");
+    }
     let read = |p: &Allocation<PathOut>, s: &Allocation<ShadowOut>| Traced {
         paths: p.as_slice().unwrap().to_vec(),
         shadows: s.as_slice().unwrap().to_vec(),

@@ -39,11 +39,9 @@ import orr_lighting.specialize;
 // pipeline walks in a launch of their own before its paths (`froxel_walks`).
 [Host] static const uint PATH_SOURCE_FROXEL = 4;
 
-// What a view's launch runs (`PathRoot.companions`): its pixels' paths, its companions, or the
-// sum of each split pixel's companions into its texel (`CompanionList`).
+// A view launch runs its pixels' paths or their companion wavelengths.
 [Host] static const uint COMPANIONS_NONE = 0;
 [Host] static const uint COMPANIONS_RUN = 1;
-[Host] public static const uint COMPANIONS_RESOLVE = 2;
 
 // A companion entry's first word (`CompanionList`): its hero's item (bits 0-28), whether it is its
 // pixel's first (bit 29), and its pixel's companions, less one (bits 30-31).
@@ -61,8 +59,12 @@ public uint companion_start(uint snapshot, uint k) { return (snapshot << 2) | k;
 public uint start_snapshot(uint start) { return start >> 2; }
 public uint start_wavelength(uint start) { return start & 0x3u; }
 
-// Whether `list` holds an entry `item`.
-public bool companion_listed(CompanionList* list, uint item) { return item < min(list.count, list.capacity); }
+// Whether the view's paths trace their camera rays, whose hits are their first vertices and
+// write the view's G-buffer.
+public bool traces_primary(PathRoot r)
+{
+    return may(MAY_TRACED) && (r.light_flags & LIGHT_TRACED_PRIMARY) != 0;
+}
 
 // Whether `pixel`, whose path starts on a G-buffer surface where `surface`, runs a second path for
 // the frosted-glass term behind its layers. Every other pixel keeps its own luminance there.

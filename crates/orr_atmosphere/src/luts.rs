@@ -148,7 +148,7 @@ struct Pipelines {
     sky_view: ComputePipeline,
 }
 
-/// Workgroups of 8x8 threads over a LUT.
+/// Workgroups of $8 \times 8$ threads over a LUT.
 fn tiles(size: [u32; 2]) -> [u32; 3] {
     [size[0].div_ceil(8), size[1].div_ceil(8), 1]
 }

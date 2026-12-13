@@ -22,8 +22,8 @@ import orr_lighting.spectrum;
 // coefficient and anisotropy, the point, outward normal and `SurfaceOrigin` of the surface the
 // path last entered an interior through (`COLD_ENTERED_WORD`), a walk where it starts
 // or goes on (`COLD_WALK_WORD`), the surface where a subsurface walk leaves, as its hit resolved
-// it (`COLD_EXIT_WORD`), and where the ray that ideal windows passed on left its vertex
-// (`COLD_FROM_WORD`).
+// it, and until then the one it entered (`COLD_EXIT_WORD`), and where the ray that ideal windows
+// passed on left its vertex (`COLD_FROM_WORD`).
 [Host] public static const uint PATH_COLD_WORDS = 19;
 public static const uint COLD_SCATTER_WORD = 6;
 public static const uint COLD_ENTERED_WORD = 7;

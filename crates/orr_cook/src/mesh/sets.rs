@@ -83,7 +83,7 @@ impl ClusterBounds {
     }
 }
 
-/// The sine of an angle in 0..=pi with cosine `c`.
+/// The sine of an angle in $[0, \pi]$ with cosine `c`.
 fn sine(c: f64) -> f64 {
     (1.0 - c * c).max(0.0).sqrt()
 }

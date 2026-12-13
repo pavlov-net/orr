@@ -6,7 +6,7 @@ use crate::mesh::SurfaceClass;
 use crate::{AssetId, Error, Result};
 
 /// The material class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 1;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
 pub const CHAIN_ROUGHNESS: f32 = 0.1;
@@ -31,9 +31,9 @@ pub struct TextureBinding {
     /// reads, bound or not; 0 for none. A color reads three from it, a scalar one, and multiplies
     /// channel by channel in linear Rec.709. A mesh without the stream reads 1.
     pub vertex: u8,
-    /// Nonzero: the slot reads `1 - 2^(vertex_complement - 1) v` of the stream's `v` in place of
-    /// `v`, held to 0..1, so a mesh without the stream reads 0 at 1. Past 1 the power of two
-    /// stands for what the field does for a slot that multiplies: the stream's half floats hold
+    /// Nonzero: the slot reads $1 - 2^{\mathit{vertex\_complement} - 1} v$ of the stream's `v` in
+    /// place of `v`, held to 0..1, so a mesh without the stream reads 0 at 1. Past 1 the power of
+    /// two stands for what the field does for a slot that multiplies: the stream's half floats hold
     /// `v` over it.
     pub vertex_complement: u8,
     /// Zero.
@@ -107,7 +107,7 @@ pub struct Material {
     pub subsurface_color: [f32; 3],
     /// Mix of subsurface scattering into the dielectric base, 0..1.
     pub subsurface_weight: f32,
-    /// Scales [`Self::subsurface_radius`] per channel.
+    /// Scales [`Self::subsurface_radius`] per channel of linear Rec.2020.
     pub subsurface_radius_scale: [f32; 3],
     /// Mean free path of the subsurface medium, in meters.
     pub subsurface_radius: f32,

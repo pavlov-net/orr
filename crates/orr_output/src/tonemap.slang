@@ -1,8 +1,8 @@
 // Pre-exposed linear Rec.2020 radiance to display-linear color in the encoding's primaries
 // (`orr_output.display`): the lens's distortion and chromatic aberration as the gather's sample
 // positions, the view's adapted exposure, its glare, its local exposure, its white balance, the
-// grade, then GT7, or one of the debug views. With lens distortion on it also composes the lens's map into frame generation's
-// distortion field.
+// grade and its channel curves, then GT7, or one of the debug views. With lens distortion on it
+// also composes the lens's map into frame generation's distortion field.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_color.luminance;
@@ -18,6 +18,10 @@ static const uint DEBUG_NONE = 0;
 static const uint DEBUG_LINEAR = 1;
 static const uint DEBUG_PATTERN = 2;
 static const uint DEBUG_EXPOSURE_HEATMAP = 3;
+
+// `GRADE_CURVE_ENTRIES` and `GRADE_CURVE_FLOATS` in exposure.rs.
+static const uint GRADE_CURVE_ENTRIES = 128;
+static const uint GRADE_CURVE_FLOATS = 4 + GRADE_CURVE_ENTRIES;
 
 struct TonemapConstants
 {
@@ -66,6 +70,9 @@ struct Root
     float2* local_grid;
     // The EV100 local exposure compresses toward, and 1 once adapt has metered one.
     float2* local_pivot;
+    // Red's, green's and blue's grade curves as `GradeCurve::bake` lays them out, one after
+    // another; null when all three leave their channel unchanged.
+    float* grade_curves;
     TextureIndex source;
     StorageImageIndex target;
     // The `display_linear` hook's source, written with the same result; NONE without one.
@@ -84,8 +91,6 @@ struct Root
     uint width;
     uint height;
     uint _pad0;
-    uint _pad1;
-    uint _pad2;
 }
 ORR_ROOT(Root);
 
@@ -184,6 +189,43 @@ float3 heatmap(float exposed_luminance)
     return c * (1.0 - 0.3 * frac(stops));
 }
 
+// Linear `v` through the grade curve at float `at` of `c` (`GradeCurve::bake`): output stops by
+// input stops from MID_GRAY, from its table between the end knots and straight at the end slopes
+// past them, with the sign of `v`. NaN stays NaN rather than indexing the table.
+float grade_curve(float* c, uint at, float v)
+{
+    if (isnan(v))
+        return v;
+    float x = log2(abs(v) / MID_GRAY);
+    float x0 = c[at];
+    float per_stop = c[at + 1];
+    float f = (x - x0) * per_stop;
+    float last = float(GRADE_CURVE_ENTRIES - 1);
+    float y;
+    if (f <= 0.0)
+    {
+        float slope = c[at + 2];
+        y = c[at + 4];
+        // A flat end holds even zero light's infinite distance below it.
+        if (slope != 0.0)
+            y += slope * (x - x0);
+    }
+    else if (f >= last)
+    {
+        float slope = c[at + 3];
+        y = c[at + 3 + GRADE_CURVE_ENTRIES];
+        if (slope != 0.0)
+            y += slope * (f - last) / per_stop;
+    }
+    else
+    {
+        uint i = uint(f);
+        y = lerp(c[at + 4 + i], c[at + 5 + i], f - float(i));
+    }
+    float graded = MID_GRAY * exp2(y);
+    return v < 0.0 ? -graded : graded;
+}
+
 // The calibration pattern's patch: a centered square half the image height across.
 bool in_patch(uint2 p)
 {
@@ -263,6 +305,13 @@ void main(uint3 id: SV_DispatchThreadID)
         float3 graded = k.grade_scale * float3(dot(k.grade_r.xyz, balanced),
                                                dot(k.grade_g.xyz, balanced),
                                                dot(k.grade_b.xyz, balanced));
+        if (root.grade_curves != nullptr)
+        {
+            float* g = root.grade_curves;
+            graded = float3(grade_curve(g, 0, graded.r),
+                            grade_curve(g, GRADE_CURVE_FLOATS, graded.g),
+                            grade_curve(g, 2 * GRADE_CURVE_FLOATS, graded.b));
+        }
         if (k.debug == DEBUG_EXPOSURE_HEATMAP)
         {
             float3 rec709 = heatmap(luminance_rec2020(exposed) * local);

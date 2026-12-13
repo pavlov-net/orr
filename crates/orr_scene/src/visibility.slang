@@ -73,7 +73,7 @@ public struct RasterGpu
     StorageImageIndex y;      ///< with `x`
     StorageImageIndex motion;  ///< per pixel motion
     StorageImageIndex hzb[16]; ///< per mip
-    uint tiles_x;             ///< 8 x 8 tiles per row
+    uint tiles_x;             ///< $8 \times 8$ tiles per row
     uint tile_capacity;        ///< tiles each bin's list holds
     uint work_capacity;        ///< second-pass work items the list holds
     uint visible_capacity;     ///< visible clusters the list holds
@@ -122,7 +122,8 @@ public uint grid_index(uint3 group)
     return group.y * GRID_X + group.x;
 }
 
-/// Sizes the mesh draws over list `list`'s `n` entries: draw i takes them from i * draw_groups.
+/// Sizes the mesh draws over list `list`'s `n` entries: draw $i$ takes them from
+/// $i \cdot \mathit{draw\_groups}$.
 public void write_draws(RasterGpu* r, uint list, uint n)
 {
     for (uint i = 0; i < r.draws; i++)
@@ -506,7 +507,7 @@ public uint alpha_start(SceneRoot* s, VisibleCluster vc, MaterialGpu* m, Cluster
     return m.surface != 0 ? 0 : c.alpha_first;
 }
 
-/// Pixel `t` of an 8 x 8 tile.
+/// Pixel `t` of an $8 \times 8$ tile.
 public uint2 tile_pixel(uint tile, uint tiles_x, uint t)
 {
     return uint2(tile % tiles_x, tile / tiles_x) * 8 + uint2(t & 7, t >> 3);

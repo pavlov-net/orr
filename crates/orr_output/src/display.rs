@@ -72,10 +72,10 @@ impl DisplayRequest {
     /// - SDR: paper white = peak = 250 nits, black 0; requests and OS values are ignored.
     /// - PQ and scRGB: paper white from the request, else the OS SDR white, else 250; peak
     ///   from the request, else the display maximum, else 1000, at least 250; black from the
-    ///   request, else the display minimum, else 0. Then black <= paper white <= peak <=
-    ///   10000.
-    /// - With headroom: as above, with the OS's SDR white at 250 and the peak 250 x the current
-    ///   headroom, or the request if that's lower.
+    ///   request, else the display minimum, else 0. Then black $\le$ paper white $\le$ peak
+    ///   $\le$ 10000.
+    /// - With headroom: as above, with the OS's SDR white at 250 and the peak $250 \times$ the
+    ///   current headroom, or the request if that's lower.
     pub fn resolve(
         &self,
         supported: &[OutputFormat],

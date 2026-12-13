@@ -5,12 +5,15 @@ use super::Error;
 use super::locate::{self, SLANG_VERSION};
 use super::slang::Library;
 
+/// The Slang language version the sessions parse, as `-std` takes it.
+pub(super) const SLANG_STD: &str = "2026";
+
 /// The compiler options every kernel is built with, in slangc's command-line form. The
 /// build hands them to the Slang library unchanged; per-module options (include roots,
 /// debug info, floating-point mode) follow them.
 pub(super) const SLANGC_OPTIONS: &[&str] = &[
     "-std",
-    "2026",
+    SLANG_STD,
     "-validate-uniformity",
     "-restrictive-capability-check",
     "-validate-with-downstream-compiler",

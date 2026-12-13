@@ -69,7 +69,7 @@ mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 
-/// Molecules per m^2 in one Dobson unit.
+/// Molecules per $\mathrm{m^2}$ in one Dobson unit.
 const DOBSON_UNIT: f64 = 2.687e20;
 
 /// Directional lights a sky can choose its folded lights from.
@@ -104,8 +104,8 @@ pub struct Atmosphere {
     pub ozone: Ozone,
     /// A fog layer near the ground.
     pub height_fog: Option<HeightFog>,
-    /// Airglow, zodiacal light and starlight in the sky: 2e-4 cd/m^2 at the ground zenith with
-    /// the Earth defaults, dimmer through a denser medium.
+    /// Airglow, zodiacal light and starlight in the sky: $2 \times 10^{-4}\,\mathrm{cd/m^2}$ at the
+    /// ground zenith with the Earth defaults, dimmer through a denser medium.
     pub night_background: bool,
     /// Lights folded into the sky-view LUT, `1..=MAX_FOLDED_LIGHTS`.
     pub sky_lights: u32,
@@ -155,8 +155,9 @@ impl Default for Rayleigh {
 pub struct Aerosol {
     /// Vertical optical depth at 550 nm.
     pub optical_depth_550: f32,
-    /// Angstrom exponent: extinction scales as `(lambda / 550 nm)^-angstrom_exponent`.
-    /// The spectral tables cover 0 to 2.5.
+    /// Angstrom exponent: extinction scales as
+    /// $(\lambda / 550\,\mathrm{nm})^{-\mathit{angstrom\_exponent}}$. The spectral tables cover 0
+    /// to 2.5.
     pub angstrom_exponent: f32,
     /// The share of extinction that scatters; the rest absorbs.
     pub single_scattering_albedo: f32,
@@ -241,7 +242,7 @@ impl Default for Ozone {
 /// droplet diameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeightFog {
-    /// Extinction at [`base_height`](Self::base_height), 1/m.
+    /// Extinction at [`base_height`](Self::base_height), $\mathrm{1/m}$.
     pub density: f32,
     /// Altitude over which the density falls by e, m.
     pub falloff_height: f32,

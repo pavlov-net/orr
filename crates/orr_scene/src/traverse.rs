@@ -1203,7 +1203,6 @@ impl Cuts {
                     src: GpuAddress(0),
                 },
             );
-            list.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
         } else {
             step(list);
         }

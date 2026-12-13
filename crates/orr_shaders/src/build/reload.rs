@@ -1,6 +1,6 @@
 //! Hot reload: compiles watched modules again from source when their inputs change, or when a
 //! path their compiles asked about resolves to another file, as a program compiles a module the
-//! store lacks, into the kernel store.
+//! store lacks, into the kernel store if the program names one.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -191,8 +191,8 @@ impl Watcher {
         out
     }
 
-    /// Compiles the `i`th module again from source into the kernel store. `None` when the code
-    /// is what its pipelines run.
+    /// Compiles the `i`th module again from source, into the kernel store if there is one. `None`
+    /// when the code is what its pipelines run.
     fn recompile(
         &mut self,
         i: usize,
@@ -213,8 +213,9 @@ impl Watcher {
         if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {
             return Ok(None);
         }
-        let store = crate::kernel_store().map_err(|e| e.to_string())?;
-        crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
+        if let Some(store) = crate::kernel_store() {
+            crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
+        }
         let code = Arc::new(fresh.code);
         w.reloaded = Some(Arc::clone(&code));
         Ok(Some(code))
