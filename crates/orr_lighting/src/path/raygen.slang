@@ -2416,7 +2416,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
         if (!may(MAY_LOCAL_LIGHTS) || (job.flags & JOB_RECALL) != 0 || job.extra == 0)
         {
             uint inner = may(MAY_INTERIORS) ? f.around[job.user].innermost() : MATERIAL_NONE;
-            float3 sigma = inner != MATERIAL_NONE ? interior_medium(r.scene, inner).sigma_t : float3(0.0);
+            float3 sigma = interior_medium(r.scene, inner).sigma_t;
             full.depth = select(sigma > 0.0, sigma * asfloat(load_coherent(words + WALK_POINT).w), float3(0.0));
         }
         full.arrival = asfloat(load_coherent(words + MANIFOLD_BEND_WORD).xyz);

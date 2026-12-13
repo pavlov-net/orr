@@ -862,8 +862,8 @@ impl Renderer {
     }
 
     /// The view's froxel counts of `frame`, a frame whose work has completed
-    /// ([`FrameStats::frame`] or older); `None` once they are no longer kept, or where the
-    /// view's render of that frame lit no froxels.
+    /// ([`FrameStats::frame`] or older); `None` where the view's render of that frame recorded no
+    /// froxels, or once they are no longer kept.
     pub fn media_stats(&self, history: ViewHistoryId, frame: u64) -> Option<MediaStats> {
         self.output
             .views

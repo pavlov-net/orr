@@ -102,7 +102,7 @@ public struct MediaStatsGpu
     uint eye_columns;
     // Of the light pass's walks, those that start along a recalled chain where the job's ray met
     // no solid glass (JOB_RECALL), those that run only for their seeds (JOB_SEEDS), and those whose
-    // froxel's seeds run this frame, then the share of those at full chance (`seed_chance`).
+    // froxel's seeds run this frame, then the count of those at full chance (`seed_chance`).
     uint recalled_walks;
     uint seed_only_walks;
     uint seeding_walks;
@@ -330,32 +330,21 @@ float farthest_surface(FroxelRoot r, uint2 column)
     return axial * sqrt(1.0 + dot(far, far));
 }
 
-// Where the render-space point `p` of this frame lay against the last frame's froxel volume, as
-// texture coordinates, which leave [0, 1] across the volume's sides and stop at its far end, with
-// whether it lay within the volume in `within`; false where it lay behind the last frame's eye.
-bool froxel_history_project(FroxelRoot r, float3 p, out float3 coord, out bool within)
+// Where the render-space point `p` of this frame lay in the last frame's froxel volume, as
+// texture coordinates; false outside it.
+bool froxel_history_coord(FroxelRoot r, float3 p, out float3 coord)
 {
     ViewConstants* v = r.view;
     float3 relative = p - v.eye_render.xyz + v.eye_motion.xyz;
     float3 view = mul(v.prev_view_from_world_rotation, float4(relative, 0.0));
     float4 clip = mul(v.prev_clip_from_view, float4(view, 1.0));
     coord = float3(0.0);
-    within = false;
     if (!(clip.w > 0.0))
         return false;
     float2 uv = clip.xy / clip.w * 0.5 + 0.5;
     coord.xy = column_coord(r, uv * float2(v.extent));
     coord.z = froxel_slice(length(relative), r.slices, r.scene.near_range) / float(r.slices);
-    within = all(coord >= 0.0) && all(coord <= 1.0) && length(relative) <= r.scene.near_range;
-    return true;
-}
-
-// Where the render-space point `p` of this frame lay in the last frame's froxel volume, as
-// texture coordinates; false outside it.
-bool froxel_history_coord(FroxelRoot r, float3 p, out float3 coord)
-{
-    bool within;
-    return froxel_history_project(r, p, coord, within) && within;
+    return all(coord >= 0.0) && all(coord <= 1.0) && length(relative) <= r.scene.near_range;
 }
 
 // Whether proxy `p`'s box can reach view `v`'s image: false when all its corners lie outside
@@ -1204,19 +1193,19 @@ static const float SEED_FLOOR = FROXEL_BLEND;
 static const uint SEED_RUN_STREAM = 0x68e31da5;
 
 // The chance the seeded walks of a froxel run at this frame, from the yield where the last frame
-// held its center, at `coord` there where `known` (`FroxelRoot.seed_yield`), else 1. A center
-// the last frame's volume did not hold takes the yield at the volume's side nearest it, where the
-// clamped sampler reads, so froxels coming into view seed as their neighbors did. 1 where a chain
-// the seeds found took light in a frame the yield's blend still holds at its full weight, falling
-// toward SEED_FLOOR as seeded frames without one follow. The chains the seeds take weigh by its
+// held its center, at `coord` there where `held` (`FroxelRoot.seed_yield`), else 1, since a
+// froxel the last frame did not hold takes this frame's light unblended. 1 where a chain the seeds
+// found took light in a frame the yield's blend still holds at its full weight, falling toward
+// SEED_FLOOR as seeded frames without one follow. The chains the seeds take weigh by its
 // reciprocal, so the froxel's light is the same in expectation, and the seeds' work follows where
 // it brings light: where it does, as at the edges of a beam, which a seed finds rarely and so
 // weighs heavily, or where a froxel's light comes by more than one chain, they run at full
-// chance. A chain the froxel's own or recalled walk finds takes its light without them, so where
-// that one chain is all there is, as for most froxels in an interior, its seeds run at SEED_FLOOR.
-float seed_chance(FroxelRoot r, bool known, float3 coord)
+// chance. A neighbor's chain a froxel recalls in a frame its seeds run is the seeds' work too. A
+// chain the froxel's own walk or its own recalled chain finds takes its light without them, so
+// where that one chain is all there is, its seeds run at SEED_FLOOR.
+float seed_chance(FroxelRoot r, bool held, float3 coord)
 {
-    if (!known)
+    if (!held)
         return 1.0;
     float yield = r.seed_yield_history.get<Texture3D<float4>>().SampleLevel(r.sampler.get(), coord, 0.0).x;
     return clamp(yield / FROXEL_BLEND, SEED_FLOOR, 1.0);
@@ -1301,12 +1290,11 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         bool seeding = false;
         float3 coord = float3(0.0);
         float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.slices, r.scene.near_range);
-        bool held = false;
-        bool known = walks && r.history != 0 && froxel_history_project(r, center, coord, held);
+        bool held = walks && r.history != 0 && froxel_history_coord(r, center, coord);
         if (walks)
         {
-            bool eye_interior = inside && r.arrival.index != IMAGE_NONE && eye_holds(r.eye[f.y * r.columns + f.x], f.z, r.slices, r.scene.near_range);
-            float chance = eye_interior ? 1.0 : seed_chance(r, known, coord);
+            bool eye_interior = r.arrival.index != IMAGE_NONE && eye_holds(r.eye[f.y * r.columns + f.x], f.z, r.slices, r.scene.near_range);
+            float chance = eye_interior ? 1.0 : seed_chance(r, held, coord);
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
             out.seeding = seeding ? chance : 0.0;
         }
