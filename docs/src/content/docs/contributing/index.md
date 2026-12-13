@@ -88,9 +88,9 @@ cargo run -p xtask -- regen
 ```
 
 Each published crate also commits a copy of `LICENSE-MIT` and `LICENSE-APACHE`, and of the
-sections of `THIRD_PARTY_LICENSES.md` that name its files (as a path in backticks), because cargo packages only the crate's
-own directory. After editing one of them at the root, the same command rewrites every crate's
-copies.
+sections of `THIRD_PARTY_LICENSES.md` that name its files (as a path in backticks), because cargo
+packages only the crate's own directory. After editing one of them at the root, the same command
+rewrites every crate's copies.
 
 ## Working on the docs site
 
