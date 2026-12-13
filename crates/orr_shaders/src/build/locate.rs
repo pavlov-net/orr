@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 /// The Slang release orr builds with. The check is exact: the committed bindings are for this
 /// release.
 // renovate: datasource=github-releases depName=shader-slang/slang
-pub(crate) const SLANG_VERSION: &str = "2026.23.1";
+pub(crate) const SLANG_VERSION: &str = "2026.24";
 
 /// The slangc path under a tools directory, where `cargo run -p setup` puts it.
 pub(crate) fn tools_slangc() -> PathBuf {
