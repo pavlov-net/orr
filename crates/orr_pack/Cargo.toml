@@ -6,7 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_pack/"
+keywords = ["archive", "assets", "file-format", "gdeflate", "zstd"]
+categories = ["rendering::data-formats", "compression"]
 links = "orr_pack"
 
 [dependencies]

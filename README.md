@@ -1,7 +1,7 @@
 <h1>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/logo-dark.svg">
-    <img src="docs/src/assets/logo-light.svg" alt="orr" height="72">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pavlov-net/orr/main/docs/src/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/pavlov-net/orr/main/docs/src/assets/logo-light.svg" alt="orr" height="72">
   </picture>
 </h1>
 
@@ -18,6 +18,10 @@ no legacy raster path carried along.
 [Features](https://orr.graphics/start/features/) ·
 [Setup](https://orr.graphics/start/setup/) ·
 [Rust API](https://orr.graphics/rust/)
+
+> [!NOTE]
+> orr is in early development. Expect breaking changes to its APIs, asset formats and crate
+> layout at any time.
 
 ## Highlights
 

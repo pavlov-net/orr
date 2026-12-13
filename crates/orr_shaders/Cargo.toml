@@ -6,7 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_shaders/"
+keywords = ["slang", "shaders", "codegen", "gpu"]
+categories = ["rendering", "development-tools::build-utils"]
 
 [features]
 build = ["dep:orr_color", "dep:thiserror", "dep:libloading", "dep:serde", "dep:serde_json", "dep:cc", "dep:jobserver", "dep:log"]

@@ -13,6 +13,11 @@ environment set up, walk you through creating your project, and help you build a
 window, cooked assets, a lit scene, a sky, ray reconstruction, and a UI overlay. For the full list
 of rendering and streaming capabilities, see [Features](/start/features/).
 
+:::caution[Early development]
+orr is in early development. Expect breaking changes to its APIs, asset formats and crate layout
+at any time.
+:::
+
 ## How it fits into your app
 
 orr is a low-level renderer. Your application keeps the window and event loop (for example with

@@ -6,7 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_window/"
+keywords = ["hdr", "edr", "display"]
+categories = ["graphics", "os::windows-apis", "os::macos-apis"]
 
 [dependencies]
 raw-window-handle.workspace = true

@@ -6,7 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_math/"
+keywords = ["math", "vector", "matrix", "quaternion", "glam"]
+categories = ["mathematics", "graphics"]
 
 [dependencies]
 glam.workspace = true

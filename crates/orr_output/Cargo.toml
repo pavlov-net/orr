@@ -6,7 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_output/"
+keywords = ["tonemapping", "hdr", "exposure", "display", "upscaling"]
+categories = ["rendering", "graphics"]
 links = "orr_output"
 
 [features]
