@@ -50,26 +50,60 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      # Crates already uploaded are built from Cargo's registry cache, outside the checkout, where
+      # their build scripts can't find `.tools` by walking up.
+      ORR_TOOLS: ${{ github.workspace }}/.tools
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable @ 2026-04
-        with:
-          toolchain: stable
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      # `cargo publish` builds each packaged crate, and their build scripts read `.tools`.
+      - name: Fetch what Cargo.toml pins
+        run: cargo run --locked -p setup
+
+      # A rerun after a partial publish would otherwise stop at the first crate already uploaded.
+      - name: List the crates not yet on crates.io
+        id: unpublished
+        run: |
+          set -o pipefail
+          crates=$(cargo metadata --no-deps --locked --format-version 1 \
+            | jq -r '.packages[] | select(.publish == null) | "\(.name) \(.version)"')
+          packages=""
+          while read -r name version; do
+            # The sparse index's path for the name: 3/o/orr, or/r_/orr_gpu.
+            if [ ${#name} -eq 3 ]; then path="3/${name:0:1}/${name}"; else path="${name:0:2}/${name:2:2}/${name}"; fi
+            status=$(curl -sS --retry 3 -o index.json -w '%{http_code}' "https://index.crates.io/${path}")
+            if [ "$status" = 200 ] && jq -e --arg v "$version" 'select(.vers == $v)' index.json > /dev/null; then
+              echo "${name} ${version} is already on crates.io"
+            elif [ "$status" = 200 ] || [ "$status" = 404 ]; then
+              packages+=" -p ${name}"
+            else
+              echo "::error::index.crates.io answered ${status} for ${name}"
+              exit 1
+            fi
+          done <<< "$crates"
+          rm -f index.json
+          echo "packages=${packages}" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate with crates.io
+        if: ${{ steps.unpublished.outputs.packages != '' }}
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      # Publishes every crate without `publish = false`, in dependency order.
-      - name: Publish the workspace
+      # Publishes every crate without `publish = false` that isn't uploaded yet, in dependency order.
+      - name: Publish the crates
+        if: ${{ steps.unpublished.outputs.packages != '' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --workspace --locked
+          PACKAGES: ${{ steps.unpublished.outputs.packages }}
+        # PACKAGES is unquoted so it splits into `-p` arguments.
+        run: cargo publish --locked $PACKAGES
 
   # Publishes the release's site into its folder on orr.graphics (docs/src/versions.ts), which the
   # site's own paths then lead to if it is the newest release. It waits for the crates, so the site
