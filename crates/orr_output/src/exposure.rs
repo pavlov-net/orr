@@ -247,14 +247,17 @@ pub struct LocalExposure {
     pub strength: f32,
 }
 
-/// A per-view exposure bias and color matrix on linear Rec.2020, applied after metering and
-/// before GT7, so the meter never cancels them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A per-view grade of the exposed scene light, applied after metering and before GT7, so the
+/// meter never cancels it and it looks the same on SDR and HDR displays: an exposure bias, a
+/// color matrix on linear Rec.2020, then a tone curve on each channel.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Grade {
     /// Stops added to the exposure; positive brightens.
     pub exposure_ev: f32,
     /// Rows; `out = matrix * rgb`.
     pub matrix: [[f32; 3]; 3],
+    /// Red, green and blue of linear Rec.2020.
+    pub curves: [GradeCurve; 3],
 }
 
 impl Default for Grade {
@@ -262,8 +265,154 @@ impl Default for Grade {
         Self {
             exposure_ev: 0.0,
             matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            curves: Default::default(),
         }
     }
+}
+
+/// A tone curve on one channel of graded light, from input stops to output stops, both counted
+/// from [`MID_GRAY`]: a value `v` becomes `MID_GRAY * 2^curve(log2(|v| / MID_GRAY))` with the
+/// sign of `v`. Between its knots it is a monotone cubic (Fritsch–Carlson): it passes through
+/// every knot and stays between each pair's outputs, so rising knots give a rising curve. Past the
+/// first and last knot it continues straight at its slope there, a power law in linear light; an
+/// end whose segment falls holds flat instead, so zero light and the brightest light keep the end
+/// knot's output rather than running off to infinity. One knot shifts every value by its offset,
+/// and no knots leave the channel unchanged. NaN stays NaN.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GradeCurve {
+    /// Sorted by input, at least two when there are any.
+    knots: Vec<[f32; 2]>,
+    /// The slope at each knot.
+    slopes: Vec<f32>,
+}
+
+/// Entries of the table a grade curve is baked into, spread evenly between its end knots.
+pub(crate) const GRADE_CURVE_ENTRIES: usize = 128;
+/// Floats of one baked curve: first input, entries per stop, end slopes, then the table.
+pub(crate) const GRADE_CURVE_FLOATS: usize = 4 + GRADE_CURVE_ENTRIES;
+
+impl GradeCurve {
+    /// A curve through `(input, output)` knots in stops, in any order. Panics on two knots at
+    /// the same input or on a value that isn't finite.
+    pub fn new(knots: impl IntoIterator<Item = (f32, f32)>) -> Self {
+        let mut knots: Vec<[f32; 2]> = knots.into_iter().map(|(x, y)| [x, y]).collect();
+        assert!(
+            knots.iter().flatten().all(|v| v.is_finite()),
+            "grade curve knots must be finite: {knots:?}"
+        );
+        knots.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert!(
+            knots.windows(2).all(|w| w[0][0] < w[1][0]),
+            "grade curve knots share an input: {knots:?}"
+        );
+        if let [[x, y]] = knots[..] {
+            knots.push([x + 1.0, y + 1.0]);
+        }
+        let slopes = fritsch_carlson(&knots);
+        Self { knots, slopes }
+    }
+
+    /// Whether it leaves its channel unchanged.
+    pub fn is_identity(&self) -> bool {
+        self.knots.is_empty()
+    }
+
+    /// The output stops at `x` input stops.
+    pub fn stops(&self, x: f32) -> f32 {
+        let (Some(first), Some(last)) = (self.knots.first(), self.knots.last()) else {
+            return x;
+        };
+        if x.is_nan() {
+            return x;
+        }
+        let n = self.knots.len();
+        if x <= first[0] {
+            return extend(first[1], self.slopes[0], x - first[0]);
+        }
+        if x >= last[0] {
+            return extend(last[1], self.slopes[n - 1], x - last[0]);
+        }
+        let i = self.knots.partition_point(|k| k[0] <= x) - 1;
+        let ([x0, y0], [x1, y1]) = (self.knots[i], self.knots[i + 1]);
+        let h = x1 - x0;
+        let t = (x - x0) / h;
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+            + (t3 - 2.0 * t2 + t) * h * self.slopes[i]
+            + (3.0 * t2 - 2.0 * t3) * y1
+            + (t3 - t2) * h * self.slopes[i + 1]
+    }
+
+    /// `v` through the curve, in linear light.
+    pub fn apply(&self, v: f32) -> f32 {
+        if self.is_identity() {
+            return v;
+        }
+        let out = MID_GRAY * self.stops((v.abs() / MID_GRAY).log2()).exp2();
+        if v < 0.0 { -out } else { out }
+    }
+
+    /// What `tonemap.slang` reads: the first knot's input, entries per stop, the end slopes,
+    /// then [`GRADE_CURVE_ENTRIES`] outputs evenly spaced from the first knot to the last. No
+    /// knots bake the identity.
+    pub(crate) fn bake(&self) -> [f32; GRADE_CURVE_FLOATS] {
+        let identity;
+        let c = if self.is_identity() {
+            identity = Self::new([(0.0, 0.0)]);
+            &identity
+        } else {
+            self
+        };
+        let (x0, x1) = (c.knots[0][0], c.knots[c.knots.len() - 1][0]);
+        let step = (x1 - x0) / (GRADE_CURVE_ENTRIES - 1) as f32;
+        let mut out = [0.0; GRADE_CURVE_FLOATS];
+        out[..4].copy_from_slice(&[x0, 1.0 / step, c.slopes[0], c.slopes[c.slopes.len() - 1]]);
+        for (i, e) in out[4..].iter_mut().enumerate() {
+            *e = c.stops(x0 + i as f32 * step);
+        }
+        out
+    }
+}
+
+/// The curve past an end knot at output `y` and slope `slope`, `dx` stops beyond it. A flat end
+/// holds `y` even at an infinite `dx`, such as zero light's input.
+fn extend(y: f32, slope: f32, dx: f32) -> f32 {
+    if slope == 0.0 { y } else { y + slope * dx }
+}
+
+/// Fritsch–Carlson slopes at sorted `knots`, at least two: one-sided at the ends, or zero where
+/// the end segment falls so the straight continuation past it holds flat, the mean of the
+/// neighboring secants inside, zero where the secants change sign, then scaled down where a
+/// segment would overshoot.
+fn fritsch_carlson(knots: &[[f32; 2]]) -> Vec<f32> {
+    let n = knots.len();
+    let secant: Vec<f32> = knots
+        .windows(2)
+        .map(|w| (w[1][1] - w[0][1]) / (w[1][0] - w[0][0]))
+        .collect();
+    let mut m: Vec<f32> = (0..n)
+        .map(|i| match i {
+            0 => secant[0].max(0.0),
+            _ if i == n - 1 => secant[n - 2].max(0.0),
+            _ if secant[i - 1] * secant[i] <= 0.0 => 0.0,
+            _ => 0.5 * (secant[i - 1] + secant[i]),
+        })
+        .collect();
+    for (i, &d) in secant.iter().enumerate() {
+        if d == 0.0 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+            continue;
+        }
+        let (a, b) = (m[i] / d, m[i + 1] / d);
+        let h = a * a + b * b;
+        if h > 9.0 {
+            let t = 3.0 / h.sqrt();
+            m[i] = t * a * d;
+            m[i + 1] = t * b * d;
+        }
+    }
+    m
 }
 
 /// A view's exposure as adapt left it, read back 1-3 frames late. A view that has set no
@@ -318,5 +467,75 @@ mod tests {
         assert_eq!(c.stops(30.0), -1.0);
         let lut = c.bake((-12.0..=20.0).into());
         assert_eq!((lut[0], lut[COMPENSATION_ENTRIES - 1]), (1.0, -1.0));
+    }
+
+    #[test]
+    fn grade_curve_passes_its_knots_without_overshoot() {
+        let knots = [
+            (-6.0, -7.0),
+            (-2.0, -2.5),
+            (0.0, 0.0),
+            (1.0, 0.2),
+            (5.0, 2.0),
+        ];
+        let c = GradeCurve::new(knots);
+        for (x, y) in knots {
+            assert!(
+                (c.stops(x) - y).abs() < 1e-5,
+                "{x}: {} against {y}",
+                c.stops(x)
+            );
+        }
+        // Rising knots, so a rising curve, even across the sharp bend at 0.
+        let mut last = f32::NEG_INFINITY;
+        for i in 0..=2200 {
+            let y = c.stops(-11.0 + i as f32 / 100.0);
+            assert!(y >= last, "falls at {}", -11.0 + i as f32 / 100.0);
+            last = y;
+        }
+        // Straight past the ends, at their slopes: zero light stays zero.
+        let below = c.stops(-8.0) - c.stops(-7.0);
+        assert!((below - (c.stops(-7.0) - c.stops(-6.0))).abs() < 1e-5);
+        assert_eq!(c.apply(0.0), 0.0);
+        assert_eq!(c.apply(-MID_GRAY), -c.apply(MID_GRAY));
+        // The baked table agrees with the curve between its entries.
+        let t = c.bake();
+        let [x0, per_stop] = [t[0], t[1]];
+        for i in 0..GRADE_CURVE_ENTRIES - 1 {
+            let x = x0 + (i as f32 + 0.5) / per_stop;
+            let lerp = 0.5 * (t[4 + i] + t[5 + i]);
+            assert!(
+                (lerp - c.stops(x)).abs() < 2e-3,
+                "{x}: {lerp} against {}",
+                c.stops(x)
+            );
+        }
+    }
+
+    #[test]
+    fn grade_curve_with_one_knot_shifts_and_none_is_identity() {
+        let c = GradeCurve::new([(0.0, 1.0)]);
+        assert!((c.apply(0.36) - 0.72).abs() < 1e-6);
+        let none = GradeCurve::default();
+        assert_eq!(none.apply(0.7), 0.7);
+        let t = none.bake();
+        assert_eq!((t[4], t[3 + GRADE_CURVE_ENTRIES]), (t[0], t[0] + 1.0));
+    }
+
+    #[test]
+    fn grade_curve_holds_past_falling_ends_and_keeps_nan() {
+        let c = GradeCurve::new([
+            (-8.0, -7.8),
+            (-6.0, -8.0),
+            (0.0, 0.0),
+            (6.0, 2.0),
+            (8.0, 1.5),
+        ]);
+        assert_eq!(c.stops(f32::NEG_INFINITY), -7.8);
+        assert_eq!(c.stops(f32::INFINITY), 1.5);
+        assert!((c.apply(0.0) - MID_GRAY * (-7.8f32).exp2()).abs() < 1e-9);
+        assert!(c.apply(f32::NAN).is_nan());
+        let t = c.bake();
+        assert_eq!((t[2], t[3]), (0.0, 0.0));
     }
 }
