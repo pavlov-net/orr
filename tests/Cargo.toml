@@ -29,6 +29,7 @@ bytemuck.workspace = true
 env_logger.workspace = true
 exr.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
+image_compare.workspace = true
 log.workspace = true
 minijinja = { version = "3.1.0", features = ["serde"] }
 nv-flip.workspace = true

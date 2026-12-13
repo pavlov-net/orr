@@ -5,6 +5,7 @@ members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
+    "tests/image_compare",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
@@ -17,6 +18,7 @@ default-members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
+    "tests/image_compare",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
@@ -54,6 +56,7 @@ orr_pack = { path = "crates/orr_pack" }
 orr_scene = { path = "crates/orr_scene" }
 orr_shaders = { path = "crates/orr_shaders" }
 orr_window = { path = "crates/orr_window" }
+image_compare = { path = "tests/image_compare" }
 lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
@@ -237,6 +240,9 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev.package.shader_math]
+opt-level = 0
+
+[profile.dev.package.image_compare]
 opt-level = 0
 
 [profile.dev.package.orr_examples]

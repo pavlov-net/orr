@@ -1,16 +1,10 @@
 //! HDR-FLIP between linear Rec.2020 images, rows top to bottom. FLIP's color model assumes
 //! sRGB primaries, so it sees them in Rec.709, clipped to that gamut.
 
+use image_compare::FlipError;
 use orr_color::RgbPrimaries;
 
 use super::image::{Image, convert};
-
-/// HDR-FLIP error of an image against its reference.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FlipError {
-    pub mean: f32,
-    pub p99: f32,
-}
 
 /// The exposures, in stops, that HDR-FLIP sweeps: it runs LDR-FLIP at evenly spaced exposures
 /// from `start` to `stop`, as many as the range's length in stops rounded up and at least two,
@@ -99,10 +93,5 @@ fn flip_hdr_raw(
     };
     let out = nv_flip::flip_hdr(&image(reference), &image(test), &parameters)
         .unwrap_or_else(|e| panic!("HDR-FLIP: {e}"));
-    let mut pool = nv_flip::FlipPool::from_image(&out.error_map);
-    let error = FlipError {
-        mean: pool.mean(),
-        p99: pool.get_percentile(0.99, false),
-    };
-    (error, out.error_map)
+    (FlipError::of(&out.error_map), out.error_map)
 }

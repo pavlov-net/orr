@@ -8,6 +8,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use image_compare::{FlipError, Image, Pixels, flip};
 pub use openpbr_ref::walk::fresnel;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, GridInput, GridVoxels, LodMode, Manifest, MeshInput,
@@ -30,7 +31,7 @@ use orr_pack::AffineRows;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
+use orr_scene::testing::mount_pending;
 use orr_scene::{
     BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
     GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,

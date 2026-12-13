@@ -1,9 +1,9 @@
 //! The lighting test bed: every analytic scene builds and renders, and flat color images
 //! depend on the seed and nothing else.
 
+use image_compare::max_difference;
 use lighting_suite::assert_clean;
 use lighting_suite::bed::{Analytic, Bed, FlatColor};
-use orr_scene::testing::max_difference;
 
 const SKY: [f32; 3] = [0.2, 0.3, 0.5];
 

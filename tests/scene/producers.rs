@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use image_compare::{Image, Pixels, flip};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying,
     Manifest, MeshInput, MeshSettings, Source, SubdSettings, Subdivision, UsdSettings,
@@ -33,8 +34,8 @@ use orr_pack::AffineRows;
 use orr_pack::AssetId;
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_scene::testing::{
-    Image, Pixels, assert_clean, assert_clean_on, device, flip, read_buffer, read_texture,
-    visible_clusters, wait, wait_on,
+    assert_clean, assert_clean_on, device, read_buffer, read_texture, visible_clusters, wait,
+    wait_on,
 };
 use orr_scene::{
     ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupKind,

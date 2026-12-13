@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use image_compare::{Image, Pixels, flip};
 use orr_color::RgbPrimaries;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, InstanceMotion, Instances, Linear, LodMode, Manifest,
@@ -40,8 +41,8 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Entry, Span, Target};
 use orr_scene::testing::{
-    Image, Pixels, assert_clean, device, flip, mount_pending, read_buffer, read_texture,
-    table_entries, visible_clusters, wait,
+    assert_clean, device, mount_pending, read_buffer, read_texture, table_entries,
+    visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels, DecalGpu,

@@ -2059,6 +2059,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "image_compare"
+version = "0.0.1"
+dependencies = [
+ "nv-flip",
+]
+
+[[package]]
 name = "imagesize"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2408,6 +2415,7 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "half",
+ "image_compare",
  "openpbr_ref",
  "orr_color",
  "orr_cook",
@@ -3494,6 +3502,7 @@ dependencies = [
  "env_logger",
  "gpui",
  "half",
+ "image_compare",
  "log",
  "orr",
  "orr_animation",
@@ -3502,7 +3511,6 @@ dependencies = [
  "orr_cook",
  "orr_egui",
  "orr_gpui",
- "orr_scene",
  "orr_shaders",
  "png",
  "serde_json",
@@ -3662,7 +3670,6 @@ dependencies = [
  "bytemuck",
  "half",
  "log",
- "nv-flip",
  "orr_color",
  "orr_gpu",
  "orr_io",
@@ -4954,6 +4961,7 @@ dependencies = [
  "exr",
  "gpui",
  "half",
+ "image_compare",
  "log",
  "lye",
  "minijinja",
