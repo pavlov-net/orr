@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use orr::gpu::MemoryKind;
 #[cfg(feature = "nsight-perf")]
 use orr::gpu::{CounterMetric, PassCounters, PassResult};
-use orr::lighting::LightingStats;
+use orr::lighting::{LightingStats, MediaStats};
 use orr::scene::FrameStats;
 #[cfg(feature = "nsight-perf")]
 use orr_examples::request_perf_counters;
@@ -346,6 +346,11 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
     let lit = |f: &dyn Fn(&LightingStats) -> f64| {
         figure(samples, |s| s.lighting.as_ref().map_or_default(f))
     };
+    let froxel = |f: &dyn Fn(&MediaStats) -> u32| {
+        figure(samples, |s| {
+            s.media.as_ref().map_or_default(|m| f(m).into())
+        })
+    };
     let raster: Map<String, Value> = RASTER_COUNTS
         .iter()
         .map(|&(i, name)| (name.to_owned(), figure(samples, |s| s.counts[i].into())))
@@ -424,6 +429,16 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
             "caustic_deposits": lit(&|l| l.caustics.deposits.into()),
             "caustic_seen": lit(&|l| l.caustics.seen.into()),
             "caustic_read_cells": lit(&|l| l.caustics.read.into()),
+        },
+        "froxels": {
+            "lit": froxel(&|m| m.active_froxels),
+            "rays": froxel(&|m| m.froxel_rays),
+            "flagged_rays": froxel(&|m| m.froxel_flagged_rays),
+            "walks": froxel(&|m| m.froxel_walks),
+            "recalled_walks": froxel(&|m| m.froxel_recalled_walks),
+            "seed_only_walks": froxel(&|m| m.froxel_seed_only_walks),
+            "seeding_walks": froxel(&|m| m.froxel_seeding_walks),
+            "certain_seeding_walks": froxel(&|m| m.froxel_certain_seeding_walks),
         },
     })
 }

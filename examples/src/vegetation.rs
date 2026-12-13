@@ -22,7 +22,7 @@
 //! `--sw-raster-px P`, `--lod0-only`, `--world-km K`, `--world-density N` (trees per km^2
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
 //! in front of the shore, which light the water's bed and its in-scatter through its surface),
-//! `--stream-load`, `--no-chain`, `--extent WxH`,
+//! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
 //! `--script NAME` (walk, turn, overview, flythrough, flyout, shore), `--script-frames N`,
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
@@ -43,7 +43,9 @@ use orr::gpu::{
     RasterState, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureMemory,
     TextureUsage, TimelinePoint,
 };
-use orr::lighting::{LightingStats, MediaSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{
+    LightingStats, MediaSettings, MediaStats, SceneLightingSettings, ViewLighting,
+};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
 use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
@@ -264,6 +266,8 @@ pub struct Settings {
     pub particles: u32,
     /// Shadowed sphere lights 1 m over the pond, in a row along the shore script's view.
     pub pond_lamps: u32,
+    /// The pond's water, the scene's only solid glass.
+    pub pond: bool,
     pub stream_load: bool,
     /// Trees switch to coarser stand-ins with distance, where the packs hold them.
     pub chain: bool,
@@ -313,6 +317,7 @@ impl Settings {
             world_density: 400.0,
             particles: 320,
             pond_lamps: 0,
+            pond: true,
             stream_load: false,
             chain: true,
             extent: [1920, 1080],
@@ -385,6 +390,7 @@ impl Settings {
                 "--world-density" => s.world_density = number(value()),
                 "--particles" => s.particles = number(value()) as u32,
                 "--pond-lamps" => s.pond_lamps = number(value()) as u32,
+                "--no-pond" => s.pond = false,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
                 "--extent" => {
@@ -874,7 +880,7 @@ struct DenseVegetation {
     blades: Option<Blades>,
     /// This frame's blade field.
     field: GpuPtr<Field>,
-    water: Slab,
+    water: Option<Slab>,
     poses: Vec<Poses>,
     kernels: Kernels,
     glow: MeshPipeline,
@@ -1113,13 +1119,13 @@ impl DenseVegetation {
             capacity: reach.min(u64::from(cells) * u64::from(cells)).max(1) as u32,
             traced: settings.grass_rays,
         };
-        let water = Slab {
+        let water = settings.pond.then(|| Slab {
             patches: (POND_SIDE / TILE_PATCH) as u32,
             patch_size: TILE_PATCH,
             corner: [POND[0] - POND_SIDE / 2.0, POND[1] - POND_SIDE / 2.0],
             level: water_level(),
             amplitude: 0.04,
-        };
+        });
 
         let stands = plant(settings, trees.len(), &|x, z| {
             if x.abs() <= TILE / 2.0 && z.abs() <= TILE / 2.0 {
@@ -1381,8 +1387,10 @@ impl DenseVegetation {
                 _ => None,
             };
             w.set_producer(GRASS, grass.as_ref()).expect("grass");
-            w.set_producer(WATER, Some(&water.desc(&patch_topology, &pond, (world, 0))))
-                .expect("pond");
+            let slab = water
+                .as_ref()
+                .map(|s| s.desc(&patch_topology, &pond, (world, 0)));
+            w.set_producer(WATER, slab.as_ref()).expect("pond");
             let clusters = settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
             if clusters > 0 {
                 w.set_producer(
@@ -1524,7 +1532,9 @@ impl DenseVegetation {
         if let Some(b) = &self.blades {
             b.record(c, self.field);
         }
-        self.water.record(c, WATER, self.kernels.water, t);
+        if let Some(s) = &self.water {
+            s.record(c, WATER, self.kernels.water, t);
+        }
         let clusters = self.settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
         if clusters > 0 {
             let center = [MEADOW[0] + MEADOW_SIDE / 2.0, MEADOW[1] + MEADOW_SIDE / 2.0];
@@ -1644,6 +1654,7 @@ pub struct Run {
 pub struct Sample {
     pub stats: FrameStats,
     pub lighting: Option<LightingStats>,
+    pub media: Option<MediaStats>,
     /// `RasterView::counts`.
     pub counts: [u32; COUNTS],
     /// The blade field's draw items, caster items and blades drawn; 0 without one.
@@ -2086,6 +2097,7 @@ fn take_sample(
     collected[script].1.push(Sample {
         stats: stats.clone(),
         lighting: renderer.lighting_stats(scene.scene, id),
+        media: renderer.media_stats(scene.history, id),
         counts,
         blades: scene
             .blades

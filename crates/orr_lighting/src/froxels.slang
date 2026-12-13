@@ -13,10 +13,10 @@
 // shadowed directional light's job from inside an interior walks alone, since no straight ray
 // leaves the interior toward it; any other job walks where its ray meets solid glass. No other
 // technique brings a froxel's light through glass, so its walks own every chain to their light,
-// and seeded walks look for those past the one a job's own walk finds: every frame inside an
-// interior, and outside every interior by a chance that follows where chains took light of late
-// (`seed_chance`). A job outside every interior whose froxel took a chain of late walks first
-// from that chain's start (`froxel_recall`).
+// and seeded walks look for those past the one a job's own walk finds, by a chance that follows
+// where the chains they found took light of late (`seed_chance`), and every frame inside the
+// interior the eye's column lies in. A job outside every interior whose froxel took a chain of
+// late walks first from that chain's start (`froxel_recall`).
 //
 // A smoke entry's triangles add to `FroxelRoot.smoke`, kept apart from the linked medium because
 // they scatter with their own phase function and because the integrate alone reads them: other
@@ -100,6 +100,13 @@ public struct MediaStatsGpu
     uint proxies;
     // Columns whose near-plane point lies in a dielectric's interior.
     uint eye_columns;
+    // Of the light pass's walks, those that start along a recalled chain where the job's ray met
+    // no solid glass (JOB_RECALL), those that run only for their seeds (JOB_SEEDS), and those whose
+    // froxel's seeds run this frame, then the count of those at full chance (`seed_chance`).
+    uint recalled_walks;
+    uint seed_only_walks;
+    uint seeding_walks;
+    uint certain_seeding_walks;
 }
 
 // The light pass's lists this frame: the froxels in front of their tiles' surfaces, which it
@@ -157,9 +164,9 @@ public struct FroxelRoot
     // follow light j - 1's along z (`arrival_texel`). NONE until the view needs it.
     StorageImageIndex arrival;
     TextureIndex arrival_history;
-    // Per froxel, the share of the frames its seeded or recalled walks ran in where a chain past
-    // the straight way took light, R16F, which decays to SEED_FLOOR's share and past it
-    // (`seed_chance`); NONE where the light pass walks none of its jobs.
+    // Per froxel, the share of the frames its seeded walks ran in where a chain they found took
+    // light, R16F, which decays to SEED_FLOOR's share and past it (`seed_chance`); NONE where the
+    // light pass walks none of its jobs.
     StorageImageIndex seed_yield;
     TextureIndex seed_yield_history;
     // Per shadowed light, the unit start direction of the chain other than the straight way that
@@ -623,6 +630,13 @@ bool eye_holds(EyeColumn c, uint k, uint slices, float near_range)
     return k < c.slices && froxel_distance(float(k + 1), slices, near_range) > c.start;
 }
 
+// Whether froxel `f`, in column `c`, keeps the distance its chains spend in the eye's interior
+// over their visibility (`FroxelRoot.arrival`).
+bool froxel_keeps_arrival(FroxelRoot r, EyeColumn c, uint3 f)
+{
+    return r.arrival.index != IMAGE_NONE && eye_holds(c, f.z, r.slices, r.scene.near_range);
+}
+
 // The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
 // and its anisotropy word: 0 for no scatter. The words round apart, so the ratio can stray past
 // ±1 by their rounding; it is kept in a particle's range (`particle_anisotropy`).
@@ -1029,9 +1043,28 @@ public void froxel_walk_append_lane(FroxelRoot r, uint3 group, uint lane)
 {
     uint i = list_index(group, lane);
     bool walks = false;
+    bool recalled = false;
+    bool seed_only = false;
+    float seeding = 0.0;
     if (i < r.trace.lists[0].count)
-        walks = r.trace.results[i].status == SHADOW_WALKS || (r.trace.jobs[i].flags & (JOB_SEEDS | JOB_RECALL)) != 0;
+    {
+        RayJob job = r.trace.jobs[i];
+        bool own = r.trace.results[i].status == SHADOW_WALKS;
+        walks = own || (job.flags & (JOB_SEEDS | JOB_RECALL)) != 0;
+        recalled = !own && (job.flags & JOB_RECALL) != 0;
+        seed_only = !own && !recalled && walks;
+        if (walks)
+            seeding = r.rays[job.user].seeding;
+    }
     froxel_walk_append(r, walks, i);
+    uint4 counts = uint4(WaveActiveCountBits(recalled), WaveActiveCountBits(seed_only), WaveActiveCountBits(seeding > 0.0), WaveActiveCountBits(seeding == 1.0));
+    if (WaveIsFirstLane() && any(counts != 0))
+    {
+        InterlockedAdd(r.queue.counts.recalled_walks, counts.x);
+        InterlockedAdd(r.queue.counts.seed_only_walks, counts.y);
+        InterlockedAdd(r.queue.counts.seeding_walks, counts.z);
+        InterlockedAdd(r.queue.counts.certain_seeding_walks, counts.w);
+    }
 }
 
 public void froxel_accumulate_lane<M : IMedium>(FroxelRoot r, uint3 group, uint lane)
@@ -1167,12 +1200,16 @@ static const float SEED_FLOOR = FROXEL_BLEND;
 static const uint SEED_RUN_STREAM = 0x68e31da5;
 
 // The chance the seeded walks of a froxel run at this frame, from the yield where the last frame
-// held its center, at `coord` there where `held` (`FroxelRoot.seed_yield`), else 1: 1 where a
-// chain took light in a frame the yield's blend still holds at its full weight, falling toward
-// SEED_FLOOR as frames without one follow. The chains the seeds take weigh by its reciprocal, so
-// the froxel's light is the same in expectation, and the seeds' work follows where chains bring
-// light: where one does, the seeds look for others beside it, such as those at the edges of its
-// beam, which a seed finds rarely and so weighs heavily, at full chance.
+// held its center, at `coord` there where `held` (`FroxelRoot.seed_yield`), else 1, since a
+// froxel the last frame did not hold takes this frame's light unblended. 1 where a chain the seeds
+// found took light in a frame the yield's blend still holds at its full weight, falling toward
+// SEED_FLOOR as seeded frames without one follow. The chains the seeds take weigh by its
+// reciprocal, so the froxel's light is the same in expectation, and the seeds' work follows where
+// it brings light: where it does, as at the edges of a beam, which a seed finds rarely and so
+// weighs heavily, or where a froxel's light comes by more than one chain, they run at full
+// chance. A neighbor's chain a froxel recalls in a frame its seeds run is the seeds' work too. A
+// chain the froxel's own walk or its own recalled chain finds takes its light without them, so
+// where that one chain is all there is, its seeds run at SEED_FLOOR.
 float seed_chance(FroxelRoot r, bool held, float3 coord)
 {
     if (!held)
@@ -1251,18 +1288,19 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         uint walking = may(MAY_INTERIORS) ? r.rays[k].winner : r.walks != nullptr ? FROXEL_WALKS : 0;
         walks = (walking & FROXEL_WALKS) != 0;
         inside = (walking & FROXEL_INSIDE) != 0;
-        // Its seeded walks run this frame by their chance (`seed_chance`) outside every interior,
-        // where they walk where no walk of the froxel's own would, and every frame inside one,
-        // whose light comes through its surfaces alone and often by more than one chain, after
-        // each job's own walk: a chance below 1 there leaves chains a seed meets rarely weighing
-        // more in the frames it meets them, which the froxels' blend does not hold to their light.
+        // Its seeded walks run this frame by their chance (`seed_chance`), outside every interior
+        // where they walk where no walk of the froxel's own would, and inside one after each job's
+        // own walk. Inside the interior the eye's column lies in, they run every frame: there the
+        // froxel keeps the distance each chain spends in the interior over its visibility
+        // (`FroxelRoot.arrival`), whose ratio a chain a seed meets rarely, weighing more in the
+        // frames it meets it, would sway.
         bool seeding = false;
         float3 coord = float3(0.0);
         float3 center = r.view.eye_render.xyz + column_direction(r, f.xy) * froxel_distance(float(f.z) + 0.5, r.slices, r.scene.near_range);
         bool held = walks && r.history != 0 && froxel_history_coord(r, center, coord);
         if (walks)
         {
-            float chance = inside ? 1.0 : seed_chance(r, held, coord);
+            float chance = froxel_keeps_arrival(r, r.eye[f.y * r.columns + f.x], f) ? 1.0 : seed_chance(r, held, coord);
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
             out.seeding = seeding ? chance : 0.0;
         }
@@ -1351,13 +1389,14 @@ void froxel_retrace<S : ISurfaces, M : IMedium>(FroxelRoot r, uint i)
 
 // What job `i`'s ray, which reaches `t_max`, lets through from the interiors of `around` at its
 // origin: in `depth` the interiors' optical depth, which a walked job's takes only for its chain's
-// first leg, where it walked (`walked`) the direction its chain left along in `arrival`, and the
+// first leg, where it walked (`walked`) the direction its chain left along in `arrival`, the
 // first chain past the straight way that took light (`ShadowFull.chain`) in `chain`, as
-// `FroxelRoot.chain` holds it.
-float3 froxel_outcome(FroxelRoot r, float t_max, uint i, Interior around, out float3 depth, out bool walked, out float3 arrival, out float4 chain)
+// `FroxelRoot.chain` holds it, and whether a chain its seeds found took light (`seeds_lit`).
+float3 froxel_outcome(FroxelRoot r, float t_max, uint i, Interior around, out float3 depth, out bool walked, out float3 arrival, out float4 chain, out bool seeds_lit)
 {
     ShadowResult result = r.trace.results[i];
     walked = false;
+    seeds_lit = false;
     arrival = float3(0.0);
     chain = float4(0.0);
     if (result.status != SHADOW_FULL)
@@ -1365,6 +1404,7 @@ float3 froxel_outcome(FroxelRoot r, float t_max, uint i, Interior around, out fl
     ShadowFull full = r.trace.full[i];
     depth = full.depth;
     walked = full.walked != 0;
+    seeds_lit = (full.walked & WALKED_SEEDS_LIT) != 0;
     arrival = full.arrival;
     if (full.chain != NO_CHAIN)
         chain = float4(oct_decode_snorm16(full.chain), 1.0);
@@ -1382,12 +1422,10 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     uint active = r.queue.froxels.count;
     EyeColumn eye_column = r.eye[f.y * r.columns + f.x];
     float3 eye_sigma = interior_medium(r.scene, eye_column.interior.innermost()).sigma_t;
-    bool keep_arrival = r.arrival.index != IMAGE_NONE;
     Interior around = froxel_around(r, k);
     FroxelRays rays = r.rays[k];
     float3 l = float3(0.0);
     bool took = false;
-    bool recalled = false;
     if (rays.winner != NO_JOB)
     {
         RayJob job = r.trace.jobs[rays.winner];
@@ -1395,8 +1433,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
         bool walked;
         float3 arrival;
         float4 chain;
-        float3 t = froxel_outcome(r, job.t_max, rays.winner, around, tau, walked, arrival, chain);
-        took = chain.w > 0.0;
+        float3 t = froxel_outcome(r, job.t_max, rays.winner, around, tau, walked, arrival, chain, took);
         // `visibility` of the ray: the interiors' depth and the linked medium in it.
         if (!all(t == 0.0))
         {
@@ -1408,7 +1445,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
             t *= rays.view_layer;
         l += (walked && job.extra != 0 ? t : rays.radiance * t) * rays.scale * INV_FOUR_PI;
     }
-    bool inside = keep_arrival && eye_holds(eye_column, f.z, r.slices, near_range);
+    bool inside = froxel_keeps_arrival(r, eye_column, f);
     float vis[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 arrival_now[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 chain_now[MAX_FROXEL_SHADOWED_LIGHTS];
@@ -1424,9 +1461,9 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
         float3 tau;
         bool walked;
         float3 arrival;
-        float3 t = froxel_outcome(r, positive_infinity(), i, around, tau, walked, arrival, chain_now[j]);
-        took = took || chain_now[j].w > 0.0;
-        recalled = recalled || (r.trace.jobs[i].flags & JOB_RECALL) != 0;
+        bool seeds_lit;
+        float3 t = froxel_outcome(r, positive_infinity(), i, around, tau, walked, arrival, chain_now[j], seeds_lit);
+        took = took || seeds_lit;
         // The column's interior takes its share of the optical depth as a distance. A blocked
         // ray's depth can run to infinity, and weighs nothing.
         float d = 0.0;
@@ -1450,8 +1487,8 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     bool held = froxel_held(r, f, lights.count, incident, more, arrival, chain, yield);
     float blend = r.history == 0 ? 1.0 : max(FROXEL_BLEND, 1.0 / float(r.history + 1));
     float a = held ? blend : 1.0;
-    // A frame its seeded or recalled walks ran in adds whether a chain took light to the yield.
-    if (rays.seeding > 0.0 || recalled)
+    // A frame its seeded walks ran in adds whether a chain they found took light to the yield.
+    if (rays.seeding > 0.0)
         yield = lerp(yield, took ? 1.0 : 0.0, a);
     float a_vis = held && lights.changed == 0 ? blend : 1.0;
     incident.rgb = lerp(incident.rgb, limit_incident(l), a);

@@ -94,16 +94,20 @@ public struct ShadowResult
 }
 
 // The rest of what the full handling finds for a shadow job: the interiors' optical depth along
-// the ray, and for a job a manifold walk took (`walked` 1), that along its chain's first leg, the
-// direction the chain leaves its origin along, and the start direction of the first chain other
-// than the straight way that took light, as `oct_encode_snorm16` codes it, NO_CHAIN for none.
+// the ray, and for a job a manifold walk took (`walked` holds WALKED), that along its chain's first
+// leg, the direction the chain leaves its origin along, and the start direction of the first chain
+// other than the straight way that took light, as `oct_encode_snorm16` codes it, NO_CHAIN for none.
 public struct ShadowFull
 {
     float3 depth;
-    uint walked;
+    uint walked;         // WALKED_*, 0 where no walk took the job
     float3 arrival;
     uint chain;
 }
+
+// `ShadowFull.walked`: a manifold walk took the job, and a chain its seeded walks found took light.
+public static const uint WALKED = 1;
+public static const uint WALKED_SEEDS_LIT = 2;
 
 // A code `oct_encode_snorm16` never makes.
 public static const uint NO_CHAIN = 0x80008000u;
