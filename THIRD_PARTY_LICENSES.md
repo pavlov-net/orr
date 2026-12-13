@@ -1,7 +1,8 @@
 # Third-party licenses
 
 orr is licensed under MIT OR Apache-2.0. The material below is not, or carries its own
-notice, and keeps its own terms.
+notice, and keeps its own terms. Paths are from the root of the repository,
+<https://github.com/pavlov-net/orr>.
 
 ## CIE standard illuminant D65
 

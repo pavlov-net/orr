@@ -92,8 +92,7 @@ fn crates(cargo_args: &[String]) -> Result<Vec<(String, Option<PathBuf>)>, Strin
     // By package id: the package's name and its library's.
     let mut found = BTreeMap::new();
     for package in meta["packages"].as_array().into_iter().flatten() {
-        // `publish = false` reads as an empty list.
-        let published = package["publish"].as_array().is_none_or(|p| !p.is_empty());
+        let published = crate::test::published(package);
         let lib = package["targets"]
             .as_array()
             .into_iter()

@@ -10,6 +10,8 @@ Cargo.toml               @stuartparmenter
 /Cargo.lock              @stuartparmenter
 /LICENSE-*               @stuartparmenter
 /THIRD_PARTY_LICENSES.md @stuartparmenter
+/crates/*/LICENSE-*      @stuartparmenter
+/crates/*/THIRD_PARTY_LICENSES.md @stuartparmenter
 /SECURITY.md             @stuartparmenter
 /.claude/                @stuartparmenter
 AGENTS.md                @stuartparmenter

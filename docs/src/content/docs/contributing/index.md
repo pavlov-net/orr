@@ -87,6 +87,10 @@ changing the glare fit, the subsurface simulation, or code that reads either tab
 cargo run -p xtask -- regen
 ```
 
+Each published crate also commits a copy of `LICENSE-MIT`, `LICENSE-APACHE` and
+`THIRD_PARTY_LICENSES.md`, because cargo packages only the crate's own directory. After editing
+one of them at the root, the same command copies it into every published crate.
+
 ## Working on the docs site
 
 The site at [orr.graphics](https://orr.graphics/) lives in `docs/` (Astro Starlight +

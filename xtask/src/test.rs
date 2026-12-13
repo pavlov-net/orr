@@ -364,6 +364,12 @@ pub(crate) fn metadata() -> Result<Value, String> {
     serde_json::from_slice(&output.stdout).map_err(|e| format!("cargo metadata: {e}"))
 }
 
+/// Whether `cargo publish` publishes the package, from its `cargo metadata` entry: `publish =
+/// false` reads as an empty list.
+pub(crate) fn published(package: &Value) -> bool {
+    package["publish"].as_array().is_none_or(|p| !p.is_empty())
+}
+
 fn workspace() -> Result<Workspace, String> {
     let meta = metadata()?;
     let mut ws = Workspace {
