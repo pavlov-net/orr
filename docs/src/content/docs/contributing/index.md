@@ -87,9 +87,10 @@ changing the glare fit, the subsurface simulation, or code that reads either tab
 cargo run -p xtask -- regen
 ```
 
-Each published crate also commits a copy of `LICENSE-MIT`, `LICENSE-APACHE` and
-`THIRD_PARTY_LICENSES.md`, because cargo packages only the crate's own directory. After editing
-one of them at the root, the same command copies it into every published crate.
+Each published crate also commits a copy of `LICENSE-MIT` and `LICENSE-APACHE`, and of the
+sections of `THIRD_PARTY_LICENSES.md` that name its files, because cargo packages only the crate's
+own directory. After editing one of them at the root, the same command rewrites every crate's
+copies.
 
 ## Working on the docs site
 
