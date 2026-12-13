@@ -9,7 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_shaders/"
 keywords = ["slang", "shader", "gpu"]
-categories = ["rendering", "development-tools::build-utils"]
+categories = ["rendering", "graphics"]
 
 [features]
 build = ["dep:orr_color", "dep:thiserror", "dep:libloading", "dep:serde", "dep:serde_json", "dep:cc", "dep:jobserver", "dep:log"]
