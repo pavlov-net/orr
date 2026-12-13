@@ -49,6 +49,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 setup.workspace = true
 sha2.workspace = true
+test_image_compare.workspace = true
 toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]

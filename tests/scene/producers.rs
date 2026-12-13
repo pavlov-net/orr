@@ -33,8 +33,8 @@ use orr_pack::AffineRows;
 use orr_pack::AssetId;
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_scene::testing::{
-    Image, Pixels, assert_clean, assert_clean_on, device, flip, read_buffer, read_texture,
-    visible_clusters, wait, wait_on,
+    assert_clean, assert_clean_on, device, read_buffer, read_texture, visible_clusters, wait,
+    wait_on,
 };
 use orr_scene::{
     ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupKind,
@@ -46,6 +46,7 @@ use orr_scene::{
     ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
+use test_image_compare::{Image, Pixels, flip};
 use tests::scene::shaders::types::BladeField;
 use tests::scene::shaders::{
     blades, cage_colors, drawn_blades, particle_draw, patches, producer_rays, strand_rays, strands,

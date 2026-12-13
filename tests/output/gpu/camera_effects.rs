@@ -12,7 +12,8 @@ use orr_output::{
     ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
 };
 use orr_scene::ViewConstants;
-use orr_scene::testing::{FlipError, Image, Pixels, assert_clean, device, flip, read_buffer, wait};
+use orr_scene::testing::{assert_clean, device, read_buffer, wait};
+use test_image_compare::{FlipError, Image, Pixels, flip};
 use tests::output::read_rgba16f;
 use tests::output::shaders::blur_scene;
 
@@ -334,11 +335,9 @@ mod depth_of_field {
         ChainImages, DepthOfFieldPass, DofPath, OutputKernels, OutputView, OverlayFront,
         ViewOutput, ev100_from_exposure,
     };
-    use orr_scene::testing::{
-        FlipError, Image, Pixels, assert_clean, device, flip, flip_mean_where, read_buffer,
-        read_texture, wait,
-    };
+    use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
     use orr_scene::{DepthOfField, ExposureState, Focus, Lens, Projection, ViewConstants};
+    use test_image_compare::{FlipError, Image, Pixels, flip, flip_mean_where};
     use tests::output::shaders::dof_scene;
 
     use super::{groups, read_rgba16f};
@@ -1107,7 +1106,8 @@ mod glare {
     use orr_gpu::OutputFormat;
     use orr_output::{Exposure, GlareMethod, OutputDebug, ResolvedDisplay, ViewOutput};
     use orr_scene::Glare;
-    use orr_scene::testing::{Image, Pixels, assert_clean, flip};
+    use orr_scene::testing::assert_clean;
+    use test_image_compare::{Image, Pixels, flip};
     use tests::output::glare_model::{
         F_NUMBERS, TABLES, encircled_rgb, fft, fft_kernel, psf, pyramid,
     };

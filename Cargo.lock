@@ -2419,6 +2419,7 @@ dependencies = [
  "orr_shaders",
  "png",
  "shader_math",
+ "test_image_compare",
  "tests",
 ]
 
@@ -3502,11 +3503,11 @@ dependencies = [
  "orr_cook",
  "orr_egui",
  "orr_gpui",
- "orr_scene",
  "orr_shaders",
  "png",
  "serde_json",
  "setup",
+ "test_image_compare",
  "tracy-client",
  "ureq",
  "winit",
@@ -3662,7 +3663,6 @@ dependencies = [
  "bytemuck",
  "half",
  "log",
- "nv-flip",
  "orr_color",
  "orr_gpu",
  "orr_io",
@@ -4942,6 +4942,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
+name = "test_image_compare"
+version = "0.0.1"
+dependencies = [
+ "nv-flip",
+]
+
+[[package]]
 name = "tests"
 version = "0.0.1"
 dependencies = [
@@ -4980,6 +4987,7 @@ dependencies = [
  "serde_json",
  "setup",
  "sha2",
+ "test_image_compare",
  "toml",
  "windows-link 0.101.0",
 ]

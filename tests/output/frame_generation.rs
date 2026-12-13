@@ -414,8 +414,9 @@ mod lens_distortion {
         ComposePass, ComposeRoot, ComposeSource, DisplayRequest, DistortionField, Exposure,
         ExposurePass, OutputKernels, OutputView, ResolvedDisplay, TonemapPass, ViewOutput,
     };
-    use orr_scene::testing::{Image, Pixels, flip, read_texture_on};
+    use orr_scene::testing::read_texture_on;
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};
+    use test_image_compare::{Image, Pixels, flip};
     use tests::output::shaders::blur_scene;
 
     use super::PROJECT_ID;

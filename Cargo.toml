@@ -9,6 +9,7 @@ members = [
     "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
+    "tests/test_image_compare",
     "examples",
     "tools/setup",
     "xtask",
@@ -21,6 +22,7 @@ default-members = [
     "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
+    "tests/test_image_compare",
     "examples",
 ]
 resolver = "3"
@@ -58,6 +60,7 @@ lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
+test_image_compare = { path = "tests/test_image_compare" }
 setup = { path = "tools/setup" }
 lye = "0.1"
 raw-window-handle = "0.6"
@@ -237,6 +240,9 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev.package.shader_math]
+opt-level = 0
+
+[profile.dev.package.test_image_compare]
 opt-level = 0
 
 [profile.dev.package.orr_examples]

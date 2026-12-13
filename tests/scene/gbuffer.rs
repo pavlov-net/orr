@@ -40,8 +40,8 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Entry, Span, Target};
 use orr_scene::testing::{
-    Image, Pixels, assert_clean, device, flip, mount_pending, read_buffer, read_texture,
-    table_entries, visible_clusters, wait,
+    assert_clean, device, mount_pending, read_buffer, read_texture, table_entries,
+    visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels, DecalGpu,
@@ -55,6 +55,7 @@ use orr_scene::{
 use orr_scene::{
     Budgets, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize, RequestSource, SkinStats,
 };
+use test_image_compare::{Image, Pixels, flip};
 use tests::scene::shaders::{
     codec, fracture, grid, pose, skin_pose, stretch, surface_at, surface_params, trace,
     triangle_at, triangle_point,

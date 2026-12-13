@@ -30,7 +30,7 @@ use orr_pack::AffineRows;
 use orr_pack::material::{Material, slot};
 use orr_pack::names::MaterialName;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{FlipError, Image, Pixels, flip, mount_pending};
+use orr_scene::testing::mount_pending;
 use orr_scene::{
     BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, FrameDesc, FrameTime,
     GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
@@ -42,6 +42,7 @@ use orr_scene::{
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
+use test_image_compare::{FlipError, Image, Pixels, flip};
 
 use crate::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,
