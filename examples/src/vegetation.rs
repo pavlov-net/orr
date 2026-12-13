@@ -22,7 +22,7 @@
 //! `--sw-raster-px P`, `--lod0-only`, `--world-km K`, `--world-density N` (trees per km^2
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
 //! in front of the shore, which light the water's bed and its in-scatter through its surface),
-//! `--stream-load`, `--no-chain`, `--extent WxH`,
+//! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
 //! `--script NAME` (walk, turn, overview, flythrough, flyout, shore), `--script-frames N`,
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
@@ -266,6 +266,8 @@ pub struct Settings {
     pub particles: u32,
     /// Shadowed sphere lights 1 m over the pond, in a row along the shore script's view.
     pub pond_lamps: u32,
+    /// The pond's water, the scene's only solid glass.
+    pub pond: bool,
     pub stream_load: bool,
     /// Trees switch to coarser stand-ins with distance, where the packs hold them.
     pub chain: bool,
@@ -315,6 +317,7 @@ impl Settings {
             world_density: 400.0,
             particles: 320,
             pond_lamps: 0,
+            pond: true,
             stream_load: false,
             chain: true,
             extent: [1920, 1080],
@@ -387,6 +390,7 @@ impl Settings {
                 "--world-density" => s.world_density = number(value()),
                 "--particles" => s.particles = number(value()) as u32,
                 "--pond-lamps" => s.pond_lamps = number(value()) as u32,
+                "--no-pond" => s.pond = false,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
                 "--extent" => {
@@ -1383,8 +1387,10 @@ impl DenseVegetation {
                 _ => None,
             };
             w.set_producer(GRASS, grass.as_ref()).expect("grass");
-            w.set_producer(WATER, Some(&water.desc(&patch_topology, &pond, (world, 0))))
-                .expect("pond");
+            let water = settings
+                .pond
+                .then(|| water.desc(&patch_topology, &pond, (world, 0)));
+            w.set_producer(WATER, water.as_ref()).expect("pond");
             let clusters = settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
             if clusters > 0 {
                 w.set_producer(
