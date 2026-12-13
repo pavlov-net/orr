@@ -44,7 +44,7 @@ use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 13;
+pub const SCHEMA: u16 = 1;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.

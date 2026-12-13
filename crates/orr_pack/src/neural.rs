@@ -18,7 +18,7 @@ use crate::{AssetId, Error, Result, Span};
 
 /// The neural texture set class's format version, the [`Entry::schema`](crate::Entry::schema) of
 /// its entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 1;
 
 /// Bytes of LibNTC's `NtcTextureSetConstants`.
 const CONSTANTS_BYTES: usize = 336;

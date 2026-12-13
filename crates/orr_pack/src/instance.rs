@@ -45,7 +45,7 @@ use crate::{Aabb, AffineRows, AssetId, Error, Result, Span};
 
 /// The instance page class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 4;
+pub const SCHEMA: u16 = 1;
 
 /// Records per page.
 pub const MAX_RECORDS: usize = 16_384;

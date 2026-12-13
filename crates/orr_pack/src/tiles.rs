@@ -22,7 +22,7 @@ use crate::{AssetId, Error, Result, Span};
 
 /// The texture tiles class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 3;
+pub const SCHEMA: u16 = 1;
 
 /// Entries of a bucket.
 pub const BUCKET: u32 = 8;
