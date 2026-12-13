@@ -8,4 +8,4 @@ Add it next to `orr` to convert colors in your own code. Every orr shader build 
 Slang modules.
 
 orr_color is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_color/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_color/).

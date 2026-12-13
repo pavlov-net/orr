@@ -7,4 +7,4 @@ encoding, the UI layer and presentation.
 Applications using `orr` reach it as `orr::output`.
 
 orr_output is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_output/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_output/).

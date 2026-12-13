@@ -7,4 +7,4 @@ Applications normally allocate through `orr_gpu`'s device. Use this crate direct
 sub-allocators or GPU backends.
 
 orr_memory is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_memory/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_memory/).

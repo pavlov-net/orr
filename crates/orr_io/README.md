@@ -7,4 +7,4 @@ orr's scenes use it to stream cooked archives into GPU memory. Use it directly f
 streaming or tools.
 
 orr_io is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_io/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_io/).

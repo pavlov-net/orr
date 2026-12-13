@@ -7,4 +7,4 @@ each asset class, and the Slang modules kernels read them with.
 it directly for your own asset tools or asset classes.
 
 orr_pack is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_pack/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_pack/).

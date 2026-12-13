@@ -7,4 +7,4 @@ Run the `orr_cook` binary on a TOML manifest, or call `cook` from Rust to cook a
 in-process.
 
 orr_cook is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_cook/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_cook/).

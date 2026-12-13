@@ -7,4 +7,4 @@ Applications using `orr` reach it as `orr::output::window`. orr's display output
 adapt as a window moves between monitors or HDR turns on or off.
 
 orr_window is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_window/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_window/).

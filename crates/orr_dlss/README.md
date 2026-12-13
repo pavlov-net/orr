@@ -4,7 +4,7 @@ DLSS ray reconstruction, super resolution, DLAA and frame generation through NVI
 Vulkan, without Streamline.
 
 orr_dlss is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_dlss/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_dlss/).
 
 Applications using `orr` get DLSS through its default `dlss` feature, as `orr::output::dlss`.
 

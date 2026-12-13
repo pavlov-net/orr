@@ -6,4 +6,4 @@ Use its `build` feature from a build script to compile your own kernels against 
 link a custom environment, medium, geometry or surface into orr's kernels.
 
 orr_shaders is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_shaders/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_shaders/).

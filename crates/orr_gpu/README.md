@@ -8,4 +8,4 @@ targets, which use Metal 4 through the same API.
 Applications using `orr` reach it as `orr::gpu`.
 
 orr_gpu is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
-Metal. Its [API docs](https://orr.graphics/rust/orr_gpu/) are on orr.graphics.
+Metal. See its [API docs](https://orr.graphics/rust/orr_gpu/).

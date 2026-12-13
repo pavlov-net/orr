@@ -8,4 +8,4 @@ Add it next to `orr` and link its Slang types into orr's environment and medium 
 from your build script.
 
 orr_atmosphere is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan
-and Metal. Its [API docs](https://orr.graphics/rust/orr_atmosphere/) are on orr.graphics.
+and Metal. See its [API docs](https://orr.graphics/rust/orr_atmosphere/).
