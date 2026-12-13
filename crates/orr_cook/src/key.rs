@@ -12,19 +12,19 @@ use orr_pack::{Class, Hash32};
 /// Cook version per class, part of every key: raising one recooks that class. A schema change
 /// recooks the class by itself (`schema`); the version is for changes in what the cook writes.
 const VERSIONS: &[(Class, u32)] = &[
-    (Class::Mesh, 42),
-    (Class::Texture, 16),
-    (Class::Material, 20),
-    (Class::Model, 8),
-    (Class::InstancePage, 15),
-    (Class::RasterSet, 5),
-    (Class::Skeleton, 5),
-    (Class::Clip, 6),
-    (Class::NeuralTextureSet, 7),
-    (Class::Subd, 5),
-    (Class::Volume, 2),
+    (Class::Mesh, 1),
+    (Class::Texture, 1),
+    (Class::Material, 1),
+    (Class::Model, 1),
+    (Class::InstancePage, 1),
+    (Class::RasterSet, 1),
+    (Class::Skeleton, 1),
+    (Class::Clip, 1),
+    (Class::NeuralTextureSet, 1),
+    (Class::Subd, 1),
+    (Class::Volume, 1),
     (Class::TextureTiles, 1),
-    (Class::Layout, 4),
+    (Class::Layout, 1),
 ];
 
 /// Cook version of user classes, which the cook stores as given.

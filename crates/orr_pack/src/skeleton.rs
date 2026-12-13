@@ -18,7 +18,7 @@ use crate::blob::{put_table, read, table, text};
 use crate::{AffineRows, Error, Result, Span};
 
 /// The skeleton class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 1;
 
 /// Parent of a root joint.
 pub const NO_PARENT: u16 = u16::MAX;

@@ -6,7 +6,7 @@ use crate::blob::{put_table, read, table};
 use crate::{Aabb, AssetId, Error, Result, Span};
 
 /// The model class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 1;
 
 /// Spans name tables in the same blob: [`first`](crate::Span::first) is a byte offset,
 /// [`count`](crate::Span::count) a record count.

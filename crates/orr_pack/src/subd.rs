@@ -25,7 +25,7 @@ use crate::{Aabb, Error, Result, Span};
 
 /// The subdivision cage class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 1;
 
 /// Largest page.
 pub const PAGE_MAX: usize = 128 << 10;

@@ -19,7 +19,7 @@ use crate::{AssetId, Error, Result, Span};
 
 /// The layout class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 8;
+pub const SCHEMA: u16 = 1;
 
 // The header's spans name tables in the same blob: `first` is a byte offset and `count` a record
 // count. Spans in records index other tables, `first` the first index, and strings are spans of

@@ -6,7 +6,7 @@ use crate::mesh::SurfaceClass;
 use crate::{AssetId, Error, Result};
 
 /// The material class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 1;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
 pub const CHAIN_ROUGHNESS: f32 = 0.1;
