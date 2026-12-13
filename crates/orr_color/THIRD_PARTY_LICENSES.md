@@ -24,6 +24,9 @@ generated at build time and `crates/orr_output/src/glare_tables.rs` are computed
 `crates/orr_color/src/cmf.rs` the CIE 1931 color matching functions, from
 <https://github.com/ebruneton/precomputed_atmospheric_scattering> at commit
 `34f14e745cff948f4ca3157d1b62a445ffa7286f`.
+The spectral tables `crates/orr_lighting/build.rs` and `crates/orr_output/build/spectral_weights.rs`
+write, and `crates/orr_output/src/glare_tables.rs`, are computed from those color matching
+functions.
 
 > Copyright (c) 2017 Eric Bruneton
 > All rights reserved.

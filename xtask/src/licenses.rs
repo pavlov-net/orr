@@ -10,12 +10,12 @@ const LICENSES: [&str; 2] = ["LICENSE-MIT", "LICENSE-APACHE"];
 const NOTICES: &str = "THIRD_PARTY_LICENSES.md";
 
 /// `notices` cut down to the header and the sections that name a path under `dir` (from the
-/// workspace root, with `/`), or `None` when no section does.
+/// workspace root, with `/`) in backticks, or `None` when no section does.
 fn notices_for(notices: &str, dir: &str) -> Option<String> {
     let mut sections = notices.split("\n## ");
     let mut out = sections.next().unwrap_or_default().to_owned();
     let mut any = false;
-    for section in sections.filter(|s| s.contains(&format!("{dir}/"))) {
+    for section in sections.filter(|s| s.contains(&format!("`{dir}/"))) {
         out.push_str("\n## ");
         out.push_str(section);
         any = true;
@@ -48,13 +48,14 @@ fn published_crates_carry_the_workspace_licenses() {
         for (name, text) in expected {
             let copy = dir.join(name);
             if regen {
-                match text {
-                    Some(text) => fs::write(&copy, text).unwrap(),
-                    None => match fs::remove_file(&copy) {
-                        Err(e) if e.kind() != io::ErrorKind::NotFound => panic!("{e}"),
-                        _ => {}
-                    },
-                }
+                let done = match text {
+                    Some(text) => fs::write(&copy, text),
+                    None => fs::remove_file(&copy).or_else(|e| match e.kind() {
+                        io::ErrorKind::NotFound => Ok(()),
+                        _ => Err(e),
+                    }),
+                };
+                done.unwrap_or_else(|e| panic!("{}: {e}", copy.display()));
             } else if fs::read(&copy).ok().as_deref() != text {
                 wrong.push(copy.display().to_string());
             }

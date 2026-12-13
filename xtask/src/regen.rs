@@ -4,8 +4,8 @@ use std::process::ExitCode;
 
 const HELP: &str = "\
 Rewrites the committed generated sources from the tests that check them: each published
-crate's copies of the workspace root's license files and THIRD_PARTY_LICENSES.md,
-crates/orr_output/src/glare_tables.rs from the glare fit, and
+crate's copies of the workspace root's license files and of the THIRD_PARTY_LICENSES.md
+sections that name its files, crates/orr_output/src/glare_tables.rs from the glare fit, and
 crates/orr_lighting/src/subsurface_table.rs and subsurface_albedo_table.rs from the
 subsurface solver and simulation, which take up to about a minute.
 
