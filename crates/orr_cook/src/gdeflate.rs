@@ -1,9 +1,7 @@
 //! The GDeflate 1.0 encoder: NVIDIA's libdeflate fork (`gdeflate` branch), from
 //! `libdeflate-gdeflate-sys`.
 //!
-//! Each page is one raw `libdeflate_gdeflate_compress_ex` page with no stream framing,
-//! written into a buffer of `page_bound` bytes: the fork's Huffman path does not clamp its
-//! writes to a shorter buffer.
+//! Each page is one raw `libdeflate_gdeflate_compress_ex` page with no stream framing.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -11,15 +9,9 @@ use std::ptr::NonNull;
 use libdeflate_gdeflate_sys as sys;
 use orr_pack::{Error, GDEFLATE_PAGE, GDeflate, Result};
 
-/// The libdeflate commit the codec is built from.
-pub(crate) const COMMIT: &str = sys::GDEFLATE_COMMIT;
-
-/// Largest compressed page of at most 64 KiB, at any level: 65,964 bytes.
-///
-/// The fork's page bound adds its sub-stream packets to the DEFLATE bound, which the fork
-/// raises by two more packets per sub-stream only where `deflate_compress.c` is built as
-/// part of the GDeflate compressor. That copy is hidden, so the library links the plain
-/// DEFLATE bound and reports 256 bytes less; the output buffer takes the larger figure.
+/// Largest compressed page of at most 64 KiB, at any level: 65,964 bytes. The fork reports 256
+/// bytes less (see libdeflate-gdeflate-sys's docs), and its Huffman path doesn't clamp its
+/// writes to a shorter buffer.
 fn page_bound() -> usize {
     // SAFETY: a null compressor asks for the bound across every level.
     let linked = unsafe {
@@ -29,12 +21,8 @@ fn page_bound() -> usize {
             std::ptr::null_mut(),
         )
     };
-    linked + 2 * SUB_STREAMS * PACKET_BYTES
+    linked + 256
 }
-
-/// GDeflate sub-streams and the bytes of one packet of each.
-const SUB_STREAMS: usize = 32;
-const PACKET_BYTES: usize = 4;
 
 /// The fork's codec at one compression level (1 fastest to 12 smallest).
 #[derive(Copy, Clone, Debug)]
