@@ -112,7 +112,7 @@ mod tests {
     /// committed bindings have to follow that constant.
     #[test]
     fn bindings_are_from_the_pinned_release() {
-        let stamp = format!("from Slang {SLANG_VERSION} on");
+        let stamp = format!("from Slang {SLANG_VERSION} for");
         assert!(
             include_str!("slang_sys.rs").contains(&stamp),
             "slang_sys.rs is not from Slang {SLANG_VERSION}; run tools/gen-slang-bindings.sh"
