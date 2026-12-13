@@ -9,7 +9,7 @@
     "fonts": "bun src/fonts.ts",
     "dev": "bun run fonts && bun run api && astro dev",
     "build": "bun run fonts && bun run api && astro build",
-    "check": "bun install --frozen-lockfile && biome check && astro check"
+    "check": "bun install --frozen-lockfile && biome check && astro check && tsc -p worker"
   },
   "dependencies": {
     "@astrojs/markdown-satteri": "0.5.0",
@@ -26,6 +26,8 @@
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@biomejs/biome": "^2.6.10",
+    "@cloudflare/workers-types": "5.20261210.1",
+    "@types/bun": "1.4.5",
     "sharp": "0.35.6",
     "starlight-links-validator": "^0.27.2",
     "svg-path-bbox": "2.1.0",

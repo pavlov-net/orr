@@ -70,11 +70,50 @@ with `.md` in place of the trailing slash (`/guides/scenes.md`, and `/index.md` 
 page), and an [`llms.txt`](https://llmstxt.org/) that lists the pages in sidebar order.
 `src/llms.ts` and the routes in `src/pages/` write them, so a new page needs nothing more.
 
+## Versions
+
+orr.graphics serves a build of the site for each version, each from a folder of its own: main's
+from `/main/`, and each release's from the folder `src/versions.ts` names, such as `/v0-1/` for
+0.1.x, which a later patch replaces. A path outside the folders, such as `/guides/scenes/`,
+redirects to the same path in the newest release, or in main before the first release. The menu
+beside the theme menu goes to the same page in another version.
+
+`ORR_DOCS_VERSION=main bun run build` builds the site into main's folder, as CI does, and
+`ORR_DOCS_VERSION=0.1.2` into a release's. Pages still link from the site's root, as
+`/guides/scenes/`: the build puts the folder in front (`src/base.ts`). `bun run dev` serves the site
+at the root, with no version menu.
+
+The folders sit in a Cloudflare R2 bucket, `orr-docs`, beside `versions.json`, which lists the
+releases. A Cloudflare worker, `worker/index.ts`, serves them at orr.graphics. `src/publish.ts`
+uploads a build into its folder, sending only the files that changed, so publishing one version
+never rebuilds or touches another. CI's publish job publishes main after each push. Publishing a
+GitHub release runs release.yml, which builds the site at the release's tag and publishes it.
+Cloudflare's Workers Builds deploys the worker from main when it changes, with the wrangler that
+`worker/package.json` pins. That file and its npm lockfile serve only that build, so they need no
+Bun version set in Cloudflare, and Dependabot bumps them.
+
+Cloudflare and GitHub need this set up once. Before this lands on main:
+
+- An R2 bucket named `orr-docs`, and an R2 API token with Object Read & Write on that bucket alone.
+- A GitHub environment named `docs` that only `main` and `v*` tags may use, with the account's id in
+  the variable `CLOUDFLARE_ACCOUNT_ID` and the R2 token's keys in the secrets `R2_ACCESS_KEY_ID` and
+  `R2_SECRET_ACCESS_KEY`. Without it the publish jobs fail, and GitHub makes the environment for
+  them with no branch rules.
+
+After it lands, which leaves GitHub Pages serving its last build:
+
+- Remove the GitHub Pages DNS records for orr.graphics, since the worker's custom domain adds its
+  own, and switch Pages off.
+- Connect orr to a Worker named `orr-docs` (the name in `worker/wrangler.jsonc`) through
+  Cloudflare's GitHub app, which deploys it: production branch `main`, root directory
+  `docs/worker`, build watch paths `docs/worker/*` and `docs/src/versions.ts`, and builds for
+  non-production branches off.
+
 ## Checks
 
 `bun run check` runs `bun install --frozen-lockfile`, so it checks against the locked
 dependencies, then Biome, which lints and formats the TypeScript, JSON and Astro files, and
 `astro check`, which type-checks them under strict TypeScript and checks every page's front
-matter. The commit hook runs it when a file under `docs/` changes, and CI's site job runs it
-before the build.
+matter, and `tsc` for the worker, which has types of its own. The commit hook runs it when a file
+under `docs/` changes, and CI's site job runs it before the build.
 `bunx biome check --write` fixes formatting and import order.

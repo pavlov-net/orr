@@ -67,3 +67,18 @@ updates:
       major:
         update-types:
           - major
+
+  # The wrangler that Cloudflare's Workers Builds deploys the docs worker with (docs/README.md).
+  - package-ecosystem: npm
+    directory: /docs/worker
+    schedule:
+      interval: daily
+      time: "06:00"
+      timezone: America/Los_Angeles
+    commit-message:
+      prefix: "deps(docs):"
+    labels:
+      - dependencies
+    cooldown:
+      default-days: 2
+    open-pull-requests-limit: 5
