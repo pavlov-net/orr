@@ -28,7 +28,7 @@ default-members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -38,25 +38,25 @@ homepage = "https://orr.graphics/"
 [workspace.dependencies]
 # Default features off, so a member that doesn't name `dlss` doesn't turn it back on under
 # `--no-default-features`.
-orr = { path = "crates/orr", version = "0.0.1", default-features = false }
-orr_animation = { path = "crates/orr_animation", version = "0.0.1" }
-orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.1" }
-orr_color = { path = "crates/orr_color", version = "0.0.1" }
-orr_cook = { path = "crates/orr_cook", version = "0.0.1" }
-orr_dlss = { path = "crates/orr_dlss", version = "0.0.1" }
-orr_egui = { path = "crates/orr_egui", version = "0.0.1" }
-orr_gpui = { path = "crates/orr_gpui", version = "0.0.1" }
-orr_gpu = { path = "crates/orr_gpu", version = "0.0.1" }
-orr_io = { path = "crates/orr_io", version = "0.0.1" }
-orr_lighting = { path = "crates/orr_lighting", version = "0.0.1" }
-orr_math = { path = "crates/orr_math", version = "0.0.1" }
-orr_output = { path = "crates/orr_output", version = "0.0.1", default-features = false }
-orr_memory = { path = "crates/orr_memory", version = "0.0.1" }
-orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.1" }
-orr_pack = { path = "crates/orr_pack", version = "0.0.1" }
-orr_scene = { path = "crates/orr_scene", version = "0.0.1" }
-orr_shaders = { path = "crates/orr_shaders", version = "0.0.1" }
-orr_window = { path = "crates/orr_window", version = "0.0.1" }
+orr = { path = "crates/orr", version = "0.0.2", default-features = false }
+orr_animation = { path = "crates/orr_animation", version = "0.0.2" }
+orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.2" }
+orr_color = { path = "crates/orr_color", version = "0.0.2" }
+orr_cook = { path = "crates/orr_cook", version = "0.0.2" }
+orr_dlss = { path = "crates/orr_dlss", version = "0.0.2" }
+orr_egui = { path = "crates/orr_egui", version = "0.0.2" }
+orr_gpui = { path = "crates/orr_gpui", version = "0.0.2" }
+orr_gpu = { path = "crates/orr_gpu", version = "0.0.2" }
+orr_io = { path = "crates/orr_io", version = "0.0.2" }
+orr_lighting = { path = "crates/orr_lighting", version = "0.0.2" }
+orr_math = { path = "crates/orr_math", version = "0.0.2" }
+orr_output = { path = "crates/orr_output", version = "0.0.2", default-features = false }
+orr_memory = { path = "crates/orr_memory", version = "0.0.2" }
+orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.2" }
+orr_pack = { path = "crates/orr_pack", version = "0.0.2" }
+orr_scene = { path = "crates/orr_scene", version = "0.0.2" }
+orr_shaders = { path = "crates/orr_shaders", version = "0.0.2" }
+orr_window = { path = "crates/orr_window", version = "0.0.2" }
 lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
