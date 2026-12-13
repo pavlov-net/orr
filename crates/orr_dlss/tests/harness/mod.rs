@@ -41,11 +41,9 @@ pub fn orr_device(name: &str) -> Device {
 unsafe extern "system" fn on_message(
     severity: vk::DebugUtilsMessageSeverityFlagBitsEXT,
     _types: vk::DebugUtilsMessageTypeFlagsEXT,
-    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    data: &vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     _user: *mut c_void,
 ) -> vk::Bool32 {
-    // SAFETY: the layer passes valid callback data.
-    let data = unsafe { data.as_ref_unchecked() };
     let text = |p: *const std::ffi::c_char| {
         if p.is_null() {
             String::new()
@@ -61,8 +59,12 @@ unsafe extern "system" fn on_message(
     }
     // NGX's first evaluate of a feature clears its own history image right after its own
     // layout transition, without a barrier to the transfer stage.
-    // SAFETY: the layer passes `object_count` valid entries.
-    let objects = unsafe { std::slice::from_raw_parts(data.p_objects, data.object_count as usize) };
+    let objects = if data.p_objects.is_null() {
+        &[]
+    } else {
+        // SAFETY: a non-null `p_objects` holds `object_count` valid entries.
+        unsafe { std::slice::from_raw_parts(data.p_objects, data.object_count as usize) }
+    };
     if id.starts_with("SYNC-HAZARD")
         && objects
             .iter()

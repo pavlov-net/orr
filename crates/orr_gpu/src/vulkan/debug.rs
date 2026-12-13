@@ -32,11 +32,9 @@ pub(super) fn messenger_info(count: &MessageCount) -> vk::DebugUtilsMessengerCre
 unsafe extern "system" fn callback(
     severity: vk::DebugUtilsMessageSeverityFlagBitsEXT,
     types: vk::DebugUtilsMessageTypeFlagsEXT,
-    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    data: &vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     user: *mut c_void,
 ) -> vk::Bool32 {
-    // SAFETY: the loader passes valid callback data for the duration of the call.
-    let data = unsafe { data.as_ref_unchecked() };
     let text = |p: *const std::ffi::c_char| {
         if p.is_null() {
             String::new()
