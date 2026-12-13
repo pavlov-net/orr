@@ -1532,7 +1532,9 @@ impl DenseVegetation {
         if let Some(b) = &self.blades {
             b.record(c, self.field);
         }
-        self.water.record(c, WATER, self.kernels.water, t);
+        if self.settings.pond {
+            self.water.record(c, WATER, self.kernels.water, t);
+        }
         let clusters = self.settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
         if clusters > 0 {
             let center = [MEADOW[0] + MEADOW_SIDE / 2.0, MEADOW[1] + MEADOW_SIDE / 2.0];
