@@ -2340,6 +2340,12 @@ public void path_froxel_walks(PathRoot r)
     }
 }
 
+// Whether froxel job `job` traces toward a point drawn on its light rather than a direction.
+bool froxel_job_point(RayJob job)
+{
+    return may(MAY_LOCAL_LIGHTS) && (job.flags & JOB_RECALL) == 0 && job.extra != 0;
+}
+
 // Walks froxel job `i` in `slot` (`path_froxel_walks`) where `live`. Every thread of the group
 // reaches the one reorder, a thread with no job with nothing to invoke. Only `i` is held across
 // it: the job and its interiors are read again past it, and the straight way's result is the
@@ -2354,7 +2360,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
     {
         RayJob job = f.trace.jobs[i];
         Interior around = may(MAY_INTERIORS) ? Interior(f.around[job.user]) : Interior();
-        bool point = may(MAY_LOCAL_LIGHTS) && (job.flags & JOB_RECALL) == 0 && job.extra != 0;
+        bool point = froxel_job_point(job);
         // A winner's ray stops short of the point drawn on its light by a part in 10^4.
         float3 target = point ? job.origin + job.direction * (job.t_max / (1.0 - 1e-4)) : job.direction;
         uint4* at = path_hot(r, slot);
@@ -2413,7 +2419,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
         float4 through = asfloat(load_coherent(words + MANIFOLD_THROUGH_WORD));
         result.transmittance = through.xyz * through.w;
         RayJob job = f.trace.jobs[i];
-        if (!may(MAY_LOCAL_LIGHTS) || (job.flags & JOB_RECALL) != 0 || job.extra == 0)
+        if (!froxel_job_point(job))
         {
             uint inner = may(MAY_INTERIORS) ? f.around[job.user].innermost() : MATERIAL_NONE;
             float3 sigma = interior_medium(r.scene, inner).sigma_t;

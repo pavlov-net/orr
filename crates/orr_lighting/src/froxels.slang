@@ -630,6 +630,13 @@ bool eye_holds(EyeColumn c, uint k, uint slices, float near_range)
     return k < c.slices && froxel_distance(float(k + 1), slices, near_range) > c.start;
 }
 
+// Whether froxel `f`, in column `c`, keeps the distance its chains spend in the eye's interior
+// over their visibility (`FroxelRoot.arrival`).
+bool froxel_keeps_arrival(FroxelRoot r, EyeColumn c, uint3 f)
+{
+    return r.arrival.index != IMAGE_NONE && eye_holds(c, f.z, r.slices, r.scene.near_range);
+}
+
 // The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
 // and its anisotropy word: 0 for no scatter. The words round apart, so the ratio can stray past
 // ±1 by their rounding; it is kept in a particle's range (`particle_anisotropy`).
@@ -1293,8 +1300,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         bool held = walks && r.history != 0 && froxel_history_coord(r, center, coord);
         if (walks)
         {
-            bool eye_interior = r.arrival.index != IMAGE_NONE && eye_holds(r.eye[f.y * r.columns + f.x], f.z, r.slices, r.scene.near_range);
-            float chance = eye_interior ? 1.0 : seed_chance(r, held, coord);
+            float chance = froxel_keeps_arrival(r, r.eye[f.y * r.columns + f.x], f) ? 1.0 : seed_chance(r, held, coord);
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
             out.seeding = seeding ? chance : 0.0;
         }
@@ -1416,7 +1422,6 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     uint active = r.queue.froxels.count;
     EyeColumn eye_column = r.eye[f.y * r.columns + f.x];
     float3 eye_sigma = interior_medium(r.scene, eye_column.interior.innermost()).sigma_t;
-    bool keep_arrival = r.arrival.index != IMAGE_NONE;
     Interior around = froxel_around(r, k);
     FroxelRays rays = r.rays[k];
     float3 l = float3(0.0);
@@ -1440,7 +1445,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
             t *= rays.view_layer;
         l += (walked && job.extra != 0 ? t : rays.radiance * t) * rays.scale * INV_FOUR_PI;
     }
-    bool inside = keep_arrival && eye_holds(eye_column, f.z, r.slices, near_range);
+    bool inside = froxel_keeps_arrival(r, eye_column, f);
     float vis[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 arrival_now[MAX_FROXEL_SHADOWED_LIGHTS];
     float4 chain_now[MAX_FROXEL_SHADOWED_LIGHTS];

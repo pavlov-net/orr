@@ -880,7 +880,7 @@ struct DenseVegetation {
     blades: Option<Blades>,
     /// This frame's blade field.
     field: GpuPtr<Field>,
-    water: Slab,
+    water: Option<Slab>,
     poses: Vec<Poses>,
     kernels: Kernels,
     glow: MeshPipeline,
@@ -1119,13 +1119,13 @@ impl DenseVegetation {
             capacity: reach.min(u64::from(cells) * u64::from(cells)).max(1) as u32,
             traced: settings.grass_rays,
         };
-        let water = Slab {
+        let water = settings.pond.then(|| Slab {
             patches: (POND_SIDE / TILE_PATCH) as u32,
             patch_size: TILE_PATCH,
             corner: [POND[0] - POND_SIDE / 2.0, POND[1] - POND_SIDE / 2.0],
             level: water_level(),
             amplitude: 0.04,
-        };
+        });
 
         let stands = plant(settings, trees.len(), &|x, z| {
             if x.abs() <= TILE / 2.0 && z.abs() <= TILE / 2.0 {
@@ -1387,10 +1387,10 @@ impl DenseVegetation {
                 _ => None,
             };
             w.set_producer(GRASS, grass.as_ref()).expect("grass");
-            let water = settings
-                .pond
-                .then(|| water.desc(&patch_topology, &pond, (world, 0)));
-            w.set_producer(WATER, water.as_ref()).expect("pond");
+            let slab = water
+                .as_ref()
+                .map(|s| s.desc(&patch_topology, &pond, (world, 0)));
+            w.set_producer(WATER, slab.as_ref()).expect("pond");
             let clusters = settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
             if clusters > 0 {
                 w.set_producer(
@@ -1532,8 +1532,8 @@ impl DenseVegetation {
         if let Some(b) = &self.blades {
             b.record(c, self.field);
         }
-        if self.settings.pond {
-            self.water.record(c, WATER, self.kernels.water, t);
+        if let Some(s) = &self.water {
+            s.record(c, WATER, self.kernels.water, t);
         }
         let clusters = self.settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
         if clusters > 0 {
