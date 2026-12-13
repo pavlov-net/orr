@@ -33,6 +33,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pavlov-net/orr"
+homepage = "https://orr.graphics/"
 
 [workspace.dependencies]
 # Default features off, so a member that doesn't name `dlss` doesn't turn it back on under

@@ -6,7 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_scene/"
+keywords = ["scene", "streaming", "gpu", "lod"]
+categories = ["rendering::engine", "graphics"]
 links = "orr_scene"
 
 [features]
