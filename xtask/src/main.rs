@@ -8,6 +8,8 @@
 
 mod compiles;
 mod kernels;
+#[cfg(test)]
+mod licenses;
 mod load;
 mod regen;
 mod slang_api;

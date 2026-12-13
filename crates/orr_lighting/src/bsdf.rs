@@ -14,7 +14,7 @@ use crate::Error;
 
 /// Each Rec.2020 channel's share of a D65 white per nm, every 5 nm from 360 to 830 nm
 /// (`orr_color::d65_rec2020_density`), which `orr_lighting.spectrum` interpolates. Derived from
-/// CIE illuminant D65, under CC BY-SA 4.0: see `THIRD_PARTY_LICENSES.md`.
+/// CIE illuminant D65, under CC BY-SA 4.0: see orr_color's `THIRD_PARTY_LICENSES.md`.
 static SPECTRAL: Lut = Lut {
     id: crate::shaders::tables::SPECTRAL_TABLE,
     name: "spectral",
