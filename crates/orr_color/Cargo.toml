@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_color/"
-keywords = ["color", "colorimetry", "rec2020", "cie-xyz", "transfer-function"]
+keywords = ["color", "colorimetry", "colorspace", "hdr"]
 categories = ["graphics", "rendering"]
 
 [features]

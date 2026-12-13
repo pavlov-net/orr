@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_animation/"
-keywords = ["animation", "skeletal-animation", "skinning", "inverse-kinematics"]
+keywords = ["animation", "skinning", "inverse-kinematics"]
 categories = ["graphics", "rendering"]
 links = "orr_animation"
 

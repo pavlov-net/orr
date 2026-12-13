@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_output/"
-keywords = ["tonemapping", "hdr", "exposure", "display", "upscaling"]
+keywords = ["hdr", "display", "upscaling"]
 categories = ["rendering", "graphics"]
 links = "orr_output"
 

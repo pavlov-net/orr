@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_shaders/"
-keywords = ["slang", "shaders", "codegen", "gpu"]
+keywords = ["slang", "shader", "gpu"]
 categories = ["rendering", "development-tools::build-utils"]
 
 [features]

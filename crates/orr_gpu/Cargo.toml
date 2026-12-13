@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_gpu/"
-keywords = ["gpu", "vulkan", "metal", "ray-tracing", "bindless"]
+keywords = ["gpu", "vulkan", "metal", "ray-tracing"]
 categories = ["rendering::graphics-api", "graphics"]
 links = "orr_gpu"
 

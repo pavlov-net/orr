@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_atmosphere/"
-keywords = ["atmosphere", "sky", "scattering", "rayleigh", "spectral"]
+keywords = ["atmosphere", "sky"]
 categories = ["rendering", "graphics"]
 links = "orr_atmosphere"
 

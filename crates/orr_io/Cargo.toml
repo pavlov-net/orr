@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_io/"
-keywords = ["ioring", "io-uring", "unbuffered-io", "file-io"]
+keywords = ["io-uring", "file-io"]
 categories = ["filesystem", "asynchronous"]
 
 [target.'cfg(windows)'.dependencies]

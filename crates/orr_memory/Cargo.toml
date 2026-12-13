@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_memory/"
-keywords = ["gpu", "allocator", "vulkan", "metal", "vma"]
+keywords = ["gpu", "allocator", "vulkan", "metal"]
 categories = ["memory-management", "graphics"]
 
 [dependencies]

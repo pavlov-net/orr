@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_math/"
-keywords = ["math", "vector", "matrix", "quaternion", "glam"]
+keywords = ["math", "vector", "matrix", "quaternion"]
 categories = ["mathematics", "graphics"]
 
 [dependencies]

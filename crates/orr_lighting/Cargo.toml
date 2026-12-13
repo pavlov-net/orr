@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_lighting/"
-keywords = ["path-tracing", "openpbr", "bsdf", "global-illumination", "many-lights"]
+keywords = ["path-tracing", "ray-tracing", "openpbr", "global-illumination"]
 categories = ["rendering::engine", "graphics"]
 links = "orr_lighting"
 

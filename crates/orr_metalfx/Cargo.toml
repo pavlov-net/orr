@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_metalfx/"
-keywords = ["metalfx", "metal", "upscaling", "frame-interpolation", "denoising"]
+keywords = ["metalfx", "metal", "upscaling", "denoising"]
 categories = ["rendering", "api-bindings", "os::macos-apis"]
 
 # The crate is empty off Apple targets, where orr_gpu has no Metal backend.
