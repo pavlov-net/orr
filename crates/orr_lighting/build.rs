@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use orr_shaders::build::{Build, fetched};
+use orr_shaders::build::Build;
 
 /// File stem under `impl/data/`, extent and whether texels are RGBA `f32` (else `u16`
 /// unorm), in `OpenPBR_LutId` order.
@@ -29,10 +29,10 @@ const OPENPBR_LUTS: [(&str, [u32; 3], bool); 8] = [
 
 fn main() {
     let src = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src");
-    let openpbr = fetched("ORR_OPENPBR_BSDF", "openpbr-bsdf").unwrap_or_else(|e| panic!("{e}"));
+    let openpbr = Path::new(openpbr_bsdf_src::SOURCE_DIR);
     let out = Build::new().and_then(|b| {
         b.kernels(&src)
-            .include(&openpbr)
+            .include(openpbr)
             .dep("orr_scene")
             .publish_types("::orr_lighting")
             .compile()
@@ -40,7 +40,7 @@ fn main() {
     if let Err(e) = out {
         panic!("{e}");
     }
-    openpbr_luts(&openpbr);
+    openpbr_luts(openpbr);
     spectral_table();
 }
 

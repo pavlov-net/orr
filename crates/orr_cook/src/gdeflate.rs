@@ -1,47 +1,18 @@
-//! The GDeflate 1.0 encoder: NVIDIA's libdeflate fork (`gdeflate` branch), compiled from the
-//! checkout found at build time. orr_pack builds the fork's decoder, CPU feature detection and
-//! allocator hooks, which this links against.
+//! The GDeflate 1.0 encoder: NVIDIA's libdeflate fork (`gdeflate` branch), from
+//! `libdeflate-gdeflate-sys`.
 //!
 //! Each page is one raw `libdeflate_gdeflate_compress_ex` page with no stream framing,
 //! written into a buffer of `page_bound` bytes: the fork's Huffman path does not clamp its
 //! writes to a shorter buffer.
 
 use std::cell::RefCell;
-use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
 
+use libdeflate_gdeflate_sys as sys;
 use orr_pack::{Error, GDEFLATE_PAGE, GDeflate, Result};
 
 /// The libdeflate commit the codec is built from.
-pub(crate) const COMMIT: &str = env!("ORR_COOK_GDEFLATE");
-
-#[repr(C)]
-struct InPage {
-    data: *const c_void,
-    nbytes: usize,
-}
-
-#[repr(C)]
-struct OutPage {
-    data: *mut c_void,
-    nbytes: usize,
-}
-
-unsafe extern "system" {
-    fn libdeflate_alloc_gdeflate_compressor(level: c_int) -> *mut c_void;
-    fn libdeflate_free_gdeflate_compressor(c: *mut c_void);
-    fn libdeflate_gdeflate_compress_bound(
-        c: *mut c_void,
-        in_nbytes: usize,
-        out_npages: *mut usize,
-    ) -> usize;
-    fn libdeflate_gdeflate_compress_ex(
-        c: *mut c_void,
-        in_pages: *const InPage,
-        out_pages: *mut OutPage,
-        npages: usize,
-    ) -> usize;
-}
+pub(crate) const COMMIT: &str = sys::GDEFLATE_COMMIT;
 
 /// Largest compressed page of at most 64 KiB, at any level: 65,964 bytes.
 ///
@@ -52,7 +23,7 @@ unsafe extern "system" {
 fn page_bound() -> usize {
     // SAFETY: a null compressor asks for the bound across every level.
     let linked = unsafe {
-        libdeflate_gdeflate_compress_bound(
+        sys::libdeflate_gdeflate_compress_bound(
             std::ptr::null_mut(),
             GDEFLATE_PAGE as usize,
             std::ptr::null_mut(),
@@ -85,12 +56,12 @@ impl Libdeflate {
 
 /// A compressor, freed on drop. It is not safe to share between threads, so each thread
 /// keeps its own.
-struct Compressor(NonNull<c_void>);
+struct Compressor(NonNull<sys::libdeflate_gdeflate_compressor>);
 
 impl Drop for Compressor {
     fn drop(&mut self) {
         // SAFETY: the pointer came from the fork's allocator and is freed once.
-        unsafe { libdeflate_free_gdeflate_compressor(self.0.as_ptr()) }
+        unsafe { sys::libdeflate_free_gdeflate_compressor(self.0.as_ptr()) }
     }
 }
 
@@ -116,7 +87,7 @@ impl GDeflate for Libdeflate {
                 Some(c) => c,
                 slot => {
                     // SAFETY: the level was checked to be in range.
-                    let ptr = unsafe { libdeflate_alloc_gdeflate_compressor(self.level) };
+                    let ptr = unsafe { sys::libdeflate_alloc_gdeflate_compressor(self.level) };
                     let ptr = NonNull::new(ptr).ok_or_else(|| {
                         Error::Encode("cannot allocate a GDeflate encoder".into())
                     })?;
@@ -126,18 +97,23 @@ impl GDeflate for Libdeflate {
             let bound = page_bound();
             let at = out.len();
             out.resize(at + bound, 0);
-            let input = InPage {
+            let input = sys::libdeflate_gdeflate_in_page {
                 data: page.as_ptr().cast(),
                 nbytes: page.len(),
             };
-            let mut output = OutPage {
+            let mut output = sys::libdeflate_gdeflate_out_page {
                 data: out[at..].as_mut_ptr().cast(),
                 nbytes: bound,
             };
             // SAFETY: one page of at most 64 KiB in, into a buffer of the bound's length; the
             // compressor is this thread's.
             let done = unsafe {
-                libdeflate_gdeflate_compress_ex(c.0.as_ptr(), &raw const input, &raw mut output, 1)
+                sys::libdeflate_gdeflate_compress_ex(
+                    c.0.as_ptr(),
+                    &raw const input,
+                    &raw mut output,
+                    1,
+                )
             };
             if done != 1 || output.nbytes == 0 || output.nbytes > bound {
                 out.truncate(at);

@@ -25,6 +25,7 @@ log.workspace = true
 [build-dependencies]
 orr_color.workspace = true
 orr_shaders = { workspace = true, features = ["build"] }
+openpbr-bsdf-src.workspace = true
 
 [lints]
 workspace = true

@@ -97,7 +97,8 @@ def text(operands):
 
 def name(file):
     file = file.replace("\\", "/")
-    for root in ("/crates/", "/.tools/"):
+    # The last root wins: openpbr-bsdf-src keeps its headers under `vendor/` in the registry.
+    for root in ("/crates/", "/.tools/", "/vendor/"):
         file = file.split(root)[-1]
     return file
 

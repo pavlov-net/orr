@@ -108,6 +108,10 @@ windows-link = "0.101.0"
 junction = "2.1.0"
 windows-result = "0.101.0"
 vulkan-memory-allocator-sys = "0.2.0"
+# NVIDIA/libdeflate's gdeflate branch: orr_pack's GDeflate decoder and orr_cook's encoder.
+libdeflate-gdeflate-sys = "0.1.0"
+# adobe/openpbr-bsdf's headers and tables, for the build scripts that compile against them.
+openpbr-bsdf-src = "0.1.0"
 # Metal
 objc2 = "0.6"
 objc2-foundation = "0.3"
@@ -369,14 +373,8 @@ version = "2026.24"
 # paths; `submodules` checks those out with their own submodules. `set` names the option that
 # fetches it: `dlss`, `ntc` or `validation`.
 [workspace.metadata.setup.git]
-# renovate: datasource=git-refs depName=adobe/openpbr-bsdf packageName=https://github.com/adobe/openpbr-bsdf
-openpbr-bsdf = { repo = "https://github.com/adobe/openpbr-bsdf", branch = "main", commit = "c91aad1d1ce1693e803f039d7c92c2965c4eb013" }
 # renovate: datasource=github-releases depName=g-truc/glm
 glm = { repo = "https://github.com/g-truc/glm", tag = "1.0.3", commit = "8d1fd52e5ab5590e2c81768ace50c72bae28f2ed" }
-# NVIDIA/libdeflate's gdeflate branch (MIT and Apache-2.0): orr_pack's GDeflate decoder and
-# orr_cook's encoder.
-# renovate: datasource=git-refs depName=NVIDIA/libdeflate packageName=https://github.com/NVIDIA/libdeflate
-libdeflate-gdeflate = { repo = "https://github.com/NVIDIA/libdeflate", branch = "gdeflate", commit = "8ba9502fb30d2bf728592d121f0d402e40c8cb05" }
 # Tomorrow Open Source Technology License 1.0: the Far library of orr_cook's `subd` feature.
 # renovate: datasource=github-releases depName=PixarAnimationStudios/OpenSubdiv
 OpenSubdiv = { repo = "https://github.com/PixarAnimationStudios/OpenSubdiv", tag = "v3_8_0", commit = "1d90921ea32b9dcae31d30b907cbacefc0c616bf", dir = "OpenSubdiv-{tag}" }

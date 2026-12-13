@@ -1,40 +1,21 @@
 //! The CPU decoder of GDeflate 1.0 pages that [`crate::Archive`] reads use: NVIDIA's
-//! libdeflate fork (`gdeflate` branch), compiled from the checkout found at build time.
-//! orr_cook's encoder links against the same build.
+//! libdeflate fork (`gdeflate` branch), from `libdeflate-gdeflate-sys`.
 
 use std::cell::RefCell;
-use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
+
+use libdeflate_gdeflate_sys as sys;
 
 use crate::{Error, Result};
 
-#[repr(C)]
-struct InPage {
-    data: *const c_void,
-    nbytes: usize,
-}
-
-unsafe extern "system" {
-    fn libdeflate_alloc_gdeflate_decompressor() -> *mut c_void;
-    fn libdeflate_free_gdeflate_decompressor(d: *mut c_void);
-    fn libdeflate_gdeflate_decompress(
-        d: *mut c_void,
-        in_pages: *mut InPage,
-        in_npages: usize,
-        out: *mut c_void,
-        out_nbytes_avail: usize,
-        actual_out_nbytes_ret: *mut usize,
-    ) -> c_int;
-}
-
 /// A decompressor, freed on drop. It is not safe to share between threads, so each thread
 /// keeps its own.
-struct Decompressor(NonNull<c_void>);
+struct Decompressor(NonNull<sys::libdeflate_gdeflate_decompressor>);
 
 impl Drop for Decompressor {
     fn drop(&mut self) {
         // SAFETY: the pointer came from the fork's allocator and is freed once.
-        unsafe { libdeflate_free_gdeflate_decompressor(self.0.as_ptr()) }
+        unsafe { sys::libdeflate_free_gdeflate_decompressor(self.0.as_ptr()) }
     }
 }
 
@@ -49,13 +30,13 @@ pub(crate) fn decompress(page: &[u8], dst: &mut [u8]) -> Result<()> {
             Some(d) => d,
             None => {
                 // SAFETY: takes no arguments.
-                let ptr = unsafe { libdeflate_alloc_gdeflate_decompressor() };
+                let ptr = unsafe { sys::libdeflate_alloc_gdeflate_decompressor() };
                 let ptr = NonNull::new(ptr)
                     .ok_or_else(|| Error::Decode("cannot allocate a GDeflate decoder".into()))?;
                 slot.insert(Decompressor(ptr))
             }
         };
-        let mut input = InPage {
+        let mut input = sys::libdeflate_gdeflate_in_page {
             data: page.as_ptr().cast(),
             nbytes: page.len(),
         };
@@ -63,7 +44,7 @@ pub(crate) fn decompress(page: &[u8], dst: &mut [u8]) -> Result<()> {
         // SAFETY: one page in, `dst` as the output with its length; the decompressor is this
         // thread's.
         let r = unsafe {
-            libdeflate_gdeflate_decompress(
+            sys::libdeflate_gdeflate_decompress(
                 d.0.as_ptr(),
                 &raw mut input,
                 1,
@@ -72,7 +53,7 @@ pub(crate) fn decompress(page: &[u8], dst: &mut [u8]) -> Result<()> {
                 &raw mut written,
             )
         };
-        if r != 0 || written != dst.len() {
+        if r != sys::LIBDEFLATE_SUCCESS || written != dst.len() {
             return Err(Error::Decode(format!(
                 "GDeflate page gave {written} of {} bytes (result {r})",
                 dst.len()
