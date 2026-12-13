@@ -100,6 +100,13 @@ public struct MediaStatsGpu
     uint proxies;
     // Columns whose near-plane point lies in a dielectric's interior.
     uint eye_columns;
+    // Of the light pass's walks, those that start along a recalled chain where the job's ray met
+    // no solid glass (JOB_RECALL), those that run only for their seeds (JOB_SEEDS), and those whose
+    // froxel's seeds run this frame, then the share of those at full chance (`seed_chance`).
+    uint recalled_walks;
+    uint seed_only_walks;
+    uint seeding_walks;
+    uint certain_seeding_walks;
 }
 
 // The light pass's lists this frame: the froxels in front of their tiles' surfaces, which it
@@ -1029,9 +1036,28 @@ public void froxel_walk_append_lane(FroxelRoot r, uint3 group, uint lane)
 {
     uint i = list_index(group, lane);
     bool walks = false;
+    bool recalled = false;
+    bool seed_only = false;
+    float seeding = 0.0;
     if (i < r.trace.lists[0].count)
-        walks = r.trace.results[i].status == SHADOW_WALKS || (r.trace.jobs[i].flags & (JOB_SEEDS | JOB_RECALL)) != 0;
+    {
+        RayJob job = r.trace.jobs[i];
+        bool own = r.trace.results[i].status == SHADOW_WALKS;
+        walks = own || (job.flags & (JOB_SEEDS | JOB_RECALL)) != 0;
+        recalled = !own && (job.flags & JOB_RECALL) != 0;
+        seed_only = !own && !recalled && walks;
+        if (walks)
+            seeding = r.rays[job.user].seeding;
+    }
     froxel_walk_append(r, walks, i);
+    uint4 counts = uint4(WaveActiveCountBits(recalled), WaveActiveCountBits(seed_only), WaveActiveCountBits(seeding > 0.0), WaveActiveCountBits(seeding == 1.0));
+    if (WaveIsFirstLane() && any(counts != 0))
+    {
+        InterlockedAdd(r.queue.counts.recalled_walks, counts.x);
+        InterlockedAdd(r.queue.counts.seed_only_walks, counts.y);
+        InterlockedAdd(r.queue.counts.seeding_walks, counts.z);
+        InterlockedAdd(r.queue.counts.certain_seeding_walks, counts.w);
+    }
 }
 
 public void froxel_accumulate_lane<M : IMedium>(FroxelRoot r, uint3 group, uint lane)

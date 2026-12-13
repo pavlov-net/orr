@@ -98,7 +98,7 @@ use orr_gpu::{
 };
 use orr_lighting::{
     BsdfTables, CompilingKernels, ExtraGuides, LightingDebugView, LightingKernels, LightingStats,
-    LightingView, OriginProbes, ParticleLighting, PathNeeds, PathsRan, SceneLighting,
+    LightingView, MediaStats, OriginProbes, ParticleLighting, PathNeeds, PathsRan, SceneLighting,
     SceneLightingSettings, ScenePass, TracedViews, ViewLighting, ViewPass,
 };
 use orr_math::{DVec3, Quat, UVec2, Vec2};
@@ -859,6 +859,18 @@ impl Renderer {
     /// ([`FrameStats::frame`] or older); `None` once they are no longer kept.
     pub fn lighting_stats(&self, scene: SceneId, frame: u64) -> Option<LightingStats> {
         self.lighting.scenes.get(&scene)?.stats(frame)
+    }
+
+    /// The view's froxel counts of `frame`, a frame whose work has completed
+    /// ([`FrameStats::frame`] or older); `None` once they are no longer kept, or where the
+    /// view's render of that frame lit no froxels.
+    pub fn media_stats(&self, history: ViewHistoryId, frame: u64) -> Option<MediaStats> {
+        self.output
+            .views
+            .get(&history)?
+            .lighting
+            .as_ref()?
+            .media_stats(frame)
     }
 
     /// History for one persistent camera: its previous camera, exposure slots and the

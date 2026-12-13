@@ -43,7 +43,9 @@ use orr::gpu::{
     RasterState, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureMemory,
     TextureUsage, TimelinePoint,
 };
-use orr::lighting::{LightingStats, MediaSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{
+    LightingStats, MediaSettings, MediaStats, SceneLightingSettings, ViewLighting,
+};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
 use orr::output::{Display, DisplayRequest, ScreenshotRequest, ViewOutput};
@@ -1644,6 +1646,7 @@ pub struct Run {
 pub struct Sample {
     pub stats: FrameStats,
     pub lighting: Option<LightingStats>,
+    pub media: Option<MediaStats>,
     /// `RasterView::counts`.
     pub counts: [u32; COUNTS],
     /// The blade field's draw items, caster items and blades drawn; 0 without one.
@@ -2086,6 +2089,7 @@ fn take_sample(
     collected[script].1.push(Sample {
         stats: stats.clone(),
         lighting: renderer.lighting_stats(scene.scene, id),
+        media: renderer.media_stats(scene.history, id),
         counts,
         blades: scene
             .blades

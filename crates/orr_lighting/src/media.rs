@@ -111,6 +111,15 @@ pub struct MediaStats {
     pub froxel_flagged_rays: u32,
     /// Of the rays, those whose light a manifold walk through the surfaces of solid glass took.
     pub froxel_walks: u32,
+    /// Of the walks, those that start along a chain their froxel took of late, where their ray
+    /// met no solid glass.
+    pub froxel_recalled_walks: u32,
+    /// Of the walks, those that run only for their seeds.
+    pub froxel_seed_only_walks: u32,
+    /// Of the walks, those whose froxel's seeded walks run this frame.
+    pub froxel_seeding_walks: u32,
+    /// Of those, the walks whose froxel's seeds run at full chance.
+    pub froxel_certain_seeding_walks: u32,
     /// Medium proxies in the view's frustum.
     pub visible_proxies: u32,
     /// Froxel columns whose near-plane point lies in a dielectric's interior.
@@ -491,6 +500,10 @@ impl MediaView {
                 froxel_rays: q.jobs.count,
                 froxel_flagged_rays: q.flagged.count,
                 froxel_walks: q.walks.count,
+                froxel_recalled_walks: q.counts.recalled_walks,
+                froxel_seed_only_walks: q.counts.seed_only_walks,
+                froxel_seeding_walks: q.counts.seeding_walks,
+                froxel_certain_seeding_walks: q.counts.certain_seeding_walks,
                 visible_proxies: q.counts.proxies,
                 eye_columns: q.counts.eye_columns,
             }
