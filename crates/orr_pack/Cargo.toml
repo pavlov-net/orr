@@ -19,14 +19,11 @@ blake3.workspace = true
 bytemuck = { workspace = true, features = ["extern_crate_alloc", "min_const_generics"] }
 fearless_simd.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
+libdeflate-gdeflate-sys.workspace = true
 meshopt.workspace = true
 thiserror.workspace = true
 zstd.workspace = true
 orr_color.workspace = true
-
-[build-dependencies]
-cc.workspace = true
-orr_shaders = { workspace = true, features = ["build"] }
 
 [lints]
 workspace = true
