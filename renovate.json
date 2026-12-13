@@ -76,7 +76,7 @@
       "matchDepNames": ["shader-slang/slang"],
       "groupName": "Slang",
       "prBodyNotes": [
-        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh` on Windows."
+        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh`."
       ]
     },
     {
@@ -93,7 +93,7 @@
     {
       "matchDepNames": ["bindgen-cli"],
       "prBodyNotes": [
-        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh` on Windows, so the committed bindings come from the pinned bindgen."
+        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh`, so the committed bindings come from the pinned bindgen."
       ]
     },
     {

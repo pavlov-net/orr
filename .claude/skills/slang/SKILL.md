@@ -123,5 +123,5 @@ with the bit forced clear (see kernel-cost).
 
 `version` in `[workspace.metadata.setup.slang]` in `Cargo.toml` and `SLANG_VERSION` in
 `crates/orr_shaders/src/build/locate.rs` move together. Regenerate the bindings with
-`tools/gen-slang-bindings.sh` (Windows only), and read the release notes for changes to the
+`tools/gen-slang-bindings.sh`, and read the release notes for changes to the
 language version, autodiff, generics and SPIR-V or MSL emission.
