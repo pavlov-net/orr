@@ -6,5 +6,8 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "routes": [{ "pattern": "orr.graphics", "custom_domain": true }],
+  // Cloudflare keeps responses as their Cache-Control allows (index.ts, cacheControl): the files
+  // named by their content, which it then serves without running the worker.
+  "cache": { "enabled": true },
   "r2_buckets": [{ "binding": "DOCS", "bucket_name": "orr-docs" }]
 }
