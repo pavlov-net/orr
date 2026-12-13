@@ -2336,23 +2336,20 @@ public void path_froxel_walks(PathRoot r)
 }
 
 // Walks froxel job `i` in `slot` (`path_froxel_walks`) where `live`. Every thread of the group
-// reaches the one reorder, a thread with no job with nothing to invoke.
+// reaches the one reorder, a thread with no job with nothing to invoke. Only `i` is held across
+// it: the job and its interiors are read again past it, and the straight way's result is the
+// bent word's, which only a chain that took light changes.
 void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
 {
-    RayJob job = RayJob();
-    Interior around = Interior();
-    bool point = false;
-    bool inside = false;
-    float3 straight = float3(0.0);
     uint4* words = path_manifold(r, slot);
     Payload e;
     e.words = uint4(0);
     Traced h = traced_nothing();
     if (live)
     {
-        job = f.trace.jobs[i];
-        around = may(MAY_INTERIORS) ? Interior(f.around[job.user]) : Interior();
-        point = may(MAY_LOCAL_LIGHTS) && (job.flags & JOB_RECALL) == 0 && job.extra != 0;
+        RayJob job = f.trace.jobs[i];
+        Interior around = may(MAY_INTERIORS) ? Interior(f.around[job.user]) : Interior();
+        bool point = may(MAY_LOCAL_LIGHTS) && (job.flags & JOB_RECALL) == 0 && job.extra != 0;
         // A winner's ray stops short of the point drawn on its light by a part in 10^4.
         float3 target = point ? job.origin + job.direction * (job.t_max / (1.0 - 1e-4)) : job.direction;
         uint4* at = path_hot(r, slot);
@@ -2360,7 +2357,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
         store_coherent(at + 2, uint4(0));
         store_coherent(at + 4, uint4(asuint(job.origin), 0));
         store_coherent(at + 5, uint4(asuint(target), 0));
-        inside = around.count > 0;
+        bool inside = around.count > 0;
         if (inside)
             store_list(words + MANIFOLD_LIST_WORD, around);
         uint source = (inside ? MANIFOLD_LIST_JOB : MANIFOLD_LIST_NONE) | (point ? job.extra << MANIFOLD_LIGHT_SHIFT : 0);
@@ -2371,6 +2368,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
         // starts the chains' sum, as the walk's would, and stands for their first legs as one of
         // them, with no leg in the froxel's interior, which a straight way leaving it meets solid
         // glass on.
+        float3 straight = float3(0.0);
         ShadowResult traced = f.trace.results[i];
         bool recalls = (job.flags & JOB_RECALL) != 0 && traced.status != SHADOW_WALKS;
         bool seeds_only = ((job.flags & JOB_SEEDS) != 0 || recalls) && traced.status != SHADOW_WALKS;
@@ -2399,16 +2397,22 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
     reorder_invoke(h, e);
     if (!live)
         return;
-    ShadowResult result = { straight, SHADOW_FULL };
-    ShadowFull full = { float3(0.0), 1, job.direction, load_coherent(words + FROXEL_CHAIN_WORD).x };
+    words = path_manifold(r, slot);
+    float4 bent = asfloat(load_coherent(words + MANIFOLD_BENT_WORD));
+    float4 start = asfloat(load_coherent(words + MANIFOLD_BENT_WORD + 1));
+    ShadowResult result = { bent.xyz, SHADOW_FULL };
+    ShadowFull full = { float3(0.0), 1, start.xyz, load_coherent(words + FROXEL_CHAIN_WORD).x };
     if (e.words.x != 0)
     {
         float4 through = asfloat(load_coherent(words + MANIFOLD_THROUGH_WORD));
-        uint inner = around.innermost();
-        float3 sigma = inside ? interior_medium(r.scene, inner, around.point(inner)).sigma_t : float3(0.0);
         result.transmittance = through.xyz * through.w;
-        if (!point)
+        RayJob job = f.trace.jobs[i];
+        if (!may(MAY_LOCAL_LIGHTS) || (job.flags & JOB_RECALL) != 0 || job.extra == 0)
+        {
+            uint inner = may(MAY_INTERIORS) ? f.around[job.user].innermost() : MATERIAL_NONE;
+            float3 sigma = inner != MATERIAL_NONE ? interior_medium(r.scene, inner).sigma_t : float3(0.0);
             full.depth = select(sigma > 0.0, sigma * asfloat(load_coherent(words + WALK_POINT).w), float3(0.0));
+        }
         full.arrival = asfloat(load_coherent(words + MANIFOLD_BEND_WORD).xyz);
     }
     f.trace.results[i] = result;
