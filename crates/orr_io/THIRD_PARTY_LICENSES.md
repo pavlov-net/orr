@@ -6,8 +6,9 @@ notice, and keeps its own terms. Paths are from the root of the repository,
 
 ## Windows metadata
 
-`tools/gen-windows-bindings.sh` generates these Windows bindings from the metadata in the
-windows-default crate of <https://github.com/microsoft/windows-rs>, under MIT OR Apache-2.0:
+`tools/gen-windows-bindings.sh` generates the Windows bindings that `TARGETS` in
+`tools/windows-bindings/src/main.rs` lists from the metadata in the windows-default crate of
+<https://github.com/microsoft/windows-rs>, under MIT OR Apache-2.0:
 `crates/orr_gpu/src/vulkan/windows_bindings.rs`, `crates/orr_io/src/windows/bindings.rs`,
 `crates/orr_window/src/win32/bindings.rs`, `crates/orr_window/tests/display_watch/bindings.rs`,
 `tests/src/gpu/window/win32/bindings.rs`, `tests/output/watch_at_exit/bindings.rs` and

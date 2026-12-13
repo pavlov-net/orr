@@ -62,8 +62,9 @@ Apache-2.0 is in `LICENSE-APACHE`.
 
 ## Windows metadata
 
-`tools/gen-windows-bindings.sh` generates these Windows bindings from the metadata in the
-windows-default crate of <https://github.com/microsoft/windows-rs>, under MIT OR Apache-2.0:
+`tools/gen-windows-bindings.sh` generates the Windows bindings that `TARGETS` in
+`tools/windows-bindings/src/main.rs` lists from the metadata in the windows-default crate of
+<https://github.com/microsoft/windows-rs>, under MIT OR Apache-2.0:
 `crates/orr_gpu/src/vulkan/windows_bindings.rs`, `crates/orr_io/src/windows/bindings.rs`,
 `crates/orr_window/src/win32/bindings.rs`, `crates/orr_window/tests/display_watch/bindings.rs`,
 `tests/src/gpu/window/win32/bindings.rs`, `tests/output/watch_at_exit/bindings.rs` and
@@ -78,9 +79,10 @@ leaves that API out.
 `crates/orr_color/src/cmf.rs` the CIE 1931 color matching functions, from
 <https://github.com/ebruneton/precomputed_atmospheric_scattering> at commit
 `34f14e745cff948f4ca3157d1b62a445ffa7286f`.
-The spectral tables `crates/orr_lighting/build.rs` and `crates/orr_output/build/spectral_weights.rs`
-write, and `crates/orr_output/src/glare_tables.rs`, are computed from those color matching
-functions.
+What the D65 section above lists as computed from `orr_color::d65_rec2020_density` comes from these
+color matching functions too: the table `crates/orr_lighting/build.rs` writes, the weights
+`crates/orr_output/build/spectral_weights.rs` computes, the glare FFT table and
+`crates/orr_output/src/glare_tables.rs`.
 
 > Copyright (c) 2017 Eric Bruneton
 > All rights reserved.
