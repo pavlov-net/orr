@@ -28,14 +28,29 @@ async function readVersions(env: Env): Promise<Versions> {
   return versions.value;
 }
 
-/** How long a reader may keep a file without asking again, by its path in the folder. */
-function maxAge(path: string): string {
+/**
+ * Who may keep a file, and for how long without asking again, by its path. Cloudflare's cache
+ * (wrangler.jsonc) keeps only files named by their content, which never change. The rest are kept
+ * by the reader alone, since a publish changes them and a release changes a page's x-robots-tag.
+ */
+function cacheControl(path: string): string {
   // Astro names the files in _astro/ by their content, and Pagefind its index's files.
   if (/^\/[^/]+\/(_astro\/|pagefind\/(fragment|index)\/|pagefind\/[^/]+\.pf_meta$)/.test(path))
     return "public, max-age=31536000, immutable";
   // The fonts change only with the font package, and then the pages that name them may lag a day.
-  if (/^\/[^/]+\/fonts\//.test(path)) return "public, max-age=86400";
-  return "no-cache";
+  if (/^\/[^/]+\/fonts\//.test(path)) return "private, max-age=86400";
+  return UNCACHED;
+}
+
+/** Kept by the reader alone, who asks again before each use. */
+const UNCACHED = "private, no-cache";
+
+/** A redirect that Cloudflare's cache doesn't keep, since its target holds the request's scheme. */
+function redirect(location: URL, status: 301 | 302): Response {
+  return new Response(null, {
+    status,
+    headers: { location: location.href, "cache-control": UNCACHED },
+  });
 }
 
 export default {
@@ -52,35 +67,38 @@ export default {
     const folder = path.split("/")[1] ?? "";
     const known = await readVersions(env);
     if (path !== "/versions.json" && folder !== "main" && !known.releases.includes(folder))
-      return Response.redirect(
-        new URL(`/${latest(known)}${url.pathname}${url.search}`, url).href,
-        302,
-      );
+      return redirect(new URL(`/${latest(known)}${url.pathname}${url.search}`, url), 302);
 
     const key = path.endsWith("/") ? `${path.slice(1)}index.html` : path.slice(1);
     let status = 200;
-    // Only the conditions a reader's cache sends, which an unchanged file answers with 304.
+    const control = cacheControl(path);
+    // Only the conditions a reader's cache sends, which an unchanged file answers with 304. Not for
+    // the files Cloudflare's cache keeps, which a reader's condition would leave it without a body.
     const onlyIf = new Headers();
-    for (const name of ["if-none-match", "if-modified-since"]) {
-      const value = request.headers.get(name);
-      if (value) onlyIf.set(name, value);
-    }
+    if (control.startsWith("private"))
+      for (const name of ["if-none-match", "if-modified-since"]) {
+        const value = request.headers.get(name);
+        if (value) onlyIf.set(name, value);
+      }
     let object = await env.DOCS.get(key, { onlyIf });
     if (!object) {
       // A page asked for without its trailing slash, as /v0-1 or /main/rust/orr.
       if (!path.endsWith("/") && (await env.DOCS.head(`${key}/index.html`)))
-        return Response.redirect(new URL(`${url.pathname}/${url.search}`, url).href, 301);
+        return redirect(new URL(`${url.pathname}/${url.search}`, url), 301);
       status = 404;
       object = await env.DOCS.get(`${folder}/404.html`);
-      if (!object) return new Response("Not found", { status });
+      if (!object)
+        return new Response("Not found", { status, headers: { "cache-control": UNCACHED } });
     }
 
     const headers = new Headers();
     object.writeHttpMetadata(headers);
     headers.set("etag", object.httpEtag);
-    headers.set("cache-control", status === 200 ? maxAge(path) : "no-cache");
-    // Search engines list the folder the site's own paths lead to alone.
-    if (folder !== latest(known) && path !== "/versions.json")
+    const sent = status === 200 ? control : UNCACHED;
+    headers.set("cache-control", sent);
+    // Search engines list the folder the site's own paths lead to alone. Only on the files the reader
+    // alone keeps, since the tag changes with each release and none of the others is a page.
+    if (sent.startsWith("private") && folder !== latest(known) && path !== "/versions.json")
       headers.set("x-robots-tag", "noindex");
     if (!("body" in object)) return new Response(null, { status: 304, headers });
     return new Response(request.method === "HEAD" ? null : object.body, { status, headers });
