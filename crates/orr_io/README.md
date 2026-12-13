@@ -1,10 +1,9 @@
 # orr_io
 
-File reads for orr: sector-aligned buffer arenas, unbuffered file handles that allow rename
-while open, positioned reads, and batched completion rings on the Win32 I/O ring and io_uring.
+Fast file reads for orr, used to stream assets from disk to the GPU. It queues many reads at once
+with Windows' I/O rings or Linux's io_uring, and uses plain reads elsewhere.
 
-orr's scenes use it to stream cooked archives into GPU memory. Use it directly for your own
-streaming or tools.
+orr uses it internally. Use it directly only for your own streaming or tools.
 
 orr_io is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_io/).

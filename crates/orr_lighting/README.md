@@ -1,10 +1,9 @@
 # orr_lighting
 
-Light transport for orr: the path tracer that lights each view, with the real-time OpenPBR
-BSDF, light selection over presampled tiles, the baked environment and its importance sampling,
-the world cache, caustics, subsurface scattering and media.
+Lighting for orr: the path tracer that lights every pixel, with OpenPBR materials, many lights,
+environment lighting, caustics, subsurface scattering, and fog and smoke.
 
-Applications using `orr` reach it as `orr::lighting`.
+Applications using `orr` get it as `orr::lighting`.
 
 orr_lighting is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_lighting/).

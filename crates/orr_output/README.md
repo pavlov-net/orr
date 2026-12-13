@@ -1,10 +1,9 @@
 # orr_output
 
-Display output for orr: everything between a view's lit radiance and the window. That covers
-ray reconstruction, exposure, depth of field, motion blur, glare, GT7 tone mapping, HDR display
-encoding, the UI layer and presentation.
+Turns orr's rendered image into what the screen shows: upscaling and denoising, exposure, depth of
+field, motion blur, glare, tone mapping, HDR output, and the UI layer on top.
 
-Applications using `orr` reach it as `orr::output`.
+Applications using `orr` get it as `orr::output`.
 
 orr_output is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_output/).

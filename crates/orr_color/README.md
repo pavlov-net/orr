@@ -1,10 +1,8 @@
 # orr_color
 
-Color for orr: RGB primaries and the matrices between them and CIE XYZ, the CIE 1931 color
-matching functions and illuminant D65, luminance, sRGB and PQ transfer functions and HLG
-decoding, in Rust and Slang. orr renders in linear Rec.2020.
-
-Shaders built with `orr_shaders` can also `import orr_color;`.
+Color math for orr: converting between color spaces such as sRGB, Rec.2020 and CIE XYZ, brightness
+(luminance), and the sRGB, PQ and HLG curves used to encode images. orr renders in linear Rec.2020.
+The same functions work in Rust and in shaders.
 
 orr_color is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_color/).

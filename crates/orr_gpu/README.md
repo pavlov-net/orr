@@ -1,11 +1,10 @@
 # orr_gpu
 
-orr's GPU interface, after the No Graphics API model: one device with GPU memory reached by
-address, a texture heap, compute, vertex, mesh and ray tracing pipelines whose only parameter
-is a root, stage barriers and timeline submits. Vulkan is the backend everywhere but Apple
-targets, which use Metal 4 through the same API.
+orr's thin layer over the GPU. Shaders reach memory through plain GPU addresses instead of
+descriptor sets or buffer objects, following Sebastian Aaltonen's No Graphics API design. It runs on
+Vulkan, and on Metal 4 on Apple devices, with the same API on both.
 
-Applications using `orr` reach it as `orr::gpu`.
+Applications using `orr` get it as `orr::gpu`.
 
 orr_gpu is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_gpu/).

@@ -1,9 +1,8 @@
 # orr_math
 
-Vector, matrix and quaternion types for orr's CPU-side code: glam, re-exported, with camera
-helpers and sub-pixel jitter sequences.
+Vectors, matrices and quaternions for orr, taken from glam, plus camera and jitter helpers.
 
-Applications using `orr` reach it as `orr::math`, which keeps the glam version in one place.
+Applications using `orr` get it as `orr::math`.
 
 orr_math is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_math/).

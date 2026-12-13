@@ -1,10 +1,9 @@
 # orr_memory
 
-GPU memory allocators for orr: Vulkan Memory Allocator pools, Metal placement heap pools,
-transient arenas and an offset allocator.
+GPU memory allocation for orr, built on Vulkan Memory Allocator and Metal heaps.
 
-Applications normally allocate through `orr_gpu`'s device. Use this crate directly for custom
-sub-allocators or GPU backends.
+Applications allocate through `orr_gpu` instead. Use this crate directly only to build your own
+allocators.
 
 orr_memory is part of [orr](https://orr.graphics/), a path-tracing renderer in Rust for Vulkan and
 Metal. See its [API docs](https://orr.graphics/rust/orr_memory/).
