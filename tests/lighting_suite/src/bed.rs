@@ -8,7 +8,6 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use image_compare::{FlipError, Image, Pixels, flip};
 pub use openpbr_ref::walk::fresnel;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, GridInput, GridVoxels, LodMode, Manifest, MeshInput,
@@ -43,6 +42,7 @@ use orr_scene::{
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
+use test_image_compare::{FlipError, Image, Pixels, flip};
 
 use crate::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,

@@ -47,8 +47,8 @@ tracy-client = { workspace = true, optional = true, features = ["default"] }
 
 [dev-dependencies]
 orr_animation.workspace = true
-image_compare.workspace = true
 serde_json.workspace = true
+test_image_compare.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }

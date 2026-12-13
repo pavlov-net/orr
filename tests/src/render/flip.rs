@@ -1,8 +1,8 @@
 //! HDR-FLIP between linear Rec.2020 images, rows top to bottom. FLIP's color model assumes
 //! sRGB primaries, so it sees them in Rec.709, clipped to that gamut.
 
-use image_compare::FlipError;
 use orr_color::RgbPrimaries;
+use test_image_compare::FlipError;
 
 use super::image::{Image, convert};
 

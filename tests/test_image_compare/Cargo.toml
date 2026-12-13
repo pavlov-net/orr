@@ -1,5 +1,5 @@
 [package]
-name = "image_compare"
+name = "test_image_compare"
 description = "Image comparison for orr's tests: LDR FLIP between 8-bit display-encoded images, and the largest per-channel difference."
 version.workspace = true
 edition.workspace = true

@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use image_compare::{Image, Pixels, flip};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying,
     Manifest, MeshInput, MeshSettings, Source, SubdSettings, Subdivision, UsdSettings,
@@ -47,6 +46,7 @@ use orr_scene::{
     ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
+use test_image_compare::{Image, Pixels, flip};
 use tests::scene::shaders::types::BladeField;
 use tests::scene::shaders::{
     blades, cage_colors, drawn_blades, particle_draw, patches, producer_rays, strand_rays, strands,

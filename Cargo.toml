@@ -5,11 +5,11 @@ members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
-    "tests/image_compare",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
+    "tests/test_image_compare",
     "examples",
     "tools/setup",
     "xtask",
@@ -18,11 +18,11 @@ default-members = [
     "crates/*",
     "tests",
     "tests/atmosphere_suite",
-    "tests/image_compare",
     "tests/lighting_math",
     "tests/lighting_suite",
     "tests/openpbr_ref",
     "tests/shader_math",
+    "tests/test_image_compare",
     "examples",
 ]
 resolver = "3"
@@ -56,11 +56,11 @@ orr_pack = { path = "crates/orr_pack" }
 orr_scene = { path = "crates/orr_scene" }
 orr_shaders = { path = "crates/orr_shaders" }
 orr_window = { path = "crates/orr_window" }
-image_compare = { path = "tests/image_compare" }
 lighting_suite = { path = "tests/lighting_suite" }
 tests = { path = "tests", default-features = false }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
+test_image_compare = { path = "tests/test_image_compare" }
 setup = { path = "tools/setup" }
 lye = "0.1"
 raw-window-handle = "0.6"
@@ -242,7 +242,7 @@ opt-level = 0
 [profile.dev.package.shader_math]
 opt-level = 0
 
-[profile.dev.package.image_compare]
+[profile.dev.package.test_image_compare]
 opt-level = 0
 
 [profile.dev.package.orr_examples]

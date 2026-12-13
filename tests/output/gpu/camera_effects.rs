@@ -2,7 +2,6 @@
 //! field against lens-disc references, glare against its CPU model and PSF, and lens
 //! distortion against its analytic map.
 
-use image_compare::{FlipError, Image, Pixels, flip};
 use orr_color::srgb_encode;
 use orr_gpu::{
     Allocation, ComputePipeline, Format, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData,
@@ -14,6 +13,7 @@ use orr_output::{
 };
 use orr_scene::ViewConstants;
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
+use test_image_compare::{FlipError, Image, Pixels, flip};
 use tests::output::read_rgba16f;
 use tests::output::shaders::blur_scene;
 
@@ -325,7 +325,6 @@ fn closed_shutter_and_a_cut_record_nothing() {
 
 /// Depth of field on both paths against lens-disc accumulation references.
 mod depth_of_field {
-    use image_compare::{FlipError, Image, Pixels, flip, flip_mean_where};
     use orr_color::srgb_encode;
     use orr_gpu::{
         Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage,
@@ -338,6 +337,7 @@ mod depth_of_field {
     };
     use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
     use orr_scene::{DepthOfField, ExposureState, Focus, Lens, Projection, ViewConstants};
+    use test_image_compare::{FlipError, Image, Pixels, flip, flip_mean_where};
     use tests::output::shaders::dof_scene;
 
     use super::{groups, read_rgba16f};
@@ -1102,12 +1102,12 @@ mod depth_of_field {
 /// they are fitted to; FFT glare against direct convolution with its kernel, and its kernel
 /// against the PSF.
 mod glare {
-    use image_compare::{Image, Pixels, flip};
     use orr_color::srgb_encode;
     use orr_gpu::OutputFormat;
     use orr_output::{Exposure, GlareMethod, OutputDebug, ResolvedDisplay, ViewOutput};
     use orr_scene::Glare;
     use orr_scene::testing::assert_clean;
+    use test_image_compare::{Image, Pixels, flip};
     use tests::output::glare_model::{
         F_NUMBERS, TABLES, encircled_rgb, fft, fft_kernel, psf, pyramid,
     };

@@ -29,7 +29,6 @@ bytemuck.workspace = true
 env_logger.workspace = true
 exr.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
-image_compare.workspace = true
 log.workspace = true
 minijinja = { version = "3.1.0", features = ["serde"] }
 nv-flip.workspace = true
@@ -50,6 +49,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 setup.workspace = true
 sha2.workspace = true
+test_image_compare.workspace = true
 toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]

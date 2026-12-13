@@ -37,7 +37,6 @@ mod viewer;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use image_compare::{Image, Pixels, flip};
 use orr::gpu::{
     ClearColor, Format, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
@@ -64,6 +63,7 @@ use orr_examples::{
     Capture, LinearCapture, Options, Workers, assert_clean, device, enable_reconstruction,
     fixed_time, mount_at,
 };
+use test_image_compare::{Image, Pixels, flip};
 
 /// One example runs at a time on the shared device.
 fn serial() -> MutexGuard<'static, ()> {

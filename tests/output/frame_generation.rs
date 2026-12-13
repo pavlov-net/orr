@@ -404,7 +404,6 @@ fn frame_generation_presents_generated_images_before_each_frame() {
 mod lens_distortion {
     use std::time::Duration;
 
-    use image_compare::{Image, Pixels, flip};
     use orr_gpu::{
         Allocation, ComputePipeline, Device, DeviceDesc, Format, Hazards, MemoryKind, OutputFormat,
         QueueKind, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
@@ -417,6 +416,7 @@ mod lens_distortion {
     };
     use orr_scene::testing::read_texture_on;
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};
+    use test_image_compare::{Image, Pixels, flip};
     use tests::output::shaders::blur_scene;
 
     use super::PROJECT_ID;
