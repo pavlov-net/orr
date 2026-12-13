@@ -1138,7 +1138,8 @@ void take_chain(PathRoot r, uint slot, bool froxel, float u, bool seeded)
 
 // A froxel job's walk tracks no ray: the track's first word holds the reciprocal of the chance its
 // seeded walks run at (`FroxelRays.seeding`), 0 where they do not run, and its second the start
-// direction of the first chain that took light (`ShadowFull.chain`).
+// direction of the first chain that took light (`ShadowFull.chain`) and whether a chain the seeds
+// found took light.
 static const uint FROXEL_SEED_WORD = MANIFOLD_TRACK_WORD;
 static const uint FROXEL_CHAIN_WORD = MANIFOLD_TRACK_WORD + 1;
 
@@ -1147,18 +1148,22 @@ static const uint FROXEL_CHAIN_WORD = MANIFOLD_TRACK_WORD + 1;
 // leg's length beside the sum and its start in the second word, beside the sum's luminance,
 // with a chance of its share of that luminance by `u`, so the one kept stands for the chains'
 // first legs and arrivals weighed by their light, as the froxels blend them. A `seeded` walk's chain
-// weighs by the reciprocal of the chance the seeds ran at (`FROXEL_SEED_WORD`). The first chain
-// taken leaves its start for the froxel to recall (FROXEL_CHAIN_WORD).
+// weighs by the reciprocal of the chance the seeds ran at (`FROXEL_SEED_WORD`), and marks that the
+// seeds' work took light, which their chance follows (`seed_chance`). The first chain taken leaves
+// its start for the froxel to recall (FROXEL_CHAIN_WORD).
 void froxel_chain(uint4* at, float u, bool seeded)
 {
     float4 t = asfloat(load_coherent(at + MANIFOLD_THROUGH_WORD));
     float3 light = t.xyz * t.w;
+    uint4 chain = load_coherent(at + FROXEL_CHAIN_WORD);
     if (seeded)
     {
         light *= asfloat(load_coherent(at + FROXEL_SEED_WORD).x);
+        chain.y = 1;
     }
-    if (load_coherent(at + FROXEL_CHAIN_WORD).x == NO_CHAIN)
-        store_coherent(at + FROXEL_CHAIN_WORD, uint4(oct_encode_snorm16(asfloat(load_coherent(at + MANIFOLD_BEND_WORD).xyz)), 0, 0, 0));
+    if (chain.x == NO_CHAIN)
+        chain.x = oct_encode_snorm16(asfloat(load_coherent(at + MANIFOLD_BEND_WORD).xyz));
+    store_coherent(at + FROXEL_CHAIN_WORD, chain);
     float4 sum = asfloat(load_coherent(at + MANIFOLD_BENT_WORD));
     float4 kept = asfloat(load_coherent(at + MANIFOLD_BENT_WORD + 1));
     float l = luminance_rec2020(light);
@@ -2401,7 +2406,8 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
     float4 bent = asfloat(load_coherent(words + MANIFOLD_BENT_WORD));
     float4 start = asfloat(load_coherent(words + MANIFOLD_BENT_WORD + 1));
     ShadowResult result = { bent.xyz, SHADOW_FULL };
-    ShadowFull full = { float3(0.0), 1, start.xyz, load_coherent(words + FROXEL_CHAIN_WORD).x };
+    uint4 chain = load_coherent(words + FROXEL_CHAIN_WORD);
+    ShadowFull full = { float3(0.0), WALKED | (chain.y != 0 ? WALKED_SEEDS_LIT : 0), start.xyz, chain.x };
     if (e.words.x != 0)
     {
         float4 through = asfloat(load_coherent(words + MANIFOLD_THROUGH_WORD));
