@@ -4,9 +4,8 @@ The site is for people who build apps with orr. Each page tells them what they c
 it and what to expect. orr's internals, its history and how the team works belong in code,
 commits and pull requests, not on the site.
 
-These rules cover the pages in `src/content/docs/`. The generated `rust/` and `slang/` reference
-pages come from doc comments, which the crates' rules cover, and the site's scripts and this
-folder's README follow the root REVIEW.md.
+These rules cover the pages in `src/content/docs/`. The site's scripts and this folder's README
+follow the root REVIEW.md.
 
 - **Write for the user.** A page says what the reader does and what they get. Internals appear
   only where they change what the reader does or sees, such as a cost they pay or a limit they
