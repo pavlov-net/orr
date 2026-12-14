@@ -1,9 +1,11 @@
 //! Cook keys: a hash of everything that shapes an entry's bytes.
 //!
 //! A key covers the class's cook version, the pack schema `orr_pack` writes the class's entries
-//! in, the zstd library, the libraries of the class (locked versions from `Cargo.lock`, build
-//! script), the entry name and the parts the caller adds: settings, input content hashes and the
-//! keys of the entries it depends on.
+//! in, this crate's version, the zstd library, OpenSubdiv for subdivision entries, the entry name
+//! and the parts the caller adds: settings, input content hashes and the keys of the entries it
+//! depends on. The crate's version stands for the Rust libraries the cook builds with, so each
+//! release recooks everything; between releases, a library upgrade that changes what a class
+//! writes raises that class in `VERSIONS`, like a change to the cook's own code.
 //! The key an archive stores also covers the zstd level, and for GDeflate archives the
 //! encoder's commit and level.
 
@@ -43,32 +45,28 @@ fn schema(class: u16) -> u16 {
     Class::from_u16(class).and_then(Class::schema).unwrap_or(0)
 }
 
-fn libraries(class: u16) -> &'static str {
-    match Class::from_u16(class) {
-        Some(Class::Mesh | Class::Skeleton | Class::Clip) => env!("ORR_COOK_MESH_LIBS"),
-        Some(Class::Texture | Class::NeuralTextureSet) => env!("ORR_COOK_TEXTURE_LIBS"),
-        Some(Class::RasterSet) => env!("ORR_COOK_RASTER_LIBS"),
-        Some(Class::Subd) => env!("ORR_COOK_SUBD_LIBS"),
-        Some(Class::Volume) => env!("ORR_COOK_VOLUME_LIBS"),
-        _ => "",
-    }
-}
-
 pub(crate) struct Key(blake3::Hasher);
 
 impl Key {
     pub(crate) fn new(class: impl Into<u16>, name: &str) -> Self {
         let class = class.into();
-        Self::with_parts(class, schema(class), libraries(class), name)
+        Self::with_parts(class, schema(class), name)
     }
 
-    fn with_parts(class: u16, schema: u16, libraries: &str, name: &str) -> Self {
+    fn with_parts(class: u16, schema: u16, name: &str) -> Self {
         let mut k = Self(blake3::Hasher::new());
         k.0.update(&class.to_le_bytes());
         k.0.update(&version(class).to_le_bytes());
         k.0.update(&schema.to_le_bytes());
         k.0.update(&zstd::zstd_safe::version_number().to_le_bytes());
-        k.str(env!("ORR_COOK_ZSTD_LIBS")).str(libraries).str(name)
+        // OpenSubdiv comes from a checkout the build compiles, not from Cargo, so the crate's
+        // version does not cover it.
+        let subd = if class == Class::Subd as u16 {
+            env!("ORR_COOK_SUBD_LIBS")
+        } else {
+            ""
+        };
+        k.str(env!("CARGO_PKG_VERSION")).str(subd).str(name)
     }
 
     /// Adds one part; parts are length-prefixed, so their boundaries are part of the key.
@@ -114,11 +112,7 @@ pub(crate) fn stored_as(key: Hash32, zstd_level: i32, gdeflate: Option<i32>) -> 
 /// Every version and library that enters any key; source records carry it, so a change
 /// to any of them drops every record.
 pub(crate) fn salt() -> Hash32 {
-    let mut k = Key::new(0u16, "salt").str(env!("ORR_COOK_MESH_LIBS"));
-    k = k.str(env!("ORR_COOK_TEXTURE_LIBS"));
-    k = k.str(env!("ORR_COOK_SUBD_LIBS"));
-    k = k.str(env!("ORR_COOK_RASTER_LIBS"));
-    k = k.str(env!("ORR_COOK_VOLUME_LIBS"));
+    let mut k = Key::new(0u16, "salt").str(env!("ORR_COOK_SUBD_LIBS"));
     for (c, v) in VERSIONS {
         let class = *c as u16;
         k = k
@@ -148,26 +142,12 @@ pub(crate) fn from_hex(s: &str) -> Option<Hash32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn library_versions_enter_keys() {
-        assert!(libraries(Class::Mesh as u16).contains("meshopt 0.7.0"));
-        assert!(libraries(Class::Texture as u16).contains("ctt 0.6.1"));
-        assert!(env!("ORR_COOK_ZSTD_LIBS").contains("zstd-sys "));
-        let key = |libs| {
-            let mesh = Class::Mesh as u16;
-            Key::with_parts(mesh, schema(mesh), libs, "m")
-                .str("settings")
-                .finish()
-        };
-        assert_ne!(key("meshopt 0.7.0"), key("meshopt 0.7.1"));
-    }
-
     /// An entry's key follows its class's schema: one cooked before a schema change is another
     /// entry, whatever its bytes.
     #[test]
     fn schemas_enter_keys() {
         let material = Class::Material as u16;
-        let key = |schema| Key::with_parts(material, schema, "", "m").finish();
+        let key = |schema| Key::with_parts(material, schema, "m").finish();
         assert_eq!(
             Key::new(material, "m").finish(),
             key(orr_pack::material::SCHEMA)
