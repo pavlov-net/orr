@@ -11,7 +11,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
-use crate::decals::{Bins, Decal, DecalId, Listing, decal_gpu, listing};
+use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::lights::{
     EMISSIVE_INSTANCE, EMISSIVE_PRODUCER, GatheredList, Light, LightId, LightTables, NO_EMISSIVE,
@@ -987,6 +987,8 @@ pub(crate) struct SceneCpu {
     pub(crate) seen_by: Vec<LastView>,
     /// Where each decal is listed, by `DecalId`; none for an id that holds no decal.
     pub(crate) decals: Vec<Option<Listing>>,
+    /// Only decals that write emission can turn a non-emitting hit into a light.
+    pub(crate) emission_decals: FxHashMap<DecalId, MaterialId>,
     /// The ids of the light and decal tables the scene handed out.
     pub(crate) light_ids: Ids,
     pub(crate) decal_ids: Ids,
@@ -1948,6 +1950,7 @@ impl Scene {
         cpu.records
             .push(Record::fill(seq, at, words(size_of::<DecalGpu>()), 0));
         cpu.decals[id.0 as usize] = None;
+        cpu.emission_decals.remove(&id);
         cpu.decals_changed = true;
     }
 
@@ -2349,6 +2352,7 @@ impl Scene {
                 skin_frame: None,
                 seen_by: Vec::new(),
                 decals: Vec::new(),
+                emission_decals: FxHashMap::default(),
                 light_ids: Ids::default(),
                 decal_ids: Ids::default(),
                 partitions: Vec::new(),
@@ -4245,6 +4249,11 @@ impl<'f> SceneWriter<'f> {
             cpu.decals.resize(at + 1, None);
         }
         cpu.decals[at] = Some(listing(decal, self.cell_log2));
+        if decal.channels.0 & DecalChannels::EMISSION.0 != 0 {
+            cpu.emission_decals.insert(id, decal.material);
+        } else {
+            cpu.emission_decals.remove(&id);
+        }
         cpu.decals_changed = true;
         cpu.records.push(copy);
         Ok(())

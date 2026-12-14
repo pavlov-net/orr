@@ -349,6 +349,12 @@ impl Table {
             hit_surface: plain::Spec::default().hit_surface,
         };
         let mut raygens = [None; 5];
+        // The root's source selects the raygen record even in a pipeline shared by several
+        // sources. Froxel walks use the view bit and have their own record.
+        let raygen = |entry, role, bit| Spec {
+            may: (may & !(MAY_VIEW | MAY_BACKGROUND | MAY_UPDATE | MAY_PHOTON)) | bit,
+            ..folded(entry, role)
+        };
         for (source, bit, entry, role) in [
             (PATH_SOURCE_VIEW, MAY_VIEW, "paths", Role::Raygen),
             (
@@ -366,14 +372,14 @@ impl Table {
             ),
         ] {
             if may & bit != 0 {
-                raygens[source as usize] = Some(Self::stage(&mut specs, folded(entry, role)));
+                raygens[source as usize] = Some(Self::stage(&mut specs, raygen(entry, role, bit)));
             }
         }
         // The froxels' walks run in a view's pipeline whose paths read froxels and may walk.
         if may & MAY_VIEW != 0 && may & MAY_FROXELS != 0 && may & may_manifolds() != 0 {
             raygens[PATH_SOURCE_FROXEL as usize] = Some(Self::stage(
                 &mut specs,
-                folded("froxel_walks", Role::Raygen),
+                raygen("froxel_walks", Role::Raygen, MAY_VIEW),
             ));
         }
         let mut misses = vec![
@@ -513,19 +519,21 @@ impl Table {
         // hit itself, where no factor of its records shows.
         let factors = may & may2(SceneFeatures::EMISSION_FACTORS) != 0;
         let linked_factors = may & may2(SceneFeatures::LINKED_EMISSION_FACTORS) != 0;
+        let projected = may & may2(SceneFeatures::EMISSIVE_DECALS) != 0;
         // A photon takes no light of what it meets: a pipeline of photons alone shades an emitter as
         // any other surface.
         let emitter = |pin: u32, emissive: bool| {
             if !emits || !viewed {
                 false
             } else if surfaces == 0 || pin == 1 {
-                emissive && factors
+                projected || emissive && factors
             } else if pin == 0 {
                 true
             } else {
                 let declared = kernels.surface_declares[pin as usize - 2];
                 let falls_back = declared & surface_declares::ALWAYS_SHADES == 0;
-                declared & surface_declares::EMISSION != 0 || falls_back && linked_factors
+                declared & surface_declares::EMISSION != 0
+                    || falls_back && (linked_factors || projected)
             }
         };
         // Whether the closest-hit of pin `pin` comes from the kernel with the rich lobes, where

@@ -101,8 +101,9 @@ void main(uint3 id: SV_DispatchThreadID)
     o.medium_depth = medium.depth;
     o.medium_scatter = medium.scatter;
     o.medium_anisotropy = medium.anisotropy;
-    o.medium_dispersion_scale = medium.dispersion_scale;
-    o.medium_dispersion_abbe = medium.dispersion_abbe;
+    float2 dispersion = material_dispersion(i.scene.materials + id.x, float4(0.25));
+    o.medium_dispersion_scale = dispersion.x;
+    o.medium_dispersion_abbe = dispersion.y;
     o.thin_film_weight = p.thin_film_weight;
     o.thin_film_thickness = p.thin_film_thickness;
     o.thin_film_ior = p.thin_film_ior;

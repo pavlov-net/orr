@@ -2115,11 +2115,12 @@ fn feature_pack() -> &'static Arc<[u8]> {
     })
 }
 
-/// A decal of a bed scene: the base color of model `material`'s material, projected down
+/// A decal of a bed scene: the channels of model `material`'s material, projected down
 /// onto the surfaces within `half_extent` of `center` that face up.
 #[derive(Clone, Copy, Debug)]
 pub struct FloorDecal {
     pub material: &'static str,
+    pub channels: DecalChannels,
     pub center: Vec3,
     pub half_extent: Vec3,
 }
@@ -2599,7 +2600,7 @@ impl Bed {
                         AssetId::from_name(&MaterialName::index(0).entry(decal.material)),
                     )
                     .unwrap_or_else(|e| panic!("material {}: {e}", decal.material)),
-                channels: DecalChannels::BASE_COLOR,
+                channels: decal.channels,
                 opacity: 1.0,
                 fade_angles: [1.0, 1.4],
                 depth_fade: 0.0,

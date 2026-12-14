@@ -914,8 +914,28 @@ public struct MediumParams
     float depth;            ///< m, OpenPBR `transmission_depth`
     float3 scatter;         ///< OpenPBR `transmission_scatter`
     float anisotropy;       ///< Henyey-Greenstein g of the scatter
-    float dispersion_scale; ///< OpenPBR `transmission_dispersion_scale`
-    float dispersion_abbe;  ///< OpenPBR `transmission_dispersion_abbe_number`
+}
+
+float4 medium_texture(MaterialGpu* m, uint slot, float4 point)
+{
+    UvFootprint uv[2] = {
+        { point.xy, float2(0.0), float2(0.0), float2(-1.0), float2(0.0) },
+        { point.zw, float2(0.0), float2(0.0), float2(-1.0), float2(0.0) },
+    };
+    return material_texture(m, slot, uv, float4(1.0));
+}
+
+/// The dispersion scale and Abbe number at the point where the ray entered the medium.
+public float2 material_dispersion(MaterialGpu* m, float4 point)
+{
+    float2 factors = float2(m.transmission_dispersion_scale, m.transmission_dispersion_abbe_number);
+    if (!may2(MAY2_MEDIUM_TEXTURES) || (m.flags & MATERIAL_MEDIUM_TEXTURED) == 0 || point.x == NO_MEDIUM_POINT.x)
+        return factors;
+    float2 texels = float2(1.0);
+    [loop]
+    for (uint slot = TEXTURE_DISPERSION_SCALE; slot <= TEXTURE_DISPERSION_ABBE; slot++)
+        texels[slot - TEXTURE_DISPERSION_SCALE] = medium_texture(m, slot, point).x;
+    return factors * texels;
 }
 
 /// The interior medium of material `m` at `point`, as `MediumParams` describes it.
@@ -926,42 +946,28 @@ public MediumParams material_medium(MaterialGpu* m, float4 point)
     p.depth = m.transmission_depth;
     p.scatter = m.transmission_scatter;
     p.anisotropy = m.transmission_scatter_anisotropy;
-    p.dispersion_scale = m.transmission_dispersion_scale;
-    p.dispersion_abbe = m.transmission_dispersion_abbe_number;
-    if ((m.flags & MATERIAL_MEDIUM_TEXTURED) == 0 || point.x == NO_MEDIUM_POINT.x)
+    if (!may2(MAY2_MEDIUM_TEXTURES) || (m.flags & MATERIAL_MEDIUM_TEXTURED) == 0 || point.x == NO_MEDIUM_POINT.x)
         return p;
-    UvFootprint uv[2] = {
-        { point.xy, float2(0.0), float2(0.0), float2(-1.0), float2(0.0) },
-        { point.zw, float2(0.0), float2(0.0), float2(-1.0), float2(0.0) },
-    };
-    // The six slots through one texture read, as `StandardSurface` reads its slots; an unbound
-    // slot keeps the fallback `material_texture` gives it.
     float depth = 1.0;
     float anisotropy = 1.0;
-    float scale = 1.0;
-    float abbe = 1.0;
-    // The transmission color, then TEXTURE_TRANSMISSION_DEPTH to TEXTURE_DISPERSION_ABBE.
+    // The transmission color, then depth, scattering and anisotropy share one texture read.
     [loop]
-    for (uint k = 0; k < 6; k++)
+    for (uint k = 0; k < 4; k++)
     {
         uint slot = k == 0 ? TEXTURE_TRANSMISSION_COLOR : TEXTURE_TRANSMISSION_DEPTH + k - 1;
         if (!material_bound(m, slot))
             continue;
-        float4 v = material_texture(m, slot, uv, float4(1.0));
+        float4 v = medium_texture(m, slot, point);
         switch (slot)
         {
         case TEXTURE_TRANSMISSION_COLOR: p.color = material_tint(m, slot, v.rgb, p.color); break;
         case TEXTURE_TRANSMISSION_DEPTH: depth = v.x; break;
         case TEXTURE_TRANSMISSION_SCATTER: p.scatter = material_tint(m, slot, v.rgb, p.scatter); break;
         case TEXTURE_TRANSMISSION_SCATTER_ANISOTROPY: anisotropy = v.x; break;
-        case TEXTURE_DISPERSION_SCALE: scale = v.x; break;
-        default: abbe = v.x; break;
         }
     }
     p.depth *= depth;
     p.anisotropy *= anisotropy;
-    p.dispersion_scale *= scale;
-    p.dispersion_abbe *= abbe;
     return p;
 }
 

@@ -69,17 +69,35 @@ public float companion_sample(float u, uint i)
     return frac(u + float(i) / float(WAVELENGTHS));
 }
 
+public float wavelength_nm(float u, uint i)
+{
+    return clamp(sample_wavelength(companion_sample(u, i)), WAVELENGTH_MIN, WAVELENGTH_MAX);
+}
+
 // The hero wavelength from `u` and companions at `u` offset by quarters.
 public Wavelengths sample_wavelengths(float u)
 {
     Wavelengths w;
     for (uint i = 0; i < WAVELENGTHS; i++)
     {
-        float ui = companion_sample(u, i);
-        w.nm[i] = clamp(sample_wavelength(ui), WAVELENGTH_MIN, WAVELENGTH_MAX);
+        w.nm[i] = wavelength_nm(u, i);
         w.pdf[i] = wavelength_pdf(w.nm[i]);
     }
     return w;
+}
+
+// A wavelength keeps its share of the original draw after it leaves the others.
+public float3 wavelength_transfer(float nm, float pdf, float3 weight)
+{
+    if (!any(weight != 0.0) || !(pdf > 0.0))
+        return float3(0.0);
+    return d65_rec2020_density(nm) * weight / (float(WAVELENGTHS) * pdf);
+}
+
+public float3 single_transfer(float sample, float3 weight)
+{
+    float nm = wavelength_nm(sample, 0);
+    return wavelength_transfer(nm, wavelength_pdf(nm), weight);
 }
 
 // The weights that take each channel of a path's contribution to Rec.2020 through wavelengths
@@ -90,9 +108,7 @@ public float3 spectral_transfer(Wavelengths w, float3x4 weight)
     for (uint i = 0; i < WAVELENGTHS; i++)
     {
         float3 wi = float3(weight[0][i], weight[1][i], weight[2][i]);
-        if (!any(wi != 0.0) || !(w.pdf[i] > 0.0))
-            continue;
-        t += d65_rec2020_density(w.nm[i]) * wi / (float(WAVELENGTHS) * w.pdf[i]);
+        t += wavelength_transfer(w.nm[i], w.pdf[i], wi);
     }
     return t;
 }

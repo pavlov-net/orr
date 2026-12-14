@@ -126,10 +126,10 @@ bool start_path(PathRoot r, uint slot, uint2 pixel, uint4* at, uint4* cold, floa
         if (!carried)
         {
             store_coherent(cold, uint4(MATERIAL_NONE));
-            store_coherent(cold + 1 + INTERIOR_ENTRIES, uint4(0));
+            store_coherent(cold + interior_list_words(), uint4(0));
         }
         if (may(MAY_SCATTERING))
-            store_coherent(cold + COLD_ENTERED_WORD, uint4(NO_ENTRY));
+            store_coherent(cold + cold_entered_word(), uint4(NO_ENTRY));
     }
     // No surface left a ray of the path that may start a track (`manifold_track`).
     if (may2(MAY2_MANIFOLDS) && path_manifolds(r))
@@ -198,11 +198,9 @@ void start_companion(PathRoot r, uint slot, uint4* at, uint start)
     store_coherent(at + 2, w2);
     copy_snapshot(r, slot, shot, 3, false);
     float4 spectral = asfloat(shot[SNAPSHOT_SPECTRAL]);
-    PathSpectral p;
-    p.on = true;
-    p.committed = float3(0.0);
-    p.alone(companion_sample(spectral.x, k), asfloat(companion.yzw), spectral.y);
-    store_spectral(path_spectral(r, slot), p);
+    float sample = companion_sample(spectral.x, k);
+    float3 weighted = single_transfer(sample, asfloat(companion.yzw));
+    store_alone(path_spectral(r, slot), sample, weighted, spectral.y, float3(0.0));
 }
 
 // Whether the root's camera rays are a thin lens's, traced from a point of the lens: a view's
@@ -1501,7 +1499,7 @@ void walk_traced(PathRoot r, uint slot, uint4* at, inout Walk e, float3 clear, b
     bool scattered = interior && e.step == 0;
     float3 into = float3(0.0);
     if (scattered)
-        into = asfloat(load_coherent(path_cold(r, slot) + COLD_INTO_WORD).xyz);
+        into = asfloat(load_coherent(path_cold(r, slot) + cold_into_word()).xyz);
     // A walk that goes on from where it met its surface takes a step at least, so it stops at its
     // cap at a scatter.
     for (uint cap = max(r.sss_max_steps, e.step + 1); e.step < cap; e.step++)
@@ -1572,16 +1570,13 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     uint4* cold = path_cold(r, slot);
     uint owner;
     Walk e = load_walk(cold, r.frame, owner);
-    // A walk that stopped where it met its surface goes on with the steps it took, which the walk
-    // words' last lane keeps.
-    e.step = load_coherent(cold + COLD_WALK_WORD + 3).w;
     // A subsurface walk's words hold where its first query starts, past the rounding of the
     // surface it entered; the medium starts at that surface, whose point the exit words hold from
     // the vertex that started the walk (`exit_vertex_of`), so its steps count from there.
     float3 clear = float3(0.0);
     if (!interior && e.step == 0)
     {
-        float3 entry = asfloat(load_coherent(cold + COLD_EXIT_WORD).xyz);
+        float3 entry = asfloat(load_coherent(cold + cold_exit_word()).xyz);
         clear = e.origin - entry;
         e.origin = entry;
     }
@@ -1605,10 +1600,9 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     bool reference = path_reference(r);
     if (capped && reference)
         InterlockedAdd(r.set.reference_counts[0], 1u);
-    uint entered = load_coherent(cold + COLD_ENTERED_WORD).x;
     // The reference ends a path whose walk reached its cap, and so does a walk of an interior the
     // path did not enter through a surface.
-    if (e.kind == WALK_NONE || (capped && (reference || (interior && entered == NO_ENTRY))) || !carries(throughput))
+    if (e.kind == WALK_NONE || (capped && (reference || (interior && load_coherent(cold + cold_entered_word()).x == NO_ENTRY))) || !carries(throughput))
     {
         end_path(at);
         return NEXT_RAY;
@@ -1616,6 +1610,7 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
     uint flags = w0.w & ~(HOT_RAY | HOT_SHADOW | HOT_SHADOW_FAR | HOT_CAMERA | HOT_MEDIUM | HOT_DIFFUSE | HOT_WINDOW | HOT_ANY_SIDE);
     // What the ends below store, each word packed at one site.
     uint2 carried = uint2(as_halves(throughput.xy), as_halves(float2(throughput.z, !interior || meeting.met ? halves(w1.w).y : 0.0)));
+    uint payload = PAYLOAD_EXIT;
     if (!interior)
     {
         // The walk leaves through the face its last step met, whose shader resolves it for the
@@ -1625,45 +1620,43 @@ uint run_walk(PathRoot r, uint slot, uint4* at, bool interior, inout PathTrail t
         trail.chain = false;
         if (capped)
             return NEXT_EXIT;
-        p.words = scattered_cover(r, slot, at, MASK_OPAQUE) | uint4(PAYLOAD_EXIT, 0, 0, 0);
-        invokes = true;
-        return NEXT_RAY;
     }
-    if (meeting.met)
+    else if (meeting.met)
     {
         // The walk met its surface, whose stage runs the vertex there from the walk's words, its
         // step's, which the hot words hold as a ray to the surface, and its throughput there, and
         // says whether the walk goes on.
-        store_coherent(cold + COLD_WALK_WORD + 3, uint4(e.rng.seed, way, e.rng.dimension, e.step));
-        store_coherent(cold + COLD_INTO_WORD, uint4(asuint(meeting.into), asuint(meeting.scattered ? meeting.t : -1.0)));
-        store_coherent(cold + COLD_STEP_WORD, asuint(float4(scale * meeting.unattenuated, meeting.t)));
+        store_coherent(cold + cold_walk_word() + 3, uint4(e.rng.seed, way, e.rng.dimension, e.step));
+        store_coherent(cold + cold_into_word(), uint4(asuint(meeting.into), asuint(meeting.scattered ? meeting.t : -1.0)));
+        store_coherent(cold + cold_step_word(), asuint(float4(scale * meeting.unattenuated, meeting.t)));
         store_coherent(at, uint4(asuint(e.origin), flags));
         store_coherent(at + 1, uint4(way, 0, carried));
-        p.words = scattered_cover(r, slot, at, MASK_OPAQUE | MASK_DIELECTRIC) | uint4(PAYLOAD_EXIT, 0, 0, 0);
-        invokes = true;
-        return NEXT_RAY;
     }
-    float2 cone = halves(load_coherent(at + 2).x);
-    if (e.kind == WALK_BOUNDARY)
+    else if (e.kind == WALK_BOUNDARY)
     {
         // The walk met another surface inside, or in the reference its own: it shades as the hit
         // of a ray from the walk's last point, which the walk weighed to it.
         store_coherent(at, uint4(asuint(e.origin), flags | HOT_RAY | HOT_MEDIUM | HOT_DIFFUSE));
         store_coherent(at + 1, uint4(way, 0, carried));
-        store_coherent(at + 2, uint4(as_halves(cone), 0, 0, NO_LIGHT));
+        store_coherent(at + 2, uint4(load_coherent(at + 2).x, 0, 0, NO_LIGHT));
         float4 gathered = asfloat(load_coherent(at + 3));
         store_coherent(at + 3, asuint(float4(gathered.xyz, 0.0)));
-        p.words = scattered_cover(r, slot, at, MASK_OPAQUE | MASK_DIELECTRIC) | uint4(PAYLOAD_WEIGHED, 0, 0, 0);
-        invokes = true;
+        payload = PAYLOAD_WEIGHED;
+    }
+    else
+    {
+        // The way out at its cap, the point the path entered by, where the callable crosses.
+        store_coherent(at, uint4(asuint(e.origin), flags));
+        store_coherent(at + 1, uint4(way, 0, carried));
+        Payload leave;
+        leave.words = uint4(0, MEDIUM_CAPPED, 0, 0);
+        call(CALL_MEDIUM, leave);
+        trail.chain = true;
         return NEXT_RAY;
     }
-    // The way out at its cap, the point the path entered by, where the callable crosses.
-    store_coherent(at, uint4(asuint(e.origin), flags));
-    store_coherent(at + 1, uint4(way, 0, carried));
-    Payload leave;
-    leave.words = uint4(0, MEDIUM_CAPPED, 0, 0);
-    call(CALL_MEDIUM, leave);
-    trail.chain = true;
+    uint mask = interior ? MASK_OPAQUE | MASK_DIELECTRIC : MASK_OPAQUE;
+    p.words = scattered_cover(r, slot, at, mask) | uint4(payload, 0, 0, 0);
+    invokes = true;
     return NEXT_RAY;
 }
 
@@ -1680,7 +1673,7 @@ uint scatter_segment(PathRoot r, uint slot, uint4* at, uint4 w0, float t, inout 
 {
     on = true;
     uint4* cold = path_cold(r, slot);
-    float4 scatter = asfloat(load_coherent(cold + COLD_SCATTER_WORD));
+    float4 scatter = asfloat(load_coherent(cold + cold_scatter_word()));
     float3 sigma_s = scatter.xyz;
     if (!any(sigma_s > 0.0))
         return NEXT_RAY;
@@ -1691,7 +1684,7 @@ uint scatter_segment(PathRoot r, uint slot, uint4* at, uint4 w0, float t, inout 
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
     bool walks = trail.chain && (path_reference(r) || !trail.walked) && depth < r.max_bounces && max_component(sigma_s) * span >= 1.0;
-    float3 sigma_t = asfloat(load_coherent(cold + 1 + INTERIOR_ENTRIES).yzw);
+    float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float sampled = free_flight(sigma_t, rng);
@@ -2038,50 +2031,30 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
     return trail.rays;
 }
 
-// Runs the `slot`th companion of a launch over the view's companions (`CompanionList`) from its
-// hero's snapshot, and keeps its light for its pixel's sum, under the ceiling as a texel's. Under
-// UNIFORM_REORDER a thread past the listed ones runs its group's loops with no path of its own.
-void run_companion(PathRoot r, uint slot)
-{
-    CompanionList* list = r.launch.companions;
-    uint item = r.slice_base + slot;
-    bool own = launch_inside();
-    // The ordered slices publish only successful reservations. The last nonempty
-    // slice leaves the exact end, even when a rejected reservation advanced count.
-    if (slot == 0 && own)
-        list.resolve = list_dispatch(r.slice_base + launch_size().x);
-    if (!own && !UNIFORM_REORDER)
-        return;
-    uint4* at = path_hot(r, slot);
-    if (own)
-        start_companion(r, slot, at, list.entries[item].y);
-    run_path(r, slot, at, NEXT_RAY, own);
-    if (!own)
-        return;
-    ViewConstants* v = r.view;
-    float3 lit = apply_hdr_ceiling(v.exposure[v.exposure_slot].pre_exposure * path_radiance(r, slot, at));
-    list.entries[item].y = pack_signed9e5(lit, 0.5);
-}
-
-// The raygen of a view's paths: a pixel's path, then its outputs, the radiance texel and the
-// light feedback.
+// A pixel and its companions enter the same inlined path loop. Only the pixel starts at the
+// camera, runs a frost pass or writes the view's outputs.
 public void view_paths(PathRoot r)
 {
     uint slot = launch_index().x;
-    if (companion_launch(r))
-    {
-        run_companion(r, slot);
-        return;
-    }
+    bool companion = companion_launch(r);
     CompanionList* list = r.launch.companions;
     // Under UNIFORM_REORDER a thread past the slice runs its group's loops with no path of its
     // own, where it would return.
-    bool own = slot < r.slice_count;
+    bool own = companion ? launch_inside() : slot < r.slice_count;
     if (!own && !UNIFORM_REORDER)
         return;
-    uint2 pixel = slot_pixel(r, slot);
+    bool primary = own && !companion;
+    uint item = r.slice_base + slot;
+    uint4* at = path_hot(r, slot);
+    if (companion && own)
+    {
+        // The last nonempty slice gives the exact end even if a rejected reservation advanced count.
+        if (slot == 0)
+            list.resolve = list_dispatch(r.slice_base + launch_size().x);
+        start_companion(r, slot, at, list.entries[item].y);
+    }
     // A debug view of the first vertex alone runs no path; its callable writes the pixel.
-    if (may(MAY_DEBUG) && first_vertex_mode(r) && !traces_primary(r))
+    if (may(MAY_DEBUG) && !companion && first_vertex_mode(r) && !traces_primary(r))
     {
         if (own)
         {
@@ -2092,10 +2065,10 @@ public void view_paths(PathRoot r)
         return;
     }
     ViewConstants* v = r.view;
-    uint4* at = path_hot(r, slot);
+    uint2 pixel = item_pixel(r, item);
     uint4* record = path_record(r, slot);
     StoredViewLights lights = { NO_LIGHT, 0.0, pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).x, 0.0 };
-    if (own)
+    if (primary)
         store_coherent(record, reinterpret<uint4>(lights));
     float3 radiance = float3(0.0);
     // Where the paths trace the view's camera rays every pixel's is traced: its hit writes the
@@ -2103,22 +2076,22 @@ public void view_paths(PathRoot r)
     // thin lens's is traced from a point of the lens, and its hit writes the record's distance.
     bool lens = thin_lens(r);
     bool traced = traces_primary(r) || lens;
-    bool layers = own && !lens && layered(r, pixel);
+    bool layers = primary && !lens && layered(r, pixel);
     float depth = 0.0;
-    if (own && !traced)
+    if (primary && !traced)
         depth = r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
     bool surface = !traced && depth > 0.0;
     bool carried = false;
     uint rays = 0;
     // A surface's path runs on the view's share of pixels; the sky shows in all.
-    bool runs = own && (traced || depth == 0.0 || runs_path(r, pixel));
+    bool runs = own && (companion || traced || depth == 0.0 || runs_path(r, pixel));
     // A frosted pixel runs a second path, from the G-buffer's surface behind its layers, for what
     // the frosted-glass term blurs: its luminance, which the layer memory keeps. Every other pixel
     // keeps its own there.
-    bool two = runs && frosted_twice(r, pixel, surface);
+    bool two = !companion && runs && frosted_twice(r, pixel, surface);
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
-    if (own && path_layer_view(r))
+    if (primary && path_layer_view(r))
         store_coherent(path_debug(r, slot), uint4(0));
     // A real-time view's path splits by wavelength at its first ideal refraction by a dispersive
     // layer (`PathSpectral.splits`): each companion that lives past it runs in a launch of its own
@@ -2137,7 +2110,7 @@ public void view_paths(PathRoot r)
         if (UNIFORM_REORDER || live)
         {
             bool starts_inside = false;
-            if (!UNIFORM_REORDER || live)
+            if (!companion && (!UNIFORM_REORDER || live))
             {
                 starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
                 if (lens)
@@ -2154,12 +2127,18 @@ public void view_paths(PathRoot r)
             if (!UNIFORM_REORDER || live)
             {
                 radiance = path_radiance(r, slot, at);
-                if (!second)
+                if (!companion && !second)
                 {
                     carried = starts_inside;
                     lights = reinterpret<StoredViewLights>(load_coherent(record));
                 }
             }
+        }
+        if (companion)
+        {
+            if (own)
+                list.entries[item].y = pack_signed9e5(apply_hdr_ceiling(pre_exposure * radiance), 0.5);
+            return;
         }
         if (second)
         {

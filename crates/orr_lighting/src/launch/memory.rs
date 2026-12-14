@@ -10,8 +10,8 @@ use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 use crate::shaders::{
     path::COMPANION_LAUNCHES,
     path::state::{
-        PATH_COLD_WORDS, PATH_HOT_WORDS, PATH_MANIFOLD_WORDS, PATH_PHOTON_RECORD_WORDS,
-        PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
+        PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
+        PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
     },
 };
 
@@ -97,7 +97,7 @@ pub(crate) struct CompanionDispatches {
 
 impl SourceMemory {
     /// The slots of `items` paths, at most [`MAX_SLOTS`], laid out as `layout`, with their cold
-    /// words where `cold` holds, their manifold words where `manifold` does, their chain word
+    /// and manifold words where their strides are nonzero, their chain word
     /// (`PathChain`) where `chain` does, their spectral words (`PathSpectral`) where `spectral`
     /// does and their debug word where `debug` does.
     pub(crate) fn new(
@@ -108,8 +108,8 @@ impl SourceMemory {
         name: &str,
     ) -> Result<Self, Error> {
         let SlotParts {
-            cold,
-            manifold,
+            cold_words,
+            manifold_words,
             chain,
             spectral,
             debug,
@@ -125,11 +125,11 @@ impl SourceMemory {
             )
         };
         let hot = words(PATH_HOT_WORDS, "paths")?;
-        let cold = cold
-            .then(|| words(PATH_COLD_WORDS, "path interiors"))
+        let cold = (cold_words != 0)
+            .then(|| words(cold_words, "path interiors"))
             .transpose()?;
-        let manifold = manifold
-            .then(|| words(PATH_MANIFOLD_WORDS, "path manifold walks"))
+        let manifold = (manifold_words != 0)
+            .then(|| words(manifold_words, "path manifold walks"))
             .transpose()?;
         let chain = chain.then(|| words(1, "path chains")).transpose()?;
         let spectral = spectral
@@ -252,8 +252,14 @@ impl SourceMemory {
 
     fn parts(&self) -> SlotParts {
         SlotParts {
-            cold: self.cold.is_some(),
-            manifold: self.manifold.is_some(),
+            cold_words: self
+                .cold
+                .as_ref()
+                .map_or(0, |a| (a.len() / u64::from(self.slots)) as u32),
+            manifold_words: self
+                .manifold
+                .as_ref()
+                .map_or(0, |a| (a.len() / u64::from(self.slots)) as u32),
             chain: self.chain.is_some(),
             spectral: self.spectral.is_some(),
             debug: self.debug.is_some(),
@@ -416,8 +422,8 @@ fn empty_list(
 /// keep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SlotParts {
-    pub(crate) cold: bool,
-    pub(crate) manifold: bool,
+    pub(crate) cold_words: u32,
+    pub(crate) manifold_words: u32,
     pub(crate) chain: bool,
     pub(crate) spectral: bool,
     pub(crate) debug: bool,

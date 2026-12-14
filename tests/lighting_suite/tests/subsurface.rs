@@ -660,9 +660,9 @@ fn dense_interiors_walk_as_the_cpu_walk_does() {
     assert_clean();
 }
 
-/// A thin pane 100 m above an interior passes the sun to it by the pane's straight transmission
-/// in the air, 1 - Fresnel at its interface there; so far up, what it reflects of the body's light
-/// back onto the body is too little to see. The sun's shadow jobs leave the interior: where
+/// A thin pane 100 m above an interior passes the sun through both faces, including internal
+/// reflections. So far up, what it reflects of the body's light back onto the body is too
+/// little to see. The sun's shadow jobs leave the interior where
 /// a very rough jade's walk meets its surface, and where rough glass is lit from inside or its
 /// outer face keeps its job while its ray goes in; their rays lie outside the interior, as the
 /// pane does, and not in the medium the path's ray goes on in: next-event estimation alone, which
@@ -676,7 +676,8 @@ fn a_pane_above_an_interior_passes_the_sun_as_in_the_air() {
     let (eye, target, fov_y) = (Vec3::new(0.0, 1.2, 4.0), Vec3::ZERO, 0.6);
     let pixels = sphere_pixels(eye, target, fov_y, 1.0);
     let sun_cos = f64::from(SUN_DIRECTION.normalize().y);
-    let wanted = 1.0 - fresnel(f64::from(PANE_IOR), sun_cos);
+    let f = fresnel(f64::from(PANE_IOR), sun_cos);
+    let wanted = (1.0 - f) / (1.0 + f);
     let mut failures = Vec::new();
     for (view, model) in [LightingDebugView::NeeOnly, LightingDebugView::None]
         .into_iter()

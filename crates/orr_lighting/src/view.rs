@@ -37,14 +37,17 @@ use crate::shaders::{
         COMPANIONS_NONE, COMPANIONS_RUN, PATH_SOURCE_BACKGROUND, PATH_SOURCE_FROXEL,
         PATH_SOURCE_PHOTON, PATH_SOURCE_UPDATE, PATH_SOURCE_VIEW,
     },
-    path::state::HOT_DEPTH_MASK,
+    path::state::{
+        COLD_BASE_WORDS, COLD_MEDIUM_WORDS, COLD_SCATTERING_WORDS, COLD_SUBSURFACE_WORDS,
+        HOT_DEPTH_MASK, INTERIOR_POINT_WORDS, MANIFOLD_BASE_WORDS,
+    },
 };
 use crate::specialize::{
     MAY_ALL, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE, MAY_DEBUG,
     MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FROST, MAY_FROXELS, MAY_FUZZ,
     MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON,
     MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE,
-    MAY_VIEW, MAY_WALK, may_manifolds,
+    MAY_VIEW, MAY_WALK, may_manifolds, may2,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -1770,9 +1773,37 @@ pub fn path_mask(
 /// vertices, where they may gather caustic photons; their wavelengths, where they may split by
 /// wavelength; and what a debug view shows of their first vertex, where they may show one.
 fn slot_parts(may: u64) -> SlotParts {
+    // The stride follows the selected pipeline's mask, including when it covers a narrower
+    // request. All stages address the same slots with `path_cold_words`.
+    let points = if may & may2(SceneFeatures::MEDIUM_TEXTURES) != 0 {
+        INTERIOR_POINT_WORDS
+    } else {
+        0
+    };
+    let scattering = may & MAY_SCATTERING != 0;
+    let start = points
+        + if scattering {
+            COLD_MEDIUM_WORDS
+        } else {
+            COLD_BASE_WORDS
+        };
+    let cold_words = if may & MAY_WALK != 0 {
+        start + COLD_SUBSURFACE_WORDS
+    } else if scattering {
+        start + COLD_SCATTERING_WORDS
+    } else if may & (MAY_LAYERS | MAY_INTERIORS) != 0 {
+        start
+    } else {
+        0
+    };
+    let manifold_words = if may & may_manifolds() != 0 {
+        MANIFOLD_BASE_WORDS + 2 * points
+    } else {
+        0
+    };
     SlotParts {
-        cold: may & (MAY_LAYERS | MAY_INTERIORS | MAY_WALK) != 0,
-        manifold: may & may_manifolds() != 0,
+        cold_words,
+        manifold_words,
         chain: may & MAY_CAUSTICS != 0,
         spectral: may & MAY_DISPERSION != 0,
         debug: may & MAY_DEBUG != 0,

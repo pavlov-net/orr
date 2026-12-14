@@ -2256,6 +2256,7 @@ fn specialized_pipelines_read_vertex_colors_and_decals_at_a_hit() {
     // A black decal on the floor, and the floor points left of it the mirror shows.
     let decal = FloorDecal {
         material: BLACK_SPHERE,
+        channels: orr_scene::DecalChannels::BASE_COLOR,
         center: Vec3::new(0.0, 0.0, 0.6),
         half_extent: Vec3::new(0.8, 0.8, 0.5),
     };
@@ -2289,6 +2290,31 @@ fn specialized_pipelines_read_vertex_colors_and_decals_at_a_hit() {
         bits(&general) == bits(&specialized),
         "the scene's own pipelines changed the image"
     );
+    assert_clean();
+}
+
+/// A mirror sees the emission a decal writes on a floor whose own hit group has no emitter.
+#[test]
+fn a_mirror_sees_an_emissive_decal_on_a_plain_floor() {
+    const MIRROR_Z: f32 = -1.5;
+    let mut spec = mirrored_floor(FLOOR, 0.0, MIRROR_Z);
+    spec.environment = None;
+    let decal = FloorDecal {
+        material: LIGHT_FLOOR,
+        channels: orr_scene::DecalChannels::EMISSION,
+        center: Vec3::new(0.0, 0.0, 0.6),
+        half_extent: Vec3::new(0.8, 0.8, 0.5),
+    };
+    let patch = pixel_of(&spec, Vec3::new(0.0, 0.0, 2.0 * MIRROR_Z - decal.center.z));
+    let mut paths = paths(ViewLighting {
+        debug_view: LightingDebugView::BsdfOnly,
+        max_bounces: 2,
+        ..ViewLighting::default()
+    });
+    paths.specialize = true;
+    let mut bed = Bed::with_features(spec, &[decal]);
+    let seen = render_paths(&mut bed, &paths, 8, 1).around(patch, 2);
+    assert!(seen[1] > 0.0, "the only light in the mirror: {seen:?}");
     assert_clean();
 }
 

@@ -77,8 +77,7 @@ impl SceneFeatures {
     pub const POINTS: Self = Self(1 << 43);
     /// The scene holds a skinned copy or a group hung from a palette's joint.
     pub const SKINNING: Self = Self(1 << 21);
-    /// A material emits while one has a coat or fuzz: an emitter's light sample may pass the
-    /// layers of the side it shows.
+    /// A sampled emitter's side may pass its light through a coat or fuzz.
     pub const COATED_EMITTERS: Self = Self(1 << 22);
     /// Geometry of the dielectric class may show a material that bounds no interior: a
     /// thin-walled dielectric, a record rewritten under a mesh built as glass, a consumer's
@@ -126,6 +125,10 @@ impl SceneFeatures {
     pub const SHAPED_LIGHTS: Self = Self(1 << 41);
     /// A material's pixels may use the extended G-buffer targets.
     pub const EXTENDED: Self = Self(1 << 44);
+    /// A medium's transmission or dispersion reads textures at the entry point.
+    pub const MEDIUM_TEXTURES: Self = Self(1 << 45);
+    /// A decal may write emission on a surface whose own material does not emit.
+    pub const EMISSIVE_DECALS: Self = Self(1 << 46);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -161,6 +164,8 @@ impl SceneFeatures {
             (Self::DOMES, 1 << 20),
             (Self::POINTS, 1 << 21),
             (Self::EXTENDED, 1 << 22),
+            (Self::MEDIUM_TEXTURES, 1 << 23),
+            (Self::EMISSIVE_DECALS, 1 << 24),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;
@@ -198,6 +203,9 @@ impl SceneFeatures {
         let linked = crate::material::linked_type(declares, m.surface);
         let factors = own & l::RICH != 0;
         let emits = own & l::EMISSION != 0;
+        // Light sampling reads the record's emission even where a linked surface shades
+        // every hit itself. The coat and fuzz belong to the same side as the sample.
+        let emissive = lobe(l::EMISSION) || m.flags & f::EMISSIVE != 0;
         let mut out = Self::NONE;
         for (on, bit) in [
             (walks, Self::WALKING),
@@ -214,12 +222,14 @@ impl SceneFeatures {
                     || m.flags & (f::DIELECTRIC | f::THIN_WALLED) == f::DIELECTRIC | f::THIN_WALLED,
                 Self::COVERAGE,
             ),
-            (lobe(l::EMISSION), Self::EMISSIVE),
+            (emissive, Self::EMISSIVE),
+            (emissive && lobe(l::COAT | l::FUZZ), Self::COATED_EMITTERS),
             (
                 m.flags & f::VERTEX != 0 || m.surface != 0,
                 Self::VERTEX_COLORS,
             ),
             (m.flags & f::MORE_TEXTURES != 0, Self::MORE_TEXTURES),
+            (m.flags & f::MEDIUM_TEXTURED != 0, Self::MEDIUM_TEXTURES),
             (
                 m.samplers.iter().any(|s| s.modes & TILED != 0),
                 Self::TILED_TEXTURES,
@@ -329,11 +339,13 @@ impl MaterialFeatures {
                 out |= 1 << bit;
             }
         }
-        let layered = SceneFeatures::COAT.0 | SceneFeatures::FUZZ.0;
-        if out & layered != 0 && out & SceneFeatures::EMISSIVE.0 != 0 {
-            out |= SceneFeatures::COATED_EMITTERS.0;
-        }
         SceneFeatures((out & !SceneFeatures::CASTING.0) | self.built)
+    }
+
+    pub(crate) fn emits(&self, id: u32) -> bool {
+        self.held
+            .get(&id)
+            .is_some_and(|&f| f & SceneFeatures::EMISSIVE.0 != 0)
     }
 
     /// Whether any record has the caster flag.
@@ -446,8 +458,8 @@ mod tests {
         );
     }
 
-    /// An emitter's light passes a coat or fuzz only while a record emits and a record has
-    /// one, and geometry built as glass shows a material that bounds no interior once its
+    /// An emitter's light passes a coat or fuzz only where its own record has one.
+    /// Geometry built as glass shows a material that bounds no interior once its
     /// record is rewritten as something else; a freed record changes nothing it showed.
     #[test]
     fn the_table_finds_coated_emitters_and_glass_that_stopped_bounding_an_interior() {
@@ -465,11 +477,13 @@ mod tests {
         t.set(1, coated);
         assert!(!t.any().contains(emitters));
         t.set(2, emits);
-        assert!(t.any().contains(emitters));
+        assert!(!t.any().contains(emitters));
         t.free(1);
         assert!(!t.any().contains(emitters));
         t.set(1, fuzzy_light);
         assert!(t.any().contains(emitters));
+        t.set(1, coated);
+        assert!(!t.any().contains(emitters));
         // A linked type's own coat passes its emitters' light; a record's coat does not where
         // its type shades every hit itself.
         let emitter_of = |declares: u32, coat_weight: f32| {
@@ -477,6 +491,7 @@ mod tests {
             m.surface = 1;
             m.emission_luminance = 1.0;
             m.coat_weight = coat_weight;
+            m.flags = f::EMISSIVE;
             m.lobes = crate::material::record_lobes(&m, &[declares]);
             SceneFeatures::of_material(&m, &[declares])
         };
@@ -488,6 +503,8 @@ mod tests {
         );
         assert!(!t.any().contains(emitters));
         t.set(1, emitter_of(d::COAT, 0.0));
+        assert!(t.any().contains(emitters));
+        t.set(1, emitter_of(d::SURFACE | d::ALWAYS_SHADES | d::COAT, 0.0));
         assert!(t.any().contains(emitters));
 
         let solid = record(|m| m.flags = f::DIELECTRIC);
