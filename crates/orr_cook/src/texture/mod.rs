@@ -682,8 +682,8 @@ pub(crate) fn cook_file_as(
         })
 }
 
-/// The encoders and their preset, for cook keys; their crate versions enter through
-/// [`crate::key`].
+/// The encoders and their preset, for cook keys. Their crate versions are not part of the key:
+/// an encoder upgrade that changes blocks raises the texture classes in `VERSIONS`.
 pub(crate) fn encoders(quality: Quality) -> String {
     format!("bc7e for BC7, amd for BC4 BC5, intel for BC6H, preset {quality:?}")
 }

@@ -161,7 +161,7 @@
 //! # Incremental cooking
 //!
 //! The cook is incremental. Every entry carries a cook key: a hash of its class's cook
-//! version, the libraries that shape its bytes, its name, its settings, the quality level
+//! version, its name, its settings, the quality level
 //! where it shapes the entry, the content of its inputs and the keys of the entries it
 //! depends on. An entry whose key matches an entry of
 //! the archive being replaced, or of the cache ([`CookOptions::cache`]), is copied from there
