@@ -85,6 +85,7 @@ Most examples accept:
 | --- | --- |
 | `skinned` | A field of skinned, animated tentacles driven by `orr_animation` with GPU skinning and cluster RT templates. |
 | `dense-vegetation` | Forest, procedural grass blades, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
+| `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees via `--grove FILE`. |
 | `rigid-parts` | Articulated rigid-part animation. |
 | `streaming-stress` | Heavy meshlet and texture streaming under VRAM budgets. |
 
