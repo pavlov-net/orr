@@ -1091,29 +1091,23 @@ impl DenseVegetation {
         let stream_pack = archives.first().map(|(_, _, s)| s.clone());
         let lakeside = settings.scripts.contains(&Script::Lakeside);
         let forest = trees.len();
+        let mut grove = Vec::new();
         if !settings.grove.is_empty() {
-            let path = lakeside::cook_grove(settings);
-            let (id, mounted) = mount(renderer, PackSource::File(path.clone()), frame);
+            let (path, layouts) = lakeside::cook_grove(settings);
+            let (id, mounted) = mount(renderer, PackSource::File(path), frame);
             frame = mounted;
-            let pack = Archive::open(&path).expect("grove");
-            let mut names: Vec<_> = pack
-                .entries()
-                .iter()
-                .filter(|e| e.class == orr::pack::Class::Model as u16)
-                .map(|e| pack.name(e))
-                .collect();
-            names.sort_unstable();
-            assert!(!names.is_empty(), "grove has no models");
-            for name in names {
-                let (parts, joints) = tree_parts(&pack, name).expect("grove mesh");
-                let model = renderer
-                    .model(id, AssetId::from_name(name))
-                    .expect("grove model");
-                trees.push(TreeModel {
-                    model,
-                    parts,
-                    joints,
-                });
+            for layout in layouts {
+                let layout = renderer.layout(id, layout).expect("grove layout");
+                let mut pages = Vec::new();
+                for partition in layout.partitions {
+                    assert!(
+                        partition.posed.is_empty() && partition.posed_pages.is_empty(),
+                        "--grove expects static trees"
+                    );
+                    pages.extend(partition.pages);
+                }
+                assert!(!pages.is_empty(), "grove tree has no geometry");
+                grove.push(pages);
             }
         }
         while frame < FIRST_FRAME {
@@ -1192,15 +1186,19 @@ impl DenseVegetation {
                     .map_or_else(|| ground(x, z), |(h, _)| h.at(x, z))
             }
         });
+        let mut imported = Vec::new();
         if lakeside {
-            let models = if settings.grove.is_empty() {
-                0..forest
+            if grove.is_empty() {
+                lakeside::grove(&heights, 0..forest, &mut stands);
             } else {
-                forest..trees.len()
-            };
-            lakeside::grove(&heights, models, &mut stands);
+                lakeside::grove(&heights, 0..grove.len(), &mut imported);
+            }
         }
-        let tree_count: u32 = stands.iter().map(|s| s.at.len() as u32).sum();
+        let tree_count: u32 = stands
+            .iter()
+            .chain(&imported)
+            .map(|s| s.at.len() as u32)
+            .sum();
         let mut per_model = vec![0u32; trees.len()];
         for s in &stands {
             per_model[s.model] += s.at.len() as u32;
@@ -1311,6 +1309,7 @@ impl DenseVegetation {
         {
             let mut w = f.scene(scene).expect("scene writer");
             if lakeside {
+                lakeside::place_grove(&mut w, &grove, &imported, settings.rt_range);
                 lakeside::scatter(&mut w, &heights, &stones, settings.rt_range);
             }
             let world = w
@@ -1559,8 +1558,8 @@ impl DenseVegetation {
         f.end().expect("end frame");
         log::info!(
             "{tree_count} trees of {} models in {} stands, {} grass clusters at most",
-            trees.len(),
-            stands.len(),
+            trees.len() + grove.len(),
+            stands.len() + imported.len(),
             grass_field.capacity
         );
         if let Some(b) = &blade_field {

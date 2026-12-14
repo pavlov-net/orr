@@ -1755,29 +1755,46 @@ fn instanced(path: &Path, instances: &[([f32; 3], [f32; 4], [f32; 3])]) {
 }
 
 #[test]
-fn expanded_instances_keep_their_transforms_in_the_selected_space() {
-    let path = dir("gltf-expanded").join("forest.glb");
-    let q = [0.0, 0.0, 0.0, 1.0];
+fn reusable_subtree_keeps_local_instances_without_the_rest_of_the_scene() {
+    let path = dir("gltf-subtree").join("forest.glb");
     instanced(
         &path,
-        &[([0.0; 3], q, [1.0; 3]), ([3.0, 1.0, 2.0], q, [2.0; 3])],
+        &[
+            ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
+            ([3.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
+        ],
     );
-    let mut settings = GltfSettings {
-        layout: GltfLayout::Expanded,
-        ..GltfSettings::default()
-    };
-    let (scene, _) = cook(&path, settings.clone()).unwrap();
-    let whole = mesh_of(&scene, "g/mesh", 0);
-    assert_eq!(triangle_set(&whole).len(), 6);
-    assert_eq!(whole.info.header.bounds.max, [15.0, 1.0, 8.0]);
-
-    settings.models.push(NodeSelect {
-        node: "tree".into(),
-    });
-    let (selection, _) = cook(&path, settings).unwrap();
-    let tree = mesh_of(&selection, &ModelName::source("tree").mesh("g"), 0);
-    assert_eq!(triangle_set(&tree).len(), 4);
-    assert_eq!(tree.info.header.bounds.max, [5.0, 1.0, 4.0]);
+    let [settings] = GltfSettings::default()
+        .subtrees(&path, "tree")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let (a, _) = cook(&path, settings).unwrap();
+    assert_eq!(
+        a.entries()
+            .iter()
+            .filter(|e| e.class == Class::Model as u16)
+            .count(),
+        1
+    );
+    let mut xs = Vec::new();
+    for page in a
+        .entries()
+        .iter()
+        .filter(|e| e.class == Class::InstancePage as u16)
+    {
+        let blobs = a.blobs(page);
+        let (cell, records) =
+            orr_pack::instance::decode(&read(&a, &blobs[0]), &read(&a, &blobs[1])).unwrap();
+        assert_eq!(cell, [0; 3]);
+        xs.extend(
+            records
+                .into_iter()
+                .map(|(_, m)| m.translation.x.round() as i32),
+        );
+    }
+    xs.sort_unstable();
+    assert_eq!(xs, [1, 3]);
 }
 
 #[test]

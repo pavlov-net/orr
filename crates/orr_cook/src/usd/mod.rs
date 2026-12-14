@@ -171,6 +171,9 @@ use read::{PrimReader, Primvar, Reads, Recorder};
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UsdSettings {
+    /// Absolute prim path of a subtree to cook in its own coordinates, still converted
+    /// to meters and Y up. The default takes the whole stage. See [`Self::subtrees`].
+    pub root: Option<String>,
     /// Prims that become models; empty makes the whole stage one model.
     pub models: Vec<NodeSelect>,
     /// How every model's mesh cooks, before [`Self::mesh_overrides`].
@@ -217,6 +220,7 @@ pub struct GroupSpec {
 impl Default for UsdSettings {
     fn default() -> Self {
         Self {
+            root: None,
             models: Vec::new(),
             mesh: MeshSettings::default(),
             mesh_overrides: Vec::new(),
@@ -235,6 +239,32 @@ impl Default for UsdSettings {
 }
 
 impl UsdSettings {
+    /// One set of settings per visible subtree whose root name contains `pattern`,
+    /// in stage order. A matching ancestor already includes its descendants.
+    pub fn subtrees(&self, path: &Path, pattern: &str) -> Result<Vec<Self>> {
+        let fail = |message| Error::Import {
+            asset: path.display().to_string(),
+            message,
+        };
+        let mut stage = Importer::open(path, self).map_err(fail)?;
+        stage.traverse().map_err(fail)?;
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < stage.nodes.len() {
+            let node = &stage.nodes[i];
+            if !node.instanced && !node.shown.hidden() && node.name.contains(pattern) {
+                out.push(Self {
+                    root: Some(node.prim.path().as_str().to_owned()),
+                    ..self.clone()
+                });
+                i = node.end;
+            } else {
+                i += 1;
+            }
+        }
+        Ok(out)
+    }
+
     /// The primvars of the uv sets, by set.
     fn uv_sets(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.uv.as_str()).chain(self.uv1.as_deref())
@@ -983,6 +1013,32 @@ impl<'s> Importer<'s> {
         for i in (0..self.nodes.len()).rev() {
             if let Some(p) = self.nodes[i].parent {
                 self.nodes[p].end = self.nodes[p].end.max(self.nodes[i].end);
+            }
+        }
+        if let Some(path) = &self.settings.root {
+            let &at = self
+                .by_path
+                .get(path)
+                .ok_or_else(|| format!("no scene root {path}"))?;
+            let subtree = self.subtree(at);
+            // A prototype targeted from inside the subtree may live outside it. Keep
+            // those prims available for resolution without placing them on their own.
+            for (i, node) in self.nodes.iter_mut().enumerate() {
+                if !subtree.contains(&i) {
+                    node.instanced = true;
+                }
+            }
+            let node = &mut self.nodes[at];
+            node.parent = None;
+            node.local = DMat4::IDENTITY;
+            node.stack = read::Stack::default();
+            for i in subtree {
+                let node = &self.nodes[i];
+                let above = node
+                    .parent
+                    .filter(|_| !node.reset)
+                    .map_or(root, |p| self.nodes[p].world);
+                self.nodes[i].world = above * node.local;
             }
         }
         Ok(())

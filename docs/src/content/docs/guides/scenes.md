@@ -164,9 +164,30 @@ for partition in 0..layout.partitions.len() {
 }
 ```
 
-`add_partition` places all of the partition's instance pages, lights, decals, and domes in one
-call (and returns a [`PartitionId`](/rust/orr_scene/partitionid/) so you can inspect its lights via
-`w.partition_lights(id)` or remove it cleanly later).
+`add_partition` places the partition's `pages`, lights, decals and domes. It returns a
+[`PartitionId`](/rust/orr_scene/partitionid/) so you can inspect the lights via
+`w.partition_lights(id)` or remove the partition later. Place `posed_pages` separately with
+their palettes or part poses.
+
+## Reusing a set of instance pages
+
+To cook just one subtree, set `GltfSettings::root` to its node index or
+`UsdSettings::root` to its absolute prim path. Both settings types also provide
+`subtrees(path, pattern)`, which returns one set of settings per matching root.
+Give each its own asset name in the manifest. The root becomes the local origin,
+so a variant's placement in the source scene stays behind. Its descendants keep
+their relative transforms, including instanced parts.
+
+When a collection of meshes is cooked in local coordinates, put one transform per copy
+in a `GroupKind::Poses` group. Pass `Some(PageFrame::Parent(group, index))` as the
+`frame` of every `InstancePageRef` in that copy. The group anchor places the local origin
+in the world. Updating one entry moves all the pages that use it. The copies share the
+cooked records and meshes. Each call to `add_instance_page` returns its own range of
+scene slots, which you can remove with `w.remove(range)`.
+
+For a page already in a skeleton's bind space, use `PageFrame::Joint(group, index)`.
+The joint transforms the page about the skeleton's origin. A page with `frame: None`
+stays in its authored coordinates.
 
 ## Lights and physical units
 

@@ -10,12 +10,11 @@ use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::pack::material::{Material, slot};
 use orr::pack::{AssetId, Target};
 use orr::scene::{
-    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, ModelId, MountId, SceneWriter,
-    TransformGroupDesc,
+    GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc, ModelId, MountId,
+    PageFrame, PageId, SceneWriter, TransformGroupDesc,
 };
 use orr_cook::{
-    ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, NodeSelect, Source,
-    TextureSettings, Usage,
+    ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
 
 use super::{EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
@@ -32,41 +31,81 @@ pub(super) fn camera(h: &Heights, t: f32) -> (Vec3, Vec3) {
     (eye, eye + Vec3::new(yaw.cos(), -0.22, yaw.sin()))
 }
 
-pub(super) fn cook_grove(settings: &Settings) -> PathBuf {
+pub(super) fn cook_grove(settings: &Settings) -> (PathBuf, Vec<AssetId>) {
     let mut hash = DefaultHasher::new();
     settings.grove_node.hash(&mut hash);
-    let assets = settings
-        .grove
-        .iter()
-        .enumerate()
-        .map(|(i, path)| {
-            let path = path
-                .canonicalize()
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            path.hash(&mut hash);
-            AssetSpec {
-                name: format!("grove {i}"),
+    let mut assets = Vec::new();
+    let mut layouts = Vec::new();
+    for path in &settings.grove {
+        let path = path
+            .canonicalize()
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        path.hash(&mut hash);
+        let source = GltfSettings::default();
+        let roots = match &settings.grove_node {
+            Some(pattern) => source.subtrees(&path, pattern).expect("select grove"),
+            None => vec![source],
+        };
+        assert!(
+            !roots.is_empty(),
+            "no matching subtree in {}",
+            path.display()
+        );
+        for settings in roots {
+            let name = format!("grove {}", assets.len());
+            layouts.push(AssetId::from_name(&orr::pack::names::layout(&name)));
+            assets.push(AssetSpec {
+                name,
                 source: Source::Gltf {
-                    path,
-                    settings: GltfSettings {
-                        layout: orr_cook::GltfLayout::Expanded,
-                        models: settings
-                            .grove_node
-                            .iter()
-                            .map(|node| NodeSelect { node: node.clone() })
-                            .collect(),
-                        ..GltfSettings::default()
-                    },
+                    path: path.clone(),
+                    settings,
                 },
-            }
-        })
-        .collect();
-    let out = std::env::temp_dir().join(format!("orr-grove-{:016x}.orr", hash.finish()));
+            });
+        }
+    }
+    let out = std::env::temp_dir().join(format!("orr-grove-pages-{:016x}.orr", hash.finish()));
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::File(out.clone()), assets)],
     };
     orr_cook::cook(&manifest, &Default::default()).expect("cook grove");
-    out
+    (out, layouts)
+}
+
+pub(super) fn place_grove(
+    w: &mut SceneWriter<'_>,
+    trees: &[Vec<PageId>],
+    stands: &[Stand],
+    rt_range: f32,
+) {
+    for stand in stands {
+        let count = stand.at.len() as u32;
+        let group = w
+            .create_transform_group(&TransformGroupDesc {
+                count,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Poses,
+                anchor: anchor(stand.cell).as_dvec3(),
+            })
+            .expect("grove parents");
+        w.transforms(group, 0, count)
+            .expect("tree transforms")
+            .copy_from_slice(&stand.at);
+        for i in 0..count {
+            for &page in &trees[stand.model] {
+                w.add_instance_page(&InstancePageRef {
+                    page,
+                    frame: Some(PageFrame::Parent(group, i)),
+                    poses: &[],
+                    material_sets: &[],
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .expect("tree page");
+            }
+        }
+    }
 }
 
 pub(super) fn grove(h: &Heights, models: Range<usize>, stands: &mut Vec<Stand>) {

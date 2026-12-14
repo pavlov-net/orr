@@ -696,6 +696,49 @@ fn velocities_extrapolate_from_the_lower_sample_where_they_line_up() {
     assert!(got.abs_diff_eq(Vec3::NEG_Z, 2e-2), "{got}");
 }
 
+#[test]
+fn reusable_subtree_keeps_descendant_transforms_and_external_prototypes() {
+    let d = dir("usd-subtree");
+    let body = format!(
+        r#"def Mesh "P"
+{{
+    {TRIANGLE}
+}}
+def Xform "Tree"
+{{
+    double3 xformOp:translate = (10, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    def PointInstancer "TreeLeaves"
+    {{
+        double3 xformOp:translate = (0, 5, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel prototypes = [</P>]
+        int[] protoIndices = [0, 0]
+        point3f[] positions = [(1, 0, 0), (3, 0, 0)]
+    }}
+}}"#
+    );
+    let path = d.join("stage.usda");
+    std::fs::write(&path, format!("{HEAD}\n{body}")).unwrap();
+    let [settings] = UsdSettings::default()
+        .subtrees(&path, "Tree")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let a = cook_at(&d, &body, settings).unwrap();
+    assert_eq!(
+        a.entries()
+            .iter()
+            .filter(|e| e.class == Class::Model as u16)
+            .count(),
+        1
+    );
+    assert_eq!(
+        origins(&a, &ModelName::source("P").entry("u")),
+        [[1000, 5000, 0], [3000, 5000, 0]]
+    );
+}
+
 /// PI: "We do not ... provide a specific mechanism for identifying prototypes as geometry that
 /// should not be drawn ... in their own, local spaces"; only the instancer prunes traversal.
 #[test]

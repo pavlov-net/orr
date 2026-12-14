@@ -53,7 +53,8 @@ use orr_scene::{
     TransformGroupId, ViewDesc, ViewHistoryId,
 };
 use orr_scene::{
-    Budgets, CutStats, InstancePageRef, PageId, PixelProbe, PoolSize, RequestSource, SkinStats,
+    Budgets, CutStats, InstancePageRef, PageFrame, PageId, PixelProbe, PoolSize, RequestSource,
+    SkinStats,
 };
 use test_image_compare::{Image, Pixels, flip};
 use tests::scene::shaders::{
@@ -5718,7 +5719,7 @@ fn place_page(w: &mut World, asset: &str, x: f32) -> Placed {
     let range = s
         .add_instance_page(&InstancePageRef {
             page,
-            frame: hung.then_some((palette, header.frame_joint)),
+            frame: hung.then_some(PageFrame::Joint(palette, header.frame_joint)),
             poses: &[],
             material_sets: &[],
             flags: InstanceFlags::RASTER | InstanceFlags::RAY,
@@ -5862,6 +5863,87 @@ fn page_named(w: &World, asset: &str) -> PageId {
     };
     let entry = a.entries().iter().find(is_page).expect("the page");
     w.scenes.instance_page(w.mount, entry.id).unwrap()
+}
+
+#[test]
+fn copies_of_one_page_follow_independent_parents() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let page = page_named(&w, "paced alone");
+    let anchor = DVec3::new(100_000.25, -300.5, 20_000.75);
+    let mut placement = None;
+    let placed = empty_placed(&mut w, |s| {
+        let group = s
+            .create_transform_group(&TransformGroupDesc {
+                count: 2,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Poses,
+                anchor,
+            })
+            .unwrap();
+        let parents = s.transforms(group, 0, 2).unwrap();
+        parents[0] = Affine3::IDENTITY.into();
+        parents[1] =
+            Affine3::from_mat3_translation(Mat3::from_rotation_z(std::f32::consts::PI), Vec3::ZERO)
+                .into();
+        let copies = [0, 1].map(|index| {
+            s.add_instance_page(&InstancePageRef {
+                page,
+                frame: Some(PageFrame::Parent(group, index)),
+                poses: &[],
+                material_sets: &[],
+                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                rt_range: 100.0,
+                animation_range: 0.0,
+                user_tag: 0,
+            })
+            .unwrap()
+        });
+        placement = Some((group, copies));
+    });
+    let shot = |i| Shot::at(anchor + DVec3::Z * 2.5, anchor, i);
+    let (group, [right, left]) = placement.unwrap();
+    let start = Instant::now();
+    let mut i = 0;
+    loop {
+        i += 1;
+        let g = shoot(&mut w, &placed, &shot(i));
+        if i > 3 && [left, right].iter().all(|r| g.ids.contains(&(r.first + 1))) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "both copies must land"
+        );
+    }
+    let g = shoot_with(&mut w, &placed, &shot(i + 1), |s| {
+        s.transforms(group, 0, 1).unwrap()[0] = Affine3::from_translation(Vec3::X * 0.25).into();
+    });
+    let px = 0.5 * EXTENT[1] as f32 / (2.5 * 0.45f32.tan());
+    for (range, x, dx) in [(right, 0.75, -0.25), (left, -0.5, 0.0)] {
+        let mut sum = 0;
+        let mut count = 0;
+        for (k, &id) in g.ids.iter().enumerate() {
+            if id == range.first + 1 {
+                sum += k as u32 % EXTENT[0];
+                count += 1;
+                assert!((g.motion[k][0] * EXTENT[0] as f32 - dx * px).abs() < 0.05);
+            }
+        }
+        assert!(count > 100);
+        let center = sum as f32 / count as f32;
+        assert!(
+            (center - 0.5 * EXTENT[0] as f32 - x * px).abs() < 1.0,
+            "{center}"
+        );
+    }
+    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+    let (matched, _) = parity(&g, &r, 1e-4);
+    assert!(matched as f64 >= 0.999 * r.traced.len() as f64);
+    let last = shoot_with(&mut w, &placed, &shot(i + 2), |s| s.remove(right));
+    assert!(last.ids.contains(&(left.first + 1)));
+    assert!(!last.ids.contains(&(right.first + 1)));
+    assert_clean();
 }
 
 /// A page whose second prototype wears another model's material on its first section shows it

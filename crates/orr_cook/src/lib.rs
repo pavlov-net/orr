@@ -68,7 +68,6 @@
 //! - with [`GltfLayout::Meshes`], instead of all three, a model `N/model/mesh/<i>` per glTF
 //!   mesh the scene places (`.../morph/<k>` for each other set of morph weights), in the mesh's
 //!   space, placed by instance pages `N/instances...`,
-//! - with [`GltfLayout::Expanded`], unskinned instances baked into the scene or selected subtree,
 //! - `<model>/baked/<k>` for the copies of a model whose transform collapses an axis, with the
 //!   transform applied,
 //! - a model `N/model/<rig>` for each set of meshes that moves together, in scene space, named
@@ -430,6 +429,9 @@ pub enum Source {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GltfSettings {
+    /// Node index to take as the scene, in its own coordinates. By default the whole
+    /// default scene is cooked. See [`Self::subtrees`].
+    pub root: Option<usize>,
     /// Reads the file as glTF 2 whatever its `asset` says, for a file that puts its own
     /// version there.
     pub ignore_version: bool,

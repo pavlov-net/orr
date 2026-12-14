@@ -74,6 +74,25 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    /// Rebuild world transforms down from the selected node. Its authored placement
+    /// can collapse an axis, so undoing that placement with an inverse would lose data.
+    pub(crate) fn root_at(&mut self, root: usize) {
+        self.parent[root] = None;
+        self.local[root] = DMat4::IDENTITY;
+        self.in_scene.fill(false);
+        self.order.retain(|&i| {
+            if i == root {
+                self.world[i] = DMat4::IDENTITY;
+            } else if let Some(p) = self.parent[i].filter(|&p| self.in_scene[p]) {
+                self.world[i] = self.world[p] * self.local[i];
+            } else {
+                return false;
+            }
+            self.in_scene[i] = true;
+            true
+        });
+    }
+
     pub(crate) fn new(doc: &gltf::Document, scene: &gltf::Scene<'_>) -> Self {
         let n = doc.nodes().len();
         let mut g = Self {

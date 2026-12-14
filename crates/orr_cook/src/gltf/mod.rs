@@ -35,8 +35,7 @@
 //! Nodes hidden by `KHR_node_visibility` or the core `visible` property of glTF 2.1 are not
 //! cooked, nor are their subtrees; hidden joints still pose their skins.
 //!
-//! [`GltfLayout::Expanded`] bakes unskinned instances into their enclosing model.
-//! Otherwise a node with `EXT_mesh_gpu_instancing` is placed as a model of its own, in the
+//! In either layout a node with `EXT_mesh_gpu_instancing` is placed as a model of its own, in the
 //! scene layout named after the node and in its mesh's space, whatever the selection; its
 //! instances, scene space from the node's transform times each instance's, become placements.
 //! Those of a node that moves hang from its rig's joint, in the joint's bind space, on pages of
@@ -119,9 +118,6 @@ pub enum GltfLayout {
     /// Every placed glTF mesh is a model in its own space, and every node and instance
     /// holding it a placement.
     Meshes,
-    /// Like [`Self::Scene`], with unskinned instances baked into their model so the model
-    /// can be placed as a unit. Skinned instances keep their separate poses.
-    Expanded,
 }
 
 /// How a primitive's vertices are skinned.
@@ -858,6 +854,58 @@ fn images(asset: &str, src: &Document, dir: &Path) -> Result<Vec<ImageFile>> {
     Ok(out)
 }
 
+impl GltfSettings {
+    /// One set of settings per visible subtree whose root name contains `pattern`,
+    /// in scene order. A matching ancestor already includes its descendants.
+    pub fn subtrees(&self, path: &Path, pattern: &str) -> Result<Vec<Self>> {
+        let bytes = std::fs::read(path).map_err(|source| Error::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        let fail = |message| Error::Import {
+            asset: path.display().to_string(),
+            message,
+        };
+        let src = data::open(
+            &bytes,
+            path.parent().unwrap_or_else(|| Path::new("")),
+            self.ignore_version,
+        )
+        .map_err(fail)?;
+        let graph = scene_graph(&src, self.root).map_err(fail)?;
+        let mut held = vec![false; graph.parent.len()];
+        let mut out = Vec::new();
+        for i in shown_nodes(&src.json, &graph) {
+            if graph.parent[i].is_some_and(|p| held[p]) {
+                held[i] = true;
+            } else if node_name(&src.doc, i).contains(pattern) {
+                held[i] = true;
+                out.push(Self {
+                    root: Some(i),
+                    ..self.clone()
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn scene_graph(src: &Document, root: Option<usize>) -> Result<Graph, String> {
+    let scene = src
+        .doc
+        .default_scene()
+        .or_else(|| src.doc.scenes().next())
+        .ok_or_else(|| "no scene".to_owned())?;
+    let mut graph = Graph::new(&src.doc, &scene);
+    if let Some(root) = root {
+        if !graph.order.contains(&root) {
+            return Err(format!("node {root} is not in the scene"));
+        }
+        graph.root_at(root);
+    }
+    Ok(graph)
+}
+
 pub(crate) fn import(
     asset: &str,
     path: &Path,
@@ -879,12 +927,7 @@ pub(crate) fn import(
     drop(bytes);
     let src = Arc::new(src);
     let images = images(asset, &src, &dir)?;
-    let scene = src
-        .doc
-        .default_scene()
-        .or_else(|| src.doc.scenes().next())
-        .ok_or_else(|| fail("no scene".into()))?;
-    let graph = Graph::new(&src.doc, &scene);
+    let graph = scene_graph(&src, settings.root).map_err(fail)?;
     let mut b = Imported {
         asset,
         src: &src,
@@ -1500,7 +1543,6 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         .iter()
         .copied()
         .filter(|&n| instancing(&src, n).is_some())
-        .filter(|&n| settings.layout != GltfLayout::Expanded || node(n).skin().is_some())
         .collect();
     let mut is_instanced = vec![false; graph.parent.len()];
     instanced.iter().for_each(|&n| is_instanced[n] = true);
@@ -1803,39 +1845,25 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
             }
         };
         let weights = at.weights().or_else(|| mesh.weights()).unwrap_or_default();
-        let copies = if settings.layout == GltfLayout::Expanded
-            && at.skin().is_none()
-            && instancing(&src, n).is_some()
-        {
-            let mut locals = instance_locals(&inst, n).map_err(fail)?;
-            for local in &mut locals {
-                *local = world * *local;
-            }
-            Some(locals)
-        } else {
-            None
-        };
-        for &world in copies.as_deref().unwrap_or(&[world]) {
-            for prim in surfaces(&mesh) {
-                let placing = Placing {
-                    mesh: mesh.index(),
-                    world,
-                    weights,
-                    binding: binding.as_ref(),
-                    tangent_set: b.tangent_set(&prim),
-                    displaced: b.displaces(&prim),
-                };
-                let carries = models[m].tangents;
-                read_primitive(&data, &prim, &placing, &cx, carries)
-                    .and_then(|part| models[m].append(part, &placing, &cx))
-                    .map_err(|e| {
-                        fail(format!(
-                            "mesh {} primitive {}: {e}",
-                            mesh.index(),
-                            prim.index()
-                        ))
-                    })?;
-            }
+        for prim in surfaces(&mesh) {
+            let placing = Placing {
+                mesh: mesh.index(),
+                world,
+                weights,
+                binding: binding.as_ref(),
+                tangent_set: b.tangent_set(&prim),
+                displaced: b.displaces(&prim),
+            };
+            let carries = models[m].tangents;
+            read_primitive(&data, &prim, &placing, &cx, carries)
+                .and_then(|part| models[m].append(part, &placing, &cx))
+                .map_err(|e| {
+                    fail(format!(
+                        "mesh {} primitive {}: {e}",
+                        mesh.index(),
+                        prim.index()
+                    ))
+                })?;
         }
     }
 
