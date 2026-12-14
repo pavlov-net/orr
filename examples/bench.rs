@@ -12,8 +12,9 @@
 //! metrics unless `--counter-metrics` names others), prints them as a table and adds them to the
 //! report.
 //!
-//! `bench [--synthetic] [--script NAME] [--script-frames N] [--headless] [scene switches...]`
-//! (see `orr_examples::vegetation`). It runs all four scripts for 600 frames each unless told
+//! `bench [--synthetic] [--script NAME] [--script-frames N] [--headless] [--out frame.png] [scene switches...]`
+//! (see `orr_examples::vegetation`). With `--out`, the headless frame and its JSON report
+//! share a stem. It runs the scripts in [`Script::ALL`] for 600 frames each unless told
 //! otherwise, in a window unless `--headless`, at 1920 x 1080 unless `--extent` says.
 #![allow(clippy::print_stdout)]
 
@@ -63,7 +64,10 @@ fn main() {
         Some((metrics, passes)) => print_counters(metrics, passes),
         None => println!("\nno counters: the log says why"),
     }
-    let path = write_report(&settings, &r);
+    if let (Some(capture), Some(path)) = (&r.capture, &options.out) {
+        capture.save_png(path);
+    }
+    let path = write_report(&settings, &r, options.out);
     println!("\nwrote {}", path.display());
     assert_clean();
 }
@@ -119,6 +123,22 @@ fn frame_gpu_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64> {
     frames
         .map(|f| f.gpu.iter().map(|p| p.gpu_ms).sum())
         .collect()
+}
+
+/// Sum the launches in each frame before taking percentiles. A slow view and a slow
+/// update need not fall in the same frame.
+fn path_ms(frame: &FrameStats) -> f64 {
+    frame
+        .gpu
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.name,
+                "view and update paths" | "view paths" | "update paths" | "companion wavelengths"
+            )
+        })
+        .map(|p| p.gpu_ms)
+        .sum()
 }
 
 /// GPU ms from the frame's first pass beginning to its last ending, on any queue; `None`
@@ -195,6 +215,12 @@ fn print_exact(script: Script, exact: &[FrameStats], samples: &[Sample]) {
         }
     );
     let exact_spans = spans(exact.iter());
+    let paths: Vec<_> = exact.iter().map(path_ms).collect();
+    println!(
+        "Path GPU time {:.3} ms median, {:.3} ms p90",
+        median(&paths),
+        percentile(&paths, 0.9)
+    );
     let others = spans(stats(samples));
     if !exact_spans.is_empty() && !others.is_empty() {
         println!(
@@ -221,9 +247,12 @@ fn print_exact(script: Script, exact: &[FrameStats], samples: &[Sample]) {
 /// The exactly timed frames: which, their GPU span and their passes' times, as
 /// [`script_report`] gives the other frames'.
 fn exact_report(script: Script, exact: &[FrameStats]) -> Value {
+    let paths: Vec<_> = exact.iter().map(path_ms).collect();
     json!({
         "script": script.name(),
         "frames": exact.iter().map(|f| f.frame).collect::<Vec<_>>(),
+        "path_ms": spread(&paths),
+        "path_ms_by_frame": paths,
         "pass_times_exact": every_pass_exact(exact.iter()),
         "gpu_frame_ms": spread(&frame_gpu_ms(exact.iter())),
         "gpu_span_ms": spread(&spans(exact.iter())),
@@ -360,6 +389,7 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
         "frames": samples.len(),
         "pass_times_exact": every_pass_exact(stats(samples)),
         "gpu_frame_ms": spread(&frame_gpu_ms(stats(samples))),
+        "path_ms": fig(&path_ms),
         "gpu_span_ms": spread(&spans(stats(samples))),
         "gpu_pass_ms": spreads(pass_times(stats(samples))),
         "render_thread_ms": spreads(cpu_times(samples)),
@@ -443,7 +473,7 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
     })
 }
 
-fn write_report(settings: &Settings, r: &Run) -> PathBuf {
+fn write_report(settings: &Settings, r: &Run, out: Option<PathBuf>) -> PathBuf {
     let caps = device().caps();
     let rev = git_rev();
     let memory: Map<String, Value> = [
@@ -474,6 +504,8 @@ fn write_report(settings: &Settings, r: &Run) -> PathBuf {
             "list_bytes": bytes,
         })),
         "trees": r.tree_count,
+        "peak_resident_texture_bytes": r.peak_resident_texture_bytes,
+        "peak_loading_texture_bytes": r.peak_loading_texture_bytes,
         "terrain_patches": r.terrain_patches,
         "load_ms": r.load_ms,
         "memory": memory,
@@ -495,7 +527,10 @@ fn write_report(settings: &Settings, r: &Run) -> PathBuf {
             });
         report
     };
-    let path = report_dir().join(format!("dense_vegetation-{rev}.json"));
+    let path = out.map_or_else(
+        || report_dir().join(format!("dense_vegetation-{rev}.json")),
+        |path| path.with_extension("json"),
+    );
     let text = serde_json::to_string_pretty(&report).expect("report")
         + "
 ";

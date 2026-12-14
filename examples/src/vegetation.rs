@@ -23,7 +23,10 @@
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
 //! in front of the shore, which light the water's bed and its in-scatter through its surface),
 //! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
-//! `--script NAME` (walk, turn, overview, flythrough, flyout, shore), `--script-frames N`,
+//! `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside), `--script-frames N`,
+//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE.glb` (repeat for each
+//! tree species along the lakeside route), `--grove-node PATTERN` (each matching subtree
+//! is a tree variant, otherwise each file is a single tree),
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
@@ -74,6 +77,8 @@ use crate::mesh::MeshBuilder;
 use crate::shaders::{fireflies, glow, grass, slab, sway, terrain};
 use crate::window::Window;
 use crate::{Capture, Options, Workers, device, entry_head, fixed_time, gray_png};
+
+mod lakeside;
 
 /// The tile's side, m; it spans -TILE / 2 to TILE / 2 on x and z.
 const TILE: f32 = 1024.0;
@@ -136,6 +141,8 @@ pub enum Script {
     /// Standing on the pond's north-west shore at eye height, looking south-east across the
     /// water at the trees beyond, panning slowly. Not among [`Script::ALL`].
     Shore,
+    /// Along a rocky bank, looking through a grove and across the shallows.
+    Lakeside,
 }
 
 impl Script {
@@ -155,13 +162,14 @@ impl Script {
             Script::Flythrough => "flythrough",
             Script::Flyout => "flyout",
             Script::Shore => "shore",
+            Script::Lakeside => "lakeside",
         }
     }
 
     fn parse(s: &str) -> Self {
         Self::ALL
             .into_iter()
-            .chain([Script::Shore])
+            .chain([Script::Shore, Script::Lakeside])
             .find(|c| c.name() == s)
             .unwrap_or_else(|| panic!("unknown script {s}"))
     }
@@ -201,6 +209,7 @@ impl Script {
                 let eye = Vec3::new(s, ground(s, s) + 25.0, s);
                 (eye, eye + Vec3::new(30.0, -8.0, 30.0))
             }
+            Script::Lakeside => lakeside::camera(h, t),
             Script::Shore => {
                 let (x, z) = (100.0, -85.0);
                 let eye = Vec3::new(x, ground(x, z) + EYE_HEIGHT, z);
@@ -268,6 +277,9 @@ pub struct Settings {
     pub pond_lamps: u32,
     /// The pond's water, the scene's only solid glass.
     pub pond: bool,
+    pub pond_dispersion: bool,
+    pub grove: Vec<PathBuf>,
+    pub grove_node: Option<String>,
     pub stream_load: bool,
     /// Trees switch to coarser stand-ins with distance, where the packs hold them.
     pub chain: bool,
@@ -318,6 +330,9 @@ impl Settings {
             particles: 320,
             pond_lamps: 0,
             pond: true,
+            pond_dispersion: false,
+            grove: Vec::new(),
+            grove_node: None,
             stream_load: false,
             chain: true,
             extent: [1920, 1080],
@@ -391,6 +406,9 @@ impl Settings {
                 "--particles" => s.particles = number(value()) as u32,
                 "--pond-lamps" => s.pond_lamps = number(value()) as u32,
                 "--no-pond" => s.pond = false,
+                "--pond-dispersion" => s.pond_dispersion = true,
+                "--grove" => s.grove.push(value().into()),
+                "--grove-node" => s.grove_node = Some(value().to_owned()),
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
                 "--extent" => {
@@ -429,6 +447,14 @@ impl Settings {
         s.blades.range = s.grass_radius;
         s.blades.stored = s.grass == GrassMode::Stored;
         s.blades.rays = s.grass_rays;
+        assert!(
+            s.grove.is_empty() || s.scripts.contains(&Script::Lakeside),
+            "--grove requires --script lakeside"
+        );
+        assert!(
+            s.grove_node.is_none() || !s.grove.is_empty(),
+            "--grove-node requires --grove"
+        );
         s
     }
 }
@@ -689,6 +715,9 @@ fn cook(settings: &Settings) -> Arc<[u8]> {
                 });
             }
         }
+    }
+    if settings.scripts.contains(&Script::Lakeside) {
+        lakeside::rocks(&dir, &mut assets);
     }
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::Memory, assets)],
@@ -1060,6 +1089,33 @@ impl DenseVegetation {
         }
         assert!(!trees.is_empty(), "no tree models");
         let stream_pack = archives.first().map(|(_, _, s)| s.clone());
+        let lakeside = settings.scripts.contains(&Script::Lakeside);
+        let forest = trees.len();
+        if !settings.grove.is_empty() {
+            let path = lakeside::cook_grove(settings);
+            let (id, mounted) = mount(renderer, PackSource::File(path.clone()), frame);
+            frame = mounted;
+            let pack = Archive::open(&path).expect("grove");
+            let mut names: Vec<_> = pack
+                .entries()
+                .iter()
+                .filter(|e| e.class == orr::pack::Class::Model as u16)
+                .map(|e| pack.name(e))
+                .collect();
+            names.sort_unstable();
+            assert!(!names.is_empty(), "grove has no models");
+            for name in names {
+                let (parts, joints) = tree_parts(&pack, name).expect("grove mesh");
+                let model = renderer
+                    .model(id, AssetId::from_name(name))
+                    .expect("grove model");
+                trees.push(TreeModel {
+                    model,
+                    parts,
+                    joints,
+                });
+            }
+        }
         while frame < FIRST_FRAME {
             frame += 1;
             let f = renderer
@@ -1111,10 +1167,11 @@ impl DenseVegetation {
         let cell = (BLADES_PER_CLUSTER / settings.grass_density.max(1e-3)).sqrt();
         let cells = (MEADOW_SIDE / cell).ceil() as u32;
         let reach = (std::f32::consts::PI * settings.grass_radius.powi(2) / (cell * cell)) as u64;
+        let meadow = if lakeside { lakeside::MEADOW } else { MEADOW };
         let grass_field = Grass {
             cells,
             cell_size: MEADOW_SIDE / cells as f32,
-            corner: MEADOW,
+            corner: meadow,
             radius: settings.grass_radius,
             capacity: reach.min(u64::from(cells) * u64::from(cells)).max(1) as u32,
             traced: settings.grass_rays,
@@ -1127,7 +1184,7 @@ impl DenseVegetation {
             amplitude: 0.04,
         });
 
-        let stands = plant(settings, trees.len(), &|x, z| {
+        let mut stands = plant(settings, forest, &|x, z| {
             if x.abs() <= TILE / 2.0 && z.abs() <= TILE / 2.0 {
                 heights.at(x, z)
             } else {
@@ -1135,6 +1192,14 @@ impl DenseVegetation {
                     .map_or_else(|| ground(x, z), |(h, _)| h.at(x, z))
             }
         });
+        if lakeside {
+            let models = if settings.grove.is_empty() {
+                0..forest
+            } else {
+                forest..trees.len()
+            };
+            lakeside::grove(&heights, models, &mut stands);
+        }
         let tree_count: u32 = stands.iter().map(|s| s.at.len() as u32).sum();
         let mut per_model = vec![0u32; trees.len()];
         for s in &stands {
@@ -1155,7 +1220,7 @@ impl DenseVegetation {
         let blade_field =
             matches!(settings.grass, GrassMode::Drawn | GrassMode::Stored).then(|| {
                 let fif = RendererDesc::default().frames_in_flight;
-                Blades::new(renderer, gpu, MEADOW, MEADOW_SIDE, settings.blades, fif)
+                Blades::new(renderer, gpu, meadow, MEADOW_SIDE, settings.blades, fif)
             });
         let glow = gpu
             .create_mesh_pipeline(
@@ -1192,6 +1257,11 @@ impl DenseVegetation {
         let moon = renderer
             .texture(extras_mount, AssetId::from_name(MOON))
             .expect("moon texture");
+        let stones = if lakeside {
+            lakeside::stone_models(renderer, extras_mount)
+        } else {
+            Vec::new()
+        };
 
         frame += 1;
         let listed = [scene];
@@ -1226,6 +1296,7 @@ impl DenseVegetation {
                     specular_roughness: 0.05,
                     specular_ior: 1.333,
                     transmission_weight: 1.0,
+                    transmission_dispersion_scale: if settings.pond_dispersion { 1.0 } else { 0.0 },
                     ..Material::default()
                 }),
                 create(Material {
@@ -1239,6 +1310,9 @@ impl DenseVegetation {
         let mut poses = Vec::new();
         {
             let mut w = f.scene(scene).expect("scene writer");
+            if lakeside {
+                lakeside::scatter(&mut w, &heights, &stones, settings.rt_range);
+            }
             let world = w
                 .create_transform_group(&TransformGroupDesc {
                     count: 1,
@@ -1537,7 +1611,7 @@ impl DenseVegetation {
         }
         let clusters = self.settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
         if clusters > 0 {
-            let center = [MEADOW[0] + MEADOW_SIDE / 2.0, MEADOW[1] + MEADOW_SIDE / 2.0];
+            let center = self.grass.corner.map(|v| v + MEADOW_SIDE / 2.0);
             let root = c
                 .put_root(&fireflies::Root {
                     scene: c.root,
@@ -1631,6 +1705,8 @@ pub struct Run {
     pub capture: Option<Capture>,
     pub scripts: Vec<(Script, Vec<Sample>)>,
     pub tree_count: u32,
+    pub peak_resident_texture_bytes: u64,
+    pub peak_loading_texture_bytes: u64,
     pub terrain_patches: u32,
     /// Cook, mounts and scene setup, ms.
     pub load_ms: f64,
@@ -1728,6 +1804,8 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
     let mut exact_ids: Vec<u64> = Vec::new();
     let mut exact = Vec::new();
     let mut last: Option<(u64, TimelinePoint)> = None;
+    let mut peak_resident_texture_bytes = 0;
+    let mut peak_loading_texture_bytes = 0;
     let mut closed = false;
     let base = fixed_time(scene.frame + 1).absolute;
     let mut clock = 0u64;
@@ -1968,6 +2046,11 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 f.end().expect("end frame")
             };
             last = Some((id, point));
+            let pool = renderer
+                .residency()
+                .class(orr::scene::ResidencyClass::Textures);
+            peak_resident_texture_bytes = peak_resident_texture_bytes.max(pool.resident_bytes);
+            peak_loading_texture_bytes = peak_loading_texture_bytes.max(pool.loading_bytes);
             if !counting {
                 i += 1;
                 continue;
@@ -2054,6 +2137,8 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
         capture,
         scripts: collected,
         tree_count: scene.tree_count,
+        peak_resident_texture_bytes,
+        peak_loading_texture_bytes,
         terrain_patches: scene.terrain_patches(),
         load_ms,
         memory,

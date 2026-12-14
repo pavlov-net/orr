@@ -1755,6 +1755,32 @@ fn instanced(path: &Path, instances: &[([f32; 3], [f32; 4], [f32; 3])]) {
 }
 
 #[test]
+fn expanded_instances_keep_their_transforms_in_the_selected_space() {
+    let path = dir("gltf-expanded").join("forest.glb");
+    let q = [0.0, 0.0, 0.0, 1.0];
+    instanced(
+        &path,
+        &[([0.0; 3], q, [1.0; 3]), ([3.0, 1.0, 2.0], q, [2.0; 3])],
+    );
+    let mut settings = GltfSettings {
+        layout: GltfLayout::Expanded,
+        ..GltfSettings::default()
+    };
+    let (scene, _) = cook(&path, settings.clone()).unwrap();
+    let whole = mesh_of(&scene, "g/mesh", 0);
+    assert_eq!(triangle_set(&whole).len(), 6);
+    assert_eq!(whole.info.header.bounds.max, [15.0, 1.0, 8.0]);
+
+    settings.models.push(NodeSelect {
+        node: "tree".into(),
+    });
+    let (selection, _) = cook(&path, settings).unwrap();
+    let tree = mesh_of(&selection, &ModelName::source("tree").mesh("g"), 0);
+    assert_eq!(triangle_set(&tree).len(), 4);
+    assert_eq!(tree.info.header.bounds.max, [5.0, 1.0, 4.0]);
+}
+
+#[test]
 fn gpu_instancing_becomes_instance_pages() {
     let d = dir("gltf-instancing");
     let path = d.join("forest.glb");

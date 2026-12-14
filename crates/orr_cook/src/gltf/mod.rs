@@ -35,7 +35,8 @@
 //! Nodes hidden by `KHR_node_visibility` or the core `visible` property of glTF 2.1 are not
 //! cooked, nor are their subtrees; hidden joints still pose their skins.
 //!
-//! In either layout a node with `EXT_mesh_gpu_instancing` is placed as a model of its own, in the
+//! [`GltfLayout::Expanded`] bakes unskinned instances into their enclosing model.
+//! Otherwise a node with `EXT_mesh_gpu_instancing` is placed as a model of its own, in the
 //! scene layout named after the node and in its mesh's space, whatever the selection; its
 //! instances, scene space from the node's transform times each instance's, become placements.
 //! Those of a node that moves hang from its rig's joint, in the joint's bind space, on pages of
@@ -118,6 +119,9 @@ pub enum GltfLayout {
     /// Every placed glTF mesh is a model in its own space, and every node and instance
     /// holding it a placement.
     Meshes,
+    /// Like [`Self::Scene`], with unskinned instances baked into their model so the model
+    /// can be placed as a unit. Skinned instances keep their separate poses.
+    Expanded,
 }
 
 /// How a primitive's vertices are skinned.
@@ -1496,6 +1500,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         .iter()
         .copied()
         .filter(|&n| instancing(&src, n).is_some())
+        .filter(|&n| settings.layout != GltfLayout::Expanded || node(n).skin().is_some())
         .collect();
     let mut is_instanced = vec![false; graph.parent.len()];
     instanced.iter().for_each(|&n| is_instanced[n] = true);
@@ -1798,25 +1803,39 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
             }
         };
         let weights = at.weights().or_else(|| mesh.weights()).unwrap_or_default();
-        for prim in surfaces(&mesh) {
-            let placing = Placing {
-                mesh: mesh.index(),
-                world,
-                weights,
-                binding: binding.as_ref(),
-                tangent_set: b.tangent_set(&prim),
-                displaced: b.displaces(&prim),
-            };
-            let carries = models[m].tangents;
-            read_primitive(&data, &prim, &placing, &cx, carries)
-                .and_then(|part| models[m].append(part, &placing, &cx))
-                .map_err(|e| {
-                    fail(format!(
-                        "mesh {} primitive {}: {e}",
-                        mesh.index(),
-                        prim.index()
-                    ))
-                })?;
+        let copies = if settings.layout == GltfLayout::Expanded
+            && at.skin().is_none()
+            && instancing(&src, n).is_some()
+        {
+            let mut locals = instance_locals(&inst, n).map_err(fail)?;
+            for local in &mut locals {
+                *local = world * *local;
+            }
+            Some(locals)
+        } else {
+            None
+        };
+        for &world in copies.as_deref().unwrap_or(&[world]) {
+            for prim in surfaces(&mesh) {
+                let placing = Placing {
+                    mesh: mesh.index(),
+                    world,
+                    weights,
+                    binding: binding.as_ref(),
+                    tangent_set: b.tangent_set(&prim),
+                    displaced: b.displaces(&prim),
+                };
+                let carries = models[m].tangents;
+                read_primitive(&data, &prim, &placing, &cx, carries)
+                    .and_then(|part| models[m].append(part, &placing, &cx))
+                    .map_err(|e| {
+                        fail(format!(
+                            "mesh {} primitive {}: {e}",
+                            mesh.index(),
+                            prim.index()
+                        ))
+                    })?;
+            }
         }
     }
 

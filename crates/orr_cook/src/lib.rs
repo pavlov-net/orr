@@ -68,6 +68,7 @@
 //! - with [`GltfLayout::Meshes`], instead of all three, a model `N/model/mesh/<i>` per glTF
 //!   mesh the scene places (`.../morph/<k>` for each other set of morph weights), in the mesh's
 //!   space, placed by instance pages `N/instances...`,
+//! - with [`GltfLayout::Expanded`], unskinned instances baked into the scene or selected subtree,
 //! - `<model>/baked/<k>` for the copies of a model whose transform collapses an axis, with the
 //!   transform applied,
 //! - a model `N/model/<rig>` for each set of meshes that moves together, in scene space, named
