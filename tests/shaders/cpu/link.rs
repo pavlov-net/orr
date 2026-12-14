@@ -139,7 +139,7 @@ fn a_large_surface_linked_into_orr_gets_its_own_stage() {
     let variant = orr_shaders::Variant::requested().unwrap();
     let sizes = path_stage_sizes(&orr_strata::KERNELS, SCENE_MOST, variant).unwrap();
     let hit = sizes.stages.iter().find(|s| {
-        (s.entry, s.geometry) == ("surface_hit", ".copies") && s.surface_type == Some("Strata")
+        (s.entry, s.geometry) == ("surface_hit", ".triangles") && s.surface_type == Some("Strata")
     });
     assert!(hit.is_some_and(|h| h.own.is_some()), "{hit:?}");
     let view = sizes.stages.iter().find(|s| s.entry == "emitter_view");
