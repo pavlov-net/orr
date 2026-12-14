@@ -387,17 +387,17 @@ fn each_linked_type_gets_stages_of_its_own_code() {
     let sizes = orr_lighting::path_stage_sizes(&linked::KERNELS, SCENE_MOST, requested())
         .unwrap()
         .stages;
-    let own = |entry: &str, surface: u8| {
+    let own = |entry: &str, geometry: &str, surface: u8| {
         let stage = sizes
             .iter()
-            .find(|s| (s.entry, s.geometry, s.hit_surface) == (entry, ".copies", surface.into()));
+            .find(|s| (s.entry, s.geometry, s.hit_surface) == (entry, geometry, surface.into()));
         stage
             .and_then(|s| Some((s.own?, i64::from(s.instructions))))
             .expect("a stage made for the type")
     };
-    assert!(own("surface_hit", CONTEXT).0 < 0);
+    assert!(own("surface_hit", ".triangles", CONTEXT).0 < 0);
     // A copy of the standard stage would add at least the standard stage's own size.
-    let (rings, whole) = own("cover_hit", RINGS);
+    let (rings, whole) = own("cover_hit", ".copies", RINGS);
     assert!(0 < rings && rings < whole - rings, "{rings} of {whole}");
     let made_for = |surface: u8, role: orr_lighting::Role| {
         sizes
@@ -412,7 +412,7 @@ fn each_linked_type_gets_stages_of_its_own_code() {
     let rich = sizes
         .iter()
         .find(|s| {
-            (s.entry, s.geometry, s.hit_surface) == ("surface_hit", ".copies", CONTEXT.into())
+            (s.entry, s.geometry, s.hit_surface) == ("surface_hit", ".triangles", CONTEXT.into())
         })
         .map(|s| s.rich);
     assert_eq!(rich, Some(false));

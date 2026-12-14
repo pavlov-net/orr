@@ -725,6 +725,12 @@ impl Table {
                 continue;
             }
             *first = Some(hit_groups.len() as u32);
+            // The producer stage also handles copies. Share its closest-hit code across
+            // both records while keeping the shorter copy any-hit for traversal.
+            let hit_geometry = match geometry {
+                Geometry::Copies | Geometry::Producers if producers => Geometry::Triangles,
+                _ => geometry,
+            };
             for pin in 0..pins {
                 // The pin keeps its place among the kind's groups, with no shader.
                 if surfaces != 0 && pin == 0 && !two_sided {
@@ -743,7 +749,7 @@ impl Table {
                 hit_groups.push(HitGroup {
                     closest_hit: hit.map(|e| {
                         let role = if face { Role::FaceHit } else { Role::Hit };
-                        let spec = pinned(e, role, pin, geometry);
+                        let spec = pinned(e, role, pin, hit_geometry);
                         let bit = if !face && emitter(pin, emissive) {
                             MAY_EMITTER
                         } else {
