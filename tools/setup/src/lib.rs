@@ -1,6 +1,6 @@
 //! The pins in the workspace's `Cargo.toml`, `[workspace.metadata.setup]`, and fetching what
-//! they name into `.tools/`: the Slang release, repositories at a commit, files by sha256 and the
-//! render playlists. Nothing here builds orr, so it runs before Slang is there.
+//! they name into `.tools/`: repositories at a commit, files by sha256 and the render playlists.
+//! Nothing here builds orr, so it runs before the build's own inputs are there.
 
 #![allow(missing_docs, reason = "not an API")]
 
@@ -85,7 +85,6 @@ pub fn tools_dir() -> PathBuf {
 #[serde(deny_unknown_fields)]
 pub struct Pins {
     pub tools: BTreeMap<String, Tool>,
-    pub slang: Slang,
     pub git: BTreeMap<String, Git>,
     pub files: BTreeMap<String, File>,
     pub playlists: BTreeMap<String, playlist::Pin>,
@@ -173,61 +172,6 @@ fn dotted(version: &[u64]) -> String {
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join(".")
-}
-
-/// The Slang release the shaders build with, and its archive for each host by sha256.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Slang {
-    pub version: String,
-    /// By the archive's name after `slang-<version>-`.
-    pub sha256: BTreeMap<String, String>,
-}
-
-impl Slang {
-    /// The archive for this host, as `sha256`'s key names it.
-    fn asset() -> Result<&'static str> {
-        let glibc_228 = match std::env::var("SLANG_ASSET").as_deref() {
-            Err(_) | Ok("default") => false,
-            Ok("glibc-2.28") => true,
-            Ok(other) => {
-                return Err(format!(
-                    "unknown SLANG_ASSET {other:?} (default or glibc-2.28)"
-                ));
-            }
-        };
-        match (std::env::consts::OS, std::env::consts::ARCH, glibc_228) {
-            ("linux", "x86_64", false) => Ok("linux-x86_64.tar.gz"),
-            ("linux", "x86_64", true) => Ok("linux-x86_64-glibc-2.28.tar.gz"),
-            ("macos", "aarch64", _) => Ok("macos-aarch64.tar.gz"),
-            ("windows", "x86_64", _) => Ok("windows-x86_64.zip"),
-            (os, arch, _) => Err(format!("Slang has no release for {os} on {arch}")),
-        }
-    }
-
-    /// Fetches the release into `.tools/slang-<version>` unless the archive it came from is this
-    /// one; whether it downloaded.
-    pub fn fetch(&self) -> Result<bool> {
-        let asset = Self::asset()?;
-        let sha256 = self
-            .sha256
-            .get(asset)
-            .ok_or_else(|| format!("no sha256 for Slang's {asset}"))?;
-        let dest = tools_dir().join(format!("slang-{}", self.version));
-        let marker = dest.join(".asset-sha256");
-        if fetch::marked(&marker, sha256) {
-            return Ok(false);
-        }
-        let url = format!(
-            "https://github.com/shader-slang/slang/releases/download/v{0}/slang-{0}-{asset}",
-            self.version
-        );
-        let archive = fetch::checked(&url, sha256)?;
-        fetch::clear(&dest)?;
-        fetch::unpack(asset, &archive, &dest)?;
-        fetch::write(&marker, sha256.as_bytes())?;
-        Ok(true)
-    }
 }
 
 /// An option that fetches more than the build needs.

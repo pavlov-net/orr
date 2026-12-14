@@ -115,22 +115,6 @@ pub(crate) fn clear(dir: &Path) -> Result<()> {
     }
 }
 
-/// Unpacks `archive`, a `.zip` or a `.tar.gz` by `name`, into `dest`.
-pub(crate) fn unpack(name: &str, archive: &[u8], dest: &Path) -> Result<()> {
-    let fail = |e: &dyn std::fmt::Display| format!("{name}: {e}");
-    if name.ends_with(".zip") {
-        zip::ZipArchive::new(Cursor::new(archive))
-            .and_then(|mut z| z.extract(dest))
-            .map_err(|e| fail(&e))
-    } else if name.ends_with(".tar.gz") {
-        tar::Archive::new(flate2::read::GzDecoder::new(archive))
-            .unpack(dest)
-            .map_err(|e| fail(&e))
-    } else {
-        Err(fail(&"is neither a .zip nor a .tar.gz"))
-    }
-}
-
 /// The file `member` of the zip `archive`.
 pub(crate) fn unzip_member(archive: &[u8], member: &str) -> Result<Vec<u8>> {
     let fail = |e: &dyn std::fmt::Display| format!("{member}: {e}");

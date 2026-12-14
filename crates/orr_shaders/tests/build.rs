@@ -349,7 +349,7 @@ fn spirv_validation_runs_in_process() {
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
     let message = code_error(&out, "k", PLAIN);
     assert!(
-        message.contains("Validation of generated SPIR-V failed"),
+        message.contains("spirv-val rejected the final SPIR-V"),
         "{message}"
     );
 }
@@ -748,7 +748,7 @@ fn cooperative_vectors_stay_out_of_records() {
             .unwrap_or_else(|e| panic!("{e}"));
         let message = code_error(&out, "k", PLAIN);
         assert!(
-            message.contains("Validation of generated SPIR-V failed"),
+            message.contains("spirv-val rejected the final SPIR-V"),
             "{message}"
         );
     }

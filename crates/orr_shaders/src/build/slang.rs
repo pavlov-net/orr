@@ -260,7 +260,7 @@ pub(super) struct Library {
     validator: OnceLock<Result<Validator, String>>,
 }
 
-/// The SPIR-V validator of the release's slang-glslang library: the SPIRV-Tools build and
+/// The SPIR-V validator of the SDK's slang-glslang library: the SPIRV-Tools build and
 /// options (Vulkan 1.4, scalar block layout) of Slang's own `-validate-with-downstream-compiler`
 /// check.
 struct Validator {
@@ -283,7 +283,7 @@ impl Library {
             // SAFETY: as above.
             _ => unsafe { libloading::Library::new(path)? },
         };
-        // SAFETY: the symbols are declared with the signatures of the release's slang.h.
+        // SAFETY: the symbols are declared with the signatures of the pinned slang.h.
         let api = unsafe { sys::SlangLib::from_library(library)? };
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let dir = CString::new(dir.to_string_lossy().as_bytes()).expect("path has no nul");
@@ -314,14 +314,17 @@ impl Library {
     }
 
     fn load_validator(&self) -> Result<Validator, String> {
-        let name = if cfg!(windows) {
-            "slang-glslang.dll".to_owned()
-        } else if cfg!(target_os = "macos") {
-            format!("libslang-glslang-{}.dylib", self.build_tag().trim())
+        // Slang names it with the numeric part of its version on Linux and macOS, as it looks
+        // for it itself.
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let path = if cfg!(windows) {
+            Some(dir.join("slang-glslang.dll"))
         } else {
-            format!("libslang-glslang-{}.so", self.build_tag().trim())
-        };
-        let path = self.path.with_file_name(name);
+            let tag = self.build_tag();
+            let numeric = tag.trim().split('-').next().unwrap_or_default();
+            super::locate::shared_library(dir, &format!("libslang-glslang-{numeric}"))
+        }
+        .ok_or_else(|| format!("no slang-glslang library beside {}", self.path.display()))?;
         let library: libloading::Library = cfg_select! {
             // SAFETY: as for the Slang library; Slang loads the same file for its own check.
             windows => unsafe {
@@ -379,8 +382,8 @@ impl GlobalSession {
             Some(com) if !failed(r) => com,
             _ => return Err(format!("slang_createGlobalSession2 failed: {r:#x}")),
         };
-        // Slang loads its SPIR-V tools by file name, which can find another release's copy
-        // on the search path; pin them to the release beside the library.
+        // Slang loads its SPIR-V tools by file name, which can find another Slang's copy
+        // on the search path; pin them to the ones beside the library.
         use sys::SlangPassThrough as P;
         for tool in [
             P::SLANG_PASS_THROUGH_GLSLANG,

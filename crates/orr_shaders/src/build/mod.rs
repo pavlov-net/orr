@@ -1,4 +1,4 @@
-//! Build-script support: reads a crate's Slang kernels with the pinned Slang release in process,
+//! Build-script support: reads a crate's Slang kernels with the Vulkan SDK's Slang in process,
 //! checks layouts and lints, and generates Rust; and compiles the kernels' code.
 
 mod api;
@@ -33,7 +33,7 @@ pub use cpu::CpuLibrary;
 pub use editor::Editor;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
-use locate::SLANG_VERSION;
+use locate::{SLANG_VERSION, VULKAN_SDK_VERSION};
 #[cfg(feature = "hot-reload")]
 pub use reload::{Reload, Watcher};
 use toolchain::{SLANG_STD, SLANGC_OPTIONS};
@@ -51,8 +51,8 @@ fn load_reason(e: &libloading::Error) -> String {
 /// A build failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a path that is not absolute,
-    /// or the `ORR_<ITEM>` path is not the tool.
+    /// `VULKAN_SDK`, `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a path that is
+    /// not absolute or does not exist.
     #[error("{var} is {}, which {problem}", path.display())]
     BadPath {
         /// The variable.
@@ -77,10 +77,23 @@ pub enum Error {
         /// The directory the search for `.tools` started from.
         searched_from: PathBuf,
     },
-    /// The release's Slang library could not be loaded, or lacks a function of the release orr
-    /// needs.
+    /// `VULKAN_SDK` is unset.
     #[error(
-        "cannot load the Slang library at {}: {}; orr needs exactly {SLANG_VERSION} (run `cargo run -p setup` or point ORR_SLANGC at a {SLANG_VERSION} release)",
+        "VULKAN_SDK is unset; orr compiles its kernels with the Slang of Vulkan SDK {VULKAN_SDK_VERSION}: install it and set VULKAN_SDK to its root (on macOS, source its setup-env.sh)"
+    )]
+    NoVulkanSdk,
+    /// The Vulkan SDK in `VULKAN_SDK` has no Slang library.
+    #[error(
+        "the Vulkan SDK at {} has no Slang library; orr needs Vulkan SDK {VULKAN_SDK_VERSION} with its Slang",
+        sdk.display()
+    )]
+    NoSlang {
+        /// The SDK root.
+        sdk: PathBuf,
+    },
+    /// The SDK's Slang library could not be loaded, or lacks a function of the Slang orr needs.
+    #[error(
+        "cannot load the Slang library at {}: {}; orr needs exactly Slang {SLANG_VERSION}, from Vulkan SDK {VULKAN_SDK_VERSION}",
         path.display(),
         load_reason(source)
     )]
@@ -92,7 +105,7 @@ pub enum Error {
     },
     /// The Slang library reports a version other than the one orr needs.
     #[error(
-        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION} (run `cargo run -p setup` or point ORR_SLANGC at a {SLANG_VERSION} release)",
+        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set VULKAN_SDK to Vulkan SDK {VULKAN_SDK_VERSION}",
         path.display()
     )]
     SlangVersion {
@@ -215,26 +228,9 @@ pub fn fetched(var: &str, relative: impl AsRef<Path>) -> Result<PathBuf, Error> 
     let start = env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .ok_or(Error::NoManifestDir)?;
-    // Build scripts run in their own crate's directory, so a relative path would name a
-    // different place for each crate.
-    let absolute = |name: &str| match env::var_os(name).filter(|v| !v.is_empty()) {
-        Some(v) if !Path::new(&v).is_absolute() => Err(Error::BadPath {
-            var: name.to_owned(),
-            path: v.into(),
-            problem: "is not an absolute path",
-        }),
-        v => Ok(v.map(PathBuf::from)),
-    };
-    let found = if let Some(path) = absolute(var)? {
-        if !path.exists() {
-            return Err(Error::BadPath {
-                var: var.to_owned(),
-                path,
-                problem: "does not exist",
-            });
-        }
+    let found = if let Some(path) = existing_var(var)? {
         Some(path)
-    } else if let Some(tools) = absolute("ORR_TOOLS")? {
+    } else if let Some(tools) = absolute_var("ORR_TOOLS")? {
         Some(tools.join(relative)).filter(|p| p.exists())
     } else {
         start
@@ -249,6 +245,32 @@ pub fn fetched(var: &str, relative: impl AsRef<Path>) -> Result<PathBuf, Error> 
     })?;
     println!("cargo::rerun-if-changed={}", path.display());
     Ok(path)
+}
+
+/// The path in the variable `name`, when set and not empty, which must be absolute: build scripts
+/// run in their own crate's directory, so a relative path would name a different place for each
+/// crate.
+fn absolute_var(name: &str) -> Result<Option<PathBuf>, Error> {
+    match env::var_os(name).filter(|v| !v.is_empty()) {
+        Some(v) if !Path::new(&v).is_absolute() => Err(Error::BadPath {
+            var: name.to_owned(),
+            path: v.into(),
+            problem: "is not an absolute path",
+        }),
+        v => Ok(v.map(PathBuf::from)),
+    }
+}
+
+/// As [`absolute_var`], and the path must exist.
+fn existing_var(name: &str) -> Result<Option<PathBuf>, Error> {
+    match absolute_var(name)? {
+        Some(path) if !path.exists() => Err(Error::BadPath {
+            var: name.to_owned(),
+            path,
+            problem: "does not exist",
+        }),
+        v => Ok(v),
+    }
 }
 
 fn lint_lines(lints: &[LintError]) -> String {

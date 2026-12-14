@@ -1,5 +1,5 @@
 name: setup
-description: Installs the pinned Rust toolchain and tools, fetches what Cargo.toml pins into .tools, and restores the build caches.
+description: Installs the pinned Rust toolchain, tools and Vulkan SDK, fetches what Cargo.toml pins into .tools, and restores the build caches.
 
 runs:
   using: composite
@@ -7,6 +7,7 @@ runs:
     - name: Install the Rust toolchain
       shell: bash
       run: rustup toolchain install
+    - uses: ./.github/actions/vulkan-sdk
     # Only main saves a cache: one a pull request saves only that pull request can restore.
     # The workflow saves this one after the build has fetched every crate, and drops the ones
     # it replaces.
@@ -63,7 +64,6 @@ runs:
       shell: pwsh
       run: |
         "DLSS_SDK=${{ github.workspace }}\.tools\DLSS" >> $env:GITHUB_ENV
-        "VULKAN_SDK=${{ github.workspace }}\.tools\vulkan-headers" >> $env:GITHUB_ENV
         "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
     # Cargo tracks rustc but not these, nor the pins setup fetches, nor how ci-target.sh
     # prepares target/, so a change to any of them must not restore an older target/. Workflow

@@ -8,22 +8,21 @@ use setup::{Pins, Set};
 
 const HELP: &str = "\
 Fetches what [workspace.metadata.setup] in the workspace's Cargo.toml pins into .tools/
-(ORR_TOOLS overrides it): the Slang release and the repositories the build reads. What is
-already there at its pin stays. Build scripts and tests never download: run this after cloning
-and after a pin changes.
+(ORR_TOOLS overrides it): the repositories and files the build and tests read. What is
+already there at its pin stays. Slang comes from the Vulkan SDK (VULKAN_SDK), which this does
+not install. Build scripts and tests never download: run this after cloning and after a pin
+changes.
 
 usage: cargo run -p setup -- [OPTIONS]
 
   --dev              also fetch the render test playlists and check that contributor tools
                      (prek, typos, cargo-nextest) are installed at their pinned versions
   --dlss             also what compiling orr_dlss against NGX needs: the DLSS SDK's headers
-                     and link libraries (DLSS_SDK) and the Vulkan headers (VULKAN_SDK)
+                     and link libraries (DLSS_SDK)
   --ntc              also LibNTC, for orr_cook's ntc feature
   --validation-data  also the reference data tests check orr's tables and importers against
   --complete-scenes  also every file of the complete playlist, which render_gpu's --complete
                      runs, not only its stages
-
-SLANG_ASSET=glibc-2.28 fetches Slang's Linux build for glibc older than 2.34.
 
 Exits 0 when everything is fetched (and, with --dev, every tool is new enough), 1 when a
 checked tool isn't, and 2 when something can't be fetched.
@@ -123,8 +122,6 @@ fn run(options: &Options) -> setup::Result<Found> {
         }
     }
 
-    let slang = pins.slang.fetch();
-    found.report(&format!("slang {}", pins.slang.version), slang);
     // Before the files, which may go into a checkout.
     for (name, git) in pins.git.iter().filter(|(_, g)| wanted(g.set)) {
         found.report(&format!("{name} {}", git.commit), git.fetch(name));

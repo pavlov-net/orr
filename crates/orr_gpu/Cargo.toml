@@ -19,7 +19,7 @@ nsight-perf = ["dep:bindgen"]
 # Profiling with Tracy across orr's crates.
 tracy = ["dep:tracy-client", "dep:tracy-client-sys"]
 # Compiles the kernel code no pack or the kernel store holds, from the sources its build read,
-# with the Slang release that build loaded. Without it, such code is a `KernelError::Missing`.
+# with the Slang that build loaded. Without it, such code is a `KernelError::Missing`.
 compile-kernels = ["orr_shaders/build"]
 
 [dependencies]

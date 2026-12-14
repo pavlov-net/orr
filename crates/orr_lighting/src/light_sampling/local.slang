@@ -334,12 +334,12 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     while (pending)
     {
         uint light = WaveActiveMin(id);
-        bool same = id == light;
-        uint named = WaveActiveSum(same ? 1u : 0u);
-        uint before = WavePrefixCountBits(same);
-        if (same && before == 0)
+        uint same = id == light ? 1u : 0u;
+        uint named = WaveActiveSum(same);
+        uint before = WavePrefixSum(same);
+        if (same != 0 && before == 0)
             gather(light, named);
-        pending = !same;
+        pending = same == 0;
     }
     GroupMemoryBarrierWithGroupSync();
 
