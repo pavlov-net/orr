@@ -30,6 +30,26 @@ __exported import orr_shaders.payload;
 /// The attributes of a triangle hit; an intersection shader reports its own type.
 public typealias TriangleAttributes = BuiltInTriangleIntersectionAttributes;
 
+// Coherent uint4 accesses require 16-byte alignment. Path buffers keep that
+// alignment at every word offset, including across shader calls.
+[ForceInline]
+public uint4 load_coherent(uint4* p)
+{
+    return spirv_asm {
+        OpCapability VulkanMemoryModelDeviceScope;
+        result : $$uint4 = OpLoad $p Aligned|MakePointerVisible|NonPrivatePointer !16 $(1u);
+    };
+}
+
+[ForceInline]
+public void store_coherent(uint4* p, uint4 v)
+{
+    spirv_asm {
+        OpCapability VulkanMemoryModelDeviceScope;
+        OpStore $p $v Aligned|MakePointerAvailable|NonPrivatePointer !16 $(1u);
+    };
+}
+
 /// Loads `*p` as another shader of the path stored it, made visible at device scope.
 [ForceInline]
 public T load_coherent<T>(T* p)
