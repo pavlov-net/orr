@@ -1233,7 +1233,7 @@ fn render_view_blurs_what_moves_while_the_shutter_is_open() {
         &sharp,
         tolerance,
     );
-    // Past lighting's camera jump distance, which resets its history but is no cut.
+    // The camera moving in place of the lamp, fast but with no cut.
     let camera = LampSettings {
         lamp: 0.0,
         camera: 2.2,
