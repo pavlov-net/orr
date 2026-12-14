@@ -273,6 +273,63 @@ fn instance_and_material_tables_read_back_as_written() {
 }
 
 #[test]
+fn ptlas_groups_neighbors_across_copy_ranges_without_moving_slots() {
+    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let (_workers, model) = mount_quad(&mut scenes);
+    let scene = scenes
+        .create_scene(&SceneDesc {
+            partition_instances: 2,
+            ..SceneDesc::default()
+        })
+        .unwrap();
+    let root = run_frame_at(&mut scenes, scene, DVec3::ZERO, |w| {
+        for i in 0..2 {
+            let group = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: 2,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: DVec3::X * f64::from(i),
+                })
+                .unwrap();
+            let range = w
+                .add_instances(&InstancesDesc {
+                    model,
+                    copies: 2,
+                    transforms: group,
+                    first: 0,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags::RAY,
+                    rt_range: 200.0,
+                    animation_range: 0.0,
+                    user_tag: i,
+                })
+                .unwrap();
+            assert_eq!(range.first, i * 2);
+            let near = transform(0, 0.0);
+            let mut far = near;
+            far.rows[0][3] = 80.0;
+            w.transforms(group, 0, 2).unwrap().fill(near);
+            w.transforms(group, 1 - i, 1).unwrap()[0] = far;
+        }
+    });
+    let state = read_buffer(root.slot_state, 4);
+    let partitions = state.iter().map(|s| s.rt_partition).collect::<Vec<_>>();
+    assert_ne!(partitions[0], partitions[1]);
+    assert_eq!(partitions[0], partitions[3]);
+    assert_eq!(partitions[1], partitions[2]);
+    let copies = read_buffer(root.instances, 4);
+    for (i, copy) in copies.iter().enumerate() {
+        assert_eq!(
+            (copy.user_tag, copy.group_index),
+            (i as u32 / 2, i as u32 % 2)
+        );
+    }
+    assert_clean();
+}
+
+#[test]
 fn transforms_land_in_one_scatter_from_one_or_four_threads() {
     const N: u32 = 100_000;
     let d = device();
@@ -639,11 +696,17 @@ fn a_removed_group_gives_its_id_to_the_next_and_one_in_use_stays() {
         assert!(refused.is_err(), "a group its copies read was removed");
         w.remove(range);
         w.remove_transform_group(g);
+        let removed = w.create_transform_group(&desc(4)).unwrap();
+        let stale = w.transforms(removed, 0, 4).unwrap();
+        w.remove_transform_group(removed);
         taken = w.create_transform_group(&desc(2)).unwrap();
+        stale.fill(transform(0, 1.0));
     });
     assert_eq!(taken, g);
     let r = read_buffer(root.groups.offset(u64::from(g.0)), 1)[0];
     assert_eq!(r.count, 2, "the id holds the new group's record");
+    let rows = read_buffer::<AffineRows>(r.current.cast(), 2);
+    assert!(bytemuck::bytes_of(&rows[0]).iter().all(|&b| b == 0));
     assert_clean();
 }
 

@@ -106,6 +106,9 @@ impl Default for SceneDesc {
 
 use orr_pack::AffineRows;
 
+mod placements;
+pub(crate) use placements::InitialPlacements;
+
 /// What the copies of one prototype of a placed page take of the emissive list: `stride`
 /// entries each for its `records`, after the entries of the prototypes before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2408,6 +2411,7 @@ pub trait MediumData: 'static {
 /// pieces of one returned slice, can be filled on different threads.
 pub struct SceneWriter<'f> {
     pub(crate) scene: &'f Scene,
+    pub(crate) placements: &'f InitialPlacements,
     pub(crate) device: &'f Device,
     pub(crate) kernels: &'static KernelSet,
     pub(crate) window: &'f UploadWindow,
@@ -2587,13 +2591,12 @@ impl<'f> SceneWriter<'f> {
         );
         let from = g.anchor;
         if to.cell != from.cell {
-            let slots: Vec<u32> = g
+            let mut slots: Vec<u32> = g
                 .slots
                 .iter()
                 .flat_map(|(&first, &n)| first..first + n)
                 .filter(|&i| cpu.ptlas.in_cells(i))
                 .collect();
-            cpu.ptlas.reserve_replace(self.device, &slots, to.cell)?;
             // Runs of consecutive slots, a record each.
             let mut runs: Vec<(u32, u32)> = Vec::new();
             for &slot in &slots {
@@ -2602,16 +2605,16 @@ impl<'f> SceneWriter<'f> {
                     _ => runs.push((slot, 1)),
                 }
             }
+            cpu.ptlas
+                .reserve_replace(self.device, &mut slots, to.cell)?;
             let rooms = runs
                 .iter()
                 .map(|&(_, n)| self.window.slice::<u32>(self.device, n))
                 .collect::<Result<Vec<_>>>()?;
-            let partitions = cpu.ptlas.replace(&slots, to.cell, self.frame);
+            cpu.ptlas.replace(&slots, to.cell, self.frame);
             let table = cpu.ptlas.slot_table.gpu();
-            let mut at = 0;
             for (&(first, n), (src, out)) in runs.iter().zip(rooms) {
-                out.copy_from_slice(&partitions[at..at + n as usize]);
-                at += n as usize;
+                out.copy_from_slice(cpu.ptlas.assignments(first, n));
                 cpu.records.push(Record::values(
                     self.next_seq(),
                     table.offset(u64::from(first)),
@@ -2649,6 +2652,7 @@ impl<'f> SceneWriter<'f> {
                     ))
                 }
                 Some(g) if g.kind.is_some() => {
+                    self.placements.remove(group);
                     self.scene.clear_group(cpu, self.frame, group, seq);
                     None
                 }
@@ -2668,7 +2672,7 @@ impl<'f> SceneWriter<'f> {
         without_motion: bool,
     ) -> Result<&'f mut [AffineRows]> {
         let (src, out) = self.window.slice::<AffineRows>(self.device, count)?;
-        let current = {
+        let (current, initial) = {
             let mut cpu = self.scene.cpu.lock().unwrap();
             let g = cpu
                 .groups
@@ -2690,13 +2694,21 @@ impl<'f> SceneWriter<'f> {
             if without_motion && count > 0 {
                 g.still.push((first, count));
             }
-            g.buffers[g.current]
+            let current = g.buffers[g.current]
                 .gpu()
                 .cast::<AffineRows>()
-                .offset(u64::from(first))
+                .offset(u64::from(first));
+            (
+                current,
+                g.created_frame == self.frame && g.kind == Some(GroupKind::Placements),
+            )
         };
         self.push(Record::values(self.next_seq(), current, src, count));
-        Ok(out)
+        if initial {
+            Ok(self.placements.write(group, first, count, src))
+        } else {
+            Ok(out)
+        }
     }
 
     fn instance_word(&self, slot: u32, byte: usize) -> u64 {
@@ -2744,13 +2756,15 @@ impl<'f> SceneWriter<'f> {
         } else {
             0
         };
-        let (first, entry, partitions, table, run) = {
+        let (first, entry, run) = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();
-            let cell = cpu
+            let group = cpu
                 .groups
                 .get(desc.transforms.0 as usize)
-                .and_then(Option::as_ref)
-                .map_or(IVec3::ZERO, |g| g.anchor.cell);
+                .and_then(Option::as_ref);
+            let cell = group.map_or(IVec3::ZERO, |g| g.anchor.cell);
+            let initial = group
+                .is_some_and(|g| g.created_frame == self.frame && g.writer == GroupWriter::Cpu);
             let body = model.body_run(desc.pose.is_some());
             let runs = cpu.copy_runs(desc.model.0, model.chained, body);
             cpu.ptlas.check_runs([(runs, desc.copies)])?;
@@ -2791,16 +2805,20 @@ impl<'f> SceneWriter<'f> {
                 };
             }
             cpu.hold_slots(groups, first, desc.copies);
-            let partitions = cpu.ptlas.place(first, desc.copies, cell, cost);
-            (first, entry, partitions, cpu.ptlas.slot_table.gpu(), run)
+            cpu.ptlas.place(first, desc.copies, cell, cost);
+            if initial {
+                self.placements.add(desc, first, partitions_src);
+            } else {
+                partitions_out.copy_from_slice(cpu.ptlas.assignments(first, desc.copies));
+                cpu.records.push(Record::values(
+                    self.next_seq(),
+                    cpu.ptlas.slot_table.entry(first),
+                    partitions_src,
+                    desc.copies,
+                ));
+            }
+            (first, entry, run)
         };
-        partitions_out.copy_from_slice(&partitions);
-        self.push(Record::values(
-            self.next_seq(),
-            table.offset(u64::from(first)),
-            partitions_src,
-            desc.copies,
-        ));
         if let Some(room) = entries {
             self.put_entries(room, first, entry, ranks);
         }

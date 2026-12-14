@@ -1,5 +1,5 @@
 //! A scene's partitioned TLAS: instance index = slot, part instances from `part_base`,
-//! producer entries from `producer_base`. Copies take cell partitions in copy order, per
+//! producer entries from `producer_base`. Copies take cell partitions per
 //! transform-group anchor cell, at most `partition_instances` instances to a partition, a
 //! posed copy counting its body and its part run; movers without animated parts sit in the
 //! global partition until their transform has rested for 30 frames. The `ptlas` kernels
@@ -23,7 +23,8 @@ use orr_gpu::{
     MemoryPriority, PtlasArgs, PtlasLimits, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp,
     RtasOpDesc, Stages, Tlas, partition_translation,
 };
-use orr_math::IVec3;
+use orr_math::{IVec3, Vec3};
+use orr_pack::instance::{POSITION_BITS, morton};
 use rustc_hash::FxHashMap;
 
 use crate::memory::{SlotFrames, UploadWindow};
@@ -810,17 +811,31 @@ impl Ptlas {
     }
 
     /// Puts `count` copies from slot `first`, each counting `cost` instances, into
-    /// partitions of `cell`, in order; returns each copy's partition.
-    pub(crate) fn place(&mut self, first: u32, count: u32, cell: IVec3, cost: u32) -> Vec<u32> {
+    /// partitions of `cell`. The frame puts initial CPU placements in spatial order.
+    pub(crate) fn place(&mut self, first: u32, count: u32, cell: IVec3, cost: u32) {
         self.high_water = self.high_water.max(first + count);
-        (first..first + count)
-            .map(|slot| self.place_one(slot, cell, cost))
-            .collect()
+        for slot in first..first + count {
+            self.place_one(slot, cell, cost);
+        }
     }
 
-    /// Puts slot `slot`'s copy, counting `cost` instances, into a partition of `cell`;
-    /// returns its partition.
-    fn place_one(&mut self, slot: u32, cell: IVec3, cost: u32) -> u32 {
+    pub(crate) fn assignments(&self, first: u32, count: u32) -> &[u32] {
+        &self.slot_partition[first as usize..(first + count) as usize]
+    }
+
+    pub(crate) fn placed_cost(&self, slot: u32) -> Option<u32> {
+        (self.slot_partition[slot as usize] != PARTITION_NONE)
+            .then_some(self.slot_cost[slot as usize])
+    }
+
+    /// Only equal-cost copies in one cell may trade places. Each partition keeps its
+    /// translation, count and room for part runs even where other copies already occupy it.
+    pub(crate) fn group_spatially(&mut self, points: &[(u32, Vec3)]) {
+        spatial_order(&mut self.slot_partition, points);
+    }
+
+    /// Puts slot `slot`'s copy, counting `cost` instances, into a partition of `cell`.
+    fn place_one(&mut self, slot: u32, cell: IVec3, cost: u32) {
         self.slot_cost[slot as usize] = cost;
         let open = self
             .open
@@ -836,7 +851,7 @@ impl Ptlas {
         let Some(p) = open.or_else(|| fits.then(free)) else {
             self.unplaced += 1;
             self.slot_partition[slot as usize] = PARTITION_NONE;
-            return PARTITION_NONE;
+            return;
         };
         let part = &mut self.partitions[p as usize];
         if part.count == 0 {
@@ -847,7 +862,6 @@ impl Ptlas {
         self.open.insert(cell, p);
         self.changed.insert(p);
         self.slot_partition[slot as usize] = p;
-        p
     }
 
     /// Whether slot `slot` sits in a cell partition, or would were there room: not a skinned
@@ -860,9 +874,11 @@ impl Ptlas {
     pub(crate) fn reserve_replace(
         &mut self,
         device: &Device,
-        slots: &[u32],
+        slots: &mut [u32],
         cell: IVec3,
     ) -> Result<()> {
+        // Keep spatial neighbors together when their anchor crosses a cell boundary.
+        moving_order(slots, &self.slot_cost, &self.slot_partition);
         // The partitions `place` would open, taking them in order.
         let max = self.max_per_partition;
         let mut room = self
@@ -870,7 +886,7 @@ impl Ptlas {
             .get(&cell)
             .map_or(0, |&p| max - self.partitions[p as usize].count);
         let mut needed = 0;
-        for &slot in slots {
+        for &slot in slots.iter() {
             let cost = self.slot_cost[slot as usize];
             if cost > max {
                 continue;
@@ -885,16 +901,13 @@ impl Ptlas {
     }
 
     /// Moves `slots`, each in [`Self::in_cells`], into partitions of `cell` in `frame`, in
-    /// order and at their cost, as [`Self::place`] puts copies; returns each one's partition.
-    pub(crate) fn replace(&mut self, slots: &[u32], cell: IVec3, frame: u64) -> Vec<u32> {
-        slots
-            .iter()
-            .map(|&slot| {
-                let cost = self.slot_cost[slot as usize];
-                self.remove(slot, 1, frame);
-                self.place_one(slot, cell, cost)
-            })
-            .collect()
+    /// the order [`Self::reserve_replace`] prepared.
+    pub(crate) fn replace(&mut self, slots: &[u32], cell: IVec3, frame: u64) {
+        for &slot in slots {
+            let cost = self.slot_cost[slot as usize];
+            self.remove(slot, 1, frame);
+            self.place_one(slot, cell, cost);
+        }
     }
 
     /// Places a cooked page's slots: `runs` consecutive slot counts from `first`, each run a
@@ -1391,9 +1404,70 @@ fn desc(limits: PtlasLimits) -> RtasOpDesc {
     }
 }
 
+// The sequence of costs determines how many partitions a move needs. Sorting all
+// slots together can waste room in the destination cell's open partition.
+fn moving_order(slots: &mut [u32], costs: &[u32], partitions: &[u32]) {
+    let mut buckets = FxHashMap::default();
+    for &slot in slots.iter() {
+        buckets
+            .entry(costs[slot as usize])
+            .or_insert_with(Vec::new)
+            .push(slot);
+    }
+    for bucket in buckets.values_mut() {
+        bucket.sort_unstable_by_key(|&slot| std::cmp::Reverse((partitions[slot as usize], slot)));
+    }
+    for slot in slots {
+        *slot = buckets
+            .get_mut(&costs[*slot as usize])
+            .unwrap()
+            .pop()
+            .unwrap();
+    }
+}
+
+fn spatial_order(assignments: &mut [u32], points: &[(u32, Vec3)]) {
+    let partition = |&(slot, _): &(u32, Vec3)| assignments[slot as usize];
+    if points.iter().all(|p| partition(p) == partition(&points[0])) {
+        return;
+    }
+    let mut lo = points[0].1;
+    let mut hi = lo;
+    for &(_, p) in points {
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    let edge = (hi - lo).max_element();
+    if edge == 0.0 {
+        return;
+    }
+    let mut ids: Vec<_> = points.iter().map(partition).collect();
+    ids.sort_unstable();
+    let mut order: Vec<_> = points
+        .iter()
+        .map(|&(slot, p)| {
+            let grid = (p - lo) / edge * ((1 << POSITION_BITS) - 1) as f32;
+            (morton(grid.to_array().map(|v| v as u32)), slot)
+        })
+        .collect();
+    order.sort_unstable();
+    for ((_, slot), id) in order.into_iter().zip(ids) {
+        assignments[slot as usize] = id;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_spatial_neighbors_keeps_the_cost_sequence() {
+        // With one place open and three per new partition, [2, 1, 1] would need two
+        // new partitions where the original order needs one.
+        let mut slots = [0, 1, 2];
+        moving_order(&mut slots, &[1, 2, 1], &[1, 0, 0]);
+        assert_eq!(slots, [2, 1, 0]);
+    }
 
     /// Skinned copies and cell partitions that fit a device together are taken in either
     /// order: the one that doubled past its use gives the room back when the other needs it.
