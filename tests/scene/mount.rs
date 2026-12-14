@@ -3164,6 +3164,147 @@ fn an_alpha_tested_wall_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_al
     assert_clean();
 }
 
+/// Only a shadow ray can see the mask between the receiver and the sun. Each rendering
+/// mode must request mip zero itself, even if the other has already brought it in.
+#[test]
+fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
+    use orr::lighting::{ReferenceSettings, ViewLighting};
+    use orr::scene::{Lens, Projection, TextureFilter};
+    use orr::{LitView, Renderer, ViewHooks, ViewTarget};
+    use orr_gpu::{Format, TextureDesc, TextureMemory, TextureUsage};
+    use orr_math::Mat3;
+    use orr_scene::testing::wait;
+    use tests::scene::{mount_pack, time};
+
+    let _serial = serial();
+    let dev = device();
+    let gpu = Gpu(dev);
+    let mut r = Renderer::new(dev, RendererDesc::default()).unwrap();
+    let _workers = Workers::with_loading(r.loading(), 4);
+    let mut frame = 0;
+    let m = mount_pack(&mut r, leaf_pack(), &mut frame);
+    let index = r.texture(m, AssetId::from_name(LEAF_OPACITY)).unwrap();
+    let models = ["quad", "leaf"].map(|name| r.model(m, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let scenes = [scene];
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = dev
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, 128, 128, usage),
+            TextureMemory::Dedicated,
+            "shadow receiver",
+        )
+        .unwrap();
+    r.wait_paths().unwrap();
+    for reference in [
+        None,
+        Some(ReferenceSettings {
+            photons: 0,
+            ..Default::default()
+        }),
+    ] {
+        let history = r.create_view_history().unwrap();
+        frame += 1;
+        let mut f = r
+            .begin_frame(orr::FrameDesc {
+                time: time(frame),
+                scenes: &scenes,
+                display: None,
+            })
+            .unwrap();
+        if reference.is_none() {
+            let mut s = f.scene(scene).unwrap();
+            let group = s
+                .create_transform_group(&TransformGroupDesc {
+                    count: 2,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: DVec3::ZERO,
+                })
+                .unwrap();
+            let caster = Affine3::from_mat3_translation(
+                Mat3::from_rotation_y(std::f32::consts::PI),
+                Vec3::Z,
+            );
+            s.transforms(group, 0, 2)
+                .unwrap()
+                .copy_from_slice(&[Affine3::IDENTITY.into(), caster.into()]);
+            let shadow = InstanceFlags::RAY | InstanceFlags::NO_CAMERA | InstanceFlags::NO_SCATTER;
+            for (first, flags) in [InstanceFlags::RASTER | InstanceFlags::RAY, shadow]
+                .into_iter()
+                .enumerate()
+            {
+                s.add_instances(&InstancesDesc {
+                    model: models[first],
+                    copies: 1,
+                    transforms: group,
+                    first: first as u32,
+                    pose: None,
+                    material_set: None,
+                    flags,
+                    rt_range: 1000.0,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .unwrap();
+            }
+            s.add_light(&Light::Directional(DirectionalLight {
+                direction_to_light: Vec3::Z,
+                illuminance: Vec3::splat(50_000.0),
+                angular_radius: 4.65e-3,
+                disc: DiscProfile::Uniform,
+            }))
+            .unwrap();
+        }
+        f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
+        f.update_scenes(&mut |_| {}).unwrap();
+        let view = LitView {
+            scene,
+            history,
+            position: DVec3::Z * 2.0,
+            rotation: Quat::IDENTITY,
+            projection: Projection {
+                fov_y: 0.9,
+                near: 0.05,
+            },
+            lens: Lens::default(),
+            camera_cut: false,
+            not_rendering_scene: false,
+            screenshot: None,
+            texture_filter: TextureFilter::Hardware,
+            target: ViewTarget::Texture(&image),
+        };
+        let lighting = ViewLighting {
+            reference,
+            specialize: true,
+            ..Default::default()
+        };
+        f.render_view(
+            &view,
+            &lighting,
+            &Default::default(),
+            &mut ViewHooks::default(),
+        )
+        .unwrap();
+        wait(f.end().unwrap());
+        let record = gpu.value(r.texture_streams().offset(u64::from(index.0)));
+        assert_ne!(record, GpuPtr::NULL, "the opacity texture must stream");
+        let stream = gpu.value(record);
+        let feedback = gpu.value(stream.feedback);
+        let cells = gpu.values(
+            feedback.cells.offset(u64::from(stream.first_cell)),
+            stream.cells[0] * stream.cells[1],
+        );
+        assert!(
+            cells.contains(&(feedback.frame << 8 | 255)),
+            "{reference:?} missed the caster"
+        );
+    }
+    assert_clean();
+}
+
 /// A presence layer that rays alone see, in a mirror, its opacity a streamed texture, loads every
 /// tile of its opacity's mips 0 and 1 once the mirror rays report texture feedback: each
 /// candidate of theirs on it reads its opacity at mip 0. Nothing loads while they do not report.

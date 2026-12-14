@@ -1481,15 +1481,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     uint snapshot = NO_SNAPSHOT;
     if (LAYER && may(MAY_DISPERSION) && goes && split)
     {
-        DisperseCall d = disperse_call(r, x, s, dispersion);
+        DisperseCall d = disperse_call(r, x, s, dispersion, own_line);
         call_disperse(d);
         snapshot = d.snapshot;
-        if (snapshot != NO_SNAPSHOT)
-        {
-            uint4* shot = companion_snapshot(r.launch.companions, snapshot);
-            shot[SNAPSHOT_SURFACE] = uint4(asuint(g.position), own_line ? 1u : 0u);
-            shot[SNAPSHOT_NORMAL] = uint4(asuint(g.geometric_normal), 0);
-        }
     }
     // A split takes no light pick. Weigh a coated light here so the callable need not
     // keep the BSDF and scatter live. Only a finite, straight shadow can have a coat.
@@ -1565,14 +1559,16 @@ public struct DisperseCall
     float3 hero_f;
     float hero_pdf;
     float3 geometric;        // the geometric normal
+    float3 position;
     uint snapshot;
 }
 
 static const uint DISPERSE_DELTA = 1 << 0;
 static const uint DISPERSE_ADJOINT = 1 << 1;
 static const uint DISPERSE_REFRACTS = 1 << 2;
+static const uint DISPERSE_OWN_LINE = 1 << 3;
 
-DisperseCall disperse_call(PathRoot r, PathVertex x, BsdfSample s, LayerDispersion dispersion)
+DisperseCall disperse_call(PathRoot r, PathVertex x, BsdfSample s, LayerDispersion dispersion, bool own_line)
 {
     DisperseCall c;
     c.p = walk_params(x.surface.bsdf, false);
@@ -1586,6 +1582,9 @@ DisperseCall disperse_call(PathRoot r, PathVertex x, BsdfSample s, LayerDispersi
     c.hero_f = s.weight * s.pdf;
     c.hero_pdf = s.pdf;
     c.geometric = x.surface.geometric_normal;
+    c.position = x.surface.position;
+    if (own_line)
+        c.flags |= DISPERSE_OWN_LINE;
     c.snapshot = NO_SNAPSHOT;
     return c;
 }
@@ -1751,6 +1750,8 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
         else
         {
             uint4* shot = companion_snapshot(list, snapshot);
+            shot[SNAPSHOT_SURFACE] = uint4(asuint(c.position), (c.flags & DISPERSE_OWN_LINE) != 0 ? 1u : 0u);
+            shot[SNAPSHOT_NORMAL] = uint4(asuint(c.geometric), 0);
             shot[SNAPSHOT_SPECTRAL] = uint4(asuint(p.sample), asuint(total), 0, 0);
             for (uint k = 1; k < WAVELENGTHS; k++)
             {

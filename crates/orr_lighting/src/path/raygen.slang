@@ -262,6 +262,19 @@ void trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
         p.words.w |= SHADOW_MISSED;
 }
 
+// A caster may be visible only to shadow rays. They report in the same squares as the path's hits.
+bool shadow_feedback(PathRoot r, uint slot)
+{
+    return may2(MAY2_STREAMS) && texture_feedback_drawn(slot_pixel(r, slot), r.frame);
+}
+
+// Each leg starts with unit transmittance and keeps the job's depth and feedback choice.
+ShadowCover shadow_segment(uint word)
+{
+    ShadowCover c = { float3(1.0), word };
+    return c;
+}
+
 // Traces the pending shadow job of `slot`'s path in hot words `at`: any hit ends it, and where
 // it met nothing the job's light, times what the ray's candidates let through, is the path's. The
 // ray's shaders know nothing of the path: they read and write the payload alone. The thin walls
@@ -298,7 +311,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
         if (job < r.scene.light_capacity && (r.scene.lights[job].flags & LIGHT_UNSHADOWED) != 0)
             mask = MASK_MEDIUM;
     }
-    ShadowCover cover = shadow_cover(SHADOW_PATH, mask, context_depth(r, slot, flags), false);
+    ShadowCover cover = shadow_cover(SHADOW_PATH, mask, context_depth(r, slot, flags), shadow_feedback(r, slot));
     cover.product = float3(asfloat(w4.w), asfloat(w5.w), asfloat(load_coherent(at + 2).y));
     Payload p;
     p.words = cover.words();
@@ -457,7 +470,7 @@ bool gather_owns(PathRoot r, uint slot, uint4* at, uint flags, float3 from, floa
         if (!(reach > 0.0))
             return true;
         Payload p;
-        p.words = shadow_cover(SHADOW_PATH, SHADOW_MASK, word >> 21, false, SHADOW_NEAREST).words();
+        p.words = shadow_segment(word | SHADOW_NEAREST).words();
         Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(origin, toward, reach), p);
         if (!h.hit() || h.record<HitData>().class_id() != CLASS_DIELECTRIC || h.hit_kind() == HIT_KIND_TRIANGLE_FRONT_FACE || load_interior(path_cold(r, slot)).count != 1)
             return true;
@@ -474,7 +487,7 @@ bool gather_owns(PathRoot r, uint slot, uint4* at, uint flags, float3 from, floa
         t_max = short_of(from, dir, reach);
     }
     Payload p;
-    p.words = shadow_cover(SHADOW_PATH, SHADOW_MASK, word >> 21, false, SHADOW_NEAREST).words();
+    p.words = shadow_segment(word | SHADOW_NEAREST).words();
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(from, dir, t_max), p);
     if (!h.hit() || h.record<HitData>().class_id() != CLASS_DIELECTRIC)
         return false;
@@ -601,7 +614,7 @@ uint manifold_walk(PathRoot r, uint slot, uint4* at, uint word, bool check, bool
         float t = positive_infinity();
         uint met = MET_NONE;
         if (!missed)
-            met = face_ray(r, ray, word >> 21, t, answer);
+            met = face_ray(r, ray, shadow_segment(word).context(), t, answer);
         bool failed = met == MET_FACE && !probe && (answer.x & STEP_STATUS) == STEP_DARK;
         if (missed && settled)
         {
@@ -680,7 +693,7 @@ RayDesc inner_leg(PathRoot r, uint slot, out float ior)
 bool leg_shadow(PathRoot r, uint slot, uint4* at, RayDesc ray, uint word, float ior, bool weighs, bool blocks)
 {
     Payload p;
-    p.words = uint4(asuint(float3(1.0)), word);
+    p.words = shadow_segment(word).words();
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     bool missed = !h.hit();
     if (!weighs || !(missed || blocks))
@@ -711,17 +724,16 @@ float short_of(float3 origin, float3 dir, float t)
     return max(0.0, t - max(1e-4 * t, magnitude * F32_PRECISION));
 }
 
-// What the face ray `ray` of `slot`'s path met (MET_*), and in `t` where, at path depth `depth`:
+// What the face ray `ray` of the walk met (MET_*), and in `t` where, under its shadow context:
 // the nearest opaque surface or solid glass. A dielectric's hit runs the face hit of its run's
 // record of the shadow ray type in place of its path record's shader (`path_face_hit`), which
 // steps the walk at its surface, and its answer goes in `answer`; a record with no face hit
 // leaves STEP_DARK.
-uint face_ray(PathRoot r, RayDesc ray, uint depth, out float t, out uint4 answer)
+uint face_ray(PathRoot r, RayDesc ray, HitContext context, out float t, out uint4 answer)
 {
     answer = uint4(STEP_DARK, 0, 0, 0);
-    RayCone cone = { 0.0, 0.0 };
     Payload p;
-    p.words = path_payload(new_path_cover(MASK_SHADOW | MASK_DIELECTRIC, COVER_STACK, PRESENCE_NONE, 0, hit_context(HIT_SECONDARY, depth, cone, 0.0)));
+    p.words = path_payload(new_path_cover(MASK_SHADOW | MASK_DIELECTRIC, COVER_STACK, PRESENCE_NONE, 0, context));
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_NONE, MASK_SHADOW | MASK_DIELECTRIC, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
     t = h.t();
     if (!h.hit())
@@ -729,7 +741,7 @@ uint face_ray(PathRoot r, RayDesc ray, uint depth, out float t, out uint4 answer
     if (h.record<HitData>().class_id() != CLASS_DIELECTRIC)
         return MET_OTHER;
     h.set_record_index(h.record_index() - RAY_TYPE_PATH + RAY_TYPE_SHADOW);
-    p.words = uint4(STEP_DARK, depth, 0, 0);
+    p.words = uint4(STEP_DARK, context.depth, 0, 0);
     h.invoke(p);
     answer = p.words;
     return MET_FACE;
@@ -920,7 +932,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
             uint4* bent = manifold + MANIFOLD_BENT_WORD + 3;
             store_coherent(bent, uint4(load_coherent(bent).xyz, asuint(ior)));
             if (!estimates)
-                word = shadow_cover(SHADOW_PATH, SHADOW_MASK, depth, false).word;
+                word = shadow_cover(SHADOW_PATH, SHADOW_MASK, depth, !photon && shadow_feedback(r, slot)).word;
             run = estimates ? RUN_ESTIMATE : RUN_CHECK;
             // An estimate whose straight way meets no solid glass has no walk of its own: its
             // seeds look for every chain but the straight way's. A froxel's job that recalls a
@@ -946,7 +958,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         bool walks = true;
         if (run == RUN_CHECK)
         {
-            walks = check_starts(r, slot, word >> 21);
+            walks = check_starts(r, slot, word);
             if (walks && seeds_chains(r, manifold, false))
             {
                 walks = false;
@@ -1240,7 +1252,7 @@ bool disc_drawn(LightSetGpu* set, float3 normal, float3 dir)
     return false;
 }
 
-// Whether the check whose walk `slot`'s manifold words start, at path depth `depth`, asks of an
+// Whether the check whose walk `slot`'s manifold words start, with cover word `word`, asks of an
 // estimate that walks (`manifold_walk`), which then owns the chain the walk follows, the one the
 // through word holds: the vertex there runs next-event estimation, its estimate draws the point on
 // a sphere, point or rect light a chain to it reaches (`point_drawn`) or may draw the directional
@@ -1249,7 +1261,7 @@ bool disc_drawn(LightSetGpu* set, float3 normal, float3 dir)
 // whose seeds own its chains from either side (`seeds_chains`), and where its job's
 // ray goes toward such a point or leaves no interior, that ray ends at solid glass, which starts
 // the estimate's walk (`trace_shadow`); a ray behind the start's surface meets that surface.
-bool check_starts(PathRoot r, uint slot, uint depth)
+bool check_starts(PathRoot r, uint slot, uint word)
 {
     uint4* words = path_manifold(r, slot);
     if (!(asfloat(load_coherent(words + MANIFOLD_START_NEE).x) > 0.0))
@@ -1302,9 +1314,8 @@ bool check_starts(PathRoot r, uint slot, uint depth)
         dir = unit_and_length(to, reach);
         t_max = short_of(origin, dir, reach);
     }
-    ShadowCover cover = shadow_cover(SHADOW_PATH, SHADOW_MASK, depth, false, SHADOW_NEAREST);
     Payload p;
-    p.words = cover.words();
+    p.words = shadow_segment(word | SHADOW_NEAREST).words();
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(origin, dir, t_max), p);
     return h.hit() && h.record<HitData>().class_id() == CLASS_DIELECTRIC;
 }

@@ -5,8 +5,7 @@
 //! their values, follows them through the integer and boolean tests that read them, and removes
 //! the blocks no path of the function reaches, with every other entry point's function, the
 //! loads of local variables whose values nothing uses and the variables nothing left reads. A
-//! variable the removed blocks also wrote, left one store that reaches its every load, gives
-//! those loads the stored value, so a branch a mask rules out leaves no variable behind. It
+//! local with a single store that reaches every load gives those loads the stored value. It
 //! changes nothing a reachable instruction computes.
 //!
 //! A test may reach its branch as a value or through a scalar local variable that only loads
@@ -743,15 +742,10 @@ fn fold_function(
 ) -> Option<()> {
     let code = folder.code;
     folder.joins.clear();
-    // How many stores name each variable, as the function is written.
-    let mut written: HashMap<u32, u32> = HashMap::new();
     // The scalar variables only loads and stores name. An id anywhere else leaves the variable
     // out.
     for item in instructions(&code[..end], at) {
         let (_, inst) = item?;
-        if op(inst) == OP_STORE {
-            *written.entry(*inst.get(1)?).or_default() += 1;
-        }
         if op(inst) == OP_VARIABLE
             && inst.get(3) == Some(&STORAGE_FUNCTION)
             && folder
@@ -1157,19 +1151,11 @@ fn fold_function(
     }
     out.extend_from_slice(&code[function_end..end]);
     folder.ids.clear();
-    // A branch the pass folded leaves the values that fed it, the loads among them, and the
-    // variables those loads read are left with stores alone. A variable its folded branches
-    // also wrote may be left one store, whose value its loads read.
+    // Forwarding a load can leave a variable with no reads. Removing a dead store can
+    // expose another local whose address no longer escapes.
     loop {
         drop_dead(out, function_at, folder.glsl, &mut folder.ids)?;
-        let forwarded = forward_single_stores(
-            out,
-            function_at,
-            &written,
-            &folder.decorated,
-            &mut folder.ids,
-        )?;
-        if !forwarded {
+        if !forward_single_stores(out, function_at, &folder.decorated, &mut folder.ids)? {
             break;
         }
     }
@@ -1663,21 +1649,16 @@ fn may_use(inst: &[u32], place: usize) -> bool {
     reads_value(inst, place) != Some(false)
 }
 
-/// Forwards to its loads the value of each variable of the function in `out[from..]` that the
-/// pass left one store, where that store comes before every load on every path and only plain
-/// loads and stores name the variable: the loads go, the values they gave name the stored one,
-/// and the variable is left with its store alone. A variable `written` counts one store of, as
-/// the function is written, keeps its loads: the pass takes out what its folded branches leave
-/// behind, and leaves the rest of what a driver is handed as it was written. A load a
-/// decoration names (`decorated`) keeps its variable. Says whether any load went.
+/// Replaces loads of a local with its single stored value when the store dominates every
+/// load and only plain loads and stores name the local. Decorations on the local or a load
+/// can change precision, so either keeps the local. Returns whether any load went.
 fn forward_single_stores(
     out: &mut Vec<u32>,
     from: usize,
-    written: &HashMap<u32, u32>,
     decorated: &[bool],
     ids: &mut Ids,
 ) -> Option<bool> {
-    let forwarded = forward_loads(out, from, written, decorated, ids);
+    let forwarded = forward_loads(out, from, decorated, ids);
     ids.clear();
     forwarded
 }
@@ -1686,7 +1667,6 @@ fn forward_single_stores(
 fn forward_loads(
     out: &mut Vec<u32>,
     from: usize,
-    written: &HashMap<u32, u32>,
     decorated: &[bool],
     ids: &mut Ids,
 ) -> Option<bool> {
@@ -1702,7 +1682,7 @@ fn forward_loads(
         if op(inst) == OP_VARIABLE
             && inst.len() == 4
             && inst[3] == STORAGE_FUNCTION
-            && written.get(&inst[2]).is_some_and(|&n| n > 1)
+            && !decorated.get(inst[2] as usize).copied()?
             && ids.touch(inst[2])
         {
             ids.candidate[inst[2] as usize] = candidates.len() as u32;
@@ -2340,14 +2320,15 @@ mod tests {
         assert!(has(&kept, inst(OP_BRANCH_CONDITIONAL, &[16, 17, 18])));
     }
 
-    /// A variable a folded branch also wrote, left one store that comes before its load, gives
-    /// the load that store's value and goes with them; one the function writes once keeps its
-    /// load, as one whose store does not come before its load on every path does.
+    /// A store may be unique from the start or after folding a branch. It must still reach
+    /// every load on every path.
     #[test]
-    fn a_folded_branch_leaves_no_variable_of_one_store() {
+    fn a_single_dominating_store_replaces_its_loads() {
         let mut parts = vec![
             named(OP_ENTRY_POINT, &[5, 8], "keep"),
             inst(OP_DECORATE, &[5, DECORATION_SPEC_ID, 7]),
+            inst(OP_DECORATE, &[23, 0]), // RelaxedPrecision
+            inst(OP_DECORATE, &[30, 0]),
         ];
         parts.extend(declarations(inst(OP_SPEC_CONSTANT, &[4, 5, 1])));
         parts.extend(sinks());
@@ -2360,10 +2341,14 @@ mod tests {
             inst(OP_VARIABLE, &[9, 20, STORAGE_FUNCTION]),
             inst(OP_VARIABLE, &[9, 21, STORAGE_FUNCTION]),
             inst(OP_VARIABLE, &[9, 22, STORAGE_FUNCTION]),
+            inst(OP_VARIABLE, &[9, 23, STORAGE_FUNCTION]),
+            inst(OP_VARIABLE, &[9, 24, STORAGE_FUNCTION]),
             inst(OP_BITWISE_AND, &[4, 11, 5, 6]),
             inst(OP_I_NOT_EQUAL, &[3, 12, 11, 7]),
             inst(OP_STORE, &[20, 6]),
-            inst(OP_STORE, &[22, 6]),
+            inst(OP_STORE, &[22, 7]),
+            inst(OP_STORE, &[23, 6]),
+            inst(OP_STORE, &[24, 6]),
             inst(OP_SELECTION_MERGE, &[16, 0]),
             inst(OP_BRANCH_CONDITIONAL, &[12, 13, 16]),
             inst(OP_LABEL, &[13]),
@@ -2382,6 +2367,10 @@ mod tests {
             inst(OP_STORE, &[43, 27]),
             inst(OP_LOAD, &[4, 28, 22]),
             inst(OP_STORE, &[43, 28]),
+            inst(OP_LOAD, &[4, 29, 23]),
+            inst(OP_STORE, &[43, 29]),
+            inst(OP_LOAD, &[4, 30, 24]),
+            inst(OP_STORE, &[43, 30]),
             inst(OP_RETURN, &[]),
             inst(OP_FUNCTION_END, &[]),
         ]);
@@ -2391,7 +2380,10 @@ mod tests {
         assert!(!has(inst(OP_LOAD, &[4, 26, 20])));
         assert!(!has(inst(OP_VARIABLE, &[9, 20, STORAGE_FUNCTION])));
         assert!(has(inst(OP_LOAD, &[4, 27, 21])));
-        assert!(has(inst(OP_LOAD, &[4, 28, 22])));
+        assert!(has(inst(OP_STORE, &[43, 7])));
+        assert!(!has(inst(OP_VARIABLE, &[9, 22, STORAGE_FUNCTION])));
+        assert!(has(inst(OP_LOAD, &[4, 29, 23])));
+        assert!(has(inst(OP_LOAD, &[4, 30, 24])));
     }
 
     /// A load reads the store that reaches it: of two stores in a row the nearer, and past a

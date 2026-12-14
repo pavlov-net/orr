@@ -129,6 +129,8 @@ impl SceneFeatures {
     pub const MEDIUM_TEXTURES: Self = Self(1 << 45);
     /// A decal may write emission on a surface whose own material does not emit.
     pub const EMISSIVE_DECALS: Self = Self(1 << 46);
+    /// A material binds a texture in its surface slots.
+    pub const SURFACE_TEXTURES: Self = Self(1 << 47);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -166,6 +168,7 @@ impl SceneFeatures {
             (Self::EXTENDED, 1 << 22),
             (Self::MEDIUM_TEXTURES, 1 << 23),
             (Self::EMISSIVE_DECALS, 1 << 24),
+            (Self::SURFACE_TEXTURES, 1 << 25),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;
@@ -229,6 +232,10 @@ impl SceneFeatures {
                 Self::VERTEX_COLORS,
             ),
             (m.flags & f::MORE_TEXTURES != 0, Self::MORE_TEXTURES),
+            (
+                m.textures.iter().any(|&t| t != orr_gpu::TextureIndex::NONE),
+                Self::SURFACE_TEXTURES,
+            ),
             (m.flags & f::MEDIUM_TEXTURED != 0, Self::MEDIUM_TEXTURES),
             (
                 m.samplers.iter().any(|s| s.modes & TILED != 0),
@@ -396,6 +403,8 @@ mod tests {
         assert_eq!(record(|_| {}), SceneFeatures::NONE);
         let vertex = record(|m| m.flags = f::VERTEX);
         assert_eq!(vertex, SceneFeatures::VERTEX_COLORS);
+        let textured = record(|m| m.textures[3] = orr_gpu::TextureIndex(1));
+        assert_eq!(textured, SceneFeatures::SURFACE_TEXTURES);
         let tiled = record(|m| m.samplers[3].modes = TILED);
         assert_eq!(tiled, SceneFeatures::TILED_TEXTURES);
         let thin = record(|m| m.flags = f::DIELECTRIC | f::THIN_WALLED);

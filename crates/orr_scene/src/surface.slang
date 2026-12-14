@@ -1139,7 +1139,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
 {
     depth_offset = 0.0;
     MaterialGpu* m = i.scene.materials + i.material;
-    bool more = material_more(m);
+    bool more = may2(MAY2_SURFACE_TEXTURES) && material_more(m);
     bool thin = (m.flags & MATERIAL_THIN_WALLED) != 0;
     bool anisotropic = (m.flags & MATERIAL_ANISOTROPY) != 0;
     // Each scalar slot's texel, 1 where unbound as `material_texture` falls back to, and each
@@ -1168,21 +1168,20 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     bool filtered = filtered_emission(i.context);
     bool emission_finest = !filtered;
 
-    // Every bound slot the surface reads goes through one texture read, and every slot of a
-    // material with a vertex color stream through one read of the stream, so a kernel holds one
-    // copy of each per surface it shades. Transmission depth comes first: it says whether the
-    // transmission color is read. Slots past TEXTURE_TRANSMISSION bind only with
-    // MATERIAL_MORE_TEXTURES, transmission depth aside.
+    // The mask lists only slots with a texture or vertex input. Bit zero is transmission
+    // depth, which determines whether transmission color reads a texel.
     bool vertex = may2(MAY2_VERTEX_COLORS) && (m.flags & MATERIAL_VERTEX) != 0;
-    uint bindable = more ? TEXTURE_SLOTS : TEXTURE_TRANSMISSION + 2;
     // Without `more` or `vertex` the slot is transmission depth or one up to
     // TEXTURE_TRANSMISSION, so the cases past those are tested apart, where both fold away.
     bool wide = more || vertex;
-    uint count = wide ? TEXTURE_SLOTS : bindable;
+    uint2 slots = m.surface_slots;
     [loop]
-    for (uint k = 0; k < count; k++)
+    while ((may2(MAY2_SURFACE_TEXTURES) || vertex) && any(slots != 0))
     {
-        uint slot = k == 0 ? TEXTURE_TRANSMISSION_DEPTH : k - 1 < TEXTURE_TRANSMISSION_DEPTH ? k - 1 : k;
+        bool low = slots.x != 0;
+        uint k = firstbitlow(low ? slots.x : slots.y) + (low ? 0 : 32);
+        slots &= slots - uint2(low, !low);
+        uint slot = k == 0 ? TEXTURE_TRANSMISSION_DEPTH : k - 1;
         // What the vertex color stream multiplies the slot by, and whether it reads the stream.
         float3 stream = float3(1.0);
         bool streamed = false;
@@ -1191,7 +1190,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
             stream = surface_vertex(i, m, slot);
             streamed = slot_streams(m, slot);
         }
-        bool bound = k < bindable && material_bound(m, slot);
+        bool bound = may2(MAY2_SURFACE_TEXTURES) && (more || k <= TEXTURE_TRANSMISSION + 1) && (!vertex || material_bound(m, slot));
         if (!bound && !vertex)
             continue;
         if (report && bound)
@@ -1313,7 +1312,7 @@ GSurface standard_surface(SurfaceInput i, out float depth_offset, bool report)
     p.emission = (emission_luminance) * emission;
 
     GSurface s = GSurface();
-    s.normal = material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;
+    s.normal = may2(MAY2_SURFACE_TEXTURES) && material_bound(m, TEXTURE_NORMAL) ? material_texel_normal(i, m, TEXTURE_NORMAL, normal) : i.normal;
     apply_decals(surface_decals(i, report), p, s.normal);
     s.geometric_normal = i.geometric_normal;
     p.specular_anisotropy = 0.0;
