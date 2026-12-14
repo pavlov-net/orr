@@ -13,8 +13,8 @@
 //! report.
 //!
 //! `bench [--synthetic] [--script NAME] [--script-frames N] [--headless] [--out frame.png] [scene switches...]`
-//! (see `orr_examples::vegetation`). With `--out`, the headless frame and its JSON report
-//! share a stem. It runs the scripts in [`Script::ALL`] for 600 frames each unless told
+//! (see `orr_examples::vegetation`). With `--out`, the supplied stem names the JSON report
+//! and the headless PNG. It runs the scripts in [`Script::ALL`] for 600 frames each unless told
 //! otherwise, in a window unless `--headless`, at 1920 x 1080 unless `--extent` says.
 #![allow(clippy::print_stdout)]
 
@@ -65,7 +65,7 @@ fn main() {
         None => println!("\nno counters: the log says why"),
     }
     if let (Some(capture), Some(path)) = (&r.capture, &options.out) {
-        capture.save_png(path);
+        capture.save_png(&path.with_extension("png"));
     }
     let path = write_report(&settings, &r, options.out);
     println!("\nwrote {}", path.display());
