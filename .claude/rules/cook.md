@@ -13,5 +13,6 @@ paths:
 - Every value an importer writes comes from the spec it reads, cited in the module doc. Where the
   spec is silent, follow the reference renderer the format's skill names; where none settles it,
   ask the owner before building a choice.
-- When what a class's entries hold changes, raise that class in `VERSIONS` in `src/key.rs`. A
-  record layout change raises the class's `SCHEMA` in orr_pack instead.
+- When what a class's entries hold changes, raise that class in `VERSIONS` in `src/key.rs`, also
+  when a dependency upgrade causes it. A record layout change raises the class's `SCHEMA` in
+  orr_pack instead.

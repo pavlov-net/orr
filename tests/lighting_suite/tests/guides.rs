@@ -471,12 +471,12 @@ fn specular_motion_follows_the_mirror_image_under_camera_motion() {
     assert_clean();
 }
 
-/// One frame of `bed` from `eye` with no camera cut; whether the view's history resets.
-fn history_frame(bed: &mut Bed, eye: Vec3, lighting: ViewLighting) -> bool {
-    let target = bed.spec.target;
+/// One frame of `bed` from `eye` toward `target` with no camera cut; whether the view's history
+/// resets.
+fn history_frame(bed: &mut Bed, eye: Vec3, target: Vec3) -> bool {
     let mut reset = None;
     bed.follow(eye, target, 0, &mut |_, f| {
-        reset = Some(f.target.begin(f.lighting, &f.desc, &lighting));
+        reset = Some(f.target.begin(f.lighting, &f.desc));
     });
     reset.unwrap()
 }
@@ -484,55 +484,43 @@ fn history_frame(bed: &mut Bed, eye: Vec3, lighting: ViewLighting) -> bool {
 #[test]
 fn history_resets_on_each_of_its_sources() {
     let mut bed = Bed::new(Analytic::SunAndGround);
-    let lighting = ViewLighting::default();
     let frame = history_frame;
     let eye = bed.spec.eye;
-    assert!(frame(&mut bed, eye, lighting), "the view's first frame");
-    assert!(!frame(&mut bed, eye, lighting));
-    let debug = ViewLighting {
-        debug_view: LightingDebugView::Guide(GuideKind::Normal),
-        ..lighting
-    };
-    assert!(
-        !frame(&mut bed, eye + Vec3::X, debug),
-        "a step under the jump distance, with another debug view"
-    );
-    let eye = eye + Vec3::new(3.5, 0.0, 0.0);
-    assert!(frame(&mut bed, eye, lighting), "a jump");
-    assert!(!frame(&mut bed, eye, lighting));
     let target = bed.spec.target;
-    bed.spec.target = eye + Mat3::from_rotation_y(0.7) * (target - eye);
-    assert!(frame(&mut bed, eye, lighting), "a turn past 30 degrees");
-    assert!(!frame(&mut bed, eye, lighting));
+    assert!(frame(&mut bed, eye, target), "the view's first frame");
+    assert!(!frame(&mut bed, eye, target));
+    // A fast camera, or a slow one over a long frame, moves far between frames without a cut.
+    let eye = eye + Vec3::new(10.0, 0.0, 0.0);
+    assert!(!frame(&mut bed, eye, target), "a long move");
+    let target = eye + Mat3::from_rotation_y(1.2) * (target - eye);
+    assert!(!frame(&mut bed, eye, target), "a sharp turn");
     bed.lighting.reset_history();
-    assert!(frame(&mut bed, eye, lighting), "a lighting reset");
+    assert!(frame(&mut bed, eye, target), "a lighting reset");
     assert!(
-        !frame(&mut bed, eye, lighting),
+        !frame(&mut bed, eye, target),
         "a lighting reset lasts one frame"
     );
     bed.lighting.reset_history();
-    let target = bed.spec.target;
     bed.follow(eye, target, 0, &mut |_, _| {});
     assert!(
-        frame(&mut bed, eye, lighting),
+        frame(&mut bed, eye, target),
         "a lighting reset before a frame that does not render the view"
     );
-    assert!(!frame(&mut bed, eye, lighting));
+    assert!(!frame(&mut bed, eye, target));
     // `accumulate` cuts the camera on its first frame.
     let mut reset = false;
     bed.accumulate(1, 0, &mut |_, f| {
-        reset = f.target.begin(f.lighting, &f.desc, &lighting);
+        reset = f.target.begin(f.lighting, &f.desc);
     });
     assert!(reset, "a camera cut");
-    assert!(!frame(&mut bed, eye, lighting));
-    let target = bed.spec.target;
+    assert!(!frame(&mut bed, eye, target));
     let mut reset = false;
     bed.follow(eye, target, 0, &mut |_, f| {
         let desc = ViewDesc {
             output_extent: f.desc.output_extent + 1,
             ..f.desc
         };
-        reset = f.target.begin(f.lighting, &desc, &lighting);
+        reset = f.target.begin(f.lighting, &desc);
     });
     assert!(reset, "a new output extent");
     assert_clean();

@@ -9,7 +9,6 @@ use orr_gpu::{
     HitTable, MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureUsage,
 };
-use orr_math::{DVec3, Quat};
 use orr_scene::{
     ArenaRequest, ArenaTexture, GBufferGpu, HitTableWriter, JobResult, LightTables, Loading,
     MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena, ViewConstants,
@@ -94,7 +93,7 @@ pub struct ViewLighting {
     pub camera_medium: Option<MaterialId>,
     /// How the view's media are integrated.
     pub media: MediaSettings,
-    /// How the ray reconstruction guides are written and when the view's history resets.
+    /// How the ray reconstruction guides are written.
     pub guides: GuideSettings,
     /// What the view's radiance target shows.
     pub debug_view: LightingDebugView,
@@ -187,50 +186,19 @@ impl Default for ViewLighting {
     }
 }
 
-/// How a view writes its ray reconstruction guides, and the camera move that resets its history.
+/// How a view writes its ray reconstruction guides.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct GuideSettings {
     /// Pixels with a linear roughness below this take the motion of their mirror reflection
     /// in [`LightingView::specular_motion`]; others take their surface's motion.
     pub specular_motion_roughness: f32,
-    /// The camera move between consecutive frames that resets the view's history at
-    /// [`LightingView::begin`].
-    pub camera_jump: CameraJump,
 }
 
 impl Default for GuideSettings {
     fn default() -> Self {
         Self {
             specular_motion_roughness: 0.25,
-            camera_jump: CameraJump::default(),
         }
-    }
-}
-
-/// A camera move between consecutive frames of a view large enough to reset its history.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct CameraJump {
-    /// m.
-    pub distance: f64,
-    /// Radians of view rotation.
-    pub angle: f32,
-}
-
-impl Default for CameraJump {
-    fn default() -> Self {
-        Self {
-            distance: 2.0,
-            angle: 30f32.to_radians(),
-        }
-    }
-}
-
-impl CameraJump {
-    /// Whether a camera moving from `previous` to `current`, each a position and a
-    /// world-from-view rotation, jumps.
-    fn jumps(&self, previous: (DVec3, Quat), current: (DVec3, Quat)) -> bool {
-        previous.0.distance(current.0) > self.distance
-            || previous.1.angle_between(current.1) > self.angle
     }
 }
 
@@ -343,7 +311,7 @@ pub struct ReferenceSettings {
     /// does a scene whose [`crate::CausticSettings::photons`] is 0, since its scene pass weighs
     /// where the photons start.
     pub photons: u32,
-    /// The gather radius of the first frame after a history reset, m.
+    /// The gather radius of the first frame after a history reset or a move of the camera, m.
     pub photon_radius: f32,
 }
 
@@ -683,6 +651,9 @@ pub struct LightingView {
     /// [`SceneLighting::resets`] at the last [`Self::begin`].
     scene_resets: u64,
     history_reset: bool,
+    /// The camera's pose or projection changed at the last [`Self::begin`], which starts a
+    /// reference's photon map over.
+    camera_moved: bool,
     pub(crate) media: MediaView,
     dof: Option<DofLayer>,
     overlay_front: Option<OverlayFront>,
@@ -816,6 +787,7 @@ impl LightingView {
             previous: None,
             scene_resets: 0,
             history_reset: true,
+            camera_moved: false,
             launched: LaunchMemory::default(),
             launched_photons: None,
             launched_ran: LaunchedRan::default(),
@@ -841,28 +813,24 @@ impl LightingView {
     }
 
     /// Starts the view's frame and settles its history reset. A camera cut
-    /// ([`camera_cut`](orr_scene::ViewDesc::camera_cut)), a camera jump past
-    /// [`GuideSettings::camera_jump`] since the view's last frame, a change of scene or output
-    /// extent, the view's first frame and [`SceneLighting::reset_history`] since the view's last
-    /// frame each set it. A camera cut also starts exposure over, and ray reconstruction's history
-    /// is in pre-exposed units. Call once per frame, after the scene's [`SceneLighting::record`]
-    /// and before the view's lighting records; returns [`Self::history_reset`].
-    pub fn begin(
-        &mut self,
-        scene: &SceneLighting,
-        desc: &ViewDesc,
-        lighting: &ViewLighting,
-    ) -> bool {
-        let continues = self.previous.is_some_and(|p| {
-            p.scene == desc.scene
-                && p.output_extent == desc.output_extent
-                && !lighting
-                    .guides
-                    .camera_jump
-                    .jumps((p.position, p.rotation), (desc.position, desc.rotation))
-        });
+    /// ([`camera_cut`](orr_scene::ViewDesc::camera_cut)), a change of scene or output extent, the
+    /// view's first frame and [`SceneLighting::reset_history`] since the view's last frame each
+    /// set it. A camera that moves without a cut, however far, keeps the history: what reads it
+    /// reprojects through the last frame's camera and drops what no longer lines up. A camera cut
+    /// also starts exposure over, and ray reconstruction's history is in pre-exposed units. Call
+    /// once per frame, after the scene's [`SceneLighting::record`] and before the view's lighting
+    /// records; returns [`Self::history_reset`].
+    pub fn begin(&mut self, scene: &SceneLighting, desc: &ViewDesc) -> bool {
+        let continues = self
+            .previous
+            .is_some_and(|p| p.scene == desc.scene && p.output_extent == desc.output_extent);
         let scene_resets = scene.resets();
         self.history_reset = !continues || desc.camera_cut || scene_resets != self.scene_resets;
+        self.camera_moved = self.previous.is_some_and(|p| {
+            p.position != desc.position
+                || p.rotation != desc.rotation
+                || p.projection != desc.projection
+        });
         self.scene_resets = scene_resets;
         self.previous = Some(*desc);
         self.history_reset
@@ -2690,7 +2658,7 @@ impl LightingKernels {
                     view.photon_map = Some(PhotonMap::new(&view.device, r.photons)?);
                 }
                 let map = view.photon_map.as_mut().expect("made above");
-                map.advance(view.history_reset, r.photon_radius);
+                map.advance(view.history_reset || view.camera_moved, r.photon_radius);
                 let offset = photon_offset(pass.sample_index, pass.seed);
                 list.begin_pass("caustic photon map", false);
                 list.barrier(

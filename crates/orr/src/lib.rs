@@ -274,7 +274,9 @@ pub struct LitView<'a> {
     /// frame after the cut's drops it too, unless the cut frame's telemetry is read back by then
     /// and shows no exposure set. Under manual exposure the view starts at its exposure and only
     /// the cut's frame drops the history. A view's first render, its first on another scene and its
-    /// first after [`SceneWriter::reset_lighting_history`] are cuts without it.
+    /// first after [`SceneWriter::reset_lighting_history`] are cuts without it. Set it where the
+    /// camera teleports or cuts to another shot: history carries over however far a camera moves
+    /// without one.
     pub camera_cut: bool,
     /// Menus and loading screens: frame generation is told the frame shows no scene.
     pub not_rendering_scene: bool,
@@ -1907,7 +1909,7 @@ impl<'a> Frame<'a> {
             scene_features: features,
             particle_lighting: hooks.transparency.is_some(),
         };
-        paths.begin(scene, &desc, lighting);
+        paths.begin(scene, &desc);
         state.scene_resets = Some(scene_resets);
         let traced = Stages::COMPUTE | Stages::RAY;
         list.barrier(Stages::ALL, traced, Hazards::empty());

@@ -4363,7 +4363,7 @@ impl Paths {
             }
         };
         let lighting = f.lighting;
-        target.begin(lighting, &f.desc, settings);
+        target.begin(lighting, &f.desc);
         let needs = PathNeeds {
             features: pass.scene_features,
             frosted_glass: pass.frosted_glass,
