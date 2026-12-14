@@ -17,13 +17,20 @@
     },
     {
       "customType": "regex",
+      "description": "The Vulkan SDK whose Slang the shader build loads, under a `// renovate:` comment",
+      "managerFilePatterns": ["/^crates/orr_shaders/src/build/locate\\.rs$/"],
+      "matchStrings": [
+        "// renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\npub\\(crate\\) const \\w+: &str = \"(?<currentValue>[^\"]+)\";"
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "The pins `cargo run -p setup` fetches and checks, in Cargo.toml's [workspace.metadata.setup], each on one line under a `# renovate:` comment",
       "managerFilePatterns": ["/^Cargo\\.toml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = (?:\\{ version = )?\"(?<currentValue>[^\"]+)\"",
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[\\w-]+ = \\{ repo = \"[^\"]+\", tag = \"(?<currentValue>[^\"]+)\", commit = \"(?<currentDigest>[0-9a-f]{40})\"",
-        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+)\\n[\\w-]+ = \\{ repo = \"[^\"]+\", branch = \"(?<currentValue>[^\"]+)\", commit = \"(?<currentDigest>[0-9a-f]{40})\"",
-        "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+) digestVersion=(?<currentValue>\\S+)\\n\"[^\"]+\" = \"(?<currentDigest>[0-9a-f]{64})\""
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+)\\n[\\w-]+ = \\{ repo = \"[^\"]+\", branch = \"(?<currentValue>[^\"]+)\", commit = \"(?<currentDigest>[0-9a-f]{40})\""
       ]
     },
     {
@@ -72,19 +79,6 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "Slang's version, its asset sums and the build's version check land together",
-      "matchDepNames": ["shader-slang/slang"],
-      "groupName": "Slang",
-      "prBodyNotes": [
-        "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh`."
-      ]
-    },
-    {
-      "matchDatasources": ["github-releases"],
-      "matchDepNames": ["shader-slang/slang"],
-      "extractVersion": "^v(?<version>.+)$"
-    },
-    {
       "matchDepNames": ["bindgen-cli"],
       "prBodyNotes": [
         "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh`, so the committed bindings come from the pinned bindgen."
@@ -97,9 +91,13 @@
       ]
     },
     {
-      "description": "Track the Vulkan SDK tags, which also announce new SDKs",
+      "description": "Vulkan-Headers tags each Vulkan SDK, which announces it; the SDK's Slang comes with it",
       "matchDepNames": ["KhronosGroup/Vulkan-Headers"],
-      "versioning": "regex:^vulkan-sdk-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)$"
+      "extractVersion": "^vulkan-sdk-(?<version>\\d+\\.\\d+\\.\\d+\\.\\d+)$",
+      "versioning": "loose",
+      "prBodyNotes": [
+        "Install this Vulkan SDK (LunarG may publish a later point release of it; pin that instead) and run `tools/gen-slang-bindings.sh` with `VULKAN_SDK` pointing at it, which regenerates `crates/orr_shaders/src/build/slang_sys.rs` and the Slang version the build checks."
+      ]
     },
     {
       "description": "Every RTXNTC release is a beta",

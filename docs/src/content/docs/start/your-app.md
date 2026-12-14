@@ -19,7 +19,7 @@ cd my-orr-app
 ## 2. Add orr to `Cargo.toml`
 
 orr isn't published to crates.io yet, so depend on it from Git pinned to a specific commit (`rev`).
-Use the same commit that you ran `setup` on so the Slang version matches:
+Use the same commit that you ran `setup` on, so what it fetched and the Vulkan SDK it pins match:
 
 ```toml
 [package]
@@ -54,7 +54,8 @@ Create `.cargo/config.toml` in your project root for two things:
 1. **CPU target on x86-64:** Copy the `target-cpu` `rustflags` from orr's own `.cargo/config.toml`
    so your crate builds for the same CPU level.
 2. **Tool path:** Tell orr's build scripts where the `.tools` folder from [Setup](/start/setup/)
-   lives. `ORR_TOOLS` must be an **absolute path**.
+   lives. `ORR_TOOLS` must be an **absolute path**. Slang comes from the Vulkan SDK in
+   `VULKAN_SDK`, which you installed in Setup.
 
 Putting environment variables in `[env]` keeps the configuration local to your project (you can
 also set them as normal OS environment variables instead, especially if you don't want
@@ -71,14 +72,16 @@ rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 # On Windows, use forward slashes or escaped backslashes: "C:/path/to/orr/.tools"
 ORR_TOOLS = "/absolute/path/to/orr/.tools"
 
-# Windows only, for DLSS (omit if set as system environment variables):
-# DLSS_SDK = "C:/path/to/DLSS"
+# The pinned Vulkan SDK, if its installer or setup-env.sh doesn't set it:
 # VULKAN_SDK = "C:/VulkanSDK/<version>"
+
+# Windows only, for DLSS (omit if set as a system environment variable):
+# DLSS_SDK = "C:/path/to/DLSS"
 ```
 
 :::caution[Updating your pinned `rev`]
 When you bump `rev = "<commit>"` to a newer orr commit, update your local `orr` checkout to that
-commit and re-run `cargo run -p setup`.
+commit, install the Vulkan SDK version it pins if that changed, and re-run `cargo run -p setup`.
 :::
 
 ## 4. Speed up dev builds

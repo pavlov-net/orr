@@ -1,21 +1,96 @@
+use std::env;
 use std::path::{Path, PathBuf};
 
-/// The Slang release orr builds with. The check is exact: the committed bindings are for this
-/// release.
-// renovate: datasource=github-releases depName=shader-slang/slang
-pub(crate) const SLANG_VERSION: &str = "2026.24";
+use super::Error;
 
-/// The slangc path under a tools directory, where `cargo run -p setup` puts it.
-pub(crate) fn tools_slangc() -> PathBuf {
-    PathBuf::from(format!("slang-{SLANG_VERSION}"))
-        .join("bin")
-        .join(format!("slangc{}", std::env::consts::EXE_SUFFIX))
+/// The Vulkan SDK whose Slang orr builds with. Changing it means installing that SDK and running
+/// `tools/gen-slang-bindings.sh`, which regenerates the bindings and [`SLANG_VERSION`] from it.
+// renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
+pub(crate) const VULKAN_SDK_VERSION: &str = "1.4.363.1";
+
+/// The Slang [`VULKAN_SDK_VERSION`] ships, as its library reports it. The check is exact: the
+/// committed bindings and the hand-written vtable slots are for this build.
+pub(crate) use super::sys::SLANG_VERSION;
+
+/// The Vulkan SDK root in `VULKAN_SDK`: the directory holding `bin/` (`Bin\` on Windows) and
+/// `lib/`. Its installer or `setup-env.sh` sets it. Prints the `rerun-if` line.
+#[allow(clippy::print_stdout)]
+pub(crate) fn vulkan_sdk() -> Result<PathBuf, Error> {
+    println!("cargo::rerun-if-env-changed=VULKAN_SDK");
+    super::existing_var("VULKAN_SDK")?.ok_or(Error::NoVulkanSdk)
 }
 
-/// The release directory of a slangc executable: `bin/`, `lib/` and `include/` sit under it.
-pub(crate) fn release_dir(slangc: &Path) -> &Path {
-    slangc
-        .parent()
-        .and_then(Path::parent)
-        .expect("slangc lies in the release's bin directory")
+/// The Slang library under an SDK root: `Bin\slang-compiler.dll` on Windows,
+/// `lib/libslang-compiler.*` elsewhere.
+pub(crate) fn slang_library(sdk: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        Some(sdk.join("Bin").join("slang-compiler.dll")).filter(|p| p.is_file())
+    } else {
+        shared_library(&sdk.join("lib"), "libslang-compiler")
+    }
+}
+
+/// A shared library in `dir` named `<stem>.<ext>`, else `<stem>.<ext>.<version>` or
+/// `<stem>.<version>.<ext>` (Linux and macOS SDKs carry the version in the name).
+pub(crate) fn shared_library(dir: &Path, stem: &str) -> Option<PathBuf> {
+    let ext = format!(".{}", env::consts::DLL_EXTENSION);
+    let exact = dir.join(format!("{stem}{ext}"));
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let versioned = format!("{ext}.");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let Some(rest) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(stem))
+        else {
+            continue;
+        };
+        if rest.starts_with('.')
+            && (rest.ends_with(&ext) || rest.contains(&versioned))
+            && path.is_file()
+        {
+            found.push(path);
+        }
+    }
+    // The shortest name is the link the others resolve through, where there is one.
+    found.into_iter().min_by_key(|p| p.as_os_str().len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_library_takes_versioned_names() {
+        let dir = env::temp_dir().join(format!("orr-locate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ext = env::consts::DLL_EXTENSION;
+        let versioned = if cfg!(target_os = "macos") {
+            format!("libslang-compiler.0.2026.17.{ext}")
+        } else {
+            format!("libslang-compiler.{ext}.0.2026.17")
+        };
+        for name in [
+            versioned.as_str(),
+            "libslang-compiler-extra.txt",
+            "libslangx.so",
+        ] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        assert_eq!(
+            shared_library(&dir, "libslang-compiler"),
+            Some(dir.join(&versioned))
+        );
+        assert_eq!(shared_library(&dir, "libslang"), None);
+        std::fs::write(dir.join(format!("libslang-compiler.{ext}")), b"").unwrap();
+        assert_eq!(
+            shared_library(&dir, "libslang-compiler"),
+            Some(dir.join(format!("libslang-compiler.{ext}")))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

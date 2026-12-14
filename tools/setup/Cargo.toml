@@ -8,13 +8,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
-flate2 = "1.1.11"
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
-tar = "0.4.46"
 toml.workspace = true
 ureq = { workspace = true, features = ["platform-verifier"] }
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints]
 workspace = true

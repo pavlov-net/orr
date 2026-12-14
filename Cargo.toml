@@ -360,22 +360,6 @@ prek = { version = "0.6.0", command = "prek --version" }
 # renovate: datasource=crate depName=typos-cli
 typos = { version = "1.52.0", crate = "typos-cli", command = "typos --version" }
 
-# The Slang release the shaders build with, into .tools/slang-<version>, and its archive for each
-# host by sha256. `SLANG_ASSET=glibc-2.28` picks the Linux build for glibc older than 2.34.
-[workspace.metadata.setup.slang]
-# renovate: datasource=github-releases depName=shader-slang/slang
-version = "2026.24"
-
-[workspace.metadata.setup.slang.sha256]
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
-"linux-x86_64.tar.gz" = "3fca796a0b71bee278f1cde48fd8fb4e3d18033dd62cd3e556a2661377dc5b47"
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
-"linux-x86_64-glibc-2.28.tar.gz" = "8b3c87074254079f532c71e27fe3d1af5d085e790560f1e64b7cc609cdc2dc30"
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
-"macos-aarch64.tar.gz" = "6cff7c443e2e670bf166d300501c9061ce7627685046be6951aecd22098c284b"
-# renovate: datasource=github-release-attachments depName=shader-slang/slang digestVersion=v2026.24
-"windows-x86_64.zip" = "3866878c106ec82fae7cc2f5e000c588358c23f99f4a89032661085653ae2254"
-
 # Repositories at a commit, into .tools/<name>, or `dir` with `{tag}` replaced. Git checks every
 # object against its hash, so the commit is the digest. `paths` limits the checkout to those
 # paths; `submodules` checks those out with their own submodules. `set` names the option that
@@ -386,9 +370,6 @@ glm = { repo = "https://github.com/g-truc/glm", tag = "1.0.3", commit = "8d1fd52
 # Its headers and link libraries, for `DLSS_SDK`, without the DLLs that running needs.
 # renovate: datasource=github-releases depName=NVIDIA/DLSS
 DLSS = { repo = "https://github.com/NVIDIA/DLSS", tag = "v310.9.16", commit = "9981c6350dc58c0ce21f024fd65e31e851c31689", paths = ["include", "lib/Windows_x86_64/x64"], set = "dlss" }
-# For `VULKAN_SDK` where no Vulkan SDK is installed.
-# renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
-vulkan-headers = { repo = "https://github.com/KhronosGroup/Vulkan-Headers", tag = "vulkan-sdk-1.4.363.0", commit = "6802bb4733b63ed5efd3adb308a6c885ef180ea1", set = "dlss" }
 # LibNTC for orr_cook's `ntc` feature (NVIDIA RTX SDK license). The release pins the library
 # through its submodule; the sparse path leaves out its samples and other submodules.
 # renovate: datasource=github-releases depName=NVIDIA-RTX/RTXNTC

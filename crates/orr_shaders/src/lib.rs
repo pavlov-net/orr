@@ -17,8 +17,8 @@
 //! }
 //! ```
 //!
-//! `build::Build` invokes the pinned Slang release in process (found in `ORR_SLANGC`, else under
-//! `ORR_TOOLS` or the nearest `.tools/`), validates struct layout and ABI rules, and generates
+//! `build::Build` invokes the Slang of the pinned Vulkan SDK in process (found through
+//! `VULKAN_SDK`), validates struct layout and ABI rules, and generates
 //! Rust bindings for every kernel's root struct, records and [`ShaderModule`] into
 //! `$OUT_DIR/orr_shaders.rs`. Pull them into your crate with:
 //!
