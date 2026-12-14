@@ -1,11 +1,10 @@
 //! Cook keys: a hash of everything that shapes an entry's bytes.
 //!
 //! A key covers the class's cook version, the pack schema `orr_pack` writes the class's entries
-//! in, this crate's version, the zstd library, OpenSubdiv for subdivision entries, the entry name
-//! and the parts the caller adds: settings, input content hashes and the keys of the entries it
-//! depends on. The crate's version stands for the Rust libraries the cook builds with, so each
-//! release recooks everything; between releases, a library upgrade that changes what a class
-//! writes raises that class in `VERSIONS`, like a change to the cook's own code.
+//! in, the zstd library, OpenSubdiv for subdivision entries, the entry name and the parts the
+//! caller adds: settings, input content hashes and the keys of the entries it depends on. Rust
+//! library versions are not part of it: an upgrade that changes what a class writes raises that
+//! class in `VERSIONS`, like a change to the cook's own code.
 //! The key an archive stores also covers the zstd level, and for GDeflate archives the
 //! encoder's commit and level.
 
@@ -59,14 +58,12 @@ impl Key {
         k.0.update(&version(class).to_le_bytes());
         k.0.update(&schema.to_le_bytes());
         k.0.update(&zstd::zstd_safe::version_number().to_le_bytes());
-        // OpenSubdiv comes from a checkout the build compiles, not from Cargo, so the crate's
-        // version does not cover it.
         let subd = if class == Class::Subd as u16 {
             env!("ORR_COOK_SUBD_LIBS")
         } else {
             ""
         };
-        k.str(env!("CARGO_PKG_VERSION")).str(subd).str(name)
+        k.str(subd).str(name)
     }
 
     /// Adds one part; parts are length-prefixed, so their boundaries are part of the key.

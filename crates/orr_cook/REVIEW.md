@@ -12,8 +12,7 @@ material mapping against `.claude/skills/openpbr/SKILL.md`, and color reads agai
 - **Cook versions.** A change to the bytes a class's entries hold raises that class in `VERSIONS`
   (`src/key.rs`), whether it comes from the cook's code or from a dependency upgrade (a new
   encoder, optimizer or decoder that writes different values). Without it, caches keep serving
-  old entries until the next release. A record layout change raises the
-  class's `SCHEMA` in orr_pack instead.
+  old entries. A record layout change raises the class's `SCHEMA` in orr_pack instead.
 - **Same bytes at every SIMD level.** A vectorized loop keeps the scalar code's IEEE operations in
   order: no fused multiply-add, reordered sums or estimates. A difference between levels is
   Important.
