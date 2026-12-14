@@ -854,58 +854,6 @@ fn images(asset: &str, src: &Document, dir: &Path) -> Result<Vec<ImageFile>> {
     Ok(out)
 }
 
-impl GltfSettings {
-    /// One set of settings per visible subtree whose root name contains `pattern`,
-    /// in scene order. A matching ancestor already includes its descendants.
-    pub fn subtrees(&self, path: &Path, pattern: &str) -> Result<Vec<Self>> {
-        let bytes = std::fs::read(path).map_err(|source| Error::Read {
-            path: path.to_owned(),
-            source,
-        })?;
-        let fail = |message| Error::Import {
-            asset: path.display().to_string(),
-            message,
-        };
-        let src = data::open(
-            &bytes,
-            path.parent().unwrap_or_else(|| Path::new("")),
-            self.ignore_version,
-        )
-        .map_err(fail)?;
-        let graph = scene_graph(&src, self.root).map_err(fail)?;
-        let mut held = vec![false; graph.parent.len()];
-        let mut out = Vec::new();
-        for i in shown_nodes(&src.json, &graph) {
-            if graph.parent[i].is_some_and(|p| held[p]) {
-                held[i] = true;
-            } else if node_name(&src.doc, i).contains(pattern) {
-                held[i] = true;
-                out.push(Self {
-                    root: Some(i),
-                    ..self.clone()
-                });
-            }
-        }
-        Ok(out)
-    }
-}
-
-fn scene_graph(src: &Document, root: Option<usize>) -> Result<Graph, String> {
-    let scene = src
-        .doc
-        .default_scene()
-        .or_else(|| src.doc.scenes().next())
-        .ok_or_else(|| "no scene".to_owned())?;
-    let mut graph = Graph::new(&src.doc, &scene);
-    if let Some(root) = root {
-        if !graph.order.contains(&root) {
-            return Err(format!("node {root} is not in the scene"));
-        }
-        graph.root_at(root);
-    }
-    Ok(graph)
-}
-
 pub(crate) fn import(
     asset: &str,
     path: &Path,
@@ -927,7 +875,12 @@ pub(crate) fn import(
     drop(bytes);
     let src = Arc::new(src);
     let images = images(asset, &src, &dir)?;
-    let graph = scene_graph(&src, settings.root).map_err(fail)?;
+    let scene = src
+        .doc
+        .default_scene()
+        .or_else(|| src.doc.scenes().next())
+        .ok_or_else(|| fail("no scene".into()))?;
+    let graph = Graph::new(&src.doc, &scene);
     let mut b = Imported {
         asset,
         src: &src,

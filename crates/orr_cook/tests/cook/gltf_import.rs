@@ -1755,49 +1755,6 @@ fn instanced(path: &Path, instances: &[([f32; 3], [f32; 4], [f32; 3])]) {
 }
 
 #[test]
-fn reusable_subtree_keeps_local_instances_without_the_rest_of_the_scene() {
-    let path = dir("gltf-subtree").join("forest.glb");
-    instanced(
-        &path,
-        &[
-            ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
-            ([3.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0; 3]),
-        ],
-    );
-    let [settings] = GltfSettings::default()
-        .subtrees(&path, "tree")
-        .unwrap()
-        .try_into()
-        .unwrap();
-    let (a, _) = cook(&path, settings).unwrap();
-    assert_eq!(
-        a.entries()
-            .iter()
-            .filter(|e| e.class == Class::Model as u16)
-            .count(),
-        1
-    );
-    let mut xs = Vec::new();
-    for page in a
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::InstancePage as u16)
-    {
-        let blobs = a.blobs(page);
-        let (cell, records) =
-            orr_pack::instance::decode(&read(&a, &blobs[0]), &read(&a, &blobs[1])).unwrap();
-        assert_eq!(cell, [0; 3]);
-        xs.extend(
-            records
-                .into_iter()
-                .map(|(_, m)| m.translation.x.round() as i32),
-        );
-    }
-    xs.sort_unstable();
-    assert_eq!(xs, [1, 3]);
-}
-
-#[test]
 fn gpu_instancing_becomes_instance_pages() {
     let d = dir("gltf-instancing");
     let path = d.join("forest.glb");

@@ -37,6 +37,8 @@ env_logger.workspace = true
 half.workspace = true
 log.workspace = true
 png.workspace = true
+gltf = { version = "1.4.1", default-features = false }
+serde_json.workspace = true
 # Downloads scenes published online.
 ureq.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
@@ -47,7 +49,6 @@ tracy-client = { workspace = true, optional = true, features = ["default"] }
 
 [dev-dependencies]
 orr_animation.workspace = true
-serde_json.workspace = true
 test_image_compare.workspace = true
 
 [build-dependencies]

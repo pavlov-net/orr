@@ -167,8 +167,8 @@ pub enum GroupKind {
     /// ([`InstancesDesc::transforms`], [`SkinnedDesc::transforms`], [`ProducerDesc::transform`],
     /// [`SubdDesc::transform`]). [`SceneWriter::move_transform_group`] moves its anchor.
     Placements,
-    /// Part poses ([`Pose`]), skinning palettes and page frames ([`PageFrame`]).
-    /// Only page frames use the group's anchor.
+    /// Mesh-space transforms: part poses ([`Pose`]), skinning palettes and the joints pages
+    /// hang from. The anchor places only the space of the pages that hang from its joints.
     Poses,
 }
 
@@ -272,33 +272,18 @@ pub struct Pose {
     pub stride: u32,
 }
 
-/// An entry in a [`GroupKind::Poses`] group that transforms every record of a page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PageFrame {
-    /// The page is in scene space. The joint poses its records about the palette's anchor,
-    /// the skeleton's origin for a page cooked with a skeleton.
-    Joint(TransformGroupId, u32),
-    /// The page is local to a prototype. The entry places its origin relative to the
-    /// group's anchor. Give all pages of one copy the same entry.
-    Parent(TransformGroupId, u32),
-}
-
-impl PageFrame {
-    fn entry(self) -> (TransformGroupId, u32) {
-        match self {
-            Self::Joint(group, index) | Self::Parent(group, index) => (group, index),
-        }
-    }
-}
-
 /// A cooked instance page placed in a scene with [`SceneWriter::add_instance_page`].
 #[derive(Clone, Copy, Debug)]
 pub struct InstancePageRef<'a> {
     /// The page to place.
     pub page: PageId,
-    /// None places the records as stored. For a page naming a skeleton, its joint takes
-    /// records from bind space to its pose (see [`SkeletonRef::origin`](crate::SkeletonRef::origin)).
-    pub frame: Option<PageFrame>,
+    /// The palette group and entry of the joint the page hangs from, for a page that names one
+    /// (`InstancePageHeader::frame_skeleton`): the entry takes its records from the joint's bind
+    /// space to its pose. The palette's space is the skeleton's, which stands at the palette
+    /// group's anchor: for a skeleton cooked with the page, at its origin
+    /// ([`SkeletonRef::origin`](crate::SkeletonRef::origin)) as the page is placed. None places
+    /// them as stored.
+    pub frame: Option<(TransformGroupId, u32)>,
     /// Where copies of each model take their part poses; the copy's index in its pose block
     /// is its record index. Models not listed take none.
     pub poses: &'a [(ModelId, Pose)],
@@ -324,7 +309,7 @@ pub struct SkinnedPageRef {
     /// The page to place.
     pub page: PageId,
     /// As [`InstancePageRef::frame`].
-    pub frame: Option<PageFrame>,
+    pub frame: Option<(TransformGroupId, u32)>,
     /// The group of the copies' skinning palettes.
     pub palette: TransformGroupId,
     /// The palette entry of the first record's first joint.
@@ -455,7 +440,7 @@ pub(crate) struct Group {
     pub(crate) still: Vec<(u32, u32)>,
     /// A page group's record; its buffers are empty.
     pub(crate) page: Option<PageGroup>,
-    /// The joint or parent it hangs from.
+    /// The joint it hangs from.
     pub(crate) frame: Option<GroupFrame>,
 }
 
@@ -2881,7 +2866,7 @@ impl<'f> SceneWriter<'f> {
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_instance_page(&mut self, r: &InstancePageRef<'_>) -> Result<InstanceRange> {
         let poses = r.poses.iter().map(|(_, pose)| pose.group);
-        let frame = r.frame.map(|f| f.entry().0);
+        let frame = r.frame.map(|f| f.0);
         self.check_groups(poses.chain(frame).map(|g| (g, GroupKind::Poses)));
         let page = page_prototypes(self.mounts, self.model_cpu, r.page)?;
         let protos = &page.1;
@@ -2900,9 +2885,8 @@ impl<'f> SceneWriter<'f> {
             self.hold_material_set(protos[i].model, base, 0)?;
             named[i] = Some(base);
         }
-        let group = self.page_group(r.page, r.frame)?;
-        let motion = self.motion_group(r.page, &group)?;
-        let placed = self.place_instance_page(r, page, &named, group, motion);
+        let motion = self.motion_group(r.page, r.frame)?;
+        let placed = self.place_instance_page(r, page, &named, motion);
         self.settle_motion(r.page, motion, placed)
     }
 
@@ -2911,7 +2895,6 @@ impl<'f> SceneWriter<'f> {
         r: &InstancePageRef<'_>,
         (entries, protos): (Vec<PrototypeEntries>, Vec<PagePrototype>),
         named: &[Option<u32>],
-        group: Group,
         motion: Option<TransformGroupId>,
     ) -> Result<(InstanceRange, TransformGroupId)> {
         let page = self.mounts.page(r.page).ok_or(Error::UnknownPage(r.page))?;
@@ -2940,6 +2923,11 @@ impl<'f> SceneWriter<'f> {
         )?;
 
         let cpu = &mut *self.scene.cpu.lock().unwrap();
+        let cell = IVec3::from_array(header.cell);
+        let frame = r
+            .frame
+            .map(|f| self.group_frame(cpu, f, cell))
+            .transpose()?;
         let group_room = self.scene.group_room(cpu, self.device)?;
         let group_id = group_room.id;
         let mut ends: Vec<u32> = page.info.partitions.iter().map(|&p| u32::from(p)).collect();
@@ -3090,10 +3078,12 @@ impl<'f> SceneWriter<'f> {
         }
         let out = table.as_mut_slice().expect("upload is mapped");
         out[..copy_bytes as usize].copy_from_slice(bytemuck::cast_slice(&copies));
-        let partitions = cpu.ptlas.place_runs(first, &runs, group.anchor.cell);
+        let partitions = cpu.ptlas.place_runs(first, &runs, cell);
         for &(m, records, body) in &part_runs {
             cpu.hold_copies(m, chained(m), body, records);
         }
+        let mut group = Group::of_page(r.page, page, self.frame);
+        group.frame = frame;
         let record = group.record(group_id);
         self.scene.put_group(cpu, group_room, group);
         let range = InstanceRange { first, count };
@@ -3138,12 +3128,14 @@ impl<'f> SceneWriter<'f> {
         Ok((range, TransformGroupId(group_id)))
     }
 
-    fn page_group(&self, id: PageId, frame: Option<PageFrame>) -> Result<Group> {
-        let page = self.mounts.page(id).ok_or(Error::UnknownPage(id))?;
-        let mut group = Group::of_page(id, page, self.frame);
-        let Some(frame) = frame else { return Ok(group) };
-        let (palette, index) = frame.entry();
-        let cpu = self.scene.cpu.lock().unwrap();
+    /// What hangs a group anchored at `cell` from entry `frame.1` of palette group `frame.0`. A
+    /// page's group holds records, not the matrices a palette entry is read as.
+    fn group_frame(
+        &self,
+        cpu: &SceneCpu,
+        (palette, index): (TransformGroupId, u32),
+        cell: IVec3,
+    ) -> Result<GroupFrame> {
         let anchor = cpu
             .groups
             .get(palette.0 as usize)
@@ -3151,38 +3143,40 @@ impl<'f> SceneWriter<'f> {
             .filter(|g| g.page.is_none() && index < g.count)
             .ok_or(Error::NoFrameJoint(palette, index))?
             .anchor;
-        // The shader transforms the page about the frame's anchor. A local page's cell
-        // is an offset from that anchor, even when the parent is far from the origin.
-        if matches!(frame, PageFrame::Parent(..)) {
-            group.anchor.cell += anchor.cell;
-            group.anchor.offset = anchor.offset;
-        }
         let edge = 2f64.powi(self.cell_log2 as i32);
-        let cells = (group.anchor.cell - anchor.cell).as_dvec3() * edge
-            + (group.anchor.offset - anchor.offset).as_dvec3();
-        group.frame = Some(GroupFrame {
+        let cells = (cell - anchor.cell).as_dvec3() * edge - anchor.offset.as_dvec3();
+        Ok(GroupFrame {
             palette,
             index,
             origin: cells.as_vec3().to_array(),
-        });
-        Ok(group)
+        })
     }
 
     /// The group an animated page's copies read, hung as the page is; `None` for a page that
     /// holds still. A kernel writes it every frame, from [`Self::set_page_time`].
-    fn motion_group(&self, page: PageId, records: &Group) -> Result<Option<TransformGroupId>> {
+    fn motion_group(
+        &self,
+        page: PageId,
+        frame: Option<(TransformGroupId, u32)>,
+    ) -> Result<Option<TransformGroupId>> {
         let held = self.mounts.page(page).ok_or(Error::UnknownPage(page))?;
         if held.info.motion_times.is_empty() {
             return Ok(None);
         }
+        let header = held.info.header;
+        let cell = IVec3::from_array(header.cell);
         let edge = 2f64.powi(self.cell_log2 as i32);
+        let hung = {
+            let cpu = self.scene.cpu.lock().unwrap();
+            frame.map(|f| self.group_frame(&cpu, f, cell)).transpose()?
+        };
         let desc = TransformGroupDesc {
-            count: records.count,
+            count: u32::from(header.record_count),
             writer: GroupWriter::Gpu,
             kind: GroupKind::Placements,
-            anchor: records.anchor.cell.as_dvec3() * edge + records.anchor.offset.as_dvec3(),
+            anchor: cell.as_dvec3() * edge,
         };
-        self.create_group(&desc, records.frame, None).map(Some)
+        self.create_group(&desc, hung, None).map(Some)
     }
 
     /// Lists the animated page just placed, or frees its group if that failed. `placed` is the
@@ -3248,7 +3242,7 @@ impl<'f> SceneWriter<'f> {
     /// Panics if `r.palette` is neither the null group nor one from
     /// [`create_transform_group`](SceneWriter::create_transform_group).
     pub fn add_skinned_page(&mut self, r: &SkinnedPageRef) -> Result<InstanceRange> {
-        let frame = r.frame.map(|f| f.entry().0);
+        let frame = r.frame.map(|f| f.0);
         self.check_groups(
             std::iter::once(r.palette)
                 .chain(frame)
@@ -3261,9 +3255,8 @@ impl<'f> SceneWriter<'f> {
         if let Some(base) = r.material_set {
             self.hold_material_set(proto.model, base, 0)?;
         }
-        let group = self.page_group(r.page, r.frame)?;
-        let motion = self.motion_group(r.page, &group)?;
-        let placed = self.place_skinned_page(r, proto, group, motion);
+        let motion = self.motion_group(r.page, r.frame)?;
+        let placed = self.place_skinned_page(r, proto, motion);
         self.settle_motion(r.page, motion, placed)
     }
 
@@ -3271,9 +3264,9 @@ impl<'f> SceneWriter<'f> {
         &mut self,
         r: &SkinnedPageRef,
         proto: &PagePrototype,
-        group: Group,
         motion: Option<TransformGroupId>,
     ) -> Result<(InstanceRange, TransformGroupId)> {
+        let page = self.mounts.page(r.page).ok_or(Error::UnknownPage(r.page))?;
         let posable = |m: &ModelCpu| m.skin.is_some() && m.joints > 0;
         if !self
             .model_cpu
@@ -3282,6 +3275,14 @@ impl<'f> SceneWriter<'f> {
         {
             return Err(Error::NotSkinnedPage(r.page));
         }
+        let mut group = Group::of_page(r.page, page, self.frame);
+        let cell = IVec3::from_array(page.info.header.cell);
+        group.frame = {
+            let cpu = self.scene.cpu.lock().unwrap();
+            r.frame
+                .map(|f| self.group_frame(&cpu, f, cell))
+                .transpose()?
+        };
         let copies = group.count;
         let cooked = proto.sets.as_ref().filter(|_| r.material_set.is_none());
         let set_entries = cooked.map_or_default(|s| s.len() as u32);

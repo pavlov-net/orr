@@ -429,9 +429,6 @@ pub enum Source {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GltfSettings {
-    /// Node index to take as the scene, in its own coordinates. By default the whole
-    /// default scene is cooked. See [`Self::subtrees`].
-    pub root: Option<usize>,
     /// Reads the file as glTF 2 whatever its `asset` says, for a file that puts its own
     /// version there.
     pub ignore_version: bool,

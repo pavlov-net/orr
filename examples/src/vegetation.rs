@@ -25,7 +25,7 @@
 //! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
 //! `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside), `--script-frames N`,
 //! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE.glb` (repeat for each
-//! tree species along the lakeside route), `--grove-node PATTERN` (each matching subtree
+//! static tree along the lakeside route), `--grove-node PATTERN` (each matching subtree
 //! is a tree variant, otherwise each file is a single tree),
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
@@ -628,7 +628,7 @@ fn tree(species: u32, variant: u32) -> orr_cook::MeshInput {
 
 /// The pack every run cooks in process: the moon's albedo and, with `--synthetic`,
 /// the stand-in trees under their leaf mask.
-fn cook(settings: &Settings) -> Arc<[u8]> {
+fn cook(settings: &Settings, h: &Heights) -> (Arc<[u8]>, Vec<Stand>, Vec<AssetId>) {
     let started = Instant::now();
     let dir = std::env::temp_dir().join(format!("orr-dense-vegetation-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -719,6 +719,11 @@ fn cook(settings: &Settings) -> Arc<[u8]> {
     if settings.scripts.contains(&Script::Lakeside) {
         lakeside::rocks(&dir, &mut assets);
     }
+    let (stands, layouts) = if settings.grove.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        lakeside::plant_grove(settings, h, &dir, &mut assets)
+    };
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::Memory, assets)],
     };
@@ -732,7 +737,7 @@ fn cook(settings: &Settings) -> Arc<[u8]> {
         pack.len() as f64 / 1e6,
         started.elapsed().as_secs_f64()
     );
-    pack
+    (pack, stands, layouts)
 }
 
 /// The cooked archives: every `.orr` file in `$ORR_CONTENT/cooked`.
@@ -1042,7 +1047,15 @@ impl DenseVegetation {
     /// Cooks and mounts the content, then creates the scene and sets its entries in one
     /// frame.
     fn load(renderer: &mut Renderer, gpu: &Device, settings: &Settings) -> Self {
-        let extras = cook(settings);
+        let heights = Heights::new(
+            gpu,
+            (TILE / TILE_SPACING) as u32 + 1,
+            TILE_SPACING,
+            [-TILE / 2.0; 2],
+            ground,
+        )
+        .expect("heights");
+        let (extras, imported, layouts) = cook(settings, &heights);
         let (extras_mount, mut frame) = mount(renderer, PackSource::Memory(Arc::clone(&extras)), 0);
         // Tree archives: the extras pack itself, or every cooked archive.
         let mut archives: Vec<(MountId, Archive, PackSource)> = Vec::new();
@@ -1090,26 +1103,10 @@ impl DenseVegetation {
         assert!(!trees.is_empty(), "no tree models");
         let stream_pack = archives.first().map(|(_, _, s)| s.clone());
         let lakeside = settings.scripts.contains(&Script::Lakeside);
-        let forest = trees.len();
-        let mut grove = Vec::new();
-        if !settings.grove.is_empty() {
-            let (path, layouts) = lakeside::cook_grove(settings);
-            let (id, mounted) = mount(renderer, PackSource::File(path), frame);
-            frame = mounted;
-            for layout in layouts {
-                let layout = renderer.layout(id, layout).expect("grove layout");
-                let mut pages = Vec::new();
-                for partition in layout.partitions {
-                    assert!(
-                        partition.posed.is_empty() && partition.posed_pages.is_empty(),
-                        "--grove expects static trees"
-                    );
-                    pages.extend(partition.pages);
-                }
-                assert!(!pages.is_empty(), "grove tree has no geometry");
-                grove.push(pages);
-            }
-        }
+        let grove: Vec<_> = layouts
+            .into_iter()
+            .map(|id| renderer.layout(extras_mount, id).expect("grove layout"))
+            .collect();
         while frame < FIRST_FRAME {
             frame += 1;
             let f = renderer
@@ -1125,14 +1122,6 @@ impl DenseVegetation {
             log::warn!("mounting took {frame} frames; this run will not repeat others exactly");
         }
 
-        let heights = Heights::new(
-            gpu,
-            (TILE / TILE_SPACING) as u32 + 1,
-            TILE_SPACING,
-            [-TILE / 2.0; 2],
-            ground,
-        )
-        .expect("heights");
         let land = Terrain {
             patches: (TILE / TILE_PATCH) as u32,
             patch_size: TILE_PATCH,
@@ -1178,7 +1167,7 @@ impl DenseVegetation {
             amplitude: 0.04,
         });
 
-        let mut stands = plant(settings, forest, &|x, z| {
+        let mut stands = plant(settings, trees.len(), &|x, z| {
             if x.abs() <= TILE / 2.0 && z.abs() <= TILE / 2.0 {
                 heights.at(x, z)
             } else {
@@ -1186,13 +1175,8 @@ impl DenseVegetation {
                     .map_or_else(|| ground(x, z), |(h, _)| h.at(x, z))
             }
         });
-        let mut imported = Vec::new();
-        if lakeside {
-            if grove.is_empty() {
-                lakeside::grove(&heights, 0..forest, &mut stands);
-            } else {
-                lakeside::grove(&heights, 0..grove.len(), &mut imported);
-            }
+        if lakeside && settings.grove.is_empty() {
+            stands.extend(lakeside::grove(&heights, trees.len()));
         }
         let tree_count: u32 = stands
             .iter()
@@ -1309,7 +1293,19 @@ impl DenseVegetation {
         {
             let mut w = f.scene(scene).expect("scene writer");
             if lakeside {
-                lakeside::place_grove(&mut w, &grove, &imported, settings.rt_range);
+                for layout in &grove {
+                    for partition in 0..layout.partitions.len() {
+                        w.add_partition(&orr::scene::PartitionRef {
+                            layout,
+                            partition,
+                            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                            rt_range: settings.rt_range,
+                            animation_range: 0.0,
+                            user_tag: 0,
+                        })
+                        .expect("grove");
+                    }
+                }
                 lakeside::scatter(&mut w, &heights, &stones, settings.rt_range);
             }
             let world = w
@@ -1558,7 +1554,7 @@ impl DenseVegetation {
         f.end().expect("end frame");
         log::info!(
             "{tree_count} trees of {} models in {} stands, {} grass clusters at most",
-            trees.len() + grove.len(),
+            trees.len() + imported.len(),
             stands.len() + imported.len(),
             grass_field.capacity
         );
