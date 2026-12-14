@@ -37,7 +37,7 @@ orr targets modern GPU features without older fallbacks:
 | --- | --- | --- |
 | Windows | NVIDIA RTX GPU with a current driver | DLSS (Ray Reconstruction, Super Resolution, DLAA, Frame Generation) via NVIDIA's DLSS SDK |
 | macOS | Apple silicon on a current macOS with Xcode and its Metal toolchain | MetalFX (Ray Reconstruction, upscaling, frame interpolation) built into the macOS SDK |
-| Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (NGX linking is Windows-only for now) |
+| Linux | NVIDIA RTX GPU with a current driver | Runs without DLSS (orr links NVIDIA NGX on Windows only) |
 
 On x86-64, orr also targets a modern CPU level configured via `target-cpu` in its
 `.cargo/config.toml`.

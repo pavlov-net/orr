@@ -206,5 +206,5 @@ feedback so stale lighting from the previous state doesn't linger.
 
 ## Next step
 
-With a scene populated and lit, let's build the live frame loop and camera in
+With a scene populated and lit, build the live frame loop and camera in
 [The frame loop and camera](/guides/frames/).
