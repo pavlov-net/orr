@@ -6,7 +6,7 @@ sidebar:
 ---
 
 orr is built from the ground up for modern Vulkan and Metal 4 GPUs without keeping older raster
-fallbacks alongside. Here is what ships in the renderer today, along with the guides and crates
+fallbacks alongside. Here is what the renderer does, along with the guides and crates
 behind each area.
 
 ## Geometry

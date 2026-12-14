@@ -177,5 +177,5 @@ texture mip residency by hand:
 
 ## Next step
 
-You have cooked assets mounted in the renderer. Next, let's put them into a scene and light them
+You have cooked assets mounted in the renderer. Next, put them into a scene and light them
 in [Scenes, transforms, and lights](/guides/scenes/).
