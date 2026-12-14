@@ -1,25 +1,17 @@
 # Docs review
 
-The site is for people who build apps with orr. Each page tells them what they can do, how to do
-it and what to expect. orr's internals, its history and how the team works belong in code,
-commits and pull requests, not on the site.
+The pages in `src/content/docs/` are for people who use orr. Flag text written for anyone else:
 
-These rules cover the pages in `src/content/docs/`. The site's scripts and this folder's README
-follow the root REVIEW.md.
+- Internals the reader never touches, such as kernels, passes, private types or source files.
+  Internals that change what the reader does or sees, such as a cost or a limit, are fine.
+- History: wording that compares with an earlier or later orr, such as "now supports",
+  "no longer" or "for now".
+- The team's process: issue or pull request numbers, plans, reviews, or the reasons behind a team
+  decision.
+- "We", "our" or "let's" where the page speaks to the reader.
+- Snippets that use paths or names an app can't reach through the public API.
 
-- **Write for the user.** A page says what the reader does and what they get. Internals appear
-  only where they change what the reader does or sees, such as a cost they pay or a limit they
-  hit. Flag a kernel, pass, file or private type that the reader never touches.
-- **No history or process.** Nothing that compares with an earlier or later orr, such as "now
-  supports", "new in", "no longer", "used to" or "for now", no issue or pull request numbers, and
-  no plans, reviews or the reasons behind a team decision. A page describes orr as it is in the
-  version the site was built from.
-- **Talk to the reader.** Say "you" and "your app", not "we", "our" or "let's".
-- **Code they can copy.** Snippets use the paths and names an app uses, through the public API,
-  and they exist in this version.
-- **True to the code.** A page that tells users something the code doesn't do, such as a wrong
-  default, a missing step or an API that isn't there, is wrong output for them: report it as
-  Important.
+A page that tells users something the code doesn't do, such as a wrong default, a missing step or
+an API that isn't there, is Important.
 
-Pages under `contributing/` are for people who work on orr. The same rules apply with that reader
-in mind: what they run and why, not how the workflow came to be.
+Pages under `contributing/` are for people who work on orr. Judge them against that reader.
