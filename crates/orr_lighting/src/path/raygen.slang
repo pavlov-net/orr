@@ -36,9 +36,7 @@ import orr_lighting.caustics;
 import orr_lighting.froxels;
 import orr_lighting.rays;
 
-// The miss shaders: of a path's ray and of its shadow ray, and the stage of manifold walks, which
-// a pipeline whose paths may walk one holds and its raygens invoke as a miss: a path or photon
-// that does not walk holds none of its code or state.
+// A path's ray, its shadow ray, and the manifold walks that run as a miss.
 static const uint MISS_SCATTER = 0;
 static const uint MISS_SHADOW = 1;
 static const uint MISS_WALK = 2;
@@ -230,26 +228,17 @@ void lens_ray(uint4* at, PathStart s, uint dimension, bool interiors)
     }
 }
 
-// A walk a path's shadow job asks of the walks' stage, which `run_shadow_walk` runs.
+// The walk starts from the job in the path's hot words. Only its cover and flags travel back.
 struct ShadowWalk
 {
     bool walks;
-    RayDesc ray;
-    Payload payload;
+    uint cover;
+    uint flags;
 }
 
 ShadowWalk no_shadow_walk()
 {
-    ShadowWalk s;
-    s.walks = false;
-    s.ray = path_ray(float3(0.0), float3(0.0, 0.0, 1.0), 0.0);
-    s.payload.words = uint4(0);
-    return s;
-}
-
-ShadowWalk shadow_walk_of(RayDesc ray, Payload e)
-{
-    ShadowWalk s = { true, ray, e };
+    ShadowWalk s = { false, 0, 0 };
     return s;
 }
 
@@ -288,13 +277,24 @@ ShadowCover shadow_segment(uint word)
 // in the payload. Returns the walk the job asks for, which the caller runs.
 ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exterior)
 {
+    uint4 w2 = load_coherent(at + 2);
+    uint job = w2.w;
+    bool walks = may2(MAY2_MANIFOLDS) && (job == MANIFOLD_JOB_INSIDE || job == MANIFOLD_JOB_OUTSIDE) && path_manifolds(r);
+    bool checked = may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && job == MANIFOLD_JOB_CHECK;
+    bool far = (flags & HOT_SHADOW_FAR) != 0;
+    // Separate visibility, ownership checks and each side of the glass before tracing.
+    if (may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && !UNIFORM_REORDER && !from_update(r))
+    {
+        uint kind = walks ? (job == MANIFOLD_JOB_INSIDE ? 3 : 2) : uint(checked);
+        reorder((kind << 1) | uint(far), 3);
+    }
     uint4 w4 = load_coherent(at + 4);
     uint4 w5 = load_coherent(at + 5);
     float3 origin = asfloat(w4.xyz);
     float3 target = asfloat(w5.xyz);
     float3 dir = target;
     float t_max = positive_infinity();
-    if ((flags & HOT_SHADOW_FAR) == 0)
+    if (!far)
     {
         // The ray stops short of the point drawn on its light by the point's rounding.
         float3 to = target - origin;
@@ -307,33 +307,23 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
     uint mask = SHADOW_MASK;
     if (may2(MAY2_UNSHADOWED_LIGHTS))
     {
-        uint job = load_coherent(at + 2).w;
         if (job < r.scene.light_capacity && (r.scene.lights[job].flags & LIGHT_UNSHADOWED) != 0)
             mask = MASK_MEDIUM;
     }
     ShadowCover cover = shadow_cover(SHADOW_PATH, mask, context_depth(r, slot, flags), shadow_feedback(r, slot));
-    cover.product = float3(asfloat(w4.w), asfloat(w5.w), asfloat(load_coherent(at + 2).y));
+    cover.product = float3(asfloat(w4.w), asfloat(w5.w), asfloat(w2.y));
     Payload p;
     p.words = cover.words();
     RayDesc ray = path_ray(origin, dir, t_max);
-    bool walks = false;
-    bool checked = false;
     bool cell_owns = false;
     float3 aim = float3(0.0);
-    if (may2(MAY2_MANIFOLDS))
-    {
-        uint light = load_coherent(at + 2).w;
-        walks = (light == MANIFOLD_JOB_INSIDE || light == MANIFOLD_JOB_OUTSIDE) && path_manifolds(r);
-        checked = may(MAY_LOCAL_LIGHTS) && light == MANIFOLD_JOB_CHECK;
-    }
     if (walks)
     {
         // A job inside an interior toward a directional light takes its light by the walk alone:
         // the light the interior bends reaches the point at a slant its own ray need not leave by
         // (`path_manifold_end`). A point drawn on a light may lie in the interior itself, which
         // its ray reaches through no surface.
-        uint job = load_coherent(at + 2).w;
-        bool estimates = job == MANIFOLD_JOB_INSIDE && (flags & HOT_SHADOW_FAR) != 0;
+        bool estimates = job == MANIFOLD_JOB_INSIDE && far;
         bool seeds_only = false;
         // Where the vertex's gather drew a point of the cell it read (`path_gather`), the estimate
         // takes its chains' light through the vertex's diffuse lobes where it would own them there,
@@ -373,13 +363,10 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
         }
         if (estimates)
         {
-            // The few paths that walk regroup apart from those that do not, whose warps would
-            // wait on the walk's traces.
-            Payload e;
-            e.words = uint4(WALK_CALL_ESTIMATE, cover.word, (flags & HOT_SHADOW_FAR) != 0 ? 0 : seeds_only ? ESTIMATE_POINT | ESTIMATE_SEEDS : ESTIMATE_POINT, 0);
+            ShadowWalk s = { true, cover.word, far ? 0 : seeds_only ? ESTIMATE_POINT | ESTIMATE_SEEDS : ESTIMATE_POINT };
             if (placed)
-                share_owned(words, owns || seeds_only, cell_owns, aim, e);
-            return shadow_walk_of(ray, e);
+                share_owned(words, owns || seeds_only, cell_owns, aim, s);
+            return s;
         }
         // A hit object's trace runs no miss shader, whose mark the ray takes here.
         p.words.w |= SHADOW_MISSED;
@@ -398,7 +385,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
         passed *= march_proxies(ray);
     // The reference's environment job drew its direction and light from the baked map, which its
     // exact radiance there replaces.
-    if (path_reference(r) && load_coherent(at + 2).w == feedback_environment(r.set) && any(passed > 0.0))
+    if (path_reference(r) && job == feedback_environment(r.set) && any(passed > 0.0))
     {
         float3 baked = environment_map(r.set.environment, dir);
         Sampler rng = path_sampler(r, slot_pixel(r, slot));
@@ -421,31 +408,45 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, uint4* at, uint flags, float exte
     // diffuse lobes the vertex's walk takes.
     if (walks && seeds_on(r, slot, at, flags))
     {
-        Payload e;
-        e.words = uint4(WALK_CALL_ESTIMATE, cover.word, ESTIMATE_POINT | ESTIMATE_SEEDS, 0);
-        return shadow_walk_of(ray, e);
+        ShadowWalk s = { true, cover.word, ESTIMATE_POINT | ESTIMATE_SEEDS };
+        return s;
     }
     else if (walks && cell_owns)
     {
-        Payload e;
-        e.words = uint4(WALK_CALL_ESTIMATE, cover.word, (flags & HOT_SHADOW_FAR) != 0 ? 0 : ESTIMATE_POINT, 0);
-        share_owned(path_manifold(r, slot), false, true, aim, e);
-        return shadow_walk_of(ray, e);
+        ShadowWalk s = { true, cover.word, far ? 0 : ESTIMATE_POINT };
+        share_owned(path_manifold(r, slot), false, true, aim, s);
+        return s;
     }
     return no_shadow_walk();
 }
 
-// Runs the walk `s` asks of the walks' stage, at a site every thread of a group reaches together
-// under UNIFORM_REORDER, a thread with no walk invoking nothing. The few paths that walk regroup
-// apart from those that do not, whose warps would wait on the walk's traces.
-void run_shadow_walk(ShadowWalk s)
+// Local lights mix point targets and ownership checks into the view's directional jobs.
+// Regroup those paths in raygen as shorter walks finish. Without that mix, keep the smaller
+// raygen and use the miss stage, as updates and seeded estimates do. Under UNIFORM_REORDER
+// the whole group reaches the invoke together.
+void run_shadow_walk(PathRoot r, uint slot, ShadowWalk s)
 {
     if (!may2(MAY2_MANIFOLDS) || (!UNIFORM_REORDER && !s.walks))
         return;
+    if (!UNIFORM_REORDER && !from_update(r) && may(MAY_LOCAL_LIGHTS) && !seeds_chains(r, path_manifold(r, slot), false))
+    {
+        reorder(s.flags, 3);
+        uint4* at = path_hot(r, slot);
+        uint4* words = path_manifold(r, slot);
+        start_estimate(r, slot, at, may(MAY_LOCAL_LIGHTS) && (s.flags & ESTIMATE_POINT) != 0, false, (s.flags & ESTIMATE_AIMED) != 0);
+        settle_walk(r, slot, words);
+        if (manifold_walk<WalkReorder>(r, slot, at, s.cover, false, true) == STEP_LIT)
+        {
+            reorder(load_coherent(words + MANIFOLD_BENT_WORD + 2).w, 2);
+            take_chain(r, slot, false, 0.0, false);
+        }
+        return;
+    }
     Traced h = traced_nothing();
     if (s.walks)
-        h = traced_miss(MISS_WALK, s.ray);
-    Payload e = s.payload;
+        h = traced_miss(MISS_WALK, path_ray(float3(0.0), float3(0.0, 0.0, 1.0), 0.0));
+    Payload e;
+    e.words = uint4(WALK_CALL_ESTIMATE, s.cover, s.flags, 0);
     reorder_invoke(h, e);
 }
 
@@ -496,11 +497,11 @@ bool gather_owns(PathRoot r, uint slot, uint4* at, uint flags, float3 from, floa
 }
 
 // Marks in manifold words `words` the share of the light a walking job's estimate, about to start
-// with payload `e`, takes: through the vertex's diffuse lobes where it `cell_owns` (the point its
+// with the walk `s`, takes: through the vertex's diffuse lobes where it `cell_owns` (the point its
 // gather drew), the rest where it `owns` (the vertex), in the sign bits of its light's first two
 // lanes, which `bent_add` reads; and where it owns the chains at that point alone, its walk's first
 // ray aimed at the glass that point's way met.
-void share_owned(uint4* words, bool owns, bool cell_owns, float3 aim, inout Payload e)
+void share_owned(uint4* words, bool owns, bool cell_owns, float3 aim, inout ShadowWalk s)
 {
     uint4 light = load_coherent(words + MANIFOLD_BENT_WORD + 3);
     light.x = cell_owns ? light.x & 0x7fffffffu : light.x | 0x80000000u;
@@ -509,7 +510,7 @@ void share_owned(uint4* words, bool owns, bool cell_owns, float3 aim, inout Payl
     if (cell_owns && !owns)
     {
         store_coherent(words + WALK_MODEL, uint4(asuint(aim), 2));
-        e.words.z |= ESTIMATE_AIMED;
+        s.flags |= ESTIMATE_AIMED;
     }
 }
 
@@ -553,6 +554,30 @@ void start_estimate(PathRoot r, uint slot, uint4* at, bool point, bool froxel, b
     store_coherent(words + WALK_SLOPES, job_slopes(r, asfloat(load_coherent(words + MANIFOLD_FROM_WORD).xyz)));
 }
 
+void settle_walk(PathRoot r, uint slot, uint4* words)
+{
+    Interior list = sole_source(MAY_PHOTON) ? load_interior(path_cold(r, slot)) : settle_list(r, slot, words);
+    float ior = interior_ior(r.scene, list.innermost());
+    uint4* bent = words + MANIFOLD_START_IOR;
+    store_coherent(bent, uint4(load_coherent(bent).xyz, asuint(ior)));
+}
+
+// Only raygen can reorder. A miss shader cannot even reference the instruction.
+interface IWalkOrder
+{
+    static void group(uint step);
+}
+
+struct WalkReorder : IWalkOrder
+{
+    static void group(uint step) { reorder(step, 7); }
+}
+
+struct WalkInPlace : IWalkOrder
+{
+    static void group(uint step) {}
+}
+
 // Walks the manifold walk that `slot`'s manifold words start, until it
 // reaches its light or no chain does: its probe from its start (`start_probe`), then walks of face
 // rays from its start, each to the surface a step left it at (or, past the last, to nothing) and
@@ -574,7 +599,7 @@ void start_estimate(PathRoot r, uint slot, uint4* at, bool point, bool froxel, b
 // state in its words, so little of it is live across a trace. A walk that `probes` starts with
 // its probe, any other along the direction its words hold (`seeded_start`). Returns the last step's answer: STEP_LIT,
 // STEP_FOUND, STEP_MATCH or STEP_DARK.
-uint manifold_walk(PathRoot r, uint slot, uint4* at, uint word, bool check, bool probes)
+uint manifold_walk<O : IWalkOrder>(PathRoot r, uint slot, uint4* at, uint word, bool check, bool probes)
 {
     uint4 answer;
     if (probes)
@@ -590,6 +615,8 @@ uint manifold_walk(PathRoot r, uint slot, uint4* at, uint word, bool check, bool
     }
     for (uint k = 0; k < MANIFOLD_TRACES; k++)
     {
+        if (k != 0)
+            O.group(answer.x);
         uint4* words = path_manifold(r, slot);
         // A walk's first ray aims at the point its start's model gave, where it says so.
         float3 origin = asfloat(answer.yzw);
@@ -928,9 +955,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                     store_coherent(nee, uint4(k.x, decided.yz, k.w));
                 }
             }
-            float ior = interior_ior(r.scene, (sole_source(MAY_PHOTON) ? load_interior(path_cold(r, slot)) : settle_list(r, slot, manifold)).innermost());
-            uint4* bent = manifold + MANIFOLD_BENT_WORD + 3;
-            store_coherent(bent, uint4(load_coherent(bent).xyz, asuint(ior)));
+            settle_walk(r, slot, manifold);
             if (!estimates)
                 word = shadow_cover(SHADOW_PATH, SHADOW_MASK, depth, !photon && shadow_feedback(r, slot)).word;
             run = estimates ? RUN_ESTIMATE : RUN_CHECK;
@@ -1003,7 +1028,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         }
         state = (state & ~STATE_RUN) | run;
         if (walks)
-            step = manifold_walk(r, slot, at, word, run == RUN_CHECK, run <= RUN_CHECK && (state & STATE_RECALL) == 0);
+            step = manifold_walk<WalkInPlace>(r, slot, at, word, run == RUN_CHECK, run <= RUN_CHECK && (state & STATE_RECALL) == 0);
         at = path_hot(r, slot);
         manifold = path_manifold(r, slot);
         froxel = from_froxel(r);
@@ -1763,6 +1788,14 @@ uint path_front_mask(PathRoot r, uint slot, uint4 w0, bool view, bool chain)
 uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, uint4* at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
+    // After the shadow jobs split up, group the continuing rays by medium and lobe, then
+    // by the top two bits of each coordinate of the octahedral direction.
+    if (VIEW && !UNIFORM_REORDER && may2(MAY2_MANIFOLDS) && may(MAY_LOCAL_LIGHTS) && (w0.w & HOT_CAMERA) == 0)
+    {
+        uint kind = (uint((w0.w & HOT_INTERIOR) != 0) << 2) | (uint(trail.chain) << 1) | uint((w0.w & HOT_DIFFUSE) != 0);
+        uint direction = ((w1.x >> 28) & 12) | ((w1.x >> 14) & 3);
+        reorder((kind << 4) | direction, 7);
+    }
     uint4 w2 = load_coherent(at + 2);
     float2 cone = halves(w2.x);
     bool camera = (w0.w & HOT_CAMERA) != 0;
@@ -1857,6 +1890,9 @@ uint trace_ray<let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, uint4*
         }
         if (met || march != MARCH_NONE)
         {
+            // The callable resolves translucent hits and marches the medium independently.
+            if (!UNIFORM_REORDER && VIEW && may(MAY_LOCAL_LIGHTS))
+                reorder((uint(met) << 2) | march, 3);
             Payload f;
             f.words = uint4(asuint(h.hit() ? h.t() : positive_infinity()), met ? front : 0, VIEW ? 1 : 0, march);
             call(CALL_FRONT, f);
@@ -1934,7 +1970,7 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             }
             trail.exterior = 0.0;
         }
-        run_shadow_walk(walk);
+        run_shadow_walk(r, slot, walk);
         if (!UNIFORM_REORDER || live)
         {
             // A vertex that runs in a callable is its iteration's step, which invokes nothing.
@@ -1950,6 +1986,9 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             }
             if (next == NEXT_FIRST)
             {
+                // Layered tiles reach the G-buffer only where the camera ray missed every layer.
+                if (!UNIFORM_REORDER && may(MAY_LAYERS) && may(MAY_LOCAL_LIGHTS))
+                    reorder(0, 1);
                 p.words = uint4(0);
                 call(CALL_FIRST, p);
                 trail.chain = false;
@@ -2620,7 +2659,7 @@ public void update_paths(PathRoot r)
                 walk = trace_shadow(r, slot, at, w0.w, trail.exterior);
             trail.exterior = 0.0;
         }
-        run_shadow_walk(walk);
+        run_shadow_walk(r, slot, walk);
         if (live && (w0.w & HOT_RAY) == 0)
         {
             if (!UNIFORM_REORDER)
