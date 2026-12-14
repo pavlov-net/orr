@@ -941,6 +941,7 @@ fn specialized_pipelines_bend_the_sun_through_solid_glass() {
     });
     let decal = FloorDecal {
         material: BLACK_SPHERE,
+        channels: orr_scene::DecalChannels::BASE_COLOR,
         center: Vec3::new(-3.0, 0.0, -3.0),
         half_extent: Vec3::splat(0.3),
     };

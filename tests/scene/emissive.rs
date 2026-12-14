@@ -161,6 +161,44 @@ fn read_blob(a: &Archive, b: &orr_pack::Blob) -> Vec<u8> {
 }
 
 #[test]
+fn an_emissive_decal_and_a_separate_coat_do_not_require_coated_light_samples() {
+    use orr_scene::{Decal, DecalChannels, SceneFeatures};
+
+    let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
+    let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let f = scenes.begin_frame(&frame(&[scene])).unwrap();
+    let mut mats = f.materials();
+    let mut coat = MaterialGpu::zeroed();
+    coat.coat_weight = 1.0;
+    let receiver = mats.create(&coat).unwrap();
+    let mut light = emitting([1.0; 3], 50.0);
+    light.geometry_opacity = 1.0;
+    let decal = Decal {
+        center: DVec3::ZERO,
+        rotation: Quat::IDENTITY,
+        half_extent: Vec3::ONE,
+        material: mats.create(&light).unwrap(),
+        channels: DecalChannels::EMISSION,
+        opacity: 1.0,
+        fade_angles: [1.0, 1.5],
+        depth_fade: 0.0,
+        order: 0,
+    };
+    f.scene(scene).unwrap().add_decal(&decal).unwrap();
+    let features = f.scene_features(scene).unwrap();
+    assert!(features.contains(SceneFeatures::COAT));
+    assert!(features.contains(SceneFeatures::EMISSIVE_DECALS));
+    assert!(!features.contains(SceneFeatures::COATED_EMITTERS));
+
+    light.coat_weight = 1.0;
+    mats.update(receiver, &light).unwrap();
+    let features = f.scene_features(scene).unwrap();
+    assert!(features.contains(SceneFeatures::COATED_EMITTERS));
+    wait(f.end(&[]).unwrap());
+    assert_clean();
+}
+
+#[test]
 fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     let d = device();
     let bytes = pack();

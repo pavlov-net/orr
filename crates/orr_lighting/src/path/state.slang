@@ -12,33 +12,47 @@ import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.pipeline;
 import orr_lighting.spectrum;
+import orr_lighting.specialize;
+import orr_lighting.interiors;
 
 // The budget of the common path: what a plain ray pays whatever else its pipeline links.
 // A path's hot state.
 [Host] public static const uint PATH_HOT_WORDS = 6;
-// The words a path keeps beside its hot ones where the scene may hold a layer, an interior or a
-// walk: the interior list (`Interior`: its entries, then where each was entered), the layers it
-// met beside the extinction of the innermost interior's medium, that medium's scattering
-// coefficient and anisotropy, the point, outward normal and `SurfaceOrigin` of the surface the
-// path last entered an interior through (`COLD_ENTERED_WORD`), a walk where it starts
-// or goes on (`COLD_WALK_WORD`), the surface where a subsurface walk leaves, as its hit resolved
-// it, and until then the one it entered (`COLD_EXIT_WORD`), and where the ray that ideal windows
-// passed on left its vertex (`COLD_FROM_WORD`).
-[Host] public static const uint PATH_COLD_WORDS = 19;
-public static const uint COLD_SCATTER_WORD = 6;
-public static const uint COLD_ENTERED_WORD = 7;
-public static const uint COLD_WALK_WORD = 9;
-public static const uint COLD_EXIT_WORD = 13;
-public static const uint COLD_FROM_WORD = 18;
+// Cold words start with the interior list, its extinction beside the layer count, and the
+// origin a ray keeps through ideal windows. A scattering interior adds its coefficients and
+// the point, normal and SurfaceOrigin of the surface the path entered through.
+// Only textured media need each entry's two UV sets. The list's ids always come first.
+[Host] public static const uint INTERIOR_POINT_WORDS = INTERIOR_ENTRIES;
+public uint interior_point_words() { return may2(MAY2_MEDIUM_TEXTURES) ? INTERIOR_POINT_WORDS : 0; }
+public uint interior_list_words() { return 1 + interior_point_words(); }
+public uint cold_from_word() { return interior_list_words() + 1; }
+[Host] public static const uint COLD_BASE_WORDS = 3;
+public uint cold_scatter_word() { return COLD_BASE_WORDS + interior_point_words(); }
+public uint cold_entered_word() { return cold_scatter_word() + 1; }
+[Host] public static const uint COLD_MEDIUM_WORDS = COLD_BASE_WORDS + 3;
+
+// Both walks keep their starting state in four words. A subsurface walk then keeps the
+// surface it entered until its last hit replaces it with the surface where it leaves.
+public uint cold_walk_word() { return interior_point_words() + (may(MAY_SCATTERING) ? COLD_MEDIUM_WORDS : COLD_BASE_WORDS); }
+public uint cold_exit_word() { return cold_walk_word() + 4; }
+[Host] public static const uint COLD_SUBSURFACE_WORDS = 4 + 5;
 // An interior's walk, which no subsurface walk's way out runs beside, keeps the direction its last
 // scatter was reached along in the first of those words, and where its real-time walk meets its
 // surface, the length of the step there in the last lane, -1 where no scatter started it, and in
 // the next word the path's throughput over the chance of that step (`walk_unattenuated`) with the
 // step's length.
-public static const uint COLD_INTO_WORD = COLD_EXIT_WORD;
-public static const uint COLD_STEP_WORD = COLD_EXIT_WORD + 1;
+public uint cold_into_word() { return cold_exit_word(); }
+public uint cold_step_word() { return cold_into_word() + 1; }
 // What its draw there did, for a re-run that weighs the light of the job a manifold walk bent.
-public static const uint COLD_DRAW_WORD = COLD_EXIT_WORD + 2;
+public uint cold_draw_word() { return cold_step_word() + 1; }
+[Host] public static const uint COLD_SCATTERING_WORDS = 4 + 3;
+
+public uint path_cold_words()
+{
+    if (may(MAY_WALK))
+        return cold_walk_word() + COLD_SUBSURFACE_WORDS;
+    return cold_walk_word() + (may(MAY_SCATTERING) ? COLD_SCATTERING_WORDS : 0);
+}
 [Host] static const uint PATH_HOT_BYTES = 16 * PATH_HOT_WORDS;
 // The words a path keeps where a directional light may reach it through the surfaces of solid
 // dielectrics (`MAY2_MANIFOLDS`), apart from its cold ones, for manifold next-event estimation
@@ -53,18 +67,20 @@ public static const uint COLD_DRAW_WORD = COLD_EXIT_WORD + 2;
 // starts in, `MANIFOLD_START_IOR`, and for a check's walk the first lane the probability of
 // next-event estimation at the vertex it asks of, `MANIFOLD_START_NEE`); the track of the surfaces a path's ray or a photon crossed
 // since its vertex last scattered (`MANIFOLD_TRACK_WORD`, five words); and the state of the walk
-// in progress (`MANIFOLD_WALK_WORD`, fifteen words).
-[Host] public static const uint PATH_MANIFOLD_WORDS = 32;
+// in progress (`MANIFOLD_WALK_WORD`). The two variable-length lists come last.
 public static const uint MANIFOLD_BENT_WORD = 0;
 public static const uint MANIFOLD_START_IOR = MANIFOLD_BENT_WORD + 3;
 public static const uint MANIFOLD_START_NEE = MANIFOLD_BENT_WORD + 3;
 public static const uint MANIFOLD_FROM_WORD = 4;
 public static const uint MANIFOLD_THROUGH_WORD = 5;
 public static const uint MANIFOLD_BEND_WORD = 6;
-public static const uint MANIFOLD_LIST_WORD = 7;
-public static const uint MANIFOLD_TRACK_WORD = 12;
+public static const uint MANIFOLD_TRACK_WORD = 7;
 public static const uint MANIFOLD_TRACK_WORDS = 5;
-public static const uint MANIFOLD_WALK_WORD = 17;
+public static const uint MANIFOLD_WALK_WORD = MANIFOLD_TRACK_WORD + MANIFOLD_TRACK_WORDS;
+public static const uint MANIFOLD_LIST_WORD = MANIFOLD_WALK_WORD + 10;
+public uint walk_list_word() { return MANIFOLD_LIST_WORD + interior_list_words(); }
+[Host] public static const uint MANIFOLD_BASE_WORDS = MANIFOLD_LIST_WORD + 2;
+public uint path_manifold_words() { return MANIFOLD_BASE_WORDS + 2 * interior_point_words(); }
 // Where a walk's list is, in the last lane of its from word: the job's own list, the path's cold
 // list, that list out of the interior a walk of the path's goes through, whose material its walk
 // words keep (a meeting's job lies outside it), or the cold list back across the surfaces the
@@ -171,7 +187,7 @@ public static const uint HOT_INTERIOR = 1 << 16;    // the path lies in an inter
 // medium, whose segment the froxels hold: its first vertex takes the interior on.
 public static const uint HOT_INTERIOR_HELD = 1 << 17;
 // Ideal windows passed the ray on as it reached them, from the point its cold words keep
-// (`COLD_FROM_WORD`): its other words weigh it as the vertex before them left it.
+// (`cold_from_word()`): its other words weigh it as the vertex before them left it.
 public static const uint HOT_WINDOW = 1 << 18;
 // Bits of a path ray's first payload word that its cover (`path_payload`) leaves free: traversal's
 // any-hits ignore them, and the shader of the hit reads them.
@@ -179,8 +195,8 @@ public static const uint PAYLOAD_WEIGHED = 1 << 14; // a walk weighed the ray's 
 public static const uint PAYLOAD_EXIT = 1 << 15;    // the hit is where a subsurface walk leaves, or on a layer where an interior's real-time walk meets its surface
 public static const uint PAYLOAD_WALKED = 1 << 16;  // the path walked
 // What a hit's shader hands back in its payload's second word: the vertex drew a subsurface walk,
-// which the path's cold words hold (`COLD_WALK_WORD`), it resolved the surface where one leaves
-// into them (`COLD_EXIT_WORD`) for the callable of that vertex, or an interior's walk that met its
+// which the path's cold words hold (`cold_walk_word`), it resolved the surface where one leaves
+// into them (`cold_exit_word`) for the callable of that vertex, or an interior's walk that met its
 // surface goes on inside from its cold words.
 public static const uint PAYLOAD_WALKS = 1;
 public static const uint PAYLOAD_EXITS = 2;
@@ -389,7 +405,9 @@ public void store_chain(uint4* at, PathChain after, PathChain before)
 // the transfer it has now.
 [Host] public static const uint PATH_SPECTRAL_WORDS = 6;
 // The flags' bit set once the path's wavelengths are drawn.
-static const uint SPECTRAL_ON = 1u;
+public static const uint SPECTRAL_ON = 1u;
+// Only a packet with live companions needs the four words of BSDF values and densities.
+public static const uint SPECTRAL_PACKET = 4u;
 
 // The flags' bit set while a real-time view path may still split at its first ideal refraction
 // by a dispersive layer, where its companions would leave it: a pixel whose estimate held one
@@ -397,11 +415,10 @@ static const uint SPECTRAL_ON = 1u;
 // average back. Each live companion then goes on along its own refraction in a launch of its own
 // (`CompanionList`), from the hero's state past that vertex (`SNAPSHOT_*`), without the light the
 // hero gathered before.
-static const uint SPECTRAL_SPLITS = 2u;
+public static const uint SPECTRAL_SPLITS = 2u;
 
 public struct PathSpectral
 {
-    bool on;
     float sample;
     float3x4 value;          // a row per channel, a column per wavelength
     float4 density;
@@ -409,36 +426,12 @@ public struct PathSpectral
     float3 committed;
     bool splits;             // SPECTRAL_SPLITS
 
-    // The hero's wavelength, 0 before the path disperses.
-    float hero()
-    {
-        return on ? sample_wavelengths(sample).nm.x : 0.0;
-    }
-
-    // Whether a companion still carries an estimate.
-    bool companions()
-    {
-        return on && any(density.yzw > 0.0);
-    }
-
-    // Goes on as one wavelength drawn at `sample`, of `value`, at `density`, as a path that has
-    // split goes on.
-    [mutating]
-    void alone(float sample, float3 value, float density)
-    {
-        this.sample = sample;
-        this.value = float3x4(float4(value.x, 0.0, 0.0, 0.0), float4(value.y, 0.0, 0.0, 0.0), float4(value.z, 0.0, 0.0, 0.0));
-        this.density = float4(density, 0.0, 0.0, 0.0);
-        splits = false;
-        update();
-    }
-
     // The transfer of the values and densities.
     [mutating]
-    void update()
+    void update(Wavelengths w)
     {
         float mean = dot(density, float4(1.0 / float(WAVELENGTHS)));
-        transfer = mean > 0.0 ? spectral_transfer(sample_wavelengths(sample), value) / mean : float3(0.0);
+        transfer = mean > 0.0 ? spectral_transfer(w, value) / mean : float3(0.0);
     }
 }
 
@@ -465,7 +458,6 @@ public PathSpectral load_spectral(uint4* at)
     p.sample = t.w;
     uint4 c = load_coherent(at + 5);
     p.committed = asfloat(c.xyz);
-    p.on = (c.w & SPECTRAL_ON) != 0;
     p.splits = (c.w & SPECTRAL_SPLITS) != 0;
     return p;
 }
@@ -476,7 +468,16 @@ public void store_spectral(uint4* at, PathSpectral p)
         store_coherent(at + c, asuint(p.value[c]));
     store_coherent(at + 3, asuint(p.density));
     store_coherent(at + 4, asuint(float4(p.transfer, p.sample)));
-    store_coherent(at + 5, uint4(asuint(p.committed), (p.on ? SPECTRAL_ON : 0) | (p.splits ? SPECTRAL_SPLITS : 0)));
+    store_coherent(at + 5, uint4(asuint(p.committed), SPECTRAL_ON | SPECTRAL_PACKET | (p.splits ? SPECTRAL_SPLITS : 0)));
+}
+
+// The transfer of one wavelength is final. Subsequent dispersive hits need only its sample.
+public void store_alone(uint4* at, float sample, float3 weighted, float density, float3 committed)
+{
+    float mean = density / float(WAVELENGTHS);
+    float3 transfer = mean > 0.0 ? weighted / mean : float3(0.0);
+    store_coherent(at + 4, asuint(float4(transfer, sample)));
+    store_coherent(at + 5, uint4(asuint(committed), SPECTRAL_ON));
 }
 
 // The transfer of the spectral words at `at`: 1 where the path has not drawn its wavelengths.
@@ -525,7 +526,7 @@ public struct UpdateVertex
 public static const uint SNAPSHOT_HOT = 0;
 public static const uint SNAPSHOT_CHAIN = SNAPSHOT_HOT + PATH_HOT_WORDS;
 public static const uint SNAPSHOT_COLD = SNAPSHOT_CHAIN + 1;
-public static const uint SNAPSHOT_TRACK = SNAPSHOT_COLD + PATH_COLD_WORDS;
+public static const uint SNAPSHOT_TRACK = SNAPSHOT_COLD + COLD_MEDIUM_WORDS + INTERIOR_POINT_WORDS;
 public static const uint SNAPSHOT_SURFACE = SNAPSHOT_TRACK + MANIFOLD_TRACK_WORDS;
 public static const uint SNAPSHOT_NORMAL = SNAPSHOT_SURFACE + 1;
 public static const uint SNAPSHOT_SPECTRAL = SNAPSHOT_NORMAL + 1;

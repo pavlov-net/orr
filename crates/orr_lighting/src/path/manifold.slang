@@ -86,10 +86,11 @@ public Interior settle_list(PathRoot r, uint slot, uint4* at)
     if (source == MANIFOLD_LIST_PAST)
     {
         uint across = load_coherent(at + MANIFOLD_BENT_WORD + 3).w;
-        list.cross(across & ~MANIFOLD_ENTERS, (across & MANIFOLD_ENTERS) != 0, asfloat(load_coherent(at + WALK_MEDIUM)));
+        float4 point = may2(MAY2_MEDIUM_TEXTURES) ? asfloat(load_coherent(at + WALK_MEDIUM)) : NO_MEDIUM_POINT;
+        list.cross(across & ~MANIFOLD_ENTERS, (across & MANIFOLD_ENTERS) != 0, point);
     }
     else if (source == MANIFOLD_LIST_COLD_OUT)
-        list.cross(load_coherent(path_cold(r, slot) + COLD_WALK_WORD).w, false);
+        list.cross(load_coherent(path_cold(r, slot) + cold_walk_word()).w, false);
     else if (source == MANIFOLD_LIST_TRACK)
         list = track_start(at, list);
     store_list(at + MANIFOLD_LIST_WORD, list);
@@ -198,7 +199,7 @@ bool restart(PathRoot r, uint4* at, float3 origin, float3 aim, uint phase, uint 
     store_coherent(at + WALK_POINT, uint4(load_coherent(at + MANIFOLD_FROM_WORD).xyz, 0));
     store_coherent(at + WALK_DIR, uint4(asuint(aim), 0));
     store_differentials(at, float3(0.0), float3(0.0), t, b);
-    store_list(at + WALK_LIST, list);
+    store_list(at + walk_list_word(), list);
     store_coherent(at + WALK_MODEL, uint4(asuint(toward), aims ? 2 : 0));
     return true;
 }
@@ -362,13 +363,15 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
     orthonormal_basis(ng, tx, bx);
     // The BSDF as a path along the leg meets it, against the media of the walk's list, which a
     // walk takes only where no side of the surface disperses (`walk_crosses`).
-    Interior list = probe ? start_list(r, slot, at) : load_interior(at + WALK_LIST);
+    Interior list = probe ? start_list(r, slot, at) : load_interior(at + walk_list_word());
     uint outer = list.outside(m, m);
     if (path_disperses(r) && disperses(r.scene, outer))
         return;
     float exterior = interior_ior(r.scene, outer);
     Interior past = list;
-    float4 medium_point = (r.scene.materials[m].flags & MATERIAL_MEDIUM_TEXTURED) != 0 ? asfloat(load_coherent(at + WALK_MEDIUM)) : NO_MEDIUM_POINT;
+    float4 medium_point = NO_MEDIUM_POINT;
+    if (may2(MAY2_MEDIUM_TEXTURES) && (r.scene.materials[m].flags & MATERIAL_MEDIUM_TEXTURED) != 0)
+        medium_point = asfloat(load_coherent(at + WALK_MEDIUM));
     past.cross(m, dot(dir, ng) < 0.0, medium_point);
     uint4 target = load_coherent(at + WALK_TARGET);
     bool point_target = may(MAY_LOCAL_LIGHTS) && (state & WALK_POINT_TARGET) != 0;
@@ -547,7 +550,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
             }
             store_coherent(at + MANIFOLD_THROUGH_WORD, asuint(through));
         }
-        store_list(at + WALK_LIST, past);
+        store_list(at + walk_list_word(), past);
         store_coherent(at + WALK_TARGET, uint4(target.xyz, asuint(interior_ior(r.scene, past.innermost()))));
         store_coherent(at + WALK_START, uint4(start.xyz, (state & ~(0x7u << WALK_CROSSED_SHIFT)) | ((crossed + 1) << WALK_CROSSED_SHIFT)));
         store_coherent(at + WALK_POINT, uint4(asuint(x), crossed == 0 ? asuint(length(x - point)) : walk_point.w));
@@ -671,7 +674,7 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
     float4 target = float4(0.0);
     if (crossed != 0 && met != MET_FAILED)
     {
-        list = load_interior(at + WALK_LIST);
+        list = load_interior(at + walk_list_word());
         inner = list.innermost();
         reaches = point || interior_ior(r.scene, inner) == AMBIENT_IOR;
     }

@@ -135,8 +135,8 @@ static const float NEE_METAL_ROUGHNESS = 0.3;
 // Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot
 // words and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS or
 // PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may reach
-// them, its cold words (PATH_COLD_WORDS a slot) where they may meet a layer, an interior or a walk,
-// its manifold words (PATH_MANIFOLD_WORDS) where they may walk one, a word a slot (`PathChain`) where
+// them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or a walk,
+// its manifold words (path_manifold_words()) where they may walk one, a word a slot (`PathChain`) where
 // they may gather caustic photons, its spectral words (`PathSpectral`) where they may split by
 // wavelength, and a word a slot for what a debug view of the path's first vertex shows where its
 // pipeline may show one; null elsewhere. A view's real-time paths that may split by wavelength
@@ -903,13 +903,25 @@ public BsdfParams vertex_params(LayerVertex l, bool collapse)
     return collapse ? bsdf_collapse(l.x.surface.bsdf) : l.x.surface.bsdf;
 }
 
-// `ior`, the IOR of material `m` at 587.6 nm, at wavelength `nm`, with what `point` reads.
-public float dispersed_material_ior(SceneRoot* s, uint m, float ior, float nm, float4 point)
+float2 dispersion_factors(SceneRoot* s, uint m, float4 point)
 {
     if (m == MATERIAL_NONE)
-        return ior;
-    MediumParams p = material_medium(s.materials + m, point);
-    return dispersed_ior(ior, p.dispersion_scale, p.dispersion_abbe, nm);
+        return float2(0.0);
+    return material_dispersion(s.materials + m, point);
+}
+
+// All wavelengths read the same two media at the same entry points.
+public struct LayerDispersion
+{
+    float2 material;
+    float2 outside;
+    float exterior;
+
+    public float2 iors(float ior, float nm)
+    {
+        return float2(dispersed_ior(ior, material.x, material.y, nm),
+                      dispersed_ior(exterior, outside.x, outside.y, nm));
+    }
 }
 
 // Whether layer vertex `l`, reached with `interior`, has a dispersive side.
@@ -923,8 +935,9 @@ public bool layer_disperses(SceneRoot* s, LayerVertex l, Interior interior)
 // layer's exterior IOR is the innermost other entry's, an opaque vertex's the innermost entry's,
 // so a pool floor meets water. Unless the vertex `walks`, its subsurface share is diffuse
 // reflection. A layer takes both IORs at wavelength `nm` where it is above 0, else at 587.6 nm.
-public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool collapse, bool walks, bool adjoint, float nm)
+public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool collapse, bool walks, bool adjoint, float nm, out LayerDispersion dispersion)
 {
+    dispersion = {};
     BsdfParams p = walk_params(vertex_params(l, collapse), walks);
     uint m = l.section;
     bool layer = l.kind == VERTEX_LAYER;
@@ -936,10 +949,20 @@ public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool 
         // A path inside `m` read it where it entered; a path meeting it reads it here.
         float4 entered = interior.point(m);
         float4 point = entered.x != NO_MEDIUM_POINT.x ? entered : l.x.surface.medium_point;
-        p.specular_ior = dispersed_material_ior(s, m, p.specular_ior, nm, point);
-        exterior = dispersed_material_ior(s, outside, exterior, nm, interior.point(outside));
+        dispersion.material = dispersion_factors(s, m, point);
+        dispersion.outside = dispersion_factors(s, outside, interior.point(outside));
+        dispersion.exterior = exterior;
+        float2 iors = dispersion.iors(p.specular_ior, nm);
+        p.specular_ior = iors.x;
+        exterior = iors.y;
     }
     return bsdf_prepare(p, l.x.surface.normal, l.x.view, exterior, adjoint);
+}
+
+public Bsdf prepare_vertex(SceneRoot* s, LayerVertex l, Interior interior, bool collapse, bool walks, bool adjoint, float nm)
+{
+    LayerDispersion dispersion;
+    return prepare_vertex(s, l, interior, collapse, walks, adjoint, nm, dispersion);
 }
 
 // The hero wavelength's sample of pixel `pixel`, a dimension of its own.

@@ -57,9 +57,8 @@ public static const uint WALK_SLOPES = MANIFOLD_WALK_WORD + 2;
 public static const uint WALK_POINT = MANIFOLD_WALK_WORD + 3;
 public static const uint WALK_DIR = MANIFOLD_WALK_WORD + 4;
 public static const uint WALK_DIFF = MANIFOLD_WALK_WORD + 5;
-public static const uint WALK_LIST = MANIFOLD_WALK_WORD + 8;
-public static const uint WALK_MODEL = MANIFOLD_WALK_WORD + 13;
-public static const uint WALK_MEDIUM = MANIFOLD_WALK_WORD + 14;
+public static const uint WALK_MODEL = MANIFOLD_WALK_WORD + 8;
+public static const uint WALK_MEDIUM = MANIFOLD_WALK_WORD + 9;
 
 // The state bits of a walk, in its start word's last lane: what it is (the probe, a walk toward
 // the solution, or one that weighs its chain), whether it estimates, which weighs the chain once it

@@ -84,6 +84,10 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_POINTS = 1 << 21;
 /// A material's pixels may use the extended G-buffer targets (`SceneFeatures::EXTENDED`).
 [Host] public static const uint MAY2_EXTENDED = 1 << 22;
+/// A medium reads textures at its entry point, including for dispersion.
+[Host] public static const uint MAY2_MEDIUM_TEXTURES = 1 << 23;
+/// A projected emitter can light a hit in any material's group.
+[Host] static const uint MAY2_EMISSIVE_DECALS = 1 << 24;
 
 public bool may2(uint bit)
 {

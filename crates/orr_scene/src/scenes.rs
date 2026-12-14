@@ -1794,6 +1794,12 @@ impl Core {
     /// scene may, what it holds itself, and what the two decide together.
     fn scene_features(&self, cpu: &mut SceneCpu, environment: &str) -> SceneFeatures {
         let mut features = self.features() | cpu.features();
+        // A decal can add emission at a hit. Light sampling selects the side by its
+        // material's emission before applying decals.
+        if !cpu.emission_decals.is_empty() && self.materials.any_emits(cpu.emission_decals.values())
+        {
+            features |= SceneFeatures::EMISSIVE_DECALS;
+        }
         let work = cpu.work(&self.model_cpu, &self.chains, |m| self.mounts.is_live(m));
         // A replaced entry's geometry stays until its frame has completed.
         let traced = || {

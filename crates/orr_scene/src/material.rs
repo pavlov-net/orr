@@ -72,7 +72,7 @@ pub mod material_flags {
     pub const CASTER: u32 = 1 << 29;
     /// Displacement reads `TEXTURE_DISPLACEMENT_U` and `TEXTURE_DISPLACEMENT_V` too.
     pub const DISPLACED_TANGENT: u32 = 1 << 30;
-    /// `material_medium` reads textures.
+    /// `material_medium` or `material_dispersion` reads textures.
     pub const MEDIUM_TEXTURED: u32 = 1 << 31;
 }
 
@@ -526,6 +526,11 @@ impl MaterialTable {
     /// What any material may show a path.
     pub(crate) fn features(&self) -> SceneFeatures {
         self.features.lock().unwrap().any()
+    }
+
+    pub(crate) fn any_emits<'a>(&self, ids: impl IntoIterator<Item = &'a MaterialId>) -> bool {
+        let features = self.features.lock().unwrap();
+        ids.into_iter().any(|id| features.emits(id.0))
     }
 
     /// Whether material `id`'s record bounds an interior (`MaterialFeatures::bounds_interior`).

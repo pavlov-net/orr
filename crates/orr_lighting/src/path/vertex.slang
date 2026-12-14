@@ -56,13 +56,13 @@ public uint4* path_record(PathRoot r, uint slot)
 // The cold words of the slice's `slot`th path, where the scene may hold a layer or an interior.
 public uint4* path_cold(PathRoot r, uint slot)
 {
-    return r.launch.cold + slot * PATH_COLD_WORDS;
+    return r.launch.cold + slot * path_cold_words();
 }
 
 // The manifold words of the slice's `slot`th path, where its pipeline may walk a manifold.
 public uint4* path_manifold(PathRoot r, uint slot)
 {
-    return r.launch.manifold + slot * PATH_MANIFOLD_WORDS;
+    return r.launch.manifold + slot * path_manifold_words();
 }
 
 // The chain word of the slice's `slot`th path (`PathChain`), where its paths may gather caustic
@@ -152,7 +152,8 @@ public Interior load_interior(uint4* at)
     for (uint k = 0; k < INTERIOR_ENTRIES; k++)
     {
         i.count += i.entries[k] != MATERIAL_NONE ? 1 : 0;
-        i.points[k] = asfloat(load_coherent(at + 1 + k));
+        if (may2(MAY2_MEDIUM_TEXTURES))
+            i.points[k] = asfloat(load_coherent(at + 1 + k));
     }
     return i;
 }
@@ -173,10 +174,10 @@ void store_interior(SceneRoot* s, uint4* at, Interior i)
         if (may(MAY_SCATTERING))
             scatter = float4(im.sigma_s, im.anisotropy);
     }
-    uint4* last = at + 1 + INTERIOR_ENTRIES;
+    uint4* last = at + interior_list_words();
     store_coherent(last, uint4(load_coherent(last).x, asuint(sigma)));
     if (may(MAY_SCATTERING))
-        store_coherent(at + COLD_SCATTER_WORD, asuint(scatter));
+        store_coherent(at + cold_scatter_word(), asuint(scatter));
 }
 
 // The medium of the innermost interior of list `i`, none where it is empty, and `store_interior`
@@ -193,10 +194,10 @@ InteriorMedium outside_medium(SceneRoot* s, uint4* at, Interior i, bool stores)
     if (!stores)
         return im;
     store_list(at, i);
-    uint4* last = at + 1 + INTERIOR_ENTRIES;
+    uint4* last = at + interior_list_words();
     store_coherent(last, uint4(load_coherent(last).x, asuint(im.sigma_t)));
     if (may(MAY_SCATTERING))
-        store_coherent(at + COLD_SCATTER_WORD, asuint(float4(im.sigma_s, im.anisotropy)));
+        store_coherent(at + cold_scatter_word(), asuint(float4(im.sigma_s, im.anisotropy)));
     return im;
 }
 
@@ -204,6 +205,8 @@ InteriorMedium outside_medium(SceneRoot* s, uint4* at, Interior i, bool stores)
 public void store_list(uint4* at, Interior i)
 {
     store_coherent(at, i.entries);
+    if (!may2(MAY2_MEDIUM_TEXTURES))
+        return;
     for (uint k = 0; k < INTERIOR_ENTRIES; k++)
         store_coherent(at + 1 + k, asuint(i.points[k]));
 }
@@ -212,10 +215,10 @@ public void store_list(uint4* at, Interior i)
 void store_interior_medium(uint4* at, Interior i, InteriorMedium im)
 {
     store_list(at, i);
-    uint4* last = at + 1 + INTERIOR_ENTRIES;
+    uint4* last = at + interior_list_words();
     store_coherent(last, uint4(load_coherent(last).x, asuint(im.sigma_t)));
     if (may(MAY_SCATTERING))
-        store_coherent(at + COLD_SCATTER_WORD, asuint(float4(im.sigma_s, im.anisotropy)));
+        store_coherent(at + cold_scatter_word(), asuint(float4(im.sigma_s, im.anisotropy)));
 }
 
 // The innermost interior of the list whose entries are `entries`, innermost last.
@@ -233,7 +236,7 @@ public uint innermost_of(uint4 entries)
 // The extinction of the innermost interior's medium, which cold words `at` keep.
 float3 interior_sigma(uint4* at)
 {
-    return asfloat(load_coherent(at + 1 + INTERIOR_ENTRIES).yzw);
+    return asfloat(load_coherent(at + interior_list_words()).yzw);
 }
 
 // The offset of the origin of the ray whose path's hot words are `at` from the surface point it
@@ -300,12 +303,12 @@ bool any_side_nee(PathRoot r, bool inside, bool layer)
 // The layers a path met, which its cold words `at` count.
 public uint met_layers(uint4* at)
 {
-    return load_coherent(at + 1 + INTERIOR_ENTRIES).x;
+    return load_coherent(at + interior_list_words()).x;
 }
 
 void store_met_layers(uint4* at, uint layers)
 {
-    uint4* last = at + 1 + INTERIOR_ENTRIES;
+    uint4* last = at + interior_list_words();
     store_coherent(last, uint4(layers, load_coherent(last).yzw));
 }
 
@@ -322,7 +325,7 @@ public bool path_eye_interior<S : ISurfaces>(PathRoot r, uint slot, bool behind)
 {
     uint2 pixel = slot_pixel(r, slot);
     uint4* cold = path_cold(r, slot);
-    store_coherent(cold + 1 + INTERIOR_ENTRIES, uint4(0));
+    store_coherent(cold + interior_list_words(), uint4(0));
     Interior interior = Interior(r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].near_interior);
     if (behind)
     {
@@ -353,7 +356,7 @@ public void path_lens_interior<S : ISurfaces>(PathRoot r, uint slot)
 {
     uint4* cold = path_cold(r, slot);
     uint4* at = path_hot(r, slot);
-    store_coherent(cold + 1 + INTERIOR_ENTRIES, uint4(0));
+    store_coherent(cold + interior_list_words(), uint4(0));
     uint4 w0 = load_coherent(at);
     Interior interior = lens_interior<S>(r, asfloat(w0.xyz));
     store_interior(r.scene, cold, interior);
@@ -382,7 +385,7 @@ interface IVertexKind
 {
     // The vertex `x`'s BSDF, its path inside the interiors its cold words `cold` list where
     // `inside`, a layer's IORs at wavelength `nm` where it is above 0.
-    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm);
+    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm, out LayerDispersion dispersion);
     // Whether it is a layer with a dispersive side, and the section material that bounds its
     // interior.
     bool disperses(PathRoot r, uint4* cold, bool inside);
@@ -418,8 +421,9 @@ interface IVertexKind
 // An opaque surface: in an interior its BSDF sees the interior's medium outside it.
 struct OnOpaque : IVertexKind
 {
-    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm)
+    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm, out LayerDispersion dispersion)
     {
+        dispersion = {};
         float exterior;
         BsdfParams p = params(r, x, cold, inside, exterior);
         return bsdf_prepare(p, x.surface.normal, x.view, exterior);
@@ -488,10 +492,10 @@ struct OnLayer : IVertexKind
     LayerVertex l;
     bool face;
 
-    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm)
+    Bsdf prepare(PathRoot r, PathVertex x, uint4* cold, bool inside, float nm, out LayerDispersion dispersion)
     {
         // A photon carries flux, which refraction leaves unscaled.
-        return prepare_vertex(r.scene, l, inside ? load_interior(cold) : Interior(), false, false, from_photon(r), nm);
+        return prepare_vertex(r.scene, l, inside ? load_interior(cold) : Interior(), false, false, from_photon(r), nm, dispersion);
     }
 
     bool disperses(PathRoot r, uint4* cold, bool inside)
@@ -540,9 +544,9 @@ struct OnLayer : IVertexKind
         if (may(MAY_SCATTERING))
         {
             float3 n = l.x.surface.geometric_normal;
-            store_coherent(cold + COLD_ENTERED_WORD, l.front ? uint4(asuint(l.x.surface.position), oct_encode_snorm16(n)) : uint4(NO_ENTRY));
+            store_coherent(cold + cold_entered_word(), l.front ? uint4(asuint(l.x.surface.position), oct_encode_snorm16(n)) : uint4(NO_ENTRY));
             SurfaceOrigin o = vertex_surface_origin(l.x);
-            store_coherent(cold + COLD_ENTERED_WORD + 1, l.front ? uint4(asuint(o.error), asuint(o.plane), asuint(o.scale), 0) : uint4(0));
+            store_coherent(cold + cold_entered_word() + 1, l.front ? uint4(asuint(o.error), asuint(o.plane), asuint(o.scale), 0) : uint4(0));
         }
         return interior.count > 0;
     }
@@ -567,7 +571,8 @@ struct OnLayer : IVertexKind
 
     uint across(uint4* words)
     {
-        store_coherent(words + WALK_MEDIUM, asuint(l.x.surface.medium_point));
+        if (may2(MAY2_MEDIUM_TEXTURES))
+            store_coherent(words + WALK_MEDIUM, asuint(l.x.surface.medium_point));
         return l.section | (l.front ? MANIFOLD_ENTERS : 0u);
     }
 
@@ -908,7 +913,7 @@ struct HitLight : IVertexLight
         // A ray ideal windows passed on measures the light from where its vertex left.
         float3 from = asfloat(w0.xyz);
         if (may2(MAY2_THIN_DIELECTRICS) && (w0.w & HOT_WINDOW) != 0)
-            from = asfloat(load_coherent(cold + COLD_FROM_WORD).xyz);
+            from = asfloat(load_coherent(cold + cold_from_word()).xyz);
         float3 toward = emitter.point - from;
         float distance = length(toward);
         float cos_to = distance > 0.0 ? dot(emitter.normal, toward / distance) : 0.0;
@@ -942,9 +947,8 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // goes into the path's word at once, and the ray and the shadow job it leaves are written
     // whole, so nothing else of the path is live across the surface's light.
     uint4 w0 = load_coherent(at);
-    // A layer keeps what re-runs it where its job walks (`keep_ray`) before its work, which then
-    // holds none of it across the emitter's call at its light; an opaque vertex keeps it with its
-    // job.
+    // A layer keeps what re-runs it where its job walks before its work. An opaque vertex
+    // keeps it with its job.
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
@@ -1040,15 +1044,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool alive = (g.flags & GBUFFER_UNLIT) == 0 && (first || path_mode(r) != PATH_DIRECT) && carries(throughput);
     // A dispersive layer draws the path's wavelengths where it has none, and prepares its BSDF at
     // the hero's; what the path gathered before goes past the transfer that starts here.
-    bool dispersive = false;
-    PathSpectral spectral = {};
-    if (LAYER && may(MAY_DISPERSION) && !bent && path_disperses(r))
-    {
-        dispersive = on.disperses(r, cold, inside);
-        if (dispersive)
-            spectral = start_spectral(r, slot, at, pixel);
-    }
-    Bsdf b = on.prepare(r, x, cold, inside, dispersive ? spectral.hero() : 0.0);
+    float nm = 0.0;
+    bool split = false;
+    if (LAYER && may(MAY_DISPERSION) && !bent && path_disperses(r) && on.disperses(r, cold, inside))
+        nm = start_spectral(r, slot, at, pixel, split);
+    LayerDispersion dispersion;
+    Bsdf b = on.prepare(r, x, cold, inside, nm, dispersion);
     // The walks this vertex starts bring all of its walk lobe's light.
     b.walk_apart = walks;
     if (LAYER && first && path_layer_view(r))
@@ -1200,7 +1201,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     float3 scatter_diffuse;
     // A dispersive layer whose companions live adds no direct light: its BSDF differs by
     // wavelength, and its rays reach the lights at full weight.
-    bool split = LAYER && may(MAY_DISPERSION) && dispersive && spectral.companions();
     bool estimates = count_nee && counted && candidates > 0 && u_run < run && !split;
     // The path's first scattering vertex draws with its pixel's local sampler: on the G-buffer's
     // surface, or in a hit's stage where a camera ray may reach it.
@@ -1230,6 +1230,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // The blue of the job's light and its light id share a word with the ray's cone.
     float job_blue = 0.0;
     uint job_light = NO_LIGHT;
+    uint4 emitter = uint4(0, 0, NO_LIGHT, 0);
     // A surface takes light only from a side its shading and geometric normals agree on, where
     // its BSDF rays leave too; a directional light its walk bends, from the side the bent direction
     // reaches it on (`bent_add`).
@@ -1292,10 +1293,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // The point drawn on the light is the candidate's distance along its direction from the
         // vertex.
         float3 target = far ? k.dir : g.position + k.dir * k.distance;
-        // A walking job leaves its walk's words here: a directional light's pick has no emitter's
-        // coat to weigh, so nothing of them is kept across that call. A job outside every interior
-        // walks only where its ray meets solid glass, which few do: any other is a plain job, and
-        // leaves nothing (`glass_along`).
+        // A job outside every interior walks only where its ray meets solid glass (`glass_along`).
         uint walk_light = NO_LIGHT;
         float3 walk_light_weight = walk_weight(k, throughput, radiance, W / run);
         // Where the vertex reads the grid, its gather's point (`path_gather`) may meet glass its own
@@ -1335,10 +1333,15 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             walk_light = MANIFOLD_JOB_CHECK;
             manifold_track(r, slot, at, w0, face_slope(x, b, k.dir), on.section(), dot(x.surface.geometric_normal, k.dir) < 0.0, k.light);
         }
-        if (may(MAY_EMISSIVE) && may2(MAY2_COATED_EMITTERS) && k.view && any(e > 0.0))
-            e *= emitter_view(at, k, origin, target, medium);
         if (any(e > 0.0) || walk_light != NO_LIGHT)
         {
+            // Resolve the light's side before the scatter changes the interior list.
+            if (may(MAY_EMISSIVE) && may2(MAY2_COATED_EMITTERS) && k.view)
+            {
+                if (may(MAY_INTERIORS) && medium == PATH_MEDIUM)
+                    medium = innermost_of(load_coherent(cold));
+                emitter = uint4(k.triangle, medium, k.light, k.position);
+            }
             store_coherent(at + 4, uint4(asuint(origin), asuint(e.x)));
             store_coherent(at + 5, uint4(asuint(target), asuint(e.y)));
             job_blue = e.z;
@@ -1352,7 +1355,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
 
     uint offset = 0;
     uint left = 0;
-    uint snapshot = NO_SNAPSHOT;
+    bool own_line = false;
     bool goes = s.pdf > 0.0 && sides_agree(g.normal, g.geometric_normal, s.wi);
     // A photon goes on only as a chain, by its lobes that are not diffuse.
     if (photon)
@@ -1384,8 +1387,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         // vertex that scattered it before the surfaces (`manifold_track`), whose estimate may own
         // the directional light it meets; a photon tracks the surfaces it crosses from its light,
         // and an ideal window passes its track on as it does its ray, which the walk's shadow rays
-        // pass as straight. Its slope comes before the companions' call, so the BSDF is not kept
-        // across it.
+        // pass as straight.
         bool tracked = false;
         bool crosses = false;
         float2 slope = float2(0.0);
@@ -1394,16 +1396,6 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             crosses = LAYER && on.on_face() && (s.lobe & LOBE_TRANSMISSION) != 0;
             if (crosses)
                 slope = face_slope(x, b, s.wi);
-        }
-        // The companions' BSDFs toward the hero's draw weigh them, with the interiors the path
-        // arrived in. Where the path splits, its companions start from its snapshot past the
-        // vertex. It splits only at a mirror's refraction, whose slope is 0 along any direction
-        // (`face_slope`).
-        if (LAYER && may(MAY_DISPERSION) && split)
-        {
-            DisperseCall d = disperse_call(on, r, x, cold, inside, s);
-            call_disperse(d);
-            snapshot = d.snapshot;
         }
         uint left_normal = oct_encode_snorm16(g.normal);
         if (may2(MAY2_MANIFOLDS))
@@ -1442,22 +1434,15 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             ray_run = halves(w1.w).y;
             ray_pdf = asfloat(load_coherent(at + 3)).w;
             if ((w0.w & HOT_WINDOW) == 0)
-                store_coherent(cold + COLD_FROM_WORD, uint4(w0.xyz, 0));
+                store_coherent(cold + cold_from_word(), uint4(w0.xyz, 0));
         }
         float3 origin = vertex_origin(x, s.wi);
         // A tracked ray or photon leaves the surface it crosses along its own line through the
         // hit, off the surface by as much, so its chain is one a walk can follow: off that line
         // the next surface's normal differs where it curves. A walk starts from the surface.
-        if (crosses && !walking)
+        own_line = crosses && !walking;
+        if (own_line)
             origin = own_line_origin(g.position, g.geometric_normal, origin, s.wi);
-        // A split hero's companions leave from its point as it does, along their own lines where
-        // it leaves along its own.
-        if (LAYER && may(MAY_DISPERSION) && snapshot != NO_SNAPSHOT)
-        {
-            uint4* shot = companion_snapshot(r.launch.companions, snapshot);
-            shot[SNAPSHOT_SURFACE] = uint4(asuint(g.position), crosses && !walking ? 1u : 0u);
-            shot[SNAPSHOT_NORMAL] = uint4(asuint(g.geometric_normal), 0);
-        }
         // A ray inside an interior keeps the stretch from the surface to its origin, which the
         // medium covers too.
         if (may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0)
@@ -1490,6 +1475,47 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     store_coherent(at + 2, uint4(as_halves(cone), asuint(job_blue), offset, job_light));
     if (owns)
         store_chain(path_chain(r, slot), after, chain);
+    // Weigh the companions after storing the continuation but before the gather sees the
+    // new spectral transfer. A split occurs only at ideal refraction, with zero face slope
+    // for all wavelengths, so each companion can take the hero's track.
+    uint snapshot = NO_SNAPSHOT;
+    if (LAYER && may(MAY_DISPERSION) && goes && split)
+    {
+        DisperseCall d = disperse_call(r, x, s, dispersion);
+        call_disperse(d);
+        snapshot = d.snapshot;
+        if (snapshot != NO_SNAPSHOT)
+        {
+            uint4* shot = companion_snapshot(r.launch.companions, snapshot);
+            shot[SNAPSHOT_SURFACE] = uint4(asuint(g.position), own_line ? 1u : 0u);
+            shot[SNAPSHOT_NORMAL] = uint4(asuint(g.geometric_normal), 0);
+        }
+    }
+    // A split takes no light pick. Weigh a coated light here so the callable need not
+    // keep the BSDF and scatter live. Only a finite, straight shadow can have a coat.
+    else if (may(MAY_EMISSIVE) && may2(MAY2_COATED_EMITTERS) && emitter.z != NO_LIGHT)
+    {
+        float3 weight = emitter_weight(emitter);
+        uint4 a = load_coherent(at + 4);
+        uint4 b = load_coherent(at + 5);
+        uint4 job = load_coherent(at + 2);
+        float3 e = asfloat(uint3(a.w, b.w, job.y)) * weight;
+        if (any(e > 0.0))
+        {
+            store_coherent(at + 4, uint4(a.xyz, asuint(e.x)));
+            store_coherent(at + 5, uint4(b.xyz, asuint(e.y)));
+            job.y = asuint(e.z);
+        }
+        else
+        {
+            uint4 hot = load_coherent(at);
+            store_coherent(at, uint4(hot.xyz, hot.w & ~HOT_SHADOW));
+            job.y = 0;
+            job.w = NO_LIGHT;
+            exterior = 0.0;
+        }
+        store_coherent(at + 2, job);
+    }
     if (gathers || places && (job_light == MANIFOLD_JOB_INSIDE || job_light == MANIFOLD_JOB_OUTSIDE))
         call_gather(gather);
     // Its record holds the hero's light feedback alone.
@@ -1501,64 +1527,64 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
 // The wavelengths of `slot`'s path in hot words `at`, which a dispersive layer at `pixel` meets:
 // those it drew, or drawn now, with every companion live, past which the light the path gathered
 // so far is committed as it is.
-PathSpectral start_spectral(PathRoot r, uint slot, uint4* at, uint2 pixel)
+float start_spectral(PathRoot r, uint slot, uint4* at, uint2 pixel, out bool companions)
 {
     uint4* words = path_spectral(r, slot);
-    PathSpectral p = load_spectral(words);
-    if (p.on)
-        return p;
-    p.on = true;
+    uint flags = load_coherent(words + 5).w;
+    if ((flags & SPECTRAL_ON) != 0)
+    {
+        companions = (flags & SPECTRAL_PACKET) != 0;
+        return wavelength_nm(asfloat(load_coherent(words + 4).w), 0);
+    }
+    companions = true;
+    PathSpectral p;
+    p.splits = (flags & SPECTRAL_SPLITS) != 0;
     p.sample = wavelength_sample(r, pixel);
     p.value = float3x4(float4(1.0), float4(1.0), float4(1.0));
     p.density = float4(1.0);
-    p.update();
+    Wavelengths w = sample_wavelengths(p.sample);
+    p.update(w);
     float4 w3 = asfloat(load_coherent(at + 3));
     p.committed = w3.xyz;
     store_coherent(at + 3, asuint(float4(0.0, 0.0, 0.0, w3.w)));
     store_spectral(words, p);
-    return p;
+    return w.nm.x;
 }
 
-// What a dispersive layer hands the callable that weighs its companions (`path_disperse`): the
-// parameters its hero's BSDF was prepared from but its IORs, its shading normal, its section, the
-// view, where its section's medium is read, the hero's draw (its direction, its lobe's component,
-// its value x cos and its density). A hero that splits gets its snapshot back, else NO_SNAPSHOT.
+// The companions share their hero's BSDF parameters before dispersion and its draw.
+// A hero that splits gets its snapshot back, else NO_SNAPSHOT.
 public struct DisperseCall
 {
     BsdfParams p;
     float3 normal;
-    uint section;
+    LayerDispersion dispersion;
     float3 view;
     uint flags;              // DISPERSE_*
     float3 wi;
     uint component;
     float3 hero_f;
     float hero_pdf;
-    float4 medium_point;
     float3 geometric;        // the geometric normal
     uint snapshot;
 }
 
 static const uint DISPERSE_DELTA = 1 << 0;
 static const uint DISPERSE_ADJOINT = 1 << 1;
-static const uint DISPERSE_INSIDE = 1 << 2;
-static const uint DISPERSE_REFRACTS = 1 << 3;
+static const uint DISPERSE_REFRACTS = 1 << 2;
 
-DisperseCall disperse_call<V : IVertexKind>(V on, PathRoot r, PathVertex x, uint4* cold, bool inside, BsdfSample s)
+DisperseCall disperse_call(PathRoot r, PathVertex x, BsdfSample s, LayerDispersion dispersion)
 {
     DisperseCall c;
-    float exterior;
-    c.p = on.params(r, x, cold, inside, exterior);
+    c.p = walk_params(x.surface.bsdf, false);
     c.normal = x.surface.normal;
-    c.section = on.section();
+    c.dispersion = dispersion;
     c.view = x.view;
     bool delta = (s.lobe & LOBE_SPECULAR) != 0;
-    c.flags = (delta ? DISPERSE_DELTA : 0) | (ideal_refraction(s) ? DISPERSE_REFRACTS : 0) | (from_photon(r) ? DISPERSE_ADJOINT : 0) | (inside ? DISPERSE_INSIDE : 0);
+    c.flags = (delta ? DISPERSE_DELTA : 0) | (ideal_refraction(s) ? DISPERSE_REFRACTS : 0) | (from_photon(r) ? DISPERSE_ADJOINT : 0);
     c.wi = s.wi;
     c.component = s.component;
     c.hero_f = s.weight * s.pdf;
     c.hero_pdf = s.pdf;
-    c.medium_point = x.surface.medium_point;
     c.geometric = x.surface.geometric_normal;
     c.snapshot = NO_SNAPSHOT;
     return c;
@@ -1618,7 +1644,8 @@ void snapshot_word(uint4* word, uint4* kept, bool keep)
 }
 
 // The words of `slot`'s path that live past a split vertex, from hot word `first` on, kept in its
-// snapshot `shot` where `keep` holds, else restored from it. Of the manifold words only the track
+// snapshot `shot` where `keep` holds, else restored from it. Refraction starts a new ray, so
+// none of a walk's steps or exit surface survive. Of the manifold words only the track
 // lives past the vertex: it estimates no light where it splits, so it leaves no job, which the
 // others hold (its walk, its re-run's words and its list), and the next vertex keeps its own
 // re-run's words before reading them.
@@ -1634,7 +1661,7 @@ public void copy_snapshot(PathRoot r, uint slot, uint4* shot, uint first, bool k
     {
         uint4* cold = path_cold(r, slot);
         [loop]
-        for (uint i = 0; i < PATH_COLD_WORDS; i++)
+        for (uint i = 0; i < cold_walk_word(); i++)
             snapshot_word(cold + i, shot + SNAPSHOT_COLD + i, keep);
     }
     if (may2(MAY2_MANIFOLDS) && r.launch.manifold != nullptr)
@@ -1659,19 +1686,10 @@ public void copy_snapshot(PathRoot r, uint slot, uint4* shot, uint first, bool k
 // snapshot, without the light the hero gathered before: the hero's estimate holds that light.
 public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
 {
-    SceneRoot* s = r.scene;
     uint4* words = path_spectral(r, slot);
     PathSpectral p = load_spectral(words);
     // Only a view's raygen starts a path that may split, which it does once at most.
     bool splits = (c.flags & DISPERSE_REFRACTS) != 0 && p.splits;
-    if (splits)
-        p.splits = false;
-    Interior interior = (c.flags & DISPERSE_INSIDE) != 0 ? load_interior(path_cold(r, slot)) : Interior();
-    uint m = c.section;
-    uint outside = interior.outside(m, m);
-    float4 entered = interior.point(m);
-    float4 point = entered.x != NO_MEDIUM_POINT.x ? entered : c.medium_point;
-    float exterior = interior_ior(s, outside);
     Wavelengths w = sample_wavelengths(p.sample);
     float3 directions[3] = { float3(0.0), float3(0.0), float3(0.0) };
     for (uint k = 1; k < WAVELENGTHS; k++)
@@ -1680,8 +1698,9 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
             continue;
         float nm = w.nm[k];
         BsdfParams q = c.p;
-        q.specular_ior = dispersed_material_ior(s, m, q.specular_ior, nm, point);
-        Bsdf bk = bsdf_prepare(q, c.normal, c.view, dispersed_material_ior(s, outside, exterior, nm, interior.point(outside)), (c.flags & DISPERSE_ADJOINT) != 0);
+        float2 iors = c.dispersion.iors(q.specular_ior, nm);
+        q.specular_ior = iors.x;
+        Bsdf bk = bsdf_prepare(q, c.normal, c.view, iors.y, (c.flags & DISPERSE_ADJOINT) != 0);
         float pk = 0.0;
         float3 fk;
         float3 wk = c.wi;
@@ -1726,10 +1745,8 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
         InterlockedAdd(list.snapshot_count, 1u, snapshot);
         if (snapshot >= list.snapshot_capacity || !list_companions(r, slot, companions, snapshot))
         {
-            splits = false;
-            for (uint ch = 0; ch < 3; ch++)
-                p.value[ch].yzw = 0.0;
-            p.density.yzw = 0.0;
+            // Only the hero contributes when its companions cannot launch.
+            total = p.density.x;
         }
         else
         {
@@ -1747,11 +1764,16 @@ public void path_disperse(PathRoot r, uint slot, inout DisperseCall c)
     float4 w3 = asfloat(load_coherent(at + 3));
     p.committed += p.transfer * w3.xyz;
     store_coherent(at + 3, asuint(float4(0.0, 0.0, 0.0, w3.w)));
-    if (splits)
-        p.alone(p.sample, float3(p.value[0].x, p.value[1].x, p.value[2].x), total);
+    if (splits || companions == 0)
+    {
+        float3 value = float3(p.value[0].x, p.value[1].x, p.value[2].x);
+        store_alone(words, p.sample, wavelength_transfer(w.nm.x, w.pdf.x, value), total, p.committed);
+    }
     else
-        p.update();
-    store_spectral(words, p);
+    {
+        p.update(w);
+        store_spectral(words, p);
+    }
 }
 
 // The value `f` of a chain vertex's BSDF toward a light, whose diffuse lobes give `diffuse` of it,
@@ -2114,10 +2136,10 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
     if (may_any(MAY_LAYERS | MAY_INTERIORS))
     {
         uint4* cold = path_cold(r, slot);
-        store_coherent(cold + 1 + INTERIOR_ENTRIES, uint4(0));
+        store_coherent(cold + interior_list_words(), uint4(0));
         store_interior(r.scene, cold, p.interior);
         if (may(MAY_SCATTERING))
-            store_coherent(cold + COLD_ENTERED_WORD, uint4(NO_ENTRY));
+            store_coherent(cold + cold_entered_word(), uint4(NO_ENTRY));
         if (may(MAY_INTERIORS) && p.interior.count > 0)
             flags |= HOT_INTERIOR;
     }
@@ -2337,7 +2359,7 @@ bool manifold_track(PathRoot r, uint slot, uint4* at, uint4 w0, float2 slope, ui
         // A ray ideal windows passed on left its vertex from the point the cold words keep.
         float3 origin = asfloat(w0.xyz);
         if (may2(MAY2_THIN_DIELECTRICS) && (w0.w & HOT_WINDOW) != 0)
-            origin = asfloat(load_coherent(path_cold(r, slot) + COLD_FROM_WORD).xyz);
+            origin = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
         uint4 w1 = load_coherent(at + 1);
         bool medium = may_scatter() && (w0.w & HOT_MEDIUM) != 0;
         uint depth = min((w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK, 0x7fu);
@@ -2389,20 +2411,22 @@ void store_walk(PathRoot r, uint4* cold, PathVertex x, float3 wi, bool gbuffer, 
 // sampler goes on from the dimension it reached: an interior's walk drew its first direction.
 void store_walk_words(uint4* cold, Walk e, uint owner)
 {
-    store_coherent(cold + COLD_WALK_WORD, uint4(asuint(e.origin), owner));
-    store_coherent(cold + COLD_WALK_WORD + 1, asuint(float4(e.volume.extinction, e.volume.anisotropy)));
-    store_coherent(cold + COLD_WALK_WORD + 2, uint4(asuint(e.volume.albedo), asuint(e.ior)));
-    store_coherent(cold + COLD_WALK_WORD + 3, uint4(e.rng.seed, oct_encode_snorm16(e.dir), e.rng.dimension, 0));
+    uint4* at = cold + cold_walk_word();
+    store_coherent(at, uint4(asuint(e.origin), owner));
+    store_coherent(at + 1, asuint(float4(e.volume.extinction, e.volume.anisotropy)));
+    store_coherent(at + 2, uint4(asuint(e.volume.albedo), asuint(e.ior)));
+    store_coherent(at + 3, uint4(e.rng.seed, oct_encode_snorm16(e.dir), e.rng.dimension, 0));
 }
 
 // The walk a path's cold words `cold` hold, as `store_walk_words` left it, with the frame's
 // sampler index `frame`, and what it stays in.
 public Walk load_walk(uint4* cold, uint frame, out uint owner)
 {
-    uint4 a = load_coherent(cold + COLD_WALK_WORD);
-    float4 b = asfloat(load_coherent(cold + COLD_WALK_WORD + 1));
-    float4 c = asfloat(load_coherent(cold + COLD_WALK_WORD + 2));
-    uint4 d = load_coherent(cold + COLD_WALK_WORD + 3);
+    uint4* at = cold + cold_walk_word();
+    uint4 a = load_coherent(at);
+    float4 b = asfloat(load_coherent(at + 1));
+    float4 c = asfloat(load_coherent(at + 2));
+    uint4 d = load_coherent(at + 3);
     owner = a.w;
     SubsurfaceVolume volume;
     volume.extinction = b.xyz;
@@ -2412,7 +2436,9 @@ public Walk load_walk(uint4* cold, uint frame, out uint owner)
     rng.index = frame;
     rng.seed = d.x;
     rng.dimension = d.z;
-    return walk_start(asfloat(a.xyz), oct_decode_snorm16(d.y), volume, c.w, rng);
+    Walk e = walk_start(asfloat(a.xyz), oct_decode_snorm16(d.y), volume, c.w, rng);
+    e.step = d.w;
+    return e;
 }
 
 // What the coat and fuzz of the emitter that light pick `k` drew pass of its light toward a vertex,
@@ -2432,14 +2458,19 @@ float3 linked_toward<M : IMedium>(PathRoot r, float3 origin, LightPick k)
     return float3(1.0);
 }
 
-float3 emitter_view(uint4* at, LightPick k, float3 origin, float3 target, uint medium)
+float3 emitter_weight(uint4 emitter)
 {
-    store_coherent(at + 4, uint4(asuint(origin), k.light));
-    store_coherent(at + 5, uint4(asuint(target), k.position));
     Payload p;
-    p.words = uint4(k.triangle, medium, 0, 0);
+    p.words = emitter;
     call(CALL_EMITTER_VIEW, p);
     return asfloat(p.words.xyz);
+}
+
+float3 emitter_view(uint4* at, LightPick k, float3 origin, float3 target, uint medium)
+{
+    store_coherent(at + 4, uint4(asuint(origin), 0));
+    store_coherent(at + 5, uint4(asuint(target), 0));
+    return emitter_weight(uint4(k.triangle, medium, k.light, k.position));
 }
 
 // The emitter view's callable (`emitter_view`) for `slot`'s path, with its payload's `words`: what
@@ -2455,8 +2486,8 @@ public void path_emitter_view<S : ISurfaces>(PathRoot r, uint slot, inout uint4 
     c.distance = length(to);
     c.dir = to / c.distance;
     c.kind = LIGHT_SAMPLE_EMISSIVE;
-    c.light = a.w;
-    c.position = b.w;
+    c.light = words.z;
+    c.position = words.w;
     c.triangle = words.x;
     c.view = true;
     c.point = asfloat(b.xyz);
@@ -2693,10 +2724,10 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         Interior interior = load_interior(cold);
         uint medium = interior.innermost();
         float ior = interior_ior(r.scene, medium) / interior_ior(r.scene, interior.outside(medium, medium));
-        float4 scatter = asfloat(load_coherent(cold + COLD_SCATTER_WORD));
+        float4 scatter = asfloat(load_coherent(cold + cold_scatter_word()));
         InteriorMedium im = { interior_sigma(cold), scatter.xyz, scatter.w };
         store_walk_words(cold, walk_interior(point, dir, im, ior, rng), medium);
-        store_coherent(cold + COLD_INTO_WORD, uint4(asuint(dir), 0));
+        store_coherent(cold + cold_into_word(), uint4(asuint(dir), 0));
         flags = (flags & ~(HOT_DEPTH_MASK << HOT_DEPTH_SHIFT)) | (min(scattered + 1, HOT_DEPTH_MASK) << HOT_DEPTH_SHIFT);
         flags = path_counted(r, scattered, true) ? flags | HOT_COUNTED : flags & ~HOT_COUNTED;
         store_coherent(at, uint4(w0.xyz, hot_flags(flags, rng.dimension)));
@@ -2714,7 +2745,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     if (linked)
         at_point = M.sample(r.scene.medium, point);
     else
-        anisotropy = asfloat(load_coherent(cold + COLD_SCATTER_WORD).w);
+        anisotropy = asfloat(load_coherent(cold + cold_scatter_word()).w);
     float ior = 1.0;
     if (capped)
     {
@@ -2722,7 +2753,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
         Walk e = load_walk(cold, r.frame, medium);
         ior = e.ior;
         anisotropy = e.volume.anisotropy;
-        uint4 entry = load_coherent(cold + COLD_ENTERED_WORD);
+        uint4 entry = load_coherent(cold + cold_entered_word());
         point = asfloat(entry.xyz);
         normal = oct_decode_snorm16(entry.w);
         throughput *= capped_share(r, e, asfloat(w0.xyz), dir, point, normal, true, medium);
@@ -2873,7 +2904,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
 // last entered an interior through, as its cold words `cold` keep its origin.
 float3 entered_origin(uint4* cold, float3 point, float3 n, float3 dir)
 {
-    float3 w = asfloat(load_coherent(cold + COLD_ENTERED_WORD + 1).xyz);
+    float3 w = asfloat(load_coherent(cold + cold_entered_word() + 1).xyz);
     SurfaceOrigin o = { w.x, w.y, w.z };
     return ray_origin(point, n, dir, o);
 }
@@ -2898,7 +2929,7 @@ public struct WalkMeetCall
     uint4 input;
 }
 
-// What a meeting's draw did, which the interior's words keep for a re-run (`COLD_DRAW_WORD`).
+// What a meeting's draw did, which the interior's words keep for a re-run (`cold_draw_word()`).
 static const uint DRAW_LEAVES = 1;
 static const uint DRAW_LOST = 2;
 
@@ -3025,7 +3056,7 @@ struct WalkMeetScatter : IVertexScatter
 // from inside, which the surface's layer stage resolved into `c`: the hot words hold the walk's
 // step there as a ray, its origin and direction, and the walk's throughput where it reached the
 // surface, the walk words the walk with its steps, and the interior words the step's length and
-// the scatter it started from (`COLD_INTO_WORD`, `COLD_STEP_WORD`).
+// the scatter it started from (`cold_into_word()`, `cold_step_word()`).
 // The surface's BSDF seen along the walk's arrival draws what the walk does, as the reference's
 // vertex there draws it: past a reflection the walk goes on inside from the surface
 // (`PAYLOAD_GOES_ON`), where the draw is lost it ends, and along a transmission it leaves, its way
@@ -3054,7 +3085,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     c.job_exterior = 0.0;
     uint4 w0 = load_coherent(at);
     uint4 w1 = load_coherent(at + 1);
-    float4 step = asfloat(load_coherent(cold + COLD_STEP_WORD));
+    float4 step = asfloat(load_coherent(cold + cold_step_word()));
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
@@ -3076,7 +3107,7 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
     SurfaceOrigin o = { 0.0, 0.0, max(scale, step.w) };
     uint medium;
     Walk e = load_walk(cold, r.frame, medium);
-    uint4 last = load_coherent(cold + COLD_INTO_WORD);
+    uint4 last = load_coherent(cold + cold_into_word());
     float length = asfloat(last.w);
     bool scattered = length >= 0.0;
     Sampler rng = path_sampler(r, pixel);
@@ -3125,11 +3156,11 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         if (first.delta)
             chance = b.drawn_sample(first, float3(0.0), 0.0, float3(0.0)).pdf;
         if (may2(MAY2_MANIFOLDS))
-            store_coherent(cold + COLD_DRAW_WORD, uint4(drew, asuint(draws), asuint(chance), 0));
+            store_coherent(cold + cold_draw_word(), uint4(drew, asuint(draws), asuint(chance), 0));
     }
     else
     {
-        uint4 kept = load_coherent(cold + COLD_DRAW_WORD);
+        uint4 kept = load_coherent(cold + cold_draw_word());
         drew = kept.x;
         draws = asfloat(kept.y);
         chance = asfloat(kept.z);
@@ -3266,9 +3297,8 @@ public void path_walk_meets<M : IMedium>(PathRoot r, uint slot, inout WalkMeetCa
         // the path ends past the meeting's job.
         if (drew == 0 && s.pdf > 0.0)
         {
-            uint steps = load_coherent(cold + COLD_WALK_WORD + 3).w;
-            store_coherent(cold + COLD_WALK_WORD, uint4(asuint(walk_reflected_origin(point, n, o)), medium));
-            store_coherent(cold + COLD_WALK_WORD + 3, uint4(e.rng.seed, oct_encode_snorm16(s.wi), e.rng.dimension, steps));
+            store_coherent(cold + cold_walk_word(), uint4(asuint(walk_reflected_origin(point, n, o)), medium));
+            store_coherent(cold + cold_walk_word() + 3, uint4(e.rng.seed, oct_encode_snorm16(s.wi), e.rng.dimension, e.step));
             store_coherent(at + 1, uint4(w1.xy, as_halves(onward.xy), as_halves(float2(onward.z, halves(w1.w).y))));
             cone.y += s.spread;
             c.next = PAYLOAD_GOES_ON;
@@ -3688,7 +3718,7 @@ uint2 walk_meets(PathRoot r, uint slot, OnLayer on, PathVertex x, uint4 input, b
 void store_exit(uint4* cold, PathVertex x)
 {
     GBufferWords w = encode_gsurface(x.surface, true);
-    uint4* at = cold + COLD_EXIT_WORD;
+    uint4* at = cold + cold_exit_word();
     store_coherent(at, asuint(float4(x.surface.position, x.origin_margin)));
     store_coherent(at + 1, w.a);
     store_coherent(at + 2, uint4(w.b, asuint(x.origin_scale), 0));
@@ -3706,7 +3736,7 @@ public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, uint4 input)
     uint4* at = path_hot(r, slot);
     PathVertex x;
     {
-        uint4* from = path_cold(r, slot) + COLD_EXIT_WORD;
+        uint4* from = path_cold(r, slot) + cold_exit_word();
         float4 a = asfloat(load_coherent(from));
         uint4 b = load_coherent(from + 2);
         GBufferWords w;
@@ -3793,7 +3823,7 @@ uint4 face_step(PathRoot r, uint slot, SurfaceHit sh, float3 dir, SurfaceChange 
     c.gradient_b = float4(change.normal_b, change.alpha_b);
     c.at = float4(g.position, asfloat(sh.section));
     c.p = g.bsdf;
-    if ((r.scene.materials[sh.section].flags & MATERIAL_MEDIUM_TEXTURED) != 0)
+    if (may2(MAY2_MEDIUM_TEXTURES) && (r.scene.materials[sh.section].flags & MATERIAL_MEDIUM_TEXTURED) != 0)
         store_coherent(path_manifold(r, slot) + WALK_MEDIUM, asuint(g.medium_point));
     FaceCall f = face_call(c);
     call(CALL_MANIFOLD_FACE, f);
@@ -4103,7 +4133,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     {
         uint4* cold = path_cold(r, slot);
         sigma_t = interior_sigma(cold);
-        if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + COLD_SCATTER_WORD)).xyz > 0.0))
+        if (may(MAY_SCATTERING) && view && any(asfloat(load_coherent(cold + cold_scatter_word())).xyz > 0.0))
         {
             drawn = true;
             float span = inside_length(at, oct_decode_snorm16(w1.x), t);
@@ -4120,7 +4150,7 @@ public bool path_front<M : IMedium>(PathRoot r, uint slot, float t, uint mask, b
     // A ray ideal windows passed on measures the light from where its vertex left.
     float3 from = origin;
     if (may2(MAY2_THIN_DIELECTRICS) && (flags & HOT_WINDOW) != 0)
-        from = asfloat(load_coherent(path_cold(r, slot) + COLD_FROM_WORD).xyz);
+        from = asfloat(load_coherent(path_cold(r, slot) + cold_from_word()).xyz);
     float run = halves(w1.w).y;
     LocalLights* local = nullptr;
     if (may(MAY_LOCAL) && ran_local(run))
