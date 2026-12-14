@@ -909,6 +909,21 @@ impl UploadWindow {
         })
     }
 
+    /// Fill a slice reserved earlier in this frame, once all writer borrows have ended.
+    pub(crate) fn write<T: Pod>(&mut self, dst: GpuPtr<T>, values: &[T]) {
+        let bytes = bytemuck::cast_slice(values);
+        for block in &mut self.inner.get_mut().unwrap().blocks {
+            let at = dst.address().0.wrapping_sub(block.gpu().address().0);
+            if at < block.size() {
+                let at = at as usize;
+                block.as_mut_slice().expect("mapped upload")[at..at + bytes.len()]
+                    .copy_from_slice(bytes);
+                return;
+            }
+        }
+        unreachable!("reserved upload outside this window")
+    }
+
     /// `value` in the window.
     pub(crate) fn put<T: Pod>(&self, device: &Device, value: &T) -> Result<GpuPtr<T>> {
         self.put_slice(device, std::slice::from_ref(value))

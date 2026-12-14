@@ -48,7 +48,8 @@ use crate::raster::{self, ListSizes, RasterPipelines, TargetSizes, ViewLists, Vi
 use crate::reload::Reloader;
 use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
 use crate::scene::{
-    GroupWriter, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId, SceneWriter,
+    GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
+    SceneWriter,
 };
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
@@ -1745,6 +1746,11 @@ impl Scenes {
             id: frame,
             time: desc.time,
             listed: desc.scenes.to_vec(),
+            placements: desc
+                .scenes
+                .iter()
+                .map(|_| InitialPlacements::default())
+                .collect(),
             window: slot,
             list: Some(list),
             output: None,
@@ -1977,6 +1983,7 @@ pub struct Frame<'a> {
     id: u64,
     time: FrameTime,
     listed: Vec<SceneId>,
+    placements: Vec<InitialPlacements>,
     window: usize,
     list: Option<CommandList<'a>>,
     /// The output list on the Compute queue, once the frame records into it.
@@ -2095,9 +2102,11 @@ impl<'a> Frame<'a> {
 
     /// Step 2: the writer of listed scene `id`. One writer per scene at a time.
     pub fn scene(&self, id: SceneId) -> Result<SceneWriter<'_>> {
-        if !self.listed.contains(&id) {
-            return Err(Error::NotListed(id));
-        }
+        let index = self
+            .listed
+            .iter()
+            .position(|&s| s == id)
+            .ok_or(Error::NotListed(id))?;
         assert!(!self.updated, "scene writes after update_scenes");
         let scene = self.core.scene(id)?;
         if scene.writing.swap(true, Ordering::Acquire) {
@@ -2105,6 +2114,7 @@ impl<'a> Frame<'a> {
         }
         Ok(SceneWriter {
             scene,
+            placements: &self.placements[index],
             device: self.device,
             kernels: self.kernels,
             window: &self.core.windows[self.window],
@@ -2167,6 +2177,10 @@ impl<'a> Frame<'a> {
         self.updated = true;
         let device = self.device;
         let core = &mut *self.core;
+        for (&id, placements) in self.listed.iter().zip(&mut self.placements) {
+            let scene = core.scenes[id.0 as usize].as_ref().expect("listed scene");
+            placements.finish(scene, &mut core.windows[self.window], &core.seq);
+        }
         let window = &core.windows[self.window];
         let mut list = self.list.take().expect("frame list");
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
