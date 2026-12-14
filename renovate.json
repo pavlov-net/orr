@@ -85,12 +85,6 @@
       "extractVersion": "^v(?<version>.+)$"
     },
     {
-      "description": "The setup pin and the cook's version check land together",
-      "matchDepNames": ["PixarAnimationStudios/OpenSubdiv"],
-      "groupName": "OpenSubdiv",
-      "versioning": "regex:^v(?<major>\\d+)_(?<minor>\\d+)_(?<patch>\\d+)$"
-    },
-    {
       "matchDepNames": ["bindgen-cli"],
       "prBodyNotes": [
         "Regenerate `crates/orr_shaders/src/build/slang_sys.rs` with `tools/gen-slang-bindings.sh`, so the committed bindings come from the pinned bindgen."

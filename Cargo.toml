@@ -110,6 +110,7 @@ windows-result = "0.101.0"
 vulkan-memory-allocator-sys = "0.2.0"
 libdeflate-gdeflate-sys = "0.1.0"
 openpbr-bsdf-src = "0.1.0"
+opensubdiv-core-sys = "0.1.0"
 # Metal
 objc2 = "0.6"
 objc2-foundation = "0.3"
@@ -263,6 +264,9 @@ opt-level = 3
 [profile.dev.package.orr_cook]
 opt-level = 3
 
+[profile.dev.package.opensubdiv-core-sys]
+opt-level = 3
+
 # The spectral reference integrator runs in tests.
 [profile.dev.package.orr_atmosphere]
 opt-level = 3
@@ -291,6 +295,9 @@ opt-level = 0
 [profile.docs.package.orr_cook]
 opt-level = 0
 
+[profile.docs.package.opensubdiv-core-sys]
+opt-level = 0
+
 [profile.docs.package.orr_atmosphere]
 opt-level = 0
 
@@ -315,6 +322,9 @@ debug = "line-tables-only"
 opt-level = 1
 
 [profile.debug.package.orr_cook]
+opt-level = 1
+
+[profile.debug.package.opensubdiv-core-sys]
 opt-level = 1
 
 [profile.debug.package.orr_atmosphere]
@@ -373,9 +383,6 @@ version = "2026.24"
 [workspace.metadata.setup.git]
 # renovate: datasource=github-releases depName=g-truc/glm
 glm = { repo = "https://github.com/g-truc/glm", tag = "1.0.3", commit = "8d1fd52e5ab5590e2c81768ace50c72bae28f2ed" }
-# Tomorrow Open Source Technology License 1.0: the Far library of orr_cook's `subd` feature.
-# renovate: datasource=github-releases depName=PixarAnimationStudios/OpenSubdiv
-OpenSubdiv = { repo = "https://github.com/PixarAnimationStudios/OpenSubdiv", tag = "v3_8_0", commit = "1d90921ea32b9dcae31d30b907cbacefc0c616bf", dir = "OpenSubdiv-{tag}" }
 # Its headers and link libraries, for `DLSS_SDK`, without the DLLs that running needs.
 # renovate: datasource=github-releases depName=NVIDIA/DLSS
 DLSS = { repo = "https://github.com/NVIDIA/DLSS", tag = "v310.9.16", commit = "9981c6350dc58c0ce21f024fd65e31e851c31689", paths = ["include", "lib/Windows_x86_64/x64"], set = "dlss" }

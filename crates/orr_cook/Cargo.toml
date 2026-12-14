@@ -16,6 +16,7 @@ orr_color = { workspace = true, features = ["serde"] }
 orr_io.workspace = true
 orr_pack.workspace = true
 libdeflate-gdeflate-sys = { workspace = true, features = ["compress"] }
+opensubdiv-core-sys = { workspace = true, optional = true }
 base64.workspace = true
 bcdec_rs = "=0.2.1"
 blake3.workspace = true
@@ -55,12 +56,13 @@ tracy-client-sys = { workspace = true, optional = true }
 zstd.workspace = true
 
 [features]
+default = ["subd"]
 # CPU zones, plots and thread names for the Tracy profiler.
 tracy = ["dep:tracy-client", "dep:tracy-client-sys"]
 # Neural texture sets through RTXNTC's LibNTC, which loads when a set cooks.
 ntc = ["dep:libloading", "dep:cc", "dep:orr_shaders"]
-# Subdivision cages through OpenSubdiv's Far, compiled into the cook.
-subd = ["dep:cc", "dep:orr_shaders"]
+# Subdivision cages through OpenSubdiv's Far.
+subd = ["dep:opensubdiv-core-sys", "dep:cc"]
 # `--simd fallback`: the vector loops' scalar build, which no x86-64 or aarch64 CPU picks, for
 # checking that it cooks the bytes every level does.
 simd-fallback = ["fearless_simd/force_support_fallback"]

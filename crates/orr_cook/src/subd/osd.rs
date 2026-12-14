@@ -3,6 +3,8 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 
 use orr_pack::subd::PatchKind;
+// The shim calls into the crate's library, which rustc links only for a crate the code names.
+use opensubdiv_core_sys as _;
 
 use super::{CageInput, CageValues, SubdSettings};
 
