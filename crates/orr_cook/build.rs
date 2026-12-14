@@ -9,9 +9,8 @@
 //! `InterfaceVersion`) and `ORR_COOK_NTC_SCHEMA` (the NTC file schema version the checkout
 //! writes).
 //!
-//! With the `subd` feature, compiles OpenSubdiv's Sdc, Vtr and Far sources from the release
-//! checkout in `ORR_OPENSUBDIV` (else `OpenSubdiv-<tag>` under `ORR_TOOLS` or the nearest
-//! `.tools`) with the Far shim, and sets `ORR_COOK_SUBD_LIBS` to the release it read.
+//! With the `subd` feature, compiles the Far shim against the OpenSubdiv headers that
+//! opensubdiv-core-sys builds its library from, and sets `ORR_COOK_SUBD_LIBS` to their release.
 
 use std::path::Path;
 
@@ -119,52 +118,32 @@ fn ntc() {
 #[cfg(not(feature = "ntc"))]
 fn ntc() {}
 
-/// The OpenSubdiv release tag the cook is pinned to, which `OPENSUBDIV_VERSION` in its
-/// `version.h` spells the same way.
-#[cfg(feature = "subd")]
-// renovate: datasource=github-releases depName=PixarAnimationStudios/OpenSubdiv
-const OPENSUBDIV: &str = "v3_8_0";
-
 #[cfg(feature = "subd")]
 fn subd() {
-    let dir = format!("OpenSubdiv-{OPENSUBDIV}");
-    let src = orr_shaders::build::fetched("ORR_OPENSUBDIV", dir)
-        .unwrap_or_else(|e| panic!("the subd feature needs an OpenSubdiv checkout: {e}"));
-    let version = src.join("opensubdiv/version.h");
+    let include = std::path::PathBuf::from(
+        std::env::var_os("DEP_OPENSUBDIV_INCLUDE").expect("opensubdiv-core-sys's include path"),
+    );
+    let version = include.join("opensubdiv/version.h");
     let text =
         std::fs::read_to_string(&version).unwrap_or_else(|e| panic!("{}: {e}", version.display()));
-    let tag = constant_define(&text, "OPENSUBDIV_VERSION", &version);
-    assert_eq!(
-        tag,
-        OPENSUBDIV,
-        "{} is OpenSubdiv {tag}; the cook is pinned to {OPENSUBDIV}",
-        src.display(),
-    );
     let number = constant_define(&text, "OPENSUBDIV_VERSION_NUMBER", &version);
     println!("cargo::rustc-env=ORR_COOK_SUBD_LIBS=OpenSubdiv {number}");
     println!("cargo::rerun-if-changed=src/subd/osd.cpp");
-    let mut files = Vec::new();
-    for dir in ["sdc", "vtr", "far"] {
-        let dir = src.join("opensubdiv").join(dir);
-        let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        for e in entries {
-            let path = e.expect("directory entry").path();
-            if path.extension().is_some_and(|x| x == "cpp") {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    let mut b = cc::Build::new();
-    b.cpp(true)
+    // The definitions opensubdiv-core-sys compiles OpenSubdiv with, as its headers' inline code is
+    // compiled here too.
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
         .std("c++17")
-        .include(&src)
+        .include(&include)
         .define("_USE_MATH_DEFINES", None)
         .define("NOMINMAX", None)
         .warnings(false)
-        .files(&files)
         .file("src/subd/osd.cpp");
-    b.compile("orr_osd");
+    if std::env::var_os("DEP_OPENSUBDIV_NDEBUG").is_some_and(|v| v == "1") {
+        build.define("NDEBUG", None);
+    }
+    build.compile("orr_osd");
 }
 
 #[cfg(feature = "subd")]

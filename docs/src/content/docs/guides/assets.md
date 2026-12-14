@@ -52,8 +52,8 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
 [`Source`](/rust/orr_cook/source/) also supports:
 
 - `Source::Usd { path, settings }`: `.usd`, `.usda`, `.usdc`, `.usdz` stages (including UsdLux
-  lights, cameras, domes, and Catmull-Clark subdivision meshes when `orr_cook`'s `subd` feature is
-  enabled).
+  lights, cameras, domes, and Catmull-Clark subdivision meshes through `orr_cook`'s `subd`
+  feature, which is on by default).
 - `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
   (including environment maps).
 - `Source::MaterialX { path, material, textures }`: `.mtlx` materials.

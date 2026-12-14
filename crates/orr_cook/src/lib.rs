@@ -32,8 +32,8 @@
 //!
 //! # Feature flags
 //!
-//! - `subd` — compiles [OpenSubdiv](https://graphics.pixar.com/opensubdiv/) Far support for
-//!   Catmull-Clark subdivision cages ([`Source::Subd`] and [`Subdivision::Cage`]).
+//! - `subd` (default) — compiles [OpenSubdiv](https://graphics.pixar.com/opensubdiv/) Far support
+//!   for Catmull-Clark subdivision cages ([`Source::Subd`] and [`Subdivision::Cage`]).
 //! - `ntc` — enables [NVIDIA RTXNTC](https://github.com/NVIDIA-RTX/RTXNTC) neural texture
 //!   compression (loads `LibNTC` dynamically when a neural texture set cooks).
 //! - `tracy` — emits CPU zones, plots and thread names for Tracy.
