@@ -24,9 +24,11 @@
 //! in front of the shore, which light the water's bed and its in-scatter through its surface),
 //! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
 //! `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside), `--script-frames N`,
-//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE.glb` (repeat for each
-//! static tree along the lakeside route), `--grove-node PATTERN` (each matching subtree
-//! is a tree variant, otherwise each file is a single tree),
+//! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat for each
+//! static GLB or USD tree, Y up in meters). `--grove-node NAME` selects matching GLB
+//! subtrees or a prim path relative to the USD default prim. Otherwise the GLB scene
+//! or USD default prim is one tree. With no `ORR_CONTENT`, Lakeside uses generated
+//! trees for the surrounding forest.
 //! `--exact-frame N` and `--exact-frames K` (the first of the first script's frames whose
 //! passes are timed exactly, with `Renderer::set_exact_timing`, and how many, 3 unless given;
 //! they are not samples), `--stage-passes` (`ViewLighting::stage_passes`: each stage of the path
@@ -447,8 +449,10 @@ impl Settings {
         s.blades.range = s.grass_radius;
         s.blades.stored = s.grass == GrassMode::Stored;
         s.blades.rays = s.grass_rays;
+        let lakeside = s.scripts.contains(&Script::Lakeside);
+        s.synthetic |= lakeside && std::env::var_os("ORR_CONTENT").is_none();
         assert!(
-            s.grove.is_empty() || s.scripts.contains(&Script::Lakeside),
+            s.grove.is_empty() || lakeside,
             "--grove requires --script lakeside"
         );
         assert!(
@@ -1105,7 +1109,21 @@ impl DenseVegetation {
         let lakeside = settings.scripts.contains(&Script::Lakeside);
         let grove: Vec<_> = layouts
             .into_iter()
-            .map(|id| renderer.layout(extras_mount, id).expect("grove layout"))
+            .map(|id| {
+                let layout = renderer.layout(extras_mount, id).expect("grove layout");
+                assert!(
+                    layout
+                        .partitions
+                        .iter()
+                        .all(|p| p.posed.is_empty() && p.posed_pages.is_empty()),
+                    "--grove expects static trees"
+                );
+                assert!(
+                    layout.partitions.iter().any(|p| !p.pages.is_empty()),
+                    "no grove geometry, check the scene and --grove-node"
+                );
+                layout
+            })
             .collect();
         while frame < FIRST_FRAME {
             frame += 1;

@@ -1,7 +1,7 @@
 //! A moving view of the pond's edge. The forest, the grove and the stones use independent
 //! seeds so a change to one leaves the others in place.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gltf::binary::Glb;
 use orr::Renderer;
@@ -68,15 +68,14 @@ fn copy_node(src: &[Value], dst: &mut Vec<Value>, mut node: Value) -> usize {
     dst.len() - 1
 }
 
-pub(super) fn plant_grove(
-    settings: &Settings,
-    h: &Heights,
-    dir: &Path,
-    assets: &mut Vec<AssetSpec>,
-) -> (Vec<Stand>, Vec<AssetId>) {
-    let mut sources = Vec::new();
-    let mut trees = Vec::new();
-    for path in &settings.grove {
+struct GroveGlb {
+    glb: Glb<'static>,
+    doc: Value,
+    trees: Vec<Value>,
+}
+
+impl GroveGlb {
+    fn read(path: &Path, pattern: Option<&str>) -> Self {
         let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let glb = Glb::from_reader(file).expect("grove GLB");
         let mut doc: Value = serde_json::from_slice(&glb.json).expect("grove scene");
@@ -88,8 +87,8 @@ pub(super) fn plant_grove(
         let roots = doc["scenes"][scene]["nodes"]
             .as_array()
             .expect("scene roots");
-        let start = trees.len();
-        if let Some(pattern) = &settings.grove_node {
+        let mut trees = Vec::new();
+        if let Some(pattern) = pattern {
             variants(
                 doc["nodes"].as_array().expect("tree nodes"),
                 roots,
@@ -97,7 +96,7 @@ pub(super) fn plant_grove(
                 &mut trees,
             );
             assert!(
-                trees.len() > start,
+                !trees.is_empty(),
                 "no visible {pattern} in {}",
                 path.display()
             );
@@ -126,45 +125,140 @@ pub(super) fn plant_grove(
                 }
             }
         }
-        sources.push((glb, doc, start..trees.len()));
+
+        Self { glb, doc, trees }
     }
-    let mut layouts = Vec::new();
-    let stands = grove(h, trees.len());
-    for (i, (mut glb, mut doc, range)) in sources.into_iter().enumerate() {
+
+    fn place(self, stands: &[Stand], first: usize, path: PathBuf) -> Source {
+        let Self {
+            mut glb,
+            mut doc,
+            trees,
+        } = self;
         let src = doc["nodes"].take();
         let src = src.as_array().expect("tree nodes");
         let mut nodes = Vec::new();
         let mut roots = Vec::new();
-        for stand in stands.iter().filter(|s| range.contains(&s.model)) {
-            for &at in &stand.at {
-                let world = Affine3::from_translation(anchor(stand.cell)) * Affine3::from(at);
-                let mut tree = trees[stand.model].clone();
+        for stand in stands {
+            for world in placements(stand) {
+                let mut tree = trees[stand.model - first].clone();
                 tree["matrix"] = json!(Mat4::from(world).to_cols_array());
                 roots.push(copy_node(src, &mut nodes, tree));
             }
         }
-        if roots.is_empty() {
-            continue;
-        }
+
         doc["nodes"] = Value::Array(nodes);
         doc["scene"] = 0.into();
         doc["scenes"] = json!([{"nodes":roots}]);
         glb.json = serde_json::to_vec(&doc).expect("grove scene").into();
-        let name = format!("grove {i}");
-        let path = dir.join(format!("{name}.glb"));
         glb.to_writer(std::fs::File::create(&path).expect("grove file"))
             .expect("write grove");
-        layouts.push(AssetId::from_name(&orr::pack::names::layout(&name)));
-        assets.push(AssetSpec {
-            name,
-            source: Source::Gltf {
-                path,
-                settings: GltfSettings {
-                    layout: GltfLayout::Meshes,
-                    ..Default::default()
-                },
+
+        Source::Gltf {
+            path,
+            settings: GltfSettings {
+                layout: GltfLayout::Meshes,
+                ..Default::default()
             },
-        });
+        }
+    }
+}
+
+fn placements(stand: &Stand) -> impl Iterator<Item = Affine3> + '_ {
+    let base = Affine3::from_translation(anchor(stand.cell));
+    stand.at.iter().map(move |&at| base * Affine3::from(at))
+}
+
+fn usd_grove(input: &Path, node: Option<&str>, stand: &Stand, path: PathBuf) -> Source {
+    let file = std::path::absolute(input).expect("tree path");
+    let file = file
+        .to_str()
+        .expect("UTF-8 path")
+        .replace('\\', "/")
+        .replace("@@@", "\\@@@");
+    let mut prototype = String::from("/Grove/Asset");
+    if let Some(child) = node {
+        prototype.push('/');
+        prototype.push_str(child);
+    }
+    let mut positions = Vec::new();
+    let mut scales = Vec::new();
+    let mut rotations = Vec::new();
+    for world in placements(stand) {
+        let (s, q, p) = world.to_scale_rotation_translation();
+        positions.push((p.x, p.y, p.z));
+        scales.push((s.x, s.y, s.z));
+        rotations.push((q.w, q.x, q.y, q.z));
+    }
+    let indices = vec![0; positions.len()];
+    // Reference the whole asset so its prototype can still bind sibling materials.
+    let stage = format!(
+        r#"#usda 1.0
+(
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def PointInstancer "Grove"
+{{
+    rel prototypes = [<{prototype}>]
+    int[] protoIndices = {indices:?}
+    point3f[] positions = {positions:?}
+    quatf[] orientationsf = {rotations:?}
+    float3[] scales = {scales:?}
+    def "Asset" (references = @@@{file}@@@) {{}}
+}}
+"#
+    );
+    std::fs::write(&path, stage).expect("write grove");
+    Source::Usd {
+        path,
+        settings: Default::default(),
+    }
+}
+
+pub(super) fn plant_grove(
+    settings: &Settings,
+    h: &Heights,
+    dir: &Path,
+    assets: &mut Vec<AssetSpec>,
+) -> (Vec<Stand>, Vec<AssetId>) {
+    let node = settings.grove_node.as_deref();
+    let mut sources = Vec::new();
+    let mut count = 0;
+    for path in &settings.grove {
+        let start = count;
+        let glb = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("usd" | "usda" | "usdc" | "usdz") => None,
+            _ => Some(GroveGlb::read(path, node)),
+        };
+        count += glb.as_ref().map_or(1, |g| g.trees.len());
+        sources.push((start..count, glb));
+    }
+    let stands = grove(h, count);
+    let mut layouts = Vec::new();
+    for (i, (range, glb)) in sources.into_iter().enumerate() {
+        let selected = &stands[stands.partition_point(|s| s.model < range.start)
+            ..stands.partition_point(|s| s.model < range.end)];
+        let Some(first) = selected.first() else {
+            continue;
+        };
+        let name = format!("grove {i}");
+        let source = match glb {
+            Some(glb) => glb.place(selected, range.start, dir.join(format!("{name}.glb"))),
+            None => usd_grove(
+                &settings.grove[i],
+                node,
+                first,
+                dir.join(format!("{name}.usda")),
+            ),
+        };
+        layouts.push(AssetId::from_name(&orr::pack::names::layout(&name)));
+        assets.push(AssetSpec { name, source });
     }
     (stands, layouts)
 }
