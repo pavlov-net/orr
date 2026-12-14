@@ -47,7 +47,10 @@ pub struct Workers {
 
 impl Workers {
     pub fn start(scenes: &Scenes, n: usize) -> Self {
-        let loading = scenes.loading();
+        Self::with_loading(scenes.loading(), n)
+    }
+
+    pub fn with_loading(loading: Arc<Loading>, n: usize) -> Self {
         let threads = Vec::from_fn(n, |_| {
             let l = Arc::clone(&loading);
             std::thread::spawn(move || l.run_worker())

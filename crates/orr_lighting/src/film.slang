@@ -215,7 +215,7 @@ public FilmReflectance film_reflectance(float cos_i, float eta_exterior, float e
     {
         FilmSeries s = FilmSeries();
         FilmSeries p = FilmSeries();
-        [ForceUnroll]
+        [loop]
         for (uint c = 0; c < 3; c++)
         {
             OpenPBR_PolarizedComplex r23;

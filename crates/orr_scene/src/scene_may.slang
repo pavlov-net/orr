@@ -88,6 +88,8 @@ static const uint path_may2 = 0xffffffffu;
 [Host] public static const uint MAY2_MEDIUM_TEXTURES = 1 << 23;
 /// A projected emitter can light a hit in any material's group.
 [Host] static const uint MAY2_EMISSIVE_DECALS = 1 << 24;
+/// A material may read a texture when shading a surface.
+[Host] public static const uint MAY2_SURFACE_TEXTURES = 1 << 25;
 
 public bool may2(uint bit)
 {

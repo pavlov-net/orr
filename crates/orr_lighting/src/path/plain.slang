@@ -170,8 +170,7 @@ void cover_hit(inout Payload p, TriangleAttributes a, uniform HitData data)
 void shadow_hit(inout Payload p, TriangleAttributes a, uniform HitData data)
 {
     TriangleHit h = { a };
-    // A shadow ray samples resident texture levels without requesting finer ones.
-    any_hit_decides(shadow_any_hit<Surface>(root.scene, root.view, p.words, data, h));
+    any_hit_decides(shadow_any_hit<CoverageFeedback<Surface>>(root.scene, root.view, p.words, data, h));
 }
 
 // A particle under a path ray whose mask takes particles, and a sphere or rect light's proxy where

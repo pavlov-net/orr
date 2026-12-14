@@ -203,7 +203,7 @@ public struct BsdfDraw
     uint lobe;                  // LOBE_*
     uint component;
     float3 weight;              // a delta direction's coefficient
-    float within;               // and its probability within its lobe
+    float delta_pdf;            // and its probability including the choice of lobe
     float spread;               // rad: what the draw spreads a path's ray cone by (`BsdfSample.spread`)
 }
 
@@ -405,6 +405,7 @@ public struct Bsdf : IDifferentiable
         estimate.subsurface = max(a.subsurface, 0.0);
 
         float sum = 0.0;
+        [ForceUnroll]
         for (uint i = 0; i < LOBES; i++)
         {
             float w = max(max_component(e[i]), 0.0);
@@ -421,10 +422,12 @@ public struct Bsdf : IDifferentiable
         if (layers.mms_floor)
             probability[METAL_MS] = max(probability[METAL_MS], 1e-3 * sum);
         sum = 0.0;
+        [ForceUnroll]
         for (uint i = 0; i < LOBES; i++)
             sum += probability[i];
         // A normal sum keeps the reciprocal finite; below it the lobes are black anyway.
         float inv_sum = sum >= F32_MIN_NORMAL ? 1.0 / sum : 0.0;
+        [ForceUnroll]
         for (uint i = 0; i < LOBES; i++)
             probability[i] *= inv_sum;
     }
@@ -589,7 +592,8 @@ public struct Bsdf : IDifferentiable
     {
         BsdfDraw r = BsdfDraw();
         float x = u.x;
-        uint k = pick(x);
+        float selected;
+        uint k = pick(x, selected);
         if (k == LOBES)
             return r;
         float2 uv = float2(x, u.y);
@@ -738,7 +742,7 @@ public struct Bsdf : IDifferentiable
         r.lobe = delta ? (lobe & ~LOBE_GLOSSY) | LOBE_SPECULAR : lobe;
         r.component = k;
         r.weight = w;
-        r.within = within;
+        r.delta_pdf = selected * within;
         // The fuzz's LTC scales its cosine lobe across by 1 / a_inv.
         r.spread = delta ? 0.0
             : k == COAT ? 2.0 * max(coat_alpha.x, coat_alpha.y)
@@ -757,7 +761,7 @@ public struct Bsdf : IDifferentiable
             return r;
         if (d.delta)
         {
-            r.pdf = probability[d.component] * d.within;
+            r.pdf = d.delta_pdf;
             r.weight = d.weight / r.pdf;
         }
         else
@@ -811,10 +815,12 @@ public struct Bsdf : IDifferentiable
         float3 l = local(wi);
         float3 own = float3(0.0);
         float3 w = float3(0.0);
+        float selected;
         float within = 1.0;
         switch (component)
         {
         case COAT:
+            selected = probability[COAT];
             if (!may(MAY_COAT) || !coat_mirror)
                 return float3(0.0);
             own = float3(-coat_v.xy, coat_v.z);
@@ -826,6 +832,7 @@ public struct Bsdf : IDifferentiable
         {
             if (!mirror)
                 return float3(0.0);
+            selected = probability[SPECULAR];
             float3 rc, tc;
             coefficients(v.z, rc, tc);
             tc *= transmit;
@@ -848,6 +855,7 @@ public struct Bsdf : IDifferentiable
         case THIN_SPECULAR:
             if (!mirror)
                 return float3(0.0);
+            selected = probability[THIN_SPECULAR];
             own = -v;
             w = thin_specular * layer;
             break;
@@ -856,7 +864,7 @@ public struct Bsdf : IDifferentiable
         }
         if (dot(normalize(own), l) < 1.0 - 1e-6)
             return float3(0.0);
-        chance = probability[component] * within;
+        chance = selected * within;
         return w;
     }
 
@@ -929,15 +937,18 @@ public struct Bsdf : IDifferentiable
     }
 
     // The lobe for `x`, which is remapped to [0, 1) within it; LOBES when every lobe is empty.
-    private uint pick(inout float x)
+    private uint pick(inout float x, out float selected)
     {
         float sum = 0.0;
         uint last = LOBES;
+        selected = 0.0;
+        [ForceUnroll]
         for (uint k = 0; k < LOBES; k++)
         {
             float p = probability[k];
             if (p > 0.0)
             {
+                selected = p;
                 if (x < sum + p)
                 {
                     x = min((x - sum) / p, LARGEST_BELOW_ONE);

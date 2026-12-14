@@ -178,6 +178,27 @@ fn binding_modes(b: &TextureBinding, t: &BoundTexture) -> u32 {
 }
 
 impl MaterialGpu {
+    // Depth comes first because it determines whether transmission color reads a texel.
+    // The other slots keep their order, including coat before its tangent.
+    fn surface_slots(&self) -> [u32; 2] {
+        const { assert!(slot::COUNT < 64) };
+        let mut mask = [0; 2];
+        for (i, texture) in self.textures.iter().enumerate() {
+            let modes = self.samplers[i].modes;
+            let vertex = self.flags & material_flags::VERTEX != 0
+                && modes & ((7 << VERTEX_SHIFT) | (255 << VERTEX_COMPLEMENT_SHIFT)) != 0;
+            if *texture != TextureIndex::NONE || vertex {
+                let bit = if i == slot::TRANSMISSION_DEPTH {
+                    0
+                } else {
+                    i + 1
+                };
+                mask[bit / 32] |= 1 << (bit % 32);
+            }
+        }
+        mask
+    }
+
     /// The lobes a scene's material table gives the record where no surface type links
     /// ([`lobes`](MaterialGpu::lobes)): those its own weights give it.
     pub fn standard_lobes(&self) -> u32 {
@@ -238,7 +259,7 @@ impl MaterialGpu {
             (slot::MORE..slot::DISPLACEMENT_U).any(bound),
             f::MORE_TEXTURES,
         );
-        Self {
+        let mut record = Self {
             base_color: m.base_color,
             base_weight: m.base_weight,
             specular_color: m.specular_color,
@@ -299,12 +320,15 @@ impl MaterialGpu {
             back: 0,
             lobes: 0,
             _pad: 0,
+            surface_slots: [0; 2],
             data: 0,
             texture_streams: GpuPtr::NULL,
             tiles: textures.map(|t| t.tiles),
             uv_transforms: std::array::from_fn(|i| m.uv_transforms[i / 6][i % 6]),
             outside: std::array::from_fn(|i| m.textures[i / 4].outside[i % 4]),
-        }
+        };
+        record.surface_slots = record.surface_slots();
+        record
     }
 }
 
@@ -448,6 +472,7 @@ impl MaterialTable {
         MaterialGpu {
             texture_streams: self.streams.gpu(),
             lobes: record_lobes(m, self.declares),
+            surface_slots: m.surface_slots(),
             ..*m
         }
     }
