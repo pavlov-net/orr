@@ -258,6 +258,7 @@ pub(crate) struct EntryTess {
 pub(crate) struct Layout {
     queue: [u64; 2],
     dice: u64,
+    small: u64,
     batched: u64,
     undisplaced: u64,
     weld: u64,
@@ -265,6 +266,7 @@ pub(crate) struct Layout {
     counters: u64,
     pub(crate) args: u64,
     queue_capacity: u32,
+    dice_capacity: u32,
     pub(crate) weld_slots: u32,
 }
 
@@ -280,13 +282,16 @@ impl Layout {
     ) -> Self {
         let item = size_of::<PatchItem>() as u64;
         let queue_capacity = max_clusters.max(1);
+        // A batch takes up to two dice list items for its one cluster.
+        let dice_capacity = queue_capacity.saturating_add(max_patch_clusters);
         let weld_slots = (2 * max_vertices).max(64).next_power_of_two();
         Self {
             queue: [
                 take(item * u64::from(queue_capacity)),
                 take(item * u64::from(queue_capacity)),
             ],
-            dice: take(item * u64::from(queue_capacity)),
+            dice: take(item * u64::from(dice_capacity)),
+            small: take(item * u64::from(dice_capacity)),
             batched: take(u64::from(TESS_BATCH_BYTES) * u64::from(max_patch_clusters)),
             undisplaced: take(16 * u64::from(max_vertices)),
             weld: take(4 * u64::from(weld_slots)),
@@ -294,6 +299,7 @@ impl Layout {
             counters: take(4 * u64::from(TESS_COUNTERS)),
             args: take(4 * ARGS),
             queue_capacity,
+            dice_capacity,
             weld_slots,
         }
     }
@@ -307,6 +313,7 @@ impl Layout {
         TessGpu {
             queue: self.queue.map(|o| at(o).cast()),
             dice: at(self.dice).cast(),
+            small: at(self.small).cast(),
             undisplaced: at(self.undisplaced).cast(),
             weld: at(self.weld).cast(),
             weld_owner: at(self.weld_owner).cast(),
@@ -315,7 +322,7 @@ impl Layout {
             subd,
             batched: at(self.batched),
             queue_capacity: self.queue_capacity,
-            dice_capacity: self.queue_capacity,
+            dice_capacity: self.dice_capacity,
             weld_mask: self.weld_slots - 1,
             reach,
         }
