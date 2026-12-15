@@ -65,13 +65,15 @@
 //!   with node transforms applied, or with skins in bind space with joints and weights,
 //! - with [`GltfSettings::models`], instead of those two, a model `N/model/<node>` per selected
 //!   node, in the node's space,
+//! - `N/model/<node>/node/<i>` for the model of glTF node `i`, here and below, where an earlier one
+//!   has its node's name: glTF node names repeat,
 //! - with [`GltfLayout::Meshes`], instead of all three, a model `N/model/mesh/<i>` per glTF
 //!   mesh the scene places (`.../morph/<k>` for each other set of morph weights), in the mesh's
 //!   space, placed by instance pages `N/instances...`,
 //! - `<model>/baked/<k>` for the copies of a model whose transform collapses an axis, with the
 //!   transform applied,
 //! - a model `N/model/<rig>` for each set of meshes that moves together, in scene space, named
-//!   after its first joint (`N/model/node/<i>` after its node where the name is empty or taken) and
+//!   after its first joint (`N/model/node/<i>` after its node where the name is empty) and
 //!   out of the models above: a skin's meshes, and the meshes under a node an animation targets,
 //!   the latter as rigid parts, one per joint with part 0 on a still joint; a scene that is all one
 //!   such set keeps the names `N` and `N/mesh`. Its mesh and palettes stand in its skeleton's
@@ -263,7 +265,8 @@ pub struct ArchiveSpec {
     #[serde(deserialize_with = "manifest::file_target")]
     pub output: Target,
     /// World cells of instance pages have an edge of $2^{\mathit{cell\_log2}}\,\mathrm{m}$; the
-    /// renderer's cell size must match. [`Self::DEFAULT_CELL_LOG2`] is 256 m.
+    /// renderer's cell size must match, or the archive fails to mount.
+    /// [`Self::DEFAULT_CELL_LOG2`] is 256 m.
     #[serde(default = "manifest::default_cell_log2")]
     pub cell_log2: u8,
     /// The platform the archive is for, which picks [`Self::codec`]'s default. In TOML,

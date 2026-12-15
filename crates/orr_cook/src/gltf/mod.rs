@@ -20,8 +20,7 @@
 //! What moves does not stay in those models. A mesh moves if it has a skin, or a joint of a skin
 //! or a node an animation targets stands at or above it. Each [`Rig`] of them is a model of its
 //! own in scene space, its mesh and skeleton in the skeleton's space at its origin
-//! ([`crate::skin::RigSpace`]), named after its first joint (after the joint's node where its
-//! name is empty or taken), with its skeleton and clips under it; a scene that is all one rig
+//! ([`crate::skin::RigSpace`]), named after its first joint ([`claim_name`]), with its skeleton and clips under it; a scene that is all one rig
 //! stays the whole-scene model. A selected model keeps what moves in it, with one skeleton: it
 //! holds what its meshes need of the scene below its node, and a node above or at it that moves
 //! it is the placement's to follow: the copy hangs from that rig, as an instanced node's do.
@@ -36,8 +35,8 @@
 //! cooked, nor are their subtrees; hidden joints still pose their skins.
 //!
 //! In either layout a node with `EXT_mesh_gpu_instancing` is placed as a model of its own, in the
-//! scene layout named after the node (and its index where another model has the name, as glTF
-//! node names repeat) and in its mesh's space, whatever the selection; its
+//! scene layout named after the node ([`claim_name`]) and in its mesh's space, whatever the
+//! selection; its
 //! instances, scene space from the node's transform times each instance's, become placements.
 //! Those of a node that moves hang from its rig's joint, in the joint's bind space, on pages of
 //! their own. A skinned one is a model of its own with its skin's skeleton, each instance a copy
@@ -1523,16 +1522,16 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
     for &n in &instanced {
         owner[n] = None;
     }
+    let mut claimed: HashSet<ModelName> = HashSet::new();
     let mut slots: Vec<Slot> = models
         .iter()
         .map(|m| {
             let name = m
                 .frame
-                .map_or(ModelName::WHOLE, |n| ModelName::source(node_name(doc, n)));
+                .map_or(ModelName::WHOLE, |n| claim_name(&mut claimed, doc, n));
             Slot::new(name, None)
         })
         .collect();
-    let mut claimed: HashSet<ModelName> = slots.iter().map(|s| s.name.clone()).collect();
     let part_values = settings
         .parts_from_attribute
         .as_ref()
@@ -1997,7 +1996,6 @@ fn select_models(
         return Ok((vec![building(None)], owner));
     }
     let mut models = Vec::new();
-    let mut names: Vec<&str> = Vec::new();
     let mut matched = vec![false; settings.models.len()];
     for &i in shown {
         if let Some(m) = graph.parent[i].and_then(|p| owner[p]) {
@@ -2015,10 +2013,6 @@ fn select_models(
         if !hit {
             continue;
         }
-        if names.contains(&name) {
-            return Err(format!("two selected nodes are named {name:?}"));
-        }
-        names.push(name);
         owner[i] = Some(models.len());
         models.push(building(Some(i)));
     }

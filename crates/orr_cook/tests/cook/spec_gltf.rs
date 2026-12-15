@@ -2410,6 +2410,34 @@ fn instanced_nodes_may_share_a_name() {
     }
 }
 
+/// L742: names are not guaranteed to be unique. Selected nodes that share theirs cook apart.
+#[test]
+fn selected_nodes_may_share_a_name() {
+    let path = dir("shared-selected").join("scene.glb");
+    let mut g = Glb::default();
+    let (pa, _, _) = skinned_triangle(&mut g);
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0,1]}}],
+"nodes":[{{"name":"rock","mesh":0}},{{"name":"rock","mesh":0}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa}}}}}]}}]"#
+        ),
+    );
+    let settings = GltfSettings {
+        models: vec![NodeSelect {
+            node: "rock".into(),
+        }],
+        ..GltfSettings::default()
+    };
+    let (a, _) = cook(&path, settings).unwrap();
+    let rock = ModelName::source("rock");
+    for name in [rock.with(Derived::Node(1)), rock] {
+        let mesh = a.find(AssetId::from_name(&name.mesh("g")));
+        assert!(mesh.is_some(), "{name}");
+    }
+}
+
 /// L895 asks a `matrix` to decompose, but a file that shears still states where its mesh stands:
 /// a joint holds what a node's matrix says, mirror and shear alike.
 #[test]

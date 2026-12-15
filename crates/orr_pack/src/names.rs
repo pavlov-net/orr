@@ -50,7 +50,8 @@ pub enum ModelBase {
     Whole,
     /// A name from the source, such as a node or prim name or a prim path: `N/model/<name>`.
     Source(String),
-    /// A node by index, where its name is empty or taken: `N/model/node/<i>`.
+    /// A node by index, where its name is empty, or taken in a source whose other names are
+    /// unique: `N/model/node/<i>`.
     Node(u32),
     /// A mesh of the source by index: `N/model/mesh/<i>`.
     Mesh(u32),
