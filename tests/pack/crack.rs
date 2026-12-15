@@ -290,11 +290,11 @@ fn trace_wrong(m: &Mesh, selected: &[(usize, u32)], sq: Square) -> (usize, usize
         for x in 0..clusters::W {
             let uv = (Vec2::new(x as f32, y as f32) + 0.5)
                 / Vec2::new(clusters::W as f32, clusters::H as f32);
-            if !sq.inside(sq.lo + uv * sq.size) {
+            let p = sq.lo + uv * sq.size;
+            if !sq.inside(p) {
                 continue;
             }
             inside += 1;
-            let p = sq.lo + uv * sq.size;
             let r = &out[(y * clusters::W + x) as usize * clusters::REC..][..clusters::REC];
             assert_eq!(r[19], 0x600d);
             let hit = r[0] == 1

@@ -216,8 +216,8 @@ fn super_resolution_matches_the_native_render() {
     let error = flip(&native, &sr);
     log::info!("upscaled at Quality: FLIP {error:?} against the native render");
     // DLSS: measured mean 0.0064 and p99 0.140 (preset K); the jitter sign flipped gives
-    // 0.0096 and 0.184. MetalFX (Apple M5 Pro) gives 0.0160 and 0.154, the jitter sign flipped
-    // 0.0175 and 0.190: its history brightens smooth gradients by about 1%.
+    // 0.0096 and 0.184. MetalFX's history brightens smooth gradients a little, so its mean bound
+    // is wider, and still under what the flipped sign gives.
     let mean_bound = if cfg!(metalfx) { 0.0165 } else { 0.008 };
     assert!(
         error.mean <= mean_bound && error.p99 <= 0.16,
@@ -708,9 +708,8 @@ fn render_view_runs_ray_reconstruction() {
     );
     // DLSS: measured mean 0.0463-0.0466 still and 0.0544-0.0548 moving, and one path per pixel
     // without ray reconstruction 0.138; the bounds sit three run-to-run spreads (0.0004) above
-    // the largest. MetalFX (Apple M5 Pro): 0.0761 still and 0.0796 moving, the jitter sign
-    // flipped 0.0790 and 0.0826, and one path per pixel 0.151. The rest of the error is the
-    // fireflies in the converged image.
+    // the largest. MetalFX's sit under what it gives with the jitter sign flipped. The rest of the
+    // error is the fireflies in the converged image.
     let (still_bound, moving_bound) = if cfg!(metalfx) {
         (0.0775, 0.081)
     } else {
@@ -1076,8 +1075,8 @@ impl Lamp {
             (got.variance[1] / sharp.variance[1] - 1.0).abs() < tolerance,
             "{name}: blur across the motion: {got:?}, sharp {sharp:?}"
         );
-        // MetalFX's reconstruction of the moving lamp measured 0.44 px from its streak (Apple
-        // M5 Pro), where DLSS and the plain paths stay within 0.1.
+        // MetalFX reconstructs the moving lamp further from its streak than DLSS and the plain
+        // paths do.
         let off_center = if cfg!(metalfx) && name == "ray reconstruction" {
             0.5
         } else {
