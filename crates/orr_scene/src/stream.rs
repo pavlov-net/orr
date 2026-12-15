@@ -1439,10 +1439,10 @@ impl Streaming {
         if let Some(demand) = demand.filter(|_| !shed) {
             let room = (budget as f64 * LOW) as u64;
             // What the frame wants with the pages that load and that the built cuts hold beside it.
-            let demand = demand[ResidencyClass::MeshPages as usize];
-            let demand = demand.bytes
-                + demand.stray
-                + self.residency.unsampled_held(ResidencyClass::MeshPages);
+            let class = ResidencyClass::MeshPages;
+            let demand = demand[class as usize].bytes
+                + self.residency.unsampled_loading(class)
+                + self.residency.unsampled_held(class);
             wanted_cuts.sort_by(|a, b| {
                 b.0.total_cmp(&a.0)
                     .then((a.1, a.2, a.3).cmp(&(b.1, b.2, b.3)))

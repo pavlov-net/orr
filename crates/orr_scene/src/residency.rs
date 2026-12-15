@@ -52,7 +52,7 @@
 //! class: every unit pinned or locked, every unit a pinned or locked one depends on, and every
 //! unit the frame's feedback reads or requests with the units it depends on, each unit once and
 //! a requested one whether or not its budget takes it. A unit loading that the frame does not
-//! want is reported apart ([`Demand::stray`]): no detail keeps it from landing, and it can go
+//! want is counted apart ([`Residency::unsampled_loading`]): no detail keeps it from landing, and it can go
 //! once it has. A unit locked only for
 //! as long as its holder is used ([`Residency::lock_while_used`]), and what it depends on,
 //! counts like any other when the frame read or requested it; the rest of those units the
@@ -293,8 +293,6 @@ pub(crate) struct Demand {
     pub(crate) absent: u64,
     /// The class's budget at the sample.
     pub(crate) budget: u64,
-    /// Bytes outside `bytes` of what is loading and the frame did not want.
-    pub(crate) stray: u64,
     /// Bytes outside `bytes` of the resident units that are locked while their holders are
     /// used, and of the units those depend on.
     pub(crate) held: u64,
@@ -710,8 +708,9 @@ pub(crate) struct Residency {
     /// Per class, the bytes of the units the sample has counted that are neither pinned nor
     /// locked.
     tally: [u64; CLASSES],
-    /// Of `tally`, the bytes of units that are not resident, and of those that are loading.
+    /// Of `tally`, the bytes of units that are not resident.
     absent: [u64; CLASSES],
+    /// Of `loading_bytes`, those of units the latest sample counted.
     sampled_loading: [u64; CLASSES],
     /// The units [Residency::count_from] has yet to visit.
     stack: Vec<u32>,
@@ -1125,6 +1124,9 @@ impl Residency {
                 State::Loading => {
                     self.used[c] -= u.held();
                     self.loading_bytes[c] -= u.held();
+                    if u.sampled == self.sample {
+                        self.sampled_loading[c] -= u.held();
+                    }
                     self.in_flight -= u.bytes;
                     self.lane_in_flight[u.lane] -= u.bytes;
                 }
@@ -1251,10 +1253,15 @@ impl Residency {
                 streamed: self.tally[c],
                 absent: self.absent[c],
                 budget: self.budgets[c],
-                stray: self.loading_bytes[c] - self.sampled_loading[c],
                 held: self.while_used[c] - self.sampled_while_used[c],
             }
         })
+    }
+
+    /// The bytes loading for `class` that the latest sample did not count, as loads stand now.
+    pub(crate) fn unsampled_loading(&self, class: ResidencyClass) -> u64 {
+        let c = class as usize;
+        self.loading_bytes[c] - self.sampled_loading[c]
     }
 
     /// The bytes of the units of `class` locked while their holders are used, or under one
@@ -1398,7 +1405,8 @@ impl Residency {
 
     /// Bytes that `keys`, resident, would add to the latest sample's demand: what they need
     /// held and the sample left out, leaving the units in `seen` and those loading or held while
-    /// used, which it holds apart ([`Demand::stray`], [`Demand::held`]), each unit once; the
+    /// used, which it holds apart ([`Residency::unsampled_loading`],
+    /// [`Residency::unsampled_held`]), each unit once; the
     /// units counted go into `mine`. None when one of them never loads.
     pub(crate) fn unsampled(
         &self,
@@ -1632,6 +1640,9 @@ impl Residency {
         u.state = State::Absent;
         self.used[c] -= u.held();
         self.loading_bytes[c] -= u.held();
+        if u.sampled == self.sample {
+            self.sampled_loading[c] -= u.held();
+        }
         self.in_flight -= u.bytes;
         self.lane_in_flight[u.lane] -= u.bytes;
         hold_dependencies(units, &mut self.evictable, k.mount, k.unit, false);
@@ -1650,6 +1661,9 @@ impl Residency {
         let c = u.class as usize;
         self.used[c] = self.used[c] - u.built + bytes;
         self.loading_bytes[c] = self.loading_bytes[c] - u.built + bytes;
+        if u.sampled == self.sample {
+            self.sampled_loading[c] = self.sampled_loading[c] - u.built + bytes;
+        }
         u.built = bytes;
         self.refresh();
     }
@@ -1716,6 +1730,9 @@ impl Residency {
         debug_assert_eq!(u.state, State::Loading);
         let c = u.class as usize;
         self.loading_bytes[c] -= u.held();
+        if u.sampled == self.sample {
+            self.sampled_loading[c] -= u.held();
+        }
         self.in_flight -= u.bytes;
         self.lane_in_flight[u.lane] -= u.bytes;
         if ok {
@@ -2052,6 +2069,9 @@ impl Residency {
         u.lane = lane;
         self.used[c] += u.held();
         self.loading_bytes[c] += u.held();
+        if u.sampled == self.sample {
+            self.sampled_loading[c] += u.held();
+        }
         self.in_flight += u.bytes;
         self.lane_in_flight[lane] += u.bytes;
         hold_dependencies(units, &mut self.evictable, k.mount, k.unit, true);
@@ -2176,7 +2196,7 @@ mod tests {
         }
         // What keeps each unit, from the units over it.
         let (mut under, mut while_used) = ([0; CLASSES], [0; CLASSES]);
-        let mut sampled = [0; CLASSES];
+        let (mut sampled, mut sampled_loading) = ([0; CLASSES], [0; CLASSES]);
         for units in r.mounts.values() {
             let below = |how: Kept| {
                 let mut found = FxHashSet::default();
@@ -2199,6 +2219,9 @@ mod tests {
                     (fixed.contains(&i), used.contains(&i)),
                     "unit {i}"
                 );
+                if u.state == State::Loading && u.sampled == r.sample {
+                    sampled_loading[u.class as usize] += u.held();
+                }
                 match u.kept() {
                     Kept::Under => under[u.class as usize] += u.held(),
                     Kept::WhileUsed => {
@@ -2213,6 +2236,7 @@ mod tests {
         }
         assert_eq!((r.under, r.while_used), (under, while_used));
         assert_eq!(r.sampled_while_used, sampled);
+        assert_eq!(r.sampled_loading, sampled_loading);
     }
 
     fn class(r: &Residency) -> ClassStats {
@@ -2785,7 +2809,6 @@ mod tests {
                 streamed: 460 - 110,
                 absent: 60 + 70 + 80,
                 budget: 10_000,
-                stray: 0,
                 held: 0,
             }
         );
@@ -2793,7 +2816,8 @@ mod tests {
         // on, which the frame no longer wants.
         r.touch(key(3), 4);
         let d = demand(&mut r, 5, &|_| {});
-        assert_eq!((d.bytes, d.absent, d.stray), (110 + 40, 0, 60));
+        assert_eq!((d.bytes, d.absent), (110 + 40, 0));
+        assert_eq!(r.unsampled_loading(ResidencyClass::InstancePages), 60);
 
         // What 7, 3 and 4 resident would add to the latest sample, in which only 4 was read.
         let mut seen = FxHashSet::default();
