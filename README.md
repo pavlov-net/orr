@@ -19,7 +19,8 @@ no legacy raster path carried along.
 [Docs & Guides](https://orr.graphics/) ·
 [Features](https://orr.graphics/start/features/) ·
 [Setup](https://orr.graphics/start/setup/) ·
-[Rust API](https://orr.graphics/rust/)
+[Rust API](https://orr.graphics/rust/) ·
+[Discord](https://discord.orr.graphics)
 
 > [!NOTE]
 > orr is in early development. Expect breaking changes to its APIs, asset formats and crate

@@ -7,7 +7,8 @@ sidebar:
 ---
 
 Thanks for your interest in working on orr. This page covers the project's norms and
-expectations alongside the day-to-day developer workflow.
+expectations alongside the day-to-day developer workflow. For questions or to talk through a
+change, join the [orr Discord](https://discord.orr.graphics).
 
 ## Norms and expectations
 
