@@ -1231,6 +1231,7 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
     let mut level_spans = vec![Span::default(); level_count];
     let mut part_level_spans = vec![Span::default(); part_count * level_count];
     let mut parts = cx.parts.table.clone();
+    let mut projections = Projections::default();
     let mut set_clusters = Vec::new();
     let mut next = 0u32;
     let mut pinned_pages = 0;
@@ -1250,7 +1251,7 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
                 span.first = next + i as u32;
             }
             span.count += 1;
-            c.add_to(&mut parts, cx.grid);
+            c.add_to(&mut parts, cx.grid, &mut projections);
         }
         let paged = paginate(clusters, cx.stride);
         // The coarsest level's pages are pinned.
@@ -1281,6 +1282,7 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         .map_or(MeshHeader::NO_MERGE_LEVEL, |l| l as u8);
     let info = MeshInfo {
         header: MeshHeader {
+            projections: projections.finish(cx.grid.step()),
             merge_level,
             merge_error: f32::INFINITY,
             pinned_pages,
@@ -1899,6 +1901,52 @@ struct ClusterData {
     bounds: Option<sets::ClusterBounds>,
 }
 
+// Include simplified and merged vertices too. A PTLAS address update reuses the box
+// across cuts. Each snapped coordinate fits in 24 bits, so sums of three fit in i32.
+struct Projections([[i32; 2]; 13]);
+
+impl Default for Projections {
+    fn default() -> Self {
+        Self([[i32::MAX, i32::MIN]; 13])
+    }
+}
+
+impl Projections {
+    fn add(&mut self, [x, y, z]: [i32; 3]) {
+        let d = [
+            x,
+            y - x,
+            y,
+            y + x,
+            z - y - x,
+            z - y,
+            z - y + x,
+            z - x,
+            z,
+            z + x,
+            z + y - x,
+            z + y,
+            z + y + x,
+        ];
+        for ([lo, hi], p) in self.0.iter_mut().zip(d) {
+            *lo = (*lo).min(p);
+            *hi = (*hi).max(p);
+        }
+    }
+
+    fn finish(self, step: f64) -> [[f32; 2]; 13] {
+        self.0.map(|[lo, hi]| {
+            let a = f64::from(lo) * step;
+            let b = f64::from(hi) * step;
+            let (x, y) = (a as f32, b as f32);
+            [
+                if f64::from(x) > a { x.next_down() } else { x },
+                if f64::from(y) < b { y.next_up() } else { y },
+            ]
+        })
+    }
+}
+
 impl ClusterData {
     fn slots(&self) -> usize {
         self.local.len().next_multiple_of(2)
@@ -1920,8 +1968,11 @@ impl ClusterData {
 
     /// Adds the cluster to its part's record in `parts`: its rest AABB unless it is merged, and
     /// its section when it is of an animated part.
-    fn add_to(&self, parts: &mut [Part], grid: &Grid) {
+    fn add_to(&self, parts: &mut [Part], grid: &Grid, projections: &mut Projections) {
         let r = &self.record;
+        for local in &self.local {
+            projections.add(std::array::from_fn(|i| r.anchor[i] + local[i] as i32));
+        }
         let part = &mut parts[usize::from(r.part)];
         if r.flags & Cluster::MERGED == 0 {
             self.extend(&mut part.bounds, grid);

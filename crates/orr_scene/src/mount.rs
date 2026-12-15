@@ -2117,6 +2117,17 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 // mount's block.
                 gpu: unsafe {
                     MeshGpu {
+                        // A diagonal sum may overflow even when each coordinate is finite.
+                        projections: if m.header.projections.iter().flatten().all(|x| x.is_finite())
+                        {
+                            table(orr_pack::Span {
+                                first: std::mem::offset_of!(MeshHeader, projections) as u32,
+                                count: 13,
+                            })
+                            .cast()
+                        } else {
+                            GpuPtr::NULL
+                        },
                         page_clusters: GpuPtr::from_address(orr_gpu::GpuAddress(m.page_clusters)),
                         levels: table(m.header.levels).cast(),
                         page_count: pages,
@@ -3544,6 +3555,7 @@ impl Mounts {
 
         // The merged stage would bypass what the edit pins. Part BLAS are gathered with the cut.
         let gpu = MeshGpu {
+            projections: GpuPtr::NULL,
             pages: start,
             merge_error: f32::INFINITY,
             root_count: src_gpu

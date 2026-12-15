@@ -341,6 +341,7 @@ public struct SetTablesGpu
 /// A mesh made resident from a mounted pack, or an edit of one.
 public struct MeshGpu
 {
+    float2* projections;    ///< MeshHeader.projections, absent on live edits
     uint* page_clusters;    ///< first mesh cluster index per page, then the cluster count
     MeshLevel* levels;      ///< finest first; none in DAG mode
     uint page_count;          ///< mesh pages

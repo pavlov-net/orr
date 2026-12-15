@@ -44,7 +44,7 @@ use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 1;
+pub const SCHEMA: u16 = 2;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -67,6 +67,9 @@ pub const MAX_SECTIONS: usize = 1 << 16;
 pub struct MeshHeader {
     /// Rest-pose bounds of the positions as stored on the grid.
     pub bounds: Aabb,
+    /// Min and max projections over every cut for tighter transformed instance bounds.
+    /// Direction (x,y,z) in {-1,0,1}³ has index x + 3y + 9z - 1 for positive codes.
+    pub projections: [[f32; 2]; 13],
     /// Rest-pose bounding sphere of the positions, mesh space.
     pub sphere: Sphere,
     /// The grid step the mesh was cooked asking for, log2 of meters.
