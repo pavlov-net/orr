@@ -24,7 +24,7 @@ use crate::subd::CageShape;
 use crate::{Result, SceneRoot, SeenView, TopologyGpu};
 
 pub(crate) use crate::pattern::PATTERNS;
-pub use crate::pattern::{BARY_ONE, Pattern};
+pub use crate::pattern::{BARY_ONE, Pattern, factor_pattern};
 
 /// `patterns.bin`: the build script's pattern table.
 static TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
@@ -548,8 +548,8 @@ pub struct TessellationStats {
     pub patches: u32,
     /// Subpatches diced into generated clusters.
     pub subpatches: u32,
-    /// Patch triangles whose edges all took one segment, diced whole into batched clusters, one
-    /// per patch cluster that has any.
+    /// Patch triangles whose edges all took a few segments, diced whole into batched clusters,
+    /// one per patch cluster that has any.
     pub batched: u32,
     /// Subpatches past a split queue, diced at clamped factors.
     pub split_dropped: u32,

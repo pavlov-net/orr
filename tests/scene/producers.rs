@@ -13,7 +13,7 @@
 //! resolve where traced swept spheres or tubes are hit and whose swept-sphere shadows match
 //! their tubes'.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -1532,18 +1532,44 @@ fn cluster_triangles(k: &ProducerClusterGpu) -> Vec<[u8; 3]> {
     }
 }
 
-/// The edge counts of generated cluster `k`'s pattern; a batch's triangles take one segment
-/// per edge.
-fn cluster_counts(k: &ProducerClusterGpu) -> [u32; 3] {
-    if k.topology == tessellation::DIRECT_CLUSTER {
-        [1; 3]
-    } else {
-        tessellation::pattern(u32::from(k.topology)).counts
-    }
+/// The patch triangles of batched cluster `k`, whose record is `r`, each with its packed
+/// fixed-point edge factors.
+fn batch_triangles(k: &ProducerClusterGpu, r: &GeneratedClusterGpu) -> Vec<(u32, [u32; 2])> {
+    let factors = read_buffer(
+        k.triangles
+            .cast::<u8>()
+            .offset(tessellation::BATCH_FACTORS)
+            .cast::<[u32; 2]>(),
+        128,
+    );
+    (0..128)
+        .filter(|&t| r.batched[t as usize / 32] & 1 << (t % 32) != 0)
+        .map(|t| (t, factors[t as usize]))
+        .collect()
 }
 
-/// The generated vertices of `g`, diced from the patches of `mesh`: a batched cluster's once
-/// per corner of each of its triangles.
+/// The edge counts of the patterns that dice `g`'s clusters, a batch's patch triangles each.
+fn diced_counts(g: &Generated) -> HashSet<[u32; 3]> {
+    assert_eq!(g.records.len(), g.clusters.len(), "dicing records");
+    let pattern = |q| tessellation::factor_pattern(q).counts;
+    g.clusters
+        .iter()
+        .zip(&g.records)
+        .flat_map(|(k, r)| {
+            if k.topology == tessellation::DIRECT_CLUSTER {
+                batch_triangles(k, r)
+                    .into_iter()
+                    .map(|(_, f)| pattern(tessellation::unpack_factors(f)))
+                    .collect()
+            } else {
+                vec![tessellation::pattern(u32::from(k.topology)).counts]
+            }
+        })
+        .collect()
+}
+
+/// The generated vertices of `g`, diced from the patches of `mesh`: a batched cluster's patch
+/// vertices once per patch triangle that uses them.
 fn vertex_weights(g: &Generated, mesh: &PatchMesh) -> Vec<Weighted> {
     assert_eq!(g.records.len(), g.clusters.len(), "dicing records");
     let mut out = Vec::new();
@@ -1564,22 +1590,30 @@ fn vertex_weights(g: &Generated, mesh: &PatchMesh) -> Vec<Weighted> {
             }
         };
         if k.topology == tessellation::DIRECT_CLUSTER {
-            // The batch's triangles, in order, are the patch triangles of its bits, each a
-            // patch triangle's corners over the batch's own vertices.
-            let batched = (0..128).filter(|&i| r.batched[i as usize / 32] & 1 << (i % 32) != 0);
-            let corners = cluster_triangles(k);
-            assert_eq!(batched.clone().count(), corners.len(), "batched triangles");
-            for (triangle, tri) in batched.zip(corners) {
-                for (j, c) in tri.into_iter().enumerate() {
-                    let mut w = [0; 3];
-                    w[j] = tessellation::BARY_ONE;
-                    out.push(weighted(
-                        triangle,
-                        (k.first_vertex + u32::from(c)) as usize,
-                        w,
-                    ));
+            // A batch's vertices are the patch vertices its patch triangles use, in order,
+            // then each patch triangle's other pattern vertices; its triangles are each patch
+            // triangle's pattern's over them.
+            let batched = batch_triangles(k, r);
+            let tri = |t: u32| mesh.triangles[(cpu[2] + t) as usize];
+            let used: BTreeSet<u8> = batched.iter().flat_map(|&(t, _)| tri(t)).collect();
+            let mut own = used.len();
+            let mut triangles = Vec::new();
+            for &(t, f) in &batched {
+                let q = tessellation::unpack_factors(f);
+                let pattern = tessellation::factor_pattern(q);
+                let index = |v: u8| match v {
+                    0..3 => used.range(..tri(t)[usize::from(v)]).count(),
+                    _ => own + usize::from(v) - 3,
+                };
+                for (v, w) in pattern.weights(q).into_iter().enumerate() {
+                    let vertex = k.first_vertex as usize + index(v as u8);
+                    out.push(weighted(t, vertex, w));
                 }
+                triangles.extend(pattern.triangles.iter().map(|c| c.map(|v| index(v) as u8)));
+                own += pattern.keys.len() - 3;
             }
+            assert_eq!(own, usize::from(k.vertex_count), "batch vertices");
+            assert_eq!(triangles, cluster_triangles(k), "batch triangles");
             continue;
         }
         let pattern = tessellation::pattern(u32::from(k.topology));
@@ -1680,13 +1714,16 @@ fn tessellated_patches_dice_at_mixed_rates_with_bit_identical_shared_edges() {
     let g = generated(&view, entry(&plane.scenes, plane.scene, PLANE));
     let stats = plane.stats();
     assert_eq!(stats.patches, 48, "{stats:?}");
-    assert!(stats.subpatches > 2 * stats.patches, "{stats:?}");
+    assert!(
+        stats.subpatches > 2 * (stats.patches - stats.batched),
+        "{stats:?}"
+    );
     assert_eq!(
         stats.dice_dropped + stats.split_dropped + stats.weld_dropped,
         0,
         "{stats:?}"
     );
-    let patterns: HashSet<u16> = g.clusters.iter().map(|k| k.topology).collect();
+    let patterns = diced_counts(&g);
     assert!(patterns.len() > 10, "{} patterns", patterns.len());
 
     // Every vertex lies where the CPU interpolates its weights, exactly, and last frame's
@@ -1804,7 +1841,7 @@ fn a_displaced_plane_with_a_uv_seam_closes_in_raster_and_rays_with_normals_of_it
         0,
         "{stats:?}"
     );
-    let patterns: HashSet<u16> = g.clusters.iter().map(|k| k.topology).collect();
+    let patterns = diced_counts(&g);
     assert!(patterns.len() > 10, "{} patterns", patterns.len());
 
     // Seam vertices took one displaced position: the two sides of every patch edge put
@@ -1943,7 +1980,10 @@ fn unseen_after_move(start: Vec3, end: Vec3) -> u32 {
     plane.translation = end;
     plane.frame(None, eye, target, eye);
     let stats = plane.stats();
-    assert!(stats.subpatches > 4 * stats.patches, "{stats:?}");
+    assert!(
+        stats.subpatches > 4 * (stats.patches - stats.batched),
+        "{stats:?}"
+    );
     assert_eq!(stats.dice_dropped + stats.split_dropped, 0, "{stats:?}");
     assert_eq!(stats.lowest_rate_scale, 1.0, "{stats:?}");
     stats.unseen_edges
@@ -1962,7 +2002,7 @@ fn an_entry_moving_away_from_last_frames_view_keeps_the_rate_of_what_it_saw() {
 }
 
 /// A generated subpatch's record: its patch, corners, factors and zero weights.
-type Subpatch = (u32, [u32; 6], [u32; 2], u32, [u32; 4]);
+type Subpatch = (u32, [u32; 6], [u32; 2], u32);
 
 /// The plane's subpatches after frames of a view at `eye` looking at `target`, each frame adding
 /// the foci `foci` and then `eye`, and rendering `second`, an eye and target, after the view:
@@ -1986,10 +2026,21 @@ fn diced(
         view = plane.frame(None, eye, target, eye);
     }
     let g = generated(&view, entry(&plane.scenes, plane.scene, PLANE));
+    // A batch's patch triangles each as a record of their own.
     let mut records: Vec<_> = g
-        .records
+        .clusters
         .iter()
-        .map(|r| (r.patch, r.corners, r.factors, r.zeros, r.batched))
+        .zip(&g.records)
+        .flat_map(|(k, r)| {
+            if k.topology == tessellation::DIRECT_CLUSTER {
+                batch_triangles(k, r)
+                    .into_iter()
+                    .map(|(t, f)| (r.patch | t, [0; 6], f, 0))
+                    .collect()
+            } else {
+                vec![(r.patch, r.corners, r.factors, r.zeros)]
+            }
+        })
         .collect();
     records.sort_unstable();
     let stats = plane.stats();
@@ -2004,7 +2055,10 @@ fn a_focus_a_kilometer_away_leaves_the_plane_diced_as_its_view_alone_dices_it() 
     let (eye, target) = (Vec3::new(0.0, 5.0, 2.5), Vec3::new(0.0, -0.5, -3.0));
     let far = eye + Vec3::new(1000.0, 0.0, 0.0);
     let (alone, stats) = diced(eye, target, &[], None);
-    assert!(stats.subpatches > 4 * stats.patches, "{stats:?}");
+    assert!(
+        stats.subpatches > 4 * (stats.patches - stats.batched),
+        "{stats:?}"
+    );
     assert_eq!(stats.unseen_edges, 0, "{stats:?}");
     // The far focus first anchors the render origin a kilometer from the plane.
     for foci in [[eye, far], [far, eye]] {
@@ -2163,13 +2217,7 @@ fn rate_sweep(steps: u32) -> (f32, [HashSet<[u32; 3]>; 2]) {
     plane.frame(Some(&desc), eye, target, focus(0));
     plane.frame(None, eye, target, focus(0));
     let held = entry(&plane.scenes, plane.scene, PLANE);
-    let counts = |view: &RasterView| -> HashSet<[u32; 3]> {
-        generated(view, held)
-            .clusters
-            .iter()
-            .map(cluster_counts)
-            .collect()
-    };
+    let counts = |view: &RasterView| diced_counts(&generated(view, held));
     let view = plane.frame(None, eye, target, focus(0));
     let first = counts(&view);
     let mut last = depths(&view);

@@ -174,7 +174,11 @@ pub mod tessellation {
     /// [`ProducerClusterGpu::topology`](crate::ProducerClusterGpu::topology) of a cluster built
     /// from its own triangles.
     pub const DIRECT_CLUSTER: u16 = crate::shaders::producer::DIRECT_CLUSTER as u16;
-    pub use crate::tessellate::{BARY_ONE, Pattern, pattern, unpack_factors};
+    /// Where a batched cluster's patch triangles' packed edge factors start, in bytes past its
+    /// [`ProducerClusterGpu::triangles`](crate::ProducerClusterGpu::triangles), one per triangle
+    /// of its patch cluster.
+    pub const BATCH_FACTORS: u64 = crate::shaders::tessellation::TESS_BATCH_FACTORS as u64;
+    pub use crate::tessellate::{BARY_ONE, Pattern, factor_pattern, pattern, unpack_factors};
 }
 
 /// `scene_may.slang`'s bits of `path_may2`, what a path pipeline's surface evaluations and hit

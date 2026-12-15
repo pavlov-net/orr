@@ -212,8 +212,8 @@ pub struct ProducerDesc<'a> {
     /// tessellator dices their triangles once per frame into the clusters raster and ray
     /// tracing draw: [`max_clusters`](ProducerDesc::max_clusters) and
     /// [`max_vertices`](ProducerDesc::max_vertices) bound those. A patch cluster's triangles
-    /// whose edges all take one segment dice whole into one cluster of their own, built
-    /// directly, so rays keep room for one such cluster per patch cluster. Patch topologies index
+    /// whose edges all take a few segments dice whole, as many as fit, into one cluster of their
+    /// own, built directly, so rays keep room for one such cluster per patch cluster. Patch topologies index
     /// the patch batch; they build no templates. Patch triangles that share an edge, in one
     /// cluster or two, give its end points the same position bits, and the same `previous`
     /// bits where the batch keeps them: each edge's factor reads both, and ends that differ
@@ -712,7 +712,7 @@ pub(crate) fn build(
     let own_templates = traced && !tessellated && n_topo > 0;
     let clusters = u64::from(built_clusters);
     let instantiated = traced && built_topologies > 0;
-    // A tessellated entry builds a batch of each patch cluster's one-segment triangles directly.
+    // A tessellated entry builds a batch of each patch cluster's small triangles directly.
     let direct_clusters = if tessellated {
         desc.max_patch_clusters
     } else {

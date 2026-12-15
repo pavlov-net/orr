@@ -120,7 +120,7 @@ public struct TessStateGpu
     float usage;          ///< last frame's largest share of cluster or vertex capacity asked for
     uint patches;         ///< patch triangles emitted
     uint subpatches;      ///< diced
-    uint batched;         ///< patch triangles whose edges all took one segment, diced whole in batches
+    uint batched;         ///< patch triangles whose edges all took at most BATCH_DICE segments, diced whole in batches
     uint split_dropped;   ///< subpatches past a split queue, diced at clamped factors
     uint dice_dropped;    ///< subpatches and batched patch triangles past the dice list, dropped
     uint weld_dropped;    ///< vertices on patch edges past the weld table, left unwelded
