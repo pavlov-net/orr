@@ -168,8 +168,12 @@ pub use view::{
 pub use world::WorldPos;
 
 /// The tessellation pattern table that a generated cluster's [`ProducerClusterGpu::topology`]
-/// indexes.
+/// indexes, where it is not [`DIRECT_CLUSTER`](tessellation::DIRECT_CLUSTER): a batch of whole
+/// patch triangles.
 pub mod tessellation {
+    /// [`ProducerClusterGpu::topology`](crate::ProducerClusterGpu::topology) of a cluster built
+    /// from its own triangles.
+    pub const DIRECT_CLUSTER: u16 = crate::shaders::producer::DIRECT_CLUSTER as u16;
     pub use crate::tessellate::{BARY_ONE, Pattern, pattern, unpack_factors};
 }
 

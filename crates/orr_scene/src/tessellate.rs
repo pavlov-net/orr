@@ -16,6 +16,7 @@ use crate::producer::{Op, curve};
 use crate::shaders::patterns::{self as patterns_kernel, TemplatesRoot};
 use crate::shaders::subd_patches::{self as subd_kernel, SubdRoot};
 use crate::shaders::tessellate::{self as tessellate_kernel, TessRoot};
+use crate::shaders::tessellation::{TESS_BATCH_BYTES, TESS_COUNTERS};
 use crate::shaders::types::{
     PatchItem, PatternGpu, PatternTable, SubdCopyGpu, TessGpu, TessStateGpu,
 };
@@ -30,8 +31,7 @@ static TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
 
 /// `tessellate.slang` split passes.
 const SPLITS: u32 = 3;
-/// `tessellation.slang` `TESS_COUNTERS` and `TESS_ARGS`.
-const COUNTERS: u64 = 9;
+/// `tessellation.slang` `TESS_ARGS`.
 const ARGS: u64 = 12;
 const ARGS_PATCHES: u64 = 0;
 const ARGS_SPLIT: u64 = 3;
@@ -258,6 +258,7 @@ pub(crate) struct EntryTess {
 pub(crate) struct Layout {
     queue: [u64; 2],
     dice: u64,
+    batched: u64,
     undisplaced: u64,
     weld: u64,
     weld_owner: u64,
@@ -269,10 +270,12 @@ pub(crate) struct Layout {
 
 impl Layout {
     /// Takes the pieces for `max_clusters` generated clusters over `max_vertices`
-    /// vertices from `take`, which hands out 16-aligned offsets.
+    /// vertices, diced from `max_patch_clusters` patch clusters, from `take`, which hands out
+    /// 16-aligned offsets.
     pub(crate) fn new(
         max_clusters: u32,
         max_vertices: u32,
+        max_patch_clusters: u32,
         take: &mut dyn FnMut(u64) -> u64,
     ) -> Self {
         let item = size_of::<PatchItem>() as u64;
@@ -284,10 +287,11 @@ impl Layout {
                 take(item * u64::from(queue_capacity)),
             ],
             dice: take(item * u64::from(queue_capacity)),
+            batched: take(u64::from(TESS_BATCH_BYTES) * u64::from(max_patch_clusters)),
             undisplaced: take(16 * u64::from(max_vertices)),
             weld: take(4 * u64::from(weld_slots)),
             weld_owner: take(8 * u64::from(weld_slots)),
-            counters: take(4 * COUNTERS),
+            counters: take(4 * u64::from(TESS_COUNTERS)),
             args: take(4 * ARGS),
             queue_capacity,
             weld_slots,
@@ -309,6 +313,7 @@ impl Layout {
             counters: at(self.counters).cast(),
             args: at(self.args).cast(),
             subd,
+            batched: at(self.batched),
             queue_capacity: self.queue_capacity,
             dice_capacity: self.queue_capacity,
             weld_mask: self.weld_slots - 1,
@@ -543,9 +548,12 @@ pub struct TessellationStats {
     pub patches: u32,
     /// Subpatches diced into generated clusters.
     pub subpatches: u32,
+    /// Patch triangles whose edges all took one segment, diced whole into batched clusters, one
+    /// per patch cluster that has any.
+    pub batched: u32,
     /// Subpatches past a split queue, diced at clamped factors.
     pub split_dropped: u32,
-    /// Subpatches past the dice list, dropped.
+    /// Subpatches and batched patch triangles past the dice list, dropped.
     pub dice_dropped: u32,
     /// Vertices on patch edges past the weld table, left unwelded.
     pub weld_dropped: u32,
@@ -571,6 +579,7 @@ impl TessellationStats {
         self.entries += o.entries;
         self.patches += o.patches;
         self.subpatches += o.subpatches;
+        self.batched += o.batched;
         self.split_dropped += o.split_dropped;
         self.dice_dropped += o.dice_dropped;
         self.weld_dropped += o.weld_dropped;

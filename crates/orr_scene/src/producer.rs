@@ -203,14 +203,17 @@ pub struct ProducerDesc<'a> {
     /// triangles over 256 vertices, so an entry whose clusters all instantiate its topologies
     /// leaves it at 0. A strand or tessellated entry leaves it at 0: a tessellated entry's patches,
     /// which build nothing themselves, take any number of direct clusters up to
-    /// [`max_patch_clusters`](ProducerDesc::max_patch_clusters).
+    /// [`max_patch_clusters`](ProducerDesc::max_patch_clusters), and its generated clusters
+    /// take one direct cluster per patch cluster, which orr sizes itself.
     pub max_direct_clusters: u32,
     /// The entry's kernel emits patches into `SceneRoot.patches`, a batch of
     /// [`max_patch_clusters`](ProducerDesc::max_patch_clusters) clusters over
     /// [`max_patch_vertices`](ProducerDesc::max_patch_vertices) vertices, and orr's
     /// tessellator dices their triangles once per frame into the clusters raster and ray
     /// tracing draw: [`max_clusters`](ProducerDesc::max_clusters) and
-    /// [`max_vertices`](ProducerDesc::max_vertices) bound those. Patch topologies index
+    /// [`max_vertices`](ProducerDesc::max_vertices) bound those. A patch cluster's triangles
+    /// whose edges all take one segment dice whole into one cluster of their own, built
+    /// directly, so rays keep room for one such cluster per patch cluster. Patch topologies index
     /// the patch batch; they build no templates. Patch triangles that share an edge, in one
     /// cluster or two, give its end points the same position bits, and the same `previous`
     /// bits where the batch keeps them: each edge's factor reads both, and ends that differ
@@ -597,7 +600,7 @@ pub(crate) fn build(
     let points = desc.points;
     assert!(
         desc.max_direct_clusters == 0 || !(strands || desc.tessellated),
-        "a strand or tessellated entry builds no clusters directly"
+        "a strand entry builds no clusters directly, and orr sizes a tessellated entry's room"
     );
     if points {
         assert!(
@@ -709,7 +712,13 @@ pub(crate) fn build(
     let own_templates = traced && !tessellated && n_topo > 0;
     let clusters = u64::from(built_clusters);
     let instantiated = traced && built_topologies > 0;
-    let direct_clusters = desc.max_direct_clusters.min(desc.max_clusters);
+    // A tessellated entry builds a batch of each patch cluster's one-segment triangles directly.
+    let direct_clusters = if tessellated {
+        desc.max_patch_clusters
+    } else {
+        desc.max_direct_clusters
+    }
+    .min(desc.max_clusters);
     let direct = traced && direct_clusters > 0;
     let segments = u64::from(desc.max_segments);
     let triangles_at = take(triangles.len() as u64);
@@ -756,8 +765,14 @@ pub(crate) fn build(
         );
         (at, take(16))
     });
-    let tess_layout =
-        tessellated.then(|| Layout::new(desc.max_clusters, desc.max_vertices, &mut take));
+    let tess_layout = tessellated.then(|| {
+        Layout::new(
+            desc.max_clusters,
+            desc.max_vertices,
+            desc.max_patch_clusters,
+            &mut take,
+        )
+    });
     let segments_at = take(4 * segments);
     let segment_user_at = take(4 * segments);
     let radii_at = take(4 * only(strands || points, u64::from(desc.max_vertices + sentinels)));
@@ -979,8 +994,14 @@ pub(crate) fn build(
                 .transpose()?,
             direct: direct
                 .then(|| {
+                    let mut d =
+                        cluster_desc(RtasOp::BuildClas, direct_clusters, 128, 256, max_material);
+                    // Direct clusters take their vertices from the drawn batch.
+                    if let RtasLimits::Cluster(l) = &mut d.limits {
+                        l.max_total_verts = l.max_total_verts.min(desc.max_vertices.max(3));
+                    }
                     op(
-                        cluster_desc(RtasOp::BuildClas, direct_clusters, 128, 256, max_material),
+                        d,
                         direct_records_at,
                         BUILD_DIRECT,
                         direct_at,
@@ -1492,6 +1513,7 @@ impl Readback {
             entries: f.tessellated,
             patches: f.patches,
             subpatches: f.subpatches,
+            batched: f.batched,
             split_dropped: f.split_dropped,
             dice_dropped: f.dice_dropped,
             weld_dropped: f.weld_dropped,

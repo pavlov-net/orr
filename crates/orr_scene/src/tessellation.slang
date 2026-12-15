@@ -150,13 +150,18 @@ public uint3 pattern_weights(uint key, uint3 q)
 }
 
 /// A generated cluster: the patch triangle it dices and the subpatch's corners in that
-/// triangle's barycentrics. Its cluster's `topology` is the pattern that dices it.
+/// triangle's barycentrics, its cluster's `topology` the pattern that dices it; or, for a
+/// batched cluster (`DIRECT_CLUSTER`), the whole patch triangles of one patch cluster it holds.
 public struct GeneratedClusterGpu
 {
-    uint patch;      ///< patch cluster << 7 | triangle, in the entry's patch batch
-    uint corners[6]; ///< w1, w2 per subpatch corner
-    uint factors[2]; ///< its fixed-point edge factors, `pack_factors`
-    uint zeros;      ///< its corners' zero weights, as PATCH_ZEROS
+    uint patch;      ///< patch cluster << 7 | triangle, in the entry's patch batch; triangle 0 for a batched cluster
+    uint corners[6]; ///< w1, w2 per subpatch corner; zero for a batched cluster
+    uint factors[2]; ///< its fixed-point edge factors, `pack_factors`; zero for a batched cluster
+    uint zeros;      ///< its corners' zero weights, as PATCH_ZEROS; zero for a batched cluster
+    /// A batched cluster's patch triangles, bit i for triangle i of the patch cluster, in the
+    /// order the cluster holds them; zero for a diced subpatch. Each vertex lies at a corner of
+    /// the first triangle that uses it.
+    uint batched[4];
 }
 
 // Corner `i` of `corners` (w1, w2 per corner).
@@ -256,7 +261,10 @@ public float4 interpolate(float4 c[3], float3 w)
     return p;
 }
 
-/// A subpatch of a patch triangle on its way to the dice list.
+/// A subpatch of a patch triangle on its way to the dice list; or a batch: the patch
+/// triangles of one patch cluster whose edges all take one segment, which dice whole into one
+/// cluster of their own triangles. A batch's `factors` are zero, its `corners` hold the
+/// triangles' bits (4 words), their count, and the count of vertices they use.
 public struct PatchItem
 {
     uint patch;      ///< patch cluster << 7 | triangle
@@ -271,11 +279,13 @@ public static const uint TESS_QUEUE = 0;         ///< two: items in each split q
 public static const uint TESS_DICE = 2;          ///< items in the dice list
 public static const uint TESS_PATCHES = 3;       ///< patch triangles read
 public static const uint TESS_SPLIT_DROPPED = 4; ///< subpatches past a split queue, diced unsplit
-public static const uint TESS_DICE_DROPPED = 5;  ///< subpatches past the dice list, dropped
+public static const uint TESS_DICE_DROPPED = 5;  ///< subpatches and batched triangles past the dice list, dropped
 public static const uint TESS_UNSEEN = 6;        ///< edges last frame's view did not see
 public static const uint TESS_WELDED = 7;           ///< edge vertices given another's displaced position
 public static const uint TESS_WELD_DROPPED = 8;  ///< edge vertices past the weld table
-public static const uint TESS_COUNTERS = 9;      ///< counters
+public static const uint TESS_SUBPATCHES = 9;    ///< subpatches the dice read
+public static const uint TESS_BATCHED = 10;      ///< patch triangles the dice read in batches
+[Host] public static const uint TESS_COUNTERS = 11;     ///< counters
 
 /// `TessGpu.args` grids, three words each.
 public static const uint TESS_ARGS_PATCHES = 0;
@@ -283,6 +293,10 @@ public static const uint TESS_ARGS_SPLIT = 3; ///< the grid over a split queue
 public static const uint TESS_ARGS_DICE = 6;  ///< the grid over the dice list
 public static const uint TESS_ARGS_WELD = 9;  ///< the grid over the weld pass
 static const uint TESS_ARGS = 12;
+
+/// Bytes of `TessGpu.batched` per patch cluster: 128 triangles, then 256 vertices.
+public static const uint TESS_BATCH_TRIANGLE_BYTES = 3 * 128;
+[Host] public static const uint TESS_BATCH_BYTES = TESS_BATCH_TRIANGLE_BYTES + 2 * 256;
 
 /// A tessellated entry's work memory.
 public struct TessGpu
@@ -295,6 +309,7 @@ public struct TessGpu
     uint* counters;       ///< TESS_*
     uint* args;           ///< TESS_ARGS_*
     SubdCopyGpu* subd;    ///< a subdivision copy's: patch triangles lie on its limit surface; null for producer kernels' patches
+    uint8_t* batched;     ///< per patch cluster, TESS_BATCH_BYTES: its batch's triangles (u8x3), then per batch vertex the first triangle and corner that uses it, triangle << 2 | corner (u16)
     uint queue_capacity;  ///< items per split queue
     uint dice_capacity;   ///< items in the dice list
     uint weld_mask;       ///< slots of `weld` minus 1, a power of two minus 1

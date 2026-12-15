@@ -23,13 +23,13 @@ struct ProducerFigures
     uint tessellated;        // tessellated entries, which the fields below cover
     uint patches;
     uint subpatches;
+    uint batched;
     uint split_dropped;
     uint dice_dropped;
     uint weld_dropped;
     uint unseen_edges;
     uint welded;
     float lowest_rate_scale; // of the tessellated entries; unset without one
-    uint _pad;
 }
 
 struct FiguresRoot
@@ -62,6 +62,7 @@ void add(inout ProducerFigures a, ProducerFigures b)
     a.tessellated += b.tessellated;
     a.patches += b.patches;
     a.subpatches += b.subpatches;
+    a.batched += b.batched;
     a.split_dropped += b.split_dropped;
     a.dice_dropped += b.dice_dropped;
     a.weld_dropped += b.weld_dropped;
@@ -99,6 +100,7 @@ ProducerFigures entry_figures(SceneRoot* s, uint i)
         f.tessellated = 1;
         f.patches = t.patches;
         f.subpatches = t.subpatches;
+        f.batched = t.batched;
         f.split_dropped = t.split_dropped;
         f.dice_dropped = t.dice_dropped;
         f.weld_dropped = t.weld_dropped;
