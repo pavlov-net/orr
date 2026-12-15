@@ -22,7 +22,7 @@ use orr_gpu::{
     RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, ShaderStage, SpecData, Stages,
     TimelinePoint,
 };
-use orr_pack::mesh::{Cluster, MeshHeader, Part, in_cut};
+use orr_pack::mesh::{Cluster, CutKey, MeshHeader, Part, in_cut};
 
 use crate::clas_pool::ClasPool;
 use crate::clusters::ClusterTable;
@@ -166,28 +166,50 @@ pub(crate) struct MeshInput<'a> {
 pub(crate) struct CutRow {
     pub(crate) threshold: f32,
     pub(crate) row: u32,
+    pub(crate) key: CutKey,
+}
+
+impl CutRow {
+    pub(crate) fn unbuilt(self) -> RtCutGpu {
+        RtCutGpu {
+            error: self.threshold,
+            row: self.row,
+            clusters: self.key.count,
+            hash: self.key.hash,
+            ..bytemuck::Zeroable::zeroed()
+        }
+    }
 }
 
 /// The finer and the cached cuts of a DAG mesh with cut table `table`
 /// ([`MeshHeader::cut_rows`]). A mesh whose pages stream caches only cuts at or above its
 /// pinned cut, whose clusters sit in its pinned pages, and builds the finer ones when `fine`
 /// allows it. Each family holds at most [`DAG_CUTS`].
-pub(crate) fn cut_rows(table: &[f32], streams: bool, fine: bool) -> (Vec<CutRow>, Vec<CutRow>) {
+pub(crate) fn cut_rows(
+    table: &[f32],
+    keys: &[CutKey],
+    streams: bool,
+    fine: bool,
+) -> (Vec<CutRow>, Vec<CutRow>) {
     let (&pinned_cut, thresholds) = table.split_first().expect("a DAG mesh has a pinned cut");
-    let all = thresholds
-        .iter()
-        .zip(1..)
-        .map(|(&threshold, row)| CutRow { threshold, row });
+    let all = thresholds.iter().zip(1..).map(|(&threshold, row)| CutRow {
+        threshold,
+        row,
+        key: Default::default(),
+    });
     if !streams {
         return (Vec::new(), all.take(DAG_CUTS).collect());
     }
     let finer = all
         .clone()
         .filter(|c| fine && c.threshold < pinned_cut)
+        .zip(keys)
+        .map(|(c, &key)| CutRow { key, ..c })
         .take(DAG_CUTS);
     let pinned = CutRow {
         threshold: pinned_cut,
         row: 0,
+        key: Default::default(),
     };
     let coarser = all.filter(|c| c.threshold > pinned_cut).take(DAG_CUTS - 1);
     (
@@ -311,29 +333,9 @@ pub(crate) fn cluster_refs(m: &MeshInput<'_>) -> Vec<ClusterRef> {
         .collect()
 }
 
-/// `orr_scene.tables`' `cluster_hash` of one mesh cluster.
-fn cluster_hash(mesh_cluster: u32) -> [u32; 2] {
-    let mut a = mesh_cluster
-        .wrapping_mul(0x9e37_79b1)
-        .wrapping_add(0x7f4a_7c15);
-    a ^= a >> 16;
-    a = a.wrapping_mul(0x85eb_ca6b);
-    a ^= a >> 13;
-    a = a.wrapping_mul(0xc2b2_ae35);
-    a ^= a >> 16;
-    let mut b = (mesh_cluster ^ 0x5bd1_e995).wrapping_mul(0x27d4_eb2f);
-    b ^= b >> 15;
-    b = b.wrapping_mul(0x1656_67b1);
-    b ^= b >> 13;
-    [a, b]
-}
-
 /// The order-free hash the traversal gives a set of mesh clusters.
 pub(super) fn cut_hash(clusters: &[u32]) -> [u32; 2] {
-    clusters.iter().fold([0, 0], |h, &c| {
-        let k = cluster_hash(c);
-        [h[0].wrapping_add(k[0]), h[1].wrapping_add(k[1])]
-    })
+    clusters.iter().copied().collect::<CutKey>().hash
 }
 
 /// The mesh clusters among `clusters` (by mesh cluster index) of the cut at threshold `t`.
@@ -862,11 +864,7 @@ pub(crate) async fn build(
     let mut records: Vec<RtCutGpu> = Vec::with_capacity(plans.len());
     let mut remaining = plans.iter();
     for (m, &(count, _)) in meshes.iter().zip(&per_mesh) {
-        records.extend(m.fine.iter().map(|&c| RtCutGpu {
-            error: c.threshold,
-            row: c.row,
-            ..bytemuck::Zeroable::zeroed()
-        }));
+        records.extend(m.fine.iter().copied().map(CutRow::unbuilt));
         for p in remaining.by_ref().take(count as usize) {
             let parts = match &p.parts {
                 None => GpuPtr::NULL,
@@ -1522,7 +1520,7 @@ mod tests {
     fn every_cut_keeps_the_row_of_its_threshold() {
         for table in [[0.5, 0.0, 0.25, 1.0, 4.0], [0.0, 0.0, 0.25, 1.0, 4.0]] {
             for streams in [false, true] {
-                let (fine, cached) = cut_rows(&table, streams, true);
+                let (fine, cached) = cut_rows(&table, &[CutKey::default(); 2], streams, true);
                 for c in fine.iter().chain(&cached) {
                     assert_eq!(table[c.row as usize], c.threshold);
                 }

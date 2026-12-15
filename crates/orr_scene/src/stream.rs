@@ -1373,7 +1373,6 @@ impl Streaming {
                 unit: m.mesh_pages[mesh as usize][p as usize],
             };
             for k in 0..f.slots.len() {
-                let CutRow { threshold: t, row } = f.init.cuts[k];
                 match &mut f.slots[k] {
                     FineState::Built { touched, .. }
                         if *touched + HOLD_FRAMES < frame && *touched < settled =>
@@ -1383,11 +1382,7 @@ impl Streaming {
                         else {
                             unreachable!("matched above")
                         };
-                        let empty = RtCutGpu {
-                            error: t,
-                            row,
-                            ..bytemuck::Zeroable::zeroed()
-                        };
+                        let empty = f.init.cuts[k].unbuilt();
                         w.put(f.init.table.offset(k as u64), &[empty])?;
                         self.retired_cuts.push((frame - 1, cut));
                         for &p in &locks.pages {
@@ -1549,12 +1544,7 @@ impl Streaming {
         for &i in &order {
             let (mount, mesh, k) = at[i];
             let f = self.fine.get_mut(&(mount, mesh)).expect("listed");
-            let CutRow { threshold, row } = f.init.cuts[k];
-            let empty = RtCutGpu {
-                error: threshold,
-                row,
-                ..bytemuck::Zeroable::zeroed()
-            };
+            let empty = f.init.cuts[k].unbuilt();
             w.put(f.init.table.offset(k as u64), &[empty])?;
             if let FineState::Built { shed, .. } = &mut f.slots[k] {
                 *shed = true;
@@ -1639,7 +1629,9 @@ impl Streaming {
         }
         // A page lists its clusters here in the step the residency takes it as resident, and
         // the cut's clusters sit in these pages.
-        let CutRow { threshold: t, row } = f.init.cuts[k];
+        let CutRow {
+            threshold: t, row, ..
+        } = f.init.cuts[k];
         let stream = &f.init.stream;
         let (mut clusters, mut members) = (Vec::new(), Vec::new());
         let mut pages = Vec::new();

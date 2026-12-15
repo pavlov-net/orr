@@ -1119,6 +1119,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
     let mut group_table: Vec<Group> = vec![bytemuck::Zeroable::zeroed(); at.len()];
     let mut set_clusters = Vec::new();
     let mut parts = cx.parts.table.clone();
+    let mut projections = super::Projections::default();
     let (mut next, mut written) = (0, 0);
     while next < order.len() {
         let mut end = next;
@@ -1284,7 +1285,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
                 for (c, &r) in g.clusters.iter().zip(&refined[gi]) {
                     let refined = usize::try_from(r).map_or(-1, |r| table_index[r] as i32);
                     set_clusters.push(c.set_cluster(table_index[gi], refined));
-                    c.add_to(&mut parts, cx.grid);
+                    c.add_to(&mut parts, cx.grid, &mut projections);
                 }
             }
         }
@@ -1396,6 +1397,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
 
     let info = MeshInfo {
         header: MeshHeader {
+            projections: projections.finish(cx.grid.step()),
             merge_level: MeshHeader::NO_MERGE_LEVEL,
             merge_error: merge.unwrap_or(f32::INFINITY),
             pinned_pages,
@@ -1412,6 +1414,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         pages: page_info,
         page_deps,
         cut_rows: Vec::new(),
+        fine_keys: Vec::new(),
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
         frames: Vec::new(),

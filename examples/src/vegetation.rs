@@ -23,6 +23,8 @@
 //! outside the tile), `--particles N`, `--pond-lamps N` (shadowed sphere lights 1 m over the pond
 //! in front of the shore, which light the water's bed and its in-scatter through its surface),
 //! `--no-pond` (no water: the scene holds no solid glass), `--stream-load`, `--no-chain`, `--extent WxH`,
+//! `--partition-sah`, `--group-static` (overlapping grove meshes with identical placements),
+//! `--grove-dag` (cook grove meshes with continuous LOD), `--merge-resident` (share nearby static DAG builds),
 //! `--script NAME` (walk, turn, overview, flythrough, flyout, shore, lakeside), `--script-frames N`,
 //! `--pond-dispersion` (split wavelengths at the pond), `--grove FILE` (repeat for each
 //! static GLB or USD tree, Y up in meters). `--grove-node NAME` selects matching GLB
@@ -282,6 +284,10 @@ pub struct Settings {
     pub pond_dispersion: bool,
     pub grove: Vec<PathBuf>,
     pub grove_node: Option<String>,
+    pub partition_sah: bool,
+    pub group_static: bool,
+    pub grove_dag: bool,
+    pub merge_resident: bool,
     pub stream_load: bool,
     /// Trees switch to coarser stand-ins with distance, where the packs hold them.
     pub chain: bool,
@@ -335,6 +341,10 @@ impl Settings {
             pond_dispersion: false,
             grove: Vec::new(),
             grove_node: None,
+            partition_sah: false,
+            group_static: false,
+            grove_dag: false,
+            merge_resident: false,
             stream_load: false,
             chain: true,
             extent: [1920, 1080],
@@ -411,6 +421,10 @@ impl Settings {
                 "--pond-dispersion" => s.pond_dispersion = true,
                 "--grove" => s.grove.push(value().into()),
                 "--grove-node" => s.grove_node = Some(value().to_owned()),
+                "--partition-sah" => s.partition_sah = true,
+                "--merge-resident" => s.merge_resident = true,
+                "--grove-dag" => s.grove_dag = true,
+                "--group-static" => s.group_static = true,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
                 "--extent" => {
@@ -1028,6 +1042,7 @@ const FIRST_FRAME: u64 = 1000;
 /// The renderer's settings for `settings`.
 fn renderer_desc(settings: &Settings) -> RendererDesc {
     RendererDesc {
+        rt_merge_resident: settings.merge_resident,
         kernels: match settings.grass {
             GrassMode::Drawn | GrassMode::Stored => &crate::linked_blades::KERNELS,
             GrassMode::Producer | GrassMode::None => &KERNELS,
@@ -1191,7 +1206,13 @@ impl DenseVegetation {
         }
         let (lights, textured) = settings.directional_lights;
         let scene = renderer
-            .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
+            .create_scene(
+                &SceneDesc {
+                    partition_sah: settings.partition_sah,
+                    ..Default::default()
+                },
+                &SceneLightingSettings::default(),
+            )
             .expect("scene");
         let history = renderer.create_view_history().expect("view history");
         let kernels = Kernels {

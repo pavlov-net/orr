@@ -12,6 +12,7 @@ public static const uint CUT_DISTANT = 4;       ///< it traces its model's merge
 public static const uint CUT_OWNER = 8;         ///< it builds the BLAS its equal cuts share
 public static const uint CUT_PARTS = 16;        ///< its gathered cut builds a body BLAS and one per animated part
 public static const uint CUT_FELL_BACK = 32;    ///< it gathered a cut and traces its cached cut instead
+public static const uint CUT_RESIDENT = 128;   ///< traces the shared finest resident cut
 public static const uint CUT_STAGE_MERGED = 64; ///< its gathered cut walks its mesh's merged stage
 
 /// `SlotCutGpu.rt_key` of a slot whose cut has no entry in the table of equal cuts.
@@ -159,6 +160,18 @@ public struct FeedbackGpu
     float error; ///< the largest of the pixels it would refine for a copy
 }
 
+/// Geometry shared by the static copies of a mesh and its cost beside their distinct cuts.
+public struct ResidentCut
+{
+    uint owner;    ///< first slot with an uncached cut
+    uint rank;     ///< nearest such slot's distance in f32 bits
+    uint jobs;     ///< distinct uncached builds
+    uint work;     ///< clusters in those builds
+    uint excluded; ///< a copy that must keep its own cut could share a build
+    uint clusters; ///< clusters in the finest resident cut
+    uint2 hash;    ///< their order-free hash
+}
+
 /// The scene's cut tables, written by the traversal each frame it updates the scene.
 public struct CutGpu
 {
@@ -171,6 +184,7 @@ public struct CutGpu
     uint64_t* job_blas;      ///< the built BLAS addresses, by job
     CutKey* keys;            ///< `key_mask + 1` entries
     uint* model_cut;         ///< per model: the merged cut of its distant copies
+    ResidentCut* resident;   ///< optional, per mesh
     uint* counters;          ///< CUT_*
     uint* args;              ///< dispatch grids of the passes
     uint8_t* records;        ///< cluster BLAS build records, by job

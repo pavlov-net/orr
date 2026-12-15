@@ -8571,6 +8571,82 @@ fn clusters_stand_in_for_pages_not_resident_and_the_cut_covers_the_mesh_once() {
     assert_clean();
 }
 
+#[test]
+fn repeated_copies_share_the_finest_resident_cut_as_pages_arrive() {
+    let _serial = serial();
+    let bytes = paged_pack();
+    let mut w = World::with_pack(
+        &RendererDesc {
+            rt_merge_pixels: 0.0,
+            rt_merge_resident: true,
+            culled_error_scale: 1.0,
+            budgets: Budgets {
+                mesh_resident_max: 0,
+                traversal_requests: 1,
+                ..Budgets::default()
+            },
+            ..RendererDesc::default()
+        },
+        bytes,
+    );
+    let ground = dag_items()[0];
+    let items: Vec<_> = (0..12)
+        .map(|i| Item {
+            at: ground.at + Vec3::new(0.7 * i as f32, 0., -0.5 * i as f32),
+            ..ground
+        })
+        .collect();
+    let placed = place(&mut w, &items);
+    let model = w.model(ground.model);
+    let m = CpuMesh::of_pack(bytes, ground.model);
+    let clusters = m.clusters();
+    let mut shared = false;
+    let mut partial = false;
+    let start = Instant::now();
+    for frame in 1.. {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "pages did not land"
+        );
+        let shot = Shot::at(DVec3::new(0.3, 1.2, 4.), DVec3::new(0., 0., -10.), frame);
+        let g = shoot(&mut w, &placed, &shot);
+        let (pages, bases, nodes) = mesh_pages(&w, model);
+        let resident = Resident {
+            pages: pages.iter().map(|&p| p != 0).collect(),
+            nodes: nodes.iter().map(|&p| p != 0).collect(),
+        };
+        let want = level_cut(&m, &clusters, 0, &resident);
+        let cut = read_cut(&g.view, placed.count);
+        let mut merged = Vec::new();
+        for range in &placed.ranges {
+            let c = cut.slots[range.first as usize];
+            if c.rt_cut == RT_CUT_BUILT && c.flags & 128 != 0 {
+                assert_eq!(
+                    cut.ray(&m, range.first, &pages, &bases, &want),
+                    want,
+                    "frame {frame}"
+                );
+                assert_eq!(cut.slots[c.owner as usize].rt_fill, want.len() as u32);
+                merged.push((c.owner, c.rt_job));
+            }
+        }
+        if !merged.is_empty() {
+            assert!(merged.len() > 1 && merged.iter().all(|c| *c == merged[0]));
+            shared = true;
+        }
+        let n = resident.pages.iter().filter(|&&p| p).count();
+        if n == pages.len() {
+            break;
+        }
+        partial |= n > m.header.pinned_pages as usize;
+        if partial {
+            w.scenes.prefetch(model, 0);
+        }
+    }
+    assert!(partial && shared);
+    assert_clean();
+}
+
 fn stand_in(bytes: &Arc<[u8]>, paged: bool) {
     // Copies not yet drawn trace at the raster threshold too, so the first frame compares.
     let mut w = World::with_pack(

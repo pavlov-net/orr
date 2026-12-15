@@ -239,6 +239,29 @@ fn sets_hold_each_cut_of_their_sections_in_a_tree() {
     assert!(check_sets(&levels, &levels.info.emissive, false, area_of) > 0);
 
     let dag = load(&a, "dag/mesh");
+    // An address-only PTLAS update keeps the box across all cuts. Check all signed
+    // directions against decoded triangles, including the simplified vertices.
+    for mesh in [&levels, &dag] {
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let code = x + 3 * y + 9 * z;
+                    if code <= 0 {
+                        continue;
+                    }
+                    let [lo, hi] = mesh.info.header.projections[code as usize - 1].map(f64::from);
+                    let axis = Vec3::new(x as f32, y as f32, z as f32).as_dvec3();
+                    for &p in mesh.clusters.iter().flat_map(|c| c.tris.iter().flatten()) {
+                        let d = axis.dot(Vec3::from(p).as_dvec3());
+                        assert!(
+                            lo <= d && d <= hi,
+                            "{p:?} outside direction {code}: {lo}..{hi}"
+                        );
+                    }
+                }
+            }
+        }
+    }
     assert_eq!(dag.info.emissive.ranks, [0, NO_RANK]);
     assert_eq!(dag.info.casters.ranks, [NO_RANK, 0]);
     let rows = dag.info.cut_rows.len();

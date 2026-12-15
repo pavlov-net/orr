@@ -49,6 +49,11 @@ import orr_scene.visibility;
 
 // `TraverseRoot.flags`.
 static const uint TRAVERSE_ERRORS = 1;  // `clear` zeroes `CutGpu.wanted_errors`: the first frame of each allocation of them
+#ifdef ORR_UNSPECIALIZED
+static const uint merge_resident = 0;
+#else
+[vk::constant_id(113)] const uint merge_resident = 0;
+#endif
 static const uint TRAVERSE_FILL = 2;    // the passes write the clusters of the cuts built this frame
 
 // `CutGpu.args` grids after the passes': gather, then jobs, then per digit of the admission
@@ -526,7 +531,16 @@ void clear(uint3 id: SV_DispatchThreadID)
     if (id.x < ADMIT_STOPS)
         cut.admit[id.x] = 0;
     if (id.x < root.models)
+    {
         cut.model_cut[id.x] = 0xffffffff;
+        if (merge_resident != 0)
+        {
+            ResidentCut* r = cut.resident + id.x;
+            *r = ResidentCut();
+            r.owner = NO_KEY;
+            r.rank = NO_KEY;
+        }
+    }
     if (id.x < cut.feedback_words)
     {
         cut.touched[id.x] = 0;
@@ -1293,16 +1307,30 @@ void assign(uint3 id: SV_DispatchThreadID)
     }
     if ((inst.variant >> 16) == 0)
     {
+        uint request = mesh.fine_cuts;
         for (uint k = 0; k < mesh.rt_cut_count; k++)
         {
             RtCutGpu r = mesh.rt_cuts[k];
             if (r.clusters == c.rt_count && all(r.hash == c.rt_hash))
             {
+                if (r.blas == 0)
+                {
+                    request = k;
+                    continue;
+                }
+                touch_cut(cut, mesh, k);
                 cut.slots[slot].rt_cut = k;
                 cut.slots[slot].flags = c.flags & ~CUT_TRAVERSED;
                 InterlockedAdd(cut.counters[CUT_CACHED], 1);
                 return;
             }
+        }
+        // Several thresholds can name the same clusters. Ask once, only if none
+        // are built, and keep tracing the gathered list until the shared BLAS lands.
+        if (request < mesh.fine_cuts)
+        {
+            float have = projected_cut(mesh.rt_cuts, mesh.fine_cuts, c.rt_scale, c.rt_detail);
+            report(cut, mesh.node_pages + mesh.node_page_count + request, true, have);
         }
     }
     InterlockedAdd(cut.counters[CUT_KEYS], 1);
@@ -1373,6 +1401,92 @@ void rank(uint3 id: SV_DispatchThreadID)
         InterlockedOr(cut.keys[c.rt_key].collided, 1);
 }
 
+// Price only distinct, uncached builds. An equal cut also used by an
+// ineligible copy must keep its old owner and geometry.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void measure(uint3 id: SV_DispatchThreadID)
+{
+    uint slot = id.x;
+    if (slot >= root.slots)
+        return;
+    SceneRoot* s = root.scene;
+    CutGpu* cut = root.cut;
+    SlotCutGpu c = cut.slots[slot];
+    if ((c.flags & CUT_TRAVERSED) == 0)
+        return;
+    InstanceGpu inst = s.instances[slot];
+    uint index = s.models[inst.model].mesh;
+    ResidentCut* r = cut.resident + index;
+    MeshGpu* mesh = s.meshes + index;
+    // The flat group table spans both stages on meshes with a merged stage.
+    if (mesh.edit != nullptr || mesh.animated_parts != 0 || mesh_has_merged_stage(mesh)
+        || inst.debug_lod != 0 || (inst.variant >> 16) != 0)
+    {
+        InterlockedOr(r.excluded, 1);
+        return;
+    }
+    if (c.rt_key != NO_KEY && cut.keys[c.rt_key].collided == 0 && cut.keys[c.rt_key].owner != slot)
+        return;
+    InterlockedAdd(r.jobs, 1);
+    uint before;
+    InterlockedAdd(r.work, c.rt_count, before);
+    if (before + c.rt_count < before)
+        InterlockedMax(r.work, 0xffffffffu);
+    InterlockedMin(r.owner, slot);
+    InterlockedMin(r.rank, c.rt_key != NO_KEY && cut.keys[c.rt_key].collided == 0
+        ? cut.keys[c.rt_key].rank : asuint(c.rt_distance));
+}
+
+// The group's page can be resident only with the node pages leading to
+// it. Count and fill the same cut directly, without touching streaming age.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void resident_groups(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
+{
+    uint index = grid_index(group);
+    if (index >= root.models)
+        return;
+    CutGpu* cut = root.cut;
+    ResidentCut* r = cut.resident + index;
+    if (r.jobs <= 1 || r.excluded != 0)
+        return;
+    uint slot = r.owner;
+    if (filling() && ((cut.slots[slot].flags & CUT_RESIDENT) == 0 || cut.slots[slot].rt_cut != RT_CUT_BUILT))
+        return;
+    SceneRoot* s = root.scene;
+    MeshGpu* mesh = s.meshes + index;
+    uint count = 0;
+    uint2 hash = 0;
+    for (uint i = thread; i < mesh.group_count; i += 64)
+    {
+        Group g = ((Group*)mesh.groups)[i];
+        uint8_t* data = (uint8_t*)mesh_page(s, mesh, g.page);
+        if (data == nullptr)
+            continue;
+        for (uint k = 0; k < g.cluster_count; k++)
+        {
+            uint local = g.first_cluster + k;
+            Cluster cl = load_cluster(data, local);
+            if (g.depth > 0 && !finer_absent(mesh, cl))
+                continue;
+            if (filling())
+                fill_cluster(s, cut, slot, mesh_page_base(s, mesh, g.page) + local, cl.section, cl.self_error);
+            else
+            {
+                count++;
+                hash += cluster_hash(mesh.page_clusters[g.page] + local);
+            }
+        }
+    }
+    if (count != 0)
+    {
+        InterlockedAdd(r.clusters, count);
+        atomic_add_at(r.hash, 0, hash.x);
+        atomic_add_at(r.hash, 1, hash.y);
+    }
+}
+
 // The first slot of a cut's entry owns the cut, as does a slot whose cut has none: it counts
 // the cut's CLAS and BLAS builds into the bucket of its key's first digit, the distance bucket
 // of the cut's nearest slot.
@@ -1394,6 +1508,20 @@ void own(uint3 id: SV_DispatchThreadID)
         cut.slots[slot].rt_key = NO_KEY;
     }
     uint owner = c.rt_key != NO_KEY ? cut.keys[c.rt_key].owner : slot;
+    if (merge_resident != 0)
+    {
+        ResidentCut r = cut.resident[s.models[s.instances[slot].model].mesh];
+        if (r.excluded == 0 && r.jobs > 1 && r.clusters <= min(r.work, cut.clas_capacity))
+        {
+            owner = r.owner;
+            c.rt_key = NO_KEY;
+            c.rt_distance = asfloat(r.rank);
+            c.rt_count = r.clusters;
+            c.rt_hash = r.hash;
+            c.flags |= CUT_RESIDENT;
+            cut.slots[slot] = c;
+        }
+    }
     if (owner != slot)
     {
         cut.slots[slot].owner = owner;
@@ -1648,6 +1776,21 @@ void fill_roots(uint3 id: SV_DispatchThreadID)
     MeshGpu* mesh = s.meshes + model.mesh;
     if ((c.flags & CUT_OWNER) == 0 && !gathers_emissive(s.instances[slot], mesh))
         return;
+    if (merge_resident != 0 && (c.flags & CUT_RESIDENT) != 0)
+    {
+        // The owner filled its entries and lights in resident_groups.
+        if ((c.flags & CUT_OWNER) == 0)
+        {
+            uint first = cut.slots[c.owner].rt_first;
+            for (uint i = 0; i < c.rt_count; i++)
+            {
+                uint cluster = cut.entries[first + i].y;
+                ClusterRef source = s.clusters[cluster];
+                gather_emissive(s, inst, mesh, cluster, load_cluster(source.page, source.local).section);
+            }
+        }
+        return;
+    }
     if (mesh.level_count > 0)
     {
         edit_clusters(s, cut, slot, mesh, inst);

@@ -341,6 +341,7 @@ public struct SetTablesGpu
 /// A mesh made resident from a mounted pack, or an edit of one.
 public struct MeshGpu
 {
+    float2* projections;    ///< MeshHeader.projections, absent on live edits
     uint* page_clusters;    ///< first mesh cluster index per page, then the cluster count
     MeshLevel* levels;      ///< finest first; none in DAG mode
     uint page_count;          ///< mesh pages
@@ -350,7 +351,7 @@ public struct MeshGpu
     float position_step;    ///< m: the position grid step
     uint attributes;        ///< orr_pack.mesh MESH_*
     float merge_error;      ///< DAG mode: the error from which the merged stage serves; infinity without one
-    uint _pad;                ///< zero
+    uint group_count;         ///< groups in the DAG
     uint rt_cut_count;      ///< 0: not traced
     uint part_count;        ///< transforms per pose block: the mesh's parts, at least 1
     RtCutGpu* rt_cuts;      ///< finest first

@@ -53,6 +53,77 @@ fn cooked(path: &Path) -> (Archive, CookReport) {
     cook(path, GltfSettings::default()).unwrap()
 }
 
+#[test]
+fn static_groups_keep_placements_and_disjoint_meshes() {
+    let path = dir("static-groups").join("pieces.glb");
+    let mut g = Glb::default();
+    let meshes: Vec<_> = [0., 0., 10., 0.]
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let material = usize::from(i == 1);
+            let corners = if i == 1 {
+                [[1., 1., 0.], [0., 1., 0.], [1., 0., 0.]]
+            } else {
+                [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]
+            };
+            let pa = g.floats(&corners, "VEC3");
+            format!(
+                r#"{{"primitives":[{{"attributes":{{"POSITION":{pa}}},"material":{material}}}]}}"#
+            )
+        })
+        .collect();
+    let meshes = meshes.join(",");
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0,1,2,3,4,5,6]}}],
+    "nodes":[{{"mesh":0}},{{"mesh":0,"translation":[2,0,0]}},
+    {{"mesh":1,"translation":[2,0,0]}},{{"mesh":1}},
+    {{"mesh":2}},{{"mesh":2,"translation":[2,0,0]}},{{"mesh":3}}],
+    "materials":[{{}},{{}}],"meshes":[{meshes}]"#
+        ),
+    );
+    let mut settings = meshes_layout();
+    settings.mesh.group_static = true;
+    let (a, _) = cook(&path, settings).unwrap();
+    let mesh = |i| ModelName::new(ModelBase::Mesh(i)).mesh("g");
+    let model = a
+        .find(AssetId::from_name(
+            &ModelName::new(ModelBase::Mesh(0)).entry("g"),
+        ))
+        .unwrap();
+    let info = ModelInfo::parse(&read(&a, &a.blobs(model)[0])).unwrap();
+    let mut faces = per_triangle(&a, &mesh(0), |v, c, t| {
+        let far = t.iter().any(|&i| v.position(c, i) == [1., 1., 0.]);
+        (far, info.materials[c.section as usize])
+    });
+    faces.sort_by_key(|f| f.0);
+    assert_eq!(
+        faces,
+        [
+            (false, AssetId::from_name("g/material/0")),
+            (true, AssetId::from_name("g/material/1"))
+        ]
+    );
+    assert!(a.find(AssetId::from_name(&mesh(1))).is_none());
+    assert_has(&triangles(&a, &mesh(2)), Vec3::X * 10.);
+    assert_eq!(triangles(&a, &mesh(3)).len(), 1);
+    let count: usize = a
+        .entries()
+        .iter()
+        .filter(|e| e.class == Class::InstancePage as u16)
+        .map(|e| {
+            let head = read(&a, &a.blobs(e)[0]);
+            orr_pack::instance::InstancePageInfo::parse(&head)
+                .unwrap()
+                .header
+                .record_count as usize
+        })
+        .sum();
+    assert_eq!(count, 5);
+}
+
 fn meshes_layout() -> GltfSettings {
     GltfSettings {
         layout: GltfLayout::Meshes,

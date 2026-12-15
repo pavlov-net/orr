@@ -5,13 +5,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::Zeroable;
-use orr_gpu::GpuPtr;
+use orr_gpu::{Device, GpuPtr};
 use orr_math::Vec3;
-use orr_pack::AffineRows;
+use orr_pack::{Aabb, AffineRows};
 use rustc_hash::FxHashMap;
 
-use super::{InstanceRange, InstancesDesc, Scene, TransformGroupId};
+use super::{InstanceRange, InstancesDesc, ModelId, Scene, TransformGroupId};
 use crate::memory::UploadWindow;
+use crate::mount::Mounts;
 use crate::upload::Record;
 
 #[derive(Default)]
@@ -21,12 +22,12 @@ pub(crate) struct InitialPlacements(Mutex<FxHashMap<TransformGroupId, Batch>>);
 struct Batch {
     writes: Vec<(u32, GpuPtr<AffineRows>, Vec<AffineRows>)>,
     live_start: usize,
-    copies: Vec<(InstanceRange, u32, GpuPtr<u32>)>,
+    copies: Vec<(InstanceRange, u32, ModelId, GpuPtr<u32>)>,
 }
 
 impl InitialPlacements {
     // The upload window may be write-combined device memory. Keep the initial writes
-    // in host memory until we have read the translations.
+    // in host memory until we have read the transforms.
     #[allow(clippy::mut_from_ref, reason = "a separate allocation for each write")]
     pub(super) fn write(
         &self,
@@ -57,7 +58,7 @@ impl InitialPlacements {
             .entry(desc.transforms)
             .or_default()
             .copies
-            .push((range, desc.first, src));
+            .push((range, desc.first, desc.model, src));
     }
 
     pub(super) fn remove(&self, group: TransformGroupId) {
@@ -68,32 +69,42 @@ impl InitialPlacements {
         }
     }
 
-    pub(crate) fn finish(&mut self, scene: &Scene, window: &mut UploadWindow, seq: &AtomicU64) {
-        let mut batches = std::mem::take(self.0.get_mut().unwrap());
+    pub(crate) fn finish(
+        &mut self,
+        scene: &Scene,
+        mounts: &Mounts,
+        device: &Device,
+        window: &mut UploadWindow,
+        seq: &AtomicU64,
+    ) {
+        let batches = std::mem::take(self.0.get_mut().unwrap());
         if batches.is_empty() {
             return;
         }
         let cpu = &mut *scene.cpu.lock().unwrap();
         let mut sets = FxHashMap::default();
-        let mut positions = FxHashMap::default();
-        for (&id, batch) in &mut batches {
-            positions.clear();
-            for (index, (first, src, rows)) in batch.writes.drain(..).enumerate() {
-                window.write(src, &rows);
-                if index >= batch.live_start && !batch.copies.is_empty() {
-                    for (i, row) in (first..).zip(rows) {
-                        positions.insert(i, Vec3::from_array(row.rows.map(|r| r[3])));
+        for (&id, batch) in &batches {
+            let mut positions = FxHashMap::default();
+            for (index, (first, src, rows)) in batch.writes.iter().enumerate() {
+                window.write(*src, rows);
+                if device.caps().cluster.max_partitions != 0
+                    && index >= batch.live_start
+                    && !batch.copies.is_empty()
+                {
+                    for (i, row) in (*first..).zip(rows) {
+                        positions.insert(i, row);
                     }
                 }
             }
-            if batch.copies.is_empty() {
+            if positions.is_empty() {
                 continue;
             }
             let anchor = cpu.groups[id.0 as usize]
                 .as_ref()
                 .expect("live placement group")
                 .anchor;
-            for &(range, first, _) in &batch.copies {
+            for &(range, first, model, _) in &batch.copies {
+                let mesh = cpu.ptlas.partition_sah.then(|| mounts.source_mesh(model));
                 for i in 0..range.count {
                     let slot = range.first + i;
                     if let Some(&p) = positions.get(&(first + i))
@@ -101,16 +112,16 @@ impl InitialPlacements {
                     {
                         sets.entry((anchor.cell, cost))
                             .or_insert_with(Vec::new)
-                            .push((slot, p + anchor.offset));
+                            .push((slot, bounds(p, anchor.offset, mesh)));
                     }
                 }
             }
         }
-        for points in sets.values() {
-            cpu.ptlas.group_spatially(points);
+        for ((cell, cost), mut points) in sets {
+            cpu.ptlas.group_spatially(cell, cost, device, &mut points);
         }
         for batch in batches.values() {
-            for &(range, _, src) in &batch.copies {
+            for &(range, _, _, src) in &batch.copies {
                 window.write(src, cpu.ptlas.assignments(range.first, range.count));
                 cpu.records.push(Record::values(
                     seq.fetch_add(1, Ordering::Relaxed),
@@ -121,4 +132,24 @@ impl InitialPlacements {
             }
         }
     }
+}
+
+// For sorting only, use the source mesh's rest shape even on edits and posed copies.
+fn bounds(rows: &AffineRows, offset: Vec3, mesh: Option<&orr_pack::mesh::MeshHeader>) -> Aabb {
+    let mut b = Aabb::EMPTY;
+    for (i, row) in rows.rows.iter().enumerate() {
+        let t = row[3] + offset[i];
+        b.min[i] = t;
+        b.max[i] = t;
+        let Some(mesh) = mesh else {
+            continue;
+        };
+        for (a, &scale) in row[..3].iter().enumerate() {
+            let l = scale * mesh.bounds.min[a];
+            let h = scale * mesh.bounds.max[a];
+            b.min[i] += l.min(h);
+            b.max[i] += l.max(h);
+        }
+    }
+    b
 }

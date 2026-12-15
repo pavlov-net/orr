@@ -1315,7 +1315,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
     let page_clusters_at = place(4 * (info.pages.len() as u64 + 1));
     let groups: Arc<[Group]> = std::mem::take(&mut info.groups).into();
     let (fine, cached) = if info.levels.is_empty() {
-        accel::cut_rows(&info.cut_rows, streams, t.traced)
+        accel::cut_rows(&info.cut_rows, &info.fine_keys, streams, t.traced)
     } else {
         Default::default()
     };
@@ -2117,6 +2117,17 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                 // mount's block.
                 gpu: unsafe {
                     MeshGpu {
+                        // A diagonal sum may overflow even when each coordinate is finite.
+                        projections: if m.header.projections.iter().flatten().all(|x| x.is_finite())
+                        {
+                            table(orr_pack::Span {
+                                first: std::mem::offset_of!(MeshHeader, projections) as u32,
+                                count: 13,
+                            })
+                            .cast()
+                        } else {
+                            GpuPtr::NULL
+                        },
                         page_clusters: GpuPtr::from_address(orr_gpu::GpuAddress(m.page_clusters)),
                         levels: table(m.header.levels).cast(),
                         page_count: pages,
@@ -2126,7 +2137,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         position_step: m.header.step(),
                         attributes: u32::from(m.header.attributes),
                         merge_error: m.header.merge_error,
-                        _pad: 0,
+                        group_count: m.header.groups.count,
                         rt_cut_count: 0,
                         part_count: m.header.parts.count.max(1),
                         rt_cuts: GpuPtr::NULL,
@@ -3544,6 +3555,7 @@ impl Mounts {
 
         // The merged stage would bypass what the edit pins. Part BLAS are gathered with the cut.
         let gpu = MeshGpu {
+            projections: GpuPtr::NULL,
             pages: start,
             merge_error: f32::INFINITY,
             root_count: src_gpu
@@ -3770,6 +3782,13 @@ impl Mounts {
         if self.rows.remove(&model).is_some() {
             self.rows_epoch += 1;
         }
+    }
+
+    pub(crate) fn source_mesh(&self, model: ModelId) -> &MeshHeader {
+        let (mount, mesh) = self.owners[&model];
+        let source =
+            &self.resident(mount).expect("mounted mesh").edit_sources[mesh as usize].source;
+        &source.header
     }
 
     /// Requests every streamed unit of `model`'s mesh for the next step 1.

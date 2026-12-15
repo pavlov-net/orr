@@ -120,18 +120,26 @@ pub(super) fn build(info: &mut MeshInfo, sections: &[SectionData], clusters: &[S
     let ranked = sections
         .iter()
         .any(|s| s.flags & (Section::EMISSIVE | Section::CASTER) != 0);
-    let rows: Vec<Vec<u32>> = if !ranked {
+    let rows: Vec<Vec<u32>> = if info.levels.is_empty() {
+        let mut rows = Vec::new();
+        for &t in &info.cut_rows {
+            let fine = t < info.cut_rows[0];
+            let selected = clusters.iter().zip(0..).filter_map(|(c, i)| {
+                in_cut(c.self_error, c.parent_error, c.flags, t, merge).then_some(i)
+            });
+            if ranked {
+                let row: Vec<u32> = selected.collect();
+                if fine {
+                    info.fine_keys.push(row.iter().copied().collect());
+                }
+                rows.push(row);
+            } else if fine {
+                info.fine_keys.push(selected.collect());
+            }
+        }
+        rows
+    } else if !ranked {
         Vec::new()
-    } else if info.levels.is_empty() {
-        let selected = |&t: &f32| {
-            (0..clusters.len() as u32)
-                .filter(|&i| {
-                    let c = &clusters[i as usize];
-                    in_cut(c.self_error, c.parent_error, c.flags, t, merge)
-                })
-                .collect()
-        };
-        info.cut_rows.iter().map(selected).collect()
     } else {
         let level = |l: &orr_pack::mesh::Level| {
             (l.clusters.first..l.clusters.first + l.clusters.count).collect()

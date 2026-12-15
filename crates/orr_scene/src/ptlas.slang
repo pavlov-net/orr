@@ -726,9 +726,35 @@ bool reserve(uint counter, uint capacity, uint count, out uint index)
     return true;
 }
 
+// Decompose a transform row into three signed grid directions. For x >= y >= z >= 0,
+// (x,y,z) = (x-y)(1,0,0) + (y-z)(1,1,0) + z(1,1,1). The projections of each
+// direction bound every cut, including after an address-only update.
+float2 project_row(float2* intervals, float3 row, float offset)
+{
+    int3 code = select(row < 0, -int3(1,3,9), int3(1,3,9));
+    float3 v = abs(row);
+    if (v.x < v.y) { v.xy = v.yx; code.xy = code.yx; }
+    if (v.y < v.z) { v.yz = v.zy; code.yz = code.zy; }
+    if (v.x < v.y) { v.xy = v.yx; code.xy = code.yx; }
+    int3 d = int3(code.x, code.x + code.y, code.x + code.y + code.z);
+    precise float3 weight = v - float3(v.yz, 0);
+    precise float2 b = float2(offset);
+    float magnitude = abs(offset);
+    [ForceUnroll]
+    for (uint i = 0; i < 3; ++i)
+    {
+        float2 p = intervals[abs(d[i]) - 1];
+        b += weight[i] * (d[i] < 0 ? -p.yx : p);
+        magnitude += v[i] * max(abs(p.x), abs(p.y));
+    }
+    // Round outwards for the weight subtraction, products and accumulation.
+    float error = magnitude * F32_PRECISION;
+    return b + float2(-error, error);
+}
+
 // The write of an instance over `blas` placed by `pl` with mesh-space bounds `lo`..`hi`, whose
 // hit records start at run `run`.
-PtlasWrite instance_write(uint index, uint partition, Placement pl, float3 lo, float3 hi, uint64_t blas, uint custom_index, uint mask, uint run)
+PtlasWrite instance_write(uint index, uint partition, Placement pl, float3 lo, float3 hi, uint64_t blas, uint custom_index, uint mask, uint run, float2* projections = nullptr)
 {
     PtlasWrite w = PtlasWrite();
     w.instance_index = index;
@@ -737,17 +763,30 @@ PtlasWrite instance_write(uint index, uint partition, Placement pl, float3 lo, f
         float4(pl.linear[0], pl.translation.x),
         float4(pl.linear[1], pl.translation.y),
         float4(pl.linear[2], pl.translation.z));
-    float3 a = float3(1e30);
-    float3 b = float3(-1e30);
-    for (uint k = 0; k < 8; k++)
+    if (projections != nullptr)
     {
-        float3 corner = float3((k & 1) != 0 ? hi.x : lo.x, (k & 2) != 0 ? hi.y : lo.y, (k & 4) != 0 ? hi.z : lo.z);
-        float3 p = place(pl, corner);
-        a = min(a, p);
-        b = max(b, p);
+        [ForceUnroll]
+        for (uint i = 0; i < 3; ++i)
+        {
+            float2 b = project_row(projections, pl.linear[i], pl.translation[i]);
+            w.aabb_min[i] = b.x;
+            w.aabb_max[i] = b.y;
+        }
     }
-    w.aabb_min = a;
-    w.aabb_max = b;
+    else
+    {
+        float3 a = float3(1e30);
+        float3 b = float3(-1e30);
+        for (uint k = 0; k < 8; k++)
+        {
+            float3 corner = float3((k & 1) != 0 ? hi.x : lo.x, (k & 2) != 0 ? hi.y : lo.y, (k & 4) != 0 ? hi.z : lo.z);
+            float3 p = place(pl, corner);
+            a = min(a, p);
+            b = max(b, p);
+        }
+        w.aabb_min = a;
+        w.aabb_max = b;
+    }
     w.blas = blas;
     w.custom_index = custom_index;
     w.mask = mask;
@@ -844,7 +883,11 @@ PtlasWrite copy_write(SceneRoot* s, PtlasGpu* t, uint index, uint partition, Ins
     float3 lo, hi;
     if ((inst.flags & INSTANCE_SKINNED) == 0 || !skinned_reach(s, inst, lo, hi))
         copy_bounds(s, inst, lo, hi);
-    return instance_write(index, partition, pl, lo, hi, blas, 0, section_ray_mask(s.meshes + s.models[inst.model].mesh, shown_sections(inst), inst.flags), copy_run(s, inst));
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    float2* projections = nullptr;
+    if ((inst.flags & INSTANCE_SKINNED) == 0)
+        projections = mesh.projections;
+    return instance_write(index, partition, pl, lo, hi, blas, 0, section_ray_mask(mesh, shown_sections(inst), inst.flags), copy_run(s, inst), projections);
 }
 
 // Writes the slot's far instance: its copy's far chain step at `cut`, non-opaque.
