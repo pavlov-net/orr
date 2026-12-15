@@ -40,8 +40,10 @@ pub(super) const SLANGC_OPTIONS: &[&str] = &[
 #[allow(clippy::print_stdout)]
 pub(super) fn load() -> Result<Arc<Library>, Error> {
     let release = locate::slang_dir()?;
-    let path = locate::slang_library(&release).ok_or_else(|| Error::NoSlang {
-        release: release.clone(),
+    let path = locate::slang_library(&release).ok_or_else(|| Error::BadPath {
+        var: "SLANG_DIR".to_owned(),
+        path: release.clone(),
+        problem: "holds no Slang library",
     })?;
     println!("cargo::rerun-if-changed={}", path.display());
     load_library(&path)
@@ -89,15 +91,5 @@ mod tests {
                 "{message}"
             );
         }
-    }
-
-    /// The bindings come from the pinned Slang release.
-    #[test]
-    fn bindings_are_from_the_pinned_release() {
-        assert_eq!(
-            crate::build::sys::SLANG_VERSION,
-            SLANG_VERSION,
-            "slang_sys.rs is not from the pinned Slang release; run tools/gen-slang-bindings.sh"
-        );
     }
 }

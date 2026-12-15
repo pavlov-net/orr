@@ -122,8 +122,8 @@ with the bit forced clear (see kernel-cost).
 ## Upgrading Slang
 
 The build loads the Slang release in `SLANG_DIR`, a release archive unpacked outside orr, and
-checks that it is exactly `SLANG_VERSION` in `crates/orr_shaders/src/build/locate.rs`. To move
-to another release, set that constant, point `SLANG_DIR` at the new release, run
-`tools/gen-slang-bindings.sh` to regenerate the bindings, and update the release's archive sums in
+checks that it is exactly the release the bindings in `crates/orr_shaders/src/build/slang_sys.rs`
+come from. To move to another release, point `SLANG_DIR` at it, run `tools/gen-slang-bindings.sh`
+to regenerate the bindings, and add the release's archive sums to
 `.github/actions/slang/action.yml`. Read the Slang release notes in between for changes to the
 language version, autodiff, generics and SPIR-V or MSL emission.

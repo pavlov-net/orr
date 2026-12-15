@@ -1,5 +1,5 @@
 name: slang
-description: Sets SLANG_DIR to the Slang release that orr_shaders' locate.rs pins, without the libraries orr's builds don't load, which a cache keeps.
+description: Sets SLANG_DIR to the Slang release orr_shaders' bindings are generated from, without the libraries orr's builds don't load, which a cache keeps.
 
 runs:
   using: composite
@@ -8,9 +8,9 @@ runs:
       id: pin
       shell: bash
       run: |
-        version="$(sed -n 's/^pub(crate) const SLANG_VERSION: &str = "\(.*\)";$/\1/p' crates/orr_shaders/src/build/locate.rs)"
+        version="$(sed -n 's/^pub const SLANG_VERSION: &str = "\(.*\)";$/\1/p' crates/orr_shaders/src/build/slang_sys.rs)"
         if [ -z "$version" ]; then
-          echo "locate.rs has no SLANG_VERSION line this reads" >&2
+          echo "slang_sys.rs has no SLANG_VERSION line this reads" >&2
           exit 1
         fi
         echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -45,21 +45,18 @@ runs:
           exit 1
         fi
         mkdir -p "$OUT"
-        if [ "$RUNNER_OS" = Windows ]; then
-          # Git Bash's tar reads no zip files; Windows' own does.
-          /c/Windows/System32/tar.exe -xf "$archive" -C "$OUT"
-        else
-          tar -xzf "$archive" -C "$OUT"
-        fi
+        # Git Bash's tar reads no zip files; Windows' own does. Slang's LLVM and gfx libraries
+        # are most of the release, and the builds load neither.
+        tar=tar
+        if [ "$RUNNER_OS" = Windows ]; then tar=/c/Windows/System32/tar.exe; fi
+        "$tar" -xf "$archive" -C "$OUT" --exclude '*slang-llvm*' --exclude '*gfx*'
         rm "$archive"
-        # Slang's LLVM and gfx libraries are most of the release, and the builds load neither.
-        find "$OUT" \( -name '*slang-llvm*' -o -name '*gfx*' \) -delete
     # Only main saves the cache, as for the build caches.
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       with:
         path: ${{ runner.temp }}/slang
-        key: slang-${{ runner.os }}-${{ steps.pin.outputs.version }}-${{ hashFiles('.github/actions/slang/action.yml') }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
     - name: Point SLANG_DIR at it
       shell: bash
       run: echo "SLANG_DIR=${{ runner.temp }}/slang" >> "$GITHUB_ENV"

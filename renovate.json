@@ -97,7 +97,7 @@
       "versioning": "loose",
       "prBodyNotes": [
         "LunarG may publish a later point release of this Vulkan SDK; pin that instead.",
-        "orr builds with the Slang release `SLANG_VERSION` in `crates/orr_shaders/src/build/locate.rs` names, not the SDK's own Slang, which in SDK 1.4.363 drops `precise` on Vulkan. Check this SDK's Slang (its `vulkan-sdk-*` tag in shader-slang/slang): if it is that release or newer, orr can build with it again."
+        "orr builds with the Slang release `crates/orr_shaders/src/build/slang_sys.rs` is generated from, not the SDK's own Slang, which in SDK 1.4.363 drops `precise` on Vulkan. Check this SDK's Slang (its `vulkan-sdk-*` tag in shader-slang/slang): if it is that release or newer, orr can build with it again."
       ]
     },
     {

@@ -52,7 +52,7 @@ fn load_reason(e: &libloading::Error) -> String {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// `SLANG_DIR`, `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a path that is
-    /// not absolute or does not exist.
+    /// not absolute, does not exist, or lacks what it should hold.
     #[error("{var} is {}, which {problem}", path.display())]
     BadPath {
         /// The variable.
@@ -82,15 +82,6 @@ pub enum Error {
         "SLANG_DIR is unset; orr compiles its kernels with Slang {SLANG_VERSION}: download its release from https://github.com/shader-slang/slang/releases/tag/v{SLANG_VERSION}, unpack it and set SLANG_DIR to that directory"
     )]
     NoSlangDir,
-    /// The release in `SLANG_DIR` has no Slang library.
-    #[error(
-        "SLANG_DIR is {}, which holds no Slang library; set it to the unpacked Slang {SLANG_VERSION} release",
-        release.display()
-    )]
-    NoSlang {
-        /// The release directory.
-        release: PathBuf,
-    },
     /// The Slang library could not be loaded, or lacks a function of the Slang orr needs.
     #[error(
         "cannot load the Slang library at {}: {}; orr needs exactly Slang {SLANG_VERSION}",

@@ -47,7 +47,7 @@ runs:
       if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       with:
         path: ${{ runner.temp }}/vulkan-sdk
-        key: vulkan-${{ runner.os }}-${{ steps.pin.outputs.version }}-${{ hashFiles('.github/actions/vulkan-sdk/action.yml') }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
     - name: Point VULKAN_SDK at it
       shell: bash
       run: echo "VULKAN_SDK=${{ runner.temp }}/vulkan-sdk" >> "$GITHUB_ENV"

@@ -5,9 +5,9 @@ use super::Error;
 
 /// The Slang release orr builds with, as its library reports it. The check is exact: the
 /// committed bindings and the hand-written vtable slots are for this release. Changing it means
-/// installing that release and running `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at
-/// it, which regenerates the bindings.
-pub(crate) const SLANG_VERSION: &str = "2026.24.1";
+/// running `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at another release, which
+/// regenerates the bindings and this version from it.
+pub(crate) use super::sys::SLANG_VERSION;
 
 /// The Slang release in `SLANG_DIR`: the unpacked release archive, which holds `bin/`, `lib/`
 /// and `include/`. Prints the `rerun-if` line.

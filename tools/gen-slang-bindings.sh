@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates crates/orr_shaders/src/build/slang_sys.rs, the Rust bindings to the Slang API,
-# from the Slang release in SLANG_DIR, which must be the version locate.rs pins. The bindings carry
-# that version, which a test checks against the pin.
+# from the Slang release in SLANG_DIR. The bindings carry its version, which the build checks the
+# library against.
 #
 # The committed file is for Windows x64 and works on every platform. clang parses slang.h for that
 # target on any host, because elsewhere some enums wrap c_uint instead of c_int. It parses it
@@ -27,11 +27,11 @@ if [ -z "$tools" ]; then
 fi
 out="$root/crates/orr_shaders/src/build/slang_sys.rs"
 
-slang_version="$(sed -n 's/^pub(crate) const SLANG_VERSION: &str = "\(.*\)";$/\1/p' "$root/crates/orr_shaders/src/build/locate.rs")"
-release="${SLANG_DIR:?set SLANG_DIR to the unpacked Slang $slang_version release}"
+release="${SLANG_DIR:?set SLANG_DIR to an unpacked Slang release}"
 include="$release/include"
-if ! grep -q "SLANG_TAG_VERSION \"$slang_version\"" "$include/slang-tag-version.h" 2>/dev/null; then
-  echo "$release is not Slang $slang_version; set SLANG_DIR to the unpacked Slang $slang_version release" >&2
+slang_version="$(sed -n 's/^#define SLANG_TAG_VERSION "\(.*\)"$/\1/p' "$include/slang-tag-version.h" 2>/dev/null)"
+if [ -z "$slang_version" ]; then
+  echo "$release holds no Slang release (no version in include/slang-tag-version.h)" >&2
   exit 1
 fi
 
