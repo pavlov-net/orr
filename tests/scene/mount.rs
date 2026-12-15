@@ -4893,20 +4893,26 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
     let check_rows = |cuts: &[orr_scene::RtCutGpu]| {
         for c in cuts {
             let t = info.cut_rows[c.row as usize];
-            let held = records
+            let held: orr_pack::mesh::CutKey = records
                 .iter()
-                .filter(|r| {
+                .zip(0..)
+                .filter_map(|(r, i)| {
                     let merge = info.header.merge_error;
-                    in_cut(r.self_error, r.parent_error, r.flags, t, merge)
+                    in_cut(r.self_error, r.parent_error, r.flags, t, merge).then_some(i)
                 })
-                .count();
-            assert_eq!(c.clusters as usize, held, "row {}", c.row);
+                .collect();
+            assert_eq!(
+                (c.clusters, c.hash),
+                (held.count, held.hash),
+                "row {}",
+                c.row
+            );
         }
     };
     let cached: Vec<orr_scene::RtCutGpu> = gpu.values(mesh.rt_cuts, mesh.rt_cut_count);
     let first_cached = cached[mesh.fine_cuts as usize];
     assert_eq!(first_cached.row, 0);
-    check_rows(&cached[mesh.fine_cuts as usize..]);
+    check_rows(&cached);
     let start = Instant::now();
     while built(&scenes).is_empty() {
         let r = scenes.residency();

@@ -44,7 +44,7 @@ use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -128,6 +128,8 @@ pub struct MeshHeader {
     /// pinned pages, at 0 when no streamed group has an error; [`cut_thresholds`] follow.
     /// Discrete mode has a row per level and no thresholds.
     pub cut_rows: Span,
+    /// Signatures of rows finer than the pinned cut, in threshold order.
+    pub fine_keys: Span,
     /// The sections that emit light.
     pub emissive: SetSpans,
     /// The sections light bends or mirrors off into a caustic.
@@ -534,6 +536,46 @@ pub fn in_cut(self_error: f32, parent_error: f32, flags: u8, t: f32, merge_error
     (flags & Cluster::MERGED != 0) == (t >= merge_error) && self_error <= t && parent_error > t
 }
 
+/// `orr_scene.tables`' `cluster_hash` of one mesh cluster.
+fn cluster_hash(mesh_cluster: u32) -> [u32; 2] {
+    let mut a = mesh_cluster
+        .wrapping_mul(0x9e37_79b1)
+        .wrapping_add(0x7f4a_7c15);
+    a ^= a >> 16;
+    a = a.wrapping_mul(0x85eb_ca6b);
+    a ^= a >> 13;
+    a = a.wrapping_mul(0xc2b2_ae35);
+    a ^= a >> 16;
+    let mut b = (mesh_cluster ^ 0x5bd1_e995).wrapping_mul(0x27d4_eb2f);
+    b ^= b >> 15;
+    b = b.wrapping_mul(0x1656_67b1);
+    b ^= b >> 13;
+    [a, b]
+}
+
+/// An order-independent signature of a cut's mesh cluster indices.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct CutKey {
+    /// Number of clusters.
+    pub count: u32,
+    /// Sum of both cluster hashes modulo 2^32.
+    pub hash: [u32; 2],
+}
+
+impl FromIterator<u32> for CutKey {
+    fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
+        let mut key = Self::default();
+        for c in iter {
+            key.count += 1;
+            let h = cluster_hash(c);
+            key.hash[0] = key.hash[0].wrapping_add(h[0]);
+            key.hash[1] = key.hash[1].wrapping_add(h[1]);
+        }
+        key
+    }
+}
+
 /// The thresholds a DAG mesh with these cluster self errors takes cuts at, finest first: 0,
 /// the smallest positive error and its powers of 4 up to the first at or over the largest.
 pub fn cut_thresholds(errors: impl Iterator<Item = f32>) -> Vec<f32> {
@@ -711,6 +753,8 @@ pub struct MeshInfo {
     pub page_deps: Vec<u32>,
     /// The [`MeshHeader::cut_rows`] table.
     pub cut_rows: Vec<f32>,
+    /// The [`MeshHeader::fine_keys`] table.
+    pub fine_keys: Vec<CutKey>,
     /// The sets of the sections that emit light ([`MeshHeader::emissive`]).
     pub emissive: ClusterSets,
     /// The sets of the sections that cast caustics ([`MeshHeader::casters`]).
@@ -740,6 +784,7 @@ impl MeshInfo {
             pages: table(blob, header.pages)?,
             page_deps: table(blob, header.page_deps)?,
             cut_rows: table(blob, header.cut_rows)?,
+            fine_keys: table(blob, header.fine_keys)?,
             emissive: ClusterSets::parse(blob, header.emissive)?,
             casters: ClusterSets::parse(blob, header.casters)?,
             frames: table(blob, header.frames)?,
@@ -747,6 +792,11 @@ impl MeshInfo {
         };
         if !info.frames.is_empty() && info.frames.len() != info.sections.len() {
             return Err(Error::Malformed("mesh frames"));
+        }
+        if let Some((&pinned, rows)) = info.cut_rows.split_first()
+            && info.fine_keys.len() != rows.iter().filter(|&&t| t < pinned).count()
+        {
+            return Err(Error::Malformed("mesh fine cut keys"));
         }
         info.check_dag()?;
         Ok(info)
@@ -803,6 +853,7 @@ impl MeshInfo {
         h.pages = put_table(&mut out, &self.pages);
         h.page_deps = put_table(&mut out, &self.page_deps);
         h.cut_rows = put_table(&mut out, &self.cut_rows);
+        h.fine_keys = put_table(&mut out, &self.fine_keys);
         h.emissive = self.emissive.put(&mut out);
         h.casters = self.casters.put(&mut out);
         h.frames = put_table(&mut out, &self.frames);

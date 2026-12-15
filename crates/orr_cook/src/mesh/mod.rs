@@ -1309,6 +1309,7 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
         pages: page_info,
         page_deps: Vec::new(),
         cut_rows: Vec::new(),
+        fine_keys: Vec::new(),
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
         frames: Vec::new(),

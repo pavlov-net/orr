@@ -1414,6 +1414,7 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         pages: page_info,
         page_deps,
         cut_rows: Vec::new(),
+        fine_keys: Vec::new(),
         emissive: ClusterSets::default(),
         casters: ClusterSets::default(),
         frames: Vec::new(),

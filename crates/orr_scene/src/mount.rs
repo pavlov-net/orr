@@ -1315,7 +1315,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
     let page_clusters_at = place(4 * (info.pages.len() as u64 + 1));
     let groups: Arc<[Group]> = std::mem::take(&mut info.groups).into();
     let (fine, cached) = if info.levels.is_empty() {
-        accel::cut_rows(&info.cut_rows, streams, t.traced)
+        accel::cut_rows(&info.cut_rows, &info.fine_keys, streams, t.traced)
     } else {
         Default::default()
     };

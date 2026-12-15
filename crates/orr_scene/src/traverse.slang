@@ -1293,16 +1293,30 @@ void assign(uint3 id: SV_DispatchThreadID)
     }
     if ((inst.variant >> 16) == 0)
     {
+        uint request = mesh.fine_cuts;
         for (uint k = 0; k < mesh.rt_cut_count; k++)
         {
             RtCutGpu r = mesh.rt_cuts[k];
             if (r.clusters == c.rt_count && all(r.hash == c.rt_hash))
             {
+                if (r.blas == 0)
+                {
+                    request = k;
+                    continue;
+                }
+                touch_cut(cut, mesh, k);
                 cut.slots[slot].rt_cut = k;
                 cut.slots[slot].flags = c.flags & ~CUT_TRAVERSED;
                 InterlockedAdd(cut.counters[CUT_CACHED], 1);
                 return;
             }
+        }
+        // Several thresholds can name the same clusters. Ask once, only if none
+        // are built, and keep tracing the gathered list until the shared BLAS lands.
+        if (request < mesh.fine_cuts)
+        {
+            float have = projected_cut(mesh.rt_cuts, mesh.fine_cuts, c.rt_scale, c.rt_detail);
+            report(cut, mesh.node_pages + mesh.node_page_count + request, true, have);
         }
     }
     InterlockedAdd(cut.counters[CUT_KEYS], 1);
