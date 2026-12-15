@@ -23,7 +23,7 @@ pub struct Editor {
     pub search: Vec<PathBuf>,
     /// The language version the sessions parse, as `-std` takes it.
     pub std: &'static str,
-    /// slangd of the Slang release the builds load.
+    /// slangd of the Slang the builds load.
     pub slangd: PathBuf,
 }
 
@@ -85,13 +85,13 @@ impl Editor {
     }
 }
 
-/// slangd beside the Slang library at `library`, in the release's `bin/`: the library is in
+/// slangd beside the Slang library at `library`, in its install's `bin/`: the library is in
 /// `bin/` on Windows and `lib/` elsewhere.
 fn slangd(library: &Path) -> PathBuf {
     library
         .parent()
         .and_then(Path::parent)
-        .expect("the Slang library lies in its release's bin or lib directory")
+        .expect("the Slang library lies in its install's bin or lib directory")
         .join("bin")
         .join(format!("slangd{}", std::env::consts::EXE_SUFFIX))
 }

@@ -5,7 +5,7 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 
 # Slang in orr
 
-orr compiles Slang in process with one pinned Slang release, at its newest language version. Each crate's
+orr compiles Slang in process with one pinned Slang build, at its newest language version. Each crate's
 `build.rs` reads its kernels' interfaces through `orr_shaders`'s `build` feature, checks layouts
 and generates Rust for roots, records and modules. It compiles no code.
 `crates/orr_shaders/src/build/lint.rs` lists what the build enforces. Fix what a lint reports;
@@ -121,9 +121,10 @@ with the bit forced clear (see kernel-cost).
 
 ## Upgrading Slang
 
-The build loads the Slang release in `SLANG_DIR`, a release archive unpacked outside orr, and
-checks that it is exactly the release the bindings in `crates/orr_shaders/src/build/slang_sys.rs`
-come from. To move to another release, point `SLANG_DIR` at it, run `tools/gen-slang-bindings.sh`
-to regenerate the bindings, and add the release's archive sums to
-`.github/actions/slang/action.yml`. Read the Slang release notes in between for changes to the
-language version, autodiff, generics and SPIR-V or MSL emission.
+The build loads the Slang installed in `SLANG_DIR`, outside orr, and checks that it is exactly
+the one the bindings in `crates/orr_shaders/src/build/slang_sys.rs` come from. To move to another,
+point `SLANG_DIR` at it, run `tools/gen-slang-bindings.sh` to regenerate the bindings, and update
+how CI installs it (`.github/actions/slang/action.yml`). For now that is a Slang release, because
+the Slang in Vulkan SDK 1.4.363 drops `precise` on Vulkan; Slang moves next to the next Vulkan
+SDK's, with `SLANG_DIR` pointing at the SDK. Read the Slang release notes in between for changes
+to the language version, autodiff, generics and SPIR-V or MSL emission.

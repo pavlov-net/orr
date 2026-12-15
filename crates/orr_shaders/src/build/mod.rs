@@ -1,4 +1,4 @@
-//! Build-script support: reads a crate's Slang kernels with the pinned Slang release in process,
+//! Build-script support: reads a crate's Slang kernels with the pinned Slang in process,
 //! checks layouts and lints, and generates Rust; and compiles the kernels' code.
 
 mod api;
@@ -79,7 +79,7 @@ pub enum Error {
     },
     /// `SLANG_DIR` is unset.
     #[error(
-        "SLANG_DIR is unset; orr compiles its kernels with Slang {SLANG_VERSION}: download its release from https://github.com/shader-slang/slang/releases/tag/v{SLANG_VERSION}, unpack it and set SLANG_DIR to that directory"
+        "SLANG_DIR is unset; orr compiles its kernels with Slang {SLANG_VERSION}: install it and set SLANG_DIR to the directory holding its bin and lib"
     )]
     NoSlangDir,
     /// The Slang library could not be loaded, or lacks a function of the Slang orr needs.
@@ -96,7 +96,7 @@ pub enum Error {
     },
     /// The Slang library reports a version other than the one orr needs.
     #[error(
-        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set SLANG_DIR to the unpacked Slang {SLANG_VERSION} release",
+        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set SLANG_DIR to an install of it",
         path.display()
     )]
     SlangVersion {

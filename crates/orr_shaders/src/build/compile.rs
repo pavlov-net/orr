@@ -76,7 +76,7 @@ pub struct Output {
 }
 
 impl Build {
-    /// Locates and version-checks the Slang release.
+    /// Locates and version-checks the pinned Slang.
     pub fn new() -> Result<Self, Error> {
         let metal_sdk = metal::target_sdk();
         Ok(Self {

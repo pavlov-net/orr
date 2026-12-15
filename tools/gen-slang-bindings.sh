@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates crates/orr_shaders/src/build/slang_sys.rs, the Rust bindings to the Slang API,
-# from the Slang release in SLANG_DIR. The bindings carry its version, which the build checks the
+# from the Slang installed in SLANG_DIR: an unpacked Slang release, or a Vulkan SDK, which keeps
+# the headers under include/slang. The bindings carry its version, which the build checks the
 # library against.
 #
 # The committed file is for Windows x64 and works on every platform. clang parses slang.h for that
@@ -27,11 +28,13 @@ if [ -z "$tools" ]; then
 fi
 out="$root/crates/orr_shaders/src/build/slang_sys.rs"
 
-release="${SLANG_DIR:?set SLANG_DIR to an unpacked Slang release}"
-include="$release/include"
+dir="${SLANG_DIR:?set SLANG_DIR to a Slang install}"
+for include in "$dir/include" "$dir/include/slang" "$dir/Include/slang"; do
+  [ -f "$include/slang.h" ] && break
+done
 slang_version="$(sed -n 's/^#define SLANG_TAG_VERSION "\(.*\)"$/\1/p' "$include/slang-tag-version.h" 2>/dev/null)"
 if [ -z "$slang_version" ]; then
-  echo "$release holds no Slang release (no version in include/slang-tag-version.h)" >&2
+  echo "$dir holds no Slang headers (slang.h and slang-tag-version.h)" >&2
   exit 1
 fi
 

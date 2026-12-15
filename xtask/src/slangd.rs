@@ -13,7 +13,7 @@ Sets up slangd, Slang's language server, to load the workspace's modules as the 
 load them. slangd takes plain search paths only, so this links each crate's module prefix
 (orr_scene, ...) to its directory under .tools/slangd/roots, replacing what was there, and
 prints the editor settings that point slangd at those links, the other search paths, the
-language version and the pinned Slang release's slangd. It runs `cargo check` on the workspace
+language version and the pinned Slang's slangd. It runs `cargo check` on the workspace
 first, whose build scripts give the roots.
 
 usage: cargo run -p xtask -- slangd zed|vscode

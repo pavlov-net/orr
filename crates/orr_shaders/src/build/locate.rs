@@ -3,32 +3,32 @@ use std::path::{Path, PathBuf};
 
 use super::Error;
 
-/// The Slang release orr builds with, as its library reports it. The check is exact: the
-/// committed bindings and the hand-written vtable slots are for this release. Changing it means
-/// running `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at another release, which
-/// regenerates the bindings and this version from it.
+/// The Slang orr builds with, as its library reports it. The check is exact: the committed
+/// bindings and the hand-written vtable slots are for this build. Changing it means running
+/// `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at another, which regenerates the
+/// bindings and this version from it.
 pub(crate) use super::sys::SLANG_VERSION;
 
-/// The Slang release in `SLANG_DIR`: the unpacked release archive, which holds `bin/`, `lib/`
-/// and `include/`. Prints the `rerun-if` line.
+/// The Slang install in `SLANG_DIR`: the directory holding its `bin/`, `lib/` and `include/`.
+/// Prints the `rerun-if` line.
 #[allow(clippy::print_stdout)]
 pub(crate) fn slang_dir() -> Result<PathBuf, Error> {
     println!("cargo::rerun-if-env-changed=SLANG_DIR");
     super::existing_var("SLANG_DIR")?.ok_or(Error::NoSlangDir)
 }
 
-/// The Slang library in a release: `bin\slang-compiler.dll` on Windows,
+/// The Slang library in an install: `bin\slang-compiler.dll` on Windows,
 /// `lib/libslang-compiler.*` elsewhere.
-pub(crate) fn slang_library(release: &Path) -> Option<PathBuf> {
+pub(crate) fn slang_library(dir: &Path) -> Option<PathBuf> {
     if cfg!(windows) {
-        Some(release.join("bin").join("slang-compiler.dll")).filter(|p| p.is_file())
+        Some(dir.join("bin").join("slang-compiler.dll")).filter(|p| p.is_file())
     } else {
-        shared_library(&release.join("lib"), "libslang-compiler")
+        shared_library(&dir.join("lib"), "libslang-compiler")
     }
 }
 
 /// A shared library in `dir` named `<stem>.<ext>`, else `<stem>.<ext>.<version>` or
-/// `<stem>.<version>.<ext>` (Linux and macOS releases carry the version in the name).
+/// `<stem>.<version>.<ext>` (Linux and macOS installs carry the version in the name).
 pub(crate) fn shared_library(dir: &Path, stem: &str) -> Option<PathBuf> {
     let ext = format!(".{}", env::consts::DLL_EXTENSION);
     let exact = dir.join(format!("{stem}{ext}"));
