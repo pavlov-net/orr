@@ -58,7 +58,7 @@ use orr::output::{
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
 use orr::pack::model::ModelInfo;
-use orr::pack::{Aabb, Archive, AssetId, Class, Target, names};
+use orr::pack::{Aabb, Archive, AssetId, Class, Entry, Target, names};
 use orr::scene::{
     DepthOfField, DirectionalLight, Focus, FrameStats, GroupKind, GroupWriter, InstanceFlags,
     Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc,
@@ -136,10 +136,14 @@ fn main() {
         asset,
         cage,
     } = Pack::of(&scene_path, &options);
-    let desc = RendererDesc {
+    let mut desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
+    if let Some(page) = entries(&archive, Class::InstancePage).next() {
+        let page = InstancePageInfo::parse(&read_blob(&archive, page, 0));
+        desc.cell_log2 = page.expect("an instance page").header.cell_log2;
+    }
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     // A windowed run can switch to real time and ray reconstruction later.
     let wants_reconstruction = !reference && !options.has("--no-reconstruction");
@@ -655,12 +659,15 @@ impl Pack {
     }
 }
 
+/// The entries of `class`.
+fn entries(archive: &Archive, class: Class) -> impl Iterator<Item = &Entry> {
+    let of_class = move |e: &&Entry| e.class == class as u16;
+    archive.entries().iter().filter(of_class)
+}
+
 /// The scene `name` of a pack, or its only one.
 fn pick_scene(archive: &Archive, name: Option<&str>) -> String {
-    let scenes: Vec<&str> = archive
-        .entries()
-        .iter()
-        .filter(|e| Class::from_u16(e.class) == Some(Class::Layout))
+    let scenes: Vec<&str> = entries(archive, Class::Layout)
         .filter_map(|e| archive.name(e).strip_suffix(&names::layout("")))
         .collect();
     match (name, scenes.as_slice()) {
@@ -766,10 +773,7 @@ fn cages(archive: &Archive, asset: &str) -> (bool, Vec<String>) {
     let of_scene = format!("{asset}/");
     let mut whole = false;
     let mut others = Vec::new();
-    for e in archive.entries() {
-        if Class::from_u16(e.class) != Some(Class::Subd) {
-            continue;
-        }
+    for e in entries(archive, Class::Subd) {
         if e.id == placed {
             whole = true;
         } else if archive.name(e).starts_with(&of_scene) {
@@ -838,17 +842,13 @@ fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
         .iter()
         .flat_map(|p| p.sources.iter().copied())
         .collect();
-    let edge = f32::from(ArchiveSpec::DEFAULT_CELL_LOG2).exp2();
-    for e in archive.entries() {
-        if e.class != Class::InstancePage as u16 {
-            continue;
-        }
-        let page = read_blob(archive, e, 0).expect("an instance page");
+    for e in entries(archive, Class::InstancePage) {
+        let page = read_blob(archive, e, 0);
         let info = InstancePageInfo::parse(&page).expect("an instance page");
         if !sources.contains(&info.header.source) {
             continue;
         }
-        let records = read_blob(archive, e, 1).expect("an instance page");
+        let records = read_blob(archive, e, 1);
         let (cell, records) = instance::decode(&page, &records).expect("an instance page");
         let models: Vec<(Vec3, Vec3)> = info
             .prototypes
@@ -856,7 +856,7 @@ fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
             .map(|p| model_bounds(p.model).expect("a placed model"))
             .map(|b| (Vec3::from(b.min), Vec3::from(b.max)))
             .collect();
-        let origin = IVec3::from(cell).as_vec3() * edge;
+        let origin = IVec3::from(cell).as_vec3() * (info.header.cell_log2 as f32).exp2();
         for (prototype, placed) in records {
             let (lo, hi) = models[usize::from(prototype)];
             for c in 0..8 {

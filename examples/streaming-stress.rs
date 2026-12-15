@@ -202,7 +202,7 @@ fn mesh_bytes(pack: &Arc<[u8]>, gpu: &Device) -> (u64, u64) {
     let a = Archive::from_memory(Arc::clone(pack)).expect("archive");
     let (mut pinned, mut streamed) = (0, 0);
     for e in a.entries().iter().filter(|e| e.class == Class::Mesh as u16) {
-        let bytes = read_blob(&a, e, 0).expect("mesh blob");
+        let bytes = read_blob(&a, e, 0);
         let info = MeshInfo::parse(&bytes).expect("mesh info");
         for (p, page) in info.pages.iter().enumerate() {
             let n = u64::from(page.resident_len).next_multiple_of(256);

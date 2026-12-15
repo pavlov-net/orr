@@ -276,7 +276,7 @@ pub(crate) fn cook(
             pages.extend(split_cell(&rel, records, edge));
         }
         for (page, members) in pages.into_iter().enumerate() {
-            let built = build_page(name, src, &prototypes, *cell, &rel, &members, edge)?;
+            let built = build_page(name, src, &prototypes, *cell, &rel, &members, cell_log2)?;
             let info = built.info.to_bytes();
             let records = [
                 bytemuck::cast_slice(&built.records),
@@ -536,8 +536,9 @@ fn build_page(
     cell: [i32; 3],
     rel: &[DVec3],
     members: &[usize],
-    edge: f64,
+    cell_log2: u8,
 ) -> Result<BuiltPage> {
+    let edge = f64::from(cell_log2).exp2();
     let mut used: Vec<u16> = members.iter().map(|&i| src.records[i].prototype).collect();
     used.sort_unstable();
     used.dedup();
@@ -599,7 +600,7 @@ fn build_page(
         motion_right: AffineRows::from(Affine3::IDENTITY),
         motion_start: 0.0,
         motion_window: 1,
-        _pad: 0,
+        cell_log2: u32::from(cell_log2),
         source: AssetId::from_name(name),
     };
     let mut forms: Vec<Form> = members

@@ -257,6 +257,17 @@ pub enum Error {
         /// Its budget in bytes.
         budget: u64,
     },
+    /// An instance page is cooked for world cells of another size than
+    /// [`RendererDesc::cell_log2`].
+    #[error("instance page {page}: world cells of 2^{found} m, the renderer's are 2^{expected} m")]
+    CellSize {
+        /// The page.
+        page: orr_pack::AssetId,
+        /// Its `cell_log2`.
+        found: u32,
+        /// The renderer's.
+        expected: u32,
+    },
     /// The mount was unmounted before its load finished.
     #[error("{0:?} was unmounted while loading")]
     Unmounted(MountId),

@@ -246,7 +246,7 @@ pub(super) fn trees(
                     let entry = pages[&page];
                     let info = &renderer.page(page).expect("grove page").info;
                     assert!(info.motion_times.is_empty(), "--grove expects static trees");
-                    let bytes = read_blob(pack, entry, 1).expect("grove records");
+                    let bytes = read_blob(pack, entry, 1);
                     let (records, table) =
                         instance::records(&info.header, &bytes).expect("grove records");
                     let origin = Vec3::from_array(info.header.cell.map(|v| v as f32)) * CELL;
