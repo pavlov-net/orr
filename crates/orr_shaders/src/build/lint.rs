@@ -63,9 +63,7 @@ pub enum Lint {
     InlineRoot,
     /// The module's compute and mesh-pipeline entries emit MSL, lay out roots and pointees
     /// as the SPIR-V does, and the MSL has none of the constructs Metal rejects: 64-bit
-    /// fetch atomics, a ray query inside a struct, a kernel parameter without a binding. No
-    /// pixel entry returns a bare value with a semantic other than `SV_Target0`, which Slang
-    /// emits as color output 0 (return a struct).
+    /// fetch atomics, a ray query inside a struct, a kernel parameter without a binding.
     /// Checked only with [`Build::metal_check`](super::Build::metal_check).
     Metal,
 }

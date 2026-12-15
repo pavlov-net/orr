@@ -260,7 +260,7 @@ pub(super) struct Library {
     validator: OnceLock<Result<Validator, String>>,
 }
 
-/// The SPIR-V validator of the SDK's slang-glslang library: the SPIRV-Tools build and
+/// The SPIR-V validator of the release's slang-glslang library: the SPIRV-Tools build and
 /// options (Vulkan 1.4, scalar block layout) of Slang's own `-validate-with-downstream-compiler`
 /// check.
 struct Validator {

@@ -1,4 +1,4 @@
-//! Build-script support: reads a crate's Slang kernels with the Vulkan SDK's Slang in process,
+//! Build-script support: reads a crate's Slang kernels with the pinned Slang release in process,
 //! checks layouts and lints, and generates Rust; and compiles the kernels' code.
 
 mod api;
@@ -33,7 +33,7 @@ pub use cpu::CpuLibrary;
 pub use editor::Editor;
 pub use link::LinkPoint;
 pub use lint::{Lint, LintError};
-use locate::{SLANG_VERSION, VULKAN_SDK_VERSION};
+use locate::SLANG_VERSION;
 #[cfg(feature = "hot-reload")]
 pub use reload::{Reload, Watcher};
 use toolchain::{SLANG_STD, SLANGC_OPTIONS};
@@ -51,7 +51,7 @@ fn load_reason(e: &libloading::Error) -> String {
 /// A build failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// `VULKAN_SDK`, `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a path that is
+    /// `SLANG_DIR`, `ORR_TOOLS` or a fetched tool's `ORR_<ITEM>` variable holds a path that is
     /// not absolute or does not exist.
     #[error("{var} is {}, which {problem}", path.display())]
     BadPath {
@@ -77,23 +77,23 @@ pub enum Error {
         /// The directory the search for `.tools` started from.
         searched_from: PathBuf,
     },
-    /// `VULKAN_SDK` is unset.
+    /// `SLANG_DIR` is unset.
     #[error(
-        "VULKAN_SDK is unset; orr compiles its kernels with the Slang of Vulkan SDK {VULKAN_SDK_VERSION}: install it and set VULKAN_SDK to its root (on macOS, source its setup-env.sh)"
+        "SLANG_DIR is unset; orr compiles its kernels with Slang {SLANG_VERSION}: download its release from https://github.com/shader-slang/slang/releases/tag/v{SLANG_VERSION}, unpack it and set SLANG_DIR to that directory"
     )]
-    NoVulkanSdk,
-    /// The Vulkan SDK in `VULKAN_SDK` has no Slang library.
+    NoSlangDir,
+    /// The release in `SLANG_DIR` has no Slang library.
     #[error(
-        "the Vulkan SDK at {} has no Slang library; orr needs Vulkan SDK {VULKAN_SDK_VERSION} with its Slang",
-        sdk.display()
+        "SLANG_DIR is {}, which holds no Slang library; set it to the unpacked Slang {SLANG_VERSION} release",
+        release.display()
     )]
     NoSlang {
-        /// The SDK root.
-        sdk: PathBuf,
+        /// The release directory.
+        release: PathBuf,
     },
-    /// The SDK's Slang library could not be loaded, or lacks a function of the Slang orr needs.
+    /// The Slang library could not be loaded, or lacks a function of the Slang orr needs.
     #[error(
-        "cannot load the Slang library at {}: {}; orr needs exactly Slang {SLANG_VERSION}, from Vulkan SDK {VULKAN_SDK_VERSION}",
+        "cannot load the Slang library at {}: {}; orr needs exactly Slang {SLANG_VERSION}",
         path.display(),
         load_reason(source)
     )]
@@ -105,7 +105,7 @@ pub enum Error {
     },
     /// The Slang library reports a version other than the one orr needs.
     #[error(
-        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set VULKAN_SDK to Vulkan SDK {VULKAN_SDK_VERSION}",
+        "Slang library at {} is version {found:?}; orr needs exactly {SLANG_VERSION}: set SLANG_DIR to the unpacked Slang {SLANG_VERSION} release",
         path.display()
     )]
     SlangVersion {

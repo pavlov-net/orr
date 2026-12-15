@@ -76,7 +76,7 @@ pub struct Output {
 }
 
 impl Build {
-    /// Locates and version-checks the Vulkan SDK's Slang.
+    /// Locates and version-checks the Slang release.
     pub fn new() -> Result<Self, Error> {
         let metal_sdk = metal::target_sdk();
         Ok(Self {

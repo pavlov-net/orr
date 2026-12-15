@@ -3,35 +3,32 @@ use std::path::{Path, PathBuf};
 
 use super::Error;
 
-/// The Vulkan SDK whose Slang orr builds with. Changing it means installing that SDK and running
-/// `tools/gen-slang-bindings.sh`, which regenerates the bindings and [`SLANG_VERSION`] from it.
-// renovate: datasource=github-tags depName=KhronosGroup/Vulkan-Headers
-pub(crate) const VULKAN_SDK_VERSION: &str = "1.4.363.1";
+/// The Slang release orr builds with, as its library reports it. The check is exact: the
+/// committed bindings and the hand-written vtable slots are for this release. Changing it means
+/// installing that release and running `tools/gen-slang-bindings.sh` with `SLANG_DIR` pointing at
+/// it, which regenerates the bindings.
+pub(crate) const SLANG_VERSION: &str = "2026.24.1";
 
-/// The Slang [`VULKAN_SDK_VERSION`] ships, as its library reports it. The check is exact: the
-/// committed bindings and the hand-written vtable slots are for this build.
-pub(crate) use super::sys::SLANG_VERSION;
-
-/// The Vulkan SDK root in `VULKAN_SDK`: the directory holding `bin/` (`Bin\` on Windows) and
-/// `lib/`. Its installer or `setup-env.sh` sets it. Prints the `rerun-if` line.
+/// The Slang release in `SLANG_DIR`: the unpacked release archive, which holds `bin/`, `lib/`
+/// and `include/`. Prints the `rerun-if` line.
 #[allow(clippy::print_stdout)]
-pub(crate) fn vulkan_sdk() -> Result<PathBuf, Error> {
-    println!("cargo::rerun-if-env-changed=VULKAN_SDK");
-    super::existing_var("VULKAN_SDK")?.ok_or(Error::NoVulkanSdk)
+pub(crate) fn slang_dir() -> Result<PathBuf, Error> {
+    println!("cargo::rerun-if-env-changed=SLANG_DIR");
+    super::existing_var("SLANG_DIR")?.ok_or(Error::NoSlangDir)
 }
 
-/// The Slang library under an SDK root: `Bin\slang-compiler.dll` on Windows,
+/// The Slang library in a release: `bin\slang-compiler.dll` on Windows,
 /// `lib/libslang-compiler.*` elsewhere.
-pub(crate) fn slang_library(sdk: &Path) -> Option<PathBuf> {
+pub(crate) fn slang_library(release: &Path) -> Option<PathBuf> {
     if cfg!(windows) {
-        Some(sdk.join("Bin").join("slang-compiler.dll")).filter(|p| p.is_file())
+        Some(release.join("bin").join("slang-compiler.dll")).filter(|p| p.is_file())
     } else {
-        shared_library(&sdk.join("lib"), "libslang-compiler")
+        shared_library(&release.join("lib"), "libslang-compiler")
     }
 }
 
 /// A shared library in `dir` named `<stem>.<ext>`, else `<stem>.<ext>.<version>` or
-/// `<stem>.<version>.<ext>` (Linux and macOS SDKs carry the version in the name).
+/// `<stem>.<version>.<ext>` (Linux and macOS releases carry the version in the name).
 pub(crate) fn shared_library(dir: &Path, stem: &str) -> Option<PathBuf> {
     let ext = format!(".{}", env::consts::DLL_EXTENSION);
     let exact = dir.join(format!("{stem}{ext}"));

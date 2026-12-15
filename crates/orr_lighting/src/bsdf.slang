@@ -1640,17 +1640,8 @@ public Bsdf bsdf_prepare(BsdfParams p, float3 n, float3 wo, float exterior_ior =
 {
     BsdfLayers layers;
     Bsdf s = bsdf_prepare_layers(p, n, wo, exterior_ior, adjoint, layers);
-    return finished(s, layers, fit_constants());
-}
-
-// `s` after `finish`. Once a function of this module that isn't differentiable calls `finish`,
-// the pinned Slang drops its forward derivatives for every caller, so those call this instead.
-[ForwardDifferentiable]
-Bsdf finished(no_diff Bsdf s, no_diff BsdfLayers layers, BsdfFit fit)
-{
-    Bsdf r = s;
-    r.finish(layers, fit);
-    return r;
+    s.finish(layers, fit_constants());
+    return s;
 }
 
 // `bsdf_prepare` up to the fitted coefficients: `Bsdf.finish` with `layers` completes it.

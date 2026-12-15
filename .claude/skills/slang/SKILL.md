@@ -5,7 +5,7 @@ description: "Explains how to write Slang in orr: the pinned compiler and langua
 
 # Slang in orr
 
-orr compiles Slang in process with the Slang of one pinned Vulkan SDK, at its newest language version. Each crate's
+orr compiles Slang in process with one pinned Slang release, at its newest language version. Each crate's
 `build.rs` reads its kernels' interfaces through `orr_shaders`'s `build` feature, checks layouts
 and generates Rust for roots, records and modules. It compiles no code.
 `crates/orr_shaders/src/build/lint.rs` lists what the build enforces. Fix what a lint reports;
@@ -121,8 +121,9 @@ with the bit forced clear (see kernel-cost).
 
 ## Upgrading Slang
 
-Slang moves only with the Vulkan SDK. Install the new SDK, set `VULKAN_SDK_VERSION` in
-`crates/orr_shaders/src/build/locate.rs` to it, and run `tools/gen-slang-bindings.sh` with
-`VULKAN_SDK` pointing at it: that regenerates the bindings and the Slang version the build checks.
-Read the Slang release notes between the two SDKs' Slang versions for changes to the language
-version, autodiff, generics and SPIR-V or MSL emission.
+The build loads the Slang release in `SLANG_DIR`, a release archive unpacked outside orr, and
+checks that it is exactly `SLANG_VERSION` in `crates/orr_shaders/src/build/locate.rs`. To move
+to another release, set that constant, point `SLANG_DIR` at the new release, run
+`tools/gen-slang-bindings.sh` to regenerate the bindings, and update the release's archive sums in
+`.github/actions/slang/action.yml`. Read the Slang release notes in between for changes to the
+language version, autodiff, generics and SPIR-V or MSL emission.

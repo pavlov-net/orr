@@ -230,19 +230,9 @@ public extension HitObject
     }
 
     /// A triangle hit's corners in object space, as its acceleration structure holds them.
-    // The pinned Slang's HitObject has no GetTriangleVertexPositions.
-    [ForceInline]
     public float3[3] corners()
     {
-        typealias Corners = float3[3];
-        return spirv_asm
-        {
-            OpExtension "SPV_KHR_ray_tracing_position_fetch";
-            OpCapability RayTracingPositionFetchKHR;
-            OpExtension "SPV_EXT_shader_invocation_reorder";
-            OpCapability ShaderInvocationReorderEXT;
-            result:$$Corners = OpHitObjectGetIntersectionTriangleVertexPositionsEXT &this;
-        };
+        return this.GetTriangleVertexPositions();
     }
 
     /// The linear part of a hit's object-to-world transform, which takes an object-space direction
@@ -288,21 +278,10 @@ public extension HitObject
     }
 
     /// Runs the closest-hit or miss shader of the record, with `payload`.
-    // The pinned Slang's two-argument HitObject::Invoke has no SPIR-V form.
-    [ForceInline]
     public void invoke<P>(inout P payload)
     {
         payload_fits<P>();
-        [__vulkanRayPayload]
-        static P p;
-        p = payload;
-        spirv_asm
-        {
-            OpExtension "SPV_EXT_shader_invocation_reorder";
-            OpCapability ShaderInvocationReorderEXT;
-            OpHitObjectExecuteShaderEXT &this &p
-        };
-        payload = p;
+        HitObject::Invoke(this, payload);
     }
 
 }

@@ -1,4 +1,4 @@
-//! Bindings to the pinned Vulkan SDK's `slang.h`.
+//! Bindings to the pinned Slang release's `slang.h`.
 #![allow(
     non_upper_case_globals,
     non_camel_case_types,

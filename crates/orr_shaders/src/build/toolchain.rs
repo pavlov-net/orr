@@ -14,7 +14,9 @@ pub(super) const SLANG_STD: &str = "2026";
 pub(super) const SLANGC_OPTIONS: &[&str] = &[
     "-std",
     SLANG_STD,
+    "-validate-uniformity",
     "-restrictive-capability-check",
+    "-validate-with-downstream-compiler",
     "-target",
     "spirv",
     "-profile",
@@ -33,12 +35,14 @@ pub(super) const SLANGC_OPTIONS: &[&str] = &[
     "--compact-ids",
 ];
 
-/// Loads the Slang library of the Vulkan SDK in `VULKAN_SDK` and checks that it is exactly
+/// Loads the Slang library of the release in `SLANG_DIR` and checks that it is exactly
 /// [`SLANG_VERSION`]. Prints the `rerun-if` lines.
 #[allow(clippy::print_stdout)]
 pub(super) fn load() -> Result<Arc<Library>, Error> {
-    let sdk = locate::vulkan_sdk()?;
-    let path = locate::slang_library(&sdk).ok_or_else(|| Error::NoSlang { sdk: sdk.clone() })?;
+    let release = locate::slang_dir()?;
+    let path = locate::slang_library(&release).ok_or_else(|| Error::NoSlang {
+        release: release.clone(),
+    })?;
     println!("cargo::rerun-if-changed={}", path.display());
     load_library(&path)
 }
@@ -87,13 +91,13 @@ mod tests {
         }
     }
 
-    /// The bindings, and the Slang version the load checks, come from the pinned SDK.
+    /// The bindings come from the pinned Slang release.
     #[test]
-    fn bindings_are_from_the_pinned_sdk() {
+    fn bindings_are_from_the_pinned_release() {
         assert_eq!(
-            crate::build::sys::VULKAN_SDK_VERSION,
-            locate::VULKAN_SDK_VERSION,
-            "slang_sys.rs is not from the pinned Vulkan SDK; run tools/gen-slang-bindings.sh"
+            crate::build::sys::SLANG_VERSION,
+            SLANG_VERSION,
+            "slang_sys.rs is not from the pinned Slang release; run tools/gen-slang-bindings.sh"
         );
     }
 }
