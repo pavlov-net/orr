@@ -38,9 +38,8 @@ const CLAS_NON_OPAQUE: u32 = 2;
 const CLAS_TEMPLATE: u32 = 4;
 /// Cuts a DAG mesh caches, at most.
 const DAG_CUTS: usize = 12;
-/// CLAS, templates or BLAS one build op makes, at most: NVIDIA's driver faults the device on an
-/// implicit build of too many cluster BLAS.
-const BATCH_RESULTS: usize = 1 << 15;
+/// Clusters in one CLAS batch, at most.
+const BATCH_CLUSTERS: usize = 1 << 16;
 
 /// The loading side's acceleration-structure kernels.
 pub(crate) struct AccelKernels {
@@ -1007,58 +1006,49 @@ impl BlasJobs {
         }
     }
 
-    /// Builds every BLAS, at most [`BATCH_RESULTS`] an op, moved into blocks of exactly their
-    /// size that `keep` takes; returns their addresses.
+    /// Builds every BLAS, moved into a block of exactly their size that `keep` takes; returns
+    /// their addresses.
     async fn build(
         &self,
         step: &mut Step<'_>,
         k: &AccelKernels,
         keep: &mut Vec<Allocation<u8>>,
     ) -> Result<Vec<u64>> {
-        let align = u64::from(step.device.caps().cluster.align_blas);
-        let mut out = Vec::with_capacity(self.jobs.len());
-        for jobs in self.jobs.chunks(BATCH_RESULTS) {
-            // A batch's lists are consecutive.
-            let start = jobs[0].0;
-            let clas: u32 = jobs.iter().map(|j| j.1).sum();
-            let lists = step.upload(
-                &self.lists[start..start + clas as usize],
-                "BLAS CLAS addresses",
-            )?;
-            let blas_jobs: Vec<AddressJob> = jobs
-                .iter()
-                .map(|&(first, count)| AddressJob {
-                    address: lists.address().0 + 8 * (first - start) as u64,
-                    count,
-                    _pad: 0,
-                })
-                .collect();
-            let n = jobs.len() as u32;
-            let desc = RtasOpDesc {
-                op: RtasOp::BuildClusterBlas,
-                mode: RtasMode::Implicit,
-                flags: RtasFlags::FAST_TRACE,
-                vertex_format: ClusterVertexFormat::F32x3,
-                limits: RtasLimits::Blas(BlasLimits {
-                    max_args: n,
-                    max_clas_per_blas: jobs.iter().map(|j| j.1).max().unwrap_or(1),
-                    max_total_clas: clas,
-                }),
-            };
-            let built = implicit(step, &desc, n, |step, records, count| {
-                let root = AccelRoot {
-                    addresses: step.upload(&blas_jobs, "BLAS jobs")?,
-                    records,
-                    record_count: count,
-                    count: n,
-                    ..bytemuck::Zeroable::zeroed()
-                };
-                step.dispatch(&k.records, &root, n.div_ceil(64))
+        let address_list = step.upload(&self.lists, "BLAS CLAS addresses")?;
+        let blas_jobs: Vec<AddressJob> = self
+            .jobs
+            .iter()
+            .map(|&(first, count)| AddressJob {
+                address: address_list.address().0 + 8 * first as u64,
+                count,
+                _pad: 0,
             })
-            .await?;
-            out.extend(pack(step, MoveKind::ClusterBlas, align, built, keep)?);
-        }
-        Ok(out)
+            .collect();
+        let n = blas_jobs.len() as u32;
+        let desc = RtasOpDesc {
+            op: RtasOp::BuildClusterBlas,
+            mode: RtasMode::Implicit,
+            flags: RtasFlags::FAST_TRACE,
+            vertex_format: ClusterVertexFormat::F32x3,
+            limits: RtasLimits::Blas(BlasLimits {
+                max_args: n,
+                max_clas_per_blas: self.jobs.iter().map(|j| j.1).max().unwrap_or(1),
+                max_total_clas: self.lists.len() as u32,
+            }),
+        };
+        let built = implicit(step, &desc, n, |step, records, count| {
+            let root = AccelRoot {
+                addresses: step.upload(&blas_jobs, "BLAS jobs")?,
+                records,
+                record_count: count,
+                count: n,
+                ..bytemuck::Zeroable::zeroed()
+            };
+            step.dispatch(&k.records, &root, n.div_ceil(64))
+        })
+        .await?;
+        let align = u64::from(step.device.caps().cluster.align_blas);
+        pack(step, MoveKind::ClusterBlas, align, built, keep)
     }
 }
 
@@ -1309,7 +1299,7 @@ fn mask_slots(lists: Vec<Option<Vec<u64>>>) -> Vec<(Vec<u64>, Vec<u32>)> {
     out
 }
 
-/// Consecutive runs of clusters of triangle counts `tris`, at most `BATCH_RESULTS` clusters
+/// Consecutive runs of clusters of triangle counts `tris`, at most `BATCH_CLUSTERS` clusters
 /// and `triangles` triangles each (a larger cluster alone).
 pub(crate) fn batches(tris: &[u32], triangles: u32) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
@@ -1317,7 +1307,7 @@ pub(crate) fn batches(tris: &[u32], triangles: u32) -> Vec<std::ops::Range<usize
     while start < tris.len() {
         let mut end = start;
         let mut sum = 0;
-        while end < tris.len() && end - start < BATCH_RESULTS {
+        while end < tris.len() && end - start < BATCH_CLUSTERS {
             if end > start && sum + tris[end] > triangles {
                 break;
             }

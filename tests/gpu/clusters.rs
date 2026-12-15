@@ -580,6 +580,32 @@ fn clas_pool_sizes_and_moves() {
     assert_clean();
 }
 
+/// One op builds thousands of cluster BLAS, the shrinking cuts of many meshes, over and over
+/// without losing the device.
+#[test]
+fn clas_many_blas_in_one_build() {
+    let mut b = Builder::new();
+    let clas = b.build_clas(&base_clusters(), data_flags(), 0, None, None);
+    b.flush();
+    let cuts = |mesh: u32| {
+        std::iter::successors(Some(10 + mesh * 37 % 68), |&n| Some(n * 3 / 5))
+            .take_while(|&n| n > 1)
+    };
+    let groups: Vec<Vec<u32>> = (0..)
+        .flat_map(cuts)
+        .take(8192)
+        .map(|n| (0..n).map(|c| c % 5).collect())
+        .collect();
+    for _ in 0..10 {
+        let mut b = Builder::new();
+        for _ in 0..20 {
+            b.build_blas(clas.addrs.gpu(), &groups, None);
+            b.flush();
+        }
+    }
+    assert_clean();
+}
+
 /// A PTLAS rewritten in place every frame with two frames in flight: each frame's trace
 /// sees that frame's instances.
 #[test]
