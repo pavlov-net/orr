@@ -294,8 +294,9 @@ public static const uint TESS_ARGS_DICE = 6;  ///< the grid over the dice list
 public static const uint TESS_ARGS_WELD = 9;  ///< the grid over the weld pass
 static const uint TESS_ARGS = 12;
 
-/// Bytes of `TessGpu.batched` per patch cluster: 128 triangles, then 256 vertices.
+/// Bytes of a batch's triangles in `TessGpu.batched`, 128 of them.
 public static const uint TESS_BATCH_TRIANGLE_BYTES = 3 * 128;
+/// Bytes of `TessGpu.batched` per patch cluster: the triangles, then 256 vertices.
 [Host] public static const uint TESS_BATCH_BYTES = TESS_BATCH_TRIANGLE_BYTES + 2 * 256;
 
 /// A tessellated entry's work memory.
