@@ -4,24 +4,29 @@
 //! them alpha masked, and 69 textures. The scene cooks at startup as one model, with no cook
 //! cache, and is lit by a sun through its open roof and `orr_atmosphere`'s sky, linked into
 //! orr's kernels as its environment and medium. Frames average in a scene-referred hook while
-//! the camera and the sun hold still. Windowed runs denoise with DLSS ray reconstruction where
-//! NGX is available, and an overlay shows frame and GPU pass times.
+//! the camera and the sun hold still. Windowed runs denoise with ray reconstruction where the
+//! device has it, unless `--reconstruction` says otherwise, and an overlay shows frame and GPU
+//! pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
-//! [--sun ELEVATION,AZIMUTH] [--reference] [--no-vsync] [--sdr] [--grade FILE] [--frames N]
-//! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory; without it the files download from
-//! the sample's repository into a temporary directory, removed once they cook. `--fabric` cooks the
-//! cloth as fabric, which the sample's opaque materials leave out: translucent and with sheen, both
-//! colored by the cloth's own base color, and seen from both sides. `NAME` is the view to start
-//! from, `--view` one logged by L. The sun's angles are in degrees, its azimuth from -Z toward +X.
-//! `--reference` renders the accumulation reference at 64 bounces and 64 dielectric vertices. Keys
-//! 1 to 3 jump between the views, WASD moves, Q and E sink and rise, shift moves faster and
-//! dragging with the right mouse button looks around. The arrow keys move the sun. L logs the view
-//! as a `--view` value and appends it to `sponza-views.txt` beside the executable. `--sdr` presents
-//! SDR even with the OS's HDR on, and H switches between SDR and HDR. `--grade FILE` grades the
-//! view from a text file (`orr_examples::grade` describes it), reread whenever it changes and
-//! written with a starter grade if it doesn't exist; C shows the view with or without it. Headless
-//! runs render 960 x 540, for 120 frames without `--frames`, and write the last frame as a PNG; a
+//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
+//! [--no-vsync] [--sdr] [--grade FILE] [--frames N]
+//! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
+//! without it the files download from the sample's repository into a temporary directory, removed
+//! once they cook. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
+//! out: translucent and with sheen, both colored by the cloth's own base color, and seen from both
+//! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
+//! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
+//! bounces and 64 dielectric vertices. Keys 1 to 3 jump between the views, WASD moves, Q and E sink
+//! and rise, shift moves faster and dragging with the right mouse button looks around. The arrow
+//! keys move the sun. L logs the view as a `--view` value and appends it to `sponza-views.txt`
+//! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
+//! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
+//! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
+//! window; headless runs default to off. `--grade FILE` grades the view from a text file
+//! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
+//! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
+//! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
 //! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
 //! PNG, as the display showed it: HDR from a window on an HDR display.
 
@@ -35,7 +40,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, Display, DisplayRequest, Exposure, Gt7Params,
-    HookPass, LocalExposure, MeterWeights, ScreenshotRequest, UiPass, ViewOutput,
+    HookPass, LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -61,6 +66,7 @@ use orr_examples::{
 use serde_json::{Value, json};
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
+const WINDOW_EXTENT: [u32; 2] = [1920, 1080];
 const HEADLESS_FRAMES: u64 = 120;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
@@ -290,11 +296,30 @@ fn run(options: &Options) -> Option<Capture> {
     };
     let mut sun = options.value("--sun").map_or(SUN_ANGLES, parse_sun);
     let reference = options.has("--reference");
+    let extent = options.extent(if options.headless {
+        HEADLESS_EXTENT
+    } else {
+        WINDOW_EXTENT
+    });
+    let asked = options.value("--reconstruction");
+    let reconstruction = match asked {
+        Some("off") => Reconstruction::Off,
+        Some("native") => Reconstruction::Dlaa,
+        Some("upscale") => Reconstruction::default(),
+        Some(other) => panic!("--reconstruction {other}: expected off, native or upscale"),
+        None if options.headless || reference => Reconstruction::Off,
+        None => Reconstruction::default(),
+    };
+    assert!(
+        !reference || reconstruction == Reconstruction::Off,
+        "--reference renders without reconstruction"
+    );
     let title = |camera: &Camera| format!("orr sponza: {}", camera.name);
     let (gltf, downloaded) = fetch(options);
 
     let gpu = device();
-    let mut window = (!options.headless).then(|| Window::new(&title(&camera), 1920, 1080));
+    let mut window =
+        (!options.headless).then(|| Window::new(&title(&camera), extent[0], extent[1]));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -319,8 +344,12 @@ fn run(options: &Options) -> Option<Capture> {
         .expect("display")
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if !options.headless && !reference {
-        enable_reconstruction(&mut renderer);
+    if reconstruction != Reconstruction::Off {
+        let on = enable_reconstruction(&mut renderer);
+        assert!(
+            on || asked.is_none(),
+            "no ray reconstruction here, which --reconstruction asks for"
+        );
     }
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(gltf)), FIRST_FRAME);
@@ -391,7 +420,7 @@ fn run(options: &Options) -> Option<Capture> {
     f.end().expect("end frame");
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = extent;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -480,10 +509,10 @@ fn run(options: &Options) -> Option<Capture> {
             }
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // A headless run's clock steps by a fixed amount, so its readout's GPU pass times alone
-        // measure anything.
-        if final_frame && options.headless {
-            log::info!("last readout of GPU pass times:\n{}", perf.figures());
+        // A headless run's clock steps by a fixed amount, so only its GPU pass times measure
+        // anything.
+        if final_frame {
+            log::info!("last readout:\n{}", perf.all_figures());
         }
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
@@ -501,7 +530,7 @@ fn run(options: &Options) -> Option<Capture> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (extent, ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let mut label = format!("{}  sun {:.0}, {:.0} deg", camera.name, sun[0], sun[1]);
                 if let Some(g) = &grade {
@@ -550,6 +579,7 @@ fn run(options: &Options) -> Option<Capture> {
                 references: Some(METER),
                 ..AutoExposure::default()
             }),
+            reconstruction,
             local_exposure: Some(LOCAL_EXPOSURE),
             grade: grade.as_ref().map_or_default(GradeFile::grade),
             gt7: grade.as_ref().map_or(TONEMAP, GradeFile::tonemap),
@@ -571,6 +601,13 @@ fn run(options: &Options) -> Option<Capture> {
         let rendered = f
             .render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
+        assert!(
+            rendered.reconstruction.is_some()
+                || reconstruction == Reconstruction::Off
+                || asked.is_none(),
+            "ray reconstruction runs at no extent as small as {extent:?}, which --reconstruction \
+             asks for"
+        );
         // A headless run waits for its path pipelines, so each frame runs the ones made for
         // exactly what its scene and settings ask for.
         assert!(
