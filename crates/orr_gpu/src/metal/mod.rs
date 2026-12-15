@@ -222,14 +222,6 @@ impl Garbage {
         self.pending = keep;
         done.into_iter().map(|(_, _, release)| release).collect()
     }
-
-    /// Takes every release, for the device's end.
-    fn take_all(&mut self) -> Vec<Release> {
-        std::mem::take(&mut self.pending)
-            .into_iter()
-            .map(|(_, _, release)| release)
-            .collect()
-    }
 }
 
 /// The live buffers by GPU address, for the Metal calls that take a buffer and an offset.

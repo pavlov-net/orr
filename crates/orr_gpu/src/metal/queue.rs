@@ -379,14 +379,18 @@ impl Queue {
     /// Waits on the CPU until everything committed to this queue has completed, for a CPU
     /// step that reads what it wrote; on the step thread.
     fn wait_for_gpu(&self) {
+        assert!(
+            self.wait_committed(600_000),
+            "the GPU did not reach a CPU step within ten minutes"
+        );
+    }
+
+    /// Whether everything committed to this queue completes within `ms`.
+    fn wait_committed(&self, ms: u64) -> bool {
         let value = self.host_value.fetch_add(1, Ordering::Relaxed) + 1;
         self.raw
             .signalEvent_value(ProtocolObject::from_ref(&*self.host_event.0), value);
-        assert!(
-            self.host_event
-                .waitUntilSignaledValue_timeoutMS(value, 600_000),
-            "the GPU did not reach a CPU step within ten minutes"
-        );
+        self.host_event.waitUntilSignaledValue_timeoutMS(value, ms)
     }
 
     /// Takes the timeline's next value, which `signal` signals once the work before it is
@@ -511,8 +515,8 @@ impl Drop for ReleaseWaiters<'_> {
 }
 
 impl Drop for Queue {
-    /// Lets the step thread finish what it was given, joins it, then releases the finished
-    /// lists: they hold allocations, which hold the device's shared state.
+    /// Lets the step thread finish what it was given, joins it and waits for the GPU, then
+    /// releases the finished lists: they hold allocations, which hold the device's shared state.
     fn drop(&mut self) {
         let thread = lock(&self.backlog).thread.take();
         if let Some(StepThread { send, handle }) = thread {
@@ -521,10 +525,8 @@ impl Drop for Queue {
                 log::error!("{:?} queue: the step thread panicked", self.kind);
             }
         }
-        let timeline = &self.shared.timelines[self.timeline() as usize];
-        timeline
-            .event
-            .waitUntilSignaledValue_timeoutMS(timeline.submitted.load(Ordering::Acquire), 10_000);
+        // Not for the timeline, whose last points a panicked step thread never signals.
+        self.wait_committed(u64::MAX);
         self.shared.collect();
     }
 }
