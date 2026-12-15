@@ -45,7 +45,7 @@ use crate::{Aabb, AffineRows, AssetId, Error, Result, Span};
 
 /// The instance page class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 1;
+pub const SCHEMA: u16 = 2;
 
 /// Records per page.
 pub const MAX_RECORDS: usize = 16_384;
@@ -70,7 +70,7 @@ const _: () = assert!(MAX_RECORDS * size_of::<MotionRow>() <= MOTION_WINDOW_BYTE
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct InstancePageHeader {
-    /// World cell of the page.
+    /// World cell of the page, whose edge [`cell_log2`](Self::cell_log2) gives.
     pub cell: [i32; 3],
     /// Cell-relative box of the records' translations, `origin` its low corner.
     pub origin: [f32; 3],
@@ -110,8 +110,8 @@ pub struct InstancePageHeader {
     pub motion_start: f64,
     /// Intervals in a window of rows, the last window up to the end.
     pub motion_window: u32,
-    /// Zero.
-    pub _pad: u32,
+    /// World cells are $2^{\mathit{cell\_log2}}\,\mathrm{m}$ on a side.
+    pub cell_log2: u32,
     /// The instance source whose page it is.
     pub source: AssetId,
 }

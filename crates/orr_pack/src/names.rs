@@ -50,7 +50,8 @@ pub enum ModelBase {
     Whole,
     /// A name from the source, such as a node or prim name or a prim path: `N/model/<name>`.
     Source(String),
-    /// A node by index, where its name is empty or taken: `N/model/node/<i>`.
+    /// A node by index, where its name is empty, or taken in a source whose other names are
+    /// unique: `N/model/node/<i>`.
     Node(u32),
     /// A mesh of the source by index: `N/model/mesh/<i>`.
     Mesh(u32),
@@ -72,6 +73,10 @@ pub enum Derived {
     Moved,
     /// A prototype whose prim's name and path other models take: `prototype`.
     Prototype,
+    /// Node `i` of a source whose node names repeat: `node/<i>`.
+    Node(u32),
+    /// The copies of an instanced node that hang from a model with the node's own name: `copies`.
+    Copies,
     /// A repeated rigid piece of the mesh: `unit/<i>`.
     Unit(u32),
     /// What layout partition `p` holds of it, for a partition held by a group:
@@ -141,6 +146,8 @@ impl ModelName {
                 Derived::Binding(p) => push(&mut out, &["binding", &escape(p)]),
                 Derived::Moved => push(&mut out, &["moved"]),
                 Derived::Prototype => push(&mut out, &["prototype"]),
+                Derived::Node(i) => push(&mut out, &["node", &i.to_string()]),
+                Derived::Copies => push(&mut out, &["copies"]),
                 Derived::Unit(i) => push(&mut out, &["unit", &i.to_string()]),
                 Derived::Partition(p) => push(&mut out, &["partition", &p.to_string()]),
             }
@@ -189,6 +196,8 @@ impl fmt::Display for ModelName {
             Derived::Binding(p) => p.clone(),
             Derived::Moved => "moved".into(),
             Derived::Prototype => "prototype".into(),
+            Derived::Node(i) => format!("node/{i}"),
+            Derived::Copies => "copies".into(),
             Derived::Unit(i) => format!("unit/{i}"),
             Derived::Partition(p) => format!("partition/{p}"),
         }));

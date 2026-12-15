@@ -35,7 +35,7 @@ public struct InstancePageHeader
     float4 motion_right[3];
     uint2 motion_start; // the bits of an f64
     uint motion_window;
-    uint _pad;
+    uint cell_log2;
     uint4 source;
 }
 

@@ -581,6 +581,8 @@ impl ArchiveWriter {
             self.names.len(),
             self.mount.len(),
         );
+        let index_len = u32::try_from(l.index_len)
+            .map_err(|_| Error::InvalidBlob("tables and mount blobs over 4 GiB"))?;
         let payload = self.payload.take().expect("writer is live");
         let index_offset = match &payload {
             Payload::Memory(v) => v.len() as u64,
@@ -601,7 +603,7 @@ impl ArchiveWriter {
         let header = Header {
             magic: MAGIC,
             version: FORMAT_VERSION,
-            index_len: l.index_len as u32,
+            index_len,
             file_len: index_offset + l.index_len as u64,
             entry_count: self.entries.len() as u32,
             blob_count: self.blobs.len() as u32,

@@ -315,6 +315,8 @@ pub(crate) struct MountAccel {
 pub(crate) struct AccelShared {
     pub(crate) kernels: AccelKernels,
     pub(crate) limits: AccelLimits,
+    /// [`RendererDesc::cell_log2`](crate::RendererDesc::cell_log2), which instance pages must have.
+    pub(crate) cell_log2: u32,
     pub(crate) clusters: ClusterTable,
 }
 

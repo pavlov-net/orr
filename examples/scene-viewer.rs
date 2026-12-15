@@ -1,26 +1,27 @@
-//! A viewer for scenes orr cooks: a USD stage or a glTF file, `SCENE`, cooked at startup, under
-//! `orr_atmosphere`'s sky in clean air, linked into orr's kernels as their environment and
-//! medium, whose suns are the scene's distant lights; a USD stage's dome lights add their own
-//! light, and a scene with no lights at all, emissive surfaces aside, gets a sun. A USD stage's
-//! Catmull-Clark meshes cook as subdivision cages. It renders in real time through one of the
-//! scene's cameras, with its lens's depth of field where it has a film back, and denoises with
-//! ray reconstruction at the output's size where the platform has it. `--reference` renders the
-//! accumulation reference instead, through the same lens, and averages its frames in a
-//! scene-referred hook.
+//! A viewer for scenes orr cooks: a USD stage or a glTF file, `SCENE`, cooked at startup, or a pack
+//! `orr_cook` wrote, mounted as it is, under `orr_atmosphere`'s sky in clean air, linked into orr's
+//! kernels as their environment and medium, whose suns are the scene's distant lights; a USD
+//! stage's dome lights add their own light, and a scene with no lights at all, emissive surfaces
+//! aside, gets a sun. A USD stage's Catmull-Clark meshes cook as subdivision cages. It renders in
+//! real time through one of the scene's cameras, with its lens's depth of field where it has a film
+//! back, and denoises with ray reconstruction at the output's size where the platform has it.
+//! `--reference` renders the accumulation reference instead, through the same lens, and averages
+//! its frames in a scene-referred hook.
 //!
-//! `scene-viewer SCENE [--camera NAME] [--hull] [--width W] [--fog DENSITY,FALLOFF]
-//! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--frames N] [--headless]
-//! [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook as USD, `.gltf` and `.glb`
-//! as glTF. The camera is the scene's camera `NAME`, by its name or the end of its USD prim path,
-//! or its only one; a scene with no camera is seen from one that frames what it places. `--hull`
-//! cooks a stage's Catmull-Clark meshes as their control faces. The image is `W` pixels wide,
-//! 1920 unless told otherwise, and as tall as the camera's aspect makes it, 16:9 where the
-//! camera leaves it to the output. `--fog` adds height fog whose extinction at the ground is
-//! `DENSITY` per meter, falling by e over `FALLOFF` m. `--no-reconstruction` shows real time's
-//! own frames, without ray reconstruction. `--photons` sets the reference's caustic photons each
-//! frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the exposure, which is automatic
-//! without it. Headless runs render [`HEADLESS_FRAMES`] frames, or [`REFERENCE_FRAMES`] with
-//! `--reference`, unless told otherwise, and write the last as a PNG; a windowed run needs
+//! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--hull] [--width W] [--fog DENSITY,FALLOFF]
+//! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S] [--frames N]
+//! [--headless] [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook
+//! as USD, `.gltf` and `.glb` as glTF, and an `.orr` file is a pack, of which `--asset` names the
+//! scene to view where it holds several. The camera is the scene's camera `NAME`, by its name or
+//! the end of its USD prim path, or its only one; a scene with no camera is seen from one that
+//! frames what it places. `--hull` cooks a stage's Catmull-Clark meshes as their control faces. The
+//! image is `W` pixels wide, 1920 unless told otherwise, and as tall as the camera's aspect makes
+//! it, 16:9 where the camera leaves it to the output. `--fog` adds height fog whose extinction at
+//! the ground is `DENSITY` per meter, falling by e over `FALLOFF` m. `--no-reconstruction` shows
+//! real time's own frames, without ray reconstruction. `--photons` sets the reference's caustic
+//! photons each frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the exposure, which is
+//! automatic without it. Headless runs render [`HEADLESS_FRAMES`] frames, or [`REFERENCE_FRAMES`]
+//! with `--reference`, unless told otherwise, and write the last as a PNG; a windowed run needs
 //! `--frames` to write one, panel included. `--shots` renders several images headless from one
 //! cook: each line of `FILE` is `OUT [--sun ELEVATION,AZIMUTH] [--fog DENSITY,FALLOFF]`, which
 //! turns the first sun to the light at `ELEVATION` and `AZIMUTH` degrees (the azimuth from -Z
@@ -28,11 +29,13 @@
 //! afresh and writes the last to `OUT`, a path from `FILE`'s folder. The log gives the time per
 //! frame once exposure has settled.
 //!
-//! A windowed run has a panel over the view, starting where the flags put it, that changes
-//! while the view runs: the atmosphere's aerosol, air, ground and height fog; the sky's suns,
-//! where the scene's own distant lights can be turned and dimmed and others added and removed;
-//! the exposure; and whether the view renders in real time, with or without ray
-//! reconstruction, or as the reference, whose mean starts over at every change.
+//! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
+//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise.
+//! A panel over the view, starting where the flags put it, changes while the view runs: the
+//! atmosphere's aerosol, air, ground and height fog; the sky's suns, where the scene's own distant
+//! lights can be turned and dimmed and others added and removed; the exposure; how fast the keys
+//! move; and whether the view renders in real time, with or without ray reconstruction, or as the
+//! reference, whose mean starts over at every change.
 //!
 //! The viewer places the cage of the model a stage's partitions cook into, as no partition does.
 //! A stage with Catmull-Clark meshes in other models, such as instancer prototypes and rigs,
@@ -40,6 +43,7 @@
 //! meshes and rigs, are left out, with a warning, and the sky takes at most [`MAX_SKY_LIGHTS`]
 //! suns.
 
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,14 +52,15 @@ use std::time::{Duration, Instant};
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting};
 use orr::math::camera::rh::view;
-use orr::math::{Affine3, DVec3, Vec3};
+use orr::math::{Affine3, BVec3, DVec3, IVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Display, DisplayRequest, Exposure, ExposureTelemetry, HookPass,
     Reconstruction, ScreenshotRequest, ViewOutput,
 };
+use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::{CameraFrame, CameraSource, LayoutInfo};
 use orr::pack::model::ModelInfo;
-use orr::pack::{Aabb, Archive, AssetId, Class, Target, names};
+use orr::pack::{Aabb, Archive, AssetId, Class, Entry, Target, names};
 use orr::scene::{
     DepthOfField, DirectionalLight, Focus, FrameStats, GroupKind, GroupWriter, InstanceFlags,
     Layout, Lens, Light, LightId, PackSource, PartitionRef, ProducerId, Projection, RendererDesc,
@@ -66,6 +71,7 @@ use orr_atmosphere::{
     Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source, Subdivision, UsdSettings};
+use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
@@ -73,6 +79,7 @@ use orr_examples::scene::{FOV_Y, angles, direction, sun};
 use orr_examples::window::Window;
 use orr_examples::{
     Options, assert_clean, device, enable_reconstruction, entry_head, fixed_time, mount_at,
+    read_blob,
 };
 
 const HEADLESS_FRAMES: u64 = 240;
@@ -80,11 +87,13 @@ const REFERENCE_FRAMES: u64 = 1024;
 const WIDTH: u32 = 1920;
 /// The output's width over height where the camera leaves it to the output.
 const ASPECT: f32 = 16.0 / 9.0;
-/// The name of the asset the scene cooks to.
+/// The name of the asset a scene cooked at startup cooks to.
 const ASSET: &str = "scene";
 /// The direction from a scene without a camera to the camera that frames it: in front, to the
 /// right and above.
 const FRAMING_VIEW: Vec3 = Vec3::new(0.5, 0.35, 1.0);
+/// How fast the keys move without `--speed`, in m/s.
+const WALK_SPEED: f32 = 2.0;
 /// The frame id the scene is created after, so that headless runs repeat.
 const FIRST_FRAME: u64 = 8;
 /// The reference's bounces and dielectric vertices.
@@ -125,12 +134,25 @@ fn main() {
             ev100: e.parse().expect("--ev100 takes a number"),
         });
 
+    let speed: f32 = options.value("--speed").map_or(WALK_SPEED, |s| {
+        s.parse().expect("--speed takes a number of m/s")
+    });
+
     let gpu = device();
-    let (pack, cage) = cook(&scene_path, options.has("--hull"));
-    let desc = RendererDesc {
+    let Pack {
+        source,
+        archive,
+        asset,
+        cage,
+    } = Pack::of(&scene_path, &options);
+    let mut desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
+    if let Some(page) = entries(&archive, Class::InstancePage).next() {
+        let page = InstancePageInfo::parse(&read_blob(&archive, page, 0));
+        desc.cell_log2 = page.expect("an instance page").header.cell_log2;
+    }
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     // A windowed run can switch to real time and ray reconstruction later.
     let wants_reconstruction = !reference && !options.has("--no-reconstruction");
@@ -142,24 +164,22 @@ fn main() {
         if reconstruction { "on" } else { "off" }
     );
     let _workers = orr_examples::Workers::machine(renderer.loading());
-    let (mount, mut frame) = mount_at(
-        &mut renderer,
-        PackSource::Memory(Arc::clone(&pack)),
-        FIRST_FRAME,
-    );
+    let (mount, mut frame) = mount_at(&mut renderer, source, FIRST_FRAME);
     let layout = renderer
-        .layout(mount, AssetId::from_name(&names::layout(ASSET)))
+        .layout(mount, AssetId::from_name(&names::layout(&asset)))
         .expect("the scene's layout");
     let cage = cage.then(|| {
         renderer
             .model(
                 mount,
-                AssetId::from_name(&names::ModelName::WHOLE.entry(ASSET)),
+                AssetId::from_name(&names::ModelName::WHOLE.entry(&asset)),
             )
             .expect("the stage's model")
     });
-    let camera =
-        pick_camera(&layout, options.value("--camera")).unwrap_or_else(|| framing_camera(&pack));
+    let camera = pick_camera(&layout, options.value("--camera"))
+        .unwrap_or_else(|| framing_camera(&archive, &asset));
+    // Its index holds every mount blob.
+    drop(archive);
     log::info!("camera {}", camera.name);
     let aspect = camera.frame.aspect().unwrap_or(ASPECT);
     let extent = [width, (width as f32 / aspect).round() as u32];
@@ -216,6 +236,7 @@ fn main() {
                 Exposure::Auto(auto) => auto.reference_ev100,
             },
             reconstruction_available,
+            speed,
             perf: Perf::default(),
             shown: None,
             telemetry: None,
@@ -403,6 +424,12 @@ fn main() {
         first_sun.is_some() || shots.iter().all(|s| s.sun.is_none()),
         "--sun turns the scene's first sun"
     );
+    let mut eye = Camera::placed(
+        "eye",
+        camera.position,
+        camera.rotation,
+        camera.frame.fov_y(),
+    );
     let mut last: Option<(u64, TimelinePoint)> = None;
     // When the frames after the first `SETTLE_FRAMES` started, to time them.
     let mut timed = None;
@@ -423,9 +450,14 @@ fn main() {
             break;
         }
         if let (Some(w), Some(p)) = (window.as_mut(), panel.as_mut()) {
-            p.count_frame(renderer.stats());
+            let dt = p.count_frame(renderer.stats());
             let mean_frames = average.frames();
             w.run_egui(|input| p.show(input, &mut settings, mean_frames));
+            let was = eye;
+            eye.fly(w, p.speed, dt);
+            if settings.reference && eye != was {
+                average.restart(SETTLE_FRAMES);
+            }
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
         // Headless, the shot this frame renders and whether it starts or ends it.
@@ -510,10 +542,10 @@ fn main() {
         let view = LitView {
             scene,
             history,
-            position: camera.position,
-            rotation: camera.rotation,
+            position: eye.position,
+            rotation: eye.rotation(),
             projection: Projection {
-                fov_y: camera.frame.fov_y(),
+                fov_y: eye.fov_y,
                 near: camera.near,
             },
             lens: Lens {
@@ -603,11 +635,74 @@ fn main() {
     assert_clean();
 }
 
+/// The pack the view mounts.
+struct Pack {
+    source: PackSource,
+    archive: Archive,
+    /// The scene's name in the pack.
+    asset: String,
+    /// It holds the cage the viewer places.
+    cage: bool,
+}
+
+impl Pack {
+    /// The pack at `path`, or the one the scene at `path` cooks to.
+    fn of(path: &Path, options: &Options) -> Self {
+        let name = options.value("--asset");
+        let hull = options.has("--hull");
+        let is_pack = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("orr"));
+        let (source, archive, asset) = if is_pack {
+            assert!(
+                !hull,
+                "--hull applies to a stage as it cooks, not to a pack"
+            );
+            let archive = Archive::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let asset = pick_scene(&archive, name);
+            (PackSource::File(path.to_owned()), archive, asset)
+        } else {
+            assert!(name.is_none(), "--asset names a scene of a pack");
+            let bytes = cook(path, hull);
+            let archive = Archive::from_memory(Arc::clone(&bytes)).expect("the cooked pack");
+            (PackSource::Memory(bytes), archive, ASSET.into())
+        };
+        let (cage, others) = cages(&archive, &asset);
+        for other in others {
+            log::warn!("{other}: the viewer places only the stage's own cage, so it is left out");
+        }
+        Self {
+            source,
+            archive,
+            asset,
+            cage,
+        }
+    }
+}
+
+/// The entries of `class`.
+fn entries(archive: &Archive, class: Class) -> impl Iterator<Item = &Entry> {
+    let of_class = move |e: &&Entry| e.class == class as u16;
+    archive.entries().iter().filter(of_class)
+}
+
+/// The scene `name` of a pack, or its only one.
+fn pick_scene(archive: &Archive, name: Option<&str>) -> String {
+    let scenes: Vec<&str> = entries(archive, Class::Layout)
+        .filter_map(|e| archive.name(e).strip_suffix(&names::layout("")))
+        .collect();
+    match (name, scenes.as_slice()) {
+        (Some(n), _) if scenes.contains(&n) => n.to_owned(),
+        (None, [one]) => (*one).to_owned(),
+        (None, []) => panic!("the pack holds no scene"),
+        _ => panic!("the pack holds scenes {scenes:?}; pick one with --asset"),
+    }
+}
+
 /// Cooks the scene at `path` into a pack in memory, logging what the cook warned of. A stage's
 /// Catmull-Clark meshes cook as cages unless `hull`, or unless a model the viewer doesn't place
-/// holds one; they then cook as polygons. Also returns whether the pack holds the cage the viewer
-/// places.
-fn cook(path: &Path, hull: bool) -> (Arc<[u8]>, bool) {
+/// holds one; they then cook as polygons.
+fn cook(path: &Path, hull: bool) -> Arc<[u8]> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -616,7 +711,7 @@ fn cook(path: &Path, hull: bool) -> (Arc<[u8]>, bool) {
         Some("usd" | "usda" | "usdc" | "usdz") => true,
         Some("gltf" | "glb") => false,
         _ => panic!(
-            "{}: scene-viewer reads .usd, .usda, .usdc, .usdz, .gltf and .glb files",
+            "{}: scene-viewer reads .usd, .usda, .usdc, .usdz, .gltf, .glb and .orr files",
             path.display()
         ),
     };
@@ -661,7 +756,7 @@ fn cook(path: &Path, hull: bool) -> (Arc<[u8]>, bool) {
             panic!("cooking {}: {e}{hint}", path.display())
         })
     };
-    let ((pack, warnings), cage) = if !usd {
+    let (pack, warnings) = if !usd {
         if hull {
             log::warn!("--hull applies to USD stages only");
         }
@@ -669,45 +764,40 @@ fn cook(path: &Path, hull: bool) -> (Arc<[u8]>, bool) {
             path: path.to_owned(),
             settings: GltfSettings::default(),
         };
-        let cooked =
-            cook_source(source).unwrap_or_else(|e| panic!("cooking {}: {e}", path.display()));
-        (cooked, false)
+        cook_source(source).unwrap_or_else(|e| panic!("cooking {}: {e}", path.display()))
     } else if hull {
-        (cook_usd(Subdivision::Hull), false)
+        cook_usd(Subdivision::Hull)
     } else {
         let cooked = cook_usd(Subdivision::Cage);
-        let (whole, others) = cages(&cooked.0);
-        match others.first() {
+        let archive = Archive::from_memory(Arc::clone(&cooked.0)).expect("the cooked pack");
+        match cages(&archive, ASSET).1.first() {
             Some(other) => {
                 log::warn!(
                     "{other}: the viewer places only the stage's own cage, so its Catmull-Clark \
                      meshes cook as polygons"
                 );
-                (cook_usd(Subdivision::Hull), false)
+                cook_usd(Subdivision::Hull)
             }
-            None => (cooked, whole),
+            None => cooked,
         }
     };
     for warning in &warnings {
         log::warn!("{warning}");
     }
-    (pack, cage)
+    pack
 }
 
-/// Whether the pack holds a cage of the model the stage's partitions cook into, which the viewer
-/// places as no partition does, and the other cages it holds, which nothing would place.
-fn cages(pack: &Arc<[u8]>) -> (bool, Vec<String>) {
-    let archive = Archive::from_memory(Arc::clone(pack)).expect("the cooked pack");
-    let placed = AssetId::from_name(&names::ModelName::WHOLE.subd(ASSET));
+/// Whether the pack holds a cage of the model the partitions of scene `asset` cook into, which the
+/// viewer places as no partition does, and the scene's other cages, which nothing would place.
+fn cages(archive: &Archive, asset: &str) -> (bool, Vec<String>) {
+    let placed = AssetId::from_name(&names::ModelName::WHOLE.subd(asset));
+    let of_scene = format!("{asset}/");
     let mut whole = false;
     let mut others = Vec::new();
-    for e in archive.entries() {
-        if Class::from_u16(e.class) != Some(Class::Subd) {
-            continue;
-        }
+    for e in entries(archive, Class::Subd) {
         if e.id == placed {
             whole = true;
-        } else {
+        } else if archive.name(e).starts_with(&of_scene) {
             others.push(archive.name(e).to_owned());
         }
     }
@@ -744,13 +834,15 @@ fn pick_camera(layout: &Layout, name: Option<&str>) -> Option<CameraSource> {
     }
 }
 
-/// A camera that frames the bounds of what the scene places without an instancer or a pose,
-/// from [`FRAMING_VIEW`], for a scene with no camera.
-fn framing_camera(pack: &Arc<[u8]>) -> CameraSource {
-    let archive = Archive::from_memory(Arc::clone(pack)).expect("the cooked pack");
-    let head = |name: &str| entry_head(&archive, AssetId::from_name(name));
-    let layout = LayoutInfo::parse(&head(&names::layout(ASSET)).expect("the scene's layout"))
-        .expect("the scene's layout");
+/// A camera that frames the bounds of what the scene places without a pose, from
+/// [`FRAMING_VIEW`], for a scene with no camera.
+fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
+    let layout = entry_head(archive, AssetId::from_name(&names::layout(asset)));
+    let layout = LayoutInfo::parse(&layout.expect("the scene's layout")).expect("a layout");
+    let model_bounds = |id| {
+        let head = entry_head(archive, id)?;
+        Some(ModelInfo::parse(&head).expect("a model").header.bounds)
+    };
     let posed: Vec<AssetId> = layout
         .partitions
         .iter()
@@ -761,14 +853,42 @@ fn framing_camera(pack: &Arc<[u8]>) -> CameraSource {
         (0..layout.partitions.len() as u32)
             .map(|p| names::ModelName::new(names::ModelBase::Partition(p))),
     ) {
-        let name = m.entry(ASSET);
-        if let Some(h) = head(&name).filter(|_| !posed.contains(&AssetId::from_name(&name))) {
-            bounds.union(&ModelInfo::parse(&h).expect("a model").header.bounds);
+        let id = AssetId::from_name(&m.entry(asset));
+        if let Some(b) = model_bounds(id).filter(|_| !posed.contains(&id)) {
+            bounds.union(&b);
+        }
+    }
+    let sources: HashSet<AssetId> = layout
+        .partitions
+        .iter()
+        .flat_map(|p| p.sources.iter().copied())
+        .collect();
+    for e in entries(archive, Class::InstancePage) {
+        let page = read_blob(archive, e, 0);
+        let info = InstancePageInfo::parse(&page).expect("an instance page");
+        if !sources.contains(&info.header.source) {
+            continue;
+        }
+        let records = read_blob(archive, e, 1);
+        let (cell, records) = instance::decode(&page, &records).expect("an instance page");
+        let models: Vec<(Vec3, Vec3)> = info
+            .prototypes
+            .iter()
+            .map(|p| model_bounds(p.model).expect("a placed model"))
+            .map(|b| (Vec3::from(b.min), Vec3::from(b.max)))
+            .collect();
+        let origin = IVec3::from(cell).as_vec3() * (info.header.cell_log2 as f32).exp2();
+        for (prototype, placed) in records {
+            let (lo, hi) = models[usize::from(prototype)];
+            for c in 0..8 {
+                let p = Vec3::select(BVec3::new(c & 1 != 0, c & 2 != 0, c & 4 != 0), hi, lo);
+                bounds.extend((origin + placed.transform_point3(p)).to_array());
+            }
         }
     }
     assert!(
         bounds != Aabb::EMPTY,
-        "the scene has no camera and nothing outside instancers and rigs to frame; give it a camera"
+        "the scene has no camera and nothing outside rigs to frame; give it a camera"
     );
     let (lo, hi) = (Vec3::from(bounds.min), Vec3::from(bounds.max));
     let center = (lo + hi) * 0.5;
@@ -779,7 +899,8 @@ fn framing_camera(pack: &Arc<[u8]>) -> CameraSource {
         name: "framing".into(),
         position: eye.as_dvec3(),
         rotation: view::look_at_quat(eye, center, Vec3::Y).inverse(),
-        near: distance * 1e-3,
+        // Near enough to fly up to what a large scene places.
+        near: (distance * 1e-3).min(0.05),
         frame: CameraFrame::Fov {
             fov_y: FOV_Y,
             aspect: None,
@@ -853,12 +974,14 @@ fn read_shots(path: &Path) -> Vec<Shot> {
 /// The scene's path: the first of the example's own arguments that is neither a flag nor a
 /// flag's value.
 fn scene_path(options: &Options) -> PathBuf {
-    const TAKE_VALUES: [&str; 6] = [
+    const TAKE_VALUES: [&str; 8] = [
+        "--asset",
         "--camera",
         "--width",
         "--fog",
         "--photons",
         "--ev100",
+        "--speed",
         "--shots",
     ];
     let mut args = options.rest.iter();
@@ -907,6 +1030,8 @@ struct Panel {
     /// The fixed exposure the panel switches to while it has read none from the view.
     ev100: f32,
     reconstruction_available: bool,
+    /// How fast the keys move, in m/s.
+    speed: f32,
     perf: Perf,
     /// When the last frame was counted.
     shown: Option<Instant>,
@@ -927,12 +1052,16 @@ fn aerosols() -> [(&'static str, Aerosol); 6] {
 }
 
 impl Panel {
-    /// Counts a frame, with `stats` the last completed frame's, from the second on.
-    fn count_frame(&mut self, stats: &FrameStats) {
+    /// Counts a frame, with `stats` the last completed frame's, from the second on, and returns
+    /// the seconds since the one before, 0 at the first.
+    fn count_frame(&mut self, stats: &FrameStats) -> f32 {
         let now = Instant::now();
-        if let Some(last) = self.shown.replace(now) {
-            self.perf.add((now - last).as_secs_f64(), stats);
-        }
+        let Some(last) = self.shown.replace(now) else {
+            return 0.0;
+        };
+        let dt = now - last;
+        self.perf.add(dt.as_secs_f64(), stats);
+        dt.as_secs_f32()
     }
 
     /// Lays the panel out for `input`, changing `settings`, with `mean_frames` frames in the
@@ -948,6 +1077,7 @@ impl Panel {
             fog,
             ev100,
             reconstruction_available,
+            speed,
             perf,
             shown: _,
             telemetry,
@@ -970,6 +1100,7 @@ impl Panel {
                                 telemetry.as_ref(),
                                 mean_frames,
                             );
+                            ui.add(log_slider(speed, 0.01..=1000.0, "move speed (m/s)"));
                         });
                     egui::CollapsingHeader::new("Suns")
                         .default_open(true)

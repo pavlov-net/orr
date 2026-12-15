@@ -1,6 +1,6 @@
 //! A camera flown with the keyboard and the mouse, and written down as a `--view` value.
 
-use orr::math::{Quat, Vec3};
+use orr::math::{DVec3, EulerRot, Quat, Vec3};
 
 use crate::window::{KeyCode, Window};
 
@@ -13,10 +13,12 @@ const LOOK_SCALE: f32 = 0.0025;
 #[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
     pub name: &'static str,
-    pub position: Vec3,
+    pub position: DVec3,
     /// Yaw about +Y and pitch, in radians; yaw 0 looks down -Z.
     pub yaw: f32,
     pub pitch: f32,
+    /// Roll about the view, in radians, which flying keeps.
+    pub roll: f32,
     pub fov_y: f32,
 }
 
@@ -25,15 +27,30 @@ impl Camera {
         let d = (at - eye).normalize();
         Camera {
             name,
-            position: eye,
+            position: eye.as_dvec3(),
             yaw: (-d.x).atan2(-d.z),
             pitch: d.y.asin(),
+            roll: 0.0,
             fov_y: fov_y_degrees.to_radians(),
         }
     }
 
+    /// A camera at `position` turned by `rotation`, with a vertical field of view of `fov_y`
+    /// radians.
+    pub fn placed(name: &'static str, position: DVec3, rotation: Quat, fov_y: f32) -> Self {
+        let (yaw, pitch, roll) = rotation.to_euler(EulerRot::YXZ);
+        Camera {
+            name,
+            position,
+            yaw,
+            pitch,
+            roll,
+            fov_y,
+        }
+    }
+
     pub fn rotation(&self) -> Quat {
-        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch)
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, self.roll)
     }
 
     /// `--view`'s value: `x,y,z,yaw,pitch,fov`, the angles in degrees.
@@ -47,14 +64,15 @@ impl Camera {
         };
         Camera {
             name: "view",
-            position: Vec3::new(x, y, z),
+            position: Vec3::new(x, y, z).as_dvec3(),
             yaw: yaw.to_radians(),
             pitch: pitch.to_radians(),
+            roll: 0.0,
             fov_y: fov.to_radians(),
         }
     }
 
-    /// This view as a `--view` value.
+    /// This view as a `--view` value, which has no roll.
     pub fn view(&self) -> String {
         let p = self.position;
         format!(
@@ -82,7 +100,7 @@ impl Camera {
             + Vec3::Y * window.axis(KeyCode::KeyE, KeyCode::KeyQ);
         let run = window.held(KeyCode::ShiftLeft) || window.held(KeyCode::ShiftRight);
         let speed = if run { speed * RUN_SCALE } else { speed };
-        self.position += walk.normalize_or_zero() * speed * dt;
+        self.position += (walk.normalize_or_zero() * speed * dt).as_dvec3();
     }
 }
 

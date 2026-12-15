@@ -551,7 +551,7 @@ fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        let position = camera.position.as_dvec3();
+        let position = camera.position;
         {
             let mut w = f.scene(scene).expect("scene writer");
             w.set_light(sun_light, &Light::Directional(solar_disc(direction(sun))))

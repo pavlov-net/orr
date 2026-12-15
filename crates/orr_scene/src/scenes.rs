@@ -257,7 +257,8 @@ pub struct RendererDesc {
     /// first view asks for, which come from the caches as jobs. Off, the calling thread never
     /// touches the driver for them: they always start as jobs too.
     pub try_cached_paths: bool,
-    /// World cells are $2^{\mathit{cell\_log2}}\,\mathrm{m}$ on a side.
+    /// World cells are $2^{\mathit{cell\_log2}}\,\mathrm{m}$ on a side. A pack whose instance pages
+    /// have cells of another size fails to mount ([`Error::CellSize`]).
     pub cell_log2: u32,
     /// Archive reads are positioned reads on workers even where the system's completion
     /// ring (IoRing, io_uring) is available.
@@ -662,6 +663,7 @@ impl Scenes {
                 micromaps: b.micromap_pages,
                 mesh_resident_max: b.mesh_resident_max,
             },
+            cell_log2: desc.cell_log2,
             clusters: ClusterTable::new(device, pools.mesh, pool_block(device, b, pools))?,
         });
         let materials = MaterialTable::new(device, desc.kernels.surface_declares)?;

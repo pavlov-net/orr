@@ -20,7 +20,7 @@ use orr::output::Screenshot;
 use orr::output::dlss::DlssSdk;
 #[cfg(dlss)]
 use orr::output::dlss::Uuid;
-use orr::pack::{Archive, AssetId};
+use orr::pack::{Archive, AssetId, Entry};
 use orr::scene::{DomeGpu, FrameTime, Lens, LoadState, Loading, MountId, PackSource};
 use orr::{FrameDesc, Renderer};
 
@@ -586,10 +586,17 @@ pub fn environment_map(
 
 /// Blob 0 of entry `id` in `archive`, decoded: the header a CPU reader parses.
 pub fn entry_head(archive: &Archive, id: AssetId) -> Option<Vec<u8>> {
-    let b = archive.blobs(archive.find(id)?).first()?;
+    Some(read_blob(archive, archive.find(id)?, 0))
+}
+
+/// Blob `i` of `entry` in `archive`, decoded.
+pub fn read_blob(archive: &Archive, entry: &Entry, i: usize) -> Vec<u8> {
+    let b = &archive.blobs(entry)[i];
     let mut bytes = vec![0; b.raw_len as usize];
-    archive.read(b, &mut bytes).ok()?;
-    Some(bytes)
+    archive
+        .read(b, &mut bytes)
+        .unwrap_or_else(|e| panic!("{}: {e}", archive.name(entry)));
+    bytes
 }
 
 /// How long dropping [`Workers`] waits for them, which covers the jobs that take milliseconds.

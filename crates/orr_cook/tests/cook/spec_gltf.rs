@@ -2316,10 +2316,126 @@ fn a_moving_instanced_node_shares_no_name_with_its_rig() {
     );
     assert!(
         a.find(AssetId::from_name(
-            &ModelName::new(ModelBase::Node(0)).mesh("g")
+            &ModelName::source("mover").with(Derived::Node(0)).mesh("g")
         ))
         .is_some()
     );
+}
+
+/// L742: names are not guaranteed to be unique. Instanced nodes that share theirs, standing
+/// still, moving or skinned, cook to models of their own, each placed by its own instances.
+#[test]
+fn instanced_nodes_may_share_a_name() {
+    let path = dir("shared-names").join("scene.glb");
+    let mut g = Glb::default();
+    let (pa, ja, wa) = skinned_triangle(&mut g);
+    let ta = g.floats(&[[0.0f32], [1.0]], "SCALAR");
+    let va = g.floats(&[[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0]], "VEC3");
+    let ats: Vec<usize> = (1..=4)
+        .map(|n| {
+            let at: Vec<[f32; 3]> = (0..n).map(|y| [0.0, y as f32, 0.0]).collect();
+            g.floats(&at, "VEC3")
+        })
+        .collect();
+    let node = |at: usize, more: &str| {
+        format!(
+            r#"{{"name":"fan",{more}"extensions":{{"EXT_mesh_gpu_instancing":{{"attributes":{{"TRANSLATION":{at}}}}}}}}}"#
+        )
+    };
+    let nodes = [
+        node(ats[0], r#""mesh":0,"#),
+        node(ats[1], r#""mesh":0,"#),
+        node(ats[2], r#""mesh":0,"children":[4],"#),
+        node(ats[3], r#""mesh":1,"skin":0,"#),
+        r#"{"name":"child","mesh":0}"#.into(),
+        r#"{"name":"hip"}"#.into(),
+        r#"{"name":"ground","mesh":0}"#.into(),
+    ]
+    .join(",\n");
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0,1,2,3,5,6]}}],
+"extensionsUsed":["EXT_mesh_gpu_instancing"],
+"nodes":[{nodes}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa}}}}}]}},
+{{"primitives":[{{"attributes":{{"POSITION":{pa},"JOINTS_0":{ja},"WEIGHTS_0":{wa}}}}}]}}],
+"skins":[{{"joints":[5]}}],
+"animations":[{{"name":"go","samplers":[{{"input":{ta},"output":{va}}}],
+"channels":[{{"sampler":0,"target":{{"node":2,"path":"translation"}}}}]}}]"#
+        ),
+    );
+    let settings = GltfSettings {
+        mesh_overrides: vec![(
+            "fan".into(),
+            orr_cook::MeshPatch {
+                lod: Some(orr_cook::LodMode::Dag),
+                ..Default::default()
+            },
+        )],
+        ..GltfSettings::default()
+    };
+    let (a, _) = cook(&path, settings).unwrap();
+    let by_index = |n| ModelName::source("fan").with(Derived::Node(n));
+    let mut placed = std::collections::BTreeMap::new();
+    for e in a.entries() {
+        if e.class == Class::InstancePage as u16 {
+            let head = read(&a, &a.blobs(e)[0]);
+            let info = orr_pack::instance::InstancePageInfo::parse(&head).unwrap();
+            for p in &info.prototypes {
+                *placed.entry(p.model).or_insert(0) += p.records;
+            }
+        }
+    }
+    let want = [
+        ModelName::source("fan"),
+        by_index(1),
+        by_index(2).with(Derived::Copies),
+        by_index(3),
+    ]
+    .iter()
+    .zip(1..)
+    .map(|(m, records)| (AssetId::from_name(&m.entry("g")), records))
+    .chain([(AssetId::from_name("g"), 1)])
+    .collect();
+    assert_eq!(placed, want);
+    assert!(
+        a.find(AssetId::from_name(&by_index(2).mesh("g"))).is_some(),
+        "the moving node's rig"
+    );
+    for name in [ModelName::source("fan"), by_index(1), by_index(3)] {
+        let mesh = a.find(AssetId::from_name(&name.mesh("g"))).unwrap();
+        let info = MeshInfo::parse(&read(&a, &a.blobs(mesh)[0])).unwrap();
+        assert!(info.levels.is_empty(), "{name} takes its node's override");
+    }
+}
+
+/// L742: names are not guaranteed to be unique. Selected nodes that share theirs cook apart.
+#[test]
+fn selected_nodes_may_share_a_name() {
+    let path = dir("shared-selected").join("scene.glb");
+    let mut g = Glb::default();
+    let (pa, _, _) = skinned_triangle(&mut g);
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0,1]}}],
+"nodes":[{{"name":"rock","mesh":0}},{{"name":"rock","mesh":0}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa}}}}}]}}]"#
+        ),
+    );
+    let settings = GltfSettings {
+        models: vec![NodeSelect {
+            node: "rock".into(),
+        }],
+        ..GltfSettings::default()
+    };
+    let (a, _) = cook(&path, settings).unwrap();
+    let rock = ModelName::source("rock");
+    for name in [rock.with(Derived::Node(1)), rock] {
+        let mesh = a.find(AssetId::from_name(&name.mesh("g")));
+        assert!(mesh.is_some(), "{name}");
+    }
 }
 
 /// L895 asks a `matrix` to decompose, but a file that shears still states where its mesh stands:

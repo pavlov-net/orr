@@ -42,12 +42,35 @@ interactive control panel for the sky, sun, fog, exposure, and real-time vs refe
 cargo run -p orr_examples --example scene-viewer -- path/to/scene.glb
 ```
 
+It also opens a `.orr` pack, without cooking anything. Cook a large scene once with the
+[`orr_cook` command](/guides/assets/#option-b-cook-offline-with-the-orr_cook-cli), then view the
+pack:
+
+```sh
+cargo run --release -p orr_cook -- build assets/manifest.toml
+cargo run --release -p orr_examples --example scene-viewer -- assets/out/world.orr
+```
+
+For a large glTF scene, set two options on the source in the manifest:
+
+```toml
+gltf = { path = "world.gltf", settings = { layout = "meshes", mesh = { lod = "dag" } } }
+```
+
+`layout` cooks each mesh once and places its copies as instances, and `lod` cooks cluster levels of
+detail that stream from disk. Without `lod`, the pack's whole geometry loads when it mounts.
+
+In the window, WASD moves, Q and E sink and rise, Shift moves faster, and dragging with the right
+mouse button looks around. `--speed` and the panel set the speed.
+
 Useful flags for `scene-viewer`:
 
+- `--asset NAME`: pick the scene to view from a pack that holds several.
 - `--camera NAME`: select a camera by name or USD prim suffix.
 - `--reference`: render the unbiased accumulation reference instead of real-time mode.
 - `--no-reconstruction`: inspect raw real-time path tracing without DLSS/MetalFX denoising.
 - `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
+- `--speed M/S`: how fast the keys move, 2 m/s by default; raise it for a large world.
 - `--headless --out preview.png`: render offscreen without opening a window and save a PNG.
 
 ## Common flags

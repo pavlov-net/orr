@@ -1846,6 +1846,13 @@ fn place_page(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
     let blobs = a.blobs(&a.entries()[entry]);
     let bytes = blobs.get(1).map_or_default(|b| b.raw_len);
     let h = &info.header;
+    if h.cell_log2 != t.accel.cell_log2 {
+        return Err(Error::CellSize {
+            page: id,
+            found: h.cell_log2,
+            expected: t.accel.cell_log2,
+        });
+    }
     h.exact_rows(bytes as usize)?;
     for w in 0..h.motion_windows() {
         let held = blobs.get(h.motion_blob(w) as usize).map(|b| b.raw_len);

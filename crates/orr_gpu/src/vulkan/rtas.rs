@@ -109,6 +109,11 @@ fn max_args(d: &RtasOpDesc) -> u32 {
     }
 }
 
+/// The most times its declared widest BLAS that a cluster BLAS build's total CLAS may be. Past
+/// some multiple, which falls as the widest BLAS grows but stays above this one, NVIDIA's driver
+/// (621.47) stops adding scratch for the total, and the build can fault the device.
+const MAX_TOTAL_PER_WIDEST_BLAS: u32 = 64;
+
 /// Calls `f` with the Vulkan input of a cluster op.
 fn with_cluster_input<R>(
     d: &RtasOpDesc,
@@ -135,7 +140,10 @@ fn with_cluster_input<R>(
         RtasLimits::Blas(l) => {
             blas = vk::ClusterAccelerationStructureClustersBottomLevelInputNV::default()
                 .max_total_cluster_count(l.max_total_clas)
-                .max_cluster_count_per_acceleration_structure(l.max_clas_per_blas);
+                .max_cluster_count_per_acceleration_structure(
+                    l.max_clas_per_blas
+                        .max(l.max_total_clas.div_ceil(MAX_TOTAL_PER_WIDEST_BLAS)),
+                );
             vk::ClusterAccelerationStructureOpInputNV {
                 p_clusters_bottom_level: &raw mut blas,
             }

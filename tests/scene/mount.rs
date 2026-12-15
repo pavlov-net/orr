@@ -625,6 +625,33 @@ fn truncated_archives_fail() {
     assert_clean();
 }
 
+/// Instance pages place their records relative to world cells, so cells of another size would move
+/// every copy outside cell 0.
+#[test]
+fn a_pack_of_other_world_cells_fails() {
+    let _serial = serial();
+    let desc = RendererDesc {
+        cell_log2: 7,
+        ..RendererDesc::default()
+    };
+    let mut scenes = Scenes::new(device(), &desc).unwrap();
+    let _workers = Workers::start(&scenes, 1);
+    let m = scenes.mount(PackSource::Memory(Arc::clone(pack())));
+    let LoadState::Failed(e) = settle(&mut scenes, m) else {
+        panic!("{m:?} mounted cells of another size");
+    };
+    assert_matches!(
+        *e,
+        Error::CellSize {
+            found: 8,
+            expected: 7,
+            ..
+        },
+        "{e}"
+    );
+    assert_clean();
+}
+
 #[test]
 fn stop_workers_returns_each_worker_after_its_job() {
     let _serial = serial();
