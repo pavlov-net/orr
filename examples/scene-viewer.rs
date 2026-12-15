@@ -9,31 +9,33 @@
 //! its frames in a scene-referred hook.
 //!
 //! `scene-viewer SCENE [--asset NAME] [--camera NAME] [--hull] [--width W] [--fog DENSITY,FALLOFF]
-//! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--frames N] [--headless]
-//! [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook as USD, `.gltf` and
-//! `.glb` as glTF, and an `.orr` file is a pack, of which `--asset` names the scene to view where
-//! it holds several. The camera is the scene's camera `NAME`, by its name or the end of its USD
-//! prim path, or its only one; a scene with no camera is seen from one that frames what it places.
-//! `--hull` cooks a stage's Catmull-Clark meshes as their control faces. The image is `W` pixels
-//! wide, 1920 unless told otherwise, and as tall as the camera's aspect makes it, 16:9 where the
-//! camera leaves it to the output. `--fog` adds height fog whose extinction at the ground is
-//! `DENSITY` per meter, falling by e over `FALLOFF` m. `--no-reconstruction` shows real time's own
-//! frames, without ray reconstruction. `--photons` sets the reference's caustic photons each frame,
-//! 0 leaving caustics to BSDF rays. `--ev100` fixes the exposure, which is automatic without it.
-//! Headless runs render [`HEADLESS_FRAMES`] frames, or [`REFERENCE_FRAMES`] with `--reference`,
-//! unless told otherwise, and write the last as a PNG; a windowed run needs `--frames` to write
-//! one, panel included. `--shots` renders several images headless from one cook: each line of
-//! `FILE` is `OUT [--sun ELEVATION,AZIMUTH] [--fog DENSITY,FALLOFF]`, which turns the first sun to
-//! the light at `ELEVATION` and `AZIMUTH` degrees (the azimuth from -Z toward +X), or keeps the
-//! scene's, and sets the height fog, or `--fog`'s, then renders the frames afresh and writes the
-//! last to `OUT`, a path from `FILE`'s folder. The log gives the time per frame once exposure has
-//! settled.
+//! [--no-reconstruction] [--reference] [--photons N] [--ev100 EV] [--speed M/S] [--frames N]
+//! [--headless] [--out file.png] [--shots FILE]`: `.usd`, `.usda`, `.usdc` and `.usdz` files cook
+//! as USD, `.gltf` and `.glb` as glTF, and an `.orr` file is a pack, of which `--asset` names the
+//! scene to view where it holds several. The camera is the scene's camera `NAME`, by its name or
+//! the end of its USD prim path, or its only one; a scene with no camera is seen from one that
+//! frames what it places. `--hull` cooks a stage's Catmull-Clark meshes as their control faces. The
+//! image is `W` pixels wide, 1920 unless told otherwise, and as tall as the camera's aspect makes
+//! it, 16:9 where the camera leaves it to the output. `--fog` adds height fog whose extinction at
+//! the ground is `DENSITY` per meter, falling by e over `FALLOFF` m. `--no-reconstruction` shows
+//! real time's own frames, without ray reconstruction. `--photons` sets the reference's caustic
+//! photons each frame, 0 leaving caustics to BSDF rays. `--ev100` fixes the exposure, which is
+//! automatic without it. Headless runs render [`HEADLESS_FRAMES`] frames, or [`REFERENCE_FRAMES`]
+//! with `--reference`, unless told otherwise, and write the last as a PNG; a windowed run needs
+//! `--frames` to write one, panel included. `--shots` renders several images headless from one
+//! cook: each line of `FILE` is `OUT [--sun ELEVATION,AZIMUTH] [--fog DENSITY,FALLOFF]`, which
+//! turns the first sun to the light at `ELEVATION` and `AZIMUTH` degrees (the azimuth from -Z
+//! toward +X), or keeps the scene's, and sets the height fog, or `--fog`'s, then renders the frames
+//! afresh and writes the last to `OUT`, a path from `FILE`'s folder. The log gives the time per
+//! frame once exposure has settled.
 //!
-//! A windowed run has a panel over the view, starting where the flags put it, that changes
-//! while the view runs: the atmosphere's aerosol, air, ground and height fog; the sky's suns,
-//! where the scene's own distant lights can be turned and dimmed and others added and removed;
-//! the exposure; and whether the view renders in real time, with or without ray
-//! reconstruction, or as the reference, whose mean starts over at every change.
+//! In a windowed run WASD moves, Q and E sink and rise, shift moves faster and dragging with the
+//! right mouse button looks around, at [`WALK_SPEED`] until `--speed` or the panel says otherwise.
+//! A panel over the view, starting where the flags put it, changes while the view runs: the
+//! atmosphere's aerosol, air, ground and height fog; the sky's suns, where the scene's own distant
+//! lights can be turned and dimmed and others added and removed; the exposure; how fast the keys
+//! move; and whether the view renders in real time, with or without ray reconstruction, or as the
+//! reference, whose mean starts over at every change.
 //!
 //! The viewer places the cage of the model a stage's partitions cook into, as no partition does.
 //! A stage with Catmull-Clark meshes in other models, such as instancer prototypes and rigs,
@@ -69,6 +71,7 @@ use orr_atmosphere::{
     Aerosol, Atmosphere, AtmosphereState, HeightFog, MAX_FOLDED_LIGHTS, MAX_SKY_LIGHTS,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, Source, Subdivision, UsdSettings};
+use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
@@ -89,6 +92,8 @@ const ASSET: &str = "scene";
 /// The direction from a scene without a camera to the camera that frames it: in front, to the
 /// right and above.
 const FRAMING_VIEW: Vec3 = Vec3::new(0.5, 0.35, 1.0);
+/// How fast the keys move without `--speed`, in m/s.
+const WALK_SPEED: f32 = 2.0;
 /// The frame id the scene is created after, so that headless runs repeat.
 const FIRST_FRAME: u64 = 8;
 /// The reference's bounces and dielectric vertices.
@@ -128,6 +133,10 @@ fn main() {
         .map_or_else(Exposure::default, |e| Exposure::Manual {
             ev100: e.parse().expect("--ev100 takes a number"),
         });
+
+    let speed: f32 = options.value("--speed").map_or(WALK_SPEED, |s| {
+        s.parse().expect("--speed takes a number of m/s")
+    });
 
     let gpu = device();
     let Pack {
@@ -227,6 +236,7 @@ fn main() {
                 Exposure::Auto(auto) => auto.reference_ev100,
             },
             reconstruction_available,
+            speed,
             perf: Perf::default(),
             shown: None,
             telemetry: None,
@@ -414,6 +424,12 @@ fn main() {
         first_sun.is_some() || shots.iter().all(|s| s.sun.is_none()),
         "--sun turns the scene's first sun"
     );
+    let mut eye = Camera::placed(
+        "eye",
+        camera.position,
+        camera.rotation,
+        camera.frame.fov_y(),
+    );
     let mut last: Option<(u64, TimelinePoint)> = None;
     // When the frames after the first `SETTLE_FRAMES` started, to time them.
     let mut timed = None;
@@ -434,9 +450,14 @@ fn main() {
             break;
         }
         if let (Some(w), Some(p)) = (window.as_mut(), panel.as_mut()) {
-            p.count_frame(renderer.stats());
+            let dt = p.count_frame(renderer.stats());
             let mean_frames = average.frames();
             w.run_egui(|input| p.show(input, &mut settings, mean_frames));
+            let was = eye;
+            eye.fly(w, p.speed, dt);
+            if settings.reference && eye != was {
+                average.restart(SETTLE_FRAMES);
+            }
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
         // Headless, the shot this frame renders and whether it starts or ends it.
@@ -521,10 +542,10 @@ fn main() {
         let view = LitView {
             scene,
             history,
-            position: camera.position,
-            rotation: camera.rotation,
+            position: eye.position,
+            rotation: eye.rotation(),
             projection: Projection {
-                fov_y: camera.frame.fov_y(),
+                fov_y: eye.fov_y,
                 near: camera.near,
             },
             lens: Lens {
@@ -878,7 +899,8 @@ fn framing_camera(archive: &Archive, asset: &str) -> CameraSource {
         name: "framing".into(),
         position: eye.as_dvec3(),
         rotation: view::look_at_quat(eye, center, Vec3::Y).inverse(),
-        near: distance * 1e-3,
+        // Near enough to fly up to what a large scene places.
+        near: (distance * 1e-3).min(0.05),
         frame: CameraFrame::Fov {
             fov_y: FOV_Y,
             aspect: None,
@@ -952,13 +974,14 @@ fn read_shots(path: &Path) -> Vec<Shot> {
 /// The scene's path: the first of the example's own arguments that is neither a flag nor a
 /// flag's value.
 fn scene_path(options: &Options) -> PathBuf {
-    const TAKE_VALUES: [&str; 7] = [
+    const TAKE_VALUES: [&str; 8] = [
         "--asset",
         "--camera",
         "--width",
         "--fog",
         "--photons",
         "--ev100",
+        "--speed",
         "--shots",
     ];
     let mut args = options.rest.iter();
@@ -1007,6 +1030,8 @@ struct Panel {
     /// The fixed exposure the panel switches to while it has read none from the view.
     ev100: f32,
     reconstruction_available: bool,
+    /// How fast the keys move, in m/s.
+    speed: f32,
     perf: Perf,
     /// When the last frame was counted.
     shown: Option<Instant>,
@@ -1027,12 +1052,16 @@ fn aerosols() -> [(&'static str, Aerosol); 6] {
 }
 
 impl Panel {
-    /// Counts a frame, with `stats` the last completed frame's, from the second on.
-    fn count_frame(&mut self, stats: &FrameStats) {
+    /// Counts a frame, with `stats` the last completed frame's, from the second on, and returns
+    /// the seconds since the one before, 0 at the first.
+    fn count_frame(&mut self, stats: &FrameStats) -> f32 {
         let now = Instant::now();
-        if let Some(last) = self.shown.replace(now) {
-            self.perf.add((now - last).as_secs_f64(), stats);
-        }
+        let Some(last) = self.shown.replace(now) else {
+            return 0.0;
+        };
+        let dt = now - last;
+        self.perf.add(dt.as_secs_f64(), stats);
+        dt.as_secs_f32()
     }
 
     /// Lays the panel out for `input`, changing `settings`, with `mean_frames` frames in the
@@ -1048,6 +1077,7 @@ impl Panel {
             fog,
             ev100,
             reconstruction_available,
+            speed,
             perf,
             shown: _,
             telemetry,
@@ -1070,6 +1100,7 @@ impl Panel {
                                 telemetry.as_ref(),
                                 mean_frames,
                             );
+                            ui.add(log_slider(speed, 0.01..=1000.0, "move speed (m/s)"));
                         });
                     egui::CollapsingHeader::new("Suns")
                         .default_open(true)

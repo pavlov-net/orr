@@ -1239,7 +1239,7 @@ fn run(options: &Options) -> Option<Capture> {
                 continue;
             }
         };
-        let position = camera.position.as_dvec3();
+        let position = camera.position;
         let view = LitView {
             scene,
             history,

@@ -60,6 +60,9 @@ gltf = { path = "world.gltf", settings = { layout = "meshes", mesh = { lod = "da
 `layout` cooks each mesh once and places its copies as instances, and `lod` cooks cluster levels of
 detail that stream from disk. Without `lod`, the pack's whole geometry loads when it mounts.
 
+In the window, WASD moves, Q and E sink and rise, Shift moves faster, and dragging with the right
+mouse button looks around. `--speed` and the panel set the speed.
+
 Useful flags for `scene-viewer`:
 
 - `--asset NAME`: pick the scene to view from a pack that holds several.
@@ -67,6 +70,7 @@ Useful flags for `scene-viewer`:
 - `--reference`: render the unbiased accumulation reference instead of real-time mode.
 - `--no-reconstruction`: inspect raw real-time path tracing without DLSS/MetalFX denoising.
 - `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
+- `--speed M/S`: how fast the keys move, 2 m/s by default; raise it for a large world.
 - `--headless --out preview.png`: render offscreen without opening a window and save a PNG.
 
 ## Common flags
