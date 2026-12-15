@@ -264,6 +264,13 @@ impl Device {
         }
     }
 
+    /// Bytes the CLAS of `clusters` clusters holding `tris` triangles and `_verts` vertices in
+    /// all are expected to take, each rounded up to a multiple of `_align`, for budgets set
+    /// before they are built.
+    pub fn clas_estimate(&self, clusters: u32, tris: u32, _verts: u32, _align: u64) -> u64 {
+        256 * u64::from(clusters) + 32 * u64::from(tris)
+    }
+
     /// Bytes per argument record of `op` in the backend's layout: the stride `rtas` `store`
     /// writes at. For [`RtasOp::Ptlas`], the command record.
     pub fn rtas_args_stride(&self, op: RtasOp) -> u32 {

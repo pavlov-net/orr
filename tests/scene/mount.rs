@@ -22,7 +22,7 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
 use orr_pack::material::{Material, TextureBinding, filter, slot, wrap};
-use orr_pack::mesh::{MeshInfo, decode_page, in_cut};
+use orr_pack::mesh::{MeshInfo, PageInfo, decode_page, in_cut};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::ModelName;
 use orr_pack::texture::TextureInfo;
@@ -4297,28 +4297,35 @@ fn streamed_mesh_pages_stop_the_cut_at_resident_groups_and_evict_beside_traced_c
 
 /// A mesh page budget on `dev` for `mounts` mounts of [`sheet_pack`]'s mesh `info`: every
 /// mount's pinned pages and one mount's streamed pages, which with a CLAS pool also hold the
-/// CLAS they build, at 32 B a triangle and 256 B a cluster until they have built them.
+/// CLAS they build, at the device's estimate until they have built them.
 fn sheet_budget(info: &MeshInfo, dev: &Device, mounts: u64) -> u64 {
-    let c = dev.caps().cluster;
-    let traced = c.max_tris > 0 && c.max_partitions > 0;
     let pinned = info.header.pinned_pages as usize;
-    let page = |p: &orr_pack::mesh::PageInfo| u64::from(p.resident_len).next_multiple_of(256);
-    let clas = |p: &orr_pack::mesh::PageInfo| {
-        let bytes = 32 * u64::from(p.tri_count) + 256 * u64::from(p.cluster_count);
-        if traced {
-            bytes.next_multiple_of(128)
-        } else {
-            0
-        }
-    };
-    let pinned_bytes: u64 = info.pages[..pinned].iter().map(page).sum();
-    let streamed_bytes: u64 = info.pages[pinned..].iter().map(|p| page(p) + clas(p)).sum();
+    let pinned_bytes: u64 = info.pages[..pinned].iter().map(pinned_page_bytes).sum();
+    let streamed_bytes: u64 = (info.pages[pinned..].iter())
+        .map(|p| streamed_page_bytes(p, dev))
+        .sum();
     mounts * pinned_bytes + streamed_bytes
 }
 
+fn pinned_page_bytes(p: &PageInfo) -> u64 {
+    u64::from(p.resident_len).next_multiple_of(256)
+}
+
+/// What streamed page `p` takes of a mesh page budget on `dev` until its CLAS are built.
+fn streamed_page_bytes(p: &PageInfo, dev: &Device) -> u64 {
+    let c = dev.caps().cluster;
+    let clas = if c.max_tris > 0 && c.max_partitions > 0 {
+        dev.clas_estimate(u32::from(p.cluster_count), p.tri_count, p.vertex_count, 128)
+            .next_multiple_of(128)
+    } else {
+        0
+    };
+    pinned_page_bytes(p) + clas
+}
+
 /// Two mounts of [`sheet_pack`] under a mesh page budget that holds one mount's streamed
-/// pages: the near copy streams its pages in on the traversal's requests, then the other
-/// mount's pages take their place.
+/// pages and the one the other mount's far copy takes: the near copy streams its pages in on
+/// the traversal's requests, then the other mount's pages take their place.
 fn stream_sheets(dev: &Device) {
     let bytes = sheet_pack();
     let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
@@ -4327,7 +4334,7 @@ fn stream_sheets(dev: &Device) {
     let pinned = info.header.pinned_pages as usize;
     assert!(pinned < info.pages.len(), "the sheet has streamed pages");
     let traced = dev.caps().cluster.max_tris > 0;
-    let budget = sheet_budget(&info, dev, 2);
+    let budget = sheet_budget(&info, dev, 2) + streamed_page_bytes(&info.pages[pinned], dev);
     let desc = RendererDesc {
         budgets: Budgets {
             mesh_resident_max: 0,

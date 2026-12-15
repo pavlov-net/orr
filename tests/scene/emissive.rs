@@ -1597,40 +1597,49 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     let info = MeshInfo::parse(&read_blob(&archive, &archive.blobs(entry)[0])).unwrap();
     let pinned = info.header.pinned_pages as usize;
     assert!(pinned < info.pages.len(), "the lamp has streamed pages");
-    // Three mounts' pinned pages and one mount's streamed pages with their CLAS estimates, and
-    // the room the detail keeps free beside what the view wants, under which a finer cut is
-    // admitted: the second and third mounts' streamed pages, as built, take more.
-    let page = |p: &orr_pack::mesh::PageInfo| u64::from(p.resident_len).next_multiple_of(256);
-    let clas = |p: &orr_pack::mesh::PageInfo| {
-        (32 * u64::from(p.tri_count) + 256 * u64::from(p.cluster_count)).next_multiple_of(128)
-    };
-    let wanted = 3 * info.pages[..pinned].iter().map(page).sum::<u64>()
-        + info.pages[pinned..]
-            .iter()
-            .map(|p| page(p) + clas(p))
-            .sum::<u64>();
-    let budget = wanted * 5 / 4;
-    let desc = RendererDesc {
+    let desc = |budgets: Budgets| RendererDesc {
         budgets: Budgets {
             mesh_resident_max: 0,
-            mesh_page_pool: PoolSize::Bytes(budget),
-            ..Budgets::default()
+            ..budgets
         },
         ..RendererDesc::default()
     };
-    let mut scenes = Scenes::new(d, &desc).unwrap();
-    let _workers = Workers::start(&scenes, 2);
-    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-    let mut models = [ModelId(0); 3];
-    for model in &mut models {
+    let mount = |scenes: &mut Scenes| {
         let m = scenes.mount(PackSource::Memory(Arc::clone(&bytes)));
-        while mount_pending(&scenes, m) {
+        while mount_pending(scenes, m) {
             let f = scenes.begin_frame(&frame(&[])).unwrap();
             f.end(&[]).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        *model = scenes.model(m, AssetId::from_name("lamp")).unwrap();
-    }
+        scenes.model(m, AssetId::from_name("lamp")).unwrap()
+    };
+    // Three mounts' pinned pages and one mount's streamed pages, as built, and the room the
+    // detail keeps free beside what the view wants, under which a finer cut is admitted: the
+    // second and third mounts' streamed pages take more.
+    let class = orr_scene::ResidencyClass::MeshPages;
+    let (pinned_bytes, whole) = {
+        let mut scenes = Scenes::new(d, &desc(Budgets::default())).unwrap();
+        let _workers = Workers::start(&scenes, 2);
+        let model = mount(&mut scenes);
+        let pinned_bytes = scenes.residency().class(class).resident_bytes;
+        let start = std::time::Instant::now();
+        while (scenes.residency().class(class).resident_units as usize) < info.pages.len() {
+            assert!(start.elapsed().as_secs() < 60, "{:?}", scenes.residency());
+            scenes.prefetch(model, 0);
+            let f = scenes.begin_frame(&frame(&[])).unwrap();
+            wait(f.end(&[]).unwrap());
+        }
+        (pinned_bytes, scenes.residency().class(class).resident_bytes)
+    };
+    let budget = (whole + 2 * pinned_bytes) * 5 / 4;
+    let desc = desc(Budgets {
+        mesh_page_pool: PoolSize::Bytes(budget),
+        ..Budgets::default()
+    });
+    let mut scenes = Scenes::new(d, &desc).unwrap();
+    let _workers = Workers::start(&scenes, 2);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let models = [(); 3].map(|()| mount(&mut scenes));
     let list = [s];
     // 100 m across, its near corner `x` m along x from the focus.
     let at = |x: f32| {

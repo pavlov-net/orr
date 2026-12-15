@@ -76,6 +76,7 @@ use crate::accel::{
 use crate::memory::{Block, ClasPages, Pool, PoolFill, PoolSlot, RangeAllocator};
 use crate::shaders::accel::{AccelRoot, ClasJob};
 use crate::shaders::clas_pool::PoolRoot;
+use crate::stream::StreamedPage;
 
 /// Bytes per allocation unit.
 pub(crate) const UNIT: u64 = 128;
@@ -92,10 +93,12 @@ const ALIGN: u64 = 256;
 /// each takes a copy and a bind.
 const DRAIN_BYTES: u64 = 16 << 20;
 
-/// Units the CLAS of `clusters` clusters of `triangles` triangles in all are taken to need
-/// before they are built: a streamed mesh page's share of its budget before its first load.
-pub(crate) fn estimate(triangles: u32, clusters: u32) -> u64 {
-    (u64::from(triangles) * 32 + u64::from(clusters) * 256).div_ceil(UNIT)
+/// Bytes the CLAS of streamed page `p` are taken to need before they are built: its share of
+/// the mesh page budget before its first load.
+pub(crate) fn estimate(device: &Device, p: StreamedPage) -> u64 {
+    device
+        .clas_estimate(p.clusters, p.triangles, p.vertices, UNIT)
+        .next_multiple_of(UNIT)
 }
 
 /// The units a CLAS of `bytes` built bytes takes.

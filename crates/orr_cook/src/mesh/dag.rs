@@ -39,7 +39,7 @@ use rustc_hash::FxHashMap;
 use super::lod::{self, Parts, Welded};
 use super::{
     Built, ClusterData, ClusterVertices, Ctx, Grid, MAX_CLUSTER_CORNERS, MAX_CLUSTER_VERTICES,
-    MeshSettings, PageFill, page_triangles, store_page, write_page,
+    MeshSettings, PageFill, page_counts, store_page, write_page,
 };
 
 /// Sections that share a stage: the cluster vertex limit, and the section itself when its
@@ -1236,9 +1236,9 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
         };
         let ready = &page_groups[written..full];
         written = full;
-        // Per page: its resident length, its cluster and triangle counts and its stored
-        // bytes.
-        let built: Vec<(usize, usize, u32, EncodedBlob<'static>)> = ready
+        // Per page: its resident length, its cluster, triangle and vertex counts and its
+        // stored bytes.
+        let built: Vec<(usize, usize, [u32; 2], EncodedBlob<'static>)> = ready
             .par_iter()
             .map(|members| {
                 let clusters: Vec<&ClusterData> = members
@@ -1249,20 +1249,18 @@ pub(super) fn cook(cx: &Ctx<'_>) -> Result<Built, String> {
                 // Terminal groups' pages are the pinned ones.
                 let pinned = terminal(stages, members[0]);
                 let stored = store_page(&bytes, pinned, cx.compress).map_err(|e| e.to_string())?;
-                Ok((
-                    bytes.len(),
-                    clusters.len(),
-                    page_triangles(&clusters),
-                    stored,
-                ))
+                Ok((bytes.len(), clusters.len(), page_counts(&clusters), stored))
             })
             .collect::<Result<_, String>>()?;
-        for (members, (resident_len, cluster_count, tri_count, stored)) in ready.iter().zip(built) {
+        for (members, (resident_len, cluster_count, [tri_count, vertex_count], stored)) in
+            ready.iter().zip(built)
+        {
             let p = pages.len() as u32;
             page_info.push(PageInfo {
                 blob: p + 1,
                 resident_len: resident_len as u32,
                 tri_count,
+                vertex_count,
                 cluster_count: cluster_count as u16,
                 _pad: 0,
                 deps: Span::default(),
