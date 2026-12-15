@@ -16,8 +16,8 @@ use orr_cook::{
     MeshSettings, Placement, PrototypeSpec, Source, TextureSettings, Usage,
 };
 use orr_gpu::{
-    ComponentType, Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest,
-    Stages, Texture, TextureIndex, TextureRegion,
+    Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest, Stages, Texture,
+    TextureIndex, TextureRegion,
 };
 use orr_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
@@ -1734,10 +1734,7 @@ fn dome_budget(info: &MeshInfo, nodes: &[Vec<u8>], dev: &Device) -> u64 {
         .resident_bytes;
     drop(workers);
     let pinned = info.header.pinned_pages as usize;
-    let pinned_bytes: u64 = info.pages[..pinned]
-        .iter()
-        .map(|p| u64::from(p.resident_len).next_multiple_of(256))
-        .sum();
+    let pinned_bytes: u64 = info.pages[..pinned].iter().map(pinned_page_bytes).sum();
     2 * (placed + nodes[1].len() as u64) + sheet_budget(info, dev, 2) - 2 * pinned_bytes
 }
 
@@ -4314,7 +4311,6 @@ fn streamed_page_bytes(p: &PageInfo, dev: &Device) -> u64 {
     let c = dev.caps().cluster;
     let clas = if c.max_tris > 0 && c.max_partitions > 0 {
         dev.clas_estimate(u32::from(p.cluster_count), p.tri_count, p.vertex_count, 128)
-            .next_multiple_of(128)
     } else {
         0
     };
@@ -6109,12 +6105,10 @@ fn differences(got: &[[f32; 4]], want: &[[f32; 4]]) -> (f32, f32) {
     (max, d.iter().sum::<f32>() / d.len() as f32)
 }
 
-/// Whether the device decodes neural sets, whose textures sample their BC entries elsewhere.
+/// Whether the device decodes neural sets.
 fn decodes_neural() -> bool {
     tests::gpu::require(
-        device().caps().cooperative_vector.iter().any(|c| {
-            c.input == ComponentType::F16 && c.matrix_interpretation == ComponentType::F16
-        }),
+        orr_scene::testing::decodes_neural(device()),
         "no FP16 cooperative vectors",
     )
 }

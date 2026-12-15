@@ -289,10 +289,16 @@ fn range(address: u64, length: u64) -> MTL4BufferRange {
     }
 }
 
+/// Bytes that `tris` triangles and `verts` vertices take in CLAS (`clas`) or templates, past
+/// the headers.
+fn geometry_bytes(clas: bool, tris: u32, verts: u32) -> u64 {
+    let v = if clas { 12 * u64::from(verts) } else { 0 };
+    v + (12 + DATA_BYTES) * u64::from(tris)
+}
+
 /// Bytes of a CLAS (`clas`) or template with `tris` triangles and `verts` vertices.
 fn object_bytes(clas: bool, tris: u32, verts: u32) -> u64 {
-    let v = if clas { 12 * u64::from(verts) } else { 0 };
-    (HEADER + v + (12 + DATA_BYTES) * u64::from(tris)).next_multiple_of(16)
+    (HEADER + geometry_bytes(clas, tris, verts)).next_multiple_of(16)
 }
 
 /// Bytes of a PTLAS's state.
@@ -482,12 +488,7 @@ impl Device {
             ),
             RtasLimits::Cluster(l) => {
                 let clas = d.op != RtasOp::BuildTemplates;
-                let verts = if clas {
-                    12 * u64::from(l.max_total_verts)
-                } else {
-                    0
-                };
-                n * (HEADER + align) + verts + (12 + DATA_BYTES) * u64::from(l.max_total_tris)
+                n * (HEADER + align) + geometry_bytes(clas, l.max_total_tris, l.max_total_verts)
             }
             RtasLimits::Blas(_) => n * HEADER,
             RtasLimits::Move(l) => l.max_bytes + n * align,
@@ -513,11 +514,10 @@ impl Device {
 
     /// Bytes the CLAS of `clusters` clusters holding `tris` triangles and `verts` vertices in all
     /// are expected to take, each rounded up to a multiple of `align`, for budgets set before
-    /// they are built. They never take more here.
+    /// they are built. The total is a multiple of `align`, and they never take more here.
     pub fn clas_estimate(&self, clusters: u32, tris: u32, verts: u32, align: u64) -> u64 {
-        u64::from(clusters) * (HEADER + align.max(16) - 1)
-            + 12 * u64::from(verts)
-            + (12 + DATA_BYTES) * u64::from(tris)
+        (u64::from(clusters) * (HEADER + align.max(16) - 1) + geometry_bytes(true, tris, verts))
+            .next_multiple_of(align)
     }
 
     /// Bytes per argument record of `op` in the layout `rtas` `store` writes. For

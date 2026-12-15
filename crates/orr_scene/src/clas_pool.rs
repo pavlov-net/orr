@@ -96,9 +96,7 @@ const DRAIN_BYTES: u64 = 16 << 20;
 /// Bytes the CLAS of streamed page `p` are taken to need before they are built: its share of
 /// the mesh page budget before its first load.
 pub(crate) fn estimate(device: &Device, p: StreamedPage) -> u64 {
-    device
-        .clas_estimate(p.clusters, p.triangles, p.vertices, UNIT)
-        .next_multiple_of(UNIT)
+    device.clas_estimate(p.clusters, p.triangles, p.vertices, UNIT)
 }
 
 /// The units a CLAS of `bytes` built bytes takes.

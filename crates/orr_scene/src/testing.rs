@@ -60,6 +60,11 @@ pub fn device() -> &'static Device {
     })
 }
 
+/// Whether `d` decodes neural sets, whose textures sample their BC entries elsewhere.
+pub fn decodes_neural(d: &Device) -> bool {
+    crate::neural::precision(d, crate::NeuralTextures::Fp16).is_some()
+}
+
 /// A loading side with no renderer, for a test that only queues jobs on it.
 pub fn loading() -> Loading {
     Loading::new(false, 1 << 20, None, Arc::new(InFlight::new(u64::MAX))).expect("read buffers")
