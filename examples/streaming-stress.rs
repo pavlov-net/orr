@@ -34,7 +34,9 @@ use orr_cook::{
 };
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::window::Window;
-use orr_examples::{Capture, Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{
+    Capture, Options, Workers, assert_clean, device, fixed_time, mount_at, read_blob,
+};
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 240;
@@ -200,9 +202,7 @@ fn mesh_bytes(pack: &Arc<[u8]>, gpu: &Device) -> (u64, u64) {
     let a = Archive::from_memory(Arc::clone(pack)).expect("archive");
     let (mut pinned, mut streamed) = (0, 0);
     for e in a.entries().iter().filter(|e| e.class == Class::Mesh as u16) {
-        let b = a.blobs(e)[0];
-        let mut bytes = vec![0; b.raw_len as usize];
-        a.read(&b, &mut bytes).expect("mesh blob");
+        let bytes = read_blob(&a, e, 0).expect("mesh blob");
         let info = MeshInfo::parse(&bytes).expect("mesh info");
         for (p, page) in info.pages.iter().enumerate() {
             let n = u64::from(page.resident_len).next_multiple_of(256);

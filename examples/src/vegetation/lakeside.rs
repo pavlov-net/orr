@@ -17,7 +17,7 @@ use orr_cook::{AssetSpec, GltfLayout, GltfSettings, MeshSettings, Source, Textur
 use serde_json::{Value, json};
 
 use super::{CELL, EYE_HEIGHT, Heights, Rng, Settings, Stand, anchor, cell_of, water_level};
-use crate::{gray_png, mesh::MeshBuilder};
+use crate::{gray_png, mesh::MeshBuilder, read_blob};
 
 pub(super) const MEADOW: [f32; 2] = [65.0, -121.0];
 
@@ -246,9 +246,7 @@ pub(super) fn trees(
                     let entry = pages[&page];
                     let info = &renderer.page(page).expect("grove page").info;
                     assert!(info.motion_times.is_empty(), "--grove expects static trees");
-                    let blob = &pack.blobs(entry)[1];
-                    let mut bytes = vec![0; blob.raw_len as usize];
-                    pack.read(blob, &mut bytes).expect("grove records");
+                    let bytes = read_blob(pack, entry, 1).expect("grove records");
                     let (records, table) =
                         instance::records(&info.header, &bytes).expect("grove records");
                     let origin = Vec3::from_array(info.header.cell.map(|v| v as f32)) * CELL;
