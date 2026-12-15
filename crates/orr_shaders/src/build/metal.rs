@@ -180,6 +180,40 @@ impl Walk<'_> {
     }
 }
 
+/// The includes and `using` lines `msl` starts with. What follows them leaves the standard headers'
+/// inline code its own settings.
+fn headers(msl: &str) -> &str {
+    let len = msl
+        .split_inclusive('\n')
+        .take_while(|l| {
+            let t = l.trim();
+            t.is_empty() || t.starts_with("#include") || t.starts_with("using namespace")
+        })
+        .map(str::len)
+        .sum();
+    &msl[..len]
+}
+
+/// `msl` with each function inlined into its callers, but those it marks `noinline`. Slang passes
+/// structs between its MSL functions by address, and Metal keeps functions apart in the code a ray
+/// tracing pipeline links, where a struct whose address reaches such a function takes stack in
+/// every thread that enters its caller. `internal` drops each function once its callers have it,
+/// so the compiler optimizes no copy that nothing calls; it takes MSL without entry functions,
+/// which nothing in it calls.
+pub(super) fn inlined(msl: &str, internal: bool) -> String {
+    let headers = headers(msl);
+    let attributes = if internal {
+        "always_inline, internal_linkage"
+    } else {
+        "always_inline"
+    };
+    format!(
+        "{headers}#pragma clang attribute push(__attribute__(({attributes})), apply_to = function)\n\
+         {}\n#pragma clang attribute pop\n",
+        &msl[headers.len()..]
+    )
+}
+
 /// What `precise` asks of the arithmetic in a scope, in MSL: no fast math and no contractions.
 const PRECISE_PRAGMAS: &str = "#pragma METAL fp math_mode(safe)\n#pragma METAL fp contract(off)\n";
 
@@ -299,14 +333,7 @@ pub(super) fn precise_scopes(
         );
     }
     let mut out = String::with_capacity(msl.len() + 64 + scopes.len() * 128);
-    // After the standard headers, so their inline code keeps Metal's own settings.
-    let headers = lines
-        .iter()
-        .take_while(|l| {
-            let t = l.trim();
-            t.is_empty() || t.starts_with("#include") || t.starts_with("using namespace")
-        })
-        .count();
+    let headers = headers(msl).lines().count();
     let mut scopes = scopes.into_iter().peekable();
     for (i, line) in lines.iter().enumerate() {
         if i == headers {

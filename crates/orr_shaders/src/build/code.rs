@@ -415,29 +415,28 @@ fn metal_code(
     };
     let msl_path = |extension: &str| scratch.join(format!("kernel.{extension}"));
     for (extension, msl, _) in &programs {
-        let msl = match metal::multi_level(msl).and_then(|msl| {
-            metal::precise_scopes(&msl, !recipe.fp_precise, &mut precise, &mut in_memory)
-        }) {
-            Ok(msl) => metal::primitive_culled(&msl),
+        let mut passes = || {
+            let msl = metal::multi_level(msl)?;
+            let msl =
+                metal::precise_scopes(&msl, !recipe.fp_precise, &mut precise, &mut in_memory)?;
+            let msl = metal::primitive_culled(&msl);
+            if *extension == "stages.metal" {
+                let symbol = |e: &str| metal::symbol(&entry_symbol(unit.module, e));
+                let (msl, names) = metal_pipeline::wrap(&msl, model, symbol)?;
+                libs.names.extend(names);
+                Ok(msl)
+            } else if plan.generated.is_some() {
+                Ok(metal::inlined(&msl, false))
+            } else {
+                Ok::<_, String>(msl)
+            }
+        };
+        let msl = match passes() {
+            Ok(msl) => msl,
             Err(e) => {
                 issues.push(format!("{} ({extension}): {e}", unit.name));
                 continue;
             }
-        };
-        let msl = if *extension == "stages.metal" {
-            let symbol = |e: &str| metal::symbol(&entry_symbol(unit.module, e));
-            match metal_pipeline::wrap(&msl, model, symbol) {
-                Ok((msl, names)) => {
-                    libs.names.extend(names);
-                    msl
-                }
-                Err(e) => {
-                    issues.push(format!("{}: {e}", unit.name));
-                    continue;
-                }
-            }
-        } else {
-            msl
         };
         let msl = format!("{}{msl}", crate::abi::metal_defines());
         super::compile::write(&msl_path(extension), msl.as_bytes())?;
