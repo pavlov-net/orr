@@ -85,6 +85,9 @@ pub struct SceneDesc {
     /// so this sets how much a frame rebuilds for one copy that changes; the PTLAS holds as
     /// many partitions as the copies placed fill.
     pub partition_instances: u32,
+    /// Split initial CPU placements by surface area. Uses more partitions when room
+    /// permits. By default, fill partitions in Morton order.
+    pub partition_sah: bool,
     /// Instances the PTLAS global partition holds, at most: movers beyond it stay in their
     /// cell partitions.
     pub global_instances: u32,
@@ -98,6 +101,7 @@ impl Default for SceneDesc {
     fn default() -> Self {
         Self {
             partition_instances: 1000,
+            partition_sah: false,
             global_instances: 4096,
             skinned_clusters: 8192,
         }

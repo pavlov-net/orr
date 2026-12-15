@@ -33,7 +33,7 @@
 use orr_gpu::{
     Allocation, BlasLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress,
     GpuPtr, Hazards, KernelSet, MemoryKind, MemoryPriority, RtasFlags, RtasIo, RtasLimits,
-    RtasMode, RtasOp, RtasOpDesc, Stages,
+    RtasMode, RtasOp, RtasOpDesc, SpecData, SpecEntry, Stages,
 };
 
 use crate::capacity::Capacity;
@@ -44,8 +44,8 @@ use crate::shaders::feedback::{self, FeedbackRoot};
 use crate::shaders::traverse::{self, TraverseRoot};
 use crate::work::Floors;
 use crate::{
-    BlasJob, ClusterWork, CutGpu, CutKey, FeedbackGpu, NodeItem, PartListGpu, Result, SceneRoot,
-    SeenView, SlotCutGpu,
+    BlasJob, ClusterWork, CutGpu, CutKey, FeedbackGpu, NodeItem, PartListGpu, ResidentCut, Result,
+    SceneRoot, SeenView, SlotCutGpu,
 };
 
 /// `CutGpu.counters` entries (`cut.slang`), the BLAS build count after them.
@@ -210,6 +210,7 @@ pub(crate) struct CutPipelines {
     assign: PipelineId,
     insert: PipelineId,
     rank: PipelineId,
+    merging: Option<(PipelineId, PipelineId)>,
     own: PipelineId,
     select: PipelineId,
     refine: PipelineId,
@@ -227,8 +228,27 @@ pub(crate) struct CutPipelines {
 }
 
 impl CutPipelines {
-    pub(crate) fn new(device: &Device, kernels: &KernelSet, p: &mut Pipelines) -> Result<Self> {
-        let mut c = |m, entry| p.create(device, kernels, m, entry, Default::default());
+    pub(crate) fn new(
+        device: &Device,
+        kernels: &KernelSet,
+        p: &mut Pipelines,
+        merge_resident: bool,
+    ) -> Result<Self> {
+        let bytes = u32::from(merge_resident).to_le_bytes();
+        let mut c = |m, entry| {
+            let spec = match entry {
+                "clear" | "fill_roots" | "own" => SpecData {
+                    entries: &[SpecEntry {
+                        constant_id: 113,
+                        offset: 0,
+                        size: 4,
+                    }],
+                    bytes: &bytes,
+                },
+                _ => SpecData::default(),
+            };
+            p.create(device, kernels, m, entry, spec)
+        };
         let (t, f) = (&traverse::MODULE, &feedback::MODULE);
         Ok(Self {
             clear: c(t, "clear")?,
@@ -239,6 +259,11 @@ impl CutPipelines {
             assign: c(t, "assign")?,
             insert: c(t, "insert")?,
             rank: c(t, "rank")?,
+            merging: if merge_resident {
+                Some((c(t, "measure")?, c(t, "resident_groups")?))
+            } else {
+                None
+            },
             own: c(t, "own")?,
             select: c(t, "select")?,
             refine: c(t, "refine")?,
@@ -267,6 +292,7 @@ pub(crate) struct CutSizes {
     pub(crate) rt_bytes: u64,
     /// Entries of the model table, which the merged cuts follow as it grows.
     pub(crate) models: u32,
+    pub(crate) merge_resident: bool,
     /// Entries of the mesh page table, by which the feedback reports and which it follows as
     /// the table grows.
     pub(crate) entries: u32,
@@ -520,10 +546,15 @@ fn slot_cuts(device: &Device, slots: u32) -> Result<Allocation<SlotCutGpu>> {
 }
 
 /// The merged cuts of `models` models, which every frame's traversal clears before it writes.
-fn merged_cuts(device: &Device, models: u32) -> Result<Allocation<u32>> {
+fn merged_cuts(device: &Device, models: u32, resident: bool) -> Result<Allocation<u32>> {
     Ok(device.gpu_malloc(
         MemoryKind::DeviceLocal,
-        u64::from(models.max(1)),
+        u64::from(models.max(1))
+            * if resident {
+                1 + size_of::<ResidentCut>() as u64 / 4
+            } else {
+                1
+            },
         "merged cuts",
     )?)
 }
@@ -671,7 +702,7 @@ impl Cuts {
         let rt = RtTables::new(device, rt_sizes, traced)?;
         // The table of equal cuts holds an entry at least.
         keys.set(rt.sizes.keys / 2);
-        let model_cut = merged_cuts(device, sizes.models)?;
+        let model_cut = merged_cuts(device, sizes.models, sizes.merge_resident)?;
         let counters = block(4 * COUNTERS as u64, "cut counters")?.cast();
         let args = block(4 * ARGS_TOTAL, "cut args")?.cast();
         let words = sizes.feedback_words();
@@ -693,6 +724,11 @@ impl Cuts {
             job_blas: GpuPtr::NULL,
             keys: GpuPtr::NULL,
             model_cut: model_cut.gpu(),
+            resident: if sizes.merge_resident {
+                model_cut.gpu().offset(u64::from(sizes.models)).cast()
+            } else {
+                GpuPtr::NULL
+            },
             counters,
             args,
             records: GpuPtr::NULL,
@@ -839,13 +875,21 @@ impl Cuts {
             return Ok(());
         }
         let model_cut = (models > self.sizes.models)
-            .then(|| merged_cuts(device, models))
+            .then(|| merged_cuts(device, models, self.sizes.merge_resident))
             .transpose()?;
         let slot_cut = (slots > self.sizes.slots)
             .then(|| slot_cuts(device, slots))
             .transpose()?;
+        let table = model_cut.as_ref().unwrap_or(&self.model_cut).gpu();
         let gpu = CutGpu {
-            model_cut: model_cut.as_ref().unwrap_or(&self.model_cut).gpu(),
+            model_cut: table,
+            resident: if self.sizes.merge_resident {
+                table
+                    .offset(u64::from(models.max(self.sizes.models)))
+                    .cast()
+            } else {
+                GpuPtr::NULL
+            },
             slots: slot_cut.as_ref().unwrap_or(&self.slot_cut).gpu(),
             ..self.gpu
         };
@@ -1130,10 +1174,24 @@ impl Cuts {
         }
         list.end_pass();
         list.begin_pass("admit cuts", false);
-        for kernel in [k.assign, k.insert, k.rank, k.own] {
+        for kernel in [k.assign, k.insert, k.rank] {
             list.dispatch(p.get(kernel), r0, groups(f.slots));
             step(list);
         }
+        let meshes = self.sizes.models.max(1);
+        let grid = [
+            meshes.min(crate::raster::GRID_X),
+            meshes.div_ceil(crate::raster::GRID_X),
+            1,
+        ];
+        if let Some((measure, resident)) = k.merging {
+            list.dispatch(p.get(measure), r0, groups(f.slots));
+            step(list);
+            list.dispatch(p.get(resident), r0, grid);
+            step(list);
+        }
+        list.dispatch(p.get(k.own), r0, groups(f.slots));
+        step(list);
         list.dispatch(p.get(k.select), r0, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         // The later digits' passes run by grids `select` sizes: empty unless the digit before
@@ -1166,7 +1224,12 @@ impl Cuts {
         step(list);
         list.end_pass();
         list.begin_pass("fill cuts", false);
-        list.dispatch(p.get(k.fill_roots), root(0, true)?, groups(f.slots));
+        let fill = root(0, true)?;
+        if let Some((_, resident)) = k.merging {
+            list.dispatch(p.get(resident), fill, grid);
+            step(list);
+        }
+        list.dispatch(p.get(k.fill_roots), fill, groups(f.slots));
         step(list);
         if passes > 0 {
             walk(list, true)?;

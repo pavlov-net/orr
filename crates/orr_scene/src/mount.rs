@@ -2137,7 +2137,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
                         position_step: m.header.step(),
                         attributes: u32::from(m.header.attributes),
                         merge_error: m.header.merge_error,
-                        _pad: 0,
+                        group_count: m.header.groups.count,
                         rt_cut_count: 0,
                         part_count: m.header.parts.count.max(1),
                         rt_cuts: GpuPtr::NULL,
@@ -3782,6 +3782,13 @@ impl Mounts {
         if self.rows.remove(&model).is_some() {
             self.rows_epoch += 1;
         }
+    }
+
+    pub(crate) fn source_mesh(&self, model: ModelId) -> &MeshHeader {
+        let (mount, mesh) = self.owners[&model];
+        let source =
+            &self.resident(mount).expect("mounted mesh").edit_sources[mesh as usize].source;
+        &source.header
     }
 
     /// Requests every streamed unit of `model`'s mesh for the next step 1.

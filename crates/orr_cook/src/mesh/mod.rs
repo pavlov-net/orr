@@ -92,6 +92,11 @@ pub struct MeshSettings {
     /// Repeated rigid pieces of a static, unskinned, unjoined mesh cook once as unit models
     /// `<model>/unit/<i>`, placed by the instance sources that place the model.
     pub assemblies: Option<AssemblySettings>,
+    /// Combine overlapping static models in a scene layout when their placements can
+    /// match exactly. Reads candidates during import. Each group keeps the name of
+    /// the model that starts it and one set of placements.
+    /// Leave off when addressing models or their sections individually.
+    pub group_static: bool,
     /// Degrees: a mesh drops `TANGENT` when tangents derived per triangle from positions and
     /// uvs shade its normal maps within this of its tangents, stated or MikkTSpace's, at the
     /// 99th percentile; `None` keeps them.
@@ -126,6 +131,7 @@ impl Default for MeshSettings {
             omm: Some(OmmSettings::default()),
             displace_static: None,
             assemblies: None,
+            group_static: false,
             tangent_error_max: Some(1.0),
         }
     }

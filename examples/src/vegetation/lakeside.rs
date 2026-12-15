@@ -185,15 +185,28 @@ pub(super) fn grove_assets(
     let mut layouts = Vec::new();
     for (i, path) in files.into_iter().enumerate() {
         let name = format!("grove {i}");
+        let mesh = MeshSettings {
+            group_static: settings.group_static,
+            lod: if settings.grove_dag {
+                orr_cook::LodMode::Dag
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        };
         let source = if usd(&path) {
             Source::Usd {
                 path,
-                settings: Default::default(),
+                settings: orr_cook::UsdSettings {
+                    mesh,
+                    ..Default::default()
+                },
             }
         } else {
             Source::Gltf {
                 path,
                 settings: GltfSettings {
+                    mesh,
                     layout: GltfLayout::Meshes,
                     ..Default::default()
                 },

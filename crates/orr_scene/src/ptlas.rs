@@ -24,6 +24,7 @@ use orr_gpu::{
     RtasOpDesc, Stages, Tlas, partition_translation,
 };
 use orr_math::{IVec3, Vec3};
+use orr_pack::Aabb;
 use orr_pack::instance::{POSITION_BITS, morton};
 use rustc_hash::FxHashMap;
 
@@ -450,6 +451,7 @@ pub(crate) struct Ptlas {
     /// The layout of the next build.
     layout: Layout,
     max_per_partition: u32,
+    pub(crate) partition_sah: bool,
     /// Producer entries up to the highest held, which the global partition holds.
     producers: Share,
     /// Medium proxies up to the highest set, which the global partition holds.
@@ -507,6 +509,7 @@ impl Ptlas {
         Ok(Self {
             layout: Layout { slots: 0, parts: 0 },
             max_per_partition: desc.partition_instances,
+            partition_sah: desc.partition_sah,
             producers: Share::default(),
             proxies: Share::default(),
             lights: Share::default(),
@@ -622,6 +625,10 @@ impl Ptlas {
             used: (self.partitions.len() - unused) as u32,
             reserved: self.partitions.len() as u32,
         };
+        self.with_partitions(partitions)
+    }
+
+    fn with_partitions(&self, partitions: Share) -> [Share; TAKERS] {
         [
             partitions,
             self.skinned,
@@ -754,7 +761,7 @@ impl Ptlas {
     /// to as many as that takes, within what the device's PTLAS holds: geometric growth keeps
     /// the builds that grow them few. The next update writes the new table whole; the frames
     /// before read the old.
-    fn free_partitions(&mut self, device: &Device, n: u32) -> Result<()> {
+    fn free_partitions(&mut self, device: &Device, n: u32, spatial: bool) -> Result<()> {
         let free = self.free.len() as u32;
         if free >= n {
             return Ok(());
@@ -764,9 +771,12 @@ impl Ptlas {
             what: "PTLAS cell partitions",
             capacity: u32::MAX,
         })?;
-        let shares = self
-            .budget(device)
-            .take(self.shares(), PARTITIONS, needed)?;
+        let budget = self.budget(device);
+        let mut shares = budget.take(self.shares(), PARTITIONS, needed)?;
+        if spatial && budget.max != 0 && n > 1 {
+            let room = u64::from(budget.max) - budget.total(shares.map(|s| s.reserved));
+            shares[PARTITIONS].reserved += (room as u32).min(n);
+        }
         let grown = shares[PARTITIONS].reserved;
         self.partition_table =
             device.gpu_malloc(MemoryKind::DeviceLocal, u64::from(grown), "partitions")?;
@@ -800,14 +810,14 @@ impl Ptlas {
             (self.max_per_partition - self.partitions[p as usize].count) / cost
         });
         let rest = count.saturating_sub(open);
-        self.free_partitions(device, rest.div_ceil(per))
+        self.free_partitions(device, rest.div_ceil(per), self.partition_sah && per > 1)
     }
 
     /// Makes room for [`Self::place_runs`] of `runs`, so it cannot fail.
     pub(crate) fn reserve_runs(&mut self, device: &Device, runs: &[u32]) -> Result<()> {
         let per = self.max_per_partition.max(1);
         let n = runs.iter().map(|r| r.div_ceil(per)).sum();
-        self.free_partitions(device, n)
+        self.free_partitions(device, n, false)
     }
 
     /// Puts `count` copies from slot `first`, each counting `cost` instances, into
@@ -828,10 +838,70 @@ impl Ptlas {
             .then_some(self.slot_cost[slot as usize])
     }
 
-    /// Only equal-cost copies in one cell may trade places. Each partition keeps its
-    /// translation, count and room for part runs even where other copies already occupy it.
-    pub(crate) fn group_spatially(&mut self, points: &[(u32, Vec3)]) {
-        spatial_order(&mut self.slot_partition, points);
+    /// A partition shared with earlier placements or another cost keeps its occupants.
+    pub(crate) fn group_spatially(
+        &mut self,
+        cell: IVec3,
+        cost: u32,
+        device: &Device,
+        points: &mut Vec<(u32, Aabb)>,
+    ) {
+        let per = (self.max_per_partition / cost) as usize;
+        if !self.partition_sah {
+            spatial_order(&mut self.slot_partition, points);
+            return;
+        }
+        if per == 1 || points.len() <= per {
+            return;
+        }
+        let mut counts = FxHashMap::<_, u32>::default();
+        for &(slot, _) in points.iter() {
+            *counts
+                .entry(self.slot_partition[slot as usize])
+                .or_default() += cost;
+        }
+        counts.retain(|&id, n| self.partitions[id as usize].count == *n);
+        if counts.len() < 2 {
+            return;
+        }
+        points.retain(|&(slot, _)| counts.contains_key(&self.slot_partition[slot as usize]));
+        let mut ids: Vec<_> = counts.into_keys().collect();
+        ids.sort_unstable();
+        let used = (self.partitions.len() - self.free.len()) as u32;
+        let counts = self
+            .with_partitions(Share {
+                used,
+                reserved: used,
+            })
+            .map(|s| s.reserved);
+        let budget = self.budget(device);
+        let spare = (u64::from(budget.max) - budget.total(counts)) as usize;
+        // Consume only existing slack. Keep room to move all the active partitions.
+        let leaves = spatial_leaves(
+            points,
+            per,
+            ids.len(),
+            self.free.len().min(spare.saturating_sub(used as usize) / 2),
+        );
+        while ids.len() < leaves.len() {
+            let id = self.free.pop().unwrap();
+            self.assigned.insert(id);
+            ids.push(id);
+        }
+        for (id, range) in ids.iter().copied().zip(leaves) {
+            let count = range.len() as u32 * cost;
+            self.partitions[id as usize] = PartitionCpu { cell, count };
+            self.changed.insert(id);
+            for &(slot, _) in &points[range] {
+                self.slot_partition[slot as usize] = id;
+            }
+        }
+        let open = ids
+            .into_iter()
+            .chain(self.open.get(&cell).copied())
+            .min_by_key(|&p| self.partitions[p as usize].count)
+            .unwrap();
+        self.open.insert(cell, open);
     }
 
     /// Puts slot `slot`'s copy, counting `cost` instances, into a partition of `cell`.
@@ -897,7 +967,7 @@ impl Ptlas {
             }
             room -= cost;
         }
-        self.free_partitions(device, needed)
+        self.free_partitions(device, needed, false)
     }
 
     /// Moves `slots`, each in [`Self::in_cells`], into partitions of `cell` in `frame`, in
@@ -1426,16 +1496,16 @@ fn moving_order(slots: &mut [u32], costs: &[u32], partitions: &[u32]) {
     }
 }
 
-fn spatial_order(assignments: &mut [u32], points: &[(u32, Vec3)]) {
-    let partition = |&(slot, _): &(u32, Vec3)| assignments[slot as usize];
+fn spatial_order(assignments: &mut [u32], points: &[(u32, Aabb)]) {
+    let partition = |&(slot, _): &(u32, Aabb)| assignments[slot as usize];
     if points.iter().all(|p| partition(p) == partition(&points[0])) {
         return;
     }
-    let mut lo = points[0].1;
+    let mut lo = Vec3::from(points[0].1.min);
     let mut hi = lo;
     for &(_, p) in points {
-        lo = lo.min(p);
-        hi = hi.max(p);
+        lo = lo.min(p.min.into());
+        hi = hi.max(p.min.into());
     }
     let edge = (hi - lo).max_element();
     if edge == 0.0 {
@@ -1446,7 +1516,7 @@ fn spatial_order(assignments: &mut [u32], points: &[(u32, Vec3)]) {
     let mut order: Vec<_> = points
         .iter()
         .map(|&(slot, p)| {
-            let grid = (p - lo) / edge * ((1 << POSITION_BITS) - 1) as f32;
+            let grid = (Vec3::from(p.min) - lo) / edge * ((1 << POSITION_BITS) - 1) as f32;
             (morton(grid.to_array().map(|v| v as u32)), slot)
         })
         .collect();
@@ -1456,9 +1526,88 @@ fn spatial_order(assignments: &mut [u32], points: &[(u32, Vec3)]) {
     }
 }
 
+fn spatial_leaves(
+    points: &mut [(u32, Aabb)],
+    per: usize,
+    existing: usize,
+    spare: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut room = spare + existing - points.len().div_ceil(per);
+    let mut work = std::collections::BinaryHeap::from([(points.len(), 0)]);
+    let mut left_cost = Vec::new();
+    while let Some(&(n, start)) = work.peek() {
+        if n <= per && work.len() >= existing {
+            break;
+        }
+        work.pop();
+        let group = &mut points[start..start + n];
+        let center = |b: &Aabb| (Vec3::from(b.min) + Vec3::from(b.max)) * 0.5;
+        let mut centers = Aabb::EMPTY;
+        for (_, b) in group.iter() {
+            centers.extend(center(b).to_array());
+        }
+        let extent = Vec3::from(centers.max) - Vec3::from(centers.min);
+        let axis = extent.max_position();
+        group.sort_unstable_by(|(i, a), (j, b)| {
+            center(a)[axis].total_cmp(&center(b)[axis]).then(i.cmp(j))
+        });
+        let mut bounds = Aabb::EMPTY;
+        left_cost.clear();
+        for (i, (_, b)) in group.iter().enumerate() {
+            bounds.union(b);
+            left_cost.push(area(bounds) * (i + 1) as f64);
+        }
+        // The children together can require one more partition than the parent.
+        // Charge it here so every other pending split can still meet the hard limit.
+        let extra = |i: usize| i.div_ceil(per) + (n - i).div_ceil(per) - n.div_ceil(per);
+        let mut best = None;
+        bounds = Aabb::EMPTY;
+        for i in (1..n).rev() {
+            bounds.union(&group[i].1);
+            if extra(i) <= room {
+                let cost = left_cost[i - 1] + area(bounds) * (n - i) as f64;
+                let candidate = (cost, i.abs_diff(n - i), i);
+                if best.is_none_or(|b| candidate < b) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        let i = best.expect("a split on a partition boundary always fits").2;
+        room -= extra(i);
+        work.push((i, start));
+        work.push((n - i, start + i));
+    }
+    let mut leaves: Vec<_> = work
+        .into_iter()
+        .map(|(n, start)| start..start + n)
+        .collect();
+    leaves.sort_unstable_by_key(|r| r.start);
+    leaves
+}
+
+fn area(b: Aabb) -> f64 {
+    let [x, y, z] = (Vec3::from(b.max).as_dvec3() - Vec3::from(b.min).as_dvec3()).to_array();
+    x * y + x * z + y * z
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_split_can_spend_a_partition_to_separate_an_outlier() {
+        let mut points = [0., 1., 2., 3., 4., 100.].map(|x| {
+            (
+                x as u32,
+                Aabb {
+                    min: [x, 0., 0.],
+                    max: [x + 1., 1., 1.],
+                },
+            )
+        });
+        assert_eq!(spatial_leaves(&mut points, 3, 2, 1), [0..2, 2..5, 5..6]);
+        assert_eq!(spatial_leaves(&mut points, 3, 2, 0), [0..3, 3..6]);
+    }
 
     #[test]
     fn moving_spatial_neighbors_keeps_the_cost_sequence() {

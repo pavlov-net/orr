@@ -180,6 +180,7 @@ mod cache;
 mod decoded;
 pub mod gdeflate;
 mod gltf;
+mod group;
 mod import;
 mod instances;
 mod job;

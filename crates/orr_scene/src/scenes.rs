@@ -283,6 +283,10 @@ pub struct RendererDesc {
     /// focus trace their model's merged cut: the finest cached cut any of them needs. 0 turns
     /// merging off.
     pub rt_merge_pixels: f32,
+    /// Share the finest resident DAG cut when it replaces multiple uncached
+    /// static builds with no more clusters. Each copy still requests pages at
+    /// its own screen error. Ray tracing may see more detail than rasterization.
+    pub rt_merge_resident: bool,
     /// Clusters whose screen rect's longer side is at most this many render pixels raster
     /// in compute, unless they cross the near plane; others take the mesh-shader path. 0
     /// turns the software raster off; values above 128 act as 128.
@@ -314,6 +318,7 @@ impl Default for RendererDesc {
             culled_error_scale: 2.0,
             hidden_detail_lead: 4.0,
             rt_merge_pixels: 32.0,
+            rt_merge_resident: false,
             software_raster_pixels: 32.0,
             alias_view_targets: true,
             generated_resolve: true,
@@ -553,6 +558,7 @@ struct Core {
     /// The scale of both thresholds for the mesh page pool ([`DetailStats::memory_scale`]).
     memory: Detail,
     rt_merge_pixels: f32,
+    rt_merge_resident: bool,
     software_raster_pixels: f32,
     alias_view_targets: bool,
     raster: RasterPipelines,
@@ -685,7 +691,7 @@ impl Scenes {
         let ptlas = PtlasPipelines::new(device, desc.kernels, &mut pipelines)?;
         let producers = ProducerKernels::new(device, desc.kernels, &mut pipelines)?;
         let skin = SkinKernels::new(device, desc.kernels, &mut pipelines)?;
-        let cuts = CutPipelines::new(device, desc.kernels, &mut pipelines)?;
+        let cuts = CutPipelines::new(device, desc.kernels, &mut pipelines, desc.rt_merge_resident)?;
         let tess = TessKernels::new(device, desc.kernels, &mut pipelines)?;
         let patterns = Patterns::new(device)?;
         #[cfg(feature = "hot-reload")]
@@ -726,6 +732,7 @@ impl Scenes {
                 hidden_detail_lead: desc.hidden_detail_lead,
                 memory: Detail::new(),
                 rt_merge_pixels: desc.rt_merge_pixels,
+                rt_merge_resident: desc.rt_merge_resident,
                 software_raster_pixels: desc.software_raster_pixels,
                 alias_view_targets: desc.alias_view_targets,
                 wait_resolves: false,
@@ -2179,7 +2186,13 @@ impl<'a> Frame<'a> {
         let core = &mut *self.core;
         for (&id, placements) in self.listed.iter().zip(&mut self.placements) {
             let scene = core.scenes[id.0 as usize].as_ref().expect("listed scene");
-            placements.finish(scene, &mut core.windows[self.window], &core.seq);
+            placements.finish(
+                scene,
+                &core.mounts,
+                device,
+                &mut core.windows[self.window],
+                &core.seq,
+            );
         }
         let window = &core.windows[self.window];
         let mut list = self.list.take().expect("frame list");
@@ -2243,12 +2256,17 @@ impl<'a> Frame<'a> {
             };
             cpu.sized = Some((work, detail));
             let floors = detail.floors(&work);
+            let mut table_size = core.mounts.models.capacity();
+            if core.rt_merge_resident {
+                table_size = table_size.max(core.mounts.meshes.capacity());
+            }
             if cpu.cuts.is_none() {
                 let heap = device.memory_report().heap_of(MemoryKind::DeviceLocal).size;
                 let sizes = CutSizes {
+                    merge_resident: core.rt_merge_resident,
                     slots: cpu.slot_capacity(),
                     rt_bytes: core.budgets.rt_cut_memory.bytes(heap),
-                    models: core.mounts.models.capacity(),
+                    models: table_size,
                     entries: core.mounts.mesh_pages.entries(),
                     requests: core.budgets.traversal_requests,
                 };
@@ -2263,7 +2281,7 @@ impl<'a> Frame<'a> {
                 cpu.cuts = Some(cuts);
             }
             let cuts = cpu.cuts.as_mut().expect("made above");
-            cuts.follow_models(device, core.mounts.models.capacity())?;
+            cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
             match cuts.fit(device, self.id, response_period(core.fif), floors) {
                 Err(e) if e.is_out_of_memory() => short.push(e),

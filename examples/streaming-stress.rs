@@ -6,7 +6,7 @@
 //! the coarsest pages and a quarter of the others. Each frame checks both pools against their
 //! budgets; once a second the run logs residency.
 //!
-//! `streaming-stress [--frames N] [--headless] [--out file.png]`. Headless runs render
+//! `streaming-stress [--frames N] [--merge-resident] [--headless] [--out file.png]`. Headless runs render
 //! 960 x 540 for 240 frames unless told otherwise and write the last frame as a PNG.
 
 use std::path::PathBuf;
@@ -257,6 +257,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     // Every mip tail stays; the tiles get half the bytes they would take.
     let budget = TEXTURES as u64 * (tail + (whole - tail) / 2);
     let desc = RendererDesc {
+        rt_merge_resident: options.rest.iter().any(|arg| arg == "--merge-resident"),
         budgets: Budgets {
             texture_pool: PoolSize::Bytes(budget),
             mesh_page_pool: PoolSize::Bytes(mesh_budget),

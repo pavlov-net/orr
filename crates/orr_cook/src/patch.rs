@@ -106,6 +106,7 @@ patch! {
         omm: Option<OmmSettings>,
         displace_static: Option<StaticDisplacement>,
         assemblies: Option<AssemblySettings>,
+        group_static: bool,
         tangent_error_max: Option<f32>,
     }
 }
