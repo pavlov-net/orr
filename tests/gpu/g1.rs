@@ -468,8 +468,10 @@ fn lists_recorded_on_two_threads() {
             .iter()
             .all(|r| r.name == "pattern" && r.gpu_ms > 0.0)
     );
-    let stats = results[0].stats.expect("statistics were asked for");
-    assert_eq!(stats.compute, u64::from(groups[0]) * 64);
+    if device().caps().pass_statistics {
+        let stats = results[0].stats.expect("statistics were asked for");
+        assert_eq!(stats.compute, u64::from(groups[0]) * 64);
+    }
     assert!(results[1].stats.is_none());
     if device().caps().calibrated_timestamps {
         let (begin, end) = results[0].cpu.expect("calibrated span");
@@ -507,8 +509,10 @@ fn many_passes_keep_their_own_results() {
     assert_eq!(results.len(), PASSES as usize);
     for (i, r) in (0..PASSES).zip(&results) {
         assert!(r.gpu_ms > 0.0, "pass {i}: {} ms", r.gpu_ms);
-        let stats = r.stats.expect("statistics were asked for");
-        assert_eq!(stats.compute, u64::from(groups(i)) * 64, "pass {i}");
+        if device().caps().pass_statistics {
+            let stats = r.stats.expect("statistics were asked for");
+            assert_eq!(stats.compute, u64::from(groups(i)) * 64, "pass {i}");
+        }
     }
     assert_clean();
 }

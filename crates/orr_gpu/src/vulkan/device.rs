@@ -489,6 +489,7 @@ impl Device {
             aftermath: optional.aftermath,
             cooperative_vector: coop,
             shader_float8: optional.shader_float8,
+            pass_statistics: true,
             calibrated_timestamps: optional.calibrated_timestamps,
             #[cfg(feature = "nsight-perf")]
             perf_counters: perf.is_some(),

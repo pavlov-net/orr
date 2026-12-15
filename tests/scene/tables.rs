@@ -396,7 +396,9 @@ fn transforms_land_in_one_scatter_from_one_or_four_threads() {
     let words = 2 * u64::from(N) * 12;
     assert!(stats.scatter_words >= words && stats.scatter_words < words + 1024);
     let upload = stats.gpu.iter().find(|p| p.name == "upload").unwrap();
-    assert!(upload.stats.unwrap().compute >= words);
+    if device().caps().pass_statistics {
+        assert!(upload.stats.unwrap().compute >= words);
+    }
     assert!(stats.upload_bytes >= 2 * u64::from(N) * 48);
     assert_clean();
 }
