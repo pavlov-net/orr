@@ -3,9 +3,10 @@ use std::sync::Arc;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTL4ComputeCommandEncoder, MTLDevice, MTLHazardTrackingMode, MTLHeap, MTLOrigin,
-    MTLPixelFormat, MTLResidencySet, MTLResource, MTLSize, MTLStorageMode, MTLTexture,
-    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
+    MTL4CommandEncoder, MTL4ComputeCommandEncoder, MTL4VisibilityOptions, MTLDevice,
+    MTLHazardTrackingMode, MTLHeap, MTLOrigin, MTLPixelFormat, MTLResidencySet, MTLResource,
+    MTLSize, MTLStages, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage,
 };
 
 use super::command::CommandList;
@@ -49,20 +50,21 @@ impl Texture {
         self.sparse.as_ref().map(|(_, t)| t)
     }
 
-    /// What a copy of `region` names: the texture and the region in its texels, by the tail's
-    /// [`TailTwin`] where it has one.
+    /// What a copy of `region` names: the tail's [`TailTwin`] where it has one, else this texture,
+    /// then the region in its texels, and whether it is the twin.
     fn copied(
         &self,
         region: &TextureRegion,
-    ) -> (Obj<ProtocolObject<dyn MTLTexture>>, TextureRegion) {
+    ) -> (Obj<ProtocolObject<dyn MTLTexture>>, TextureRegion, bool) {
         let twin = self
             .sparse
             .as_ref()
             .filter(|(l, _)| region.mip >= l.tail_first_mip)
             .and_then(|(_, t)| t.twin.as_ref())
+            // The twin lacks the mips smaller than a block, which copy correctly without it.
             .filter(|t| (region.mip as usize) < t.raw.mipmapLevelCount());
         let Some(twin) = twin else {
-            return (self.raw.clone(), *region);
+            return (self.raw.clone(), *region, false);
         };
         let block = self.desc.format.block_extent();
         let [x, y, z] = region.offset;
@@ -72,7 +74,7 @@ impl Texture {
             extent: [w.div_ceil(block), h.div_ceil(block), d],
             ..*region
         };
-        (twin.raw.clone(), region)
+        (twin.raw.clone(), region, true)
     }
 }
 
@@ -171,9 +173,6 @@ impl Device {
                     .device
                     .newTextureWithDescriptor(&d)
                     .ok_or_else(failed)?;
-                let mut r = lock(&self.shared.residency);
-                r.set.addAllocation(ProtocolObject::from_ref(&*t));
-                r.dirty = true;
                 (t, true)
             }
             TextureMemory::Placed { block, offset } => {
@@ -207,10 +206,17 @@ impl Device {
             let c = (self.shared.ledger).charge(name, MemoryKind::DeviceLocal, bytes, true);
             (c, bytes)
         });
-        let sparse = match sparse {
-            true => Some(self.sparse_layout(&raw, &d, desc, name)?),
-            false => None,
-        };
+        let sparse = sparse
+            .then(|| self.sparse_layout(&raw, &d, desc, name))
+            .transpose()?;
+        if dedicated {
+            let twin = sparse.as_ref().and_then(|(_, t)| t.twin.as_ref());
+            let mut r = lock(&self.shared.residency);
+            for t in std::iter::once(&*raw).chain(twin.map(|t| &*t.raw)) {
+                r.set.addAllocation(ProtocolObject::from_ref(t));
+            }
+            r.dirty = true;
+        }
         Ok(Texture {
             raw: Obj(raw),
             desc: *desc,
@@ -350,9 +356,6 @@ impl Device {
             binds.push((twin_first, [own.min(pages - page), 1], page));
         }
         raw.setLabel(Some(&NSString::from_str(name)));
-        let mut r = lock(&self.shared.residency);
-        r.set.addAllocation(ProtocolObject::from_ref(&*raw));
-        r.dirty = true;
         Ok(Some(TailTwin {
             raw: Obj(raw),
             binds,
@@ -548,7 +551,7 @@ impl CommandList<'_> {
         let layer = image * u64::from(region.extent[2].max(1));
         let bytes = layer * u64::from(region.layers);
         let (buffer, offset) = self.buffer_at(src.address().0, bytes, "texture copy source");
-        let (texture, region) = dst.copied(region);
+        let (texture, region, aliased) = dst.copied(region);
         self.compute(move |e, _| {
             for l in 0..region.layers {
                 // SAFETY: the source range lies within a live buffer (checked above); Metal
@@ -567,6 +570,14 @@ impl CommandList<'_> {
                     );
                 }
             }
+            if aliased {
+                // What samples the texture reads the twin's writes by other addresses.
+                e.barrierAfterStages_beforeQueueStages_visibilityOptions(
+                    MTLStages::All,
+                    MTLStages::All,
+                    MTL4VisibilityOptions::Device | MTL4VisibilityOptions::ResourceAlias,
+                );
+            }
         });
         self.keep.push(Box::new(dst.raw.clone()));
     }
@@ -577,7 +588,7 @@ impl CommandList<'_> {
         let layer = image * u64::from(region.extent[2].max(1));
         let bytes = layer * u64::from(region.layers);
         let (buffer, offset) = self.buffer_at(dst.address().0, bytes, "texture copy destination");
-        let (texture, region) = src.copied(region);
+        let (texture, region, _) = src.copied(region);
         self.compute(move |e, _| {
             for l in 0..region.layers {
                 // SAFETY: as in `copy_rows_to_texture`.

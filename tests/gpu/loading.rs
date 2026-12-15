@@ -6,11 +6,11 @@
 use std::time::Duration;
 
 use orr_gpu::{
-    Allocation, BlasLimits, ClusterVertexFormat, CommandList, Device, DeviceDesc, Format,
-    GpuAddress, Hazards, MemoryCopy, MemoryKind, PageBind, Queue, QueueKind, QueueRequest,
+    Allocation, BlasLimits, ClusterVertexFormat, CommandList, ComputePipeline, Device, DeviceDesc,
+    Format, GpuAddress, Hazards, MemoryCopy, MemoryKind, PageBind, Queue, QueueKind, QueueRequest,
     RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, SparseBinds, Stages, Texture, TextureCopy,
-    TextureDesc, TextureKind, TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind,
-    TimelinePoint, ViewDesc,
+    TextureDesc, TextureIndex, TextureKind, TextureLayers, TextureMemory, TextureRegion,
+    TextureUsage, TileBind, TimelinePoint, ViewDesc, ViewKind,
 };
 use tests::gpu::clusters::*;
 use tests::gpu::shaders::{copy_lists, step, texel_read};
@@ -27,6 +27,36 @@ fn run_on(queue: &Queue, list: CommandList<'_>, wait: &[TimelinePoint]) -> Timel
     let point = queue.submit(vec![list], wait).unwrap();
     queue.wait(point, WAIT).unwrap();
     point
+}
+
+/// The texels of `region` of `source`, which `read`, the `texel_read` kernel, reads on the
+/// render queue after `wait`, and the point it read them by.
+fn sampled_texels(
+    read: &ComputePipeline,
+    source: TextureIndex,
+    region: &TextureRegion,
+    wait: &[TimelinePoint],
+) -> (Allocation<[f32; 4]>, TimelinePoint) {
+    let [x, y, _] = region.offset;
+    let [width, height, _] = region.extent;
+    let out = readback::<[f32; 4]>(u64::from(width * height), "texels");
+    let root = upload(
+        &[texel_read::Root {
+            out: out.gpu(),
+            source,
+            x,
+            y,
+            width,
+            height,
+            mip: region.mip,
+        }],
+        "texel read root",
+    );
+    let mut list = render().command_list().unwrap();
+    list.dispatch(read, root.gpu(), [width.div_ceil(8), height.div_ceil(8), 1]);
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    let point = run_on(render(), list, wait);
+    (out, point)
 }
 
 struct Rng(u64);
@@ -303,8 +333,8 @@ fn cube_tiles_and_tails_exact() {
     assert_clean();
 }
 
-/// Every mip of a sparse block-compressed texture samples as copied in and copies out the
-/// same, at extents whose mip tails lay out differently.
+/// Every mip and layer of a sparse block-compressed texture samples as copied in and copies out
+/// the same, at extents whose mip tails lay out differently and for both block sizes.
 #[test]
 fn compressed_tails_sample_as_copied() {
     let d = device();
@@ -318,9 +348,12 @@ fn compressed_tails_sample_as_copied() {
         (4100, 260),
         (1030, 4100),
     ];
-    for (w, h) in sizes {
-        let mut desc = TextureDesc::d2(Format::Bc4Unorm, w, h, TextureUsage::SAMPLED);
+    let kinds = [(Format::Bc4Unorm, 1), (Format::Bc5Unorm, 2)];
+    for ((w, h), (format, layers)) in sizes.into_iter().flat_map(|s| kinds.map(|k| (s, k))) {
+        let what = format!("{format:?} {w}x{h}");
+        let mut desc = TextureDesc::d2(format, w, h, TextureUsage::SAMPLED);
         desc.mips = w.max(h).bit_width();
+        desc.layers = layers;
         let t = d
             .create_texture(&desc, TextureMemory::Sparse, "compressed tail")
             .unwrap();
@@ -331,51 +364,44 @@ fn compressed_tails_sample_as_copied() {
         bind_all(&t, &block, &slots);
         // Two equal endpoints and zero indices: every texel of a block is its first byte.
         let mut data = texels(&desc, &mut Rng(9));
-        for b in data[0].iter_mut().flat_map(|m| m.as_chunks_mut::<8>().0) {
+        for b in (data.iter_mut().flatten()).flat_map(|m| m.as_chunks_mut::<8>().0) {
             b[1] = b[0];
             b[2..].fill(0);
         }
         let copied = staged_tile_upload(&t, &data);
         let got = read_mips(&t, &[copied]);
-        let slot = d.alloc_image_slot().unwrap();
-        let source = d.write_sampled(slot, &t, &ViewDesc::default());
-        for (mip, want) in (0..desc.mips).zip(&data[0]) {
-            let [width, height] = mip_extent(&desc, mip);
-            let out = readback::<[f32; 4]>(u64::from(width * height), "texels");
-            let root = upload(
-                &[texel_read::Root {
-                    out: out.gpu(),
-                    source,
-                    x: 0,
-                    y: 0,
-                    width,
-                    height,
-                    mip,
-                }],
-                "root",
-            );
-            let mut list = render().command_list().unwrap();
-            list.dispatch(
-                &read,
-                root.gpu(),
-                [width.div_ceil(8), height.div_ceil(8), 1],
-            );
-            list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-            run_on(render(), list, &[copied]);
-            let wrong = (out.as_slice().unwrap().iter().zip(0..))
-                .filter(|&(texel, i)| {
-                    let (x, y) = (i % width, i / width);
-                    let block = y / 4 * width.div_ceil(4) + x / 4;
-                    (texel[0] * 255.0).round() != f32::from(want[block as usize * 8])
-                })
-                .count();
-            assert_eq!(wrong, 0, "{w}x{h} mip {mip}: texels sampled wrong");
-            assert!(
-                got[0][mip as usize] == *want,
-                "{w}x{h} mip {mip} copied out"
-            );
+        let bytes = format.block_bytes() as usize;
+        for (layer, mips) in (0..layers).zip(&data) {
+            let slot = d.alloc_image_slot().unwrap();
+            let view = ViewDesc {
+                kind: Some(ViewKind::D2),
+                base_layer: layer,
+                layers: 1,
+                ..ViewDesc::default()
+            };
+            let source = d.write_sampled(slot, &t, &view);
+            for (mip, want) in (0..desc.mips).zip(mips) {
+                let region = TextureRegion::whole_mip(&desc, mip);
+                let width = region.extent[0];
+                let (out, _) = sampled_texels(&read, source, &region, &[copied]);
+                let wrong = (out.as_slice().unwrap().iter().zip(0..))
+                    .filter(|&(texel, i)| {
+                        let (x, y) = (i % width, i / width);
+                        let block = y / 4 * width.div_ceil(4) + x / 4;
+                        (texel[0] * 255.0).round() != f32::from(want[block as usize * bytes])
+                    })
+                    .count();
+                assert_eq!(
+                    wrong, 0,
+                    "{what} layer {layer} mip {mip}: texels sampled wrong"
+                );
+                assert!(
+                    got[layer as usize][mip as usize] == *want,
+                    "{what} layer {layer} mip {mip} copied out"
+                );
+            }
+            d.free_image_slot_after_submitted(slot);
         }
-        d.free_image_slot_after_submitted(slot);
     }
     assert_clean();
 }
@@ -418,25 +444,8 @@ fn tile_sampled_after_loading_wait() {
 
     let slot = d.alloc_image_slot().unwrap();
     let source = d.write_sampled(slot, &t, &ViewDesc::default());
-    let [w, h, _] = region.extent;
-    let out = readback::<[f32; 4]>(u64::from(w * h), "tile texels out");
-    let root = upload(
-        &[texel_read::Root {
-            out: out.gpu(),
-            source,
-            x: region.offset[0],
-            y: region.offset[1],
-            width: w,
-            height: h,
-            mip: 0,
-        }],
-        "texel read root",
-    );
     let read = pipeline(&texel_read::MODULE, "main");
-    let mut list = render().command_list().unwrap();
-    list.dispatch(&read, root.gpu(), [w.div_ceil(8), h.div_ceil(8), 1]);
-    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    let point = run_on(render(), list, &[loaded]);
+    let (out, point) = sampled_texels(&read, source, &region, &[loaded]);
     let wrong = out
         .as_slice()
         .unwrap()
@@ -446,7 +455,7 @@ fn tile_sampled_after_loading_wait() {
         .count();
     assert_eq!(wrong, 0, "texels differing from the uploaded tile");
     d.free_image_slot(slot, point);
-    drop((staging, root));
+    drop(staging);
     let unbind = [TileBind {
         mip: 0,
         layer: 0,
