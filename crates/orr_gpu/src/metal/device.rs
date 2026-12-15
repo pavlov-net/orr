@@ -8,15 +8,15 @@ use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTL4Compiler, MTL4CompilerDescriptor, MTL4PipelineDescriptor, MTL4PipelineOptions,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLLibrary, MTLResidencySet,
-    MTLResidencySetDescriptor, MTLShaderValidation, MTLSharedEvent,
+    MTL4PipelineDescriptor, MTL4PipelineOptions, MTLCreateSystemDefaultDevice, MTLDevice,
+    MTLGPUFamily, MTLLibrary, MTLResidencySet, MTLResidencySetDescriptor, MTLShaderValidation,
+    MTLSharedEvent,
 };
 
 use orr_memory::HeapPool;
 
 use super::accel::{EmptyTlas, build_empty_tlas};
-use super::cache::PipelineCache;
+use super::cache::{Compiler, PipelineCache, new_compiler};
 use super::cluster::{self, Kernels, Objects, PtlasCheck};
 use super::heap::Bindings;
 use super::queue::{Queue, TimestampRing};
@@ -39,7 +39,9 @@ impl std::fmt::Debug for dyn DeviceHooks + '_ {
 /// What every handle of one device shares.
 pub(super) struct Shared {
     pub(super) device: Obj<ProtocolObject<dyn MTLDevice>>,
-    pub(super) compiler: Obj<ProtocolObject<dyn MTL4Compiler>>,
+    /// Compiles the backend's own kernels, which the pipeline cache doesn't hold. The cache
+    /// compiles what it holds with a compiler of its own.
+    pub(super) compiler: Obj<Compiler>,
     pub(super) pipeline_cache: PipelineCache,
     /// Ray pipelines link their stages statically: under Metal's capture layer
     /// ([`super::cache::capture_layer`]), or when
@@ -230,13 +232,8 @@ impl Device {
         }
         let capture_layer = super::cache::capture_layer();
         let cache_path = super::cache::usable_path(desc.pipeline_cache, capture_layer);
-        let serializer = PipelineCache::serializer(&device, cache_path);
-        let compiler_desc = MTL4CompilerDescriptor::new();
-        compiler_desc.setPipelineDataSetSerializer(serializer.as_deref());
-        let compiler = device
-            .newCompilerWithDescriptor_error(&compiler_desc)
-            .map_err(|e| metal_error("newCompilerWithDescriptor", &e))?;
-        let pipeline_cache = PipelineCache::open(&device, cache_path, serializer);
+        let compiler = new_compiler(&device, None)?;
+        let pipeline_cache = PipelineCache::open(&device, cache_path)?;
         let residency_desc = MTLResidencySetDescriptor::new();
         residency_desc.setLabel(Some(&NSString::from_str(desc.name)));
         let set = device
@@ -253,7 +250,7 @@ impl Device {
         let heaps = super::memory::heap_pools(&device).map(Mutex::new);
         let shared = Arc::new(Shared {
             device,
-            compiler: Obj(compiler),
+            compiler,
             pipeline_cache,
             static_ray_linking: capture_layer || desc.static_ray_linking,
             residency: Mutex::new(Residency {

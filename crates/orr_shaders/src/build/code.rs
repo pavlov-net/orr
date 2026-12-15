@@ -444,9 +444,14 @@ fn metal_code(
         issues.extend(metal::msl_issues(&msl));
         declared.extend(metal::entry_names(&msl));
     }
-    // The root and its pointees are the same in every program.
-    match programs[0].2.layout() {
-        Ok(layout) => issues.extend(metal::layout_issues(&session.lib.api, layout, model)),
+    let layouts: Result<Vec<_>, _> = programs.iter().map(|(_, _, p)| p.layout()).collect();
+    match layouts {
+        Ok(layouts) => {
+            let api = &session.lib.api;
+            // The root and its pointees are the same in every program.
+            issues.extend(metal::layout_issues(api, layouts[0], model));
+            issues.extend(layouts.iter().flat_map(|l| metal::result_issues(api, *l)));
+        }
         Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
     }
     for e in &model.entries {

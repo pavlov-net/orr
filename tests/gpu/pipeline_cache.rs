@@ -381,6 +381,32 @@ fn pipelines_first_made_after_a_save_compile() {
     assert_clean(&d);
 }
 
+/// A save that can't write its file loses nothing: the next one writes every pipeline.
+#[test]
+fn a_save_after_a_failed_one_keeps_every_pipeline() {
+    let path = &cache_path("failed_save");
+    let d = open(path);
+    let set = Set::new(&d, 8);
+    // No file replaces a directory.
+    std::fs::create_dir(path).unwrap();
+    d.save_pipeline_cache().unwrap_err();
+    std::fs::remove_dir(path).unwrap();
+    d.save_pipeline_cache().unwrap();
+    assert_clean(&d);
+    drop((set, d));
+
+    let d = open(path);
+    let set = Set::new(&d, 8);
+    assert_eq!(
+        set.cached,
+        [true, true, true, true],
+        "{:?}",
+        d.pipeline_cache_report()
+    );
+    set.check(&d);
+    assert_clean(&d);
+}
+
 /// A second save in one session keeps what the first saved: both sets load warm.
 #[test]
 fn a_second_save_keeps_the_first() {

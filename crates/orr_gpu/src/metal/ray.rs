@@ -28,11 +28,11 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTL4ArgumentTable, MTL4BinaryFunctionDescriptor, MTL4BinaryFunctionOptions, MTL4CommandEncoder,
-    MTL4Compiler, MTL4CompilerTaskOptions, MTL4ComputeCommandEncoder, MTL4FunctionDescriptor,
-    MTL4LibraryFunctionDescriptor, MTL4PipelineStageDynamicLinkingDescriptor,
-    MTL4SpecializedFunctionDescriptor, MTL4StaticLinkingDescriptor, MTL4VisibilityOptions,
-    MTLComputePipelineState, MTLFunctionHandle, MTLResidencySet, MTLResource, MTLStages,
-    MTLVisibleFunctionTable, MTLVisibleFunctionTableDescriptor,
+    MTL4ComputeCommandEncoder, MTL4FunctionDescriptor, MTL4LibraryFunctionDescriptor,
+    MTL4PipelineStageDynamicLinkingDescriptor, MTL4SpecializedFunctionDescriptor,
+    MTL4StaticLinkingDescriptor, MTL4VisibilityOptions, MTLComputePipelineState, MTLFunctionHandle,
+    MTLResidencySet, MTLResource, MTLStages, MTLVisibleFunctionTable,
+    MTLVisibleFunctionTableDescriptor,
 };
 use orr_shaders::abi::{
     METAL_ANY_HIT_CALL, METAL_HIT_PREFIX, METAL_INTERSECTION_TAGS, METAL_TRIANGLE_DISPATCHER,
@@ -40,7 +40,7 @@ use orr_shaders::abi::{
 
 use super::cache::BinaryFunction;
 use super::command::CommandList;
-use super::device::{Device, Shared, metal_error};
+use super::device::{Device, Shared};
 use super::heap::id_bits;
 use super::memory::{Allocation, malloc};
 use super::pipeline::ShaderStage;
@@ -519,21 +519,13 @@ impl Device {
                     named.iter().map(|((f, _), _)| &*f.0).collect();
                 linking.setFunctionDescriptors(Some(&objc2_foundation::NSArray::from_slice(&refs)));
                 d.setStaticLinkingDescriptor(Some(&linking));
-                let compile = |options: Option<&MTL4CompilerTaskOptions>| {
-                    shared
-                        .compiler
-                        .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(
-                            &d, options,
-                        )
-                        .map_err(|e| {
-                            super::cache::named(metal_error("newComputePipelineState", &e), name)
-                        })
-                };
                 let state = shared.cached_compute(
                     key.finalize(),
                     self.cached_only,
                     |_| None,
-                    compile,
+                    |compiler, options| {
+                        super::pipeline::compile_compute(compiler, &d, options, name)
+                    },
                     &d,
                 )?;
                 return Ok((state, false));

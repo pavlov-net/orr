@@ -12,6 +12,7 @@ use objc2_metal::{
     MTLFunctionConstantValues, MTLLibrary,
 };
 
+use super::cache::Compiler;
 use super::device::{Device, Shared, metal_error};
 use super::{Obj, lock};
 use crate::{Code, EntryPoint, Error, ShaderModule, SpecData};
@@ -240,7 +241,8 @@ impl<'a> ShaderStage<'a> {
 }
 
 impl Shared {
-    /// The compute pipeline state of `function`, whose threadgroups are `workgroup`.
+    /// The compute pipeline state of `function`, one of the backend's own kernels, whose
+    /// threadgroups are `workgroup`.
     pub(super) fn compute_state(
         &self,
         function: &MTL4FunctionDescriptor,
@@ -248,19 +250,7 @@ impl Shared {
         name: &str,
     ) -> Result<Obj<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
         let desc = compute_descriptor(self, function, workgroup, name);
-        Ok(Obj(self.compile_compute(&desc, None, name)?))
-    }
-
-    /// Compiles the compute pipeline `desc`, named `name` in errors.
-    fn compile_compute(
-        &self,
-        desc: &MTL4ComputePipelineDescriptor,
-        options: Option<&MTL4CompilerTaskOptions>,
-        name: &str,
-    ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
-        self.compiler
-            .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(desc, options)
-            .map_err(|e| super::cache::named(metal_error("newComputePipelineState", &e), name))
+        Ok(Obj(compile_compute(&self.compiler, &desc, None, name)?))
     }
 
     /// The Metal library `bytes` of kind `kind` of the code `code` (its [`Code::id`]) of the
@@ -292,6 +282,18 @@ impl Shared {
         libraries.insert(key, library.clone());
         Ok(library)
     }
+}
+
+/// Compiles the compute pipeline `desc`, named `name` in errors, with `compiler`.
+pub(super) fn compile_compute(
+    compiler: &Compiler,
+    desc: &MTL4ComputePipelineDescriptor,
+    options: Option<&MTL4CompilerTaskOptions>,
+    name: &str,
+) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
+    compiler
+        .newComputePipelineStateWithDescriptor_compilerTaskOptions_error(desc, options)
+        .map_err(|e| super::cache::named(metal_error("newComputePipelineState", &e), name))
 }
 
 /// Which of a module's Metal libraries: Metal needs pixel entries apart from the others, and
@@ -375,7 +377,7 @@ impl Device {
                     .newComputePipelineStateWithDescriptor_error(&desc)
                     .ok()
             },
-            |options| self.shared.compile_compute(&desc, options, name),
+            |compiler, options| compile_compute(compiler, &desc, options, name),
             &desc,
         )?;
         Ok(ComputePipeline {

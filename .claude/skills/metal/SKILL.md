@@ -43,7 +43,8 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
 
 - Slang emits MSL, and Apple's compiler builds it into the libraries the modules embed. The
   build's `Metal` lint compares root layouts with the SPIR-V and rejects 64-bit fetch atomics, a
-  ray query in a struct, and kernel parameters without a binding.
+  ray query in a struct, kernel parameters without a binding, and pixel entries that return a
+  bare value with a semantic other than `SV_Target0` (return a struct).
 - Kernels build with safe math and contract across statements, as Vulkan drivers do. Slang drops
   `precise` from MSL, so the build opens each MSL function holding code of a Slang function with
   a `precise` value with `#pragma METAL fp` pragmas for safe math and no contractions
