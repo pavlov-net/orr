@@ -128,6 +128,12 @@ fn factor_count(q: u32) -> u32 {
     2 * ((q + FACTOR_ONE - 1) / (2 * FACTOR_ONE)) + 1
 }
 
+/// The pattern that dices fixed-point edge `factors`, each from one segment to the most a
+/// pattern takes.
+pub fn factor_pattern(factors: [u32; 3]) -> Pattern {
+    generate(factors.map(factor_count))
+}
+
 /// The counts of table entry `i`.
 pub(crate) fn counts(i: usize) -> [u32; 3] {
     let i = i as u32;

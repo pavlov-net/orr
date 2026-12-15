@@ -3,10 +3,12 @@
 // raster and ray tracing alike.
 //
 // `begin` resets the entry's counts and steps its rate; `patches` classifies each patch
-// triangle; `args` sizes the next pass; each of SPLITS `split` passes cuts the subpatches
-// whose edges need more than MAX_DICE segments by the pattern of their split factors;
-// `dice` writes one generated cluster per subpatch, its vertices on the patch triangle or a
-// subdivision copy's limit surface, displaced through the linked `IDisplacement` with
+// triangle, and emits a patch cluster's triangles whose edges all take at most BATCH_DICE
+// segments as one batch built directly; `args` sizes the next pass; each of SPLITS `split`
+// passes cuts the subpatches whose edges need more than MAX_DICE segments by the pattern of
+// their split factors; `dice` writes one generated cluster per subpatch and places every
+// vertex, small subpatches several to a workgroup, on the patch triangle or a subdivision
+// copy's limit surface, displaced through the linked `IDisplacement` with
 // normals from finite differences of the displaced field, and a copy's uv sets and vertex color
 // stream at each;
 // `weld_clear`, `weld` and `weld_apply` give vertices on patch triangle edges that share an
@@ -43,6 +45,11 @@ static const float RATE_STEP = 0.9;
 static const float STEP_DOWN = 0.85;
 static const float STEP_UP = 0.6;
 static const uint WELD_PROBES = 32;
+// A `dice` workgroup places one vertex per thread: of one item of the dice list, or of up to
+// DICE_PACK of the small dice list, whose subpatches have at most DICE_SMALL vertices.
+static const uint DICE_THREADS = 128;
+static const uint DICE_PACK = 4;
+static const uint DICE_SMALL = DICE_THREADS / DICE_PACK;
 
 struct TessRoot
 {
@@ -193,28 +200,62 @@ float edge_factor(Rates r, float3 a, float3 b, float3 a0, float3 b0)
     return t;
 }
 
+// The dice list item of the whole patch triangle `patch`.
+PatchItem whole_triangle(uint patch)
+{
+    PatchItem item = PatchItem();
+    item.patch = patch;
+    set_corner(item.corners, 0, uint3(BARY_ONE, 0, 0));
+    set_corner(item.corners, 1, uint3(0, BARY_ONE, 0));
+    set_corner(item.corners, 2, uint3(0, 0, BARY_ONE));
+    item.rate = 1.0;
+    item.zeros = PATCH_ZEROS;
+    return item;
+}
+
+// Whether dice list item `item` is a batch.
+bool is_batch(PatchItem item)
+{
+    return item.factors[0] == 0;
+}
+
+// The pattern of subpatch `item`.
+PatternGpu item_pattern(PatchItem item)
+{
+    return root.patterns.patterns[pattern_index(factor_counts(item_factors(item)))];
+}
+
+// Sends subpatch `item` to the small dice list where its pattern has few vertices, else to
+// the dice list.
 void push_dice(PatchItem item)
 {
     TessGpu* t = root.tess;
+    bool small = item_pattern(item).vertex_count <= DICE_SMALL;
     uint at;
-    InterlockedAdd(t.counters[TESS_DICE], 1, at);
-    if (at < t.dice_capacity)
-        t.dice[at] = item;
-    else
+    InterlockedAdd(t.counters[small ? TESS_SMALL : TESS_DICE], 1, at);
+    if (at >= t.dice_capacity)
         InterlockedAdd(t.counters[TESS_DICE_DROPPED], 1);
+    else if (small)
+        t.small[at] = item;
+    else
+        t.dice[at] = item;
 }
 
-// Sends the subpatch with corners at `p`, at `p0` last frame, to the split queue of pass
-// `level` or the dice list; `item.rate` is set at level 0. A split cuts each edge by a
-// fraction of its factor, so subpatch corners move continuously with the factors as dice
-// points do.
-void classify(Rates r, inout PatchItem item, float3 p[3], float3 p0[3], uint level)
+// The fixed-point edge factors of the subpatch with corners at `p`, at `p0` last frame: at
+// least one segment (NaN included) and at most what the splits reach.
+uint3 subpatch_factors(Rates r, float3 p[3], float3 p0[3])
 {
     float3 t = float3(edge_factor(r, p[0], p[1], p0[0], p0[1]), edge_factor(r, p[1], p[2], p0[1], p0[2]),
                       edge_factor(r, p[2], p[0], p0[2], p0[0]));
-    // Fixed point, at least one segment (NaN included) and at most what the splits reach.
     float3 f = round(t * float(FACTOR_ONE));
-    uint3 q = select(f >= float(FACTOR_ONE), uint3(min(f, float(MAX_FACTOR))), uint3(FACTOR_ONE));
+    return select(f >= float(FACTOR_ONE), uint3(min(f, float(MAX_FACTOR))), uint3(FACTOR_ONE));
+}
+
+// Sends the subpatch with fixed-point edge factors `q` to the split queue of pass `level` or
+// the dice list; `item.rate` is set at level 0. A split cuts each edge by a fraction of its
+// factor, so subpatch corners move continuously with the factors as dice points do.
+void classify(inout PatchItem item, uint3 q, uint level)
+{
     uint most = max_component(q);
     if (level == 0)
         item.rate = float(most) / float(FACTOR_ONE);
@@ -272,10 +313,53 @@ void begin(uint3 id: SV_DispatchThreadID)
     ProducerBatch d = drawn();
     *d.cluster_count = 0;
     *d.vertex_count = 0;
+    *d.direct_count = 0;
     write_grid(t.args + TESS_ARGS_PATCHES, emitted_clusters(patches()));
 }
 
-// One workgroup per patch cluster, one thread per triangle.
+// A patch cluster's batch: its patch triangles' bits, the patch vertices they use, per patch
+// vertex the first patch triangle and corner that uses it (triangle << 8 | corner), and the
+// batch's triangle and own vertex counts, packed as `patches` scans them.
+groupshared uint g_batched[4];
+groupshared uint g_used[8];
+groupshared uint g_owner[256];
+groupshared uint g_scan[128];
+groupshared uint g_totals;
+
+// The set bits of `mask` below bit `i`.
+uint bits_below<let N : int>(uint mask[N], uint i)
+{
+    uint n = countbits(mask[i >> 5] & ((1u << (i & 31)) - 1));
+    for (uint w = 0; w < i >> 5; w++)
+        n += countbits(mask[w]);
+    return n;
+}
+
+// A patch cluster's batch bytes, `TESS_BATCH_BYTES` at patch cluster `c`.
+uint8_t* batch_bytes(uint c)
+{
+    return root.tess.batched + TESS_BATCH_BYTES * c;
+}
+
+// `x` summed over the workgroup's threads up to `thread`, inclusive.
+uint scan(uint x, uint thread)
+{
+    g_scan[thread] = x;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint d = 1; d < 128; d <<= 1)
+    {
+        uint y = thread >= d ? g_scan[thread - d] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        g_scan[thread] += y;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    return g_scan[thread];
+}
+
+// One workgroup per patch cluster, one thread per triangle. Triangles whose edges all take at
+// most BATCH_DICE segments, in order while they fit one cluster, make one batch, diced whole
+// into one cluster over the patch vertices they share and their own, in place of a small
+// cluster each.
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void patches(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
@@ -285,20 +369,136 @@ void patches(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     if (c >= emitted_clusters(b))
         return;
     ProducerClusterGpu k = b.clusters[c];
-    if (!producer_cluster_valid(b, k) || thread >= k.tri_count)
+    if (!producer_cluster_valid(b, k))
         return;
-    InterlockedAdd(root.tess.counters[TESS_PATCHES], 1);
-    float3 p[3], p0[3];
-    patch_corners(b, k, thread, false, p);
-    patch_corners(b, k, thread, true, p0);
-    PatchItem item;
-    item.patch = (c << 7) | thread;
-    set_corner(item.corners, 0, uint3(BARY_ONE, 0, 0));
-    set_corner(item.corners, 1, uint3(0, BARY_ONE, 0));
-    set_corner(item.corners, 2, uint3(0, 0, BARY_ONE));
-    item.rate = 1.0;
-    item.zeros = PATCH_ZEROS;
-    classify(rates(), item, p, p0, 0);
+    if (thread < 4)
+        g_batched[thread] = 0;
+    if (thread < 8)
+        g_used[thread] = 0;
+    if (thread == 0)
+        g_totals = 0;
+    g_owner[thread] = 0xffffffff;
+    g_owner[thread + 128] = 0xffffffff;
+    uint3 q = uint3(0);
+    uint3 tri = uint3(0);
+    PatternGpu pattern = PatternGpu();
+    bool small = false;
+    if (thread < k.tri_count)
+    {
+        tri = cluster_corners(k, thread);
+        InterlockedAdd(root.tess.counters[TESS_PATCHES], 1);
+        float3 p[3], p0[3];
+        patch_corners(b, k, thread, false, p);
+        patch_corners(b, k, thread, true, p0);
+        q = subpatch_factors(rates(), p, p0);
+        uint3 n = factor_counts(q);
+        // A corner past the cluster's vertices would take a batch past its own.
+        small = all(n <= BATCH_DICE) && all(tri < k.vertex_count);
+        if (small)
+            pattern = root.patterns.patterns[pattern_index(n)];
+    }
+    // Triangles in the low half, vertices other than the corners in the high half.
+    uint own = small ? pattern.tri_count | ((pattern.vertex_count - 3) << 16) : 0;
+    uint end = scan(own, thread);
+    bool batched = small && (end & 0xffff) <= 128 && k.vertex_count + (end >> 16) <= 256;
+    if (batched)
+    {
+        InterlockedOr(g_batched[thread >> 5], 1u << (thread & 31));
+        for (uint j = 0; j < 3; j++)
+        {
+            InterlockedOr(g_used[tri[j] >> 5], 1u << (tri[j] & 31));
+            InterlockedMin(g_owner[tri[j]], (thread << 8) | j);
+        }
+        // Both halves grow with the thread, so the last one's is the largest.
+        InterlockedMax(g_totals, end);
+    }
+    else if (thread < k.tri_count)
+    {
+        PatchItem item = whole_triangle((c << 7) | thread);
+        classify(item, q, 0);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint totals = g_totals;
+    if (totals == 0)
+        return;
+    uint used = 0;
+    for (uint w = 0; w < 8; w++)
+        used += countbits(g_used[w]);
+    uint8_t* out = batch_bytes(c);
+    uint16_t* owners = (uint16_t*)(out + TESS_BATCH_OWNERS);
+    if (batched)
+    {
+        uint start = end - own;
+        uint first = start & 0xffff;
+        uint base = used + (start >> 16);
+        PatternTable* table = root.patterns;
+        uint3 corner = uint3(bits_below(g_used, tri.x), bits_below(g_used, tri.y), bits_below(g_used, tri.z));
+        for (uint i = 0; i < pattern.tri_count; i++)
+        {
+            for (uint j = 0; j < 3; j++)
+            {
+                uint v = table.triangles[3 * (pattern.tri_first + i) + j];
+                out[3 * (first + i) + j] = uint8_t(v < 3 ? corner[v] : base + v - 3);
+            }
+        }
+        for (uint v = 3; v < pattern.vertex_count; v++)
+            owners[base + v - 3] = uint16_t((thread << 8) | v);
+        uint factors[2];
+        pack_factors(q, factors);
+        uint* at = (uint*)(out + TESS_BATCH_FACTORS) + 2 * thread;
+        at[0] = factors[0];
+        at[1] = factors[1];
+    }
+    // Corners index up to 255, whatever the cluster's vertex count.
+    for (uint v = thread; v < 256; v += 128)
+    {
+        if ((g_used[v >> 5] & (1u << (v & 31))) != 0)
+            owners[bits_below(g_used, v)] = uint16_t(g_owner[v]);
+    }
+    if (thread == 0)
+        emit_batch(c, k, totals & 0xffff, used + (totals >> 16));
+}
+
+// Emits patch cluster `c`'s batch of `triangles` over `vertices` as one cluster, and sends its
+// slices of up to DICE_THREADS vertices to the dice list: all of them, or where they do not
+// all fit, those that do, placing nothing.
+void emit_batch(uint c, ProducerClusterGpu k, uint triangles, uint vertices)
+{
+    TessGpu* t = root.tess;
+    uint members = countbits(g_batched[0]) + countbits(g_batched[1]) + countbits(g_batched[2])
+        + countbits(g_batched[3]);
+    uint slices = (vertices + DICE_THREADS - 1) / DICE_THREADS;
+    uint at;
+    InterlockedAdd(t.counters[TESS_DICE], slices, at);
+    ProducerBatch d = drawn();
+    uint first = NO_ROOM;
+    if (at + slices <= t.dice_capacity)
+    {
+        InterlockedAdd(t.counters[TESS_BATCHED], members);
+        first = alloc_vertices(d, vertices);
+        uint cluster = first == NO_ROOM ? NO_ROOM
+                                        : emit_direct_cluster(d, triangles, vertices, first, batch_bytes(c), k.material, k.user);
+        // Vertices allocated without a cluster are placed all the same, as the weld reads them.
+        if (cluster != NO_ROOM && d.generated != nullptr)
+        {
+            GeneratedClusterGpu g = GeneratedClusterGpu();
+            g.patch = c << 7;
+            g.batched = g_batched;
+            d.generated[cluster] = g;
+        }
+    }
+    else
+        InterlockedAdd(t.counters[TESS_DICE_DROPPED], members);
+    for (uint s = 0; s < slices && at + s < t.dice_capacity; s++)
+    {
+        PatchItem item = PatchItem();
+        item.patch = c << 7;
+        item.rate = 1.0;
+        item.corners[0] = first;
+        item.corners[1] = s * DICE_THREADS;
+        item.corners[2] = first == NO_ROOM ? 0 : min(DICE_THREADS, vertices - s * DICE_THREADS);
+        t.dice[at + s] = item;
+    }
 }
 
 // Sizes the next split pass and empties the queue it pushes to; with `level` == SPLITS,
@@ -316,7 +516,8 @@ void args(uint3 id: SV_DispatchThreadID)
         t.counters[TESS_QUEUE + ((level + 1) & 1)] = 0;
         return;
     }
-    write_grid(t.args + TESS_ARGS_DICE, min(t.counters[TESS_DICE], t.dice_capacity));
+    uint small = min(t.counters[TESS_SMALL], t.dice_capacity);
+    write_grid(t.args + TESS_ARGS_DICE, min(t.counters[TESS_DICE], t.dice_capacity) + (small + DICE_PACK - 1) / DICE_PACK);
 }
 
 // One thread per subpatch of split pass `level`: its pattern's triangles become the
@@ -352,7 +553,7 @@ void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             p[j] = corner_point(pt, c, false);
             p0[j] = corner_point(pt, c, true);
         }
-        classify(r, child, p, p0, level + 1);
+        classify(child, subpatch_factors(r, p, p0), level + 1);
     }
 }
 
@@ -517,51 +718,14 @@ float3 difference(Patch pt, PatchItem item, uint material, float3 w, float3 e, f
     return s * (4.0 * a - b - 3.0 * x);
 }
 
-groupshared uint g_first;
-groupshared uint g_pattern;
-
-// One workgroup per subpatch of the dice list, one thread per pattern vertex.
-[shader("compute")]
-[numthreads(128, 1, 1)]
-void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
+// Writes generated vertex `v` at fixed-point weights `wi` of the patch triangle of `item`.
+void dice_vertex(PatchItem item, uint3 wi, uint v)
 {
-    TessGpu* t = root.tess;
-    uint at = grid_index(group);
-    if (at >= min(t.counters[TESS_DICE], t.dice_capacity))
-        return;
-    PatchItem item = t.dice[at];
-    PatternTable* table = root.patterns;
     ProducerBatch d = drawn();
     Patch pt = load_patch(item.patch);
-    uint3 q = item_factors(item);
-    if (thread == 0)
-    {
-        g_pattern = pattern_index(factor_counts(q));
-        PatternGpu pattern = table.patterns[g_pattern];
-        g_first = alloc_vertices(d, pattern.vertex_count);
-        if (g_first != NO_ROOM)
-        {
-            uint c = emit_template_cluster(d, g_pattern, g_first, pt.cluster.material, pt.cluster.user);
-            if (c != NO_ROOM && d.generated != nullptr)
-            {
-                GeneratedClusterGpu g;
-                g.patch = item.patch;
-                g.corners = item.corners;
-                pack_factors(q, g.factors);
-                g.zeros = item.zeros;
-                d.generated[c] = g;
-            }
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    PatternGpu pattern = table.patterns[g_pattern];
-    if (g_first == NO_ROOM || thread >= pattern.vertex_count)
-        return;
     uint material = producer_material(entry(), pt.cluster);
     if (material == MATERIAL_NONE)
         material = 0;
-    uint key = table.vertices[pattern.vertex_first + thread];
-    uint3 wi = place(pattern_weights(key, q), item.corners, vertex_zeros(key, item.zeros));
     float3 w = bary_weights(wi);
     Surface base;
     Placing placing = entry_placing(pt.cluster.material, false);
@@ -588,7 +752,6 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     float3 nd = safe_normalize(cross(du, dv), n);
     if (dot(nd, n) < 0.0)
         nd = -nd;
-    uint v = g_first + thread;
     d.positions[v] = x;
     d.attrs[v] = producer_attributes(nd, base.uv[0]);
     if (d.uv1 != nullptr)
@@ -609,7 +772,101 @@ void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     // shared edge agree on where a subdivision copy's limit surface comes from two patches.
     bool edge = wi.x == 0 || wi.y == 0 || wi.z == 0;
     float3 corners[3] = pt.current.corners.position;
-    t.undisplaced[v] = float4(interpolate(corners, w), asfloat(edge ? weld_tag() : 0));
+    root.tess.undisplaced[v] = float4(interpolate(corners, w), asfloat(edge ? weld_tag() : 0));
+}
+
+// Per item of the workgroup: its first generated vertex, the count it places, and a
+// subpatch's pattern's first vertex key.
+groupshared uint g_first[DICE_PACK];
+groupshared uint g_count[DICE_PACK];
+groupshared uint g_pattern[DICE_PACK];
+
+// One workgroup per item of the dice list, then per DICE_PACK items of the small dice list,
+// one thread per vertex. A subpatch writes one cluster of its pattern; a batch slice places
+// vertices of the cluster `patches` emitted. Each vertex lies at a pattern vertex of a subpatch.
+[shader("compute")]
+[numthreads(DICE_THREADS, 1, 1)]
+void dice(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
+{
+    TessGpu* t = root.tess;
+    uint base = grid_index(group);
+    uint listed = min(t.counters[TESS_DICE], t.dice_capacity);
+    PatchItem* list = t.dice;
+    uint items = 1;
+    if (base >= listed)
+    {
+        uint small = min(t.counters[TESS_SMALL], t.dice_capacity);
+        base = (base - listed) * DICE_PACK;
+        if (base >= small)
+            return;
+        list = t.small;
+        items = min(DICE_PACK, small - base);
+    }
+    PatternTable* table = root.patterns;
+    if (thread < items)
+    {
+        PatchItem item = list[base + thread];
+        uint first = item.corners[0];
+        uint count = item.corners[2];
+        if (!is_batch(item))
+        {
+            ProducerBatch d = drawn();
+            ProducerClusterGpu k = patches().clusters[item.patch >> 7];
+            uint3 q = item_factors(item);
+            uint pattern = pattern_index(factor_counts(q));
+            count = table.patterns[pattern].vertex_count;
+            g_pattern[thread] = table.patterns[pattern].vertex_first;
+            first = alloc_vertices(d, count);
+            uint c = first == NO_ROOM ? NO_ROOM : emit_template_cluster(d, pattern, first, k.material, k.user);
+            if (c != NO_ROOM && d.generated != nullptr)
+            {
+                GeneratedClusterGpu g = GeneratedClusterGpu();
+                g.patch = item.patch;
+                g.corners = item.corners;
+                pack_factors(q, g.factors);
+                g.zeros = item.zeros;
+                d.generated[c] = g;
+            }
+            if (first == NO_ROOM)
+                count = 0;
+            InterlockedAdd(t.counters[TESS_SUBPATCHES], 1);
+        }
+        g_first[thread] = first;
+        g_count[thread] = count;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint i = 0;
+    uint local = thread;
+    while (i + 1 < items && local >= g_count[i])
+    {
+        local -= g_count[i];
+        i++;
+    }
+    if (local >= g_count[i])
+        return;
+    PatchItem item = list[base + i];
+    uint vertex = local;
+    uint pattern_first = g_pattern[i];
+    uint v = g_first[i] + local;
+    if (is_batch(item))
+    {
+        // The batch vertex is a pattern vertex of one of its whole patch triangles.
+        uint at = item.corners[1] + local;
+        v = item.corners[0] + at;
+        uint8_t* batch = batch_bytes(item.patch >> 7);
+        uint owner = uint(((uint16_t*)(batch + TESS_BATCH_OWNERS))[at]);
+        uint* factors = (uint*)(batch + TESS_BATCH_FACTORS) + 2 * (owner >> 8);
+        item = whole_triangle(item.patch | owner >> 8);
+        item.factors = { factors[0], factors[1] };
+        uint3 q = item_factors(item);
+        item.rate = float(max_component(q)) / float(FACTOR_ONE);
+        vertex = owner & 255;
+        pattern_first = table.patterns[pattern_index(factor_counts(q))].vertex_first;
+    }
+    uint3 q = item_factors(item);
+    uint key = table.vertices[pattern_first + vertex];
+    uint3 wi = place(pattern_weights(key, q), item.corners, vertex_zeros(key, item.zeros));
+    dice_vertex(item, wi, v);
 }
 
 // Empties the weld table; one thread per slot.
@@ -667,8 +924,8 @@ bool weld_slot(uint v, float3 u, bool claim, out uint slot)
 
 // One thread per generated vertex on a patch triangle's edge: its slot keeps, of the
 // vertices at its undisplaced point, the one with the lowest hash of its uv and then the lowest
-// index, whose displaced position they all take. Indices follow the order the dice allocated
-// vertices in, so where hashes tie the owner can change from frame to frame.
+// index, whose displaced position they all take. Indices follow the order `patches` and the dice
+// allocated vertices in, so where hashes tie the owner can change from frame to frame.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void weld(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
@@ -736,10 +993,11 @@ void finish(uint3 id: SV_DispatchThreadID)
     ProducerBatch d = drawn();
     float clusters = float(*d.cluster_count) / float(max(d.max_clusters, 1));
     float vertices = float(*d.vertex_count) / float(max(d.max_vertices, 1));
-    float dice = float(t.counters[TESS_DICE]) / float(max(t.dice_capacity, 1));
+    float dice = float(max(t.counters[TESS_DICE], t.counters[TESS_SMALL])) / float(max(t.dice_capacity, 1));
     st.usage = max(clusters, max(vertices, dice));
     st.patches = t.counters[TESS_PATCHES];
-    st.subpatches = min(t.counters[TESS_DICE], t.dice_capacity);
+    st.subpatches = t.counters[TESS_SUBPATCHES];
+    st.batched = t.counters[TESS_BATCHED];
     st.split_dropped = t.counters[TESS_SPLIT_DROPPED];
     st.dice_dropped = t.counters[TESS_DICE_DROPPED];
     st.weld_dropped = t.counters[TESS_WELD_DROPPED];

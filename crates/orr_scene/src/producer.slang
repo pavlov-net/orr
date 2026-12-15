@@ -10,7 +10,7 @@ import orr_scene.scene_may;
 __exported import orr_scene.tessellation;
 
 /// `ProducerClusterGpu.topology` of a directly built cluster.
-public static const uint DIRECT_CLUSTER = 0xffff;
+[Host] public static const uint DIRECT_CLUSTER = 0xffff;
 /// Returned when a batch has no room left; the emit is dropped.
 public static const uint NO_ROOM = 0xffffffff;
 
@@ -120,8 +120,9 @@ public struct TessStateGpu
     float usage;          ///< last frame's largest share of cluster or vertex capacity asked for
     uint patches;         ///< patch triangles emitted
     uint subpatches;      ///< diced
+    uint batched;         ///< patch triangles whose edges all took at most BATCH_DICE segments, diced whole in batches
     uint split_dropped;   ///< subpatches past a split queue, diced at clamped factors
-    uint dice_dropped;    ///< subpatches past the dice list, dropped
+    uint dice_dropped;    ///< subpatches and batched patch triangles past the dice list, dropped
     uint weld_dropped;    ///< vertices on patch edges past the weld table, left unwelded
     uint unseen;          ///< edges no view saw last frame, diced at the coarse rate
     uint welded;          ///< vertices on patch edges that took another's displaced position
