@@ -48,7 +48,7 @@ use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
 use crate::memory::{Block, RangeAllocator, UploadWindow};
 use crate::neural::{self, NeuralLink, Precision};
-use crate::residency::{Key, RequestSource, ResidencyClass, Start, UnitDesc};
+use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
 use crate::scene::{ModelCpu, ModelId, SkinShape};
 use crate::shaders::types::SubdCageGpu;
 use crate::skin;
@@ -411,6 +411,7 @@ pub(crate) struct MountTask {
     /// quarter of the in-flight limit, so batches copy while the reads after them run.
     batch: u64,
     accel: Arc<AccelShared>,
+    budget: Arc<PlacedBytes>,
     /// The device builds cluster acceleration structures.
     traced: bool,
 }
@@ -423,7 +424,7 @@ impl MountTask {
         sampler: SamplerIndex,
         neural: Option<Precision>,
         cancel: Arc<AtomicBool>,
-        accel: &Arc<AccelShared>,
+        mounts: &Mounts,
     ) -> Self {
         let caps = device.caps();
         Self {
@@ -449,7 +450,8 @@ impl MountTask {
                 bound: None,
             }),
             batch: loading.in_flight().limit() / 4,
-            accel: Arc::clone(accel),
+            accel: Arc::clone(&mounts.accel),
+            budget: Arc::clone(mounts.streaming.placed()),
             traced: caps.cluster.max_tris > 0 && caps.cluster.max_partitions > 0,
         }
     }
@@ -1299,7 +1301,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
     let _zone = orr_gpu::zone!("place mesh");
     let mut info = MeshInfo::parse(blob0)?;
     let header = info.header;
-    let streams = streams_pages(&info, t.accel.limits.mesh_resident_max);
+    let streams = streams_pages(&info);
     let pinned = if streams {
         header.pinned_pages as usize
     } else {
@@ -1477,15 +1479,13 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
     Ok(())
 }
 
-/// Whether a mesh's pages past its pinned ones stream: a DAG mesh whose pages take more than
-/// `resident_max` bytes, unless it is skinned, which reads cluster by cluster from mount.
-fn streams_pages(info: &MeshInfo, resident_max: u64) -> bool {
+/// Whether a mesh's pages past its pinned ones stream: a DAG mesh's do, unless it is skinned,
+/// which reads cluster by cluster from mount.
+fn streams_pages(info: &MeshInfo) -> bool {
     let h = &info.header;
-    let bytes: u64 = info.pages.iter().map(|p| u64::from(p.resident_len)).sum();
     info.levels.is_empty()
         && h.attributes & MeshHeader::SKIN == 0
         && (h.pinned_pages as usize) < info.pages.len()
-        && bytes > resident_max
 }
 
 /// A page's clusters as the loading side keeps them, and its micromap region, from its
@@ -1916,6 +1916,34 @@ struct ResolvedMesh {
     all_pages: Vec<StreamedPage>,
     fine: Vec<CutRow>,
     animated: accel::Animated,
+}
+
+impl ResolvedMesh {
+    /// How page `p` starts: pinned up to `pinned_pages`; past it absent in a mesh whose pages
+    /// stream, and locked otherwise, as the mount's acceleration structures reference it.
+    fn page_start(&self, p: usize) -> Start {
+        if p < self.header.pinned_pages as usize {
+            Start::Pinned
+        } else if self.streamed.is_some() {
+            Start::Absent
+        } else {
+            Start::Locked
+        }
+    }
+
+    /// The bytes page `p` takes of the budget.
+    fn page_bytes(&self, p: usize) -> u64 {
+        self.page_units[p].0.next_multiple_of(256)
+    }
+
+    /// How a node page with parent page `parent` starts.
+    fn node_start(&self, parent: u32) -> Start {
+        if parent == NodePage::TOP || self.streamed.is_none() {
+            Start::Pinned
+        } else {
+            Start::Absent
+        }
+    }
 }
 
 struct ResolvedModel {
@@ -2606,8 +2634,9 @@ async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
     });
 }
 
-/// Links a resolved mount's neural sets and builds its acceleration structures after its last
-/// batch of staged copies, `copied`. Returns the point the last of that work signals.
+/// Links a resolved mount's neural sets, takes what it placed from the budgets and builds its
+/// acceleration structures after its last batch of staged copies, `copied`. Returns the point
+/// the last of that work signals.
 async fn build_resolved(
     device: &Device,
     task: &MountTask,
@@ -2615,9 +2644,31 @@ async fn build_resolved(
     r: &mut Resolved,
 ) -> Result<Option<TimelinePoint>> {
     link_neural(r)?;
+    task.budget.take(task.id, placed_bytes(r))?;
+    // Unmounting gives back what it finds taken, so what is taken after it goes back here.
+    if task.cancel.load(Ordering::Relaxed) {
+        task.budget.give_back(task.id);
+        return Err(Error::Unmounted(task.id));
+    }
     Ok(build_accel(device, &task.accel, r, copied)
         .await?
         .or(copied))
+}
+
+/// The bytes of the units a mount placed, by class.
+fn placed_bytes(r: &Resolved) -> [u64; ResidencyClass::ALL.len()] {
+    let mut bytes = [0; ResidencyClass::ALL.len()];
+    for m in &r.meshes {
+        let pages = (0..m.page_units.len())
+            .filter(|&p| m.page_start(p) != Start::Absent)
+            .map(|p| m.page_bytes(p));
+        let nodes = (m.node_units.iter())
+            .filter(|n| m.node_start(n.2) != Start::Absent)
+            .map(|n| u64::from(n.1));
+        bytes[ResidencyClass::MeshPages as usize] += pages.chain(nodes).sum::<u64>();
+    }
+    bytes[ResidencyClass::Textures as usize] = r.textures.iter().map(|t| t.bytes).sum();
+    bytes
 }
 
 enum Entry {
@@ -3081,27 +3132,22 @@ fn units(
         }
         let stream_index = mesh_streams.len() as u32;
         let nodes = base + m.page_units.len() as u32;
-        for (p, (bytes, deps, leaves)) in m.page_units.iter().enumerate() {
+        for (p, (_, deps, leaves)) in m.page_units.iter().enumerate() {
             if deps.iter().any(|&d| d as usize >= p) {
                 return Err(malformed("a page depends on a later page"));
             }
-            let pinned = (p as u32) < m.header.pinned_pages;
-            let (start, load) = match (&stream, pinned) {
-                (_, true) => (Start::Pinned, None),
-                (Some(_), false) => {
-                    mesh_streamed.push(units.len() as u32);
-                    let load = StreamUnit::MeshPage {
-                        mesh: stream_index,
-                        page: p as u32,
-                    };
-                    (Start::Absent, Some(load))
+            let start = m.page_start(p);
+            let load = (start == Start::Absent).then(|| {
+                mesh_streamed.push(units.len() as u32);
+                StreamUnit::MeshPage {
+                    mesh: stream_index,
+                    page: p as u32,
                 }
-                (None, false) => (Start::Locked, None),
-            };
+            });
             let leaves = leaves.iter().map(|n| nodes + n);
             let unit = UnitDesc {
                 class: ResidencyClass::MeshPages,
-                bytes: bytes.next_multiple_of(256),
+                bytes: m.page_bytes(p),
                 built: 0,
                 deps: deps.iter().map(|d| base + d).chain(leaves).collect(),
                 start,
@@ -3112,8 +3158,9 @@ fn units(
         mesh_pages.push((base..nodes).collect());
         node_pages.push((nodes..nodes + m.node_units.len() as u32).collect());
         for (n, &(blob, bytes, parent)) in m.node_units.iter().enumerate() {
-            let (start, deps, stream) = if parent == NodePage::TOP || m.streamed.is_none() {
-                (Start::Pinned, Vec::new(), None)
+            let start = m.node_start(parent);
+            let (deps, stream) = if start == Start::Pinned {
+                (Vec::new(), None)
             } else {
                 if parent as usize >= n {
                     return Err(malformed("a node page's parent follows it"));
@@ -3125,7 +3172,7 @@ fn units(
                     target: PoolTarget::Table(entries + m.gpu.page_count + n as u32),
                 };
                 mesh_streamed.push(units.len() as u32);
-                (Start::Absent, vec![nodes + parent], Some(stream))
+                (vec![nodes + parent], Some(stream))
             };
             let unit = UnitDesc {
                 class: ResidencyClass::MeshPages,
@@ -4146,6 +4193,7 @@ impl Mounts {
         match slot.take() {
             Some(Entry::Pending(cancel)) => {
                 cancel.store(true, Ordering::Relaxed);
+                self.streaming.placed().give_back(m);
                 *slot = Some(Entry::Unmounted);
             }
             Some(Entry::Ready(r)) => {
@@ -4266,6 +4314,9 @@ impl Mounts {
                 Err(e) => Entry::Failed(Arc::new(e)),
             },
         };
+        if let Entry::Failed(_) = entry {
+            self.streaming.placed().give_back(batch.mount);
+        }
         self.entries[i] = Some(entry);
     }
 
@@ -4529,8 +4580,9 @@ impl Mounts {
     }
 
     /// Records on `list` the section-mask BLAS that copies of these models name and no frame
-    /// has built, and the records that add them to their meshes' mask tables. Returns the
-    /// masks left unbuilt: their mesh's table is full.
+    /// has built, with the records that add them to their meshes' mask tables, and those of
+    /// the finer cuts published since the last call under every mask their meshes' tables
+    /// hold. Returns the masks left unbuilt: their mesh's table is full.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_masks(
         &mut self,
@@ -4542,8 +4594,11 @@ impl Mounts {
         seq: &AtomicU64,
         records: &mut Vec<Record>,
     ) -> Result<u32> {
+        let published = self.streaming.take_published();
         let mut todo: Vec<(u32, u16)> = Vec::new();
         let mut jobs: Vec<(&MeshRt, u16)> = Vec::new();
+        // Each a finer cut and a mask to build it under.
+        let mut finer: Vec<((MountId, u32, usize), u16)> = Vec::new();
         let mut refused = 0;
         for (model, mask) in wanted {
             let Some(&(mount, mesh)) = self.owners.get(&model) else {
@@ -4569,15 +4624,24 @@ impl Mounts {
             }
             todo.push((id, mask));
             jobs.push((rt, mask));
+            let cuts = self.streaming.open_cuts(mount, mesh).into_iter();
+            finer.extend(cuts.map(|k| ((mount, mesh, k), mask)));
         }
-        if todo.is_empty() {
+        for &cut in &published {
+            let id = self.resident(cut.0)?.meshes[cut.1 as usize];
+            let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
+            finer.extend(built.iter().map(|b| (cut, b.0)));
+        }
+        if todo.is_empty() && finer.is_empty() {
             return Ok(refused);
         }
         let mut keep = Vec::new();
-        let built =
-            accel::build_masks(device, &self.accel.kernels, window, list, &jobs, &mut keep)?;
+        let built = if jobs.is_empty() {
+            Vec::new()
+        } else {
+            accel::build_masks(device, &self.accel.kernels, window, list, &jobs, &mut keep)?
+        };
         drop(jobs);
-        self.transient.push((frame, keep));
         let next = |seq: &AtomicU64| seq.fetch_add(1, Ordering::Relaxed);
         for ((id, mask), blas) in todo.into_iter().zip(built) {
             let masks = match self.masks.entry(id) {
@@ -4621,7 +4685,67 @@ impl Mounts {
                 1,
             ));
         }
+        let open = |s: &Streaming, (mount, mesh, k): (MountId, u32, usize)| {
+            s.open_cut(mount, mesh, k).map(|c| c.clusters.len() as u32)
+        };
+        let clusters: Vec<u32> = (finer.iter())
+            .map(|f| open(&self.streaming, f.0).expect("an open cut"))
+            .collect();
+        for run in accel::batches(&clusters, accel::BATCH_CLUSTERS as u32) {
+            // A batch before this one may have withdrawn the cut.
+            let batch: Vec<_> = (finer[run].iter().copied())
+                .filter(|f| open(&self.streaming, f.0).is_some())
+                .collect();
+            let built = self.build_fine_masks(device, window, list, &batch, &mut keep);
+            let mut cuts: Vec<_> = batch.into_iter().map(|f| f.0).collect();
+            cuts.sort_unstable();
+            cuts.dedup();
+            match built {
+                Ok(block) => {
+                    for (cut, block) in cuts.into_iter().zip(block.iter().cycle()) {
+                        self.streaming.hold_masks(cut, block);
+                    }
+                }
+                // Copies trace coarser cuts meanwhile, and ask for these again.
+                Err(e) if e.is_out_of_memory() => {
+                    self.streaming.out_of_memory(&e);
+                    for cut in cuts {
+                        let (at, empty) = self.streaming.withdraw(cut);
+                        let empty = window.put(device, &empty)?;
+                        records.push(Record::values(next(seq), at, empty, 1));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.transient.push((frame, keep));
         Ok(refused)
+    }
+
+    /// Records on `list` the BLAS of each finer cut of `finer` under its mask, which its mesh's
+    /// table holds. Returns the block they are in.
+    fn build_fine_masks(
+        &self,
+        device: &Device,
+        window: &UploadWindow,
+        list: &mut orr_gpu::CommandList<'_>,
+        finer: &[((MountId, u32, usize), u16)],
+        keep: &mut Vec<Allocation<u8>>,
+    ) -> Result<Option<Arc<Allocation<u8>>>> {
+        let mut masks = Vec::with_capacity(finer.len());
+        for &((mount, mesh, k), mask) in finer {
+            let r = self.resident(mount)?;
+            let built = &self.masks[&r.meshes[mesh as usize]].built;
+            let blas = &built.iter().find(|b| b.0 == mask).expect("a built mask").1;
+            let cuts = r.rt[mesh as usize].cuts.len();
+            let cut = self.streaming.open_cut(mount, mesh, k);
+            masks.push(accel::FineMask {
+                cut: cut.expect("an open cut"),
+                mask,
+                slots: [k, cuts + k].map(|s| blas.table.gpu().offset(s as u64)),
+            });
+        }
+        accel::build_fine_masks(device, &self.accel.kernels, window, list, &masks, keep)
     }
 
     /// Frees every mount at once; the device is idle.

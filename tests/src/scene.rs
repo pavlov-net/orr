@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
-use orr_gpu::{ComputePipeline, ShaderModule, ShaderStage, SpecData};
+use orr_gpu::{ComputePipeline, Device, ShaderModule, ShaderStage, SpecData};
 use orr_math::{DVec3, Vec2, Vec3};
 use orr_pack::material::Material;
+use orr_pack::mesh::PageInfo;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{device, mount_pending};
 use orr_scene::{
@@ -154,4 +155,20 @@ pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> o
         panic!("mount failed: {e}");
     }
     mount
+}
+
+/// What pinned page `p` takes of a mesh page budget.
+pub fn pinned_page_bytes(p: &PageInfo) -> u64 {
+    u64::from(p.resident_len).next_multiple_of(256)
+}
+
+/// What streamed page `p` takes of a mesh page budget on `dev` until its CLAS are built.
+pub fn streamed_page_bytes(p: &PageInfo, dev: &Device) -> u64 {
+    let c = dev.caps().cluster;
+    let clas = if c.max_tris > 0 && c.max_partitions > 0 {
+        dev.clas_estimate(u32::from(p.cluster_count), p.tri_count, p.vertex_count, 128)
+    } else {
+        0
+    };
+    pinned_page_bytes(p) + clas
 }

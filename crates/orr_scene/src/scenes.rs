@@ -186,9 +186,6 @@ pub struct Budgets {
     /// the pool's budget holds, the error thresholds geometry is chosen by coarsen evenly until
     /// they want what it holds ([`DetailStats`]).
     pub mesh_page_pool: PoolSize,
-    /// Bytes of pages a DAG mesh keeps resident from mount; the pages of a larger one past
-    /// its pinned coarsest pages stream on the traversal's requests.
-    pub mesh_resident_max: u64,
     /// Resident textures: whole textures, streamed textures' mip tails and tiles.
     pub texture_pool: PoolSize,
     /// Bytes of resident instance pages.
@@ -229,7 +226,6 @@ impl Default for Budgets {
             micromap_pages: 64,
             ptlas_rebuilt: 250_000,
             mesh_page_pool: PoolSize::HeapPercent(40),
-            mesh_resident_max: 1 << 20,
             texture_pool: PoolSize::HeapPercent(30),
             instance_page_pool: 256 << 20,
             user_blob_pool: 256 << 20,
@@ -593,7 +589,6 @@ struct Core {
     /// Frames begun now time their passes exactly.
     exact_timing: bool,
     mounts: Mounts,
-    accel: Arc<AccelShared>,
     ptlas: PtlasPipelines,
     /// Scratch of every scene's PTLAS build; the builds of a frame run one after another.
     ptlas_scratch: Mutex<Option<Allocation<u8>>>,
@@ -661,7 +656,6 @@ impl Scenes {
             limits: AccelLimits {
                 clas_triangles: b.stream_clas_triangles,
                 micromaps: b.micromap_pages,
-                mesh_resident_max: b.mesh_resident_max,
             },
             cell_log2: desc.cell_log2,
             clusters: ClusterTable::new(device, pools.mesh, pool_block(device, b, pools))?,
@@ -760,7 +754,6 @@ impl Scenes {
                 high_water: 0,
                 exact_timing: false,
                 mounts,
-                accel,
                 ptlas,
                 ptlas_scratch: Mutex::new(None),
                 proxy_blas: None,
@@ -866,7 +859,7 @@ impl Scenes {
             self.sampler,
             self.neural,
             cancel,
-            &self.core.accel,
+            &self.core.mounts,
         );
         self.loading.send(Msg::Mount(Arc::new(task), source));
         id
@@ -1314,6 +1307,11 @@ impl Scenes {
     #[cfg(feature = "testing")]
     pub(crate) fn model_materials(&self) -> GpuPtr<u32> {
         self.core.mounts.model_materials.gpu()
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn models_of(&self, m: MountId) -> Vec<ModelId> {
+        self.core.mounts.models_of(m)
     }
 
     #[cfg(feature = "testing")]
@@ -2521,7 +2519,7 @@ impl<'a> Frame<'a> {
         }
         drop(tables);
 
-        if !masks.is_empty() {
+        if !masks.is_empty() || core.mounts.streaming.has_published() {
             let _zone = orr_gpu::zone!("masks");
             list.begin_pass("masks", false);
             self.masks_refused += core.mounts.build_masks(

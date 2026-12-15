@@ -665,11 +665,11 @@ impl Loading {
         self.streams.lock().unwrap().push(batch);
     }
 
-    pub(crate) fn push_cut(&self, batch: CutBatch) {
+    pub(crate) fn push_cuts(&self, batch: CutBatch) {
         self.cuts.lock().unwrap().push(batch);
     }
 
-    /// Takes every finer cut whose build has completed, without waiting.
+    /// Takes every batch of finer cuts whose build has completed, without waiting.
     pub(crate) fn take_cuts(&self, device: &Device) -> Vec<CutBatch> {
         take_landed(&self.cuts, |b| b.landed(device))
     }
@@ -1393,10 +1393,12 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
     // the tasks before it have ended: a tile's unbind then submits before a later task binds
     // it again, and batches reach the render thread in the order their CLAS pool work runs.
     let mut streams: VecDeque<Arc<StreamTask>> = VecDeque::new();
-    // Mount builds and finer cut builds each run one at a time, so a cut does not wait out a
-    // mount's build. Mounts' batches of staged copies complete in the order they were
+    // Mount builds and batches of finer cuts each run one at a time, so a cut does not wait out
+    // a mount's build. Mounts' batches of staged copies complete in the order they were
     // submitted, on one queue, each then freeing its staging.
     let (mut mounts, mut cuts, mut copies) = (Lane::default(), Lane::default(), Lane::default());
+    // Finer cuts to build once the lane is free.
+    let mut unbuilt: VecDeque<CutTask> = VecDeque::new();
     // Mount reads waiting for room in the in-flight limit, in the order they came.
     let mut reads = VecDeque::new();
     // Mounts still placing, whose staged copies submit in batches.
@@ -1434,9 +1436,7 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
                         stream::finish(loading, device, &task);
                     }
                 }
-                Msg::Cut(task) => cuts
-                    .items
-                    .push_back(stream::build_cut(loading, device, task)),
+                Msg::Cut(task) => unbuilt.push_back(task),
                 Msg::Edit(task) => edit::start(&task),
                 Msg::EditDone(task) => edit::finish(loading, device, &task),
             }
@@ -1454,6 +1454,12 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
         copies.advance();
         mounts.advance();
         cuts.advance();
+        while cuts.items.is_empty() && !unbuilt.is_empty() {
+            let batch = stream::next_cuts(&mut unbuilt);
+            cuts.items
+                .push_back(stream::build_cuts(loading, device, batch));
+            cuts.advance();
+        }
         if let Some(r) = &mut ring {
             r.pump();
         }
@@ -1468,7 +1474,7 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
                 placing: placing.len(),
                 reads: reads.len(),
                 mounts: (mounts.items.len(), mounts.until),
-                cuts: (cuts.items.len(), cuts.until),
+                cuts: (cuts.items.len() + unbuilt.len(), cuts.until),
                 copies: (copies.items.len(), copies.until),
             };
         }

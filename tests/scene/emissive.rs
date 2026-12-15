@@ -24,7 +24,7 @@ use orr_scene::{
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::scene::shaders::emit;
-use tests::scene::{Workers, focus, pipeline};
+use tests::scene::{Workers, focus, pipeline, streamed_page_bytes};
 
 fn frame(scenes: &[SceneId]) -> FrameDesc<'_> {
     FrameDesc {
@@ -632,10 +632,14 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
     let mesh: MeshGpu = read_buffer(root.meshes.offset(u64::from(record.mesh)), 1)[0];
     let cuts: Vec<RtCutGpu> = read_buffer(mesh.rt_cuts, u64::from(mesh.rt_cut_count));
 
-    // Near the focus the copy traces a fine cut; far from it, a coarser one.
-    let mut rows = Vec::new();
-    for x in [0.0, 800.0] {
-        for _ in 0..8 {
+    // Near the focus the copy traces a finer cut once one is built; far from it, a coarser one.
+    for (x, finer) in [(0.0, true), (800.0, false)] {
+        let start = std::time::Instant::now();
+        for frames in 1.. {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "the cut at {x} m never came"
+            );
             let mut f = scenes.begin_frame(&frame(&list)).unwrap();
             let mut w = f.scene(s).unwrap();
             w.transforms(g, 0, 1).unwrap()[0] =
@@ -658,11 +662,12 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
                 assert_eq!((e.set, e.cluster_count), (at, set.count), "row {row}");
                 close(e.area, f64::from(set.total), "area");
             }
-            rows.push(row);
+            let settled = u32::from(st.rt_lod) < mesh.fine_cuts;
+            if settled == finer && frames > 8 {
+                break;
+            }
         }
     }
-    let (first, last) = (rows[0], *rows.last().unwrap());
-    assert!(last > first, "rows {rows:?}");
     assert_clean();
 }
 
@@ -1597,13 +1602,6 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     let info = MeshInfo::parse(&read_blob(&archive, &archive.blobs(entry)[0])).unwrap();
     let pinned = info.header.pinned_pages as usize;
     assert!(pinned < info.pages.len(), "the lamp has streamed pages");
-    let desc = |budgets: Budgets| RendererDesc {
-        budgets: Budgets {
-            mesh_resident_max: 0,
-            ..budgets
-        },
-        ..RendererDesc::default()
-    };
     let mount = |scenes: &mut Scenes| {
         let m = scenes.mount(PackSource::Memory(Arc::clone(&bytes)));
         while mount_pending(scenes, m) {
@@ -1613,12 +1611,13 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
         }
         scenes.model(m, AssetId::from_name("lamp")).unwrap()
     };
-    // Three mounts' pinned pages and one mount's streamed pages, as built, and the room the
-    // detail keeps free beside what the view wants, under which a finer cut is admitted: the
-    // second and third mounts' streamed pages take more.
+    // Three mounts' pinned pages and one mount's streamed pages, and the room the detail keeps
+    // free beside what the view wants, under which a finer cut is admitted: the second and third
+    // mounts' streamed pages take more. A page counts its CLAS as estimated until it first
+    // loads and as built from then on.
     let class = orr_scene::ResidencyClass::MeshPages;
     let (pinned_bytes, whole) = {
-        let mut scenes = Scenes::new(d, &desc(Budgets::default())).unwrap();
+        let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
         let _workers = Workers::start(&scenes, 2);
         let model = mount(&mut scenes);
         let pinned_bytes = scenes.residency().class(class).resident_bytes;
@@ -1631,11 +1630,19 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
         }
         (pinned_bytes, scenes.residency().class(class).resident_bytes)
     };
-    let budget = (whole + 2 * pinned_bytes) * 5 / 4;
-    let desc = desc(Budgets {
-        mesh_page_pool: PoolSize::Bytes(budget),
-        ..Budgets::default()
-    });
+    let estimated = pinned_bytes
+        + info.pages[pinned..]
+            .iter()
+            .map(|p| streamed_page_bytes(p, d))
+            .sum::<u64>();
+    let budget = (whole.max(estimated) + 2 * pinned_bytes) * 5 / 4;
+    let desc = RendererDesc {
+        budgets: Budgets {
+            mesh_page_pool: PoolSize::Bytes(budget),
+            ..Budgets::default()
+        },
+        ..RendererDesc::default()
+    };
     let mut scenes = Scenes::new(d, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();

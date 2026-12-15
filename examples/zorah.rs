@@ -541,11 +541,10 @@ impl Streaming {
         let r = renderer.residency();
         let cuts = renderer.stats().cuts;
         let detail = renderer.stats().detail;
-        let loading = r.classes.iter().any(|c| c.loading_bytes > 0);
         let dropped: u32 = r.dropped.iter().sum();
         let lost = cuts.requests_lost + r.texture_feedback_lost;
         let seconds = self.since.elapsed().as_secs_f64();
-        if r.loads > 0 || r.unserved() > 0 || lost > 0 || loading {
+        if r.busy() || cuts.requests_lost > 0 {
             self.status = format!(
                 "streaming: {} loads, {dropped} dropped, {} waiting, {lost} lost, {seconds:.1} s since {}",
                 r.loads, r.waiting, self.cause

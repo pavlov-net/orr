@@ -35,7 +35,7 @@ mod sky;
 mod viewer;
 
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orr::gpu::{
     ClearColor, Format, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
@@ -501,7 +501,7 @@ impl StillShowcase {
 
     /// The raster candidate clusters the scene's traversal chooses for these views of the still
     /// camera, rendered together with their reconstruction requests, and prepared before the
-    /// scene update or not.
+    /// scene update or not, once every page they want is resident.
     fn detail(&mut self, views: &[([u32; 2], Reconstruction)], prepared: bool) -> u32 {
         const FRAMES: u32 = 8;
         let scene = self.showcase.scene;
@@ -513,7 +513,14 @@ impl StillShowcase {
         let eye = orbit_eye(viewer::STILL_ANGLE);
         let lighting = ViewLighting::default();
         let mut last = None;
-        for _ in 0..FRAMES {
+        let start = Instant::now();
+        let mut quiet = 0;
+        while quiet < FRAMES {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "still loading: {:?}",
+                self.renderer.residency()
+            );
             self.frame += 1;
             let mut f = self
                 .renderer
@@ -548,6 +555,11 @@ impl StillShowcase {
                     .expect("render view");
             }
             last = Some(f.end().expect("end frame"));
+            quiet = if self.renderer.residency().busy() {
+                0
+            } else {
+                quiet + 1
+            };
         }
         device()
             .queue(QueueKind::Render)
@@ -572,8 +584,6 @@ fn scene_detail_follows_the_render_size_of_its_sharpest_view() {
     still.add_dag_sphere();
     let off = Reconstruction::Off;
     let (small, large) = ([160, 90], [640, 360]);
-    // Loads the pages the larger view's cut takes.
-    still.detail(&[(large, off)], false);
     let native = still.detail(&[(large, off)], false);
     let coarse = still.detail(&[(small, off)], false);
     assert!(

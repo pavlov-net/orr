@@ -22,7 +22,7 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
 use orr_pack::material::{Material, TextureBinding, filter, slot, wrap};
-use orr_pack::mesh::{MeshInfo, PageInfo, decode_page, in_cut};
+use orr_pack::mesh::{MeshInfo, decode_page, in_cut};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::ModelName;
 use orr_pack::texture::TextureInfo;
@@ -31,8 +31,8 @@ use orr_pack::{
 };
 use orr_scene::PageId;
 use orr_scene::testing::{
-    assert_clean, assert_clean_on, device, global_tables, mesh_page_tables, mount_pending,
-    mounted_texture, read_buffer_on, read_texture_on, wait_on,
+    assert_clean, assert_clean_on, device, global_tables, load_meshes, mesh_page_tables,
+    mount_pending, mounted_texture, read_buffer_on, read_texture_on, wait_on,
 };
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
@@ -41,7 +41,7 @@ use orr_scene::{
     PoolSize, ProducerDesc, ProducerId, RendererDesc, ResidencyClass, SceneDesc, SceneId,
     SceneRoot, SceneWriter, Scenes, TransformGroupDesc, TransformGroupId, material_flags,
 };
-use tests::scene::{Workers, focus};
+use tests::scene::{Workers, focus, pinned_page_bytes, streamed_page_bytes};
 
 mod paged;
 
@@ -269,10 +269,11 @@ fn ready(scenes: &mut Scenes, m: MountId) {
     }
 }
 
-/// Runs frames until `m` is ready and every tile of its streamed textures (those of `a`)
-/// is resident.
+/// Runs frames until `m` is ready and every page of its meshes and tile of its streamed
+/// textures (those of `a`) is resident.
 fn ready_whole(scenes: &mut Scenes, m: MountId, a: &Archive) {
     ready(scenes, m);
+    load_meshes(scenes, m, frame);
     let textures: Vec<TextureIndex> = a
         .entries()
         .iter()
@@ -1380,12 +1381,18 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
         e.area
     );
 
-    // The pack's pages alone are a lower bound of what the unmount frees.
+    // The pages the pack's mount placed alone are a lower bound of what the unmount frees.
     let pages: u64 = a
         .entries()
         .iter()
         .filter(|e| e.class == Class::Mesh as u16)
-        .flat_map(|e| MeshInfo::parse(&blob(&a, e, 0)).unwrap().pages)
+        .flat_map(|e| {
+            let mut info = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
+            if info.levels.is_empty() {
+                info.pages.truncate(info.header.pinned_pages as usize);
+            }
+            info.pages
+        })
         .map(|p| u64::from(p.resident_len))
         .sum();
     let mounted = upload_bytes();
@@ -1744,14 +1751,7 @@ fn paged_dome() -> (MeshInfo, Vec<Vec<u8>>) {
 /// with node pages `nodes`: what both mounts place, both streamed node pages, and the dome's
 /// streamed pages of one, with a CLAS pool their CLAS as [`sheet_budget`] counts them.
 fn dome_budget(info: &MeshInfo, nodes: &[Vec<u8>], dev: &Device) -> u64 {
-    let desc = RendererDesc {
-        budgets: Budgets {
-            mesh_resident_max: 0,
-            ..Budgets::default()
-        },
-        ..RendererDesc::default()
-    };
-    let mut scenes = Scenes::new(dev, &desc).unwrap();
+    let mut scenes = Scenes::new(dev, &RendererDesc::default()).unwrap();
     let workers = Workers::start(&scenes, 2);
     let m = scenes.mount(PackSource::Memory(Arc::clone(paged_hierarchy())));
     ready(&mut scenes, m);
@@ -1840,7 +1840,6 @@ fn node_pages_move_out_of_draining_blocks_and_their_tables_follow() {
     let slot = (nodes[1].len() as u64).next_multiple_of(256);
     let desc = RendererDesc {
         budgets: Budgets {
-            mesh_resident_max: 0,
             mesh_page_pool: PoolSize::Bytes(12 * dome_budget(&info, &nodes, dev)),
             texture_pool: PoolSize::Bytes(64 << 20),
             instance_page_pool: 1 << 20,
@@ -1939,7 +1938,6 @@ fn hierarchy_pages_stream_with_the_pages_below_them_and_leave_after_them() {
         let desc = RendererDesc {
             positioned_reads,
             budgets: Budgets {
-                mesh_resident_max: 0,
                 mesh_page_pool: PoolSize::Bytes(budget),
                 ..Budgets::default()
             },
@@ -2038,7 +2036,6 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     let (info, nodes) = paged_dome();
     let desc = RendererDesc {
         budgets: Budgets {
-            mesh_resident_max: 0,
             mesh_page_pool: PoolSize::Bytes(MOUNTS as u64 * dome_budget(&info, &nodes, dev)),
             ..Budgets::default()
         },
@@ -2155,7 +2152,6 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     let budget = dome_budget(&info, &nodes, dev);
     let desc = RendererDesc {
         budgets: Budgets {
-            mesh_resident_max: 0,
             mesh_page_pool: PoolSize::Bytes(budget),
             ..Budgets::default()
         },
@@ -4192,7 +4188,7 @@ fn a_requested_blob_lands_while_a_mount_build_waits_on_the_loading_queue() {
 const SHEET: &str = "kit/sheet";
 
 /// A pack holding one DAG model over a fine grid with a plain material, whose pages past
-/// its pinned coarsest ones stream once `Budgets::mesh_resident_max` is below its size.
+/// its pinned coarsest ones stream.
 fn sheet_pack() -> &'static Arc<[u8]> {
     static PACK: OnceLock<Arc<[u8]>> = OnceLock::new();
     PACK.get_or_init(|| {
@@ -4329,21 +4325,6 @@ fn sheet_budget(info: &MeshInfo, dev: &Device, mounts: u64) -> u64 {
     mounts * pinned_bytes + streamed_bytes
 }
 
-fn pinned_page_bytes(p: &PageInfo) -> u64 {
-    u64::from(p.resident_len).next_multiple_of(256)
-}
-
-/// What streamed page `p` takes of a mesh page budget on `dev` until its CLAS are built.
-fn streamed_page_bytes(p: &PageInfo, dev: &Device) -> u64 {
-    let c = dev.caps().cluster;
-    let clas = if c.max_tris > 0 && c.max_partitions > 0 {
-        dev.clas_estimate(u32::from(p.cluster_count), p.tri_count, p.vertex_count, 128)
-    } else {
-        0
-    };
-    pinned_page_bytes(p) + clas
-}
-
 /// Two mounts of [`sheet_pack`] under a mesh page budget that holds one mount's streamed
 /// pages and the one the other mount's far copy takes: the near copy streams its pages in on
 /// the traversal's requests, then the other mount's pages take their place.
@@ -4358,7 +4339,6 @@ fn stream_sheets(dev: &Device) {
     let budget = sheet_budget(&info, dev, 2) + streamed_page_bytes(&info.pages[pinned], dev);
     let desc = RendererDesc {
         budgets: Budgets {
-            mesh_resident_max: 0,
             mesh_page_pool: PoolSize::Bytes(budget),
             ..Budgets::default()
         },
@@ -4868,13 +4848,9 @@ fn the_traversal_requests_kept_are_those_of_the_largest_errors() {
     assert_clean();
 }
 
-/// A streaming sheet's budgets: everything resident fits, nothing keeps whole.
+/// What a streaming sheet's copies trace cached cuts under.
 fn streaming_desc() -> RendererDesc {
     RendererDesc {
-        budgets: Budgets {
-            mesh_resident_max: 0,
-            ..Budgets::default()
-        },
         // Every copy traces a cached cut.
         rt_merge_pixels: 1e9,
         ..RendererDesc::default()
@@ -4997,7 +4973,6 @@ fn a_finer_cut_whose_pages_no_view_loaded_builds_once_they_land() {
     .unwrap();
     let desc = RendererDesc {
         budgets: Budgets {
-            mesh_resident_max: 0,
             mesh_page_pool: PoolSize::Bytes(sheet_budget(&info, dev, 1) * 3 / 2),
             ..Budgets::default()
         },
@@ -5048,7 +5023,6 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
         dev,
         &RendererDesc {
             budgets: Budgets {
-                mesh_resident_max: 0,
                 mesh_page_pool: PoolSize::Bytes(sheet_budget(&info, dev, 2)),
                 ..Budgets::default()
             },

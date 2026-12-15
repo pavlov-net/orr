@@ -23,8 +23,8 @@ use tests::render::shot::{
 };
 
 use crate::scene::{
-    Budget, Mode, Placed, Stage, View, busy, check_aspect, ev100_of, fail, lighting, only_camera,
-    output, residency_failed,
+    Budget, Mode, Placed, Stage, View, check_aspect, ev100_of, fail, lighting, only_camera, output,
+    residency_failed,
 };
 
 /// What ray reconstruction runs as in the shipping stack and the control arm.
@@ -327,7 +327,7 @@ impl Stage {
             }
             let r = self.renderer.residency();
             residency_failed(r, &at.baseline)?;
-            if measured && busy(r) {
+            if measured && r.busy() {
                 return Err(format!("frame {f} was still loading"));
             }
             if measured {
