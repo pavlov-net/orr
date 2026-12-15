@@ -561,7 +561,11 @@ fn fold_weights_fade() {
             &f.weight[..2]
         );
         assert!(f.weight.iter().all(|w| (0.0..=1.0).contains(w)));
-        assert_eq!(f.folded[0], 1, "the member folds first");
+        let first = Vec3::from_slice(&f.folded_direction[0]).as_dvec3();
+        assert!(
+            first.dot(dir(10.0, 180.0)) > 0.9999,
+            "the member folds first"
+        );
         assert_eq!(f.folded_count, if f.weight[0] > 0.0 { 2 } else { 1 });
     }
     let f = fold_state(&rig);

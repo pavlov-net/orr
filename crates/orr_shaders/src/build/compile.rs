@@ -980,7 +980,7 @@ pub(super) struct Recipe {
     pub(super) metal: Option<Vec<String>>,
     /// The SDK whose Metal compiler also builds Metal libraries.
     pub(super) metal_sdk: Option<MetalSdk>,
-    /// `options` hold `-fp-mode precise`, so Metal libraries contract nothing.
+    /// `options` hold `-fp-mode precise`, so Metal libraries keep all arithmetic as written.
     pub(super) fp_precise: bool,
     /// What the sessions read sources through.
     pub(super) mounts: Arc<Mounts>,

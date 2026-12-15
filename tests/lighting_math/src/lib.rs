@@ -210,6 +210,21 @@ impl RealTime {
             ffi::lighting_bsdf_subsurface_entry(self.ptr(), u.as_ptr(), wi, weight, pdf, lobe);
         })
     }
+
+    /// The weight and density of a draw of `subsurface_entry` toward `wi`, which is not delta.
+    pub fn walk_toward(&self, wi: V3) -> (V3, f32) {
+        let (mut weight, mut pdf) = ([0.0f32; 3], 0.0f32);
+        // SAFETY: as in `albedo`; `wi` and `weight` are 3 floats.
+        unsafe {
+            ffi::lighting_bsdf_walk_toward(
+                self.ptr(),
+                wi.as_ptr(),
+                weight.as_mut_ptr(),
+                &raw mut pdf,
+            );
+        };
+        (weight, pdf)
+    }
 }
 
 /// A camera path's weight over a light path's for the sample `u` draws from `view`.
@@ -571,6 +586,12 @@ mod ffi {
             weight: *mut f32,
             pdf: *mut f32,
             lobe: *mut u32,
+        );
+        pub(crate) fn lighting_bsdf_walk_toward(
+            p: *const c_void,
+            wi: *const f32,
+            weight: *mut f32,
+            pdf: *mut f32,
         );
         pub(crate) fn lighting_bsdf_sample_component(p: *const c_void, u: *const f32) -> u32;
         pub(crate) fn lighting_bsdf_delta_value(

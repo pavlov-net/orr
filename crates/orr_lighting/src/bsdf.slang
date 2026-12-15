@@ -1330,7 +1330,8 @@ float reflect_probability(float3 reflection, float3 transmission)
 {
     float r = max_component(reflection);
     float t = max_component(transmission);
-    return r + t > 0.0 ? r / (r + t) : 1.0;
+    // The quotient can round to above 1, which would leave the transmission a negative share.
+    return r + t > 0.0 ? min(r / (r + t), 1.0) : 1.0;
 }
 
 // `l` mirrored through the surface plane.
@@ -2004,7 +2005,7 @@ Bsdf prepare_layers(BsdfParams p, float3 n, float3 wo, float exterior_ior, bool 
     s.fuzz_presence = collapsed ? 0.0 : fuzz_presence;
     float3 walk_ss = s.walk * tc * e_ss;
     float3 walk_ms = s.walk * (1.0 - s.dms_ratio) * s.dms_ec;
-    s.walk_ms_share = max_component(walk_ms) > 0.0 ? max_component(walk_ms) / (max_component(walk_ss) + max_component(walk_ms)) : 0.0;
+    s.walk_ms_share = max_component(walk_ms) > 0.0 ? min(max_component(walk_ms) / (max_component(walk_ss) + max_component(walk_ms)), 1.0) : 0.0;
 
     layers.collapsed = collapsed;
     layers.e_ss = e_ss;

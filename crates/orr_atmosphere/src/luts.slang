@@ -139,20 +139,32 @@ float3 ground_sky_irradiance(AtmosphereGpu* a, uint pass, float mu)
     return exp(lerp(e0, e1, f));
 }
 
-struct Lights
+// The directional lights of a march.
+interface ILights
 {
-    float3 direction[MAX_FOLDED_LIGHTS];
-    // Rec.2020 illuminance.
-    float3 color[MAX_FOLDED_LIGHTS];
-    uint count;
-    // Each light is a unit spectral irradiance in every group in place of its color.
-    bool unit;
+    uint count();
+    // The unit direction toward light `l`.
+    float3 direction(uint l);
+    // Light `l`'s spectral irradiance in group pass `pass`'s three groups.
+    float3 groups(uint l, uint pass);
 }
 
-// A light's spectral irradiance in group pass `g`'s three groups.
-float3 light_groups(Lights lights, uint l, AtmosphereGroups g)
+// One light of unit spectral irradiance in every group.
+struct UnitLight : ILights
 {
-    return lights.unit ? float3(1.0) : atmosphere_light_groups(g, lights.color[l]);
+    float3 toward;
+    uint count() { return 1; }
+    float3 direction(uint l) { return toward; }
+    float3 groups(uint l, uint pass) { return float3(1.0); }
+}
+
+// The folded lights, read where the fold wrote them.
+struct FoldedLights : ILights
+{
+    FoldGpu* fold;
+    uint count() { return fold.folded_count; }
+    float3 direction(uint l) { return fold.folded_direction[l].xyz; }
+    float3 groups(uint l, uint pass) { return fold.folded_groups[l][pass].xyz; }
 }
 
 // Radiance of the three groups of each of `PASSES` group passes from `first` arriving at
@@ -166,11 +178,13 @@ float3 light_groups(Lights lights, uint l, AtmosphereGroups g)
 // depth of `lobe_before` up to it: `lobe_more` is what that adds at t0 to the lobe's light, which
 // keeps on its way along the view from where it started, seen through the full extinction before
 // t0.
-void march<let PASSES : uint>(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1, bool ground,
-                              uint steps, Lights lights, float multiple, bool lobe, uint first, bool before,
-                              float3 lobe_before[GROUP_PASSES], out float3 radiance[GROUP_PASSES],
-                              out float3 transmittance[GROUP_PASSES], out float3 lobe_depth[GROUP_PASSES],
-                              out float3 lobe_more[GROUP_PASSES])
+void march<let PASSES : uint, L : ILights>(AtmosphereGpu* a, float h0, float3 dir, float t0, float t1,
+                                           bool ground, uint steps, L lights, float multiple, bool lobe,
+                                           uint first, bool before, float3 lobe_before[GROUP_PASSES],
+                                           out float3 radiance[GROUP_PASSES],
+                                           out float3 transmittance[GROUP_PASSES],
+                                           out float3 lobe_depth[GROUP_PASSES],
+                                           out float3 lobe_more[GROUP_PASSES])
 {
     float3 up = a.up.xyz;
     float mu = dot(dir, up);
@@ -180,19 +194,11 @@ void march<let PASSES : uint>(AtmosphereGpu* a, float h0, float3 dir, float t0, 
     // The share of the fog's scattering in its lobe, where the march sums the light the lobe
     // keeps on its way; single scattering takes the lobe as it is.
     float lobe_weight = lobe && fog && multiple > 0.0 ? 1.0 - droplets.w : 0.0;
-    float3 phase[MAX_FOLDED_LIGHTS];
-    for (uint l = 0; l < lights.count; ++l)
-    {
-        float c = dot(dir, lights.direction[l]);
-        float f = droplets.w * draine_phase(droplets.y, droplets.z, c);
-        if (lobe && !(multiple > 0.0))
-            f += (1.0 - droplets.w) * hg_phase(droplets.x, c);
-        phase[l] = float3(rayleigh_phase(c), cornette_shanks_phase(a.aerosol_asymmetry, c), fog ? f : 0.0);
-    }
     // The lobe's largest share of the fog's extinction over the groups, and its largest depth
     // before t0.
     float lobe_share = 0.0;
     float lobe_ahead = 0.0;
+    [ForceUnroll]
     for (uint p = 0; p < PASSES; ++p)
     {
         radiance[p] = float3(0.0);
@@ -222,16 +228,24 @@ void march<let PASSES : uint>(AtmosphereGpu* a, float h0, float3 dir, float t0, 
         float3 source[GROUP_PASSES];
         float3 lobe_source[GROUP_PASSES];
         float3 lobe_ahead_source[GROUP_PASSES];
+        [ForceUnroll]
         for (uint p = 0; p < PASSES; ++p)
         {
             source[p] = float3(0.0);
             lobe_source[p] = float3(0.0);
             lobe_ahead_source[p] = float3(0.0);
         }
-        for (uint l = 0; l < lights.count; ++l)
+        for (uint l = 0; l < lights.count(); ++l)
         {
-            float3 ld = lights.direction[l];
+            float3 ld = lights.direction(l);
             float c = dot(dir, ld);
+            float3 phase = float3(rayleigh_phase(c), cornette_shanks_phase(a.aerosol_asymmetry, c), 0.0);
+            if (fog)
+            {
+                phase.z = droplets.w * draine_phase(droplets.y, droplets.z, c);
+                if (lobe && !(multiple > 0.0))
+                    phase.z += (1.0 - droplets.w) * hg_phase(droplets.x, c);
+            }
             float mu_l = (r0 * dot(up, ld) + s.x * c) / r;
             bool shadowed = atmosphere_ray_hits_ground(a, h, mu_l);
             float2 uv = atmosphere_transmittance_uv(a, h, mu_l);
@@ -242,13 +256,14 @@ void march<let PASSES : uint>(AtmosphereGpu* a, float h0, float3 dir, float t0, 
             FogLobe terms = {};
             if (lobe_here)
                 terms = atmosphere_fog_lobe_terms(droplets.x, c);
+            [ForceUnroll]
             for (uint p = 0; p < PASSES; ++p)
             {
                 AtmosphereGroups g = a.groups[first + p];
                 Medium m = medium_of(g, densities, f);
-                float3 e = light_groups(lights, l, g);
+                float3 e = lights.groups(l, first + p);
                 float3 clear = shadowed ? float3(0.0) : atmosphere_lut_transmittance_at(a, uv, first + p);
-                float3 lit = clear * exp(-fog_depth) * (m.rayleigh * phase[l].x + m.aerosol * phase[l].y + m.fog * phase[l].z);
+                float3 lit = clear * exp(-fog_depth) * (m.rayleigh * phase.x + m.aerosol * phase.y + m.fog * phase.z);
                 if (multiple > 0.0)
                     lit += multiple * (m.rayleigh + m.aerosol + m.fog) * atmosphere_lut_multiple_scattering_at(a, unit, first + p);
                 source[p] += e * lit;
@@ -264,6 +279,7 @@ void march<let PASSES : uint>(AtmosphereGpu* a, float h0, float3 dir, float t0, 
                 }
             }
         }
+        [ForceUnroll]
         for (uint p = 0; p < PASSES; ++p)
         {
             Medium m = medium_of(a.groups[first + p], densities, f);
@@ -287,16 +303,17 @@ void march<let PASSES : uint>(AtmosphereGpu* a, float h0, float3 dir, float t0, 
     if (ground)
     {
         float3 n = (r0 * up + t1 * dir) / a.planet_radius;
-        for (uint l = 0; l < lights.count; ++l)
+        for (uint l = 0; l < lights.count(); ++l)
         {
-            float mu_l = dot(n, lights.direction[l]);
+            float mu_l = dot(n, lights.direction(l));
+            [ForceUnroll]
             for (uint p = 0; p < PASSES; ++p)
             {
                 AtmosphereGroups g = a.groups[first + p];
                 float3 e = atmosphere_light_transmittance(a, 0.0, mu_l, first + p) * max(mu_l, 0.0);
                 if (multiple > 0.0)
                     e += multiple * ground_sky_irradiance(a, first + p, mu_l);
-                radiance[p] += transmittance[p] * g.ground_albedo.xyz * INV_PI * light_groups(lights, l, g) * e;
+                radiance[p] += transmittance[p] * g.ground_albedo.xyz * INV_PI * lights.groups(l, first + p) * e;
             }
         }
     }
@@ -583,6 +600,7 @@ void ms_single(uint3 id: SV_DispatchThreadID)
     float r0 = a.planet_radius + h;
     float3 radiance[GROUP_PASSES];
     float3 transmittance[GROUP_PASSES];
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         radiance[p] = float3(0.0);
@@ -595,6 +613,7 @@ void ms_single(uint3 id: SV_DispatchThreadID)
         float mu_ls = (r0 * mu_light + s.x * nu) / (a.planet_radius + hs);
         float4 d = ms_densities(a, hs);
         float depth = ms_fog_depth(a, hs, mu_ls);
+        [ForceUnroll]
         for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             AtmosphereGroups g = a.groups[p];
@@ -607,6 +626,7 @@ void ms_single(uint3 id: SV_DispatchThreadID)
     }
     float mu_ground = (r0 * mu_light + end * nu) / a.planet_radius;
     float ground_depth = ms_fog_depth(a, 0.0, mu_ground);
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];
@@ -861,6 +881,7 @@ void ms_gather(uint3 id: SV_DispatchThreadID)
     float r0 = a.planet_radius + h;
     float3 radiance[GROUP_PASSES];
     float3 transmittance[GROUP_PASSES];
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         radiance[p] = float3(0.0);
@@ -873,6 +894,7 @@ void ms_gather(uint3 id: SV_DispatchThreadID)
         float r = a.planet_radius + hs;
         float4 unit = atmosphere_ms_unit(a, hs, (r0 * mu_light + s.x * nu) / r, (r0 * mu + s.x) / r, nu);
         float4 d = ms_densities(a, hs);
+        [ForceUnroll]
         for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             Medium m = ms_medium(a.groups[p], d, droplets);
@@ -882,6 +904,7 @@ void ms_gather(uint3 id: SV_DispatchThreadID)
         }
     }
     float mu_ground = (r0 * mu_light + end * nu) / a.planet_radius;
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         if (ground)
@@ -916,6 +939,7 @@ void ms_fog(uint3 id: SV_DispatchThreadID)
     float r0 = a.planet_radius + h;
     float3 along[GROUP_PASSES];
     float3 transmittance[GROUP_PASSES];
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         along[p] = float3(0.0);
@@ -930,6 +954,7 @@ void ms_fog(uint3 id: SV_DispatchThreadID)
         float4 unit = atmosphere_ms_unit(a, hs, mu_ls, (r0 * mu + s.x) / r, nu);
         float4 d = ms_densities(a, hs);
         float depth = ms_fog_depth(a, hs, mu_ls);
+        [ForceUnroll]
         for (uint p = 0; p < GROUP_PASSES; ++p)
         {
             AtmosphereGroups g = a.groups[p];
@@ -946,6 +971,7 @@ void ms_fog(uint3 id: SV_DispatchThreadID)
     float ground_depth = ms_fog_depth(a, 0.0, mu_ground);
     float light_depth = ms_fog_depth(a, h, mu_light);
     float3 total[GROUP_PASSES];
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];
@@ -982,17 +1008,15 @@ void ground_irradiance(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     float3 up = a.up.xyz;
     float3 x, y;
     orthonormal_basis(up, x, y);
-    Lights lights;
-    lights.count = 1;
-    lights.unit = true;
-    lights.direction[0] = sqrt(max(1.0 - mu_light * mu_light, 0.0)) * x + mu_light * up;
+    UnitLight light;
+    light.toward = sqrt(max(1.0 - mu_light * mu_light, 0.0)) * x + mu_light * up;
     float3 dir = fibonacci(lane, true, x, y, up);
     float3 none[GROUP_PASSES] = {};
     float3 l[GROUP_PASSES];
     float3 passed[GROUP_PASSES];
     float3 lobe_depth[GROUP_PASSES];
     float3 lobe_more[GROUP_PASSES];
-    march<1>(a, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS, lights, 1.0,
+    march<1>(a, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS, light, 1.0,
              false, group.y, false, none, l, passed, lobe_depth, lobe_more);
     float3 e = workgroup_sum(l[0] * dot(dir, up), lane, 0) * (TWO_PI / float(DIRECTIONS));
     float depth = ms_fog_depth(a, 0.0, mu_light);
@@ -1007,9 +1031,8 @@ void ground_irradiance(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 // a candidate is eligible when it names a directional light with some illuminance no more
 // than 18 deg below the focus horizon. Each candidate's weight, kept per light across
 // frames, moves toward 1 for a member and 0 otherwise by `delta_time / FOLD_FADE`, or jumps
-// there when `fold_reset` is set. Members come first in `folded`, then the rest by weight; a
-// light that does not fit in `MAX_FOLDED_LIGHTS` drops to 0. Writes each candidate's
-// illuminance.
+// there when `fold_reset` is set. Members fold first, then the rest by weight; a light that does
+// not fit in `MAX_FOLDED_LIGHTS` drops to 0.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void fold(uint3 id: SV_DispatchThreadID)
@@ -1018,6 +1041,7 @@ void fold(uint3 id: SV_DispatchThreadID)
     SceneRoot* scene = atmosphere_scene(a);
     FoldGpu* f = a.fold;
     bool reset = a.fold_reset != 0;
+    float3 illuminance[MAX_SKY_LIGHTS];
     float luminance[MAX_SKY_LIGHTS];
     float held[MAX_SKY_LIGHTS];
     float rank[MAX_SKY_LIGHTS];
@@ -1028,7 +1052,7 @@ void fold(uint3 id: SV_DispatchThreadID)
         held[i] = 0.0;
         rank[i] = 0.0;
         lit[i] = false;
-        f.illuminance[i] = float4(0.0);
+        illuminance[i] = float3(0.0);
         uint index = a.candidates[i];
         if (i >= a.candidate_count || index >= scene.light_capacity)
             continue;
@@ -1037,7 +1061,7 @@ void fold(uint3 id: SV_DispatchThreadID)
             continue;
         float3 e = l.disc == DISC_TEXTURED && all(l.color == 0.0)
             ? textured_disc_integral(scene, index) : l.color;
-        f.illuminance[i] = float4(e, 0.0);
+        illuminance[i] = e;
         float y = luminance_rec2020(e);
         lit[i] = y > 0.0;
         if (lit[i] && dot(normalize(l.direction), a.up.xyz) >= FOLD_HORIZON)
@@ -1074,7 +1098,9 @@ void fold(uint3 id: SV_DispatchThreadID)
         if (best < 0)
             break;
         taken |= 1u << uint(best);
-        f.folded[count] = uint(best);
+        f.folded_direction[count] = float4(normalize(scene.lights[a.candidates[best]].direction), 0.0);
+        for (uint p = 0; p < GROUP_PASSES; ++p)
+            f.folded_groups[count][p] = float4(atmosphere_light_groups(a.groups[p], illuminance[best] * weight[best]), 0.0);
     }
     f.folded_count = count;
     for (uint i = 0; i < MAX_SKY_LIGHTS; ++i)
@@ -1101,19 +1127,9 @@ void sky_view(uint3 id: SV_DispatchThreadID)
     bool ground = atmosphere_ray_hits_ground(a, h0, mu);
     float end = ground ? atmosphere_distance_to_ground(a, h0, mu)
                        : atmosphere_distance_to_top(a, h0, mu);
-    SceneRoot* scene = atmosphere_scene(a);
-    float start = min(scene.near_range, end);
+    float start = min(atmosphere_scene(a).near_range, end);
 
-    FoldGpu* f = a.fold;
-    Lights lights;
-    lights.count = f.folded_count;
-    lights.unit = false;
-    for (uint l = 0; l < lights.count; ++l)
-    {
-        uint slot = f.folded[l];
-        lights.direction[l] = normalize(scene.lights[a.candidates[slot]].direction);
-        lights.color[l] = f.illuminance[slot].rgb * f.weight[slot];
-    }
+    FoldedLights lights = { a.fold };
     // From the eye to `near_range` first, whose lobe depth the light the lobe keeps on its way
     // from past it carries on to the eye.
     float3 none[GROUP_PASSES] = {};
@@ -1132,6 +1148,7 @@ void sky_view(uint3 id: SV_DispatchThreadID)
     float3 rgb = float3(0.0);
     float3 eye = float3(0.0);
     float3 kept = float3(0.0);
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         rgb += atmosphere_rec2020(a.groups[p], far[p]);

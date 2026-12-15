@@ -417,8 +417,7 @@ fn metal_code(
     for (extension, msl, _) in &programs {
         let mut passes = || {
             let msl = metal::multi_level(msl)?;
-            let msl =
-                metal::precise_scopes(&msl, !recipe.fp_precise, &mut precise, &mut in_memory)?;
+            let msl = metal::precise_scopes(&msl, recipe.fp_precise, &mut precise, &mut in_memory)?;
             let msl = metal::primitive_culled(&msl);
             if *extension == "stages.metal" {
                 let symbol = |e: &str| metal::symbol(&entry_symbol(unit.module, e));

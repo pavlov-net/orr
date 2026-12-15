@@ -200,10 +200,9 @@ public static const uint STEP_STATUS = 7;
 // clears, and how far back along it the visible triangle's plane lies; the changes of the
 // normal and the alpha along the basis (`orthonormal_basis`) of the geometric normal; the hit
 // point, with its section material; the hit's barycentrics and their changes; and its BSDF's
-// parameters. The step answers in the first word.
+// parameters.
 public struct ManifoldStep
 {
-    uint4 answer;
     float4 normal;
     float4 geometric;
     float4 gradient_t;
@@ -259,7 +258,6 @@ public FaceCall face_call(ManifoldStep c)
 public ManifoldStep face_step_of(FaceCall f)
 {
     ManifoldStep c;
-    c.answer = uint4(0);
     float2 alpha = halves(f.frame.z);
     float2 g0 = halves(f.change.x);
     float2 g1 = halves(f.change.y);

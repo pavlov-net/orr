@@ -117,6 +117,24 @@ export __extern_cpp void lighting_bsdf_subsurface_entry(Bsdf* p, float* u, float
     store_sample(p.subsurface_entry(load3(u)), wi, weight, pdf, lobe);
 }
 
+// The weight and density `subsurface_entry` gives a direction `wi` it draws that is not delta.
+export __extern_cpp void lighting_bsdf_walk_toward(Bsdf* p, float* wi, float* weight, float* pdf)
+{
+    Bsdf b = *p;
+    b.walk_apart = true;
+    // `subsurface_entry` draws from no other lobe.
+    for (uint i = 0; i < b.probability.getCount(); i++)
+        b.probability[i] = 1.0;
+    BsdfDraw d = BsdfDraw();
+    d.drawn = true;
+    d.wi = load3(wi);
+    d.l = float3(dot(d.wi, b.t), dot(d.wi, b.b), dot(d.wi, b.n));
+    d.lobe = LOBE_TRANSMISSION | LOBE_VOLUME;
+    BsdfSample s = b.drawn_sample(d, float3(0.0), 0.0, float3(0.0));
+    store3(weight, s.weight);
+    *pdf = s.pdf;
+}
+
 // Diffuse, specular, transmission and subsurface, three floats each.
 export __extern_cpp void lighting_bsdf_albedo(Bsdf* p, float* out)
 {
