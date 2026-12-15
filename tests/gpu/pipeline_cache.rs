@@ -381,6 +381,44 @@ fn pipelines_first_made_after_a_save_compile() {
     assert_clean(&d);
 }
 
+/// The kernels a backend makes for itself on first use compile while another thread saves. Metal's
+/// compiler crashes when it records a pipeline in a serializer that a save is emptying.
+#[test]
+fn a_backends_own_kernels_compile_during_a_save() {
+    const SAVED: u32 = 32;
+    let path = &cache_path("during_save");
+    for round in 0..16 {
+        let d = open(path);
+        if !require(d.caps().ray_dispatch, "ray tracing pipelines") {
+            return;
+        }
+        let spec = |value| cached::Spec { value }.bytes();
+        let pipelines: Vec<_> = (0..SAVED)
+            .map(|i| {
+                let data = SpecData {
+                    entries: cached::Spec::ENTRIES,
+                    bytes: &spec(1000 + round * SAVED + i),
+                };
+                let stage = ShaderStage::new(&d, &cached::MODULE, "compute_main", data).unwrap();
+                d.create_compute_pipeline(&stage, "saved").unwrap()
+            })
+            .collect();
+        std::thread::scope(|s| {
+            s.spawn(|| d.save_pipeline_cache().unwrap());
+            // A device's first ray tracing pipeline makes the Metal backend's launch kernels.
+            let spec = cached_rays::Spec { value: round }.bytes();
+            let data = SpecData {
+                entries: cached_rays::Spec::ENTRIES,
+                bytes: &spec,
+            };
+            let stage = ShaderStage::new(&d, &cached_rays::MODULE, "raygen_main", data).unwrap();
+            raygen_pipeline(&d, &stage, "made during a save").unwrap();
+        });
+        assert_clean(&d);
+        drop((pipelines, d));
+    }
+}
+
 /// A second save in one session keeps what the first saved: both sets load warm.
 #[test]
 fn a_second_save_keeps_the_first() {

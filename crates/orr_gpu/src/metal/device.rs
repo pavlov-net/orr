@@ -39,7 +39,12 @@ impl std::fmt::Debug for dyn DeviceHooks + '_ {
 /// What every handle of one device shares.
 pub(super) struct Shared {
     pub(super) device: Obj<ProtocolObject<dyn MTLDevice>>,
+    /// Records what it compiles in the pipeline cache's serializer, so a compile holds
+    /// `PipelineCache`'s `saving`: Metal crashes when a save empties the serializer under one.
     pub(super) compiler: Obj<ProtocolObject<dyn MTL4Compiler>>,
+    /// Compiles the backend's own kernels, which the pipeline cache doesn't hold, so they
+    /// compile during a save.
+    pub(super) own_compiler: Obj<ProtocolObject<dyn MTL4Compiler>>,
     pub(super) pipeline_cache: PipelineCache,
     /// Ray pipelines link their stages statically: under Metal's capture layer
     /// ([`super::cache::capture_layer`]), or when
@@ -231,11 +236,15 @@ impl Device {
         let capture_layer = super::cache::capture_layer();
         let cache_path = super::cache::usable_path(desc.pipeline_cache, capture_layer);
         let serializer = PipelineCache::serializer(&device, cache_path);
-        let compiler_desc = MTL4CompilerDescriptor::new();
-        compiler_desc.setPipelineDataSetSerializer(serializer.as_deref());
-        let compiler = device
-            .newCompilerWithDescriptor_error(&compiler_desc)
-            .map_err(|e| metal_error("newCompilerWithDescriptor", &e))?;
+        let new_compiler = |serializer| {
+            let desc = MTL4CompilerDescriptor::new();
+            desc.setPipelineDataSetSerializer(serializer);
+            device
+                .newCompilerWithDescriptor_error(&desc)
+                .map_err(|e| metal_error("newCompilerWithDescriptor", &e))
+        };
+        let compiler = new_compiler(serializer.as_deref())?;
+        let own_compiler = new_compiler(None)?;
         let pipeline_cache = PipelineCache::open(&device, cache_path, serializer);
         let residency_desc = MTLResidencySetDescriptor::new();
         residency_desc.setLabel(Some(&NSString::from_str(desc.name)));
@@ -254,6 +263,7 @@ impl Device {
         let shared = Arc::new(Shared {
             device,
             compiler: Obj(compiler),
+            own_compiler: Obj(own_compiler),
             pipeline_cache,
             static_ray_linking: capture_layer || desc.static_ray_linking,
             residency: Mutex::new(Residency {
