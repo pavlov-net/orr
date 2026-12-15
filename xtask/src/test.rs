@@ -31,7 +31,7 @@ usage: cargo run -p xtask -- test [OPTIONS] [FILTER...] [-- TEST_ARGS...]
   --fast         leave out the slow targets
   --no-gpu       leave out the targets that need a GPU or a display
   --complete     run the render area's complete playlist with its budget, not the quick one
-  --jobs N       targets to run directly at once (default 3)
+  --jobs N       targets to run directly at once (default 3, or 1 on a Mac)
   --list         print the selected targets and stop
   TEST_ARGS      passed to every test executable and to nextest, which takes only libtest's
                  test filters, --ignored, --include-ignored and --nocapture
@@ -66,8 +66,9 @@ compile times never fail a run.
 ";
 
 /// More GPU runs at once have coincided with device resets, and gain little: the driver's
-/// pipeline compiles dominate and already use many threads.
-const DEFAULT_JOBS: usize = 3;
+/// pipeline compiles dominate and already use many threads. On a Mac, two at once already hold
+/// each other's GPU work up past the tests' time limits.
+const DEFAULT_JOBS: usize = if cfg!(target_os = "macos") { 1 } else { 3 };
 
 /// Targets that take much longer than the rest, longest first. They start first, so the
 /// run doesn't end on one of them, and `--fast` leaves them out.
