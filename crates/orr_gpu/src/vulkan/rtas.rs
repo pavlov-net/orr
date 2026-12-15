@@ -110,9 +110,10 @@ fn max_args(d: &RtasOpDesc) -> u32 {
 }
 
 /// A cluster BLAS build says its widest BLAS may hold at least one in this many of its CLAS.
-/// NVIDIA's driver sizes scratch for the whole build only up to some multiple of the widest
-/// BLAS. Past that the BLAS of one build share scratch, which can fault the device.
-const BLAS_SCRATCH_SHARE: u32 = 512;
+/// NVIDIA's driver sizes scratch by the total only up to some multiple of the widest BLAS. Past
+/// that the BLAS of one build share scratch, which can fault the device. The multiple falls as
+/// the widest BLAS grows, but stays above this one at every width.
+const BLAS_SCRATCH_SHARE: u32 = 64;
 
 /// Calls `f` with the Vulkan input of a cluster op.
 fn with_cluster_input<R>(
