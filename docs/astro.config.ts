@@ -135,7 +135,10 @@ export default defineConfig({
         "./src/styles/api.css",
         "./src/styles/search.css",
       ],
-      social: [{ icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" }],
+      social: [
+        { icon: "github", label: "GitHub", href: "https://github.com/pavlov-net/orr" },
+        { icon: "discord", label: "Discord", href: "https://discord.orr.graphics" },
+      ],
       sidebar,
     }),
   ],
