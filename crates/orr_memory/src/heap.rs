@@ -63,7 +63,7 @@ impl HeapAllocation {
         self.offset
     }
 
-    /// The range's length in bytes.
+    /// The bytes the range takes: its length, or all of a heap of its own.
     pub fn size(&self) -> u64 {
         self.size
     }
@@ -165,6 +165,7 @@ impl HeapPool {
         }
         // A heap's own placement offsets start at 0, which every alignment divides.
         let heap = self.new_heap(size)?;
+        let size = heap.allocatedSize() as u64;
         let block = self.insert(Block {
             heap: heap.clone(),
             space: None,
