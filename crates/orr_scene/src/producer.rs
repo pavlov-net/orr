@@ -27,6 +27,7 @@ use crate::material::MaterialId;
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
+use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
 use crate::shaders::producer_figures::{self, FiguresRoot, ProducerFigures};
 use crate::shaders::types::{GeneratedClusterGpu, SubdCopyGpu, TessGpu};
@@ -45,9 +46,6 @@ const BUILD_TUBE_CLUSTERS: u64 = 5;
 const BUILD_TUBE_VERTICES: u64 = 6;
 const BUILD_GRID: u64 = 8;
 const BUILD_COUNTS: u64 = 12;
-/// `producer.slang` `STRANDS_*`.
-const STRANDS_SWEPT: u32 = 1;
-const STRANDS_TUBES: u32 = 2;
 /// Template positions: one per topology vertex at most.
 const CURVE: usize = 256;
 /// `producer.slang` `TUBE_*`: sides per tube, segments per tube cluster, vertices per
@@ -648,12 +646,12 @@ pub(crate) fn build(
         && desc.flags.0 & InstanceFlags::RAY.0 != 0;
     let swept = traced && strands && caps.lss;
     let tubes = traced && strands && !caps.lss;
-    let traced_strands = if swept {
-        STRANDS_SWEPT
-    } else if tubes {
+    let strand_kind = if tubes {
         STRANDS_TUBES
+    } else if strands {
+        STRANDS_SWEPT
     } else {
-        0
+        STRANDS_NONE
     };
     let boxes = traced && points;
     let tube_triangles = if tubes { tube_triangles() } else { Vec::new() };
@@ -877,7 +875,7 @@ pub(crate) fn build(
         topology_count: built_topologies as u32,
         direct_capacity: direct_clusters,
         geometry_flags: GEOMETRY_NO_DUPLICATE_ANY_HIT | if opaque { GEOMETRY_OPAQUE } else { 0 },
-        strands: traced_strands,
+        strands: strand_kind,
     });
     let copy = subd.map(|s| {
         let (group, first, joints) = s.palette.unwrap_or((0, 0, 0));
@@ -1092,11 +1090,7 @@ pub(crate) fn build(
             origin: desc.origin as u32,
             displacement: u32::from(desc.displacement),
             tessellated: u32::from(tessellated),
-            strands: if strands {
-                traced_strands.max(STRANDS_SWEPT)
-            } else {
-                0
-            },
+            strands: strand_kind,
             drawn: u32::from(desc.drawn),
             emissive: 0,
             runs: 0,
@@ -1112,6 +1106,11 @@ pub(crate) fn build(
                 | crate::SceneFeatures::PRODUCERS
                 | if strands {
                     crate::SceneFeatures::STRANDS
+                } else {
+                    crate::SceneFeatures::NONE
+                }
+                | if tubes {
+                    crate::SceneFeatures::STRAND_TUBES
                 } else {
                     crate::SceneFeatures::NONE
                 }

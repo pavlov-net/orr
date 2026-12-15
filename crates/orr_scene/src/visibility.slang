@@ -593,9 +593,9 @@ public struct PrimaryHit
     float distance;     ///< m along the ray
     Placement placement; ///< the hit instance's placement relative to the eye
     float3 object;      ///< the hit in mesh or entry space
-    float error;        ///< m: the cluster's LOD error, or a drawn triangle's or a strand's (`strand_geometry`), times the instance scale; 0 on producer clusters
+    float error;        ///< m: the cluster's LOD error, or a drawn triangle's or a tube's (`tube_error`), times the instance scale; 0 on producer clusters
     float3 previous[3]; ///< a drawn triangle's corners last frame, in the entry's space
-    uint origin;        ///< a producer entry's origin policy, else ORIGIN_DEFAULT
+    uint origin;        ///< a producer entry's origin policy or ORIGIN_TUBE, else ORIGIN_DEFAULT
     float origin_scale; ///< m: `coordinate_scale` of the triangle or strand segment
     /// What of the pixel the hit covers, which a particle draw multiplies its opacity by: 1 but on
     /// a point's disc (`point_coverage`).
@@ -838,13 +838,17 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         hit.distance = t;
         hit.relative = t * d;
         hit.object = mul(linear_inverse(pl.linear), t * d - pl.translation);
-        float3 vmax;
-        float error;
-        strand_geometry(i, b, s.producers[entry].strands, segment, hit.object, pl, false, t * spread * bias, vmax, error);
-        hit.error = error * pl.scale;
+        float3 vmax = float3(0.0);
+        Segment g;
+        if (load_segment(b, segment, false, g))
+        {
+            strand_geometry(i, b, segment, g, hit.object, pl, false, t * spread * bias, vmax);
+            if (s.producers[entry].strands == STRANDS_TUBES)
+                hit.error = tube_error(g) * pl.scale;
+        }
         hit.origin_scale = coordinate_scale(pl, vmax);
         i.user_tag = s.producers[entry].user_tag;
-        hit.origin = s.producers[entry].origin;
+        hit.origin = s.producers[entry].strands == STRANDS_TUBES ? ORIGIN_TUBE : s.producers[entry].origin;
     }
     else
     {

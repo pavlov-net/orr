@@ -77,9 +77,9 @@ public struct ProducerBatch
 }
 
 /// How an entry's strands trace, `ProducerGpu.strands`.
-public static const uint STRANDS_NONE = 0;   ///< no strand entry
-public static const uint STRANDS_SWEPT = 1;  ///< segments build a swept-sphere BLAS, or trace as nothing
-public static const uint STRANDS_TUBES = 2;  ///< segments build tube clusters
+[Host] public static const uint STRANDS_NONE = 0;   ///< no strand entry
+[Host] public static const uint STRANDS_SWEPT = 1;  ///< segments build a swept-sphere BLAS, or trace as nothing
+[Host] public static const uint STRANDS_TUBES = 2;  ///< segments build tube clusters
 
 /// A producer entry. An unset entry is all zero.
 public struct ProducerGpu

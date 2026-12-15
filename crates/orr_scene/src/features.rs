@@ -131,6 +131,8 @@ impl SceneFeatures {
     pub const EMISSIVE_DECALS: Self = Self(1 << 46);
     /// A material binds a texture in its surface slots.
     pub const SURFACE_TEXTURES: Self = Self(1 << 47);
+    /// The scene holds a strand entry that rays trace as triangle tubes.
+    pub const STRAND_TUBES: Self = Self(1 << 48);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -169,6 +171,7 @@ impl SceneFeatures {
             (Self::MEDIUM_TEXTURES, 1 << 23),
             (Self::EMISSIVE_DECALS, 1 << 24),
             (Self::SURFACE_TEXTURES, 1 << 25),
+            (Self::STRAND_TUBES, 1 << 26),
         ] {
             if !self.contains(feature) {
                 ruled_out |= bit;
