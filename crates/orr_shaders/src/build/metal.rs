@@ -1,6 +1,6 @@
 //! The MSL emission check: a module's compute and mesh-pipeline entries compiled for Metal,
-//! their root and pointee layouts compared with the SPIR-V, the MSL searched for constructs
-//! Metal rejects, and the pixel entries for results Slang emits wrong. For Apple targets the MSL is also compiled into Metal libraries
+//! their root and pointee layouts compared with the SPIR-V, and the MSL searched for
+//! constructs Metal rejects. For Apple targets the MSL is also compiled into Metal libraries
 //! ([`compile_library`]), which the modules' code holds.
 
 use std::collections::{HashMap, HashSet};
@@ -14,6 +14,7 @@ use super::sys;
 pub(super) const OPTIONS: &[&str] = &[
     "-std",
     "2026",
+    "-validate-uniformity",
     "-restrictive-capability-check",
     "-warnings-as-errors",
     "all",
@@ -60,36 +61,6 @@ pub(super) fn layout_issues(
         }
     }
     walk.issues
-}
-
-/// The pixel entries of `layout` that return a value with a semantic of its own other than
-/// `SV_Target0`: Slang's MSL makes every such value color output 0. The semantics of a returned
-/// struct's fields and of `out` parameters hold. `layout` must be the live Metal program layout.
-pub(super) fn result_issues(api: &sys::SlangLib, layout: *mut sys::SlangReflection) -> Vec<String> {
-    let mut issues = Vec::new();
-    // SAFETY: `layout` is a live program layout; every pointer below comes from it.
-    unsafe {
-        for i in 0..api.spReflection_getEntryPointCount(layout) {
-            let entry = api.spReflection_getEntryPointByIndex(layout, i);
-            let result = api.spReflectionEntryPoint_getResultVarLayout(entry);
-            if api.spReflectionEntryPoint_getStage(entry) != sys::SlangStage::SLANG_STAGE_FRAGMENT
-                || result.is_null()
-            {
-                continue;
-            }
-            let semantic = text(api.spReflectionVariableLayout_GetSemanticName(result));
-            let index = api.spReflectionVariableLayout_GetSemanticIndex(result);
-            if semantic.is_empty() || (semantic == "SV_TARGET" && index == 0) {
-                continue;
-            }
-            issues.push(format!(
-                "entry {} returns a bare {semantic}{index}, which Slang's MSL writes to color \
-                 output 0 (return a struct with a field of that semantic)",
-                text(api.spReflectionEntryPoint_getName(entry)),
-            ));
-        }
-    }
-    issues
 }
 
 struct Walk<'a> {

@@ -46,7 +46,7 @@ pub struct CpuLibrary {
 }
 
 impl CpuLibrary {
-    /// Locates and version-checks the Vulkan SDK's Slang, like [`Build::new`](super::Build::new).
+    /// Locates and version-checks the pinned Slang, like [`Build::new`](super::Build::new).
     pub fn new() -> Result<Self, Error> {
         Ok(Self {
             lib: super::toolchain::load()?,

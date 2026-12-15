@@ -7,9 +7,9 @@ sidebar:
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-Before building an app with orr (or running its examples), you need a few OS tools and the Vulkan
-SDK whose Slang shader compiler orr compiles its shaders with. You only have to do this once per
-machine, and update the SDK or re-run the fetch step when a newer commit of orr changes their pins.
+Before building an app with orr (or running its examples), you need a few OS tools, the Vulkan
+SDK, and Slang. You only have to do this once per machine, and update Slang or re-run the fetch
+step when a newer commit of orr changes their pins.
 
 ## 1. Install Rust
 
@@ -25,13 +25,18 @@ rustup update
 When you run commands inside a checkout of `orr`, `rustup` automatically installs the toolchain
 listed in `rust-toolchain.toml`.
 
-## 2. Install the Vulkan SDK
+## 2. Install the Vulkan SDK and Slang
 
-Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) on every platform. orr compiles its
-shaders with the [Slang](https://shader-slang.org/) it ships, and on Windows and Linux it also
-provides Vulkan. If your SDK's version isn't the one orr pins, the build says which to install.
+On Windows and Linux, install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home).
 
-On Windows the installer sets `VULKAN_SDK`. On macOS and Linux, source the SDK's `setup-env.sh`.
+On every platform, download [Slang 2026.24.1](https://github.com/shader-slang/slang/releases/tag/v2026.24.1)
+for your platform, unpack it, and set `SLANG_DIR` to that folder, for example in
+`~/.cargo/config.toml`:
+
+```toml
+[env]
+SLANG_DIR = "C:/path/to/slang-2026.24.1"
+```
 
 ## 3. Install OS dependencies and platform SDKs
 
@@ -57,7 +62,7 @@ Choose your operating system below.
        the tag pinned in orr's `Cargo.toml` (under `[workspace.metadata.setup.git]`, also listed in
        `crates/orr_dlss/README.md`). Set the `DLSS_SDK` environment variable to its absolute path.
     2. **Vulkan SDK:** The SDK from step 2 provides the Vulkan headers needed to generate NGX
-       bindings (and also gives you the Khronos validation layers for debugging).
+       bindings.
     3. **LLVM / clang:** `orr_dlss` uses `bindgen` to generate bindings from the DLSS headers,
        which requires `libclang`. Install [LLVM for Windows](https://releases.llvm.org/) (or via
        `winget install LLVM.LLVM`). If `clang` isn't on your `PATH`, set `LIBCLANG_PATH` to its

@@ -1,0 +1,62 @@
+name: slang
+description: Sets SLANG_DIR to the Slang release orr_shaders' bindings are generated from, without the libraries orr's builds don't load, which a cache keeps.
+
+runs:
+  using: composite
+  steps:
+    - name: Read the Slang pin
+      id: pin
+      shell: bash
+      run: |
+        version="$(sed -n 's/^pub const SLANG_VERSION: &str = "\(.*\)";$/\1/p' crates/orr_shaders/src/build/slang_sys.rs)"
+        if [ -z "$version" ]; then
+          echo "slang_sys.rs has no SLANG_VERSION line this reads" >&2
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
+      with:
+        path: ${{ runner.temp }}/slang
+        key: slang-${{ runner.os }}-${{ steps.pin.outputs.version }}-${{ hashFiles('.github/actions/slang/action.yml') }}
+    - name: Download the release
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.pin.outputs.version }}
+        OUT: ${{ runner.temp }}/slang
+      run: |
+        # Each runner's archive of the pinned release, by sha256.
+        case "$RUNNER_OS-$VERSION" in
+          Linux-2026.24.1) asset=linux-x86_64.tar.gz sha256=1363fee47ee95a0b6041504fea1d8a89d83d96f546a38a53fe4584bd77a912c9 ;;
+          macOS-2026.24.1) asset=macos-aarch64.tar.gz sha256=0fd3a4d63ebd91bb532a8d19d0cdf1851b755be2f4c660522b1f7abb4069a8d2 ;;
+          Windows-2026.24.1) asset=windows-x86_64.zip sha256=ce59e80bc83f2d7356e77ee5bb91ba28fa22efed293c1215e1cf3ed99c2a4cd2 ;;
+          *)
+            echo "this action has no archive sum for Slang $VERSION on $RUNNER_OS" >&2
+            exit 1
+            ;;
+        esac
+        archive="$RUNNER_TEMP/slang-$asset"
+        curl -fsSL --retry 3 -o "$archive" \
+          "https://github.com/shader-slang/slang/releases/download/v$VERSION/slang-$VERSION-$asset"
+        found="$(sha256sum < "$archive" | cut -d' ' -f1)"
+        if [ "$found" != "$sha256" ]; then
+          echo "slang-$VERSION-$asset has sha256 $found, not $sha256" >&2
+          exit 1
+        fi
+        mkdir -p "$OUT"
+        # Git Bash's tar reads no zip files; Windows' own does. Slang's LLVM and gfx libraries
+        # are most of the release, and the builds load neither.
+        tar=tar
+        if [ "$RUNNER_OS" = Windows ]; then tar=/c/Windows/System32/tar.exe; fi
+        "$tar" -xf "$archive" -C "$OUT" --exclude '*slang-llvm*' --exclude '*gfx*'
+        rm "$archive"
+    # Only main saves the cache, as for the build caches.
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      with:
+        path: ${{ runner.temp }}/slang
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+    - name: Point SLANG_DIR at it
+      shell: bash
+      run: echo "SLANG_DIR=${{ runner.temp }}/slang" >> "$GITHUB_ENV"

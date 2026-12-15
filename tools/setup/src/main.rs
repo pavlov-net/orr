@@ -9,8 +9,7 @@ use setup::{Pins, Set};
 const HELP: &str = "\
 Fetches what [workspace.metadata.setup] in the workspace's Cargo.toml pins into .tools/
 (ORR_TOOLS overrides it): the repositories and files the build and tests read. What is
-already there at its pin stays. Slang comes from the Vulkan SDK (VULKAN_SDK), which this does
-not install. Build scripts and tests never download: run this after cloning and after a pin
+already there at its pin stays. Slang comes from SLANG_DIR, which this does not install. Build scripts and tests never download: run this after cloning and after a pin
 changes.
 
 usage: cargo run -p setup -- [OPTIONS]
