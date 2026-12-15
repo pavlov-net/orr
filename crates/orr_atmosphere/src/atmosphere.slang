@@ -66,20 +66,21 @@ public struct AtmosphereGroups
     float4 light_weight[3];
 }
 
-/// Which candidates the sky-view passes fold in, and how much of each. The fold keeps it
+/// The lights the sky-view passes fold in, and how much of each candidate. The fold keeps it
 /// across frames.
 public struct FoldGpu
 {
-    /// Per candidate slot: the light's Rec.2020 illuminance above the atmosphere (a `Textured`
-    /// disc with zero illuminance gets its disc integral).
-    float4 illuminance[MAX_SKY_LIGHTS];
     /// Per candidate slot: the share of its in-scatter the sky-view LUTs hold, in [0, 1].
     float weight[MAX_SKY_LIGHTS];
     /// Per candidate slot: the light table index the weight belongs to.
     uint light[MAX_SKY_LIGHTS];
-    /// Candidate slots with a non-zero weight: members, then the lights fading out.
-    uint folded[MAX_FOLDED_LIGHTS];
-    uint folded_count; ///< entries of `folded`
+    /// Per folded light, members first, then the lights fading out: the unit direction toward it.
+    float4 folded_direction[MAX_FOLDED_LIGHTS];
+    /// Per folded light and group pass: its spectral irradiance above the atmosphere in the pass's
+    /// three groups (a `Textured` disc with zero illuminance gets its disc integral) times its
+    /// `weight`.
+    float4 folded_groups[MAX_FOLDED_LIGHTS][GROUP_PASSES];
+    uint folded_count; ///< lights folded in, each of a non-zero weight
     uint _pad0;        ///< zero
     uint _pad1;        ///< zero
     uint _pad2;        ///< zero
@@ -732,6 +733,7 @@ public FogLobe atmosphere_fog_lobe_terms(float g, float c)
     t.g = g;
     t.c = c;
     float lobe = g;
+    [ForceUnroll]
     for (uint n = 0; n < FOG_LOBE_TERMS; ++n)
     {
         t.phase[n] = hg_phase(lobe, c);
@@ -750,6 +752,7 @@ public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
     float3 mass = float3(0.0);
     float3 moment = float3(0.0);
     float lobe = g;
+    [ForceUnroll]
     for (uint n = 1; n <= FOG_LOBE_TERMS; ++n)
     {
         sum += a * t.phase[n - 1];
@@ -780,6 +783,7 @@ public float3 atmosphere_fog_lobe_sum(FogLobe t, float3 depth)
     // The tail's mean of g^n is below g^(FOG_LOBE_TERMS + 1), which rounding in the differences
     // can break where the tail is all but empty.
     float3 tail = clamp(rest_moment / rest, 0.0, lobe);
+    [ForceUnroll]
     for (uint k = 0; k < 3; ++k)
         if (rest[k] > 0.0)
             sum[k] += rest[k] * hg_phase(tail[k], c);
@@ -950,7 +954,6 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
                              inout float3 radiance[GROUP_PASSES], inout float3 background[GROUP_PASSES],
                              out bool ground, out float end, out float3 passed[GROUP_PASSES], out float through)
 {
-    SceneRoot* scene = atmosphere_scene(a);
     FoldGpu* fold = a.fold;
     float big_r = a.planet_radius;
     float r0 = length(q);
@@ -959,6 +962,7 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
     ground = atmosphere_ray_hits_ground(a, h0, mu);
     end = ground ? atmosphere_distance_to_ground(a, h0, mu) : atmosphere_distance_to_top(a, h0, mu);
     float3 transmittance[GROUP_PASSES];
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
         transmittance[p] = float3(1.0);
     float mean = 1.0;
@@ -966,19 +970,8 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
     ReferenceEvent e;
     e.met = false;
     e.point = q;
-    // The folded lights, whose phase functions are the leg's throughout.
-    float3 to_lights[MAX_FOLDED_LIGHTS];
-    float3 phases[MAX_FOLDED_LIGHTS];
-    float3 colors[MAX_FOLDED_LIGHTS];
-    for (uint l = 0; l < fold.folded_count; ++l)
-    {
-        uint slot = fold.folded[l];
-        to_lights[l] = normalize(scene.lights[a.candidates[slot]].direction);
-        float c = dot(d, to_lights[l]);
-        phases[l] = float3(rayleigh_phase(c), cornette_shanks_phase(a.aerosol_asymmetry, c),
-                           a.fog_density > 0.0 ? fog_phase(a.fog_diameter, c) : 0.0);
-        colors[l] = fold.illuminance[slot].rgb * fold.weight[slot];
-    }
+    bool foggy = a.fog_density > 0.0;
+    float4 droplets = fog_phase_parameters(a.fog_diameter);
     float start = 0.0;
     while (start < end)
     {
@@ -1004,30 +997,41 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
         float3 up = x / (big_r + h);
         float3 densities = atmosphere_densities(a, h);
         float fog = atmosphere_fog_extinction(a, h);
-        // Each light's zenith cosine and its fog transmittance there, which every group shares.
-        float mus[MAX_FOLDED_LIGHTS];
-        float fogged[MAX_FOLDED_LIGHTS];
+        // Per group pass, what the folded lights scatter there toward `q`.
+        float3 source[GROUP_PASSES];
+        [ForceUnroll]
+        for (uint p = 0; p < GROUP_PASSES; ++p)
+            source[p] = float3(0.0);
         for (uint l = 0; l < (quadrature ? fold.folded_count : 0); ++l)
         {
-            mus[l] = dot(up, to_lights[l]);
-            fogged[l] = 1.0;
-            if (a.fog_density > 0.0 && !atmosphere_ray_hits_ground(a, h, mus[l]))
-                fogged[l] = exp(-atmosphere_fog_optical_depth_to_space(a, h, mus[l]));
+            float3 to_light = fold.folded_direction[l].xyz;
+            float mu_l = dot(up, to_light);
+            if (atmosphere_ray_hits_ground(a, h, mu_l))
+                continue;
+            float c = dot(d, to_light);
+            float3 phase = float3(rayleigh_phase(c), cornette_shanks_phase(a.aerosol_asymmetry, c), 0.0);
+            float fogged = 1.0;
+            if (foggy)
+            {
+                phase.z = fog_phase_of(droplets, c);
+                fogged = exp(-atmosphere_fog_optical_depth_to_space(a, h, mu_l));
+            }
+            float2 uv = atmosphere_transmittance_uv(a, h, mu_l);
+            [ForceUnroll]
+            for (uint p = 0; p < GROUP_PASSES; ++p)
+            {
+                ReferenceMedium m = reference_medium(a, a.groups[p], densities, fog);
+                source[p] += fold.folded_groups[l][p].xyz * atmosphere_lut_transmittance_at(a, uv, p) * fogged
+                    * (m.rayleigh * phase.x + m.aerosol * phase.y + m.fog * phase.z);
+            }
         }
         float next = 0.0;
+        [ForceUnroll]
         for (uint p = 0; p < GROUP_PASSES; ++p)
         {
-            AtmosphereGroups g = a.groups[p];
-            ReferenceMedium m = reference_medium(a, g, densities, fog);
-            float3 source = float3(0.0);
-            for (uint l = 0; l < (quadrature ? fold.folded_count : 0); ++l)
-            {
-                float3 e_light = atmosphere_light_groups(g, colors[l]);
-                source += e_light * atmosphere_lut_transmittance(a, h, mus[l], p) * fogged[l]
-                    * (m.rayleigh * phases[l].x + m.aerosol * phases[l].y + m.fog * phases[l].z);
-            }
+            ReferenceMedium m = reference_medium(a, a.groups[p], densities, fog);
             if (quadrature)
-                radiance[p] += throughput[p] * transmittance[p] * source * step_integral(m.extinction, s.y);
+                radiance[p] += throughput[p] * transmittance[p] * source[p] * step_integral(m.extinction, s.y);
             // The event's step: solve for where the mean transmittance meets the target.
             if (!e.met)
             {
@@ -1049,6 +1053,7 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
             {
                 float f = -target;
                 float df = 0.0;
+                [ForceUnroll]
                 for (uint p = 0; p < GROUP_PASSES; ++p)
                 {
                     float3 before = transmittance[p] * exp(e.weight[p] * s.y);
@@ -1059,12 +1064,14 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
                 u = clamp(u - f / df, 0.0, s.y);
             }
             float density = 0.0;
+            [ForceUnroll]
             for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 float3 at = transmittance[p] * exp(e.weight[p] * (s.y - u));
                 density += dot(e.weight[p], at) / channels;
                 e.weight[p] = at;
             }
+            [ForceUnroll]
             for (uint p = 0; p < GROUP_PASSES; ++p)
                 e.weight[p] *= (e.rayleigh[p] + e.aerosol[p] + e.fog[p]) / density;
             e.met = true;
@@ -1076,6 +1083,7 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
         if (e.met && !quadrature)
             break;
     }
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
         passed[p] = transmittance[p] / mean;
     through = mean;
@@ -1083,36 +1091,29 @@ ReferenceEvent reference_leg(AtmosphereGpu* a, float3 q, float3 d, float target,
         return e;
     if (ground)
     {
+        // The folded lights' direct light on the ground.
         float3 n = normalize(q + d * end);
-        for (uint p = 0; p < GROUP_PASSES; ++p)
-            radiance[p] += throughput[p] * transmittance[p] * a.groups[p].ground_albedo.xyz * INV_PI
-                * reference_ground_lit(a, p, n);
+        for (uint l = 0; l < fold.folded_count; ++l)
+        {
+            float c = dot(n, fold.folded_direction[l].xyz);
+            if (!(c > 0.0) || atmosphere_ray_hits_ground(a, 0.0, c))
+                continue;
+            float fogged = exp(-atmosphere_fog_optical_depth_to_space(a, 0.0, c));
+            float2 uv = atmosphere_transmittance_uv(a, 0.0, c);
+            [ForceUnroll]
+            for (uint p = 0; p < GROUP_PASSES; ++p)
+                radiance[p] += throughput[p] * transmittance[p] * a.groups[p].ground_albedo.xyz * INV_PI
+                    * fold.folded_groups[l][p].xyz * c * fogged * atmosphere_lut_transmittance_at(a, uv, p);
+        }
     }
     else
     {
         float night = atmosphere_night_background(a, h0, mu);
+        [ForceUnroll]
         for (uint p = 0; p < GROUP_PASSES; ++p)
             background[p] += throughput[p] * transmittance[p] * night;
     }
     return e;
-}
-
-// The folded lights' direct light on the ground at unit normal `n`, of group pass p.
-float3 reference_ground_lit(AtmosphereGpu* a, uint p, float3 n)
-{
-    SceneRoot* scene = atmosphere_scene(a);
-    FoldGpu* fold = a.fold;
-    AtmosphereGroups g = a.groups[p];
-    float3 lit = float3(0.0);
-    for (uint l = 0; l < fold.folded_count; ++l)
-    {
-        uint slot = fold.folded[l];
-        float c = dot(n, normalize(scene.lights[a.candidates[slot]].direction));
-        float3 color = fold.illuminance[slot].rgb * fold.weight[slot];
-        float3 e_light = atmosphere_light_groups(g, color);
-        lit += e_light * max(c, 0.0) * atmosphere_light_transmittance(a, 0.0, c, p);
-    }
-    return lit;
 }
 
 /// What `AtmosphereSky` approximates, by path tracing the medium on the spherical planet, as the
@@ -1138,6 +1139,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
     float3 throughput[GROUP_PASSES];
     float3 radiance[GROUP_PASSES];
     float3 background[GROUP_PASSES];
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         throughput[p] = float3(1.0);
@@ -1172,6 +1174,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
         {
             if (!e.met)
                 break;
+            [ForceUnroll]
             for (uint p = 0; p < GROUP_PASSES; ++p)
                 e.weight[p] *= scattered;
         }
@@ -1180,6 +1183,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
         {
             // The phase component by the groups' mean share of the scattering there.
             float3 shares = float3(0.0);
+            [ForceUnroll]
             for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 float3 scattering = e.rayleigh[p] + e.aerosol[p] + e.fog[p];
@@ -1211,6 +1215,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
             float pdf = shares.x * rayleigh_phase(c) + shares.y * hg_phase(a.aerosol_asymmetry, c);
             if (shares.z > 0.0)
                 pdf += shares.z * fog_phase_pdf(a.fog_diameter, c);
+            [ForceUnroll]
             for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 float3 scattering = e.rayleigh[p] + e.aerosol[p] + e.fog[p];
@@ -1226,6 +1231,7 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
             q += d * end;
             float3 n = normalize(q);
             q = n * big_r;
+            [ForceUnroll]
             for (uint p = 0; p < GROUP_PASSES; ++p)
             {
                 throughput[p] *= passed[p] * a.groups[p].ground_albedo.xyz;
@@ -1244,12 +1250,14 @@ public float3 atmosphere_reference_sky(AtmosphereGpu* a, float h0, float3 dir, u
             state = pcg(state);
             if (!(unit_float(state) < survive))
                 break;
+            [ForceUnroll]
             for (uint p = 0; p < GROUP_PASSES; ++p)
                 throughput[p] /= survive;
         }
     }
     float3 rgb = float3(0.0);
     float3 night = float3(0.0);
+    [ForceUnroll]
     for (uint p = 0; p < GROUP_PASSES; ++p)
     {
         AtmosphereGroups g = a.groups[p];

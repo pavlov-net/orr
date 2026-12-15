@@ -266,7 +266,12 @@ public float cornette_shanks_phase(float g, float cos_theta)
 /// scattering.
 public float fog_phase(float diameter_um, float cos_theta)
 {
-    float4 p = fog_phase_parameters(diameter_um);
+    return fog_phase_of(fog_phase_parameters(diameter_um), cos_theta);
+}
+
+/// `fog_phase` of parameters `p` (`fog_phase_parameters`), for several cosines at one diameter.
+public float fog_phase_of(float4 p, float cos_theta)
+{
     return (1.0 - p.w) * hg_phase(p.x, cos_theta) + p.w * draine_phase(p.y, p.z, cos_theta);
 }
 
