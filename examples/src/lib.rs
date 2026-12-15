@@ -358,6 +358,11 @@ impl Options {
         Some(value.unwrap_or_else(|| panic!("{flag} takes a value")))
     }
 
+    /// `--extent`'s value, or `default`.
+    pub fn extent(&self, default: [u32; 2]) -> [u32; 2] {
+        self.value("--extent").map_or(default, parse_extent)
+    }
+
     /// `out`, or `<name>.png` beside the executable.
     pub fn out_path(&self, name: &str) -> PathBuf {
         self.out.clone().unwrap_or_else(|| {
@@ -366,6 +371,12 @@ impl Options {
                 .with_file_name(format!("{name}.png"))
         })
     }
+}
+
+/// The pixels of `WxH`.
+pub fn parse_extent(value: &str) -> [u32; 2] {
+    let (w, h) = value.split_once('x').expect("an extent takes WxH");
+    [w, h].map(|n| n.parse().expect("an extent's pixels"))
 }
 
 /// An 8-bit sRGB RGBA image, rows top to bottom.

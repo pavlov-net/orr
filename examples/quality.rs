@@ -388,10 +388,7 @@ fn print_row(r: &Value) {
 
 fn main() {
     let options = Options::from_args();
-    let extent = options.value("--extent").map_or([1280, 720], |v| {
-        let (w, h) = v.split_once('x').expect("--extent WxH");
-        [w.parse().expect("width"), h.parse().expect("height")]
-    });
+    let extent = options.extent([1280, 720]);
     let frames = options.frames.map_or(64, |n| n as u32);
     let reference_frames = options
         .value("--reference-frames")

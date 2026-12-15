@@ -7,7 +7,7 @@ use orr::scene::FrameStats;
 
 /// Seconds each figure of the readout averages over.
 const READOUT_PERIOD: f64 = 0.5;
-/// The costliest GPU passes the readout lists.
+/// The costliest GPU passes the overlay lists.
 const READOUT_PASSES: usize = 8;
 
 /// Frame and pass times, averaged over each `READOUT_PERIOD`.
@@ -21,6 +21,8 @@ pub struct Perf {
     cpu_ms: f64,
     passes: BTreeMap<&'static str, f64>,
     figures: String,
+    /// What `figures` leaves out: the passes past `READOUT_PASSES`.
+    rest: String,
 }
 
 impl Perf {
@@ -55,19 +57,31 @@ impl Perf {
             passes.iter().map(|p| p.1).sum::<f64>(),
             self.cpu_ms / n,
         );
-        for (name, ms) in passes.iter().take(READOUT_PASSES) {
-            figures += &format!("\n{ms:6.2} ms  {name}");
+        let mut rest = String::new();
+        for (i, (name, ms)) in passes.iter().enumerate() {
+            let list = if i < READOUT_PASSES {
+                &mut figures
+            } else {
+                &mut rest
+            };
+            *list += &format!("\n{ms:6.2} ms  {name}");
         }
         *self = Self {
             stats_frame: self.stats_frame,
             figures,
+            rest,
             ..Self::default()
         };
     }
 
-    /// The last period's figures.
+    /// The last period's figures, with its costliest passes.
     pub fn figures(&self) -> &str {
         &self.figures
+    }
+
+    /// The last period's figures, with every pass.
+    pub fn all_figures(&self) -> String {
+        format!("{}{}", self.figures, self.rest)
     }
 
     /// The overlay's text, headed by `label`.

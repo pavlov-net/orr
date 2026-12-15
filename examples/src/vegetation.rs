@@ -427,11 +427,7 @@ impl Settings {
                 "--group-static" => s.group_static = true,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
-                "--extent" => {
-                    let v = value();
-                    let (w, h) = v.split_once('x').expect("--extent WxH");
-                    s.extent = [number(w) as u32, number(h) as u32];
-                }
+                "--extent" => s.extent = crate::parse_extent(value()),
                 "--script" => s.scripts = vec![Script::parse(value())],
                 "--script-frames" => s.script_frames = Some(number(value()) as u64),
                 "--exact-frame" => s.exact_frame = Some(number(value()) as u64),
