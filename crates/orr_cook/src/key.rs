@@ -16,7 +16,7 @@ const VERSIONS: &[(Class, u32)] = &[
     (Class::Mesh, 1),
     (Class::Texture, 1),
     (Class::Material, 1),
-    (Class::Model, 1),
+    (Class::Model, 2),
     (Class::InstancePage, 1),
     (Class::RasterSet, 1),
     (Class::Skeleton, 1),

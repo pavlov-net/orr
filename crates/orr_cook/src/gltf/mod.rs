@@ -36,7 +36,8 @@
 //! cooked, nor are their subtrees; hidden joints still pose their skins.
 //!
 //! In either layout a node with `EXT_mesh_gpu_instancing` is placed as a model of its own, in the
-//! scene layout named after the node and in its mesh's space, whatever the selection; its
+//! scene layout named after the node (and its index where another model has the name, as glTF
+//! node names repeat) and in its mesh's space, whatever the selection; its
 //! instances, scene space from the node's transform times each instance's, become placements.
 //! Those of a node that moves hang from its rig's joint, in the joint's bind space, on pages of
 //! their own. A skinned one is a model of its own with its skin's skeleton, each instance a copy
@@ -889,7 +890,6 @@ pub(crate) fn import(
         materials: BTreeMap::new(),
         models: Vec::new(),
         names: HashSet::new(),
-        bases: HashSet::new(),
         shown: shown_nodes(&src.json, &graph),
         hashes: BTreeMap::new(),
         skeletons: Vec::new(),
@@ -944,8 +944,6 @@ struct Imported<'a> {
     /// [`SceneModel::materials`] holds glTF material indices until the import ends.
     models: Vec<SceneModel>,
     names: HashSet<ModelName>,
-    /// What names each of `names`.
-    bases: HashSet<ModelBase>,
     /// The scene's nodes in order, without those hidden ([`shown_nodes`]).
     shown: Vec<usize>,
     /// Hashes of the buffer files read so far.
@@ -990,16 +988,10 @@ impl Imported<'_> {
 
     /// Reserves a model name.
     fn name(&mut self, name: &ModelName) -> Result<()> {
-        self.bases.insert(name.base().clone());
         if !self.names.insert(name.clone()) {
             return Err(self.fail(format!("two models are named {:?}", name.to_string())));
         }
         Ok(())
-    }
-
-    /// Whether a reserved model is `base` or derives from it.
-    fn taken(&self, base: &ModelBase) -> bool {
-        self.bases.contains(base)
     }
 
     /// Registers the material of `prim` of glTF mesh `mesh`; the primitive must hold the uv
@@ -1540,6 +1532,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
             Slot::new(name, None)
         })
         .collect();
+    let mut claimed: HashSet<ModelName> = slots.iter().map(|s| s.name.clone()).collect();
     let part_values = settings
         .parts_from_attribute
         .as_ref()
@@ -1604,7 +1597,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
     let inst = instancing_data(b, &src, graph)?;
     if !by_mesh {
         for &n in still.iter().filter(|&&n| is_instanced[n]) {
-            let name = instanced_name(doc, n);
+            let name = claim_name(&mut claimed, doc, n);
             let transforms = node_transforms(&inst, graph, n).map_err(fail)?;
             let at = node(n);
             let mesh = at.mesh().expect("instanced nodes have meshes");
@@ -1613,25 +1606,21 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         }
     }
     let whole = !selecting && !by_mesh && rigs.len() == 1 && still.iter().all(|&n| is_instanced[n]);
-    let mut hung: Vec<(usize, usize)> = Vec::new();
+    let mut hung: Vec<(usize, usize, ModelName)> = Vec::new();
     let mut hung_selected: Vec<(usize, usize)> = Vec::new();
     for rig in rigs {
         let m = if whole {
             0
         } else {
-            let top = ModelName::source(node_name(doc, rig.top));
-            let taken = |s: &Slot| s.name == top;
-            let copied = |&n: &usize| skinned_copies(n) && instanced_name(doc, n) == top;
-            let unusable = node_name(doc, rig.top).is_empty() || b.taken(top.base());
-            let name = if unusable || slots.iter().any(taken) || instanced.iter().any(copied) {
-                ModelName::new(ModelBase::Node(rig.top as u32))
-            } else {
-                top
-            };
+            let name = claim_name(&mut claimed, doc, rig.top);
             models.push(Building::new(None, part_values));
             slots.push(Slot::new(name, None));
             models.len() - 1
         };
+        // A rig of nothing but placements cooks a skeleton and no model, so its top node's copies
+        // take its name.
+        let placed = |&n: &usize| is_instanced[n] || selected.contains_key(&n);
+        let shared = (!whole && rig.meshes.iter().all(placed)).then_some(rig.top);
         for &n in &rig.meshes {
             // An instanced node's copies and a selected model's stay placements: they hang from
             // the rig.
@@ -1639,7 +1628,11 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
                 hung_selected.push((n, m));
             }
             if is_instanced[n] {
-                hung.push((n, m));
+                let name = match shared == Some(n) {
+                    true => slots[m].name.clone(),
+                    false => claim_name(&mut claimed, doc, n),
+                };
+                hung.push((n, m, name));
             } else if !selected.contains_key(&n) {
                 owner[n] = Some(m);
             }
@@ -1652,7 +1645,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         .filter_map(|&n| Some((n, owner[n]?)))
         .collect();
     for &n in instanced.iter().filter(|&&n| skinned_copies(n)) {
-        let name = instanced_name(doc, n);
+        let name = claim_name(&mut claimed, doc, n);
         let locals = instance_locals(&inst, n).map_err(fail)?;
         let (direct, baked) =
             placements(&locals).map_err(|m| fail(format!("model {name}: {m}")))?;
@@ -1907,7 +1900,7 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
     b.models.extend(out.into_iter().map(|m| m.1));
     // Hung copies stand in the bind space of the joint that moves them, so that its skinning
     // matrix takes them from the rest pose to the pose, placed in model space as the rig is.
-    for (n, m) in hung {
+    for (n, m, name) in hung {
         let sk = skeletons[m].as_ref().expect("a rig has a skeleton");
         let (joint, to_bind) = sk.attach(n, graph).map_err(fail)?;
         let to_bind = sk.space.to_model_space() * to_bind;
@@ -1917,12 +1910,6 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
         let mesh = at.mesh().expect("instanced nodes have meshes");
         let weights = at.weights().or_else(|| mesh.weights()).unwrap_or_default();
         let frame = skeleton_of[m].map(|s| (s, joint));
-        // Node names repeat, and a rig may have taken this one.
-        let name = instanced_name(doc, n);
-        let name = match b.taken(name.base()) {
-            true => ModelName::new(ModelBase::Node(n as u32)),
-            false => name,
-        };
         b.placed(&name, mesh.index(), weights, &transforms, frame)?;
     }
     for (model, placed, r, joint) in hung_copies {
@@ -1945,12 +1932,24 @@ fn node_models(b: &mut Imported<'_>, graph: &Graph) -> Result<()> {
     Ok(())
 }
 
-/// The model name of instanced node `n`.
-fn instanced_name(doc: &gltf::Document, n: usize) -> ModelName {
-    match node_name(doc, n) {
-        "" => ModelName::new(ModelBase::Node(n as u32)),
-        name => ModelName::source(name),
-    }
+/// The name of the model of node `n`, with the node's index where `claimed` has its name: glTF node
+/// names repeat.
+fn claim_name(claimed: &mut HashSet<ModelName>, doc: &gltf::Document, n: usize) -> ModelName {
+    let index = n as u32;
+    let (name, indexed) = match node_name(doc, n) {
+        "" => {
+            let name = ModelName::new(ModelBase::Node(index));
+            (name.clone(), name)
+        }
+        name => {
+            let name = ModelName::source(name);
+            (name.clone(), name.with(Derived::Node(index)))
+        }
+    };
+    [name, indexed.clone()]
+        .into_iter()
+        .find(|name| claimed.insert(name.clone()))
+        .unwrap_or_else(|| indexed.with(Derived::Copies))
 }
 
 /// The scene's nodes in [`Graph::order`] without those hidden, with their subtrees, by
