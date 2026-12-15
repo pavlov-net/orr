@@ -50,9 +50,12 @@ fn guides_hold_the_material_albedo_and_sky_defaults() {
         let (diffuse, specular) = (rgb(g.diffuse_albedo[i]), rgb(g.specular_albedo[i]));
         let n = g.normal_roughness[i];
         assert_eq!(g.specular_motion[i], g.motion[i], "pixel {i}");
-        assert_eq!(
-            g.motion[i], [0.0; 4],
-            "a cut frame has no motion, pixel {i}"
+        // The previous position comes back through the copy's transform, so the two uvs round
+        // apart in f32.
+        assert!(
+            g.motion[i].iter().all(|m| m.abs() < 2f32.powi(-22)),
+            "a cut frame has no motion, pixel {i}: {:?}",
+            g.motion[i]
         );
         if g.depth[i][0] == 0.0 {
             sky += 1;

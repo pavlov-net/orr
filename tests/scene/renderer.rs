@@ -1136,6 +1136,12 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
         ..orr_gpu::DeviceDesc::default()
     })
     .unwrap();
+    if !tests::gpu::require(
+        !d.caps().ray_dispatch,
+        "ray tracing pipelines that can be left off",
+    ) {
+        return;
+    }
     let desc = RendererDesc::default();
     let mut r = Renderer::new(&d, desc).unwrap();
     let scene = r

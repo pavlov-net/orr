@@ -16,8 +16,8 @@ use orr_cook::{
     MeshSettings, Placement, PrototypeSpec, Source, TextureSettings, Usage,
 };
 use orr_gpu::{
-    Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest, Stages, Texture,
-    TextureIndex, TextureRegion,
+    ComponentType, Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest,
+    Stages, Texture, TextureIndex, TextureRegion,
 };
 use orr_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
@@ -3197,15 +3197,13 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
             "shadow receiver",
         )
         .unwrap();
+    let histories = [(); 2].map(|()| r.create_view_history().unwrap());
     r.wait_paths().unwrap();
-    for reference in [
-        None,
-        Some(ReferenceSettings {
-            photons: 0,
-            ..Default::default()
-        }),
-    ] {
-        let history = r.create_view_history().unwrap();
+    let reference = ReferenceSettings {
+        photons: 0,
+        ..Default::default()
+    };
+    for (history, reference) in histories.into_iter().zip([None, Some(reference)]) {
         frame += 1;
         let mut f = r
             .begin_frame(orr::FrameDesc {
@@ -6111,6 +6109,16 @@ fn differences(got: &[[f32; 4]], want: &[[f32; 4]]) -> (f32, f32) {
     (max, d.iter().sum::<f32>() / d.len() as f32)
 }
 
+/// Whether the device decodes neural sets, whose textures sample their BC entries elsewhere.
+fn decodes_neural() -> bool {
+    tests::gpu::require(
+        device().caps().cooperative_vector.iter().any(|c| {
+            c.input == ComponentType::F16 && c.matrix_interpretation == ComponentType::F16
+        }),
+        "no FP16 cooperative vectors",
+    )
+}
+
 /// Mounts the neural pack with `mode` and runs frames until it is ready.
 fn mount_neural(mode: NeuralTextures) -> (Scenes, Workers, MountId) {
     let desc = RendererDesc {
@@ -6146,6 +6154,9 @@ fn stream_latents(scenes: &mut Scenes, m: MountId, textures: &[TextureIndex]) {
 
 #[test]
 fn textures_a_neural_set_stands_in_for_decode_like_the_cpu_decoder_and_stream_only_the_latents() {
+    if !decodes_neural() {
+        return;
+    }
     let _serial = serial();
     let fp8 = device().caps().shader_float8;
     for (mode, fp8) in [
@@ -6216,6 +6227,9 @@ fn textures_a_neural_set_stands_in_for_decode_like_the_cpu_decoder_and_stream_on
 
 #[test]
 fn the_resolve_writes_the_color_a_neural_set_decodes() {
+    if !decodes_neural() {
+        return;
+    }
     use orr_color::RgbPrimaries;
     use orr_color::srgb_encode;
     use orr_scene::{Lens, Projection, TextureFilter, ViewDesc};
@@ -6389,6 +6403,9 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
 
 #[test]
 fn stochastic_taps_of_a_neural_texture_average_to_its_filters() {
+    if !decodes_neural() {
+        return;
+    }
     use tests::scene::shaders::texture_filter::Footprint;
     let _serial = serial();
     let (mut scenes, _workers, m) = mount_neural(NeuralTextures::Fp16);

@@ -3191,7 +3191,8 @@ fn resolved_hits_interpolate_their_triangle_like_the_cpu() {
             .normalize();
         let mut normal = (item.linear.inverse().transpose() * lerp3(n).normalize()).normalize();
         let d = (position - eye.as_vec3()).normalize();
-        if item.model == "leaf" && ng.dot(d) > 0.0 {
+        // Past an open edge a ray meets a back, which turns toward it.
+        if ng.dot(d) > 0.0 {
             ng = -ng;
             normal = -normal;
         }
