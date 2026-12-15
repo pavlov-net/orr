@@ -12,6 +12,7 @@ use objc2_metal::{
     MTLFunctionConstantValues, MTLLibrary,
 };
 
+use super::cache::Compiler;
 use super::device::{Device, Shared, metal_error};
 use super::{Obj, lock};
 use crate::{Code, EntryPoint, Error, ShaderModule, SpecData};
@@ -249,7 +250,7 @@ impl Shared {
         name: &str,
     ) -> Result<Obj<ProtocolObject<dyn MTLComputePipelineState>>, Error> {
         let desc = compute_descriptor(self, function, workgroup, name);
-        Ok(Obj(compile_compute(&self.own_compiler, &desc, None, name)?))
+        Ok(Obj(compile_compute(&self.compiler, &desc, None, name)?))
     }
 
     /// The Metal library `bytes` of kind `kind` of the code `code` (its [`Code::id`]) of the
@@ -284,8 +285,8 @@ impl Shared {
 }
 
 /// Compiles the compute pipeline `desc`, named `name` in errors, with `compiler`.
-fn compile_compute(
-    compiler: &ProtocolObject<dyn MTL4Compiler>,
+pub(super) fn compile_compute(
+    compiler: &Compiler,
     desc: &MTL4ComputePipelineDescriptor,
     options: Option<&MTL4CompilerTaskOptions>,
     name: &str,
@@ -376,7 +377,7 @@ impl Device {
                     .newComputePipelineStateWithDescriptor_error(&desc)
                     .ok()
             },
-            |options| compile_compute(&self.shared.compiler, &desc, options, name),
+            |compiler, options| compile_compute(compiler, &desc, options, name),
             &desc,
         )?;
         Ok(ComputePipeline {

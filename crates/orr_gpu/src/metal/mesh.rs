@@ -162,9 +162,8 @@ impl Device {
                     .newRenderPipelineStateWithDescriptor_error(base)
                     .ok()
             },
-            |options| {
-                shared
-                    .compiler
+            |compiler, options| {
+                compiler
                     .newRenderPipelineStateWithDescriptor_compilerTaskOptions_error(base, options)
                     .map_err(|e| metal_error("newRenderPipelineState", &e))
             },

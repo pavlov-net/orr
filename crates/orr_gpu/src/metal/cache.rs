@@ -1,4 +1,4 @@
-//! The disk pipeline cache over Metal 4 pipeline archives. The device's compiler records every
+//! The disk pipeline cache over Metal 4 pipeline archives. The cache's compiler records every
 //! pipeline it compiles in a pipeline data set serializer; saving writes those as an archive into
 //! the same file the Vulkan backend writes (`cache_file`). Its payload starts with the archive's
 //! own header, as Vulkan's starts with the driver's. Loading checks both, writes the archive
@@ -26,10 +26,11 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_foundation::{NSArray, NSProcessInfo, NSString, NSURL};
 use objc2_metal::{
     MTL4Archive, MTL4BinaryFunction, MTL4BinaryFunctionDescriptor, MTL4Compiler,
-    MTL4CompilerTaskOptions, MTL4ComputePipelineDescriptor, MTL4PipelineDataSetSerializer,
-    MTL4PipelineDataSetSerializerConfiguration, MTL4PipelineDataSetSerializerDescriptor,
-    MTL4PipelineDescriptor, MTL4PipelineStageDynamicLinkingDescriptor, MTLCaptureManager,
-    MTLComputePipelineState, MTLDevice, MTLRenderPipelineState,
+    MTL4CompilerDescriptor, MTL4CompilerTaskOptions, MTL4ComputePipelineDescriptor,
+    MTL4PipelineDataSetSerializer, MTL4PipelineDataSetSerializerConfiguration,
+    MTL4PipelineDataSetSerializerDescriptor, MTL4PipelineDescriptor,
+    MTL4PipelineStageDynamicLinkingDescriptor, MTLCaptureManager, MTLComputePipelineState,
+    MTLDevice, MTLRenderPipelineState,
 };
 
 use super::device::{Device, Shared, metal_error};
@@ -45,7 +46,8 @@ const ARCHIVE_HEADER: usize = 32;
 const ARCHIVE_VERSION: u32 = 2;
 
 type Archive = ProtocolObject<dyn MTL4Archive>;
-pub(super) type Serializer = ProtocolObject<dyn MTL4PipelineDataSetSerializer>;
+type Serializer = ProtocolObject<dyn MTL4PipelineDataSetSerializer>;
+pub(super) type Compiler = ProtocolObject<dyn MTL4Compiler>;
 type ComputeState = ProtocolObject<dyn MTLComputePipelineState>;
 type RenderState = ProtocolObject<dyn MTLRenderPipelineState>;
 pub(super) type BinaryFunction = ProtocolObject<dyn MTL4BinaryFunction>;
@@ -164,12 +166,12 @@ fn split_keys(payload: &[u8]) -> Option<(HashSet<blake3::Hash>, &[u8])> {
     Some((keys, &rest[list.len()..]))
 }
 
-/// What the last save wrote.
+/// What the saves so far did.
 #[derive(Default)]
 struct Saved {
-    /// The misses counted then.
+    /// The misses the last one that wrote the file counted.
     misses: u32,
-    /// The records then, which that save took out of the serializer.
+    /// How many records the last one, written or not, took out of the serializer.
     flushed: usize,
     /// How many archives this session has saved, which names their files.
     archives: u32,
@@ -183,9 +185,13 @@ pub(super) struct PipelineCache {
     /// This session's pipelines in creation order; with a path only.
     records: Mutex<Vec<Entry>>,
     /// Held to read by pipeline creation, so a save, which holds it to write, sees every
-    /// pipeline the serializer recorded among the records.
+    /// pipeline the serializer recorded among the records, and empties the serializer under no
+    /// compile, which crashes Metal.
     saving: RwLock<()>,
-    /// Records what the compiler compiles; with a path only.
+    /// Compiles what the cache holds, with `saving` held. [`PipelineCache::get`] lends it to
+    /// its callers.
+    compiler: Obj<Compiler>,
+    /// Records what `compiler` compiles; with a path only.
     serializer: Option<Obj<Serializer>>,
     loaded: bool,
     rejected: Option<String>,
@@ -216,9 +222,22 @@ impl Drop for CompileGuard<'_> {
     }
 }
 
+/// A compiler that records what it compiles in `serializer`.
+pub(super) fn new_compiler(
+    device: &ProtocolObject<dyn MTLDevice>,
+    serializer: Option<&Serializer>,
+) -> Result<Obj<Compiler>, Error> {
+    let desc = MTL4CompilerDescriptor::new();
+    desc.setPipelineDataSetSerializer(serializer);
+    device
+        .newCompilerWithDescriptor_error(&desc)
+        .map(Obj)
+        .map_err(|e| metal_error("newCompilerWithDescriptor", &e))
+}
+
 impl PipelineCache {
-    /// The serializer the device's compiler records into, when the cache has a path.
-    pub(super) fn serializer(
+    /// The serializer the cache's compiler records into, when the cache has a path.
+    fn serializer(
         device: &ProtocolObject<dyn MTLDevice>,
         path: Option<&Path>,
     ) -> Option<Obj<Serializer>> {
@@ -236,14 +255,16 @@ impl PipelineCache {
     pub(super) fn open(
         device: &ProtocolObject<dyn MTLDevice>,
         path: Option<&Path>,
-        serializer: Option<Obj<Serializer>>,
-    ) -> PipelineCache {
+    ) -> Result<PipelineCache, Error> {
+        let serializer = PipelineCache::serializer(device, path);
+        let compiler = new_compiler(device, serializer.as_deref())?;
         let mut cache = PipelineCache {
             path: path.map(Path::to_path_buf),
             identity: identity(device),
             archive: Mutex::default(),
             records: Mutex::default(),
             saving: RwLock::default(),
+            compiler,
             serializer,
             loaded: false,
             rejected: None,
@@ -256,13 +277,15 @@ impl PipelineCache {
             compiling: Mutex::default(),
             compiled: Condvar::new(),
         };
-        let Some(path) = path else { return cache };
+        let Some(path) = path else {
+            return Ok(cache);
+        };
         let file = match std::fs::read(path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return cache,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(cache),
             Err(e) => {
                 cache.rejected = Some(format!("unreadable: {e}"));
-                return cache;
+                return Ok(cache);
             }
         };
         let archive = match decode(&file, &cache.identity) {
@@ -270,7 +293,7 @@ impl PipelineCache {
             Err(why) => {
                 log::info!("pipeline cache {}: file ignored ({why})", path.display());
                 cache.rejected = Some(why);
-                return cache;
+                return Ok(cache);
             }
         };
         let header = archive_header(&cache.identity);
@@ -279,13 +302,13 @@ impl PipelineCache {
                 "its archive was written for another device or OS, or in another layout".to_owned();
             log::warn!("pipeline cache {}: {why}", path.display());
             cache.rejected = Some(why);
-            return cache;
+            return Ok(cache);
         };
         let Some((keys, binaries)) = split_keys(listed) else {
             let why = "its list of archived pipelines is cut short".to_owned();
             log::warn!("pipeline cache {}: {why}", path.display());
             cache.rejected = Some(why);
-            return cache;
+            return Ok(cache);
         };
         let file = beside(path, "mtl4archive");
         let opened = std::fs::write(&file, binaries)
@@ -318,7 +341,7 @@ impl PipelineCache {
                 let _ = std::fs::remove_file(path);
             }
         }
-        cache
+        Ok(cache)
     }
 
     /// Waits until no other thread is creating `key`, then marks it as being created.
@@ -334,9 +357,9 @@ impl PipelineCache {
     /// The pipeline of `key`: this session's, else compiled, with the archive to look its
     /// binary up in when the archive holds it (a hit), refused with `cached_only` when neither
     /// holds it. `from_archive` asks the archive alone; `compile` compiles with the given
-    /// options. `record` describes it for later saves. The second value says whether it was a
-    /// hit, which the caller counts ([`PipelineCache::count`]) once it holds the whole pipeline:
-    /// a ray tracing pipeline is one entry over its binary functions and launch kernels.
+    /// compiler and options. `record` describes it for later saves. The second value says whether
+    /// it was a hit, which the caller counts ([`PipelineCache::count`]) once it holds the whole
+    /// pipeline: a ray tracing pipeline is one entry over its binary functions and launch kernels.
     fn get<T: Message>(
         &self,
         key: blake3::Hash,
@@ -344,7 +367,7 @@ impl PipelineCache {
         record: impl FnOnce() -> Record,
         session: &Mutex<HashMap<blake3::Hash, Obj<T>>>,
         from_archive: impl FnOnce(&Archive) -> Option<Retained<T>>,
-        compile: impl FnOnce(Option<&MTL4CompilerTaskOptions>) -> Result<Retained<T>, Error>,
+        compile: impl FnOnce(&Compiler, Option<&MTL4CompilerTaskOptions>) -> Result<Retained<T>, Error>,
     ) -> Result<(Obj<T>, bool), Error> {
         let counted = self.path.is_some();
         let _guard = self.begin_compile(key);
@@ -369,13 +392,13 @@ impl PipelineCache {
                 options.setLookupArchives(Some(&NSArray::from_slice(&[&**archive])));
                 // Compiled again so the serializer records it, taking the binary from the
                 // archive; the archive's own copy serves when that fails.
-                match compile(Some(&options)) {
+                match compile(&self.compiler, Some(&options)) {
                     Ok(p) => (p, true),
                     Err(_) => (found, false),
                 }
             }
             None if cached_only => return Err(Error::CompileRequired),
-            None => (compile(None)?, true),
+            None => (compile(&self.compiler, None)?, true),
         };
         if counted {
             lock(&self.records).push(Entry {
@@ -410,13 +433,16 @@ impl Drop for PipelineCache {
 
 impl Shared {
     /// The compute pipeline of `key` through the cache; `compile` compiles it with the given
-    /// options, and `from_archive` asks the archive alone.
+    /// compiler and options, and `from_archive` asks the archive alone.
     pub(super) fn cached_compute(
         &self,
         key: blake3::Hash,
         cached_only: bool,
         from_archive: impl FnOnce(&Archive) -> Option<Retained<ComputeState>>,
-        compile: impl FnOnce(Option<&MTL4CompilerTaskOptions>) -> Result<Retained<ComputeState>, Error>,
+        compile: impl FnOnce(
+            &Compiler,
+            Option<&MTL4CompilerTaskOptions>,
+        ) -> Result<Retained<ComputeState>, Error>,
         desc: &Retained<MTL4ComputePipelineDescriptor>,
     ) -> Result<Obj<ComputeState>, Error> {
         let c = &self.pipeline_cache;
@@ -451,8 +477,8 @@ impl Shared {
                     )
                     .ok()
             },
-            |options| {
-                self.compiler
+            |compiler, options| {
+                compiler
                     .newComputePipelineStateWithDescriptor_dynamicLinkingDescriptor_compilerTaskOptions_error(
                         desc,
                         Some(linking),
@@ -481,8 +507,8 @@ impl Shared {
             record,
             &c.binaries,
             |archive| archive.newBinaryFunctionWithDescriptor_error(desc).ok(),
-            |options| {
-                self.compiler
+            |compiler, options| {
+                compiler
                     .newBinaryFunctionWithDescriptor_compilerTaskOptions_error(desc, options)
                     .map_err(|e| named(metal_error("newBinaryFunction", &e), name))
             },
@@ -495,7 +521,10 @@ impl Shared {
         key: blake3::Hash,
         cached_only: bool,
         from_archive: impl FnOnce(&Archive) -> Option<Retained<RenderState>>,
-        compile: impl FnOnce(Option<&MTL4CompilerTaskOptions>) -> Result<Retained<RenderState>, Error>,
+        compile: impl FnOnce(
+            &Compiler,
+            Option<&MTL4CompilerTaskOptions>,
+        ) -> Result<Retained<RenderState>, Error>,
         desc: Retained<MTL4PipelineDescriptor>,
     ) -> Result<Obj<RenderState>, Error> {
         let c = &self.pipeline_cache;
@@ -552,7 +581,7 @@ impl Device {
             if let Some(h) = &*held {
                 lookup.setLookupArchives(Some(&NSArray::from_slice(&[&*h.archive])));
             }
-            let compiler = &self.shared.compiler;
+            let compiler = &cache.compiler;
             for e in &mut records[..saved.flushed] {
                 let archived = held.as_ref().is_some_and(|h| h.keys.contains(&e.key));
                 let options = archived.then_some(&*lookup);
@@ -589,6 +618,9 @@ impl Device {
         let serialized = serializer
             .serializeAsArchiveAndFlushToURL_error(&url(&file))
             .map_err(|e| metal_error("serializeAsArchiveAndFlushToURL", &e));
+        // The serializer is empty from here on, so a save after one that fails below records
+        // them again.
+        saved.flushed = records.len();
         let binaries = serialized.and_then(|()| {
             std::fs::read(&file).map_err(|e| Error::Io {
                 path: file.clone(),
@@ -609,7 +641,10 @@ impl Device {
         }
         payload.extend_from_slice(&binaries);
         let bytes = encode(&cache.identity, &payload);
-        write(path, &bytes)?;
+        if let Err(e) = write(path, &bytes) {
+            let _ = std::fs::remove_file(&file);
+            return Err(e);
+        }
         // Later lookups, and the next save, read the archive just written.
         match self.shared.device.newArchiveWithURL_error(&url(&file)) {
             Ok(a) => {
@@ -633,7 +668,6 @@ impl Device {
             }
         }
         saved.misses = misses;
-        saved.flushed = records.len();
         saved.archives += 1;
         log::debug!(
             "pipeline cache {}: saved {} bytes",
