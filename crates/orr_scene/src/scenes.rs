@@ -407,10 +407,9 @@ pub struct DetailStats {
     /// from the CLAS they wanted against what their tables hold once those can grow no
     /// further ([`Budgets::rt_cut_memory`]).
     pub rt_scale: f32,
-    /// What the mesh page pool was asked for at the frame's detail: its pinned, locked and
-    /// loading pages, and those the frame read or requested with what they depend on, whether
-    /// or not the budget took them. 0 when the frame updated no
-    /// scene.
+    /// What the mesh page pool was asked for at the frame's detail: its pinned and locked
+    /// pages, and those the frame read or requested with what they depend on, whether or not the
+    /// budget took them. 0 when the frame updated no scene.
     pub mesh_demand: u64,
     /// The mesh page pool's budget when [`Self::mesh_demand`] was taken.
     pub mesh_budget: u64,

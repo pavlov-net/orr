@@ -240,7 +240,8 @@ fn fractional_linked_coverage_lets_that_share_of_rays_through() {
 }
 
 /// Beside an opaque section of its model, a cut-out glass pane stops no ray that doesn't take
-/// dielectrics, and a shadow ray takes its Fresnel only where the alpha test keeps it.
+/// dielectrics, and a shadow ray takes both its faces' Fresnel, with the bounces between them,
+/// only where the alpha test keeps it.
 #[test]
 fn a_masked_glass_pane_shadows_by_fresnel_where_its_alpha_test_keeps_it() {
     let rays = trace(&[MASKED_PANE]);
@@ -250,7 +251,8 @@ fn a_masked_glass_pane_shadows_by_fresnel_where_its_alpha_test_keeps_it() {
     }
     assert_eq!(pane.calls, [0, 0], "opaque rays asked about glass");
     let mu = f64::from(SUN.direction_to_light.normalize().z.abs());
-    let through = (1.0 - fresnel(1.5, mu)) as f32;
+    let f = fresnel(1.5, mu);
+    let through = ((1.0 - f) / (1.0 + f)) as f32;
     let (mut kept, mut clear) = (0, 0);
     for (uv, &t) in pane.uv.iter().zip(&pane.shadow) {
         match sure(*uv, 1.5) {

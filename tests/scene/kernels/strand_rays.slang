@@ -18,7 +18,7 @@ struct Seen
     uint swept;          // 1: the traced hit was on swept spheres
     uint valid;          // 1: the traced hit resolved
     float facing;        // the cosine between the raster's hit normal and the way back to the eye
-    uint _pad;
+    uint origin;         // the traced hit's ORIGIN_* policy
 }
 
 struct Root
@@ -121,6 +121,7 @@ void main(uint3 id: SV_DispatchThreadID)
         o.normal_dot = dot(raster_normal, sh.surface.geometric_normal);
         o.swept = h.cluster_id < 0 ? 1 : 0;
         o.valid = sh.valid ? 1 : 0;
+        o.origin = gsurface_origin(sh.surface);
     }
     root.seen[id.x] = o;
 }

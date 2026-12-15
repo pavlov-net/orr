@@ -22,7 +22,7 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
 use orr_pack::material::{Material, TextureBinding, filter, slot, wrap};
-use orr_pack::mesh::{MeshInfo, decode_page, in_cut};
+use orr_pack::mesh::{MeshInfo, PageInfo, decode_page, in_cut};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::ModelName;
 use orr_pack::texture::TextureInfo;
@@ -1734,10 +1734,7 @@ fn dome_budget(info: &MeshInfo, nodes: &[Vec<u8>], dev: &Device) -> u64 {
         .resident_bytes;
     drop(workers);
     let pinned = info.header.pinned_pages as usize;
-    let pinned_bytes: u64 = info.pages[..pinned]
-        .iter()
-        .map(|p| u64::from(p.resident_len).next_multiple_of(256))
-        .sum();
+    let pinned_bytes: u64 = info.pages[..pinned].iter().map(pinned_page_bytes).sum();
     2 * (placed + nodes[1].len() as u64) + sheet_budget(info, dev, 2) - 2 * pinned_bytes
 }
 
@@ -3197,15 +3194,13 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
             "shadow receiver",
         )
         .unwrap();
+    let histories = [(); 2].map(|()| r.create_view_history().unwrap());
     r.wait_paths().unwrap();
-    for reference in [
-        None,
-        Some(ReferenceSettings {
-            photons: 0,
-            ..Default::default()
-        }),
-    ] {
-        let history = r.create_view_history().unwrap();
+    let reference = ReferenceSettings {
+        photons: 0,
+        ..Default::default()
+    };
+    for (history, reference) in histories.into_iter().zip([None, Some(reference)]) {
         frame += 1;
         let mut f = r
             .begin_frame(orr::FrameDesc {
@@ -4297,28 +4292,34 @@ fn streamed_mesh_pages_stop_the_cut_at_resident_groups_and_evict_beside_traced_c
 
 /// A mesh page budget on `dev` for `mounts` mounts of [`sheet_pack`]'s mesh `info`: every
 /// mount's pinned pages and one mount's streamed pages, which with a CLAS pool also hold the
-/// CLAS they build, at 32 B a triangle and 256 B a cluster until they have built them.
+/// CLAS they build, at the device's estimate until they have built them.
 fn sheet_budget(info: &MeshInfo, dev: &Device, mounts: u64) -> u64 {
-    let c = dev.caps().cluster;
-    let traced = c.max_tris > 0 && c.max_partitions > 0;
     let pinned = info.header.pinned_pages as usize;
-    let page = |p: &orr_pack::mesh::PageInfo| u64::from(p.resident_len).next_multiple_of(256);
-    let clas = |p: &orr_pack::mesh::PageInfo| {
-        let bytes = 32 * u64::from(p.tri_count) + 256 * u64::from(p.cluster_count);
-        if traced {
-            bytes.next_multiple_of(128)
-        } else {
-            0
-        }
-    };
-    let pinned_bytes: u64 = info.pages[..pinned].iter().map(page).sum();
-    let streamed_bytes: u64 = info.pages[pinned..].iter().map(|p| page(p) + clas(p)).sum();
+    let pinned_bytes: u64 = info.pages[..pinned].iter().map(pinned_page_bytes).sum();
+    let streamed_bytes: u64 = (info.pages[pinned..].iter())
+        .map(|p| streamed_page_bytes(p, dev))
+        .sum();
     mounts * pinned_bytes + streamed_bytes
 }
 
+fn pinned_page_bytes(p: &PageInfo) -> u64 {
+    u64::from(p.resident_len).next_multiple_of(256)
+}
+
+/// What streamed page `p` takes of a mesh page budget on `dev` until its CLAS are built.
+fn streamed_page_bytes(p: &PageInfo, dev: &Device) -> u64 {
+    let c = dev.caps().cluster;
+    let clas = if c.max_tris > 0 && c.max_partitions > 0 {
+        dev.clas_estimate(u32::from(p.cluster_count), p.tri_count, p.vertex_count, 128)
+    } else {
+        0
+    };
+    pinned_page_bytes(p) + clas
+}
+
 /// Two mounts of [`sheet_pack`] under a mesh page budget that holds one mount's streamed
-/// pages: the near copy streams its pages in on the traversal's requests, then the other
-/// mount's pages take their place.
+/// pages and the one the other mount's far copy takes: the near copy streams its pages in on
+/// the traversal's requests, then the other mount's pages take their place.
 fn stream_sheets(dev: &Device) {
     let bytes = sheet_pack();
     let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
@@ -4327,7 +4328,7 @@ fn stream_sheets(dev: &Device) {
     let pinned = info.header.pinned_pages as usize;
     assert!(pinned < info.pages.len(), "the sheet has streamed pages");
     let traced = dev.caps().cluster.max_tris > 0;
-    let budget = sheet_budget(&info, dev, 2);
+    let budget = sheet_budget(&info, dev, 2) + streamed_page_bytes(&info.pages[pinned], dev);
     let desc = RendererDesc {
         budgets: Budgets {
             mesh_resident_max: 0,
@@ -6104,6 +6105,14 @@ fn differences(got: &[[f32; 4]], want: &[[f32; 4]]) -> (f32, f32) {
     (max, d.iter().sum::<f32>() / d.len() as f32)
 }
 
+/// Whether the device decodes neural sets.
+fn decodes_neural() -> bool {
+    tests::gpu::require(
+        orr_scene::testing::decodes_neural(device()),
+        "no FP16 cooperative vectors",
+    )
+}
+
 /// Mounts the neural pack with `mode` and runs frames until it is ready.
 fn mount_neural(mode: NeuralTextures) -> (Scenes, Workers, MountId) {
     let desc = RendererDesc {
@@ -6139,6 +6148,9 @@ fn stream_latents(scenes: &mut Scenes, m: MountId, textures: &[TextureIndex]) {
 
 #[test]
 fn textures_a_neural_set_stands_in_for_decode_like_the_cpu_decoder_and_stream_only_the_latents() {
+    if !decodes_neural() {
+        return;
+    }
     let _serial = serial();
     let fp8 = device().caps().shader_float8;
     for (mode, fp8) in [
@@ -6209,6 +6221,9 @@ fn textures_a_neural_set_stands_in_for_decode_like_the_cpu_decoder_and_stream_on
 
 #[test]
 fn the_resolve_writes_the_color_a_neural_set_decodes() {
+    if !decodes_neural() {
+        return;
+    }
     use orr_color::RgbPrimaries;
     use orr_color::srgb_encode;
     use orr_scene::{Lens, Projection, TextureFilter, ViewDesc};
@@ -6382,6 +6397,9 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
 
 #[test]
 fn stochastic_taps_of_a_neural_texture_average_to_its_filters() {
+    if !decodes_neural() {
+        return;
+    }
     use tests::scene::shaders::texture_filter::Footprint;
     let _serial = serial();
     let (mut scenes, _workers, m) = mount_neural(NeuralTextures::Fp16);

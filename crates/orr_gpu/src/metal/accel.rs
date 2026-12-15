@@ -146,7 +146,7 @@ impl ClassicAs {
 impl Drop for ClassicAs {
     fn drop(&mut self) {
         let raw = self.raw.clone();
-        self.shared.defer(Box::new(move || drop(raw)));
+        self.shared.defer(Box::new(move |_| drop(raw)));
     }
 }
 

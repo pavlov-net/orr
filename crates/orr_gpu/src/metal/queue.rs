@@ -288,7 +288,7 @@ impl Queue {
         self.shared.defer_until(
             self.timeline(),
             point.value,
-            Box::new(move || drop(finished)),
+            Box::new(move |_| drop(finished)),
         );
     }
 
@@ -296,17 +296,14 @@ impl Queue {
     fn resolve_passes(&self, point: TimelinePoint, passes: Vec<(&'static str, u64)>) {
         if !passes.is_empty() {
             // Read once the submit completes, before the ring goes round.
-            let shared = Arc::downgrade(&self.shared);
-            let resolve = move || {
-                if let Some(shared) = shared.upgrade() {
-                    let ms_per_tick = 1e3 / shared.device.queryTimestampFrequency() as f64;
-                    let results = shared.timestamps.resolve(&passes, ms_per_tick);
-                    let mut r = lock(&shared.results);
-                    if r.len() == MAX_RESULTS {
-                        r.pop_front();
-                    }
-                    r.push_back((point, results));
+            let resolve = move |shared: &Shared| {
+                let ms_per_tick = 1e3 / shared.device.queryTimestampFrequency() as f64;
+                let results = shared.timestamps.resolve(&passes, ms_per_tick);
+                let mut r = lock(&shared.results);
+                if r.len() == MAX_RESULTS {
+                    r.pop_front();
                 }
+                r.push_back((point, results));
             };
             self.shared
                 .defer_until(self.timeline(), point.value, Box::new(resolve));
@@ -382,14 +379,18 @@ impl Queue {
     /// Waits on the CPU until everything committed to this queue has completed, for a CPU
     /// step that reads what it wrote; on the step thread.
     fn wait_for_gpu(&self) {
+        assert!(
+            self.wait_committed(600_000),
+            "the GPU did not reach a CPU step within ten minutes"
+        );
+    }
+
+    /// Whether everything committed to this queue completes within `ms`.
+    fn wait_committed(&self, ms: u64) -> bool {
         let value = self.host_value.fetch_add(1, Ordering::Relaxed) + 1;
         self.raw
             .signalEvent_value(ProtocolObject::from_ref(&*self.host_event.0), value);
-        assert!(
-            self.host_event
-                .waitUntilSignaledValue_timeoutMS(value, 600_000),
-            "the GPU did not reach a CPU step within ten minutes"
-        );
+        self.host_event.waitUntilSignaledValue_timeoutMS(value, ms)
     }
 
     /// Takes the timeline's next value, which `signal` signals once the work before it is
@@ -514,7 +515,8 @@ impl Drop for ReleaseWaiters<'_> {
 }
 
 impl Drop for Queue {
-    /// Lets the step thread finish what it was given, then joins it.
+    /// Lets the step thread finish what it was given, joins it and waits for the GPU, then
+    /// releases the finished lists: they hold allocations, which hold the device's shared state.
     fn drop(&mut self) {
         let thread = lock(&self.backlog).thread.take();
         if let Some(StepThread { send, handle }) = thread {
@@ -523,6 +525,9 @@ impl Drop for Queue {
                 log::error!("{:?} queue: the step thread panicked", self.kind);
             }
         }
+        // Not for the timeline, whose last points a panicked step thread never signals.
+        self.wait_committed(u64::MAX);
+        self.shared.collect();
     }
 }
 

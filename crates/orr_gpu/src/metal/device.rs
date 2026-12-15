@@ -141,14 +141,19 @@ impl Shared {
         let completed: [u64; MAX_TIMELINES] =
             std::array::from_fn(|i| self.timelines[i].completed());
         let first_unresolved = lock(&self.lists).first_unresolved(&completed);
+        self.run_releases(&completed, first_unresolved);
+    }
+
+    /// Runs the releases [`Garbage::take_done`] takes, and those they queue in turn.
+    fn run_releases(&self, completed: &[u64; MAX_TIMELINES], first_unresolved: u64) {
         autoreleasepool(|_| {
             loop {
-                let done = lock(&self.garbage).take_done(&completed, first_unresolved);
+                let done = lock(&self.garbage).take_done(completed, first_unresolved);
                 if done.is_empty() {
                     break;
                 }
                 for release in done {
-                    release();
+                    release(self);
                 }
             }
         });
@@ -170,6 +175,14 @@ impl Shared {
             r.set.commit();
             r.dirty = false;
         }
+    }
+}
+
+impl Drop for Shared {
+    /// Runs what is left to release. The queues, which hold the shared state, are gone, and each
+    /// waited for its work.
+    fn drop(&mut self) {
+        self.run_releases(&[u64::MAX; MAX_TIMELINES], u64::MAX);
     }
 }
 
@@ -415,6 +428,7 @@ fn caps(
         aftermath: false,
         cooperative_vector: Vec::new(),
         shader_float8: false,
+        pass_statistics: false,
         calibrated_timestamps: false,
         frame_boundary: false,
         pipeline_executable_info: false,

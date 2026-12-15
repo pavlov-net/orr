@@ -39,9 +39,9 @@ use orr_scene::testing::{
 use orr_scene::{
     ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroupKind,
     GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, ModelId,
-    MountId, Opacity, OpaquePass, PackSource, ProducerBatch, ProducerClusterGpu, ProducerDesc,
-    ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection, RasterView,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
+    MountId, Opacity, OpaquePass, OriginPolicy, PackSource, ProducerBatch, ProducerClusterGpu,
+    ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection,
+    RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
     TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass,
     ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
@@ -4003,6 +4003,7 @@ impl<'d> Strands<'d> {
                 max_segments: STRAND_COUNT * STRAND_SEGMENTS,
                 materials: &[material],
                 transform: (group, 0),
+                origin: OriginPolicy::Surface,
                 ..ProducerDesc::default()
             }),
         )
@@ -4175,6 +4176,11 @@ fn strand_raster_depth_matches_swept_sphere_and_tube_traces() {
                 .all(|o| o.valid == 1 && o.swept == u32::from(swept)),
             "{what}: unresolved or misclassified hits"
         );
+        // Rays clear a tube's reach past the strand even where the entry's policy clears none.
+        assert!(
+            both.iter().all(|o| o.origin == u32::from(swept)),
+            "{what}: hits' origin policies"
+        );
         let same: Vec<_> = both
             .iter()
             .filter(|o| o.raster_word == o.traced_word)
@@ -4204,9 +4210,11 @@ fn strand_raster_depth_matches_swept_sphere_and_tube_traces() {
             "{what}: depth off on {off} of {} pixels",
             compared.len()
         );
-        let turned = same.iter().filter(|o| o.normal_dot < 0.95).count();
+        // Tubes' hits shade at the swept surface too, whatever facet the ray met.
+        let (least, most) = if swept { (0.95, 0.02) } else { (0.99, 0.005) };
+        let turned = same.iter().filter(|o| o.normal_dot < least).count();
         assert!(
-            turned * 50 <= same.len(),
+            turned as f32 <= most * same.len() as f32,
             "{what}: normals disagree on {turned} of {} pixels",
             same.len()
         );

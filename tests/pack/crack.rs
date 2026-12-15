@@ -13,7 +13,7 @@ use orr_gpu::{
     ClassicInstance, GpuPtr, Hazards, InstanceFlags, MemoryKind, MeshPipeline, MeshPipelineDesc,
     Rendering, ShaderStage, SpecData, Stages,
 };
-use orr_math::{Vec2, Vec3};
+use orr_math::{DVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::mesh::{self, Cluster, MeshInfo, PageView};
 use orr_pack::{Archive, AssetId, Span, Sphere, Target};
@@ -210,8 +210,30 @@ fn raster_wrong(counts: &[i32], sq: Square) -> (usize, usize) {
     (inside.len(), wrong)
 }
 
+/// Whether a ray along y at xz point `p` runs exactly along an edge that two of `tris` share, one
+/// on each side, where the mesh has no crack.
+fn on_shared_edge(tris: &[Vec<[[f32; 3]; 3]>], p: Vec2) -> bool {
+    let flat = |v: [f32; 3]| DVec2::new(v[0].into(), v[2].into());
+    let side = |a, b, q: DVec2| (flat(b) - flat(a)).perp_dot(q - flat(a));
+    let p = p.as_dvec2();
+    let edges = || {
+        tris.iter()
+            .flatten()
+            .flat_map(|t| (0..3).map(|k| (t[k], t[(k + 1) % 3], t[(k + 2) % 3])))
+    };
+    edges().any(|(a, b, c)| {
+        side(a, b, p) == 0.0
+            && (p - flat(a)).dot(p - flat(b)) <= 0.0
+            && edges().any(|(d, e, f)| {
+                ((d, e) == (b, a) || (d, e) == (a, b))
+                    && side(a, b, flat(c)) * side(a, b, flat(f)) < 0.0
+            })
+    })
+}
+
 /// Traces the selected clusters' CLAS over the square; returns the rays inside it that miss
-/// or hit other than a page triangle's positions.
+/// or hit other than a page triangle's positions. Metal's intersector misses some rays exactly on
+/// an edge between two triangles, so there such a miss is no crack.
 fn trace_wrong(m: &Mesh, selected: &[(usize, u32)], sq: Square) -> (usize, usize) {
     let truncate = u32::from(m.info.header.clas_truncate_bits);
     let mut tris: Vec<Vec<[[f32; 3]; 3]>> = Vec::new();
@@ -268,7 +290,8 @@ fn trace_wrong(m: &Mesh, selected: &[(usize, u32)], sq: Square) -> (usize, usize
         for x in 0..clusters::W {
             let uv = (Vec2::new(x as f32, y as f32) + 0.5)
                 / Vec2::new(clusters::W as f32, clusters::H as f32);
-            if !sq.inside(sq.lo + uv * sq.size) {
+            let p = sq.lo + uv * sq.size;
+            if !sq.inside(p) {
                 continue;
             }
             inside += 1;
@@ -279,7 +302,8 @@ fn trace_wrong(m: &Mesh, selected: &[(usize, u32)], sq: Square) -> (usize, usize
                     .get(r[3] as usize)
                     .and_then(|t| t.get(r[4] as usize))
                     .is_some_and(|t| (0..9).all(|k| r[10 + k] == t[k / 3][k % 3].to_bits()));
-            if !hit {
+            let excused = cfg!(target_vendor = "apple") && r[0] == 0 && on_shared_edge(&tris, p);
+            if !hit && !excused {
                 wrong += 1;
             }
         }

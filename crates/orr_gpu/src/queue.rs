@@ -166,8 +166,8 @@ pub struct PassResult {
     /// [`Caps::calibrated_timestamps`](crate::Caps::calibrated_timestamps) and on a
     /// queue without timestamps.
     pub cpu: Option<(Instant, Instant)>,
-    /// Shader invocations; `None` unless the pass asked for statistics and the backend
-    /// counts them (Metal does not).
+    /// Shader invocations; `None` unless the pass asked for statistics and the device counts
+    /// them ([`Caps::pass_statistics`](crate::Caps::pass_statistics)).
     pub stats: Option<PipelineStats>,
     /// The pass was timed exactly: its timestamps waited for the work before them on its
     /// queue, so [`Self::gpu_ms`] and [`Self::cpu`] span its own work and no other on its queue

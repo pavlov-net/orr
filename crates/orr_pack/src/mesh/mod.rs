@@ -44,7 +44,7 @@ use crate::blob::{put_table, put_table_aligned, read, table};
 use crate::{Aabb, Error, Result, Span, Sphere};
 
 /// The mesh class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 3;
+pub const SCHEMA: u16 = 4;
 
 /// Largest streamed hierarchy node page. The top page holds what the pinned pages need,
 /// whatever its size.
@@ -306,9 +306,11 @@ pub struct PageInfo {
     pub blob: u32,
     /// Length the page takes once decoded ([`PageHeader::len`]).
     pub resident_len: u32,
-    /// The sum of its clusters' [`Cluster::tri_count`], which sizes the acceleration
-    /// structures a streamed page builds before it loads.
+    /// The sum of its clusters' [`Cluster::tri_count`], which with [`Self::vertex_count`] sizes
+    /// the acceleration structures a streamed page builds before it loads.
     pub tri_count: u32,
+    /// The sum of its clusters' [`Cluster::vertex_count`].
+    pub vertex_count: u32,
     /// The number of clusters in the page.
     pub cluster_count: u16,
     /// Zero.

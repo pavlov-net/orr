@@ -51,10 +51,9 @@ impl<T> SparseAllocation<T> {
 impl<T> Drop for SparseAllocation<T> {
     fn drop(&mut self) {
         let buffer = self.buffer.clone();
-        let shared = Arc::clone(&self.shared);
         let start = self.gpu.address().0;
         let end = start + self.size;
-        self.shared.defer(Box::new(move || {
+        self.shared.defer(Box::new(move |shared| {
             lock(&shared.buffers).remove(start);
             shared.forget_objects(start, end);
             let mut r = lock(&shared.residency);
@@ -222,33 +221,40 @@ impl<'a> SparseBinds<'a> {
                 "mip tail of layer {layer}: the texture has {tails} tails"
             )));
         }
-        let (heap, mut heap_offset) = bound_memory(memory, layout.tail_bytes, layout.tile_bytes)?;
-        let mut push = |level: u32, size: [u32; 2], pages: usize| {
-            let op = MTL4UpdateSparseTextureMappingOperation {
-                mode: mode(heap.is_some()),
-                textureRegion: MTLRegion {
-                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
-                    size: MTLSize {
-                        width: size[0] as usize,
-                        height: size[1] as usize,
-                        depth: 1,
+        let (heap, heap_offset) = bound_memory(memory, layout.tail_bytes, layout.tile_bytes)?;
+        let mut push =
+            |texture: &Obj<ProtocolObject<dyn MTLTexture>>, level, size: [u32; 2], page| {
+                let op = MTL4UpdateSparseTextureMappingOperation {
+                    mode: mode(heap.is_some()),
+                    textureRegion: MTLRegion {
+                        origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                        size: MTLSize {
+                            width: size[0] as usize,
+                            height: size[1] as usize,
+                            depth: 1,
+                        },
                     },
-                },
-                textureLevel: level as usize,
-                textureSlice: layer as usize,
-                heapOffset: heap_offset,
+                    textureLevel: level as usize,
+                    textureSlice: layer as usize,
+                    heapOffset: heap_offset + page as usize,
+                };
+                self.updates
+                    .push(Update::Texture(texture.clone(), heap.clone(), op));
             };
-            heap_offset += pages;
-            self.updates
-                .push(Update::Texture(t.raw.clone(), heap.clone(), op));
-        };
+        let mut page = 0;
         for mip in layout.tail_first_mip..metal.first_mip {
             let [x, y] = layout.tiles(t.desc(), mip);
-            push(mip, [x, y], (x * y) as usize);
+            push(&t.raw, mip, [x, y], page);
+            page += x * y;
         }
         if metal.bytes > 0 {
             let pages = (metal.bytes / layout.tile_bytes) as u32;
-            push(metal.first_mip, [pages, 1], pages as usize);
+            push(&t.raw, metal.first_mip, [pages, 1], page);
+        }
+        if let Some(twin) = &metal.twin {
+            for &(mip, size, page) in &twin.binds {
+                push(&twin.raw, mip, size, page);
+            }
         }
         Ok(self)
     }

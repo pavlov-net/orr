@@ -1387,6 +1387,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
             first,
             clusters: u32::from(p.cluster_count),
             triangles: p.tri_count,
+            vertices: p.vertex_count,
         })
         .collect();
     let level_ranges = info

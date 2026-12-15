@@ -220,9 +220,11 @@ fn gbuffer_matches_cpu_reference() {
     list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
     let point = run(list);
 
-    let stats = d.pass_results(point).unwrap()[0].stats.unwrap();
-    assert_eq!(stats.task, 2 * u64::from(groups) * 32, "task invocations");
-    assert_eq!(stats.mesh, 2 * visible * 3, "mesh invocations");
+    if d.caps().pass_statistics {
+        let stats = d.pass_results(point).unwrap()[0].stats.unwrap();
+        assert_eq!(stats.task, 2 * u64::from(groups) * 32, "task invocations");
+        assert_eq!(stats.mesh, 2 * visible * 3, "mesh invocations");
+    }
 
     let expected = reference(&tris);
     let (a, b, m, z) = (

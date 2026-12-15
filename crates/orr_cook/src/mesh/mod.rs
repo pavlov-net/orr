@@ -1266,11 +1266,12 @@ fn discrete(cx: &Ctx<'_>, levels: &[lod::LevelGeometry]) -> Result<Built> {
             .par_iter()
             .map(|(bytes, ..)| store_page(bytes, pinned, cx.compress))
             .collect::<Result<Vec<_>>>()?;
-        for ((bytes, n, tri_count), stored) in paged.into_iter().zip(stored) {
+        for ((bytes, n, [tri_count, vertex_count]), stored) in paged.into_iter().zip(stored) {
             page_info.push(PageInfo {
                 blob: pages.len() as u32 + 1,
                 resident_len: bytes.len() as u32,
                 tri_count,
+                vertex_count,
                 cluster_count: n as u16,
                 _pad: 0,
                 deps: Span::default(),
@@ -2167,8 +2168,8 @@ impl PageFill {
 }
 
 /// Packs clusters in order into resident pages of at most [`PAGE_MAX`] bytes; returns each
-/// page and its cluster count.
-fn paginate(clusters: &[ClusterData], stride: usize) -> Vec<(Vec<u8>, usize, u32)> {
+/// page, its cluster count and its [`page_counts`].
+fn paginate(clusters: &[ClusterData], stride: usize) -> Vec<(Vec<u8>, usize, [u32; 2])> {
     let mut pages = Vec::new();
     let mut first = 0;
     while first < clusters.len() {
@@ -2183,19 +2184,20 @@ fn paginate(clusters: &[ClusterData], stride: usize) -> Vec<(Vec<u8>, usize, u32
             end += 1;
         }
         let page: Vec<&ClusterData> = clusters[first..end].iter().collect();
-        pages.push((
-            write_page(&page, stride),
-            end - first,
-            page_triangles(&page),
-        ));
+        pages.push((write_page(&page, stride), end - first, page_counts(&page)));
         first = end;
     }
     pages
 }
 
-/// The triangles of a page's clusters.
-fn page_triangles(clusters: &[&ClusterData]) -> u32 {
-    clusters.iter().map(|c| u32::from(c.record.tri_count)).sum()
+/// The triangles and vertices of a page's clusters.
+fn page_counts(clusters: &[&ClusterData]) -> [u32; 2] {
+    clusters.iter().fold([0; 2], |[t, v], c| {
+        [
+            t + u32::from(c.record.tri_count),
+            v + u32::from(c.record.vertex_count),
+        ]
+    })
 }
 
 fn write_page(clusters: &[&ClusterData], stride: usize) -> Vec<u8> {

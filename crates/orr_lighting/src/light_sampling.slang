@@ -590,11 +590,17 @@ public float3 directional_disc<M : IMedium>(LightSetGpu* set, uint id, float3 po
     return l * medium_transmittance<M>(set.scene.medium, position, dir, positive_infinity());
 }
 
-// A direction drawn uniformly from directional light `l`'s cone, with its density per sr.
+// How far f32 rounding moves a drawn direction across its cone's axis, and the cross product that
+// measures it in `disc_r2`: 5 and 2 roundings of unit components, on 3 axes.
+static const float DISC_ROUNDING = 1.7320508 * 7.0 * 5.9604645e-8;
+
+// A direction drawn uniformly from directional light `l`'s cone, with its density per sr. Draws
+// stop short of the rim by what rounding could carry past it, where `directional_pdf` is 0.
 public float3 directional_sample(LightGpu l, float2 u, out float pdf)
 {
     Cone c = Cone(l.radius);
     pdf = cone_pdf(c.one_minus_cos);
+    u.x = min(u.x, 1.0 - 2.0 * DISC_ROUNDING / c.sin_max);
     return cone_direction(l.direction, c.one_minus_cos, u);
 }
 

@@ -295,10 +295,12 @@ fn clas_alpha() {
 #[test]
 fn clas_omm() {
     let d = device();
-    assert!(
+    if !tests::gpu::require(
         d.caps().cluster.omm_in_clusters,
-        "the dev GPU has OMM in clusters"
-    );
+        "no opacity micromaps in cluster acceleration structures",
+    ) {
+        return;
+    }
     let mut b = Builder::new();
     let data = b.upload(&OMM_STATES);
     let triangles: Vec<_> = (0..4)

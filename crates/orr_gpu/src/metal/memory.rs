@@ -17,7 +17,7 @@ use orr_memory::{Arena, HeapAllocation, HeapPool};
 
 use super::device::{Device, Shared};
 use super::sparse::SPARSE_PAGE;
-use super::{Buffer, Obj, lock};
+use super::{Buffer, Obj, Release, lock};
 use crate::memory::Charge;
 use crate::{
     Error, GpuAddress, GpuPtr, HeapReport, MemoryBreakdown, MemoryKind, MemoryPriority,
@@ -167,14 +167,13 @@ impl<T> Drop for Allocation<T> {
 }
 
 /// The release of a freed buffer, whose heap of its own counts as freeing until it runs.
-fn release(shared: &Arc<Shared>, start: u64, raw: RawBuffer) -> Box<dyn FnOnce() + Send> {
+fn release(shared: &Shared, start: u64, raw: RawBuffer) -> Release {
     if raw.memory.own_heap() {
         shared
             .freeing
             .fetch_add(raw.memory.size(), Ordering::Relaxed);
     }
-    let shared = Arc::clone(shared);
-    Box::new(move || release_buffer(&shared, start, raw))
+    Box::new(move |shared| release_buffer(shared, start, raw))
 }
 
 /// Takes a freed buffer out of the address map, then gives its range back to its pool and

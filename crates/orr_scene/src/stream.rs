@@ -231,10 +231,11 @@ pub(crate) struct StreamedPage {
     pub(crate) blob: u32,
     /// Resident bytes.
     pub(crate) bytes: u32,
-    /// Its first mesh cluster, cluster count and triangle count.
+    /// Its first mesh cluster and its cluster, triangle and vertex counts.
     pub(crate) first: u32,
     pub(crate) clusters: u32,
     pub(crate) triangles: u32,
+    pub(crate) vertices: u32,
 }
 
 /// What a streaming mesh's finer cached cuts are built from.
@@ -888,7 +889,7 @@ impl Streaming {
                 let mut d = d.clone();
                 if let (Some(StreamUnit::MeshPage { mesh, page }), Some(_)) = (s, &self.clas) {
                     let p = units.mesh_streams[*mesh as usize].pages[*page as usize];
-                    d.built = clas_pool::estimate(p.triangles, p.clusters) * clas_pool::UNIT;
+                    d.built = clas_pool::estimate(w.device, p);
                 }
                 d
             })
@@ -1437,9 +1438,11 @@ impl Streaming {
         };
         if let Some(demand) = demand.filter(|_| !shed) {
             let room = (budget as f64 * LOW) as u64;
-            // What the frame wants with the pages the built cuts hold beside it.
-            let demand = demand[ResidencyClass::MeshPages as usize].bytes
-                + self.residency.unsampled_held(ResidencyClass::MeshPages);
+            // What the frame wants with the pages that load and that the built cuts hold beside it.
+            let class = ResidencyClass::MeshPages;
+            let demand = demand[class as usize].bytes
+                + self.residency.unsampled_loading(class)
+                + self.residency.unsampled_held(class);
             wanted_cuts.sort_by(|a, b| {
                 b.0.total_cmp(&a.0)
                     .then((a.1, a.2, a.3).cmp(&(b.1, b.2, b.3)))

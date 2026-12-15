@@ -86,6 +86,9 @@ pub struct Caps {
     pub cooperative_vector: Vec<CooperativeVectorCombination>,
     /// 8-bit float shader types (`shaderFloat8`).
     pub shader_float8: bool,
+    /// Passes that ask for statistics count shader invocations
+    /// ([`crate::PassResult::stats`]).
+    pub pass_statistics: bool,
     /// Pass timings carry CPU-clock spans.
     pub calibrated_timestamps: bool,
     /// Counter sessions ([`crate::Queue::start_counters`]) collect Nsight Perf SDK counters

@@ -93,6 +93,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_MEDIUM_TEXTURES => "no quick scene textures an interior medium",
     path_may2::MAY2_EMISSIVE_DECALS => "no quick scene has a decal",
     path_may2::MAY2_SURFACE_TEXTURES,
+    path_may2::MAY2_STRAND_TUBES => "producers are the consumer's, not the stage's",
 ];
 
 /// Names of every bit set in `mask`, in [`BITS`] order.

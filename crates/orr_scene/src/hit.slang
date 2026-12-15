@@ -315,21 +315,16 @@ uint strand_segment(uint cluster_id, uint primitive)
 }
 
 /// The geometry of `i` at the entry-relative point `object` on segment `segment` of strand
-/// batch `b` placed by `pl`: the swept sphere's normal there, the tangent along the strand,
-/// the uv along the segment and its steps across a footprint `width` m wide (along the
-/// segment only), the segment's and its vertices' words, the vertex color stream between its
-/// vertices, and in `barycentrics.x` where along
-/// the segment the point lies. The point moves onto the swept surface along that normal: a ray's
-/// hit point rounds with the ray's length, the surface's point with the segment's coordinates,
-/// whose componentwise largest magnitude `vmax` gives. With `previous` the point moves with the
-/// segment's vertices to last frame's, where the batch keeps them. False for a segment that is
-/// not drawn or traced.
-public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment, float3 object, Placement pl, bool previous, float width, out float3 vmax)
+/// batch `b`, loaded as `g`, placed by `pl`: the swept sphere's normal there, the tangent along
+/// the strand, the uv along the segment and its steps across a footprint `width` m wide (along
+/// the segment only), the segment's and its vertices' words, the vertex color stream between its
+/// vertices, and in `barycentrics.x` where along the segment the point lies. The point moves onto
+/// the swept surface along that normal: a ray's hit point rounds with the ray's length, the
+/// surface's point with the segment's coordinates, whose componentwise largest magnitude `vmax`
+/// gives. With `previous` the point moves with the segment's vertices to last frame's, where the
+/// batch keeps them.
+public void strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment, Segment g, float3 object, Placement pl, bool previous, float width, out float3 vmax)
 {
-    vmax = float3(0.0);
-    Segment g;
-    if (!load_segment(b, segment, false, g))
-        return false;
     float u;
     float3 n_obj = swept_normal(g.a, g.b, g.ra, g.rb, object, u);
     object = lerp(g.a, g.b, u) + lerp(g.ra, g.rb, u) * n_obj;
@@ -362,7 +357,6 @@ public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     i.cluster_user = b.segment_user[segment];
     i.vertex_user = b.vertex_user != nullptr ? uint3(b.vertex_user[g.vertex], b.vertex_user[g.vertex + 1], 0) : uint3(0);
     i.vertex_color = lerp(producer_vertex_color(b, g.vertex), producer_vertex_color(b, g.vertex + 1), u);
-    return true;
 }
 
 /// How far the point `u` along segment `segment` of strand batch `b` moved since last frame,
@@ -376,10 +370,16 @@ public float3 strand_motion(ProducerBatch b, uint segment, float u)
     return lerp(last.a - g.a, last.b - g.b, u);
 }
 
+/// The `origin` of a hit on a strand that traces as a tube, which reaches past the strand's
+/// surface: rays clear that error (ORIGIN_DEFAULT), whatever the entry and its material ask for.
+public static const uint ORIGIN_TUBE = 3;
+
 // The origin policy of a hit on material `m`: a producer entry's own unless it is the
 // default, else the material's.
 uint hit_origin(MaterialGpu* m, uint producer_origin)
 {
+    if (may2(MAY2_STRAND_TUBES) && producer_origin == ORIGIN_TUBE)
+        return ORIGIN_DEFAULT;
     uint material = (m.flags & MATERIAL_ORIGIN_MASK) >> MATERIAL_ORIGIN_SHIFT;
     return producer_origin != ORIGIN_DEFAULT ? producer_origin : material;
 }
@@ -803,7 +803,7 @@ public struct SurfaceHit
     uint part;             ///< the part a part instance hit, as `SurfaceInput.part`
     uint cluster_user;     ///< producer words, 0 on cooked clusters
     uint3 vertex_user;     ///< per corner
-    float geometric_error; ///< m: the hit cluster's LOD error times the instance scale
+    float geometric_error; ///< m: the hit cluster's LOD error, or how far a strand's tube reaches past its surface, times the instance scale
     float origin_scale;    ///< m: `coordinate_scale` of the hit's primitive
     float depth_offset;    ///< m, along the ray
     bool swapped;          ///< `surface.material` is the section material's back
@@ -865,9 +865,9 @@ struct HitInput
 {
     SurfaceInput input;
     Placement placement;
-    float error;       // m, mesh space: the cluster's LOD error; 0 for producer clusters
+    float error;       // m, mesh space: the cluster's LOD error, or a tube's (`tube_error`); 0 for producer clusters
     float origin_scale;// m: `coordinate_scale` of the hit's primitive
-    uint origin;       // a producer entry's origin policy, else ORIGIN_DEFAULT
+    uint origin;       // a producer entry's origin policy or ORIGIN_TUBE, else ORIGIN_DEFAULT
     uint section;      // the section's material
 }
 
@@ -1184,7 +1184,7 @@ float2 texel_steps(MaterialGpu* m, uint slot, TracedTriangle tri)
 }
 
 /// Whether PTLAS instance `instance_index` is a producer entry of strands, `entry`.
-bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
+public bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
 {
     return may2(MAY2_STRANDS) && hit_producer(s, instance_index, entry) && s.producers[entry].strands != 0;
 }
@@ -1193,7 +1193,7 @@ bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
 // which its caller cleared, as `hit_input_by` takes it.
 bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint entry, uint cluster_id, uint primitive, float2 bary, Corners t, bool fetched, bool previous, bool sided, HitContext context, inout HitInput h)
 {
-    // Strands are opaque, so only closest hits with their hit point reach here.
+    // Strands are opaque, so only closest hits with their hit point have an input.
     uint cell_log2 = uint(s.origin_cell.w);
     float bias = footprint_bias(context.kind, v);
     SurfaceInput i = SurfaceInput();
@@ -1205,16 +1205,32 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
     uint segment = strand_segment(cluster_id, primitive);
     float3 object = cluster_id == SWEPT_CLUSTER ? t.position[0]
         : (1.0 - bary.x - bary.y) * t.position[0] + bary.x * t.position[1] + bary.y * t.position[2];
-    float3 vmax;
-    if (!strand_geometry(i, b, segment, object, pl, previous, context.cone_width * bias, vmax))
+    Segment g;
+    if (!load_segment(b, segment, false, g))
         return false;
+    h.origin = p.origin;
+    if (may2(MAY2_STRAND_TUBES) && cluster_id != SWEPT_CLUSTER)
+    {
+        // The point where the ray meets the swept surface, from outside the tube, or comes nearest
+        // its axis where it meets only the tube's corners: `strand_ray` places the raster's so.
+        float3 dir = unit_direction(mul(linear_inverse(pl.linear), d));
+        float3 start = object - dir * (length(g.b - g.a) + tube_ring_reach() * (g.ra + g.rb));
+        float along;
+        float3 n;
+        if (!swept_intersect(start, dir, g.a, g.b, g.ra, g.rb, along, n))
+            along = ray_axis_closest(start, dir, g.a, g.b);
+        object = start + along * dir;
+        h.error = tube_error(g);
+        h.origin = ORIGIN_TUBE;
+    }
+    float3 vmax;
+    strand_geometry(i, b, segment, g, object, pl, previous, context.cone_width * bias, vmax);
     uint material = strand_material(p);
     if (material == MATERIAL_NONE)
         return false;
     i.instance = instance_index;
     i.user_tag = p.user_tag;
     h.origin_scale = coordinate_scale(pl, vmax);
-    h.origin = p.origin;
     finish_input(s, v, d, material, pl, sided, context, i, h);
     return true;
 }
@@ -1533,6 +1549,12 @@ public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants
     section = MATERIAL_NONE;
     if (!fade_present(s, d, instance_index))
         return 0.0;
+    uint entry;
+    if (hit_strand(s, instance_index, entry))
+    {
+        section = strand_material(s.producers[entry]);
+        return section != MATERIAL_NONE ? 1.0 : 0.0;
+    }
     Corners t = Corners();
     HitInput h;
     if (!hit_input(s, v, d, instance_index, cluster_id, primitive, bary, t, false, false, false, context, h))

@@ -641,7 +641,7 @@ impl Drop for Swapchain {
         // The layer's drawables stay resident until the GPU is done with them. The release
         // runs on whichever thread collects garbage, and the view's layers change on the main
         // thread only.
-        self.device.shared.defer(Box::new(move || {
+        self.device.shared.defer(Box::new(move |_| {
             queue.removeResidencySet(&layer.residencySet());
             if added {
                 let remove = move || {

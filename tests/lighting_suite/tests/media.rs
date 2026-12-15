@@ -2309,8 +2309,10 @@ fn smoke_past_the_froxels_matches_the_reference_march() {
     let eye = Vec3::new(0.0, 2.0, 0.0);
     let target = Vec3::new(0.0, 2.0, -10.0);
     let sun = vec![directional(30.0, 20.0, 1_000.0)];
+    // Off the view's axis, so no pixel's ray runs exactly along the edge a sheet's two triangles
+    // share, where Metal reports a hit on both.
     let sheet = |d: f32| Particle {
-        center: Vec3::new(0.0, 2.0, -d),
+        center: Vec3::new(0.013, 2.007, -d),
         size: 40.0,
     };
     for copies in [Vec::new(), vec![distant(20.0)]] {

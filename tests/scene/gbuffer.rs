@@ -3191,7 +3191,8 @@ fn resolved_hits_interpolate_their_triangle_like_the_cpu() {
             .normalize();
         let mut normal = (item.linear.inverse().transpose() * lerp3(n).normalize()).normalize();
         let d = (position - eye.as_vec3()).normalize();
-        if item.model == "leaf" && ng.dot(d) > 0.0 {
+        // Past an open edge a ray meets a back, which turns toward it.
+        if ng.dot(d) > 0.0 {
             ng = -ng;
             normal = -normal;
         }
@@ -9017,7 +9018,9 @@ fn settled_detail(pool: PoolSize) -> (f32, u64, u64) {
             start.elapsed() < Duration::from_secs(120),
             "pool {pool:?}: the detail never settled, at {d:?}"
         );
-        let idle = w.scenes.residency().loads == 0 && mesh_pool(&w).loading_bytes == 0;
+        // A request the budget cannot take yet waits for an unused page to pass its hold.
+        let r = w.scenes.residency();
+        let idle = r.loads == 0 && r.unserved() == 0 && mesh_pool(&w).loading_bytes == 0;
         still = if idle && d.memory_scale == scale {
             still + 1
         } else {
@@ -9803,60 +9806,69 @@ fn frames_dropped_while_clas_pool_pages_move_leave_them_exact() {
 }
 
 /// The streaming ground settles at the configured detail under an ample mesh page pool, its
-/// finer cuts built over the pages they hold. The pool's budget then falls to the pinned pages
-/// and two fifths of the streamed ones the view wants: the detail scale rises to one that
-/// fits and stays there, never above where it settles, while the pages the finer cuts held
-/// leave with the cuts the coarser frames stop using.
+/// finer cuts built over the pages they hold. The pool's budget then falls to what a coarser
+/// detail of the view fills to the middle of the band the scale holds still in: the scale rises
+/// to one that fits and stays there, never above where it settles, while the pages the finer
+/// cuts held leave with the cuts the coarser frames stop using.
 #[test]
 fn a_mesh_page_budget_cut_moves_the_detail_scale_to_what_fits_and_no_further() {
     let _serial = serial();
     let mesh_pages_class = orr_scene::ResidencyClass::MeshPages;
-    // Every page streams, every copy traces a finer cut, and no cut merges.
-    let mut w = World::with(&RendererDesc {
-        budgets: Budgets {
-            mesh_resident_max: 0,
-            ..Budgets::default()
-        },
-        rt_merge_pixels: 1e9,
-        raster_error_pixels: 1e-3,
-        rt_error_pixels: 1e-3,
-        ..RendererDesc::default()
-    });
-    let pinned = w.scenes.residency().class(mesh_pages_class).resident_bytes;
-    let items = dag_items();
-    let placed = place(&mut w, &items);
-    let eye = DVec3::new(0.3, 1.2, 4.0);
-    let target = DVec3::new(0.0, 0.0, -10.0);
-    let mut frame = 1;
-    // Frames until the loads are idle and the scale has held for `still` of them; returns
-    // every frame's detail.
-    let mut settle = |w: &mut World, still: u32| {
-        let start = Instant::now();
-        let mut details: Vec<orr_scene::DetailStats> = Vec::new();
-        let mut held = 0;
-        while held < still {
-            frame += 1;
-            shoot(w, &placed, &Shot::at(eye, target, frame));
-            let d = w.scenes.stats().detail;
-            assert!(
-                start.elapsed() < Duration::from_secs(120),
-                "the detail never settled, at {d:?}"
-            );
-            let r = w.scenes.residency();
-            let idle = r.loads == 0 && r.class(mesh_pages_class).loading_bytes == 0;
-            let same = details
-                .last()
-                .is_some_and(|l| l.memory_scale == d.memory_scale);
-            held = if idle && same { held + 1 } else { 0 };
-            details.push(d);
-        }
-        details
+    // The details of the frames after the budget falls from ample to `budget` of the pinned
+    // bytes and the demand at the configured detail, until the scale settles.
+    let cut = |budget: &dyn Fn(u64, u64) -> u64| {
+        // Every page streams, every copy traces a finer cut, and no cut merges.
+        let mut w = World::with(&RendererDesc {
+            budgets: Budgets {
+                mesh_resident_max: 0,
+                ..Budgets::default()
+            },
+            rt_merge_pixels: 1e9,
+            raster_error_pixels: 1e-3,
+            rt_error_pixels: 1e-3,
+            ..RendererDesc::default()
+        });
+        let pinned = w.scenes.residency().class(mesh_pages_class).resident_bytes;
+        let items = dag_items();
+        let placed = place(&mut w, &items);
+        let eye = DVec3::new(0.3, 1.2, 4.0);
+        let target = DVec3::new(0.0, 0.0, -10.0);
+        let mut frame = 1;
+        // Frames until the loads are idle and the scale has held for `still` of them; returns
+        // every frame's detail.
+        let mut settle = |w: &mut World, still: u32| {
+            let start = Instant::now();
+            let mut details: Vec<orr_scene::DetailStats> = Vec::new();
+            let mut held = 0;
+            while held < still {
+                frame += 1;
+                shoot(w, &placed, &Shot::at(eye, target, frame));
+                let d = w.scenes.stats().detail;
+                assert!(
+                    start.elapsed() < Duration::from_secs(120),
+                    "the detail never settled, at {d:?}"
+                );
+                let r = w.scenes.residency();
+                let idle = r.loads == 0 && r.class(mesh_pages_class).loading_bytes == 0;
+                let same = details
+                    .last()
+                    .is_some_and(|l| l.memory_scale == d.memory_scale);
+                held = if idle && same { held + 1 } else { 0 };
+                details.push(d);
+            }
+            details
+        };
+        let ample = *settle(&mut w, 48).last().unwrap();
+        assert_eq!(ample.memory_scale, 1.0, "{ample:?}");
+        w.scenes
+            .lower_budget(mesh_pages_class, budget(pinned, ample.mesh_demand));
+        let cut = settle(&mut w, 96);
+        assert_eq!(w.scenes.residency().failed, 0);
+        cut
     };
-    let ample = *settle(&mut w, 48).last().unwrap();
-    assert_eq!(ample.memory_scale, 1.0, "{ample:?}");
-    let budget = pinned + (ample.mesh_demand - pinned) * 2 / 5;
-    w.scenes.lower_budget(mesh_pages_class, budget);
-    let cut = settle(&mut w, 96);
+    let coarser = cut(&|pinned, ample| pinned + (ample - pinned) * 2 / 5);
+    let demand = coarser.last().unwrap().mesh_demand;
+    let cut = cut(&|_, _| demand * 100 / 86);
     let last = *cut.last().unwrap();
     assert!(last.memory_scale > 1.0, "{last:?}");
     assert!(
@@ -9869,7 +9881,6 @@ fn a_mesh_page_budget_cut_moves_the_detail_scale_to_what_fits_and_no_further() {
         most, last.memory_scale,
         "the scale passed where it settles: {scales:?}"
     );
-    assert_eq!(w.scenes.residency().failed, 0);
     assert_clean();
 }
 

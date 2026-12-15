@@ -34,7 +34,7 @@ pub fn texture_handle(t: &Texture) -> &ProtocolObject<dyn MTLTexture> {
 /// the command lists open now, from [`Device::collect_garbage`] or when the device is
 /// destroyed. For objects a library made on the device and its encoders use.
 pub fn defer_after_submitted(device: &Device, release: impl FnOnce() + Send + 'static) {
-    device.shared.defer(Box::new(release));
+    device.shared.defer(Box::new(|_| release()));
 }
 
 impl CommandList<'_> {

@@ -76,6 +76,11 @@ public struct ProducerBatch
     uint points;          ///< 1: a point entry, each of whose vertices is a point (`load_point`)
 }
 
+/// How an entry's strands trace, `ProducerGpu.strands`.
+[Host] public static const uint STRANDS_NONE = 0;   ///< no strand entry
+[Host] public static const uint STRANDS_SWEPT = 1;  ///< segments build a swept-sphere BLAS, or trace as nothing
+[Host] public static const uint STRANDS_TUBES = 2;  ///< segments build tube clusters
+
 /// A producer entry. An unset entry is all zero.
 public struct ProducerGpu
 {
@@ -90,7 +95,7 @@ public struct ProducerGpu
     uint origin;          ///< gbuffer ORIGIN_*
     uint displacement;    ///< linked IDisplacement id; 0: the material's texture
     uint tessellated;     ///< 1: clusters are base patches for the tessellator
-    uint strands;         ///< 1: a strand entry, which emits segments instead of clusters
+    uint strands;         ///< STRANDS_*: a strand entry emits segments instead of clusters
     uint drawn;           ///< linked IDrawn id of a drawn entry, whose opaque raster the view's opaque hook draws; 0: its clusters raster
     uint emissive;        ///< its entry in SceneRoot.emissive
     uint runs;            ///< its row's first run (`orr_scene.runs`), a run per material
@@ -362,6 +367,14 @@ public static const uint TUBE_SEGMENT_TRIANGLES = 2 * TUBE_SIDES + 2 * (TUBE_SID
 /// vertices per tube cluster
 public static const uint TUBE_VERTICES = TUBE_SEGMENTS * TUBE_SEGMENT_VERTICES;
 
+/// The distance of a tube ring's vertices from its center per meter of the strand's radius there:
+/// the ring's polygon has the area of the strand's circle.
+public float tube_ring_reach()
+{
+    float sides = float(TUBE_SIDES);
+    return sqrt(2.0 * PI / (sides * sin(2.0 * PI / sides)));
+}
+
 /// `count` segments of one strand over vertices `first_vertex` to `first_vertex + count`, each
 /// from one vertex to the next, all with the word `user`: the first segment's index, or
 /// NO_ROOM when not all fit. Segments past the batch's maximum are dropped. A strand's
@@ -414,6 +427,13 @@ public bool load_segment(ProducerBatch b, uint s, bool previous, out Segment g)
     g.rb = b.radii[v + 1];
     g.vertex = v;
     return all(isfinite(g.a)) && all(isfinite(g.b)) && isfinite(g.ra) && isfinite(g.rb) && g.ra >= 0.0 && g.rb >= 0.0;
+}
+
+/// How far the tube of segment `g` reaches past its swept sphere, m relative to the entry's
+/// transform.
+public float tube_error(Segment g)
+{
+    return (tube_ring_reach() - 1.0) * max(g.ra, g.rb);
 }
 
 /// The entry-relative box of segment `g` with its radii.
