@@ -267,8 +267,7 @@ pub struct RayPipeline {
 impl Drop for RayPipeline {
     fn drop(&mut self) {
         let tables: Vec<_> = self.raygens.iter().map(|r| r.table.clone()).collect();
-        let shared = Arc::clone(&self.shared);
-        self.shared.defer(Box::new(move || {
+        self.shared.defer(Box::new(move |shared| {
             let mut r = lock(&shared.residency);
             for t in &tables {
                 r.set.removeAllocation(ProtocolObject::from_ref(&**t));

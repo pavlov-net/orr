@@ -72,10 +72,9 @@ impl Texture {
 impl Drop for Texture {
     fn drop(&mut self) {
         let raw = self.raw.clone();
-        let shared = Arc::clone(&self.shared);
         let dedicated = self.dedicated;
         let charge = self.charge;
-        self.shared.defer(Box::new(move || {
+        self.shared.defer(Box::new(move |shared| {
             if let Some((c, bytes)) = charge {
                 shared.ledger.release(c);
                 let mut own = lock(&shared.own_textures);

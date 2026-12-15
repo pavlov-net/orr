@@ -148,7 +148,7 @@ impl Shared {
                     break;
                 }
                 for release in done {
-                    release();
+                    release(self);
                 }
             }
         });
@@ -170,6 +170,24 @@ impl Shared {
             r.set.commit();
             r.dirty = false;
         }
+    }
+}
+
+impl Drop for Shared {
+    /// Runs what is left to release. The queues, which hold the shared state, are gone, and each
+    /// waited for its work.
+    fn drop(&mut self) {
+        autoreleasepool(|_| {
+            loop {
+                let rest = lock(&self.garbage).take_all();
+                if rest.is_empty() {
+                    break;
+                }
+                for release in rest {
+                    release(self);
+                }
+            }
+        });
     }
 }
 

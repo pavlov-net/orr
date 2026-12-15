@@ -153,11 +153,10 @@ impl Device {
     /// Returns `slot` once `after` has completed.
     pub fn free_image_slot(&self, slot: u32, after: TimelinePoint) {
         assert_freeable(slot);
-        let shared = std::sync::Arc::clone(&self.shared);
         self.shared.defer_until(
             after.timeline,
             after.value,
-            Box::new(move || lock(&shared.bindings.slots).free.push(slot)),
+            Box::new(move |shared| lock(&shared.bindings.slots).free.push(slot)),
         );
     }
 
@@ -165,8 +164,7 @@ impl Device {
     /// command lists open now.
     pub fn free_image_slot_after_submitted(&self, slot: u32) {
         assert_freeable(slot);
-        let shared = std::sync::Arc::clone(&self.shared);
-        self.shared.defer(Box::new(move || {
+        self.shared.defer(Box::new(move |shared| {
             lock(&shared.bindings.slots).free.push(slot);
         }));
     }
@@ -266,7 +264,7 @@ impl Device {
         write_id(&b.samplers, slot.0 as usize, state.gpuResourceID());
         let old = lock(&b.sampler_states).states[slot.0 as usize].replace(Obj(state));
         if let Some(old) = old {
-            self.shared.defer(Box::new(move || drop(old)));
+            self.shared.defer(Box::new(move |_| drop(old)));
         }
     }
 }

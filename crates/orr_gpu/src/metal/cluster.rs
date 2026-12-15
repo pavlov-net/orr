@@ -170,7 +170,7 @@ impl Shared {
 
     /// Places `o` at `start`; the structures it covers are released once everything
     /// submitted before has completed.
-    fn place(self: &Arc<Self>, start: u64, o: Object) {
+    fn place(&self, start: u64, o: Object) {
         if let Some(raw) = &o.raw {
             let mut r = lock(&self.residency);
             r.set.addAllocation(ProtocolObject::from_ref(&**raw));
@@ -178,8 +178,7 @@ impl Shared {
         }
         let gone = lock(&self.objects).insert(start, o);
         if !gone.is_empty() {
-            let shared = Arc::clone(self);
-            self.defer(Box::new(move || shared.release_structures(gone)));
+            self.defer(Box::new(move |shared| shared.release_structures(gone)));
         }
     }
 
@@ -1205,8 +1204,7 @@ impl CommandList<'_> {
             // The structure is in the residency set already.
             let gone = lock(&shared.objects).insert(dst, o);
             if !gone.is_empty() {
-                let s = Arc::clone(&shared);
-                shared.defer(Box::new(move || s.release_structures(gone)));
+                shared.defer(Box::new(move |shared| shared.release_structures(gone)));
             }
         }
         self.write_results(io, &addresses, &sizes);

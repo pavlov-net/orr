@@ -288,7 +288,7 @@ impl Queue {
         self.shared.defer_until(
             self.timeline(),
             point.value,
-            Box::new(move || drop(finished)),
+            Box::new(move |_| drop(finished)),
         );
     }
 
@@ -296,17 +296,14 @@ impl Queue {
     fn resolve_passes(&self, point: TimelinePoint, passes: Vec<(&'static str, u64)>) {
         if !passes.is_empty() {
             // Read once the submit completes, before the ring goes round.
-            let shared = Arc::downgrade(&self.shared);
-            let resolve = move || {
-                if let Some(shared) = shared.upgrade() {
-                    let ms_per_tick = 1e3 / shared.device.queryTimestampFrequency() as f64;
-                    let results = shared.timestamps.resolve(&passes, ms_per_tick);
-                    let mut r = lock(&shared.results);
-                    if r.len() == MAX_RESULTS {
-                        r.pop_front();
-                    }
-                    r.push_back((point, results));
+            let resolve = move |shared: &Shared| {
+                let ms_per_tick = 1e3 / shared.device.queryTimestampFrequency() as f64;
+                let results = shared.timestamps.resolve(&passes, ms_per_tick);
+                let mut r = lock(&shared.results);
+                if r.len() == MAX_RESULTS {
+                    r.pop_front();
                 }
+                r.push_back((point, results));
             };
             self.shared
                 .defer_until(self.timeline(), point.value, Box::new(resolve));
@@ -514,7 +511,8 @@ impl Drop for ReleaseWaiters<'_> {
 }
 
 impl Drop for Queue {
-    /// Lets the step thread finish what it was given, then joins it.
+    /// Lets the step thread finish what it was given, joins it, then releases the finished
+    /// lists: they hold allocations, which hold the device's shared state.
     fn drop(&mut self) {
         let thread = lock(&self.backlog).thread.take();
         if let Some(StepThread { send, handle }) = thread {
@@ -523,6 +521,11 @@ impl Drop for Queue {
                 log::error!("{:?} queue: the step thread panicked", self.kind);
             }
         }
+        let timeline = &self.shared.timelines[self.timeline() as usize];
+        timeline
+            .event
+            .waitUntilSignaledValue_timeoutMS(timeline.submitted.load(Ordering::Acquire), 10_000);
+        self.shared.collect();
     }
 }
 

@@ -51,10 +51,9 @@ impl<T> SparseAllocation<T> {
 impl<T> Drop for SparseAllocation<T> {
     fn drop(&mut self) {
         let buffer = self.buffer.clone();
-        let shared = Arc::clone(&self.shared);
         let start = self.gpu.address().0;
         let end = start + self.size;
-        self.shared.defer(Box::new(move || {
+        self.shared.defer(Box::new(move |shared| {
             lock(&shared.buffers).remove(start);
             shared.forget_objects(start, end);
             let mut r = lock(&shared.residency);

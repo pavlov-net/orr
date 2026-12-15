@@ -187,7 +187,7 @@ impl Timeline {
 }
 
 /// Work to run once the GPU has finished with something.
-type Release = Box<dyn FnOnce() + Send>;
+type Release = Box<dyn FnOnce(&device::Shared) + Send>;
 
 /// Releases waiting on timeline values and command lists: each entry runs once every timeline
 /// has reached the value it had been submitted to when the entry was queued, and every list
@@ -200,7 +200,7 @@ pub(super) struct Garbage {
 }
 
 impl Garbage {
-    pub(super) fn push(&mut self, after: [u64; MAX_TIMELINES], lists: u64, release: Release) {
+    fn push(&mut self, after: [u64; MAX_TIMELINES], lists: u64, release: Release) {
         self.pending.push((after, lists, release));
     }
 
@@ -209,7 +209,7 @@ impl Garbage {
     /// The caller runs them after unlocking the list, since a release may defer releases of
     /// its own.
     #[must_use]
-    pub(super) fn take_done(
+    fn take_done(
         &mut self,
         completed: &[u64; MAX_TIMELINES],
         first_unresolved: u64,
@@ -221,6 +221,14 @@ impl Garbage {
             });
         self.pending = keep;
         done.into_iter().map(|(_, _, release)| release).collect()
+    }
+
+    /// Takes every release, for the device's end.
+    fn take_all(&mut self) -> Vec<Release> {
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(_, _, release)| release)
+            .collect()
     }
 }
 
