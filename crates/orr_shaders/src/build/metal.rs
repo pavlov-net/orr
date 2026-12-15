@@ -62,6 +62,36 @@ pub(super) fn layout_issues(
     walk.issues
 }
 
+/// The pixel entries of `layout` that return a value with a semantic of its own other than
+/// `SV_Target0`: Slang's MSL makes every such value color output 0. The semantics of a returned
+/// struct's fields and of `out` parameters hold. `layout` must be the live Metal program layout.
+pub(super) fn result_issues(api: &sys::SlangLib, layout: *mut sys::SlangReflection) -> Vec<String> {
+    let mut issues = Vec::new();
+    // SAFETY: `layout` is a live program layout; every pointer below comes from it.
+    unsafe {
+        for i in 0..api.spReflection_getEntryPointCount(layout) {
+            let entry = api.spReflection_getEntryPointByIndex(layout, i);
+            let result = api.spReflectionEntryPoint_getResultVarLayout(entry);
+            if api.spReflectionEntryPoint_getStage(entry) != sys::SlangStage::SLANG_STAGE_FRAGMENT
+                || result.is_null()
+            {
+                continue;
+            }
+            let semantic = text(api.spReflectionVariableLayout_GetSemanticName(result));
+            let index = api.spReflectionVariableLayout_GetSemanticIndex(result);
+            if semantic.is_empty() || (semantic == "SV_TARGET" && index == 0) {
+                continue;
+            }
+            issues.push(format!(
+                "entry {} returns a bare {semantic}{index}, which Slang's MSL writes to color \
+                 output 0 (return a struct with a field of that semantic)",
+                text(api.spReflectionEntryPoint_getName(entry)),
+            ));
+        }
+    }
+    issues
+}
+
 struct Walk<'a> {
     api: &'a sys::SlangLib,
     model: &'a Model,

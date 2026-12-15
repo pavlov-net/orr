@@ -444,10 +444,17 @@ fn metal_code(
         issues.extend(metal::msl_issues(&msl));
         declared.extend(metal::entry_names(&msl));
     }
-    // The root and its pointees are the same in every program.
-    match programs[0].2.layout() {
-        Ok(layout) => issues.extend(metal::layout_issues(&session.lib.api, layout, model)),
-        Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
+    for (i, (_, _, program)) in programs.iter().enumerate() {
+        match program.layout() {
+            Ok(layout) => {
+                // The root and its pointees are the same in every program.
+                if i == 0 {
+                    issues.extend(metal::layout_issues(&session.lib.api, layout, model));
+                }
+                issues.extend(metal::result_issues(&session.lib.api, layout));
+            }
+            Err(diagnostics) => issues.push(format!("no Metal layout: {diagnostics}")),
+        }
     }
     for e in &model.entries {
         if e.stage.ray_tracing() && e.stage != crate::Stage::RayGen {

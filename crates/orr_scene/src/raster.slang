@@ -625,10 +625,16 @@ void fullscreen(uint thread: SV_GroupThreadID, out indices uint3 triangles[1], o
         triangles[0] = uint3(0, 1, 2);
 }
 
+// A bare `SV_Depth` return value becomes a color output in the pinned Slang's MSL.
+struct DepthOutput
+{
+    float depth : SV_Depth;
+}
+
 [shader("pixel")]
-float depth(DepthVertex v) : SV_Depth
+DepthOutput depth(DepthVertex v)
 {
     RasterGpu* r = root.raster;
     uint2 pixel = uint2(v.position.xy);
-    return r.depth[pixel.y * r.gbuffer.extent.x + pixel.x];
+    return { r.depth[pixel.y * r.gbuffer.extent.x + pixel.x] };
 }

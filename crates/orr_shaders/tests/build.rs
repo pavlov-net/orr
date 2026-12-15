@@ -401,6 +401,25 @@ fn metal_check_compares_layouts_and_finds_invalid_msl() {
     let message = code_error(&out, "k", PLAIN);
     assert_eq!(message.matches(" [Metal]").count(), 1, "{message}");
     assert!(message.contains("64-bit fetch atomic"), "{message}");
+
+    // Slang's MSL writes a bare `SV_Depth` to color output 0, and a struct's to the depth.
+    let src = format!(
+        "{ROOT}struct O {{ float d : SV_Depth; }}\n\
+        [shader(\"pixel\")] float bare(float4 p : SV_Position) : SV_Depth {{ return root.out[0].x; }}\n\
+        [shader(\"pixel\")] O field(float4 p : SV_Position) {{ return {{ root.out[0].x }}; }}\n\
+        [shader(\"pixel\")] float4 color(float4 p : SV_Position) : SV_Target {{ return root.out[0]; }}\n"
+    );
+    let dir = fixture("metal-results", &[("src/k.slang", &src)]);
+    let out = build(&dir)
+        .metal_check(true)
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let message = code_error(&out, "k", PLAIN);
+    assert_eq!(message.matches(" [Metal]").count(), 1, "{message}");
+    assert!(
+        message.contains("entry bare returns a bare SV_DEPTH0"),
+        "{message}"
+    );
 }
 
 #[test]
