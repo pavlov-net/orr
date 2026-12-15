@@ -66,6 +66,8 @@ public static const uint HIT_LOBED = 1 << 7;
 // Solid glass, a section cooked as a dielectric with an interior: a manifold walk's face ray stops
 // at it.
 public static const uint HIT_SOLID = 1 << 8;
+// A strand, which traces as triangle tubes where the device has no swept spheres.
+public static const uint HIT_STRAND = 1 << 9;
 
 // A hit record's data, after its group's handle: what its shaders start from, HIT_DATA_BYTES of it.
 [Host] static const uint HIT_DATA_BYTES = 16;

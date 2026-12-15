@@ -593,7 +593,7 @@ public struct PrimaryHit
     float distance;     ///< m along the ray
     Placement placement; ///< the hit instance's placement relative to the eye
     float3 object;      ///< the hit in mesh or entry space
-    float error;        ///< m: the cluster's LOD error, or a drawn triangle's, times the instance scale; 0 on producer clusters
+    float error;        ///< m: the cluster's LOD error, or a drawn triangle's or a strand's (`strand_geometry`), times the instance scale; 0 on producer clusters
     float3 previous[3]; ///< a drawn triangle's corners last frame, in the entry's space
     uint origin;        ///< a producer entry's origin policy, else ORIGIN_DEFAULT
     float origin_scale; ///< m: `coordinate_scale` of the triangle or strand segment
@@ -839,7 +839,9 @@ public PrimaryHit primary_hit<D : IDrawn>(SceneRoot* s, ViewConstants* v, Visibl
         hit.relative = t * d;
         hit.object = mul(linear_inverse(pl.linear), t * d - pl.translation);
         float3 vmax;
-        strand_geometry(i, b, segment, hit.object, pl, false, t * spread * bias, vmax);
+        float error;
+        strand_geometry(i, b, s.producers[entry].strands, segment, hit.object, pl, false, t * spread * bias, vmax, error);
+        hit.error = error * pl.scale;
         hit.origin_scale = coordinate_scale(pl, vmax);
         i.user_tag = s.producers[entry].user_tag;
         hit.origin = s.producers[entry].origin;

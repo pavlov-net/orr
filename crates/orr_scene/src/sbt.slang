@@ -158,7 +158,10 @@ void write_records(SceneRoot* s, uint run)
     // material bounds an interior, as its shadow rays take it.
     bool solid = kind == ROW_PRODUCER ? class_id == CLASS_DIELECTRIC && crosses_interior(s, material) : (g.word & ROW_SOLID) != 0;
     HitData data = hit_data(s, material, class_id, solid, attributes);
-    if (path != KIND_STRAND_PATH)
+    // Strands are opaque whatever their material's alpha test.
+    if (path == KIND_STRAND_PATH)
+        data.flags = (data.flags & ~HIT_ALPHA_TESTED) | HIT_STRAND;
+    else
     {
         bool producer = path == KIND_PRODUCER_PATH;
         if (class_id == CLASS_DIELECTRIC || class_id == CLASS_PRESENCE)

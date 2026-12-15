@@ -318,15 +318,17 @@ uint strand_segment(uint cluster_id, uint primitive)
 /// batch `b` placed by `pl`: the swept sphere's normal there, the tangent along the strand,
 /// the uv along the segment and its steps across a footprint `width` m wide (along the
 /// segment only), the segment's and its vertices' words, the vertex color stream between its
-/// vertices, and in `barycentrics.x` where along
-/// the segment the point lies. The point moves onto the swept surface along that normal: a ray's
+/// vertices, and in `barycentrics.x` where along the segment the point lies. `error` is how far
+/// what rays trace, as the entry's `strands` says, reaches past the swept surface, m relative to
+/// the entry's transform. The point moves onto the swept surface along that normal: a ray's
 /// hit point rounds with the ray's length, the surface's point with the segment's coordinates,
 /// whose componentwise largest magnitude `vmax` gives. With `previous` the point moves with the
 /// segment's vertices to last frame's, where the batch keeps them. False for a segment that is
 /// not drawn or traced.
-public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment, float3 object, Placement pl, bool previous, float width, out float3 vmax)
+public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint strands, uint segment, float3 object, Placement pl, bool previous, float width, out float3 vmax, out float error)
 {
     vmax = float3(0.0);
+    error = 0.0;
     Segment g;
     if (!load_segment(b, segment, false, g))
         return false;
@@ -334,6 +336,7 @@ public bool strand_geometry(inout SurfaceInput i, ProducerBatch b, uint segment,
     float3 n_obj = swept_normal(g.a, g.b, g.ra, g.rb, object, u);
     object = lerp(g.a, g.b, u) + lerp(g.ra, g.rb, u) * n_obj;
     vmax = max(abs(g.a) + g.ra, abs(g.b) + g.rb);
+    error = strands == STRANDS_TUBES ? tube_error(g) : 0.0;
     if (previous)
         object += strand_motion(b, segment, u);
     float3 n = unit_direction(mul(normal_matrix(pl.linear), n_obj));
@@ -803,7 +806,7 @@ public struct SurfaceHit
     uint part;             ///< the part a part instance hit, as `SurfaceInput.part`
     uint cluster_user;     ///< producer words, 0 on cooked clusters
     uint3 vertex_user;     ///< per corner
-    float geometric_error; ///< m: the hit cluster's LOD error times the instance scale
+    float geometric_error; ///< m: the hit cluster's LOD error, or how far a strand's tube reaches past its surface, times the instance scale
     float origin_scale;    ///< m: `coordinate_scale` of the hit's primitive
     float depth_offset;    ///< m, along the ray
     bool swapped;          ///< `surface.material` is the section material's back
@@ -865,7 +868,7 @@ struct HitInput
 {
     SurfaceInput input;
     Placement placement;
-    float error;       // m, mesh space: the cluster's LOD error; 0 for producer clusters
+    float error;       // m, mesh space: the cluster's LOD error, or a strand's (`strand_geometry`); 0 for producer clusters
     float origin_scale;// m: `coordinate_scale` of the hit's primitive
     uint origin;       // a producer entry's origin policy, else ORIGIN_DEFAULT
     uint section;      // the section's material
@@ -1184,7 +1187,7 @@ float2 texel_steps(MaterialGpu* m, uint slot, TracedTriangle tri)
 }
 
 /// Whether PTLAS instance `instance_index` is a producer entry of strands, `entry`.
-bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
+public bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
 {
     return may2(MAY2_STRANDS) && hit_producer(s, instance_index, entry) && s.producers[entry].strands != 0;
 }
@@ -1193,7 +1196,7 @@ bool hit_strand(SceneRoot* s, uint instance_index, out uint entry)
 // which its caller cleared, as `hit_input_by` takes it.
 bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index, uint entry, uint cluster_id, uint primitive, float2 bary, Corners t, bool fetched, bool previous, bool sided, HitContext context, inout HitInput h)
 {
-    // Strands are opaque, so only closest hits with their hit point reach here.
+    // Strands are opaque, so only closest hits with their hit point have an input.
     uint cell_log2 = uint(s.origin_cell.w);
     float bias = footprint_bias(context.kind, v);
     SurfaceInput i = SurfaceInput();
@@ -1205,8 +1208,17 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
     uint segment = strand_segment(cluster_id, primitive);
     float3 object = cluster_id == SWEPT_CLUSTER ? t.position[0]
         : (1.0 - bary.x - bary.y) * t.position[0] + bary.x * t.position[1] + bary.y * t.position[2];
+    Segment g;
+    if (cluster_id != SWEPT_CLUSTER && load_segment(b, segment, false, g))
+    {
+        // A ray can meet a tube's corner past the swept surface's silhouette, where that surface
+        // faces away. Its hit is taken where the ray came as near to the axis on its way in, which
+        // faces it.
+        float3 back = -unit_direction(mul(linear_inverse(pl.linear), d));
+        object += 2.0 * ray_axis_closest(object, back, g.a, g.b) * back;
+    }
     float3 vmax;
-    if (!strand_geometry(i, b, segment, object, pl, previous, context.cone_width * bias, vmax))
+    if (!strand_geometry(i, b, p.strands, segment, object, pl, previous, context.cone_width * bias, vmax, h.error))
         return false;
     uint material = strand_material(p);
     if (material == MATERIAL_NONE)
@@ -1533,6 +1545,12 @@ public float resolve_presence_section<S : ISurfaces>(SceneRoot* s, ViewConstants
     section = MATERIAL_NONE;
     if (!fade_present(s, d, instance_index))
         return 0.0;
+    uint entry;
+    if (hit_strand(s, instance_index, entry))
+    {
+        section = strand_material(s.producers[entry]);
+        return section != MATERIAL_NONE ? 1.0 : 0.0;
+    }
     Corners t = Corners();
     HitInput h;
     if (!hit_input(s, v, d, instance_index, cluster_id, primitive, bary, t, false, false, false, context, h))

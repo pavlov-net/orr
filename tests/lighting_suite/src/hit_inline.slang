@@ -40,7 +40,8 @@ void inline_paths(uint3 id: SV_DispatchThreadID)
     }
     PathOut o = path_out(h);
     uint material;
-    if (h.hit && r.policy != COVER_STACK && h.cluster_id >= 0 && hit_geometry(s, r.dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, o.normal, material))
+    uint strand;
+    if (h.hit && r.policy != COVER_STACK && h.cluster_id >= 0 && !hit_strand(s, h.instance_index, strand) && hit_geometry(s, r.dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, o.normal, material))
         o.material = material;
     root.paths[id.x] = o;
 }

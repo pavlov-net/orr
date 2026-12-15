@@ -45,7 +45,7 @@ const BUILD_TUBE_CLUSTERS: u64 = 5;
 const BUILD_TUBE_VERTICES: u64 = 6;
 const BUILD_GRID: u64 = 8;
 const BUILD_COUNTS: u64 = 12;
-/// `producer_build.slang` `STRANDS_*`.
+/// `producer.slang` `STRANDS_*`.
 const STRANDS_SWEPT: u32 = 1;
 const STRANDS_TUBES: u32 = 2;
 /// Template positions: one per topology vertex at most.
@@ -648,6 +648,13 @@ pub(crate) fn build(
         && desc.flags.0 & InstanceFlags::RAY.0 != 0;
     let swept = traced && strands && caps.lss;
     let tubes = traced && strands && !caps.lss;
+    let traced_strands = if swept {
+        STRANDS_SWEPT
+    } else if tubes {
+        STRANDS_TUBES
+    } else {
+        0
+    };
     let boxes = traced && points;
     let tube_triangles = if tubes { tube_triangles() } else { Vec::new() };
     let tube_topology = [ClusterTopology {
@@ -870,13 +877,7 @@ pub(crate) fn build(
         topology_count: built_topologies as u32,
         direct_capacity: direct_clusters,
         geometry_flags: GEOMETRY_NO_DUPLICATE_ANY_HIT | if opaque { GEOMETRY_OPAQUE } else { 0 },
-        strands: if swept {
-            STRANDS_SWEPT
-        } else if tubes {
-            STRANDS_TUBES
-        } else {
-            0
-        },
+        strands: traced_strands,
     });
     let copy = subd.map(|s| {
         let (group, first, joints) = s.palette.unwrap_or((0, 0, 0));
@@ -1091,7 +1092,11 @@ pub(crate) fn build(
             origin: desc.origin as u32,
             displacement: u32::from(desc.displacement),
             tessellated: u32::from(tessellated),
-            strands: u32::from(strands),
+            strands: if strands {
+                traced_strands.max(STRANDS_SWEPT)
+            } else {
+                0
+            },
             drawn: u32::from(desc.drawn),
             emissive: 0,
             runs: 0,

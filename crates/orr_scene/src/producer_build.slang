@@ -36,11 +36,6 @@ static const uint BUILD_COUNTS = 12;
 static const uint REF_NONE = 0xffffffff;
 static const uint DIRECT_REF = 0x80000000;
 
-// `ProducerBuildGpu.strands`.
-static const uint STRANDS_NONE = 0;
-static const uint STRANDS_SWEPT = 1;   // segments build a swept-sphere BLAS
-static const uint STRANDS_TUBES = 2;   // segments build tube clusters
-
 // An entry's build memory. Results of the implicit builds land in blocks the CPU sized
 // for the entry's capacities.
 struct ProducerBuildGpu
@@ -154,12 +149,10 @@ void tube_ring(float3* ring, float3 center, float3 tangent, float radius)
 {
     float3 u, v;
     orthonormal_basis(tangent, u, v);
-    // The polygon's area equals the circle's.
-    float sides = float(TUBE_SIDES);
-    float r = radius * sqrt(2.0 * PI / (sides * sin(2.0 * PI / sides)));
+    float r = radius * tube_ring_reach();
     for (uint k = 0; k < TUBE_SIDES; k++)
     {
-        float a = 2.0 * PI * float(k) / sides;
+        float a = 2.0 * PI * float(k) / float(TUBE_SIDES);
         ring[k] = center + r * (cos(a) * u + sin(a) * v);
     }
 }

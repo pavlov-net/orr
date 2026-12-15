@@ -36,9 +36,9 @@ public Boundary boundary_of(Traced h)
     if (!b.hit)
         return b;
     uint kind = h.hit_kind();
-    b.triangle = kind == HIT_KIND_TRIANGLE_FRONT_FACE || kind == HIT_KIND_TRIANGLE_BACK_FACE;
     b.instance = h.instance_index();
     HitData d = h.record<HitData>();
+    b.triangle = (kind == HIT_KIND_TRIANGLE_FRONT_FACE || kind == HIT_KIND_TRIANGLE_BACK_FACE) && !d.has(HIT_STRAND);
     b.material = d.material;
     b.back = d.back;
     b.flags = d.flags;
