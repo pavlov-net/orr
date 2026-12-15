@@ -32,27 +32,23 @@ fn errors(e: &mut Errors, a: [f32; 3], b: [f32; 3]) {
     }
 }
 
-/// Cosines below which a sampled direction's z is too ill-conditioned in f32 for its weight
-/// to be compared across two builds: 1e-5 apart in z is 1% apart in weight at 1e-3.
-const GRAZING: f32 = 0.01;
-
-/// Samples whose lobe (or presence) differs, and samples of the same lobe whose directions
-/// differ by more than 1e-3: deep in a lobe's tail the inverse CDF is ill-conditioned, so
-/// rounding moves a few directions further (1 in 100,000 allowed).
+/// Samples whose lobe (or presence) differs, where rounding puts a number drawn at the boundary
+/// between two lobes on either side (1 in 1,000,000 allowed), and samples of the same lobe whose
+/// directions differ by more than 1e-3: deep in a lobe's tail the inverse CDF is
+/// ill-conditioned, so rounding moves a few directions further (1 in 100,000 allowed).
 #[derive(Default)]
 struct Mismatches {
     lobe: usize,
     direction: usize,
 }
 
-/// Compares a GPU and a CPU sample for the same random numbers. A glossy or diffuse
-/// sample's weight and density must equal `cpu`'s eval over pdf at the GPU's direction, so
-/// the comparison does not depend on how two builds round a direction near the plane; delta
-/// and walk samples compare weights directly, walk samples only away from the plane.
+/// Compares a GPU and a CPU sample for the same random numbers. A sample that is not delta must
+/// have the weight and density `at` gives on the CPU toward the GPU's direction, so the comparison
+/// does not depend on how two builds round a direction; delta samples compare weights directly.
 fn compare_sample(
     g: Option<Sample>,
     c: Option<Sample>,
-    cpu: &RealTime,
+    at: impl Fn([f32; 3]) -> ([f32; 3], f32),
     weight: &mut Errors,
     mismatches: &mut Mismatches,
 ) {
@@ -62,14 +58,9 @@ fn compare_sample(
             if g.lobe.is(Lobe::SPECULAR) {
                 errors(weight, g.weight, c.weight);
                 weight.add(f64::from(g.pdf), f64::from(c.pdf));
-            } else if g.lobe.is(Lobe::VOLUME) {
-                if g.wi[2].abs() >= GRAZING {
-                    errors(weight, g.weight, c.weight);
-                    weight.add(f64::from(g.pdf), f64::from(c.pdf));
-                }
             } else {
-                let (e, p) = (cpu.eval(g.wi).total(), cpu.pdf(g.wi));
-                errors(weight, g.weight, e.map(|x| x / p));
+                let (w, p) = at(g.wi);
+                errors(weight, g.weight, w);
                 weight.add(f64::from(g.pdf), f64::from(p));
             }
             if (0..3).any(|k| (g.wi[k] - c.wi[k]).abs() >= 1e-3) {
@@ -134,9 +125,13 @@ fn gpu_matches_cpu() {
             errors(&mut e, g.total(), k.total());
             p.add(f64::from(r.pdf), f64::from(bsdf.pdf(c.wi)));
             let (gs, cs) = (r.sample.to_sample(), bsdf.sample(c.u));
-            compare_sample(gs, cs, bsdf, &mut s, &mut mismatches);
+            let mixture = |wi| {
+                let p = bsdf.pdf(wi);
+                (bsdf.eval(wi).total().map(|x| x / p), p)
+            };
+            compare_sample(gs, cs, mixture, &mut s, &mut mismatches);
             let (ge, ce) = (r.entry.to_sample(), bsdf.subsurface_entry(c.u));
-            compare_sample(ge, ce, bsdf, &mut s, &mut mismatches);
+            compare_sample(ge, ce, |wi| bsdf.walk_toward(wi), &mut s, &mut mismatches);
         }
         let r = results[0];
         let mut once = Errors::default();
@@ -163,7 +158,7 @@ fn gpu_matches_cpu() {
         }
     }
     let samples = 2 * cases.len();
-    if mismatches.lobe > 0 || mismatches.direction * 100_000 > samples {
+    if mismatches.lobe * 1_000_000 > samples || mismatches.direction * 100_000 > samples {
         failures.push(format!(
             "of {samples} samples, {} differ in lobe and {} in direction",
             mismatches.lobe, mismatches.direction
