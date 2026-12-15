@@ -1,6 +1,6 @@
 //! The MSL emission check: a module's compute and mesh-pipeline entries compiled for Metal,
-//! their root and pointee layouts compared with the SPIR-V, and the MSL searched for
-//! constructs Metal rejects. For Apple targets the MSL is also compiled into Metal libraries
+//! their root and pointee layouts compared with the SPIR-V, the MSL searched for constructs
+//! Metal rejects, and the pixel entries for results Slang emits wrong. For Apple targets the MSL is also compiled into Metal libraries
 //! ([`compile_library`]), which the modules' code holds.
 
 use std::collections::{HashMap, HashSet};
