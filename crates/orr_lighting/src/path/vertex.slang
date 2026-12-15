@@ -3813,7 +3813,6 @@ uint4 face_step(PathRoot r, uint slot, SurfaceHit sh, float3 dir, SurfaceChange 
 {
     GSurface g = sh.surface;
     ManifoldStep c;
-    c.answer = uint4(STEP_DARK, 0, 0, 0);
     c.bary = change.bary;
     c.bary_change = change.bary_change;
     SurfaceOrigin o = surface_origin(g.position, g.position - dir * sh.depth_offset, g.geometric_normal, gsurface_origin(g), sh.geometric_error, sh.origin_scale);

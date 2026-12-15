@@ -315,7 +315,7 @@ bool model_aim(ManifoldStep c, float3 tx, float3 bx, float3 from, float3 x, floa
 }
 
 // The face step of `slot`'s walk at the surface its face ray met, which the surface's hit hands in
-// `c`, answering in `c.answer`. A leg meets the surface's plane at a point whose normal and alpha
+// `c`, answering in `answer`. A leg meets the surface's plane at a point whose normal and alpha
 // the surface's model gives (`SurfaceChange`); the chain refracts there about the microfacet normal
 // of the walk's slope for the surface, by the IORs the BSDF bends by, and its differentials follow
 // (Igehy's ray differentials, the microfacet normal moving with the normal and the alpha). Past
@@ -329,12 +329,12 @@ bool model_aim(ManifoldStep c, float3 tx, float3 bx, float3 from, float3 x, floa
 // al. 2007).
 public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCall call)
 {
-    ManifoldStep c = face_step_of(call);
-    face_step<M>(r, slot, c);
-    call.normal = c.answer;
+    // Into the call's own memory: Metal's compiler can lose words of an answer that a local carries
+    // past the step's returns.
+    face_step<M>(r, slot, face_step_of(call), call.normal);
 }
 
-void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
+void face_step<M : IMedium>(PathRoot r, uint slot, ManifoldStep c, out uint4 answer)
 {
     uint4* at = path_manifold(r, slot);
     uint4 start = load_coherent(at + WALK_START);
@@ -343,7 +343,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
     bool probe = phase == WALK_PROBE;
     uint4 slopes = load_coherent(at + WALK_SLOPES);
     uint crossed = probe ? 0 : (state >> WALK_CROSSED_SHIFT) & 0x7;
-    c.answer = uint4(STEP_DARK, 0, 0, 0);
+    answer = uint4(STEP_DARK, 0, 0, 0);
     if (crossed == MANIFOLD_CROSSINGS)
         return;
     float3 hit = c.at.xyz;
@@ -450,7 +450,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
                 store_coherent(at + WALK_START, uint4(start.xyz, state + (1u << WALK_PROBES_SHIFT)));
                 store_coherent(at + WALK_DIR, uint4(asuint(aim), 0));
                 store_coherent(at + WALK_MODEL, uint4(asuint(root), 2));
-                c.answer = uint4(STEP_RESTART, start.xyz);
+                answer = uint4(STEP_RESTART, start.xyz);
                 return;
             }
             // An estimate weighs the first walk, whose start is exact across planes and on an
@@ -473,7 +473,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
             float3 light = point_target ? normalize(asfloat(target.xyz) - from) : asfloat(target.xyz);
             if ((alone || stack_direction(light, mf, interior_ior(r.scene, list.innermost()), aim))
                 && restart(r, at, asfloat(start.xyz), aim, next, state, list, false, root, alone))
-                c.answer = uint4(STEP_RESTART | (next == WALK_WEIGH ? STEP_WEIGHS : 0), start.xyz);
+                answer = uint4(STEP_RESTART | (next == WALK_WEIGH ? STEP_WEIGHS : 0), start.xyz);
             return;
         }
         if (alone)
@@ -494,10 +494,10 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
         float civ = -(dot(dv, mo) + dot(dir, mv));
         du = eta * du + (eta * ciu - eta * eta * ci * ciu / k) * mo + (eta * ci - k) * mu;
         dv = eta * dv + (eta * civ - eta * eta * ci * civ / k) * mo + (eta * ci - k) * mv;
-        uint answer = STEP_ON | (past.count == 0 ? STEP_OUT : 0);
+        uint status = STEP_ON | (past.count == 0 ? STEP_OUT : 0);
         if (phase == WALK_WEIGH)
         {
-            answer |= STEP_WEIGHS | (pass == 1 ? STEP_INNER : 0);
+            status |= STEP_WEIGHS | (pass == 1 ? STEP_INNER : 0);
             // The chain weighed in place leaves the surface out of every interior, and where it
             // converged the end step would answer for it here (`chain_gap`): with the density and
             // the linked medium's transmittance past the surface, which the raygen takes where
@@ -545,7 +545,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
                 store_coherent(at + MANIFOLD_BEND_WORD, uint4(asuint(aim), 0));
             if (settles)
             {
-                answer |= STEP_SETTLED;
+                status |= STEP_SETTLED;
                 store_coherent(at + WALK_MEDIUM, asuint(float4(linked, settled_density)));
             }
             store_coherent(at + MANIFOLD_THROUGH_WORD, asuint(through));
@@ -558,7 +558,7 @@ void face_step<M : IMedium>(PathRoot r, uint slot, inout ManifoldStep c)
         store_differentials(at, pu, pv, du, dv);
         // `x` rounds at the leg's length as well as at the hit's coordinates.
         SurfaceOrigin o = { c.geometric.w, c.origin_plane, max(c.normal.w, abs(s)) };
-        c.answer = uint4(answer, asuint(ray_origin(x, ng, bent, o)));
+        answer = uint4(status, asuint(ray_origin(x, ng, bent, o)));
         return;
     }
 }
