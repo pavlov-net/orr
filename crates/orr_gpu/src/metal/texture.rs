@@ -48,6 +48,32 @@ impl Texture {
     pub(super) fn metal_tail(&self) -> Option<&MetalTail> {
         self.sparse.as_ref().map(|(_, t)| t)
     }
+
+    /// What a copy of `region` names: the texture and the region in its texels, by the tail's
+    /// [`TailTwin`] where it has one.
+    fn copied(
+        &self,
+        region: &TextureRegion,
+    ) -> (Obj<ProtocolObject<dyn MTLTexture>>, TextureRegion) {
+        let twin = self
+            .sparse
+            .as_ref()
+            .filter(|(l, _)| region.mip >= l.tail_first_mip)
+            .and_then(|(_, t)| t.twin.as_ref())
+            .filter(|t| (region.mip as usize) < t.raw.mipmapLevelCount());
+        let Some(twin) = twin else {
+            return (self.raw.clone(), *region);
+        };
+        let block = self.desc.format.block_extent();
+        let [x, y, z] = region.offset;
+        let [w, h, d] = region.extent;
+        let region = TextureRegion {
+            offset: [x / block, y / block, z],
+            extent: [w.div_ceil(block), h.div_ceil(block), d],
+            ..*region
+        };
+        (twin.raw.clone(), region)
+    }
 }
 
 impl Texture {
@@ -72,6 +98,7 @@ impl Texture {
 impl Drop for Texture {
     fn drop(&mut self) {
         let raw = self.raw.clone();
+        let twin = self.sparse.take().and_then(|(_, t)| t.twin).map(|t| t.raw);
         let dedicated = self.dedicated;
         let charge = self.charge;
         self.shared.defer(Box::new(move |shared| {
@@ -83,10 +110,12 @@ impl Drop for Texture {
             }
             if dedicated {
                 let mut r = lock(&shared.residency);
-                r.set.removeAllocation(ProtocolObject::from_ref(&*raw));
+                for t in std::iter::once(&raw).chain(&twin) {
+                    r.set.removeAllocation(ProtocolObject::from_ref(&**t));
+                }
                 r.dirty = true;
             }
-            drop(raw);
+            drop((raw, twin));
         }));
     }
 }
@@ -178,7 +207,10 @@ impl Device {
             let c = (self.shared.ledger).charge(name, MemoryKind::DeviceLocal, bytes, true);
             (c, bytes)
         });
-        let sparse = sparse.then(|| self.sparse_layout(&raw, &d, desc));
+        let sparse = match sparse {
+            true => Some(self.sparse_layout(&raw, &d, desc, name)?),
+            false => None,
+        };
         Ok(Texture {
             raw: Obj(raw),
             desc: *desc,
@@ -200,7 +232,8 @@ impl Device {
         raw: &ProtocolObject<dyn MTLTexture>,
         d: &MTLTextureDescriptor,
         desc: &TextureDesc,
-    ) -> (SparseLayout, MetalTail) {
+        name: &str,
+    ) -> Result<(SparseLayout, MetalTail), Error> {
         let device = &self.shared.device;
         let tile_bytes = device.sparseTileSizeInBytesForSparsePageSize(SPARSE_PAGE) as u64;
         // SAFETY: one sample, the type and format of a texture Metal created.
@@ -214,13 +247,10 @@ impl Device {
         };
         let tile_extent = [g.width as u32, g.height as u32, g.depth as u32];
         let metal_first = (raw.firstMipmapInTail() as u32).min(desc.mips);
-        let metal = MetalTail {
-            first_mip: metal_first,
-            bytes: if metal_first < desc.mips {
-                (raw.tailSizeInBytes() as u64).next_multiple_of(tile_bytes)
-            } else {
-                0
-            },
+        let metal_bytes = if metal_first < desc.mips {
+            (raw.tailSizeInBytes() as u64).next_multiple_of(tile_bytes)
+        } else {
+            0
         };
         let tail_first_mip = (0..metal_first)
             .find(|&m| {
@@ -241,8 +271,92 @@ impl Device {
                 u64::from(x * y)
             })
             .sum();
-        layout.tail_bytes = tiled * tile_bytes + metal.bytes;
-        (layout, metal)
+        layout.tail_bytes = tiled * tile_bytes + metal_bytes;
+        let twin = self.tail_twin(d, desc, &layout, metal_first, name)?;
+        let metal = MetalTail {
+            first_mip: metal_first,
+            bytes: metal_bytes,
+            twin,
+        };
+        Ok((layout, metal))
+    }
+
+    /// The [`TailTwin`] of a sparse texture of `desc`, where its tail takes one. `metal_first`
+    /// is the first mip of Metal's own tail of the texture.
+    fn tail_twin(
+        &self,
+        d: &MTLTextureDescriptor,
+        desc: &TextureDesc,
+        layout: &SparseLayout,
+        metal_first: u32,
+        name: &str,
+    ) -> Result<Option<TailTwin>, Error> {
+        let block = desc.format.block_extent();
+        let [w, h, _] = desc.extent;
+        if block == 1 || layout.tail_first_mip >= desc.mips {
+            return Ok(None);
+        }
+        // The least extent whose every mip holds the texture's blocks. It rounds up to the
+        // power of two that the texture's blocks do.
+        let blocks = |e: u32| {
+            (0..desc.mips)
+                .map(|m| ((e >> m).div_ceil(block), m))
+                .filter(|&(n, _)| n > 1)
+                .map(|(n, m)| n << m)
+                .max()
+                .unwrap_or(1)
+        };
+        let (w, h) = (blocks(w), blocks(h));
+        d.setPixelFormat(match desc.format.block_bytes() {
+            8 => MTLPixelFormat::RG32Uint,
+            _ => MTLPixelFormat::RGBA32Uint,
+        });
+        // Metal would store the twin's texels compressed, which the texture's blocks are not.
+        d.setAllowGPUOptimizedContents(false);
+        let mips = w.max(h).bit_width();
+        // SAFETY: an extent no larger than the texture's, with all of its mips.
+        unsafe {
+            d.setWidth(w as usize);
+            d.setHeight(h as usize);
+            d.setMipmapLevelCount(mips as usize);
+        }
+        let raw = (self.shared.device.newTextureWithDescriptor(d)).ok_or_else(|| Error::Metal {
+            call: "newTexture",
+            message: format!("the tail twin of {name}: {desc:?}"),
+        })?;
+        // Where each mip starts in the tail's pages: by its tiles before Metal's own tail of
+        // the texture, and there by its extent rounded up to powers of two.
+        let twin_first = raw.firstMipmapInTail() as u32;
+        let pages = (layout.tail_bytes / layout.tile_bytes) as u32;
+        let mut page = 0;
+        let mut binds = Vec::new();
+        for mip in layout.tail_first_mip..twin_first.min(desc.mips) {
+            let size = layout.tiles(desc, mip);
+            binds.push((mip, size, page));
+            let [x, y] = if mip < metal_first {
+                size
+            } else {
+                let tiles = |e: u32, t: u32| ((e.next_power_of_two() * block) >> mip).div_ceil(t);
+                [
+                    tiles(w, layout.tile_extent[0]),
+                    tiles(h, layout.tile_extent[1]),
+                ]
+            };
+            page += x * y;
+        }
+        if twin_first < desc.mips {
+            // The twin has every mip, so its tail can be longer than that of a texture without.
+            let own = (raw.tailSizeInBytes() as u64).div_ceil(layout.tile_bytes) as u32;
+            binds.push((twin_first, [own.min(pages - page), 1], page));
+        }
+        raw.setLabel(Some(&NSString::from_str(name)));
+        let mut r = lock(&self.shared.residency);
+        r.set.addAllocation(ProtocolObject::from_ref(&*raw));
+        r.dirty = true;
+        Ok(Some(TailTwin {
+            raw: Obj(raw),
+            binds,
+        }))
     }
 }
 
@@ -250,6 +364,17 @@ impl Device {
 pub(super) struct MetalTail {
     pub(super) first_mip: u32,
     pub(super) bytes: u64,
+    pub(super) twin: Option<TailTwin>,
+}
+
+/// A texture of one texel per block whose mips map the memory of a block-compressed texture's
+/// tail, for copies to and from it. At many extents Metal copies to and from such a tail at
+/// other places than sampling reads, but copies an uncompressed texture's right, and both lay
+/// their mips out alike.
+pub(super) struct TailTwin {
+    pub(super) raw: Obj<ProtocolObject<dyn MTLTexture>>,
+    /// What one layer's tail maps: the mip, its tiles, and their first page of the tail's.
+    pub(super) binds: Vec<(u32, [u32; 2], u32)>,
 }
 
 impl Device {
@@ -423,7 +548,7 @@ impl CommandList<'_> {
         let layer = image * u64::from(region.extent[2].max(1));
         let bytes = layer * u64::from(region.layers);
         let (buffer, offset) = self.buffer_at(src.address().0, bytes, "texture copy source");
-        let (texture, region) = (dst.raw.clone(), *region);
+        let (texture, region) = dst.copied(region);
         self.compute(move |e, _| {
             for l in 0..region.layers {
                 // SAFETY: the source range lies within a live buffer (checked above); Metal
@@ -452,7 +577,7 @@ impl CommandList<'_> {
         let layer = image * u64::from(region.extent[2].max(1));
         let bytes = layer * u64::from(region.layers);
         let (buffer, offset) = self.buffer_at(dst.address().0, bytes, "texture copy destination");
-        let (texture, region) = (src.raw.clone(), *region);
+        let (texture, region) = src.copied(region);
         self.compute(move |e, _| {
             for l in 0..region.layers {
                 // SAFETY: as in `copy_rows_to_texture`.

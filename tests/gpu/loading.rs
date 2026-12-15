@@ -303,6 +303,83 @@ fn cube_tiles_and_tails_exact() {
     assert_clean();
 }
 
+/// Every mip of a sparse block-compressed texture samples as copied in and copies out the
+/// same, at extents whose mip tails lay out differently.
+#[test]
+fn compressed_tails_sample_as_copied() {
+    let d = device();
+    let read = pipeline(&texel_read::MODULE, "main");
+    let sizes = [
+        (4, 4),
+        (520, 256),
+        (520, 520),
+        (390, 777),
+        (1032, 1032),
+        (4100, 260),
+        (1030, 4100),
+    ];
+    for (w, h) in sizes {
+        let mut desc = TextureDesc::d2(Format::Bc4Unorm, w, h, TextureUsage::SAMPLED);
+        desc.mips = w.max(h).bit_width();
+        let t = d
+            .create_texture(&desc, TextureMemory::Sparse, "compressed tail")
+            .unwrap();
+        let block = d
+            .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sparse_bytes(&t), "tile block")
+            .unwrap();
+        let slots: Vec<u64> = (0..tiles_of(&t).len() as u64).collect();
+        bind_all(&t, &block, &slots);
+        // Two equal endpoints and zero indices: every texel of a block is its first byte.
+        let mut data = texels(&desc, &mut Rng(9));
+        for b in data[0].iter_mut().flat_map(|m| m.as_chunks_mut::<8>().0) {
+            b[1] = b[0];
+            b[2..].fill(0);
+        }
+        let copied = staged_tile_upload(&t, &data);
+        let got = read_mips(&t, &[copied]);
+        let slot = d.alloc_image_slot().unwrap();
+        let source = d.write_sampled(slot, &t, &ViewDesc::default());
+        for (mip, want) in (0..desc.mips).zip(&data[0]) {
+            let [width, height] = mip_extent(&desc, mip);
+            let out = readback::<[f32; 4]>(u64::from(width * height), "texels");
+            let root = upload(
+                &[texel_read::Root {
+                    out: out.gpu(),
+                    source,
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                    mip,
+                }],
+                "root",
+            );
+            let mut list = render().command_list().unwrap();
+            list.dispatch(
+                &read,
+                root.gpu(),
+                [width.div_ceil(8), height.div_ceil(8), 1],
+            );
+            list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+            run_on(render(), list, &[copied]);
+            let wrong = (out.as_slice().unwrap().iter().zip(0..))
+                .filter(|&(texel, i)| {
+                    let (x, y) = (i % width, i / width);
+                    let block = y / 4 * width.div_ceil(4) + x / 4;
+                    (texel[0] * 255.0).round() != f32::from(want[block as usize * 8])
+                })
+                .count();
+            assert_eq!(wrong, 0, "{w}x{h} mip {mip}: texels sampled wrong");
+            assert!(
+                got[0][mip as usize] == *want,
+                "{w}x{h} mip {mip} copied out"
+            );
+        }
+        d.free_image_slot_after_submitted(slot);
+    }
+    assert_clean();
+}
+
 /// A tile bound and filled on the loading queue reads back through a sampled view on the
 /// render queue once the render submit waits the loading point.
 #[test]
