@@ -296,6 +296,25 @@ struct Table {
 }
 
 impl Table {
+    /// How deep the stages run one another: a closest-hit or callable a raygen runs calls the map
+    /// gather, disperse, emitter view and walk-meet callables, the walk-meet one calls the emitter
+    /// view's, and a hit the walks' stage invokes calls the face callable.
+    fn call_depth(&self) -> u32 {
+        let vertex = [self.map_gather, self.disperse, self.emitter_view];
+        let mut depth = if vertex.iter().any(Option::is_some) {
+            2
+        } else {
+            1
+        };
+        if self.walk_meets.is_some() {
+            depth = if self.emitter_view.is_some() { 3 } else { 2 };
+        }
+        if self.manifold_face.is_some() {
+            depth = 3;
+        }
+        depth
+    }
+
     /// The index of the stage `spec`.
     fn stage(specs: &mut Vec<Spec>, spec: Spec) -> u32 {
         let at = specs.iter().position(|s| *s == spec);
@@ -1181,9 +1200,7 @@ impl PathPipeline {
             ],
             // The walks' stage traces its rays and invokes their hits below the raygen's invoke.
             max_recursion: if table.misses.len() > 2 { 2 } else { 1 },
-            // A closest-hit or callable a raygen runs, or a hit the walks' stage invokes, calls
-            // the gather, map gather, disperse, emitter view, face and walk-meet callables.
-            call_depth: if table.misses.len() > 2 { 3 } else { 2 },
+            call_depth: table.call_depth(),
             flags: RayPipelineFlags::scene(device.caps()),
             threads,
         };

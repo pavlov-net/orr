@@ -462,6 +462,10 @@ impl Device {
             None => Source::Default("orr_accept_triangle"),
         });
         let prefix_function = sources.len() - 1;
+        // The dispatcher a trace runs calls the any-hit, a level below it.
+        let call_depth = desc
+            .call_depth
+            .max(desc.max_recursion + u32::from(dispatching.is_some()));
         let started = std::time::Instant::now();
         let ray = RayShared::get(shared)?;
         // Metal's capture layer hands out the compiler's binary functions without its wrapper,
@@ -502,7 +506,7 @@ impl Device {
         {
             linked_key.update(key.as_bytes());
         }
-        linked_key.update(&desc.call_depth.to_le_bytes());
+        linked_key.update(&call_depth.to_le_bytes());
         linked_key.update(&[u8::from(statically)]);
         let states = desc.threads.map(desc.raygens.len(), |i| {
             let s = &desc.stages[desc.raygens[i].stage as usize];
@@ -533,7 +537,7 @@ impl Device {
             let linking = MTL4PipelineStageDynamicLinkingDescriptor::new();
             let refs: Vec<&BinaryFunction> = functions.iter().map(|(f, ..)| &**f).collect();
             linking.setBinaryLinkedFunctions(Some(&objc2_foundation::NSArray::from_slice(&refs)));
-            linking.setMaxCallStackDepth(desc.call_depth as usize);
+            linking.setMaxCallStackDepth(call_depth as usize);
             shared.cached_linked_compute(key.finalize(), self.cached_only, &d, &linking, name)
         });
         let states = states.into_iter().collect::<Result<Vec<_>, _>>()?;
@@ -707,7 +711,7 @@ impl Device {
             hit_stride,
             misses: region(starts[1], miss_stride, desc.misses.len()),
             callables: region(callable_start, callable_stride, desc.callables.len()),
-            call_depth: desc.call_depth,
+            call_depth,
             launch_groups: ray.groups.clone(),
             checks: ray.checks.address(),
             records: Arc::new(records),
