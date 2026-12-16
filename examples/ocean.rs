@@ -3,6 +3,12 @@
 //! query. `--wind M_PER_S` sets the wind, `--sun DEGREES` the sun's elevation, and `--still` holds
 //! the camera and the sea and averages the frames. `--dive` puts the camera under the surface,
 //! looking up at the buoy across the sunlight, and `--size WxH` sizes a headless run's image.
+//!
+//! Windowed runs denoise and upscale with the platform's ray reconstruction, from the render size
+//! `--quality`, `--balanced`, `--performance` or `--ultra-performance` names, else the one that
+//! suits the window. `--frame-generation` presents a generated image between rendered frames, and
+//! F switches it. `--no-vsync` presents without waiting for the display, and an overlay shows
+//! frame and GPU pass times.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +18,8 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, ScreenshotRequest, ViewOutput,
+    AccumulatedImage, Accumulator, Display, DisplayRequest, HookPass, Reconstruction,
+    ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -26,11 +33,14 @@ use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::linked_ocean::{KERNELS, displacement};
 use orr_examples::mesh::MeshBuilder;
+use orr_examples::overlay::Overlay;
+use orr_examples::perf::Perf;
 use orr_examples::scene::direction;
 use orr_examples::sea::water;
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
+    Capture, FrameGenerationSwitch, LensSwitches, Options, Workers, assert_clean, device,
+    enable_reconstruction, fixed_time, mount_at, upscale_quality,
 };
 use orr_ocean::{Ocean, OceanPatches, OceanQueries, OceanState, Spectrum};
 
@@ -104,12 +114,23 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             gpu,
             w.window_handle(),
             w.display_handle(),
-            &DisplayRequest::default(),
+            &DisplayRequest {
+                vsync: !options.has("--no-vsync"),
+                ..DisplayRequest::default()
+            },
             desc.frames_in_flight,
         )
         .expect("display")
     });
+    let upscale = upscale_quality(options);
+    let mut frame_generation = display
+        .as_mut()
+        .map(|d| FrameGenerationSwitch::new(d, options));
+    let reference = options.has("--reference");
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
+    if !options.headless && !reference {
+        enable_reconstruction(&mut renderer);
+    }
     let _workers = Workers::machine(renderer.loading());
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
 
@@ -137,7 +158,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         ..Ocean::default()
     };
     let mut ocean = OceanState::new(gpu, &sea).expect("ocean");
-    let patches = OceanPatches::new(gpu, CELL, RINGS).expect("ocean patches");
+    let rings = options
+        .value("--rings")
+        .map_or(RINGS, |r| r.parse().unwrap());
+    let clusters = options
+        .value("--clusters")
+        .map_or(MAX_CLUSTERS, |r| r.parse().unwrap());
+    let patches = OceanPatches::new(gpu, CELL, rings).expect("ocean patches");
     let mut queries = OceanQueries::new(gpu, 1).expect("ocean queries");
 
     let scene = renderer
@@ -196,18 +223,20 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .expect("instances");
     }
     let water_set = [water];
-    w.set_producer(
-        WATER,
-        Some(&patches.desc(
-            ocean.reach(),
-            displacement::OCEAN,
-            &water_set,
-            (group, 0),
-            MAX_CLUSTERS,
-            MAX_CLUSTERS * 81,
-        )),
-    )
-    .expect("water");
+    if !options.has("--no-water") {
+        w.set_producer(
+            WATER,
+            Some(&patches.desc(
+                ocean.reach(),
+                displacement::OCEAN,
+                &water_set,
+                (group, 0),
+                clusters,
+                clusters * 81,
+            )),
+        )
+        .expect("water");
+    }
     let sun = w
         .add_light(&Light::Directional(solar_disc(to_sun)))
         .expect("sun");
@@ -242,7 +271,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         AccumulatedImage::Mean,
     )
     .expect("accumulator");
-    let lighting = if options.has("--reference") {
+    let lighting = if reference {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
             dielectric_depth: REFERENCE_DEPTH,
@@ -252,6 +281,8 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     } else {
         ViewLighting::default()
     };
+    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut perf = Perf::default();
     let frames = options
         .frames
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
@@ -264,10 +295,15 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         if frames.is_some_and(|n| i >= n) {
             break;
         }
-        if let Some(w) = window.as_mut()
-            && !w.pump_showing_paths(&renderer)
-        {
-            break;
+        if let Some(w) = window.as_mut() {
+            if !w.pump_showing_paths(&renderer) {
+                break;
+            }
+            for key in w.take_keys() {
+                if let (Some(fg), Some(d)) = (frame_generation.as_mut(), display.as_mut()) {
+                    fg.key(d, key);
+                }
+            }
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
         // Headless runs step a fixed clock, so they repeat exactly.
@@ -282,6 +318,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             delta,
         };
         previous = t;
+        if final_frame {
+            log::info!("last readout of GPU pass times:\n{}", perf.figures());
+        }
+        perf.add(f64::from(delta), renderer.stats());
         let (eye, target) = camera(t, still, dive, to_sun);
         let lighting = ViewLighting {
             camera_medium: dive.then_some(water),
@@ -296,9 +336,20 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             })
             .expect("begin frame");
         let id = f.id();
+        let telemetry = f.exposure_telemetry(history);
         let (extent, view_target) = match (&headless_target, f.display()) {
             (Some(t), _) => (extent, ViewTarget::Texture(t)),
-            (None, Some((_, extent))) => (extent, ViewTarget::Display),
+            (None, Some((resolved, extent))) => {
+                let text = perf.readout(
+                    "ocean",
+                    extent,
+                    &resolved,
+                    telemetry.as_ref(),
+                    average.frames(),
+                );
+                overlay.layout(extent, time, &text);
+                (extent, ViewTarget::Display)
+            }
             (None, None) => {
                 last = Some((id, f.end().expect("end frame")));
                 continue;
@@ -339,7 +390,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             texture_filter: TextureFilter::Hardware,
             target: view_target,
         };
-        let output = ViewOutput::default();
+        let output = ViewOutput {
+            reconstruction: Reconstruction::Upscale(upscale),
+            ..ViewOutput::default()
+        };
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
         f.update_scenes(&mut |c| {
@@ -359,8 +413,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
+        let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
             scene_referred: still.then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            ui: Some(&mut ui),
             ..ViewHooks::default()
         };
         f.render_view(&view, &lighting, &output, &mut hooks)
@@ -382,6 +438,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         .and_then(|(id, _)| renderer.screenshots(history, id).pop())
         .map(|shot| Capture::from_screenshot(&shot));
     drop(average);
+    drop(overlay);
     drop(headless_target);
     drop(display);
     drop(queries);
