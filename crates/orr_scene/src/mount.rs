@@ -360,6 +360,9 @@ struct Staging {
     last: Option<TimelinePoint>,
     /// The latest bind of mip tails, which every later batch waits on.
     bound: Option<TimelinePoint>,
+    /// The batches that load from the archive's Metal IO file, whose outcome the mount
+    /// checks before it finishes.
+    file_loads: Vec<TimelinePoint>,
 }
 
 /// A subdivision cage's tables, resident in a block of the mount.
@@ -469,6 +472,7 @@ impl MountTask {
                 ticket: Ticket::empty(Arc::downgrade(loading)),
                 last: None,
                 bound: None,
+                file_loads: Vec::new(),
             }),
             batch: loading.in_flight().limit() / 4,
             accel: Arc::clone(&mounts.accel),
@@ -2641,10 +2645,17 @@ pub(crate) fn submit_staged<'a>(
     });
     let point = match submitted {
         Ok((point, bound)) => {
+            let point = point.expect("staged copies");
             let mut s = task.staging.lock().unwrap();
             s.bound = bound;
-            s.last = point;
-            point.expect("staged copies")
+            s.last = Some(point);
+            let file = |c: &StagedCopy| {
+                matches!(c, StagedCopy::File { .. } | StagedCopy::FileTexture { .. })
+            };
+            if copies.iter().any(file) {
+                s.file_loads.push(point);
+            }
+            point
         }
         Err(e) => {
             task.fail(e);
@@ -2661,10 +2672,6 @@ pub(crate) fn submit_staged<'a>(
     Some(Box::pin(async move {
         if let Err(e) = completion(device, point).await {
             task.fail(e);
-        } else if device.file_loads_failed(point) {
-            task.fail(
-                orr_pack::Error::MetalIo("loads from the Metal IO file failed".into()).into(),
-            );
         }
         drop((copies, ticket, decompressed));
     }))
@@ -2737,7 +2744,27 @@ pub(crate) fn finish<'a>(
 
 async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
     let placed = std::mem::take(&mut *task.placed.lock().unwrap());
-    let copied = task.staging.lock().unwrap().last;
+    let (copied, file_loads) = {
+        let mut s = task.staging.lock().unwrap();
+        (s.last, std::mem::take(&mut s.file_loads))
+    };
+    // Loads from a Metal IO file report failure only once they have run.
+    if let Some(&last) = file_loads.last() {
+        match completion(device, last).await {
+            Err(e) => task.fail(e),
+            Ok(()) => {
+                // Asks for every point, so none stays recorded.
+                let failed =
+                    (file_loads.iter()).fold(false, |f, &p| device.file_loads_failed(p) | f);
+                if failed {
+                    task.fail(
+                        orr_pack::Error::MetalIo("loads from the Metal IO file failed".into())
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
     let error = task.error.lock().unwrap().take();
     let state = match error {
         _ if task.cancel.load(Ordering::Relaxed) => Err(Error::Unmounted(task.id)),
