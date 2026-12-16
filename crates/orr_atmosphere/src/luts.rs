@@ -146,6 +146,7 @@ struct Pipelines {
     ground_irradiance: ComputePipeline,
     fold: ComputePipeline,
     sky_view: ComputePipeline,
+    sky_view_fog: ComputePipeline,
 }
 
 /// Workgroups of $8 \times 8$ threads over a LUT.
@@ -318,6 +319,7 @@ impl AtmosphereState {
                 ground_irradiance: pipeline(device, "ground_irradiance")?,
                 fold: pipeline(device, "fold")?,
                 sky_view: pipeline(device, "sky_view")?,
+                sky_view_fog: pipeline(device, "sky_view_fog")?,
             },
             record,
             block,
@@ -582,8 +584,12 @@ impl AtmosphereState {
                 view: i as u32,
                 ..base
             })?;
-            cx.cmd
-                .dispatch(&self.pipelines.sky_view, s, tiles(SKY_VIEW_SIZE));
+            let pipeline = if self.record.fog_density > 0.0 {
+                &self.pipelines.sky_view_fog
+            } else {
+                &self.pipelines.sky_view
+            };
+            cx.cmd.dispatch(pipeline, s, tiles(SKY_VIEW_SIZE));
         }
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
