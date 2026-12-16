@@ -450,6 +450,8 @@ pub const GLASS_PANE: &str = "glass pane";
 pub const PANE_IOR: f32 = 2.0;
 /// [`GLASS_SPHERE`] of a dispersive glass: IOR [`PRISM_IOR`], Abbe number [`PRISM_ABBE`].
 pub const DISPERSIVE_SPHERE: &str = "dispersive sphere";
+/// [`WIDE_SLAB`] of the dispersive glass at half its transmission weight, white paint at the rest.
+pub const HALF_DISPERSIVE_SLAB: &str = "half dispersive slab";
 /// An upright prism of the dispersive glass: [`prism_corners`] at y = -1 m to 1 m.
 pub const PRISM: &str = "prism";
 pub const PRISM_IOR: f32 = 1.6;
@@ -1345,6 +1347,7 @@ fn cook() -> Arc<[u8]> {
         );
     });
     let slab = || mesh(|b| b.cuboid(0, Vec3::new(0.8, 0.15, 0.5)));
+    let wide_slab = || mesh(|b| b.cuboid(0, Vec3::new(10.0, SLAB_THICKNESS * 0.5, 10.0)));
     let light_floor = Material {
         base_color: [0.0; 3],
         specular_weight: 0.0,
@@ -1401,6 +1404,10 @@ fn cook() -> Arc<[u8]> {
         transmission_dispersion_scale: 1.0,
         transmission_dispersion_abbe_number: PRISM_ABBE,
         ..glass
+    };
+    let half_dispersive = Material {
+        transmission_weight: 0.5,
+        ..dispersive
     };
     let prism = || {
         mesh(|b| {
@@ -1742,11 +1749,7 @@ fn cook() -> Arc<[u8]> {
                     mesh(|b| b.cuboid(0, Vec3::new(0.8, SLAB_THICKNESS * 0.5, 0.5))),
                     vec![tinted],
                 ),
-                model(
-                    WIDE_SLAB,
-                    mesh(|b| b.cuboid(0, Vec3::new(10.0, SLAB_THICKNESS * 0.5, 10.0))),
-                    vec![tinted],
-                ),
+                model(WIDE_SLAB, wide_slab(), vec![tinted]),
                 model(
                     DEPTH_TEXTURED_SLAB,
                     mesh(|b| b.cuboid(0, Vec3::new(0.8, SLAB_THICKNESS * 0.5, 0.5))),
@@ -1817,6 +1820,7 @@ fn cook() -> Arc<[u8]> {
                     mesh(|b| b.sphere(0, 32, 1.0)),
                     vec![dispersive],
                 ),
+                model(HALF_DISPERSIVE_SLAB, wide_slab(), vec![half_dispersive]),
                 model(PRISM, prism(), vec![dispersive]),
                 model(CLEAR_PRISM, prism(), vec![glass]),
                 model(LINE, line, vec![light_floor]),

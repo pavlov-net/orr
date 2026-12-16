@@ -10,8 +10,8 @@ use crate::shaders::types::{CompanionList, LaunchHeader, RayList};
 use crate::shaders::{
     path::COMPANION_LAUNCHES,
     path::state::{
-        PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
-        PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
+        PATH_CHAIN_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS, PATH_SPECTRAL_WORDS,
+        PATH_UPDATE_RECORD_WORDS, PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS,
     },
 };
 
@@ -97,9 +97,9 @@ pub(crate) struct CompanionDispatches {
 
 impl SourceMemory {
     /// The slots of `items` paths, at most [`MAX_SLOTS`], laid out as `layout`, with their cold
-    /// and manifold words where their strides are nonzero, their chain word
-    /// (`PathChain`) where `chain` does, their spectral words (`PathSpectral`) where `spectral`
-    /// does and their debug word where `debug` does.
+    /// and manifold words where their strides are nonzero, their chain words
+    /// (`PATH_CHAIN_WORDS`) where `chain` does, their spectral words (`PathSpectral`) where
+    /// `spectral` does and their debug word where `debug` does.
     pub(crate) fn new(
         device: &Device,
         items: u32,
@@ -131,7 +131,9 @@ impl SourceMemory {
         let manifold = (manifold_words != 0)
             .then(|| words(manifold_words, "path manifold walks"))
             .transpose()?;
-        let chain = chain.then(|| words(1, "path chains")).transpose()?;
+        let chain = chain
+            .then(|| words(PATH_CHAIN_WORDS, "path chains"))
+            .transpose()?;
         let spectral = spectral
             .then(|| words(PATH_SPECTRAL_WORDS, "path wavelengths"))
             .transpose()?;
@@ -416,7 +418,7 @@ fn empty_list(
 /// The parts a slot holds beside its hot words and its record: its cold words, which paths that
 /// may meet a layer, an interior or a walk keep; the words of manifold next-event estimation, which
 /// paths that a directional light may reach through the surfaces of solid glass keep; the chain
-/// word, which paths that may gather caustic photons keep; the spectral words, which paths that
+/// words, which paths that may gather caustic photons keep; the spectral words, which paths that
 /// may split by wavelength keep; and the debug word, which paths whose pipeline may show a debug
 /// view keep; and the list of companion wavelengths, which a view's real-time paths that may split
 /// keep.

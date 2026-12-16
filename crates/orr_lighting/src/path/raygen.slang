@@ -1430,6 +1430,44 @@ struct PathTrail
     bool walked;    // it walked
     uint rays;      // the rays it traced, which a debug view may show
     float exterior; // the IOR its pending shadow job's ray lies in, where its vertex said
+    bool gathers;   // its last vertex left a gather of the caustic photons to run
+
+    uint snapshot;  // 1 past its snapshot where its last vertex split it, else 0
+
+    // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
+    [mutating]
+    void take(inout Payload payload)
+    {
+        gathers = may(MAY_CAUSTICS) && (payload.words.y & PAYLOAD_GATHERS) != 0;
+        snapshot = may(MAY_DISPERSION) ? payload.words.y >> PAYLOAD_SNAPSHOT_SHIFT : 0;
+        payload.words.y &= PAYLOAD_NEXT;
+    }
+
+    // Runs the gather its last vertex left, which adds to the path's radiance and may move the
+    // start of its shadow job's walk (`path_gather`), so it comes before the job.
+    [mutating]
+    void gather()
+    {
+        if (may(MAY_CAUSTICS) && gathers)
+        {
+            Payload p;
+            p.words = uint4(0);
+            call(CALL_GATHER, p);
+            gathers = false;
+        }
+    }
+
+    // Keeps `slot`'s path for its companions where its last vertex split it, past the gather,
+    // whose light they take too. The path's record holds the hero's light feedback alone.
+    [mutating]
+    void keep(PathRoot r, uint slot)
+    {
+        if (may(MAY_DISPERSION) && snapshot != 0)
+        {
+            copy_snapshot(r, slot, companion_snapshot(r.launch.companions, snapshot - 1), 0, true);
+            snapshot = 0;
+        }
+    }
 }
 
 // The depth of the context a hit of a ray of `slot`'s path takes, whose first hot word's flags are
@@ -1948,7 +1986,7 @@ bool fly(float t, bool escapes)
 // not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
 uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
 {
-    PathTrail trail = { false, false, 0, 0.0 };
+    PathTrail trail = {};
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
     // hit object is never copied.
     Traced h = traced_nothing();
@@ -1962,6 +2000,8 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
         ShadowWalk walk = no_shadow_walk();
         if (!UNIFORM_REORDER || live)
         {
+            trail.gather();
+            trail.keep(r, slot);
             w0 = load_coherent(at);
             if ((w0.w & HOT_SHADOW) != 0)
             {
@@ -1979,6 +2019,7 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             {
                 p.words = uint4(1, 0, 0, 0);
                 call(CALL_EXIT, p);
+                trail.take(p);
                 next = NEXT_RAY;
                 if (!UNIFORM_REORDER)
                     continue;
@@ -1991,6 +2032,7 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
                     reorder(0, 1);
                 p.words = uint4(0);
                 call(CALL_FIRST, p);
+                trail.take(p);
                 trail.chain = false;
                 next = may(MAY_WALK) && p.words.y == PAYLOAD_WALKS ? NEXT_WALK : NEXT_RAY;
                 if (!UNIFORM_REORDER)
@@ -2062,6 +2104,7 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             live = false;
             continue;
         }
+        trail.take(p);
         trail.chain = layer;
         if (layer && may(MAY_INTERIORS) && may2(MAY2_THIN_DIELECTRICS))
             trail.exterior = asfloat(p.words.z);
@@ -2076,6 +2119,7 @@ uint run_path(PathRoot r, uint slot, uint4* at, uint next, bool live)
             Payload e;
             e.words = uint4(0);
             call(CALL_EXIT, e);
+            trail.take(e);
         }
     }
     return trail.rays;
@@ -2490,7 +2534,7 @@ public void photon_paths(PathRoot r)
         own = false;
     }
     bool live = own;
-    PathTrail trail = { false, false, 0, 0.0 };
+    PathTrail trail = {};
     Traced h;
     {
         Payload p;
@@ -2624,6 +2668,7 @@ public void update_paths(PathRoot r)
     uint4* record = path_record(r, slot);
     CacheUpdate update = CacheUpdate();
     uint state = pcg3d(uint3(pixel, hash_combine(path_stream(r), r.frame))).y;
+    PathTrail trail = {};
     if (own)
     {
         store_coherent(record + UPDATE_CELL_AT, uint4(0));
@@ -2631,9 +2676,9 @@ public void update_paths(PathRoot r)
         Payload first;
         first.words = uint4(0);
         call(CALL_FIRST, first);
+        trail.take(first);
     }
     bool live = own;
-    PathTrail trail = { false, false, 0, 0.0 };
     Traced h;
     for (;;)
     {
@@ -2643,6 +2688,7 @@ public void update_paths(PathRoot r)
         ShadowWalk walk = no_shadow_walk();
         if (live)
         {
+            trail.gather();
             w0 = load_coherent(at);
             if ((w0.w & HOT_ARRIVED) != 0)
             {
@@ -2698,6 +2744,8 @@ public void update_paths(PathRoot r)
         invoke_path<true>(h, INVOKE_VERTEX, p);
         if (UNIFORM_REORDER && !invokes)
             continue;
+        if (h.hit())
+            trail.take(p);
         if (h.hit() && p.words.x != 0)
             end_path(at);
         else if (h.hit() && may(MAY_LAYERS) && layer_record(h) && may(MAY_INTERIORS) && may2(MAY2_THIN_DIELECTRICS))

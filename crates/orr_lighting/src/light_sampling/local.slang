@@ -6,8 +6,8 @@
 // view's paths trace its camera rays, the samplers run before this frame's surfaces are known,
 // and take the surfaces the last frame's camera rays met in their place (`retraced`). `main`
 // also bounds the tile's surfaces when a slot's emissive entry has a cooked set holding a tree,
-// and `refine` splits those slots toward them. `presample` then draws `LOCAL_SAMPLES` points of
-// each sampler, for the vertices that read a sampler's points ready drawn.
+// and `refine` splits those slots toward them. `presample` then draws samples of the
+// mixture of each sampler and the light tiles, for the vertices that read them ready drawn.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
@@ -642,22 +642,16 @@ void refine(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     write_lookup(at, lane, LOCAL_LIGHTS, n);
 }
 
-// One group per tile, a thread per point: a slot of the tile's sampler and a point of its light,
-// through the light's own distribution; no sample where the sampler holds no slot.
+// One group per tile, a thread per sample its vertices read ready drawn (`local_draw`): none
+// where its sampler has no share, whose vertices read the light tiles themselves.
 [shader("compute")]
-[numthreads(LOCAL_SAMPLES, 1, 1)]
+[numthreads(LOCAL_DRAWS, 1, 1)]
 void presample(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
     uint tile = group.y * root.columns + group.x;
     LocalLights* local = root.local + tile;
-    LightSample s = LightSample();
-    if (local.count > 0)
-    {
-        Sampler rng = Sampler(uint2(tile, lane), root.frame, root.seed ^ 0x6c6f6361u);
-        uint pick = rng.next_bits();
-        uint2 bits = uint2(rng.next_bits(), rng.next_bits());
-        OwenSobol4 u = rng.next4_parts();
-        s = local_sample<Surface>(root.set, local, pick, bits, float4(u.xy(), u.zw()));
-    }
-    local.samples[lane] = s;
+    if (!(local.share > 0.0))
+        return;
+    Sampler rng = Sampler(uint2(tile, lane), root.frame, root.seed ^ 0x6c6f6361u);
+    local.samples[lane] = local_draw<Surface>(root.set, local, lane, rng);
 }

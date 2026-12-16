@@ -141,8 +141,8 @@ public static const uint PAYLOAD_BENT = 1;
 // toward a vertex's shadow ray (`emitter_view_layer`), which a pipeline whose emitters may have
 // one holds. It evaluates the emitter's surface, which no hit stage holds a second copy of.
 public static const uint CALL_EMITTER_VIEW = 5;
-// The callables of the caustic photons: the grid's gather, which a stage that runs a vertex calls
-// where its paths may gather it, the photon's start, which the photons' raygen calls first, and
+// The callables of the caustic photons: the grid's gather, which a raygen calls where a vertex
+// leaves one (PAYLOAD_GATHERS), the photon's start, which the photons' raygen calls first, and
 // its deposit, which that raygen calls where a vertex leaves one.
 public static const uint CALL_GATHER = 10;
 public static const uint CALL_PHOTON_START = 11;
@@ -201,6 +201,13 @@ public static const uint PAYLOAD_WALKED = 1 << 16;  // the path walked
 public static const uint PAYLOAD_WALKS = 1;
 public static const uint PAYLOAD_EXITS = 2;
 public static const uint PAYLOAD_GOES_ON = 3;
+// The bits of those.
+public static const uint PAYLOAD_NEXT = 3;
+// Beside them, what the vertex left for the raygen: the gather of the caustic photons, in the path's
+// words (PATH_CHAIN_WORDS), and from PAYLOAD_SNAPSHOT_SHIFT on, 1 past the snapshot it took where it
+// split the path by wavelength, which the raygen fills (`copy_snapshot`), or 0.
+public static const uint PAYLOAD_GATHERS = 1 << 2;
+public static const uint PAYLOAD_SNAPSHOT_SHIFT = 3;
 // What the callable of a vertex in an interior's medium runs, by its payload's second word: a
 // scatter's vertex, the walk a scatter starts, and the vertex where a walk stopped at its cap
 // leaves the interior.
@@ -368,6 +375,10 @@ public struct PathChain
         return through ? keep : float3(1.0);
     }
 }
+
+// The words of a path that may gather caustic photons: its chain (`PathChain`), then what its last
+// vertex hands their gather (`GatherCall`).
+[Host] public static const uint PATH_CHAIN_WORDS = 4;
 
 // The chain of a path whose first vertex is yet to come: every light it finds is its own.
 public PathChain new_chain()

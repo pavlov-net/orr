@@ -135,12 +135,12 @@ static const float NEE_METAL_ROUGHNESS = 0.3;
 // Where a launch's paths keep their state (`path.state`): every slot's PATH_HOT_WORDS hot
 // words and its record, of PATH_VIEW_RECORD_WORDS, PATH_UPDATE_RECORD_WORDS or
 // PATH_PHOTON_RECORD_WORDS by its source, at a fixed stride; and where its pipeline's paths may reach
-// them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or a walk,
-// its manifold words (path_manifold_words()) where they may walk one, a word a slot (`PathChain`) where
-// they may gather caustic photons, its spectral words (`PathSpectral`) where they may split by
-// wavelength, and a word a slot for what a debug view of the path's first vertex shows where its
-// pipeline may show one; null elsewhere. A view's real-time paths that may split by wavelength
-// also list their companions (`CompanionList`).
+// them, its cold words (`path_cold_words` a slot) where they may meet a layer, an interior or a
+// walk, its manifold words (path_manifold_words()) where they may walk one, PATH_CHAIN_WORDS words
+// (`PathChain` and the gather its last vertex left) where they may gather caustic photons, its
+// spectral words (`PathSpectral`) where they may split by wavelength, and a word a slot for what a
+// debug view of the path's first vertex shows where its pipeline may show one; null elsewhere. A
+// view's real-time paths that may split by wavelength also list their companions (`CompanionList`).
 public struct LaunchHeader
 {
     uint4* hot;

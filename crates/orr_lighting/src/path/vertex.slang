@@ -65,11 +65,11 @@ public uint4* path_manifold(PathRoot r, uint slot)
     return r.launch.manifold + slot * path_manifold_words();
 }
 
-// The chain word of the slice's `slot`th path (`PathChain`), where its paths may gather caustic
-// photons.
+// The chain words of the slice's `slot`th path (PATH_CHAIN_WORDS), where its paths may gather
+// caustic photons.
 uint4* path_chain(PathRoot r, uint slot)
 {
-    return r.launch.chain + slot;
+    return r.launch.chain + slot * PATH_CHAIN_WORDS;
 }
 
 // The spectral words of the slice's `slot`th path (`PathSpectral`), where its paths may split by
@@ -736,13 +736,12 @@ struct LightPick
 
 // Draws the light candidates of the vertex at `position` with shading normal `normal`, weighed by
 // `b`, where the vertex `estimates`: one directional light with the vertex's directional share,
-// else `candidates` from its pixel's tile, and where `LOCAL` and `local` hold the points this frame
-// drew of its screen tile's local sampler for that sampler's share of them (`LightPick.local`); a
-// vertex that never draws from it holds none of that. One sampler dimension and six per
-// candidate, as `nee_draw`. The direction `wi` the vertex's scatter drew, where it `scatters`
-// other than by a delta lobe, is evaluated beside the winner's, into `f`, `pdf` and `diffuse`, so
-// the vertex holds the BSDF's evaluation once, and where `extra` holds, the direction `extra_dir`
-// into `extra_f`. A point in a medium has a zero `normal`.
+// else `candidates` from its pixel's light tile, or where `LOCAL` and `local` hold from what its
+// view drew for its screen tile's vertices (`LightPick.local`); a vertex that never draws from
+// those holds none of that. Three sampler dimensions and two per candidate. The direction `wi` the
+// vertex's scatter drew, where it `scatters` other than by a delta lobe, is evaluated beside the
+// winner's, into `f`, `pdf` and `diffuse`, so the vertex holds the BSDF's evaluation once, and where
+// `extra` holds, the direction `extra_dir` into `extra_f`. A point in a medium has a zero `normal`.
 LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, bool local, bool scatters, float3 wi, out float3 f, out float pdf, out float3 diffuse, inout Sampler rng, bool extra, float3 extra_dir, out float3 extra_f)
 {
     LightSetGpu* set = r.set;
@@ -767,7 +766,7 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
     pdf = 0.0;
     diffuse = float3(0.0);
     extra_f = float3(0.0);
-    uint end = rng.dimension + 1 + 6 * candidates;
+    uint end = rng.dimension + 3 + 2 * candidates;
     NeeVertex v = nee_vertex(set, position, normal, pixel, nullptr);
     if (LOCAL && local)
     {
@@ -796,31 +795,37 @@ LightPick pick_light<let LOCAL : bool, B : IVertexScatter>(PathRoot r, B b, floa
             k.sum = 1.0 / c.pdf;
         }
     }
-    for (uint i = 0; i < (directional ? 0 : k.drawn); i++)
+    // The candidates' picks are evenly spaced from one draw, so that no two take one sample.
+    else if (k.drawn > 0)
     {
-        ResolvedLightSample c = nee_tile_candidate<LOCAL>(set, v, local, rng);
-        float u = rng.next();
-        if (!(c.pdf > 0.0) || ((b.no_environment() || environment_by_rays(r)) && c.kind == LIGHT_SAMPLE_ENVIRONMENT))
-            continue;
-        float target = luminance_rec2020(c.radiance) * b.density(c.dir);
-        float w = target / c.pdf;
-        if (!(w > 0.0) || !isfinite(w))
-            continue;
-        k.sum += w;
-        if (u * k.sum < w)
+        uint pick = rng.next_bits();
+        uint stride = 0xffffffffu / candidates;
+        for (uint i = 0; i < candidates; i++)
         {
-            k.dir = c.dir;
-            k.distance = c.distance;
-            k.radiance = c.radiance;
-            k.pdf = c.pdf;
-            k.kind = c.kind;
-            k.light = c.light;
-            k.target = target;
-            if (may2(MAY2_COATED_EMITTERS))
+            ResolvedLightSample c = nee_tile_candidate<LOCAL>(set, v, local, pick + i * stride, rng);
+            float u = rng.next();
+            if (!(c.pdf > 0.0) || ((b.no_environment() || environment_by_rays(r)) && c.kind == LIGHT_SAMPLE_ENVIRONMENT))
+                continue;
+            float target = luminance_rec2020(c.radiance) * b.density(c.dir);
+            float w = target / c.pdf;
+            if (!(w > 0.0) || !isfinite(w))
+                continue;
+            k.sum += w;
+            if (u * k.sum < w)
             {
-                k.view = c.view;
-                k.position = c.position;
-                k.triangle = c.triangle;
+                k.dir = c.dir;
+                k.distance = c.distance;
+                k.radiance = c.radiance;
+                k.pdf = c.pdf;
+                k.kind = c.kind;
+                k.light = c.light;
+                k.target = target;
+                if (may2(MAY2_COATED_EMITTERS))
+                {
+                    k.view = c.view;
+                    k.position = c.position;
+                    k.triangle = c.triangle;
+                }
             }
         }
     }
@@ -1153,14 +1158,14 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     }
     // What the vertex hands the gather of the caustic photons' grid. A view of the direct light
     // alone gathers nothing, but where the vertex's job walks its gather still draws the point the
-    // job's ownership takes (`path_gather`), as in a view of all the light.
-    GatherCall gather = {};
+    // job's ownership takes (`path_gather`), as in a view of all the light. The reference's map
+    // reads no cell to draw one in.
     bool reads = owns && !bent && caustics_hold_light(r.caustics) && counted;
     bool gathers = owns && !bent && caustics_hold_light(r.caustics) && path_gathered(r, counted);
-    bool places = may2(MAY2_MANIFOLDS) && reads && !gathers && path_manifolds(r);
+    bool places = may2(MAY2_MANIFOLDS) && reads && !gathers && !(may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP) && path_manifolds(r);
     if (gathers || places)
     {
-        gather = gather_call(x, b.diffuse_reflection(), thin_walled(g) ? b.diffuse_transmission() : float3(0.0), throughput, gathers ? cone.x : -cone.x, rng);
+        GatherCall gather = gather_call(x, b.diffuse_reflection(), thin_walled(g) ? b.diffuse_transmission() : float3(0.0), throughput, gathers ? cone.x : -cone.x, rng);
         // The reference's map evaluates the vertex's BSDF per photon, in a callable of its own.
         if (may(MAY_REFERENCE) && r.caustics.mode == CAUSTICS_MAP)
         {
@@ -1169,6 +1174,12 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             BsdfParams p = on.params(r, x, cold, inside, exterior);
             call_map_gather(map_gather_call(gather, p, x, exterior, false, thin_walled(g), throughput));
         }
+        // A vertex without diffuse lobes reads no cell.
+        else if (!any(asfloat(gather.front.xyz) > 0.0) && !any(asfloat(gather.back.xyz) > 0.0))
+            gathers = places = false;
+        // Stored before the light pick, which would hold it in registers.
+        else
+            store_gather(r, slot, gather);
     }
 
     // One light, resampled from the vertex's candidates, as a pending shadow job. A chain vertex
@@ -1511,10 +1522,9 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         store_coherent(at + 2, job);
     }
     if (gathers || places && (job_light == MANIFOLD_JOB_INSIDE || job_light == MANIFOLD_JOB_OUTSIDE))
-        call_gather(gather);
-    // Its record holds the hero's light feedback alone.
-    if (LAYER && may(MAY_DISPERSION) && snapshot != NO_SNAPSHOT)
-        copy_snapshot(r, slot, companion_snapshot(r.launch.companions, snapshot), 0, true);
+        left |= PAYLOAD_GATHERS;
+    if (LAYER && may(MAY_DISPERSION))
+        left |= (snapshot + 1) << PAYLOAD_SNAPSHOT_SHIFT;
     return left;
 }
 
@@ -1820,7 +1830,7 @@ bool path_gathered(PathRoot r, bool counted)
 // its geometric normal on the side its path arrives from; what its diffuse lobes give on that side
 // and through it, each times the path's throughput there, with its footprint; and the sampler
 // dimension the gather draws from.
-public struct GatherCall
+struct GatherCall
 {
     uint4 at;
     uint4 front;
@@ -1842,21 +1852,29 @@ GatherCall gather_call(PathVertex x, float3 front, float3 back, float3 throughpu
     return c;
 }
 
-// Runs the gather's callable, which adds what it gathers to the path's radiance.
-void call_gather(GatherCall c)
+// The first of a path's gather words, past its chain word.
+static const uint PATH_GATHER_WORD = 1;
+
+void store_gather(PathRoot r, uint slot, GatherCall c)
 {
-    call(CALL_GATHER, c);
+    uint4* words = path_chain(r, slot) + PATH_GATHER_WORD;
+    store_coherent(words, c.at);
+    store_coherent(words + 1, c.front);
+    store_coherent(words + 2, c.back);
 }
 
-// The gather's callable for `slot`'s path: the grid's irradiance at the vertex `c` names by its
-// diffuse lobes (`grid_gather`), into the path's radiance unless its width is negated. Where the
-// vertex's job walks, the photons its read takes were each left to an estimate or not where they
-// deposited, across the cell it read: the job's estimate takes the light its chains bring through
-// the diffuse lobes where it would own them at a point of that cell, which the gather draws on the
-// side the job leaves from, as its photons may land there (`cell_point`), and leaves in the walk's
-// start word beside GATHER_POINT, with the job's ray's offset off the surface, for `trace_shadow`.
-public void path_gather(PathRoot r, uint slot, GatherCall c)
+// The gather's callable for `slot`'s path: the grid's irradiance at the vertex its gather words
+// name by its diffuse lobes (`grid_gather`), into the path's radiance unless its width is negated.
+// Where the vertex's job walks, the photons its read takes were each left to an estimate or not
+// where they deposited, across the cell it read: the job's estimate takes the light its chains
+// bring through the diffuse lobes where it would own them at a point of that cell, which the gather
+// draws on the side the job leaves from, as its photons may land there (`cell_point`), and leaves
+// in the walk's start word beside GATHER_POINT, with the job's ray's offset off the surface, for
+// `trace_shadow`.
+public void path_gather(PathRoot r, uint slot)
 {
+    uint4* words = path_chain(r, slot) + PATH_GATHER_WORD;
+    GatherCall c = { load_coherent(words), load_coherent(words + 1), load_coherent(words + 2) };
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = c.back.w;
     float4 u = rng.next4();
@@ -2103,7 +2121,7 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
         return false;
     LightSetGpu* set = r.set;
     NeeVertex v = nee_vertex(set, caster.point, float3(0.0), pixel, nullptr);
-    ResolvedLightSample c = rng.next() < v.share ? nee_directional_draw(set, v, rng) : nee_tile_candidate<false>(set, v, false, rng);
+    ResolvedLightSample c = rng.next() < v.share ? nee_directional_draw(set, v, rng) : nee_tile_candidate<false>(set, v, false, rng.next_bits(), rng);
     PhotonStart p;
     PhotonRay light;
     if (!photon_lit(r, caster, c, p, light))
@@ -3366,7 +3384,7 @@ float3 capped_share(PathRoot r, Walk e, float3 origin, float3 arrival, float3 su
 // agree on, by next-event estimation every time, and draws its next ray by the exit's cosine lobe.
 // The exit is the walk's bounce, which its entry counted. A walk `capped` at its cap takes the
 // share of its throughput it would yet carry out here (`capped_share`).
-void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex x, float2 cone, uint4 input)
+uint path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex x, float2 cone, uint4 input)
 {
     bool capped = input.x != 0;
     // A re-run weighs the light of the job the vertex left where a manifold walk bent it, from the
@@ -3443,13 +3461,15 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
             gathers = false;
             call_map_gather(map_gather_call(gather, g.bsdf, x, 1.0, true, false, throughput));
         }
+        else
+            store_gather(r, slot, gather);
     }
     if (may2(MAY2_MANIFOLDS))
     {
         if (bent)
         {
             bent_add(r, slot, walk, at, scatter_f, float3(0.0), sides_agree(g.normal, g.geometric_normal, wi));
-            return;
+            return 0;
         }
     }
     float job_blue = 0.0;
@@ -3505,8 +3525,7 @@ void path_exit_vertex<M : IMedium>(PathRoot r, uint slot, uint4* at, PathVertex 
         PathChain past = { float3(0.0), false };
         store_chain(path_chain(r, slot), past, new_chain());
     }
-    if (gathers)
-        call_gather(gather);
+    return gathers ? PAYLOAD_GATHERS : 0;
 }
 
 // The whole vertex of a plain opaque hit `h` of `slot`'s ray, invoked with the ray's cover
@@ -3688,7 +3707,7 @@ void path_hit_as<S : ISurfaces, M : IMedium, H : IHit, T : ISectionMaterial, let
     // The surface the vertex where a walk leaves takes: this one, where a walk leaves here, or
     // where one starts here, this one seen from the ray, for where it stops at its cap and the
     // point its steps count from.
-    if (path_walks(LAYER) && left != 0)
+    if (path_walks(LAYER) && (left & PAYLOAD_NEXT) != 0)
         store_exit(path_cold(r, slot), exit_vertex_of(x, dir, !exits));
     payload.y = left;
     // A layer's hit hands its shadow job's exterior to the raygen.
@@ -3731,9 +3750,9 @@ void store_exit(uint4* cold, PathVertex x)
 // runs, on the surface its path's cold words hold (`store_exit`): the one the walk's last step met,
 // or, `capped` where the walk stopped at its cap, the one it entered, which the vertex that started
 // it left there.
-public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, uint4 input)
+public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
 {
-    bool capped = input.x != 0;
+    bool capped = payload.x != 0;
     uint4* at = path_hot(r, slot);
     PathVertex x;
     {
@@ -3752,7 +3771,7 @@ public void path_walk_exit<M : IMedium>(PathRoot r, uint slot, uint4 input)
         x.origin_scale = asfloat(b.z);
         x.view = x.surface.normal;
     }
-    path_exit_vertex<M>(r, slot, at, x, halves(load_coherent(at + 2).x), input);
+    payload.y = path_exit_vertex<M>(r, slot, at, x, halves(load_coherent(at + 2).x), payload);
 }
 
 // Vertex `x` where a subsurface walk leaves, reached along `dir`: its normals face out, along the
@@ -3875,7 +3894,7 @@ public void path_first<M : IMedium>(PathRoot r, uint slot, inout uint4 payload)
     payload.y = path_vertex<M, 1, GBufferLight, OnOpaque, false>(r, slot, at, x, -x.view, behind ? 0.0 : distance, footprint, GBufferLight(), OnOpaque(), payload, exterior);
     // Where the walk the vertex starts stops at its cap it leaves here, and its steps count from
     // here.
-    if (path_walks(false) && payload.y == PAYLOAD_WALKS)
+    if (path_walks(false) && (payload.y & PAYLOAD_NEXT) == PAYLOAD_WALKS)
         store_exit(path_cold(r, slot), exit_vertex_of(x, -x.view, true));
 }
 
