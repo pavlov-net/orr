@@ -1321,6 +1321,17 @@ impl Scenes {
     }
 
     #[cfg(feature = "testing")]
+    pub(crate) fn global_table_entries(&self) -> crate::testing::GlobalTableEntries {
+        let m = &self.core.mounts;
+        crate::testing::GlobalTableEntries {
+            models: m.models.capacity(),
+            meshes: m.meshes.capacity(),
+            materials: self.core.materials.table.capacity(),
+            model_materials: m.model_materials.capacity(),
+        }
+    }
+
+    #[cfg(feature = "testing")]
     pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
         let t = &self.core.scene(scene)?.tables;
         Ok(crate::testing::TableEntries {
