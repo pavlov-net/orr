@@ -375,7 +375,7 @@ impl Stage {
             if let Err(e) = residency_failed(r, baseline) {
                 break Err(e);
             }
-            if !busy(r) {
+            if !r.busy() {
                 quiet += 1;
                 if quiet == SETTLED_FRAMES {
                     break Ok((frames, mask.expect("each frame here asks for its mask")));
@@ -507,7 +507,7 @@ impl Stage {
             }
             let r = self.renderer.residency();
             residency_failed(r, baseline)?;
-            if n >= skip && busy(r) {
+            if n >= skip && r.busy() {
                 let why = format!("frame {n} of a run was still loading");
                 if !after {
                     return Err(why);
@@ -774,13 +774,6 @@ pub(crate) fn lighting(
         },
         Mode::RealTime => base,
     }
-}
-
-/// Whether anything is loading or waits to: loads sent, units in flight, requests dropped or
-/// held back, texture feedback lost.
-pub(crate) fn busy(r: &ResidencyStats) -> bool {
-    r.loads + r.unserved() + r.texture_feedback_lost > 0
-        || r.classes.iter().any(|c| c.loading_bytes > 0)
 }
 
 /// Whether anything failed to load since the scene's mount, whose counts `baseline` held.

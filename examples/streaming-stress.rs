@@ -261,7 +261,6 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         budgets: Budgets {
             texture_pool: PoolSize::Bytes(budget),
             mesh_page_pool: PoolSize::Bytes(mesh_budget),
-            mesh_resident_max: 0,
             ..Budgets::default()
         },
         ..RendererDesc::default()

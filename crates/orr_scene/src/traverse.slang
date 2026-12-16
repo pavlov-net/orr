@@ -392,12 +392,12 @@ float projected_cut(RtCutGpu* cuts, uint k, float scale, float distance)
     return cuts[k].error * scale / max(distance, 1e-3) * root.scene.focus_pixels;
 }
 
-// The coarsest built cached cut from `lowest` on whose error at `distance` stays at or under
+// The coarsest built cached cut whose error at `distance` stays at or under
 // `limit` pixels, or else the finest built one.
-uint coarsest_cut(MeshGpu* mesh, float scale, float distance, float limit, uint lowest)
+uint coarsest_cut(MeshGpu* mesh, float scale, float distance, float limit)
 {
     uint built = mesh.rt_cut_count - 1;
-    for (uint k = mesh.rt_cut_count; k > lowest; k--)
+    for (uint k = mesh.rt_cut_count; k > 0; k--)
     {
         uint c = k - 1;
         if (c < mesh.fine_cuts && mesh.rt_cuts[c].blas == 0)
@@ -409,21 +409,15 @@ uint coarsest_cut(MeshGpu* mesh, float scale, float distance, float limit, uint 
     return built;
 }
 
-// The first cached cut a copy of `inst` may trace: a finer cut has no section-mask BLAS.
-uint lowest_cut(MeshGpu* mesh, InstanceGpu inst)
-{
-    return (inst.variant >> 16) != 0 ? mesh.fine_cuts : 0;
-}
-
 // The cached cut a slot traces at `distance`, kept within 15% of its error from the one its
 // PTLAS instance holds when that instance `holds` a cut of `mesh`.
-uint cached_cut(MeshGpu* mesh, SlotStateGpu st, bool holds, float scale, float distance, float limit, uint lowest)
+uint cached_cut(MeshGpu* mesh, SlotStateGpu st, bool holds, float scale, float distance, float limit)
 {
-    uint fresh = coarsest_cut(mesh, scale, distance, limit, lowest);
-    if (!holds || !has_focus() || st.rt_lod >= mesh.rt_cut_count || st.rt_lod < lowest || mesh.rt_cuts[st.rt_lod].blas == 0)
+    uint fresh = coarsest_cut(mesh, scale, distance, limit);
+    if (!holds || !has_focus() || st.rt_lod >= mesh.rt_cut_count || mesh.rt_cuts[st.rt_lod].blas == 0)
         return fresh;
     uint current = st.rt_lod;
-    uint coarser = coarsest_cut(mesh, scale, distance, limit / RT_HYSTERESIS, lowest);
+    uint coarser = coarsest_cut(mesh, scale, distance, limit / RT_HYSTERESIS);
     if (coarser > current)
         return coarser;
     if (projected_cut(mesh.rt_cuts, current, scale, distance) > limit * RT_HYSTERESIS)
@@ -617,7 +611,7 @@ void init(uint3 id: SV_DispatchThreadID)
     c.rt_limit = traced_l.cached;
     bool holds = (st.rt_flags & RT_WRITTEN) != 0 && st.rt_model == traced.model;
     if (ray)
-        c.rt_cut = cached_cut(traced_mesh, st, holds, c.rt_scale, traced_distance, traced_l.cached, lowest_cut(traced_mesh, traced));
+        c.rt_cut = cached_cut(traced_mesh, st, holds, c.rt_scale, traced_distance, traced_l.cached);
     // The BLAS of a finer cut stay while a slot's PTLAS instance or this frame's cut names them.
     if (holds)
         touch_cut(cut, traced_mesh, st.rt_lod);
@@ -638,9 +632,9 @@ void init(uint3 id: SV_DispatchThreadID)
         float far_distance = focus_distances(s, place(p, ray_sphere.xyz), ray_sphere.w * p.scale).y;
         if (ray && ray_mesh.rt_cut_count > 0)
         {
-            c.far_cut = coarsest_cut(ray_mesh, p.scale * traced_l.scale, far_distance, traced_l.cached, 0);
+            c.far_cut = coarsest_cut(ray_mesh, p.scale * traced_l.scale, far_distance, traced_l.cached);
             touch_cut(cut, ray_mesh, c.far_cut);
-            want_cut(cut, ray_mesh, p.scale * traced_l.scale, far_distance, traced_l.cached, 0);
+            want_cut(cut, ray_mesh, p.scale * traced_l.scale, far_distance, traced_l.cached);
         }
         // Its far instance holds a cut of the model it was last written with, which the fade
         // may have turned from or its chain replaced.
@@ -657,7 +651,7 @@ void init(uint3 id: SV_DispatchThreadID)
         if (ray && traced_mesh.level_count > 0 && traced_l.level >= 0)
             c.rt_cut = min(uint(traced_l.level), traced_mesh.rt_cut_count - 1);
         if (ray && traced_mesh.level_count == 0)
-            want_cut(cut, traced_mesh, c.rt_scale, traced_distance, traced_l.cached, lowest_cut(traced_mesh, traced));
+            want_cut(cut, traced_mesh, c.rt_scale, traced_distance, traced_l.cached);
         ray = false;
     }
     if (mesh.level_count > 0)
@@ -693,7 +687,7 @@ void init(uint3 id: SV_DispatchThreadID)
         InterlockedMin(cut.model_cut[inst.model], c.rt_cut);
     }
     if (ray && !gather)
-        want_cut(cut, mesh, p.scale * l.scale, distance, l.cached, lowest_cut(mesh, inst));
+        want_cut(cut, mesh, p.scale * l.scale, distance, l.cached);
     if (gather)
         c.flags |= CUT_TRAVERSED | (gathers_parts(mesh, inst, st) ? CUT_PARTS : 0);
     if (raster)
@@ -860,10 +854,10 @@ void touch_cut(CutGpu* cut, MeshGpu* mesh, uint k)
 }
 
 // Asks for the finer cut of a streaming mesh that would serve a copy tracing a cached cut, when
-// no built cut does. From `lowest` on, no finer cut can serve it.
-void want_cut(CutGpu* cut, MeshGpu* mesh, float scale, float distance, float limit, uint lowest)
+// no built cut does.
+void want_cut(CutGpu* cut, MeshGpu* mesh, float scale, float distance, float limit)
 {
-    if (mesh.fine_cuts == 0 || lowest >= mesh.fine_cuts || !has_focus())
+    if (mesh.fine_cuts == 0 || !has_focus())
         return;
     float have = projected_cut(mesh.rt_cuts, mesh.fine_cuts, scale, distance);
     if (have <= limit)
@@ -1185,9 +1179,8 @@ void fall_back(SceneRoot* s, CutGpu* cut, uint slot, uint why)
     SlotCutGpu c = cut.slots[slot];
     cut.slots[slot].flags = (c.flags & ~(CUT_TRAVERSED | CUT_OWNER)) | CUT_FELL_BACK;
     InterlockedAdd(cut.counters[why], 1);
-    InstanceGpu inst = s.instances[slot];
-    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
-    want_cut(cut, mesh, c.rt_scale, c.rt_detail, c.rt_limit, lowest_cut(mesh, inst));
+    MeshGpu* mesh = s.meshes + s.models[s.instances[slot].model].mesh;
+    want_cut(cut, mesh, c.rt_scale, c.rt_detail, c.rt_limit);
 }
 
 // The f32 bits of the distance that orders a gathered cut's admission: its nearest slot's.
@@ -1273,7 +1266,7 @@ uint cut_jobs(SceneRoot* s, uint slot, SlotCutGpu c)
 // an entry. A gathered cut that holds no cluster traces its cached cut, as does every one in
 // a frame whose traversal dropped nodes: which items a full queue drops hangs on the order
 // threads ran in, while whether the first full pass dropped any does not. Distant slots take
-// their model's merged cut, a copy with a section mask none finer than its mask's first cut.
+// their model's merged cut.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void assign(uint3 id: SV_DispatchThreadID)
@@ -1288,7 +1281,7 @@ void assign(uint3 id: SV_DispatchThreadID)
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     if ((c.flags & CUT_DISTANT) != 0)
     {
-        cut.slots[slot].rt_cut = max(cut.model_cut[inst.model], lowest_cut(mesh, inst));
+        cut.slots[slot].rt_cut = cut.model_cut[inst.model];
         InterlockedAdd(cut.counters[CUT_MERGED], 1);
         return;
     }

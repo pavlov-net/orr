@@ -63,7 +63,8 @@ use orr_pack::{Archive, Blob};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
-    self, AccelShared, Animated, ClusterInfo, Cut, CutMember, CutRow, FineCut, PageMicromap,
+    self, AccelShared, Animated, ClusterInfo, Cut, CutMember, CutRow, FineCut, FineSource,
+    PageMicromap,
 };
 use crate::clas_pool::{self, ClasPool, NO_UNIT, PageBuild, PoolBatch, PoolMicromap, Shortfall};
 use crate::clusters::ClusterTable;
@@ -77,8 +78,9 @@ use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
 use crate::neural::NeuralLink;
 use crate::residency::{
-    Demand, HOLD_FRAMES, HeapUse, Held, Holder, InFlight, Key, Limits, MARK_TENTHS, Plan, Priority,
-    RequestSource, Residency, ResidencyClass, ResidencyStats, UnitDesc, response_period,
+    Demand, HOLD_FRAMES, HeapUse, Held, Holder, InFlight, Key, Limits, MARK_TENTHS, PlacedBytes,
+    Plan, Priority, RequestSource, Residency, ResidencyClass, ResidencyStats, UnitDesc,
+    response_period,
 };
 use crate::scenes::PoolBytes;
 use crate::shaders::page_decode::PageDecodeRoot;
@@ -280,7 +282,7 @@ enum FineState {
     /// Built, last reported in use at `touched`, referencing `locks`. Once `shed` its table
     /// entry is empty, so no copy takes it up, and it goes like any cut no frame uses.
     Built {
-        cut: FineCut,
+        cut: Box<FineCut>,
         touched: u64,
         locks: Locks,
         shed: bool,
@@ -314,20 +316,16 @@ pub(crate) struct CutTask {
     accel: Arc<AccelShared>,
     /// The pool of the CLAS its build reads.
     clas: Option<Arc<ClasPool>>,
-    cut: Cut,
-    members: Vec<CutMember>,
-    /// The mesh's animated parts.
-    parts: u32,
+    source: FineSource,
 }
 
-/// A finer cut built, handed over once its build has completed.
+/// Finer cuts built together, handed over once their build has completed.
 pub(crate) struct CutBatch {
-    mount: MountId,
-    mesh: u32,
-    slot: u32,
+    /// Each one's mount, mesh and slot.
+    slots: Vec<(MountId, u32, u32)>,
     point: Option<TimelinePoint>,
-    /// Its table record and memory.
-    cut: Result<(RtCutGpu, FineCut)>,
+    /// Their table records and memory.
+    cuts: Result<Vec<(RtCutGpu, Box<FineCut>)>>,
 }
 
 impl CutBatch {
@@ -336,23 +334,40 @@ impl CutBatch {
     }
 }
 
-/// Builds a finer cut on the loading thread.
-pub(crate) fn build_cut<'a>(loading: &'a Loading, device: &'a Device, t: CutTask) -> Resumable<'a> {
+/// Takes the finer cuts of the next build from the front of `queue`: those that fit a batch
+/// of clusters, at least one.
+pub(crate) fn next_cuts(queue: &mut VecDeque<CutTask>) -> Vec<CutTask> {
+    let mut clusters = 0;
+    let fit = queue.iter().take_while(|t| {
+        clusters += t.source.members.len();
+        clusters <= accel::BATCH_CLUSTERS
+    });
+    let n = fit.count().max(1).min(queue.len());
+    queue.drain(..n).collect()
+}
+
+/// Builds finer cuts on the loading thread, all at once: a build waits for the GPU once,
+/// however many it holds.
+pub(crate) fn build_cuts<'a>(
+    loading: &'a Loading,
+    device: &'a Device,
+    tasks: Vec<CutTask>,
+) -> Resumable<'a> {
     Box::pin(async move {
-        let k = &t.accel.kernels;
-        let clas = t.clas.as_deref();
-        let built = accel::build_fine_cut(device, k, clas, t.cut, &t.members, t.parts).await;
-        let (cut, point) = match built {
-            Ok((r, c, p)) => (Ok((r, c)), Some(p)),
+        let Some(first) = tasks.first() else {
+            return;
+        };
+        let (accel, clas) = (Arc::clone(&first.accel), first.clas.clone());
+        let (slots, sources): (Vec<_>, Vec<_>) = tasks
+            .into_iter()
+            .map(|t| ((t.mount, t.mesh, t.slot), t.source))
+            .unzip();
+        let built = accel::build_fine_cuts(device, &accel.kernels, clas.as_deref(), sources).await;
+        let (cuts, point) = match built {
+            Ok((cuts, p)) => (Ok(cuts), Some(p)),
             Err(e) => (Err(e), None),
         };
-        loading.push_cut(CutBatch {
-            mount: t.mount,
-            mesh: t.mesh,
-            slot: t.slot,
-            point,
-            cut,
-        });
+        loading.push_cuts(CutBatch { slots, point, cuts });
     })
 }
 
@@ -554,7 +569,10 @@ pub(crate) struct Streaming {
     /// What the latest sample since the last step found each class wants.
     demand: Option<[Demand; ResidencyClass::ALL.len()]>,
     /// Finer cuts freed once the frame has completed.
-    retired_cuts: Vec<(u64, FineCut)>,
+    retired_cuts: Vec<(u64, Box<FineCut>)>,
+    /// Finer cuts whose records no scene update has taken yet, by mount, mesh and slot: their
+    /// section-mask BLAS are to build.
+    published: Vec<(MountId, u32, usize)>,
     mounts: FxHashMap<MountId, MountStreams>,
     resident: FxHashMap<Key, Placed>,
     /// The resident mesh pages by block of the stream pool, the other pool units by block of
@@ -719,6 +737,7 @@ impl Streaming {
             ))),
             fine: BTreeMap::new(),
             fine_locked: 0,
+            published: Vec::new(),
             demand: None,
             governed: {
                 let report = device.memory_report();
@@ -803,6 +822,11 @@ impl Streaming {
     /// What mount reads share the in-flight limit with streamed loads through.
     pub(crate) fn in_flight(&self) -> &Arc<InFlight> {
         self.residency.in_flight()
+    }
+
+    /// See [`Residency::placed`].
+    pub(crate) fn placed(&self) -> &Arc<PlacedBytes> {
+        self.residency.placed()
     }
 
     /// Mesh `mesh` of `mount`'s page `page` where it streams: its address and the cluster id
@@ -894,12 +918,7 @@ impl Streaming {
                 d
             })
             .collect();
-        if let Err(e) = self.residency.register(mount, &descs) {
-            for t in &textures {
-                self.feedback.free(t.first_cell);
-            }
-            return Err(e);
-        }
+        self.residency.register(mount, &descs);
         for t in &textures {
             let s = &t.stream;
             let record = TextureStreamGpu {
@@ -1311,53 +1330,55 @@ impl Streaming {
         w: &mut Apply<'_>,
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = Vec::new();
-        for batch in loading.take_cuts(w.device) {
-            points.extend(batch.point);
-            let Some(f) = self.fine.get_mut(&(batch.mount, batch.mesh)) else {
-                continue;
-            };
-            let slot = batch.slot as usize;
-            let at = f.init.table.offset(u64::from(batch.slot));
-            let FineState::Building { locks } =
-                std::mem::replace(&mut f.slots[slot], FineState::EMPTY)
-            else {
-                unreachable!("a slot has one build at a time")
-            };
-            let (record, cut) = match batch.cut {
-                Ok(c) => c,
-                Err(e) => {
-                    if e.is_out_of_memory() {
-                        // The slot stays empty, so a copy that still wants it asks again.
-                        self.residency.out_of_memory(governs(&self.governed, &e));
-                    } else {
-                        log::warn!(
-                            "finer cut {} of mesh {} of {:?} failed to build: {e}",
-                            batch.slot,
-                            batch.mesh,
-                            batch.mount
-                        );
-                        f.slots[slot] = FineState::Failed;
+        for CutBatch { slots, point, cuts } in loading.take_cuts(w.device) {
+            points.extend(point);
+            let mut failed = false;
+            let cuts = cuts.unwrap_or_else(|e| {
+                if e.is_out_of_memory() {
+                    // The slots stay empty, so copies that still want them ask again.
+                    self.residency.out_of_memory(governs(&self.governed, &e));
+                } else {
+                    log::warn!("finer cuts {slots:?} (mount, mesh, cut) failed to build: {e}");
+                    failed = true;
+                }
+                Vec::new()
+            });
+            let cuts = cuts
+                .into_iter()
+                .map(Some)
+                .chain(std::iter::repeat_with(|| None));
+            for ((mount, mesh, slot), cut) in slots.into_iter().zip(cuts) {
+                let Some(f) = self.fine.get_mut(&(mount, mesh)) else {
+                    continue;
+                };
+                let k = slot as usize;
+                let FineState::Building { locks } =
+                    std::mem::replace(&mut f.slots[k], FineState::EMPTY)
+                else {
+                    unreachable!("a slot has one build at a time")
+                };
+                let Some((record, cut)) = cut else {
+                    if failed {
+                        f.slots[k] = FineState::Failed;
                         self.residency.note_failed_cut();
                     }
-                    let m = &self.mounts[&batch.mount];
+                    let m = &self.mounts[&mount];
                     for &p in &locks.pages {
-                        let unit = m.mesh_pages[batch.mesh as usize][p as usize];
-                        self.residency.unlock_while_used(Key {
-                            mount: batch.mount,
-                            unit,
-                        });
+                        let unit = m.mesh_pages[mesh as usize][p as usize];
+                        self.residency.unlock_while_used(Key { mount, unit });
                     }
                     self.fine_locked -= locks.bytes;
                     continue;
-                }
-            };
-            w.put(at, &[record])?;
-            f.slots[slot] = FineState::Built {
-                cut,
-                touched: frame,
-                locks,
-                shed: false,
-            };
+                };
+                w.put(f.init.table.offset(u64::from(slot)), &[record])?;
+                f.slots[k] = FineState::Built {
+                    cut,
+                    touched: frame,
+                    locks,
+                    shed: false,
+                };
+                self.published.push((mount, mesh, k));
+            }
         }
         let budget = self
             .residency
@@ -1367,6 +1388,7 @@ impl Streaming {
         // Cuts by mount, mesh and slot: admitted ones, and those wanted with their error.
         let mut admitted_cuts = Vec::new();
         let mut wanted_cuts = Vec::new();
+        let mut building = 0;
         for (&(mount, mesh), f) in &mut self.fine {
             let m = &self.mounts[&mount];
             let unit = |p: u32| Key {
@@ -1391,6 +1413,7 @@ impl Streaming {
                         }
                         self.fine_locked -= locks.bytes;
                     }
+                    FineState::Building { .. } => building += 1,
                     FineState::Empty {
                         wanted: at,
                         admitted,
@@ -1469,6 +1492,8 @@ impl Streaming {
                 admitted_cuts.push((mount, mesh, k));
             }
         }
+        self.residency
+            .note_pending_cuts(building + admitted_cuts.len() as u32);
         for (mount, mesh, k) in admitted_cuts {
             self.build_admitted(mount, mesh, k, budget, frame, loading);
         }
@@ -1545,15 +1570,69 @@ impl Streaming {
             self.fine_locked - kept,
         );
         for &i in &order {
-            let (mount, mesh, k) = at[i];
-            let f = self.fine.get_mut(&(mount, mesh)).expect("listed");
-            let empty = f.init.cuts[k].unbuilt();
-            w.put(f.init.table.offset(k as u64), &[empty])?;
-            if let FineState::Built { shed, .. } = &mut f.slots[k] {
-                *shed = true;
-            }
+            let (entry, empty) = self.withdraw(at[i]);
+            w.put(entry, &[empty])?;
         }
         Ok(!order.is_empty())
+    }
+
+    /// Whether finer cuts wait for [`Self::take_published`].
+    pub(crate) fn has_published(&self) -> bool {
+        !self.published.is_empty()
+    }
+
+    /// The finer cuts built since the last call, by mount, mesh and slot, that copies can take
+    /// up.
+    pub(crate) fn take_published(&mut self) -> Vec<(MountId, u32, usize)> {
+        let mut published = std::mem::take(&mut self.published);
+        published.sort_unstable();
+        published.dedup();
+        published.retain(|&(mount, mesh, k)| self.open_cut(mount, mesh, k).is_some());
+        published
+    }
+
+    /// The slots of the finer cuts of mesh `mesh` of `mount` that copies can take up.
+    pub(crate) fn open_cuts(&self, mount: MountId, mesh: u32) -> Vec<usize> {
+        let slots = self.fine.get(&(mount, mesh)).map_or(0, |f| f.slots.len());
+        (0..slots)
+            .filter(|&k| self.open_cut(mount, mesh, k).is_some())
+            .collect()
+    }
+
+    /// Finer cut `k` of mesh `mesh` of `mount`, if it is built and its table entry names it.
+    pub(crate) fn open_cut(&self, mount: MountId, mesh: u32, k: usize) -> Option<&FineCut> {
+        match self.fine.get(&(mount, mesh))?.slots.get(k)? {
+            FineState::Built {
+                cut, shed: false, ..
+            } => Some(cut),
+            _ => None,
+        }
+    }
+
+    /// Keeps `block`, which holds section-mask BLAS of open finer cut `k` of mesh `mesh` of
+    /// `mount`, for as long as the cut.
+    pub(crate) fn hold_masks(
+        &mut self,
+        (mount, mesh, k): (MountId, u32, usize),
+        block: &Arc<Allocation<u8>>,
+    ) {
+        let f = self.fine.get_mut(&(mount, mesh)).expect("an open cut");
+        if let FineState::Built { cut, .. } = &mut f.slots[k] {
+            cut.blocks.push(Arc::clone(block));
+        }
+    }
+
+    /// Sheds open finer cut `k` of mesh `mesh` of `mount`; returns its table entry and what
+    /// empties it.
+    pub(crate) fn withdraw(
+        &mut self,
+        (mount, mesh, k): (MountId, u32, usize),
+    ) -> (GpuPtr<RtCutGpu>, RtCutGpu) {
+        let f = self.fine.get_mut(&(mount, mesh)).expect("an open cut");
+        if let FineState::Built { shed, .. } = &mut f.slots[k] {
+            *shed = true;
+        }
+        (f.init.table.offset(k as u64), f.init.cuts[k].unbuilt())
     }
 
     /// The keys of the pages finer cut `k` of mesh `mesh` of `mount` is built from, and the
@@ -1651,6 +1730,7 @@ impl Streaming {
                     clusters.push(i);
                     members.push(CutMember {
                         clas,
+                        section: c.section,
                         part: f.init.animated.index(c),
                     });
                     error = error.max(c.self_error);
@@ -1682,13 +1762,15 @@ impl Streaming {
             slot: k as u32,
             accel: Arc::clone(&self.accel),
             clas: self.clas.clone(),
-            cut: Cut {
-                error,
-                clusters,
-                row,
+            source: FineSource {
+                cut: Cut {
+                    error,
+                    clusters,
+                    row,
+                },
+                members,
+                parts: f.init.animated.count,
             },
-            members,
-            parts: f.init.animated.count,
         }));
     }
 

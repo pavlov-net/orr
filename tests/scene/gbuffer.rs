@@ -38,9 +38,9 @@ use orr_pack::mesh::{Cluster, Group, MeshInfo, PageView, decode_page};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
-use orr_pack::{Archive, AssetId, Entry, Span, Target};
+use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    assert_clean, device, mount_pending, read_buffer, read_texture, table_entries,
+    assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture, table_entries,
     visible_clusters, wait,
 };
 use orr_scene::{
@@ -1492,6 +1492,18 @@ fn time(frame: u32) -> FrameTime {
     }
 }
 
+/// A frame of no scene.
+fn empty_frame(scenes: &mut Scenes) {
+    let f = scenes
+        .begin_frame(&FrameDesc {
+            time: time(0),
+            scenes: &[],
+            low_latency: None,
+        })
+        .unwrap();
+    f.end(&[]).unwrap();
+}
+
 impl World {
     fn new(kernels: &'static KernelSet) -> Self {
         Self::with(&RendererDesc {
@@ -1500,7 +1512,15 @@ impl World {
         })
     }
 
+    /// A world whose meshes are resident whole.
     fn with(desc: &RendererDesc) -> Self {
+        let mut w = Self::streaming(desc);
+        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        w
+    }
+
+    /// A world whose meshes hold their pinned pages alone until a traversal asks for more.
+    fn streaming(desc: &RendererDesc) -> Self {
         Self::with_pack(desc, pack())
     }
 
@@ -1514,14 +1534,7 @@ impl World {
         let mount = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
         let start = Instant::now();
         while matches!(scenes.mount_state(mount), LoadState::Pending) {
-            let f = scenes
-                .begin_frame(&FrameDesc {
-                    time: time(0),
-                    scenes: &[],
-                    low_latency: None,
-                })
-                .unwrap();
-            f.end(&[]).unwrap();
+            empty_frame(&mut scenes);
             assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -3866,7 +3879,16 @@ fn copies_leaving_their_rt_range_stop_tracing_and_trace_again_on_return() {
     let near = DVec3::new(0.0, 2.0, -20.0);
     let far = DVec3::new(0.0, 2.0, 80.0);
     let probe = placed.ranges[1].first + 1;
-    for (frame, focus, traced) in [(1, near, true), (2, far, false), (3, near, true)] {
+    let (mut frame, mut quiet) = (0, Quiet::default());
+    while !quiet.settled(&w) {
+        assert!(frame < 1000, "the copies' finer cuts are never built");
+        frame += 1;
+        let mut shot = Shot::at(eye, target, frame);
+        shot.focus = Some(near);
+        shoot(&mut w, &placed, &shot);
+    }
+    for (focus, traced) in [(near, true), (far, false), (near, true)] {
+        frame += 1;
         let mut shot = Shot::at(eye, target, frame);
         shot.focus = Some(focus);
         let g = shoot(&mut w, &placed, &shot);
@@ -5676,9 +5698,8 @@ fn place_hung(w: &mut World, x: f32) -> Placed {
 fn place_page(w: &mut World, asset: &str, x: f32) -> Placed {
     let a = Archive::from_memory(Arc::clone(pack())).unwrap();
     let prefix = format!("{asset}/");
-    let is_page = |e: &&Entry| {
-        e.class == orr_pack::Class::InstancePage as u16 && a.name(e).starts_with(&prefix)
-    };
+    let is_page =
+        |e: &&Entry| e.class == Class::InstancePage as u16 && a.name(e).starts_with(&prefix);
     let entry = a.entries().iter().find(is_page).expect("the page");
     let header = orr_pack::instance::InstancePageInfo::parse(&blob(&a, entry, 0))
         .unwrap()
@@ -5858,9 +5879,8 @@ fn the_group_table_grows_under_frames_in_flight_and_a_hung_page_keeps_its_joint(
 fn page_named(w: &World, asset: &str) -> PageId {
     let a = Archive::from_memory(Arc::clone(pack())).unwrap();
     let prefix = format!("{asset}/");
-    let is_page = |e: &&Entry| {
-        e.class == orr_pack::Class::InstancePage as u16 && a.name(e).starts_with(&prefix)
-    };
+    let is_page =
+        |e: &&Entry| e.class == Class::InstancePage as u16 && a.name(e).starts_with(&prefix);
     let entry = a.entries().iter().find(is_page).expect("the page");
     w.scenes.instance_page(w.mount, entry.id).unwrap()
 }
@@ -5890,8 +5910,10 @@ fn a_page_s_cooked_material_set_reaches_its_copies_while_the_material_set_tables
         shoot_later_with(w, &placed, &shot, 1, write)
     };
     // Frames with their hits' surfaces resolved, each read while the next is in flight, until
-    // two in a row are the same and the page's records have landed.
+    // the page's records have landed, every finer cut its copies want is built and two in a row
+    // are the same.
     let start = Instant::now();
+    let mut quiet = Quiet::default();
     let mut flight = next(&mut w, &mut |_| {});
     let mut last: Option<Vec<u8>> = None;
     let settled = loop {
@@ -5905,7 +5927,7 @@ fn a_page_s_cooked_material_set_reaches_its_copies_while_the_material_set_tables
         flight = following;
         let traced: &[trace::Traced] = bytemuck::cast_slice(&now);
         let landed = traced.iter().filter(|t| t.instance != 0).count() > 100;
-        if landed && last.as_ref() == Some(&now) {
+        if landed && quiet.settled(&w) && last.as_ref() == Some(&now) {
             break now;
         }
         last = Some(now);
@@ -8185,12 +8207,7 @@ fn equally_near_cuts_fill_tables_that_cannot_grow_in_slot_order() {
                 at: Vec3::new(3.0 * i as f32 - 6.0, -1.0, z),
             });
         let items: Vec<Item> = std::iter::repeat_n(far, before).chain(grounds).collect();
-        let (models, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
-        let model = u64::from(w.model("dag ground").0);
-        let model: ModelGpu = read_buffer(models.offset(model), 1)[0];
-        let mesh: MeshGpu = read_buffer(meshes.offset(u64::from(model.mesh)), 1)[0];
-        let cached: Vec<orr_scene::RtCutGpu> =
-            read_buffer(mesh.rt_cuts, u64::from(mesh.rt_cut_count));
+        let mesh = mesh_record(&w, w.model("dag ground"));
         let eye = DVec3::new(0.3, 1.2, 4.0);
         let target = DVec3::new(0.0, 0.0, -10.0);
         let (placed, first) = shoot_placing(&mut w, &items, None, &Shot::at(eye, target, 1));
@@ -8215,6 +8232,8 @@ fn equally_near_cuts_fill_tables_that_cannot_grow_in_slot_order() {
                 .iter()
                 .map(|r| (r.first, cut.slots[r.first as usize]))
                 .collect();
+            let cached: Vec<orr_scene::RtCutGpu> =
+                read_buffer(mesh.rt_cuts, u64::from(mesh.rt_cut_count));
             let wants = |s: &SlotCutGpu| s.rt_cut == RT_CUT_BUILT || s.flags & CUT_FELL_BACK != 0;
             // The cuts that want a BLAS, by their clusters: nearest distance, then first slot.
             let mut cuts = std::collections::BTreeMap::new();
@@ -8445,12 +8464,8 @@ fn debug_lod_holds_a_dag_level_or_scales_the_error_in_raster_and_ray_tracing() {
 /// the level's with every page resident, and no page holding only groups finer than the
 /// level, which no cluster of the level comes from, is wanted, read or resident.
 fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, level: u8) {
-    let mut w = World::with(&RendererDesc {
+    let mut w = World::streaming(&RendererDesc {
         rt_merge_pixels: 0.0,
-        budgets: Budgets {
-            mesh_resident_max: 0,
-            ..Budgets::default()
-        },
         ..RendererDesc::default()
     });
     let lod = Some(DebugLod::Level(level));
@@ -8487,9 +8502,7 @@ fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, leve
             read_buffer(cut.wanted, words),
             read_buffer(cut.touched, words),
         );
-        let (models, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
-        let record: ModelGpu = read_buffer(models.offset(u64::from(model.0)), 1)[0];
-        let mesh: MeshGpu = read_buffer(meshes.offset(u64::from(record.mesh)), 1)[0];
+        let mesh = mesh_record(&w, model);
         for &p in &finer {
             let e = mesh.pages as usize + p;
             let bit = |words: &[u32]| words[e / 32] >> (e % 32) & 1 != 0;
@@ -8526,12 +8539,17 @@ fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, leve
     assert_eq!(w.scenes.residency().failed, 0);
 }
 
+/// The record of `model`'s mesh as the last frame left it.
+fn mesh_record(w: &World, model: ModelId) -> MeshGpu {
+    let (models, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
+    let model: ModelGpu = read_buffer(models.offset(u64::from(model.0)), 1)[0];
+    read_buffer(meshes.offset(u64::from(model.mesh)), 1)[0]
+}
+
 /// The page table, page bases and node page table of `model`'s mesh as the last frame left
 /// them.
 fn mesh_pages(w: &World, model: ModelId) -> (Vec<u64>, Vec<u32>, Vec<u64>) {
-    let (models, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
-    let model: ModelGpu = read_buffer(models.offset(u64::from(model.0)), 1)[0];
-    let mesh: MeshGpu = read_buffer(meshes.offset(u64::from(model.mesh)), 1)[0];
+    let mesh = mesh_record(w, model);
     let (table, bases, _) = orr_scene::testing::mesh_page_tables(&w.scenes);
     let n = u64::from(mesh.page_count);
     let nodes = match mesh.node_page_count {
@@ -8582,7 +8600,6 @@ fn repeated_copies_share_the_finest_resident_cut_as_pages_arrive() {
             rt_merge_resident: true,
             culled_error_scale: 1.0,
             budgets: Budgets {
-                mesh_resident_max: 0,
                 traversal_requests: 1,
                 ..Budgets::default()
             },
@@ -8655,7 +8672,6 @@ fn stand_in(bytes: &Arc<[u8]>, paged: bool) {
             rt_merge_pixels: 0.0,
             culled_error_scale: 1.0,
             budgets: Budgets {
-                mesh_resident_max: 0,
                 traversal_requests: 1,
                 ..Budgets::default()
             },
@@ -8776,10 +8792,9 @@ fn stand_in(bytes: &Arc<[u8]>, paged: bool) {
 #[test]
 fn pixel_probes_name_the_drawn_cluster_its_depth_and_whether_it_stands_in() {
     let _serial = serial();
-    let mut w = World::with(&RendererDesc {
+    let mut w = World::streaming(&RendererDesc {
         rt_merge_pixels: 0.0,
         budgets: Budgets {
-            mesh_resident_max: 0,
             traversal_requests: 1,
             ..Budgets::default()
         },
@@ -9120,9 +9135,7 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
             .expect("the stream pool")
     };
     let refs = |w: &World, g: &Frame| {
-        let (models_at, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
-        let model: ModelGpu = read_buffer(models_at.offset(u64::from(models[0].0)), 1)[0];
-        let mesh: MeshGpu = read_buffer(meshes.offset(u64::from(model.mesh)), 1)[0];
+        let mesh = mesh_record(w, models[0]);
         let firsts: Vec<u32> = read_buffer(mesh.page_clusters, u64::from(mesh.page_count) + 1);
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let (pages, bases, _) = mesh_pages(w, models[0]);
@@ -9457,8 +9470,26 @@ fn shoot_later_with(
     rays_later(&view, &trace::MODULE, "pixels", mode)
 }
 
-/// Frames of `placed`, each read while the next is in flight, until two in a row trace the
-/// same; returns what their camera rays hit and the frame still in flight.
+/// The frames in a row in which no finer cached cut was pending. A cut a frame wants is pending
+/// once the frame's feedback is back.
+#[derive(Default)]
+struct Quiet(u32);
+
+impl Quiet {
+    /// Counts the latest frame of `w`; whether what its rays trace has settled.
+    fn settled(&mut self, w: &World) -> bool {
+        self.0 = if w.scenes.residency().pending_cuts > 0 {
+            0
+        } else {
+            self.0 + 1
+        };
+        self.0 > 8
+    }
+}
+
+/// Frames of `placed`, each read while the next is in flight, until every finer cut they want
+/// is built and two in a row trace the same; returns what their camera rays hit and the frame
+/// still in flight.
 fn settled_hits(
     w: &mut World,
     placed: &Placed,
@@ -9466,7 +9497,7 @@ fn settled_hits(
     frame: &mut u32,
 ) -> (Vec<u8>, RaysLater) {
     let start = Instant::now();
-    let mut last = None;
+    let (mut last, mut quiet) = (None, Quiet::default());
     *frame += 1;
     let mut flight = shoot_later(w, placed, &Shot::at(eye, target, *frame));
     loop {
@@ -9479,7 +9510,7 @@ fn settled_hits(
         wait(flight.point);
         let now = bytemuck::cast_slice(&flight.read().traced).to_vec();
         flight = next;
-        if last.as_ref() == Some(&now) {
+        if quiet.settled(w) && last.as_ref() == Some(&now) {
             return (now, flight);
         }
         last = Some(now);
@@ -9818,11 +9849,7 @@ fn a_mesh_page_budget_cut_moves_the_detail_scale_to_what_fits_and_no_further() {
     // bytes and the demand at the configured detail, until the scale settles.
     let cut = |budget: &dyn Fn(u64, u64) -> u64| {
         // Every page streams, every copy traces a finer cut, and no cut merges.
-        let mut w = World::with(&RendererDesc {
-            budgets: Budgets {
-                mesh_resident_max: 0,
-                ..Budgets::default()
-            },
+        let mut w = World::streaming(&RendererDesc {
             rt_merge_pixels: 1e9,
             raster_error_pixels: 1e-3,
             rt_error_pixels: 1e-3,
@@ -10480,9 +10507,8 @@ fn place_crowd(w: &mut World) -> Worms {
 fn place_crowd_of(w: &mut World, asset: &str) -> Worms {
     let a = Archive::from_memory(Arc::clone(pack())).unwrap();
     let prefix = format!("{asset}/");
-    let is_crowd = |e: &&Entry| {
-        e.class == orr_pack::Class::InstancePage as u16 && a.name(e).starts_with(&prefix)
-    };
+    let is_crowd =
+        |e: &&Entry| e.class == Class::InstancePage as u16 && a.name(e).starts_with(&prefix);
     let entry = a.entries().iter().find(is_crowd).expect("the crowd's page");
     let page = w.scenes.instance_page(w.mount, entry.id).unwrap();
     let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
@@ -10942,7 +10968,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
         .memory;
     let (pages, models) = (packs.remove(1), packs.remove(0));
     let archive = Archive::from_memory(Arc::clone(&pages)).unwrap();
-    let is_page = |e: &&Entry| e.class == orr_pack::Class::InstancePage as u16;
+    let is_page = |e: &&Entry| e.class == Class::InstancePage as u16;
     let entry = archive.entries().iter().find(is_page).expect("the page");
 
     let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
@@ -11061,7 +11087,7 @@ fn a_frame_in_flight_reads_nothing_of_a_scene_made_after_it() {
         .memory;
     let (pages, models) = (packs.remove(1), packs.remove(0));
     let archive = Archive::from_memory(Arc::clone(&pages)).unwrap();
-    let is_page = |e: &&Entry| e.class == orr_pack::Class::InstancePage as u16;
+    let is_page = |e: &&Entry| e.class == Class::InstancePage as u16;
     let entry = archive.entries().iter().find(is_page).expect("the page");
 
     let mut scenes = Scenes::new(device(), &RendererDesc::default()).unwrap();
@@ -13457,7 +13483,7 @@ fn row_pages(
     let a = Archive::from_memory(Arc::clone(pack())).unwrap();
     let mut out = Vec::new();
     for e in a.entries() {
-        if e.class != orr_pack::Class::InstancePage as u16 || !a.name(e).starts_with("rows/") {
+        if e.class != Class::InstancePage as u16 || !a.name(e).starts_with("rows/") {
             continue;
         }
         let id = w.scenes.instance_page(w.mount, e.id).unwrap();
@@ -13648,7 +13674,7 @@ fn instance_pages_come_nearest_first_under_their_budget_and_their_ranges_stay_va
         let a = Archive::from_memory(Arc::clone(pack())).unwrap();
         a.entries()
             .iter()
-            .filter(|e| e.class == orr_pack::Class::InstancePage as u16)
+            .filter(|e| e.class == Class::InstancePage as u16)
             .filter(|e| a.name(e).starts_with("rows/"))
             .map(|e| u64::from(a.blobs(e)[1].raw_len).next_multiple_of(256))
             .collect()
@@ -13753,11 +13779,7 @@ fn prefetch_regions_load_the_pages_they_meet() {
 #[test]
 fn a_streaming_mesh_traces_its_finer_cached_cuts_where_the_raster_draws() {
     let _serial = serial();
-    let mut w = World::with(&RendererDesc {
-        budgets: Budgets {
-            mesh_resident_max: 0,
-            ..Budgets::default()
-        },
+    let mut w = World::streaming(&RendererDesc {
         rt_merge_pixels: 1e9,
         raster_error_pixels: 1e-3,
         rt_error_pixels: 1e-3,
@@ -13765,20 +13787,63 @@ fn a_streaming_mesh_traces_its_finer_cached_cuts_where_the_raster_draws() {
     });
     let items = dag_items();
     let placed = place(&mut w, &items);
-    let eye = DVec3::new(0.3, 1.2, 4.0);
-    let target = DVec3::new(0.0, 0.0, -10.0);
+    let (eye, target) = (DVec3::new(0.3, 1.2, 4.0), DVec3::new(0.0, 0.0, -10.0));
+    let hide = |w: &mut World, range: InstanceRange, section: u32, frame: u32| {
+        let variant = CopyVariant {
+            pose: 0,
+            material_set: 0,
+            section_mask: 1 << section,
+        };
+        shoot_with(w, &placed, &Shot::at(eye, target, frame), |s| {
+            s.copy_variants(range, 0, &[variant]).unwrap();
+        });
+    };
+    let check = |w: &World, g: &Frame| {
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        let (matched, _) = parity(g, &r, 3e-2);
+        let total = r.traced.len();
+        assert!(
+            matched as f64 >= 0.97 * total as f64,
+            "{matched} of {total} pixels agree"
+        );
+        let cut = read_cut(&g.view, placed.count);
+        let seen = |copy: usize| g.ids.contains(&(placed.ranges[copy].first + 1));
+        assert!(
+            seen(1) && seen(2),
+            "the copies with hidden sections are in view"
+        );
+        for (item, range) in items.iter().zip(&placed.ranges) {
+            let slot = range.first;
+            let mesh = mesh_record(w, w.model(item.model));
+            assert!(
+                cut.slots[slot as usize].rt_cut < mesh.fine_cuts,
+                "copy {slot} traces a finer cut"
+            );
+            let drawn = |i: &usize| g.ids[*i] == slot + 1;
+            let (drawn, agree) = (0..total).filter(drawn).fold((0, 0), |(n, ok), i| {
+                let (t, z) = (&r.traced[i], g.depth[i]);
+                let hit = t.instance == slot + 1 && (t.depth - z).abs() <= 3e-2 * z;
+                (n + 1, ok + usize::from(hit))
+            });
+            assert!(
+                agree as f64 >= 0.95 * f64::from(drawn),
+                "{agree} of copy {slot}'s {drawn} pixels agree"
+            );
+        }
+    };
+    // One ball hides its top before any finer cut is built, another its bottom once they are.
+    hide(&mut w, placed.ranges[2], 0, 1);
     let mut last = None;
-    for frame in 1..=240 {
+    for frame in 2..=240 {
         last = Some(shoot(&mut w, &placed, &Shot::at(eye, target, frame)));
     }
-    let g = last.unwrap();
-    let r = rays(&g.view, &trace::MODULE, "pixels", 0);
-    let (matched, _) = parity(&g, &r, 3e-2);
-    let total = r.traced.len();
-    assert!(
-        matched as f64 >= 0.97 * total as f64,
-        "{matched} of {total} pixels agree"
-    );
+    check(&w, &last.unwrap());
+    hide(&mut w, placed.ranges[1], 1, 241);
+    let mut last = None;
+    for frame in 242..=244 {
+        last = Some(shoot(&mut w, &placed, &Shot::at(eye, target, frame)));
+    }
+    check(&w, &last.unwrap());
     assert_eq!(w.scenes.residency().failed, 0);
     assert_clean();
 }

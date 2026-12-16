@@ -61,8 +61,8 @@
 //! the requests a plan turns down do not.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -220,6 +220,9 @@ pub struct ResidencyStats {
     /// Finer cached cuts of streaming meshes whose build failed since their mount for a reason
     /// other than memory; they are not built again.
     pub failed_cuts: u32,
+    /// Finer cached cuts of streaming meshes whose pages load or that build, as of the step:
+    /// what rays trace changes once they land.
+    pub pending_cuts: u32,
     /// Failures for lack of memory since the start, of loads (user blobs' among them), finer
     /// cut builds and CLAS pool batches the pool could not grow for, short of memory or of
     /// address range, and steps that held loads back for cluster ids; one failure of a whole
@@ -277,6 +280,14 @@ impl ResidencyStats {
     /// Requests the step left unserved: dropped and waiting.
     pub fn unserved(&self) -> u32 {
         self.dropped.iter().sum::<u32>() + self.waiting
+    }
+
+    /// Whether anything is loading or waits to: units in flight, requests left unserved, finer
+    /// cached cuts to come, texture feedback lost. What a view needs is requested once its
+    /// feedback is back, a few frames after the first that drew it.
+    pub fn busy(&self) -> bool {
+        self.loads + self.unserved() + self.pending_cuts + self.texture_feedback_lost > 0
+            || self.classes.iter().any(|c| c.loading_bytes > 0)
     }
 }
 
@@ -561,6 +572,55 @@ pub(crate) struct Limits {
     pub(crate) in_flight: u64,
 }
 
+/// What stays in each class's budget whatever the frames read: the units mounts place, and
+/// those an edit locks. A mount takes its bytes on the loading side before its acceleration
+/// structures build.
+#[derive(Debug)]
+pub(crate) struct PlacedBytes(Mutex<Placed>);
+
+#[derive(Debug)]
+struct Placed {
+    budgets: [u64; CLASSES],
+    /// Of the registered mounts' units.
+    kept: [u64; CLASSES],
+    /// Of mounts that are not registered yet.
+    pending: FxHashMap<MountId, [u64; CLASSES]>,
+}
+
+impl PlacedBytes {
+    fn new(budgets: [u64; CLASSES]) -> Self {
+        Self(Mutex::new(Placed {
+            budgets,
+            kept: [0; CLASSES],
+            pending: FxHashMap::default(),
+        }))
+    }
+
+    /// Takes `bytes` for `mount` until it is registered. Fails, taking none, when a class's do
+    /// not fit its budget beside what stays. Units that stream take no part: they are evicted
+    /// for these.
+    pub(crate) fn take(&self, mount: MountId, bytes: [u64; CLASSES]) -> crate::Result<()> {
+        let mut p = self.0.lock().unwrap();
+        for class in ResidencyClass::ALL {
+            let c = class as usize;
+            let pending: u64 = p.pending.values().map(|m| m[c]).sum();
+            if bytes[c] > 0 && p.kept[c] + pending + bytes[c] > p.budgets[c] {
+                return Err(crate::Error::Budget {
+                    pool: class.name(),
+                    budget: p.budgets[c],
+                });
+            }
+        }
+        p.pending.insert(mount, bytes);
+        Ok(())
+    }
+
+    /// Gives back what `mount` took, if it did and is not registered.
+    pub(crate) fn give_back(&self, mount: MountId) {
+        self.0.lock().unwrap().pending.remove(&mount);
+    }
+}
+
 /// The in-flight limit's figures that the render thread's plans and the loading thread's
 /// mount reads share.
 #[derive(Debug)]
@@ -719,6 +779,7 @@ pub(crate) struct Residency {
     in_flight: u64,
     lane_in_flight: [u64; LANES],
     shared: Arc<InFlight>,
+    placed: Arc<PlacedBytes>,
     requests: FxHashMap<Key, (Priority, RequestSource)>,
     failed: u32,
     /// A load or build ran out of memory the budgets govern since the last `react`.
@@ -735,6 +796,7 @@ impl Residency {
     pub(crate) fn new(limits: Limits) -> Self {
         let mut r = Self {
             limits,
+            placed: Arc::new(PlacedBytes::new(limits.budgets)),
             scale: [1.0; CLASSES],
             quiet: [0; CLASSES],
             budgets: limits.budgets,
@@ -809,6 +871,11 @@ impl Residency {
         &self.shared
     }
 
+    /// What mounts take of the budgets on the loading side.
+    pub(crate) fn placed(&self) -> &Arc<PlacedBytes> {
+        &self.placed
+    }
+
     /// Whether the loads in flight, mount reads' among them, have reached the limit.
     fn full(&self) -> bool {
         self.in_flight + self.shared.mounts() >= self.limits.in_flight
@@ -823,10 +890,15 @@ impl Residency {
             "{class:?} budget raised to {bytes} from {budget}"
         );
         *budget = bytes;
+        self.refresh();
     }
 
     pub(crate) fn note_pages_over_budget(&mut self, count: u32) {
         self.stats.pages_over_budget = count;
+    }
+
+    pub(crate) fn note_pending_cuts(&mut self, count: u32) {
+        self.stats.pending_cuts = count;
     }
 
     pub(crate) fn note_failed_cut(&mut self) {
@@ -965,22 +1037,9 @@ impl Residency {
         self.refresh();
     }
 
-    /// Adds a mount's units. Fails without adding any when the pinned and locked units do
-    /// not fit their budgets beside what is already resident.
-    pub(crate) fn register(&mut self, mount: MountId, units: &[UnitDesc]) -> crate::Result<()> {
-        let mut add = [0u64; CLASSES];
-        for u in units.iter().filter(|u| u.start != Start::Absent) {
-            add[u.class as usize] += u.bytes + u.built;
-        }
-        for class in ResidencyClass::ALL {
-            let c = class as usize;
-            if self.used[c] + add[c] > self.limits.budgets[c] {
-                return Err(crate::Error::Budget {
-                    pool: class.name(),
-                    budget: self.limits.budgets[c],
-                });
-            }
-        }
+    /// Adds a mount's units. The next plan evicts for those it placed, whose bytes
+    /// [`PlacedBytes::take`] found room for.
+    pub(crate) fn register(&mut self, mount: MountId, units: &[UnitDesc]) {
         let mut list: Vec<Unit> = units
             .iter()
             .map(|u| Unit {
@@ -1022,7 +1081,6 @@ impl Residency {
             }
         }
         self.refresh();
-        Ok(())
     }
 
     /// Changes unit `unit` of `mount` with `change` and moves its bytes to the total of what
@@ -1435,10 +1493,12 @@ impl Residency {
     /// that outlives the frames' use references it, and every sample counts it.
     pub(crate) fn lock(&mut self, k: Key) {
         self.add_lock(k, false);
+        self.refresh();
     }
 
     pub(crate) fn unlock(&mut self, k: Key) {
         self.remove_lock(k, false);
+        self.refresh();
     }
 
     /// Keeps resident `k` from being evicted until as many
@@ -2077,6 +2137,8 @@ impl Residency {
         hold_dependencies(units, &mut self.evictable, k.mount, k.unit, true);
     }
 
+    /// Publishes the figures others read: the stats, and those the loading thread's mounts
+    /// check.
     fn refresh(&mut self) {
         for (c, s) in self.stats.classes.iter_mut().enumerate() {
             s.budget = self.budgets[c];
@@ -2087,6 +2149,10 @@ impl Residency {
         }
         self.stats.failed = self.failed;
         self.shared.streams.store(self.in_flight, SeqCst);
+        let mut placed = self.placed.0.lock().unwrap();
+        placed.budgets = self.limits.budgets;
+        placed.kept = std::array::from_fn(|c| self.fixed[c] + self.under[c]);
+        placed.pending.retain(|m, _| !self.mounts.contains_key(m));
     }
 }
 
@@ -2253,7 +2319,7 @@ mod tests {
             unit(100, &[0], Start::Absent),
             unit(100, &[1], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         let plan = step(&mut r, &[3], 1);
         assert_eq!(plan.loads, [key(1), key(3)]);
         // Over budget with 1 and 3 held only by their hold: 2 cannot load yet.
@@ -2274,7 +2340,7 @@ mod tests {
             unit(100, &[0], Start::Absent),
             unit(100, &[], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[0], 1);
         step(&mut r, &[2], 2);
         let plan = step(&mut r, &[1], 2 + HOLD_FRAMES + 1);
@@ -2292,7 +2358,7 @@ mod tests {
             unit(100, &[], Start::Absent),
             unit(100, &[], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[1], 1);
         step(&mut r, &[2], 2);
         r.lock(key(2));
@@ -2331,7 +2397,7 @@ mod tests {
         let mut r = Residency::new(limits(400));
         let mut units: Vec<UnitDesc> = Vec::from_fn(5, |_| unit(100, &[], Start::Absent));
         units.push(unit(100, &[], Start::Locked));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[0], 1);
         step(&mut r, &[1], 2);
         step(&mut r, &[2], 3);
@@ -2356,7 +2422,7 @@ mod tests {
             ..limits(u64::MAX)
         });
         let units: Vec<UnitDesc> = Vec::from_fn(9, |_| unit(10, &[], Start::Absent));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         let at = |error, cell_distance| Priority {
             error,
             cell_distance,
@@ -2395,7 +2461,7 @@ mod tests {
             ..limits(u64::MAX)
         });
         let units: Vec<UnitDesc> = Vec::from_fn(20, |_| unit(10, &[], Start::Absent));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         // Six times the limit, the last read alone past it.
         let mut queue: VecDeque<(u64, ())> = (0..25).map(|_| (20, ())).collect();
         queue.push_back((100, ()));
@@ -2444,7 +2510,7 @@ mod tests {
             ..limits(u64::MAX)
         });
         let units: Vec<UnitDesc> = Vec::from_fn(30, |_| unit(10, &[], Start::Absent));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         // Each read alone fills the limit.
         let mut queue: VecDeque<(u64, ())> = (0..20).map(|_| (100, ())).collect();
         let shared = Arc::clone(r.in_flight());
@@ -2496,8 +2562,7 @@ mod tests {
                 unit(10, &[1], Start::Absent),
                 unit(40, &[], Start::Absent),
             ],
-        )
-        .unwrap();
+        );
         let plan = step(&mut r, &[2, 3], 1);
         assert_eq!(plan.loads, [key(0), key(1), key(2)], "the last passes 25");
         assert_eq!(r.stats().dropped_from(S), 1, "3 waits for room");
@@ -2516,7 +2581,7 @@ mod tests {
                 _ => unit(10, &[u - 1], Start::Absent),
             })
             .collect();
-        r.register(deep, &chain).unwrap();
+        r.register(deep, &chain);
         r.request(deep_key(3), P, S);
         assert_eq!(r.plan(3, []).loads, [deep_key(0), deep_key(1), deep_key(2)]);
         let s = r.stats();
@@ -2544,8 +2609,7 @@ mod tests {
         r.register(
             M,
             &[unit(10, &[], Start::Absent), unit(10, &[0], Start::Absent)],
-        )
-        .unwrap();
+        );
         r.request(key(0), P, S);
         assert_eq!(r.plan(1, []).loads, [key(0)]);
         r.request(key(0), P, S);
@@ -2569,7 +2633,7 @@ mod tests {
             unit(50, &[0], Start::Absent),
             unit(50, &[1], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         r.request(key(1), P, S);
         assert_eq!(r.plan(1, []).loads, [key(1)]);
         assert_eq!(class(&r).loading_bytes, 50);
@@ -2593,7 +2657,7 @@ mod tests {
             built: estimate,
             ..unit(bytes, &[], Start::Absent)
         };
-        r.register(M, &[built(100, 150), built(100, 150)]).unwrap();
+        r.register(M, &[built(100, 150), built(100, 150)]);
         let land = |r: &mut Residency, k, frame| {
             r.built(k, 40);
             assert!(r.landed(k, true, frame));
@@ -2633,21 +2697,18 @@ mod tests {
     }
 
     #[test]
-    fn mounts_over_budget_fail_and_unregistering_returns_every_byte() {
+    fn unregistering_a_mount_returns_every_byte() {
         let mut r = Residency::new(limits(250));
         let a = MountId(1);
         let b = MountId(2);
         r.register(
             a,
             &[unit(100, &[], Start::Pinned), unit(100, &[], Start::Locked)],
-        )
-        .unwrap();
-        assert!(r.register(b, &[unit(100, &[], Start::Pinned)]).is_err());
+        );
         r.register(
             b,
             &[unit(50, &[], Start::Pinned), unit(50, &[0], Start::Absent)],
-        )
-        .unwrap();
+        );
         r.request(Key { mount: b, unit: 1 }, P, S);
         assert_eq!(
             r.plan(1, []).loads,
@@ -2670,6 +2731,47 @@ mod tests {
     }
 
     #[test]
+    fn mounts_take_the_budget_beside_one_another_and_streamed_units_make_room() {
+        let mut r = Residency::new(limits(250));
+        let placed = Arc::clone(r.placed());
+        let bytes = |n| {
+            let mut b = [0; CLASSES];
+            b[ResidencyClass::InstancePages as usize] = n;
+            b
+        };
+        let [a, b, c] = [1, 2, 3].map(MountId);
+        placed.take(a, bytes(100)).unwrap();
+        r.register(
+            a,
+            &[
+                unit(100, &[], Start::Pinned),
+                unit(100, &[0], Start::Absent),
+            ],
+        );
+        let streamed = Key { mount: a, unit: 1 };
+        r.request(streamed, P, S);
+        assert_eq!(r.plan(1, []).loads, [streamed]);
+        assert!(r.landed(streamed, true, 1));
+        placed.take(b, bytes(150)).unwrap();
+        r.register(b, &[unit(150, &[], Start::Pinned)]);
+        assert_eq!(r.plan(100, []).evictions, [streamed]);
+        assert!(placed.take(c, bytes(1)).is_err());
+        r.unregister(a);
+        r.register(c, &[unit(50, &[], Start::Absent)]);
+        let edited = Key { mount: c, unit: 0 };
+        r.request(edited, P, S);
+        assert_eq!(r.plan(101, []).loads, [edited]);
+        assert!(r.landed(edited, true, 101));
+        r.lock(edited);
+        assert!(placed.take(a, bytes(51)).is_err(), "an edit's lock stays");
+        r.unlock(edited);
+        placed.take(a, bytes(100)).unwrap();
+        r.lower_budget(ResidencyClass::InstancePages, 200);
+        let d = MountId(4);
+        placed.take(d, [0; CLASSES]).unwrap();
+    }
+
+    #[test]
     fn a_canceled_load_returns_its_bytes_and_loads_again_later() {
         let mut r = Residency::new(limits(300));
         r.register(
@@ -2678,8 +2780,7 @@ mod tests {
                 unit(100, &[], Start::Absent),
                 unit(100, &[0], Start::Absent),
             ],
-        )
-        .unwrap();
+        );
         r.request(key(1), P, S);
         let plan = r.plan(1, []);
         assert_eq!(plan.loads, vec![key(0), key(1)]);
@@ -2701,8 +2802,7 @@ mod tests {
                 unit(10, &[0], Start::Absent),
                 unit(10, &[0], Start::Absent),
             ],
-        )
-        .unwrap();
+        );
         r.request(key(1), P, S);
         r.request(key(2), P, S);
         let plan = r.plan(1, []);
@@ -2744,7 +2844,7 @@ mod tests {
         assert_eq!(r.stats().class(user).resident_bytes, 0);
 
         let units: Vec<UnitDesc> = Vec::from_fn(4, |_| unit(30, &[], Start::Absent));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         for u in 0..4 {
             r.request(key(u), P, RequestSource::Traversal);
         }
@@ -2776,7 +2876,7 @@ mod tests {
             let start = if u == 0 { Start::Pinned } else { Start::Absent };
             unit(bytes[u], deps[u], start)
         });
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         // 2 under 3, 1 locked, 10 failed, 6 loading.
         assert_eq!(step(&mut r, &[1, 3, 4, 5], 1).loads.len(), 5);
         r.request(key(10), P, S);
@@ -2845,7 +2945,7 @@ mod tests {
             unit(20, &[1], Start::Absent),
             unit(7, &[0], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[2, 3], 1);
         let sample = |r: &mut Residency, read: &[u32]| {
             r.begin_sample();
@@ -2886,7 +2986,7 @@ mod tests {
             unit(50, &[0], Start::Absent),
             unit(30, &[], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[1, 2], 1);
         r.lock_while_used(key(1));
         check(&r);
@@ -2931,7 +3031,7 @@ mod tests {
         // 0 locked by a cut the frame reads; 1 to 6 each by a cut no frame reads.
         let mut units = vec![unit(80, &[], Start::Absent)];
         units.extend((0..6).map(|_| unit(5, &[], Start::Absent)));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[0, 1, 2, 3, 4, 5, 6], 1);
         for u in 0..7 {
             r.lock_while_used(key(u));
@@ -2977,7 +3077,7 @@ mod tests {
             unit(15, &[], Start::Absent),
             unit(10, &[4], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[0, 1, 2, 3, 5], 1);
         for u in [1, 2, 3, 3, 5] {
             r.lock_while_used(key(u));
@@ -3024,7 +3124,7 @@ mod tests {
             unit(50, &[], Start::Absent),
             unit(40, &[], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[0, 1, 2], 1);
         for u in [1, 1, 2] {
             r.lock_while_used(key(u));
@@ -3052,7 +3152,7 @@ mod tests {
             unit(50, &[0], Start::Absent),
             unit(10, &[1], Start::Absent),
         ];
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[2], 1);
         r.lock_while_used(key(1));
         r.begin_sample();
@@ -3080,7 +3180,7 @@ mod tests {
             ..unit(100, &[], Start::Absent)
         };
         units.extend([tile.clone(), tile]);
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         let budgets = |r: &Residency| (class(r).budget, r.stats().class(texture).budget);
         // Instance pages use 400 with the pinned 100, textures 200; none can be evicted yet.
         let loaded = [0, 1, 2, 5, 6];
@@ -3168,7 +3268,7 @@ mod tests {
         let period = response_period(2);
         let mut r = Residency::new(limits(800));
         let units: Vec<UnitDesc> = Vec::from_fn(8, |_| unit(100, &[], Start::Absent));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[0, 1, 2, 3, 4, 5, 6, 7], 1);
         r.react(1, &heap(&r, 1100));
         assert_eq!(class(&r).budget, 600);
@@ -3197,7 +3297,7 @@ mod tests {
     fn managers_on_one_device_share_a_heaps_excess_by_what_each_uses() {
         let mut r = Residency::new(limits(400));
         let units: Vec<UnitDesc> = Vec::from_fn(4, |_| unit(100, &[], Start::Absent));
-        r.register(M, &units).unwrap();
+        r.register(M, &units);
         step(&mut r, &[0, 1, 2], 1);
         let over = |held| {
             [HeapUse {

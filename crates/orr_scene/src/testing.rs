@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use orr_gpu::{
@@ -11,7 +11,7 @@ use orr_gpu::{
     TextureRegion, TimelinePoint,
 };
 
-use crate::Loading;
+use crate::{Loading, Scenes};
 /// Bytes of run data immediately after a hit record's handle.
 pub const HIT_DATA_BYTES: u32 = crate::shaders::runs::HIT_DATA_BYTES;
 use crate::residency::InFlight;
@@ -70,15 +70,34 @@ pub fn loading() -> Loading {
     Loading::new(false, 1 << 20, None, Arc::new(InFlight::new(u64::MAX))).expect("read buffers")
 }
 
+/// Runs frames with `frame` until every page of the meshes of ready mount `m` is resident,
+/// which stay while the budget holds them.
+pub fn load_meshes(scenes: &mut Scenes, m: crate::MountId, mut frame: impl FnMut(&mut Scenes)) {
+    let models = scenes.models_of(m);
+    let start = Instant::now();
+    for frames in 1.. {
+        for &model in &models {
+            scenes.prefetch(model, 0);
+        }
+        frame(scenes);
+        let r = scenes.residency();
+        if frames > 1 && !r.busy() {
+            return;
+        }
+        assert!(start.elapsed() < MOUNT_WAIT, "mesh pages pending: {r:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// How long a test waits for a mount before it fails with what the loading side holds.
 const MOUNT_WAIT: Duration = Duration::from_secs(60);
 
 /// Whether mount `m` of `scenes` is still pending, for a loop that runs frames until it lands.
 /// Panics with [`crate::Scenes::loading_report`] once the mount has stayed pending for
 /// `MOUNT_WAIT` of such calls on this thread.
-pub fn mount_pending(scenes: &crate::Scenes, m: crate::MountId) -> bool {
+pub fn mount_pending(scenes: &Scenes, m: crate::MountId) -> bool {
     thread_local! {
-        static SINCE: std::cell::RefCell<Vec<((usize, u32), std::time::Instant)>> =
+        static SINCE: std::cell::RefCell<Vec<((usize, u32), Instant)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
     let key = (std::ptr::from_ref(scenes) as usize, m.0);
@@ -93,7 +112,7 @@ pub fn mount_pending(scenes: &crate::Scenes, m: crate::MountId) -> bool {
         let started = match at {
             Some(at) => since[at].1,
             None => {
-                since.push((key, std::time::Instant::now()));
+                since.push((key, Instant::now()));
                 since[since.len() - 1].1
             }
         };
@@ -140,6 +159,7 @@ pub fn read_buffer<T: Pod>(src: GpuPtr<T>, count: u64) -> Vec<T> {
 
 /// [`read_buffer`] on device `d`.
 pub fn read_buffer_on<T: Pod>(d: &Device, src: GpuPtr<T>, count: u64) -> Vec<T> {
+    assert!(src != GpuPtr::NULL, "nothing is resident at address 0");
     let out = d
         .gpu_malloc::<T>(MemoryKind::Readback, count, "test readback")
         .unwrap();
@@ -191,7 +211,7 @@ pub fn read_texture_on(d: &Device, t: &Texture, region: &TextureRegion) -> Vec<u
 
 /// The global model, mesh and material tables.
 pub fn global_tables(
-    scenes: &crate::Scenes,
+    scenes: &Scenes,
 ) -> (
     GpuPtr<crate::ModelGpu>,
     GpuPtr<crate::MeshGpu>,
@@ -201,13 +221,13 @@ pub fn global_tables(
 }
 
 /// The global table of model section materials, which `ModelGpu::materials` indexes.
-pub fn model_materials(scenes: &crate::Scenes) -> GpuPtr<u32> {
+pub fn model_materials(scenes: &Scenes) -> GpuPtr<u32> {
     scenes.model_materials()
 }
 
 /// The mesh page table and the page bases beside it, which `MeshGpu::pages` and `node_pages`
 /// index, and the entries they hold room for.
-pub fn mesh_page_tables(scenes: &crate::Scenes) -> (GpuPtr<u64>, GpuPtr<u32>, u32) {
+pub fn mesh_page_tables(scenes: &Scenes) -> (GpuPtr<u64>, GpuPtr<u32>, u32) {
     scenes.mesh_page_tables()
 }
 
@@ -228,13 +248,13 @@ pub struct TableEntries {
 
 /// What `scene`'s tables hold room for now. A test that grows a table tells by it: a table
 /// that moves more than once can come back to an address it left.
-pub fn table_entries(scenes: &crate::Scenes, scene: crate::SceneId) -> TableEntries {
+pub fn table_entries(scenes: &Scenes, scene: crate::SceneId) -> TableEntries {
     scenes.table_entries(scene).expect("the scene")
 }
 
 /// The texture of cooked texture `id` in a ready mount.
 pub fn mounted_texture(
-    scenes: &crate::Scenes,
+    scenes: &Scenes,
     m: crate::MountId,
     id: orr_pack::AssetId,
 ) -> Option<Arc<Texture>> {
