@@ -471,6 +471,7 @@ impl Device {
                     == vk::RayTracingInvocationReorderModeEXT::REORDER,
             host_image_copy: optional.host_image_copy && rebar,
             memory_decompression: optional.memory_decompression,
+            file_loads: false,
             host_memory_import: host_memory,
             occupancy_priority: optional.occupancy_priority,
             generated_commands: generated,

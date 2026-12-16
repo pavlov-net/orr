@@ -265,6 +265,7 @@ impl Queue {
             self.raw
                 .waitForEvent_value(ProtocolObject::from_ref(&*event), p.value);
         }
+        self.commit_loads(wait, &mut finished, point);
         if let Some(d) = drawable {
             self.raw.waitForDrawable(d);
         }

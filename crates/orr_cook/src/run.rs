@@ -69,7 +69,8 @@ use crate::texture::{self, Img, Wrap};
 use crate::volume::{self, VolumeReport};
 use crate::{
     AssetSpec, CookOptions, Cooked, Error, GltfSettings, Instances, Linear, Manifest, MeshSettings,
-    PayloadCodec, Placement, PrototypeSpec, Result, Source, TextureSettings, UsdSettings, mount,
+    MetalIoMethod, PayloadCodec, Placement, Platform, PrototypeSpec, Result, Source,
+    TextureSettings, UsdSettings, mount,
 };
 
 /// Each of the [`DECODED_CACHES`] caches of decoded data holds up to this part of the working
@@ -474,6 +475,8 @@ struct Run<'m, 's> {
     first_by_name: HashMap<String, usize>,
     /// Per archive: the GDeflate codec of its payload blobs, if it asks for one.
     codecs: Vec<Option<Arc<dyn GDeflate>>>,
+    /// Per archive: how its Metal IO file is compressed, if it has one.
+    metal_io: Vec<Option<MetalIoMethod>>,
     /// Per archive: where its units go once the reorder window is full, for a file archive
     /// cooked without a cache.
     scratch: Vec<Option<PathBuf>>,
@@ -533,6 +536,7 @@ impl<'m, 's> Run<'m, 's> {
             by_name: HashMap::new(),
             first_by_name: HashMap::new(),
             codecs: Vec::with_capacity(n),
+            metal_io: Vec::with_capacity(n),
             scratch: Vec::with_capacity(n),
             scratch_users: HashMap::new(),
             old: Vec::with_capacity(n),
@@ -562,12 +566,22 @@ impl<'m, 's> Run<'m, 's> {
         };
         for (a, spec) in manifest.archives.iter().enumerate() {
             let codec: Option<Arc<dyn GDeflate>> = match spec.payload_codec() {
-                PayloadCodec::Zstd => None,
+                PayloadCodec::Zstd | PayloadCodec::MetalIo => None,
                 PayloadCodec::GDeflate => Some(Arc::new(crate::gdeflate::Libdeflate::new(
                     shared.gdeflate_level,
                 )?)),
             };
             run.codecs.push(codec);
+            run.metal_io.push(match spec.payload_codec() {
+                PayloadCodec::MetalIo if spec.platform != Platform::Metal => {
+                    return Err(orr_pack::Error::MetalIo(
+                        "codec = \"metalio\" is only for platform = \"metal\"".into(),
+                    )
+                    .into());
+                }
+                PayloadCodec::MetalIo => Some(opts.metalio_method.unwrap_or(MetalIoMethod::Lzfse)),
+                _ => None,
+            });
             run.scratch.push(match (&spec.output, &shared.cache) {
                 (Target::File(path), None) => {
                     let mut dir = path.as_os_str().to_owned();
@@ -1529,6 +1543,9 @@ impl<'m, 's> Run<'m, 's> {
             // so the old archive is the one this cook would write when every entry is linked
             // from it and each follows on from the one before in write order.
             let unchanged = self.old[a].as_ref().is_some_and(|old| {
+                if old.archive.header().metal_io() != self.metal_io[a] {
+                    return false;
+                }
                 let entries = old.archive.entries();
                 let (mut linked, mut name, mut blob) = (0, 0, 0);
                 let in_order = self.order[a].iter().all(|&u| match &self.units[u].state {
@@ -1550,6 +1567,9 @@ impl<'m, 's> Run<'m, 's> {
                 let mut w = ArchiveWriter::create(self.manifest.archives[a].output.clone())?;
                 w.set_zstd_level(self.shared.zstd_level);
                 w.set_filter_simd(crate::simd::level());
+                if let Some(m) = self.metal_io[a] {
+                    w.set_metal_io(m)?;
+                }
                 Some(w)
             });
         }

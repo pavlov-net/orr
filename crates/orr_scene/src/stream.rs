@@ -54,12 +54,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use orr_gpu::{
-    Allocation, CommandList, Device, GpuAddress, GpuPtr, Hazards, MemoryKind, QueueKind,
+    Allocation, CommandList, Device, GpuAddress, GpuPtr, Hazards, IoFile, MemoryKind, QueueKind,
     SparseBinds, Stages, Texture, TextureRegion, TileBind, TimelinePoint,
 };
 use orr_io::{AlignedBuf, SECTOR};
 use orr_pack::mesh::{Cluster, Group, MeshHeader, PageHeader, StoredPage};
-use orr_pack::{Archive, Blob};
+use orr_pack::{Archive, Blob, Codec};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
@@ -3085,6 +3085,19 @@ enum Copy {
         texture: Arc<Texture>,
         region: TextureRegion,
     },
+    /// A load from a Metal IO file.
+    File {
+        file: Arc<IoFile>,
+        offset: u64,
+        dst: u64,
+        bytes: u64,
+    },
+    FileTexture {
+        file: Arc<IoFile>,
+        offset: u64,
+        texture: Arc<Texture>,
+        region: TextureRegion,
+    },
 }
 
 /// Each listed texture's last tile slot, by its stream's address.
@@ -3127,6 +3140,8 @@ struct Landed {
     staging: Option<Staged>,
     /// Where its copy or decode reads: in staging, or in scratch for a decompressed load.
     staged_at: u64,
+    /// A tile's Metal IO file and offset, which it loads from instead of `staged_at`.
+    file: Option<(Arc<IoFile>, u64)>,
     /// The scratch its decompression writes and, for a filtered blob, its undo.
     scratch: Vec<PoolSlot>,
     /// A mesh page's clusters as it decoded, and what its CLAS build made.
@@ -3222,6 +3237,7 @@ impl StreamTask {
             tile: None,
             staging: None,
             staged_at: 0,
+            file: None,
             scratch: Vec::new(),
             mesh: None,
             read: 0,
@@ -3393,6 +3409,11 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
             start_gpu(loading, task, i, b, chunk, len, slot_len, placed, block);
             continue;
         }
+        // A mesh page's head is checked on the CPU, so it is read like other blobs.
+        if b.codec() == Codec::MetalIo && !matches!(load.kind, LoadKind::MeshPage { .. }) {
+            start_file(task, i, b, chunk, len, placed, block);
+            continue;
+        }
         // Decoders read what they write, so they write cached memory, which a copy or the
         // mesh page decode then reads: the read arena where the device imports it, else the
         // staging pool. A read straight into the slot fills whole sectors.
@@ -3443,6 +3464,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                     },
                     staging,
                     staged_at: staged.gpu(),
+                    file: None,
                     scratch: Vec::new(),
                     mesh,
                     read,
@@ -3615,6 +3637,7 @@ fn start_gpu(
                 },
                 staging: Some(staging),
                 staged_at: dst,
+                file: None,
                 scratch,
                 mesh,
                 read,
@@ -3643,6 +3666,67 @@ fn start_gpu(
             }
         }),
     );
+}
+
+/// Starts load `i` of `task`, of chunk `chunk` of [`Codec::MetalIo`] blob `b`: its `len` bytes
+/// load from the archive's Metal IO file straight into its pool slot (`block`), the user's
+/// buffer or texture, or its tile, in the task's submit.
+fn start_file(
+    task: &Arc<StreamTask>,
+    i: usize,
+    b: Blob,
+    chunk: Option<u32>,
+    len: u64,
+    placed: Option<Placed>,
+    block: Option<Block>,
+) {
+    let load = &task.loads[i];
+    let src = &load.source;
+    let (Some(file), Some(offset)) = (src.io.clone(), src.archive.metal_io_offset(&b, chunk))
+    else {
+        unreachable!("an archive with Metal IO blobs mounts with its Metal IO file");
+    };
+    let copy = match (&load.kind, block) {
+        (LoadKind::Pool { .. }, Some(block)) => Some(Copy::File {
+            file: Arc::clone(&file),
+            offset,
+            dst: block.gpu(),
+            bytes: len,
+        }),
+        (LoadKind::User { target, .. }, _) => Some(match target {
+            BlobTarget::Buffer { at, .. } => Copy::File {
+                file: Arc::clone(&file),
+                offset,
+                dst: at.address().0,
+                bytes: len,
+            },
+            BlobTarget::Texture { texture, region } => Copy::FileTexture {
+                file: Arc::clone(&file),
+                offset,
+                texture: Arc::clone(texture),
+                region: *region,
+            },
+        }),
+        _ => None,
+    };
+    task.copies.lock().unwrap().extend(copy);
+    let tile = match &load.kind {
+        LoadKind::Tile { stream, tile, .. } => Some((Arc::clone(stream), *tile)),
+        _ => None,
+    };
+    task.done.lock().unwrap().push(Landed {
+        what: load.what,
+        placed,
+        gpu: block.map_or_default(|b| b.gpu()),
+        file: tile.is_some().then_some((file, offset)),
+        tile,
+        staging: None,
+        staged_at: 0,
+        scratch: Vec::new(),
+        mesh: None,
+        read: len,
+        result: Ok(()),
+    });
 }
 
 /// The front of a GDeflate mesh page's stored form that the CPU checks, its header, cluster
@@ -3835,11 +3919,11 @@ fn submit(
     let decompressed = decompress(device, task, regions, points)?;
     let after: &[TimelinePoint] = decompressed.as_slice();
     *decode = decode_pages(device, task, after, points)?;
-    let bound: Vec<(&Arc<TexStream>, u32, PoolSlot, u64)> = loads
+    let bound: Vec<(&Arc<TexStream>, u32, PoolSlot, &Landed)> = loads
         .iter()
         .filter(|l| l.result.is_ok())
         .filter_map(|l| match (&l.placed, &l.tile) {
-            (Some(Placed::Tile(slot)), Some((s, t))) => Some((s, *t, *slot, l.staged_at)),
+            (Some(Placed::Tile(slot)), Some((s, t))) => Some((s, *t, *slot, l)),
             _ => None,
         })
         .collect();
@@ -3882,17 +3966,18 @@ fn submit(
     if !bound.is_empty() {
         let queue = first_queue(device, &[QueueKind::Loading, QueueKind::Render]);
         let mut list = queue.command_list()?;
-        for &(s, t, _, staged) in &bound {
+        for &(s, t, _, l) in &bound {
             let tile = s.grid.tile(t);
             let region = s
                 .layout
                 .tile_region(s.texture.desc(), tile.mip, tile.layer, tile.xy);
-            list.copy_rows_to_texture(
-                &s.texture,
-                &region,
-                address(staged),
-                s.layout.tile_extent[0],
-            );
+            let row = s.layout.tile_extent[0];
+            match &l.file {
+                Some((file, offset)) => {
+                    list.load_rows_to_texture_from_file(file, *offset, &s.texture, &region, row);
+                }
+                None => list.copy_rows_to_texture(&s.texture, &region, address(l.staged_at), row),
+            }
         }
         points.push(queue.submit(vec![list], points)?);
     }
@@ -3910,6 +3995,18 @@ fn submit(
                     texture,
                     region,
                 } => list.copy_to_texture(texture, region, address(*src)),
+                Copy::File {
+                    file,
+                    offset,
+                    dst,
+                    bytes,
+                } => list.load_from_file(file, *offset, address(*dst), *bytes),
+                Copy::FileTexture {
+                    file,
+                    offset,
+                    texture,
+                    region,
+                } => list.load_rows_to_texture_from_file(file, *offset, texture, region, 0),
             }
         }
         points.push(queue.submit(vec![list], after)?);

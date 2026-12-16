@@ -1,0 +1,227 @@
+//! Loads from files straight into buffers and textures, through Metal's fast resource loading.
+
+use std::path::Path;
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use block2::RcBlock;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::{NSString, NSURL};
+use objc2_metal::{
+    MTL4CommandEncoder, MTL4CommandQueue, MTL4VisibilityOptions, MTLDevice, MTLIOCommandBuffer,
+    MTLIOCommandQueue, MTLIOCommandQueueDescriptor, MTLIOCommandQueueType, MTLIOCompressionMethod,
+    MTLIOFileHandle, MTLIOStatus, MTLSharedEvent, MTLStages,
+};
+use orr_io::MetalIoMethod;
+
+use super::Obj;
+use super::command::{CommandList, Finished};
+use super::device::{Device, metal_error};
+use super::queue::Queue;
+use super::texture::{Texture, extent, origin, pitches};
+use crate::{Error, GpuPtr, TextureRegion, TimelinePoint};
+
+/// A file open for [`CommandList::load_from_file`] and
+/// [`CommandList::load_rows_to_texture_from_file`]: plain, or a Metal IO file
+/// (`MTLIOCreateCompressionContext`) read by its decoded offsets.
+pub struct IoFile {
+    handle: Obj<ProtocolObject<dyn MTLIOFileHandle>>,
+}
+
+/// A load a list records, encoded into the IO command buffer of its submit.
+pub(super) type IoLoad = Box<dyn FnOnce(&ProtocolObject<dyn MTLIOCommandBuffer>) + Send>;
+
+/// The device's IO command queue and the event its command buffers signal.
+pub(super) struct IoQueue {
+    queue: Obj<ProtocolObject<dyn MTLIOCommandQueue>>,
+    event: Obj<ProtocolObject<dyn MTLSharedEvent>>,
+    next: AtomicU64,
+}
+
+impl IoQueue {
+    fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self, Error> {
+        let desc = MTLIOCommandQueueDescriptor::new();
+        // Serial, so its command buffers signal the event in order.
+        desc.setType(MTLIOCommandQueueType::Serial);
+        let queue = device
+            .newIOCommandQueueWithDescriptor_error(&desc)
+            .map_err(|e| metal_error("newIOCommandQueueWithDescriptor", &e))?;
+        let event = device.newSharedEvent().ok_or_else(|| Error::Metal {
+            call: "newSharedEvent",
+            message: "file loads".into(),
+        })?;
+        Ok(Self {
+            queue: Obj(queue),
+            event: Obj(event),
+            next: AtomicU64::new(0),
+        })
+    }
+}
+
+impl Device {
+    /// Opens `path` for loads straight into buffers and textures: a Metal IO file compressed
+    /// with `method`, or a plain file without. Needs [`Caps::file_loads`](crate::Caps).
+    pub fn open_io_file(
+        &self,
+        path: &Path,
+        method: Option<MetalIoMethod>,
+    ) -> Result<IoFile, Error> {
+        let shared = &self.shared;
+        if shared.io.get().is_none() {
+            let io = IoQueue::new(&shared.device)?;
+            let _ = shared.io.set(io);
+        }
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let handle = match method {
+            Some(m) => shared
+                .device
+                .newIOFileHandleWithURL_compressionMethod_error(&url, compression(m)),
+            None => shared.device.newIOFileHandleWithURL_error(&url),
+        }
+        .map_err(|e| metal_error("newIOFileHandleWithURL", &e))?;
+        Ok(IoFile {
+            handle: Obj(handle),
+        })
+    }
+}
+
+fn compression(m: MetalIoMethod) -> MTLIOCompressionMethod {
+    match m {
+        MetalIoMethod::Zlib => MTLIOCompressionMethod::Zlib,
+        MetalIoMethod::Lzfse => MTLIOCompressionMethod::LZFSE,
+        MetalIoMethod::Lz4 => MTLIOCompressionMethod::LZ4,
+        MetalIoMethod::Lzma => MTLIOCompressionMethod::LZMA,
+        MetalIoMethod::LzBitmap => MTLIOCompressionMethod::LZBitmap,
+    }
+}
+
+impl CommandList<'_> {
+    /// Loads `bytes` bytes at `offset` of `file` into `dst`. A list's file loads complete
+    /// before any of its other commands run, after what its submit waits for and the work
+    /// submitted to its queue before it. Needs [`Caps::file_loads`](crate::Caps).
+    pub fn load_from_file(&mut self, file: &IoFile, offset: u64, dst: GpuPtr<u8>, bytes: u64) {
+        let (buffer, at) = self.buffer_at(dst.address().0, bytes, "file load destination");
+        let handle = file.handle.clone();
+        self.loads.push(Box::new(move |io| {
+            // SAFETY: the destination lies within a live buffer (checked above), which the
+            // list keeps until its submit completes; Metal checks the file range.
+            unsafe {
+                io.loadBuffer_offset_size_sourceHandle_sourceHandleOffset(
+                    &buffer,
+                    at as usize,
+                    bytes as usize,
+                    &handle,
+                    offset as usize,
+                );
+            }
+        }));
+    }
+
+    /// Loads texels into `region` of `dst` from `offset` of `file`, whose rows start
+    /// `row_texels` texels apart, as [`CommandList::copy_rows_to_texture`] reads them; with
+    /// [`CommandList::load_from_file`]'s ordering.
+    pub fn load_rows_to_texture_from_file(
+        &mut self,
+        file: &IoFile,
+        offset: u64,
+        dst: &Texture,
+        region: &TextureRegion,
+        row_texels: u32,
+    ) {
+        let (row, image) = pitches(dst.desc().format, region, row_texels);
+        let layer = image * u64::from(region.extent[2].max(1));
+        let (texture, region, aliased) = dst.copied(region);
+        let handle = file.handle.clone();
+        self.loads.push(Box::new(move |io| {
+            for l in 0..region.layers {
+                // SAFETY: the texture lives until the submit completes (kept below); Metal
+                // checks the region and the file range.
+                unsafe {
+                    io.loadTexture_slice_level_size_sourceBytesPerRow_sourceBytesPerImage_destinationOrigin_sourceHandle_sourceHandleOffset(
+                        &texture,
+                        (region.base_layer + l) as usize,
+                        region.mip as usize,
+                        extent(region.extent),
+                        row as usize,
+                        image as usize,
+                        origin(region.offset),
+                        &handle,
+                        (offset + layer * u64::from(l)) as usize,
+                    );
+                }
+            }
+        }));
+        if aliased {
+            // What samples the texture reads the twin's writes by other addresses.
+            let scratch = self.scratch();
+            self.record(move |e| {
+                e.carrier(&scratch)
+                    .barrierAfterStages_beforeQueueStages_visibilityOptions(
+                        MTLStages::All,
+                        MTLStages::All,
+                        MTL4VisibilityOptions::Device | MTL4VisibilityOptions::ResourceAlias,
+                    );
+            });
+        }
+        self.keep.push(Box::new(dst.raw.clone()));
+    }
+}
+
+impl Queue {
+    /// Encodes the file loads of `finished` into one IO command buffer that starts after
+    /// `wait` and this queue's work before `point`, and makes the queue's next commits wait
+    /// for it.
+    pub(super) fn commit_loads(
+        &self,
+        wait: &[TimelinePoint],
+        finished: &mut [Finished],
+        point: TimelinePoint,
+    ) {
+        if finished.iter().all(|f| f.loads.is_empty()) {
+            return;
+        }
+        let io = self
+            .shared
+            .io
+            .get()
+            .expect("file loads need a file opened by Device::open_io_file");
+        let buffer = io.queue.commandBuffer();
+        for p in wait {
+            buffer.waitForEvent_value(&self.shared.event(p.timeline), p.value);
+        }
+        if point.value > 1 {
+            buffer.waitForEvent_value(&self.shared.event(point.timeline), point.value - 1);
+        }
+        for f in finished.iter_mut() {
+            for load in f.loads.drain(..) {
+                load(&buffer);
+            }
+        }
+        let value = io.next.fetch_add(1, Ordering::Relaxed) + 1;
+        buffer.signalEvent_value(&io.event, value);
+        // Failed loads leave their destinations undefined: log and count them.
+        let shared = Arc::downgrade(&self.shared);
+        let kind = self.kind;
+        let done = RcBlock::new(move |b: NonNull<ProtocolObject<dyn MTLIOCommandBuffer>>| {
+            // SAFETY: Metal passes a live command buffer for the call.
+            let b = unsafe { b.as_ref() };
+            if b.status() == MTLIOStatus::Complete {
+                return;
+            }
+            let why = b.error().map_or_else(
+                || "canceled".into(),
+                |e| e.localizedDescription().to_string(),
+            );
+            log::error!("{kind:?} queue: file loads failed: {why}");
+            if let Some(shared) = shared.upgrade() {
+                shared.gpu_errors.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        // SAFETY: Metal copies the block, which captures only `Send` values.
+        unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&done)) };
+        buffer.commit();
+        self.raw
+            .waitForEvent_value(ProtocolObject::from_ref(&*io.event.0), value);
+    }
+}

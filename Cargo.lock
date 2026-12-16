@@ -3553,6 +3553,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "orr_color",
+ "orr_io",
  "orr_memory",
  "orr_shaders",
  "raw-window-handle",
@@ -3579,8 +3580,12 @@ dependencies = [
 name = "orr_io"
 version = "0.0.2"
 dependencies = [
+ "block2 0.6.2",
  "io-uring",
  "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "windows-link 0.101.0",
  "windows-result 0.101.0",
 ]

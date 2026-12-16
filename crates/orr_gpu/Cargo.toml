@@ -25,6 +25,7 @@ compile-kernels = ["orr_shaders/build"]
 [dependencies]
 orr_shaders.workspace = true
 orr_memory.workspace = true
+orr_io.workspace = true
 raw-window-handle.workspace = true
 bitflags.workspace = true
 blake3.workspace = true
