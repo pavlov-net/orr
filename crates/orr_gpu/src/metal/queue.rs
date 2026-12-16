@@ -481,7 +481,8 @@ impl Queue {
 
     /// The last value of this queue's timeline that has completed.
     pub fn completed(&self) -> u64 {
-        self.shared.timelines[self.timeline() as usize].completed()
+        let unreported = self.shared.file_loads_unreported(self.timeline());
+        (self.shared.timelines[self.timeline() as usize].completed()).min(unreported - 1)
     }
 
     /// Waits until `point` has completed.
