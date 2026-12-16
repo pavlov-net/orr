@@ -25,10 +25,8 @@ bitflags::bitflags! {
         const NO_NULL_ANY_HIT = 1 << 5;
         /// No hit record that a trace reaches has a zero closest-hit handle.
         const NO_NULL_CLOSEST_HIT = 1 << 6;
-        /// No miss record that a trace reaches is zeros.
-        const NO_NULL_MISS = 1 << 7;
         /// No procedural hit record that a trace reaches has a zero intersection handle.
-        const NO_NULL_INTERSECTION = 1 << 8;
+        const NO_NULL_INTERSECTION = 1 << 7;
     }
 }
 
@@ -248,7 +246,8 @@ pub struct RayPipelineDesc<'a> {
     pub stages: &'a [ShaderStage<'a>],
     /// The raygen records, at least one.
     pub raygens: &'a [ShaderRecord<'a>],
-    /// The miss records.
+    /// The miss records. A trace names one of them, never an index past them, unless there
+    /// are none.
     pub misses: &'a [ShaderRecord<'a>],
     /// The hit groups.
     pub hit_groups: &'a [HitGroup],

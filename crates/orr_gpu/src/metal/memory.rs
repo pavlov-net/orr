@@ -11,7 +11,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBuffer, MTLCPUCacheMode, MTLDevice, MTLHazardTrackingMode, MTLHeap, MTLHeapDescriptor,
-    MTLResidencySet, MTLResource, MTLResourceOptions, MTLSharedEvent, MTLStorageMode,
+    MTLResidencySet, MTLResource, MTLResourceCPUCacheModeShift, MTLResourceOptions, MTLSharedEvent,
+    MTLStorageMode,
 };
 use orr_memory::{Arena, HeapAllocation, HeapPool};
 
@@ -47,7 +48,7 @@ pub(super) fn heap_pools(
     MemoryKind::ALL.map(|kind| {
         let desc = MTLHeapDescriptor::new();
         desc.setHazardTrackingMode(MTLHazardTrackingMode::Untracked);
-        desc.setCpuCacheMode(MTLCPUCacheMode::DefaultCache);
+        desc.setCpuCacheMode(cache_mode(kind));
         if kind == MemoryKind::DeviceLocal {
             desc.setStorageMode(MTLStorageMode::Private);
             desc.setMaxCompatiblePlacementSparsePageSize(SPARSE_PAGE);
@@ -58,6 +59,17 @@ pub(super) fn heap_pools(
     })
 }
 
+/// Upload memory is write-combined, as Vulkan's resizable BAR memory is: the CPU only writes it.
+fn cache_mode(kind: MemoryKind) -> MTLCPUCacheMode {
+    if kind == MemoryKind::Upload {
+        MTLCPUCacheMode::WriteCombined
+    } else {
+        MTLCPUCacheMode::DefaultCache
+    }
+}
+
+/// The options of a buffer in one of `kind`'s heaps, whose storage and CPU cache modes they
+/// must match.
 fn options(kind: MemoryKind) -> MTLResourceOptions {
     let storage = match kind {
         MemoryKind::DeviceLocal => MTLResourceOptions::StorageModePrivate,
@@ -65,7 +77,8 @@ fn options(kind: MemoryKind) -> MTLResourceOptions {
             MTLResourceOptions::StorageModeShared
         }
     };
-    storage | MTLResourceOptions::HazardTrackingModeUntracked
+    let cache = MTLResourceOptions(cache_mode(kind).0 << MTLResourceCPUCacheModeShift);
+    storage | cache | MTLResourceOptions::HazardTrackingModeUntracked
 }
 
 /// The Metal objects behind an allocation: a buffer placed in a range of a pool's heap.
