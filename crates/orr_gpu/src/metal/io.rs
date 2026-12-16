@@ -180,8 +180,9 @@ fn compression(m: MetalIoMethod) -> MTLIOCompressionMethod {
 
 impl CommandList<'_> {
     /// Loads `bytes` bytes at `offset` of `file` into `dst`. A list's file loads complete
-    /// before any of its other commands run, after what its submit waits for and the work
-    /// submitted to its queue before it. Needs [`Caps::file_loads`](crate::Caps).
+    /// before any of its other commands run, after what its submit waits for; unlike its
+    /// commands, they don't wait for the work submitted to its queue before it. Needs
+    /// [`Caps::file_loads`](crate::Caps).
     pub fn load_from_file(&mut self, file: &IoFile, offset: u64, dst: GpuPtr<u8>, bytes: u64) {
         let (buffer, at) = self.buffer_at(dst.address().0, bytes, "file load destination");
         let handle = file.handle.clone();
@@ -252,8 +253,7 @@ impl CommandList<'_> {
 
 impl Queue {
     /// Encodes the file loads of `finished` into one IO command buffer that starts after
-    /// `wait` and this queue's work before `point`, and makes the queue's next commits wait
-    /// for it.
+    /// `wait`, and makes the queue's next commits wait for it.
     pub(super) fn commit_loads(
         &self,
         wait: &[TimelinePoint],
@@ -271,9 +271,6 @@ impl Queue {
         let buffer = io.queue.commandBuffer();
         for p in wait {
             buffer.waitForEvent_value(&self.shared.event(p.timeline), p.value);
-        }
-        if point.value > 1 {
-            buffer.waitForEvent_value(&self.shared.event(point.timeline), point.value - 1);
         }
         for f in finished.iter_mut() {
             for load in f.loads.drain(..) {

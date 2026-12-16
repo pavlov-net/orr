@@ -3983,7 +3983,14 @@ fn submit(
     }
     drop(tiles);
     if !bound.is_empty() {
-        let queue = first_queue(device, &[QueueKind::Loading, QueueKind::Render]);
+        // A queue waits for the file loads it submits, which would hold back the binds of later
+        // tasks on the loading queue: those tiles load on the copy queue.
+        let file = bound.iter().any(|b| matches!(b.3.src, Src::File(..)));
+        let kinds: &[QueueKind] = match file {
+            true => &[QueueKind::Copy, QueueKind::Loading, QueueKind::Render],
+            false => &[QueueKind::Loading, QueueKind::Render],
+        };
+        let queue = first_queue(device, kinds);
         let mut list = queue.command_list()?;
         for &(s, t, _, l) in &bound {
             let tile = s.grid.tile(t);
