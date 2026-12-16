@@ -1918,7 +1918,10 @@ impl Streaming {
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = self.finish_tile_moves(frame, output, w.device)?;
         for mut batch in loading.take_streams(w.device) {
-            if batch.points.iter().any(|&p| w.device.file_loads_failed(p)) {
+            // Asks for every point, so none stays recorded.
+            let failed =
+                (batch.points.iter()).fold(false, |f, &p| w.device.file_loads_failed(p) | f);
+            if failed {
                 let e = Error::from(orr_pack::Error::MetalIo(
                     "loads from the Metal IO file failed".into(),
                 ));

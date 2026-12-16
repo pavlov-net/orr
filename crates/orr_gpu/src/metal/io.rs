@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use block2::RcBlock;
 use objc2::runtime::ProtocolObject;
@@ -40,9 +40,18 @@ pub(super) struct IoQueue {
     /// The event's last value, held while a command buffer takes the next and commits, so the
     /// serial queue runs them in the order of their values.
     last: Mutex<u64>,
-    /// The points of submits whose file loads failed, until [`Device::file_loads_failed`]
-    /// takes them.
-    failed: Mutex<Vec<TimelinePoint>>,
+    /// The outcomes of committed file loads, by the point of their submit.
+    outcomes: Mutex<Outcomes>,
+    /// Notified as each command buffer's completion handler records its outcome.
+    resolved: Condvar,
+}
+
+/// The submits whose file loads have not reported yet, and those whose loads failed, until
+/// [`Device::file_loads_failed`] takes them.
+#[derive(Default)]
+struct Outcomes {
+    pending: Vec<TimelinePoint>,
+    failed: Vec<TimelinePoint>,
 }
 
 impl IoQueue {
@@ -61,7 +70,8 @@ impl IoQueue {
             queue: Obj(queue),
             event: Obj(event),
             last: Mutex::new(0),
-            failed: Mutex::new(Vec::new()),
+            outcomes: Mutex::default(),
+            resolved: Condvar::new(),
         })
     }
 }
@@ -125,14 +135,19 @@ impl Device {
     }
 
     /// Whether the file loads of the submit that signals `point`, which has completed,
-    /// failed, leaving their destinations undefined. Asked once per point.
+    /// failed, leaving their destinations undefined. Asked once per point. The submit's work
+    /// can complete before Metal reports its loads' outcome, so this waits for that report.
     pub fn file_loads_failed(&self, point: TimelinePoint) -> bool {
         let Some(io) = self.shared.io.get() else {
             return false;
         };
-        let mut failed = lock(&io.failed);
-        let found = failed.iter().position(|&p| p == point);
-        found.map(|i| failed.swap_remove(i)).is_some()
+        let outcomes = lock(&io.outcomes);
+        let mut outcomes = io
+            .resolved
+            .wait_while(outcomes, |o| o.pending.contains(&point))
+            .unwrap_or_else(PoisonError::into_inner);
+        let found = outcomes.failed.iter().position(|&p| p == point);
+        found.map(|i| outcomes.failed.swap_remove(i)).is_some()
     }
 }
 
@@ -254,22 +269,33 @@ impl Queue {
         buffer.signalEvent_value(&io.event, value);
         // Failed loads leave their destinations undefined: log them and keep the point for
         // `Device::file_loads_failed`.
+        lock(&io.outcomes).pending.push(point);
         let shared = Arc::downgrade(&self.shared);
         let kind = self.kind;
         let done = RcBlock::new(move |b: NonNull<ProtocolObject<dyn MTLIOCommandBuffer>>| {
             // SAFETY: Metal passes a live command buffer for the call.
             let b = unsafe { b.as_ref() };
-            if b.status() == MTLIOStatus::Complete {
+            let failed = b.status() != MTLIOStatus::Complete;
+            if failed {
+                let why = b.error().map_or_else(
+                    || "canceled".into(),
+                    |e| e.localizedDescription().to_string(),
+                );
+                log::error!("{kind:?} queue: file loads failed: {why}");
+            }
+            let Some(shared) = shared.upgrade() else {
                 return;
+            };
+            let Some(io) = shared.io.get() else {
+                return;
+            };
+            let mut outcomes = lock(&io.outcomes);
+            outcomes.pending.retain(|&p| p != point);
+            if failed {
+                outcomes.failed.push(point);
             }
-            let why = b.error().map_or_else(
-                || "canceled".into(),
-                |e| e.localizedDescription().to_string(),
-            );
-            log::error!("{kind:?} queue: file loads failed: {why}");
-            if let Some(io) = shared.upgrade().as_ref().and_then(|s| s.io.get()) {
-                lock(&io.failed).push(point);
-            }
+            drop(outcomes);
+            io.resolved.notify_all();
         });
         // SAFETY: Metal copies the block, which captures only `Send` values.
         unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&done)) };
