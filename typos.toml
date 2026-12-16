@@ -5,6 +5,8 @@ extend-ignore-re = [
     "(?m)^.*NgxRayReconstruction::.*$",
     # GitHub Actions' status check function.
     "\\bcancelled\\(\\)",
+    # Metal's fast resource loading status.
+    "\\bMTLIOStatus::Cancelled\\b",
 ]
 
 [default.extend-words]

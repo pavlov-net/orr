@@ -1,8 +1,10 @@
 use bytemuck::{Pod, Zeroable};
 
-use crate::{AssetId, Codec, Error, Filter, GDEFLATE_PAGE, Hash32, Result};
+use crate::{
+    AssetId, Codec, Error, Filter, GDEFLATE_PAGE, Hash32, METAL_IO_CHUNK, MetalIoMethod, Result,
+};
 
-pub(crate) const FORMAT_VERSION: u32 = 1;
+pub(crate) const FORMAT_VERSION: u32 = 2;
 pub(crate) const MAGIC: [u8; 8] = *b"ORRPACK\0";
 pub(crate) const PAGE: u64 = 4096;
 pub(crate) const MOUNT_ALIGN: usize = 16;
@@ -36,8 +38,17 @@ pub struct Header {
     pub mount_len: u32,
     /// blake3 of the bytes from the end of the header to [`mount_offset`](Self::mount_offset).
     pub toc_hash: Hash32,
+    /// Decoded length of the archive's Metal IO file ([`crate::metal_io_path`]), which holds
+    /// its [`Codec::MetalIo`] blobs; 0 without one.
+    pub metal_io_len: u64,
+    /// The method the Metal IO file is compressed with: a [`MetalIoMethod`] code plus 1, 0
+    /// without one.
+    pub metal_io_method: u32,
+    /// blake3 of the Metal IO file's decoded bytes before its last 32, which hold the same
+    /// hash, so a reader tells that the file and the archive were written together.
+    pub metal_io_hash: Hash32,
     /// Zero.
-    pub _reserved: [u32; 12],
+    pub _reserved: u32,
 }
 
 /// A string in the name table.
@@ -96,8 +107,8 @@ pub struct Blob {
     pub chunk_count: u16,
     /// Bits 0-3 [`Codec`], bits 4-7 [`Filter`].
     pub codec: u8,
-    /// 1 for a blob in the mount section.
-    pub mount: u8,
+    /// [`Blob::MOUNT`] and [`Blob::CPU`].
+    pub flags: u8,
 }
 
 /// Stored length of one chunk. Chunks are packed back to back inside their blob.
@@ -124,9 +135,22 @@ impl Header {
     pub fn payload(&self) -> std::ops::Range<u64> {
         PAGE..self.index_offset()
     }
+
+    /// The method of the archive's Metal IO file, if it has one.
+    pub fn metal_io(&self) -> Option<MetalIoMethod> {
+        self.metal_io_method
+            .checked_sub(1)
+            .and_then(MetalIoMethod::from_code)
+    }
 }
 
 impl Blob {
+    /// [`Blob::flags`] bit of a blob in the mount section.
+    pub const MOUNT: u8 = 1;
+    /// [`Blob::flags`] bit of a payload blob that the CPU parses, which stays in a codec the CPU
+    /// decodes.
+    pub const CPU: u8 = 2;
+
     /// How the chunks are compressed.
     pub fn codec(&self) -> Codec {
         Codec::from_code(self.codec & 0xF).expect("a validated blob record")
@@ -139,7 +163,12 @@ impl Blob {
 
     /// Whether the blob sits in the mount section, resident once the archive is open.
     pub fn is_mount(&self) -> bool {
-        bool::try_from(self.mount).expect("a validated blob record")
+        self.flags & Self::MOUNT != 0
+    }
+
+    /// Whether the CPU parses the blob's decoded bytes.
+    pub fn is_cpu(&self) -> bool {
+        self.flags & Self::CPU != 0
     }
 
     /// Decoded length of every chunk but the last, which may be shorter. Chunk lengths are powers
@@ -245,8 +274,22 @@ pub(crate) fn read_header(head: &[u8]) -> Result<Header> {
     {
         return Err(Error::Malformed("index or file length"));
     }
+    // Blobs start on chunks of the Metal IO file and its hash follows the last.
+    let metal_io = match h.metal_io_method {
+        0 => h.metal_io_len == 0,
+        m => {
+            MetalIoMethod::from_code(m - 1).is_some()
+                && h.metal_io_len % u64::from(METAL_IO_CHUNK) == METAL_IO_HASH_LEN
+        }
+    };
+    if !metal_io {
+        return Err(Error::Malformed("Metal IO file"));
+    }
     Ok(h)
 }
+
+/// Bytes of the hash that ends a Metal IO file.
+pub(crate) const METAL_IO_HASH_LEN: u64 = 32;
 
 /// Checks the table of contents of a complete index range against its header and returns
 /// its layout.
@@ -293,7 +336,7 @@ pub(crate) fn validate(h: &Header, index: &[u8]) -> Result<Layout> {
         if b.chunk_count == 0
             || Codec::from_code(b.codec & 0xF).is_none()
             || Filter::from_code(b.codec >> 4).is_none()
-            || bool::try_from(b.mount).is_err()
+            || b.flags & !(Blob::MOUNT | Blob::CPU) != 0
         {
             return Err(Error::Malformed("blob record"));
         }
@@ -320,16 +363,24 @@ pub(crate) fn validate(h: &Header, index: &[u8]) -> Result<Layout> {
         }
         // Stored as they decode, every chunk is its decoded length, and every chunk but the
         // last a whole number of pages, so each starts on a page and reads straight into
-        // its destination.
-        if b.codec() == Codec::None
-            && b.filter() == Filter::None
+        // its destination. A Metal IO blob's chunks are its chunks in the Metal IO file.
+        let as_decoded =
+            b.filter() == Filter::None && matches!(b.codec(), Codec::None | Codec::MetalIo);
+        if as_decoded
             && ((n > 1 && !c.is_multiple_of(PAGE))
                 || (0..).zip(cs).any(|(i, ch)| ch.stored_len != b.chunk_len(i)))
         {
             return Err(Error::Malformed("chunks of a blob stored as it decodes"));
         }
         let end = b.offset + u64::from(b.stored_len);
-        let placed = if b.is_mount() {
+        let placed = if b.codec() == Codec::MetalIo {
+            // The file's chunks decode alone, and a blob starts on one.
+            b.filter() == Filter::None
+                && !b.is_mount()
+                && !b.is_cpu()
+                && b.offset.is_multiple_of(u64::from(METAL_IO_CHUNK))
+                && end + METAL_IO_HASH_LEN <= h.metal_io_len
+        } else if b.is_mount() {
             b.offset >= mount.start && end <= mount.end
         } else {
             let payload = h.payload();
