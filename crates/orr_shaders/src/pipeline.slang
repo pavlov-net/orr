@@ -342,6 +342,39 @@ public Traced traced_nothing()
     return HitObject::MakeNop();
 }
 
+/// What a raygen keeps in memory of a trace's hit or miss for a later launch to invoke, beside the
+/// ray and the structure it traced. Holds something only under UNIFORM_REORDER.
+public struct KeptTraced
+{
+    uint4 w0;
+    uint4 w1;
+}
+
+/// `h` as a later launch takes it back with `kept_traced`, under UNIFORM_REORDER.
+public KeptTraced keep_traced(Traced h)
+{
+    if (ASSERTS)
+        abort("keep_traced without UNIFORM_REORDER");
+    return KeptTraced();
+}
+
+/// The hit or miss of `ray` through `tlas` that `keep_traced` gave `k` of, under UNIFORM_REORDER.
+/// Raygen only.
+public Traced kept_traced(Tlas tlas, RayDesc ray, KeptTraced k)
+{
+    if (ASSERTS)
+        abort("kept_traced without UNIFORM_REORDER");
+    return traced_nothing();
+}
+
+/// Runs the rest of the thread as the one of index `index` in the launch, under UNIFORM_REORDER:
+/// every stage the thread runs from here on reads that as its launch index. Raygen only.
+public void launch_as(uint3 index)
+{
+    if (ASSERTS)
+        abort("launch_as without UNIFORM_REORDER");
+}
+
 /// The hit as built-ins give it in closest-hit and any-hit shaders: `TriangleHit` for geometry of
 /// triangles only, `BuiltInHit` for geometry that is triangles or linear swept spheres. A
 /// swept-sphere hit has no corners, cluster or barycentrics: its first corner is the hit point in

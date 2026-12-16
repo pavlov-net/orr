@@ -96,10 +96,17 @@ static const uint path_may = 0xffffffffu;
 [Host] public static const uint MAY_SCATTERING = 1 << 27;
 /// The kernels link a medium, whose in-scatter a path's ray outside every interior may march.
 [Host] public static const uint MAY_MEDIUM = 1 << 28;
+/// A hit's vertex may go on past the world cache. Clear in the hit stages that end the paths that
+/// don't and leave the others as they were, which only a view's launch of its first bounces runs.
+[Host] public static const uint MAY_GO_ON = 1 << 29;
 /// The scene may hold a medium proxy.
 [Host] public static const uint MAY_PROXIES = 1u << 30;
 /// The scene may hold a smoke entry.
 [Host] public static const uint MAY_SMOKE = 1u << 31;
+
+/// Paths that may meet one of these run their first vertex in the launch that takes them on from
+/// there.
+[Host] public static const uint MAY_WHOLE = MAY_WALK | MAY_DEBUG | MAY_REFERENCE | MAY_TRACED;
 
 // A path may scatter in a medium: an interior's, or the linked medium, which the accumulation
 // reference's paths fly through.

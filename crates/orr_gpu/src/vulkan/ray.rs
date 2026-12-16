@@ -384,6 +384,13 @@ impl Device {
             inline_root_bytes: root,
             hit_records,
         } = desc.check(limits, name)?;
+        let reaches = desc.raygens.iter().filter_map(|r| r.reach);
+        if let Some(c) = reaches.flat_map(|r| r.calls).find(|c| c.runs != c.stage) {
+            return Err(invalid(format!(
+                "stage {} in place of stage {}: every launch runs the stages its records name",
+                c.runs, c.stage
+            )));
+        }
         let folded = desc
             .threads
             .map(desc.stages.len(), |i| desc.stages[i].fold());
@@ -405,7 +412,7 @@ impl Device {
                 .intersection_shader(vk::SHADER_UNUSED_KHR)
         };
         let mut groups = Vec::new();
-        for r in desc.raygens.iter().chain(desc.misses) {
+        for r in desc.raygens.iter().map(|r| &r.record).chain(desc.misses) {
             groups.push(general(r.stage));
         }
         for g in desc.hit_groups {
@@ -460,7 +467,7 @@ impl Device {
         let misses = desc.misses.iter().enumerate();
         let regions = [
             region(
-                raygens.map(|(i, r)| Some((i, r.data))).collect(),
+                raygens.map(|(i, r)| Some((i, r.record.data))).collect(),
                 base,
                 handle,
             ),

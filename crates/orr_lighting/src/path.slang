@@ -140,7 +140,9 @@ static const float NEE_METAL_ROUGHNESS = 0.3;
 // (`PathChain` and the gather its last vertex left) where they may gather caustic photons, its
 // spectral words (`PathSpectral`) where they may split by wavelength, and a word a slot for what a
 // debug view of the path's first vertex shows where its pipeline may show one; null elsewhere. A
-// view's real-time paths that may split by wavelength also list their companions (`CompanionList`).
+// view's real-time paths that may split by wavelength also list their companions (`CompanionList`),
+// and one whose first bounce runs in launches of its own keeps its rays' hits and lists the paths
+// that go on past them (`path_bounce`, `bounce_slots`).
 public struct LaunchHeader
 {
     uint4* hot;
@@ -151,7 +153,12 @@ public struct LaunchHeader
     uint4* spectral;
     uint4* debug;
     CompanionList* companions;
+    uint4* bounces;
+    RayList* bounce_list;  // the launch over the paths it counts, then their slots
 }
+
+// Words a slot keeps of its path's first bounce: the hit and the payload it is invoked with.
+[Host] public static const uint PATH_BOUNCE_WORDS = 3;
 
 // Launches over a view's companions at most, of a launch's slots each.
 [Host] static const uint COMPANION_LAUNCHES = 32;

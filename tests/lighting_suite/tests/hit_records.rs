@@ -63,7 +63,7 @@ fn create_pipeline() -> (RayPipeline, HitGroups) {
         .collect();
     let desc = RayPipelineDesc {
         stages: &stages,
-        raygens: &[ShaderRecord::new(0), ShaderRecord::new(1)],
+        raygens: &[ShaderRecord::new(0).into(), ShaderRecord::new(1).into()],
         misses: &[ShaderRecord::new(2)],
         hit_groups: &[
             HitGroup {

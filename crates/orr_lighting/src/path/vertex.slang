@@ -72,6 +72,13 @@ uint4* path_chain(PathRoot r, uint slot)
     return r.launch.chain + slot * PATH_CHAIN_WORDS;
 }
 
+// The words the slice's `slot`th path keeps of its first bounce (PATH_BOUNCE_WORDS), where launches
+// of their own run the first bounces.
+public uint4* path_bounce(PathRoot r, uint slot)
+{
+    return r.launch.bounces + slot * PATH_BOUNCE_WORDS;
+}
+
 // The spectral words of the slice's `slot`th path (`PathSpectral`), where its paths may split by
 // wavelength.
 public uint4* path_spectral(PathRoot r, uint slot)
@@ -1093,7 +1100,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             }
         }
     }
-    if (alive && cache && !first && !LAYER)
+    if (alive && cache && !first && !LAYER && (!UNIFORM_REORDER || input.y != PAYLOAD_MISSED))
     {
         CacheCell cell = cache_cell(r.cache, r.scene, g.position, g.geometric_normal, u_cell, true);
         // A cell holds its voxel's mean light, which a ray shorter than the voxel's diagonal can
@@ -1122,14 +1129,16 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             alive = false;
         }
     }
+    // The last bounce's hit scatters nothing the path estimates.
+    alive = alive && opaque <= r.max_bounces + 1;
+    if (UNIFORM_REORDER && !may(MAY_GO_ON) && alive)
+        return PAYLOAD_GOES_PAST;
     if (any(added != 0.0))
     {
         float4 gathered = asfloat(load_coherent(at + 3));
         store_coherent(at + 3, asuint(float4(gathered.xyz + added, gathered.w)));
     }
-    // The last bounce's hit scatters nothing the path estimates.
-    alive = alive && opaque <= r.max_bounces + 1;
-    if (!alive)
+    if (!alive || (UNIFORM_REORDER && !may(MAY_GO_ON)))
     {
         store_coherent(at, uint4(0, 0, 0, hot_flags(flags, rng.dimension)));
         return 0;

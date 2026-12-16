@@ -47,7 +47,7 @@ use crate::specialize::{
     MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FROST, MAY_FROXELS, MAY_FUZZ,
     MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON,
     MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE, MAY_SUBSURFACE, MAY_TRACED, MAY_UPDATE,
-    MAY_VIEW, MAY_WALK, may_manifolds, may2,
+    MAY_VIEW, MAY_WALK, may_manifolds, may2, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
@@ -1771,7 +1771,8 @@ pub fn path_mask(
 /// starts, where they may walk; the words of manifold next-event estimation, where a directional
 /// light may reach them through the surfaces of solid glass; the light they find past chain
 /// vertices, where they may gather caustic photons; their wavelengths, where they may split by
-/// wavelength; and what a debug view shows of their first vertex, where they may show one.
+/// wavelength; what a debug view shows of their first vertex, where they may show one; and their
+/// first bounce, where launches of their own run it.
 fn slot_parts(may: u64) -> SlotParts {
     // The stride follows the selected pipeline's mask, including when it covers a narrower
     // request. All stages address the same slots with `path_cold_words`.
@@ -1807,6 +1808,7 @@ fn slot_parts(may: u64) -> SlotParts {
         chain: may & MAY_CAUSTICS != 0,
         spectral: may & MAY_DISPERSION != 0,
         debug: may & MAY_DEBUG != 0,
+        bounces: splits_bounce(may),
         companions: false,
     }
 }
@@ -2564,6 +2566,7 @@ impl LightingKernels {
             let update_parts = SlotParts {
                 spectral: false,
                 debug: false,
+                bounces: false,
                 ..parts
             };
             paths.record(
@@ -2745,6 +2748,7 @@ impl LightingKernels {
         let parts = SlotParts {
             chain: false,
             debug: false,
+            bounces: false,
             ..slot_parts(set.may())
         };
         if !view

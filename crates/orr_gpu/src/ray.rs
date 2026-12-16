@@ -63,6 +63,56 @@ impl ShaderRecord<'_> {
     }
 }
 
+/// A raygen record of a [`RayPipelineDesc`], with what its launches run.
+#[derive(Clone, Copy, Debug)]
+pub struct RaygenRecord<'a> {
+    /// The raygen's stage and record data.
+    pub record: ShaderRecord<'a>,
+    /// What its launches run beside the raygen, where that is not all the pipeline holds.
+    pub reach: Option<Reach<'a>>,
+}
+
+impl<'a> From<ShaderRecord<'a>> for RaygenRecord<'a> {
+    fn from(record: ShaderRecord<'a>) -> Self {
+        Self {
+            record,
+            reach: None,
+        }
+    }
+}
+
+/// What the launches of one raygen run of their pipeline. The Metal backend links a launch with
+/// these stages alone, so its threads keep no stack for the others. The Vulkan backend, whose
+/// launches share the pipeline's stages, takes only calls of a stage by its own records.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach<'a> {
+    /// Whether they trace rays, which run any of the pipeline's any-hit and intersection stages.
+    pub traces: bool,
+    /// The closest-hit, miss and callable stages they run, each once. They must run no record of
+    /// any other.
+    pub calls: &'a [Call],
+    /// [`RayPipelineDesc::call_depth`] of these launches, at most the pipeline's.
+    pub call_depth: u32,
+}
+
+/// A closest-hit, miss or callable stage launches run ([`Reach::calls`]), by index into
+/// [`RayPipelineDesc::stages`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    /// The stage the pipeline's records name.
+    pub stage: u32,
+    /// The stage that runs for those records: the same, or in its place another of its kind that
+    /// reads no more record data.
+    pub runs: u32,
+}
+
+impl Call {
+    /// Stage `stage`, run by its own records.
+    pub const fn new(stage: u32) -> Self {
+        Self { stage, runs: stage }
+    }
+}
+
 /// A hit group: the shaders a hit record names, by index into [`RayPipelineDesc::stages`].
 /// With an intersection shader the group is procedural, for AABB geometry; without one it
 /// is for triangles (and swept spheres).
@@ -245,7 +295,7 @@ pub struct RayPipelineDesc<'a> {
     /// Every stage the groups name, each a ray tracing entry.
     pub stages: &'a [ShaderStage<'a>],
     /// The raygen records, at least one.
-    pub raygens: &'a [ShaderRecord<'a>],
+    pub raygens: &'a [RaygenRecord<'a>],
     /// The miss records. A trace names one of them, never an index past them, unless there
     /// are none.
     pub misses: &'a [ShaderRecord<'a>],
@@ -324,7 +374,10 @@ impl RayPipelineDesc<'_> {
             Ok(())
         };
         for r in self.raygens {
-            record(r, Stage::RayGen)?;
+            record(&r.record, Stage::RayGen)?;
+            if let Some(reach) = &r.reach {
+                self.check_reach(reach, name)?;
+            }
         }
         for r in self.misses {
             record(r, Stage::Miss)?;
@@ -350,6 +403,40 @@ impl RayPipelineDesc<'_> {
             inline_root_bytes: root,
             hit_records,
         })
+    }
+
+    /// What [`Self::check`] checks of a raygen's `reach`.
+    fn check_reach(&self, reach: &Reach<'_>, name: &str) -> Result<(), Error> {
+        let invalid =
+            |what: String| Error::Invalid(format!("ray pipeline {name}: a raygen's reach {what}"));
+        if reach.call_depth > self.call_depth || reach.call_depth == 0 && !reach.calls.is_empty() {
+            return Err(invalid(format!(
+                "nests its {} stages {} deep in a pipeline of call depth {}",
+                reach.calls.len(),
+                reach.call_depth,
+                self.call_depth
+            )));
+        }
+        for (i, c) in reach.calls.iter().enumerate() {
+            let called = self.stages.get(c.stage as usize).map(|s| &s.entry);
+            let Some(called) = called.filter(|e| e.stage.called()) else {
+                return Err(invalid(format!(
+                    "calls stage {}, which is no closest-hit, miss or callable stage",
+                    c.stage
+                )));
+            };
+            let runs = self.stage(c.runs, called.stage, name)?.entry;
+            if runs.record_bytes > called.record_bytes {
+                return Err(invalid(format!(
+                    "runs {:?}, which reads {} bytes of record data, for records of {:?}'s {}",
+                    runs.name, runs.record_bytes, called.name, called.record_bytes
+                )));
+            }
+            if reach.calls[..i].iter().any(|b| b.stage == c.stage) {
+                return Err(invalid(format!("calls stage {} twice", c.stage)));
+            }
+        }
+        Ok(())
     }
 
     /// Stage `index`, which must be a `want` entry.

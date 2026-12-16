@@ -189,7 +189,7 @@ public struct PipelineLaunch
     uint64_t extent_address;
     /// A word whose bits `ASSERTS` builds set where a check fails; 0 for none.
     uint64_t checks;
-    uint64_t reserved0;   ///< zero
+    uint64_t linked;      ///< the address of the table's bits: one a stage, set where it holds it
     uint hit_stride;      ///< bytes from one hit group record to the next
     uint hit_count;       ///< hit group records
     uint miss_stride;     ///< bytes from one miss record to the next

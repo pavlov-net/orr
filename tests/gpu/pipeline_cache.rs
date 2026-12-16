@@ -105,7 +105,7 @@ impl Set {
             d.create_ray_pipeline(
                 &RayPipelineDesc {
                     stages: &stages,
-                    raygens: &[ShaderRecord::new(0)],
+                    raygens: &[ShaderRecord::new(0).into()],
                     misses: &[ShaderRecord::new(1)],
                     hit_groups: &[
                         HitGroup {
