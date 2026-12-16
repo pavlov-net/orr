@@ -3814,6 +3814,7 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<StreamTask>)
     let mut decode = None;
     let mut regions = None;
     let mut points = Vec::new();
+    let mut loaded = Vec::new();
     let mut unbound = false;
     let mut error = None;
     let clas = match submit(
@@ -3823,7 +3824,7 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<StreamTask>)
         &copies,
         &mut decode,
         &mut regions,
-        &mut points,
+        (&mut points, &mut loaded),
         &mut unbound,
     ) {
         Ok(()) => match &task.clas {
@@ -3842,6 +3843,7 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<StreamTask>)
             None
         }
     };
+    points.append(&mut loaded);
     loading.push_stream(StreamBatch {
         points,
         loads,
@@ -3922,6 +3924,8 @@ fn fail_loads(loads: &mut [Landed], e: Error, which: impl Fn(&Landed) -> bool) -
 /// Submits a task's GPU work up to its CLAS build. `decode` takes the mesh page decode,
 /// `regions` the decompression's region table and `points` each submission's point as soon as
 /// it is submitted, so the batch frees nothing the work submitted before a failure still uses;
+/// `loaded` takes instead the points of submissions with file loads, which the CLAS build
+/// doesn't wait for, since a queue waiting for them would hold back other tasks' binds.
 /// `unbound` is set once the task's unbinds are queued.
 #[allow(clippy::too_many_arguments)]
 fn submit(
@@ -3931,7 +3935,7 @@ fn submit(
     copies: &[Copy],
     decode: &mut Option<PageDecodes>,
     regions: &mut Option<PoolSlot>,
-    points: &mut Vec<TimelinePoint>,
+    (points, loaded): (&mut Vec<TimelinePoint>, &mut Vec<TimelinePoint>),
     unbound: &mut bool,
 ) -> Result<()> {
     // What the copies and decodes read is decompressed first.
@@ -4000,15 +4004,24 @@ fn submit(
             let row = s.layout.tile_extent[0];
             l.src.copy_rows(&mut list, &s.texture, &region, row);
         }
-        points.push(queue.submit(vec![list], points)?);
+        let point = queue.submit(vec![list], points)?;
+        if file { &mut *loaded } else { &mut *points }.push(point);
     }
-    if !copies.is_empty() {
+    // Copies from files go in a submit of their own, which only `loaded` waits for.
+    let (file, staged): (Vec<&Copy>, Vec<&Copy>) = copies.iter().partition(|c| {
+        let (Copy::Buffer { src, .. } | Copy::Texture { src, .. }) = c;
+        matches!(src, Src::File(..))
+    });
+    for (group, into) in [(staged, &mut *points), (file, loaded)] {
+        if group.is_empty() {
+            continue;
+        }
         let queue = first_queue(
             device,
             &[QueueKind::Copy, QueueKind::Loading, QueueKind::Render],
         );
         let mut list = queue.command_list()?;
-        for c in copies {
+        for c in group {
             match c {
                 Copy::Buffer { src, dst, bytes } => src.copy(&mut list, *dst, *bytes),
                 Copy::Texture {
@@ -4018,7 +4031,7 @@ fn submit(
                 } => src.copy_rows(&mut list, texture, region, 0),
             }
         }
-        points.push(queue.submit(vec![list], after)?);
+        into.push(queue.submit(vec![list], after)?);
     }
     Ok(())
 }

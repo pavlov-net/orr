@@ -55,6 +55,17 @@ struct Outcomes {
     failed: Vec<(TimelinePoint, String)>,
 }
 
+impl Outcomes {
+    /// The lowest pending value of `timeline`; `u64::MAX` when none is pending.
+    fn unreported(&self, timeline: u32) -> u64 {
+        (self.pending.iter())
+            .filter(|p| p.timeline == timeline)
+            .map(|p| p.value)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+}
+
 impl IoQueue {
     fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self, Error> {
         let desc = MTLIOCommandQueueDescriptor::new();
@@ -78,9 +89,10 @@ impl IoQueue {
 }
 
 impl Shared {
-    /// Whether Metal has reported the outcome of the file loads of the submit that signals
-    /// `point`, waiting up to `timeout` for it. Metal stops a queue's wait for an IO command
-    /// buffer after a few seconds, so a submit's work can complete before its loads have.
+    /// Whether Metal has reported the outcome of the file loads of the submits up to `point` on
+    /// its timeline, waiting up to `timeout` for them. Metal stops a queue's wait for an IO
+    /// command buffer after a few seconds, so a submit's work can complete before its loads
+    /// have.
     pub(super) fn file_loads_reported(&self, point: TimelinePoint, timeout: Duration) -> bool {
         let Some(io) = self.io.get() else {
             return true;
@@ -88,9 +100,19 @@ impl Shared {
         let outcomes = lock(&io.outcomes);
         let (outcomes, _) = io
             .resolved
-            .wait_timeout_while(outcomes, timeout, |o| o.pending.contains(&point))
+            .wait_timeout_while(outcomes, timeout, |o| {
+                o.unreported(point.timeline) <= point.value
+            })
             .unwrap_or_else(PoisonError::into_inner);
-        !outcomes.pending.contains(&point)
+        outcomes.unreported(point.timeline) > point.value
+    }
+
+    /// The first value of `timeline` whose submit's file loads Metal has not reported yet;
+    /// `u64::MAX` when there is none.
+    pub(super) fn file_loads_unreported(&self, timeline: u32) -> u64 {
+        self.io
+            .get()
+            .map_or(u64::MAX, |io| lock(&io.outcomes).unreported(timeline))
     }
 }
 
