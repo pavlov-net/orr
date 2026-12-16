@@ -126,7 +126,8 @@ fn beside(path: &Path, what: &str) -> PathBuf {
 /// The descriptors are not changed once made.
 pub(super) enum Record {
     Compute(Obj<MTL4ComputePipelineDescriptor>),
-    /// A compute pipeline that links binary functions.
+    /// A launch kernel of a ray tracing pipeline, with its call stack depth and any binary
+    /// functions it links.
     Linked(
         Obj<MTL4ComputePipelineDescriptor>,
         Obj<MTL4PipelineStageDynamicLinkingDescriptor>,
@@ -452,9 +453,9 @@ impl Shared {
         Ok(p)
     }
 
-    /// The compute pipeline of `key`, which links binary functions as `linking` says, through
-    /// the cache, as [`Shared::cached_compute`], and whether it was a hit: a part of a ray
-    /// tracing pipeline, which its creation counts.
+    /// The compute pipeline of `key`, which links its functions as `linking` says, through the
+    /// cache, as [`Shared::cached_compute`], and whether it was a hit: a part of a ray tracing
+    /// pipeline, which its creation counts.
     pub(super) fn cached_linked_compute(
         &self,
         key: blake3::Hash,

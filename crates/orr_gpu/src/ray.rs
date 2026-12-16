@@ -260,7 +260,8 @@ pub struct RayPipelineDesc<'a> {
     /// How deep stages run one another, where a backend runs closest-hit, miss and callable
     /// stages as functions a raygen calls (Metal): a stage a raygen's trace, invoke or call runs
     /// is at depth 1, a stage that one's trace or call runs at 2. The backend reserves stack for
-    /// one nested call more than this. The Vulkan backend, whose driver sizes the stack, ignores
+    /// this many nested calls, or for those the intersection and any-hit stages of the deepest
+    /// traces take, where that is more. The Vulkan backend, whose driver sizes the stack, ignores
     /// it.
     pub call_depth: u32,
     /// What traces may meet, and what the binding table never holds.

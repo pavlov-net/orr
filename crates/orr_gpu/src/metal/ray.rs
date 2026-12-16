@@ -462,10 +462,12 @@ impl Device {
             None => Source::Default("orr_accept_triangle"),
         });
         let prefix_function = sources.len() - 1;
-        // Metal's stack for as many levels as the stages nest overflows, which faults the GPU even
-        // where a raygen's calls are the only ones. The level past them also holds the any-hit
-        // that a trace's dispatcher calls.
-        let call_depth = desc.call_depth + 1;
+        // Metal counts every indirect call as a level: a stage another runs, the intersection
+        // function of a trace, and the any-hit the dispatcher calls from it. Only raygens and the
+        // closest-hit and miss stages that traces run trace, so the stage of the deepest traces is
+        // one level less deep than they nest.
+        let traced = desc.max_recursion + u32::from(dispatching.is_some());
+        let call_depth = desc.call_depth.max(traced);
         let started = std::time::Instant::now();
         let ray = RayShared::get(shared)?;
         // Metal's capture layer hands out the compiler's binary functions without its wrapper,
@@ -516,36 +518,28 @@ impl Device {
             key.update(b"launch");
             s.key(&mut key);
             key.update(linked_key.finalize().as_bytes());
+            // The depth is the dynamic linking descriptor's, also where the functions link
+            // statically.
+            let linking = MTL4PipelineStageDynamicLinkingDescriptor::new();
+            linking.setMaxCallStackDepth(call_depth as usize);
             if statically {
-                let linking = MTL4StaticLinkingDescriptor::new();
+                let linked = MTL4StaticLinkingDescriptor::new();
                 let refs: Vec<&MTL4FunctionDescriptor> =
                     named.iter().map(|((f, _), _)| &*f.0).collect();
-                linking.setFunctionDescriptors(Some(&objc2_foundation::NSArray::from_slice(&refs)));
-                d.setStaticLinkingDescriptor(Some(&linking));
-                let state = shared.cached_compute(
-                    key.finalize(),
-                    self.cached_only,
-                    |_| None,
-                    |compiler, options| {
-                        super::pipeline::compile_compute(compiler, &d, options, name)
-                    },
-                    &d,
-                )?;
-                return Ok((state, false));
+                linked.setFunctionDescriptors(Some(&objc2_foundation::NSArray::from_slice(&refs)));
+                d.setStaticLinkingDescriptor(Some(&linked));
+            } else {
+                d.setSupportBinaryLinking(true);
+                let refs: Vec<&BinaryFunction> = functions.iter().map(|(f, ..)| &**f).collect();
+                linking
+                    .setBinaryLinkedFunctions(Some(&objc2_foundation::NSArray::from_slice(&refs)));
             }
-            d.setSupportBinaryLinking(true);
-            let linking = MTL4PipelineStageDynamicLinkingDescriptor::new();
-            let refs: Vec<&BinaryFunction> = functions.iter().map(|(f, ..)| &**f).collect();
-            linking.setBinaryLinkedFunctions(Some(&objc2_foundation::NSArray::from_slice(&refs)));
-            linking.setMaxCallStackDepth(call_depth as usize);
             shared.cached_linked_compute(key.finalize(), self.cached_only, &d, &linking, name)
         });
         let states = states.into_iter().collect::<Result<Vec<_>, _>>()?;
         // The pipeline is one entry of the cache's report, a hit when the cache held every
         // part of it.
-        let hit = !statically
-            && functions.iter().all(|(.., hit)| *hit)
-            && states.iter().all(|(_, hit)| *hit);
+        let hit = functions.iter().all(|(.., hit)| *hit) && states.iter().all(|(_, hit)| *hit);
         shared.pipeline_cache.count(hit);
         let states: Vec<_> = states.into_iter().map(|(s, _)| s).collect();
         log::debug!(
